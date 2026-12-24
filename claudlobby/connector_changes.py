@@ -323,10 +323,11 @@ def read_file(path: Path, longest: int = _A_NAMED_FILE) -> bytes:
         return stream.read(longest)
 
 
-def written_in(files, old, is_key: bool, longest: int = _A_START_FILE) -> tuple[list[tuple[Path, int]], list[Path]]:
+def written_in(files, old, is_key: bool, longest: int = _A_START_FILE) -> tuple[list[tuple[Path, int]], list[Path], list[Path]]:
     """Where an old key stands as text in ``files``, outside a comment: each file with the number of the line, and
-    nothing of its text, which may be part of a key. And the files that could not be read."""
-    found, unreadable = [], []
+    nothing of its text, which may be part of a key. And the files that could not be read, and those with a private key that
+    openssl cannot open, as one with a passphrase, when an old one can be that too."""
+    found, unreadable, closed = [], [], []
     for path in files:
         try:
             text = _text(path, longest)
@@ -338,10 +339,10 @@ def written_in(files, old, is_key: bool, longest: int = _A_START_FILE) -> tuple[
         if not lines and is_key and (theirs := {one for key in old for one in _private_keys(key)}):
             here = _private_keys(text)  # each goes over many lines
             lines = [at for one, at in here.items() if one in theirs]
-            if not lines and not all(map(_is_told, here)):  # as one with a passphrase, which can be any key
-                unreadable.append(path)
+            if not lines and not all(map(_is_told, here)):
+                closed.append(path)
         found += [(path, at) for at in lines]
-    return found, unreadable
+    return found, unreadable, closed
 
 
 def _holds_no_key(path: Path) -> bool:
@@ -865,12 +866,7 @@ class KeyChange:
                        + self._first(path, "replace or delete it"))
         return [*why, *(f"{path} has it too, and a file that the bots start from names that one, so give it another one first"
                         for path in self.named),
-                *(f"{path} {self._unread}, and may have it" for path in self.unreadable)]
-
-    @property
-    def _unread(self) -> str:
-        """Why a file is one of ``unreadable``: a private key that cannot be told from another can be the old one too."""
-        return "could not be read" + " or has a private key that openssl cannot open" * any(map(_private_keys, self.sought))
+                *(f"{path} could not be read, and may have it" for path in self.unreadable)]
 
     def _first(self, path: Path, do: str) -> str:
         """What to do with a start file before an old key can go."""
@@ -932,11 +928,12 @@ class KeyChange:
         contexts = look.contexts or (self.context,)
         folders = {one.fleet.name: one.paths for one in contexts}
         files = start_files(contexts)
-        self.written, self.unreadable = written_in(files, old, self.is_key)
+        self.written, self.unreadable, closed = written_in(files, old, self.is_key)
         if self.is_key:
             self._look_beyond(files, [(f"the {env_tiers.place('env', name, context.paths.fleet_yaml)}", bot.env)
                                       for context in contexts for name, bot in context.fleet.bots.items()], old)
             self._look_behind({who: had for who, had in look.had.items() if had}, files, old)
+            self.skipped += self._closed(closed)
         for who, missed in look.missed().items():
             bot = who[1] if who[0] == self.fleet else None
             one = Seen(missed) if missed else what_it_has(look.had[who], self.name, self.due(bot), old, self.is_key,
@@ -975,19 +972,24 @@ class KeyChange:
         """See whether an old key is in a file that a variable of a running bot names, whatever its start files say by now."""
         known = {os.path.realpath(path) for path in files}  # looked in as what it is
         named, untold = named_in((), sessions=[(f"a variable of {bot} of {team}", had) for (team, bot), had in sessions.items()])
-        found, unreadable = written_in([path for path in named if os.path.realpath(path) not in known], old, True, _A_NAMED_FILE)
-        closed = [f"the private key that {bot} of {team} runs with as {name}, since openssl cannot open it"
-                  for (team, bot), had in sessions.items() for name, text in had.items()
-                  if not all(map(_is_told, _private_keys(text))) and not _has_one(old, text, True)
-                  ] if any(map(_private_keys, old)) else []
-        self.skipped += [one for one in dict.fromkeys([*untold, *self._not_looked_in(unreadable), *closed])
-                         if one not in self.skipped]
+        found, unreadable, closed = written_in(
+            [path for path in named if os.path.realpath(path) not in known], old, True, _A_NAMED_FILE)
+        said = [*untold, *self._not_looked_in(unreadable), *self._closed(closed)]
+        if any(map(_private_keys, old)):
+            said += [f"the private key that {bot} of {team} runs with as {name}, which openssl cannot open"
+                     for (team, bot), had in sessions.items() for name, text in had.items()
+                     if not all(map(_is_told, _private_keys(text))) and not _has_one(old, text, True)]
+        self.skipped += [one for one in dict.fromkeys(said) if one not in self.skipped]
         for path, _at in found:
             self.holding |= KeyFiles.at(path)
 
-    def _not_looked_in(self, paths) -> list[str]:
-        return [f"{path}, which is too large, {self._unread}" if " or " in self._unread else
-                f"{path}, which is too large or could not be read" for path in paths if not _holds_no_key(path)]
+    @staticmethod
+    def _not_looked_in(paths) -> list[str]:
+        return [f"{path}, which is too large or could not be read" for path in paths if not _holds_no_key(path)]
+
+    @staticmethod
+    def _closed(paths) -> list[str]:
+        return [f"a private key in {path}, which openssl cannot open" for path in paths]
 
     def _look_beyond(self, files, given, old) -> dict[Path, set[Path]]:
         """See whether an old key is in a file that the start files name, or signs this computer in to GitHub. Only that is
@@ -995,10 +997,10 @@ class KeyChange:
         named, self.skipped = named_in(files, given)
         if (program := self.context.paths.package.installation) is not None:  # whose own files are no place for a key
             named = {path: by for path, by in named.items() if not path.is_relative_to(program.directory)}
-        found, unreadable = written_in(named, old, True, _A_NAMED_FILE)
+        found, unreadable, closed = written_in(named, old, True, _A_NAMED_FILE)
         self.looked_in = [path for path in named if path not in unreadable]
         self.named = {path: named[path] for path, _at in found}
-        self.skipped += self._not_looked_in(unreadable)
+        self.skipped += [*self._not_looked_in(unreadable), *self._closed(closed)]
         if any(len(_bare(one)) < _FINDABLE for one in old):
             self.skipped.append("a longer text with it inside, since it is too short to tell that from chance")
         self.signed_in = False
@@ -1227,8 +1229,7 @@ class KeyFileChange(KeyChange):
     def sought(self) -> set[str]:
         if not self.is_key:
             return super().sought
-        return {path for path in self.others if not _is_a_path(path)}.union(
-            *(self._was_in(path).keys or () for path in self.others))
+        return set().union(*(self._was_in(path).keys or () for path in self.others))
 
     @property
     def files(self) -> KeyFiles:
@@ -1270,7 +1271,7 @@ class KeyFileChange(KeyChange):
                         if (text := next(filter(self.files.named_by, map(str, variables.values())), None)) is not None]
         if not all(_is_told(one) for text in old for one in _private_keys(text)):
             self.skipped.append("a copy of the old key in another form, since openssl cannot open the old one")
-        if any(re.search(r"[\s{:=]", one) and not _private_keys(one) for one in old - self.others):
+        if any(re.search(r"[\s{:=]", one) and not _private_keys(one) for one in old):
             self.skipped.append("a text with only a part of the old file in it, since which part of it is the key cannot be told")
         return by_file
 

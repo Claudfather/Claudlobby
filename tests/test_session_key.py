@@ -211,7 +211,7 @@ def test_a_short_key_is_found_whole_and_a_value_that_is_no_key_under_its_own_nam
 def test_an_old_key_is_found_as_text_in_its_line(tmp_path, text, lines):
     path = tmp_path / "a file"
     path.write_text(text)
-    assert written_in([path], {OLD_KEY}, True) == ([(path, line) for line in lines], [])
+    assert written_in([path], {OLD_KEY}, True) == ([(path, line) for line in lines], [], [])
 
 
 def _shows(text: str, *secrets: str) -> list[str]:
@@ -234,7 +234,7 @@ def test_no_text_of_a_file_is_ever_said_or_kept(tmp_path, old, name, line):
     path = tmp_path / name
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(f"hushword\n{line.format(old)}\n")
-    written, unreadable = written_in([path], {old}, True)
+    written, unreadable, _closed = written_in([path], {old}, True)
     assert (written, unreadable) == ([(path, 2)], [])
     change = _change(old={old}, written=written)
     lines, rows = connector_keys._after(KeyChanges([change]))
@@ -253,7 +253,7 @@ def test_a_file_that_cannot_be_read_is_told_and_stops_no_other(tmp_path):
     folder, path = tmp_path / "folder", tmp_path / ".env"
     folder.mkdir()
     path.write_text(f"{KEY}={OLD_KEY}\n")
-    assert written_in([folder, tmp_path / "none", path / "under a file", path], {OLD_KEY}, True) == ([(path, 1)], [folder])
+    assert written_in([folder, tmp_path / "none", path / "under a file", path], {OLD_KEY}, True) == ([(path, 1)], [folder], [])
 
 
 @pytest.mark.parametrize("path", [
@@ -267,7 +267,7 @@ def test_what_stands_in_the_place_of_a_file_hangs_and_stops_nothing(tmp_path, pa
     odd, last = tmp_path / ".env", tmp_path / "last"
     path(odd)
     last.write_text(f"{KEY}={OLD_KEY}\n")
-    assert written_in([odd, last], {OLD_KEY}, True) == ([(last, 1)], [odd])
+    assert written_in([odd, last], {OLD_KEY}, True) == ([(last, 1)], [odd], [])
     assert named_in([odd], [("made up", {"KEY_PATH": str(last)})]) == ({last: set()}, [])
     assert connector_changes._settings_env(odd) == {}
 
@@ -280,17 +280,17 @@ def test_a_link_is_followed_as_a_shell_does(tmp_path, path, finds):
     real.write_text(f"{KEY}={OLD_KEY}\n")
     path(tmp_path / ".env", real)
     assert written_in([tmp_path / ".env"], {OLD_KEY}, True) == (
-        ([(tmp_path / ".env", 1)], []) if finds else ([], [tmp_path / ".env"]))
+        ([(tmp_path / ".env", 1)], [], []) if finds else ([], [tmp_path / ".env"], []))
 
 
 def test_a_file_behind_a_linked_folder_that_is_away_is_said_not_to_be_looked_at(tmp_path):
     folder, path = tmp_path / "secrets", tmp_path / ".env"
     folder.symlink_to(tmp_path / "a-disk")
     path.write_text(f"KEY_FILE={folder}/one --token hushword\n")
-    assert written_in([folder / "one"], {OLD_KEY}, True) == ([], [folder / "one"])
+    assert written_in([folder / "one"], {OLD_KEY}, True) == ([], [folder / "one"], [])
     assert named_in([path]) == ({}, [f"the file that line 1 of {path} names in {folder}, which this account cannot look into"])
     (tmp_path / "a-disk").mkdir()  # which is back, without that file
-    assert written_in([folder / "one"], {OLD_KEY}, True) == ([], []) and named_in([path]) == ({}, [])
+    assert written_in([folder / "one"], {OLD_KEY}, True) == ([], [], []) and named_in([path]) == ({}, [])
 
 
 def test_a_large_file_is_looked_in_without_a_wait(tmp_path):
@@ -304,7 +304,7 @@ def test_a_large_file_is_looked_in_without_a_wait(tmp_path):
             path.write_text(f"# {OLD_KEY}\n{begins}{text}\nB=x\n")
             settings.write_text(json.dumps({"mcpServers": {"bank": {"args": ["-c", f"{begins}{text}"], "env": {"A_PATH": text}}}}))
             began = time.monotonic()
-            assert written_in([path, settings], {OLD_KEY}, True) == ([], []) and named_in([path, settings])[0] == {}
+            assert written_in([path, settings], {OLD_KEY}, True) == ([], [], []) and named_in([path, settings])[0] == {}
             path.write_text(f"{begins}{text}{OLD_KEY}\n")  # and in a line that has it, which is taken apart
             assert written_in([path], {OLD_KEY}, True)[0]
             assert time.monotonic() - began < 20
@@ -475,11 +475,11 @@ def test_a_private_key_is_known_by_what_is_between_its_marks(tmp_path, kept, hel
     forms = {"as it is": pem, "in one line": pem.replace("\n", "\\n"), "in JSON": json.dumps({"private_key": pem})}
     path = tmp_path / "a-key"
     path.write_text(f"hushword\n{forms[kept]}\n")
-    assert written_in([path], {forms[held]}, True) == ([(path, 2)], [])
+    assert written_in([path], {forms[held]}, True) == ([(path, 2)], [], [])
     # Openssl cannot open these, so another one may be the same key in another form, and it is not said that it is none.
-    assert written_in([path], {forms[held].replace("TUFERS", "QU5PVEhFUi")}, True) == ([], [path])
+    assert written_in([path], {forms[held].replace("TUFERS", "QU5PVEhFUi")}, True) == ([], [], [path])
     path.write_text(f"{other}\n{forms[kept]}\n")
-    assert written_in([path], {forms[held]}, True) == ([(path, 5)], [])
+    assert written_in([path], {forms[held]}, True) == ([(path, 5)], [], [])
     # A session has it in the one form while the file that gave it has the other.
     seen = what_it_has({"A": "1", "SECOND": forms[kept], "THIRD": other}, KEY, NEW_KEY, {forms[held]}, True)
     assert seen == Seen(NONE, ("SECOND",))
@@ -488,8 +488,8 @@ def test_a_private_key_is_known_by_what_is_between_its_marks(tmp_path, kept, hel
 def test_a_key_of_many_lines_is_found_as_it_is(tmp_path):
     path = tmp_path / "a-key"
     path.write_text("hushword\nmade-up-first-line\nmade-up-second-line\n")
-    assert written_in([path], {"made-up-first-line\nmade-up-second-line"}, True) == ([(path, 2)], [])
-    assert written_in([path], {"made-up-first-line\nmade-up-other-line"}, True) == ([], [])
+    assert written_in([path], {"made-up-first-line\nmade-up-second-line"}, True) == ([(path, 2)], [], [])
+    assert written_in([path], {"made-up-first-line\nmade-up-other-line"}, True) == ([], [], [])
 
 
 @pytest.mark.parametrize("line, found", [("{}", True), ("A={}", True), ("  {}  ", True), ("# {}", False), ("#A={}", False)])
