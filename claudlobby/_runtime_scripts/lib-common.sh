@@ -566,11 +566,14 @@ session_cli_path() {
 # --- Browser processes ------------------------------------------------------
 # What makes a process a browser: anchored alternatives over its executable's
 # name, so `chrome-notes.sh` or a checkout named `playwright-tests` is not one.
-# `headless_shell` is what recent Playwright execs; the crashpad handlers are
-# the stragglers that outlive a browser. orphan-browser-reaper.sh reaps by it
-# and fleet-pulse's browser check reports by it (#2332), so the two never
-# disagree about what a browser is.
-BROWSER_EXE_PATTERN='^(chromium|chromium-browser|chrome|google-chrome|google-chrome-stable|Google Chrome|Google Chrome Helper|chrome_crashpad_handler|crashpad_handler|headless_shell|playwright|playwright.sh|msedge|Microsoft Edge)$'
+# Playwright's headless browser is `headless_shell` or, in newer builds,
+# `chrome-headless-shell`; the crashpad handlers are the stragglers that outlive
+# a browser. orphan-browser-reaper.sh reaps by it and fleet-pulse's browser check
+# reports by it (#2332): one list for both. The check reads an executable's own
+# name. The reaper reads a process's comm, which Linux cuts at 15 characters, so
+# the newer shell is in the list as `chrome-headless` too. The other long names
+# are not here in their cut form, so on Linux the reaper does not see them.
+BROWSER_EXE_PATTERN='^(chromium|chromium-browser|chrome|google-chrome|google-chrome-stable|Google Chrome|Google Chrome Helper|chrome_crashpad_handler|crashpad_handler|headless_shell|chrome-headless-shell|chrome-headless|playwright|playwright.sh|msedge|Microsoft Edge)$'
 
 # --- Portable external tools ------------------------------------------------
 # timeout(1) and flock(1) are GNU/util-linux — absent on a stock macOS host.
