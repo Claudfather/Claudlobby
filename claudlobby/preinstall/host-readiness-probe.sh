@@ -235,9 +235,7 @@ receipt_tail() {
 # $receipt_uid from its selection.
 receipt_account() {
     [ "$state" = completed ] || return 1
-    # Anywhere in the file is safe today: serve config, apt hooks and package
-    # rows have fixed shapes, so only the proposal's own kind is such a pair.
-    case "$content" in *',"kind":"system"'[,}]*) ;; *) return 1 ;; esac
+    [ "$kind" = system ] || return 1
     case "$selection" in '"account":"'*'","gid":'*',"uid":'*) ;; *) return 1 ;; esac
     receipt_name=${selection#'"account":"'}
     receipt_name=${receipt_name%%'"'*}
@@ -260,25 +258,76 @@ keep_receipt() {
     found=$((found + 1))
 }
 
-# Whether one receipt records an unfinished operation, from its bytes alone,
-# by the rules the leaf's no_pending uses for that part of its check. A
-# planned receipt never ran, and a finished one (completed, failed_partial or
-# conflict) is settled, though a system or index-refresh receipt past planned
-# must also hold its dispatch record. Any other state is an operation with no
-# recorded end, which the leaf admits only after a live root check this probe
-# cannot make (the route it set, or its native unit): uncertain. A receipt
-# naming no kind, or more than one, is doubt.
+# Classify the one known operation in a canonical receipt. A duplicate kind
+# or malformed receipt is doubt, not evidence that an operation settled.
 receipt_uncertain() {
-    kinds=
-    case "$content" in *',"kind":"system"'[,}]*) kinds=$kinds.system ;; esac
-    case "$content" in *',"kind":"index-refresh"'[,}]*) kinds=$kinds.refresh ;; esac
-    case "$content" in *',"kind":"ingress"'[,}]*) kinds=$kinds.ingress ;; esac
-    case "$kinds" in .system|.refresh|.ingress) ;; *) doubt=true; return 0 ;; esac
+    kind=
+    proposal=${content#*',"proposal":{'}
+    [ "$proposal" != "$content" ] || { doubt=true; return 0; }
+    proposal=${proposal%',"request_id":'*}
+    tail=${proposal#*',"kind":"'}
+    [ "$tail" != "$proposal" ] || { doubt=true; return 0; }
+    candidate=${tail%%'"'*}
+    case "${tail#"$candidate"}" in '",'*|'"}'*) ;; *) doubt=true; return 0 ;; esac
+    case "$candidate" in
+        system|index-refresh|ingress|workspace-connector-start|workspace-entry-start|workspace-trial-remove|workspace-entry-publish|workspace-entry-unpublish) ;;
+        *) doubt=true; return 0 ;;
+    esac
+    marker=',"kind":"'$candidate'"'
+    preceding=${content%%"$marker"*}
+    remainder=${content#*"$marker"}
+    case "$preceding$remainder" in *',"kind":'*|*'{"kind":'*) doubt=true; return 0 ;; esac
+    kind=$candidate
     [ "$state" != planned ] || return 0
-    if [ "$kinds" != .ingress ]; then
-        case "$content" in *',"dispatch":{"boot_id":"'*) ;; *) uncertain=true; return 0 ;; esac
+
+    # Publication withdrawal can complete without ever dispatching a worker,
+    # but only with the explicit absence effect and exact no-op proposal.
+    prefix=${content%%',"proposal":'*}
+    if [ "$kind" = workspace-entry-unpublish ] && [ "$state" = completed ]; then
+        case "$prefix" in
+            *',"effect":"none_workspace_publication_absent","expires_at":'*)
+                case "$prefix" in *',"dispatch":'*) doubt=true; return 0 ;; esac
+                case "$content" in
+                    *'","no_op":true,"target":{"state":"absent"}},"request_id":"'*) return 0 ;;
+                    *) doubt=true; return 0 ;;
+                esac
+                ;;
+        esac
     fi
-    case "$state" in completed|failed_partial|conflict) ;; *) uncertain=true ;; esac
+
+    # Only a live root check can settle nonterminal records. Except for the
+    # ingress route CAS, an ordinary terminal record needs worker dispatch.
+    if [ "$kind" != ingress ]; then
+        case "$prefix" in *',"dispatch":{"boot_id":"'*) ;; *) uncertain=true; return 0 ;; esac
+    fi
+    case "$state" in completed|failed_partial|conflict) ;; *)
+        if [ "$kind" = ingress ] && receipt_reconciled; then return 0; fi
+        uncertain=true ;;
+    esac
+}
+
+# A nonterminal ingress receipt the leaf reconciled (its exact postcondition
+# observed under the store lock, nothing resent) no longer holds back a new
+# operation there, so it is not uncertain here either. Only the leaf's exact
+# top-level mark counts, once.
+receipt_reconciled() {
+    mark='},"reconciled":{"causality":"not_proved_by_status","observed_at":'
+    case "$content" in *"$mark"*) ;; *) return 1 ;; esac
+    # dash's ${content#*"$mark"} is quadratic; these two are not. The text
+    # before the first mark and after the last one make up the whole receipt
+    # only when the mark is there once.
+    before=${content%%"$mark"*}
+    after=${content##*"$mark"}
+    [ $((${#before} + ${#mark} + ${#after})) -eq "${#content}" ] || return 1
+    case "$before$after" in *'"reconciled":'*) return 1 ;; esac
+    at=${after%%,*}
+    case "$at" in ''|0?*|*[!0-9]*) return 1 ;; esac  # canonical JSON: no leading zero
+    after=${after#"$at"}
+    case "$after" in ',"postcondition_digest":"'*) after=${after#',"postcondition_digest":"'} ;; *) return 1 ;; esac
+    sum=${after%%'"'*}
+    case "$sum" in *[!0-9a-f]*) return 1 ;; esac
+    [ "${#sum}" -eq 64 ] || return 1
+    case "${after#"$sum"}" in '"},"request_id":"'*) ;; *) return 1 ;; esac
 }
 
 # The leaf names its receipts by request UUID, lowercase.

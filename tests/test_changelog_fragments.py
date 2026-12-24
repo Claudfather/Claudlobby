@@ -293,6 +293,193 @@ def test_a_reused_branch_name_adds_its_entry_to_the_waiting_fragment(cl, repo):
     assert problems[0].startswith("This PR adds no changelog entry."), problems
 
 
+# --- stacked PRs ------------------------------------------------------------------
+
+def _not_its_fragment(path: str, branch: str) -> str:
+    return (f"`{path}` is not this PR's fragment. Name it `changelog.d/{branch.replace('/', '-')}.md`: "
+            f"the head branch, `{branch}`, with each `/` as `-`.")
+
+
+def _github_merge(repo: Repo, number: int, branch: str) -> None:
+    """Merge the branch into the current one with the commit GitHub's merge button makes."""
+    repo.git("merge", "-q", "--no-ff", "-m", f"Merge pull request #{number} from Claudfather/{branch}",
+             "-m", f"The title of #{number}", branch)
+
+
+def _sub_pr(repo: Repo, branch: str, base: str, files: dict[str, str | None]) -> None:
+    repo.git("checkout", "-q", "-b", branch, base)
+    repo.commit(f"work on {branch}", files)
+
+
+def _event(repo: Repo, branch: str, base_ref: str, base_sha: str) -> dict:
+    """A pull_request event as GitHub sends it, with the base branch as the checkout
+    fetched it published at origin/<base ref>."""
+    repo.git("update-ref", f"refs/remotes/origin/{base_ref}", base_ref)
+    return {"pull_request": {"head": {"ref": branch, "sha": repo.git("rev-parse", branch)},
+                             "base": {"ref": base_ref, "sha": base_sha}, "body": ""}}
+
+
+def _integration(repo: Repo) -> str:
+    """codex/int off main, holding its own fragment; returns its tip."""
+    repo.git("checkout", "-q", "-b", "codex/int", "main")
+    return repo.commit("integration work", {"changelog.d/codex-int.md": GOOD})
+
+
+@pytest.mark.parametrize("files", [
+    {"changelog.d/fix-12-thing.md": GOOD},
+    {"changelog.d/fix-12-thing.md": "### Fix — typo\n"},
+    {"src.txt": "two\n"},
+], ids=["valid", "malformed", "missing"])
+def test_a_late_check_gives_the_same_verdict_after_the_pr_merges(cl, repo, files):
+    branch = "fix/12-thing"
+    stale = repo.pr(branch, files)["pull_request"]["base"]["sha"]
+    before = cl.check(repo.path, _event(repo, branch, "main", stale))
+    _github_merge(repo, 12, branch)
+    assert cl.check(repo.path, _event(repo, branch, "main", stale)) == before
+
+    repo.pr("fix/13-next", {"changelog.d/fix-13-next.md": GOOD})
+    _github_merge(repo, 13, "fix/13-next")
+    assert cl.check(repo.path, _event(repo, branch, "main", stale)) == before
+
+
+def test_an_indirect_merge_does_not_count_as_the_pr_landing_on_this_base(cl, repo):
+    branch = "fix/12-thing"
+    event = repo.pr(branch, {"changelog.d/fix-12-thing.md": GOOD})
+    _integration(repo)
+    _github_merge(repo, 12, branch)
+    repo.git("checkout", "-q", "main")
+    _github_merge(repo, 13, "codex/int")
+    head = event["pull_request"]["head"]["sha"]
+    assert cl.comparison_base(repo.path, "main", head) == head
+
+
+def test_a_stacked_pr_is_judged_against_the_live_tip_of_its_base(cl, repo):
+    """GitHub does not update an open PR's base.sha when its base branch moves (#3022). Once
+    the base merges the PR this one stacks on, the event's base.sha predates that merge,
+    and a merge base taken from it counts the other PR's fragment as this one's. The check
+    diffs against origin/<base ref>, as the PR's Files changed does."""
+    stale = _integration(repo)
+    _sub_pr(repo, "claude/a", "codex/int", {"changelog.d/claude-a.md": GOOD})
+    _sub_pr(repo, "claude/a-followup", "claude/a",
+            {"changelog.d/claude-a-followup.md": GOOD, "src.txt": "two\n"})
+    repo.git("checkout", "-q", "codex/int")
+    _github_merge(repo, 2, "claude/a")
+    event = _event(repo, "claude/a-followup", "codex/int", stale)
+    problems, passed = cl.check(repo.path, event)
+    assert problems == []
+    assert passed == "`changelog.d/claude-a-followup.md` adds 1 entry"
+
+    # A late check must still exclude the earlier PR, even with a stale event base.
+    _github_merge(repo, 3, "claude/a-followup")
+    late = _event(repo, "claude/a-followup", "codex/int", stale)
+    assert cl.check(repo.path, late) == (problems, passed)
+
+    # Only where the checkout has no origin/<base ref> is the event's sha the base.
+    repo.git("update-ref", "-d", "refs/remotes/origin/codex/int")
+    problems, _ = cl.check(repo.path, event)
+    assert problems == [_not_its_fragment("changelog.d/claude-a.md", "claude/a-followup")]
+
+
+@pytest.mark.parametrize("moved", [False, True])
+def test_a_queued_check_follows_a_retarget_only_for_the_same_head(repo, tmp_path, moved):
+    """Run the workflow step with the PR API reply on disk. The original base
+    would count the integration branch's entry against its follow-up."""
+    old = repo.commit("checker", {"bin/changelog.py": SCRIPT.read_text(encoding="utf-8")})
+    tip = _integration(repo)
+    _sub_pr(repo, "docs/next", "codex/int", {"src.txt": "two\n"})
+    event = _event(repo, "docs/next", "main", old)
+    live = _event(repo, "docs/next", "codex/int", tip)["pull_request"]
+    live["body"] = "Changelog: none — spelling only"
+    if moved:
+        live["head"]["sha"] = repo.commit("later push", {"src.txt": "three\n"})
+    (tmp_path / "reply.json").write_text(json.dumps(live), encoding="utf-8")
+    path = tmp_path / "event.json"
+    path.write_text(json.dumps(event), encoding="utf-8")
+    step = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["fragment"]["steps"][-1]["run"]
+    env = constructed_env(RUNNER_TEMP=tmp_path, GITHUB_EVENT_PATH=path, DEFAULT_BRANCH="main",
+                          REPO="example/repo", PR=1)
+    run = subprocess.run(["bash", "-ec", 'gh() { cat "$RUNNER_TEMP/reply.json"; }\n' + step],
+                         env=git_isolation_env(os.devnull, base=env), cwd=repo.path, capture_output=True, text=True)
+    if moved:
+        assert run.returncode == 1 and "codex-int.md" in run.stdout, run
+    else:
+        assert run.returncode == 0 and "spelling only" in run.stdout, run
+
+
+def test_an_integration_pr_carries_the_fragments_of_the_prs_merged_into_it(cl, repo):
+    """An integration branch collects reviewed sub-PRs with GitHub's merge commits (#2950).
+    Each sub-PR's fragment is named after its own head branch, and its merge commit added it."""
+    _integration(repo)
+    for number, branch in ((2, "claude/a"), (3, "claude/b-c")):
+        _sub_pr(repo, branch, "codex/int", {cl.fragment_path(branch): GOOD})
+        repo.git("checkout", "-q", "codex/int")
+        _github_merge(repo, number, branch)
+    # A PR merged into a sub-PR before that sub-PR merged is in the history too.
+    _sub_pr(repo, "claude/d", "codex/int", {"src.txt": "two\n"})
+    _sub_pr(repo, "claude/e", "claude/d", {"changelog.d/claude-e.md": GOOD})
+    repo.git("checkout", "-q", "claude/d")
+    _github_merge(repo, 5, "claude/e")
+    repo.git("checkout", "-q", "codex/int")
+    _github_merge(repo, 4, "claude/d")
+    event = _event(repo, "codex/int", "main", repo.git("rev-parse", "main"))
+    problems, passed = cl.check(repo.path, event)
+    assert problems == []
+    assert passed == "`changelog.d/codex-int.md` adds 1 entry"
+
+    # The format still binds a merged PR's fragment.
+    repo.commit("a later edit", {"changelog.d/claude-a.md": "### Fix — typo\n"})
+    event = _event(repo, "codex/int", "main", repo.git("rev-parse", "main"))
+    problems, _ = cl.check(repo.path, event)
+    assert problems == ["`changelog.d/claude-a.md`: line 1, `### Fix — typo`, must read "
+                        "`### <Category> — <what changed>`, with one of these categories: "
+                        "Added, Changed, Deprecated, Removed, Fixed, Security, Docs."]
+
+
+def test_an_integration_pr_still_owes_its_own_entry(cl, repo):
+    """Sub-PRs' fragments do not stand in for the integration PR's own entry."""
+    repo.git("checkout", "-q", "-b", "codex/int", "main")
+    _sub_pr(repo, "claude/a", "codex/int", {"changelog.d/claude-a.md": GOOD})
+    repo.git("checkout", "-q", "codex/int")
+    _github_merge(repo, 2, "claude/a")
+    event = _event(repo, "codex/int", "main", repo.git("rev-parse", "main"))
+    problems, passed = cl.check(repo.path, event)
+    assert passed == ""
+    assert problems == [cl.missing("changelog.d/codex-int.md")]
+
+
+@pytest.mark.parametrize("case", ["plain-merge", "named-for-another-branch", "added-outside-the-merge"])
+def test_a_fragment_no_pr_merge_added_under_its_branchs_name_is_refused(cl, repo, case):
+    _integration(repo)
+    if case == "plain-merge":
+        _sub_pr(repo, "claude/a", "codex/int", {"changelog.d/claude-a.md": GOOD})
+        repo.git("checkout", "-q", "codex/int")
+        repo.git("merge", "-q", "--no-ff", "-m", "Merge branch 'claude/a' into codex/int", "claude/a")
+    elif case == "named-for-another-branch":
+        _sub_pr(repo, "claude/b", "codex/int", {"changelog.d/claude-a.md": GOOD})
+        repo.git("checkout", "-q", "codex/int")
+        _github_merge(repo, 2, "claude/b")
+    else:
+        repo.commit("an entry for claude/a, outside its PR", {"changelog.d/claude-a.md": GOOD})
+        _sub_pr(repo, "claude/a", "codex/int", {"src.txt": "two\n"})
+        repo.git("checkout", "-q", "codex/int")
+        _github_merge(repo, 2, "claude/a")
+    event = _event(repo, "codex/int", "main", repo.git("rev-parse", "main"))
+    problems, _ = cl.check(repo.path, event)
+    assert problems == [_not_its_fragment("changelog.d/claude-a.md", "codex/int")]
+
+
+def test_a_squash_merged_sub_prs_fragment_is_refused(cl, repo):
+    """Expected, and documented in changelog.d/README.md: a squash merge leaves no merge
+    commit naming the sub-PR's branch, so git alone cannot tell its fragment from a
+    misnamed one. Merge sub-PRs with a merge commit, or move the entry into the
+    integration branch's own fragment."""
+    _integration(repo)
+    repo.commit("fix: the sub-PR's change (#2)", {"changelog.d/claude-a.md": GOOD})
+    event = _event(repo, "codex/int", "main", repo.git("rev-parse", "main"))
+    problems, _ = cl.check(repo.path, event)
+    assert problems == [_not_its_fragment("changelog.d/claude-a.md", "codex/int")]
+
+
 DELETED = ("This PR deletes {n} fragment(s), but CHANGELOG.md is not exactly what "
            "`python3 bin/changelog.py assemble` makes of them. A roll-up commits that result "
            "unchanged, from a branch off fresh main. Any other PR that deletes a fragment, such "
@@ -438,6 +625,7 @@ def test_every_heading_in_changelog_md_names_a_category(cl):
     assert [h for h in headings if not category.match(h)] == []
 
 
+@pytest.mark.pin("the changelog notes' format", steps="changelog.d/README.md")
 def test_every_fragment_waiting_in_changelog_d_is_in_the_format(cl):
     for path in sorted((REPO / "changelog.d").iterdir()):
         if path.name != "README.md":
@@ -464,14 +652,14 @@ def test_the_workflow_runs_mains_checker_read_only_with_a_timeout():
     (_, job), = workflow["jobs"].items()
     assert job["name"] == "Changelog fragment"
     assert 0 < job["timeout-minutes"] <= 10
-    assert job["concurrency"]["cancel-in-progress"] is True
+    # A newer check waits for the one going; a cancelled one would leave a red mark.
+    assert job["concurrency"]["queue"] == "max" and "cancel-in-progress" not in job["concurrency"]
     checkout = next(s for s in job["steps"] if str(s.get("uses", "")).startswith("actions/checkout"))
     assert checkout["with"]["fetch-depth"] == 0
     script = "\n".join(s.get("run", "") for s in job["steps"])
     assert 'git show "origin/$DEFAULT_BRANCH:bin/changelog.py" > "$RUNNER_TEMP/changelog.py"' in script
-    # The description is read live: a re-run replays the original event.
-    assert 'gh api "repos/$REPO/pulls/$PR" --jq \'.body // ""\' > "$RUNNER_TEMP/body.md"' in script
-    assert 'python3 "$RUNNER_TEMP/changelog.py" check --body "$RUNNER_TEMP/body.md"' in script
+    assert 'gh api "repos/$REPO/pulls/$PR" > "$RUNNER_TEMP/live.json"' in script
+    assert 'python3 "$RUNNER_TEMP/changelog.py" check --event "$RUNNER_TEMP/check.json"' in script
     # The PR's own copy runs only where the default branch lacks this workflow too.
     assert 'elif ! git cat-file -e "origin/$DEFAULT_BRANCH:.github/workflows/changelog.yml"' in script
     assert "exit 1" in script

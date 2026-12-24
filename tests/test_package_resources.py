@@ -239,6 +239,13 @@ def test_stable_launcher_executes_actual_source_cli_without_resource_copies(tmp_
     assert not (installation.source / "claudlobby/_resources").exists()
     (installation.data_root / "state").mkdir(exist_ok=True)
     (installation.data_root / "state/update.json").write_text('{"schema":1,"maintenance":false,"phase":"saving"}')
+    for selector in (("--host=mini",), ("--host", "mini")):
+        refused = _launch(installation, *selector, "--json", "host", "update", "status")
+        assert refused.returncode == 2, refused.stderr
+        assert json.loads(refused.stdout)["error"]["code"] == "invalid_argument"
+        missing = _launch(installation, *selector, "--json", "fleet", "list")
+        assert missing.returncode in (3, 4), missing.stderr
+        assert json.loads(missing.stdout)["command"] == "fleet.list"
     # Quiescing bots still need the CLI until the updater raises maintenance.
     assert _launch(installation, "--version").stdout == "claudlobby source-fixture\n"
 
@@ -289,6 +296,8 @@ def test_stable_launcher_update_route_is_independent_and_never_falls_back(tmp_pa
     (installation.data_root / "state/update.json").write_text('{"schema":1,"maintenance":true,"phase":"cutover"}')
     outcome = _launch(installation, *prefix, "host", "update", "status")
     assert outcome.returncode == 0 and outcome.stdout == "independent update status\n"
+    local = _launch(installation, "--host=local", *prefix, "host", "update", "status")
+    assert local.stdout == "independent update status\n"
     for action in ("runtime", "siblings"):
         outcome = _launch(installation, *prefix, "host", "update", action)
         assert outcome.returncode != 0 and "maintenance" in outcome.stderr
@@ -385,7 +394,7 @@ def test_installed_resources_match_direct_and_sdist_wheels(tmp_path):
     # A private local revision lets the real bundle consumer validate its wheel identity.
     _run(["git", "init", "--quiet"], source)
     _run(["git", "add", "."], source)
-    assert {"examples/teams/revenue-web-app/fleet.yaml", "examples/teams/local-project/fleet.yaml"} <= set(_run(["git", "ls-files"], source).splitlines())
+    assert {"examples/teams/revenue-web-app/fleet.yaml", "examples/teams/local-project/fleet.yaml", "examples/teams/project-team/fleet.yaml"} <= set(_run(["git", "ls-files"], source).splitlines())
     _run(["git", "-c", "user.name=Build fixture", "-c", "user.email=fixture@example.invalid",
           "commit", "--quiet", "-m", "Record isolated package fixture"], source)
     ignored = ("voices/local/operator.md", "library/skills/printify/config.json",
@@ -433,10 +442,13 @@ def test_installed_resources_match_direct_and_sdist_wheels(tmp_path):
     assert "claudlobby/_resources/library/voices/vito-corleone.md" in payload
     assert not any(name.startswith("claudlobby/_resources/voices/") for name in payload)
     for name in ("fleet.yaml.seed", "fleet.yaml.example", "projects.yaml.seed", ".env.seed.example",
-                 "missions/fleet.md.seed", "examples/teams/revenue-web-app/fleet.yaml", "examples/teams/local-project/fleet.yaml"):
+                 "missions/fleet.md.seed", "examples/teams/revenue-web-app/fleet.yaml", "examples/teams/local-project/fleet.yaml",
+                 "examples/teams/project-team/fleet.yaml"):
         assert payload["claudlobby/_resources/seeds/" + name][0] == (source / name).read_bytes()
         source_inputs.add(source / name)
     assert payload["claudlobby/system.yaml"][0] == (source / "claudlobby/system.yaml").read_bytes()
+    # The key check's table rides in every wheel, an sdist-built one included.
+    assert payload["claudlobby/key_checks.yaml"][0] == (source / "claudlobby/key_checks.yaml").read_bytes()
     probe = source / "claudlobby/preinstall/host-readiness-probe.sh"
     assert payload["claudlobby/preinstall/host-readiness-probe.sh"] == (probe.read_bytes(), 0o111)
     installer = source / "claudlobby/preinstall/host-install-v1.sh"
@@ -559,7 +571,7 @@ assert not local_fleet.plugins.required
 assert all(not bot.mcp and (bot.scope is None or not bot.scope.repos) and bot.mounts == {'project': str(project)} for bot in local_fleet.bots.values())
 """], tmp_path)
     template_help = _run([cli, "fleet", "setup", "--help"], tmp_path)
-    assert "--template {revenue-web-app,local-project}" in template_help and "--repository OWNER/REPO" in template_help
+    assert "--template {revenue-web-app,local-project,project-team}" in template_help and "--repository OWNER/REPO" in template_help
 
     data, outside = tmp_path / "data", tmp_path / "outside"
     data.mkdir()
@@ -644,7 +656,7 @@ def main(argv):
     from .plane import owner_server
     from .plane.owner_service import admitted_action, check_action_process
     checks = []
-    operator_context.require_operator_context = lambda root: checks.append(root)
+    operator_context.require_operator_context = lambda root, **_k: checks.append(root)
     def serve(root, *, package, **kwargs):
         class Action:
             @admitted_action
@@ -705,7 +717,7 @@ def test_setup_continuation_exec_releases_old_lease_waits_without_source_then_lo
     _setup_status_entry(installation,"""import json,os,sys
 from pathlib import Path
 root=Path(sys.argv[sys.argv.index('--root')+1])
-assert sys.argv[-4:]==['host','update','status','--json']
+assert sys.argv[-5:]==['host','update','status','--full','--json']
 assert not any(name.startswith('claudlobby') for name in sys.modules)
 assert sys.flags.isolated and sys.flags.no_site
 with (root/'status-reads').open('a') as f:f.write(str(os.getpid())+'\\n')
@@ -792,7 +804,8 @@ def test_setup_handoff_refuses_incompatible_or_unbound_entry_before_exec(tmp_pat
     with pytest.raises(InstallationError):setup_handoff_argv(installation,data)
 
 
-@pytest.mark.parametrize("change", ["malformed", "duplicate", "replacement", "health", "maintenance", "refused"])
+@pytest.mark.parametrize("change", ["malformed", "duplicate", "replacement", "health", "maintenance", "refused",
+                                    "stage_error"])
 def test_setup_wait_refuses_unknown_or_unhealthy_status_without_runtime_import(tmp_path, change):
     installation = _stable_launcher(tmp_path)
     record = {"schema": 1, "request_id": _SETUP_BINDING[1], "target": _SETUP_BINDING[3],
@@ -804,6 +817,8 @@ def test_setup_wait_refuses_unknown_or_unhealthy_status_without_runtime_import(t
         record["health_errors"] = {"fixture": "not ready"}
     elif change == "maintenance":
         record["maintenance"] = True
+    elif change == "stage_error":
+        record["stage_error"] = "fixture stage failed"
     payload = json.dumps({"read_only": True, "update": record})
     if change == "malformed":
         payload = "not JSON"

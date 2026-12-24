@@ -1,0 +1,99 @@
+name: tailscale-canary
+
+# Setup admits any official Tailscale release at or above a qualified minimum
+# (claudlobby/plane/native_versions.py), and Tailscale updates computers on its
+# own. Each week this installs the newest stable release the way a newcomer does
+# (Tailscale's own installer, on a fresh Ubuntu 24.04 runner) and runs
+# harness/tailscale-canary.py against the real daemon: as root through the sealed
+# SYSTEM artifact's own LocalAPI door, and as an ordinary account through the
+# installed workspace entry preflight. The runner is never signed in, so what
+# needs a signed-in node (Running, Self, CertDomains, CapMap, a serve-config
+# POST) is not checked here; see the instrument's header.
+#
+# A scheduled failure opens an issue labelled tailscale-canary, or comments on
+# the one already open. The fix is a core change or, as a last resort, a
+# temporary maximum; never a user-side pin. A pull request that changes the
+# canary or the admitted releases runs it once, without filing anything.
+
+on:
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/tailscale-canary.yml
+      - harness/tailscale-canary.py
+      - claudlobby/plane/native_versions.py
+      - claudlobby/plane/workspace_entry_preflight.py
+      - claudlobby/preinstall/linux-system-v1.sh
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tailscale-canary-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  qualify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install isolated package
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install -e .
+      - name: Install the newest stable Tailscale with its own installer
+        run: |
+          curl -fsSL https://tailscale.com/install.sh | sh
+          sudo systemctl enable --now tailscaled
+          for attempt in 1 2 3 4 5 6 7 8 9 10; do
+            [ -S /run/tailscale/tailscaled.sock ] && break
+            sleep 1
+          done
+      - id: version
+        name: Record the installed release
+        run: |
+          version="$(tailscale version | sed -n 1p)"
+          case "$version" in *[!0-9.]*|'') version=unknown ;; esac
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Qualify as root through the sealed SYSTEM artifact
+        run: sudo /usr/bin/python3 -I -B harness/tailscale-canary.py root claudlobby/preinstall/linux-system-v1.sh
+      - name: Qualify as an ordinary account through the installed preflight
+        if: success() || failure()
+        run: .venv/bin/python harness/tailscale-canary.py user
+
+  report:
+    needs: qualify
+    if: failure() && github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Open or update the tailscale-canary issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.qualify.outputs.version || 'unknown' }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          gh label create tailscale-canary --color B60205 \
+            --description "The weekly Tailscale canary failed" 2>/dev/null || true
+          body="The weekly Tailscale canary failed against Tailscale $VERSION: $RUN_URL
+
+          Setup admits official releases at or above the minimum in claudlobby/plane/native_versions.py. Fix it in core, or as a last resort add a temporary maximum there; never ask users to pin, hold or downgrade."
+          open="$(gh issue list --label tailscale-canary --state open --json number --jq '.[0].number')"
+          if [ -n "$open" ]; then
+            gh issue comment "$open" --body "$body"
+          else
+            gh issue create --title "Tailscale canary failed on $VERSION" --label tailscale-canary --body "$body"
+          fi

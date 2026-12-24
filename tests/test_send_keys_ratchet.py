@@ -25,9 +25,10 @@ SOURCES = sorted([*(REPO / "claudlobby/_runtime_scripts").glob("*.sh"),
 LOCKED = {
     ("lib-common.sh", "_pane_send_payload"): "typed only from the locked send body",
     ("lib-common.sh", "_pane_send_verified_locked"): "the send body, run under pane_send_verified's lock",
-    ("lib-common.sh", "_pane_receipt_enter"): "run under pane_await_receipt's lock",
+    ("lib-common.sh", "_pane_leave_mode"): "called only from the locked send body and the repair look",
     ("lib-common.sh", "pane_send_key"): "takes the lock itself",
     ("message_transport.py", "_repair_look_and_press"): "run under the repair script's lock",
+    ("keepalive.sh", "_held_press_locked"): "run only under held_press_tick's _pane_with_send_lock",
 }
 
 _FUNC = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\s*\(\)\s*[{(]?\s*$")

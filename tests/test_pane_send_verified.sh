@@ -147,12 +147,31 @@ bot_tmux() {
                 return 1
             fi
             ;;
+        display-message)
+            # #3301: the copy-mode look, "#{pane_in_mode} #{session_attached}",
+            # then (after a cancel) "#{pane_in_mode}" alone. Each call pops the
+            # next answer of DISPLAY_ANSWERS (a line "<mode> <attached>"); an
+            # exhausted list answers "0 0", a pane in no mode with no client.
+            local answer
+            answer=$(head -1 "$DISPLAY_SCRIPT" 2>/dev/null || true)
+            [ -n "$answer" ] || answer="0 0"
+            tail -n +2 "$DISPLAY_SCRIPT" > "$DISPLAY_SCRIPT.tmp" 2>/dev/null && mv "$DISPLAY_SCRIPT.tmp" "$DISPLAY_SCRIPT"
+            printf 'display\n' >> "$ORDER_LOG"
+            if [ "${*: -1}" = '#{pane_in_mode}' ]; then printf '%s\n' "${answer%% *}"; else printf '%s\n' "$answer"; fi
+            ;;
         capture-pane)
-            local remaining fixture
+            local remaining fixture caller="${FUNCNAME[1]:-}"
+            [ "$caller" = pane_capture ] && caller="${FUNCNAME[2]:-}"
+            # FAIL_LOCKED_CAPTURE=1: the capture under the send lock fails, as
+            # when the pane went away after its box was drawn.
+            if [ -n "${FAIL_LOCKED_CAPTURE:-}" ] &&
+                [ "$caller" = _pane_send_verified_locked ]; then
+                return 1
+            fi
             # The pre-write look observes the last readiness frame. Future
             # frames describe the authored payload after send-keys, not input
             # that existed before it. Keep this snapshot across subshells.
-            if [ "${FUNCNAME[1]:-}" = _pane_send_verified_locked ] &&
+            if [ "$caller" = _pane_send_verified_locked ] &&
                 [ ! -s "$SENT_LOG" ] && [ -s "$TMPD/last-ready" ]; then
                 fixture=$(cat "$TMPD/last-ready")
             else
@@ -169,15 +188,21 @@ bot_tmux() {
             else
                 printf 'capture:predraw:%s\n' "${fixture##*/}" >> "$ORDER_LOG"
             fi
-            cat "$fixture"
+            # A capture without -e prints a frame without its attributes.
+            case " $* " in
+                *' -e '*) cat "$fixture" ;;
+                *) LC_ALL=C sed $'s/\033\\[[0-9;]*m//g' "$fixture" ;;
+            esac
             ;;
     esac
 }
 
 # _send_prep <fixture...>: a clean slate for one send (empty logs and chunk
 # dir) and the frames the stub's captures return, in order.
+DISPLAY_SCRIPT="$TMPD/display-answers"
 _send_prep() {
     rm -f "$TMPD/last-ready"
+    printf '%s' "${DISPLAY_ANSWERS:-}" > "$DISPLAY_SCRIPT"
     : > "$SENT_LOG"; : > "$ORDER_LOG"; : > "$RAW_LOG"
     rm -f "$CHUNK_DIR"/*; CHUNK_N=0
     printf '%s\n' "$@" > "$PANE_SCRIPT"
@@ -263,6 +288,10 @@ r=$(printf '%s\n' "$stuck" | tail -3 | grep -qF '/claudna:session resume --auto'
 assert_eq "tail -3 does NOT reach the input line (the dead pre-#763 verify)" "no" "$r"
 r=$(pane_holds_unsubmitted "$stuck" '/claudna:session resume --auto' && echo yes || echo no)
 assert_eq "region-anchored verify DOES reach the input line" "yes" "$r"
+# #2484: before bash 5.1 (BASH_COMPAT=5.0) a here-document is a temporary file.
+r=$(trap '' XFSZ; ulimit -S -f 0; BASH_COMPAT=5.0
+    pane_holds_unsubmitted "$stuck" '/claudna:session resume --auto' && echo yes || echo no)
+assert_eq "... also when no byte gets into a file" "yes" "$r"
 
 # A submitted message is echoed into the transcript with the same glyph, so the
 # anchor must take the LAST glyph line. A tail deep enough to reach the input
@@ -288,7 +317,7 @@ stuck_then_gone() { printf '%s\n' "$HINT" "$1" "$1" "$FIXTURES/input-clean-submi
 r=$(run_send_rc '/claudna:session resume --auto' $(stuck_then_gone "$FIXTURES/input-stuck-literal.txt"))
 assert_eq "literal text stuck at the input line -> Enter resent, then submitted" "3 0" "$r"
 
-# craig's failure: a large payload renders as a collapsed placeholder, so the
+# worker-2's failure: a large payload renders as a collapsed placeholder, so the
 # literal text is nowhere in the pane and no text probe can match it.
 big="set +H; [BOTCOMMAND] ari | task | $(printf 'filler %.0s' $(seq 1 60))"
 r=$(printf '%s\n' "$(cat "$FIXTURES/input-stuck-collapsed-paste.txt")" | grep -cF "${big:0:60}" || true)
@@ -609,6 +638,14 @@ r=$(PANE_SEND_ENTER_TRIES=2 run_send_rc "$typed" "$HINT" "$shown")
 assert_eq "PANE_SEND_ENTER_TRIES=2: two Enters, then no submit" "3 3" "$r"
 r=$(PANE_SEND_ENTER_TRIES=junk run_send_rc "$typed" "$HINT" "$shown")
 assert_eq "a malformed PANE_SEND_ENTER_TRIES falls back to four Enters" "5 3" "$r"
+# The verify window is read in base 10: the second Enter gets a whole window too.
+# Short windows, as each tick is a capture and this suite has 120 s in all.
+for t in 012 09; do
+    r=$(sleep() { :; }; PANE_SEND_ENTER_TRIES=2 PANE_SEND_VERIFY_TICKS=$t run_send_rc "$typed" "$HINT" "$shown") || true
+    assert_eq "PANE_SEND_VERIFY_TICKS=$t: two Enters, then no submit" "3 3" "$r"
+    r=$(awk '/^send:Enter$/ { n++; next } n == 2 && /^capture:/ { c++ } END { print c + 0 }' "$ORDER_LOG")
+    assert_eq "PANE_SEND_VERIFY_TICKS=$t: a whole window after the second Enter" "$((10#$t))" "$r"
+done
 
 # (h) A receiver mid-turn: the Enter queues the message. Live frames (claude
 # 2.1.285, a turn held open by a local stand-in API): the box holding a tracked
@@ -705,6 +742,93 @@ r=$(run_send_rc "short payload Z2669" "$TALL")
 assert_eq "tall box holding text: nothing typed, no Enter (rc 4)" "0 4" "$r"
 r=$(grep -cE '"reason": ?"recipient-input-held"' "$CAPTURE" || true)
 assert_eq "tall box holding text: recorded as recipient-input-held" "1" "$r"
+
+# (f) A box taller than the pane can draw its top border as "--- (up arrow) N more
+# --- label -" in place of its first rows, the prompt line among them (#3041). It
+# reads held from that border down, whatever line that looks like a prompt sits
+# above it (an empty prompt line in the transcript) or in its tail (a quoted "> "
+# row), and a second send types nothing into it.
+MARK="$(printf '\342\224\200%.0s' 1 2 3) $(printf '\342\206\221') 22 more $(printf '\342\224\200%.0s' $(seq 40)) NAME-20261126-1600 $(printf '\342\224\200')"
+marked_frame() {  # <out> <the line above the border> <the rows in view>...
+    local out="$1" above="$2"; shift 2
+    { printf '%s\n' "$above" "" "$MARK"
+      printf '  %s\n' "$@"
+      printf '%s\n' "$RULE" "" "$FOOTER"; } > "$out"
+}
+marked_frame "$TMPD/marked-under-empty-prompt.txt" "$(printf '\342\235\257\302\240')" "xxxx" "end of the message Z3041"
+marked_frame "$TMPD/marked-quoted-row.txt" "$(printf '\342\227\217') Done." "> a quoted row" "end of the message Z3041"
+for f in marked-under-empty-prompt.txt marked-quoted-row.txt; do
+    r=$(pane_box_end_held "$(cat "$TMPD/$f")" && echo yes || echo no)
+    assert_eq "box under its N-more border, $f: reads as held" "yes" "$r"
+    cap_reset
+    r=$(run_send_rc "short payload Z3041" "$TMPD/$f")
+    assert_eq "box under its N-more border, $f: nothing typed, no Enter (rc 4)" "0 4" "$r"
+    r=$(grep -cE '"reason": ?"recipient-input-held"' "$CAPTURE" || true)
+    assert_eq "box under its N-more border, $f: recorded as recipient-input-held" "1" "$r"
+done
+
+echo "=== #3309: a paste placeholder that ends the box stands for the message's end ==="
+
+# Claude Code folds chunks it reads together into one placeholder, so a box can
+# show the start of a message as text and the rest only as "[Pasted text #1 +1
+# line]", glued to that text or wrapped over two rows (the live frames A and B in
+# test_held_delivery_match.sh). None of the bytes behind it are drawn.
+folded='set +H; the first row of a message taller than its box'
+for i in $(seq 2 9); do folded="$folded row $i of the text that was typed before the rest"; done
+folded="$folded"$'\n'"$(printf '\342\237\246')plane:msg_0123456789abcdef0123456789abcdef$(printf '\342\237\247')"
+DONE="$(printf '\342\227\217') Done."
+ROW8="row 8 of the text that was typed before the rest"
+
+marked_frame "$TMPD/fold-end.txt" "$DONE" "$ROW8" "row 9 of the text[Pasted text #1 +1 line]"
+marked_frame "$TMPD/fold-middle.txt" "$DONE" "row 8 of the[Pasted text #1 +1 line]" "row 9 of the text"
+
+# (a) No prompt line in view and the placeholder last: the Enter goes, and the
+# verify reads the box the same way, so an Enter that left it there gets another.
+assert_eq "fixture fold-end.txt: no prompt line in view" "" "$(pane_input_region "$(cat "$TMPD/fold-end.txt")")"
+r=$(run_send_rc "$folded" "$HINT" "$TMPD/fold-end.txt" "$TMPD/fold-end.txt" "$FIXTURES/input-clean-submit.txt")
+assert_eq "tall box ending in a placeholder: Enter, again while it stays, then submitted (rc 0)" "2 0" "$(enters) ${r#* }"
+
+# (b) Other text after the placeholder: no Enter.
+r=$(PANE_SEND_SHOWN_TICKS=1 run_send_rc "$folded" "$HINT" "$TMPD/fold-middle.txt")
+assert_eq "tall box, other text after a placeholder: no Enter, no submit (rc 3)" "0 3" "$(enters) ${r#* }"
+
+# (c) The look before typing is as it was: such a box holds text, so a send types
+# nothing into it.
+r=$(run_send_rc "short payload Z3309" "$TMPD/fold-end.txt")
+assert_eq "tall box ending in a placeholder: nothing typed, no Enter (rc 4)" "0 4" "$r"
+
+# (d) A box with its prompt line in view, its placeholder broken over two rows:
+# the gate before the Enter and the verify after it both see it.
+{ printf '%s\n' "$DONE" "" "$RULE" "$(printf '\342\235\257\302\240')row 9 of the text that was typed[Pasted" \
+      "  text #1 +1 line]" "$RULE"
+  printf '%s\n' "$FOOTER"; } > "$TMPD/prompt-wrapped.txt"
+r=$(run_send_rc "$folded" "$HINT" "$TMPD/prompt-wrapped.txt" "$TMPD/prompt-wrapped.txt" "$FIXTURES/input-clean-submit.txt")
+assert_eq "wrapped placeholder: Enter, again while it stays, then submitted (rc 0)" "2 0" "$(enters) ${r#* }"
+
+# (e) Which boxes end in this message, asked of the predicate itself. Yes: after
+# an earlier placeholder, without a line count, wrapped, with no text in view at
+# all, with a last few characters drawn after it, and in a box that lost its top
+# with no border drawn. No: this message's text so far, and a placeholder after
+# text that is not this message's (another message in the same box, this one
+# still unread), also when a second placeholder or text of this message follows.
+box_end() {  # <yes|no> <name> <the rows in view>...
+    local want="$1" name="$2"; shift 2
+    marked_frame "$TMPD/fold.txt" "$DONE" "$@"
+    r=$(pane_box_end_shows_payload "$(cat "$TMPD/fold.txt")" "$folded" && echo yes || echo no)
+    assert_eq "tall box, $name: this message's end? $want" "$want" "$r"
+}
+other="the words of an earlier message[Pasted text #1 +1 line]"
+box_end yes "an earlier placeholder" "row 8 of the[Pasted text #1 +30 lines]" "row 9 of the text[Pasted text #12]"
+box_end yes "a wrapped placeholder" "$ROW8" "row 9 of the text[Pasted" "text #1 +1 line]"
+box_end yes "placeholders and no text" "[Pasted text #1 +30 lines]" "[Pasted text #2 +1 line]"
+box_end yes "a few last characters after it" "$ROW8" "row 9 of the text[Pasted text #1 +1 line]${folded: -5}"
+box_end no "this message's text so far" "$ROW8" "row 9 of the text"
+box_end no "another message's placeholder" "$other"
+box_end no "another message's, then a second one" "$other[Pasted text #2]"
+box_end no "another message's, then this one's" "$other" "row 9 of the text[Pasted text #2 +1 line]"
+{ printf '  %s\n' "$ROW8" "row 9 of the text[Pasted text #1 +2 lines]"; printf '%s\n%s\n' "$RULE" "$FOOTER"; } > "$TMPD/fold.txt"
+r=$(pane_box_end_shows_payload "$(cat "$TMPD/fold.txt")" "$folded" && echo yes || echo no)
+assert_eq "tall box, no border drawn: this message's end? yes" "yes" "$r"
 
 echo "=== pane_send_verified: the poll gives a slow render time to settle ==="
 
@@ -929,6 +1053,11 @@ export PANE_SEND_CHUNK_BYTES=notanumber
 r=$(run_send "$payload2500" "${BIG_SENT[@]}")
 assert_eq "a malformed cap falls back to the default (7 chunks at 400)" "7" "$(chunk_count)"
 unset PANE_SEND_CHUNK_BYTES
+
+# The cap is read in base 10: 090 is 90 bytes, so 200 bytes go as 90, 89 and 21.
+r=$(PANE_SEND_CHUNK_BYTES=090 run_send "${payload2500:0:200}" "${BIG_SENT[@]}") || true
+assert_eq "PANE_SEND_CHUNK_BYTES=090: three chunks and one Enter" "4" "$r"
+assert_eq "PANE_SEND_CHUNK_BYTES=090: the first chunk is 90 bytes" "90" "$(chunk_bytes "$CHUNK_DIR/001" 2>/dev/null)"
 
 # A malformed SETTLE must not be able to strand a bot either, and this one is
 # sharper than the cap: `sleep` rejects its argument with a non-zero status, and
@@ -1234,6 +1363,21 @@ cat "$CHUNK_DIR"/[0-9]* > "$TMPD/joined"
 r=$(grep -c "plane:msg_" "$TMPD/joined" || true)
 assert_eq "no PLANE_MSG_ID -> no trailer appended" "0" "$r"
 
+# An empty PLANE_MSG_ID is how the sender says that no recorded message exists,
+# so it must read exactly as unset: no trailer, no wire proof, nothing disclosed.
+export PLANE_MSG_ID=""
+PLANE_WIRE_SHA256=stale
+run_bot_send "dispatch with an empty plane id" $(sent_frames "dispatch with an empty plane id") 2>"$TMPD/bt-empty.log"
+cat "$CHUNK_DIR"/[0-9]* > "$TMPD/joined"
+r=$(grep -c "⟦plane:" "$TMPD/joined" || true)
+assert_eq "an empty PLANE_MSG_ID appends NO trailer" "0" "$r"
+[ -z "${PLANE_WIRE_SHA256:-}" ] && r=yes || r=no
+assert_eq "an empty PLANE_MSG_ID records NO wire proof" "yes" "$r"
+r=$(grep -c 'not a minted id' "$TMPD/bt-empty.log" || true)
+assert_eq "...and discloses nothing on stderr" "0" "$r"
+assert_eq "...and the send succeeds" "0" "$BOT_SEND_RC"
+unset PLANE_MSG_ID
+
 # A non-minted PLANE_MSG_ID must never inject a newline or a stray glyph — it is
 # refused and disclosed, the send proceeds untagged.
 export PLANE_MSG_ID="not-a-minted-id; rm -rf /"
@@ -1330,6 +1474,16 @@ assert_eq "the refusal says that nothing was sent" "1" "$r"
 # not an authored input hold. The payload disappearing into that queue submits.
 r=$(run_send_rc 'ordinary queued message' $(sent_frames 'ordinary queued message' "$FIXTURES/input-queued-hint.txt" "$FIXTURES/input-queued-hint.txt"))
 assert_eq "queued hint remains writable and is not mistaken for held input" "2 0" "$r"
+# The words of a hint change from release to release, but a hint is always faint.
+# The look under the lock asks for the attributes, so a faint line no list knows
+# is an empty box, and typed text with a faint suggestion behind it is not.
+faint_hint="$TMPD/faint-hint.txt"
+sed $'s/Try ".*"/\033[2mAsk for anything\033[0m/' "$HINT" > "$faint_hint"
+r=$(run_send_rc 'NEW PAYLOAD' $(sent_frames 'NEW PAYLOAD' '' "$faint_hint"))
+assert_eq "a faint hint no list knows: typed and submitted" "2 0" "$r"
+sed $'s/Try ".*"/fix\033[2m typecheck errors\033[0m/' "$HINT" > "$TMPD/typed-then-faint.txt"
+r=$(run_send_rc 'NEW PAYLOAD' "$TMPD/typed-then-faint.txt")
+assert_eq "typed text with a faint suggestion behind it: no keystrokes and definite refusal" "0 4" "$r"
 
 echo "=== a menu on screen refuses every new payload: nothing is typed into it ==="
 # A menu reads typed keys as choices: a digit can choose an option by its number
@@ -1355,6 +1509,112 @@ r=$(boot_send_settled STARTUP 4 "$blog"; echo "rc=$?")
 assert_eq "rc 4 at boot: a menu does not abort the boot either" "rc=0" "$r"
 r=$(grep -c 'STARTUP — NOT SENT: the input box already held text, or a menu held the screen' "$blog" || true)
 assert_eq "the boot log names both reasons a send takes no input" "2" "$r"
+
+echo "=== an idle-only send refuses a running turn, or a capture it cannot read, under the lock ==="
+# PANE_SEND_IDLE_ONLY=1 is a sender that types only into an idle pane (a report's
+# uncertain retry). It looked before it waited for the pane's send lock, so the
+# capture taken under the lock, the last look before the first keystroke, refuses a
+# turn that started meanwhile. Without the flag the same pane is typed into.
+for busy in input-queued-turn.txt hooks-running-turn.txt; do
+    r=$(export PANE_SEND_IDLE_ONLY=1; run_send_rc 'NEW PAYLOAD' "$FIXTURES/$busy")
+    assert_eq "$busy: idle-only, no keystrokes and definite refusal" "0 4" "$r"
+    r=$(grep -cF 'pane_send: recipient-busy; no payload or Enter was sent' "$SEND_ERR" || true)
+    assert_eq "$busy: the busy refusal says that nothing was sent" "1" "$r"
+    r=$(run_send_rc 'NEW PAYLOAD' $(sent_frames 'NEW PAYLOAD' '' "$FIXTURES/$busy"))
+    assert_eq "$busy: without the flag, typed and submitted as before" "2 0" "$r"
+done
+r=$(export PANE_SEND_IDLE_ONLY=1; run_send_rc 'idle payload' $(sent_frames 'idle payload'))
+assert_eq "idle-only into an idle box: typed and submitted" "2 0" "$r"
+r=$(export PANE_SEND_IDLE_ONLY=1 FAIL_LOCKED_CAPTURE=1; run_send_rc 'NEW PAYLOAD' "$HINT")
+assert_eq "idle-only, the capture under the lock unreadable: definite refusal" "0 4" "$r"
+r=$(grep -cF 'pane_send: recipient-unreadable; no payload or Enter was sent' "$SEND_ERR" || true)
+assert_eq "the unreadable refusal says that nothing was sent" "1" "$r"
+r=$(export FAIL_LOCKED_CAPTURE=1; run_send_rc 'NEW PAYLOAD' $(sent_frames 'NEW PAYLOAD'))
+assert_eq "without the flag, an unreadable capture is typed past as before" "2 0" "$r"
+
+echo "=== a pane in tmux copy mode takes no keystroke from a send (#3301) ==="
+# Copy mode gives every key to the copy-mode key table, so a payload or an Enter
+# sent into one is lost. The look is "#{pane_in_mode} #{session_attached}": a pane
+# in a mode with a client attached is refused (someone may be reading it); with no
+# client the send cancels the mode with `send-keys -X cancel`, reads again, and
+# goes on only when the pane left it.
+CM_PAYLOAD='copy mode probe payload'
+r=$(export DISPLAY_ANSWERS=$'1 1'; run_send_rc "$CM_PAYLOAD" $(sent_frames "$CM_PAYLOAD"))
+assert_eq "copy mode with a client attached: no key of any kind, definite refusal" "0 4" "$r"
+r=$(grep -cF 'pane_send: recipient-copy-mode; no payload or Enter was sent' "$SEND_ERR" || true)
+assert_eq "the copy-mode refusal says that nothing was sent" "1" "$r"
+r=$(wc -l < "$RAW_LOG" | tr -d ' ')
+assert_eq "the refusal sent no send-keys at all" "0" "$r"
+cap_reset
+r=$(export DISPLAY_ANSWERS=$'1 1'; run_send_rc "$CM_PAYLOAD" $(sent_frames "$CM_PAYLOAD") >/dev/null; count_events '"reason": ?"recipient-copy-mode"')
+assert_eq "the copy-mode refusal is recorded as a send_miss" "1" "$r"
+
+r=$(export DISPLAY_ANSWERS=$'1 0\n0'; run_send_rc "$CM_PAYLOAD" $(sent_frames "$CM_PAYLOAD"))
+assert_eq "copy mode, no client: cancelled, then the payload and the Enter go" "3 0" "$r"
+r=$(grep -c -e '-X cancel' "$SENT_LOG" || true)
+assert_eq "exactly one cancel was sent" "1" "$r"
+r=$(head -1 "$SENT_LOG")
+assert_eq "the cancel is the first key sent" "-X cancel" "$r"
+
+r=$(export DISPLAY_ANSWERS=$'0 0\n1 1'; run_send_rc "$CM_PAYLOAD" $(sent_frames "$CM_PAYLOAD"))
+assert_eq "copy mode entered after the typing, client attached: payload typed, no Enter" "1 3" "$r"
+r=$(grep -cx 'Enter' "$SENT_LOG" || true)
+assert_eq "no Enter was pressed" "0" "$r"
+r=$(grep -cF 'pane_send: recipient-copy-mode; payload typed, Enter not pressed' "$SEND_ERR" || true)
+assert_eq "the unsubmitted line names the reason" "1" "$r"
+cap_reset
+r=$(export DISPLAY_ANSWERS=$'0 0\n1 1'; run_send_rc "$CM_PAYLOAD" $(sent_frames "$CM_PAYLOAD") >/dev/null; count_events '"event": ?"send_unsubmitted".*"reason": ?"recipient-copy-mode"')
+assert_eq "the Enter kept back is recorded as send_unsubmitted with the reason" "1" "$r"
+
+r=$(export DISPLAY_ANSWERS=$'1 0\n1'; run_send_rc "$CM_PAYLOAD" $(sent_frames "$CM_PAYLOAD"))
+assert_eq "a cancel that leaves the pane in its mode: one cancel, no payload, definite refusal" "1 4" "$r"
+r=$(grep -cF 'pane_send: recipient-mode-not-left; no payload or Enter was sent' "$SEND_ERR" || true)
+assert_eq "the refusal names the mode that stayed" "1" "$r"
+r=$(grep -cF "$CM_PAYLOAD" "$SENT_LOG" || true)
+assert_eq "the payload was not typed" "0" "$r"
+
+# Stacked modes: "#{pane_in_mode}" counts the modes on a pane, so a tree chooser
+# opened over copy mode reads 2, and a cancel goes to the chooser, which takes
+# none, so the count stays 2. Any count above 0 is a mode, so no key is typed.
+r=$(export DISPLAY_ANSWERS=$'2 1'; run_send_rc "$CM_PAYLOAD" $(sent_frames "$CM_PAYLOAD"))
+assert_eq "two stacked modes, a client attached: no key of any kind, definite refusal" "0 4" "$r"
+r=$(grep -cF 'pane_send: recipient-copy-mode; no payload or Enter was sent' "$SEND_ERR" || true)
+assert_eq "the stacked-mode refusal says that nothing was sent" "1" "$r"
+r=$(export DISPLAY_ANSWERS=$'2 0\n2'; run_send_rc "$CM_PAYLOAD" $(sent_frames "$CM_PAYLOAD"))
+assert_eq "two stacked modes, no client, still 2 after the cancel: one cancel, no payload, definite refusal" "1 4" "$r"
+r=$(grep -cF 'pane_send: recipient-mode-not-left; no payload or Enter was sent' "$SEND_ERR" || true)
+assert_eq "the stacked-mode refusal names the mode that stayed" "1" "$r"
+r=$(grep -cF "$CM_PAYLOAD" "$SENT_LOG" || true)
+assert_eq "two stacked modes: the payload was not typed" "0" "$r"
+r=$(grep -cx 'Enter' "$SENT_LOG" || true)
+assert_eq "two stacked modes: no Enter was pressed" "0" "$r"
+
+# H5: the pane enters copy mode after the first Enter did not clear the box. The
+# looks read "0 0" before typing and before the first Enter, "1 1" before the retry.
+cap_reset
+r=$(export DISPLAY_ANSWERS=$'0 0\n0 0\n1 1'; run_send_rc '/claudna:session resume --auto' $(stuck_then_gone "$FIXTURES/input-stuck-literal.txt"))
+assert_eq "copy mode before a retry Enter: the first Enter only, no submit (rc 3)" "2 3" "$r"
+r=$(grep -cx 'Enter' "$SENT_LOG" || true)
+assert_eq "copy mode before a retry Enter: exactly one Enter was sent" "1" "$r"
+r=$(grep -cF 'pane_send: recipient-copy-mode; payload typed, Enter not pressed' "$SEND_ERR" || true)
+assert_eq "copy mode before a retry Enter: the line names the reason" "1" "$r"
+r=$(count_events '"event": ?"send_unsubmitted".*"reason": ?"recipient-copy-mode"')
+assert_eq "copy mode before a retry Enter: one send_unsubmitted with the reason" "1" "$r"
+r=$(count_events '"event": ?"send_retry"')
+assert_eq "copy mode before a retry Enter: no send_retry event" "0" "$r"
+
+# H6: the box never drew, then drew empty; the pane is in copy mode when the one
+# resend is due. The looks read "0 0" before typing, "1 1" before the resend.
+cap_reset
+r=$(export DISPLAY_ANSWERS=$'0 0\n1 1'; run_send_rc 'LOSTPAYLOAD860' \
+    $(rep "$PANE_READY_TICKS" "$FIXTURES/predraw-empty.txt") "$FIXTURES/idle-prompt.txt")
+assert_eq "copy mode before the resend: no resend and no Enter, not submitted (rc 3)" "1 3" "$r"
+r=$(grep -c '^LOSTPAYLOAD860$' "$SENT_LOG" || true)
+assert_eq "copy mode before the resend: the payload was typed once only" "1" "$r"
+r=$(grep -cx 'Enter' "$SENT_LOG" || true)
+assert_eq "copy mode before the resend: no Enter was pressed" "0" "$r"
+r=$(count_events '"event": ?"send_blind_recovered"')
+assert_eq "copy mode before the resend: no send_blind_recovered event" "0" "$r"
 
 echo "=== $PASS/$TOTAL passed, $FAIL failed ==="
 [ "$FAIL" -eq 0 ]

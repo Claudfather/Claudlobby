@@ -120,6 +120,26 @@ def test_global_id_then_participation_operator_scope_and_capture(estate):
     assert q.show_message(ctx, mid(3)).content == "partial"
 
 
+@pytest.mark.parametrize("read", [
+    q.show_message, q.receipt, lambda ctx, message_id: q.wait_for_reply(ctx, message_id, timeout=1),
+], ids=["show", "receipt", "wait"])
+def test_a_message_the_caller_may_not_read_is_not_called_missing(estate, read):
+    """One answer for both cases: recorded for two others, or not recorded.
+
+    It says that this caller may not read such an ID, and who may, and never
+    that the message does not exist."""
+    ctx, conn = estate
+    recorded = communication(conn)
+    stranger = replace(ctx, caller=ACTORS["bot:a/worker"])
+    for message_id in (recorded, mid(99)):
+        with pytest.raises(q.MessageNotFoundError) as refused:
+            read(stranger, message_id)
+        assert str(refused.value) == f"no message this caller may read has the ID {message_id}"
+        assert refused.value.hint == ("a bot reads the messages it sent or received, so ask one of the two; "
+                                      "an operator reads those of the fleet selected with --fleet")
+        assert refused.value.code == "not_found"
+
+
 def test_framework_sender_is_verified_from_registry_with_recipient_scope(estate):
     ctx, conn = estate
     ident = communication(conn, sender="system:task-recheck", recipient="bot:a/manager",
@@ -175,22 +195,80 @@ def test_receipt_waits_for_late_sender_proof_in_fresh_snapshot(estate, monkeypat
     assert conn.execute("SELECT count(*) FROM events").fetchone()[0] == 3
 
 
-def test_no_history_is_immediate_and_observable_missing_times_out_without_writes(estate, monkeypatch):
+def test_a_send_typed_then_submitted_later_reaches_a_final_verdict(estate):
+    """#3001: a send typed into the box but not submitted (native rc 3) records
+    `unknown` with the transport's wire proof. Once the text is submitted
+    later, the receiver's row is judged against that proof: a whole arrival
+    reads delivered, and one glued to text the box already held reads altered,
+    where both read unconfirmed and timed out before."""
+    ctx, conn = estate
+    whole = communication(conn)
+    transmission(conn, "unknown", fleet="a")  # typed, not submitted
+    assert q.receipt(ctx, whole).integrity_verdict == "unknown"  # no receipt yet
+    transmission(conn, "received")  # submitted later, arrived whole
+    final = q.receipt(ctx, whole)
+    assert (final.receipt_observation, final.integrity_verdict, final.exit_code) == ("received", "delivered", 0)
+    glued = communication(conn, 2)
+    transmission(conn, "unknown", number=2, fleet="a")
+    transmission(conn, "received", number=2, proof="def", size=40)  # longer, another hash
+    mismatch = q.receipt(ctx, glued)
+    assert (mismatch.integrity_verdict, mismatch.exit_code, mismatch.code) == ("altered", 10, "receipt_mismatch")
+    # Only a tmux fact's proof is read: a channel carrier never typed into a box.
+    channel = communication(conn, 3)
+    insert(conn, "events", kind="transmission", event="unknown", msg_id=channel, carrier="telegram-tgpost",
+           attempt_no=1, detail=json.dumps({"destination": "bot:b/worker",
+                                            "wire_sha256": "sha256:" + "abc" * 22, "wire_bytes": 12}))
+    transmission(conn, "received", number=3)
+    assert q.receipt(ctx, channel).integrity_verdict == "unconfirmed"
+
+
+def test_no_history_and_a_missing_receipt_end_with_the_wait_without_writes(estate, monkeypatch):
     ctx, conn = estate
     ident = communication(conn)
     transmission(conn, "received", fleet=None, destination="worker")  # unscoped cannot prove a fleet
     clock = Clock()
     monkeypatch.setattr(q, "time", clock)
-    none = q.receipt(ctx, ident, wait=60)
-    assert none.exit_code == 9 and clock.now == 0
+    for wait in (0, 1):  # at once without a wait, else when it is over
+        clock.now = 0
+        none = q.receipt(ctx, ident, wait=wait)
+        assert (none.receipt_observation, none.code, none.exit_code) == ("no_history", "receipt_unobservable", 9)
+        assert clock.now == wait
     assert none.destination.alias == "bot:b/worker" and str(ctx.root) in none.reason
     assert "may" in none.reason
     transmission(conn, "received", number=2)  # destination observability, not this message
-    changes = conn.total_changes
+    changes, clock.now = conn.total_changes, 0
     missing = q.receipt(ctx, ident, wait=1)
     assert (missing.receipt_observation, missing.integrity_verdict, missing.exit_code) == ("missing", "unknown", 8)
     assert clock.now == 1 and conn.total_changes == changes
     assert not list(ctx.root.rglob("*.jsonl")) and not (ctx.root / "state/requests").exists()
+
+
+def test_a_bots_first_receipt_is_waited_for(estate, monkeypatch):
+    """The first message a bot ever gets: its proof comes a moment after the send looked."""
+    ctx, conn = estate
+    ident = communication(conn)
+    transmission(conn, "pane_submitted", fleet="a")
+    clock = Clock(lambda: transmission(conn, "received"))
+    monkeypatch.setattr(q, "time", clock)
+    first = q.receipt(ctx, ident, wait=10)
+    assert (first.receipt_observation, first.integrity_verdict, first.exit_code, clock.now) == ("received", "delivered", 0, 0.25)
+
+
+def test_a_wait_reads_the_recipients_whole_history_once(estate, monkeypatch):
+    """With no receipt to stop at it reads every transmission: again at each look, a large record would end the wait early."""
+    ctx, conn = estate
+    ident = communication(conn)
+    monkeypatch.setattr(q, "time", Clock())
+    read, asked = q._snapshot, []
+
+    @contextmanager
+    def counted(*args, **kwargs):
+        with read(*args, **kwargs) as snapshot:
+            snapshot.set_trace_callback(lambda sql: asked.append("SELECT EXISTS" in sql))
+            yield snapshot
+    monkeypatch.setattr(q, "_snapshot", counted)
+    assert q.receipt(ctx, ident, wait=2).receipt_observation == "no_history"
+    assert len(asked) > 8 and sum(asked) == 1
 
 
 def received_event(number=1):
@@ -209,6 +287,82 @@ def staged_receipt(root, number=1, name="1-ev_staged.batch"):
     return staged / name
 
 
+def listed_messages(ctx):
+    page = q.list_messages(ctx, since="1d", until="2026-09-28T01:00:00Z", sender=None,
+                           recipient=None, kind=None, limit=50, cursor=None, selection={})
+    return {item["message_id"]: item for item in page["items"]}
+
+
+def test_message_list_operator_scope_and_pending_receipt(estate, monkeypatch):
+    ctx, conn = estate
+    operator = replace(ctx, caller=ACTORS["human:operator"], caller_fleet_uid=None)
+    pending = communication(conn)
+    inbound = communication(conn, 2, sender="bot:b/worker", recipient="bot:a/manager", fleet_uid=FLEETS["b"])
+    foreign = communication(conn, 3, sender="bot:c/worker", recipient="bot:b/worker", fleet_uid=FLEETS["c"])
+    other_host = communication(conn, 4, host_uid="host_" + "1" * 32)
+    addressed_to_human = communication(conn, 5, recipient="human:operator")
+    listed_by_envelope = communication(conn, 6, sender="bot:c/worker", recipient="bot:b/worker")
+    transmission(conn, "pane_submitted", fleet="a")
+
+    rows = listed_messages(operator)
+    assert set(rows) == {pending, inbound, addressed_to_human, listed_by_envelope}
+    for message_id in rows:
+        assert q.show_message(operator, message_id).message_id == message_id
+    for message_id in (foreign, other_host):
+        with pytest.raises(q.MessageNotFoundError):
+            q.show_message(operator, message_id)
+    assert (rows[pending]["receipt_observation"], rows[pending]["integrity_verdict"]) == ("no_history", "unconfirmed")
+    assert (rows[inbound]["receipt_observation"], rows[inbound]["integrity_verdict"]) == ("no_history", "unknown")
+    assert rows[addressed_to_human]["receipt_observation"] == "not_applicable"
+
+    batch = staged_receipt(ctx.root)
+    staged_bytes = batch.read_bytes()
+    with ingest_daemon(monkeypatch):
+        rows = listed_messages(operator)
+    assert rows[pending]["receipt_observation"] == "pending"
+    assert rows[pending]["integrity_verdict"] == "unconfirmed" and rows[pending]["received_at"] is None
+    assert batch.read_bytes() == staged_bytes
+
+    batch.write_text("{")
+    row = listed_messages(operator)[pending]
+    assert row["receipt_observation"] == "unavailable" and row["integrity_verdict"] == "unconfirmed"
+    assert row["received_at"] is None
+
+
+def test_message_list_asks_the_exact_time_only_near_its_window(estate, monkeypatch):
+    """The exact instant of a message is a call into Python, so a list asks it only of rows whose own
+    day lies near the window, and leaves out none that the instant would keep: an offset can put a
+    message's day one before the window or one after it."""
+    ctx, conn = estate
+    operator = replace(ctx, caller=ACTORS["human:operator"], caller_fleet_uid=None)
+    # listed_messages asks for the day from 2026-09-27T01:00:00Z on
+    kept = {"2026-09-27T01:00:00Z", "2026-09-26T02:00:00-23:00", "2026-09-28T00:59:59.5Z", "2026-09-29T00:58:00+23:59",
+            "2026-09-27 12:00:00+00:00"}
+    left_out = {"2026-09-27T00:59:59Z", "2026-09-26T01:59:59-23:00", "2026-09-28T01:00:00+00:00",
+                "2026-09-29T00:59:00+23:59"}
+    far = {"2026-08-01T00:00:00Z", "2026-09-25T23:59:59Z", "2026-09-30T00:00:00Z", "2027-01-01T00:00:00Z"}
+    if sys.version_info >= (3, 11):                                  # older ones read no other form
+        kept.add("20260927T120000Z")
+        left_out.add("20260801T000000Z")
+    sent = {communication(conn, number, occurred_at=at): at
+            for number, at in enumerate(sorted(kept | left_out | far), 1)}
+    asked, exact = set(), q._utc_key
+    monkeypatch.setattr(q, "_utc_key", lambda value: asked.add(value) or exact(value))
+
+    assert {sent[message_id] for message_id in listed_messages(operator)} == kept
+    assert asked & set(sent.values()) == kept | left_out
+
+
+@pytest.mark.parametrize("instant, by, day", [
+    ("2026-03-01T00:00:00.000000+00:00", -1, "2026-02-28"),
+    ("2026-12-31T23:59:59.999999+00:00", 1, "2027-01-01"),
+    ("0001-01-01T00:00:00.000000+00:00", -1, "0001-01-01"),
+    ("9999-12-31T23:59:59.999999+00:00", 1, "9999-12-31"),
+], ids=["month", "year", "first", "last"])
+def test_the_day_to_spare_stops_at_either_end_of_the_calendar(instant, by, day):
+    assert q._day(instant, by) == day
+
+
 @contextmanager
 def ingest_daemon(monkeypatch, *, answer=DAEMON_ANSWER):
     """Where the receipt check probes the ingest daemon, a real listener on a
@@ -223,6 +377,70 @@ def ingest_daemon(monkeypatch, *, answer=DAEMON_ANSWER):
             yield path
     finally:
         shutil.rmtree(directory, ignore_errors=True)
+
+
+def test_message_list_bounds_unanswered_receipts_per_page(estate, monkeypatch):
+    ctx, conn = estate
+    # Tied timestamps list the highest ID first.
+    pending = communication(conn, 8)
+    batch = staged_receipt(ctx.root, 8)
+    unresolved = [communication(conn, number) for number in range(2, 8)]
+    delivered = communication(conn, 1)
+    transmission(conn, "pane_submitted", fleet="a")
+    transmission(conn, "received")
+
+    with ingest_daemon(monkeypatch, answer=None):
+        start = time.monotonic()
+        rows = listed_messages(ctx)
+        elapsed = time.monotonic() - start
+
+    # Allow scheduling slack. Six separate 0.5 s timeouts took over 3 s.
+    assert 0.45 <= elapsed < 2
+    assert rows[pending]["receipt_observation"] == "pending" and batch.exists()
+    for message_id in unresolved:
+        row = rows[message_id]
+        assert (row["receipt_observation"], row["integrity_verdict"], row["received_at"]) == (
+            "unavailable", "unknown", None)
+    row = rows[delivered]
+    assert (row["receipt_observation"], row["integrity_verdict"], row["received_at"]) == (
+        "received", "delivered", "2026-09-28T00:00:00Z")
+
+
+def test_message_list_rereads_committed_proof_even_for_skipped_queue_checks(estate, monkeypatch):
+    from claudlobby.plane import daemon
+    ctx, conn = estate
+    for number in range(1, 5):
+        communication(conn, number)
+    # 4 will be seen pending. The budget will run out before 1 is checked.
+    batches = {n: staged_receipt(ctx.root, n, name=f"{n}-staged.batch") for n in (4, 1)}
+    for number in batches:
+        transmission(conn, "pane_submitted", fleet="a", number=number)
+    transmission(conn, "received", number=99)  # this destination has receipt history
+    clock = Clock()
+    timeouts = []
+
+    def probe(path, timeout):
+        timeouts.append(timeout)
+        if len(timeouts) == 1:
+            clock.sleep(0.375)
+            return "serving"
+        if len(timeouts) == 2:
+            for number, batch in batches.items():
+                transmission(conn, "received", number=number)
+                batch.unlink()
+        clock.sleep(timeout)
+        return "unanswered"
+
+    monkeypatch.setattr(q, "time", clock)
+    monkeypatch.setattr(daemon, "probe_daemon_state", probe)
+    rows = listed_messages(ctx)
+    assert timeouts == [0.5, 0.125]
+    assert rows[mid(3)]["receipt_observation"] == "missing"
+    assert rows[mid(2)]["receipt_observation"] == "unavailable"
+    for number in batches:
+        row = rows[mid(number)]
+        assert (row["receipt_observation"], row["integrity_verdict"], row["received_at"]) == (
+            "received", "delivered", "2026-09-28T00:00:00Z")
 
 
 def stage(staged, name, events, written):

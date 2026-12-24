@@ -43,6 +43,7 @@ from .composer import (
 )
 from .config import BotConfig, FleetConfig
 from .paths import Paths
+from .reference_hints import APPLY_SETTINGS
 
 # Severities mirror doctor.Check: fail blocks the gate, warn is an advisory
 # report line (drift signal, not a fresh-box breakage). info is visibility only
@@ -223,7 +224,7 @@ def _isolation_findings(
         composed = set(json.loads(target.read_text())["permissions"]["deny"])
     except (OSError, ValueError, KeyError, TypeError):
         composed = None
-    remedy = "run `claudlobby --root <data-root> host update apply FULL_COMMIT_SHA`"
+    remedy = f"run `{APPLY_SETTINGS}`"
     if composed is None:
         findings.append(Finding(
             bot.bot_id, "isolation_not_composed", WARN,
@@ -344,11 +345,13 @@ def _env_file_findings(
     """The F5 rung: a path-classified value in a ``.env`` file — the runtime-sourced
     surface generate physically cannot see — is denied unless anchored or declared.
     Fleet-owned tiers FAIL, host tiers WARN. The value is masked (R4): the finding
-    names the key and file but never prints the value, which may be a secret."""
+    names the key and file but never prints the value, which may be a secret.
+    A path under this fleet's own key files (``dotenv.set_key_file``) is known."""
     from . import dotenv
-    from .path_audit import denied_source_paths
+    from .path_audit import ExternalDecl, denied_source_paths
 
-    decls = list(bot.external_paths)
+    decls = [*bot.external_paths,
+             ExternalDecl(path=f"{paths.root / dotenv.KEY_FILES / fleet.name}/**", purpose="this fleet's key files")]
     findings: list[Finding] = []
     for path, severity in _env_tier_files(bot, fleet, paths, home=home):
         for key, value in dotenv.read(path).items():
@@ -493,6 +496,7 @@ def _externals_report(
     from .composer import _load_bot_fragments
     from .path_audit import (
         classified_source_paths,
+        classify_grant_paths,
         classify_source_value,
         match_external,
     )
@@ -509,9 +513,20 @@ def _externals_report(
             for path in classify_source_value(value):
                 classified.append((f"{env_path.name}:{key}", path))
 
+    denied_rules = set(bot.tool_permissions.deny)
+    # Use the composer's grant audit to tell which paths require a declaration.
+    grant_paths = {
+        grant: set(classify_grant_paths(grant, []))
+        for grant in bot.tool_permissions.allow
+        if grant not in denied_rules
+    }
+
     for decl in bot.external_paths:
-        users = sorted(
-            {prov for prov, path in classified if match_external(path, [decl])}
+        users = {prov for prov, path in classified if match_external(path, [decl])}
+        users.update(
+            f"tool_permissions.allow {grant}"
+            for grant, unmatched in grant_paths.items()
+            if unmatched and unmatched.difference(classify_grant_paths(grant, [decl]))
         )
         if users:
             findings.append(
@@ -520,7 +535,7 @@ def _externals_report(
                     "external_ref",
                     INFO,
                     f"external_paths[{decl.path}] — {decl.purpose}; blesses "
-                    f"{len(users)} source value(s): {', '.join(users)}",
+                    f"{len(users)} source value(s): {', '.join(sorted(users))}",
                 )
             )
         else:

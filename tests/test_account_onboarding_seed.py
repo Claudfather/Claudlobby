@@ -113,6 +113,74 @@ def test_an_onboarded_profile_is_left_byte_for_byte_and_claude_is_not_run(tmp_pa
     assert not marker.exists()
 
 
+def test_browser_onboarding_uses_the_selected_existing_legacy_file(tmp_path):
+    cfg = _profile(tmp_path)
+    current = cfg / ".claude.json"
+    before = current.read_bytes()
+    legacy = cfg / ".config.json"
+    legacy.write_bytes(before)
+    legacy.chmod(0o600)
+    claude, _ = _claude(tmp_path)
+
+    r = _seed(tmp_path, claude, config_dir=cfg)
+
+    assert r.stdout.strip() == "rc=0", r.stderr
+    assert json.loads(legacy.read_text()) == {
+        **PROFILE,
+        "hasCompletedOnboarding": True,
+        "lastOnboardingVersion": "2.1.325",
+    }
+    assert current.read_bytes() == before
+
+
+def test_browser_onboarding_initializes_current_when_both_files_are_empty_and_writable(tmp_path):
+    cfg = _profile(tmp_path)
+    current = cfg / ".claude.json"
+    current.write_bytes(b"")
+    current.chmod(0o600)
+    legacy = cfg / ".config.json"
+    legacy.touch(mode=0o600)
+    claude, _ = _claude(tmp_path)
+
+    r = _seed(tmp_path, claude, config_dir=cfg)
+
+    assert r.stdout.strip() == "rc=0", r.stderr
+    assert json.loads(current.read_bytes()) == {
+        "hasCompletedOnboarding": True,
+        "lastOnboardingVersion": "2.1.325",
+    }
+    assert legacy.read_bytes() == b""
+
+
+def test_browser_onboarding_skips_a_directory_lock(tmp_path):
+    cfg = _profile(tmp_path)
+    current = cfg / ".claude.json"
+    before = current.read_bytes()
+    (cfg / ".claude.json.lock").mkdir()
+    claude, _ = _claude(tmp_path)
+
+    r = _seed(tmp_path, claude, config_dir=cfg)
+
+    assert r.stdout.strip() == "rc=0", r.stderr
+    assert current.read_bytes() == before
+
+
+def test_browser_onboarding_leaves_ambiguous_empty_pair_alone(tmp_path):
+    cfg = _profile(tmp_path)
+    current = cfg / ".claude.json"
+    current.write_bytes(b"")
+    current.chmod(0o400)
+    legacy = cfg / ".config.json"
+    legacy.touch(mode=0o600)
+    claude, marker = _claude(tmp_path)
+
+    r = _seed(tmp_path, claude, config_dir=cfg)
+
+    assert r.stdout.strip() == "rc=0", r.stderr
+    assert current.read_bytes() == legacy.read_bytes() == b""
+    assert not marker.exists()
+
+
 def test_the_operators_default_account_is_left_alone(tmp_path):
     # No CLAUDE_CONFIG_DIR: the bots share the operator's own ~/.claude, whose
     # onboarding is the operator's. Nothing is written anywhere in HOME.
@@ -200,3 +268,21 @@ def test_start_bot_seeds_onboarding_after_folder_trust_and_before_the_session():
         i for i, line in enumerate(lines) if line.startswith("bot_session_spawn ")
     )
     assert trust < calls[0] < spawn
+
+
+def test_folder_trust_says_when_a_linked_profile_leaves_it_unseeded(tmp_path):
+    """claude_config_json refuses a linked CLAUDE_CONFIG_DIR rather than follow it.
+    Trust is then not seeded, and the start log says so instead of staying silent."""
+    real = _profile(tmp_path)
+    linked = tmp_path / "linked-profile"
+    linked.symlink_to(real, target_is_directory=True)
+    project = tmp_path / "bot-dir"
+    project.mkdir()
+    env = constructed_env(HOME=tmp_path / "home", CLAUDE_CONFIG_DIR=linked)
+    r = subprocess.run(
+        ["bash", "-c", f'. "{LIB}/lib-common.sh"; set +e; seed_workspace_trust "{project}"; echo "rc=$?"'],
+        env=env, capture_output=True, text=True, timeout=120,
+    )
+    assert r.stdout.strip().endswith("rc=0"), r
+    assert f"not seeded for {project}" in r.stderr
+    assert json.loads((real / ".claude.json").read_text()) == PROFILE

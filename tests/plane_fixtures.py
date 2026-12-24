@@ -76,15 +76,13 @@ FLEET_YAML = ("fleet:\n  manager: w2\n  name: f\n  service_prefix: com.test\n  b
 
 
 def _paths(root):
-    """An overlay root whose claudlobby/_runtime_scripts/ IS the repo's claudlobby/_runtime_scripts/ — the matcher a door
+    """An overlay root whose package is this checkout, so the matcher a door
     loads is the install's own script, never a copy. `bots:` nests under
     `fleet:` (a top-level `bots:` parses to zero bots, silently)."""
     from tests.package_fixtures import source_package
     from claudlobby.paths import Paths
     (root / "local" / F / "runtime").mkdir(parents=True, exist_ok=True)
     (root / "local" / F / "fleet.yaml").write_text(FLEET_YAML)
-    if not (root / "lib").exists():
-        (root / "lib").symlink_to(REPO / "claudlobby/_runtime_scripts")
     return Paths(root=root, fleet_dir=root / "local" / F, package=source_package())
 
 
@@ -259,3 +257,95 @@ def _write(path: Path, rows, *, extra_lines=()):
     """JSON lines to *path* — for the suites that still pin a legacy row shape."""
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("".join(json.dumps(r) + "\n" for r in rows) + "".join(extra_lines))
+
+
+# --- what a report's notice leaves on the plane (#2842): the report, the
+# receipt its manager's prompt hook records, the manager's ack, and the row its
+# check-in beat records when it sends. --------------------------------------
+
+def _report_to(root, n, at, *, to="mgr", status="completed", sender="w1"):
+    """An unlinked report as the report door lands it: the `report`
+    communication addressed to *to*, then its report_status marker."""
+    initialize_plane(root)
+    msg = f"msg_{'c' * 24}{n:0>8x}"
+    ref = f"report-back:{msg}"
+    emit_batch(root, [
+        {"event_type": "communication", "emitter": "report-back", "fleet": F,
+         "source_ref": ref, "occurred_at": at,
+         "payload": {"msg_id": msg, "sender": f"bot:{F}/{sender}", "recipient": f"bot:{F}/{to}",
+                     "recipient_raw": to, "message_class": "report", "body": "r"}},
+        {"event_type": "system", "emitter": "report-back", "fleet": F,
+         "source_ref": ref, "occurred_at": at,
+         "payload": {"event": "report_status", "subject_kind": "actor",
+                     "subject": f"bot:{F}/{sender}", "data": {"status": status, "msg_id": msg}}}])
+    return msg
+
+
+def _receipt(root, msg, dest="mgr"):
+    """The `received` row the receiving bot's prompt hook records for *msg*."""
+    emit_batch(root, [{"event_type": "transmission", "emitter": "dispatch-in-hook", "fleet": F,
+                       "payload": {"msg_id": msg, "attempt_no": 1, "carrier": "tmux",
+                                   "destination": dest, "state": "received", "received_bytes": 1,
+                                   "received_sha256": "sha256:" + "0" * 64}}])
+
+
+def _receipt_history(root, dest="mgr", *, msg="msg_" + "d" * 32):
+    """A message *msg* to *dest* that it received, so a missing receipt means
+    something. A second bot's history needs a *msg* of its own."""
+    initialize_plane(root)
+    emit_batch(root, [{"event_type": "communication", "emitter": "t", "fleet": F,
+                       "payload": {"msg_id": msg, "sender": f"bot:{F}/w1", "recipient": f"bot:{F}/{dest}",
+                                   "recipient_raw": dest, "message_class": "chat", "body": "hello"}}])
+    _receipt(root, msg, dest)
+
+
+def _checkin_triggered(root, at, bot="mgr"):
+    """A checkin_triggered row as emit_fleet_event lands it, stamped *at* when
+    the beat sent `/checkin`."""
+    import hashlib
+    initialize_plane(root)
+    emit_batch(root, [{"event_type": "system", "emitter": "manager-checkin", "fleet": F,
+                       "source_ref": "fleet-events:sha:" + hashlib.sha256(f"{at} {bot}".encode()).hexdigest(),
+                       "occurred_at": at,
+                       "payload": {"event": "checkin_triggered", "subject_kind": "actor",
+                                   "subject": f"bot:{F}/{bot}",
+                                   "data": {"source": "manager-checkin",
+                                            "data": {"bot": bot, "min_gap_s": 2700}}}}])
+
+
+def _reports_acked(root, through, bot="mgr"):
+    """`fleet reports ack` by *bot*, through the report *through*."""
+    with ro(root) as conn:
+        seq = conn.execute("SELECT ingest_seq FROM communications WHERE msg_id = ?",
+                           (through,)).fetchone()[0]
+    emit_batch(root, [{"event_type": "system", "emitter": "brief", "fleet": F,
+                       "payload": {"event": "reports_acked", "subject_kind": "actor",
+                                   "subject": f"bot:{F}/{bot}",
+                                   "data": {"acked_through_seq": seq,
+                                            "acked_through_ts": "2026-11-22T12:05:00Z", "count": 1}}}])
+
+
+def _checkin_decision(root, n, bot="mgr"):
+    """The `checkin_decision` row `checkin record` lands for *bot* (the quiet
+    gate's proof that the check-in a beat started finished). Returns its id."""
+    ck = f"ck_{n:0>32}"
+    initialize_plane(root)
+    emit_batch(root, [{"event_type": "system", "emitter": "checkin-record", "fleet": F,
+                       "source_ref": f"checkin:{ck}",
+                       "payload": {"event": "checkin_decision", "subject_kind": "actor",
+                                   "subject": f"bot:{F}/{bot}",
+                                   "data": {"schema": 1, "checkin_id": ck, "action": "nothing"}}}])
+    return ck
+
+
+def _fleet_event(root, event, bot="w1", at=None):
+    """A fleet event as emit_fleet_event lands it (`activity_stuck` is critical,
+    `checkin_skipped` a notice)."""
+    import hashlib
+    from datetime import datetime, timezone
+    at = at or datetime.now(timezone.utc).isoformat()
+    emit_batch(root, [{"event_type": "system", "emitter": "t", "fleet": F,
+                       "source_ref": "fleet-events:sha:" + hashlib.sha256(f"{at} {event} {bot}".encode()).hexdigest(),
+                       "occurred_at": at,
+                       "payload": {"event": event, "subject_kind": "actor", "subject": f"bot:{F}/{bot}",
+                                   "data": {"source": "t", "data": {"bot": bot}}}}])

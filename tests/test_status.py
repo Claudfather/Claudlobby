@@ -910,10 +910,10 @@ class TestRecordedStop:
                 "stopped_at": "2026-10-09T20:40:00Z", "stopped_epoch": 1791578400},
                 sort_keys=True) + "\n")
 
-    def _alice(self, mock_fleet, mock_paths):
+    def _alice(self, mock_fleet, mock_paths, sessions=()):
         with (
             patch("claudlobby.status.platform.system", return_value="Linux"),
-            patch("claudlobby.status._check_tmux_sessions", return_value=set()),
+            patch("claudlobby.status._check_tmux_sessions", return_value=set(sessions)),
             patch("claudlobby.status._check_systemd_service", return_value=(False, "dead")),
         ):
             results = collect_fleet_status(mock_fleet, mock_paths)
@@ -928,6 +928,68 @@ class TestRecordedStop:
             "stopped", "bot:test-fleet/bob", "2026-10-09T20:40:00Z", "parked")
         assert "stopped" in format_table([alice], "test-fleet")
 
+    def test_a_stop_that_waits_is_shown_until_the_bot_is_stopped(self, tmp_path, mock_fleet, mock_paths, monkeypatch):
+        from claudlobby import stop_request
+        self._stage(tmp_path, mock_paths, monkeypatch, record=False, unit=True)
+        (mock_paths.root / "state").mkdir(exist_ok=True)
+        for label, bot in (("com.test.alice", "alice"), ("com.another.bob", "bob")):
+            stop_request.ask(mock_paths.root, label, request_id="1", fleet="f", bot=bot,
+                             mode="after_step", by="operator", now_ns=60 * 10**9)
+        alice, row = self._alice(mock_fleet, mock_paths, sessions=["alice"])
+        assert (row["stopping_since"], row["stopping_by"], row["stopping_now"]) == (
+            "1970-01-01T00:01:00Z", "operator", False)
+        assert row["stopping_nobody_looks"] is True  # nothing has ever stamped this bot
+        (mock_paths.bot_runtime("alice") / "data/.observed").touch()
+        # The bot is looked at, and the stop itself has not been tried for ten minutes.
+        assert self._alice(mock_fleet, mock_paths, sessions=["alice"])[1]["stopping_nobody_looks"] is True
+        stop_request.looked(mock_paths.root, "com.test.alice", request_id="1", waits_for="step")
+        assert self._alice(mock_fleet, mock_paths, sessions=["alice"])[1]["stopping_nobody_looks"] is False
+        with patch("claudlobby.status._check_tmux_sessions", return_value=set()):
+            others = [bs.name for bs in collect_fleet_status(mock_fleet, mock_paths) if bs.stopping]
+        assert others == ["alice"]  # never another team's bot of the same name
+
+        stop_request.request_path(mock_paths.root, "com.test.alice").write_text("{")
+        alice, row = self._alice(mock_fleet, mock_paths, sessions=["alice"])
+        assert (row["stopping"], row["stopping_since"], row["stopping_nobody_looks"]) == ("unreadable", None, None)
+        for shown in (format_table([alice], "test-fleet"), format_bot_detail(alice)):
+            assert ("a stop is on record here but can't be read; run bot stop alice --cancel to clear it, "
+                    "or --now to stop it") in shown
+
+        self._stage(tmp_path, mock_paths, monkeypatch, record=True, unit=False)
+        monkeypatch.setenv("HOME", str(tmp_path / "empty"))
+        alice, row = self._alice(mock_fleet, mock_paths)
+        assert (alice.state, row["stopping_since"]) == ("stopped", None)
+
+    def test_a_damaged_record_is_not_called_a_stop(self, tmp_path, mock_fleet, mock_paths, monkeypatch):
+        self._stage(tmp_path, mock_paths, monkeypatch, record=True, unit=False)
+        (mock_paths.bot_runtime("alice") / "data/.stopped").write_text('{"by": "bot:test-fleet/bob"}')
+        alice, row = self._alice(mock_fleet, mock_paths)
+        assert (alice.state, row["stopped_by"], row["stopped_since"]) == ("unknown", None, None)
+
+    @pytest.mark.parametrize("installed, record, state", [
+        (False, True, "stopped"), (None, True, "unknown"), (True, True, None),
+        (False, False, None), (None, False, None)])
+    def test_a_record_counts_only_when_the_unit_is_known_to_be_gone(
+            self, tmp_path, mock_paths, monkeypatch, installed, record, state):
+        from claudlobby.status import _recorded_stop
+        self._stage(tmp_path, mock_paths, monkeypatch, record=record, unit=False)
+        found, kept = _recorded_stop(mock_paths.bot_runtime("alice"), installed)
+        assert found == state and bool(kept) is (state == "stopped")
+
+    @pytest.mark.parametrize("cannot_tell", ["no label", "refused"])
+    def test_a_unit_nobody_can_tell_about_is_not_a_missing_one(
+            self, tmp_path, mock_fleet, mock_paths, monkeypatch, cannot_tell):
+        import claudlobby.status as status
+        self._stage(tmp_path, mock_paths, monkeypatch, record=True, unit=False)
+        if cannot_tell == "no label":
+            (mock_paths.bot_runtime("alice") / "bot.conf").write_text("")
+        else:
+            def refused(*args, **kwargs):
+                raise PermissionError("a synthetic refusal")
+            monkeypatch.setattr(status, "unit_installed", refused)
+        alice, row = self._alice(mock_fleet, mock_paths)
+        assert (alice.state, row["stopped_by"], row["stopped_since"]) == ("unknown", None, None)
+
     def test_a_missing_unit_with_no_record_is_not_stopped(self, tmp_path, mock_fleet, mock_paths, monkeypatch):
         self._stage(tmp_path, mock_paths, monkeypatch, record=False, unit=False)
         alice, row = self._alice(mock_fleet, mock_paths)
@@ -937,6 +999,16 @@ class TestRecordedStop:
         self._stage(tmp_path, mock_paths, monkeypatch, record=True, unit=True)
         alice, row = self._alice(mock_fleet, mock_paths)
         assert alice.state != "stopped" and row["stopped_by"] is None
+
+    def test_a_refused_claude_sign_in_is_named_while_the_session_is_up(self, tmp_path, mock_fleet, mock_paths, monkeypatch):
+        self._stage(tmp_path, mock_paths, monkeypatch, record=False, unit=True)
+        (mock_paths.bot_runtime("alice") / "data/.signed-out").write_text("1791578400\n")
+        alice, row = self._alice(mock_fleet, mock_paths, sessions={"alice"})
+        assert (row["state"], row["signed_out_since"]) == ("signed_out", "2026-10-09T20:40:00Z")
+        assert "1 signed out of Claude" in format_table([alice], "test-fleet")
+        assert "it needs a new sign-in" in format_bot_detail(alice)
+        alice, row = self._alice(mock_fleet, mock_paths)  # its session is gone: that comes first
+        assert row["signed_out_since"] is None and row["state"] != "signed_out"
 
 
 # -- each bot's live context (#2206) -------------------------------------------
@@ -982,3 +1054,156 @@ class TestContextInStatus:
         assert "Context:    503,386 tokens" in format_bot_detail(alice)
         assert ("Context:    unknown (transcript_directory_missing_or_untrusted)"
                 in format_bot_detail(bob))
+
+    @staticmethod
+    def _row(model=None):
+        message = {"role": "assistant", "content": [],
+                   "usage": {"input_tokens": 7, "cache_creation_input_tokens": 300,
+                             "cache_read_input_tokens": 503079, "output_tokens": 9}}
+        if model is not None:
+            message["model"] = model
+        return {"type": "assistant", "isSidechain": False, "sessionId": "s1",
+                "timestamp": "2026-10-06T20:31:02Z", "message": message}
+
+    @staticmethod
+    def _collect(mock_fleet, mock_paths):
+        with (
+            patch("claudlobby.status._check_tmux_sessions", return_value=set()),
+            patch("claudlobby.status._check_systemd_service", return_value=(True, "exited")),
+        ):
+            results = collect_fleet_status(mock_fleet, mock_paths)
+        return {bs.name: bs for bs in results}, results
+
+    def test_the_model_rides_beside_the_tokens(self, mock_fleet, mock_paths):
+        """#2979: the model of the call `context` counts rides in the JSON row
+        and in the bot's detail; null beside null tokens, under their reason."""
+        self._transcript(mock_paths, "alice", [self._row("claude-opus-4-8")])
+        bots, results = self._collect(mock_fleet, mock_paths)
+        rows = {row["name"]: row for row in json.loads(format_json(results, "f"))["bots"]}
+        assert rows["alice"]["context"]["model"] == "claude-opus-4-8"
+        bob = rows["bob"]["context"]
+        assert (bob["tokens"], bob["model"], bob["reason"]) == (
+            None, None, "transcript_directory_missing_or_untrusted")
+        assert ("Context:    503,386 tokens at 2026-10-06T20:31:02+00:00 (the newest main-chain "
+                "call, model claude-opus-4-8)") in format_bot_detail(bots["alice"])
+        assert ("Context:    unknown (transcript_directory_missing_or_untrusted)"
+                in format_bot_detail(bots["bob"]))
+
+    def test_a_row_naming_no_model_reads_unknown_in_the_detail(self, mock_fleet, mock_paths):
+        self._transcript(mock_paths, "alice", [self._row()])
+        bots, _ = self._collect(mock_fleet, mock_paths)
+        alice = bots["alice"]
+        assert (alice.context["tokens"], alice.context["model"]) == (503386, None)
+        assert "(the newest main-chain call, model unknown)" in format_bot_detail(alice)
+
+    def test_a_reader_fault_costs_the_model_with_the_tokens(self, mock_fleet, mock_paths):
+        """A fault in the reader costs `context`, never the status read: the
+        model is null beside the tokens, under the fault's reason."""
+        self._transcript(mock_paths, "alice", [self._row("claude-opus-4-8")])
+        with patch("claudlobby.transcript_usage.current_context",
+                   side_effect=RuntimeError("reader fault")):
+            bots, _ = self._collect(mock_fleet, mock_paths)
+        context = bots["alice"].context
+        assert (context["tokens"], context["model"], context["reason"]) == (
+            None, None, "context_read_failed: RuntimeError")
+
+    def _land_first_call(self, mock_paths, row, boundary, session):
+        """A plane holding alice's heartbeat (so the plane answers for the
+        fleet) and one first-call event for `session`; every outcome committed."""
+        from claudlobby.compactions import first_call_event
+        from claudlobby.plane.emit_api import emit_batch
+        from claudlobby.transcript_usage import main_call
+
+        _land_heartbeats(mock_paths.root, "test-fleet", "alice", ["IDLE"])
+        event = first_call_event("test-fleet", "alice", boundary, main_call(row), session,
+                                 datetime.now(timezone.utc).isoformat())
+        out = emit_batch(mock_paths.root, [event])
+        assert all(o.status == "committed" for o in out), out
+
+    def _recent(self, mock_paths):
+        """A call row a few minutes old, and a boundary just before it."""
+        now = datetime.now(timezone.utc)
+        row = self._row("m")
+        row["timestamp"] = (now - timedelta(minutes=3)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self._transcript(mock_paths, "alice", [row])
+        boundary = {"at": (now - timedelta(minutes=4)).isoformat(), "trigger": "manual",
+                    "pre_tokens": 600000, "post_tokens": 17666, "session": "s1", "uuid": "u1"}
+        return row, boundary
+
+    def test_a_recorded_first_call_rides_the_context_of_its_session(self, mock_fleet, mock_paths):
+        row, boundary = self._recent(mock_paths)
+        self._land_first_call(mock_paths, row, boundary, "s1")
+        bots, results = self._collect(mock_fleet, mock_paths)
+        first = bots["alice"].context["compaction_first_call"]
+        assert (first["tokens"], first["pre_tokens"], first["post_tokens"]) == (
+            503386, 600000, 17666)
+        assert first["compacted_at"] == boundary["at"]
+        assert bots["bob"].context["compaction_first_call"] is None
+        # No compact_boundary row sits in alice's transcript, so the detail shows the first call.
+        assert "its first call 503,386 tokens" in format_bot_detail(bots["alice"])
+        rows = {r["name"]: r for r in json.loads(format_json(results, "f"))["bots"]}
+        assert rows["alice"]["context"]["compaction_first_call"]["tokens"] == 503386
+
+    def test_a_first_call_of_another_session_is_not_shown(self, mock_fleet, mock_paths):
+        row, boundary = self._recent(mock_paths)
+        self._land_first_call(mock_paths, row, {**boundary, "session": "s0"}, "s0")
+        bots, _ = self._collect(mock_fleet, mock_paths)
+        assert bots["alice"].context["compaction_first_call"] is None
+
+
+# -- the first call after a compaction (#2206) --------------------------------
+
+
+def _first_call_row(bot, ts, session="s1", tokens=40000):
+    return {"ts": ts, "ts_local": ts.replace("Z", "+00:00"), "bot": bot,
+            "type": "compaction_first_call", "source": "compactions",
+            "data": {"tokens": tokens, "model": "m", "compacted_at": "2026-10-06T20:33:29+00:00",
+                     "trigger": "manual", "pre_tokens": 500000, "post_tokens": 17666,
+                     "boundary": "u1", "session": session}}
+
+
+class TestFirstCallInContext:
+    def test_the_newest_row_per_bot_wins_whatever_the_bot_case(self):
+        from claudlobby.status import _newest_first_calls
+
+        rows = [_first_call_row("Alice", "2026-10-06T21:00:00Z", tokens=2),
+                _first_call_row("alice", "2026-10-06T20:00:00Z", tokens=1),
+                _first_call_row("bob", "2026-10-06T19:00:00Z", tokens=3)]
+        newest = _newest_first_calls(rows)
+        assert newest["alice"]["data"]["tokens"] == 2
+        assert newest["bob"]["data"]["tokens"] == 3
+
+    def test_a_row_is_kept_only_for_the_session_context_reads(self):
+        from claudlobby.status import _first_call_of
+
+        row = _first_call_row("alice", "2026-10-06T21:00:00Z", session="s1")
+        kept = _first_call_of(row, "s1")
+        assert kept["tokens"] == 40000 and kept["at"] == "2026-10-06T21:00:00+00:00"
+        assert kept["compacted_at"] == "2026-10-06T20:33:29+00:00"
+        assert _first_call_of(row, "s2") is None
+        assert _first_call_of(None, "s1") is None
+
+    def test_the_detail_labels_postTokens_and_shows_the_first_call(self):
+        from claudlobby.status import _context_detail
+
+        base = {"tokens": 50000, "at": "2026-10-06T22:00:00+00:00", "model": "m"}
+        after = {"at": "2026-10-06T21:30:00+00:00", "pre_tokens": 500000, "post_tokens": 17666}
+        compacted = _context_detail({**base, "compacted_after": after})
+        assert ("; compacted after it at 2026-10-06T21:30:00+00:00, 500,000 -> 17,666 "
+                "(Claude Code's postTokens)") in compacted
+        first = _first_call_of_row()
+        shown = _context_detail({**base, "compacted_after": None, "compaction_first_call": first})
+        assert ("; last compacted at 2026-10-06T20:33:29+00:00, 500,000 -> 17,666 "
+                "(Claude Code's postTokens); its first call 40,000 tokens at "
+                "2026-10-06T21:00:00+00:00") in shown
+        assert "first call" not in _context_detail(
+            {**base, "compacted_after": None, "compaction_first_call": None})
+        # While a compaction is the newest thing, the first call is not shown.
+        assert "its first call" not in _context_detail(
+            {**base, "compacted_after": after, "compaction_first_call": first})
+
+
+def _first_call_of_row():
+    from claudlobby.status import _first_call_of
+
+    return _first_call_of(_first_call_row("alice", "2026-10-06T21:00:00Z"), "s1")

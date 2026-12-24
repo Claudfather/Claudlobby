@@ -13,14 +13,21 @@ min-gap window -- recording `checkin_triggered` on a real send and
 ones (not a manager, not equipped) and the three a row would only repeat or
 could not reach (rate limited, a trigger still queued for ingest,
 unreachable). A beat held because the staged and spool queues could not be
-read in full is recorded (`queue_deep`, `queue_unreadable`, #2445). The scan
+read in full is recorded (`queue_deep`, `queue_unreadable`, #2445). Inside the
+gap, a report its manager has not acknowledged whose one notice found no
+receipt brings the beat early, once (#2842): the stub steers that read
+(`--checkin-early`) apart, and the end-to-end tests run the shipped reader
+over a real Plane. The scan
 reads a stage the socket client did not finish (a dot name, which bash's `*`
 passes over) and never the spool's own temps (#2448). It fails CLOSED: an
-unreachable plane (rc 3) skips without firing and without a row.
+unreachable plane (rc 3) skips without firing and without a row. A manager held
+by a usage limit gets no beat before the reset (`usage_limit`, #1598), except
+one each time its last beat passes the quiet gate's ceiling.
 
-Like test_briefing_trigger.py, this copies the real script next to stub
-helpers so it exercises the real control flow without a live tmux server or a
-real plane db. `lib-common.sh` is stubbed down to the 13 helpers the script
+The harness test runs the shipped timer and dispatch against a private tmux
+input box and Plane. Like test_briefing_trigger.py, the unit tests copy the
+script next to stub helpers to exercise its control flow without a tmux server or a
+real plane db. `lib-common.sh` is stubbed down to the 14 helpers the script
 calls; `bot_is_manager` / `bot_conf_get` read the REAL bot.conf files
 `_run` writes (so the BOT_ID-vs-directory-name distinction is genuine, not
 env-steered), and `dispatch.sh` / `plane-lookup.py` are stand-ins that capture
@@ -33,9 +40,10 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -111,6 +119,12 @@ bot_is_busy() {
     return "${STUB_BUSY_RC:-1}"
 }
 
+# The shipped usage-limit rule, never a copy of it: the real lib-common.sh, read
+# in a shell of its own, so nothing else of that file reaches these tests.
+bot_is_usage_limited() {
+    USAGE_LIMIT_UNTIL="$(bash -c '. "$1" && bot_is_usage_limited "$2" && printf "%s" "$USAGE_LIMIT_UNTIL"' _ "$REAL_LIB_COMMON" "$1")"
+}
+
 emit_fleet_event() {
     printf '%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n' "$1" "$2" "${3:-}" "${4:-}" "${5:-}" "${FLEET_NAME:-}" >> "$EVENTS_CAPTURE"
 }
@@ -140,11 +154,37 @@ exit "${STUB_DISPATCH_RC:-0}"
 # Stub plane-lookup.py: record the argv the trigger called it with (the
 # rate-limit read's own assertions), print a hit when the test wants the
 # min-gap window to suppress the beat, and exit with the steered code (3 =
-# unreachable, per plane-lookup.py's real contract).
+# unreachable, per plane-lookup.py's real contract). The early read inside
+# the gap (`--checkin-early`, #2842) is steered apart: its argv goes to its
+# own capture, and it prints STUB_PLANE_EARLY and exits STUB_PLANE_EARLY_RC.
 STUB_PLANE_LOOKUP = """\
 #!/usr/bin/env python3
 import os
 import sys
+import time
+from datetime import datetime
+
+if "--checkin-early" in sys.argv[1:]:
+    capture = os.environ.get("STUB_PLANE_EARLY_ARGV_CAPTURE")
+    if capture:
+        with open(capture, "w") as f:
+            f.write("\\t".join(sys.argv[1:]))
+    sys.stdout.write(os.environ.get("STUB_PLANE_EARLY", ""))
+    sys.exit(int(os.environ.get("STUB_PLANE_EARLY_RC", "0")))
+
+# The quiet gate (`--checkin-quiet`) and its once-a-window row read
+# (`--type checkin_skipped`) are steered apart too. Unsteered, the gate answers
+# as a real Plane does for a manager with no beat recorded yet: fire.
+if "--checkin-quiet" in sys.argv[1:]:
+    capture = os.environ.get("STUB_PLANE_QUIET_ARGV_CAPTURE")
+    if capture:
+        with open(capture, "w") as f:
+            f.write("\\t".join(sys.argv[1:]))
+    sys.stdout.write(os.environ.get("STUB_PLANE_QUIET", "changed\\tno_trigger\\t-\\n"))
+    sys.exit(int(os.environ.get("STUB_PLANE_QUIET_RC", "0")))
+if "checkin_skipped" in sys.argv[1:]:
+    sys.stdout.write(os.environ.get("STUB_PLANE_SKIPPED", ""))
+    sys.exit(int(os.environ.get("STUB_PLANE_SKIPPED_RC", "0")))
 
 argv_capture = os.environ.get("STUB_PLANE_ARGV_CAPTURE")
 if argv_capture:
@@ -152,6 +192,12 @@ if argv_capture:
         f.write("\\t".join(sys.argv[1:]))
 
 hits = os.environ.get("STUB_PLANE_HITS", "")
+# The newest beat, by its age: a read finds it when its window reaches back to it.
+beat_ago = os.environ.get("STUB_PLANE_LAST_BEAT_AGO_S")
+if beat_ago:
+    since = datetime.fromisoformat(sys.argv[sys.argv.index("--since") + 1].replace("Z", "+00:00"))
+    if since.timestamp() <= time.time() - int(beat_ago):
+        hits = '{"type":"checkin_triggered"}\\n'
 if hits:
     sys.stdout.write(hits)
 
@@ -173,6 +219,7 @@ def _run(
     extra_args: list[str] | None = None,
     env_extra: dict | None = None,
     roster_bad: list[str] | None = None,
+    real_lookup: bool = False,
 scratch_plane_env) -> tuple[int, str, str]:
     libdir = tmp_path / "lib"
     libdir.mkdir(exist_ok=True)
@@ -181,8 +228,15 @@ scratch_plane_env) -> tuple[int, str, str]:
     dispatch.write_text(STUB_DISPATCH)
     dispatch.chmod(0o755)
     plane_lookup = libdir / "plane-lookup.py"
-    plane_lookup.write_text(STUB_PLANE_LOOKUP)
-    plane_lookup.chmod(0o755)
+    if plane_lookup.is_symlink() or plane_lookup.exists():
+        plane_lookup.unlink()      # never write a stub through a link to the shipped reader
+    if real_lookup:
+        # The shipped reader, through a link: it loads plane-readers.py and the
+        # report codec from beside its real path, as an install does.
+        plane_lookup.symlink_to(REPO / "claudlobby/_runtime_scripts" / "plane-lookup.py")
+    else:
+        plane_lookup.write_text(STUB_PLANE_LOOKUP)
+        plane_lookup.chmod(0o755)
     (libdir / "manager-checkin.sh").write_text(TRIGGER.read_text())
 
     bots_dir = tmp_path / "bots"
@@ -197,7 +251,7 @@ scratch_plane_env) -> tuple[int, str, str]:
         bdir = bots_dir / dir_name
         bdir.mkdir(parents=True, exist_ok=True)
         mgr_value = bot_id if manager else "someone-else-entirely"
-        (bdir / "bot.conf").write_text(f"BOT_ID={bot_id}\nMANAGER_TMUX={mgr_value}\n")
+        (bdir / "bot.conf").write_text(f"BOT_ID={bot_id}\nMANAGER_TMUX={mgr_value}\n{spec.get('conf', '')}")
 
         if equip in ("equipped", "dangling"):
             skills = bdir / ".claude" / "skills"
@@ -235,10 +289,14 @@ scratch_plane_env) -> tuple[int, str, str]:
         "STUB_ROSTER_FILE": str(roster_file),
         "STUB_ROSTER_BAD_FILE": str(roster_bad_file),
         "STUB_PLANE_ARGV_CAPTURE": str(tmp_path / "plane_argv_capture"),
+        "STUB_PLANE_EARLY_ARGV_CAPTURE": str(tmp_path / "plane_early_argv_capture"),
+        "STUB_PLANE_QUIET_ARGV_CAPTURE": str(tmp_path / "plane_quiet_argv_capture"),
         "STUB_BUSY_CALLS": str(tmp_path / "busy_calls"),
+        "REAL_LIB_COMMON": str(TRIGGER.with_name("lib-common.sh")),
     }
     env.pop("CLAUDLOBBY_FLEET", None)
     env.pop("CHECKIN_MIN_GAP_S", None)
+    env.pop("CHECKIN_MAX_QUIET_S", None)
     env.pop("FLEET_NAME", None)
     env.update(scratch_plane_env(tmp_path))
     if env_extra:
@@ -439,7 +497,7 @@ def test_the_rate_limit_read_names_the_manager_the_type_and_the_window(tmp_path,
     assert _flag(argv, "--bot") == "lead"
     assert _flag(argv, "--type") == "checkin_triggered"
     since_epoch = _since_epoch(argv)
-    assert abs(since_epoch - (before - DEFAULT_MIN_GAP_S)) <= 2
+    assert abs(since_epoch - (before - (DEFAULT_MIN_GAP_S - 120))) <= 2  # from tick to tick (#2341)
 
 
 def test_the_min_gap_is_overridable_by_flag_and_by_env(tmp_path, *, scratch_plane_env):
@@ -469,6 +527,17 @@ def test_a_min_gap_that_is_not_a_number_is_a_usage_refusal_at_rc_2(tmp_path, *, 
     rc, _out, err = _run(tmp_path, bots=[], extra_args=["--min-gap-s", "later"], scratch_plane_env=scratch_plane_env)
     assert rc == 2, err
     assert _dispatched(tmp_path) == ""
+
+
+@pytest.mark.parametrize("value,fires", [("0120", False), ("090", True)])
+def test_a_leading_zero_in_the_min_gap_is_read_in_base_10(tmp_path, value, fires, *, scratch_plane_env):
+    """A last beat 100 s old is inside a 120 s gap and past a 90 s one."""
+    rc, _out, err = _run(tmp_path, bots=[{"dir": "mgr", "fleet": "f"}], extra_args=["--min-gap-s", value],
+                         env_extra={"STUB_PLANE_LAST_BEAT_AGO_S": "100"}, scratch_plane_env=scratch_plane_env)
+    assert rc == 0, err
+    assert _dispatched(tmp_path) == ("mgr\t/checkin" if fires else "")
+    if fires:  # the recorded gap is a JSON number, so it carries no leading zero either
+        assert [e["data"]["min_gap_s"] for e in _events(tmp_path)] == [90]
 
 
 def test_an_unreachable_plane_does_not_fire(tmp_path, *, scratch_plane_env):
@@ -783,6 +852,216 @@ def test_neither_nonzero_expecting_call_runs_in_a_command_substitution():
 
 
 # ---------------------------------------------------------------------------
+# #2842: inside the minimum gap the beat comes early, once, for a report its
+# manager has not acknowledged whose one notice found no receipt. HIT is a
+# trigger inside the gap (the rate-limit read's stub answer); the early read
+# (`--checkin-early`) is steered apart by STUB_PLANE_EARLY. The end-to-end
+# tests run the shipped reader over a real Plane.
+# ---------------------------------------------------------------------------
+
+HIT = '{"ts":"2026-09-18T00:00:00Z"}\n'
+LOST = "msg_" + "a" * 32
+
+
+def _early_argv(tmp_path: Path) -> list[str]:
+    f = tmp_path / "plane_early_argv_capture"
+    return f.read_text().split("\t") if f.exists() else []
+
+
+def _beat_log_tail(tmp_path: Path) -> str:
+    lines = _log(tmp_path).rstrip("\n").splitlines()
+    return lines[-1] if lines else ""
+
+
+def test_an_unreceipted_report_brings_the_beat_early_with_the_same_keys(tmp_path, *, scratch_plane_env):
+    rc, _out, err = _run(tmp_path, bots=[{"dir": "mgrdir", "fleet": "f", "bot_id": "lead"}],
+                         env_extra={"STUB_PLANE_HITS": HIT, "STUB_PLANE_EARLY": LOST + "\n"},
+                         scratch_plane_env=scratch_plane_env)
+    assert rc == 0, err
+    assert _dispatched(tmp_path) == "mgrdir\t/checkin"
+    events = _events(tmp_path)
+    assert [e["type"] for e in events] == ["checkin_triggered"]
+    assert events[0]["data"] == {"bot": "lead", "min_gap_s": DEFAULT_MIN_GAP_S}
+    argv = _early_argv(tmp_path)
+    assert "--checkin-early" in argv
+    assert (_flag(argv, "--fleet"), _flag(argv, "--bot")) == ("f", "lead")
+    assert _beat_log_tail(tmp_path).endswith(
+        f"DISPATCH f/lead -- /checkin sent early, inside the {DEFAULT_MIN_GAP_S}s gap: the notice"
+        f" of report {LOST} has no receipt (1 unacknowledged report(s) since the last check-in)")
+
+
+def test_with_every_notice_received_the_gap_holds(tmp_path, *, scratch_plane_env):
+    rc, _out, err = _run(tmp_path, bots=[{"dir": "mgr", "fleet": "f"}],
+                         env_extra={"STUB_PLANE_HITS": HIT, "STUB_PLANE_EARLY": ""},
+                         scratch_plane_env=scratch_plane_env)
+    assert rc == 0, err
+    assert _dispatched(tmp_path) == ""
+    assert _events(tmp_path) == []
+    assert "--checkin-early" in _early_argv(tmp_path)
+    assert _beat_log_tail(tmp_path).endswith(f"SKIP f/mgr -- checked in within {DEFAULT_MIN_GAP_S}s")
+
+
+def test_outside_the_gap_the_beat_fires_as_before_and_never_asks(tmp_path, *, scratch_plane_env):
+    rc, _out, err = _run(tmp_path, bots=[{"dir": "mgr", "fleet": "f"}],
+                         env_extra={"STUB_PLANE_EARLY": LOST + "\n"},
+                         scratch_plane_env=scratch_plane_env)
+    assert rc == 0, err
+    assert _dispatched(tmp_path) == "mgr\t/checkin"
+    assert _early_argv(tmp_path) == []
+    assert _beat_log_tail(tmp_path).endswith("DISPATCH f/mgr -- /checkin sent")
+
+
+@pytest.mark.parametrize("busy", [{"STUB_BUSY_RC": "0"}, {"STUB_BUSY_RC": "1", "STUB_BUSY_RC_2": "0"}],
+                         ids=["at-the-gate", "at-the-send"])
+def test_a_busy_manager_still_refuses_the_early_beat(tmp_path, busy, *, scratch_plane_env):
+    rc, _out, err = _run(tmp_path, bots=[{"dir": "mgr", "fleet": "f"}],
+                         env_extra={"STUB_PLANE_HITS": HIT, "STUB_PLANE_EARLY": LOST + "\n", **busy},
+                         scratch_plane_env=scratch_plane_env)
+    assert rc == 0, err
+    assert _dispatched(tmp_path) == ""
+    assert [(e["type"], e["data"]["reason"]) for e in _events(tmp_path)] == [("checkin_skipped", "busy")]
+
+
+def test_a_held_box_or_an_open_menu_still_refuses_the_early_beat(tmp_path, *, scratch_plane_env):
+    # dispatch.sh exits 1 when its send does not submit: the pane guard refuses
+    # a box that holds text, or an open menu, before it types anything
+    # (tests/test_pane_send_verified.sh). The early beat sends through that
+    # same door, so the refusal records the miss and no trigger.
+    rc, _out, err = _run(tmp_path, bots=[{"dir": "mgr", "fleet": "f"}],
+                         env_extra={"STUB_PLANE_HITS": HIT, "STUB_PLANE_EARLY": LOST + "\n",
+                                    "STUB_DISPATCH_RC": "1"},
+                         scratch_plane_env=scratch_plane_env)
+    assert rc == 0, err
+    assert _dispatched(tmp_path) == "mgr\t/checkin"
+    assert [(e["type"], e["data"]["reason"]) for e in _events(tmp_path)] == [
+        ("checkin_skipped", "send_failed")]
+
+
+def _pending_receipt(tmp_path: Path, queue: str, name: str, dest: str) -> None:
+    """A `received` batch for *dest* that the receipt hook left queued while
+    the daemon could not take it, in the shape plane-dispatch-in.sh builds."""
+    d = tmp_path / "state" / "plane" / queue
+    d.mkdir(parents=True, exist_ok=True)
+    (d / name).write_text(json.dumps({"events": [{
+        "event_type": "transmission", "emitter": "dispatch-in-hook", "fleet": "f",
+        "payload": {"msg_id": LOST, "attempt_no": 1, "carrier": "tmux", "destination": dest,
+                    "state": "received", "received_bytes": 1,
+                    "received_sha256": "sha256:" + "0" * 64}}]}))
+
+
+def test_a_receipt_still_queued_for_ingest_is_pending_so_the_gap_holds(tmp_path, *, scratch_plane_env):
+    _pending_receipt(tmp_path, "staged", f"1792621600000000000-ev_{'1' * 32}.m{'a' * 32}.batch", "mgr")
+    rc, _out, err = _run(tmp_path, bots=[{"dir": "mgr", "fleet": "f"}],
+                         env_extra={"STUB_PLANE_HITS": HIT, "STUB_PLANE_EARLY": LOST + "\n"},
+                         scratch_plane_env=scratch_plane_env)
+    assert rc == 0, err
+    assert _dispatched(tmp_path) == ""
+    assert _events(tmp_path) == []
+    assert _early_argv(tmp_path) == []
+    assert _beat_log_tail(tmp_path).endswith(
+        f"checked in within {DEFAULT_MIN_GAP_S}s; a receipt for this manager may be pending"
+        " Plane ingest, so the gap holds")
+
+
+def test_a_receipt_queued_for_another_bot_does_not_hold_the_early_beat(tmp_path, *, scratch_plane_env):
+    _pending_receipt(tmp_path, "spool", f"ev_{'2' * 32}.m{'a' * 32}.json", "someone-else")
+    rc, _out, err = _run(tmp_path, bots=[{"dir": "mgr", "fleet": "f"}],
+                         env_extra={"STUB_PLANE_HITS": HIT, "STUB_PLANE_EARLY": LOST + "\n"},
+                         scratch_plane_env=scratch_plane_env)
+    assert rc == 0, err
+    assert _dispatched(tmp_path) == "mgr\t/checkin"
+    assert "sent early" in _beat_log_tail(tmp_path)
+
+
+def test_an_early_read_that_cannot_answer_holds_the_gap(tmp_path, *, scratch_plane_env):
+    rc, _out, err = _run(tmp_path, bots=[{"dir": "mgr", "fleet": "f"}],
+                         env_extra={"STUB_PLANE_HITS": HIT, "STUB_PLANE_EARLY": LOST + "\n",
+                                    "STUB_PLANE_EARLY_RC": "3"},
+                         scratch_plane_env=scratch_plane_env)
+    assert rc == 0, err
+    assert _dispatched(tmp_path) == ""
+    assert _events(tmp_path) == []
+    assert _beat_log_tail(tmp_path).endswith(
+        f"checked in within {DEFAULT_MIN_GAP_S}s; the read for unseen reports could not answer"
+        " (rc 3), so the gap holds")
+
+
+def _real_plane(tmp_path: Path) -> None:
+    """A real Plane under the beat's root, written through the shipped emit door."""
+    from tests.plane_setup import initialize_plane
+    d = tmp_path / "state" / "plane"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "capture.json").write_text('{"*": "full"}')
+    initialize_plane(tmp_path)
+
+
+def _stamp(at: datetime) -> str:
+    return at.strftime("%Y-%m-%dT%H:%M:%SZ")      # emit_fleet_event's own form
+
+
+def _lost_notice_scene(tmp_path: Path) -> str:
+    """The manager received a message once, checked in ten minutes ago, and a
+    report reached the Plane five minutes ago with no receipt for its notice."""
+    from tests.plane_fixtures import _checkin_triggered, _receipt_history, _report_to
+    _real_plane(tmp_path)
+    now = datetime.now(timezone.utc)
+    _receipt_history(tmp_path)
+    _checkin_triggered(tmp_path, _stamp(now - timedelta(minutes=10)))
+    return _report_to(tmp_path, 1, (now - timedelta(minutes=5)).isoformat())
+
+
+def _tick(tmp_path: Path, scratch_plane_env, **env) -> tuple[str, list[str], str]:
+    """One beat with the shipped reader: what it sent, the rows it recorded, its last log line."""
+    for name in ("dispatch_capture", "events_capture"):
+        (tmp_path / name).unlink(missing_ok=True)
+    rc, _out, err = _run(tmp_path, bots=[{"dir": "mgr", "fleet": "f"}], real_lookup=True,
+                         env_extra=env or None, scratch_plane_env=scratch_plane_env)
+    assert rc == 0, err
+    return _dispatched(tmp_path), [e["type"] for e in _events(tmp_path)], _beat_log_tail(tmp_path)
+
+
+def test_end_to_end_a_lost_notice_brings_one_early_beat_and_the_next_tick_waits(tmp_path, *, scratch_plane_env):
+    from tests.plane_fixtures import _checkin_triggered
+    lost = _lost_notice_scene(tmp_path)
+    sent, rows, last = _tick(tmp_path, scratch_plane_env)
+    assert (sent, rows) == ("mgr\t/checkin", ["checkin_triggered"])
+    assert f"sent early, inside the {DEFAULT_MIN_GAP_S}s gap: the notice of report {lost} has no receipt" in last
+    _checkin_triggered(tmp_path, _stamp(datetime.now(timezone.utc)))     # what that beat records
+    sent, rows, last = _tick(tmp_path, scratch_plane_env)
+    assert (sent, rows) == ("", [])
+    assert last.endswith(f"SKIP f/mgr -- checked in within {DEFAULT_MIN_GAP_S}s")
+
+
+@pytest.mark.parametrize("ticks, sent", [(3, "mgr\t/checkin"), (2, "")], ids=["fires", "waits"])
+def test_end_to_end_the_third_tick_after_a_beat_ends_its_gap(tmp_path, ticks, sent, *, scratch_plane_env):
+    """#2341. The timer ticks every 900 s, and a beat's row is written after its send, here 20 s
+    after its tick. So the tick 45 minutes on finds a row 44 min 40 s old, and it fires; the one
+    before it finds a row 29 min 40 s old, and it waits."""
+    from tests.plane_fixtures import _checkin_triggered
+    _real_plane(tmp_path)
+    _checkin_triggered(tmp_path, _stamp(datetime.now(timezone.utc) - timedelta(seconds=ticks * 900 - 20)))
+    assert _tick(tmp_path, scratch_plane_env)[0] == sent
+
+
+def test_end_to_end_a_received_notice_leaves_the_gap_in_force(tmp_path, *, scratch_plane_env):
+    from tests.plane_fixtures import _receipt
+    _receipt(tmp_path, _lost_notice_scene(tmp_path))
+    sent, rows, last = _tick(tmp_path, scratch_plane_env)
+    assert (sent, rows) == ("", [])
+    assert last.endswith(f"SKIP f/mgr -- checked in within {DEFAULT_MIN_GAP_S}s")
+
+
+def test_end_to_end_a_refused_early_send_records_nothing_so_the_next_tick_tries_again(
+        tmp_path, *, scratch_plane_env):
+    _lost_notice_scene(tmp_path)
+    sent, rows, _last = _tick(tmp_path, scratch_plane_env, STUB_DISPATCH_RC="1")
+    assert (sent, rows) == ("mgr\t/checkin", ["checkin_skipped"])
+    sent, rows, last = _tick(tmp_path, scratch_plane_env)
+    assert (sent, rows) == ("mgr\t/checkin", ["checkin_triggered"])
+    assert "sent early" in last
+
+
+# ---------------------------------------------------------------------------
 # PR 2 chunk 2 — the composed fleet job (system.yaml defaults.jobs) and its
 # switch row (switches.py). These exercise the PYTHON composer, not the bash
 # trigger above: real load_fleet + compose_fleet_timers against a throwaway
@@ -827,8 +1106,6 @@ def _checkin_timers(tmp_path: Path, extra: str = "") -> Path:
 
     root = tmp_path / "r"
     root.mkdir(parents=True, exist_ok=True)
-    if not (root / "lib").exists():
-        (root / "lib").symlink_to(REPO / "claudlobby/_runtime_scripts")
     (root / "fleet.yaml").write_text(_CHECKIN_FLEET + extra)
     fleet, merged = load_fleet(root / "fleet.yaml")
     paths = Paths(root=root, fleet_dir=root, package=git_package(root))
@@ -909,4 +1186,376 @@ def test_the_arm_line_is_the_enroll_carrier():
 
     s = sw.by_key("manager-checkin")
     assert "defaults.jobs.manager-checkin.enroll: true" in s.arm
-    assert "host update apply FULL_COMMIT_SHA" in s.arm
+    assert s.arm.endswith("then claudlobby host update apply")
+
+
+# ---------------------------------------------------------------------------
+# The quiet gate: outside the gap, a beat skips the model call when nothing the
+# check-in reads changed since the last beat (`--checkin-quiet`), still fires
+# once the last beat is --max-quiet-s old, and fires whenever the read cannot
+# answer. An early beat never asks. The stub steers the read apart
+# (STUB_PLANE_QUIET); the end-to-end tests run the shipped reader over a real
+# Plane.
+# ---------------------------------------------------------------------------
+
+QUIET = "unchanged\t2026-12-11T09:00:00+00:00\tck_" + "b" * 32 + "\n"
+
+
+def _quiet_argv(tmp_path: Path) -> list[str]:
+    f = tmp_path / "plane_quiet_argv_capture"
+    return f.read_text().split("\t") if f.exists() else []
+
+
+def test_an_unchanged_fleet_skips_the_model_call_and_records_why(tmp_path, *, scratch_plane_env):
+    rc, _out, err = _run(tmp_path, bots=[{"dir": "mgrdir", "fleet": "f", "bot_id": "lead"}],
+                         env_extra={"STUB_PLANE_QUIET": QUIET}, scratch_plane_env=scratch_plane_env)
+    assert rc == 0, err
+    assert _dispatched(tmp_path) == ""
+    events = _events(tmp_path)
+    assert [(e["type"], e["bot_id"]) for e in events] == [("checkin_skipped", "lead")]
+    assert events[0]["data"] == {"bot": "lead", "reason": "unchanged",
+                                 "since": "2026-12-11T09:00:00+00:00",
+                                 "checkin_id": "ck_" + "b" * 32, "max_quiet_s": 21600}
+    argv = _quiet_argv(tmp_path)
+    assert (_flag(argv, "--fleet"), _flag(argv, "--bot"), _flag(argv, "--max-quiet-s")) == (
+        "f", "lead", "21600")
+    assert _beat_log_tail(tmp_path).endswith(
+        "SKIP f/lead -- unchanged since the beat at 2026-12-11T09:00:00+00:00 (check-in ck_"
+        + "b" * 32 + "): no new or changed tasks, assignments, reports, requests or messages;"
+        " a full check-in still runs once that beat is 21600s old")
+
+
+def test_a_second_quiet_beat_in_the_same_window_logs_but_adds_no_row(tmp_path, *, scratch_plane_env):
+    row = '{"bot":"mgr","type":"checkin_skipped","data":{"bot":"mgr","reason":"unchanged"}}\n'
+    rc, _out, err = _run(tmp_path, bots=[{"dir": "mgr", "fleet": "f"}],
+                         env_extra={"STUB_PLANE_QUIET": QUIET, "STUB_PLANE_SKIPPED": row},
+                         scratch_plane_env=scratch_plane_env)
+    assert rc == 0, err
+    assert _dispatched(tmp_path) == ""
+    assert _events(tmp_path) == []
+    assert "SKIP f/mgr -- unchanged since the beat at" in _beat_log_tail(tmp_path)
+
+
+def test_another_skip_in_the_window_does_not_stand_for_an_unchanged_one(tmp_path, *, scratch_plane_env):
+    row = '{"bot":"mgr","type":"checkin_skipped","data":{"bot":"mgr","reason":"busy"}}\n'
+    for extra in ({"STUB_PLANE_SKIPPED": row}, {"STUB_PLANE_SKIPPED_RC": "3"}):
+        (tmp_path / "events_capture").unlink(missing_ok=True)
+        rc, _out, err = _run(tmp_path, bots=[{"dir": "mgr", "fleet": "f"}],
+                             env_extra={"STUB_PLANE_QUIET": QUIET, **extra},
+                             scratch_plane_env=scratch_plane_env)
+        assert rc == 0, err
+        assert [(e["type"], e["data"]["reason"]) for e in _events(tmp_path)] == [
+            ("checkin_skipped", "unchanged")], extra
+
+
+@pytest.mark.parametrize("answer,note", [
+    ("changed\tmessages\t2\n", "changed since the last beat: messages (2)"),
+    ("changed\ttasks\t1\n", "changed since the last beat: tasks (1)"),
+    ("changed\tceiling\t21700s\n", "the last beat is 21700s old, at or past the 21600s ceiling"),
+    ("changed\tunrecorded\t-\n", "the last beat has no check-in decision recorded after it"),
+    ("changed\tno_trigger\t-\n", "no earlier beat is recorded"),
+], ids=["messages", "tasks", "ceiling", "unrecorded", "first-beat"])
+def test_a_changed_fleet_or_an_old_beat_fires_and_says_why(tmp_path, answer, note, *, scratch_plane_env):
+    rc, _out, err = _run(tmp_path, bots=[{"dir": "mgr", "fleet": "f"}],
+                         env_extra={"STUB_PLANE_QUIET": answer}, scratch_plane_env=scratch_plane_env)
+    assert rc == 0, err
+    assert _dispatched(tmp_path) == "mgr\t/checkin"
+    assert [e["type"] for e in _events(tmp_path)] == ["checkin_triggered"]
+    lines = _log(tmp_path).rstrip("\n").splitlines()
+    assert lines[-2].endswith(f"FIRE f/mgr -- {note}")
+    assert lines[-1].endswith("DISPATCH f/mgr -- /checkin sent")
+
+
+@pytest.mark.parametrize("extra,note", [
+    ({"STUB_PLANE_QUIET_RC": "3", "STUB_PLANE_QUIET": ""},
+     "the read for changes could not answer (rc 3), so the beat fires"),
+    ({"STUB_PLANE_QUIET_RC": "2", "STUB_PLANE_QUIET": QUIET},
+     "the read for changes could not answer (rc 2), so the beat fires"),
+    ({"STUB_PLANE_QUIET": ""}, "the read for changes gave no verdict, so the beat fires"),
+    ({"STUB_PLANE_QUIET": "garbage\n"}, "the read for changes gave no verdict, so the beat fires"),
+    ({"STUB_PLANE_QUIET": "unchanged\n"}, "the read for changes named no beat to rest on, so the beat fires"),
+], ids=["unreachable", "usage", "empty", "garbage", "no-anchor"])
+def test_a_quiet_read_that_cannot_answer_fires_never_skips(tmp_path, extra, note, *, scratch_plane_env):
+    rc, _out, err = _run(tmp_path, bots=[{"dir": "mgr", "fleet": "f"}], env_extra=extra,
+                         scratch_plane_env=scratch_plane_env)
+    assert rc == 0, err
+    assert _dispatched(tmp_path) == "mgr\t/checkin"
+    assert [e["type"] for e in _events(tmp_path)] == ["checkin_triggered"]
+    assert _log(tmp_path).rstrip("\n").splitlines()[-2].endswith(f"FIRE f/mgr -- {note}")
+
+
+def test_an_unseen_report_brings_the_beat_early_without_asking_the_quiet_gate(tmp_path, *, scratch_plane_env):
+    rc, _out, err = _run(tmp_path, bots=[{"dir": "mgr", "fleet": "f"}],
+                         env_extra={"STUB_PLANE_HITS": HIT, "STUB_PLANE_EARLY": LOST + "\n",
+                                    "STUB_PLANE_QUIET": QUIET},
+                         scratch_plane_env=scratch_plane_env)
+    assert rc == 0, err
+    assert _dispatched(tmp_path) == "mgr\t/checkin"
+    assert _quiet_argv(tmp_path) == []
+    assert "sent early" in _beat_log_tail(tmp_path)
+
+
+def test_a_max_quiet_of_zero_turns_the_gate_off(tmp_path, *, scratch_plane_env):
+    for how in ({"extra_args": ["--max-quiet-s", "0"]},
+                {"env_extra": {"CHECKIN_MAX_QUIET_S": "0", "STUB_PLANE_QUIET": QUIET}}):
+        for name in ("dispatch_capture", "plane_quiet_argv_capture"):
+            (tmp_path / name).unlink(missing_ok=True)
+        env = {"STUB_PLANE_QUIET": QUIET, **how.get("env_extra", {})}
+        rc, _out, err = _run(tmp_path, bots=[{"dir": "mgr", "fleet": "f"}],
+                             extra_args=how.get("extra_args"), env_extra=env,
+                             scratch_plane_env=scratch_plane_env)
+        assert rc == 0, err
+        assert _dispatched(tmp_path) == "mgr\t/checkin", how
+        assert _quiet_argv(tmp_path) == [], how
+
+
+def test_the_max_quiet_is_overridable_by_flag_and_by_env_and_refuses_a_non_number(
+        tmp_path, *, scratch_plane_env):
+    _run(tmp_path, bots=[{"dir": "mgr", "fleet": "f"}], env_extra={"CHECKIN_MAX_QUIET_S": "3600"},
+         scratch_plane_env=scratch_plane_env)
+    assert _flag(_quiet_argv(tmp_path), "--max-quiet-s") == "3600"
+    _run(tmp_path, bots=[{"dir": "mgr", "fleet": "f"}], extra_args=["--max-quiet-s", "7200"],
+         env_extra={"CHECKIN_MAX_QUIET_S": "3600"}, scratch_plane_env=scratch_plane_env)
+    assert _flag(_quiet_argv(tmp_path), "--max-quiet-s") == "7200"
+    for bad in (["--max-quiet-s", "6h"], ["--max-quiet-s"]):
+        rc, _out, err = _run(tmp_path, bots=[{"dir": "mgr", "fleet": "f"}], extra_args=bad,
+                             scratch_plane_env=scratch_plane_env)
+        assert rc == 2 and "--max-quiet-s" in err, (bad, err)
+
+
+def test_a_busy_manager_is_still_refused_after_a_changed_verdict(tmp_path, *, scratch_plane_env):
+    rc, _out, err = _run(tmp_path, bots=[{"dir": "mgr", "fleet": "f"}],
+                         env_extra={"STUB_PLANE_QUIET": "changed\tmessages\t1\n",
+                                    "STUB_BUSY_RC": "1", "STUB_BUSY_RC_2": "0"},
+                         scratch_plane_env=scratch_plane_env)
+    assert rc == 0, err
+    assert _dispatched(tmp_path) == ""
+    assert [(e["type"], e["data"]["reason"]) for e in _events(tmp_path)] == [("checkin_skipped", "busy")]
+
+
+# --- the quiet gate end to end: the shipped reader over a real Plane ---------
+
+def _quiet_tick(tmp_path: Path, scratch_plane_env, *args) -> tuple[str, list[str], list[str]]:
+    for name in ("dispatch_capture", "events_capture"):
+        (tmp_path / name).unlink(missing_ok=True)
+    rc, _out, err = _run(tmp_path, bots=[{"dir": "mgr", "fleet": "f"}], real_lookup=True,
+                         extra_args=["--min-gap-s", "0", *args], scratch_plane_env=scratch_plane_env)
+    assert rc == 0, err
+    events = _events(tmp_path)
+    return (_dispatched(tmp_path), [f'{e["type"]}:{e["data"].get("reason", "")}' for e in events],
+            _log(tmp_path).rstrip("\n").splitlines())
+
+
+@pytest.mark.harness
+def test_end_to_end_a_quiet_fleet_skips_and_a_new_report_fires(tmp_path, *, scratch_plane_env):
+    """#3070. Observe actual Enter submissions and committed rows across six ticks."""
+    from tests.conftest import constructed_env, read_fleet_events
+    from tests.plane_fixtures import _checkin_decision, _receipt_history, _report_to
+    from tests.test_plane_events_door import _serving
+    from tests.test_vault_sync import _manager_box
+
+    _real_plane(tmp_path)
+    _receipt_history(tmp_path)
+    sockets = scratch_plane_env.socket_dir()
+    with (_manager_box(tmp_path, sockets, "f", "mgr", tmp_path / "vault") as submitted,
+          _serving(tmp_path, scratch_plane_env) as socket):
+        fleet = tmp_path / "local/f"
+        (fleet / "fleet.yaml").write_text(
+            "fleet:\n  name: f\n  manager: mgr\n  bots:\n    mgr:\n      expertise: [orchestration]\n")
+        bot = fleet / "runtime/bots/mgr"
+        with (bot / "bot.conf").open("a") as conf:
+            conf.write("BOT_ID=mgr\nFLEET_NAME=f\nBOT_SERVICE=mgr\n")
+        shutil.copytree(REPO / "library/skills/checkin", bot / ".claude/skills/checkin")
+        (bot / "data").mkdir()
+        offline = tmp_path / "offline"
+        shutil.copytree(tmp_path / "local", offline / "local")  # same pane, no Plane
+
+        def tick(count, *args, root=tmp_path):
+            env = constructed_env(TMUX_TMPDIR=sockets, **scratch_plane_env(
+                root, socket=socket if root == tmp_path else None))
+            log = root / "logs/manager-checkin.log"
+            before = log.read_text() if log.exists() else ""
+            result = subprocess.run(["bash", TRIGGER, "f", *args], env=env, capture_output=True,
+                                    text=True, timeout=60)
+            assert result.returncode == 0, result.stderr
+            pane = subprocess.check_output(["tmux", "-L", "mgr", "capture-pane", "-p", "-t", "mgr"],
+                                           env=env, text=True, timeout=10)
+            assert pane.count("/checkin") == count, pane  # catch text left unsubmitted too
+            assert submitted.read_text().splitlines() == ["/checkin"] * count, result.stderr
+            return log.read_text()[len(before):].splitlines()
+
+        def events():
+            rows = map(json.loads, read_fleet_events(tmp_path).splitlines())
+            return [(e["bot"], e["type"], e["data"].get("reason"))
+                    for e in rows if e["type"].startswith("checkin_")]
+
+        # The timer stamps whole seconds. Keep the seed message before its watermark.
+        time.sleep(1)
+        fired = ("mgr", "checkin_triggered", None)
+        busy = ("mgr", "checkin_skipped", "busy")
+        quiet = ("mgr", "checkin_skipped", "unchanged")
+        assert tick(1)[-2].endswith("FIRE f/mgr -- no earlier beat is recorded")
+        assert events() == [fired]
+        assert f"checked in within {DEFAULT_MIN_GAP_S}s" in tick(1)[-1]
+        assert events() == [fired]
+
+        marker = bot / "data/.last-tool-call"
+        marker.touch()
+        tick(1, "--min-gap-s", "0")
+        assert events() == [fired, busy]
+        marker.unlink()
+        assert "plane unreachable" in tick(1, root=offline)[-1]
+
+        ck = _checkin_decision(tmp_path, 1)
+        time.sleep(1)  # Even --min-gap-s 0 holds a trigger stamped in this same second.
+        line = tick(1, "--min-gap-s", "0")[-1]
+        assert "SKIP f/mgr -- unchanged since the beat at" in line and f"(check-in {ck})" in line
+        assert events() == [fired, busy, quiet]
+        _report_to(tmp_path, 1, datetime.now(timezone.utc).isoformat())
+        log = tick(2, "--min-gap-s", "0")
+        assert log[-2].endswith("FIRE f/mgr -- changed since the last beat: messages (1)")
+        assert events() == [fired, busy, quiet, fired]
+
+
+def test_end_to_end_a_beat_with_no_decision_or_past_the_ceiling_fires(tmp_path, *, scratch_plane_env):
+    from tests.plane_fixtures import _checkin_decision, _checkin_triggered, _receipt_history
+    _real_plane(tmp_path)
+    _receipt_history(tmp_path)
+    _checkin_triggered(tmp_path, datetime.now(timezone.utc).isoformat())
+    time.sleep(1.1)
+    sent, _rows, log = _quiet_tick(tmp_path, scratch_plane_env)
+    assert sent == "mgr\t/checkin"
+    assert log[-2].endswith("FIRE f/mgr -- the last beat has no check-in decision recorded after it")
+    # A beat that fired NOW and whose check-in recorded its decision.
+    _checkin_triggered(tmp_path, datetime.now(timezone.utc).isoformat())
+    _checkin_decision(tmp_path, 2)
+    time.sleep(1.1)       # --min-gap-s 0 still holds a beat stamped in this same second
+    sent, _rows, log = _quiet_tick(tmp_path, scratch_plane_env, "--max-quiet-s", "1")
+    assert sent == "mgr\t/checkin"
+    assert "at or past the 1s ceiling" in log[-2]
+
+
+# ---------------------------------------------------------------------------
+# The usage limit (#1598): a held manager gets no /checkin before the reset,
+# except one each time its last beat passes the quiet gate's ceiling
+# ---------------------------------------------------------------------------
+
+# What keepalive adds to the printed reset before it calls a limit over: 60 s
+# (the print drops the seconds) and the default KEEPALIVE_LIMIT_RESUME_GRACE_S.
+MARGIN_S = 60 + 120
+
+
+def _limit(tmp_path: Path, reset: int | str, *, stamped_ago_s: int = 0) -> None:
+    """data/.limit as a LIMIT tick of keepalive writes it: first seen, reset
+    epoch, screen, Claude Code's own continue and the hit; then the limit's name
+    and its reset text. `stamped_ago_s` is the age of that tick."""
+    marker = tmp_path / "bots" / "mgr" / "data" / ".limit"
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    now = int(time.time())
+    marker.write_text(f"{now - 900} {reset} prompt off {now - 900}\nweekly limit\n9am\n")
+    os.utime(marker, (now - stamped_ago_s, now - stamped_ago_s))
+
+
+def _limit_beat(tmp_path: Path, scratch_plane_env, *, conf: str = "", **env) -> str:
+    """One tick, with the last beat an hour old: past the gap, within the ceiling."""
+    rc, _out, err = _run(tmp_path, bots=[{"dir": "mgr", "fleet": "f", "conf": conf}],
+                         env_extra={"STUB_PLANE_LAST_BEAT_AGO_S": "3600", **env},
+                         scratch_plane_env=scratch_plane_env)
+    assert rc == 0, err
+    return _dispatched(tmp_path)
+
+
+@pytest.mark.parametrize("env", [{}, {"STUB_PLANE_HITS": HIT, "STUB_PLANE_EARLY": LOST + "\n"}],
+                         ids=["outside-the-gap", "unseen-report-inside-the-gap"])
+def test_a_manager_held_by_a_usage_limit_gets_no_checkin(tmp_path, env, *, scratch_plane_env):
+    reset = int(time.time()) + 3600
+    _limit(tmp_path, reset)
+    assert _limit_beat(tmp_path, scratch_plane_env, **env) == ""
+    assert _held(tmp_path) == [("checkin_skipped", "usage_limit", "mgr")]
+    until = datetime.fromtimestamp(reset + MARGIN_S, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    assert f"SKIP f/mgr -- held by a usage limit until {until}" in _beat_log_tail(tmp_path)
+
+
+def test_a_second_held_beat_in_the_same_window_logs_but_adds_no_row(tmp_path, *, scratch_plane_env):
+    _limit(tmp_path, int(time.time()) + 3600)
+    row = '{"bot":"mgr","type":"checkin_skipped","data":{"bot":"mgr","reason":"usage_limit"}}\n'
+    assert _limit_beat(tmp_path, scratch_plane_env, STUB_PLANE_SKIPPED=row) == ""
+    assert _events(tmp_path) == []
+    assert "SKIP f/mgr -- held by a usage limit until" in _beat_log_tail(tmp_path)
+
+
+def test_only_a_usage_limit_row_in_the_window_stands_for_a_held_beat(tmp_path, *, scratch_plane_env):
+    _limit(tmp_path, int(time.time()) + 3600)
+    row = '{"bot":"mgr","type":"checkin_skipped","data":{"bot":"mgr","reason":"unchanged"}}\n'
+    assert _limit_beat(tmp_path, scratch_plane_env, STUB_PLANE_SKIPPED=row) == ""
+    assert _held(tmp_path) == [("checkin_skipped", "usage_limit", "mgr")]
+
+
+def test_a_held_beat_while_the_plane_cannot_be_read_writes_its_log_line_only(tmp_path, *, scratch_plane_env):
+    _limit(tmp_path, int(time.time()) + 3600)
+    for _tick in range(2):
+        assert _limit_beat(tmp_path, scratch_plane_env, STUB_PLANE_RC="3", STUB_PLANE_SKIPPED_RC="3") == ""
+    assert _events(tmp_path) == []
+    lines = [line for line in _log(tmp_path).splitlines() if "held by a usage limit until" in line]
+    assert len(lines) == 2, _log(tmp_path)
+    # Readable again, with no row of this hold in the window: the row is recorded then.
+    assert _limit_beat(tmp_path, scratch_plane_env) == ""
+    assert _held(tmp_path) == [("checkin_skipped", "usage_limit", "mgr")]
+
+
+@pytest.mark.parametrize("reset_in_s,stamped_ago_s,conf", [
+    (60 - MARGIN_S, 0, ""),
+    (3600, 200, ""),
+    (-400, 0, "KEEPALIVE_LIMIT_RESUME_GRACE_S=600\n"),
+    (60 - MARGIN_S, 0, "KEEPALIVE_LIMIT_RESUME_GRACE_S=soon\n"),
+    (-160, 0, "KEEPALIVE_LIMIT_RESUME_GRACE_S=0120\n"),  # 20 s left at 120; octal 80 ended it 20 s ago
+    (-110, 0, "KEEPALIVE_LIMIT_RESUME_GRACE_S=090\n"),  # 40 s left at 90; octal could not read it
+], ids=["inside-the-margin", "stamped-within-300s", "a-longer-grace", "a-grace-that-is-no-number",
+        "a-grace-of-0120", "a-grace-of-090"])
+def test_the_hold_lasts_as_long_as_keepalive_counts_it(
+        tmp_path, reset_in_s, stamped_ago_s, conf, *, scratch_plane_env):
+    _limit(tmp_path, int(time.time()) + reset_in_s, stamped_ago_s=stamped_ago_s)
+    assert _limit_beat(tmp_path, scratch_plane_env, conf=conf) == ""
+    assert _held(tmp_path) == [("checkin_skipped", "usage_limit", "mgr")]
+
+
+@pytest.mark.parametrize("value,sends", [("0120", False), ("090", True)])
+def test_a_leading_zero_in_the_max_quiet_is_read_in_base_10(tmp_path, value, sends, *, scratch_plane_env):
+    """A held manager whose last beat is 100 s old is past a 90 s ceiling and within a 120 s one."""
+    _limit(tmp_path, int(time.time()) + 3600)
+    rc, _out, err = _run(tmp_path, bots=[{"dir": "mgr", "fleet": "f"}],
+                         extra_args=["--min-gap-s", "0", "--max-quiet-s", value],
+                         env_extra={"STUB_PLANE_LAST_BEAT_AGO_S": "100"}, scratch_plane_env=scratch_plane_env)
+    assert rc == 0, err
+    assert _dispatched(tmp_path) == ("mgr\t/checkin" if sends else "")
+
+
+@pytest.mark.parametrize("reset_in_s,stamped_ago_s,conf", [
+    (-MARGIN_S, 0, ""),
+    (-61, 0, "KEEPALIVE_LIMIT_RESUME_GRACE_S=0\n"),
+    (None, 0, ""),
+    (3600, 600, ""),
+], ids=["reset-passed", "reset-passed-with-no-grace", "no-readable-reset", "stale-file"])
+def test_a_limit_that_holds_no_longer_lets_the_beat_send(
+        tmp_path, reset_in_s, stamped_ago_s, conf, *, scratch_plane_env):
+    reset = "-" if reset_in_s is None else int(time.time()) + reset_in_s
+    _limit(tmp_path, reset, stamped_ago_s=stamped_ago_s)
+    assert _limit_beat(tmp_path, scratch_plane_env, conf=conf) == "mgr\t/checkin"
+    assert [e["type"] for e in _events(tmp_path)] == ["checkin_triggered"]
+
+
+def test_end_to_end_a_held_manager_gets_one_beat_once_the_last_is_past_the_ceiling(
+        tmp_path, *, scratch_plane_env):
+    from tests.plane_fixtures import _checkin_decision, _checkin_triggered, _receipt_history
+    _real_plane(tmp_path)
+    _receipt_history(tmp_path)
+    _limit(tmp_path, int(time.time()) + 3600)
+    _checkin_triggered(tmp_path, (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat())
+    _checkin_decision(tmp_path, 1)
+    held = ("", ["checkin_skipped:usage_limit"])
+    assert _quiet_tick(tmp_path, scratch_plane_env)[:2] == held
+    sent, rows, log = _quiet_tick(tmp_path, scratch_plane_env, "--max-quiet-s", "1800")
+    assert (sent, rows) == ("mgr\t/checkin", ["checkin_triggered:"])
+    assert "at or past the 1800s ceiling" in log[-2]
+    # 0 turns the quiet gate off, so there is no ceiling: the hold runs to the reset.
+    assert _quiet_tick(tmp_path, scratch_plane_env, "--max-quiet-s", "0")[:2] == held

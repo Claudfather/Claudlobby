@@ -4,7 +4,7 @@
 # Use when:
 #   - Worker is dispatched via tmux (no inbound Telegram to "reply" to)
 #   - Plugin reply tool is flaking
-#   - An env-less / host-timer job needs to deliver (creds-check, fleet-pulse escalation)
+#   - An env-less / host-timer job needs to deliver (a fleet alert, fleet-pulse escalation)
 #
 # Reads TELEGRAM_BOT_TOKEN from the bot's per-bot channel state dir.
 # Posts to TELEGRAM_GROUP_CHAT_ID (env) or the default in bot.conf.
@@ -14,6 +14,7 @@ set -euo pipefail
 
 LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PLANE_EMIT_CLASS=background   # nothing reads its plane record's result: its socket deadline (#1693, claudlobby/_runtime_scripts/plane-emit.sh)
+LIB_COMMON_NO_SCRATCH=1   # it has to post from a full disk too, so it uses no temporary file
 # shellcheck source=lib-common.sh
 . "$LIB_DIR/lib-common.sh"
 install_error_trap ""
@@ -44,16 +45,14 @@ fi
 # quoted token built a bot"<token>" URL and every timer send was a 404 while the
 # bots themselves worked (#1771). The telegram plugin's own .env loader keeps a
 # value verbatim, so a quoted channel file is still one it could not read.
-# creds-check certifies the same token through the same reader.
+# The key check (key_checks.py) certifies the same token from the same file,
+# through the Python .env reader, which strips one outer quote pair the same way.
 # shellcheck disable=SC2031  # channel_state_token scopes its read to a subshell by design
 TOKEN="${TELEGRAM_BOT_TOKEN:-$(channel_state_token "$STATE_DIR")}"
 if [ -z "$TOKEN" ]; then
   echo "tg-post: no TELEGRAM_BOT_TOKEN in $STATE_DIR/.env" >&2
   exit 1
 fi
-
-URL_CFG=$(safe_mktemp)
-printf 'url = "https://api.telegram.org/bot%s/sendMessage"\n' "$TOKEN" > "$URL_CFG"
 
 # Plain text — no parse_mode. Telegram parses Markdown/MarkdownV2 entities only
 # when asked; forcing a mode makes the API reject any message with unbalanced
@@ -64,7 +63,7 @@ printf 'url = "https://api.telegram.org/bot%s/sendMessage"\n' "$TOKEN" > "$URL_C
 # token or a bad chat returns HTTP 200 with {"ok":false,...}, so `curl -s`
 # succeeds and the delivery failure lives ONLY in the body — an HTTP 200 does
 # NOT imply delivery. Piping to jq (its exit becoming the script exit) surfaces
-# exit 0 on a REJECTED send, so env-less callers (creds-check, host timers) log
+# exit 0 on a REJECTED send, so env-less callers (fleet alerts, host timers) log
 # a false success on an alert that never went out. Parse `.ok` and exit NON-ZERO
 # on failure so the caller can escalate a genuinely undelivered alert instead of
 # trusting a silent drop.
@@ -97,9 +96,11 @@ if [ "$PLANE_ARMED" = "1" ]; then
     | plane_emit_events tg-post || true
 fi
 
-# Finish below the alert adapter's eight-second channel deadline so the EXIT
-# cleanup can remove the token-bearing config even when Telegram stalls.
-RESP="$(curl -s --max-time 6 -X POST --config "$URL_CFG" \
+# Finish below the alert adapter's eight-second channel deadline, even when
+# Telegram stalls. The address holds the token, so curl reads it from a pipe: it
+# is on no command line and in no file.
+RESP="$(curl -s --max-time 6 -X POST \
+  --config <(printf 'url = "https://api.telegram.org/bot%s/sendMessage"\n' "$TOKEN") \
   -d "chat_id=${CHAT_ID}" \
   --data-urlencode "text=${MSG}" \
   -d "disable_web_page_preview=true")" || RESP=""

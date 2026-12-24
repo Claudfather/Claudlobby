@@ -11,19 +11,20 @@ import pytest
 
 from claudlobby.plane.ids import ensure_host_uid
 from claudlobby.plane.owner_access import AccessDenied, OwnerAccess, PrincipalRef
+from tests.connected_session import OWNER, connect
 from tests.conftest import constructed_env
 
 # The activation fixture temporarily replaces sys.executable with a native stub.
 _PYTHON = sys.executable
 
 
-def _command(root, action, dialogue, *, args=(), bootstrap=None, on_prompt=None):
+def _command(root, action, dialogue, *, args=(), bootstrap=None, on_prompt=None, door=("host", "owner")):
     import pty
 
-    tail = ["--root", str(root), "host", "owner", action, *args]
+    tail = ["--root", str(root), *door, action, *args]
     argv = [_PYTHON, "-c", bootstrap, *tail] if bootstrap else [_PYTHON, "-m", "claudlobby", *tail]
     env = constructed_env()
-    if bootstrap == _RUNTIME_FIXTURE:
+    if bootstrap and "CLAUDLOBBY_INSTALLATION" in bootstrap:
         # Carry only the explicit private installation, never ambient bot/auth state.
         env['CLAUDLOBBY_INSTALLATION'] = os.environ['CLAUDLOBBY_INSTALLATION']
     pid, fd = pty.fork()
@@ -49,7 +50,7 @@ def _command(root, action, dialogue, *, args=(), bootstrap=None, on_prompt=None)
                     prompt, answer = pending.pop(0)
                     if on_prompt is not None:
                         on_prompt(prompt)
-                    os.write(fd, (answer + "\n").encode())
+                    os.write(fd, (answer + "\n").encode(errors="surrogateescape"))
             done, status_value = os.waitpid(pid, os.WNOHANG)
             if done:
                 status = status_value
@@ -77,7 +78,7 @@ def test_initialize_pair_revoke_through_actual_cli_terminal(active):
     code, output = _command(root, "initialize", [("Type INITIALIZE", "INITIALIZE")], bootstrap=_RUNTIME_FIXTURE)
     assert code == 0, output
     assert store.current_grant() is None
-    principal = PrincipalRef("test-verifier", "human-001")
+    principal = OWNER
     challenge = store.begin_pairing(principal)
     code, output = _command(root, "confirm", [
         ("Paste the browser pairing code (hidden):", challenge.token),
@@ -86,12 +87,13 @@ def test_initialize_pair_revoke_through_actual_cli_terminal(active):
     assert code == 0, output
     assert principal.subject in output and challenge.token not in output
     assert store.current_grant().principal == principal
-    session = store.open_session(principal)
+    owner = store.current_grant()
+    _, reader, authorization = connect(store, owner)
     code, output = _command(root, "revoke", [("Type REVOKE", "REVOKE")], bootstrap=_RUNTIME_FIXTURE)
     assert code == 0, output
     assert not store.current_grant().active
     with pytest.raises(AccessDenied):
-        store.authorize_read(session.token, principal, host_uid=session.grant.host_uid)
+        authorization.authorize_read(reader.token, principal, host_uid=owner.host_uid)
 
 
 @pytest.mark.skipif(os.name != "posix", reason="owner local console requires a POSIX terminal")
@@ -243,7 +245,8 @@ def test_nudge_registration_and_independent_grant_through_actual_terminal(active
 
 
 @pytest.mark.skipif(os.name != "posix", reason="requires a controlling terminal")
-@pytest.mark.parametrize("capability,kind", [("feedback", "feedback"), ("permissions", "permission")])
+@pytest.mark.parametrize("capability,kind", [("feedback", "feedback"), ("permissions", "permission"),
+                                             ("mission", "mission")])
 def test_action_registration_and_independent_grant_through_actual_terminal(active, capability, kind):
     from claudlobby.activation_identity import read_current_identity_bindings
     root, host = active
@@ -256,10 +259,13 @@ def test_action_registration_and_independent_grant_through_actual_terminal(activ
         args=("--target-fleet", "example", "--actor", "human:terminal-feedback", "--register-actor"),
         bootstrap=_RUNTIME_FIXTURE)
     assert code == 0, output
-    assert ("task-linked comments" if capability == "feedback" else "approve, decline and revoke") in output
+    assert {"feedback": "task-linked comments", "permissions": "approve, decline and revoke",
+            "mission": "team mission and any member mission"}[capability] in output
     fleet = read_current_identity_bindings(root, "example", package=host.package)["fleet_uid"]
     grant = getattr(store, "current_" + kind + "_grant")(expected_owner=owner, fleet_uid=fleet)
     assert grant.actor_alias == "human:terminal-feedback"
+    if kind == "mission":
+        assert grant.all_missions
     with pytest.raises(AccessDenied, match="messages_not_allowed"):
         store.current_message_grant(expected_owner=owner, fleet_uid=fleet)
     assert not (root / "state/selected-release.json").exists()
@@ -271,7 +277,7 @@ def test_action_registration_and_independent_grant_through_actual_terminal(activ
 
 
 @pytest.mark.skipif(os.name != "posix", reason="owner local console requires POSIX")
-def test_guided_setup_initial_consent_cancellation_over_real_terminal(tmp_path):
+def test_guided_setup_refuses_a_first_pairing_over_real_terminal(tmp_path):
     root = tmp_path / "data"; root.mkdir()
     directory = tmp_path / "units"; directory.mkdir()
     bootstrap = """import sys
@@ -292,6 +298,21 @@ raise SystemExit(main(sys.argv[1:]))
         "--workspace-issuer", "https://accounts.example.test", "--workspace-origin", "https://plane.example.test",
         "--target-fleet", "shop", "--repository", "example-org/shop", "--install-directory", str(directory),
         "--socket", str(root/"state/owner/owner.sock"))
-    rc, output = _command(root, "setup", [("Native Tailscale control socket", ""), ("Type INITIALIZE", "NO")], args=args, bootstrap=bootstrap)
-    assert rc == 4 and "owner change cancelled" in output
-    assert not (root / "state").exists()
+    rc, output = _command(root, "setup", [], args=args, bootstrap=bootstrap)
+    assert rc == 4 and "pairing now starts from the website's setup" in output
+    # Refused before the first question, and before anything was written or served.
+    assert "Native Tailscale control socket" not in output and "INITIALIZE" not in output
+    assert not (root / "state").exists() and not list(directory.iterdir())
+
+
+@pytest.mark.skipif(os.name != "posix", reason="owner local console requires a POSIX terminal")
+@pytest.mark.parametrize("action", ["connect", "disconnect"])
+def test_connect_and_disconnect_look_first_and_say_that_nothing_was_changed(active, action):
+    """This computer has no owner service and no connection, so both end before their first question."""
+    root, _ = active
+    code, output = _command(root, action, [], bootstrap=_RUNTIME_FIXTURE)
+    if action == "disconnect" and sys.platform == "linux":
+        assert code == 0 and "This computer isn't connected to a website." in output, output
+    else:
+        assert code == 4 and "Nothing was changed." in output, output
+    assert not OwnerAccess(root).path.exists()

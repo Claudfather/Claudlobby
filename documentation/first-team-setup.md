@@ -17,12 +17,14 @@ Use the exact approved repository and a bounded goal, replacing the example valu
 
 Review the original request ID, target revision, configuration fingerprint, team, repository, goal and native consumers. Preparation starts no agents and grants no owner/browser access. Stop before continuing until credentials, repository access and the exact native scope are approved. Starting agents can consume provider usage.
 
+GitHub MCP uses the shipped `github` fragment and its credential contract: put `GITHUB_PAT` in the team's private `.env` file, `$DATA/local/<fleet>/.env`, here `$DATA/local/example/.env` (create the folder if needed, and `chmod 600` the file, so it is for your user only), before the team starts, never in Git or a command argument. [GitHub](integrations.md#github) gives the token's steps and scopes.
+
 ```bash
 "$CLI" --root "$DATA" host update status --json
 "$CLI" --root "$DATA" host update continue --json
 ```
 
-If a response is lost, inspect and continue the original operation. Do not rerun fleet setup, invent replacement identifiers, or resend an unknown action. Separately observe `host doctor`, `host status` and a bounded reviewed task; a committed configuration or launch receipt is not proof of useful work or restart durability.
+If a response is lost, inspect and continue the original operation. Do not rerun fleet setup, invent replacement identifiers, or resend an unknown action. Separately observe `host doctor`, `fleet status` and a bounded reviewed task; a committed configuration or launch receipt is not proof of useful work or restart durability.
 
 ## Starting a computer with no team
 
@@ -31,6 +33,53 @@ A paired computer whose workspace is linked can also be started with no team. Th
 ## The computer run
 
 The hidden typed run `host owner setup --stdio-computer` (prelude mode `computer`) is the way a client adds a computer and starts it with no team. It asks the folders card, the access list and pairing, one storage card (`initialize_link_storage`) and the workspace link, each only when an earlier run has not, then the start card, dispatches the start, answers `computer_starting` and exits; its exit is what lets the updater proceed. After a declined card the next run asks the cards that remain. After the hand-off a run asks nothing: `computer_ready` once the computer is started and, on Linux, its lasting service answers; `computer_starting` while the start is under way; `start_failed` with core's line when it stopped. It never continues a start: a stopped start is continued by its request id with `host update continue`. A computer where today's guide retains a first-team approval or a Launch, or one in any other state, answers `use_full_guide`; a computer part-way through today's cards with nothing retained is taken over by this run. Today's guide is unchanged. A computer updated after its start is admitted at the later revision only when the run names the finished update record that moved it there; the preparation receipt keeps its first revision and is never rewritten. Only with its link intent (`link_claude: true`) does the run ask anything on a started Linux computer: Claude's install when it is missing, then one card allowing Claude sign-ins for a short time, and it answers `link_ready`. Its refusals are decided before the first card, except the sign-in scope's, which can only be read once Claude is installed, and the approval writer's own checks after the yes; an ending that leaves Claude newly installed and nothing approved is prefixed `installed_` ([the website boundary](architecture/website-boundary.md#the-computer-runs-link-intent)).
+
+## A first team on a started computer
+
+The computer run's folders card makes `~/claudfather-projects` and no `first-team` folder; today's typed guide keeps its own `local-project` team and folder (`guide_team_source()`).
+
+A computer started with no team gets its first team from a team start, once Claude is linked there. It has two steps, `plan_team` and `start_team` (`claudlobby/plane/team_start.py`), which the computer run's team intent asks for (below). Both pass the computer's operator gate first. They refuse, in this order: a computer not started (`not_started`), Claude not linked (`not_linked`), a team already added (`team_exists`), an update in the way (`busy`), a computer today's guide set up (`use_full_guide`), and an owner or workspace link no longer active (`setup_denied`). The plan then refuses a goal the team file cannot carry as one paragraph (`goal_format`: white space at either end, or a control character, line breaks included; and, for a goal from the team run, a line or paragraph separator, a format, private-use or unassigned character, with the zero-width joiner allowed so emoji sequences stay whole).
+
+- **The plan.** `plan_team` composes the team `first_team_source()` names (the `project-team` template) for the person's goal, or with no goal, over a new git project. The goal becomes the team's mission, in the person's own words; the working rules are in the library, never in a mission. With no goal the team file has no mission, and the lead's startup prompt adds one instruction: greet the person once and ask what the team should work on, with `claudlobby --json message open` (below), a rule only that lead is allowed. Core picks its name: the first free of `first-project`, `first-project-2` and so on. A name is free when `~/claudfather-projects/<name>.git` does not exist or is exactly a fresh starter project, one an earlier start that stopped left. No name is asked for. It keeps, in one plan row: the exact team-file bytes and every input they were made from (the goal, the project's name and repository, the installed revision, the committed configuration, the host settings file). The row lasts `PLAN_SECONDS`. It composes the card from those same bytes, so the card shows the goal word for word, the bots, what they can do and ask first, and the project's repository, written `~/claudfather-projects/<name>.git`. A plan writes nothing under `local/` and records no update. A plan never started leaves only its row, which the next plan replaces; the team run clears its own plan when its card gets no yes.
+- **The start.** After the card's yes, `start_team` checks that the kept plan is unexpired and its inputs unchanged, and that the computer still has the owner and the workspace link the card was shown under (`preview_lapsed` otherwise, and pressing Start team again shows a fresh card; `setup_denied` when no owner or link is active any more). It checks the owner and the link once more in the write that stores the start's row, and right before dispatch. It then runs the updater's addition ([fleet update lifecycle](fleet-update-lifecycle.md)):
+  1. the update record first;
+  2. the start's own row, keyed on that record's request id;
+  3. the team file;
+  4. a render checked against the plan;
+  5. the project's repository (made, or reused while it is still fresh, with each git command held to a short timeout);
+  6. dispatch.
+
+  A project name taken since the plan, or a start given another name than the plan's, refuses `preview_lapsed`. A computer whose git or folder fails refuses `project_unavailable`: nothing started, and pressing Start team again tries again. The start answers at once and never waits for the updater. A start that stops before dispatch is cleared by the next entry, and its row reads cleared.
+- **The finish.** Once the addition is healthy DONE, the computer's own finish turns on messages for that one team under the card's name (numbered if taken) and sends the card's goal to its lead once; a start with no goal sends nothing, and its goal reads `none`. It applies only what the card showed. It runs once under its lock, and re-checks the owner and the workspace binding the card was approved under.
+- **The lead's opening.** `claudlobby --json message open --text TEXT [--wait SECONDS]` is a team lead's one opening message to the person its team's start let in. It takes text only, one paragraph of at most 500 code points under the goal's character rules (`opening_format` otherwise); there is no `--file`, and the lead's tool rule allows only the `--text` form. Only the generated manager of its own team runs it, with its own `BOT_DIR` and `FLEET_ROOT` present (a provenance check, not authentication), and only when the team's newest start here carried no goal and its finish let a person message the team (`not_a_goalless_start` otherwise, at once). Core reads the recipient from that start's finish and the current message grant: the bot never names it, and `message send` to a person stays refused. It is recorded in the team's chat as the lead's own message and carried to no pane. A team has one opening ever: its request id is derived from the team alone (the only request id a carrier-less send may have), and the opening is recorded beside the team's start in the owner's records, so any second opening is `already_opened`, with or without its receipt (a restart, a recompose or an update never greets again). A host or route that differs is `opening_refused`. `--wait`, at most 540, waits for the finish; past it the answer is `unavailable` with reason `owner_not_ready`. The card of a start with no goal says so: "Your lead sends you one first message, asking what to work on."
+- **After it.** The computer reads `team_added` from the addition's dispatch on, whether in flight, failed or done. An addition never handed to the updater leaves it `started`. The computer run treats `team_added` as `started`: with no intent it answers `computer_ready`, and its link intent still runs (a linked computer answers `already_linked`). Today's guide refuses Preview and Launch on a started or `team_added` computer with `use_team_run`, its stable answer there: a team is started from the workspace.
+
+### The computer run's team intent
+
+The computer run asks for a team start only with its team intent, `start_team`. On the prelude's first line, which is at most 1,024 bytes, the key is only ever `true`. On the start it is an object: `{"goal": "<text>"}` starts a team, and `{}` either starts a team with no goal or finishes a start whose finish never ran, as the computer's state decides. The goal is 1 to 2000 code points, well formed and with no NUL; anything else, a start carrying both intents, or the key on any run but the computer run, is `invalid_request`. A goal escapes to at most 24,000 bytes on the wire, so the computer run's start may be up to 32,768 bytes; every other input frame, the cards' answers included, stays at 16,384. The prelude's `start_team: true` is advisory: the run acts on the start's intent alone, so a rule that a connection may not start teams is the relay's to apply.
+
+Before any card the run refuses, in this order: the run's own admission (`revision_differs`, `installation_changed`, `use_full_guide`), then `not_here` (not Linux, or over SSH: Linux first), `not_started`, and `team_start_failed` when the parts read's `team.start` is `failed`: an addition that stopped or failed, which the website cannot repair yet and shows as needing help.
+
+- **With a goal.** A start still launching refuses `busy`, and a team already added or running `team_exists`, before any plan is made. The plan's refusals follow in the order above, then `project_exists` (no free project name: the projects folder is not a plain folder, or the first 20 names are taken). Then one card, `start_team`: the plan's whole card (`goal` word for word, `fleet`, `project`, and `team` with `owner`, `can`, `asks_first` and `members`) with its `plan_id` and `expires_at`. The card never outlives its plan. Its answer is the marked decision: it carries `actor_alias`, the name the team will see, which follows the sender-name rule (`sender_name_refused`). A no is `declined`, no answer `expired`; these, and any other ending before the start, clear the plan. After a yes, `start_team`'s own refusals (`preview_lapsed`, `project_unavailable`, and the admission again) leave nothing started. A start answers `team_starting` with the addition's `request_id` at once; the parts read then shows the start.
+- **With no goal.** On `goal_unsent` (a goal not yet sent) or `unfinished` (a start with no goal whose finish never ran) it finishes that start, below. Otherwise it is a start with no goal: the same refusals and the same `start_team` card as with a goal, its `goal` null. Its finish sends nothing, and the start reads `running` with goal `none`, never `goal_unsent`.
+- **The finish of a running team.** A later update, or a mission change, does not stop it: the goal can still be sent, once. It refuses `goal_unsendable`, before the card or after its yes, while the computer's current update is unfinished or unhealthy, when an update changed the computer while the card was open or just before the send, when the team is no longer there from the same team file, or when the owner or the workspace link is not the one the start was approved under. The goal is not saved as over then, so the same run may work later. Only after a changed owner or link, or a team moved to another team file, it never will, and a project change no longer waits for it: allow messages in the computer's terminal with `claudlobby host owner allow-messages`, and write the goal as a message. One card, `finish_team`, shows the start's `request_id`, `fleet`, `goal` (null for a start with no goal) and `alias` as its row recorded them. Its marked answer must carry that same name (`invalid_request` otherwise). After a yes the finish runs as the page's, from the start's own row: the client sends no completion binding. It answers `team_running` with the `request_id` once the finish settled, or `busy` when another finish holds its lock; the parts read shows whether the goal was sent.
+
+## An interrupted preparation
+
+A `prepare` that is killed partway (a lost connection, a carrier timeout) leaves its own folder in `staging`. Before any child runs, `prepare` writes a record into that folder. The record names the account, the installation, the data root, the folder's device and inode, and the request's revision. Every child `prepare` runs while that folder exists keeps its temporary files inside it.
+
+The next `prepare` removes the folder, and the record last, only after these checks:
+- the folder is the only entry in `staging` and has a `mkdtemp` name;
+- it is a real directory of the account, mode 0700, on `staging`'s device;
+- its record has exactly the bytes `prepare` writes for it. Before any receipt exists, any full commit is accepted as the revision. Once a receipt exists, it must be that receipt's revision. A folder whose record is empty or gone must hold nothing else.
+
+It removes the folder only after the receipt and contents checks pass and a second look at `staging` finds it unchanged, then resumes the preparation from its receipt as before. A refusal after that point (a prerequisite, the source, or an incomplete preparation) leaves the folder removed, which is harmless because it was proven to be the preparation's own. An installation already published is kept as it was.
+
+A child that outlives the killed `prepare` holds the preparation lock it was passed, so the next `prepare` reads `busy` until that child exits. A descendant that closed the lock is not held back this way. It can write only inside the folder, and if removal then fails, `prepare` refuses and keeps the record.
+
+`status` stays read-only and reads such a folder as the preparation the kill interrupted (`absent`, `incomplete` or `recorded_complete`), not as setup's use. `update-status` reads it the same way, so its `setup` stays `untouched`. Before this change, a kill after publication read as `recorded_in_use`.
+
+The website sends no further `prepare` once the preparation is complete. So a folder left by a kill after publication can stay in `staging`, where it is harmless. `prepare` still refuses anything else and leaves it as it is: a folder without that evidence, anything beside it, or setup's own state. `status` and `update-status` read those as they did before.
 
 ## Updating a started computer
 
@@ -57,29 +106,29 @@ A computer that was prepared at an older revision and whose team was never start
 
 The existing workspace/owner boundary requires native identity and private ingress, explicit pairing, workspace binding and exact local launch/action grants. Managed Git preparation grants none of those. Browser reading does not grant messages, task feedback or permission decisions, and those grants do not authorize repository merges or deployments.
 
-The previous supervised first-team trial is historical evidence, not acceptance of this new installation path. The managed Git guide is available for a bounded operator trial below; independent Mac/Linux cold acceptance remains open. Do not follow old sealed-release commands or fabricate approval values. The [observable-plane reference](architecture/observable-plane.md) describes the owner boundary. The optional Telegram `fleet.yaml.seed` remains an explicit operator choice, not a requirement for this team.
+Pairing starts from the website's setup, which runs the guide on this computer and shows its cards. The previous supervised first-team trial is historical evidence, not acceptance of this new installation path. The managed Git guide continues in a terminal on a paired computer, as below; independent Mac/Linux cold acceptance remains open. Do not follow old sealed-release commands or fabricate approval values. The [observable-plane reference](architecture/observable-plane.md) describes the owner boundary. The optional Telegram `fleet.yaml.seed` remains an explicit operator choice, not a requirement for this team.
 
 
-## Managed Git browser trial
+## The guide in a terminal
 
-This trial reuses the existing managed installation, owner pairing, workspace
-binding and first-team update operation. It is not an accepted newcomer path.
-Complete the native checks and credential gate in Getting started first. The
-website sign-in does not configure private ingress, provider credentials or Git
-and MCP access on this computer.
+The guide reuses the managed installation, owner pairing, workspace binding and
+first-team update operation. Complete the native checks and credential gate in Getting
+started first. The website sign-in does not configure private ingress, provider
+credentials or Git and MCP access on this computer.
 
-In an interactive local operator terminal, keep the same `CLI` and `DATA` from
-preparation and run:
+**This computer must already be paired.** Pairing starts from the website's setup. On a
+computer that is not paired, or whose pairing was revoked, the guide stops at once, says
+so and changes nothing. On a paired one, in an interactive local operator terminal, keep
+the same `CLI` and `DATA` from preparation and run:
 
 ```bash
 "$CLI" --root "$DATA" host owner setup --managed-owner
 ```
 
 The guide asks for this computer's exact private HTTPS origin, the absolute native
-Tailscale executable, the website issuer, and the operational browser origin.
-Use the exact issuer and browser origin displayed by the deployed website's
-**Local approval values**. They are distinct from this computer's private HTTPS
-origin. Tailscale and Serve must already route that private origin to the guide's
+Tailscale executable, the website issuer, and the workspace app's origin. The website
+gives the last two; they are distinct from this computer's private HTTPS origin.
+Tailscale and Serve must already route that private origin to the guide's
 private Unix socket; the guide neither configures ingress nor changes OS policy.
 If these prerequisites are missing, stop before approving anything and complete
 that native configuration separately.
@@ -88,28 +137,26 @@ Choose the approved existing `OWNER/REPO`, a team name and an observed native
 installation directory. The default is the persistent user directory only when
 the native catalog observes it. Review the displayed configuration. Keep this
 terminal open through Preview. `--managed-owner` also asks you to approve a
-persistent local connection service in the same browser-created operation.
+persistent local connection service in the same operation.
 Select an owned private host-policy file through `CLAUDLOBBY_HOST_SYSTEM_YAML`
 before running the guide; its owned parent directory must already exist with mode0700 and trusted ancestors. The guide
 does not edit the shared default `~/.config/claudlobby/system.yaml`. It preserves
 your other host jobs and namespace, shows the exact ingress configuration and
 only writes the owner-service entry after `ALLOW-SETUP`. A conflicting existing
 owner or changed file refuses without replacing it. This does not configure
-Tailscale or grant browser messages. Omitting the flag retains foreground-only
+Tailscale or grant messages. Omitting the flag retains foreground-only
 serving and the manual reconnect procedure.
 
-Follow the terminal prompts to pair the browser locally, prepare connected
-storage, confirm the signed-in workspace proposal and approve the exact first-team
-scope. Each approval is separate. In the browser, save the private computer
-address under **Your computers**, open the workspace, provide the approved goal,
-review the exact prepared plan and launch once. The guide then drains admitted
+Follow the terminal prompts to prepare connected storage, confirm the signed-in
+workspace proposal and approve the exact first-team scope. Each approval is separate.
+The goal, the prepared plan and the one Launch come from the website over the approved
+connection. The guide then drains admitted
 work, releases its runtime readers and waits for that same original update using
 the stable installation entry. The wait imports no changing runtime and holds no
 runtime reader; it is bounded to ten minutes with ten seconds per status read.
 Ctrl-C cancels only waiting and its own status-read child, not the update or team.
 With managed serving, the updater starts the approved connection at the same
-private address; keep this browser view open while it checks the original
-receipt and existing session. Connection may return while agents are still
+private address. Connection may return while agents are still
 starting. Wait for DONE, empty health errors and actual native readiness before
 asking the team to work. Expired or refused access needs explicit reconnection;
 the guide never silently issues authority or repeats Launch. After healthy DONE,
@@ -119,18 +166,17 @@ your canonical `human:` alias, confirm `REGISTER` if it is new, then explicitly
 confirm `ALLOW-ACTIONS` for messages only. Enter/skip, decline or EOF completes
 without a new message grant; already confirmed registration alone grants none.
 A storage failure or interrupted effect needs inspection, not automatic retry.
-Choose **Check action access** in the browser after approval; nothing is sent by
-the guide. This does not approve nudges, feedback or permission decisions.
-The printed stable-CLI
+Nothing is sent by the guide. This does not approve nudges, feedback or permission
+decisions. The printed stable-CLI
 status command remains available for local recovery. In foreground-only mode,
 after DONE run the printed `host owner serve` command to reconnect.
-Do not replay Launch to restore browser access. An older copied stable launcher
+Do not replay Launch to restore access. An older copied stable launcher
 that lacks this continuation refuses automatic waiting without repairing itself.
 After inspecting the original operation and healthy DONE, reopen the same guide
-to finish local consent; configuration and serving are not repeated. A lost browser response
+to finish local consent; configuration and serving are not repeated. A lost response
 does not discard the retained original identifiers. Reading or downloading instructions
-has not performed these steps. Local setup approval does not grant ordinary
-messages, task feedback or permission decisions.
+has not performed these steps. Ordinary setup approval covers Launch. Messages,
+task feedback and permission decisions each have their own authority.
 
 If interrupted before launch, rerun the same guide with the same choices; it
 retains matching approvals and refuses changed bindings. If any launch or update
@@ -138,9 +184,59 @@ request exists, inspect its original receipt and use the returned stable-CLI
 `host update status` / `host update continue` recovery. The guide refuses to
 replace a retained pending operation. Do not start another setup or replay an
 unknown response. After successful launch, observe native readiness and useful
-provider behavior separately. Closing the foreground guide disconnects browser
-access; it does not stop bots or revoke approvals. Stop a standalone foreground
+provider behavior separately. Closing the foreground guide disconnects the
+website's access; it does not stop bots or revoke approvals. Stop a standalone foreground
 owner server normally before a later update so it does not retain a runtime reader.
+
+### Setup with an explicit messages mark
+
+The host also supports a guided team card that explicitly includes messages.
+After a healthy Launch, the guided finish can authorize messages for that team
+and submit the approved goal on behalf of the computer's operator. On a
+supported Linux host the computer can start the finish. The website's setup or an
+operator terminal can also start it. The host uses one retained goal request.
+A later finish can resume that request while it is pending. Inspect the
+original receipt when the outcome is uncertain. Sender submission, receiver
+delivery and task creation each have their own evidence.
+
+The website must supply the sender name from the bound account for this card; the
+host refuses an answer to the marked card without one
+([website boundary](architecture/website-boundary.md#connecting-and-acting)). The
+unmarked guide above uses the separate message approval.
+
+## Projects: a team on a new git project
+
+The `project-team` template starts a new git project on this computer and a
+team of three that works on it: a lead, an engineer and a reviewer.
+
+```bash
+"$CLI" --root "$DATA" --fleet web-app fleet setup \
+  --template project-team --project-new first-project \
+  --goal "Build the first version of the approved app with review" \
+  --install-directory "$NATIVE_DIRECTORY" --plan-only --json
+```
+
+Setup creates the project's shared repository at
+`~/claudfather-projects/<name>.git` before it writes the team's declaration:
+`main` holds one starting commit, a `.gitignore` for common build output,
+caches and secrets. It refuses a path that already exists unless that is the
+untouched repository an earlier run made, so a rerun is safe. The name is a
+lowercase letter, then up to 39 lowercase letters, digits or hyphens. The
+result's `project` names the path and whether it was `created` or `reused`.
+
+Each bot clones the project into its own folder at its first start
+(`projects/<name>`); no folder is shared. The engineer works on a task branch
+and pushes it to the shared repository; the reviewer reads the change and runs
+the tests in an export of the commit, never editing; after an approving review,
+the lead asks you to approve merging that exact commit and merges it with
+`claudlobby project merge` only once you do. Only the lead may ask or merge,
+the shared repository refuses every push to `main`, and no bot may change the
+shared repository by hand. These guard against mistakes, not against a bot
+working around them: all the bots run as one account on the computer. The bots
+start in auto mode with no `git` or `gh` allow rule, so the classifier judges
+each git call, and none of them may read or change the computer's GitHub
+sign-in. See [fleet.yaml `projects`](fleet-yaml-schema.md#fleetdefaultsprojects--botsnameprojects)
+and [merging into a local git project](architecture/task-permissions.md#merging-into-a-local-git-project).
 
 ## Local project without a repository connection
 
@@ -149,6 +245,29 @@ directory. It needs no GitHub account, Git repository, PAT or MCP connection.
 Select one real absolute project directory beneath the native user home locally; do not choose your home,
 data/installation directory, native service directory or an ancestor of those.
 Symlinked paths, authority/provider directories and wildcard path characters are refused. No project files are created or copied by setup.
+
+The team runs like other operational teams: system guardrails, protocols and
+skills, the manager check-in and the usual fleet jobs. Its bots plan, delegate,
+edit inside the approved folder, install the project's dependencies, run its
+tests, review and use local Git. Nobody pushes to the main branch: a change
+reaches it only through a merge you approve as a task permission. Other pushes,
+pull requests and messages to people outside the team happen only where the
+project already has that connection, and the bots ask you first before
+deploying, new spending, outside messages or deleting data. Default plugins
+are not included: setup installs none into the selected Claude profile.
+
+Its bots start in Claude Code auto mode, so a shell call outside their narrow
+allow rules is judged by Claude Code's classifier instead of waiting on a prompt
+nobody sees. Deny rules still refuse first. See the
+[permissions model](decisions/permissions-model.md#headless-mode-behavior).
+Teams set up before these changes keep their own `fleet.yaml`.
+
+Before anyone signs in to Claude, the computer can describe this team: the lead, the
+engineer and the reviewer under "You", each with one plain line, what it is equipped
+with and the full instructions this computer would give it today. It
+composes them in memory from the installed template and writes nothing; nothing
+is started until Launch. See
+[the starter team, before Claude](architecture/owner-connected-read.md#the-starter-team-before-claude).
 
 After managed preparation, stop at the provider credential gate. Complete the
 provider's interactive first-run prompts in the intended private profile before
@@ -165,7 +284,7 @@ For the CLI route, replace each placeholder with its approved value:
   --install-directory "$NATIVE_DIRECTORY" --plan-only --json
 ```
 
-For a fresh browser-first installation, choose this route **instead** of the
+On a computer the website's setup already paired, choose this route **instead** of the
 CLI fleet setup above:
 
 ```bash
@@ -191,10 +310,11 @@ After the team is ready and messages are locally approved, tell the lead what to
 do, for example: “Create TRIAL.md in this project with a short description of the
 team, then have the reviewer check it.” The lead records that explicit human
 request as a canonical task and coordinates implementation and independent
-review. The setup goal does not start a task; setup sends no task, message or
-feedback and does not grant ordinary messages. Shell/test commands still require ordinary tool approval; these project
-permissions are not an operating-system sandbox. Existing host recorder/health
-policy remains effective and must be reviewed in the native consumer plan.
+review. This ordinary setup path leaves sending the first message to you. The
+marked team card above has its own one-time goal handoff. Shell and test commands
+outside the allow rules are judged by auto mode's classifier. The host account
+defines the operating-system boundary. Review existing host recorder and health policy in the native consumer
+plan.
 
 Keep the original request/fingerprint/source identifiers across interruption.
 Use the same receipt/status/continue procedure above, never a new setup request.
@@ -228,7 +348,7 @@ Each attempt stages one verified public executable copy (roughly 350 MiB) in
 its private owner state, so an ordinary provider auto-update cannot replace the
 approved executable between verification and launch. The copy is removed when
 its attempt ends (signed in, timed out, cancelled or refused), unless its
-sign-in process could not be proven stopped; **Try again** (below) also removes
+sign-in process could not be proven stopped; a retry (below) also removes
 a replaced attempt's copy if one is left. One setup
 approval allows at most ten attempts, so about 3.5 GiB even if every removal failed. A matching version string
 alone is insufficient. An unsupported binary is
@@ -244,22 +364,19 @@ token on this host. This does not grant
 ordinary messages, native activation, or a model turn. Website sign-in is not
 provider consent or local authority.
 
-In the connected setup page choose **Sign in to Claude**, open its Claude link,
-and approve at the provider. If Claude gives a code, paste it into the private
-Claude code field on the connected setup page, by the time the page shows beside
-the link (**Paste the code by …**, in your local time: the host's last moment for a
-code, 20 seconds before the attempt's own deadline, so a code is never cut off
-while it is exchanged; a later code is refused, and with no code sent the sign-in
-ends then and offers **Try again**). A sign-in is not started when the setup
-approval has less than 50 seconds left. The code is sent directly to the
-selected host, never through the website server. Choose **Check sign-in
-progress** for the original attempt. **Claude connected** means the token was
+The person starts the sign-in from the website's setup, opens the Claude link and approves
+at the provider. If Claude gives a code, it goes back through that setup directly to this
+computer, never through the website server, by the moment the answer names in
+`expires_at`: the host's last moment for a code, 20 seconds (80 when it replaces a saved sign-in) before the attempt's own
+deadline, so a code is never cut off while it is exchanged. A later code is refused, and
+with no code sent the sign-in ends then and can be retried. A sign-in is not started when
+the setup approval has less than 50 seconds left (110 when it replaces a saved sign-in). Linked means the token was
 stored in this host's private routing file; it does not mean bots started or
 passed native readiness. Preview and Launch keep their separate approvals.
 
 The official `claude setup-token` process owns OAuth and its browser/code flow.
 The host captures its output privately; token/code/terminal output are never
-shown by Plane, placed in request receipts or sent through Vercel. Only the
+answered to a screen, placed in request receipts or sent through the website server. Only the
 validated provider link, its deadline and finite progress states are exposed. The credential
 update appends one literal token while preserving unrelated routing bytes and
 refuses existing tokens, unsafe files or unsupported environment syntax. In
@@ -277,37 +394,29 @@ readiness still require an authorized real trial; synthetic tests are not those
 observations.
 
 Two endings can be retried from the browser, only before the code reached the
-Claude CLI and while the setup approval has at least 50 seconds left: an attempt
+Claude CLI and while the setup approval has at least 50 seconds left (110 for a replacement): an attempt
 that timed out (no code by its paste-by time), and one that was
-cancelled (**Cancel sign-in**, or a lost connection that closed the sign-in). The
+cancelled (by the person, or by a lost connection that closed the sign-in). The
 host records that a code was delivered before it types the code, so a restart
-cannot make a later ending look retryable. The panel then says **The sign-in took
-too long.** or **The sign-in stopped before a code was sent.**, followed by **Choose
-Try again for a new sign-in link.** **Try again** starts a new attempt, with a new
-attempt ID and a new sign-in link, under the same approval, and only when you
-choose it. The old link and its code stop working. A new attempt still refuses a
-saved credential, and one approval allows at most ten attempts. If the computer
-refuses Try again or it could not be sent, the page keeps following the ended
-attempt, also after a reload. If its answer was lost, the computer may still start
-it, so the page follows whichever of the two attempts the computer names next, also
-after a reload. With less approval left the page says **Setup approval expired.** or
-**Setup approval ends too soon for a new sign-in.** instead of offering Try again. Every
-other ending, including a timeout or cancel after the code was sent
+cannot make a later ending look retryable. A retry is a new attempt, with a new
+attempt ID and a new sign-in link, under the same approval, and only when the person
+chooses it. The old link and its code stop working. A new attempt still refuses a
+saved credential, and one approval allows at most ten attempts. If the retry's answer was
+lost, the computer may still start it: follow whichever of the two attempts it names
+next. Every other ending, including a timeout or cancel after the code was sent
 and an interrupted attempt, keeps the single attempt: recover setup on the computer.
-While the Claude tab is in front, the setup page keeps checking every 25 seconds so
-the sign-in is not closed while you approve.
 
 When the computer cannot read Claude's reply (`unsupported_output`,
 `ambiguous_output` or `output_limit`), its sign-in record also names which of its
 rules refused the reply, in a `detail` column: a short fixed phrase such as
 `csi final z 5` or `exit 0 without token`. Claude's reply itself is not kept: the
 most a phrase can hold of it is one letter and 16 digits or punctuation marks of
-what followed an escape character. The setup page is not sent it. Read it on the computer, for example with
+what followed an escape character. It is never sent to a screen. Read it on the computer, for example with
 `sqlite3 -readonly` on `state/plane/owner-access.db` under the data root:
 `SELECT state, reason, detail, code_delivered FROM setup_provider;`
 
 Before downgrading Claudlobby, finish or recover setup first. This version adds
 columns to the host's sign-in record (`setup_provider`) when it approves setup or
-starts a sign-in (two for Try again, then `detail`), and older versions refuse that
+starts a sign-in (two for a retry, then `detail`), and older versions refuse that
 table: their sign-in steps answer unavailable until the record is recovered on the
 computer.

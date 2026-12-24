@@ -111,6 +111,39 @@ for conf in "$BOTS_DIR"/*/bot.conf; do
     fi
 done
 
+# Stops that wait for a step to end (claudlobby/bot_stop.py). From the folder, not the
+# loop above, which skips a bot whose service is gone: a stop cut short leaves such a
+# bot half done. The command takes only a stop already on record, and keeps the name of
+# whoever asked. One that cannot be carried out now is still there next minute.
+_kf_name="${_kf_fleet:-$(basename "$(dirname "$(dirname "$BOTS_DIR")")")}"
+for request in "$CLAUDLOBBY_ROOT"/state/stop-requests/*.json; do
+    [ -f "$request" ] || continue
+    [ "$(sed -n 's/.*"fleet": "\([^"]*\)".*/\1/p' "$request" 2>/dev/null)" = "$_kf_name" ] || continue
+    bot_name=$(sed -n 's/.*"bot": "\([^"]*\)".*/\1/p' "$request" 2>/dev/null) || continue # taken back meanwhile
+    [ -n "$bot_name" ] && [ -d "$BOTS_DIR/$bot_name" ] || continue
+    claudlobby_cli --root "$CLAUDLOBBY_ROOT" --fleet "$_kf_name" --json \
+        bot stop "$bot_name" --carry-out >>"$LOG" 2>&1 \
+        || echo "$TS STOP — $bot_name is still stopping; it is tried again next sweep" >>"$LOG"
+done
+
+# Answers to a bot's question that the bot does not have yet (claudlobby/answers_to_send.py). Each file
+# holds the name of the bot it goes to, so while that bot is down, or has left, nothing is started. The
+# command reads the answers from the record and sends each once.
+_kf_down=" "
+for note in "$CLAUDLOBBY_ROOT/state/answers-to-send/$_kf_name"/ev_*; do
+    [ -f "$note" ] || continue
+    { read -r bot_name <"$note"; } 2>/dev/null || continue # sent meanwhile
+    case "$_kf_down" in *" $bot_name "*) continue ;; esac  # looked at already
+    if [ ! -d "$BOTS_DIR/$bot_name" ] || ! check_tmux_session "=$bot_name" \
+        "$(bot_conf_get "$BOTS_DIR/$bot_name" BOT_SERVICE "$bot_name")"; then
+        _kf_down="$_kf_down$bot_name "
+        continue
+    fi
+    claudlobby_cli --root "$CLAUDLOBBY_ROOT" _answers-tick "$_kf_name" >>"$LOG" 2>&1 \
+        || echo "$TS ANSWERS — not sent; tried again next sweep" >>"$LOG"
+    break # one run sends them all
+done
+
 # Admission happens before keepalive.sh installs its ERR trap. A stale CLI or
 # broken selected release would otherwise fail every bot and leave this timer
 # green. Use the shared bounded debounce for one fleet-level alert attempt per
@@ -138,6 +171,7 @@ if [ "$attempted" -eq 0 ]; then
     : # No admitted bot was observed; preserve any previous fault marker.
 elif [ -z "$paused" ]; then
     debounce_clear "$CLAUDLOBBY_ROOT/state" "$alert_name" "failed"
+    job_observation done
 else
     echo "$TS PAUSED — a host update's fence turned away: $paused" >>"$LOG"
 fi

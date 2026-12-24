@@ -8,44 +8,26 @@ to bots in one exact fleet are supported; no reply, task mutation or retry API.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from pathlib import Path
 from uuid import UUID
 
 from ..active_config import resolve_active_context
 from ..command_result import CommandFailure
 from ..application_result import ApplicationOutcome
+from ..phase_timing import phase
 from ..application_messages import deliver_bound_message
 from ..message_context import resolve_message_route
 from ..message_payload import MessageBody
-from ..message_queries import (MessageNotFoundError, MessageUnavailableError,
-                               ReceiptObservation, receipt)
+from ..message_observation import (MessageObservation as OwnerMessageObservation,
+                                   MessageScopeMismatch, observe_message)
 from ..operation_context import bind_task_context
-from ..request_queries import RequestView, read_request
+from ..request_queries import read_request
 from ..resources import PackageResources
 from ..runtime_admission import mutation_admission
 from .owner_service import admitted_action, check_action_process, action_runtime_identity, action_runtime_matches
 from .ids import read_host_uid
 from .owner_action_authorization import action_authorization
 from .owner_access import AccessDenied, OwnerMessageGrant, VerifiedReader
-
-
-# These selectors can turn an otherwise explicit operation into a generated
-# bot/timer call. Refuse even empty carriers; never clear or reinterpret them.
-_GENERATED_ENV = ("BOT_ID", "BOT_NAME", "BOT_DIR", "FLEET_ROOT", "FLEET_NAME",
-                  "CLAUDLOBBY_FLEET", "CLAUDLOBBY_ROOT", "CLAUDLOBBY_RELEASE_ID")
-
-
-@dataclass(frozen=True)
-class OwnerMessageObservation:
-    """Internal evidence, not a browser response or permission to resend.
-
-    The retained request describes recording/transport; receiver evidence is
-    separate. Neither a submitted transport nor a missing receipt is delivery.
-    """
-
-    request: RequestView
-    receiver: ReceiptObservation
 
 
 class OwnerMessages:
@@ -58,7 +40,7 @@ class OwnerMessages:
     in a future browser adapter. No constructor or method enables a service.
     """
 
-    def __init__(self, root: Path, *, package: PackageResources, authorization=None):
+    def __init__(self, root: Path, *, package: PackageResources, authorization):
         self.root = Path(root)
         if not self.root.is_absolute() or self.root.resolve(strict=True) != self.root:
             raise ValueError("owner messages require an explicit unredirected root")
@@ -114,7 +96,7 @@ class OwnerMessages:
         The caller supplies the grant bound to its action context. A later grant
         must not silently replace that expected principal/revision/actor binding.
         ``provenance`` is set only by the connected action path, from its checked
-        session binding; a direct session or a computer send leaves it None.
+        session binding; a computer send leaves it None.
         """
         self._authorize(reader, fleet_uid, expected_grant)
         if not isinstance(request_id, str) or str(UUID(request_id)) != request_id:
@@ -124,10 +106,11 @@ class OwnerMessages:
         body = MessageBody.from_input(text)
         identity = action_runtime_identity(self.package)
         with mutation_admission(self.root, identity=identity) as release:
-            grant, ctx = self._bind(reader, fleet, fleet_uid, expected_grant)
-            target = self._target(ctx, recipient_uid)
-            route = resolve_message_route(target, root=self.root, fleet=ctx.context.fleet.name,
-                                          package=self.package, caller_context=ctx)
+            with phase("route"):
+                grant, ctx = self._bind(reader, fleet, fleet_uid, expected_grant)
+                target = self._target(ctx, recipient_uid)
+                route = resolve_message_route(target, root=self.root, fleet=ctx.context.fleet.name,
+                                              package=self.package, caller_context=ctx)
             if (not action_runtime_matches(release, route) or route.host_uid != self.host_uid
                     or route.selected_fleet_uid != fleet_uid or route.peer_fleet_uid != fleet_uid
                     or route.caller != ctx.caller or route.peer.uid != recipient_uid):
@@ -153,28 +136,11 @@ class OwnerMessages:
                 expected_grant: OwnerMessageGrant) -> OwnerMessageObservation:
         """Read the original request and receiver proof, with no native effect."""
         grant, ctx = self._bind(reader, fleet, fleet_uid, expected_grant)
-        recipient_alias = ctx.bots[self._target(ctx, recipient_uid)].alias
+        recipient = ctx.bots[self._target(ctx, recipient_uid)]
         retained = read_request(self.root, fleet_uid, request_id)
-        if (retained.operation != "message.send" or retained.host_uid != self.host_uid
-                or retained.fleet_uid != fleet_uid or retained.caller_uid != ctx.caller.uid
-                or retained.recipient_uid != recipient_uid or retained.message_id is None
-                or retained.route is None or retained.route.caller_alias != ctx.caller.alias
-                or retained.route.recipient_alias != recipient_alias
-                or retained.route.peer_fleet_uid != fleet_uid):
-            raise AccessDenied("request_scope_mismatch")
         try:
-            observed = receipt(ctx, retained.message_id, destination=recipient_alias, wait=0)
-        except (MessageNotFoundError, MessageUnavailableError):
-            # Preparation or a native effect can survive missing communication
-            # recording. Preserve that evidence; absence never permits resend.
-            observed = ReceiptObservation(
-                message_id=retained.message_id, root=str(self.root), sender=None,
-                destination=None, receipt_observation="unavailable",
-                integrity_verdict="unknown", exit_code=MessageUnavailableError.exit_code,
-                code=MessageUnavailableError.code,
-                reason="Receiver proof unavailable; retained request does not prove delivery")
-        if (observed.sender is not None and observed.sender.uid != ctx.caller.uid
-                or observed.destination is not None and observed.destination.uid != recipient_uid):
-            raise AccessDenied("request_scope_mismatch")
+            observed = observe_message(ctx, retained, recipient, fleet_uid)
+        except MessageScopeMismatch as exc:
+            raise AccessDenied("request_scope_mismatch") from exc
         self._authorize(reader, fleet_uid, grant)
-        return OwnerMessageObservation(retained, observed)
+        return observed

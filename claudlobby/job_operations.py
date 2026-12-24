@@ -18,6 +18,7 @@ import subprocess
 import time
 
 from .activation_state import ActivationRefusal
+from .caller_markers import ANY_FLEET_SETTING, carries
 from .host_job_operations import job_effect_lock, _bind_git_job
 from .runtime_admission import RuntimeIdentity, mutation_admission
 from .supervision_inventory import Adapter, FileSnapshot, _darwin_print
@@ -60,8 +61,12 @@ def darwin_native_children_owned(text: str, target: str) -> bool:
     if (not tokens or len(tokens) != len(set(tokens))
             or "abandon process group" in tokens):
         return False
+    # The hosted Mac reported both extra properties on all seven private
+    # recorders. Accept that complete capture only for a user recorder.
+    # Neither flag is generally allowed on other jobs or in other combinations.
+    if lines[0] == "keepalive | runatload | inferred program | system service | tle system":
+        return re.fullmatch(r"(gui|user)/[0-9]+/[a-zA-Z0-9_.-]+-plane-daemon", target) is not None
     # KeepAlive restarts a resident; it does not abandon its native children.
-    # Only the non-abandoning GUI flag vocabulary captured live is accepted.
     return bool(set(tokens) <= {"keepalive", "runatload", "inferred program"}
                 and "inferred program" in tokens)
 
@@ -197,9 +202,7 @@ def _owner_socket(current, service, admission):
             or unit.phase != "producers" or unit.mode != "exec"
             or str(service.working_directory) != str(installation.data_root)
             or any(env.get(key) != value for key, value in expected.items())
-            or any(key in env for key in ("BOT_ID", "BOT_DIR", "BOT_NAME", "BOT_SERVICE",
-                                         "FLEET_ROOT", "FLEET_NAME", "CLAUDLOBBY_FLEET",
-                                         "CLAUDLOBBY_TIMER_CONTEXT"))):
+            or carries(ANY_FLEET_SETTING, env)):
         raise JobStopError("owner execution does not bind the current installation")
     options = dict(zip(unit.command[6::2], unit.command[7::2]))
     config = {key: options.get("--" + key.replace("_", "-")) for key in (
@@ -322,7 +325,7 @@ def stop_job(root, name, *, fleet=None, adapter=None):
 
 def _owner_listener(socket, pins):
     """Pin this listener's existing lease; never create a socket or lock."""
-    from .plane.owner_server import _private_directory
+    from .plane.owner_server import _private_directory, _record_names
 
     if socket.parent.resolve() != socket.parent:
         raise JobStopError("owner endpoint directory is redirected")
@@ -356,11 +359,11 @@ def _owner_listener(socket, pins):
                 or record is not None and (
                     type(record) is not dict or set(record) != {"version", "parent", "socket"}
                     or type(record["version"]) is not int or record["version"] != 1
-                    or record["parent"] != list(parent or ())
                     or any(not isinstance(record[key], list) or len(record[key]) != 2
                            or any(type(value) is not int or value < 0 for value in record[key])
-                           for key in ("parent", "socket")))
-                or node is not None and (record is None or record["socket"] != list(node))):
+                           for key in ("parent", "socket"))
+                    or not _record_names(record["parent"], parent))
+                or node is not None and (record is None or not _record_names(record["socket"], node))):
             raise JobStopError("owner listener lease does not bind its endpoint")
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)

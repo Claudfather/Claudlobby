@@ -265,7 +265,7 @@ def test_detail_explicit_projections_and_consistent_actor_labels(tmp_path):
         "resolved", "current_assignment", "assignments", "history", "terminal_event", "issues",
         "display_ids", "history_window", "assignments_window", "issues_window", "display_ids_window",
         "attention", "attention_reason", "attention_since", "attention_question", "attention_by",
-        "attention_act_reason", "delivery", "report_threads", "reports_window",
+        "attention_act_reason", "delivery", "report_threads", "reports_window", "questions", "questions_window",
         "permission_pending", "permission_incomplete"}
     assignment = task["assignments"][0]
     assert set(assignment) == {"assignment_id", "task_id", "assignee_uid", "assigned_by_uid", "expected_by",
@@ -315,10 +315,10 @@ def test_detail_attention_and_provenance_share_snapshot(protected, tmp_path, mon
     with sqlite3.connect(db_file(tmp_path)) as writer:
         writer.execute("PRAGMA journal_mode=WAL")
     original = view._detail_attention
-    def concurrent(conn, snapshot, task):
+    def concurrent(conn, snapshot, task, *, root):
         assert conn.in_transaction
         emit_batch(tmp_path, [task_event("progress", summary="Later answer")])
-        return original(conn, snapshot, task)
+        return original(conn, snapshot, task, root=root)
     with monkeypatch.context() as patch:
         patch.setattr(view, "_detail_attention", concurrent)
         result = c.get(URL).json()

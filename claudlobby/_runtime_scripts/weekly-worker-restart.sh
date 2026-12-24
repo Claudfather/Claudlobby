@@ -81,6 +81,12 @@ for bot_dir in "$BOTS_DIR"/*/; do
         continue
     fi
 
+    if bot_is_stopping "$bot_dir"; then
+        log "RESTART skip (stopping): $bot_id"
+        skipped=$((skipped + 1))
+        continue
+    fi
+
     log "RESTART worker: $bot_id"
     # The canonical restart owns the handoff, fresh fence and bridge/session
     # proof. Keep only this weekly driver's worker policy and alert behavior.
@@ -89,12 +95,15 @@ for bot_dir in "$BOTS_DIR"/*/; do
     # Decimal conversion preserves the composed timeout when zero-padded.
     # The explicit weekly override remains authoritative.
     _wr_ceiling="${WEEKLY_RESTART_CEILING:-$((10#$_wr_rc_s + 120))}"
-    if claudlobby_cli --root "$CLAUDLOBBY_ROOT" --fleet "$FLEET" \
+    # The restart records its cause, weekly, in bot_session_started.
+    if CLAUDLOBBY_START_CAUSE=weekly claudlobby_cli --root "$CLAUDLOBBY_ROOT" --fleet "$FLEET" \
             bot restart "$bot_id" --ceiling "$_wr_ceiling" --json >> "$LOG" 2>&1; then
         log "RESTART ready: $bot_id"
         restarted=$((restarted + 1))
+    elif rc=$?; bot_is_stopping "$bot_dir"; then
+        log "RESTART skip (stopping): $bot_id"  # the stop came while it waited to restart
+        skipped=$((skipped + 1))
     else
-        rc=$?
         log "RESTART FAILED: $bot_id (bot restart rc=$rc; bridge ceiling ${_wr_ceiling}s)"
         emit_failure_alert "$BOTS_DIR" "restart_failed" "worker $bot_id failed restart or bridge readiness on the weekly bounce (bot restart rc=$rc; bridge ceiling ${_wr_ceiling}s)"
         failed=$((failed + 1))

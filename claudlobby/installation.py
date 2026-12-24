@@ -24,6 +24,10 @@ import sys
 import tempfile
 import time
 
+#: A scheduled one-shot's start, which the native unit entry passes to the command it
+#: becomes: that process's pid and its start on the monotonic clock (_unit_started).
+UNIT_STARTED_ENV = "CLAUDLOBBY_UNIT_STARTED"
+
 
 class InstallationError(ValueError):
     """Installation paths or the managed source cannot be verified."""
@@ -824,14 +828,34 @@ def _managed_environment(profile):
         raise InstallationError("managed Darwin runtime refused: " + exc.code) from None
 
 
+#: What every Git command on an installation's checkout runs with: no lock another command waits on,
+#: and no hook, file watcher or background maintenance from the person's own Git configuration.
+_GIT_FLAGS = ("--no-optional-locks", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
+              "-c", "maintenance.auto=false", "-c", "gc.auto=0")
+
+
 def _managed_git_flags():
-    return ["--no-optional-locks", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
-            "-c", "credential.helper=", "-c", "core.askPass=/usr/bin/false", "-c", "http.sslVerify=true",
-            "-c", "maintenance.auto=false", "-c", "gc.auto=0"]
+    return [*_GIT_FLAGS, "-c", "credential.helper=", "-c", "core.askPass=/usr/bin/false", "-c", "http.sslVerify=true"]
 
 
-def checkout_revision(checkout: Path, *, clean: bool = False, _run_git=None, _installation=None) -> str:
-    """Read only this explicit Git worktree; dirty scans are update preflight."""
+def _inspect_git(command, env, deadline):
+    """Use the already admitted Git and environment for this read only."""
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError("inspection expired")
+    return subprocess.run(command, capture_output=True, timeout=remaining,
+                          env=dict(env, GIT_NO_LAZY_FETCH="1", GIT_NO_REPLACE_OBJECTS="1",
+                                   GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
+                                   GIT_TERMINAL_PROMPT="0"))
+
+
+def checkout_revision(checkout: Path, *, clean: bool = False, _run_git=None, _installation=None,
+                      _inspection_deadline=None, limit=15) -> str:
+    """Read only this explicit Git worktree; dirty scans are update preflight.
+
+    `limit` is the seconds each Git command may take. An ordinary command holds the runtime lock, which the
+    updater waits for, so a stuck Git must end there. Only the updater's own checks take None, for no limit.
+    """
     checkout = _path(checkout)
     # Only the exact account-derived source opts into managed Darwin tools.
     account = pwd.getpwuid(os.geteuid()) if platform.system() == "Darwin" else None
@@ -849,26 +873,36 @@ def checkout_revision(checkout: Path, *, clean: bool = False, _run_git=None, _in
     def git(*args):
         try:
             command = ([str(profile.git), *_managed_git_flags()] if profile is not None
-                       else ["git", "--no-optional-locks"])
+                       else ["git", *_GIT_FLAGS])
             command.extend(["-C", str(checkout), *args])
-            if _run_git is None:
-                result = subprocess.run(command, env=env, capture_output=True,
-                                        text=True, timeout=15, check=True)
+            if _run_git is None and _inspection_deadline is None:
+                result = subprocess.run(command, env=env, capture_output=True, text=True, check=True, timeout=limit)
             else:
-                result = _run_git(command)
+                result = (_inspect_git(command, env, _inspection_deadline) if _inspection_deadline is not None
+                          else _run_git(command))
                 if result.returncode:
                     raise subprocess.CalledProcessError(result.returncode, command)
         except (OSError, subprocess.SubprocessError) as exc:
             raise InstallationError("explicit installation Git checkout is unavailable") from exc
         return (result.stdout.decode() if isinstance(result.stdout, bytes) else result.stdout).strip()
 
+    if _inspection_deadline is not None:
+        # Old Git can ignore NO_LAZY_FETCH. A nominally read-only status
+        # can also execute clean filters or recurse into another checkout.
+        keys = git("config", "--name-only", "--list", "-z").split("\0")
+        if any(re.fullmatch(r"extensions\.partialclone|remote\..*\.promisor|filter\..*\.(clean|process)",
+                            key, re.IGNORECASE) for key in keys):
+            raise InstallationError("inspection requires a complete checkout without external filters")
+        if clean and any(entry.startswith("160000 ") for entry in git("ls-files", "--stage", "-z").split("\0")):
+            raise InstallationError("inspection cannot verify submodule cleanliness")
     if Path(git("rev-parse", "--show-toplevel")) != checkout:
         raise InstallationError("source must be the exact Git checkout root")
     revision = git("rev-parse", "--verify", "HEAD^{commit}")
     if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", revision):
         raise InstallationError("source Git revision is invalid")
     if clean:
-        dirty = git("status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=none")
+        submodules = "none" if _inspection_deadline is None else "all"
+        dirty = git("status", "--porcelain=v1", "--untracked-files=all", f"--ignore-submodules={submodules}")
         if dirty:
             raise InstallationError(f"managed source is dirty; leave these paths unchanged:\n{dirty}")
         if git("rev-parse", "--verify", "HEAD^{commit}") != revision:
@@ -908,9 +942,11 @@ class Installation:
     def native(self) -> Path:
         return self.source / "claudlobby/_runtime_scripts"
 
-    def preflight(self, *, expected_revision: str | None = None, _run_git=None) -> str:
+    def preflight(self, *, expected_revision: str | None = None, _run_git=None,
+                  _inspection_deadline=None, limit=15) -> str:
         """Verify the managed checkout before effects; never repair local edits."""
-        revision = checkout_revision(self.source, clean=True, _run_git=_run_git, _installation=self)
+        revision = checkout_revision(self.source, clean=True, _run_git=_run_git, _installation=self,
+                                     _inspection_deadline=_inspection_deadline, limit=limit)
         if expected_revision is not None and expected_revision != revision:
             raise InstallationError("managed source revision differs from the expected revision")
         return revision
@@ -1147,9 +1183,27 @@ def _committed_unit(installation, target, environment, *, directory=None):
                 or hashlib.sha256(source.read_bytes()).hexdigest() != row["sha256"]
                 or snapshot["revision"] != checkout_revision(installation.source)):
             raise ValueError()
-        return row
+        return row, snapshot
     except (OSError, KeyError, TypeError, ValueError) as exc:
         raise InstallationError("native command or context differs from committed configuration") from exc
+
+
+def bots_not_put_back(update):
+    """The folders of the bots whose service the restore of `update` could not put back (#2737).
+
+    Their unit is missing, masked or not loaded until a `host update continue` puts it back. A start of theirs can
+    only fail, so the watchdog and the pulse leave them alone. One whose service is back is not among them, whether or
+    not its start worked, nor one of which that is not known, nor one that the update found paused, which is watched as
+    before it. A record that cannot be read this way holds no bot: an alert too many, never one too few.
+    """
+    try:
+        if not update or update["phase"] not in {"restore", "done"}:
+            return frozenset()
+        return frozenset(item["intent"]["bot_binding"][0] for item in update["consumers"].values()
+                         if item["intent"].get("bot_binding") and item.get("restore") != "done"
+                         and (item.get("restore") != "pending" or item.get("service_back") is False))
+    except (AttributeError, IndexError, KeyError, TypeError):
+        return frozenset()
 
 
 def _native_shell(installation, arguments, environment):
@@ -1188,7 +1242,7 @@ def _native_shell(installation, arguments, environment):
         _, operation, directory, label, fleet, native = values
         fd = _native_lock(installation, inherited=fd)
         try:
-            _check_maintenance(installation, native=True)
+            update = _check_maintenance(installation, native=True)
             if (operation not in {"start-bot", "keepalive"} or native != str(installation.native)
                     or environment.get("CLAUDLOBBY_NATIVE_DIR") != native):
                 raise ValueError()
@@ -1218,6 +1272,10 @@ def _native_shell(installation, arguments, environment):
                     "kind": "file", "mode": stat.S_IMODE(configuration.stat().st_mode),
                     "sha256": hashlib.sha256(configuration.read_bytes()).hexdigest()}):
                 raise ValueError()
+            # The watchdog only, never start-bot: the updater's own start of a bot comes here as start-bot, while the
+            # record still says that its service is not back.
+            if operation == "keepalive" and str(directory) in bots_not_put_back(update):
+                raise FencedError("the update has not put this bot's service back: claudlobby host update status")
             return 0
         except BaseException:
             fcntl.flock(fd, fcntl.LOCK_UN)
@@ -1255,13 +1313,106 @@ def _run_git_unit(installation, argv, environment):
         return 0
 
 
+def _unit_started() -> str:
+    """UNIT_STARTED_ENV's value: this pid, and when this process started on the
+    monotonic clock, read from procfs where there is one, else now. The service
+    manager starts a unit's command as this process, and exec keeps its pid."""
+    now = time.monotonic()
+    try:
+        with open("/proc/self/stat") as proc_stat:
+            ticks = int(proc_stat.read().rsplit(")", 1)[1].split()[19])
+        with open("/proc/uptime") as uptime:
+            age = max(0.0, float(uptime.read().split()[0]) - ticks / os.sysconf("SC_CLK_TCK"))
+    except (OSError, ValueError, IndexError):
+        age = 0.0
+    return f"{os.getpid()} {now - age:.3f}"
+
+
+def recovery_job(installation, row):
+    """Only these published fleet commands provide work evidence."""
+    admission = row.get("admission")
+    if row.get("scope") != "fleet" or not admission or admission["mode"] != "oneshot":
+        return None
+    fleet = row["fleet"]
+    cli = (str(installation.cli), "--root", str(installation.data_root))
+    return {
+        (str(installation.native / "keepalive-all.sh"), fleet): "keepalive",
+        (*cli, "--fleet", fleet, "fleet", "pulse"): "fleet-pulse",
+        (*cli, "_session-export-tick", fleet): "session-export",
+    }.get(tuple(admission["command"]))
+
+
+def recovery_file(root, row):
+    key = hashlib.sha256(row["source"].encode()).hexdigest()
+    return root / "state" / ("job-" + key)
+
+
+def job_descriptor(env):
+    """Ignore stale or unrelated descriptors, including inherited stamps from a parent."""
+    if env.get(UNIT_STARTED_ENV, "").partition(" ")[0] != str(os.getpid()):
+        return None
+    try:
+        fd = int(env["CLAUDLOBBY_JOB_FD"])
+        if fd > 2 and os.get_inheritable(fd) and stat.S_ISREG(os.fstat(fd).st_mode):
+            return fd
+    except (KeyError, ValueError, OverflowError, OSError):
+        pass
+    return None
+
+
+def _schedule_is_back(row, update):
+    """Whether `update` put back the schedule that starts this unit, whatever else it left down (#2737)."""
+    name = Path(row["source"]).name
+    for key, item in update["consumers"].items():
+        declaration = item["intent"].get("declaration") or {}
+        if (declaration.get("source") == row["source"] if item["intent"]["manager"] == "Darwin"
+                else key.endswith(".timer") and declaration.get("service") == name):
+            return item.get("restore") == "done" and "restore_error" not in item
+    return False
+
+
+def _job_observation(installation, row, snapshot, update):
+    """One replaceable observation per unit. Late writes go to the old inode.
+    No observation can grant admission or turn a skipped tick into work.
+    """
+    # Health repair keeps phase done until all restore attempts finish. The jobs run meanwhile, and a daily one may
+    # not run again before somebody looks: it is the job's own schedule that has to be back.
+    if (not update or update["phase"] != "done" or not recovery_job(installation, row)
+            or update.get("health_errors") != {} and not _schedule_is_back(row, update)):
+        return None
+    facts = update["runner_progress"]
+    header = [update["request_id"], facts["attempt"], facts["entry_seq"],
+              snapshot["fingerprint"], row["source"], int(time.time()), time.monotonic()]
+    path = recovery_file(installation.data_root, row)
+    # Retire success even if allocation fails. Readers require a complete final line.
+    path.unlink(missing_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        os.write(fd, (json.dumps(header) + "\n").encode())
+        # Leave single-digit shell descriptors free, including the admission lock on 9.
+        return fcntl.fcntl(fd, fcntl.F_DUPFD, 10)
+    finally:
+        os.close(fd)
+
+
 def _exec_git_unit(installation, target, environment):
     fd = _native_lock(installation)
     try:
-        _check_maintenance(installation, native=True)
-        _committed_unit(installation, target, environment)
+        update = _check_maintenance(installation, native=True)
+        row, snapshot = _committed_unit(installation, target, environment)
         clean = {key: value for key, value in environment.items()
                  if key not in {"BASH_ENV", "ENV", "PYTHONPATH", "PYTHONHOME"} and not key.startswith("BASH_FUNC_")}
+        clean.pop("CLAUDLOBBY_JOB_FD", None)
+        if target.mode == "oneshot":
+            try:
+                result = _job_observation(installation, row, snapshot, update)
+                if result is not None:
+                    clean["CLAUDLOBBY_JOB_FD"] = str(result)
+            except (KeyError, TypeError, ValueError, OSError):
+                pass  # Older updates and unavailable diagnostics never block a job.
+            # A scheduled command may count a time limit from its unit's start, as
+            # the fleet pulse's cap does (claudlobby/fleet_pulse.py _run_started).
+            clean[UNIT_STARTED_ENV] = _unit_started()
         if target.command[0] == str(installation.cli):
             python = installation.environment / "bin/python"
             arguments = _bound_arguments(installation, list(target.command[1:]))
@@ -1276,7 +1427,7 @@ def _global_option(argument: str) -> str:
     """Normalize only unambiguous argparse global long-option prefixes."""
     option = argument.partition("=")[0]
     if option.startswith("--"):
-        matches = [name for name in ("--root", "--fleet", "--seed", "--json",
+        matches = [name for name in ("--root", "--fleet", "--host", "--seed", "--json",
                                      "--version", "--verbose", "--help") if name.startswith(option)]
         if len(matches) == 1:
             return matches[0]
@@ -1286,6 +1437,7 @@ def _global_option(argument: str) -> str:
 def _bound_arguments(installation: Installation, argv: list[str]) -> list[str]:
     """Pin root without allowing another root option to override it later."""
     arguments = []
+    root_positions = []
     iterator = iter(argv)
     for argument in iterator:
         if argument == "--":
@@ -1306,13 +1458,46 @@ def _bound_arguments(installation: Installation, argv: list[str]) -> list[str]:
             continue
         if not Path(value).is_absolute() or Path(value) != installation.data_root:
             raise InstallationError("CLI data root differs from the recorded installation")
+        root_positions.append(len(arguments))
+    # Normalizing the recorded root would otherwise hide a repeated or
+    # misplaced selector from the stricter forecast parser.
+    if root_positions and any(arguments[i:i + 3] == ["host", "update", "plan"]
+                              and (len(root_positions) != 1 or root_positions[0] > i)
+                              for i in range(len(arguments))):
+        raise InstallationError("an update forecast accepts one global data root")
     inherited = os.environ.get("CLAUDLOBBY_ROOT")
     if inherited is not None and inherited != str(installation.data_root):
         raise InstallationError("environment data root differs from the recorded installation")
     return ["--root", str(installation.data_root), *arguments]
 
 
-def _update_route(argv: list[str]) -> bool:
+def _local_update_args(argv: list[str]) -> list[str] | None:
+    """Strip only a single global --host local from the independent updater."""
+    result = []
+    seen_host = False
+    iterator = iter(argv)
+    for argument in iterator:
+        option = _global_option(argument)
+        if option == "--host":
+            value = argument.partition("=")[2] if "=" in argument else next(iterator, None)
+            if seen_host or value != "local":
+                return None
+            seen_host = True
+            continue
+        result.append(argument)
+        if option in {"--root", "--fleet"} and "=" not in argument:
+            result.append(next(iterator, ""))
+        elif not option.startswith("-"):
+            # A misplaced selector must not enter the updater either.
+            rest = list(iterator)
+            if any(_global_option(arg) == "--host" for arg in rest):
+                return None
+            result.extend(rest)
+            break
+    return result
+
+
+def _update_route(argv: list[str]) -> str | None:
     iterator = iter(argv)
     for argument in iterator:
         option = _global_option(argument)
@@ -1322,17 +1507,24 @@ def _update_route(argv: list[str]) -> bool:
         elif option in {"--json", "--seed", "-v", "--verbose"} and "=" not in argument:
             continue
         else:
-            return (argument == "host" and next(iterator, None) == "update"
-                    and next(iterator, None) not in {"runtime", "siblings"})
-    return False
+            if (argument == "host" and next(iterator, None) == "update"
+                    and next(iterator, None) not in {"runtime", "siblings"}):
+                return "host"
+            if argument == "config" and next(iterator, None) == "mission" and next(iterator, None) == "status":
+                return "mission"
+            break
+    return None
 
 
-def _check_maintenance(installation: Installation, *, native=False) -> None:
+def _check_maintenance(installation: Installation, *, native=False) -> dict | None:
     record = installation.data_root / "state/update.json"
     try:
         if record.is_symlink() or record.parent.resolve() != record.parent:
             raise InstallationError("maintenance record is redirected")
-        payload = json.loads(record.read_bytes())
+        with open(record, "rb", opener=lambda name, flags: os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK)) as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                raise ValueError("not a plain file")
+            payload = json.loads(stream.read())
         if (type(payload) is not dict or type(payload.get("schema")) is not int or payload["schema"] != 1
                 or type(payload.get("maintenance")) is not bool
                 or not isinstance(payload.get("phase"), str) or not payload["phase"]):
@@ -1341,6 +1533,7 @@ def _check_maintenance(installation: Installation, *, native=False) -> None:
             raise InstallationError("maintenance is active; use host update status or recovery")
         if native and payload["phase"] not in {"prepare", "commit", "restore", "done"}:
             raise FencedError("native startup is fenced while the update quiesces consumers")
+        return payload
     except FileNotFoundError:
         return  # no update exists; core admission still owns operational authority
     except (OSError, ValueError, TypeError) as exc:
@@ -1410,7 +1603,7 @@ def setup_handoff_argv(installation, data):
 
 def _setup_recovery(installation, original):
     print("Original setup request: " + original[1] + "; configuration " + original[2] + "; source " + original[3] + ".", file=sys.stderr)
-    print("Inspect with the same installation CLI: host update status --json. Continue only that original operation locally if required; do not launch again.", file=sys.stderr)
+    print("Inspect with the same installation CLI: host update status --full --json. Continue only that original operation locally if required; do not launch again.", file=sys.stderr)
 
 
 def _setup_status(installation, environment, cancelled, *, seconds=10):
@@ -1426,7 +1619,7 @@ def _setup_status(installation, environment, cancelled, *, seconds=10):
         if cancelled():
             raise InterruptedError
         process = subprocess.Popen([str(host), "-I", "-S", "-B", str(updater), "--root", str(installation.data_root),
-                                    "host", "update", "status", "--json"],
+                                    "host", "update", "status", "--full", "--json"],
                                    env=environment, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                    stderr=subprocess.DEVNULL, close_fds=True, start_new_session=True)
         deadline = time.monotonic() + seconds
@@ -1522,6 +1715,45 @@ def _setup_wait(installation, values, environment, *, seconds=600, read_seconds=
             signal.signal(number, handler)
 
 
+#: Names this host's policy file (config.HOST_OVERRIDE_ENV; this file is copied
+#: outside the package, so the name is written out here).
+_HOST_POLICY_ENV = "CLAUDLOBBY_HOST_SYSTEM_YAML"
+
+
+def _account_home() -> Path:
+    return Path(pwd.getpwuid(os.geteuid()).pw_dir)
+
+
+def browser_family_host_policy(installation) -> Path | None:
+    """The host policy a browser-set-up installation's own units name, else None.
+
+    The family is derived as the preparation script derives it: this account's
+    `.local/share/claudlobby-browser`, holding exactly this installation at
+    `install` and its data at `data`. Its units carry `host-policy/system.yaml`
+    in their environment; any other layout gets nothing, never a search.
+    """
+    family = _account_home() / ".local/share/claudlobby-browser"
+    if installation.directory != family / "install" or installation.data_root != family / "data":
+        return None
+    return family / "host-policy/system.yaml"
+
+
+def _launch_environment(installation, inherited) -> dict:
+    """The launcher's environment: the installation, and its family's host policy when none is named.
+
+    An operator shell carries no host-policy variable, so a render from it would
+    take the shared default and drop every job only that policy arms. An
+    explicit variable always wins.
+    """
+    environment = {**inherited, "CLAUDLOBBY_INSTALLATION": str(installation.directory),
+                   "CLAUDLOBBY_ROOT": str(installation.data_root), "PYTHONDONTWRITEBYTECODE": "1"}
+    if not environment.get(_HOST_POLICY_ENV):
+        policy = browser_family_host_policy(installation)
+        if policy is not None:
+            environment[_HOST_POLICY_ENV] = str(policy)
+    return environment
+
+
 def _launch(argv: list[str]) -> int:
     # This file is copied outside both changing trees. No application imports
     # occur until the recorded root and current maintenance fence are checked.
@@ -1539,17 +1771,17 @@ def _launch(argv: list[str]) -> int:
         except (IndexError, ValueError):
             raise InstallationError("runtime entry requires its inherited reader lock") from None
     arguments = _bound_arguments(installation, argv[2:] if runtime else argv)
-    environment = {**os.environ, "CLAUDLOBBY_INSTALLATION": str(installation.directory),
-                   "CLAUDLOBBY_ROOT": str(installation.data_root), "PYTHONDONTWRITEBYTECODE": "1"}
+    environment = _launch_environment(installation, os.environ)
     if "_setup-wait" in arguments:
         if runtime or len(arguments) != 7 or arguments[2] != "_setup-wait":
             raise InstallationError("setup continuation has an invalid argument vector")
         return _setup_wait(installation, arguments[3:], environment)
-    if _update_route(arguments):
+    update_args = _local_update_args(arguments)
+    if update_args and _update_route(update_args):
         updater = installation.bin / "claudlobby-update"
         if not updater.is_file() or not os.access(updater, os.X_OK):
             raise InstallationError("independent Git updater is unavailable; no runtime fallback attempted")
-        os.execve(updater, [str(updater), *arguments], environment)
+        os.execve(updater, [str(updater), *update_args], environment)
     if len(arguments) > 2 and arguments[2] == "_native-shell":
         if os.environ.get("CLAUDLOBBY_INSTALLATION") != str(installation.directory):
             raise InstallationError("native shell installation differs from its launcher")

@@ -13,9 +13,10 @@ from ..context import resolve_paths
 from ..operation_context import (bind_task_context, OperationContextError,
                                  OperationContextUnavailableError)
 from ..message_payload import MessageBody
+from ..phase_timing import phase
 from ..request_receipts import ReceiptConflict, semantic_digest
-from .owner_action_authorization import action_authorization, scope_binding, scope_inputs
-from .owner_access import AccessDenied, AccessUnavailable, VerifiedReader
+from .owner_action_authorization import action_authorization
+from .owner_access import ACTION_DENIALS, AccessDenied, AccessPending, AccessUnavailable, VerifiedReader
 from .owner_messages import OwnerMessages
 from .owner_action_binding import check_owner_binding
 from .owner_source import inspect_source
@@ -40,6 +41,24 @@ def _body(value):
         raise AccessDenied("invalid_action_body") from exc
 
 
+def request_fields(action, payload, *, target):
+    """The fields of a version-1 operation that its answer repeats, after a check of their shape."""
+    fields = {"request_id", "kind", "scope", "target", "submitted_at"}
+    _exact(payload, fields | ({"body"} if action == "send" else set()))
+    _exact(payload["scope"], {"workspace", "host", "fleet", "viewer"})
+    _exact(payload["target"], target)
+    for value in (*payload["scope"].values(), payload["target"]["recipient"]):
+        _text(value)
+    try:
+        if not isinstance(payload["request_id"], str) or str(UUID(payload["request_id"])) != payload["request_id"]:
+            raise ValueError
+        _text(payload["submitted_at"])
+        datetime.fromisoformat(payload["submitted_at"].replace("Z", "+00:00"))
+    except (ValueError, TypeError, AttributeError) as exc:
+        raise AccessDenied("invalid_action_body") from exc
+    return fields
+
+
 def _opaque(value):
     return hashlib.sha256(json.dumps(value, ensure_ascii=False,
         separators=(",", ":")).encode()).hexdigest()
@@ -56,24 +75,31 @@ class ActionNotStarted(Exception):
 
 
 class OwnerActions:
-    def __init__(self, root: Path, *, package=None, authorization=None):
+    def __init__(self, root: Path, *, package=None, authorization):
         paths = resolve_paths(root=root, package=package)
         self.root, self.package = paths.root, paths.package
         self.authorization = action_authorization(self.root, authorization)
         from .owner_nudge_actions import OwnerNudgeActions
         from .owner_feedback_actions import OwnerFeedbackActions
-        from .owner_permission_actions import OwnerPermissionActions
         self.nudges = OwnerNudgeActions(self.root, package=self.package, authorization=self.authorization)
+        from .owner_answers import OwnerAnswers
         self.feedback = OwnerFeedbackActions(self.root, package=self.package, authorization=self.authorization)
-        self.permissions = OwnerPermissionActions(self.root, package=self.package, authorization=self.authorization)
+        self.answers = OwnerAnswers(self.root, package=self.package, authorization=self.authorization)
+
+    def dispatch(self, operation, reader, payload):
+        if operation == "context":
+            return self.context(reader, payload)
+        if operation == "prepare":
+            return self.prepare(reader, payload)
+        return self.operation(operation, reader, payload)
 
     def _task_action(self, kind):
         if kind == "nudge":
             return self.nudges
         if kind == "feedback":
             return self.feedback
-        if kind == "permission":
-            return self.permissions
+        if kind == "answer":
+            return self.answers
         raise AccessDenied("unsupported_owner_action")
 
     def _context(self, reader: VerifiedReader, room: str):
@@ -103,19 +129,38 @@ class OwnerActions:
                       for name, actor in sorted(ctx.bots.items())]
         if not 1 <= len(recipients) <= 100:
             raise AccessUnavailable("owner actions unavailable")
-        binding = scope_binding(access, reader, host)
-        scope = {"workspace": _opaque(scope_inputs([str(self.root), host], binding)), "host": host,
-            "fleet": room, "viewer": _opaque(scope_inputs([grant.fleet_uid, reader.principal.namespace,
+        binding = access.scope_binding(reader, host)
+        scope = {"workspace": _opaque([str(self.root), host, binding]), "host": host,
+            "fleet": room, "viewer": _opaque([grant.fleet_uid, reader.principal.namespace,
                 reader.principal.subject, grant.owner.revision, grant.generation,
-                grant.actor_uid, grant.actor_alias], binding))}
+                grant.actor_uid, grant.actor_alias, binding])}
         return {"version": 1, "room": room, "scope": scope, "simulation": False,
-                "recipients": recipients, "actions": ["message"]}, grant, binding
+                "recipients": recipients, "actions": ["message"],
+                # Display identity, admitted above with the exact message grant: the id, and the name
+                # this team's messages, tasks and check-ins carry for the same person.
+                "viewer_actor_uid": grant.actor_uid, "viewer_alias": grant.actor_alias}, grant, binding
 
     def context(self, reader, payload):
         if type(payload) is dict and "kind" in payload:
             return self._task_action(payload["kind"]).context(reader, payload)
         _exact(payload, {"room"})
-        context, grant = self._context(reader, payload["room"])
+        try:
+            context, grant = self._context(reader, payload["room"])
+        except AccessDenied as exc:
+            # Only this read asks: the session was admitted and this team has no message grant. While
+            # a card-approved Launch's finish is writing it or about to, say so (a refusal that will
+            # lift); otherwise refuse as before. Sends and receipts never ask and refuse as they did.
+            if exc.code != ACTION_DENIALS["message"]:
+                raise
+            pending = self.authorization.messages_pending(payload["room"])
+            try:
+                # Once more, admission included: a finish that wrote the grant (and its outcome) after
+                # the first read is admitted now rather than refused for having just finished.
+                context, grant = self._context(reader, payload["room"])
+            except AccessDenied as again:
+                if pending and again.code == ACTION_DENIALS["message"]:
+                    raise AccessPending() from None
+                raise
         self._recheck(reader, context, grant)
         return context
 
@@ -127,9 +172,13 @@ class OwnerActions:
     def prepare(self, reader, payload):
         if type(payload) is not dict:
             raise AccessDenied("invalid_action_body")
+        if payload.get("kind") == "answer":  # like a message, it is sent without a preparation
+            raise AccessDenied("unsupported_owner_action")
         return self._task_action(payload.get("kind")).prepare(reader, payload)
 
     def admit_response(self, action, reader, result):
+        if result.get("kind") == "answer" or result.get("actions") == ["answer"]:
+            return self.answers.admit_response(action, reader, result)
         if result.get("version") == 2:
             # Context has one declared capability; operations retain its kind.
             if action == "context":
@@ -150,20 +199,7 @@ class OwnerActions:
             raise AccessDenied("message_binding_changed")
 
     def _prepare_operation(self, action, reader, payload):
-        fields = {"request_id", "kind", "scope", "target", "submitted_at"}
-        _exact(payload, fields | ({"body"} if action == "send" else set()))
-        _exact(payload["scope"], {"workspace", "host", "fleet", "viewer"})
-        _exact(payload["target"], {"recipient", "task_id"})
-        for value in payload["scope"].values():
-            _text(value)
-        _text(payload["target"]["recipient"])
-        try:
-            if not isinstance(payload["request_id"], str) or str(UUID(payload["request_id"])) != payload["request_id"]:
-                raise ValueError
-            _text(payload["submitted_at"])
-            datetime.fromisoformat(payload["submitted_at"].replace("Z", "+00:00"))
-        except (ValueError, TypeError, AttributeError) as exc:
-            raise AccessDenied("invalid_action_body") from exc
+        fields = request_fields(action, payload, target={"recipient", "task_id"})
         if payload["kind"] != "message" or payload["target"]["task_id"] is not None:
             raise AccessDenied("unsupported_owner_action")
         if action == "send":
@@ -178,20 +214,20 @@ class OwnerActions:
             recipient_uid=payload["target"]["recipient"], request_id=payload["request_id"],
             expected_grant=grant)
         # The connected session that sent it, from the binding its scope was
-        # checked against; a direct session records nothing.
-        provenance = None if binding is None else {
-            "carrier": "connected", "account": binding["binding"]["subject"],
-            "binding_revision": binding["binding"]["revision"]}
+        # checked against.
+        provenance = {"carrier": "connected", "account": binding["binding"]["subject"],
+                      "binding_revision": binding["binding"]["revision"]}
         if action == "send":
             self._recheck(reader, context, grant)
         return fields, context, grant, adapter, options, provenance
 
     def operation(self, action, reader, payload):
-        if type(payload) is dict and payload.get("kind") in ("nudge", "feedback", "permission"):
+        if type(payload) is dict and payload.get("kind") in ("nudge", "feedback", "answer"):
             return self._task_action(payload["kind"]).operation(action, reader, payload)
         try:
-            fields, context, grant, adapter, options, provenance = self._prepare_operation(
-                action, reader, payload)
+            with phase("checks"):
+                fields, context, grant, adapter, options, provenance = self._prepare_operation(
+                    action, reader, payload)
         except (AccessDenied, AccessUnavailable, OperationContextError) as exc:
             if action == "send":
                 raise ActionNotStarted(exc) from exc
@@ -200,7 +236,8 @@ class OwnerActions:
         if action == "send":
             # Every failure from adapter entry onward is potentially post-effect.
             try:
-                adapter.send(reader, **options, text=payload["body"], provenance=provenance)
+                with phase("send"):
+                    adapter.send(reader, **options, text=payload["body"], provenance=provenance)
             except (AccessDenied, AccessUnavailable):
                 raise
             except ReceiptConflict:
@@ -217,7 +254,8 @@ class OwnerActions:
                 self._recheck(reader, context, grant)
                 return {"version": 1, **{key: payload[key] for key in fields},
                         "status": "unknown"}
-            observed = adapter.inspect(reader, **options)
+            with phase("inspect"):
+                observed = adapter.inspect(reader, **options)
             if action == "send":
                 # Recovery may find an older use of this UUID after validation
                 # or activation failed before the canonical reservation check.
@@ -238,6 +276,7 @@ class OwnerActions:
             raise
         except Exception:
             pass
-        self._recheck(reader, context, grant)
+        with phase("recheck"):
+            self._recheck(reader, context, grant)
         return {"version": 1, **{key: payload[key] for key in fields},
                 "status": status}

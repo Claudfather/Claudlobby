@@ -4,5 +4,7 @@
     "runatload | inferred program",
     "inferred program"
   ],
-  "true_system": "low priority i/o | supports transactions | supports pressured exit | abandon process group | inferred program | system service | exponential throttling | tle system"
+  "true_system": "low priority i/o | supports transactions | supports pressured exit | abandon process group | inferred program | system service | exponential throttling | tle system",
+  "recorder_provenance": "2026-12-13, macos-26-arm64, GitHub Actions job 151127996923. Seven offline recorder LaunchAgents with the committed non-abandoning definition. Top-level properties only.",
+  "recorder_hosted": "keepalive | runatload | inferred program | system service | tle system"
 }

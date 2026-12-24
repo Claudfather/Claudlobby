@@ -17,29 +17,45 @@ import signal
 from contextlib import contextmanager
 from uuid import uuid4
 
+from ..stdio_json import unique_object, wire
+
 FRAME_BYTES = 16384
 OUTPUT_BYTES = 32768
+#: The computer run's start alone may be as long as an output line: its team intent carries a goal of up to
+#: 2000 code points, and an astral one escapes to 12 bytes.
+START_BYTES = OUTPUT_BYTES
 MAX_FRAMES = 128
 TOTAL_BYTES = 262144
 IDLE_SECONDS = 300
 ADMISSION_SECONDS = 1800
+#: How long a guide run's admission reads a started computer's operator gate again while the unit catalog
+#: still moves under it. Connecting and the guide's prelude (up to 15 s each) come first, and a person waits
+#: for the first card, so the gate's refusal comes within two minutes of the start. The run's own later gates
+#: read for the full time.
+ADMISSION_GATE_SETTLE_S = 60
 _ACTIONS = frozenset(("prepare_directories", "initialize_owner", "pair_owner",
     "initialize_workspace", "initialize_connected", "bind_workspace", "provider_signin",
     "allow_setup", "actor_alias", "register_actor", "allow_messages", "install_provider",
-    "start_workspace", "initialize_link_storage", "link_provider"))
+    "start_workspace", "initialize_link_storage", "link_provider", "start_team", "finish_team", "answer_request",
+    "add_project", "new_project", "remove_project"))
 _BASE = {"version", "type", "seq", "session_id"}
 _FIELDS = {
     "start": {"profile", "expected_uid", "source_revision", "binding_sha256", "finish_setup"},
     "submit_pairing": {"challenge"}, "submit_workspace": {"nonce"},
     "decide": {"proposal_id", "digest", "approve"}, "cancel": set(),
+    "submit_code": {"code"}, "new_code": set(),
 }
+#: What a start's ``link_claude`` asks beside a link: a new sign-in in place of the saved one, and the sign-in over this run.
+_LINK_WORDS = {True: (False, False), "replace": (True, False), "signin": (False, True), "signin_replace": (True, True)}
 
 
 class StdioRefused(Exception):
     """Finite redacted refusal, never raw input, configuration or child output.
 
-    ``data`` is the computer run's ``start_failed`` only: core's line and the
-    record's request id, sent in the error frame beside the code."""
+    ``data`` is the computer run's ``start_failed`` (core's line and the record's
+    request id), its project run's ``project_in_use`` (the open work's task
+    title) and a run's own Claude sign-in (whether a code was sent) only, sent in
+    the error frame beside the code."""
     def __init__(self, code="invalid_request", *, data=None):
         self.code = code
         self.data = dict(data or {})
@@ -63,20 +79,6 @@ def _deferred_stops(stopped):
             signal.signal(sig, handler)
 
 
-def _wire(value):
-    return (json.dumps(value, sort_keys=True, separators=(",", ":"),
-                       ensure_ascii=True, allow_nan=False) + "\n").encode("ascii")
-
-
-def _unique(pairs):
-    value = {}
-    for key, item in pairs:
-        if key in value:
-            raise ValueError
-        value[key] = item
-    return value
-
-
 class OwnerStdio:
     """One process-local session, one outstanding immutable proposal at a time."""
     def __init__(self, incoming, outgoing):
@@ -90,13 +92,15 @@ class OwnerStdio:
         self._pending = None
         self._named = False
         self._partial_since = None
-        self._extra = {}
+        self._computer = False
+        #: The digest and expiry of the last proposal approved, for a caller that binds its yes to that exact card.
+        self.approved = self.approved_expires_at = None
 
     def emit(self, kind, **body):
         if kind not in {"hello", "proposal", "state", "result", "error"}:
             raise ValueError("unknown owner frame")
         self._output_seq += 1
-        raw = _wire({**body, "version": 1, "type": kind, "seq": self._output_seq,
+        raw = wire({**body, "version": 1, "type": kind, "seq": self._output_seq,
                      "session_id": self.session_id})
         self._output_bytes += len(raw)
         if (len(raw) > OUTPUT_BYTES or self._output_bytes > TOTAL_BYTES
@@ -118,13 +122,13 @@ class OwnerStdio:
     def hello(self):
         self.emit("hello", profile="owner-setup-v1")
 
-    def _read(self, allowed, *, expires_at=None, admission=True):
+    def _read(self, allowed, *, expires_at=None, admission=True, limit=FRAME_BYTES):
         if self._closed:
             raise StdioRefused("session_closed")
         end = min(time.monotonic() + IDLE_SECONDS, self._began + ADMISSION_SECONDS) if admission else None
         try:
             while b"\n" not in self._buffer:
-                if len(self._buffer) >= FRAME_BYTES:
+                if len(self._buffer) >= limit:
                     raise StdioRefused()
                 remaining = None if end is None else end - time.monotonic()
                 if expires_at is not None:
@@ -134,7 +138,7 @@ class OwnerStdio:
                     raise StdioRefused("expired")
                 if not select.select([self.incoming], [], [], remaining)[0]:
                     raise StdioRefused("expired")
-                part = os.read(self.incoming, min(4096, FRAME_BYTES - len(self._buffer)))
+                part = os.read(self.incoming, min(4096, limit - len(self._buffer)))
                 if not part:
                     raise StdioRefused("disconnected")
                 self._buffer.extend(part)
@@ -142,18 +146,19 @@ class OwnerStdio:
             self._buffer = bytearray(rest)
             self._partial_since = time.monotonic() if rest and b"\n" not in rest else None
             self._input_bytes += len(raw) + 1
-            if (len(raw) + 1 > FRAME_BYTES or self._input_bytes > TOTAL_BYTES
+            if (len(raw) + 1 > limit or self._input_bytes > TOTAL_BYTES
                     or any(c < 32 or c > 126 for c in raw)):
                 raise StdioRefused()
-            value = json.loads(raw, object_pairs_hook=_unique,
+            value = json.loads(raw, object_pairs_hook=unique_object,
                 parse_constant=lambda _: (_ for _ in ()).throw(ValueError()))
             kind = value.get("type") if isinstance(value, dict) else None
-            fields = _BASE | _FIELDS.get(kind, set()) | self._extra.get(kind, set())
+            fields = _BASE | _FIELDS.get(kind, set())
             if kind == "decide" and (self._pending == "actor_alias" or self._named):
                 fields |= {"actor_alias"}
-            if kind == "start" and "update_record" in self._extra.get("start", ()) and "link_claude" in value:
-                fields |= {"link_claude"}  # The computer run's link intent: sent only when true.
-            if (kind not in _FIELDS or set(value) != fields or _wire(value) != raw + b"\n"
+            if kind == "start" and self._computer:
+                # The computer run's intents, each sent only when asked: link, team, answer and project.
+                fields |= {"update_record"} | {"link_claude", "start_team", "answer", "project"} & value.keys()
+            if (kind not in _FIELDS or set(value) != fields or wire(value) != raw + b"\n"
                     or type(value["version"]) is not int or value["version"] != 1
                     or type(value["seq"]) is not int or value["seq"] != self._input_seq + 1
                     or value["seq"] > MAX_FRAMES or value["session_id"] != self.session_id):
@@ -177,17 +182,28 @@ class OwnerStdio:
 
     def start(self, *, computer=False):
         """``computer``: the computer run's start, which also carries ``update_record``:
-        null, or the request id and target of the update record the client read; and,
-        only with the link intent, ``link_claude``, which is only ever ``true``."""
-        if computer:
-            self._extra = {"start": {"update_record"}}
-        value = self._read({"start"})
+        null, or the request id and target of the update record the client read; and at
+        most one intent: the link intent, ``link_claude``, which is ``true``, or ``"replace"``
+        when the person asked for a new sign-in in place of the saved one, or ``"signin"`` and
+        ``"signin_replace"`` for the same two with the sign-in over this run (``link_signin.py``), or
+        the answer intent, ``answer``: ``{"permission_id", "decision"}``, one request's answer;
+        or the team intent, ``start_team``: ``{"goal": ...}`` (1 to 2000 code points, well
+        formed, no NUL) to start a team, or ``{}``, which starts a team with no goal or
+        finishes a start that runs, as the computer's state decides; or the
+        project intent, ``project``: ``{"intent", "fleet", "name"}``, one change to one team's
+        projects. That start alone may be ``START_BYTES`` long. With the answer, team or project
+        intent and a null ``update_record`` its ``binding_sha256`` may be null: the intent-first
+        run, which the computer admits by its own reads (``host_owner_setup._intent_first``)."""
+        self._computer = computer
+        value = self._read({"start"}, limit=START_BYTES if computer else FRAME_BYTES)
+        # Intent-first: the computer run's start with no binding; its conditions are checked below.
+        first = computer and value["binding_sha256"] is None
         if (value["profile"] != "owner-setup-v1" or type(value["expected_uid"]) is not int
                 or not 0 < value["expected_uid"] < 2**32 - 1
                 or not isinstance(value["source_revision"], str)
                 or re.fullmatch(r"[0-9a-f]{40}", value["source_revision"]) is None
-                or not isinstance(value["binding_sha256"], str)
-                or re.fullmatch(r"[0-9a-f]{64}", value["binding_sha256"]) is None):
+                or not first and (not isinstance(value["binding_sha256"], str)
+                                  or re.fullmatch(r"[0-9a-f]{64}", value["binding_sha256"]) is None)):
             raise StdioRefused()
         if value["finish_setup"] is not None:
             from ..installation import _setup_binding, InstallationError
@@ -199,11 +215,20 @@ class OwnerStdio:
                 raise StdioRefused() from None
         if computer:
             known = value["update_record"]
-            if value["finish_setup"] is not None or value.get("link_claude", True) is not True or known is not None and (
+            intents = {"link_claude", "start_team", "answer", "project"} & value.keys()
+            word = value.get("link_claude", True)
+            if (value["finish_setup"] is not None or not (word is True or isinstance(word, str) and word in _LINK_WORDS)
+                    or len(intents) > 1
+                    or "start_team" in value and not _team_intent(value["start_team"])
+                    or "answer" in value and not _answer_intent(value["answer"])
+                    or "project" in value and not _project_intent(value["project"])
+                    # Intent-first carries the answer, team or project intent and names no record: the page read nothing.
+                    or first and (known is not None or not intents - {"link_claude"})
+                    or known is not None and (
                     type(known) is not list or len(known) != 2 or not all(isinstance(v, str) for v in known)
                     or re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}",
                                     known[0]) is None
-                    or re.fullmatch(r"[0-9a-f]{40}", known[1]) is None):
+                    or re.fullmatch(r"[0-9a-f]{40}", known[1]) is None)):
                 raise StdioRefused()
         return value
 
@@ -214,12 +239,15 @@ class OwnerStdio:
         if expiry <= time.time():
             raise StdioRefused("expired")
         proposal = {"action": action, "scope": scope, "expires_at": expiry}
-        digest = hashlib.sha256(_wire(proposal).rstrip(b"\n")).hexdigest()
+        digest = hashlib.sha256(wire(proposal).rstrip(b"\n")).hexdigest()
         identifier = uuid4().hex
+        self.approved = self.approved_expires_at = None
         self._pending = action
-        # The team card with the messages mark: its answer carries the name the team will see.
-        self._named = (action == "allow_setup" and isinstance(scope, dict) and isinstance(scope.get("grant"), dict)
-                       and scope["grant"].get("messages") == {"sender": "card"})
+        # The team card with the messages mark, and the team run's two cards: the answer carries the
+        # name the team will see.
+        self._named = action in ("start_team", "finish_team", "answer_request") or (
+            action == "allow_setup" and isinstance(scope, dict) and isinstance(scope.get("grant"), dict)
+            and scope["grant"].get("messages") == {"sender": "card"})
         try:
             self.emit("proposal", proposal_id=identifier, digest=digest, proposal=proposal)
             value = self._read({"decide"}, expires_at=expiry)
@@ -228,7 +256,8 @@ class OwnerStdio:
                 raise StdioRefused()
             if not value["approve"]:
                 raise StdioRefused("declined")
-            if action == "actor_alias":
+            self.approved, self.approved_expires_at = digest, expiry
+            if action in ("actor_alias", "finish_team", "answer_request"):  # these callers compare the start's name
                 from ..operation_context import _valid_human_alias
                 if not isinstance(value["actor_alias"], str) or not _valid_human_alias(value["actor_alias"]):
                     raise StdioRefused()
@@ -255,9 +284,22 @@ class OwnerStdio:
 
     def check_cancel(self):
         """Serving has no admission timer; only EOF/cancel may arrive here."""
+        self._arrived(set(), 0)
+
+    def signin_line(self, wait):
+        """What the page sent a run's own sign-in within ``wait`` seconds, a ``submit_code`` or ``new_code`` frame,
+        or None. A cancel, a broken line and any other frame end the session, as everywhere."""
+        if b"\n" in self._buffer:  # what was sent before a line broke still counts
+            return self._read({"submit_code", "new_code"}, admission=False)
+        try:
+            return self._arrived({"submit_code", "new_code"}, wait)
+        except OSError:  # a line can break with an error too, not only with its end
+            raise StdioRefused("disconnected") from None
+
+    def _arrived(self, allowed, wait):
         if self._buffer and self._partial_since is None:
             self._partial_since = time.monotonic()
-        if select.select([self.incoming], [], [], 0)[0]:
+        if select.select([self.incoming], [], [], wait)[0]:
             part = os.read(self.incoming, min(4096, FRAME_BYTES - len(self._buffer)))
             if not part:
                 raise StdioRefused("disconnected")
@@ -265,7 +307,7 @@ class OwnerStdio:
             if self._partial_since is None:
                 self._partial_since = time.monotonic()
         if b"\n" in self._buffer:
-            self._read(set(), admission=False)
+            return self._read(allowed, admission=False)
         if len(self._buffer) >= FRAME_BYTES or self._partial_since is not None and time.monotonic() - self._partial_since > 5:
             raise StdioRefused()
 
@@ -312,6 +354,43 @@ class OwnerStdio:
         return result[0]
 
 
+def _team_intent(value):
+    """The start's team intent: ``{}``, or ``{"goal": text}`` with 1 to 2000 code points, well formed (no
+    lone surrogate) and no NUL. The team file's own rule, which is stricter, is the run's to check."""
+    if type(value) is not dict or not set(value) <= {"goal"}:
+        return False
+    if "goal" not in value:
+        return True
+    goal = value["goal"]
+    return (isinstance(goal, str) and 1 <= len(goal) <= 2000 and "\0" not in goal
+            and not any(0xD800 <= ord(char) <= 0xDFFF for char in goal))
+
+
+def _answer_intent(value):
+    """The start's answer intent: exactly ``{"permission_id", "decision"}``, a permission id and
+    ``approve`` or ``decline``. One request per run."""
+    return (type(value) is dict and set(value) == {"permission_id", "decision"}
+            and isinstance(value["permission_id"], str)
+            and re.fullmatch(r"perm_[0-9a-f]{32}", value["permission_id"]) is not None
+            and value["decision"] in ("approve", "decline"))
+
+
+#: The project intent's three changes: each is one card of its own name.
+PROJECT_INTENTS = ("add_project", "new_project", "remove_project")
+#: A team's name on the project intent: setup's rule, capped.
+_FLEET = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
+
+
+def _project_intent(value):
+    """The start's project intent: exactly ``{"intent", "fleet", "name"}``: ``add_project``, ``new_project``
+    or ``remove_project``, a team's name and a project's name. One change per run."""
+    from ..config import PROJECT_NAME_RE
+    return (type(value) is dict and set(value) == {"intent", "fleet", "name"}
+            and value["intent"] in PROJECT_INTENTS
+            and isinstance(value["fleet"], str) and _FLEET.fullmatch(value["fleet"]) is not None
+            and isinstance(value["name"], str) and PROJECT_NAME_RE.fullmatch(value["name"]) is not None)
+
+
 def _selectors(args):
     """Reject inherited selectors before input, environment scrubbing or reads."""
     from .host_owner import _GENERATED
@@ -347,7 +426,7 @@ def _admit(args, request):
         fresh_owner_setup(paths.root, allow_absent=True)
         require_operator_context()
     else:
-        require_operator_context(paths.root)
+        require_operator_context(paths.root, settle_s=ADMISSION_GATE_SETTLE_S)
     return paths
 
 
@@ -386,9 +465,9 @@ def dispatch(args):
     try:
         channel.hello()
         _selectors(args)
-        request = channel.start(computer=True) if computer else channel.start()
+        request = channel.start(computer=computer)
         paths = _admit(args, request)
-        profile = FixedOwnerProfile(paths, request, computer=True) if computer else FixedOwnerProfile(paths, request)
+        profile = FixedOwnerProfile(paths, request, computer=computer)
         # The managed Mac runtime has no admitted HTTPS ingress: its guide is
         # the explicit SSH-controlled lifecycle. Capture the server tuple here,
         # before the fixed profile replaces the environment; a missing or
@@ -410,12 +489,21 @@ def dispatch(args):
             consent = StdioGuideConsent(channel)
             if computer:
                 configured.update_record = request["update_record"]
-                configured.link_claude = request.get("link_claude") is True
+                configured.intent_first = request["binding_sha256"] is None
+                configured.link_claude = "link_claude" in request
+                configured.replace_claude, configured.link_signin = _LINK_WORDS.get(request.get("link_claude"), (False, False))
+                configured.start_team = request.get("start_team")
+                configured.answer = request.get("answer")
+                configured.project = request.get("project")
                 result = run_computer(configured, paths, store, consent=consent, profile=profile,
                                       **({"ssh": ssh} if ssh is not None else {}))
             else:
                 result = run(configured, paths, store, None, consent=consent, profile=profile,
                              **({"ssh": ssh} if ssh is not None else {}))
+            # After a marked Launch, the computer starts its own finish and records who will finish.
+            # It never changes the result, never raises and never waits: the page finishes otherwise.
+            from .host_owner_setup import start_computer_finish
+            start_computer_finish(paths, store, result.data)
             channel.emit("result", **result.data)
         return 0
     except StdioRefused as exc:

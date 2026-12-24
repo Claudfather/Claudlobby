@@ -151,13 +151,11 @@ The fleet shares one GitHub identity, so GitHub blocks `--approve` and `--reques
 
 ## Context Management (Sonnet-Sensitive)
 
-Reviewers run hot. Strict discipline:
-
-- **Between every review on the same project**: `/compact`
-- **Switching projects**: `/clear`
-- **After ~3 reviews, or on any degradation symptom** (`context-management`):
-  report `context-degraded` and don't take another review until the manager
-  answers. No tool reports a context percentage to you — never state one.
+Reviewers run hot, and follow the same rule as every bot: the first bullets of
+the `context-management` protocol. No number of reviews is a reason on its own.
+On any degradation symptom, report `context-degraded` and don't take another
+review until the manager answers. No tool reports a context percentage to you —
+never state one.
 
 ## Subagent Discipline
 

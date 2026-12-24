@@ -9,21 +9,23 @@ import json
 from pathlib import Path
 import socket
 import shutil
+import signal
 import stat
 import subprocess
 import sys
 import time
+from types import SimpleNamespace
 
 import pytest
 
 from claudlobby.__main__ import main
 from claudlobby.plane.owner_access import OwnerAccess, PrincipalRef
-from claudlobby.plane.owner_browser import COOKIE_NAME
 from claudlobby.plane.owner_server import (
     OwnerServerConfigurationError, _serve_authority_app, private_listener,
 )
 from claudlobby.plane.owner_source import bind_source
 from tests.conftest import _short_test_directory, constructed_env
+from tests.connected_session import HOST, ISSUER, ORIGIN, connect, pair, session_headers
 from tests.test_plane_two_fleets import _seed
 
 
@@ -127,13 +129,15 @@ class UnixHTTP(http.client.HTTPConnection):
 
 @contextmanager
 def running_server(root, socket_path, binary, *, origin="https://plane.example.test", pairing_origin=None,
-                   parent_fd=None):
+                   workspace=(), parent_fd=None):
     with (root / "server.log").open("w+") as log:
         command = [sys.executable, "-m", "claudlobby", "--root", str(root),
             "host", "owner", "serve", "--socket", str(socket_path),
             "--origin", origin, "--tailscale", str(binary)]
         if pairing_origin is not None:
             command += ["--bootstrap-pairing-origin", pairing_origin]
+        if workspace:
+            command += ["--workspace-issuer", workspace[0], "--workspace-origin", workspace[1]]
         if parent_fd is not None:
             command += ["--_parent-liveness-fd", str(parent_fd)]
         process = subprocess.Popen(command,
@@ -167,6 +171,22 @@ def running_server(root, socket_path, binary, *, origin="https://plane.example.t
                 pytest.fail("owner server did not shut down")
         assert process.returncode == 0, (root / "server.log").read_text()
         assert not socket_path.exists()
+
+
+def test_setup_commands_see_a_running_service_without_a_session(tmp_path, socket_path):
+    from claudlobby.commands.host_owner_setup import _ready
+
+    _seed(tmp_path)
+    bind_source(tmp_path)
+    OwnerAccess.initialize(tmp_path)
+    origin = "https://plane.example.test"
+    assert not _ready(socket_path, origin)
+    with running_server(tmp_path, socket_path, sys.executable, origin=origin):
+        assert _ready(socket_path, origin)
+        assert not _ready(socket_path, "https://other.example.test")
+        code, headers, body = request(socket_path, "/owner")
+        assert code == 200 and headers["content-type"].startswith("text/plain")
+        assert body == b"This computer's private Claudlobby service is running.\n"
 
 
 def test_parent_pipe_eof_drains_real_foreground_server(tmp_path, socket_path):
@@ -212,13 +232,11 @@ def test_abrupt_guide_process_exit_closes_liveness_and_owned_listener(tmp_path, 
             stream.close()
 
 
-def request(path, route, *, action=False, cookie=None, headers=None):
+def request(path, route, *, action=False, headers=None):
     values = {"Host": "plane.example.test", "X-Forwarded-For": "100.64.0.42"}
     if action:
         values.update({"Origin": "https://plane.example.test", "Content-Type": "application/json",
                        "X-Claudlobby-Owner": "1"})
-    if cookie:
-        values["Cookie"] = cookie
     values.update(headers or {})
     connection = UnixHTTP(path)
     try:
@@ -257,7 +275,6 @@ def test_serve_unix_forwarded_authority_is_exact_and_keeps_browser_origin(tmp_pa
     with running_server(tmp_path, socket_path, sys.executable,
                         origin="https://" + authority):
         assert raw_request(socket_path, "/owner", forwarded)[0] == 200
-        assert raw_request(socket_path, "/owner-entry.js", forwarded)[0] == 200
         cases = {
             "duplicate host": forwarded + [("Host", "localhost")],
             "duplicate forwarded host": forwarded + [("X-Forwarded-Host", authority)],
@@ -295,7 +312,184 @@ def test_serve_authority_adapter_refuses_tcp_even_with_exact_headers():
     assert asyncio.run(probe())[0]["status"] == 403
 
 
-def test_foreground_cli_pair_read_revoke_and_restart_over_real_unix_socket(tmp_path, socket_path):
+def _tailscale(root, name, **changes):
+    """A stand-in native client, which tells the name it has now; ``None``: signed out."""
+    status = ({"BackendState": "NeedsLogin", "Self": {"Online": False, "DNSName": ""}} if name is None else
+              {"BackendState": "Running", "Self": {"Online": True, "DNSName": name + ".example-net.ts.net."}})
+    (root / "status.next").write_text(json.dumps({**status, **changes}))
+    (root / "status.next").replace(root / "status.json")
+    binary = root / "synthetic-tailscale"
+    if not binary.exists():
+        binary.write_text("#!/bin/sh\ncase \"$1\" in\n"
+            "debug) printf '%s\\n' '{\"ControlURL\":\"https://controlplane.tailscale.com\"}';;\n"
+            f"status) cat '{root}/status.json';;\n*) exit 1;;\nesac\n")
+        binary.chmod(0o700)
+    return binary
+
+
+@contextmanager
+def own_name_server(root, socket_path, binary):
+    with (root / "own.log").open("w") as log:
+        process = subprocess.Popen([sys.executable, "-m", "claudlobby", "--root", str(root), "host", "owner", "serve",
+            "--socket", str(socket_path), "--tailscale", str(binary)],
+            env=constructed_env(), stdout=log, stderr=subprocess.STDOUT)
+        try:
+            yield process
+        finally:
+            if process.poll() is None:
+                process.terminate()
+            process.wait(timeout=10)
+
+
+def _until(answer, seconds=20):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        try:
+            if answer():
+                return
+        except (OSError, http.client.HTTPException):
+            pass
+        time.sleep(0.05)
+    pytest.fail("the owner server did not get there")
+
+
+def _forwarded(name):
+    return [("Host", "localhost"), ("X-Forwarded-Host", name + ".example-net.ts.net"),
+            ("X-Forwarded-Proto", "https"), ("X-Forwarded-For", "192.0.2.10")]
+
+
+@pytest.fixture
+def bound_root(tmp_path):
+    _seed(tmp_path)
+    bind_source(tmp_path)
+    OwnerAccess.initialize(tmp_path)
+    return tmp_path
+
+
+def test_without_an_origin_it_waits_for_tailscale_then_serves_its_own_name(bound_root, socket_path):
+    binary, log = _tailscale(bound_root, None), bound_root / "own.log"
+    with own_name_server(bound_root, socket_path, binary) as process:
+        _until(lambda: "Waiting for this computer's name on Tailscale: Tailscale is signed out" in log.read_text())
+        assert process.poll() is None and not socket_path.exists()
+        _tailscale(bound_root, "first")
+        _until(lambda: raw_request(socket_path, "/owner", _forwarded("first"))[0] == 200)
+        assert log.read_text().count("Waiting") == 1
+    assert process.returncode == 0 and not socket_path.exists()
+
+
+def test_no_answer_from_tailscale_is_ever_replaced_by_a_guess(monkeypatch, capsys):
+    from claudlobby.plane import owner_server
+    from claudlobby.plane.owner_access import AccessDenied, AccessUnavailable
+
+    running = {"BackendState": "Running", "Self": {"Online": True, "DNSName": "first.example-net.ts.net."}}
+    answers = [AccessUnavailable("owner_identity_lookup_unavailable"), AccessUnavailable("owner_identity_lookup_unavailable"),
+               {"BackendState": "Stopped"}, {**running, "Self": {**running["Self"], "DNSName": ""}},
+               AccessDenied("owner_identity_control_refused"), running]
+    waits = []
+
+    class Verifier:
+        async def server_status(self):
+            answer = answers.pop(0)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+    monkeypatch.setattr(owner_server, "time", SimpleNamespace(sleep=waits.append))
+    assert owner_server._wait_for_own_origin(Verifier()) == "https://first.example-net.ts.net"
+    assert not answers and waits == [2, 4, 8, 16, 30]
+    assert [line.split(": ")[1] for line in capsys.readouterr().err.splitlines()] == [
+        "Tailscale does not answer.", "Tailscale is signed out, offline or gives this computer no .ts.net name.", "Tailscale uses another control server."]
+
+
+def test_a_given_origin_wins_over_the_name_tailscale_reports(bound_root, socket_path):
+    binary = _tailscale(bound_root, "second")
+    with running_server(bound_root, socket_path, binary, origin="https://first.example-net.ts.net") as process:
+        assert raw_request(socket_path, "/owner", _forwarded("first"))[0] == 200
+        assert raw_request(socket_path, "/owner", _forwarded("second"))[0] == 403
+        assert raw_request(socket_path, "/owner", _forwarded("first"))[0] == 200 and process.poll() is None
+
+
+@pytest.mark.parametrize("stop", [signal.SIGTERM, signal.SIGINT])
+def test_a_service_that_waits_for_its_name_can_be_stopped(bound_root, socket_path, stop):
+    with own_name_server(bound_root, socket_path, _tailscale(bound_root, None)) as process:
+        _until(lambda: "Waiting" in (bound_root / "own.log").read_text())
+        process.send_signal(stop)
+        assert process.wait(timeout=10) == 0
+    assert "Owner server stopped." in (bound_root / "own.log").read_text() and not socket_path.exists()
+
+
+def test_stopping_while_it_asks_for_its_name_leaves_no_lookup_behind(bound_root, socket_path):
+    binary, asked = bound_root / "synthetic-tailscale", bound_root / "asked"
+    binary.write_text(f"#!/bin/sh\necho $$ > '{asked}.next'\nmv '{asked}.next' '{asked}'\nexec sleep 60\n")
+    binary.chmod(0o700)
+    with own_name_server(bound_root, socket_path, binary) as process:
+        _until(asked.exists)
+        process.terminate()
+        assert process.wait(timeout=10) == 0
+    with pytest.raises(ProcessLookupError):
+        os.kill(int(asked.read_text()), 0)
+
+
+def test_a_renamed_computer_ends_the_server_and_the_next_start_serves_the_new_name(bound_root, socket_path):
+    binary = _tailscale(bound_root, "first")
+    with own_name_server(bound_root, socket_path, binary) as process:
+        _until(lambda: raw_request(socket_path, "/owner", _forwarded("first"))[0] == 200)
+        _tailscale(bound_root, "second")
+        assert raw_request(socket_path, "/owner", _forwarded("first"))[0] == 200  # nobody asked for another name
+        assert raw_request(socket_path, "/owner", _forwarded("second"))[0] == 403
+        assert process.wait(timeout=10) == 6
+    assert "this computer's name on Tailscale changed" in (bound_root / "own.log").read_text()
+    assert not socket_path.exists()
+    with own_name_server(bound_root, socket_path, binary):
+        _until(lambda: raw_request(socket_path, "/owner", _forwarded("second"))[0] == 200)
+        assert raw_request(socket_path, "/owner", _forwarded("first"))[0] == 403
+
+
+def test_a_request_for_another_name_changes_nothing_while_the_name_is_the_same(bound_root, socket_path):
+    binary = _tailscale(bound_root, "first")
+    with own_name_server(bound_root, socket_path, binary) as process:
+        _until(lambda: raw_request(socket_path, "/owner", _forwarded("first"))[0] == 200)
+        assert raw_request(socket_path, "/owner", _forwarded("other"))[0] == 403
+        assert raw_request(socket_path, "/owner", _forwarded("first"))[0] == 200 and process.poll() is None
+    assert process.returncode == 0
+
+
+def test_only_the_exact_serve_tuple_for_another_host_asks_for_the_name():
+    asked = []
+
+    async def app(scope, receive, send):
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+
+    async def other_name():
+        asked.append(True)
+
+    def status(*headers, client=None):
+        sent = []
+
+        async def send(message):
+            sent.append(message)
+        scope = {"type": "http", "method": "GET", "path": "/owner", "client": client,
+                 "headers": [(key.lower().encode(), value.encode()) for key, value in headers]}
+        asyncio.run(_serve_authority_app(app, "first.example-net.ts.net", other_name)(scope, None, send))
+        return sent[0]["status"]
+
+    other = _forwarded("other")
+    assert status(*_forwarded("first")) == 200 and not asked
+    for headers, client in ((other + [("Tailscale-Funnel-Request", "?1")], None), (other, ("127.0.0.1", 5555)),
+                            ([("Host", "other.example-net.ts.net"), *other[1:]], None),
+                            ([*other[:2], ("X-Forwarded-Proto", "http"), other[3]], None),
+                            (other + _forwarded("first")[1:2], None)):
+        assert status(*headers, client=client) == 403 and not asked
+    assert status(*other) == 403 and asked == [True]
+
+
+def test_a_guided_server_needs_its_exact_origin(bound_root, socket_path, capsys):
+    assert main(["--root", str(bound_root), "host", "owner", "serve", "--tailscale", sys.executable,
+                 "--socket", str(socket_path), "--bootstrap-pairing-origin", "https://plane.example.test"]) == 6
+    assert "requires its exact origin" in capsys.readouterr().err
+
+
+def test_foreground_cli_read_revoke_and_restart_over_real_unix_socket(tmp_path, socket_path):
     _seed(tmp_path)
     bind_source(tmp_path)
     store = OwnerAccess.initialize(tmp_path)
@@ -309,26 +503,22 @@ def test_foreground_cli_pair_read_revoke_and_restart_over_real_unix_socket(tmp_p
         "'whois --json') printf '%s\\n' '" + json.dumps(identity) + "';;\n*) exit 1;;\nesac\n")
     binary.chmod(0o700)
     principal = PrincipalRef("tailscale:controlplane.tailscale.com", "1234")
-    with running_server(tmp_path, socket_path, binary):
-        assert request(socket_path, "/owner")[0] == 200
-        assert request(socket_path, "/api/summary")[0] == 403
-        code, _, body = request(socket_path, "/api/owner/pair", action=True)
-        assert code == 202, body
-        grant = store.confirm_pairing(json.loads(body)["challenge"], expected_principal=principal)
-        code, headers, body = request(socket_path, "/api/owner/login", action=True)
-        assert code == 200, body
-        assert "Secure" in headers["set-cookie"] and "HttpOnly" in headers["set-cookie"]
-        cookie = headers["set-cookie"].split(";", 1)[0]
-        assert cookie.startswith(COOKIE_NAME + "=")
-        assert request(socket_path, "/api/summary", cookie=cookie)[0] == 200
-        assert request(socket_path, "/api/summary", cookie=cookie,
-                       headers={"X-Forwarded-For": "100.64.0.43"})[0] == 403
-        assert request(socket_path, "/api/summary", cookie=cookie,
-                       headers={"Tailscale-Funnel-Request": "?1"})[0] == 403
-    with running_server(tmp_path, socket_path, binary):
-        assert request(socket_path, "/api/summary", cookie=cookie)[0] == 200
+    grant = pair(store, principal)
+    session = connect(store, grant)
+    host = {"Host": HOST.removeprefix("https://")}
+    signed = {**session_headers(session.token), **host}
+    summary = "/api/owner/connected/read/summary"
+    serving = dict(origin=HOST, workspace=(ISSUER, ORIGIN))
+    with running_server(tmp_path, socket_path, binary, **serving):
+        assert request(socket_path, "/owner", headers=host)[0] == 200
+        assert request(socket_path, summary, headers={**host, "Origin": ORIGIN})[0] == 403
+        assert request(socket_path, summary, headers=signed)[0] == 200
+        assert request(socket_path, summary, headers={**signed, "X-Forwarded-For": "192.0.2.11"})[0] == 403
+        assert request(socket_path, summary, headers={**signed, "Tailscale-Funnel-Request": "?1"})[0] == 403
+    with running_server(tmp_path, socket_path, binary, **serving):
+        assert request(socket_path, summary, headers=signed)[0] == 200
         store.revoke_owner(expected_revision=grant.revision)
-        assert request(socket_path, "/api/summary", cookie=cookie)[0] == 403
+        assert request(socket_path, summary, headers=signed)[0] == 403
 
 
 @pytest.mark.parametrize("problem", ["binary", "origin", "existing-socket", "parent"])
@@ -467,6 +657,34 @@ def test_private_listener_preserves_unrecorded_dead_and_recorded_live_sockets(so
     assert socket_path.stat().st_ino == stamp.st_ino
 
 
+def test_private_listener_reclaims_its_dead_socket_after_a_reboot_renumbers_the_volume(socket_path):
+    # macOS assigns a volume's st_dev when it mounts, so after a reboot a recorded dead socket keeps its
+    # inodes but not its device number (#3488). The inodes still name it; an inode the record does not
+    # name is still refused.
+    lease = socket_path.with_name(socket_path.name + ".lock")
+    with socket.socket(socket.AF_UNIX) as dead:
+        dead.bind(str(socket_path))
+    socket_path.chmod(0o600)
+    stamp, parent = socket_path.stat(), socket_path.parent.stat()
+
+    def record(socket_inode):
+        lease.write_text(json.dumps({"version": 1, "parent": [parent.st_dev + 1, parent.st_ino],
+                                     "socket": [stamp.st_dev + 1, socket_inode]}))
+        lease.chmod(0o600)
+
+    record(stamp.st_ino + 1)
+    with pytest.raises(OwnerServerConfigurationError, match="path exists"):
+        with private_listener(socket_path):
+            pytest.fail("reclaimed a socket the record does not name")
+    assert socket_path.stat().st_ino == stamp.st_ino
+    record(stamp.st_ino)
+    with private_listener(socket_path) as listener:
+        with socket.socket(socket.AF_UNIX) as client:
+            client.connect(str(socket_path))
+            listener.accept()[0].close()
+    assert not socket_path.exists()
+
+
 def test_private_listener_refuses_invalid_or_shared_lock_record(socket_path):
     lease = socket_path.with_name(socket_path.name + ".lock")
     lease.write_text('{"version":1,"version":1,"parent":[1,2],"socket":[3,4]}')
@@ -568,8 +786,6 @@ def test_fresh_pairing_precursor_uses_real_unix_server_and_native_verifier(tmp_p
         challenge = json.loads(body)
         assert challenge["principal"] == {"namespace": "tailscale:controlplane.tailscale.com", "subject": "1234"}
         assert "Set-Cookie" not in headers
-        assert request(socket_path, "/api/owner/pair", action=True,
-            headers={"Origin": "https://browser.example.test", "X-Forwarded-For": "192.0.2.10"})[0] == 403
         assert request(socket_path, "/api/owner/bootstrap/pair", action=True,
             headers={"Origin": "https://browser.example.test", "X-Forwarded-For": "192.0.2.11"})[0] == 403
     assert access.current_grant() is None
@@ -661,3 +877,61 @@ owner_server.serve(root, origin="https://plane.example.test", tailscale_binary=P
         if request_thread is not None:
             request_thread.join(timeout=10)
     assert answers and answers[0] in (202, 503)
+
+
+# A guarded reopen's own orphan: the typed browser guide serving Preview and Launch holds a private record,
+# and a reopen of the same approval asks it to stop by naming that record's token.
+def test_setup_guide_record_names_its_guide_only_while_held(socket_path):
+    from claudlobby.plane.owner_server import guide_record, guide_stop_requested, held_guide, request_guide_stop
+    record = socket_path.with_name(socket_path.name + ".guide")
+    assert held_guide(socket_path) is None
+    with guide_record(socket_path, "generation-1") as token:
+        assert held_guide(socket_path) == ("generation-1", token)
+        assert stat.S_IMODE(record.lstat().st_mode) == 0o600
+        with pytest.raises(OwnerServerConfigurationError):
+            with guide_record(socket_path, "generation-2"):
+                pytest.fail("a second guide held the record")
+        assert not guide_stop_requested(socket_path, token)
+        request_guide_stop(socket_path, "another guide's token")
+        assert not guide_stop_requested(socket_path, token), "a stop names exactly one guide"
+        request_guide_stop(socket_path, token)
+        assert guide_stop_requested(socket_path, token)
+        record.chmod(0o644)
+        assert held_guide(socket_path) is None, "a record that is not private names nobody"
+        record.chmod(0o600)
+    assert record.exists() and held_guide(socket_path) is None, "a record nobody holds names nobody"
+    with guide_record(socket_path, "generation-1") as again:
+        assert again != token and not guide_stop_requested(socket_path, again), "an old request never stops a later guide"
+
+
+def test_setup_guide_record_held_by_a_real_process_ends_with_it(socket_path):
+    from claudlobby.plane.owner_server import check_listener_available, held_guide, request_guide_stop
+    code = ("from pathlib import Path; import sys,time\n"
+            "from claudlobby.plane.owner_server import private_listener, guide_record, guide_stop_requested\n"
+            "path = Path(sys.argv[1])\n"
+            "with private_listener(path), guide_record(path, sys.argv[2]) as token:\n"
+            " print(token, flush=True)\n"
+            " while not guide_stop_requested(path, token): time.sleep(0.05)\n")
+    for ending in ("asked", "killed"):
+        process = subprocess.Popen([sys.executable, "-c", code, str(socket_path), "generation-1"],
+            env=constructed_env(), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            assert select.select([process.stdout], [], [], 10)[0], "the guide did not start serving"
+            token = process.stdout.readline().strip()
+            assert held_guide(socket_path) == ("generation-1", token)
+            with pytest.raises(OwnerServerConfigurationError, match="running server"):
+                check_listener_available(socket_path)
+            if ending == "asked":
+                request_guide_stop(socket_path, token)
+                assert process.wait(timeout=10) == 0
+            else:
+                process.kill()
+                process.wait(timeout=5)
+            assert held_guide(socket_path) is None, ending
+            check_listener_available(socket_path)
+        finally:
+            if process.poll() is None:
+                process.kill()
+            process.wait(timeout=5)
+            process.stdout.close()
+            process.stderr.close()

@@ -22,9 +22,10 @@ from tests.conftest import constructed_env
 ROOT = Path(__file__).resolve().parents[1]
 PROBE = ROOT / "claudlobby/preinstall/host-readiness-probe.sh"
 LEAF = ROOT / "claudlobby/preinstall/linux-system-v1.sh"
+LEAF_PYTHON = LEAF.with_name("linux_system_payload.py")
 # Read once: the leaf fixtures below patch pathlib reads while they run.
 PROBE_SOURCE = PROBE.read_text()
-LEAF_SOURCE = LEAF.read_text()
+LEAF_SOURCE = LEAF_PYTHON.read_text()
 TOOLS = ("python3", "git", "tailscale", "claude", "tmux", "jq", "systemctl", "launchctl")
 # The shipped probe runs these tools and reads these root files by fixed
 # absolute path. Fixtures run a copy with each one rewritten into the test's
@@ -757,20 +758,18 @@ def test_the_worst_case_stays_small_and_fast(host, tmp_path):
     assert logins == {"team": {"uid": 9999999999, "policy": longest_word}, "next_uid": 59999,
                       "prepared": [{"name": name, "uid": uid} for name, uid in longest.items()],
                       "uncertain": False}
-    # Root mode runs under dash on Ubuntu: 3 seconds. bash 3.2, /bin/sh on a
-    # Mac (where root mode never runs), splits braces more slowly, and a shared
-    # macOS runner took 6.2 seconds: 15 there, which still catches a run whose
-    # time grows with the square of the input (minutes at this size).
-    bash = subprocess.run(["/bin/sh", "-c", 'printf %s "${BASH_VERSION-}"'],
-                          capture_output=True, timeout=5).stdout
-    budget = 15 if bash else 3
-    assert elapsed < budget, f"worst case took {elapsed:.2f}s under {'bash' if bash else 'dash'}"
+    # The website, which runs the probe, stops it after 20 seconds. A run whose time grows with the
+    # square of the input takes minutes at this size, so 15 catches it. It takes a second or two
+    # under dash on Ubuntu, 3.6 on a busy runner, and 6.2 on a macOS runner, whose /bin/sh is bash 3.2.
+    assert elapsed < 15, f"the worst case took {elapsed:.2f}s"
 
 
 def leaf_module():
     module = types.ModuleType("linux_system_leaf")
+    unit_source = LEAF_PYTHON.with_name("workspace_trial_units.py")
+    exec(compile(unit_source.read_bytes(), str(unit_source), "exec"), module.__dict__)
     body = leaf_body()
-    exec(compile(body, str(LEAF), "exec"), module.__dict__)
+    exec(compile(body, str(LEAF_PYTHON), "exec"), module.__dict__)
     return module
 
 
@@ -790,7 +789,7 @@ def test_a_receipt_the_leaf_writes_is_one_the_probe_reads(host, tmp_path, monkey
     request_id = "44444444-4444-4444-8444-444444444444"
     chosen = {"account": "demo", "uid": 1000, "gid": 1000, "home": HOME,
               "node_key": NODE_KEY, "profile_id": "p001"}
-    bound = {"selection": chosen, "dns": "box.example.ts.net", "version": leaf.NATIVE_VERSION,
+    bound = {"selection": chosen, "dns": "box.example.ts.net", "version": "1.104.7-tfb3b9b296-g0651cc45e",
              "profile_digest": "e" * 64, "machine": "9" * 64,
              "daemon": {"pid": 812, "start": "4242", "binary_sha256": "f" * 64,
                         "binary": [64768, 131, 1700000000000000000, 30000000], "socket": [25, 1020, 1]}}
@@ -801,7 +800,7 @@ def test_a_receipt_the_leaf_writes_is_one_the_probe_reads(host, tmp_path, monkey
                     "LoadState": "loaded"} for name in ("user@1000.service", "user-runtime-dir@1000.service")}
     manager = {"linger": False, "units": units, "ordinary_user_bus": "unproved"}
     plan = {"kind": "system", "binding": bound, "packages": packages, "manager": manager,
-            "disclosure": leaf.DISCLOSURE}
+            "relay": {"units": {}, "state": "present"}, "disclosure": leaf.DISCLOSURE}
     invocation = "1" * 32
     monkeypatch.setattr(leaf, "boot_id", lambda: "22222222-2222-4222-8222-222222222222")
     monkeypatch.setattr(leaf, "derive_selection", lambda selected, api: dict(chosen))
@@ -810,6 +809,8 @@ def test_a_receipt_the_leaf_writes_is_one_the_probe_reads(host, tmp_path, monkey
     monkeypatch.setattr(leaf, "package_health", lambda: {})
     monkeypatch.setattr(leaf, "package_plan", lambda: copy.deepcopy(packages))
     monkeypatch.setattr(leaf, "manager_plan", lambda selected: copy.deepcopy(manager))
+    monkeypatch.setattr(leaf, "relay_plan", lambda selected: copy.deepcopy(plan["relay"]))
+    monkeypatch.setattr(leaf, "relay_activate", lambda selected, planned: None)
     monkeypatch.setattr(leaf, "manager_runtime", lambda selected: {
         name: {"ActiveState": "active", "SubState": "running"} for name in units})
     monkeypatch.setattr(leaf, "unit_state", lambda name: {"InvocationID": invocation, "MainPID": str(os.getpid())})
@@ -864,7 +865,7 @@ IMPORTS = ["import os", "import re", "import signal", "import stat", "import pwd
 
 
 def leaf_body():
-    return LEAF_SOURCE.split("# BEGIN EMBEDDED PYTHON\n", 1)[1].split("# END EMBEDDED PYTHON\n", 1)[0]
+    return LEAF_SOURCE
 
 
 def team_check_block():
@@ -1211,7 +1212,7 @@ def test_the_team_check_is_the_leafs_own_byte_for_byte():
     assert value == "\n# BEGIN TEAM POLICY COPY\n" + block + "# END TEAM POLICY COPY\n"
     assert block.count("signal.alarm(4)") == 1
     # The leaf is unchanged by this copy and still under its limit.
-    assert len(LEAF_SOURCE.encode()) <= 61440
+    assert LEAF.stat().st_size <= 77824
 
 
 # Edits that would change what the copy checks while every definition still
@@ -1404,7 +1405,7 @@ def test_only_these_leaf_functions_name_the_team_account():
 def test_a_present_team_check_added_in_the_leaf_fails_the_pin(monkeypatch, old, new, test, message):
     assert LEAF_SOURCE.count(old) == 1
     drifted = LEAF_SOURCE.replace(old, new)
-    ast.parse(drifted.split("# BEGIN EMBEDDED PYTHON\n", 1)[1].split("# END EMBEDDED PYTHON\n", 1)[0])
+    ast.parse(drifted)
     monkeypatch.setitem(globals(), "LEAF_SOURCE", drifted)
     with pytest.raises(AssertionError, match=re.escape(message)):
         test()
@@ -1573,7 +1574,12 @@ SHAPES = {
     "ingress-dispatched": ("ingress", "dispatched", True, True),
     "ingress-unknown": ("ingress", "unknown", True, True),
     "ingress-unknown-undispatched": ("ingress", "unknown", False, True),
+    # The leaf reconciled it: its exact postcondition was observed under the store lock.
+    "ingress-unknown-reconciled": ("ingress", "unknown", True, False),
+    "ingress-dispatched-reconciled": ("ingress", "dispatched", True, False),
+    "ingress-unknown-undispatched-reconciled": ("ingress", "unknown", False, False),
 }
+RECONCILED = {"causality": "not_proved_by_status", "observed_at": 1700000002, "postcondition_digest": "a" * 64}
 BOOT = "22222222-2222-4222-8222-222222222222"
 # The native unit as no_pending may find it: at rest, collected, or running.
 UNITS = {"quiet": {"LoadState": "loaded", "ActiveState": "inactive", "MainPID": "0"},
@@ -1581,9 +1587,9 @@ UNITS = {"quiet": {"LoadState": "loaded", "ActiveState": "inactive", "MainPID": 
          "busy": {"LoadState": "loaded", "ActiveState": "active", "MainPID": "4242"}}
 
 
-def leaf_receipt(leaf, kind, state, dispatched, request_id):
+def leaf_receipt(leaf, kind, state, dispatched, request_id, reconciled=False):
     """A receipt the leaf itself loads: its request id and its digest."""
-    record = json.loads(receipt(kind=kind, state=state))
+    record = json.loads(receipt(kind=kind, state=state, extra={"reconciled": RECONCILED} if reconciled else ()))
     if not dispatched:
         record.pop("dispatch", None)
         record.pop("submission", None)
@@ -1620,7 +1626,7 @@ def test_uncertain_mirrors_how_the_leaf_judges_each_receipt(name, host, tmp_path
     kind, state, dispatched, expected = SHAPES[name]
     leaf = leaf_module()
     request_id = "44444444-4444-4444-8444-444444444444"
-    data = leaf_receipt(leaf, kind, state, dispatched, request_id)
+    data = leaf_receipt(leaf, kind, state, dispatched, request_id, reconciled=name.endswith("-reconciled"))
     verdicts = {unit: leaf_no_pending(leaf, tmp_path / ("leaf-" + unit), monkeypatch, data, request_id, unit)
                 for unit in UNITS}
     assert host(passwd=[user("demo", 1000)], receipts=[data])["uncertain"] is expected
@@ -1679,3 +1685,79 @@ def test_doubt_reads_null_unless_an_operation_is_uncertain(host, tmp_path, name)
 ], ids=["no-store", "empty-store", "only-planned", "only-finished", "a-state-never-written", "ingress-unknown"])
 def test_uncertain_over_the_whole_store(host, receipts, expected):
     assert host(passwd=[user("demo", 1000)], receipts=receipts)["uncertain"] is expected
+
+
+@pytest.mark.parametrize("kind", [
+    "workspace-connector-start", "workspace-entry-start", "workspace-trial-remove",
+    "workspace-entry-publish", "workspace-entry-unpublish",
+])
+def test_trial_receipts_do_not_leave_completed_work_uncertain(host, kind):
+    completed = receipt(kind=kind)
+    running = receipt(kind=kind, state="running")
+    planned = receipt(kind=kind, state="planned")
+    without_dispatch = json.loads(completed)
+    without_dispatch.pop("dispatch")
+    for data, expected in ((completed, False), (running, True), (planned, False),
+                           (canonical(without_dispatch), True)):
+        result = host(passwd=[user("demo", 1000)], receipts=[data])
+        assert result["uncertain"] is expected
+        assert result["prepared"] == []
+
+
+def test_exact_completed_absence_is_the_only_undispatched_withdrawal_settled_by_the_probe(
+    host, tmp_path, monkeypatch,
+):
+    from tests.test_linux_system_preinstall import approval, root_fixture
+
+    leaf = leaf_module()
+    source, request, proposal = root_fixture(leaf, tmp_path, monkeypatch, "workspace-entry-unpublish")
+    proposal.update(no_op=True, native_identity="a" * 64, target={"state": "absent"},
+                    disclosure="Workspace publication is already absent.")
+    planned = leaf.execute("inspect", request, source, None)
+    record = leaf.execute("apply", approval(request, planned), source, None)
+    assert record["effect"] == "none_workspace_publication_absent" and "dispatch" not in record
+    assert host(receipts=[canonical(record)])["uncertain"] is False
+    for invalid in (
+        {**record, "effect": "unspecified"},
+        {**record, "proposal": {**proposal, "no_op": False}},
+        {**record, "proposal": {**proposal, "target": {"state": "unknown"}}},
+        {**record, "dispatch": {"boot_id": BOOT, "submitted_at": 1700000001}},
+    ):
+        assert host(receipts=[canonical(invalid)])["uncertain"] in (None, True)
+    for forged in (
+        {**record, "unrelated": {"effect": record["effect"]}, "effect": "unspecified"},
+        {**record, "proposal": {**proposal, "shadow": {"kind": "workspace-entry-unpublish"}}},
+        {**record, "proposal": {**proposal, "shadow": {"kind": "unknown"}}},
+    ):
+        assert host(receipts=[canonical(forged)])["uncertain"] in (None, True)
+
+
+@pytest.mark.parametrize("change", [
+    lambda mark: {**mark, "observed_at": "1700000002"},
+    lambda mark: {**mark, "postcondition_digest": "A" * 64},
+    lambda mark: {**mark, "postcondition_digest": "a" * 63},
+    lambda mark: {**mark, "causality": "proved"},
+    lambda mark: {**mark, "extra": 1},
+], ids=["time-as-text", "digest-uppercase", "digest-short", "other-causality", "another-field"])
+def test_only_the_leafs_exact_reconciled_mark_settles_an_ingress_receipt(host, change):
+    exact = receipt(kind="ingress", state="unknown", extra={"reconciled": RECONCILED})
+    assert host(passwd=[user("demo", 1000)], receipts=[exact])["uncertain"] is False
+    other = receipt(kind="ingress", state="unknown", extra={"reconciled": change(dict(RECONCILED))})
+    assert host(passwd=[user("demo", 1000)], receipts=[other])["uncertain"] is True
+
+
+def test_a_reconciled_mark_settles_only_an_ingress_receipt(host):
+    data = receipt(kind="system", state="unknown", extra={"reconciled": RECONCILED})
+    assert host(passwd=[user("demo", 1000)], receipts=[data])["uncertain"] is True
+
+
+def test_a_reconciled_mark_the_leaf_never_writes_stays_uncertain(host):
+    exact = receipt(kind="ingress", state="unknown", extra={"reconciled": RECONCILED})
+    leading_zero = exact.replace(b'"observed_at":1700000002', b'"observed_at":01700000002')
+    nested = {"a": {}, "reconciled": RECONCILED}  # "q" sorts between "proposal" and "reconciled"
+    twice = receipt(kind="ingress", state="unknown", extra={"q": nested, "reconciled": RECONCILED})
+    nested_only = receipt(kind="ingress", state="unknown", extra={"q": nested})
+    mark = b'},"reconciled":{"causality":"not_proved_by_status","observed_at":'
+    assert leading_zero != exact and twice.count(mark) == 2 and nested_only.count(mark) == 1
+    for data in (leading_zero, twice, nested_only):
+        assert host(passwd=[user("demo", 1000)], receipts=[data])["uncertain"] is True

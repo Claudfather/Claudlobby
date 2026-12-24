@@ -1,4 +1,5 @@
 """Real optional approval/render storage; synthetic coordinator/native boundary."""
+from contextlib import contextmanager, nullcontext
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -10,6 +11,7 @@ from claudlobby.command_result import CommandFailure
 from claudlobby.plane.owner_access import OwnerAccess, AccessDenied, AccessUnavailable, VerifiedReader
 from claudlobby.plane.owner_setup import OwnerSetup, SetupEngine
 from claudlobby.plane.ids import ensure_host_uid
+from tests.connected_session import CHANGES, approve_signin, change_connection
 from tests.test_plane_owner_workspace import OWNER, proposed
 from tests.test_plane_owner_connected import evidence
 from tests.test_setup_commands import team_setup
@@ -105,6 +107,19 @@ def test_provider_signin_same_version_label_does_not_admit_unreviewed_bytes(tmp_
     # opening a credential destination, irrespective of the version label.
     with pytest.raises(SigninRefused, match="unsupported_provider"):
         approved_scope(program, root, str(profile))
+
+
+@pytest.mark.parametrize("home", [b"\x1b[;H", b"\x1b[1;0H"])
+def test_provider_signin_parser_reads_an_empty_or_zero_column_as_the_first(home):
+    """A cursor position with an empty or zero column means column 1, as an empty row
+    does. Read as -1, the next character on an empty row raised IndexError."""
+    from claudlobby.plane.provider_signin import TokenScreen
+    screen = TokenScreen()
+    token = 'sk-ant-oat01-' + 't'*80
+    screen.feed(b"\x1b[2J" + home + ('✓ Long-lived authentication token created successfully!\n'
+                'Your OAuth token (valid for 1 year):\n' + token + '\n'
+                "Store this token securely. You won't be able to see it again.\n").encode())
+    assert screen.token() == token
 
 
 def test_provider_signin_parser_private_redraw_chunks_and_wrapped_token():
@@ -216,7 +231,7 @@ def test_no_setup_grant_or_optional_schema_never_repairs(setup_authority):
     assert access.path.read_bytes()==before
     store.allow(grant)
     assert store.authorize(reader)==grant
-    with pytest.raises(AccessDenied):store.authorize(VerifiedReader(OWNER,access.open_session(OWNER).token))
+    with pytest.raises(AccessDenied):store.authorize(VerifiedReader(OWNER,'A'*43))
 
 
 def test_preview_freezes_one_canonical_original_request_without_dispatch(setup_authority):
@@ -406,7 +421,7 @@ def test_context_says_failed_once_no_preview_runs_here_and_offers_a_command_only
 def test_an_unreadable_lease_reads_preparing_up_to_the_bound_and_a_held_one_past_it(setup_authority,monkeypatch):
     from claudlobby import git_update
     from claudlobby.plane import owner_setup
-    assert owner_setup.preparing_seconds()==3*git_update._STAGE_TIMEOUT+300  # authorize, render, prepare, plus Git and file steps
+    assert owner_setup.preparing_seconds()==7*git_update._STAGE_TIMEOUT+300  # the stages of a render with a download, plus Git and file steps
     # The connected session lasts less than that bound, so the clock walks a shortened one.
     monkeypatch.setattr(owner_setup,"preparing_seconds",lambda:120)
     engine,grant,reader=_begun(setup_authority,_preparing,lease=False)  # no lease file: the signal cannot be read
@@ -639,6 +654,33 @@ def test_guide_reuses_matching_git_approval_and_stable_cli_without_renewal(setup
     assert result.data["state"]=="serving_stopped" and len(commands)==1
     assert commands[0][0]==str(Path(grant.installation)/"bin/claudlobby")
     assert access.path.read_bytes()==before and store.local()==grant
+
+
+@pytest.mark.parametrize("when", ["before", "while-asking"])
+def test_terminal_guide_refuses_to_pair_before_any_write_or_listener(setup_authority, monkeypatch, when):
+    from claudlobby.commands import host_owner_setup as guide
+    from claudlobby.context import resolve_paths
+    from tests.test_host_owner import terminal
+    store, access, grant, *_ = setup_authority
+    monkeypatch.setattr(guide, "_serving", lambda *_a, **_k: pytest.fail("started a server"))
+
+    def revoke():
+        access.revoke_owner(expected_revision=access.current_grant().revision)
+        return access.path.read_bytes()
+    before = revoke() if when == "before" else None
+
+    def ask(*_):
+        nonlocal before
+        assert when == "while-asking", "asked before refusing"
+        before = revoke()
+        return {}, SimpleNamespace(managed_owner=None)
+    monkeypatch.setattr(guide, "_configuration", ask)
+    console = terminal(monkeypatch, iter(()))
+    with pytest.raises(CommandFailure, match="pairing now starts from the website's setup") as refused:
+        guide.run(SimpleNamespace(), resolve_paths(root=access.root), access, console)
+    assert refused.value.error.code == "conflict"
+    assert access.path.read_bytes() == before and not (access.root / "state/owner/owner.sock").exists()
+    assert console.getvalue() == ""
 
 
 @pytest.mark.parametrize("platform,xdg,observed,preferred,override", [
@@ -1080,6 +1122,181 @@ def test_typed_guide_started_again_refuses_when_the_approval_lapses_before_it_is
     assert store.retained_state().grant == grant and not setup_authority[-1].dispatches
 
 
+
+# A guarded reopen takes over its own orphan. The guide its page left serving Preview and Launch (the page
+# closed without cancelling) still holds the owner socket; a reopen of the same approval asks it to stop the way a
+# cancel does, keeping the approval and its generation, waits for the socket, then serves.
+@contextmanager
+def _orphan(socket, generation, *, record=True, stops=True):
+    """A guide left serving: it holds the socket's lease and (record) its guide record for generation, polling between
+    its waits as the guide does, and lets both go when asked (stops=False: never). Yields the tokens it was asked by."""
+    import threading, time
+    from claudlobby.plane.owner_server import _listener_lease, _private_directory, guide_record, guide_stop_requested
+    socket.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    socket.parent.chmod(0o700)
+    holding, done, asked = threading.Event(), threading.Event(), []
+    def serve():
+        with _listener_lease(socket, _private_directory(socket.parent)):
+            with (guide_record(socket, generation) if record else nullcontext(None)) as token:
+                holding.set()
+                while not done.is_set():
+                    if token is not None and guide_stop_requested(socket, token):
+                        if not asked: asked.append(token)
+                        if stops: return
+                    time.sleep(0.02)
+    thread = threading.Thread(target=serve)
+    thread.start()
+    try:
+        assert holding.wait(5), "the orphan did not start serving"
+        yield asked
+    finally:
+        done.set()
+        thread.join(5)
+
+
+def test_typed_reopen_takes_over_its_own_orphaned_guide_keeping_the_approval(setup_authority, monkeypatch):
+    import subprocess
+    from claudlobby.plane.owner_server import check_listener_available, held_guide
+    store, access, grant, reader, *_ = setup_authority
+    engine, grant, reader = allow(setup_authority)
+    socket = access.root / "state/owner/owner.sock"
+    before, original = store.retained_state(), {}
+    def wait(timeout):
+        assert store.retained_state() == before, "the takeover kept the approval and its generation"
+        assert held_guide(socket)[0] == grant.generation, "the reopen now holds the record for the same generation"
+        original.update(binding(engine.preview(reader, grant.generation, "Review checkout")))
+        engine.launch(reader, **original)
+        raise subprocess.TimeoutExpired("owner", timeout)
+    # Serving starts as the real one does: it refuses a socket another server still holds.
+    run, frames, served = _typed_reopen(setup_authority, monkeypatch, wait, on_serve=lambda: check_listener_available(socket))
+    with _orphan(socket, grant.generation) as asked:
+        result = run()
+    assert len(asked) == 1 and served == [True]
+    assert frames == [("preview_launch_ready", {"origin": "https://host.example.test", "generation": grant.generation})]
+    assert result.data == {"state": "launch_handoff", **original}
+    assert store.retained_state().grant == grant and len(setup_authority[-1].dispatches) == 1
+    assert not socket.with_name("owner.sock.guide-stop").exists()
+
+
+@pytest.mark.parametrize("case", ["other_generation", "not_a_guide", "approval_differs", "launched"])
+def test_typed_reopen_never_takes_over_another_guide(setup_authority, monkeypatch, case):
+    """Only the same approval's unlaunched guide is asked: anything else keeps today's refusal, at once."""
+    import time
+    from claudlobby.commands import host_owner_setup as guide
+    from claudlobby.plane.owner_server import OwnerServerConfigurationError, check_listener_available
+    store, access, grant, reader, *_ = setup_authority
+    engine, grant, reader = allow(setup_authority)
+    socket = access.root / "state/owner/owner.sock"
+    if case == "launched":
+        engine.launch(reader, **binding(engine.preview(reader, grant.generation, "Review checkout")))
+    before = store.retained_state()
+    run, frames, served = _typed_reopen(setup_authority, monkeypatch, lambda _timeout: pytest.fail("waited"),
+                                        on_serve=lambda: check_listener_available(socket))
+    if case == "approval_differs":
+        config, approval = guide._configuration()
+        monkeypatch.setattr(guide, "_configuration", lambda *_: (config, SimpleNamespace(**{**vars(approval),
+            "project_directory": "/another/project"})))
+    generation = str(uuid4()) if case == "other_generation" else grant.generation
+    started = time.monotonic()
+    with _orphan(socket, generation, record=case != "not_a_guide") as asked:
+        with pytest.raises((OwnerServerConfigurationError, CommandFailure)) as refused:
+            run()
+    assert asked == [] and time.monotonic() - started < 5
+    if case == "launched":
+        assert refused.value.error.code == "conflict" and served == []
+    else:
+        assert "already has a running server" in str(refused.value) and served == [True]
+    assert frames == [] and store.retained_state() == before
+
+
+def test_typed_reopen_keeps_the_refusal_when_its_orphan_does_not_stop(setup_authority, monkeypatch):
+    from claudlobby.commands import host_owner_setup as guide
+    from claudlobby.plane.owner_server import OwnerServerConfigurationError, check_listener_available
+    store, access, grant, reader, *_ = setup_authority
+    engine, grant, reader = allow(setup_authority)
+    socket = access.root / "state/owner/owner.sock"
+    before = store.retained_state()
+    monkeypatch.setattr(guide, "_TAKEOVER_SECONDS", 0.5)
+    run, frames, served = _typed_reopen(setup_authority, monkeypatch, lambda _timeout: pytest.fail("waited"),
+                                        on_serve=lambda: check_listener_available(socket))
+    with _orphan(socket, grant.generation, stops=False) as asked:
+        with pytest.raises(OwnerServerConfigurationError, match="already has a running server"):
+            run()
+    assert len(asked) == 1 and served == [True] and frames == []
+    assert store.retained_state() == before
+    assert not socket.with_name("owner.sock.guide-stop").exists()
+
+
+def test_typed_guide_serving_preview_stops_as_a_cancel_when_its_own_approval_reopens(setup_authority, monkeypatch):
+    """The other half: the guide holds its record from preview_launch_ready and stops, as a cancel, only for its token.
+    It tells its page that setup continued elsewhere."""
+    import subprocess
+    from claudlobby.commands.owner_stdio import StdioRefused
+    from claudlobby.plane.owner_server import held_guide, request_guide_stop
+    store, access, grant, reader, *_ = setup_authority
+    engine, grant, reader = allow(setup_authority)
+    socket = access.root / "state/owner/owner.sock"
+    socket.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    socket.parent.chmod(0o700)
+    before, tokens = store.retained_state(), []
+    def wait(timeout):
+        assert len(tokens) < 5, "the guide ignored the stop asked for it"
+        generation, token = held_guide(socket)
+        assert generation == grant.generation
+        request_guide_stop(socket, token if tokens else "another guide's token")
+        tokens.append(token)
+        raise subprocess.TimeoutExpired("owner", timeout)
+    run, frames, served = _typed_reopen(setup_authority, monkeypatch, wait)
+    with pytest.raises(StdioRefused, match="continued_elsewhere"):
+        run()
+    assert len(tokens) == 2 and served == [True]
+    assert frames == [("preview_launch_ready", {"origin": "https://host.example.test", "generation": grant.generation})]
+    assert store.retained_state() == before and not setup_authority[-1].dispatches
+    assert held_guide(socket) is None
+
+
+def test_typed_guide_past_launch_is_handed_off_never_stopped(setup_authority, monkeypatch):
+    """A Launch retained before the guide looks for a stop wins: the guide hands it off and is not stopped."""
+    import subprocess
+    from claudlobby.plane.owner_server import held_guide, request_guide_stop
+    store, access, grant, reader, *_ = setup_authority
+    engine, grant, reader = allow(setup_authority)
+    socket = access.root / "state/owner/owner.sock"
+    socket.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    socket.parent.chmod(0o700)
+    original = {}
+    def wait(timeout):
+        assert not original, "the guide waited again after its Launch"
+        original.update(binding(engine.preview(reader, grant.generation, "Review checkout")))
+        engine.launch(reader, **original)
+        request_guide_stop(socket, held_guide(socket)[1])  # the same poll: a Launch and a stop for this guide
+        raise subprocess.TimeoutExpired("owner", timeout)
+    run, frames, served = _typed_reopen(setup_authority, monkeypatch, wait)
+    result = run()
+    assert result.data == {"state": "launch_handoff", **original}
+    assert len(setup_authority[-1].dispatches) == 1 and held_guide(socket) is None
+
+
+@pytest.mark.parametrize("code", ["cancelled", "continued_elsewhere"])
+def test_a_guide_stopped_for_another_window_still_hands_off_a_launch_retained_as_it_drained(setup_authority, monkeypatch, code):
+    """Continued elsewhere ends the guide as a cancel does: a Launch retained while its server drained is still handed off."""
+    from claudlobby.commands import host_owner_setup as guide
+    from claudlobby.commands.owner_stdio import StdioRefused
+    from claudlobby.context import resolve_paths
+    store, access, grant, reader, *_ = setup_authority
+    grant = replace(grant, messages={"alias": ALIAS})
+    store.allow(grant)
+    engine = SetupEngine(access)
+    original = binding(engine.preview(reader, grant.generation, "Review checkout"))
+    engine.launch(reader, **original)
+    started = []
+    monkeypatch.setattr(guide, "computer_can_finish", lambda _root: True)
+    monkeypatch.setattr(guide, "_start_waiter", lambda _paths, data: started.append(data) or True)
+    with pytest.raises(StdioRefused, match=code):
+        with guide._finish_after_disconnect(resolve_paths(root=access.root), access, lambda: grant):
+            raise StdioRefused(code)
+    assert started == [{"state": "launch_handoff", **original}]
+
 def test_typed_completion_reopen_only_offers_optional_messages_for_original_done(setup_authority, monkeypatch):
     from claudlobby.commands import host_owner_setup as guide
     from claudlobby.commands.owner_stdio import StdioRefused
@@ -1140,7 +1357,7 @@ def test_typed_fresh_guide_keeps_pairing_before_workspace_storage(team_setup, mo
         else:
             assert owner.active and "--bootstrap-pairing-origin" not in command
             assert access.connected().preparation_state() == "ready"
-            codes["workspace"] = proposed((access, access.workspace(), owner, [access._now()])).nonce
+            codes["workspace"] = proposed((access, access.workspace(), owner, None)).nonce
         yield SimpleNamespace()
     monkeypatch.setattr(guide, "_serving", serving)
     profile = SimpleNamespace(prepare_directories=lambda *_: None, prepare_provider=lambda *_: None, origin=lambda: config["origin"],
@@ -1956,6 +2173,50 @@ def test_provider_signin_admitted_store_serializes_cancel_and_keeps_commit_truth
         if cancel is not None:cancel.join(timeout=8)
 
 
+@pytest.mark.parametrize('group_error',[None,'eperm'])
+def test_provider_signin_a_child_that_exits_before_teardown_keeps_its_real_ending(synthetic_signin,monkeypatch,group_error):
+    """The child exits after teardown's poll: on Darwin getpgid on that zombie is ESRCH. It is gone, not unproven."""
+    import os,signal,subprocess,time
+    from claudlobby.plane import provider_signin
+    engine,grant,reader,*_=synthetic_signin
+    monkeypatch.setattr(provider_signin,'SECONDS',0.5)
+    children=[];original_popen=subprocess.Popen;original_getpgid=os.getpgid
+    def observed_popen(argv,*args,**kwargs):
+        child=original_popen(argv,*args,**kwargs)
+        if argv[1:]==['setup-token']:children.append(child)
+        return child
+    def getpgid(pid):  # the sign-in child exits, unreaped, just before its group is read
+        if any(child.pid==pid for child in children):
+            os.kill(pid,signal.SIGKILL)
+            deadline=time.monotonic()+5
+            while not subprocess.run(['ps','-o','stat=','-p',str(pid)],capture_output=True,text=True).stdout.strip().startswith('Z'):
+                assert time.monotonic()<deadline, 'the child never showed as a zombie'
+                time.sleep(0.01)  # a zombie: exited and unreaped, as Darwin's getpgid then reports it
+            raise ProcessLookupError(3,'No such process')
+        return original_getpgid(pid)
+    monkeypatch.setattr(provider_signin.subprocess,'Popen',observed_popen)
+    monkeypatch.setattr(provider_signin.os,'getpgid',getpgid)
+    signalled=[];original_killpg=os.killpg
+    def killpg(group,sig):  # its group is still signalled: descendants may hold it
+        signalled.append(group)
+        if group_error: raise PermissionError(1,'Operation not permitted')  # as Darwin reports an exiting group
+        return original_killpg(group,sig)
+    monkeypatch.setattr(provider_signin.os,'killpg',killpg)
+    attempt=str(uuid4())
+    try:
+        engine.signin_begin(reader,grant.generation,attempt)
+        ended=_signin_ended(engine,grant,reader,attempt)
+        assert (ended['state'],ended.get('reason'))==('needs_attention','timeout')
+        copy=provider_signin.staging(engine.root)/(provider_signin.ATTEMPT_DIRECTORY+attempt)/'claude'
+        assert not copy.exists(), 'the child is reaped, so its copy is removed'
+        assert engine.signin._kept==[] and len(children)==1 and children[0].returncode is not None
+        assert signalled==[children[0].pid], 'its group is still signalled, by its own id'
+    finally:
+        engine.signin.shutdown()
+        for child in children:
+            if child.poll() is None: child.kill(); child.wait(timeout=5)
+
+
 def _signin_ended(engine,grant,reader,attempt):
     """Join the owned worker, then read the retained ending."""
     engine.signin._thread.join(timeout=10)
@@ -2588,14 +2849,19 @@ def test_typed_completion_requires_original_tuple_before_any_message_consent(set
                   resolve_paths(root=engine.root), OwnerAccess(engine.root), None, consent=object())
 
 
-@pytest.mark.parametrize('retained_launch', [False, True])
-def test_typed_serving_interrupt_drains_without_success_replay_or_regrant(setup_authority, monkeypatch, retained_launch):
+@pytest.mark.parametrize("launch", ["none", "unmarked", "marked"])
+@pytest.mark.parametrize("interruption", ["disconnect", "keyboard", "drain"])
+def test_typed_serving_interrupt_drains_without_success_replay_or_regrant(
+    setup_authority, monkeypatch, launch, interruption,
+):
     from contextlib import contextmanager
-    import sys
+    import subprocess, sys
     from claudlobby.commands import host_owner_setup as guide
     from claudlobby.commands.owner_stdio import StdioRefused
     from claudlobby.context import resolve_paths
     store, access, grant, reader, *_ = setup_authority
+    if launch != "unmarked":
+        grant = replace(grant, messages={"alias": ALIAS})
     store.allow(grant)
     engine = SetupEngine(access)
     config = {'origin': 'https://host.example.test', 'socket': str(access.root / 'state/owner/owner.sock'),
@@ -2605,33 +2871,59 @@ def test_typed_serving_interrupt_drains_without_success_replay_or_regrant(setup_
         'account_directory', 'managed_owner', 'provider_signin')}, target_fleet=grant.fleet,
         install_directory=Path(grant.install_directory))
     monkeypatch.setattr(guide, '_configuration', lambda *_: (config, approval))
-    original, drained = {}, []
+    original, drained, started = {}, [], []
+    waited = False
+    monkeypatch.setattr(guide, "computer_can_finish", lambda _root: True)
+
+    def start_waiter(_paths, data):
+        assert drained == [True], "the guide starts Finish only after its server drains"
+        started.append(data)
+        return True
+
+    monkeypatch.setattr(guide, "_start_waiter", start_waiter)
     class Consent:
         def state(self, *_a, **_k): pass
-        def check_cancel(self): pass
+        def check_cancel(self):
+            if interruption == "disconnect" and waited:
+                raise StdioRefused("disconnected")
         def approve(self, *_a, **_k): pytest.fail('interrupt renewed consent')
     @contextmanager
     def serving(*_a, **_k):
         class Child:
             def wait(self, timeout):
-                if retained_launch:
+                nonlocal waited
+                assert not waited
+                waited = True
+                if launch != "none":
                     original.update(binding(engine.preview(reader, grant.generation, 'Review checkout')))
                     engine.launch(reader, **original)
-                raise KeyboardInterrupt
-        try: yield Child()
-        finally: drained.append(True)
+                if interruption == "keyboard":
+                    raise KeyboardInterrupt
+                if interruption == "drain" and not original:
+                    return 0
+                raise subprocess.TimeoutExpired("owner", timeout)
+        try:
+            yield Child()
+        finally:
+            drained.append(True)
+            if interruption == "drain":
+                raise StdioRefused("interrupted_unknown")
     monkeypatch.setattr(guide, '_serving', serving)
     profile = SimpleNamespace(prepare_directories=lambda *_: None, prepare_provider=lambda *_: None,
         origin=lambda: config['origin'], project=Path('/fixed/project'), account=Path('/fixed/profile'),
         units=Path(grant.install_directory), provider=Path('/fixed/provider'))
-    with pytest.raises(StdioRefused, match='interrupted_unknown'):
+    code = "disconnected" if interruption == "disconnect" else "interrupted_unknown"
+    with pytest.raises(StdioRefused, match=code):
         guide.run(SimpleNamespace(), resolve_paths(root=access.root), access, None, consent=Consent(), profile=profile)
     assert drained == [True]
     retained = store.retained_state()
     assert retained.grant == grant
-    assert len(setup_authority[-1].dispatches) == int(retained_launch)
-    if retained_launch:
+    assert len(setup_authority[-1].dispatches) == int(bool(original))
+    if original:
         assert retained.launch_id == original['request_id'] and retained.launch_plan == original['config_fingerprint']
+    assert started == ([{"state": "launch_handoff", **original}] if launch == "marked" else [])
+    if original:
+        assert preview_payload(access, grant).get("finish") == ({"starter": "computer"} if started else None)
 
 
 # --- Keyboard-mode switches are ignored: they never change the screen ---
@@ -2845,7 +3137,7 @@ def test_the_guide_wire_keeps_todays_frames_and_the_marked_team_card_answer_name
             codes["pairing"] = access.begin_pairing(OWNER).token
             yield SimpleNamespace()
             return
-        codes["workspace"] = proposed((access, access.workspace(), owner, [access._now()])).nonce
+        codes["workspace"] = proposed((access, access.workspace(), owner, None)).nonce
         class Child:
             def wait(self, timeout):
                 connected = access.connected()
@@ -3041,7 +3333,24 @@ def _receipt(caller, recipient, text, status="submitted"):
     from claudlobby.request_receipts import semantic_digest
     digest = semantic_digest({"body": MessageBody.from_input(text).text.encode("utf-8"), "kind": "chat"})
     return SimpleNamespace(operation="message.send", caller_uid=caller, recipient_uid=recipient, semantic_sha256=digest,
-                           transmissions=(SimpleNamespace(transport=SimpleNamespace(status=status)),))
+                           transmissions=(SimpleNamespace(transport=SimpleNamespace(status=status)),),
+                           provenance={"carrier": "setup_finish"})
+
+
+@pytest.mark.parametrize("by,provenance,expected", [
+    ("computer", None, {"state": "unknown", "reason": "request_id_taken"}),
+    ("computer", {"carrier": "connected"}, {"state": "unknown", "reason": "request_id_taken"}),
+    ("computer", {"carrier": "setup_finish"}, {"state": "sent"}),
+    ("page", None, {"state": "sent"}),
+])
+def test_computer_goal_requires_setup_finish_receipt_provenance(by, provenance, expected):
+    from claudlobby.commands.host_owner_setup import _sent
+
+    text = "Review this checkout"
+    view = _receipt(ACTOR_UID, LEAD_UID, text)
+    view.provenance = provenance
+    value = {"by": by, "actor_uid": ACTOR_UID, "lead_uid": LEAD_UID}
+    assert _sent(view, value, text) == expected
 
 
 class FakeCard:
@@ -3145,7 +3454,7 @@ def test_page_finish_turns_messages_on_and_sends_the_goal_once(setup_authority, 
     assert finish(setup_authority, request, card, monkeypatch)["messages"] == expected
     assert len(card.sent) == 1 and card.registered == [ALIAS]
     status = card_status(access, OwnerSetup(access).retained_state())
-    assert status == {"messages": expected, "goal": "Review requested local code"}
+    assert status == {"messages": expected, "goal": "Review requested local code", "finish": None}
 
 
 def test_a_held_finish_lock_answers_in_progress_and_writes_nothing(setup_authority, monkeypatch):
@@ -3163,6 +3472,121 @@ def test_a_held_finish_lock_answers_in_progress_and_writes_nothing(setup_authori
         os.close(fd)
     assert finish(setup_authority, request, card, monkeypatch)["messages"]["state"] == "allowed"
     assert len(card.sent) == 1
+
+
+def _record_finish(access, grant, state):
+    import sqlite3
+    payload = preview_payload(access, grant)
+    payload["messages"] = {"state": state, "by": "page"}
+    with sqlite3.connect(access.path) as conn:
+        conn.execute("UPDATE setup_previews SET payload=? WHERE generation=?", (json.dumps(payload), grant.generation))
+
+
+def _update_written(access, age):
+    """The update record's file, written ``age`` seconds ago; only its time is read by
+    ``messages_pending`` (the record itself is the fixture's)."""
+    import os, time
+    path = access.root / "state" / "update.json"
+    path.write_text("{}")
+    os.utime(path, (time.time() - age,) * 2)
+
+
+def _hold_finish(access, request_id):
+    """A live finish: its lock held, as ``_finish_lock`` holds it. Returns the descriptor to close."""
+    import fcntl, os
+    fd = os.open(access.root / "state" / f"setup-finish-{request_id}.lock", os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    return fd
+
+
+DUE, LATE = 60, 16 * 60
+
+
+@pytest.mark.parametrize("finish_state,live,age,launch,owed", [
+    (None, False, DUE, "done", True),              # The finish is due: the Launch has just finished.
+    (None, False, LATE, "done", False),            # It never started: the window has passed.
+    (None, False, None, "done", False),            # No update record file to date the Launch by.
+    (None, True, LATE, "done", True),              # It is running now.
+    ("in_progress", True, LATE, "done", True),     # It is writing the grant now.
+    ("in_progress", False, DUE, "done", False),    # It died in the middle: nothing will finish it.
+    ("allowed", True, DUE, "done", False),         # Any recorded outcome is final.
+    ("kept", True, DUE, "done", False),
+    ("name_taken", True, DUE, "done", False),
+    ("revoked", True, DUE, "done", False),
+    ("failed", True, DUE, "done", False),
+    (None, True, DUE, "unhealthy", False),         # The Launch did not end healthy DONE.
+    (None, True, DUE, "running", False),           # The Launch is reserved but has not finished.
+    (None, True, DUE, "another_request", False),   # The current update is not this Launch.
+])
+def test_messages_are_pending_only_while_a_launched_finish_is_live_or_due(
+        setup_authority, monkeypatch, finish_state, live, age, launch, owed):
+    import os
+    engine, grant, request, record = marked_setup(setup_authority, monkeypatch)
+    access = setup_authority[1]
+    if finish_state is not None:
+        _record_finish(access, grant, finish_state)
+    if age is not None:
+        _update_written(access, age)
+    if launch == "unhealthy":
+        record["health_errors"] = {"lead": "not ready"}
+    elif launch == "running":
+        record["phase"] = "apply"
+    elif launch == "another_request":
+        record["request_id"] = str(uuid4())
+    fd = _hold_finish(access, request["request_id"]) if live else None
+    try:
+        assert access.messages_pending(grant.fleet) is owed
+        assert access.messages_pending("another-team") is False  # Only the approved team is owed anything.
+    finally:
+        if fd is not None:
+            os.close(fd)
+    assert message_grants(access) == []  # Read only: asking never grants.
+
+
+@pytest.mark.parametrize("change", ["unmarked", "not_launched", "withdrawn", "expired", "unreadable"])
+def test_a_refusal_with_nothing_owed_is_never_pending(setup_authority, monkeypatch, change):
+    access, clock = setup_authority[1], setup_authority[4]
+    _update_written(access, DUE)
+    if change == "unmarked":
+        engine, grant, *_ = completed_setup(setup_authority, monkeypatch)
+    elif change == "not_launched":
+        setup_authority[0].allow(grant := replace(setup_authority[2], messages={"alias": ALIAS}))
+    else:
+        engine, grant, *_ = marked_setup(setup_authority, monkeypatch)
+        assert access.messages_pending(grant.fleet) is True
+        if change == "withdrawn":
+            OwnerSetup(access).revoke(grant)
+        elif change == "expired":
+            clock[0] = grant.expires_at + 1
+        else:
+            monkeypatch.setattr(OwnerSetup, "_retained_state", lambda *_: (_ for _ in ()).throw(AccessUnavailable("x")))
+    assert access.messages_pending(grant.fleet) is False
+
+
+def test_finish_can_claim_lock_after_transient_status_probe(tmp_path, monkeypatch):
+    import fcntl
+    import os
+
+    from claudlobby.commands import host_owner_setup as guide
+
+    state = tmp_path / "state"
+    state.mkdir(mode=0o700)
+    request_id = str(uuid4())
+    probe = os.open(state / f"setup-finish-{request_id}.lock", os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(probe, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        waits = []
+
+        def end_probe(delay):
+            waits.append(delay)
+            fcntl.flock(probe, fcntl.LOCK_UN)
+
+        monkeypatch.setattr(guide.time, "sleep", end_probe)
+        with guide._finish_lock(tmp_path, request_id) as held:
+            assert held
+        assert len(waits) == 1 and 0 < waits[0] <= 0.02
+    finally:
+        os.close(probe)
 
 
 def test_a_finish_that_died_after_choosing_its_label_resumes_with_it(setup_authority, monkeypatch):
@@ -3355,7 +3779,8 @@ def test_a_revoke_between_the_first_check_and_the_registration_registers_nothing
     assert not card.registered and not card.sent and message_grants(access) == []
 
 
-def test_an_uncertain_send_is_reported_from_its_receipt_and_never_resent(setup_authority, monkeypatch):
+@pytest.mark.parametrize("receipt_retained", [True, False])
+def test_an_uncertain_send_is_never_resent(setup_authority, monkeypatch, receipt_retained):
     engine, grant, request, record = marked_setup(setup_authority, monkeypatch)
     access = setup_authority[1]
     card = FakeCard(access)
@@ -3368,9 +3793,11 @@ def test_an_uncertain_send_is_reported_from_its_receipt_and_never_resent(setup_a
     card.send = uncertain
     first = finish(setup_authority, request, card, monkeypatch)["messages"]
     assert first["goal"] == {"state": "unknown", "reason": "send_uncertain"} and len(card.sent) == 1
+    if not receipt_retained:
+        card.receipts.clear()
     again = finish(setup_authority, request, card, monkeypatch)["messages"]
     assert again["goal"] == {"state": "unknown", "reason": "send_uncertain"}
-    assert len(card.sent) == 1, "the receipt answers the rerun; nothing is resent"
+    assert len(card.sent) == 1
 
 
 @pytest.mark.parametrize("when", ["before_the_send", "after_the_send"])
@@ -3464,7 +3891,7 @@ def link_signin(setup_authority,monkeypatch,tmp_path):
     monkeypatch.setattr(owner_source,'start_state',lambda root,installation:'started')
     scope,program,token,env=_link_provider(access,monkeypatch,tmp_path)
     engine=SetupEngine(access)
-    approval=engine.signin.link.write(scope)
+    approval=approve_signin(engine.signin.link,scope)
     try:
         yield SimpleNamespace(engine=engine,approval=approval,reader=reader,program=program,token=token,env=env,
                               scope=scope,clock=clock,access=access,team=grant,args=args)
@@ -3534,9 +3961,9 @@ def test_link_signin_refused_without_link_approval(setup_authority,monkeypatch,t
         assert not (access.root/'state/provider-signin.lock').exists() and not (access.root/'state/provider-signin').exists()
     try:
         refused(str(uuid4()),AccessUnavailable)  # no link approval: today's team call, which has no team tables to read
-        first=LinkStore(access).write(scope)
+        first=approve_signin(LinkStore(access),scope)
         refused(team.generation,'setup_denied')  # a team approval's generation (never allowed here)
-        second=LinkStore(access).write(scope)
+        second=approve_signin(LinkStore(access),scope)
         assert second.generation!=first.generation
         refused(first.generation,'setup_denied')  # a link approval that a later yes replaced
         aged={**json.loads(_link_row(access))}  # the same approval, made LINK_SECONDS ago: its end is now
@@ -3557,12 +3984,31 @@ def test_link_approval_cannot_preview_or_launch(link_signin,team_tables):
         assert engine.signin.link.authorize(link.reader)==link.approval
     before=link.access.path.read_bytes()
     request={'generation':generation,'request_id':str(uuid4()),'config_fingerprint':'c'*64,'source_revision':link.approval.source_revision}
-    for call in (lambda:engine.preview(link.reader,generation,'Improve checkout tests'),lambda:engine.launch(link.reader,**request),
-                 lambda:engine.receipt(link.reader,**request),lambda:engine.context(link.reader)):
+    # The computer is started: today's guide sends Preview and Launch to the team run before any effect.
+    for call in (lambda:engine.preview(link.reader,generation,'Improve checkout tests'),lambda:engine.launch(link.reader,**request)):
+        with pytest.raises(AccessDenied,match='use_team_run'): call()
+    for call in (lambda:engine.receipt(link.reader,**request),lambda:engine.context(link.reader)):
         with pytest.raises((AccessDenied,AccessUnavailable)) as raised: call()
         # No team tables: the team admission cannot read them. With them: it finds no team approval.
         assert (raised.value.code=='setup_not_allowed' if team_tables else raised.type is AccessUnavailable),raised.value
     assert link.access.path.read_bytes()==before and not link.args.dispatches and not (link.access.root/'local').exists()
+
+
+@pytest.mark.parametrize('change',CHANGES)
+def test_a_signin_card_shown_before_the_connection_changed_is_asked_again(link_signin,change):
+    from claudlobby.plane.provider_signin import LinkStore
+    link=link_signin; links=LinkStore(link.access); before=_link_row(link.access)
+    under=links.standing()
+    assert link.engine.state(link.reader)['provider']['signin']['generation']==link.approval.generation
+    now=change_connection(link.access,change)
+    with pytest.raises(AccessDenied) as raised: links.write(link.scope,under=under)
+    assert raised.value.code=='setup_denied' and _link_row(link.access)==before
+    if now is None: return
+    # The page offers Link Claude again, not the sign-in of the connection before; a new card's yes counts.
+    assert 'signin' not in link.engine.state(now.reader)['provider']
+    fresh=approve_signin(links,link.scope)
+    assert link.engine.state(now.reader)['provider']['signin']['generation']==fresh.generation
+    assert link.engine.signin.link.authorize(now.reader)==fresh
 
 
 def test_link_begin_refused_after_update(link_signin,monkeypatch):
@@ -3588,7 +4034,7 @@ def test_link_write_refused_while_signin_live(link_signin):
     link.engine.signin_begin(link.reader,link.approval.generation,attempt)
     _signin_until(link.engine,link.approval,link.reader,attempt,'waiting')
     before=_link_row(link.access)
-    with pytest.raises(AccessDenied) as raised: LinkStore(link.access).write(link.scope)
+    with pytest.raises(AccessDenied) as raised: approve_signin(LinkStore(link.access),link.scope)
     assert raised.value.code=='signin_live' and _link_row(link.access)==before
     assert _signin_until(link.engine,link.approval,link.reader,attempt,'waiting')['url']
 
@@ -3606,7 +4052,7 @@ def test_second_link_request_during_live_signin_resumes_and_replaces_nothing_acr
         'from claudlobby.plane.provider_signin import signin_running;print(signin_running(Path(sys.argv[1])))',
         str(link.access.root)],capture_output=True,text=True,timeout=60)
     assert probe.returncode==0 and probe.stdout.strip()=='True',probe.stderr
-    with pytest.raises(AccessDenied) as raised: _second_process(link).write(link.scope)  # the guide's run, its own store
+    with pytest.raises(AccessDenied) as raised: approve_signin(_second_process(link),link.scope)  # the guide's run, its own store
     assert raised.value.code=='signin_live'
     assert _link_row(link.access)==before, 'the approval in use is byte-identical'
     engine.signin.link.authorize(link.reader,expected=link.approval)  # process 1's next expected= check
@@ -3627,11 +4073,11 @@ def test_stale_lease_after_crash_does_not_block(link_signin):
     try:
         assert holder.stdout.readline().strip()=='held'
         assert _lease(link.access) is True
-        with pytest.raises(AccessDenied,match='signin_live'): _second_process(link).write(link.scope)
+        with pytest.raises(AccessDenied,match='signin_live'): approve_signin(_second_process(link),link.scope)
     finally:
         holder.send_signal(signal.SIGKILL); holder.wait(timeout=30); holder.stdout.close()
     assert path.is_file() and _lease(link.access) is False, 'the file stays and reads as free'
-    approval=_second_process(link).write(link.scope)  # a new link write succeeds
+    approval=approve_signin(_second_process(link),link.scope)  # a new link write succeeds
     attempt=str(uuid4())
     assert link.engine.signin_begin(link.reader,approval.generation,attempt)['attempt_id']==attempt  # and a new begin
     _signin_until(link.engine,approval,link.reader,attempt,'waiting')
@@ -3660,14 +4106,14 @@ def test_quiet_child_keeps_lease_until_process_exit(link_signin,monkeypatch):
         assert (ended['state'],ended['reason'])==('unknown','child_quiet_unproven')
         assert _lease(link.access) is True and len(engine.signin._kept)==1, 'its worker keeps the lease'
         before=_link_row(link.access)
-        with pytest.raises(AccessDenied) as raised: _second_process(link).write(link.scope)
+        with pytest.raises(AccessDenied) as raised: approve_signin(_second_process(link),link.scope)
         assert raised.value.code=='signin_unconfirmed' and _link_row(link.access)==before  # not a live sign-in to resume
         with pytest.raises(AccessDenied) as raised: engine.signin_begin(link.reader,link.approval.generation,str(uuid4()))
         assert raised.value.code=='signin_unconfirmed' and len(_attempts(link.access))==1  # and begin, before its retry rule
         for fd in engine.signin._kept: os.close(fd)  # process 1 exits: the system closes its files
         engine.signin._kept.clear()
         assert _lease(link.access) is False
-        assert _second_process(link).write(link.scope).generation!=link.approval.generation
+        assert approve_signin(_second_process(link),link.scope).generation!=link.approval.generation
     finally:
         for child in children:
             try: os.killpg(child.pid,signal.SIGKILL)
@@ -3683,7 +4129,7 @@ def test_begin_takes_lease_inside_transaction(link_signin,monkeypatch):
     admit=engine.signin._admit; landed=[]
     def admit_then_write(reader,grant,**kwargs):
         admit(reader,grant,**kwargs)
-        if not landed: landed.append(LinkStore(link.access).write(link.scope))
+        if not landed: landed.append(approve_signin(LinkStore(link.access),link.scope))
     monkeypatch.setattr(engine.signin,'_admit',admit_then_write)
     with pytest.raises(AccessDenied) as raised: engine.signin_begin(link.reader,link.approval.generation,str(uuid4()))
     assert raised.value.code=='setup_denied' and landed and _attempts(link.access)==[]
@@ -3700,7 +4146,7 @@ def test_begin_takes_lease_inside_transaction(link_signin,monkeypatch):
     monkeypatch.setattr(engine.signin,'_begin',observed)
     engine.signin_begin(link.reader,approval.generation,attempt)
     assert seen==[(True,['starting'])], 'committed with the lease already held'
-    with pytest.raises(AccessDenied,match='signin_live'): LinkStore(link.access).write(link.scope)
+    with pytest.raises(AccessDenied,match='signin_live'): approve_signin(LinkStore(link.access),link.scope)
     assert _link_row(link.access)==provider_snapshot(approval)
 
 
@@ -3724,7 +4170,7 @@ def test_lease_file_not_private_refuses(link_signin,monkeypatch,kind):
         if kind=='owner':
             uid=os.geteuid(); patch.setattr(provider_signin.os,'geteuid',lambda:uid+1)
         for call in (lambda:provider_signin.signin_running(link.access.root),lambda:provider_signin.take_lease(link.access.root,str(uuid4())),
-                     lambda:_second_process(link).write(link.scope),
+                     lambda:approve_signin(_second_process(link),link.scope),
                      lambda:link.engine.signin_begin(link.reader,link.approval.generation,str(uuid4()))):
             with pytest.raises(AccessUnavailable): call()
     assert _attempts(link.access)==[] and link.engine.signin._thread is None
@@ -3743,7 +4189,7 @@ def test_link_worker_loop_reads_no_start_state(link_signin,monkeypatch):
     engine.signin_code(link.reader,link.approval.generation,attempt,'accepted#'+'b'*32)
     assert _signin_until(engine,link.approval,link.reader,attempt,'connected')['state']=='connected'
     assert link.env.read_text()=='export ROUTE=private\n'+f"export CLAUDE_CODE_OAUTH_TOKEN='{link.token}'\n"
-    with pytest.raises(AssertionError,match='start_state'): _second_process(link).write(link.scope)  # the write reads it
+    with pytest.raises(AssertionError,match='start_state'): approve_signin(_second_process(link),link.scope)  # the write reads it
 
 
 def _bad_rows():
@@ -3798,6 +4244,7 @@ def test_link_refusal_order_writer(link_signin,monkeypatch,row):
     from claudlobby.plane.provider_signin import LinkStore, ProviderSignin, take_lease
     link=link_signin; access=OwnerAccess(link.access.root,clock=link.access._clock)
     before=_link_row(link.access); held=None
+    links=LinkStore(access); under=links.standing()  # from before the card, as the run reads it
     log=[]
     def wrap(name,owner,attribute,replace=None,static=False):
         original=getattr(owner,attribute)
@@ -3805,7 +4252,7 @@ def test_link_refusal_order_writer(link_signin,monkeypatch,row):
             if name not in log: log.append(name)  # each check by its first run (a check may read through another)
             return (replace or original)(*args,**kwargs)
         monkeypatch.setattr(owner,attribute,staticmethod(step) if static else step)
-    expected={'L1':'setup_denied','L2':'workspace_binding_required','L3':'setup_source_changed','L4':'use_full_guide',
+    expected={'L1':'setup_denied','L2':'setup_denied','L3':'setup_source_changed','L4':'use_full_guide',
               'L5':'not_started','L6':'signin_live','L6b':'signin_unconfirmed'}.get(row)
     if row=='L4':
         OwnerSetup(link.access).allow(link.team)
@@ -3821,7 +4268,7 @@ def test_link_refusal_order_writer(link_signin,monkeypatch,row):
             conn.execute('INSERT INTO setup_provider VALUES(?,?,?,?,?,?,NULL)',(str(uuid4()),link.approval.generation,'waiting',None,0,0))
     rows_before=_attempts(link.access)
     wrap('L1',access,'_grant',(lambda conn:None) if row=='L1' else None)
-    wrap('L2',OwnerWorkspace,'_active_binding',_refuse('workspace_binding_required') if row=='L2' else None)
+    wrap('L2',OwnerWorkspace,'_state',(lambda binding,owner:'revoked') if row=='L2' else None,static=True)
     wrap('L3',owner_setup,'managed_setup',_refuse('setup_source_changed') if row=='L3' else None)
     wrap('L4',provider_signin,'team_retained')
     wrap('L5',owner_source,'start_state',(lambda root,installation:'fresh') if row=='L5' else None)
@@ -3829,10 +4276,10 @@ def test_link_refusal_order_writer(link_signin,monkeypatch,row):
     wrap('L7',ProviderSignin,'initialize',static=True)
     try:
         if expected is None:
-            assert LinkStore(access).write(link.scope).generation!=link.approval.generation
+            assert links.write(link.scope,under=under).generation!=link.approval.generation
             assert log==L_STEPS and _attempts(link.access)==rows_before, 'the ended row is left as it is'
             return
-        with pytest.raises(AccessDenied) as raised: LinkStore(access).write(link.scope)
+        with pytest.raises(AccessDenied) as raised: links.write(link.scope,under=under)
         assert raised.value.code==expected
         upto=L_STEPS.index(row[:2])+1
         assert log==L_STEPS[:upto], 'every earlier check ran and passed, none after it'
@@ -4055,7 +4502,7 @@ def test_link_new_approval_after_each_kind_of_ending(link_signin,kind):
 
 def LinkStore_write(link):
     from claudlobby.plane.provider_signin import LinkStore
-    return LinkStore(link.access).write(link.scope)
+    return approve_signin(LinkStore(link.access),link.scope)
 
 
 def test_link_child_quiet_unproven_same_process_refused(link_signin,monkeypatch):
@@ -4136,6 +4583,21 @@ def test_link_begin_refused_after_unused_window(link_signin,monkeypatch):
     _age(link,-1)  # one second inside it
     attempt=str(uuid4())
     assert engine.signin_begin(link.reader,link.approval.generation,attempt)['attempt_id']==attempt
+
+
+def test_link_signin_part_leaves_after_the_whole_approval(link_signin,monkeypatch):
+    """Past the approval's whole allowance nothing more can begin under it: with no attempt running the parts
+    read drops its sign-in, so the view offers Link Claude again instead of a check that can only be refused."""
+    from claudlobby.plane import provider_signin
+    from claudlobby.plane.provider_signin import LINK_SECONDS
+    link=link_signin; engine=link.engine; gen=link.approval.generation
+    _put_row(link.access,gen,'needs_attention','timeout')
+    _age(link,LINK_SECONDS-1)  # one second inside it
+    assert engine.state(link.reader)['provider']['signin']['phase']=='ended'
+    _age(link,1)
+    assert 'signin' not in engine.state(link.reader)['provider'], 'its whole allowance has passed'
+    monkeypatch.setattr(provider_signin,'signin_running',lambda root,*args:True)
+    assert engine.state(link.reader)['provider']['signin']['generation']==gen, 'an attempt still running keeps it'
 
 
 def test_link_cap_per_generation(link_signin):
@@ -4270,7 +4732,7 @@ def test_lease_released_after_the_last_row_reads_ended(link_signin,monkeypatch,d
         clock=_ProbeClock(lambda count: release() if released and count==3 else None)
         monkeypatch.setattr(provider_signin,'time',clock)
         def act():
-            if door=='writer': return _second_process(link).write(link.scope)
+            if door=='writer': return approve_signin(_second_process(link),link.scope)
             return engine.signin_begin(link.reader,approval.generation,str(uuid4()))
         if released:
             answer=act()
@@ -4291,6 +4753,835 @@ def test_quiet_child_lease_is_not_probed_again(link_signin,monkeypatch):
     with _held_elsewhere(link.access.root):
         clock=_ProbeClock(lambda count: None)
         monkeypatch.setattr(provider_signin,'time',clock)
-        with pytest.raises(AccessDenied,match='signin_unconfirmed'): _second_process(link).write(link.scope)
+        with pytest.raises(AccessDenied,match='signin_unconfirmed'): approve_signin(_second_process(link),link.scope)
         assert clock.sleeps==0
         assert held_refusal(link.access.root,None)=='signin_live' and clock.sleeps==0
+
+# 04b2: the computer starts the finish. After a marked Launch the guide starts the terminal's setup
+# waiter (where the one shared check holds), the finish then runs with no terminal, and the status
+# says who will finish. The Launch result itself never changes.
+LAUNCH_KEYS = ["config_fingerprint", "generation", "request_id", "source_revision", "state"]
+FRAMING_KEYS = ["seq", "session_id", "type", "version"]
+
+
+def _launch_data(request):
+    return {"state": "launch_handoff", **request}
+
+
+def _private_state(access, monkeypatch):
+    """A browser installation's ``state/`` is private; and no bot, fleet or release selector is set."""
+    from claudlobby.commands import host_owner
+    from claudlobby.commands.host_owner_setup import _STARTER_REFUSED
+    (access.root / "state").chmod(0o700)
+    for name in (*host_owner._GENERATED, *_STARTER_REFUSED):
+        monkeypatch.delenv(name, raising=False)
+
+
+def _stand_in_waiter(monkeypatch, script="pass"):
+    """The waiter's argv, as ``setup_handoff_argv`` would give it, replaced by a short real child."""
+    import sys
+    from claudlobby import installation
+    monkeypatch.setattr(installation, "setup_handoff_argv",
+                        lambda _installation, _data: [sys.executable, "-I", "-c", script])
+
+
+def _guide_dispatch(access, monkeypatch, data):
+    """Today's guide (``owner_stdio.dispatch``) whose run returns this Launch's handoff: the frames the
+    page receives and the exit code. Stand-ins: admission, the fixed profile and the start frame."""
+    import contextlib, os
+    from claudlobby.command_result import CommandOutput
+    from claudlobby.commands import host_owner_setup, owner_setup_consent, owner_stdio
+    from claudlobby.context import resolve_paths
+    paths = resolve_paths(root=access.root)
+    monkeypatch.setattr(owner_stdio, "_selectors", lambda args: None)
+    monkeypatch.setattr(owner_stdio, "_admit", lambda args, value: paths)
+    monkeypatch.setattr(owner_setup_consent, "FixedOwnerProfile",
+                        lambda *_a, **_k: SimpleNamespace(runtime=None, environment=contextlib.nullcontext))
+    monkeypatch.setattr(host_owner_setup, "run", lambda *_a, **_k: CommandOutput(dict(data)))
+    monkeypatch.setattr(host_owner_setup, "run_computer", lambda *_a, **_k: pytest.fail("ran the computer run"))
+    incoming, client = os.pipe()
+    observer, outgoing = os.pipe()
+
+    class Channel(owner_stdio.OwnerStdio):
+        def __init__(self, _in, _out):
+            super().__init__(incoming, outgoing)
+
+        def start(self, *, computer=False):
+            return {"profile": "owner-setup-v1", "expected_uid": os.getuid(), "source_revision": "a" * 40,
+                    "binding_sha256": "b" * 64, "finish_setup": None}
+
+    monkeypatch.setattr(owner_stdio, "OwnerStdio", Channel)
+    try:
+        code = owner_stdio.dispatch(SimpleNamespace(stdio_status=False, stdio_computer=False, root=str(access.root)))
+        os.close(outgoing)
+        outgoing = None
+        frames = [json.loads(line) for line in os.read(observer, 65536).splitlines()]
+    finally:
+        for fd in (incoming, client, observer, outgoing):
+            if fd is not None:
+                os.close(fd)
+    return code, frames
+
+
+def _unattended(access, request, monkeypatch, *, gate=None):
+    """``host owner setup --_finish-setup <ids>`` with no terminal on stdin, as the waiter execs it."""
+    from claudlobby.commands import host_owner, operator_context
+    for name in host_owner._GENERATED:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(host_owner.sys.stdin, "isatty", lambda: False)
+    monkeypatch.setattr(host_owner, "_terminal", lambda root: pytest.fail("a terminal was opened"))
+    monkeypatch.setattr(operator_context, "_read_operator_context", gate or (lambda root=None: None))
+    return host_owner.dispatch(SimpleNamespace(root=str(access.root), fleet=None, seed=False, json=False,
+                                               owner_action="setup", finish_setup=list(request.values()),
+                                               target_fleet=None))
+
+
+@pytest.mark.parametrize("start", ["computer", "not_supported", "waiter_unavailable", "unmarked"])
+def test_launch_handoff_result_keys_unchanged(setup_authority, monkeypatch, start):
+    """B1: the website's in-page connection accepts ``launch_handoff`` only with exactly its five keys.
+    Who will finish goes to the Preview row (``setup.finish``), never into the result."""
+    from claudlobby import installation
+    from claudlobby.commands import host_owner_setup
+    engine, grant, request, record = (completed_setup if start == "unmarked" else marked_setup)(setup_authority, monkeypatch)
+    access = setup_authority[1]
+    _private_state(access, monkeypatch)
+    monkeypatch.setattr(host_owner_setup, "computer_can_finish", lambda root: start != "not_supported")
+    if start == "waiter_unavailable":
+        def stale(_installation, _data):
+            raise installation.InstallationError("synthetic: the installed launcher cannot finish setup")
+        monkeypatch.setattr(installation, "setup_handoff_argv", stale)
+    else:
+        _stand_in_waiter(monkeypatch)
+    code, frames = _guide_dispatch(access, monkeypatch, _launch_data(request))
+    assert code == 0 and frames[-1]["type"] == "result"
+    assert sorted(frames[-1]) == sorted([*LAUNCH_KEYS, *FRAMING_KEYS])
+    assert {key: frames[-1][key] for key in LAUNCH_KEYS} == _launch_data(request)
+    assert preview_payload(access, grant).get("finish") == {
+        "computer": {"starter": "computer"}, "not_supported": {"starter": "page", "reason": "not_supported"},
+        "waiter_unavailable": {"starter": "page", "reason": "waiter_unavailable"}, "unmarked": None}[start]
+
+
+@pytest.mark.parametrize("cause", ["log_exists", "state_refused", "popen_raises"])
+def test_waiter_start_failure_keeps_launch_handoff(setup_authority, monkeypatch, cause):
+    """R1: a waiter that cannot be started never turns a good Launch into an error frame."""
+    import subprocess
+    from claudlobby.commands import host_owner_setup, owner_stdio
+    from claudlobby.context import resolve_paths
+    engine, grant, request, record = marked_setup(setup_authority, monkeypatch)
+    access = setup_authority[1]
+    _private_state(access, monkeypatch)
+    monkeypatch.setattr(host_owner_setup, "computer_can_finish", lambda root: True)
+    _stand_in_waiter(monkeypatch)
+    log = access.root / "state" / f"setup-finish-{request['request_id']}.log"
+    if cause == "log_exists":
+        log.write_text("an earlier start\n")
+    elif cause == "state_refused":
+        (access.root / "state").chmod(0o755)
+    else:
+        def refuse(*_args, **_kwargs):
+            raise OSError("synthetic: the process cannot be spawned")
+        monkeypatch.setattr(subprocess, "Popen", refuse)
+    code, frames = _guide_dispatch(access, monkeypatch, _launch_data(request))
+    assert code == 0 and frames[-1]["type"] == "result" and frames[-1]["state"] == "launch_handoff"
+    assert sorted(frames[-1]) == sorted([*LAUNCH_KEYS, *FRAMING_KEYS])
+    assert not log.exists() or log.read_text() == ("an earlier start\n" if cause == "log_exists" else "")
+    status = owner_stdio._status(resolve_paths(root=access.root), access)
+    assert status["setup"]["finish"] == {"starter": "page", "reason": "waiter_unavailable"}
+    assert status["setup"]["messages"] is None
+
+
+def test_waiter_child_has_only_null_stdin_and_log(setup_authority, monkeypatch):
+    """N3: no descriptor but ``/dev/null``, the log and the Launch's liveness lock. An inherited SSH channel descriptor would hold the
+    page's session open for up to 600 seconds; an inherited ``runtime-use.lock`` descriptor would hold a
+    reader lease against the cutover. Read by the started child itself, so it holds on any platform."""
+    import fcntl, os, stat, time
+    from claudlobby.commands import host_owner
+    from claudlobby.commands.host_owner_setup import _STARTER_REFUSED, _start_waiter
+    from claudlobby.context import resolve_paths
+    from claudlobby.commands.host_owner_setup import finish_running
+    engine, grant, request, record = marked_setup(setup_authority, monkeypatch)
+    access = setup_authority[1]
+    _private_state(access, monkeypatch)
+    stop = access.root / "state" / "stop-the-stand-in"
+    _stand_in_waiter(monkeypatch, "\n".join([
+        "import json, os",
+        "fds = []",
+        "for fd in range(1024):",
+        "    try:",
+        "        info = os.fstat(fd)",
+        "    except OSError:",
+        "        continue",
+        "    fds.append([fd, info.st_dev, info.st_ino])",
+        "null = os.stat(os.devnull)",
+        "print(json.dumps({'fds': fds, 'null': [null.st_dev, null.st_ino], 'cwd': os.getcwd(), 'umask': os.umask(0),",
+        "                  'leader': os.getsid(0) == os.getpid(), 'env': sorted(os.environ)}), flush=True)",
+        "import time",
+        f"while not os.path.exists({str(stop)!r}):",
+        "    time.sleep(0.05)", ""]))
+    channel, other = os.pipe()  # Stands in for the page's SSH channel, inheritable as a session's descriptors are.
+    os.set_inheritable(channel, True)
+    lease = os.open(access.root / "state/runtime-use.lock", os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(lease, fcntl.LOCK_SH)
+    os.set_inheritable(lease, True)
+    log = access.root / "state" / f"setup-finish-{request['request_id']}.log"
+    try:
+        assert _start_waiter(resolve_paths(root=access.root), _launch_data(request)) is True
+        deadline = time.monotonic() + 30
+        while not log.read_text().endswith("\n"):
+            assert time.monotonic() < deadline, "the started child wrote nothing"
+            time.sleep(0.05)
+        # The Launch's liveness lock went with it: held while the child lives, released when it exits.
+        assert finish_running(access.root, request["request_id"], "alive") is True
+    finally:
+        for fd in (channel, other, lease):
+            os.close(fd)
+        stop.write_text("")
+    deadline = time.monotonic() + 30
+    while finish_running(access.root, request["request_id"], "alive"):
+        assert time.monotonic() < deadline, "the stand-in did not exit"
+        time.sleep(0.05)
+    seen, info = json.loads(log.read_text()), log.stat()
+    alive = (access.root / "state" / f"setup-finish-{request['request_id']}.alive").stat()
+    assert stat.S_IMODE(info.st_mode) == 0o600 and log.parent == access.root / "state"
+    assert stat.S_IMODE(alive.st_mode) == 0o600
+    assert seen["fds"][:3] == [[0, *seen["null"]], [1, info.st_dev, info.st_ino], [2, info.st_dev, info.st_ino]]
+    assert [fd[1:] for fd in seen["fds"][3:]] == [[alive.st_dev, alive.st_ino]], "only the liveness lock beside them"
+    assert seen["cwd"] == "/" and seen["umask"] == 0o077 and seen["leader"] is True
+    assert not set(seen["env"]) & {*host_owner._GENERATED, *_STARTER_REFUSED}
+
+
+@pytest.mark.parametrize("name", ["BOT_ID", "FLEET_ROOT", "CLAUDLOBBY_RELEASE_ID", "CLAUDLOBBY_ARTIFACT_ID"])
+def test_waiter_is_never_started_with_a_bot_fleet_or_release_selector(setup_authority, monkeypatch, name):
+    """N2: the guide's fixed profile environment, as it is; one with a generated or release key starts nothing."""
+    from claudlobby.commands.host_owner_setup import _start_waiter
+    from claudlobby.context import resolve_paths
+    engine, grant, request, record = marked_setup(setup_authority, monkeypatch)
+    access = setup_authority[1]
+    _private_state(access, monkeypatch)
+    _stand_in_waiter(monkeypatch)
+    monkeypatch.setenv(name, "synthetic")
+    assert _start_waiter(resolve_paths(root=access.root), _launch_data(request)) is False
+    assert not (access.root / "state" / f"setup-finish-{request['request_id']}.log").exists()
+
+
+@pytest.mark.parametrize("case", ["unmarked_with_a_mark_in_the_result", "marked_with_a_page_finish_in_the_result",
+                                  "another_launch"])
+def test_waiter_started_only_from_stored_mark(setup_authority, monkeypatch, case):
+    """Only the stored approval's ``grant.messages`` starts the waiter: nothing the run hands over (or a
+    page sent) can cause or suppress it. An unmarked approval starts nothing and records nothing."""
+    from claudlobby.commands import host_owner_setup
+    from claudlobby.commands.host_owner_setup import start_computer_finish
+    from claudlobby.context import resolve_paths
+    marked = case != "unmarked_with_a_mark_in_the_result"
+    engine, grant, request, record = (marked_setup if marked else completed_setup)(setup_authority, monkeypatch)
+    access = setup_authority[1]
+    started = []
+    monkeypatch.setattr(host_owner_setup, "computer_can_finish", lambda root: True)
+    monkeypatch.setattr(host_owner_setup, "_start_waiter", lambda paths, data: started.append(data) or True)
+    data = _launch_data(request)
+    if case == "unmarked_with_a_mark_in_the_result":
+        data.update(messages={"sender": "card"}, sends_goal=True, finish="computer")
+    elif case == "marked_with_a_page_finish_in_the_result":
+        data.update(finish="page", messages=None)
+    else:
+        data["request_id"] = str(uuid4())
+    value = start_computer_finish(resolve_paths(root=access.root), access, data)
+    if case == "marked_with_a_page_finish_in_the_result":
+        assert value == {"starter": "computer"} and len(started) == 1
+        assert preview_payload(access, grant)["finish"] == {"starter": "computer"}
+    else:
+        assert value is None and started == [] and "finish" not in preview_payload(access, grant)
+
+
+@pytest.mark.parametrize("by", ["computer", "page", "terminal"])
+def test_by_computer_only_from_unattended_branch(setup_authority, monkeypatch, by):
+    """G1: ``by`` is ``page``, ``terminal`` or ``computer``; ``computer`` only from ``_unattended_finish``.
+    Unattended, the finish's line (which goes to its log) never carries the name."""
+    from claudlobby.commands import host_owner_setup as guide
+    engine, grant, request, record = marked_setup(setup_authority, monkeypatch)
+    access = setup_authority[1]
+    card = FakeCard(access)
+    if by == "computer":
+        monkeypatch.setattr(guide, "_CardEffects", lambda *_: card)
+        result = _unattended(access, request, monkeypatch)
+        answer = result.data["messages"]
+        assert result.lines == ("setup_messages state=allowed by=computer goal=sent",)
+    else:
+        answer = finish(setup_authority, request, card, monkeypatch, consent=by == "page")["messages"]
+    assert answer == {"state": "allowed", "by": by, "alias": ALIAS, "renamed": False, "goal": {"state": "sent"}}
+    assert len(card.sent) == 1 and message_grants(access) == [(ACTOR_UID, ALIAS)]
+
+
+def test_unattended_unmarked_refused_before_output(setup_authority, monkeypatch):
+    """An approval without the mark is refused unattended: no ``_say``, no ``/dev/tty``, nothing written."""
+    from claudlobby.command_result import CommandFailure
+    from claudlobby.commands import host_owner, host_owner_setup as guide
+    engine, grant, request, record = completed_setup(setup_authority, monkeypatch)
+    access = setup_authority[1]
+    before = preview_payload(access, grant)
+    monkeypatch.setattr(guide, "_say", lambda *_: pytest.fail("the finish wrote to a terminal"))
+    monkeypatch.setattr(host_owner, "_setup_messages", lambda *_a, **_k: pytest.fail("the optional cards ran"))
+    monkeypatch.setattr(guide, "_CardEffects", lambda *_: pytest.fail("the card's finish ran"))
+    monkeypatch.setattr(host_owner, "io", SimpleNamespace(FileIO=lambda *_a, **_k: pytest.fail("/dev/tty was opened")))
+    with pytest.raises(CommandFailure, match="owner changes require an interactive operator terminal"):
+        _unattended(access, request, monkeypatch)
+    assert preview_payload(access, grant) == before and message_grants(access) == []
+
+
+@pytest.mark.parametrize("computer", ["linux", "mac", "managed_runtime", "other_launcher"])
+def test_preview_finish_matches_start_predicate(setup_authority, monkeypatch, computer):
+    """R5: the Preview says ``computer`` only where the guide's own start check holds; a Mac's service
+    manager, the managed runtime or a launcher ``setup_handoff_argv`` refuses says ``page``, and the
+    guide there starts nothing and records ``not_supported``."""
+    import os, sys
+    from claudlobby import installation as module, resources
+    from claudlobby.commands import host_owner_setup
+    from claudlobby.commands.host_owner_setup import computer_can_finish, start_computer_finish
+    from claudlobby.context import resolve_paths
+    store, access, grant, reader, *_ = setup_authority
+    launcher = resources.get_resources().installation.cli
+    body = Path(module.__file__).read_bytes() if computer != "other_launcher" else b"raise SystemExit(6)\n"
+    launcher.write_bytes(b"#!" + os.path.realpath(sys.executable).encode() + b"\n" + body)
+    launcher.chmod(0o755)
+    monkeypatch.setattr(host_owner_setup, "platform", SimpleNamespace(system=lambda: "Darwin" if computer == "mac" else "Linux"))
+    if computer == "managed_runtime":
+        monkeypatch.setattr(module, "managed_browser_runtime", lambda _installation: object())
+    else:
+        monkeypatch.setattr(module, "managed_browser_runtime", lambda _installation: None)
+    holds = computer == "linux"
+    if computer == "mac":
+        from claudlobby.plane import owner_setup
+
+        with monkeypatch.context() as patch:
+            patch.setattr(owner_setup, "managed_setup", lambda *_: pytest.fail("unsupported platform inspected Git"))
+            assert computer_can_finish(access.root) is False
+    else:
+        assert computer_can_finish(access.root) is holds
+    grant = replace(grant, messages={"alias": ALIAS})
+    store.allow(grant)
+    engine = SetupEngine(access)
+    preview = engine.preview(reader, grant.generation, "Review requested local code")
+    assert preview["finish"] == ("computer" if holds else "page")
+    engine.launch(reader, **binding(preview))
+    started = []
+    monkeypatch.setattr(host_owner_setup, "_start_waiter", lambda paths, data: started.append(data) or True)
+    value = start_computer_finish(resolve_paths(root=access.root), access, _launch_data(binding(preview)))
+    assert value == ({"starter": "computer"} if holds else {"starter": "page", "reason": "not_supported"})
+    assert len(started) == (1 if holds else 0)
+
+
+def test_a_dead_in_progress_reads_stale_and_a_press_resumes_it_with_the_same_name(setup_authority, monkeypatch):
+    """R4 (core half): in progress with no process holding the finish's lock is stale (``running: false``),
+    in progress while one holds it is ``running: true``, and a press resumes the dead finish under its name."""
+    import fcntl, os
+    from claudlobby.commands.host_owner_setup import _keep, card_status
+    engine, grant, request, record = marked_setup(setup_authority, monkeypatch)
+    access = setup_authority[1]
+    _keep(access, grant, {"starter": "computer"}, key="finish")
+    from claudlobby.commands import host_owner_setup as guide
+    dying = FakeCard(access)
+    dying.register = lambda alias, check: (_ for _ in ()).throw(KeyboardInterrupt())  # Killed while registering.
+    monkeypatch.setattr(guide, "_CardEffects", lambda *_: dying)
+    with pytest.raises(KeyboardInterrupt):
+        _unattended(access, request, monkeypatch)
+    status = lambda: card_status(access, OwnerSetup(access).retained_state())
+    assert status()["messages"]["state"] == "in_progress"
+    failed = {"starter": "page", "reason": "computer_failed"}
+    assert preview_payload(access, grant)["finish"] == failed, "the interrupt recorded that the page finishes"
+    assert status()["finish"] == {**failed, "running": False}
+    fd = os.open(access.root / "state" / f"setup-finish-{record['request_id']}.lock", os.O_RDWR)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)  # A finish alive and holding its lock.
+        assert status()["finish"] == {**failed, "running": True}
+    finally:
+        os.close(fd)
+    pressed = FakeCard(access, taken={"ada-lovelace"})  # Its own registration now reads as taken.
+    answer = finish(setup_authority, request, pressed, monkeypatch)["messages"]
+    assert (answer["state"], answer["alias"], answer["renamed"], answer["by"]) == ("allowed", ALIAS, False, "computer")
+    assert pressed.registered == [ALIAS] and len(pressed.sent) == 1
+    assert status()["finish"] == failed, "running is read only while in progress"
+
+
+@pytest.mark.parametrize("point", ["start", "record"])
+def test_a_signal_during_the_start_or_its_record_keeps_launch_handoff(setup_authority, monkeypatch, point):
+    """A SIGTERM or SIGHUP (``interrupted`` turns either into ``KeyboardInterrupt``) while the guide starts the
+    computer's finish, or while it records who finishes, leaves the Launch's five-key result and exit 0."""
+    import subprocess
+    from claudlobby.commands import host_owner_setup, owner_stdio
+    from claudlobby.context import resolve_paths
+    engine, grant, request, record = marked_setup(setup_authority, monkeypatch)
+    access = setup_authority[1]
+    _private_state(access, monkeypatch)
+    monkeypatch.setattr(host_owner_setup, "computer_can_finish", lambda root: True)
+    _stand_in_waiter(monkeypatch)
+    started = []
+    if point == "start":
+        real = subprocess.Popen
+
+        def signalled(*args, **kwargs):
+            started.append(real(*args, **kwargs))  # The waiter is already started, and not yet recorded.
+            raise KeyboardInterrupt()
+        monkeypatch.setattr(subprocess, "Popen", signalled)
+    else:
+        def signalled(*_args, **_kwargs):
+            raise KeyboardInterrupt()
+        monkeypatch.setattr(host_owner_setup, "_keep", signalled)
+    code, frames = _guide_dispatch(access, monkeypatch, _launch_data(request))
+    for child in started:
+        child.wait(timeout=10)
+    assert len(started) == (1 if point == "start" else 0)
+    assert code == 0 and frames[-1]["type"] == "result" and frames[-1]["state"] == "launch_handoff"
+    assert sorted(frames[-1]) == sorted([*LAUNCH_KEYS, *FRAMING_KEYS])
+    assert {key: frames[-1][key] for key in LAUNCH_KEYS} == _launch_data(request)
+    status = owner_stdio._status(resolve_paths(root=access.root), access)
+    assert status["setup"]["finish"] == (
+        {"starter": "page", "reason": "waiter_unavailable"} if point == "start" else None)
+    assert status["setup"]["messages"] is None
+
+
+@pytest.mark.skipif(not hasattr(__import__("os"), "fork"), reason="the cut-off finish runs in a forked child")
+@pytest.mark.parametrize("cut", ["before_the_request", "while_the_transport_runs", "after_the_send"])
+def test_a_hanging_unattended_finish_is_cut_off_and_the_page_sends_once(setup_authority, monkeypatch, tmp_path, cut):
+    """At its deadline the computer's own finish ends at once, wherever it hangs: it sends nothing further,
+    the kernel frees its lock and the status reads stale (``running: false``), and the page's finish carries
+    it on. Cut off before the goal's request was committed, the page sends the goal; cut off after the send
+    and before the record, the page finds the request by its derived id and sends nothing. Cut off while the
+    native transport child runs (its own session, so the exit leaves it), that child may still finish the
+    paste; the request was committed with its transport unrecorded, so the page finds it by the same id,
+    records ``unknown`` (``send_uncertain``) and sends nothing.
+
+    The half second runs from the moment the send hangs: counted from the start of the finish, a slow computer
+    could spend it before the send, or before the permission that comes first was recorded."""
+    import os, signal, subprocess, sys, threading, time
+    from claudlobby.commands import host_owner_setup as guide
+    from claudlobby.commands.host_owner_setup import _keep, card_status, goal_request_id
+    engine, grant, request, record = marked_setup(setup_authority, monkeypatch)
+    access = setup_authority[1]
+    _keep(access, grant, {"starter": "computer"}, key="finish")
+    sent, landed = tmp_path / "sent", tmp_path / "landed"
+    hanging = threading.Event()
+
+    class FromTheHang(threading.Timer):
+        def run(self):
+            hanging.wait()
+            super().run()
+
+    class Hanging(FakeCard):
+        def send(self, alias, request_id, text, check):
+            if cut == "after_the_send":
+                super().send(alias, request_id, text, check)
+                sent.write_text(request_id)
+            elif cut == "while_the_transport_runs":
+                check(SimpleNamespace(caller=SimpleNamespace(uid=ACTOR_UID, alias=alias)),
+                      SimpleNamespace(peer=SimpleNamespace(uid=LEAD_UID)))
+                sent.write_text(request_id)  # Committed and reserved before any native effect.
+                # The parent treats existence as completion. Publish only after close.
+                paste = ("import sys, time; from pathlib import Path; time.sleep(1); "
+                         "receipt = Path(sys.argv[1]); pending = receipt.with_suffix('.tmp'); "
+                         "pending.write_text('pasted'); pending.replace(receipt)")
+                subprocess.Popen([sys.executable, "-I", "-c", paste, str(landed)],
+                                 stdin=subprocess.DEVNULL, start_new_session=True)  # As the transport's _run.
+            hanging.set()
+            time.sleep(60)  # A send that never returns.
+
+    monkeypatch.setattr(guide, "_CardEffects", lambda *_: Hanging(access))
+    monkeypatch.setattr(guide, "UNATTENDED_FINISH_DEADLINE_S", 0.5)
+    monkeypatch.setattr(guide, "threading", SimpleNamespace(Timer=FromTheHang))
+    pid = os.fork()
+    if pid == 0:  # The waiter's exec of the finish, with no terminal.
+        code = 0
+        try:
+            _unattended(access, request, monkeypatch)
+        except BaseException:
+            code = 1
+        os._exit(code)  # Reached only when the deadline did not end it.
+    limit = time.monotonic() + 30
+    while True:
+        done, status = os.waitpid(pid, os.WNOHANG)
+        if done:
+            break
+        if time.monotonic() > limit:
+            os.kill(pid, signal.SIGKILL)
+            os.waitpid(pid, 0)
+            pytest.fail("the unattended finish was not cut off")
+        time.sleep(0.05)
+    assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == guide._DEADLINE_EXIT
+    from claudlobby import request_queries
+
+    pressed = FakeCard(access)
+    goal_id = goal_request_id(record["request_id"])
+    if cut != "before_the_request":
+        assert sent.read_text() == goal_id
+        # What the cut-off send left: the committed request under the derived id.
+        pressed.receipts[goal_id] = _receipt(ACTOR_UID, LEAD_UID, preview_payload(access, grant)["goal"])
+    if cut == "while_the_transport_runs":
+        pressed.receipts[goal_id].transmissions = (SimpleNamespace(transport=None),)
+
+    def lookup(root, fleet_uid, request_id):
+        assert (root, fleet_uid, request_id) == (access.root, FLEET_UID, goal_id)
+        view = pressed.receipts.get(request_id)
+        if view is None:
+            raise request_queries.RequestNotFoundError()
+        return view
+
+    monkeypatch.setattr(request_queries, "read_request", lookup)
+    read = lambda: card_status(access, OwnerSetup(access).retained_state())
+    before = preview_payload(access, grant)
+    assert before["messages"]["goal"] == {"request_id": goal_id, "state": "pending"}
+    state = read()
+    expected = {
+        "before_the_request": {"state": "pending"},
+        "while_the_transport_runs": {"state": "unknown", "reason": "send_uncertain"},
+        "after_the_send": {"state": "sent"},
+    }[cut]
+    assert state["messages"]["state"] == "allowed" and state["messages"]["goal"] == expected
+    # Nothing recorded at the cut-off; with nothing settled and no liveness lock held, the status reads it.
+    assert state["finish"] == ({"starter": "page", "reason": "computer_failed", "running": False}
+                               if cut == "before_the_request" else {"starter": "computer"})
+    assert preview_payload(access, grant) == before, "status leaves the original receipt untouched"
+    if cut == "before_the_request":
+        def unavailable(*_args):
+            raise request_queries.RequestUnavailableError()
+        with monkeypatch.context() as patch:
+            patch.setattr(request_queries, "read_request", unavailable)
+            state = read()
+            assert state["messages"]["goal"] == {"state": "unknown", "reason": "receipt_unavailable"}
+            assert state["finish"] == {"starter": "computer"}
+            assert preview_payload(access, grant) == before
+    if cut == "while_the_transport_runs":
+        # The transport child outlives the finish and may complete the paste after the exit.
+        limit = time.monotonic() + 15
+        while not landed.exists() and time.monotonic() < limit:
+            time.sleep(0.05)
+        assert landed.read_text() == "pasted"
+    answer = finish(setup_authority, request, pressed, monkeypatch)["messages"]
+    assert answer["state"] == "allowed" and answer["by"] == "computer"
+    assert answer["goal"] == ({"state": "unknown", "reason": "send_uncertain"} if cut == "while_the_transport_runs"
+                              else {"state": "sent"})
+    assert len(pressed.sent) == (1 if cut == "before_the_request" else 0), "the goal is sent once in all"
+    assert pressed.registered == [], "the checked transaction stood; nothing is registered again"
+    assert read()["finish"] == {"starter": "computer"}
+
+
+def test_gate_unknown_unattended_writes_nothing(setup_authority, monkeypatch):
+    """R6: the gate answering "could not be verified" at the moment units start leaves ``setup.messages`` absent."""
+    from claudlobby.command_result import CommandFailure
+    from claudlobby.commands import host_owner_setup as guide
+    from claudlobby.commands.host_owner_setup import card_status
+    engine, grant, request, record = marked_setup(setup_authority, monkeypatch)
+    access = setup_authority[1]
+    monkeypatch.setattr(guide, "_CardEffects", lambda *_: pytest.fail("the finish ran past the gate"))
+
+    def unknown(root=None):
+        raise CommandFailure("unavailable", "operator ancestry could not be verified")
+    with pytest.raises(CommandFailure, match="could not be verified"):
+        _unattended(access, request, monkeypatch, gate=unknown)
+    assert "messages" not in preview_payload(access, grant)
+    assert card_status(access, OwnerSetup(access).retained_state())["messages"] is None
+
+
+_CATALOG_MOVED = "incomplete enrollment inventory: installed/loaded catalog changed during inventory"
+
+
+def _catalog_gate(changes):
+    """``require_operator_context`` as the finish's gate reads it while the Launch's units load: refused
+    only because the unit catalog changed during the read, for the first ``changes`` reads (all of them
+    when None), then admitted."""
+    from claudlobby.supervision_inventory import CatalogChanged
+    calls = []
+
+    def gate(root=None):
+        calls.append(root)
+        if changes is None or len(calls) <= changes:
+            raise CommandFailure("unavailable", "operator ancestry could not be verified: " + _CATALOG_MOVED) \
+                from CatalogChanged(_CATALOG_MOVED)
+    return gate, calls
+
+
+def _gate_clock(monkeypatch):
+    """The gate's clock moves only when it waits; returns the waits."""
+    from tests.settle_clock import settle_clock
+    return settle_clock(monkeypatch)
+
+
+def test_unattended_finish_reads_its_gate_again_while_the_launched_units_load(setup_authority, monkeypatch):
+    """60-17: the computer's own finish meets the unit catalog still changing just after the Launch; it reads
+    its gate again once it holds still, then grants messages and sends the goal once."""
+    from claudlobby.commands import host_owner_setup as guide
+    from claudlobby.commands.host_owner_setup import _keep, card_status
+    engine, grant, request, record = marked_setup(setup_authority, monkeypatch)
+    access = setup_authority[1]
+    _keep(access, grant, {"starter": "computer"}, key="finish")
+    card = FakeCard(access)
+    monkeypatch.setattr(guide, "_CardEffects", lambda *_: card)
+    waits = _gate_clock(monkeypatch)
+    gate, calls = _catalog_gate(2)
+    result = _unattended(access, request, monkeypatch, gate=gate)
+    assert result.data["messages"] == {"state": "allowed", "by": "computer", "alias": ALIAS, "renamed": False,
+                                       "goal": {"state": "sent"}}
+    assert len(calls) == 3 and waits == [1.0, 2.0]
+    assert len(card.sent) == 1 and message_grants(access) == [(ACTOR_UID, ALIAS)]
+    assert card_status(access, OwnerSetup(access).retained_state())["finish"] == {"starter": "computer"}
+
+
+def test_unattended_finish_that_never_admits_records_the_page_finishes(setup_authority, monkeypatch):
+    """60-17: a catalog that never holds still within the settle time is still a refusal. Nothing is granted or
+    sent, and the status says the page finishes (``computer_failed``), so the page's own finish takes over."""
+    from claudlobby.commands import host_owner_setup as guide, owner_stdio
+    from claudlobby.commands.host_owner_setup import _keep
+    from claudlobby.context import resolve_paths
+    from claudlobby.supervision_inventory import SETTLE_S
+    engine, grant, request, record = marked_setup(setup_authority, monkeypatch)
+    access = setup_authority[1]
+    _keep(access, grant, {"starter": "computer"}, key="finish")
+    monkeypatch.setattr(guide, "_CardEffects", lambda *_: pytest.fail("the finish ran past the gate"))
+    waits = _gate_clock(monkeypatch)
+    gate, calls = _catalog_gate(None)
+    with pytest.raises(CommandFailure, match="catalog changed during inventory"):
+        _unattended(access, request, monkeypatch, gate=gate)
+    assert sum(waits) == SETTLE_S and len(calls) == len(waits) + 1
+    assert "messages" not in preview_payload(access, grant) and message_grants(access) == []
+    status = owner_stdio._status(resolve_paths(root=access.root), access)
+    assert status["setup"]["finish"] == {"starter": "page", "reason": "computer_failed"}
+    assert status["setup"]["messages"] is None
+    card = FakeCard(access)
+    answer = finish(setup_authority, request, card, monkeypatch)["messages"]
+    assert (answer["state"], answer["by"], answer["goal"]) == ("allowed", "page", {"state": "sent"})
+    assert len(card.sent) == 1
+    assert preview_payload(access, grant)["finish"] == {"starter": "page", "reason": "computer_failed"}
+
+
+def _waiting_stand_in(monkeypatch, stop, code=0):
+    """A waiter that waits until ``stop`` exists, then exits with ``code`` (a waiter giving up exits 6)."""
+    _stand_in_waiter(monkeypatch, "\n".join([
+        "import os, sys, time",
+        f"while not os.path.exists({str(stop)!r}):",
+        "    time.sleep(0.05)",
+        f"sys.exit({code})", ""]))
+
+
+def _until_released(access, request):
+    import time
+    from claudlobby.commands.host_owner_setup import finish_running
+    deadline = time.monotonic() + 30
+    while finish_running(access.root, request["request_id"], "alive"):
+        assert time.monotonic() < deadline, "the stand-in waiter did not exit"
+        time.sleep(0.05)
+
+
+def test_a_waiter_that_gives_up_reads_as_the_page_finishes(setup_authority, monkeypatch):
+    """60-17: the waiter gives up before any finish runs (its 600 s wait, a status read that times out,
+    health errors) and writes nothing. While it waits the status says the computer's finish runs; once it
+    has exited, with nothing settled, the status says the page finishes, and the page's finish sends once."""
+    from claudlobby.commands import host_owner_setup, owner_stdio
+    from claudlobby.commands.host_owner_setup import _start_waiter, start_computer_finish
+    from claudlobby.context import resolve_paths
+    engine, grant, request, record = marked_setup(setup_authority, monkeypatch)
+    access = setup_authority[1]
+    _private_state(access, monkeypatch)
+    monkeypatch.setattr(host_owner_setup, "computer_can_finish", lambda root: True)
+    stop = access.root / "state" / "stop-the-stand-in"
+    _waiting_stand_in(monkeypatch, stop, code=6)
+    paths = resolve_paths(root=access.root)
+    status = lambda: owner_stdio._status(paths, access)["setup"]
+    try:
+        assert start_computer_finish(paths, access, _launch_data(request)) == {"starter": "computer"}
+        assert status()["finish"] == {"starter": "computer", "running": True} and status()["messages"] is None
+        assert _start_waiter(paths, _launch_data(request)) is False, "one waiter per Launch while it lives"
+    finally:
+        stop.write_text("")
+    _until_released(access, request)
+    assert status()["finish"] == {"starter": "page", "reason": "computer_failed"}
+    assert status()["messages"] is None
+    assert preview_payload(access, grant)["finish"] == {"starter": "computer"}, "read, not written"
+    card = FakeCard(access)
+    answer = finish(setup_authority, request, card, monkeypatch)["messages"]
+    assert (answer["state"], answer["by"], answer["goal"]) == ("allowed", "page", {"state": "sent"})
+    assert len(card.sent) == 1
+    assert status()["finish"] == {"starter": "computer"}, "settled: the stored record again"
+
+
+def test_a_finish_that_settles_and_exits_between_probe_and_read_reads_settled(setup_authority, monkeypatch):
+    """The liveness lock is probed before the record is read: a computer finish that settles its record
+    and exits in between reads as settled, never for one poll as one that failed."""
+    from claudlobby.commands import host_owner_setup as guide
+    from claudlobby.commands.host_owner_setup import _keep, card_status
+    engine, grant, request, record = marked_setup(setup_authority, monkeypatch)
+    access = setup_authority[1]
+    _keep(access, grant, {"starter": "computer"}, key="finish")
+    finish(setup_authority, request, FakeCard(access), monkeypatch)
+    settled = preview_payload(access, grant)
+    assert settled["finish"] == {"starter": "computer"} and settled["messages"]["state"] == "allowed"
+
+    def write(payload):
+        with access._connection(write=True) as conn:
+            conn.execute("UPDATE setup_previews SET payload=? WHERE generation=?",
+                         (json.dumps(payload), grant.generation))
+    write({key: value for key, value in settled.items() if key != "messages"})  # Not settled yet.
+    real = guide.finish_running
+
+    def probe(root, request_id, suffix="lock"):
+        if suffix == "alive":
+            write(settled)  # Meanwhile the finish settles its record and exits.
+            return False
+        return real(root, request_id, suffix)
+    monkeypatch.setattr(guide, "finish_running", probe)
+    assert card_status(access, OwnerSetup(access).retained_state())["finish"] == {"starter": "computer"}
+
+
+def test_a_status_probes_brief_hold_does_not_fail_the_waiters_start(setup_authority, monkeypatch):
+    """``_take_alive`` gives a status probe's shared hold one brief retry, as ``_finish_lock``; a lock still
+    held after it is another waiter's."""
+    import fcntl, os
+    from claudlobby.commands.host_owner_setup import _take_alive
+    engine, grant, request, record = marked_setup(setup_authority, monkeypatch)
+    access = setup_authority[1]
+    _private_state(access, monkeypatch)
+    real, calls = fcntl.flock, []
+
+    def once_busy(fd, operation):
+        calls.append(operation)
+        if len(calls) == 1:
+            raise BlockingIOError()  # A status probe held it just then.
+        return real(fd, operation)
+    monkeypatch.setattr(fcntl, "flock", once_busy)
+    fd = _take_alive(access.root, request["request_id"])
+    assert fd is not None and len(calls) == 2
+    monkeypatch.setattr(fcntl, "flock", real)
+    try:
+        assert _take_alive(access.root, request["request_id"]) is None, "held: another waiter's"
+    finally:
+        os.close(fd)
+
+
+@pytest.mark.parametrize("stop", [KeyboardInterrupt, SystemExit])
+def test_an_interrupt_in_the_unattended_gate_records_the_page_finishes(setup_authority, monkeypatch, stop):
+    """SIGTERM or SIGHUP during the gate ends as KeyboardInterrupt (``interrupted`` is entered first) and
+    is recorded as ``computer_failed`` like an error."""
+    from claudlobby.commands import host_owner_setup as guide
+    from claudlobby.commands.host_owner_setup import _keep
+    engine, grant, request, record = marked_setup(setup_authority, monkeypatch)
+    access = setup_authority[1]
+    _keep(access, grant, {"starter": "computer"}, key="finish")
+    monkeypatch.setattr(guide, "_CardEffects", lambda *_: pytest.fail("the finish ran past the gate"))
+
+    def gate(root=None):
+        raise stop()
+    with pytest.raises(stop):
+        _unattended(access, request, monkeypatch, gate=gate)
+    assert preview_payload(access, grant)["finish"] == {"starter": "page", "reason": "computer_failed"}
+    assert "messages" not in preview_payload(access, grant)
+
+
+def test_sigterm_during_the_unattended_gate_is_an_interrupt(setup_authority, monkeypatch):
+    import os, signal
+    from claudlobby.commands import host_owner_setup as guide
+    from claudlobby.commands.host_owner_setup import _keep
+    engine, grant, request, record = marked_setup(setup_authority, monkeypatch)
+    access = setup_authority[1]
+    _keep(access, grant, {"starter": "computer"}, key="finish")
+    monkeypatch.setattr(guide, "_CardEffects", lambda *_: pytest.fail("the finish ran past the gate"))
+
+    def gate(root=None):
+        os.kill(os.getpid(), signal.SIGTERM)
+    with pytest.raises(KeyboardInterrupt):
+        _unattended(access, request, monkeypatch, gate=gate)
+    assert preview_payload(access, grant)["finish"] == {"starter": "page", "reason": "computer_failed"}
+
+
+@pytest.mark.parametrize("case", ["settled", "page_finishes", "another_launch", "unmarked"])
+def test_computer_failed_is_recorded_only_over_this_launchs_own_computer_finish(setup_authority, monkeypatch, case):
+    """``computer_failed`` replaces only this Launch's ``{"starter": "computer"}`` while no finish settled a record;
+    it never touches a settled answer, a page's finish, another Launch or an unmarked approval."""
+    from claudlobby.commands.host_owner_setup import _keep, computer_finish_failed
+    engine, grant, request, record = (completed_setup if case == "unmarked" else marked_setup)(setup_authority, monkeypatch)
+    access = setup_authority[1]
+    if case != "unmarked":
+        _keep(access, grant, {"page_finishes": {"starter": "page", "reason": "not_supported"}}.get(
+            case, {"starter": "computer"}), key="finish")
+    if case == "settled":
+        finish(setup_authority, request, FakeCard(access), monkeypatch)
+    binding = list(request.values())
+    if case == "another_launch":
+        binding[1] = str(uuid4())
+    before = preview_payload(access, grant)
+    assert computer_finish_failed(access, binding) is None
+    assert preview_payload(access, grant) == before
+    if case == "another_launch":
+        assert computer_finish_failed(access, list(request.values())) == {"starter": "page", "reason": "computer_failed"}
+
+
+def test_unattended_finish_with_bot_variables_is_refused(setup_authority, monkeypatch):
+    """The only gate claim tested: a call carrying a bot's variables is refused, and nothing is written."""
+    from claudlobby.command_result import CommandFailure
+    from claudlobby.commands import host_owner
+    from claudlobby.commands import host_owner_setup as guide
+    engine, grant, request, record = marked_setup(setup_authority, monkeypatch)
+    access = setup_authority[1]
+    monkeypatch.setattr(guide, "_CardEffects", lambda *_: pytest.fail("the finish ran for a bot"))
+    monkeypatch.setenv("BOT_ID", "synthetic-bot")
+    with pytest.raises(CommandFailure):
+        host_owner.dispatch(SimpleNamespace(root=str(access.root), fleet=None, seed=False, json=False,
+                                            owner_action="setup", finish_setup=list(request.values()), target_fleet=None))
+    with pytest.raises(CommandFailure, match="outside generated bot context"):
+        with host_owner._unattended_finish(access.root):
+            pytest.fail("the unattended finish was admitted with a bot's variables")
+    assert "messages" not in preview_payload(access, grant)
+
+
+def test_unattended_gate_from_a_detached_child_admits_no_bot_variables(tmp_path):
+    """The gate's environment half, run in a real detached child as the waiter's finish is: passes with no
+    bot variables and refuses with ``BOT_ID``. (Its ancestry half needs a real service manager: the live
+    check before merging reads it.)"""
+    import os, subprocess, sys
+    from claudlobby.commands import host_owner
+    script = "from claudlobby.commands.operator_context import require_operator_context\nrequire_operator_context()\n"
+    environment = {key: value for key, value in os.environ.items() if key not in host_owner._GENERATED}
+    clean = subprocess.run([sys.executable, "-c", script], env=environment, cwd="/", stdin=subprocess.DEVNULL,
+                           capture_output=True, start_new_session=True, timeout=60)
+    bot = subprocess.run([sys.executable, "-c", script], env={**environment, "BOT_ID": "synthetic-bot"}, cwd="/",
+                         stdin=subprocess.DEVNULL, capture_output=True, start_new_session=True, timeout=60)
+    assert clean.returncode == 0, clean.stderr
+    assert bot.returncode != 0 and b"outside generated bot context" in bot.stderr
+
+
+def test_finish_log_in_state_dir(setup_authority, monkeypatch, capsys):
+    """R2: the log sits in ``state/``, never in the composer's ``runtime/`` tree; created once (``O_EXCL``),
+    mode 0600, a planted symlink refused; the unattended finish's output carries neither the name nor the
+    goal; ``setup-status`` reports only its path and existence; the status run carries no path."""
+    import os, stat
+    from claudlobby.command_result import emit, CommandResult
+    from claudlobby.commands import host_owner, host_owner_setup as guide, owner_stdio
+    from claudlobby.commands.host_owner_setup import _open_finish_log
+    from claudlobby.context import resolve_paths
+    engine, grant, request, record = marked_setup(setup_authority, monkeypatch)
+    access = setup_authority[1]
+    _private_state(access, monkeypatch)
+    state = access.root / "state"
+    log = state / f"setup-finish-{record['request_id']}.log"
+    planted = state / "planted-target"
+    log.symlink_to(planted)
+    with pytest.raises(OSError):
+        _open_finish_log(access.root, record["request_id"])
+    assert not planted.exists()
+    log.unlink()
+    os.close(_open_finish_log(access.root, record["request_id"]))
+    assert stat.S_IMODE(log.stat().st_mode) == 0o600 and log.parent == state
+    assert not (access.root / "runtime").exists() or not list((access.root / "runtime").glob("setup-finish-*"))
+    with pytest.raises(FileExistsError):
+        _open_finish_log(access.root, record["request_id"])
+    monkeypatch.setattr(guide, "_CardEffects", lambda *_: FakeCard(access))
+    result = _unattended(access, request, monkeypatch)
+    emit(CommandResult(True, "host.owner.setup", None, None, result.data, None), json_output=False, lines=result.lines)
+    printed = capsys.readouterr()
+    assert "ada-lovelace" not in printed.out + printed.err and "Review requested local code" not in printed.out + printed.err
+    monkeypatch.setattr(host_owner.sys.stdin, "isatty", lambda: False)
+    status = host_owner.dispatch(SimpleNamespace(root=str(access.root), fleet=None, seed=False, json=True,
+                                                 owner_action="setup-status"))
+    assert status.data["card"]["log"] == {"path": str(log), "exists": True}
+    log.unlink()
+    status = host_owner.dispatch(SimpleNamespace(root=str(access.root), fleet=None, seed=False, json=True,
+                                                 owner_action="setup-status"))
+    assert status.data["card"]["log"] == {"path": str(log), "exists": False}
+    page = json.dumps(owner_stdio._status(resolve_paths(root=access.root), access))
+    assert "setup-finish" not in page and str(state) not in page and '"log"' not in page

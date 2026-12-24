@@ -285,6 +285,32 @@ def test_the_wait_option_is_found_by_its_label_wherever_it_sits():
     assert (state, pointer) == ("menu", "wait")
 
 
+@pytest.mark.parametrize(
+    "pointed, want",
+    [
+        ("Wait for limit to reset", "wait"),
+        ("Adjust monthly spend limit", "other"),
+        ("Switch to usage credits", "other"),
+    ],
+)
+def test_the_spend_limit_menus_wait_option_counts_and_no_other_row_of_it(pointed, want):
+    """#2339. The menu at a monthly spend limit calls its wait option "Wait for limit to reset",
+    beside rows that raise the limit or buy credits. Rebuilt from the usage-limit menu with that
+    label, not a capture."""
+    rows = ("Adjust monthly spend limit", "Wait for limit to reset", "Switch to usage credits")
+    frame = _menu_with([f"   {'❯' if row == pointed else ' '} {i}. {row}" for i, row in enumerate(rows, 1)])
+    state, _r, pointer, *_ = _read(frame, "2026-10-07T14:43:00+00:00")
+    assert (state, pointer) == ("menu", want)
+
+
+@pytest.mark.parametrize(
+    "row", ["Wait for limit to reset, then use credits", "Wait for limit", "wait for limit to reset"]
+)
+def test_a_row_that_only_looks_like_the_wait_option_is_not_it(row):
+    frame = _menu_with([f"   ❯ 1. {row}", "     2. Switch to usage credits"])
+    assert _read(frame, "2026-10-07T14:43:00+00:00")[0] == "modal"
+
+
 def test_a_menu_without_the_exact_wait_label_is_another_dialog():
     """The usage-billed account's label is "Stop": not the exact label, so not ours."""
     frame = _menu_with(

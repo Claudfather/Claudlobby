@@ -28,7 +28,7 @@ from ..plane.owner_consent import (WorkspaceConsentChanged, WorkspaceConsentDecl
                                    require_workspace_expectation)
 from ..plane.owner_source import SourceDenied, SourceUnavailable
 from ..plane.owner_observation import owner_pairing_state, source_refusal
-from .owner_terminal_consent import TerminalWorkspacePresenter, approve as _approve
+from .owner_terminal_consent import CANCELLED, TerminalWorkspacePresenter, approve as _approve
 
 _GENERATED = ("BOT_ID", "BOT_NAME", "BOT_DIR", "BOT_SERVICE", "FLEET_ROOT",
               "FLEET_NAME", "CLAUDLOBBY_FLEET", "CLAUDLOBBY_TIMER_CONTEXT")
@@ -36,6 +36,8 @@ _ACTION_LABELS = {
     "message": ("ordinary messages", "ordinary-message", "ALLOW", "REVOKE-MESSAGES"),
     "nudge": ("task nudges", "task-nudge", "ALLOW-NUDGES", "REVOKE-NUDGES"),
     "feedback": ("task feedback", "task-feedback", "ALLOW-FEEDBACK", "REVOKE-FEEDBACK"),
+    "answer": ("answers to questions", "answer", "ALLOW-ANSWERS", "REVOKE-ANSWERS"),
+    "mission": ("mission edits", "mission-edit", "ALLOW-MISSION", "REVOKE-MISSION"),
     "permission": ("permission decisions", "permission-decision", "ALLOW-PERMISSIONS", "REVOKE-PERMISSIONS"),
 }
 
@@ -66,6 +68,17 @@ def _card_finish_ready():
     return callable(getattr(host_owner_setup, "_card_messages", None))
 
 
+# The rule (owner-approved wording, D14a): Owner changes require an interactive operator terminal, or
+# the setup guide with its page's approvals. One exception: the finish of a Launch or a team start whose
+# team card was approved with the messages mark may run without a terminal. It applies only what that
+# card approved (messages on for that team under the card's name, and the card's goal sent once to the
+# lead), exactly once, and asks for nothing else.
+#
+# The threat model above stands: an operator terminal is a usability/accident boundary, not same-UID
+# isolation, and processes with the operator's privileges can edit the same authority files. So any
+# process of this account may start that one finish (``_unattended_finish``); the operator gate does
+# not keep the account's own processes out. What the finish does is fixed by the stored card: it runs
+# once under its lock and re-checks the approval, binding, grant and goal as it acts.
 @contextmanager
 def _terminal(root):
     if not sys.stdin.isatty():
@@ -91,6 +104,24 @@ def _terminal(root):
             yield terminal
     except (OSError, EOFError, KeyboardInterrupt) as exc:
         raise CommandFailure("conflict", "owner confirmation did not complete; inspect owner status") from exc
+
+
+@contextmanager
+def _unattended_finish(root):
+    """The rule's one exception: ``setup --_finish-setup`` with no terminal (the computer's own setup
+    waiter, after a marked Launch or a team start). The same operator gate as a terminal, on the
+    selected root; no terminal is opened. ``run`` then refuses anything but a card-approved Launch's
+    finish (``_completed``) or a team start's (``_team_finished``). The whole of it, gate included,
+    runs under ``unattended_deadline``. The gate reads itself again while only the unit catalog
+    changes under it (the Launch's or the team's units still loading), and at most 3 times within
+    5 s while it finds only loaded jobs it could not observe; no re-read starts after
+    ``supervision_inventory.SETTLE_S`` (120 s), so it answers within that plus one read. Any other
+    refusal stands at once."""
+    from .operator_context import require_operator_context
+    from .host_owner_setup import unattended_deadline
+    with unattended_deadline():
+        require_operator_context(root)
+        yield None
 
 
 def _challenge(terminal, *, label="browser pairing"):
@@ -265,19 +296,19 @@ def _setup_messages(paths, store, terminal, fleet, *, consent=None):
         try:
             return terminal.readline(size)
         except (EOFError, KeyboardInterrupt):
-            raise CommandFailure("conflict", "owner change cancelled") from None
+            raise CommandFailure("conflict", CANCELLED) from None
 
-    proxy = SimpleNamespace(write=terminal.write, flush=terminal.flush, readline=confirmation)
+    proxy = SimpleNamespace(write=terminal.write, flush=terminal.flush, readline=confirmation, fileno=terminal.fileno)
     try:
         with _grant_errors("actions"):
             _allow_actions(args, paths, store, proxy)
     except CommandFailure as exc:
         # Only a declined/unfinished confirmation is a skip. Storage failures or
         # interrupted effects remain errors/unknown and are never retried here.
-        if exc.error.code == "conflict" and str(exc) == "owner change cancelled":
+        if exc.error.code == "conflict" and str(exc) == CANCELLED:
             return skipped()
         raise
-    terminal.write("Messages approved for this team. Select it in your browser and choose Check action access. Nothing was sent.\n")
+    terminal.write("Messages approved for this team. Select it in your browser and choose Check again. Nothing was sent.\n")
     return {"state": "allowed"}
 
 
@@ -303,11 +334,12 @@ def _allow_actions(args, paths, store, terminal, *, consent=None):
     _say(terminal, "Approve only these capabilities for this actor and fleet:\n")
     descriptions = {"messages": "ordinary messages to this fleet",
                     "nudges": "selected-task nudges that ask this fleet's manager to act",
-                    "feedback": "task-linked comments to this fleet's configured lead"}
+                    "feedback": "task-linked comments to this fleet's configured lead",
+                    "answers": "answers to questions this fleet's bots ask"}
     for capability in args.capabilities:
         _say(terminal, f"- {capability}: {descriptions[capability]}\n")
-    _say(terminal, "These capabilities may be used through direct owner access or its explicitly bound connected workspace.\n"
-                   "Permission decisions require separate local approval through allow-permissions.\n"
+    _say(terminal, "These capabilities may be used only through this owner's explicitly bound connected workspace.\n"
+                   "Permission decisions are not among these capabilities.\n"
                    "The selected approvals are saved together; matching approvals and prepared requests stay valid.\n")
     if consent is not None and args.capabilities != ("messages",):
         raise CommandFailure("invalid_argument", "guided consent supports ordinary messages only")
@@ -315,7 +347,7 @@ def _allow_actions(args, paths, store, terminal, *, consent=None):
     with mutation_admission(paths.root, identity=RuntimeIdentity.current(),
                             expected_release=preview.get("release")) as release:
         ctx = _approved_action_context(args, paths, store, preview, release)
-        actions = tuple({"messages": "message", "nudges": "nudge", "feedback": "feedback"}[capability]
+        actions = tuple({"messages": "message", "nudges": "nudge", "feedback": "feedback", "answers": "answer"}[capability]
                         for capability in args.capabilities)
         grants = store.allow_actions(actions=actions, expected_owner=preview["owner"], fleet_uid=ctx.fleet_uid,
                                     actor_uid=ctx.caller.uid, actor_alias=ctx.caller.alias)
@@ -329,8 +361,10 @@ def _allow_action(args, paths, store, terminal, action):
 
     preview = _prepare_action_approval(args, paths, store, terminal)
     _describe_action(terminal, preview)
-    terminal.write("This capability may be used through direct owner access or its explicitly bound connected workspace.\n"
-                   "Workspace approval alone grants no fleet action.\n")
+    terminal.write(("This capability may be used only through this owner's explicitly bound connected workspace.\n"
+                    if action in ("message", "nudge", "feedback", "answer") else
+                    "The owner service carries no request that uses this capability.\n")
+                   + "Workspace approval alone grants no fleet action.\n")
     if action == "message":
         terminal.write("Allow ordinary messages only as this actor in this fleet.\n"
                        "This grants no task mutations, replies or permission decisions.\n")
@@ -342,6 +376,13 @@ def _allow_action(args, paths, store, terminal, action):
         terminal.write("Allow task-linked comments as this actor to this fleet's configured lead.\n"
                        "Comments may concern open or completed work.\n"
                        "This grants no ordinary messages, nudges, task state changes or permission decisions.\n")
+    elif action == "answer":
+        terminal.write("Allow answers to questions that this fleet's bots ask, only as this actor.\n"
+                       "A bot takes an answer as this person's own words, and as a yes to what it asked.\n"
+                       "This grants no ordinary messages, nudges, comments or permission decisions.\n")
+    elif action == "mission":
+        terminal.write("Allow this actor to edit the team mission and any member mission through the host updater.\n"
+                       "Recomposition can pause and restore enrolled bots across this host.\n")
     else:
         terminal.write("Allow this actor to approve, decline and revoke exact task permission requests.\n"
                        "Requests can concern merges, deployments, spending or deletion.\n"
@@ -354,9 +395,9 @@ def _allow_action(args, paths, store, terminal, action):
                             expected_release=preview.get("release")) as release:
         ctx = _approved_action_context(args, paths, store, preview, release)
         allow = {"message": store.allow_messages, "nudge": store.allow_nudges,
-                 "feedback": store.allow_feedback, "permission": store.allow_permissions}[action]
+                 "feedback": store.allow_feedback, "answer": store.allow_answers, "permission": store.allow_permissions, "mission": store.allow_mission}[action]
         grant = allow(expected_owner=preview["owner"], fleet_uid=ctx.fleet_uid,
-                                    actor_uid=ctx.caller.uid, actor_alias=ctx.caller.alias)
+                      actor_uid=ctx.caller.uid, actor_alias=ctx.caller.alias)
     return CommandOutput({"state": "allowed", "grant": asdict(grant)},
                          lines=(f"Owner {label} allowed for this actor and fleet.",))
 
@@ -367,19 +408,43 @@ def _revoke_action(args, store, terminal, action):
         "message": (store.current_message_grant, store.revoke_messages),
         "nudge": (store.current_nudge_grant, store.revoke_nudges),
         "feedback": (store.current_feedback_grant, store.revoke_feedback),
+        "answer": (store.current_answer_grant, store.revoke_answers),
         "permission": (store.current_permission_grant, store.revoke_permissions),
+        "mission": (store.current_mission_grant, store.revoke_mission),
     }[action]
     grant = current(expected_owner=owner, fleet_uid=args.fleet_uid)
+    answers = _answers_with(store, owner, args.fleet_uid) if action == "message" else None
     _describe(terminal, owner)
     _describe_binding(terminal, grant.fleet_uid, grant.actor_alias, grant.actor_uid)
     _, label, _, revoke_word = _ACTION_LABELS[action]
-    terminal.write(f"Revoke only this retained {label} grant. Owner read access remains.\n")
+    if answers is None:
+        terminal.write(f"Revoke only this retained {label} grant. Owner read access remains.\n")
+    else:
+        if answers.actor_uid != grant.actor_uid:
+            _describe_binding(terminal, answers.fleet_uid, answers.actor_alias, answers.actor_uid)
+        terminal.write("Revoke both retained grants for this fleet:\n"
+                       "ordinary messages, and answers to its bots' questions.\n"
+                       "Owner read access remains.\n")
+    if answers is not None or action == "answer":
+        terminal.write("An answer that still waits for its bot is not sent after that.\n")
     _approve(terminal, revoke_word)
     if current(expected_owner=owner, fleet_uid=args.fleet_uid) != grant:
         raise CommandFailure("conflict", f"displayed {action} grant changed; inspect and retry")
-    revoke(expected_owner=owner, fleet_uid=grant.fleet_uid, expected_grant=grant)
+    revoke(expected_owner=owner, fleet_uid=grant.fleet_uid, expected_grant=grant,
+           **({"expected_answers": answers} if action == "message" else {}))
     return CommandOutput({"state": "revoked", "fleet_uid": grant.fleet_uid},
-                         lines=(f"Owner {label} grant revoked. Read access remains.",))
+                         lines=(f"Owner {label} grant revoked. Read access remains." if answers is None else
+                                "Owner ordinary-message and answer grants revoked. Read access remains.",))
+
+
+def _answers_with(store, owner, fleet_uid):
+    """The permission to answer that ends together with the one for messages, or None."""
+    try:
+        return store.current_answer_grant(expected_owner=owner, fleet_uid=fleet_uid)
+    except AccessDenied as exc:
+        if exc.code != ACTION_DENIALS["answer"]:
+            raise
+        return None
 
 
 @contextmanager
@@ -400,7 +465,8 @@ def _grant_errors(action):
     except ActivationError as exc:
         raise CommandFailure("conflict", "active configuration is unavailable; verify the selected installation") from exc
     except AccessDenied as exc:
-        for capability in (("message", "nudge", "feedback") if action == "actions" else (action,)):
+        for capability in (("message", "nudge", "feedback", "answer") if action == "actions" else
+                           ("message", "answer") if action == "message" else (action,)):
             if exc.code == f"invalid_{capability}_binding":
                 raise CommandFailure("invalid_argument", f"{capability} grants require canonical fleet and human actor bindings") from exc
             if exc.code == ACTION_DENIALS[capability]:
@@ -531,16 +597,42 @@ def _initialize_link_storage(store, terminal, *, consent):
     return CommandOutput({"state": "initialized"})
 
 
+_LINK_CODE_TRIES = 3
+_LINK_CODE_REFUSED = {
+    "invalid_credential": "That isn't eight digits.",
+    "workspace_request_expired": "No waiting request has that code, or its time ran out.",
+    "workspace_code_shared": "Two waiting requests have that code, so neither was used.",
+}
+
+
+def _link_code(terminal):
+    """The digits a page shows, typed in the open: they name a request and approve nothing."""
+    _say(terminal, "Type the eight-digit code your own claudfather.ai page shows now: ")
+    terminal.flush()
+    try:
+        answer = terminal.readline(-1)
+    except UnicodeDecodeError:
+        raise AccessDenied("invalid_credential") from None
+    if not answer.strip():
+        raise EOFError
+    return "".join(answer.split())
+
+
 def _confirm_workspace(store, terminal, owner, *, recover=False, consent=None):
+    """Guided setup (``recover``) takes the code its own browser holds; the command takes the page's eight digits."""
     workspace = store.workspace()
     original_binding = workspace.status()
+    if not recover and original_binding[1] is not None and original_binding[1].active:
+        raise CommandFailure("conflict", "this computer already has a workspace link; inspect host owner workspace-status, "
+                             "and end it with host owner revoke-workspace before approving another")
     attempted_codes = set()
+    tries = 0
     recoverable = {
         "invalid_credential": "The workspace approval code has an invalid format.",
         "workspace_request_expired": "The workspace approval code is not recognized or has expired.",
         "workspace_proposal_missing": "The workspace approval proposal has not been staged.",
         "workspace_code_reused": "A retry requires a NEW browser workspace approval code.",
-    }
+    } if recover else _LINK_CODE_REFUSED
     changed = {
         "owner": "workspace approval owner changed; inspect host owner status",
         "binding": "workspace binding changed; inspect host owner workspace-status",
@@ -552,12 +644,18 @@ def _confirm_workspace(store, terminal, owner, *, recover=False, consent=None):
         except WorkspaceConsentChanged as exc:
             raise CommandFailure("conflict", changed[exc.subject]) from None
         try:
-            code = consent.code("workspace") if consent is not None else _challenge(terminal, label="workspace approval")
-            if code in attempted_codes:
-                raise AccessDenied("workspace_code_reused")
-            attempted_codes.add(code)
+            if consent is not None:
+                code = consent.code("workspace")
+            elif recover:
+                code = _challenge(terminal, label="workspace approval")
+            else:
+                code = _link_code(terminal)
+            if recover:
+                if code in attempted_codes:
+                    raise AccessDenied("workspace_code_reused")
+                attempted_codes.add(code)
             proposal = preview_workspace_binding(store, code, expected_owner=owner,
-                                                 expected_binding=original_binding)
+                                                 expected_binding=original_binding, by_link_code=not recover)
             binding = apply_workspace_binding(store, proposal, presenter=presenter)
             return CommandOutput({"state": "active", "binding": asdict(binding)},
                                  lines=("Local workspace bound. No connected session was issued.",))
@@ -570,11 +668,16 @@ def _confirm_workspace(store, terminal, owner, *, recover=False, consent=None):
             if message is None:
                 raise CommandFailure("conflict", "workspace request or binding changed; inspect host owner "
                                      "workspace-status; no owner pairing was replaced") from exc
+            if not recover:
+                tries += 1
+                if tries < _LINK_CODE_TRIES:
+                    _say(terminal, message + " Check the code your page shows now.\n")
+                    continue
+                raise CommandFailure("conflict", message + " Nothing was approved. "
+                                     "Run this again with the code your page shows then.") from exc
             guidance = (message + " Inspect host owner workspace-status. Obtain a fresh verified proposal "
                         "in this browser: forget the old approval code if still shown, then choose Prepare local approval. "
                         "The existing owner pairing remains; no workspace binding was approved by this attempt.")
-            if not recover:
-                raise CommandFailure("conflict", guidance) from exc
             if consent is not None:
                 consent.state("workspace_refused", code=exc.code)
                 continue
@@ -625,7 +728,21 @@ def _confirm_owner(paths, store, terminal, *, consent=None):
         expires_at=challenge.expires_at)
     grant = store.confirm_pairing(challenge.token, expected_principal=challenge.principal)
     return CommandOutput({"state": "paired", "revision": grant.revision},
-                         lines=("Owner paired. Return to your browser and sign in.",))
+                         lines=("Owner paired. Return to your browser to continue.",))
+
+
+def _revoke_workspace_connector(store, terminal):
+    from ..plane.retired_workspace_connector import RetiredWorkspaceConnector
+
+    connector = RetiredWorkspaceConnector(store)
+    previous = connector.status()
+    if previous is None:
+        raise CommandFailure("conflict", "no retained workspace connector grant")
+    _say(terminal, f"Retained connector: {previous.node_id} "
+         f"(workspace binding revision {previous.binding_revision}).\n")
+    _approve(terminal, "REVOKE-WORKSPACE-CONNECTOR")
+    connector.revoke(previous)
+    return CommandOutput({"state": "revoked"}, lines=("Workspace connector access revoked.",))
 
 
 def dispatch(args):
@@ -644,6 +761,17 @@ def dispatch(args):
         store = OwnerAccess(paths.root)
         if args.owner_action == "setup":
             from .host_owner_setup import run, interrupted
+            if getattr(args, "finish_setup", None) is not None and not sys.stdin.isatty():
+                try:
+                    # SIGTERM and SIGHUP from the start, the gate included, end as KeyboardInterrupt here.
+                    with interrupted(), _unattended_finish(paths.root) as terminal:
+                        return run(args, paths, store, terminal, unattended=True)
+                except BaseException:
+                    # It will not finish by itself now: say so where the status reads it. A death that
+                    # reaches no handler (the deadline's exit, a kill) the status reads from the liveness lock.
+                    from .host_owner_setup import computer_finish_failed
+                    computer_finish_failed(store, args.finish_setup)
+                    raise
             with _terminal(paths.root) as terminal, interrupted():
                 result = run(args, paths, store, terminal)
             if result.data.get("state") == "launch_handoff":
@@ -677,9 +805,11 @@ def dispatch(args):
         if args.owner_action == "setup-status":
             from ..plane.owner_setup import OwnerSetup
             from ..plane.owner_setup import retained_fields
-            from .host_owner_setup import card_line, card_status
+            from .host_owner_setup import card_line, card_status, finish_log_status
             state = OwnerSetup(store).retained_state()
             card = card_status(store, state)
+            if card is not None and state.launch_id is not None:
+                card["log"] = finish_log_status(paths.root, state.launch_id)  # Its path and existence only.
             return CommandOutput({**retained_fields(state), **({"card": card} if card is not None else {})},
                 lines=(f"First-team setup approval: {state.state}.",
                 *(() if state.launch_id is None else (f"Original request: {state.launch_id}; configuration {state.launch_plan}.",)),
@@ -701,15 +831,26 @@ def dispatch(args):
                 lines.append("Nudge grant: " + json.dumps(asdict(nudge), ensure_ascii=True))
             for feedback in feedbacks:
                 lines.append("Feedback grant: " + json.dumps(asdict(feedback), ensure_ascii=True))
+            for answer in status.answer_grants:
+                lines.append("Answer grant: " + json.dumps(asdict(answer), ensure_ascii=True))
+            for grant_row in status.mission_grants:
+                lines.append("Mission grant: " + json.dumps(asdict(grant_row), ensure_ascii=True))
             for permission in status.permission_grants:
                 lines.append("Permission grant: " + json.dumps(asdict(permission), ensure_ascii=True))
             return CommandOutput({"state": state, "owner": asdict(grant) if grant else None,
                                   "message_grants": [asdict(message) for message in messages],
                                   "nudge_grants": [asdict(nudge) for nudge in nudges],
                                   "feedback_grants": [asdict(feedback) for feedback in feedbacks],
-                                  "permission_grants": [asdict(p) for p in status.permission_grants]},
+                                  "answer_grants": [asdict(answer) for answer in status.answer_grants],
+                                  "permission_grants": [asdict(p) for p in status.permission_grants],
+                                  "mission_grants": [asdict(g) for g in status.mission_grants]},
                                  lines=tuple(lines))
         with _terminal(paths.root) as terminal:
+            if args.owner_action in {"connect", "disconnect"}:
+                from . import host_owner_connect
+                return getattr(host_owner_connect, args.owner_action)(store, terminal)
+            if args.owner_action == "revoke-workspace-connector":
+                return _revoke_workspace_connector(store, terminal)
             if args.owner_action in {"allow-setup", "revoke-setup"}:
                 from ..plane.owner_setup import OwnerSetup
                 if args.owner_action == "revoke-setup":
@@ -731,8 +872,11 @@ def dispatch(args):
                 with _grant_errors("actions"):
                     return _allow_actions(args, paths, store, terminal)
             if args.owner_action in {"allow-messages", "revoke-messages", "allow-nudges", "revoke-nudges",
-                                     "allow-feedback", "revoke-feedback", "allow-permissions", "revoke-permissions"}:
-                action = {"messages": "message", "nudges": "nudge", "feedback": "feedback", "permissions": "permission"}[
+                                     "allow-feedback", "revoke-feedback", "allow-answers", "revoke-answers",
+                                     "allow-permissions", "revoke-permissions",
+                                     "allow-mission", "revoke-mission"}:
+                action = {"messages": "message", "nudges": "nudge", "feedback": "feedback", "answers": "answer",
+                          "permissions": "permission", "mission": "mission"}[
                     args.owner_action.split("-", 1)[1]]
                 with _grant_errors(action):
                     if args.owner_action.startswith("allow-"):
@@ -753,11 +897,11 @@ def dispatch(args):
                 if binding is None or not binding.active:
                     raise CommandFailure("conflict", "no retained active workspace binding to revoke")
                 terminal.write(json.dumps(asdict(binding), ensure_ascii=True) + "\n")
-                terminal.write("Revoke only this workspace binding. Direct owner access and fleet grants remain.\n")
+                terminal.write("Revoke only this workspace binding. The pairing and fleet grants remain.\n")
                 _approve(terminal, "REVOKE-WORKSPACE")
                 revoked = workspace.revoke(expected_binding=binding, expected_owner=owner)
                 return CommandOutput({"state": "revoked", "binding": asdict(revoked)},
-                                     lines=("Local workspace binding revoked. Direct owner access remains.",))
+                                     lines=("Local workspace binding revoked. The pairing remains.",))
             if args.owner_action == "bind-source":
                 from ..plane.owner_source import bind_source
 
@@ -809,6 +953,8 @@ def dispatch(args):
         }[observation.reason]
         raise CommandFailure(code, message) from exc
     except AccessDenied as exc:
+        if args.owner_action == "revoke-workspace-connector":
+            raise CommandFailure("conflict", "the stored connector approval changed; run the command again to see it") from exc
         if args.owner_action == "initialize-connected":
             raise CommandFailure("conflict", "connected initialization requires the current native paired owner; inspect host owner status") from exc
         if "workspace" in args.owner_action:
@@ -816,6 +962,8 @@ def dispatch(args):
                                  "workspace-status and obtain a fresh verified proposal if needed") from exc
         raise CommandFailure("conflict", "owner request is no longer valid; inspect status and request pairing again") from exc
     except (AccessUnavailable, ValueError) as exc:
+        if args.owner_action == "revoke-workspace-connector":
+            raise CommandFailure("unavailable", "the stored connector approval cannot be read; inspect the selected root's owner storage") from exc
         if args.owner_action == "initialize-connected":
             if args.prepare_workspace:
                 raise CommandFailure("unavailable", "connected storage or workspace authority is unavailable; inspect local schemas; "

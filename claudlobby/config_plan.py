@@ -6,7 +6,8 @@ Historical plans can be inspected but never created or admitted for deployment.
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from contextlib import ExitStack
+from dataclasses import asdict, dataclass, field
 import hashlib
 import json
 import os
@@ -14,13 +15,37 @@ from pathlib import Path
 import re
 import shutil
 import stat
+import sys
 import tempfile
 
 from .runtime_versions import CONFIG_PLAN_VERSION
 
+# Pin each ancestor without requiring permission to list it.
+if sys.platform == "darwin":
+    # Some Python builds omit O_SEARCH. Darwin's sys/fcntl.h defines it as O_EXEC | O_DIRECTORY.
+    _DIR_ACCESS = getattr(os, "O_SEARCH", 0x40000000 | os.O_DIRECTORY)
+else:
+    _DIR_ACCESS = getattr(os, "O_PATH", os.O_RDONLY)
+
 
 class PlanError(ValueError):
     """Incomplete, stale or changed configuration proposal."""
+
+
+class ConfigInputChanged(PlanError):
+    """An observed input or publication destination differs from its frozen state; ``path`` names it."""
+
+    def __init__(self, message, path=None):
+        super().__init__(message)
+        self.path = path
+
+
+class LevelUnopened(PlanError):
+    """A `.env` file that a bot reads as it starts is there and cannot be opened."""
+
+    def __init__(self, path, why):
+        super().__init__(f"{path} cannot be opened ({why}), and a bot that reads it cannot start until it can: "
+                         "make it readable again")
 
 
 def _json(value) -> bytes:
@@ -36,7 +61,23 @@ def _absolute(path: Path) -> Path:
     return Path(os.path.abspath(path))
 
 
-def path_state(path: Path, *, source: bool = False) -> dict:
+@dataclass(frozen=True)
+class InputAsset:
+    """One selected file in memory only. Its origin determines mode policy."""
+    content: bytes
+    mode: int
+    resolved: Path
+
+
+@dataclass
+class _AssetCapture:
+    directory: bool
+    files: dict[str, InputAsset] = field(default_factory=dict)
+    links: list[tuple[Path, dict]] = field(default_factory=list)
+
+
+def path_state(path: Path, *, source: bool = False,
+               capture: _AssetCapture | None = None) -> dict:
     """Fingerprint content/links, not volatile timestamps or secret values.
 
     Sources include linked content; generated destinations record the link
@@ -45,31 +86,66 @@ def path_state(path: Path, *, source: bool = False) -> dict:
     """
     path = _absolute(path)
 
-    def visit(node: Path, ancestors: frozenset[Path]) -> dict:
+    def visit(node: Path, ancestors: frozenset[Path], name: str) -> dict:
         try:
             info = node.lstat()
         except FileNotFoundError:
+            if capture is not None:
+                raise ConfigInputChanged(f"selected asset is missing: {node}")
             return {"kind": "absent"}
         mode = stat.S_IMODE(info.st_mode)
         if stat.S_ISLNK(info.st_mode):
             state = {"kind": "symlink", "target": os.readlink(node)}
             if source:
                 target = node.resolve()
+                if capture is not None and target != (node.parent / state["target"]).resolve():
+                    raise ConfigInputChanged(f"selected asset link changed during capture: {node}")
                 if target in ancestors:
                     raise PlanError(f"cyclic source link: {node}")
-                state["content"] = visit(target, ancestors | {target})
+                state["content"] = visit(target, ancestors | {target}, name)
+                if node == path:
+                    state["resolved"] = str(target)
+                elif capture is not None:
+                    # The installed predecessor compares directory nodes exactly.
+                    # Share the same full input a direct selection would record.
+                    capture.links.append((node, {"resolved": str(target), "node": state}))
             return state
+        if capture is not None and not name and capture.directory != stat.S_ISDIR(info.st_mode):
+            raise ConfigInputChanged(f"selected asset changed type: {node}")
         if stat.S_ISREG(info.st_mode):
-            return {"kind": "file", "mode": mode,
-                    "sha256": _digest(node.read_bytes())}
+            if capture is None:
+                content = node.read_bytes()
+            else:
+                # The resolved origin determines mode policy. Never follow a
+                # redirected ancestor between resolution and the file read.
+                with ExitStack() as stack:
+                    parent = None
+                    for part in node.parent.parts:
+                        parent = os.open(part, _DIR_ACCESS | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+                        stack.callback(os.close, parent)
+                    fd = os.open(node.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+                    stack.callback(os.close, fd)
+                    opened = os.fstat(fd)
+                    if not os.path.samestat(info, opened) or info.st_mode != opened.st_mode:
+                        raise ConfigInputChanged(f"selected asset changed during capture: {node}")
+                    with os.fdopen(fd, "rb", closefd=False) as stream:
+                        content = stream.read()
+                capture.files[name] = InputAsset(content, mode & 0o777, node)
+            return {"kind": "file", "mode": mode, "sha256": _digest(content)}
         if stat.S_ISDIR(info.st_mode):
+            parents = ancestors | {node.resolve()}
             return {"kind": "directory", "mode": mode, "entries": {
-                child.name: visit(child, ancestors | {node.resolve()})
+                child.name: visit(child, parents, os.path.join(name, child.name) if capture is not None else "")
                 for child in sorted(node.iterdir())}}
         raise PlanError(f"unsupported configuration input/output: {node}")
 
     try:
-        return {"resolved": str(path.resolve()), "node": visit(path, frozenset())}
+        if capture is not None:
+            path = path.parent.resolve() / path.name
+        root = visit(path, frozenset(), "")
+        # Keep the existing top-level field, using the target we actually read.
+        resolved = root.pop("resolved", None) or str(path if capture is not None else path.resolve())
+        return {"resolved": resolved, "node": root}
     except (OSError, RuntimeError) as exc:
         raise PlanError(f"cannot inspect configuration path {path}: {exc}") from exc
 
@@ -117,6 +193,12 @@ class _FrozenConfiguration:
         while node["kind"] == "symlink":
             node = node["content"]
         digest = item["sha256"]
+        if isinstance(self, RenderedConfiguration) and self.effects.get("authored_edit") == str(path):
+            change = next((change for change in self.changes if change.target == str(path)), None)
+            if (change is None or change.before != recorded["state"]
+                    or node["kind"] != "file" or change.after.get("sha256") != digest):
+                raise PlanError("staged declaration differs from its reviewed input")
+            return path, self.content(change)
         if digest is None and not required and node["kind"] == "absent":
             return path, None
         if node["kind"] != "file" or digest != node["sha256"]:
@@ -128,13 +210,19 @@ class _FrozenConfiguration:
 
         The Git updater separately binds the exact source revision. Sharing this
         check keeps composition/publication independent of release packaging.
+
+        A render from before `effects["switches"]` listed its `.env` files too. They are passed
+        over: a key may change at any moment, and such a render is continued only once it is
+        approved (an earlier one is always made again, see `git_update.unconsented_candidate`).
         """
         for path, recorded in self.inputs.items():
+            if "switches" not in self.effects and Path(path).name == ".env":
+                continue
             if path_state(Path(path), source=recorded["follow_links"]) != recorded["state"]:
-                raise PlanError(f"configuration input changed: {path}; create a new plan")
+                raise ConfigInputChanged(f"configuration input changed: {path}; create a new plan", path)
         for change in self.changes:
             if path_state(Path(change.target)) != change.before:
-                raise PlanError(f"generated destination changed: {change.target}; create a new plan")
+                raise ConfigInputChanged(f"generated destination changed: {change.target}; create a new plan", change.target)
 
 
 @dataclass(frozen=True)
@@ -204,12 +292,31 @@ class ConfigPlanBuilder:
         self.changes: dict[str, ConfigChange] = {}
         self.contents: dict[str, bytes] = {}
 
-    def input(self, path: Path, *, follow_links: bool = True) -> None:
+    def input(self, path: Path, *, follow_links: bool = True,
+              capture: _AssetCapture | None = None) -> None:
+        self._record_input(path, follow_links, path_state(path, source=follow_links, capture=capture))
+        if capture is not None:
+            for link, state in capture.links:
+                self._record_input(link, True, state)
+
+    def _record_input(self, path: Path, follow_links: bool, observed: dict) -> None:
         target = str(_absolute(path))
-        state = {"follow_links": follow_links, "state": path_state(path, source=follow_links)}
+        state = {"follow_links": follow_links, "state": observed}
         if target in self.inputs and self.inputs[target] != state:
-            raise PlanError(f"input changed during rendering: {target}")
+            raise ConfigInputChanged(f"input changed during rendering: {target}")
         self.inputs[target] = state
+
+    def input_assets(self, path: Path) -> dict[str, InputAsset]:
+        """Use the same walk for the fingerprint and files, retaining logical link names."""
+        capture = _AssetCapture(directory=True)
+        self.input(path, capture=capture)
+        return capture.files
+
+    def input_asset(self, path: Path) -> InputAsset:
+        """Capture one selected file, including the mode of a linked target."""
+        capture = _AssetCapture(directory=False)
+        self.input(path, capture=capture)
+        return capture.files[""]
 
     def input_snapshot(self, path: Path) -> tuple[bytes | None, str | None]:
         """Retain and return the exact authored bytes used by staged rendering.
@@ -228,9 +335,21 @@ class ConfigPlanBuilder:
         content = path.read_bytes()
         digest = _digest(content)
         if digest != recorded["sha256"]:
-            raise PlanError(f"configuration input changed while freezing: {path}")
+            raise ConfigInputChanged(f"configuration input changed while freezing: {path}")
         self.contents[digest] = content
         return content, digest
+
+    def edit_declaration(self, path: Path, original: bytes, content: bytes) -> str:
+        """Stage one reviewed manifest edit with the other publication bytes."""
+        recorded = self.inputs[str(_absolute(path))]["state"]
+        node = recorded["node"]
+        if node["kind"] != "file" or node["sha256"] != _digest(original):
+            raise ConfigInputChanged("the reviewed declaration changed during rendering")
+        self.file(path, content, mode=node["mode"])
+        change = self.changes[str(path)]
+        if change.before != recorded:
+            raise ConfigInputChanged("the reviewed declaration changed during rendering")
+        return change.after["sha256"]
 
     def input_content(self, path: Path) -> str | None:
         """Retain one optional authored file and return its content digest."""
@@ -297,9 +416,12 @@ class ConfigPlanBuilder:
     def freeze(self, revision: str) -> RenderedConfiguration:
         """Freeze this operation's render without a permanent plan/release store.
 
-        Caller holds the current update lock and clears only completed owned
-        scratch before preparing a different operation. Existing pending bytes
-        are immutable; they are never replaced by a repeated preview.
+        Caller holds the current update lock and clears only owned scratch: a
+        completed operation's render before preparing a different operation,
+        or an unfinalized operation's candidate render that nothing consented
+        to before rendering it again (`update_entry._retire_unconsented_render`).
+        Otherwise existing pending bytes are immutable; a repeated render never
+        replaces them.
         """
         if not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", revision):
             raise PlanError("render needs an exact Git revision")

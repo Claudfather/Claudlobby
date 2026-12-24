@@ -50,11 +50,12 @@
   },
   "google-search-console": {
     "command": "uvx",
-    "args": ["--from", "mcp-search-console==0.3.2", "mcp-search-console"],
+    "args": ["--from", "mcp-search-console==0.6.0", "mcp-search-console"],
     "env": {
       "GSC_CREDENTIALS_PATH": "${GSC_SA_KEY_PATH}",
       "GSC_SKIP_OAUTH": "true",
       "GSC_ALLOW_DESTRUCTIVE": "false"
     }
-  }
+  },
+  "_resolve_as_of": "2026-12-15"
 }

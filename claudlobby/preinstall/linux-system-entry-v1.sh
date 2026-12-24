@@ -2,6 +2,7 @@
 # Candidate fixed root entry, not a published/reviewed source pin.
 # inspect writes root-private staging directories, transition.lock and the exact
 # immutable leaf artifact. Carrier UI must disclose this before root inspection.
+# inspect also removes the unfinished copy an earlier, killed inspect left there.
 # apply/status never create, restage, repair, dispatch or reinterpret receipts.
 # Only compiled carrier code supplies the pinned leaf as canonical base64 argv2;
 # the browser supplies no source, command, path, environment or private verb.
@@ -31,11 +32,10 @@ import time
 import uuid
 
 # Separate leaf pin only: leaf -> digest -> entry -> core revision -> carrier.
-# Provisional candidate; refresh after the concurrent leaf correction freezes.
-LEAF_SHA256 = "0c91c99f088abb32857072f10ae691f7ad78b3f90808bdb87dd2fc7309f159d9"
+LEAF_SHA256 = "a4f5b2d14ed850fb2ca9c1f6c32161b730da26ba4997c32bf5cff19e28097026"
 STORE = Path("/var/lib/claudlobby-browser-system/v1")
 OWNER = 0
-PAYLOAD_LIMIT = 65536
+PAYLOAD_LIMIT = 81920
 ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "HOME": "/root", "LC_ALL": "C",
        "DEBIAN_FRONTEND": "noninteractive"}
 
@@ -95,7 +95,9 @@ def validate_request(verb, raw):
     require(type(s["uid"]) is int and 0 < s["uid"] < 2**32 - 1, "invalid_selection")
     require(type(s["node_key"]) is str and re.fullmatch(r"nodekey:[0-9a-f]{64}", s["node_key"]), "invalid_selection")
     if verb == "inspect":
-        require(type(value["kind"]) is str and value["kind"] in ("system", "index-refresh", "ingress"), "invalid_request")
+        require(type(value["kind"]) is str and value["kind"] in ("system", "index-refresh", "ingress",
+                "workspace-connector-start", "workspace-entry-start", "workspace-trial-remove",
+                "workspace-entry-publish", "workspace-entry-unpublish"), "invalid_request")
     if verb == "apply":
         # Framing only: the pinned leaf owns account/HOME/profile policy and
         # compares these original retained fields. Never derive them here.
@@ -196,6 +198,22 @@ def verify_artifact(path):
         os.close(fd)
 
 
+def clear_leftovers():
+    # A killed inspect leaves its unfinished copy under the temporary name. The caller
+    # holds the store lock, so its maker is gone. All are checked before any is removed:
+    # one that does not match what this script leaves keeps every one, and the caller refuses.
+    left = [path for path in STORE.iterdir() if path.name.startswith(".entry-")]
+    for path in left:
+        info = path.lstat()
+        require(re.fullmatch(r"\.entry-[a-z0-9_]{8}", path.name) and stat.S_ISREG(info.st_mode)
+                and info.st_uid == OWNER and info.st_nlink == 1 and stat.S_IMODE(info.st_mode) in (0o600, 0o500)
+                and info.st_size <= PAYLOAD_LIMIT, "uncertain_staging")
+    for path in left:
+        os.unlink(path)
+    if left:
+        sync_directory(STORE)
+
+
 def stage(verb, body):
     require(verb in ("inspect", "apply", "status") and type(body) is bytes
             and len(body) <= PAYLOAD_LIMIT and hashlib.sha256(body).hexdigest() == LEAF_SHA256, "invalid_artifact")
@@ -216,6 +234,8 @@ def stage(verb, body):
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise Refusal("transition_busy") from None
+        if create:
+            clear_leftovers()
         require(not any(p.name.startswith(".entry-") for p in STORE.iterdir()), "uncertain_staging")
         path = STORE / ("bundle-" + LEAF_SHA256 + ".sh")
         if not path.exists() and not path.is_symlink():

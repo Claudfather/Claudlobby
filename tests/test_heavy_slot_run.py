@@ -10,6 +10,7 @@ slot directory (HEAVY_SLOT_DIR) and writes its events to a file
 
 from __future__ import annotations
 
+import errno
 import fcntl
 import json
 import os
@@ -25,6 +26,8 @@ import pytest
 from tests.conftest import constructed_env, load_lib_module, read_fleet_events
 from tests.test_plane_events_door import _serving
 
+EX_REFUSED = 80  # the wrapper refused the run and started nothing (#3280)
+
 REPO = Path(__file__).resolve().parent.parent
 WRAPPER = REPO / "claudlobby/_runtime_scripts" / "heavy-slot.py"
 LINUX = sys.platform.startswith("linux")  # where /proc gives a process's PSS
@@ -37,7 +40,8 @@ touch "$STUB_DIR/ran.$$"
 if [ -n "${STUB_LOG:-}" ]; then echo "${STUB_WHO:-?} start" >> "$STUB_LOG"; fi
 if [ -n "${STUB_SLEEP:-}" ]; then sleep "$STUB_SLEEP"; fi
 if [ -n "${STUB_WAIT:-}" ]; then
-  while [ ! -e "$STUB_WAIT" ]; do sleep 0.05; done
+  # Nobody waits for a job whose wrapper was killed: it also ends without its folder, or after two minutes.
+  while [ ! -e "$STUB_WAIT" ] && [ -d "$STUB_DIR" ] && [ "$SECONDS" -lt 120 ]; do sleep 0.05; done
 fi
 exit "${STUB_RC:-0}"
 """
@@ -129,7 +133,7 @@ def _ran(where: Path) -> list[Path]:
 def _record(se, slot: int = 0) -> dict:
     """The slot's record, read as the module's own _read reads it (#2125): an
     empty or half-written file is no record yet. _acquire creates the file
-    empty and _write truncates it before writing, so a poll can land between."""
+    empty before its first record is written, so a poll can land between."""
     try:
         rec = json.loads((se.state / f"slot-{slot}.lock").read_text() or "{}")
     except ValueError:
@@ -154,9 +158,10 @@ def _hold(se, **extra) -> subprocess.Popen:
 
 
 def _release(se, p: subprocess.Popen) -> int:
-    """Let the held stub job end: its wrapper's exit code."""
+    """Let the held stub job end: its wrapper's exit code. The wrapper waits for
+    its end row first, and through the real door that takes as long as the door."""
     (se.tmp / "release").touch()
-    return p.wait(15)
+    return p.wait(60)
 
 
 def _age(se, seconds: float, bots=(), release: bool = False) -> None:
@@ -192,6 +197,13 @@ class TestTheSlot:
         rec = _record(se)
         assert rec["state"] == "released" and rec["exit"] == 3
         assert rec["released_at"].endswith("Z") and rec["duration_s"] >= 0
+
+    def test_a_job_that_exits_2_is_told_apart_from_a_refusal(self, se):
+        # #3280: a job's own 2 passes through; a refusal that starts nothing is EX_REFUSED.
+        assert _run(se, "pytest", STUB_RC=2).returncode == 2
+        assert _record(se)["exit"] == 2
+        assert _run(se, "ls").returncode == EX_REFUSED
+        assert EX_REFUSED != 2
 
     def test_a_second_job_is_refused_naming_the_holder(self, se):
         p = _hold(se)
@@ -275,15 +287,34 @@ class TestTheSlot:
         # The wrapper holds the slot from the moment it writes the record, so a
         # TERM from then on must reach the job and leave a release. Found at
         # load 18: with the handler installed after the job started, a TERM in
-        # between killed the wrapper outright. The seam holds that window open.
-        p = _start(se, "pytest", STUB_WAIT=se.tmp / "never", HEAVY_SLOT_START_DELAY_S=3)
+        # between killed the wrapper outright. Block the acquired event in a FIFO
+        # until the test has sent TERM, before the wrapper can start the job.
+        os.mkfifo(se.events)
+        p = _start(se, "pytest", STUB_WAIT=se.tmp / "never")
         _wait_for(lambda: (se.state / "slot-0.lock").exists()
                   and _record(se).get("state") == "held")
         p.send_signal(signal.SIGTERM)
-        rc = p.wait(15)
+        reader = os.open(se.events, os.O_RDONLY | os.O_NONBLOCK)
+        try:
+            rc = p.wait(15)
+        finally:
+            os.close(reader)
         assert rc in (143, -signal.SIGTERM)
         rec = _record(se)
         assert rec["state"] == "released" and rec["exit"] == 143
+
+    def test_a_job_killed_by_sigkill_ends_the_wrapper_by_sigkill_after_its_release(self, se):
+        # SIGKILL's action is always the default and the kernel refuses to set
+        # it, so the wrapper ends as its job did, by SIGKILL (137 to a shell),
+        # with no traceback and the release already written.
+        p = _start(se, "pytest", STUB_WAIT=se.tmp / "never")
+        (ran,) = _wait_for(lambda: _ran(se.tmp))
+        os.kill(int(ran.name.split(".", 1)[1]), signal.SIGKILL)
+        _, err = p.communicate(timeout=15)
+        assert p.returncode == -signal.SIGKILL
+        assert "Traceback" not in err
+        rec = _record(se)
+        assert rec["state"] == "released" and rec["exit"] == 137
 
     def test_a_command_that_is_not_found_is_released_with_127(self, se):
         r = _run(se, str(se.tmp / "missing" / "pytest"))
@@ -291,16 +322,59 @@ class TestTheSlot:
         rec = _record(se)
         assert rec["state"] == "released" and rec["exit"] == 127
 
+    @pytest.mark.parametrize("err", [errno.ENOEXEC, errno.ENOTDIR],
+                             ids=["not-a-program", "through-a-file"])
+    def test_a_command_that_cannot_be_executed_is_released_with_126(self, se, err):
+        # Any other failure to execute it than not found or not permitted: a file that is
+        # not a program (Errno 8), a path that runs through a file (Errno 20). Each exits 126
+        # with its reason and no traceback, and the slot's record reads released.
+        if err == errno.ENOEXEC:
+            cmd = se.tmp / "not-a-program" / "pytest"
+            cmd.parent.mkdir()
+            cmd.write_text("this file is not a program\n")
+            cmd.chmod(0o755)
+        else:
+            (se.tmp / "a-file").write_text("")
+            cmd = se.tmp / "a-file" / "pytest"
+        r = _run(se, str(cmd))
+        assert r.returncode == 126, (r.returncode, r.stderr)
+        assert os.strerror(err) in r.stderr and "Traceback" not in r.stderr, r.stderr
+        rec = _record(se)
+        assert rec["state"] == "released" and rec["exit"] == 126
+
     def test_the_wrapper_runs_only_heavy_jobs(self, se):
         r = _run(se, "ls")
-        assert r.returncode == 2 and "not a heavy job" in r.stderr
+        assert r.returncode == EX_REFUSED and "not a heavy job" in r.stderr
+        assert r.stderr.startswith("heavy-slot: NOT RUN: ")
+        (refused,) = [e for e in _events(se) if e["type"] == "heavy_slot_refused"]
+        assert refused["data"]["where"] == "family" and refused["data"]["shape"] == "ls"
+        assert not (se.state / "slot-0.lock").exists()
+
+    def test_a_run_without_a_data_root_is_refused_before_any_job_starts(self, se):
+        # #3280: no HEAVY_SLOT_DIR and no absolute CLAUDLOBBY_ROOT: refused, nothing written.
+        env = {k: v for k, v in se.env.items()
+               if k not in ("HEAVY_SLOT_DIR", "CLAUDLOBBY_ROOT")}
+        r = subprocess.run([str(WRAPPER), "run", "--", "pytest"], env=env,
+                           capture_output=True, text=True, timeout=60)
+        assert r.returncode == EX_REFUSED and "CLAUDLOBBY_ROOT" in r.stderr, r.stderr
+        assert _ran(se.tmp) == []
+        assert not (WRAPPER.parent.parent / "state" / "heavy-slot").exists()
+
+    def test_a_run_with_no_command_is_refused_before_any_job_starts(self, se):
+        # #3280: nothing after `run`, or nothing after its `--`: the usage line, EX_REFUSED,
+        # and no slot taken.
+        for argv in (["run"], ["run", "--"]):
+            r = subprocess.run([str(WRAPPER), *argv], env=se.env, capture_output=True,
+                               text=True, timeout=60)
+            assert r.returncode == EX_REFUSED, (argv, r.returncode, r.stderr)
+            assert r.stderr.startswith("usage: heavy-slot.py run "), (argv, r.stderr)
         assert not (se.state / "slot-0.lock").exists()
 
 
 class TestTheRecord:
     def test_a_poll_between_the_lock_and_its_record_reads_no_record_yet(self, se):
-        """_acquire creates the lock file empty and _write truncates it before
-        writing, so a poll can read it in between (#2125). CI hit that once, in
+        """_acquire creates the lock file empty before its first record is written,
+        so a poll can read it in between (#2125). CI hit an empty record once, in
         the held-slot poll (run 37104705081: JSONDecodeError). The tests read it
         as the module's own _read does, as no record yet, and poll on."""
         lock = se.state / "slot-0.lock"
@@ -692,6 +766,65 @@ class TestOnThePlane:
         (dropped,) = [r["data"] for r in rows if r["type"] == "heavy_slot_ticket_dropped"]
         assert (dropped["ticket"]["n"], dropped["ticket"]["idle_s"]) == (refused["gamma"]["n"], 180)
 
+    # A run as a caller sees it that ends, right after the wrapper, every process
+    # the run left. The plane's door is a stand-in: shell text that takes the place
+    # of emit_fleet_event in a lib-common beside a copy of the wrapper.
+    DOOR = 'sleep 0.5; echo "$1" >> "$STUB_DIR/door"'
+    STARTED = ('for _ in $(seq 200); do grep -qs acquired "$STUB_DIR/door" && break; '
+               'sleep 0.05; done\n')  # the job goes on once its start row is in
+
+    @staticmethod
+    def _run_and_end_leftovers(se, door: str, job: str, wait_s: int = 20) -> tuple:
+        """The exit status, how long the wrapper stayed after the release, and the
+        rows that reached the door."""
+        rt, reached = se.tmp / "rt", se.tmp / "door"
+        rt.mkdir()
+        bound, text = "\nEMIT_WAIT_S = 20 ", WRAPPER.read_text()
+        assert text.count(bound) == 1
+        (rt / "heavy-slot.py").write_text(text.replace(bound, f"\nEMIT_WAIT_S = {wait_s} "))
+        (rt / "heavy-slot.py").chmod(0o755)
+        (rt / "lib-common.sh").write_text(f"emit_fleet_event() {{ {door}; }}\n")
+        _stub(se, job)
+        env = {k: v for k, v in se.env.items()
+               if k not in ("HEAVY_SLOT_EVENTS_FILE", "PLANE_EMIT_DISABLED")}
+        p = subprocess.Popen([str(rt / "heavy-slot.py"), "run", "--", "pytest"], env=env,
+                             start_new_session=True, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL)
+        try:
+            status = p.wait(timeout=60)
+            ended = time.time()
+        finally:
+            try:
+                os.killpg(p.pid, signal.SIGKILL)
+            except OSError:  # nothing was left
+                pass
+        rows = reached.read_text().split() if reached.exists() else []
+        return status, ended - _record(se)["released_epoch"], rows
+
+    def test_a_run_sends_its_end_row_before_its_caller_ends_the_leftovers(self, se):
+        """The start row shows the door works; on a detached send it comes alone."""
+        status, _, rows = self._run_and_end_leftovers(se, self.DOOR, self.STARTED + "exit 7")
+        assert (status, rows) == (7, ["heavy_slot_acquired", "heavy_slot_released"])
+
+    def test_a_stopped_run_sends_both_rows_before_its_caller_ends_the_leftovers(self, se):
+        _arm(se)
+        low = ('printf "MemTotal: 16384000 kB\\nMemAvailable: 1024000 kB\\n" '
+               '> "$HEAVY_SLOT_PROC/meminfo"\nexec sleep 60\n')
+        status, _, rows = self._run_and_end_leftovers(se, self.DOOR, self.STARTED + low)
+        assert (status, rows) == (79, ["heavy_slot_acquired", "heavy_slot_stopped",
+                                       "heavy_slot_released"])
+
+    @pytest.mark.parametrize("door, job, status, least", [
+        ("exit 9", "exit 7", 7, 0),
+        ("sleep 600", "exit 7", 7, 1),
+        ("sleep 600", "kill -TERM $$", -signal.SIGTERM, 1),
+    ], ids=["fails", "hangs", "hangs-after-a-signal"])
+    def test_the_jobs_exit_status_outlives_a_door_that_fails_or_hangs(self, se, door, job,
+                                                                      status, least):
+        """A hung door is waited for, up to the bound (a second here), and no longer."""
+        got, stayed, rows = self._run_and_end_leftovers(se, door, job, wait_s=1)
+        assert (got, rows) == (status, []) and least <= stayed < 30, stayed
+
 
 # --- the stop line (#2221) ----------------------------------------------------------
 
@@ -781,12 +914,25 @@ class TestTheStopLine:
         else:
             _arm(se, text)
         r = _run(se, "pytest")
-        assert r.returncode == 2
+        assert r.returncode == EX_REFUSED
         assert "NOT RUN" in r.stderr and "2221" in r.stderr
         assert _ran(se.tmp) == []
         assert not (se.state / "slot-0.lock").exists()
         (refused,) = [e for e in _events(se) if e["type"] == "heavy_slot_refused"]
         assert refused["data"]["where"] == "lines"
+
+    def test_a_render_start_line_it_cannot_read_refuses_the_render(self, hs, tmp_path,
+                                                                  monkeypatch, capsys):
+        # #3280: a render whose start line (MemAvailable and the load) cannot be read is
+        # refused before the slot, at EX_REFUSED. The scope check is stubbed, so the start
+        # line is reached on any host.
+        (tmp_path / "state").mkdir()
+        monkeypatch.setenv("HEAVY_SLOT_DIR", str(tmp_path / "state"))
+        monkeypatch.setenv("HEAVY_SLOT_PROC", str(tmp_path / "no-proc"))
+        monkeypatch.setattr(hs, "_scope_unavailable", lambda: None)
+        assert hs._render_admission("chromium") == EX_REFUSED
+        err = capsys.readouterr().err
+        assert err.startswith("heavy-slot: NOT RUN: the render start line cannot be read: "), err
 
     def test_free_memory_under_the_line_stops_the_run_after_the_debounce(self, se):
         _arm(se)
@@ -986,7 +1132,7 @@ class TestTheHostsBounds:
     def test_a_refused_file_refuses_every_run_before_the_slot(self, se, text, said):
         _arm(se, text)
         r = _run(se, "pytest")
-        assert r.returncode == 2, r.stderr
+        assert r.returncode == EX_REFUSED, r.stderr
         assert "NOT RUN" in r.stderr and said in r.stderr, r.stderr
         assert _ran(se.tmp) == [] and not (se.state / "slot-0.lock").exists()
         (refused,) = [e for e in _events(se) if e["type"] == "heavy_slot_refused"]

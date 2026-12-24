@@ -1,50 +1,38 @@
 """Real action engines over synthetic native principal/binding/receiver fixtures."""
 import asyncio
+from collections import namedtuple
 from datetime import datetime, timezone
 import hashlib
 import json
-import time
 from uuid import uuid4
 
 import pytest
-from fastapi.testclient import TestClient
 
 from claudlobby import message_operations
 from claudlobby.message_transport import TransportOutcome
 from claudlobby.plane.emit_api import emit_batch
-from claudlobby.plane.owner_browser import create_owner_browser_app
 from claudlobby.plane.owner_task_action_protocol import runtime_fields
-from claudlobby.plane.owner_workspace_http import WorkspaceBootstrapConfig
-from claudlobby.plane.workspace_assertion import WorkspaceAttestation
-from claudlobby.plane.session_assertion import SessionAttestation
 from tests.deadline_clock import bounded, move_clock, status
 from tests.test_plane_owner_feedback import gateway  # noqa: F401
 from tests.fixtures.current_runtime import current_runtime as cold, tmp_path  # noqa: F401
 from tests.test_task_read_cli import active  # noqa: F401
-from tests.test_plane_owner_workspace import OWNER, ISSUER, ORIGIN
-from tests.test_plane_two_fleets import _Sampler
+from tests.connected_session import ACTIONS as PREFIX, HOST, ORIGIN, OWNER, owner_service
 
-HOST="https://host.example.test"
-PREFIX="/api/owner/connected/actions/"
+
+ConnectedGateway = namedtuple(
+    "ConnectedGateway", "app client adapter ctx options access owner binding token principal")
 
 
 @pytest.fixture
 def connected_actions(gateway):
-    adapter, _, ctx, options, _ = gateway
-    access=adapter.access;old=access.current_grant();access.revoke_owner(expected_revision=old.revision)
-    pair=access.begin_pairing(OWNER);owner=access.confirm_pairing(pair.token,expected_principal=OWNER)
-    ws=access.workspace();ws.initialize(expected_owner=owner)
-    c=ws.begin(OWNER,issuer=ISSUER,operational_origin=ORIGIN);now=int(time.time())
-    a=WorkspaceAttestation(ISSUER,str(uuid4()),str(uuid4()),owner.host_uid,c.nonce,ORIGIN,now,now+120,str(uuid4()))
-    binding=ws.confirm(expected_proposal=ws.stage(a,OWNER))
-    store=access.connected();store.initialize(expected_owner=owner);c=store.begin(OWNER)
-    token=store.issue(SessionAttestation(c.expected,now,now+120,str(uuid4())),OWNER).token
-    principal=[OWNER]
-    async def verify(scope):return principal[0]
-    app=create_owner_browser_app(adapter.root,verify_principal=verify,expected_origin=HOST,
-        sampler=_Sampler([]),package=adapter.package,workspace_bootstrap=WorkspaceBootstrapConfig(ISSUER,ORIGIN))
-    client=TestClient(app,base_url=HOST)
-    return app,client,adapter,ctx,options,access,owner,binding,token,principal
+    adapter, reader, ctx, options, _ = gateway
+    access = adapter.access.access
+    _, binding = access.workspace().status()
+    # Nothing is granted to begin with: each test allows what it needs.
+    access.revoke_feedback(expected_owner=binding.owner, fleet_uid=ctx.fleet_uid)
+    app, client, principal = owner_service(adapter.root, adapter.package, reader)
+    client.headers.clear()  # `post` and each request name every header
+    return ConnectedGateway(app, client, adapter, ctx, options, access, binding.owner, binding, reader.token, principal)
 
 
 def post(fixture, operation, payload, **extra):
@@ -54,7 +42,7 @@ def post(fixture, operation, payload, **extra):
 
 def allow(fixture,kind):
     _,_,_,ctx,_,access,owner,*_=fixture
-    return getattr(access,"allow_"+{"message":"messages","nudge":"nudges","feedback":"feedback"}[kind])(
+    return getattr(access,"allow_"+{"message":"messages","nudge":"nudges","feedback":"feedback","answer":"answers","mission":"mission"}[kind])(
         expected_owner=owner,fleet_uid=ctx.fleet_uid,actor_uid=ctx.caller.uid,actor_alias=ctx.caller.alias)
 
 
@@ -85,6 +73,96 @@ def receiver(monkeypatch, received=True):
     monkeypatch.setattr(message_operations,"send_committed_native_attempt",lambda *a,**k:committed(*a,**k,transport=transport))
     monkeypatch.setattr(message_operations,"read_recipient_box",lambda *a,**k:None)
     return calls
+
+
+def ssh(fixture, monkeypatch, operation, payload, token=None):
+    """One operation over the host's own SSH carrier, answered by the same app."""
+    import base64
+
+    from claudlobby.commands import operator_context, owner_api_stdio
+    from claudlobby.plane import owner_service
+    from tests.test_owner_ssh_api import Client, run_in_thread
+
+    app, _, adapter, *_ = fixture
+    monkeypatch.setenv("CLAUDLOBBY_ROOT", str(adapter.root))
+    monkeypatch.setenv("CLAUDLOBBY_INSTALLATION", str(adapter.package.installation.directory))
+    monkeypatch.setattr(owner_api_stdio, "OPERATIONAL_ORIGIN", ORIGIN)
+    monkeypatch.setattr(owner_service, "action_runtime_identity", lambda package: None)
+    monkeypatch.setattr(operator_context, "require_operator_context", lambda root, **_k: None)
+    app.connected_actions._stopping = False  # each carrier call ends by shutting the app down
+    client = Client()
+    try:
+        thread, outcome = run_in_thread(client, app, "action-" + operation, payload, token or fixture[8], origin=HOST)
+        headers = client.frame(10)
+        assert headers["type"] == "headers", headers
+        body = b""
+        while True:
+            frame = client.frame(10)
+            if frame["type"] == "end":
+                break
+            body += base64.b64decode(frame["data"])
+            client.send("ack", chunk_id=frame["chunk_id"])
+        thread.join(5)
+        assert outcome == [None]
+    finally:
+        client.settle()
+    return namedtuple("Reply", "status_code text json")(headers["status"], body.decode(), lambda: json.loads(body))
+
+
+def test_website_roads_refuse_every_mission_operation_even_with_a_grant(connected_actions, monkeypatch):
+    from claudlobby import mission_edit
+    from claudlobby.commands.owner_api_stdio import operation_request
+
+    fixture = connected_actions
+    calls = []
+    for name in ("read_mission", "mission_status", "preview_mission", "recompose_mission"):
+        monkeypatch.setattr(mission_edit, name, lambda *a, _n=name, **k: calls.append(_n))
+    allow(fixture, "message")
+    allow(fixture, "mission")
+    room, rid = {"room": "example"}, str(uuid4())
+    payloads = {"mission-read": room, "mission-preview": {**room, "mission": "Review samples"},
+                "mission-recompose": {**room, "mission": "Review samples", "request_id": rid, "review": "a" * 64},
+                "mission-status": {**room, "request_id": rid}}
+    for operation, payload in payloads.items():
+        for extra in ({}, {"target": "team"}):
+            if operation == "mission-status" and extra:
+                continue
+            body = {**payload, **extra}
+            response = post(fixture, operation, body)
+            assert response.status_code == 403 and response.json() == {"state": "denied"}, operation
+            with pytest.raises(ValueError):  # the SSH carrier does not compile it at all
+                operation_request("action-" + operation, body, "A" * 43, None)
+    assert calls == []
+    assert post(fixture, "context", {"room": "example"}).status_code == 200
+
+
+def test_website_roads_carry_no_permission_actions_even_with_a_grant(connected_actions, monkeypatch):
+    from claudlobby.commands.owner_api_stdio import operation_request
+
+    fixture = connected_actions
+    _, _, adapter, ctx, options, access, owner, *_ = fixture
+    allow(fixture, "message")
+    access.allow_permissions(expected_owner=owner, fleet_uid=ctx.fleet_uid,
+                             actor_uid=ctx.caller.uid, actor_alias=ctx.caller.alias)
+    task = {"room": "example", "kind": "permission", "task_id": "wi_" + "1" * 32}
+    refused = post(fixture, "context", task)
+    assert refused.status_code == 403 and refused.json() == {"state": "denied"}
+    proposal = {"version": 2, "kind": "permission", "request_id": str(uuid4()), "decision": "approve",
+                "scope": {}, "target": {}, "submitted_at": "2026-10-10T01:00:00.000Z", "body": "x"}
+    for operation in ("prepare", "send", "receipt"):
+        response = post(fixture, operation, proposal)
+        assert response.status_code == 403, operation
+        assert response.json() == {"state": "denied", **({"effect": "not_started"} if operation == "send" else {})}
+    for kind in ("mission", "Permission", "", None, 7):
+        assert post(fixture, "context", {**task, "kind": kind}).status_code == 403
+    # The SSH carrier compiles messages and answers only; a permission payload never reaches the app.
+    for operation in ("action-context", "action-send", "action-receipt"):
+        with pytest.raises(ValueError):
+            operation_request(operation, {**proposal, "room": "example"} if operation == "action-context"
+                              else proposal, "A" * 43, None)
+    # The ordinary message road is unchanged beside it.
+    assert post(fixture, "context", {"room": "example"}).status_code == 200
+    assert ssh(fixture, monkeypatch, "context", {"room": "example"}).status_code == 200
 
 
 def test_connected_message_context_marks_the_lead_its_task_contexts_name(connected_actions):
@@ -120,6 +198,22 @@ def test_http_grants_independent_and_do_not_pause_reads(connected_actions,m,n,f)
     assert fixture[1].get("/api/owner/connected/status",headers={"Origin":ORIGIN,"Authorization":"Bearer "+fixture[8]}).status_code==200
 
 
+@pytest.mark.parametrize("owed",[False,True])
+def test_a_message_grant_setup_still_owes_is_pending_only_for_the_message_context(connected_actions,monkeypatch,owed):
+    from claudlobby.plane.owner_access import OwnerAccess
+    f=connected_actions;asked=[];calls=receiver(monkeypatch)
+    monkeypatch.setattr(OwnerAccess,"messages_pending",lambda self,fleet:asked.append(fleet) or owed)
+    response=post(f,"context",{"room":"example"})
+    expected=(409,{"state":"pending","code":"messages_pending"}) if owed else (403,{"state":"denied"})
+    assert (response.status_code,response.json())==expected and asked==["example"]
+    # Task contexts, sends and receipts never ask and refuse as before.
+    assert (post(f,"context",{"room":"example","kind":"nudge"}).status_code,asked)==(403,["example"])
+    allow(f,"message");r=row(f,"message");f[5].revoke_messages(expected_owner=f[6],fleet_uid=f[3].fleet_uid)
+    sent=post(f,"send",{**r,"body":"Not yet"})
+    assert (sent.status_code,sent.json())==(403,{"state":"denied","effect":"not_started"}) and calls==[]
+    assert post(f,"receipt",r).status_code==403 and asked==["example"]
+
+
 @pytest.mark.parametrize("bad",[{"Origin":"null"},{"Host":"wrong.example.test"},{"Cookie":"fake=x"},{"Authorization":"Bearer fake"},{"X-Claudlobby-Owner":"0"}])
 def test_boundaries_have_no_effect(connected_actions,monkeypatch,bad):
     f=connected_actions;allow(f,"message");calls=receiver(monkeypatch);r=row(f,"message")
@@ -144,7 +238,6 @@ def test_exact_preflight_methods_and_strict_json(connected_actions):
     response=f[1].options(PREFIX+"send",headers=headers);assert response.status_code==204
     assert response.headers["access-control-allow-origin"]==ORIGIN
     assert f[1].get(PREFIX+"send",headers={"Origin":ORIGIN}).status_code==405
-    assert post(f,"context",{"room":"example"},Authorization="Bearer "+f[5].open_session(OWNER).token).status_code==403
     for raw in ['{"room":"example","room":"example"}', '{"room":NaN}', '[]', '{'+ ' '*33000 +'}']:
         r=f[1].post(PREFIX+"context",content=raw,headers={"Origin":ORIGIN,"Authorization":"Bearer "+f[8],"Content-Type":"application/json","X-Claudlobby-Owner":"1"})
         assert r.status_code==403
@@ -154,18 +247,20 @@ def test_action_queue_cancellation_and_shutdown_retain_started_work(connected_ac
     import threading
     import httpx
     f=connected_actions;allow(f,"message");handler=f[0].connected_actions
-    entered=threading.Event();release=threading.Event();original=handler.actions.context
+    entered=[];release=threading.Event();original=handler.actions.context
     def held(*args):
-        result=original(*args);entered.set();assert release.wait(5);return result
+        result=original(*args);entered.append(True);assert release.wait(5);return result
     monkeypatch.setattr(handler.actions,"context",held)
     async def run():
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=f[0]),base_url=HOST) as client:
             headers={"Origin":ORIGIN,"Authorization":"Bearer "+f[8],"Content-Type":"application/json","X-Claudlobby-Owner":"1"}
             jobs=[asyncio.create_task(client.post(PREFIX+"context",json={"room":"example"},headers=headers)) for _ in range(8)]
-            for _ in range(200):
-                if len(handler._workers)==8 and entered.is_set():break
+            # All eight must be in their action: shutdown ends a job that has not started one.
+            # Eight take longer than one: 600 polls of 5 ms, under the 5 s a held action waits.
+            for _ in range(600):
+                if len(handler._workers)==8 and len(entered)==8:break
                 await asyncio.sleep(.005)
-            assert len(handler._workers)==8 and entered.is_set()
+            assert len(handler._workers)==8 and len(entered)==8
             jobs[0].cancel()
             with pytest.raises(asyncio.CancelledError):await jobs[0]
             assert len(handler._workers)==8
@@ -273,7 +368,7 @@ def test_foreground_launcher_context_preserves_connected_send_and_original_recei
     elif identity == "wrong-root":
         monkeypatch.setenv("CLAUDLOBBY_ROOT", "/wrong-root")
     checks = []
-    monkeypatch.setattr(operator_context, "require_operator_context", lambda root: checks.append(root))
+    monkeypatch.setattr(operator_context, "require_operator_context", lambda root, **_k: checks.append(root))
     calls = receiver(monkeypatch)
     original = row(f, "message")  # Read/grant access alone does not authorize a send.
     sent = post(f, "send", {**original, "body": "Review this private draft"})
@@ -304,3 +399,73 @@ def test_connected_send_records_the_bound_account_and_revision(connected_actions
     assert read_request(adapter.root, ctx.fleet_uid, r["request_id"]).provenance == expected
     assert post(f, "send", {**r, "body": "Connected example"}).json() == sent.json()
     assert json.loads(stored.read_bytes())["provenance"] == expected and len(calls) == 1
+
+
+def test_an_unexpected_failure_logs_its_class_and_a_refusal_its_code_with_no_identifiers(connected_actions, monkeypatch, capfd):
+    f = connected_actions
+    allow(f, "message")
+    action = f[0].connected_actions.actions
+
+    class PrivateFault(RuntimeError):
+        pass
+
+    secret = f[3].caller.uid
+
+    def explode(*args):
+        raise PrivateFault("fleet " + secret + " body text")
+    monkeypatch.setattr(action, "dispatch", explode)
+    response = post(f, "context", {"room": "example"})
+    assert (response.status_code, response.json()) == (503, {"state": "unavailable"})
+    monkeypatch.undo()
+    refused = post(f, "context", {"room": "example", "kind": "nudge"})
+    assert refused.status_code == 403
+    logged = capfd.readouterr().err
+    assert "owner-actions: context answered 503 (PrivateFault)" in logged
+    assert "owner-actions: context answered 403 (" in logged and ", code " in logged
+    # Never a message text, an identifier, a token or a room name.
+    for private in (secret, "body text", f[8], "example"):
+        assert private not in logged
+
+
+def test_a_send_logs_where_its_time_went_by_step_names_and_milliseconds_only(
+        connected_actions, monkeypatch, capfd):
+    import re
+    f = connected_actions
+    allow(f, "message")
+    receiver(monkeypatch)
+    r = row(f, "message")
+    capfd.readouterr()
+    sent = post(f, "send", {**r, "body": "Timing example text"})
+    assert sent.status_code == 200, sent.text
+    lines = [line for line in capfd.readouterr().err.splitlines() if line.startswith("owner-actions: send")]
+    assert len(lines) == 1
+    match = re.fullmatch(r"owner-actions: send answered 200 in \d+ ms \((.*)\)", lines[0])
+    assert match, lines[0]
+    steps = [part.rsplit(" ", 2)[0] for part in match.group(1).split(", ")]
+    for step in ("admit", "checks", "route", "box read", "record and submit", "receipt wait", "closing admit"):
+        assert step in steps, steps
+    for private in (r["request_id"], "Timing example text", f[3].caller.uid, f[8]):
+        assert private not in lines[0]
+
+
+def test_the_ssh_road_carries_an_answer_and_no_other_shape_of_one(connected_actions, monkeypatch):
+    from claudlobby.commands.owner_api_stdio import operation_request
+
+    room = {"room": "example", "kind": "answer"}
+    assert ssh(connected_actions, monkeypatch, "context", room).json()["state"] == "denied"
+    allow(connected_actions, "answer")
+    told = ssh(connected_actions, monkeypatch, "context", room).json()
+    assert told["actions"] == ["answer"]
+    press = {"request_id": str(uuid4()), "kind": "answer", "scope": told["scope"], "submitted_at": "2027-01-15T08:00:00Z",
+             "target": {"recipient": "actor_" + "1" * 32, "task_id": "wi_" + "1" * 32, "question_id": "ev_" + "1" * 32}}
+    assert ssh(connected_actions, monkeypatch, "send", {**press, "body": "Yes."}).json()["status"] == "not_found"
+    assert ssh(connected_actions, monkeypatch, "send", {**press, "body": "a" * 4001}).json()["code"] == "answer_too_long"
+    assert ssh(connected_actions, monkeypatch, "receipt", press).json()["status"] == "unknown"
+    for wrong in ({**press, "kind": "message"}, {**press, "kind": "nudge"},
+                  *({**press, "target": {**press["target"], **change}} for change in (
+                      {"task_id": None}, {"question_id": "ev_1"}, {"question_id": None}, {"more": "x"}))):
+        with pytest.raises(ValueError):
+            operation_request("action-receipt", wrong, "A" * 43, None)
+    for kind in ("message", "nudge", "feedback", "permission"):
+        with pytest.raises(ValueError):
+            operation_request("action-context", {**room, "kind": kind}, "A" * 43, None)

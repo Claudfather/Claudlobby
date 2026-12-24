@@ -1,0 +1,3 @@
+### Fixed — kept test directories no longer pile up: a run keeps the newest three failed ones (#3102)
+
+A pytest session with a failed test keeps its `ct-*` directory and names it in the closing summary (#3106), but nothing ever removed it, so on a machine that keeps its temp root each failing run left one more behind (5-7 GB each in a wide run). A kept directory now holds a `.retained` marker. At the start of each session the conftest keeps the three newest marked directories, this session's included, and removes the older ones. It also removes unmarked `ct-*` directories that have been idle for six hours, which are what killed runs and runs from before this change leave behind. A running session is never touched: it makes a directory in its root for every test.

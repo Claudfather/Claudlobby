@@ -15,6 +15,12 @@ load_bot_conf "$BOT_DIR"
 native_admission start-bot
 install_error_trap "$BOT_DIR"
 
+# Why this start happened (start_cause_take, lib-common.sh), recorded as
+# bot_session_started once the session is spawned. The caller's variable goes
+# here too, so the session never passes it on to a start it asks for itself.
+_start_cause="$(start_cause_take "$BOT_DIR")"
+unset CLAUDLOBBY_START_CAUSE
+
 # Verify before consent writes, boot locks or tmux work. Keep the required
 # plugin list intact; this policy never installs or refreshes account plugins.
 _sb_plugin_startup_policy="${FLEET_PLUGIN_STARTUP_POLICY:-manage}"
@@ -117,8 +123,26 @@ source_env_tiered
 # "Listening" but with a dark (non-delivering) poller. Export only a
 # non-empty resolved value; unset any empty leftover so the server's channel-dir
 # .env fallback still works.
-if [ -n "${TELEGRAM_TOKEN_ENV_NAME:-}" ] && [ -n "${!TELEGRAM_TOKEN_ENV_NAME:-}" ]; then
-    export TELEGRAM_BOT_TOKEN="${!TELEGRAM_TOKEN_ENV_NAME}"
+# The name is read only when it is a variable name: ASCII letters, digits and
+# underscores, not starting with a digit (the loader's SHELL_IDENT_RE). Any
+# other value reads no token, as an unset name does, and logs one line that
+# does not repeat it, since a token written in place of a name is not a
+# variable name either. The session shell's read below and
+# resolve_bot_telegram_token (lib-common.sh) run the same case. Its characters
+# are listed, not given as ranges: bash 3.2, macOS /bin/bash, matches a range
+# in the collation order of the locale.
+if [ -n "${TELEGRAM_TOKEN_ENV_NAME:-}" ]; then
+    case "$TELEGRAM_TOKEN_ENV_NAME" in
+        [0123456789]*|*[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_]*)
+            setup_log_dir "$BOT_DIR/logs/startup.log" 2>/dev/null || true
+            echo "$(ts_iso) TOKEN_ENV TELEGRAM_TOKEN_ENV_NAME is not a variable name, so start-bot.sh reads no token from it" >> "$BOT_DIR/logs/startup.log" 2>/dev/null || true
+            ;;
+        *)
+            if [ -n "${!TELEGRAM_TOKEN_ENV_NAME:-}" ]; then
+                export TELEGRAM_BOT_TOKEN="${!TELEGRAM_TOKEN_ENV_NAME}"
+            fi
+            ;;
+    esac
 fi
 [ -z "${TELEGRAM_BOT_TOKEN:-}" ] && unset TELEGRAM_BOT_TOKEN
 
@@ -177,6 +201,13 @@ seed_workspace_trust "$BOT_DIR" || true
 seed_account_onboarding || true
 # --- end first-run onboarding --------------------------------------------------
 
+# --- Copies of the declared git projects ---------------------------------------
+# Clone each declared project this bot has no copy of into projects/<name>,
+# before the MCP pre-trust below so a new copy is seeded too. An existing copy is
+# never touched; a copy that cannot be made is recorded, and the bot still starts.
+clone_project_copies "$BOT_DIR" || true
+# --- end project copies --------------------------------------------------------
+
 # --- Pre-trust MCP servers in this bot dev checkouts -------------------------
 # Seed each projects/ checkout with this bot composed MCP allowlist so a `claude`
 # session rooted there boots clean instead of stalling on the MCP-server-trust
@@ -201,14 +232,75 @@ TMUX_SOCKET="$(tmux_socket_for_bot "$BOT_DIR")" || {
 }
 
 # Resolve only the retained native identity, never the account's latest session.
-_native_launch=$("$CLAUDLOBBY_CLI" --root "$CLAUDLOBBY_ROOT" _native-session launch "$BOT_DIR" "$TMUX_SOCKET" "$TMUX_TMPDIR") || exit 3
+# A refused launch still exits 3, so the service manager keeps retrying the start,
+# and pages once per reason (#2713): the critical native_launch_refused alert
+# (emit_failure_alert: a plane event, the manager pane, Telegram) carries the last
+# line the launch printed and names the way out. data/.launch-refused holds the
+# reason it was raised for, so a retry refused for the same reason raises nothing,
+# and a launch that succeeds removes it. The launch's stderr still reaches the journal.
+_launch_refused="$BOT_DIR/data/.launch-refused"
+_launch_err=$(safe_mktemp)
+_launch_rc=0
+# trap - ERR: the inherited ERR trap fires inside the substitution even though the
+# || outside handles the failure, so every refused retry would add a critical script_error.
+_native_launch=$(trap - ERR; "$CLAUDLOBBY_CLI" --root "$CLAUDLOBBY_ROOT" _native-session launch "$BOT_DIR" "$TMUX_SOCKET" "$TMUX_TMPDIR" 2>"$_launch_err") || _launch_rc=$?
+[ ! -s "$_launch_err" ] || cat "$_launch_err" >&2 || true
+if [ "$_launch_rc" -ne 0 ]; then
+    _launch_reason=$(sed -n '/[^[:space:]]/p' "$_launch_err" | tail -n 1 | cut -c1-300) || true
+    [ -n "$_launch_reason" ] || _launch_reason="the launch exited $_launch_rc and printed no reason"
+    # Not $(cat ...): bash 3.2 runs the ERR trap (a critical script_error) inside a
+    # command substitution whose command fails, and the marker is absent at first.
+    _launch_seen=""
+    if [ -f "$_launch_refused" ]; then IFS= read -r _launch_seen < "$_launch_refused" || true; fi
+    if [ "$_launch_seen" != "$_launch_reason" ]; then
+        mkdir -p "$BOT_DIR/data" 2>/dev/null || true
+        printf '%s\n' "$_launch_reason" > "$_launch_refused" 2>/dev/null || true
+        _launch_bot="${BOT_ID:-${BOT_DIR##*/}}"
+        emit_failure_alert "$(dirname "$BOT_DIR")" "native_launch_refused" \
+            "$_launch_bot cannot start: $_launch_reason. It stays down while its service manager retries. A person decides whether to start it on a new conversation from its saved handoff: claudlobby${FLEET_NAME:+ --fleet $FLEET_NAME} bot start $_launch_bot --fresh" || true
+    fi
+    rm -f "$_launch_err"
+    exit 3
+fi
+rm -f "$_launch_err" "$_launch_refused"
 IFS=$'\t' read -r _native_mode _native_session_id <<<"$_native_launch"
 case "$_native_mode" in fresh) _native_flag=--session-id ;; resume) _native_flag=--resume ;; *) exit 3 ;; esac
 case "$_native_session_id" in ''|*[!a-f0-9-]*) exit 3 ;; esac
 CLAUDE_FLAGS="${CLAUDE_FLAGS:-} $_native_flag $_native_session_id --system-prompt-snapshot off"
 
+# A fresh session's first input is this start's own: the resume command, then the startup
+# prompt, once Telegram is up. Until both are in, this file has the message door and
+# keepalive's line after a compaction wait, for as long as the process it names is running
+# (turn_marks.py, still_starting).
+_starting="$CLAUDLOBBY_ROOT/state/pane-send/$TMUX_SOCKET--$TMUX_SESSION.starting"
+[ "$_native_mode" = resume ] ||
+    { mkdir -p "${_starting%/*}" && printf '%s\n' "$$" >"$_starting"; } 2>/dev/null || true
+
 # Kill any prior session — expected to fail on first boot or after clean shutdown
 bot_tmux "$TMUX_SOCKET" kill-session -t "$TMUX_SESSION" 2>/dev/null || true
+
+# A turn a restart cut off. data/.turn-open says a turn is open (turn-marker.sh,
+# bot-vitals.sh). It is read here, with the old session gone and before the new
+# one is spawned, so no hook of the new session can have touched it. Found at a
+# resumed start, the last turn was cut off: data/.interrupted asks keepalive for
+# one recovery prompt once the bot is idle (work_resume_tick). A last turn that
+# Claude refused for its sign-in (svc_refused, supervisor.sh) did nothing, so it
+# is owed the same prompt, but only when it was the session that just ended
+# (data/.spawn is still its start): an older refusal was answered by the start
+# after it. The marker then says "signed-out", and keepalive drops it if Claude
+# takes the sign-in first. A prompt already owed stays as it is. A fresh
+# conversation gets its startup prompt instead, so a fresh start drops any
+# prompt still owed. Every start then removes the flag: the old turn is over
+# either way, and a stale flag must not hold compaction.
+if [ "$_native_mode" != resume ]; then
+    rm -f "$BOT_DIR/data/.interrupted" 2>/dev/null || true
+elif [ -e "$BOT_DIR/data/.turn-open" ]; then
+    { : >"$BOT_DIR/data/.interrupted"; } 2>/dev/null || true
+elif [ ! -e "$BOT_DIR/data/.interrupted" ] && svc_refused "$BOT_DIR" \
+    && [ ! "$BOT_DIR/data/.spawn" -nt "$BOT_DIR/data/.signed-out" ]; then
+    { printf 'signed-out\n' >"$BOT_DIR/data/.interrupted"; } 2>/dev/null || true
+fi
+rm -f "$BOT_DIR/data/.turn-open" 2>/dev/null || true
 
 SESSION_NAME="$BOT_LABEL-$(date '+%Y%m%d-%H%M')"
 
@@ -260,8 +352,8 @@ printf '. %q\n' "$BOT_DIR/bot.conf" >> "$BOT_ENV_FILE"
 printf 'set +a\n' >> "$BOT_ENV_FILE"
 
 # Resolve the Telegram token via the indirection var set in bot.conf. .env tiers
-# provide the actual secret; TELEGRAM_TOKEN_ENV_NAME names it. Two correctness
-# constraints, both required for cross-shell (bash on Linux, zsh on macOS) correctness:
+# provide the actual secret; TELEGRAM_TOKEN_ENV_NAME names it. Three correctness
+# constraints, all required for cross-shell (bash on Linux, zsh on macOS) correctness:
 #   1. This block is sourced by the tmux session shell, which is zsh by default on
 #      macOS — where bash ${!name} indirection is unavailable. Resolve portably
 #      via eval so the same code works under bash (Linux) and zsh (macOS).
@@ -270,12 +362,30 @@ printf 'set +a\n' >> "$BOT_ENV_FILE"
 #      reading its own channel-dir .env, silently killing the inbound bridge. So
 #      export only a non-empty resolved value, then unset any empty leftover
 #      (e.g. an unfilled scaffold stub) so the server's .env fallback still works.
+#   3. The eval reads the name only when it is a variable name, through the same
+#      case as the read above, which bash and zsh both run. Any other value
+#      reads no token, as an unset name does, and appends one line to this
+#      bot's startup.log that does not repeat it. The append is grouped so a
+#      log it cannot open prints nothing: zsh prints a failed redirection on the
+#      shell's stderr even when the same command sends 2 to /dev/null (measured
+#      on zsh 5.9), and a group's own redirection covers it.
+setup_log_dir "$BOT_DIR/logs/startup.log" 2>/dev/null || true
+printf '_tg_log=%q\n' "$BOT_DIR/logs/startup.log" >> "$BOT_ENV_FILE"
 cat >> "$BOT_ENV_FILE" <<'TGTOKEOF'
 if [ -n "${TELEGRAM_TOKEN_ENV_NAME:-}" ]; then
-  eval "_tg_tok=\${${TELEGRAM_TOKEN_ENV_NAME}:-}"
-  [ -n "${_tg_tok:-}" ] && export TELEGRAM_BOT_TOKEN="${_tg_tok}"
-  unset _tg_tok
+  case "$TELEGRAM_TOKEN_ENV_NAME" in
+    [0123456789]*|*[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_]*)
+      { printf '%s TOKEN_ENV TELEGRAM_TOKEN_ENV_NAME is not a variable name, so the session shell reads no token from it\n' \
+          "$(date -Iseconds 2>/dev/null || date +%Y-%m-%dT%H:%M:%S%z)" >> "$_tg_log"; } 2>/dev/null || :
+      ;;
+    *)
+      eval "_tg_tok=\${${TELEGRAM_TOKEN_ENV_NAME}:-}"
+      [ -n "${_tg_tok:-}" ] && export TELEGRAM_BOT_TOKEN="${_tg_tok}"
+      unset _tg_tok
+      ;;
+  esac
 fi
+unset _tg_log
 [ -z "${TELEGRAM_BOT_TOKEN:-}" ] && unset TELEGRAM_BOT_TOKEN
 TGTOKEOF
 
@@ -309,7 +419,7 @@ CLAUDE="$(fleet_claude_bin)"
 # The host's desktop is cut first, before the env file (#2332). On a host with
 # a desktop, the user manager hands every unit the desktop's DISPLAY and
 # WAYLAND_DISPLAY, and a tmux server keeps whatever started it, so a login
-# CLI's browser, an Artifact preview or `claudlobby plane open` put a window on
+# CLI's browser or an Artifact preview put a window on
 # the host's screen that outlived the command. DISPLAY is unset: X clients need
 # it. WAYLAND_DISPLAY is set EMPTY, never unset: unset, libwayland falls back to
 # $XDG_RUNTIME_DIR/wayland-0 and a Wayland client still reaches the desktop
@@ -328,7 +438,9 @@ CLAUDE_CMD="unset DISPLAY; export WAYLAND_DISPLAY= BROWSER=true; . '$BOT_ENV_FIL
 # means only the first bot to start actually fetches; others get a no-op.
 # Failures never block bot startup (a network blip must not down the
 # fleet) — but marketplace registration is verified against the registry
-# and surfaced as a fleet event when it did not land, never swallowed.
+# and surfaced as a fleet event when it did not land, never swallowed, and
+# a failed update is raised once the bot is up (at the end of this script).
+_plugin_failures=""
 if [ "$_sb_plugin_startup_policy" = manage ] && command -v "$CLAUDE" >/dev/null 2>&1 && [ -n "${FLEET_PLUGINS_REQUIRED:-}" ]; then
     LOG="$BOT_DIR/logs/startup.log"
     setup_log_dir "$LOG"
@@ -369,9 +481,11 @@ if [ "$_sb_plugin_startup_policy" = manage ] && command -v "$CLAUDE" >/dev/null 
     # (lib-common.sh) owns the install-vs-update decision and the
     # once-per-host-boot update gate: BOOT_PLUGIN_UPDATE_ONCE comes from the
     # sourced bot.conf, and an un-regenerated one that predates the key reads
-    # as 0 -- todays every-start update behavior.
+    # as 0 -- todays every-start update behavior. It prints the reason for an
+    # update that failed, and nothing otherwise.
     for _plugin in $FLEET_PLUGINS_REQUIRED; do
-        plugin_ensure "$_plugin" "$CLAUDE" "$LOG" "${BOOT_PLUGIN_UPDATE_ONCE:-0}" || true
+        _plugin_failure="$(plugin_ensure "$_plugin" "$CLAUDE" "$LOG" "${BOOT_PLUGIN_UPDATE_ONCE:-0}" || true)"
+        [ -z "$_plugin_failure" ] || _plugin_failures="${_plugin_failures:+$_plugin_failures; }$_plugin_failure"
     done
 fi
 
@@ -380,8 +494,11 @@ bot_session_spawn "$TMUX_SOCKET" "$TMUX_SESSION" "$CLAUDE_CMD"
 # Spawn marker — its mtime is this bot's last session (re)start. fleet-pulse
 # reads it to grace the Telegram bridge poller while it spins up, so a (re)start
 # — including a fleet-wide restart — doesn't trip a spurious bridge_down alert.
+# It holds this boot's ID (host_boot_id), which the next start compares, for
+# equality only, to tell a start after a reboot (start_cause_take). Its time
+# and its existence mean what they did; nothing else reads its content.
 mkdir -p "$BOT_DIR/data" 2>/dev/null || true
-touch "$BOT_DIR/data/.spawn" 2>/dev/null || true
+printf '%s\n' "$(host_boot_id)" 2>/dev/null >"$BOT_DIR/data/.spawn" || true
 # A new session's pane is not the last one's. keepalive's markers about the
 # pane, data/.held (its box holds text) and data/.unknown (keepalive cannot read
 # it), carry the epoch of the run they first saw, and a restart ends that run,
@@ -389,6 +506,10 @@ touch "$BOT_DIR/data/.spawn" 2>/dev/null || true
 # restart as hours old (#997). data/.limit stays: a usage limit belongs to the
 # account, and it outlives a restart.
 rm -f "$BOT_DIR/data/.held" "$BOT_DIR/data/.unknown" 2>/dev/null || true
+# One record per session started: why (taken at the top) and whether it
+# continues the retained conversation or opens a fresh one.
+emit_fleet_event "bot_session_started" "startup" \
+    "{\"cause\":\"$_start_cause\",\"conversation\":\"$_native_mode\"}"
 
 # Wait for initialization with observability. The readiness ceiling is
 # RC_READY_TIMEOUT_S: composed from host.boot into bot.conf since #1573
@@ -462,7 +583,10 @@ fi
 # stretching the ceiling itself (a "90s" wait once ran five minutes this way).
 # It logs nothing and never exits — every line below and the exit on a crashed
 # session are this script's own, exactly as they were when the loop was inline.
-if _bstate="$(wait_bridge_ready_state "$BOT_DIR" "$_rc_timeout_s" "$_session_pid" "$_pretoken" "$TMUX_SESSION" "$TMUX_SOCKET")"; then
+# trap - ERR as at the launch above, here and in the two reads of the bridge below: a
+# bridge that is not there is an answer, recorded as such, and bash 3.2 would add a
+# critical script_error.
+if _bstate="$(trap - ERR; wait_bridge_ready_state "$BOT_DIR" "$_rc_timeout_s" "$_session_pid" "$_pretoken" "$TMUX_SESSION" "$TMUX_SOCKET")"; then
     _wait_rc=0
 else
     _wait_rc=$?
@@ -512,7 +636,7 @@ case "$_wait_rc" in
         # it and say so. A plain file read: no matching, no attribution, no causal
         # claim -- see mcp_auth_cache_note. Silence here is informative in its own
         # right, telling the operator this timeout is NOT that signature.
-        _auth_cache_note="$(mcp_auth_cache_note "$BOT_DIR" 2>/dev/null || true)"
+        _auth_cache_note="$(trap - ERR; mcp_auth_cache_note "$BOT_DIR" 2>/dev/null || true)"
         [ -z "$_auth_cache_note" ] || echo "$(ts_iso) $_auth_cache_note" >> "$LOG"
         # THREE states, because there are three answers and a boolean carries two.
         # A cache that could not be READ is not a cache that is CLEAR, and `false`
@@ -539,7 +663,8 @@ esac
 
 # A fresh native session first resumes from the saved handoff, ahead of the
 # authored startup below; exact continuation sends nothing here (#2696).
-fresh_session_resume "$_native_mode" "$BOT_DIR" "$TMUX_SOCKET" "$TMUX_SESSION" "$LOG" "$_PANE_READY_TICKS_BOOT"
+fresh_session_resume "$_native_mode" "$BOT_DIR" "$TMUX_SOCKET" "$TMUX_SESSION" "$LOG" "$_PANE_READY_TICKS_BOOT" \
+    "$_native_session_id"
 
 # No sleep here, and no readiness assumption either. The bridge-readiness wait
 # above confirms the Telegram POLLER is up; it does not confirm the TUI has drawn
@@ -568,6 +693,9 @@ else
     printf '%s NATIVE RESUME — exact session, current composition; no startup/model restore injection\n' "$(ts_iso)" >> "$LOG"
 fi
 
+# The start's own input is in, so messages may follow.
+rm -f "${_starting:-}" 2>/dev/null || true
+
 # Mark bot as idle in fleet-state — non-fatal if helper is missing or fails
 [ -x "$LIB_DIR/fleet-state-update.sh" ] && "$LIB_DIR/fleet-state-update.sh" "$BOT_NAME" "idle" || true
 
@@ -583,10 +711,11 @@ fi
 # INDEPENDENT tmux-dispatch path. start-bot does NOT bounce — keepalive owns the
 # heal ladder (Fork F1=b). No second wait for the poller here: a slow host raises
 # poll 1's RC_READY_TIMEOUT_S (which owns that wait), and this verify checks it
-# once (0). The one wait it can add is for Claude Code's channel decision
-# (CHANNEL_DECISION_WAIT_S, #2423), which follows the server's connect by a
-# fraction of a second and is normally on disk long before this runs.
-_bridge_out="$(bridge_bringup_verify "$BOT_DIR" "$(dirname "$BOT_DIR")" 0 "$_session_pid")"
+# once (0). The one wait it can add is for this session's channel log and Claude
+# Code's decision in it (CHANNEL_DECISION_WAIT_S, #2423). The log can come after
+# the poller, and the decision follows the server's connect by a fraction of a
+# second; a session whose log never comes takes the whole wait.
+_bridge_out="$(trap - ERR; bridge_bringup_verify "$BOT_DIR" "$(dirname "$BOT_DIR")" 0 "$_session_pid")"
 # The channel verdicts carry their detail after a tab (#2423).
 IFS=$'\t' read -r _bridge_verdict _bridge_detail <<<"$_bridge_out"
 case "$_bridge_verdict" in
@@ -596,9 +725,11 @@ case "$_bridge_verdict" in
     unknown:channel)
         echo "$(ts_iso) BRIDGE_UNVERIFIED — Telegram poller up, but the channel decision could not be read ($_bridge_detail); not ready: Claude Code records it only in the plugin MCP log, and an unread decision is never taken as registered" >> "$LOG" ;;
     expected:no_token) echo "$(ts_iso) BRIDGE_SKIP — no token by design (EXPECT_NO_TOKEN); canary/throwaway, no alert" >> "$LOG" ;;
+    missing:no_token) # keepalive never restarts a bot for this: no restart brings a token
+        echo "$(ts_iso) BRIDGE_MISSING no_token — escalated tmux-first; keepalive CANNOT heal this one: start-bot.sh found no Telegram token for this bot; set it in the bot's own .env file, then stop and start the bot" >> "$LOG" ;;
     missing:*)
-        # "keepalive owns heal" is right for every cause of a missing bridge but
-        # one. With the host-global MCP auth cache armed, keepalive restarts the
+        # "keepalive owns heal" is right for every other cause of a missing bridge
+        # but one. With the host-global MCP auth cache armed, keepalive restarts the
         # bot, the restart re-reads the SAME cache, the poller is skipped again,
         # and the ladder cannot converge -- the restart-immunity in #1358. An
         # operator reading this line during a stall is being pointed at the one
@@ -626,5 +757,17 @@ case "$_bridge_verdict" in
     unknown)   echo "$(ts_iso) BRIDGE_UNKNOWN — ownership unprovable; not actionable" >> "$LOG" ;;
     no_handle) : ;; # not a channel bot — nothing to verify
 esac
+
+# A required-plugin update that failed in Step 2 reaches the manager the way
+# a failed update in the daily reload does: one FLEET ALERT for this start
+# (emit_failure_alert: a plane event, the manager pane and Telegram) naming
+# each update that failed, and a line in the log, as the reload writes its
+# own. Raised once the bot is dispatch-ready, as the bridge verify above is,
+# so its sends never delay the session.
+if [ -n "$_plugin_failures" ]; then
+    _plugin_reason="${BOT_DIR##*/} start: $_plugin_failures; the session started on the plugins as installed"
+    printf '%s plugin_update_failed: %s\n' "$(ts_iso)" "$_plugin_reason" >> "$LOG"
+    emit_failure_alert "$(dirname "$BOT_DIR")" "plugin_update_failed" "$_plugin_reason" || true
+fi
 
 echo "$BOT_LABEL started"

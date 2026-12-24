@@ -1,0 +1,3 @@
+### Fixed — Linux system inspection no longer refuses current Ubuntu 24.04 package plans (#3288)
+
+When apt 2.8 simulates an install, it marks packages it installs before their dependents with a trailing list, often ` []`. The bounded root payload's package-plan parser required each `Inst` line to end at `[arch])`, so it refused the whole plan with `unparseable_package_plan`. This happened on any up-to-date Ubuntu 24.04 host where installing `python3-venv` also pulls Python 3.12 security updates. The parser now accepts and ignores that list. Any other trailing text is still refused. The Linux SYSTEM leaf and its entry pin are repacked.

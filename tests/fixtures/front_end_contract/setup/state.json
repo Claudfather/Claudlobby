@@ -1,0 +1,605 @@
+{
+  "door": "POST /api/owner/connected/setup/state",
+  "about": "What this computer has: started, Claude, a team, waiting requests. Needs only the connected session.",
+  "command_line": "None. `claudlobby host status` comes nearest: the computer itself, without Claude, the team's start or the requests.",
+  "guesses": {
+    "answer.computer": "`not_started` means \"can't tell\" when `teams` is null or `team.start.state` is `unknown`. Never send the person to setup on it then.",
+    "answer.provider.state": "`linked` means a sign-in line is saved on the computer. It is not a check that Claude still accepts it.",
+    "answer.team.start.state": "`running` means the start finished. It is no news about now, and stays after the team stops. `unknown` means it could not be read, not that nothing started.",
+    "answer.team.start.live": "One look at the bots' terminals. Only `up` means running now.",
+    "answer.team.requests_waiting": "Counted from every team's records when asked, 99 at most. Null means \"can't tell\": a team could not be read in full.",
+    "answer.teams": "Teams in the saved configuration, running or not. 0 when nothing is saved yet, null when it cannot be read.",
+    "answer.bots": "Always empty. Use the reads for bots.",
+    "answer.helper.state": "Says only whether Claude is linked. There is no helper."
+  },
+  "cases": {
+    "a-new-computer": {
+      "about": "Set up as an owner's computer, and nothing started on it. `link: not_here` means Claude cannot be linked from the website now.",
+      "world": "setup",
+      "request": {
+        "post": "/api/owner/connected/setup/state",
+        "body": {}
+      },
+      "status": 200,
+      "answer": {
+        "version": 1,
+        "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "computer": "not_started",
+        "provider": {
+          "state": "not_linked",
+          "link": "not_here"
+        },
+        "team": {
+          "state": "none",
+          "start": {
+            "state": "none"
+          },
+          "requests_waiting": 0,
+          "projects_change": null
+        },
+        "teams": 0,
+        "bots": [],
+        "helper": {
+          "state": "asleep"
+        }
+      }
+    },
+    "started-and-claude-not-linked": {
+      "about": "Ready to link Claude.",
+      "world": "setup",
+      "request": {
+        "post": "/api/owner/connected/setup/state",
+        "body": {}
+      },
+      "status": 200,
+      "answer": {
+        "version": 1,
+        "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "computer": "started",
+        "provider": {
+          "state": "not_linked",
+          "link": "available"
+        },
+        "team": {
+          "state": "none",
+          "start": {
+            "state": "none"
+          },
+          "requests_waiting": 0,
+          "projects_change": null
+        },
+        "teams": 0,
+        "bots": [],
+        "helper": {
+          "state": "asleep"
+        }
+      }
+    },
+    "claude-linked": {
+      "about": "Ready for a first team.",
+      "world": "setup",
+      "request": {
+        "post": "/api/owner/connected/setup/state",
+        "body": {}
+      },
+      "status": 200,
+      "answer": {
+        "version": 1,
+        "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "computer": "started",
+        "provider": {
+          "state": "linked",
+          "link": "available",
+          "can_replace": true
+        },
+        "team": {
+          "state": "none",
+          "start": {
+            "state": "none"
+          },
+          "requests_waiting": 0,
+          "projects_change": null
+        },
+        "teams": 0,
+        "bots": [],
+        "helper": {
+          "state": "later"
+        }
+      }
+    },
+    "while-a-project-change-runs": {
+      "about": "Another computer, whose team was not started from the website: `team.start` is `none` though `teams` is 1. The team has no records that can be read, so `requests_waiting` is null and not 0.",
+      "world": "projects",
+      "request": {
+        "post": "/api/owner/connected/setup/state",
+        "body": {}
+      },
+      "status": 200,
+      "answer": {
+        "version": 1,
+        "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "computer": "started",
+        "provider": {
+          "state": "not_linked",
+          "link": "not_here"
+        },
+        "team": {
+          "state": "none",
+          "start": {
+            "state": "none"
+          },
+          "requests_waiting": null,
+          "projects_change": {
+            "state": "changing",
+            "request_id": "00000000-0000-4000-8000-000000000001"
+          }
+        },
+        "teams": 1,
+        "bots": [],
+        "helper": {
+          "state": "asleep"
+        }
+      }
+    },
+    "a-team-is-starting": {
+      "about": "The person said yes and the bots are being made, which can take minutes. It stays `launching` until the computer has also finished the start by itself: messages allowed, the goal sent.",
+      "world": "team",
+      "request": {
+        "post": "/api/owner/connected/setup/state",
+        "body": {}
+      },
+      "status": 200,
+      "answer": {
+        "version": 1,
+        "revision": "0000000000000000000000000000000000000001",
+        "computer": "started",
+        "provider": {
+          "state": "linked",
+          "link": "available"
+        },
+        "team": {
+          "state": "launch_unfinished",
+          "start": {
+            "state": "launching",
+            "request_id": "00000000-0000-4000-8000-000000000003"
+          },
+          "requests_waiting": 0,
+          "projects_change": null
+        },
+        "teams": 0,
+        "bots": [],
+        "helper": {
+          "state": "later"
+        }
+      }
+    },
+    "its-goal-is-not-sent-yet": {
+      "about": "The team is up, and the computer did not finish the start by itself: the goal is kept and not sent. Offer one more team run, with no goal; its card sends the kept one. In the test nothing finishes by itself, which is how this shows.",
+      "world": "team",
+      "request": {
+        "post": "/api/owner/connected/setup/state",
+        "body": {}
+      },
+      "status": 200,
+      "answer": {
+        "version": 1,
+        "revision": "0000000000000000000000000000000000000001",
+        "computer": "started",
+        "provider": {
+          "state": "linked",
+          "link": "available",
+          "can_replace": true
+        },
+        "team": {
+          "state": "none",
+          "start": {
+            "state": "goal_unsent",
+            "request_id": "00000000-0000-4000-8000-000000000003"
+          },
+          "requests_waiting": 0,
+          "projects_change": null
+        },
+        "teams": 1,
+        "bots": [],
+        "helper": {
+          "state": "later"
+        }
+      }
+    },
+    "a-team-is-running": {
+      "about": "Started, told its goal, and up at this moment.",
+      "world": "team",
+      "request": {
+        "post": "/api/owner/connected/setup/state",
+        "body": {}
+      },
+      "status": 200,
+      "answer": {
+        "version": 1,
+        "revision": "0000000000000000000000000000000000000001",
+        "computer": "started",
+        "provider": {
+          "state": "linked",
+          "link": "available",
+          "can_replace": true
+        },
+        "team": {
+          "state": "none",
+          "start": {
+            "state": "running",
+            "request_id": "00000000-0000-4000-8000-000000000003",
+            "goal": {
+              "state": "sent"
+            },
+            "live": "up"
+          },
+          "requests_waiting": 0,
+          "projects_change": null
+        },
+        "teams": 1,
+        "bots": [],
+        "helper": {
+          "state": "later"
+        }
+      }
+    },
+    "a-team-that-stopped": {
+      "about": "The same team, stopped or crashed: `state` still says `running` and only `live` tells.",
+      "world": "team",
+      "request": {
+        "post": "/api/owner/connected/setup/state",
+        "body": {}
+      },
+      "status": 200,
+      "answer": {
+        "version": 1,
+        "revision": "0000000000000000000000000000000000000001",
+        "computer": "started",
+        "provider": {
+          "state": "linked",
+          "link": "available",
+          "can_replace": true
+        },
+        "team": {
+          "state": "none",
+          "start": {
+            "state": "running",
+            "request_id": "00000000-0000-4000-8000-000000000003",
+            "goal": {
+              "state": "sent"
+            },
+            "live": "down"
+          },
+          "requests_waiting": 0,
+          "projects_change": null
+        },
+        "teams": 1,
+        "bots": [],
+        "helper": {
+          "state": "later"
+        }
+      }
+    },
+    "a-start-that-failed": {
+      "about": "The start failed. `line` is the computer's own sentence, and its advice is wrong for the website: an update run there does not go on with a start. `claudlobby host update continue`, on the computer, does.",
+      "world": "team",
+      "request": {
+        "post": "/api/owner/connected/setup/state",
+        "body": {}
+      },
+      "status": 200,
+      "answer": {
+        "version": 1,
+        "revision": "0000000000000000000000000000000000000002",
+        "computer": "started",
+        "provider": {
+          "state": "linked",
+          "link": "available"
+        },
+        "team": {
+          "state": "none",
+          "start": {
+            "state": "failed",
+            "request_id": "00000000-0000-4000-8000-000000000005",
+            "line": "This team's start stopped before the update began; finish it with Update this computer."
+          },
+          "requests_waiting": 0,
+          "projects_change": null
+        },
+        "teams": 0,
+        "bots": [],
+        "helper": {
+          "state": "later"
+        }
+      }
+    },
+    "a-project-change-runs": {
+      "about": "A project is being added; every bot on the computer restarts.",
+      "world": "project",
+      "request": {
+        "post": "/api/owner/connected/setup/state",
+        "body": {}
+      },
+      "status": 200,
+      "answer": {
+        "version": 1,
+        "revision": "0000000000000000000000000000000000000001",
+        "computer": "started",
+        "provider": {
+          "state": "linked",
+          "link": "available"
+        },
+        "team": {
+          "state": "none",
+          "start": {
+            "state": "running",
+            "request_id": "00000000-0000-4000-8000-000000000003",
+            "goal": {
+              "state": "sent"
+            },
+            "live": "up"
+          },
+          "requests_waiting": 0,
+          "projects_change": {
+            "state": "changing",
+            "request_id": "00000000-0000-4000-8000-000000000002"
+          }
+        },
+        "teams": 1,
+        "bots": [],
+        "helper": {
+          "state": "later"
+        }
+      }
+    },
+    "a-project-change-finished": {
+      "about": "Done. It stays `done` until the next change.",
+      "world": "project",
+      "request": {
+        "post": "/api/owner/connected/setup/state",
+        "body": {}
+      },
+      "status": 200,
+      "answer": {
+        "version": 1,
+        "revision": "0000000000000000000000000000000000000001",
+        "computer": "started",
+        "provider": {
+          "state": "linked",
+          "link": "available",
+          "can_replace": true
+        },
+        "team": {
+          "state": "none",
+          "start": {
+            "state": "running",
+            "request_id": "00000000-0000-4000-8000-000000000003",
+            "goal": {
+              "state": "sent"
+            },
+            "live": "up"
+          },
+          "requests_waiting": 0,
+          "projects_change": {
+            "state": "done",
+            "request_id": "00000000-0000-4000-8000-000000000002"
+          }
+        },
+        "teams": 1,
+        "bots": [],
+        "helper": {
+          "state": "later"
+        }
+      }
+    },
+    "a-plan-is-being-made": {
+      "about": "A team run is working out its plan. No card has been shown yet.",
+      "world": "team",
+      "request": {
+        "post": "/api/owner/connected/setup/state",
+        "body": {}
+      },
+      "status": 200,
+      "answer": {
+        "version": 1,
+        "revision": "0000000000000000000000000000000000000001",
+        "computer": "started",
+        "provider": {
+          "state": "linked",
+          "link": "available",
+          "can_replace": true
+        },
+        "team": {
+          "state": "none",
+          "start": {
+            "state": "planning"
+          },
+          "requests_waiting": 0,
+          "projects_change": null
+        },
+        "teams": 0,
+        "bots": [],
+        "helper": {
+          "state": "later"
+        }
+      }
+    },
+    "a-plan-waits-for-a-yes": {
+      "about": "A plan is kept, 10 minutes at most. Its card lapses after 5, so there may be none on screen any more. A no takes it back to `none`.",
+      "world": "team",
+      "request": {
+        "post": "/api/owner/connected/setup/state",
+        "body": {}
+      },
+      "status": 200,
+      "answer": {
+        "version": 1,
+        "revision": "0000000000000000000000000000000000000001",
+        "computer": "started",
+        "provider": {
+          "state": "linked",
+          "link": "available",
+          "can_replace": true
+        },
+        "team": {
+          "state": "none",
+          "start": {
+            "state": "planned"
+          },
+          "requests_waiting": 0,
+          "projects_change": null
+        },
+        "teams": 0,
+        "bots": [],
+        "helper": {
+          "state": "later"
+        }
+      }
+    },
+    "started-with-no-goal-and-not-finished": {
+      "about": "The same for a team started with no goal. `unfinished` is not an ending: one more team run with no goal lets the person and the team message each other.",
+      "world": "team",
+      "request": {
+        "post": "/api/owner/connected/setup/state",
+        "body": {}
+      },
+      "status": 200,
+      "answer": {
+        "version": 1,
+        "revision": "0000000000000000000000000000000000000003",
+        "computer": "started",
+        "provider": {
+          "state": "linked",
+          "link": "available",
+          "can_replace": true
+        },
+        "team": {
+          "state": "none",
+          "start": {
+            "state": "unfinished",
+            "request_id": "00000000-0000-4000-8000-000000000007"
+          },
+          "requests_waiting": 0,
+          "projects_change": null
+        },
+        "teams": 1,
+        "bots": [],
+        "helper": {
+          "state": "later"
+        }
+      }
+    },
+    "a-team-with-no-goal-is-running": {
+      "about": "Finished. `goal.state` is `none`, and the lead asks what to work on.",
+      "world": "team",
+      "request": {
+        "post": "/api/owner/connected/setup/state",
+        "body": {}
+      },
+      "status": 200,
+      "answer": {
+        "version": 1,
+        "revision": "0000000000000000000000000000000000000003",
+        "computer": "started",
+        "provider": {
+          "state": "linked",
+          "link": "available",
+          "can_replace": true
+        },
+        "team": {
+          "state": "none",
+          "start": {
+            "state": "running",
+            "request_id": "00000000-0000-4000-8000-000000000007",
+            "goal": {
+              "state": "none"
+            },
+            "live": "up"
+          },
+          "requests_waiting": 0,
+          "projects_change": null
+        },
+        "teams": 1,
+        "bots": [],
+        "helper": {
+          "state": "later"
+        }
+      }
+    },
+    "the-computer-does-not-answer": {
+      "about": "There is no status and no body. Nothing is known about the computer; it is not \"not started\".",
+      "by_hand": "No handler runs when a computer is off, asleep or out of reach, so no test can take this answer.",
+      "request": {
+        "post": "/api/owner/connected/setup/state",
+        "body": {}
+      },
+      "status": null,
+      "answer": null
+    },
+    "the-team-list-cannot-be-read": {
+      "about": "The computer's saved configuration is damaged, so nobody can say which teams it has: `teams` and `requests_waiting` are null. `not_started` means nothing here. Say \"can't tell\", and don't send the person to setup.",
+      "world": "setup",
+      "request": {
+        "post": "/api/owner/connected/setup/state",
+        "body": {}
+      },
+      "status": 200,
+      "answer": {
+        "version": 1,
+        "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "computer": "not_started",
+        "provider": {
+          "state": "not_linked",
+          "link": "not_here"
+        },
+        "team": {
+          "state": "none",
+          "start": {
+            "state": "none"
+          },
+          "requests_waiting": null,
+          "projects_change": null
+        },
+        "teams": null,
+        "bots": [],
+        "helper": {
+          "state": "asleep"
+        }
+      }
+    },
+    "the-last-start-cannot-be-read": {
+      "about": "A computer whose team runs, but whose record of its last update is damaged. `team.start` and `projects_change` are `unknown`, and `launch_unfinished` always comes with that. The team's requests could still be read.",
+      "world": "team",
+      "request": {
+        "post": "/api/owner/connected/setup/state",
+        "body": {}
+      },
+      "status": 200,
+      "answer": {
+        "version": 1,
+        "revision": "0000000000000000000000000000000000000001",
+        "computer": "started",
+        "provider": {
+          "state": "linked",
+          "link": "not_here"
+        },
+        "team": {
+          "state": "launch_unfinished",
+          "start": {
+            "state": "unknown"
+          },
+          "requests_waiting": 0,
+          "projects_change": {
+            "state": "unknown",
+            "request_id": null
+          }
+        },
+        "teams": 1,
+        "bots": [],
+        "helper": {
+          "state": "later"
+        }
+      }
+    }
+  }
+}

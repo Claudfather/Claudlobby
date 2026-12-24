@@ -1,0 +1,180 @@
+{
+  "door": "GET /api/owner/connected/read/inventory?fleet=NAME",
+  "about": "What a team is made of: bots, projects, library parts. No limit.",
+  "command_line": "claudlobby plane registry --type bot (also project, library_item)",
+  "guesses": {},
+  "cases": {
+    "no-team-yet": {
+      "about": "A new computer: nothing has been set up or recorded yet.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/inventory",
+      "status": 200,
+      "answer": {
+        "state": "ok",
+        "provenance": {
+          "db": "/home/claudlobby/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "checked_at": "2027-01-15T08:00:00.123456+00:00",
+          "last_ingest_seq": null,
+          "last_ingest_at": null
+        },
+        "data": {
+          "fleet": null,
+          "bots": [],
+          "projects": [],
+          "library": [],
+          "counts": {
+            "bots": 0,
+            "projects": 0,
+            "library": 0,
+            "library_in_use": 0
+          }
+        }
+      }
+    },
+    "a-team-at-work": {
+      "about": "The web-app team on an ordinary morning. The same records are behind every read's case of this name. `counts` on a bot are how many of each part it carries.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/inventory?fleet=web-app",
+      "status": 200,
+      "answer": {
+        "state": "ok",
+        "provenance": {
+          "db": "/home/claudlobby/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "checked_at": "2027-01-15T08:00:00.123456+00:00",
+          "last_ingest_seq": 123,
+          "last_ingest_at": "2027-01-15T07:59:00.123456+00:00"
+        },
+        "data": {
+          "fleet": "web-app",
+          "bots": [
+            {
+              "alias": "bot:web-app/engineer",
+              "short": "engineer",
+              "display_name": "Zoë",
+              "made_from": "cast.ivo",
+              "model": "opus",
+              "account": "default",
+              "mission": "Write the code.",
+              "reports_to": "lead",
+              "manager": "lead",
+              "manages": [],
+              "group": null,
+              "permissions_mode": "acceptEdits",
+              "counts": {
+                "expertise": 1,
+                "skills": 1,
+                "mcp": 0,
+                "integrations": 0,
+                "guardrails": 0,
+                "protocols": 0,
+                "resources": 0,
+                "lessons": 0,
+                "principles": 0,
+                "post_actions": 0,
+                "tools": 0,
+                "plugins": 0,
+                "voice": 0
+              },
+              "last_seen": "2027-01-13T08:00:00+00:00"
+            },
+            {
+              "alias": "bot:web-app/lead",
+              "short": "lead",
+              "display_name": null,
+              "made_from": null,
+              "model": "opus",
+              "account": "default",
+              "mission": "Plan the work and check it.",
+              "reports_to": null,
+              "manager": "lead",
+              "manages": [
+                "engineer",
+                "reviewer"
+              ],
+              "group": null,
+              "permissions_mode": "acceptEdits",
+              "counts": {
+                "expertise": 1,
+                "skills": 1,
+                "mcp": 0,
+                "integrations": 0,
+                "guardrails": 0,
+                "protocols": 0,
+                "resources": 0,
+                "lessons": 0,
+                "principles": 0,
+                "post_actions": 0,
+                "tools": 0,
+                "plugins": 0,
+                "voice": 0
+              },
+              "last_seen": "2027-01-12T08:00:03+00:00"
+            },
+            {
+              "alias": "bot:web-app/reviewer",
+              "short": "reviewer",
+              "display_name": null,
+              "made_from": null,
+              "model": "sonnet",
+              "account": "default",
+              "mission": "Check every change.",
+              "reports_to": "lead",
+              "manager": "lead",
+              "manages": [],
+              "group": null,
+              "permissions_mode": "acceptEdits",
+              "counts": {
+                "expertise": 1,
+                "skills": 1,
+                "mcp": 0,
+                "integrations": 0,
+                "guardrails": 0,
+                "protocols": 0,
+                "resources": 0,
+                "lessons": 0,
+                "principles": 0,
+                "post_actions": 0,
+                "tools": 0,
+                "plugins": 0,
+                "voice": 0
+              },
+              "last_seen": "2027-01-12T08:00:03+00:00"
+            }
+          ],
+          "projects": [
+            {
+              "alias": "web-app/first-project",
+              "key": "first-project",
+              "title": "First project",
+              "tier": "review",
+              "repos": [
+                "first-project"
+              ]
+            }
+          ],
+          "library": [
+            {
+              "alias": "shared/expertise/project-team",
+              "category": "expertise",
+              "name": "project-team",
+              "tier": "shared",
+              "title": null,
+              "shadowed": false,
+              "used_by": [
+                "engineer",
+                "lead",
+                "reviewer"
+              ]
+            }
+          ],
+          "counts": {
+            "bots": 3,
+            "projects": 1,
+            "library": 1,
+            "library_in_use": 1
+          }
+        }
+      }
+    }
+  }
+}

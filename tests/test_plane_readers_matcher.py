@@ -57,8 +57,7 @@ def test_the_stdlib_open_sql_is_byte_identical_to_the_package():
 
 
 def test_the_delivery_verdict_twin_is_byte_identical():
-    # plane-lookup.py --received --verdict must give the same verdict the plane
-    # view does (#1876); a drifted copy would pass a receiver the view fails.
+    # The manager check-in and the plane view must agree on delivery.
     assert _stdlib_readers().DELIVERY_SQL == queries.DELIVERY_STATUS_SQL
 
 
@@ -80,12 +79,13 @@ def _past_due(result) -> list[tuple[str, str, str, str]]:
 # --- the plane answers -------------------------------------------------------------
 
 def test_open_and_all_answer_from_the_plane(tmp_path):
-    root, paths, _, _ = _scene(tmp_path)
+    root, _, dispatches, _ = _scene(tmp_path)
     for bot, want in (("w1", "t-2-bbbb"), ("w2", "t-3-cccc")):
         r = _matcher(root, "--open", bot, "--fleet", F)
         assert r.returncode == 0, r.stderr
-        assert [l.split()[-1] for l in r.stdout.splitlines()] == [want]
-        # the scope, ALWAYS and on stderr (#1187): stdout is parsed by report-back
+        # Shell readers consume three columns. Scope belongs on stderr (#1187).
+        row = next(d for d in dispatches if d["task_id"] == want)
+        assert r.stdout == f"{row['dispatched_at']} {row['expected_by']} {want}\n"
         assert f"--open: bot={bot!r} -> 1 open id'd dispatch(es) [source=plane]" in r.stderr
     over = _matcher(root, "--all", str(NOW_EPOCH), "--fleet", F)
     assert over.returncode == 0, over.stderr
@@ -100,6 +100,14 @@ def test_open_and_all_answer_from_the_plane(tmp_path):
                       CLAUDLOBBY_ROOT=str(tmp_path / "nowhere"))
     assert named.stdout and session.stdout == unit.stdout == rooted.stdout == named.stdout
     assert session.returncode == unit.returncode == rooted.returncode == 0
+
+
+def test_open_names_an_empty_scope_even_with_work_elsewhere(tmp_path):
+    root, _, _, _ = _scene(tmp_path)
+    r = _matcher(root, "--open", "nosuchbot-1187", "--fleet", F, "--root", str(root))
+    assert r.returncode == 0, r.stderr
+    assert r.stdout == ""
+    assert "--open: bot='nosuchbot-1187' -> 0 open" in r.stderr
 
 
 def test_the_expiry_cap_and_the_progress_grace_hold_on_the_plane(tmp_path):
@@ -407,6 +415,20 @@ def test_env_tiers_armed_is_exact():
 
 
 # --- the grammar -------------------------------------------------------------------
+
+def test_open_rejects_a_ledger_in_the_bot_slot_before_counting_extra_arguments(tmp_path):
+    root, _, _, _ = _scene(tmp_path)
+    dispatch = str(root / "state/dispatch-log.jsonl")
+    reports = str(root / "local" / F / "runtime/report-back.jsonl")
+    # Both legacy calls have surplus arguments. A valid bot isolates the count check.
+    for args in ((dispatch, reports, str(NOW_EPOCH)), (dispatch, reports)):
+        r = _matcher(root, "--open", *args)
+        assert r.returncode == 2 and r.stdout == "", args
+        assert "expects <bot_id> first" in r.stderr, args
+    r = _matcher(root, "--open", "w1", "extra", "--fleet", F)
+    assert r.returncode == 2 and r.stdout == ""
+    assert "--open takes no 'extra'" in r.stderr
+
 
 def test_the_grammar_refuses_a_dropped_value_and_a_path_in_the_bot_slot(tmp_path):
     root, paths, _, _ = _scene(tmp_path)

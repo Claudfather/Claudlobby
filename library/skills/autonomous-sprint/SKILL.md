@@ -141,19 +141,16 @@ For each issue, sequentially:
      - Mechanical: auto-dispatch back to engineer (max 3 cycles)
      - Ambiguous: flag the user, pause this issue, move to next
 
-3. **After merge**: engineer runs `/compact` before next issue
+3. **After merge**: do not compact the engineer by hand. The framework compacts a
+   bot whose context is too big when it closes its own task, and one whose task was
+   reassigned instead asks for itself (`context-management`)
 
 4. **Between issues**: check the engineer's reported state — NOT a context
    percentage, which no bot can measure (`context-management`)
-   - If it reported `context-degraded`, or shows ~3+ completed reports in a
-     verified 24-hour window, give the bot a fresh session before the next
-     issue: `claudlobby --json bot restart BOT --fresh` once its handoff reads
-     `saved` (a plain restart continues the same conversation). Read
-     `claudlobby --fleet "$FLEET_NAME" --json fleet reports list --bot BOT
-     --since "$CUTOFF"`, deriving `CUTOFF` as an offset-bearing RFC3339
-     instant 24 hours before now. Inspect `ok`, follow every `next_cursor`,
-     and count `completed` statuses. Keep `--fleet` for the intended fleet;
-     unreadable or incomplete pages are unknown, not zero.
+   - If it reported `context-degraded`, give the bot a fresh session before the
+     next issue: `claudlobby --json bot restart BOT --fresh` once its handoff
+     reads `saved` (a plain restart continues the same conversation). No number
+     of completed reports is a reason on its own.
    - Otherwise: dispatch next issue
 
 **Step 8: Sprint summary**
@@ -202,7 +199,7 @@ Reviewer is whichever reviewer bot is idle and least-context-saturated.
 - **Never merge to shared repos** (configure your fleet's exclusion list) — create PRs only
 - **Always verify CI green** before any merge
 - **Max 3 review cycles** per issue — flag the user after that
-- **Respect context limits** — compact bots, or give them fresh sessions (`bot restart BOT --fresh`), proactively; a plain restart keeps the same context
+- **Respect context limits** — the framework compacts a bot at its close; give one that reports `context-degraded` a fresh session (`bot restart BOT --fresh`); a plain restart keeps the same context
 - **One plan post, one summary** — the Step 6 plan and the Step 8 summary reach Telegram; per-merge and per-dispatch updates go to the plane
 
 ## Scheduling

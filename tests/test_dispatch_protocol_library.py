@@ -23,14 +23,15 @@ def _flat(text: str) -> str:
 KEPT = (
     # 1: admitted before assigned, assigned before delivered
     "Fleet work is admitted before it is assigned, and assignment is recorded before delivery.",
-    # 2: the guide owns the command contract; 28: it names the `--help` of withdraw and
-    # reassign; 36: the readiness gate is this protocol's own
-    "The fleet-ops guide supplied in your instructions (also the `/fleet-ops` skill) owns the full command contract, grants, request reconciliation, and worker reporting: the admit, assign and deliver commands, the canonical IDs each step returns, request UUIDs, what to do after an uncertain outcome, the message door, the reads of current state, `task escalate`, the `bot start` command and which of its result fields to read, and `fleet reconcile`.",
-    "For `task withdraw` and `task reassign` it names their `--help`.",
+    # 2: the skill owns the command contract; 28: its reference names the `--help` of
+    # withdraw and reassign; 36: the readiness gate is this protocol's own
+    "The `/fleet-ops` skill (the guide supplied in your instructions, and its command reference) owns the full command contract, grants, request reconciliation, and worker reporting: the admit, assign and deliver commands, the canonical IDs each step returns, request UUIDs, what to do after an uncertain outcome, the message door, the reads of current state, `task escalate`, the `bot start` command and which of its result fields to read, and `fleet reconcile`.",
+    "For `task withdraw` and `task reassign` the reference names their `--help`.",
     "The readiness gate on a `bot start` result, below, is this protocol's own.",
     "This protocol adds only what a manager checks around them.",
-    # 5: the delivery file
-    "Choose a concrete outcome and prepare an existing UTF-8 delivery file with the worker's instructions and relevant plan, repo, deadline, and project context.",
+    # 5: the delivery instructions
+    "Choose a concrete outcome and prepare the worker's instructions with the relevant plan, repo, deadline, and project context.",
+    "Deliver them with `--text` or from an existing UTF-8 file with `--file`.",
     # 8: admit with the task's repo and project; the command's example title and repo
     # are left out, so it is pinned as the three parts around them
     "Admit with the task's repo and project; the guide shows the assign and deliver steps that follow:",

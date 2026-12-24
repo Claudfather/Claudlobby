@@ -6,12 +6,15 @@ TEST_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$TEST_DIR/../claudlobby/_runtime_scripts/supervisor.sh"
 T="$(mktemp -d "${TMPDIR:?}/activation-supervisor.XXXXXX")"; trap 'rm -rf "$T"' EXIT
 TRACE="$T/trace"; : > "$TRACE"
-DELAY_UNLOAD="$T/delay-unload"; DELAY_ON_BOOTOUT=0; QUERY_FAIL_ON_BOOTOUT=0
+DELAY_UNLOAD="$T/delay-unload"; DELAY_ON_BOOTOUT=0; QUERY_FAIL_ON_BOOTOUT=0; REPLACE_ON_BOOTOUT=0
+EXIT_TIMEOUT=""  # launchctl print reports none unless a test sets one
 file="$T/worker.service"; target=worker.service; : > "$file"
 CALLER_RC=0; QUERY_FAIL=0; FAIL_ACTION=""; SHADOW=0; TEST_MANAGER=Aqua; JOB_PID=600
 enabled=enabled; load=loaded; active=active; group=/user.slice/worker.service
 STOP_SETTLE=0; SETTLE_FILE="$T/settle-count"
 old_enabled=enabled; launched=1
+# The stand-ins read the unit's state from the variables above by name, so a local
+# of the same name in the code under test would hide it.
 systemctl() {
     [ "$1" = --user ]; shift
     if [ "$1" = show ]; then
@@ -41,7 +44,10 @@ systemctl() {
         stop) if [ "$STOP_SETTLE" -gt 0 ]; then active=deactivating; else active="${STOP_RESULT:-inactive}"; fi ;;
         unmask) load=loaded; enabled="$old_enabled"; rm -f "${XDG_RUNTIME_DIR:-$T/no-runtime}/systemd/user/$target" ;;
         start) active=active ;;
-        disable) active=inactive ;;
+        disable)  # what a stop can leave: a failed unit, processes, an unreadable state
+            active="${STOP_RESULT:-inactive}"; group="${STOP_GROUP-$group}"
+            main_pid="${STOP_MAIN_PID-${main_pid:-0}}"; control_pid="${STOP_CONTROL_PID-${control_pid:-0}}"
+            QUERY_FAIL="${STOP_QUERY_FAIL:-$QUERY_FAIL}" ;;
         enable) active=active ;;
         reset-failed) [ "$active" != failed ] || active=inactive ;;
         daemon-reload) ;;
@@ -52,7 +58,10 @@ launchctl() {
     case "$1" in
         manageruid) printf '501\n' ;;
         managername) printf '%s\n' "$TEST_MANAGER" ;;
-        print) printf '%s = {\n\tproperties = runatload | inferred program\n}\n' "$2" ;;
+        print)
+            printf '%s = {\n\tproperties = runatload | inferred program\n' "$2"
+            [ -z "$EXIT_TIMEOUT" ] || printf '\texit timeout = %s\n' "$EXIT_TIMEOUT"
+            printf '}\n' ;;
         list)
             [ "$QUERY_FAIL" = 0 ] || return 7
             printf 'PID\tStatus\tLabel\n799\t0\tcom.apple.Terminal\n'
@@ -73,6 +82,9 @@ launchctl() {
             if [ "$1" = bootout ]; then
                 launched=0
                 QUERY_FAIL="$QUERY_FAIL_ON_BOOTOUT"
+                if [ "$REPLACE_ON_BOOTOUT" = 1 ]; then
+                    printf 'changed' > "$installed_unit"
+                fi
                 if [ "$DELAY_ON_BOOTOUT" -gt 0 ]; then
                     printf '%s' "$DELAY_ON_BOOTOUT" > "$DELAY_UNLOAD"
                 fi
@@ -237,6 +249,118 @@ expect 0 svc_bot_enroll_exact "$loop_source" "$loop_installed" "$target"
 [ -f "$loop_installed" ]
 [ "$(cat "$TRACE")" = "$(printf 'daemon-reload\nreset-failed worker.service\nenable --now worker.service')" ]
 
+# A stop that leaves the unit failed resets it before it removes the file. The
+# unit's processes are looked for in the cgroup it had before the stop, which
+# systemd reports only while a process is in it.
+(
+    file="$loop_installed"; target=worker.service; CALLER_RC=0
+    STOP_TRACE=$(printf 'disable --now worker.service\ndaemon-reload')
+    RESET_TRACE=$(printf 'disable --now worker.service\nreset-failed worker.service\ndaemon-reload')
+    ENDED_TRACE=$(printf 'disable --now worker.service\nprivate-server retired')
+    # tmux leaves its socket file behind, so the stop's last step asks once more.
+    LIVE_TRACE=$(printf 'disable --now worker.service\nprivate-server retired\nreset-failed worker.service\ndaemon-reload\nprivate-server retired')
+    server="$T/tmux-$(id -u)/worker"; mkdir -p "${server%/*}"
+    _svc_cgroup_members() {
+        [ -z "$LEFT_UNKNOWN" ] || return 3
+        case "$1" in
+            /user.slice/worker.service) printf '%s' "$LEFT" ;;
+            /user.slice/other.service) ;;  # empty
+            *) return 3 ;;
+        esac
+    }
+    disenroll() {
+        : > "$TRACE"
+        svc_bot_disenroll_exact "$loop_source" "$loop_installed" "$target" "$T/loop-bot" worker "$T" > "$T/stop.out"
+    }
+    nothing_left() {  # the next stop leaves no process, and its state can be read
+        STOP_GROUP=""; STOP_MAIN_PID=""; STOP_CONTROL_PID=""; LEFT=""; LEFT_UNKNOWN=""; STOP_QUERY_FAIL=""; QUERY_FAIL=0
+        SERVER_ENDED=""; SERVER_REFUSES=0; EXITS_IN=""; STARTED_AGAIN=""; rm -f "$server"
+    }
+    # The bot's tmux server refuses SERVER_REFUSES times, as one that is exiting
+    # does, and its session's processes go EXITS_IN seconds after it has ended.
+    # Only the wait's own pauses move the clock, one second each.
+    svc_activation_stop_private_server() {
+        [ "$*" = "$T/loop-bot worker $T retired" ] || return 3
+        [ "$SERVER_REFUSES" = 0 ] || { SERVER_REFUSES=$((SERVER_REFUSES - 1)); return 3; }
+        printf 'private-server retired\n' >> "$TRACE"; SERVER_ENDED=1
+        [ "$EXITS_IN" != 0 ] || LEFT=""
+    }
+    sleep() {
+        SECONDS=$((SECONDS + 1))
+        [ -z "$SERVER_ENDED" ] || EXITS_IN=$((EXITS_IN - 1))
+        [ "$EXITS_IN" != 0 ] || LEFT=""
+        [ -z "$STARTED_AGAIN" ] || active=activating
+    }
+    begin() {  # ACTIVE SUB MAIN_PID CONTROL_PID: the unit as the stop finds it
+        cp "$loop_source" "$loop_installed"; load=loaded; enabled=enabled; STOP_RESULT=failed; nothing_left
+        active="$1"; sub="$2"; main_pid="$3"; control_pid="$4"; group=/user.slice/worker.service
+        [ "$1" != failed ] || group=""
+    }
+    live_session() {  # EXITS_IN: a unit that failed after its session was up
+        begin failed failed 0 0; group=/user.slice/worker.service; STOP_GROUP="$group"; LEFT=$'42\n43'; EXITS_IN="$1"
+        (cd "${server%/*}" && command python3 -c 'import socket; socket.socket(socket.AF_UNIX).bind("worker")')
+        [ -S "$server" ] || { echo 'FAIL: the test made no socket'; exit 1; }
+    }
+    finished() {  # TRACE: the stop made exactly these calls, and the unit file is gone
+        [ "$(cat "$TRACE")" = "$1" ] || { echo "FAIL: the stop made these calls: $(tr '\n' ',' < "$TRACE")"; exit 1; }
+        [ ! -e "$loop_installed" ] || { echo 'FAIL: the stop left the unit file'; exit 1; }
+    }
+    refused() {  # CASE TRACE WHY: the stop made exactly these calls, said why, and the unit file stays
+        [ "$(cat "$TRACE")" = "$2" ] || { echo "FAIL: $1: $(cat "$TRACE")"; exit 1; }
+        cmp "$loop_source" "$loop_installed"
+        [ "$(cat "$T/stop.out")" = "effect-attempted
+refused: worker.service was stopped, but 10 s later $3; its unit file is kept" ] \
+            || { echo "FAIL: $1: $(cat "$T/stop.out")"; exit 1; }
+    }
+    begin activating start-pre 0 42; expect 0 disenroll
+    finished "$RESET_TRACE"
+    begin failed failed 0 0; expect 0 disenroll
+    finished "$RESET_TRACE"
+    begin active running 42 0; STOP_RESULT=inactive; expect 0 disenroll
+    finished "$STOP_TRACE"
+    # A session that is still exiting after a clean stop is no refusal here.
+    begin active running 42 0; STOP_RESULT=inactive; LEFT=$'42\n43'; STOP_GROUP=/user.slice/worker.service
+    expect 0 disenroll
+    finished "$STOP_TRACE"
+    # No ExecStop runs for a unit that failed after its session was up. The stop
+    # ends that session's tmux server itself, and waits for its processes to go.
+    for exits_in in 0 1 6; do
+        live_session "$exits_in"; expect 0 disenroll "a failed unit whose session still runs, gone $exits_in s after its server"
+        finished "$LIVE_TRACE"
+    done
+    live_session 1; SERVER_REFUSES=2; expect 0 disenroll 'a server that was already exiting'
+    finished "$LIVE_TRACE"
+    # With a process left, or a state that cannot be read, nothing is reset and
+    # the file stays. The step says why, and the next stop finishes.
+    for left in cgroup main control unread-cgroup other-cgroup unread-state; do
+        begin activating start-pre 0 42; STOP_GROUP=/user.slice/worker.service
+        case "$left" in
+            cgroup) LEFT=$'42\n43'; why='it still has processes: 42 43' ;;
+            main) STOP_MAIN_PID=44; LEFT=44; why='it still has processes: 44' ;;
+            control) STOP_CONTROL_PID=42; LEFT=$'42\n43'; why='it still has processes: 42 43' ;;
+            unread-cgroup) LEFT_UNKNOWN=1; why='its processes cannot be read' ;;
+            other-cgroup) STOP_GROUP=/user.slice/other.service; why='its processes cannot be read' ;;
+            unread-state) STOP_QUERY_FAIL=1; why='its state cannot be read' ;;
+        esac
+        expect 3 disenroll "$left" 2>/dev/null
+        refused "$left" 'disable --now worker.service' "$why"
+        case "$left" in
+            cgroup) expect 3 disenroll "$left, still there" 2>/dev/null; cmp "$loop_source" "$loop_installed" ;;
+        esac
+        nothing_left; expect 0 disenroll "$left, then gone"
+        finished "$RESET_TRACE"
+    done
+    # The same for a session that outlasts the wait, a tmux server that cannot
+    # be ended, and a unit that something started again during the wait.
+    live_session 99; expect 3 disenroll 'a session that stays' 2>/dev/null
+    refused 'a session that stays' "$ENDED_TRACE" 'it still has processes: 42 43'
+    live_session 0; SERVER_REFUSES=99; expect 3 disenroll 'a server that stays' 2>/dev/null
+    refused 'a server that stays' 'disable --now worker.service' 'its tmux server cannot be ended'
+    live_session 99; STARTED_AGAIN=1; expect 3 disenroll 'started again' 2>/dev/null
+    refused 'started again' "$ENDED_TRACE" 'it reads activating'
+    rm -f "$server"  # the macOS cases below use the same socket path
+)
+
 # systemd reports a runtime mask by its own link. Only this user's exact
 # runtime link to /dev/null for the named target counts as masked.
 export XDG_RUNTIME_DIR="$T/run"; mkdir -p "$XDG_RUNTIME_DIR/systemd/user" "$T/foreign-run"
@@ -324,11 +448,55 @@ JOB_PID=-; CALLER_RC=3
 : > "$TRACE"
 expect 3 svc_activation_assert_external "$installed_unit" "$target"
 unchanged
+# Acknowledgement alone cannot authorize removing the definition. Retain
+# it if the target remains loaded or the next observation fails.
+for mode in persistent unreadable; do
+    launched=1; : > "$TRACE"
+    case "$mode" in
+        persistent) DELAY_ON_BOOTOUT=99 ;;
+        unreadable) QUERY_FAIL_ON_BOOTOUT=1 ;;
+    esac
+    expect 3 svc_bot_disenroll_exact "$source_unit" "$installed_unit" "$target" "$T/bot" worker "$T"
+    [ "$(cat "$TRACE")" = "bootout $target" ]
+    cmp "$source_unit" "$installed_unit"
+    rm -f "$DELAY_UNLOAD"; DELAY_ON_BOOTOUT=0; QUERY_FAIL_ON_BOOTOUT=0; QUERY_FAIL=0
+done
+launched=1; : > "$TRACE"; REPLACE_ON_BOOTOUT=1
+expect 3 svc_bot_disenroll_exact "$source_unit" "$installed_unit" "$target" "$T/bot" worker "$T"
+[ "$(cat "$TRACE")" = "bootout $target" ]
+[ "$(cat "$installed_unit")" = changed ]
+REPLACE_ON_BOOTOUT=0
+cp "$source_unit" "$installed_unit"
+launched=1; : > "$TRACE"; DELAY_ON_BOOTOUT=2
 stop_output=$(svc_bot_disenroll_exact "$source_unit" "$installed_unit" "$target" "$T/bot" worker "$T")
 [ "$stop_output" = effect-attempted ]
+[ "$(cat "$DELAY_UNLOAD")" = 0 ]
+rm "$DELAY_UNLOAD"; DELAY_ON_BOOTOUT=0
 [ ! -e "$installed_unit" ]
 [ "$(cat "$TRACE")" = "bootout $target" ]
 JOB_PID=600; CALLER_RC=0
+# A running job can take the whole exit timeout launchd reports to leave after
+# bootout: start-bot.sh acts on SIGTERM only once its current command
+# substitution returns, and launchd sends SIGKILL only after that timeout
+# (#2713). Still loaded 3.5 s after bootout, within its 5 s, it is stopped.
+cp "$source_unit" "$installed_unit"
+launched=1; : > "$TRACE"; EXIT_TIMEOUT=5; DELAY_ON_BOOTOUT=35
+stop_output=$(svc_bot_disenroll_exact "$source_unit" "$installed_unit" "$target" "$T/bot" worker "$T")
+[ "$stop_output" = effect-attempted ]
+[ "$(cat "$DELAY_UNLOAD")" = 0 ]
+[ ! -e "$installed_unit" ]
+[ "$(cat "$TRACE")" = "bootout $target" ]
+# Still loaded once its exit timeout and one second more have passed: refused,
+# and the definition stays.
+cp "$source_unit" "$installed_unit"
+launched=1; : > "$TRACE"; EXIT_TIMEOUT=1; DELAY_ON_BOOTOUT=99
+if svc_bot_disenroll_exact "$source_unit" "$installed_unit" "$target" "$T/bot" worker "$T" \
+        > /dev/null 2> "$T/disenroll.err"; then
+    echo 'FAIL: a job loaded past its exit timeout passed disenroll' >&2; exit 1
+fi
+grep -Fq "$target did not unload after bootout" "$T/disenroll.err"
+cmp "$source_unit" "$installed_unit"
+rm -f "$DELAY_UNLOAD" "$installed_unit"; DELAY_ON_BOOTOUT=0; EXIT_TIMEOUT=""
 
 # KillMode=process marks a bot unit inactive while the session it started is
 # still exiting (#2227). Given settle seconds, the quiet check re-reads the
@@ -363,6 +531,40 @@ expect 3 svc_activation_quiet "$file" "$target" "" 5 2>/dev/null
 [ ! -s "$READS" ] && [ "$(( $(wc -l < "$SHOWS") ))" = 1 ]
 active=inactive
 for bad in x -1 1.5 08 1000; do settle_case 0; expect 3 svc_activation_quiet "$file" "$target" "" "$bad"; done
+
+# #2981: how many processes are still in a stopped unit's cgroup, which bot stop
+# and the inventory name when the quiet check refuses. Only an inactive unit is
+# counted, a unit systemd reports no cgroup for counts 0, and a cgroup that
+# cannot be read, a unit still active, an unreadable unit and Darwin refuse.
+_svc_cgroup_members() {
+    printf '%s\n' "$1" >> "$READS"
+    [ "$MEMBERS" != unreadable ] || return 3
+    local n=0
+    while [ "$n" -lt "$MEMBERS" ]; do printf '%s\n' "$((4240 + n))"; n=$((n + 1)); done
+}
+rm -f "$COLLECTED"; group=/user.slice/worker.service; : > "$READS"
+MEMBERS=3; [ "$(svc_activation_cgroup_members "$file" "$target")" = 3 ]
+[ "$(cat "$READS")" = /user.slice/worker.service ]
+MEMBERS=1; [ "$(svc_activation_cgroup_members "$file" "$target")" = 1 ]
+MEMBERS=0; [ "$(svc_activation_cgroup_members "$file" "$target")" = 0 ]
+rm -f "$file"; load=not-found; MEMBERS=2  # the shape bot stop leaves: no file, still listed
+[ "$(svc_activation_cgroup_members "$file" "$target")" = 2 ]
+: > "$file"; load=loaded
+group=""; MEMBERS=3; : > "$READS"
+# One test a line: under set -e, a failed first test of an && list fails nothing (#2995).
+[ "$(svc_activation_cgroup_members "$file" "$target")" = 0 ]
+[ ! -s "$READS" ]
+group=/user.slice/worker.service; MEMBERS=unreadable
+expect 3 svc_activation_cgroup_members "$file" "$target"
+MEMBERS=3; active=active; expect 3 svc_activation_cgroup_members "$file" "$target"
+active=inactive; QUERY_FAIL=1; expect 3 svc_activation_cgroup_members "$file" "$target"
+QUERY_FAIL=0
+# Darwin has no cgroup, so the count refuses there before any read, even for a job
+# launchd reads as stopped, which the state reader itself would answer (#2995).
+_OS=Darwin; file="$T/fleet.worker.plist"; target=gui/501/fleet.worker; launched=0; : > "$file"
+[ "$(svc_activation_snapshot "$file" "$target")" = 'unchanged unloaded inactive' ]
+expect 3 svc_activation_cgroup_members "$file" "$target"
+_OS=Linux; file="$T/worker.service"; target=worker.service
 unset -f _svc_cgroup_members; COLLECTED=""; SHOWS=""
 
 # Exercise the actual membership predicates with observed-data fixtures; only

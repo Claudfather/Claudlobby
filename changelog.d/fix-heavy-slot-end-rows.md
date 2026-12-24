@@ -1,0 +1,3 @@
+### Fixed — the end and stop rows of a `heavy-slot.py run` reach the plane when its caller ends leftover processes (#3603)
+
+`heavy-slot.py` sent `heavy_slot_stopped` and `heavy_slot_released` from a detached shell, just before it ended. A caller that ends every process a run leaves behind could end that shell first: the run was over and its slot free, and the plane held a start row with no end row. A run, plain or render, now waits for each of the two rows to be sent, after it has let the slot go and for at most `EMIT_WAIT_S`, as the render keeper already did. The rule stands in `_emit`, so it holds for whoever sends them. The exit status is the same when a send is slow, fails or runs into that bound.

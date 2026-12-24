@@ -21,6 +21,7 @@ from .config_plan import path_state
 from .migration_apply import _backup, _file_digest
 from .plane.db import connect_ro, db_file
 from .plane.ids import read_host_uid
+from .reference_hints import APPLY_SETTINGS
 
 
 EXCLUSIONS = (
@@ -96,7 +97,8 @@ def _capture_source(path, destination, files, *, expected=None):
     """Copy one explicit authored input, never links or credential facilities."""
     before = path_state(path, source=True)
     if expected is not None and before != expected:
-        raise ActivationRefusal("backup configuration changed since activation; review and activate it first")
+        raise ActivationRefusal("backup configuration changed since it was applied; review it, then apply it "
+                                f"with `{APPLY_SETTINGS}` first")
     if before["node"]["kind"] != "absent":
         # Do not dereference a link into an unrelated credential or vault tree.
         def walk(source, target):

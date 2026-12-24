@@ -18,7 +18,8 @@ from pathlib import Path
 
 from claudlobby.plane.db import connect, db_path
 from claudlobby.plane.emit_api import emit_batch
-from tests.plane_fixtures import open_assignment_ids, plane_root
+from tests.plane_fixtures import (_checkin_triggered, _receipt, _receipt_history, _report,
+                                  _report_to, _reports_acked, open_assignment_ids, plane_root)
 
 REPO = Path(__file__).resolve().parent.parent
 LOOKUP = REPO / "claudlobby/_runtime_scripts" / "plane-lookup.py"
@@ -151,3 +152,259 @@ def test_the_cutover_modes_are_gone(tmp_path):
     assert r.returncode == 2 and "unrecognized arguments" in r.stderr, (r.returncode, r.stderr)
     r = _run(tmp_path, "--retired", "--fleet", "f")
     assert r.returncode == 2, (r.returncode, r.stderr)
+
+
+# --- `--checkin-early` (#2842): the reports that bring a manager's check-in
+# beat before its minimum gap. Run as manager-checkin.sh runs it, under
+# `python3 -S -E`, so the report codec is loaded from the selected package.
+
+MGR = "mgr"
+
+
+def _early(root, *args, bot=MGR, fleet=F):
+    flags = ["--fleet", fleet] + (["--bot", bot] if bot else [])
+    return subprocess.run([sys.executable, "-S", "-E", str(LOOKUP), "--root", str(root),
+                           "--checkin-early", *flags, *args],
+                          capture_output=True, text=True, timeout=60)
+
+
+def test_checkin_early_names_each_unacked_report_whose_notice_has_no_receipt(tmp_path):
+    root = _root(tmp_path)
+    _receipt_history(root)
+    _checkin_triggered(root, "2026-11-22T12:00:00Z")
+    wi, asg, _ = _dispatch(root, "a", "t-1-aaaa")
+    linked = _report(root, wi, asg, "2026-11-22T12:15:35+00:00")      # assignment complete
+    unlinked = _report_to(root, 1, "2026-11-22T12:16:00+00:00")        # fleet reports submit
+    seen = _report_to(root, 2, "2026-11-22T12:20:00+00:00")
+    _receipt(root, seen)
+    r = _early(root)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.split() == [linked, unlinked]
+
+
+def test_a_checkin_after_the_report_clears_it_and_a_later_report_counts_on_its_own(tmp_path):
+    root = _root(tmp_path)
+    _receipt_history(root)
+    _checkin_triggered(root, "2026-11-22T12:00:00Z")
+    first = _report_to(root, 1, "2026-11-22T12:15:35+00:00")
+    assert _early(root).stdout.split() == [first]
+    _checkin_triggered(root, "2026-11-22T12:30:00Z")              # the trigger the early beat records
+    r = _early(root)
+    assert r.returncode == 0 and r.stdout == "", (r.stdout, r.stderr)
+    second = _report_to(root, 2, "2026-11-22T12:40:00+00:00")
+    assert _early(root).stdout.split() == [second]
+
+
+def test_an_acked_report_a_progress_note_or_a_report_to_another_bot_never_counts(tmp_path):
+    root = _root(tmp_path)
+    _receipt_history(root)
+    _checkin_triggered(root, "2026-11-22T12:00:00Z")
+    acked = _report_to(root, 1, "2026-11-22T12:05:00+00:00")
+    _reports_acked(root, acked)
+    _report_to(root, 2, "2026-11-22T12:10:00+00:00", status="progress")
+    # lead has a receipt history of its own, so only the recipient rule keeps its report out
+    _receipt_history(root, dest="lead", msg="msg_" + "e" * 32)
+    _report_to(root, 3, "2026-11-22T12:12:00+00:00", to="lead")
+    r = _early(root)
+    assert r.returncode == 0 and r.stdout == "", (r.stdout, r.stderr)
+    later = _report_to(root, 4, "2026-11-22T12:14:00+00:00")
+    assert _early(root).stdout.split() == [later]      # the ack covers only what it reached
+
+
+def test_with_no_receipt_ever_recorded_for_the_manager_a_missing_one_proves_nothing(tmp_path):
+    root = _root(tmp_path)
+    _checkin_triggered(root, "2026-11-22T12:00:00Z")
+    _report_to(root, 1, "2026-11-22T12:15:35+00:00")
+    r = _early(root)
+    assert r.returncode == 0 and r.stdout == "", r.stdout
+    assert "no receipt has ever been recorded for 'mgr'" in r.stderr
+    assert "proves nothing" in r.stderr
+
+
+def test_checkin_early_needs_fleet_and_bot_and_a_fleet_the_plane_never_saw_is_unreachable(tmp_path):
+    root = _root(tmp_path)
+    _receipt_history(root)
+    usage = _early(root, bot=None)
+    assert usage.returncode == 2 and "--checkin-early needs --fleet and --bot" in usage.stderr
+    stranger = _early(root, fleet="nosuchfleet")
+    assert stranger.returncode == 3 and stranger.stdout == "", stranger.stderr
+    assert "unreachable" in stranger.stderr
+
+
+# --- `--checkin-quiet`: whether nothing a manager's check-in reads changed
+# since its last beat, so the beat may skip the model call. Each scene stamps
+# the beat NOW, after its setup rows were ingested, as a live beat is: the
+# watermark is the last ledger row ingested at or before the beat's stamp.
+
+def _quiet(root, *args, bot=MGR, fleet=F, max_quiet_s="21600"):
+    flags = ["--fleet", fleet] + (["--bot", bot] if bot else [])
+    if max_quiet_s is not None:
+        flags += ["--max-quiet-s", max_quiet_s]
+    return subprocess.run([sys.executable, "-S", "-E", str(LOOKUP), "--root", str(root),
+                           "--checkin-quiet", *flags, *args],
+                          capture_output=True, text=True, timeout=60)
+
+
+def _now() -> str:
+    from datetime import datetime, timezone
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _quiet_scene(root) -> tuple[str, str]:
+    """mgr has handled a report, then a beat fired and its check-in recorded a
+    decision. Returns the beat's stamp and the decision's id."""
+    from tests.plane_fixtures import _checkin_decision
+    _receipt_history(root)
+    _report_to(root, 1, _now())
+    at = _now()
+    _checkin_triggered(root, at)
+    return at, _checkin_decision(root, 1)
+
+
+def _verdict(r) -> list[str]:
+    assert r.returncode == 0, (r.returncode, r.stderr)
+    return r.stdout.rstrip("\n").split("\t")
+
+
+def test_checkin_quiet_is_unchanged_when_nothing_landed_after_the_beat(tmp_path):
+    from tests.plane_fixtures import _fleet_event
+    root = _root(tmp_path)
+    at, ck = _quiet_scene(root)
+    assert _verdict(_quiet(root)) == ["unchanged", at, ck]
+    # what never counts: the beat's own rows, a notice, a heartbeat-class row,
+    # the manager's own message, the manager's own receipt of a message
+    _fleet_event(root, "checkin_skipped", bot=MGR)
+    emit_batch(root, [{"event_type": "communication", "emitter": "t", "fleet": F,
+                       "payload": {"msg_id": "msg_" + "f" * 32, "sender": f"bot:{F}/{MGR}",
+                                   "recipient": "human:operator", "message_class": "chat",
+                                   "body": "an ask"}}])
+    assert _verdict(_quiet(root)) == ["unchanged", at, ck]
+
+
+def test_checkin_quiet_names_what_changed_after_the_beat(tmp_path):
+    from tests.plane_fixtures import _fleet_event
+    cases = {
+        "messages": lambda root: _report_to(root, 2, _now()),
+        "tasks": lambda root: _dispatch(root, "a", "t-9-aaaa"),
+        "alerts": lambda root: _fleet_event(root, "activity_stuck"),
+        "messages-from-a-person": lambda root: emit_batch(root, [{
+            "event_type": "communication", "emitter": "t", "fleet": F,
+            "payload": {"msg_id": "msg_" + "c" * 32, "sender": "human:operator",
+                        "recipient": f"bot:{F}/{MGR}", "recipient_raw": MGR,
+                        "message_class": "chat", "body": "any news?"}}]),
+    }
+    for name, land in cases.items():
+        root = _root(tmp_path / name)
+        _quiet_scene(root)
+        land(root)
+        verdict = _verdict(_quiet(root))
+        assert verdict[0] == "changed", (name, verdict)
+        assert verdict[1] == name.split("-")[0], (name, verdict)
+        assert int(verdict[2]) >= 1, (name, verdict)
+
+
+def test_checkin_quiet_sees_each_arm_alone(tmp_path):
+    """Each read of the gate, landed with nothing else after the beat, names
+    itself, so a read dropped from the gate fails here instead of skipping a
+    change until the ceiling. The work item and workstream exist before the
+    beat, so an assignment or a workstream step lands on its own."""
+    from tests.plane_fixtures import _checkin_decision
+    wi, ws = "wi_" + "a" * 32, "ws-quiet"
+
+    def comm(msg, fleet, sender, recipient):
+        return {"event_type": "communication", "emitter": "t", "fleet": fleet,
+                "payload": {"msg_id": msg, "sender": sender, "recipient": recipient,
+                            "recipient_raw": recipient.rsplit("/", 1)[-1],
+                            "message_class": "report", "body": "r"}}
+
+    cases = {
+        "assignments": [{"event_type": "assignment", "emitter": "t", "fleet": F,
+                         "payload": {"assignment_id": "asg_" + "b" * 32, "work_item_id": wi,
+                                     "assignee": f"bot:{F}/w1", "assigned_by": f"bot:{F}/{MGR}"}}],
+        "workstream_events": [{"event_type": "workstream_event", "emitter": "t", "fleet": F,
+                               "source_ref": f"workstreams:{ws}",
+                               "payload": {"workstream_id": ws, "event": "progressed",
+                                           "actor": f"bot:{F}/w1", "next_step": "ship"}}],
+        # a worker on another fleet reporting to this fleet's manager: the
+        # row's fleet is the sender's, so only the recipient arm sees it
+        "messages-from-another-fleet": [comm("msg_" + "9" * 32, "g", "bot:g/w9", f"bot:{F}/{MGR}")],
+    }
+    for name, events in cases.items():
+        root = _root(tmp_path / name)
+        _receipt_history(root)
+        emit_batch(root, [
+            {"event_type": "work_item", "emitter": "t", "fleet": F,
+             "payload": {"work_item_id": wi, "title": "t", "created_by": f"bot:{F}/{MGR}",
+                         "workstream_id": ws}},
+            {"event_type": "workstream", "emitter": "t", "fleet": F, "source_ref": f"workstreams:{ws}",
+             "payload": {"workstream_id": ws, "title": "q", "opened_by": f"bot:{F}/{MGR}",
+                         "owner": f"bot:{F}/{MGR}", "goal": "g"}}])
+        _checkin_triggered(root, _now())
+        _checkin_decision(root, 1)
+        assert _verdict(_quiet(root))[0] == "unchanged", name
+        emit_batch(root, events)
+        assert _verdict(_quiet(root)) == ["changed", name.split("-")[0], "1"], name
+    # the same message on another fleet's room, to another fleet's bot, is not
+    # this manager's
+    root = _root(tmp_path / "elsewhere")
+    _quiet_scene(root)
+    emit_batch(root, [comm("msg_" + "8" * 32, "g", "bot:g/w9", "bot:g/lead")])
+    assert _verdict(_quiet(root))[0] == "unchanged"
+
+
+def test_checkin_quiet_counts_a_task_event_after_the_beat(tmp_path):
+    from tests.plane_fixtures import _checkin_decision
+    root = _root(tmp_path)
+    wi, asg, _ = _dispatch(root, "a", "t-1-aaaa")
+    _checkin_triggered(root, _now())
+    _checkin_decision(root, 1)
+    assert _verdict(_quiet(root))[0] == "unchanged"
+    _report(root, wi, asg, _now())               # the worker's completion: task event + report
+    assert _verdict(_quiet(root))[:2] == ["changed", "task_events"]
+
+
+def test_checkin_quiet_fires_with_no_beat_no_decision_or_an_old_beat(tmp_path):
+    from datetime import datetime, timedelta, timezone
+    from tests.plane_fixtures import _checkin_decision
+    root = _root(tmp_path)
+    _receipt_history(root)
+    assert _verdict(_quiet(root)) == ["changed", "no_trigger", "-"]
+    _checkin_triggered(root, _now())
+    assert _verdict(_quiet(root)) == ["changed", "unrecorded", "-"]
+    _checkin_decision(root, 1, bot="lead")       # another manager's decision is not this one's
+    assert _verdict(_quiet(root)) == ["changed", "unrecorded", "-"]
+    _checkin_decision(root, 2)
+    assert _verdict(_quiet(root))[0] == "unchanged"
+    old = _root(tmp_path / "old")
+    _receipt_history(old)
+    _checkin_triggered(old, (datetime.now(timezone.utc) - timedelta(hours=7)).isoformat())
+    _checkin_decision(old, 3)
+    verdict = _verdict(_quiet(old))
+    assert verdict[:2] == ["changed", "ceiling"] and verdict[2].endswith("s")
+    assert int(verdict[2][:-1]) >= 7 * 3600
+    # the same beat under a ceiling above its age is judged on what changed
+    assert _verdict(_quiet(old, max_quiet_s="86400"))[:2] == ["changed", "messages"]
+
+
+def test_a_beat_that_reached_the_plane_late_still_counts_what_landed_before_it(tmp_path):
+    """A trigger staged through an outage is ingested after rows that landed
+    after its stamp: the ledger walk, not the trigger's own row, is the mark."""
+    from datetime import datetime, timedelta, timezone
+    from tests.plane_fixtures import _checkin_decision
+    root = _root(tmp_path)
+    _receipt_history(root)
+    stamp = (datetime.now(timezone.utc) - timedelta(minutes=2)).isoformat()
+    _report_to(root, 1, _now())                 # landed after the stamp, before the trigger
+    _checkin_triggered(root, stamp)
+    _checkin_decision(root, 1)
+    assert _verdict(_quiet(root))[:2] == ["changed", "messages"]
+
+
+def test_checkin_quiet_needs_its_flags_and_a_fleet_the_plane_never_saw_is_unreachable(tmp_path):
+    root = _root(tmp_path)
+    _receipt_history(root)
+    for kwargs in ({"bot": None}, {"max_quiet_s": None}, {"max_quiet_s": "0"}):
+        usage = _quiet(root, **kwargs)
+        assert usage.returncode == 2 and "--checkin-quiet needs" in usage.stderr, kwargs
+    stranger = _quiet(root, fleet="nosuchfleet")
+    assert stranger.returncode == 3 and stranger.stdout == "", stranger.stderr

@@ -119,7 +119,7 @@ def _events_coverage_line(conn, paths, since) -> str:
         from ..paths import load_lib_module
         pr = load_lib_module(paths.lib, "plane-readers.py")
         window_s = _window_seconds(since)
-        first, last, rows = pr.coverage(conn, None)
+        first, last, rows = pr.coverage(conn, count=window_s is None)
         return pr.coverage_line(first, last, rows, window_s)
     except AttributeError:
         return ("coverage: unknown — the readers installed at this root predate"
@@ -259,7 +259,8 @@ def dispatch(args) -> CommandOutput:
         if next_cursor:
             lines += (f"next_cursor: {next_cursor}",)
         lines += (coverage,)
-        return CommandOutput({"items": items, "next_cursor": next_cursor, "coverage": coverage}, lines=lines)
+        return CommandOutput({"items": items, "next_cursor": next_cursor, "coverage": coverage,
+                              "source_revision": paths.package.source_revision}, lines=lines)
     except (sqlite3.Error, RuntimeError, ValueError) as exc:
         raise CommandFailure("unavailable", f"Plane events are unreachable: {exc}", retryable=True) from exc
     finally:

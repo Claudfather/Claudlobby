@@ -298,16 +298,17 @@ def test_existing_preflight_policy_runs_through_injected_runner(tmp_path):
     assert all(command[:2] == ["git", "--no-optional-locks"] for command in commands)
 
 
-@pytest.fixture
-def local_install_source(tmp_path):
-    """Exact reviewed source plus a real tiny wheel; no remote network or host install."""
+@pytest.fixture(scope="module")
+def local_install_source(tmp_path_factory):
+    """Share the read-only fetch source and wheel; each test owns its install."""
     import shutil
     from tests.test_git_update import _tiny_wheel
-    remote = tmp_path / "public-source-fixture"; remote.mkdir()
+    root = tmp_path_factory.mktemp("host-install-source")
+    remote = root / "public-source-fixture"; remote.mkdir()
     (remote / "claudlobby").mkdir()
     for name in ("bootstrap.py", "installation.py", "git_update.py", "__init__.py"):
         shutil.copyfile(ROOT / "claudlobby" / name, remote / "claudlobby" / name)
-    wheels = tmp_path / "wheels"; wheels.mkdir()
+    wheels = root / "wheels"; wheels.mkdir()
     (remote / "requirements-runtime.lock").write_bytes(_tiny_wheel(wheels, "1.0"))
     def git(*arguments):
         result = subprocess.run(["/usr/bin/git", "-c", "user.name=Fixture", "-c",
@@ -319,7 +320,7 @@ def local_install_source(tmp_path):
     return remote, wheels, git("rev-parse", "HEAD")
 
 
-def invoke_fixture(tmp_path, home, local_install_source, action, *, fail_download=False):
+def invoke_fixture(tmp_path, home, local_install_source, action, *, fail_download=False, crash=""):
     remote, wheels, revision = local_install_source
     driver = tmp_path / "fixture-driver.py"
     # Separate interpreter: the payload must import only its newly verified stage.
@@ -331,7 +332,24 @@ from pathlib import Path
 body=Path(sys.argv[1]).read_text().split("# BEGIN EMBEDDED PYTHON\\n",1)[1].split("# END EMBEDDED PYTHON\\n",1)[0]
 m=types.ModuleType("isolated_operation");exec(compile(body,sys.argv[1],"exec"),m.__dict__)
 home=Path(sys.argv[2]);remote=sys.argv[3];wheels=sys.argv[4];action=sys.argv[5];fail=sys.argv[6]=="1"
+crash=sys.argv[7]
 python=Path(sys.executable).resolve()
+def die(): os.kill(os.getpid(),9)
+# A crash point kills this process as a lost connection would: no finally runs.
+if crash=="created":
+ made=m.tempfile.mkdtemp
+ m.tempfile.mkdtemp=lambda **k:(made(**k),die())
+if crash=="recording":
+ write=m.os.write
+ m.os.write=lambda fd,data:die() if bytes(data).startswith(b'{"data_root":') else write(fd,data)
+if crash in ("published","discarding","emptied"):
+ def discard(folder):
+  if crash!="published":
+   for e in folder.iterdir():
+    if e.name=="probe" or crash=="emptied" and e.name!="request.json": m.shutil.rmtree(e)
+   if crash=="emptied": (folder/"request.json").unlink()
+  die()
+ m.discard=discard
 m.account_profile=lambda uid: home
 m.independent_python=lambda: python
 pwd.getpwuid=lambda uid: types.SimpleNamespace(pw_dir=str(home))
@@ -340,6 +358,11 @@ class LocalRunner(original):
  def __call__(self,args,*,env,timeout=300):
   args=[str(a) for a in args]
   assert env==m.fixed_environment(home), env
+  if crash=="probe" and "venv" in args and args[-1].endswith("/probe"): die()
+  if crash=="fetch" and "fetch" in args: die()
+  if crash=="download" and "download" in args: die()
+  if crash=="child" and "download" in args:
+   args=["/bin/sh","-c",'mktemp -d "$TMPDIR/pip-XXXXXX" >/dev/null && kill -KILL $PPID']
   if action=="status":
    assert args[0]=="/usr/bin/git" and not any(a in args for a in ("fetch","init","checkout")),args
   if "fetch" in args:
@@ -354,7 +377,7 @@ m.Runner=LocalRunner
 raise SystemExit(m.main(action))
 ''')
     return subprocess.run([sys._base_executable, "-I", "-B", str(driver), str(SCRIPT), str(home),
-        str(remote), str(wheels), action, "1" if fail_download else "0"],
+        str(remote), str(wheels), action, "1" if fail_download else "0", crash],
         input=frame(source_revision=revision, expected_uid=os.getuid()),
         env=constructed_env(PATH="/nonexistent", HOME=str(tmp_path / "untrusted-home"),
             GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="url.file:///invalid/.insteadOf",
@@ -1072,6 +1095,18 @@ def test_linux_system_python_is_admitted_only_while_trusted(monkeypatch, tmp_pat
     if defect == "outside":
         executable = tmp_path / "python3"; executable.write_bytes(b"outside"); executable.chmod(0o755)
     monkeypatch.setattr(module.sys, "executable", str(executable))
+    monkeypatch.setattr(module, "Path", _observed_path(defect))
+    if defect is None:
+        assert module.independent_python() == executable.resolve()
+        return
+    with pytest.raises(module.Refusal) as error:
+        module.independent_python()
+    assert (error.value.code, error.value.state, error.value.exit_code) == ("prerequisite_unusable", "unavailable", 6)
+
+
+def _observed_path(defect):
+    """Path as the payload sees it, with one ownership or permission defect on the
+    interpreter or on /usr/bin."""
     class Observed(type(Path("/"))):
         def stat(self, **kwargs):
             info = super().stat(**kwargs)
@@ -1085,13 +1120,37 @@ def test_linux_system_python_is_admitted_only_while_trusted(monkeypatch, tmp_pat
             mode = __import__("stat").S_IFLNK | 0o777 if defect == "folder-symlink" else info.st_mode
             mode |= {"folder-group-writable": 0o020, "folder-other-writable": 0o002}.get(defect, 0)
             return types.SimpleNamespace(st_mode=mode, st_uid=1001 if defect == "folder-owner" else info.st_uid)
+    return Observed
+
+
+@pytest.mark.parametrize("defect", [None, "owner", "group-writable", "other-writable", "outside", "folder-owner",
+                                    "folder-group-writable", "folder-other-writable", "folder-symlink", "recorded-elsewhere"])
+def test_update_status_reads_the_linux_system_python_by_trust_not_bytes(monkeypatch, tmp_path, defect):
+    """An Ubuntu security update replaces /usr/bin/python3.12. While the file is still
+    trusted, update-status reads it as the same interpreter, whatever its bytes; once
+    trust fails, or the receipt names another path, it reads as changed."""
+    module = payload()
+    monkeypatch.setattr(module.platform, "system", lambda: "Linux")
+    executable = Path("/usr/bin/true")  # a root-owned stand-in; never executed
+    if defect == "outside":
+        executable = tmp_path / "python3"; executable.write_bytes(b"outside"); executable.chmod(0o755)
+    state = {"interpreter": str(tmp_path / "python3" if defect == "recorded-elsewhere" else executable),
+             "interpreter_sha256": hashlib.sha256(b"the interpreter before its security update").hexdigest()}
+    assert module.digest(executable) != state["interpreter_sha256"]
+    Observed = _observed_path(defect)
     monkeypatch.setattr(module, "Path", Observed)
-    if defect is None:
-        assert module.independent_python() == executable.resolve()
-        return
-    with pytest.raises(module.Refusal) as error:
-        module.independent_python()
-    assert (error.value.code, error.value.state, error.value.exit_code) == ("prerequisite_unusable", "unavailable", 6)
+    assert module.interpreter_status(state, Observed(executable)) == ("same" if defect is None else "changed")
+
+
+def test_update_status_still_compares_the_managed_mac_python_byte_for_byte(monkeypatch, tmp_path):
+    module = payload()
+    monkeypatch.setattr(module.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(module, "trusted_python", lambda path: pytest.fail("the Mac Python is pinned by its bytes"))
+    python = tmp_path / "python3"; python.write_bytes(b"the managed runtime")
+    state = {"interpreter": str(python), "interpreter_sha256": module.digest(python)}
+    assert module.interpreter_status(state, python) == "same"
+    python.write_bytes(b"the managed runtime, replaced")
+    assert module.interpreter_status(state, python) == "changed"
 
 
 def _record_older_python(family):
@@ -1219,22 +1278,29 @@ home=Path(sys.argv[2]);action=sys.argv[3];updater=json.loads(sys.argv[4]);log=Pa
 python=Path(sys.executable).resolve()
 m.account_profile=lambda uid: home
 m.independent_python=lambda: python
+# This test Python is not root-owned; the Linux trust check has its own test.
+m.trusted_python=lambda path: None
 pwd.getpwuid=lambda uid: types.SimpleNamespace(pw_dir=str(home))
 original=m.Runner
 class LocalRunner(original):
- def __call__(self,args,*,env,timeout=300):
+ def __call__(self,args,*,env,timeout=300,stdout_limit=None):
   args=[str(a) for a in args]
   launcher=args[:2]==[str(python),"-I"]
   with log.open("a") as stream: stream.write(json.dumps({"args":args,"launcher":launcher,
    "env":env==(m.update_environment(home) if launcher else m.fixed_environment(home))})+"\\n")
-  if launcher and args[9] in updater:
-   # The stand-in for host update apply|continue: an exit, its output and
-   # optionally the record the updater left.
-   code,out,*left=updater[args[9]]
+  key=" ".join(args[9:]) if launcher and " ".join(args[9:]) in updater else args[9] if launcher else None
+  if key in updater:
+   # The stand-in for host update apply|continue, or for one exact status read: an
+   # exit, its output and optionally the record the updater left.
+   code,out,*left=updater[key]
+   if key.startswith("status ") and left:
+    return m.subprocess.CompletedProcess(args,code,out.encode(),left[0].encode())
    if left: Path(left[0][0]).write_text(left[0][1])
    return m.subprocess.CompletedProcess(args,code,out.encode(),b"")
-  assert not launcher or args[9:]==["status","--json"], args
-  return super().__call__(args,env=env,timeout=timeout)
+  if launcher and args[9:11]==["status","--browser-status-v2"]:
+   return super().__call__(args,env=env,timeout=timeout,stdout_limit=stdout_limit)
+  assert not launcher or args[9:] in (["status","--browser-status","--json"],["status","--full","--json"]), args
+  return super().__call__(args,env=env,timeout=timeout,stdout_limit=stdout_limit)
 m.Runner=LocalRunner
 raise SystemExit(m.update_main(action))
 '''
@@ -1245,16 +1311,17 @@ def update_frame(**value):
                        separators=(",", ":")) + "\n").encode()
 
 
-def invoke_update(tmp_path, home, action, request, updater=None):
+def invoke_update(tmp_path, home, action, request, updater=None, *, path="/nonexistent", source=UPDATE_DRIVER):
     """One update action against the fixture preparation. The real launcher answers
-    `host update status --json`; `updater` stands in for `host update apply|continue`."""
+    `host update status --browser-status --json` and `--full --json`; `updater` stands in for `host update apply|continue`,
+    or for one status read named by its whole arguments."""
     driver, log = tmp_path / "update-driver.py", tmp_path / "children.jsonl"
-    driver.write_text(UPDATE_DRIVER)
+    driver.write_text(source)
     log.write_text("")
     started = time.monotonic()
     result = subprocess.run([sys._base_executable, "-I", "-B", str(driver), str(SCRIPT), str(home), action,
                              json.dumps(updater or {}), str(log)], input=request,
-                            env=constructed_env(PATH="/nonexistent", HOME=str(tmp_path / "untrusted-home"),
+                            env=constructed_env(PATH=path, HOME=str(tmp_path / "untrusted-home"),
                                                 PLANE_EMIT_DISABLED="1"), capture_output=True, timeout=120)
     print(f"MEASURED {action} {time.monotonic() - started:.2f}s")
     children = [json.loads(line) for line in log.read_text().splitlines()]
@@ -1294,11 +1361,13 @@ def _record(home, revision, kind="update", **changes):
     with updater.UpdateStore(installation) as store:
         record = prepare(store, revision)
     record.update({"phase": "quiesce", **changes})
+    if record["phase"] == "done":
+        record.setdefault("health_errors", {})
     if kind in {"start", "first_team"}:
         record["initialization_scope"] = {"directory": str(home / "native"), "manifests": (
             [] if kind == "start" else [str(home / "authored-team/fleet.yaml")])}
     if kind == "addition":
-        record["addition_scope"] = {"manifests": [str(home / "authored-team/fleet.yaml")]}
+        record["addition_scope"] = {"manifests": {str(home / "authored-team/fleet.yaml"): "0" * 64}}
     record["maintenance"] = record["phase"] in {"git", "environment", "publish", "commit"}
     updater._write(installation.data_root / "state/update.json",
                    json.dumps(record, sort_keys=True, separators=(",", ":")).encode())
@@ -1430,7 +1499,7 @@ def test_the_shell_answers_each_update_action_in_its_own_names(tmp_path, action,
                                              "schema_version": 1, "state": "unavailable"}
 
 
-def test_update_status_on_an_absent_computer(tmp_path, local_install_source):
+def test_update_status_on_an_absent_computer(tmp_path):
     home = tmp_path / "account"; home.mkdir(mode=0o700)
     before = snapshot(home)
     result, answer, children = invoke_update(tmp_path, home, "update-status", update_frame())
@@ -1450,6 +1519,48 @@ UPDATE_OPERATIONS = {"update-status": "host-update-status-v1", "update": "host-u
                      "update-continue": "host-update-continue-v1"}
 
 
+@pytest.mark.parametrize("action, value", [
+    ("update-status", {}),
+    ("update", {"expected_installed_revision": "a" * 40, "target_revision": "b" * 40}),
+    ("update-continue", {"request_id": REQUEST_ID}),
+])
+def test_update_actions_report_a_foreign_cli_before_any_effect(tmp_path, action, value):
+    home = tmp_path / "account"
+    executable = home / "bin" / "claudlobby"
+    executable.parent.mkdir(parents=True)
+    executable.write_text('#!/bin/sh\n: > "${0%/*}/called"\n')
+    executable.chmod(0o700)
+    before = snapshot(home)
+    result, answer, children = invoke_update(
+        tmp_path, home, action, update_frame(**value), path=str(executable.parent))
+    assert (result.returncode, answer) == (4, {
+        "schema_version": 1, "operation": UPDATE_OPERATIONS[action],
+        "state": "refused", "code": "existing_installation",
+    })
+    assert not children
+    assert snapshot(home) == before
+
+
+def test_update_actions_keep_a_managed_source_git_lock_unavailable(tmp_path, local_install_source):
+    _, _, revision = local_install_source
+    home, family = _prepared(tmp_path, local_install_source, setup="started")
+    lock = family / "install/src/.git/index.lock"
+    lock.write_text("possibly in progress")
+    before = snapshot(home)
+    for action, value in (
+        ("update-status", {}),
+        ("update", {"expected_installed_revision": revision, "target_revision": "b" * 40}),
+        ("update-continue", {"request_id": REQUEST_ID}),
+    ):
+        result, answer, children = invoke_update(tmp_path, home, action, update_frame(**value))
+        assert (result.returncode, answer) == (6, {
+            "schema_version": 1, "operation": UPDATE_OPERATIONS[action],
+            "state": "unavailable", "code": "unavailable",
+        })
+        assert not children
+        assert snapshot(home) == before
+
+
 @pytest.mark.parametrize("setup", ["untouched", "in_use", "started"])
 def test_update_status_reads_the_recorded_and_installed_revisions(tmp_path, local_install_source, setup):
     _remote, _wheels, revision = local_install_source
@@ -1466,7 +1577,7 @@ def test_update_status_reads_the_recorded_and_installed_revisions(tmp_path, loca
     assert answer["update"] is None and snapshot(home) == before
     # The record is the updater's own read, through the launcher's update route.
     assert [child["args"][5:] for child in children if child["launcher"]] == [
-        ["--root", str(family / "data"), "host", "update", "status", "--json"]]
+        ["--root", str(family / "data"), "host", "update", "status", "--browser-status", "--json"]]
     for compare, relation in ((revision, "same"), ("f" * 40, "other")):
         result, answer, _children = invoke_update(tmp_path, home, "update-status",
                                                   update_frame(compare_revision=compare))
@@ -1512,6 +1623,89 @@ RECORDS = {
 }
 
 
+@pytest.mark.parametrize("supports_full", [False, True])
+def test_update_status_negotiates_older_updaters(tmp_path, local_install_source, supports_full):
+    """Only an unknown status option advances to the next older read-only spelling."""
+    _remote, _wheels, revision = local_install_source
+    home, _family = _prepared(tmp_path, local_install_source, setup="started")
+    record = _record(home, revision, "start", phase="done", job_dispatch={"state": "finished", "attempt": 1},
+                     health_errors={"b.service": "x", "a.timer": "y"})
+    whole = json.dumps({"read_only": True, "update": record}, sort_keys=True) + "\n"
+    reads = [["status", "--browser-status", "--json"], ["status", "--full", "--json"]]
+    if not supports_full:
+        reads.append(["status", "--json"])
+    responses = {" ".join(args): [2, "", "usage: claudlobby-update ...\n"
+                                  f"claudlobby-update: error: unrecognized arguments: {args[1]}\n"]
+                 for args in reads[:-1]}
+    responses[" ".join(reads[-1])] = [0, whole]
+    result, answer, children = invoke_update(tmp_path, home, "update-status", update_frame(), updater=responses)
+    assert result.returncode == 0, answer
+    assert answer["update"]["health_errors"] == ["a.timer", "b.service"]
+    assert answer["update"]["failed"] is True
+    assert _launched(children, "status") == reads
+
+
+def test_published_status_reader_cannot_miss_health_errors():
+    # 8bcf4716 reads only status --json's inner update and passes it to summary.
+    # Its complete map yields the original failure names. Its shape check
+    # refuses a count or unknown health when a complete map cannot be shown.
+    from claudlobby.git_update import status_view
+    module = payload()
+    record = {**SUMMARY_BASE, "phase": "done"}
+    for errors in ({}, {"example.service": "refused"}, {"example.service": "e" * 2048}):
+        update = module.summary(status_view({**record, "health_errors": errors})["update"])
+        assert update["health_errors"] == sorted(errors)
+        assert update["failed"] is bool(errors) and module.unfinished(update) is bool(errors)
+        assert module.continue_refusal(update, REQUEST_ID) == (None if errors else "nothing_to_continue")
+    for changes in ({}, {"health_errors": []}, {"health_errors": {f"unit-{n}.service": "x" for n in range(200)}}):
+        with pytest.raises(module.Refusal, match="unavailable"):
+            module.summary(status_view({**record, **changes})["update"])
+
+
+def test_browser_status_at_and_above_the_full_record_child_limit(tmp_path, local_install_source):
+    from tests.test_git_update import _with_units
+    _remote, _wheels, revision = local_install_source
+    home, family = _prepared(tmp_path, local_install_source, setup="started")
+    module = payload()
+    python = Path(sys._base_executable).resolve()
+    found = {"install": family / "install", "data": family / "data"}
+    base = _record(home, revision, phase="restore", job_dispatch={"state": "entered", "attempt": 1})
+    record = _with_units(base, 500)
+    record["health_errors"] = {"unit-0001.service": "restore refused"}
+    record["consumers"]["unit-0000.service"]["restore"] = "done"
+    record["consumers"]["unit-0001.service"]["restore"] = "done"  # still has a restore error
+    record["runtime_wait"] = {"holders": []}
+    record["runtime_waits"] = [{"outcome": "refused"}]
+    record["stage_error"] = {"stage": "restore", "detail": "unit failed to restore"}
+    size = len(json.dumps({"update": record, "read_only": True}, sort_keys=True)) + 1
+    assert size < module.MAX_CHILD_OUTPUT
+    per_unit, remainder = divmod(module.MAX_CHILD_OUTPUT - size, len(record["consumers"]))
+    for index, row in enumerate(record["consumers"].values()):
+        row["intent"]["properties"] += "x" * (per_unit + (index < remainder))
+    for extra in (0, 1):
+        record["consumers"]["unit-0000.service"]["intent"]["properties"] += "x" * extra
+        _rewrite(home, record)
+        original = (found["data"] / "state/update.json").read_bytes()
+        runner = module.Runner(time.monotonic() + 20)
+        def inspect(*flags):
+            return module.launch(runner, constructed_env(), python, found, "status", *flags, "--json")
+        if extra:
+            with pytest.raises(module.Refusal):
+                inspect("--full")
+        else:
+            full = inspect("--full")
+            assert full.returncode == 0 and len(full.stdout) == module.MAX_CHILD_OUTPUT
+            assert json.loads(full.stdout)["update"] == record
+        brief = inspect("--browser-status")
+        assert brief.returncode == 0 and len(brief.stdout) < 1024
+        result, answer, children = invoke_update(tmp_path, home, "update-status", update_frame())
+        update = answer["update"]
+        assert result.returncode == 0 and _launched(children) == [["status", "--browser-status", "--json"]]
+        assert update == module.summary(record) and update["request_id"] == base["request_id"]
+        assert update["units"] == {"done": 1, "total": 500} and update["failed"]
+        assert (found["data"] / "state/update.json").read_bytes() == original
+
+
 @pytest.mark.parametrize("name", sorted(RECORDS))
 def test_update_status_reports_the_record_and_its_kind(tmp_path, local_install_source, name):
     _remote, _wheels, revision = local_install_source
@@ -1526,18 +1720,39 @@ def test_update_status_reports_the_record_and_its_kind(tmp_path, local_install_s
     assert {key: update[key] for key in expected} == expected
 
 
+def test_update_status_confirms_a_refused_projects_change(tmp_path, local_install_source):
+    """A projects change the updater refused before it changed anything stays an
+    `update` that failed and was never dispatched; the whole record says it was a
+    refused edit, so a client can update from the revision still installed."""
+    from tests.test_git_update import _PROJECTS_EDIT
+    _remote, _wheels, revision = local_install_source
+    home, _family = _prepared(tmp_path, local_install_source, setup="started")
+    record = _record(home, revision, phase="done", mission_edit=_PROJECTS_EDIT, mission_refused=True,
+                     config_committed=False, finalized=False, config_fingerprint=None, scope={}, quiet={},
+                     stage_error={"stage": "prepare", "detail": "configuration inputs changed"})
+    result, answer, children = invoke_update(tmp_path, home, "update-status", update_frame())
+    assert result.returncode == 0, answer
+    update = answer["update"]
+    assert set(update) == UPDATE_KEYS and update["request_id"] == record["request_id"]
+    assert {key: update[key] for key in ("kind", "phase", "target", "dispatched", "failed", "stage", "refused_edit")} == {
+        "kind": "update", "phase": "done", "target": revision, "dispatched": False, "failed": True,
+        "stage": "prepare", "refused_edit": True}
+    assert _launched(children, "status") == [["status", "--browser-status", "--json"], ["status", "--full", "--json"]]
+    assert "second-project" not in result.stdout.decode()
+
+
 # The whole of `update` in a status answer: #3079's fields, then where the update
 # is, each read from the record alone.
 UPDATE_KEYS = {"request_id", "kind", "phase", "target", "maintenance", "dispatched", "failed", "health_errors",
                "stage", "units", "runner", "pending_seconds", "entered_seconds", "outcome", "waiting",
-               "runtime_busy", "unhealthy_units"}
+               "runtime_busy", "unhealthy_units", "refused_edit"}
 NOW = 1_800_000_000
 SUMMARY_BASE = {"request_id": REQUEST_ID, "phase": "quiesce", "target": "a" * 40, "maintenance": False}
 UNITS = {"a.service": {"stop": "done"}, "b.service": {"stop": "done", "restore_error": "x"}, "c.service": {}}
 PROGRESS = {
     "prepared": ({}, {"stage": None, "units": None, "runner": "none", "pending_seconds": None,
                       "entered_seconds": None, "outcome": None, "waiting": False, "runtime_busy": False,
-                      "unhealthy_units": 0, "failed": False}),
+                      "unhealthy_units": 0, "failed": False, "refused_edit": False}),
     "pending": ({"job_dispatch": {"state": "pending", "attempt": 1}, "job_clock": {"pending_at": NOW - 130}},
                 {"runner": "pending", "pending_seconds": 130, "entered_seconds": None, "failed": False}),
     # A job that entered and has said nothing since is running, however long ago.
@@ -1556,7 +1771,7 @@ PROGRESS = {
     "stage": ({"phase": "restore", "stage_error": {"stage": "restore", "detail": "unit failed: secret text"}},
               {"stage": "restore", "failed": True}),
     "other_stage": ({"stage_error": {"stage": "something new", "detail": "x"}}, {"stage": "other", "failed": True}),
-    "finished": ({"phase": "done", "job_dispatch": {"state": "finished", "attempt": 1},
+    "finished": ({"phase": "done", "health_errors": {}, "job_dispatch": {"state": "finished", "attempt": 1},
                   "job_outcome": {"attempt": 1, "at": NOW, "result": "finished"}},
                  {"runner": "finished", "outcome": "finished", "failed": False}),
     "unfinished": ({"phase": "environment", "maintenance": True, "job_dispatch": {"state": "finished", "attempt": 1},
@@ -1587,6 +1802,12 @@ PROGRESS = {
                    {"stage": "other", "runner": "none", "outcome": None}),
     "unhealthy": ({"phase": "done", "health_errors": {"b.service": "x", "a.timer": "y"}},
                   {"unhealthy_units": 2, "failed": True}),
+    # A reviewed edit the updater refused before it changed anything: the projection
+    # leaves mission_refused out, and the whole record read again says it.
+    "refused_edit": ({"phase": "done", "health_errors": {}, "mission_refused": True,
+                      "stage_error": {"stage": "prepare", "detail": "inputs changed"}},
+                     {"refused_edit": True, "failed": True, "dispatched": False, "stage": "prepare"}),
+    "done_undispatched": ({"phase": "done", "health_errors": {}}, {"refused_edit": False, "failed": False}),
     # Keys in a shape this script does not know read as nothing, and refuse nothing.
     "malformed": ({"job_clock": {"pending_at": "soon", "entered_at": True}, "job_outcome": "finished",
                    "runtime_waits": {"outcome": "refused"}, "runtime_wait": "yes",
@@ -1613,6 +1834,88 @@ def test_update_status_reports_where_the_update_is_from_the_record_alone(name):
     assert update["runner"] in {"none", "pending", "entered", "finished"}
     assert update["outcome"] in {"finished", "unfinished", "refused", None}
     assert "secret text" not in json.dumps(update)
+
+
+@pytest.mark.parametrize("name", sorted(PROGRESS))
+def test_projected_and_full_records_report_the_same_progress(name, monkeypatch):
+    from claudlobby.git_update import browser_status
+    module = payload()
+    record = {**SUMMARY_BASE, **PROGRESS[name][0]}
+    monkeypatch.setattr(module.time, "time", lambda: NOW)
+    reads = []
+    def read(*args, **kwargs):
+        reads.append(args[-3:])
+        if args[-3:] == ("status", "--full", "--json"):
+            return subprocess.CompletedProcess(args, 0, json.dumps({"read_only": True, "update": record}).encode())
+        assert args[-3:] == ("status", "--browser-status", "--json")
+        return subprocess.CompletedProcess(args, 0, browser_status(record).encode())
+    monkeypatch.setattr(module, "launch", read)
+    runner = types.SimpleNamespace(remaining=lambda: 11)
+    assert module.read_record(runner, None, None, None, confirm=True) == module.summary(record, now=NOW)
+    # Only a refused edit's shape is read again, whole.
+    assert reads[1:] == ([("status", "--full", "--json")] if name == "refused_edit" else [])
+
+
+REFUSED = {**SUMMARY_BASE, "phase": "done", "health_errors": {}, "mission_refused": True,
+           "stage_error": {"stage": "prepare", "detail": "inputs changed"}}
+
+
+@pytest.mark.parametrize("code,whole,expected", [
+    (0, REFUSED, True),
+    # Another request by the time it is read again, or no record at all: not this one's.
+    (0, {**REFUSED, "request_id": "00000000-0000-4000-8000-000000000002"}, False),
+    (0, None, False),
+    # A whole read that fails or cannot be read leaves it unconfirmed, as before; the status still answers.
+    (6, REFUSED, False),
+    (0, {**REFUSED, "phase": "nowhere"}, False),
+    # A whole read that runs out of its time loses only this.
+    (None, REFUSED, False),
+])
+def test_a_refused_edit_is_confirmed_from_the_whole_record(code, whole, expected, monkeypatch):
+    from claudlobby.git_update import browser_status
+    module = payload()
+    def read(*args, **kwargs):
+        if args[-3:] == ("status", "--full", "--json"):
+            if code is None:
+                raise module.unavailable()
+            return subprocess.CompletedProcess(args, code, json.dumps({"read_only": True, "update": whole}).encode())
+        return subprocess.CompletedProcess(args, 0, browser_status(REFUSED).encode())
+    monkeypatch.setattr(module, "launch", read)
+    update = module.read_record(types.SimpleNamespace(remaining=lambda: 11), None, None, None, confirm=True)
+    assert update["refused_edit"] is expected
+    assert update["kind"] == "update" and update["failed"] and not update["dispatched"]
+    # Nothing is left to continue, and an update to another revision is admitted.
+    assert not module.unfinished(update) and module.continue_refusal(update, REQUEST_ID) == "nothing_to_continue"
+    assert module.update_refusal(update, "a" * 40, "a" * 40, "c" * 40, True) is None
+
+
+def test_a_refused_edit_is_not_read_again_when_time_is_short(monkeypatch):
+    from claudlobby.git_update import browser_status
+    module = payload()
+    reads = []
+    def read(*args, **kwargs):
+        reads.append(args[-3:])
+        return subprocess.CompletedProcess(args, 0, browser_status(REFUSED).encode())
+    monkeypatch.setattr(module, "launch", read)
+    update = module.read_record(types.SimpleNamespace(remaining=lambda: 8), None, None, None, confirm=True)
+    assert update["refused_edit"] is False and reads == [("status", "--browser-status", "--json")]
+    # Only update-status asks: update and continue read once.
+    reads.clear()
+    assert module.read_record(None, None, None, None)["refused_edit"] is False and len(reads) == 1
+
+
+@pytest.mark.parametrize("code,reply", [(6, b""), (0, b"{}"), (0, b'{"read_only":true,"update":null}'),
+    (0, b'{"read_only":true,"update":null,"units":{"done":0,"total":1}}')])
+def test_refused_or_malformed_browser_projection_never_retries(code, reply, monkeypatch):
+    module = payload()
+    calls = []
+    def read(*args, **kwargs):
+        calls.append(args[-3:])
+        return subprocess.CompletedProcess(args, code, reply)
+    monkeypatch.setattr(module, "launch", read)
+    with pytest.raises(module.Refusal, match="unavailable"):
+        module.read_record(None, None, None, None)
+    assert calls == [("status", "--browser-status", "--json")]
 
 
 def test_the_carrier_document_names_exactly_the_update_fields():
@@ -1680,13 +1983,14 @@ def test_update_status_reads_progress_while_the_updater_holds_its_lock(tmp_path,
 
 
 def test_update_status_after_a_system_python_update_reports_it_and_every_action_goes_on(tmp_path, local_install_source):
-    """Step 10: the system Python replaced after preparation. Linux admits it by trust, not bytes."""
+    """Step 10: the system Python replaced after preparation. Linux admits it by trust, not bytes,
+    so update-status reports the same interpreter and no root card is asked for again."""
     _remote, _wheels, revision = local_install_source
     home, family = _prepared(tmp_path, local_install_source, setup="started")
     _record_older_python(family)
     receipt = (family / "install/preparation.json").read_bytes()
     result, answer, _children = invoke_update(tmp_path, home, "update-status", update_frame())
-    assert result.returncode == 0 and answer["interpreter"] == "changed" and answer["state"] == "recorded", answer
+    assert result.returncode == 0 and answer["interpreter"] == "same" and answer["state"] == "recorded", answer
     later, _git = _commit(family / "install/src", "HEAD")
     result, answer, children = invoke_update(tmp_path, home, "update", update_frame(
         expected_installed_revision=revision, target_revision=later), {"apply": [0, _outcome(
@@ -1701,6 +2005,34 @@ def test_update_status_after_a_system_python_update_reports_it_and_every_action_
     # prepare's status still answers as before.
     status = invoke_fixture(tmp_path, home, local_install_source, "status")
     assert status.returncode == 0 and json.loads(status.stdout)["state"] == "recorded_in_use"
+
+
+UNTRUSTED_DRIVER_STUBS = ("m.independent_python=lambda: python\n"
+                          "# This test Python is not root-owned; the Linux trust check has its own test.\n"
+                          "m.trusted_python=lambda path: None\n")
+# The real admission, watched: the test Python is user-owned and outside /usr/bin.
+WATCHED_ADMISSION = '''admit=m.independent_python
+def watched():
+ try: return admit()
+ except m.Refusal as error:
+  log.with_name("admission-refusal").write_text(error.code); raise
+m.independent_python=watched
+'''
+
+
+def test_update_status_refuses_an_untrusted_linux_interpreter_before_reading(tmp_path, local_install_source):
+    """Trust, not bytes: a Linux interpreter that fails it is refused prerequisite_unusable before
+    anything is read, and update-status answers unavailable rather than any interpreter value."""
+    assert UPDATE_DRIVER.count(UNTRUSTED_DRIVER_STUBS) == 1
+    source = UPDATE_DRIVER.replace(UNTRUSTED_DRIVER_STUBS, "").replace(
+        "pwd.getpwuid=", WATCHED_ADMISSION + "pwd.getpwuid=", 1)
+    home, family = _prepared(tmp_path, local_install_source, setup="started")
+    before = snapshot(home)
+    result, answer, children = invoke_update(tmp_path, home, "update-status", update_frame(), source=source)
+    assert (tmp_path / "admission-refusal").read_text() == "prerequisite_unusable"
+    assert result.returncode == 6 and answer == {"schema_version": 1, "operation": "host-update-status-v1",
+                                                 "state": "unavailable", "code": "unavailable"}, answer
+    assert children == [] and snapshot(home) == before
 
 
 def _record_shape(home, revision):
@@ -1864,10 +2196,11 @@ def test_update_continue_refuses_by_name(tmp_path, local_install_source, case):
         assert (path.read_bytes() if path.exists() else None) == before
 
 
-CONTRACT = {"update-status": set(),
-            "update": {"not_prepared", "installed_changed", "already_current", "update_in_progress", "not_forward",
-                       "needs_reset"},
-            "update-continue": {"not_prepared", "no_such_request", "nothing_to_continue", "not_continuable"}}
+CONTRACT = {"update-status": {"existing_installation"},
+            "update": {"existing_installation", "not_prepared", "installed_changed", "already_current",
+                       "update_in_progress", "not_forward", "needs_reset"},
+            "update-continue": {"existing_installation", "not_prepared", "no_such_request", "nothing_to_continue",
+                                "not_continuable"}}
 
 
 def _every_refusal_code():
@@ -1882,13 +2215,12 @@ def test_every_code_an_update_action_can_answer_is_its_contract(action, monkeypa
     """Whatever the script raises, an update action answers only its own listed
     refusals, invalid_request (exit 2) or unavailable (exit 6)."""
     module = payload()
-    assert module.UPDATE_REFUSALS == CONTRACT
     monkeypatch.setattr(module, "signal", types.SimpleNamespace(
         signal=lambda *_a: None, setitimer=lambda *_a: None, SIGTERM=15, SIGINT=2, SIGALRM=14, ITIMER_REAL=0))
     monkeypatch.setattr(module, "request", lambda *_a: {"schema_version": 1, "expected_uid": os.getuid()})
     seen = set()
     codes = _every_refusal_code()
-    assert {"existing_installation", "identity_changed", "source_mismatch", "invalid_request"} <= codes
+    assert {"foreign_cli", "existing_installation", "identity_changed", "source_mismatch", "invalid_request"} <= codes
     for code in sorted(codes):
         for state, exit_code in (("refused", 4), ("unavailable", 6)):
             def execute(*_a, code=code, state=state, exit_code=exit_code):
@@ -1902,7 +2234,9 @@ def test_every_code_an_update_action_can_answer_is_its_contract(action, monkeypa
             assert set(answer) == {"schema_version", "operation", "state", "code"}
             if code == "invalid_request":
                 assert (returned, answer["state"], answer["code"]) == (2, "refused", "invalid_request")
-            elif state == "refused" and code in CONTRACT[action]:
+            elif state == "refused" and code == "foreign_cli":
+                assert (returned, answer["state"], answer["code"]) == (4, "refused", "existing_installation")
+            elif state == "refused" and code in CONTRACT[action] - {"existing_installation"}:
                 assert (returned, answer["state"], answer["code"]) == (4, "refused", code)
             else:
                 assert (returned, answer["state"], answer["code"]) == (6, "unavailable", "unavailable"), code

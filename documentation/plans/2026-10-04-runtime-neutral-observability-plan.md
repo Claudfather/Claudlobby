@@ -4,13 +4,15 @@ type: plan
 status: in progress; goal not met
 owner: chrisrogers37
 created: 2026-10-04
-updated: 2026-10-19
+updated: 2026-12-23
 issue: "#2145"
 spec: documentation/plans/2026-08-18-observable-plane-design-v2.md
 repos: [Claudfather/Claudlobby, Claudfather/clauDNA, Claudfather/Claudron]
 ---
 
 # Runtime-neutral observability and memory for mixed Claude/Codex teams
+
+> **Status, audited 2026-12-22: IN PROGRESS.** The goal is not met ([#2145](https://github.com/Claudfather/Claudlobby/issues/2145)). Done: P0, the clauDNA and Claudron parts of P1, Claudlobby's Half A, P3's code and P4. Not done: Half B, the OTel pipeline and Codex execution. §10.0b below is out of date: [#2360](https://github.com/Claudfather/Claudlobby/pull/2360) and [#2364](https://github.com/Claudfather/Claudlobby/pull/2364) are closed, and Half B's redo is draft [#3466](https://github.com/Claudfather/Claudlobby/pull/3466) and [#3468](https://github.com/Claudfather/Claudlobby/pull/3468). clauDNA 0.37.0 ended automatic Codex summaries, which replaces F10(a) for Codex.
 
 > **Status:** in progress; the goal is not met. Current delivery and remaining gates are in §10.0b and the single run log; dated checkpoints remain historical. **Forks F1–F18 locked (F3, F4, F5, F17 amended 2026-10-05); no open
 > amendments; no holds.** F1–F17 were ratified by the operator on 2026-10-04 (F4 as amended there); on 2026-10-05 the
@@ -659,7 +661,7 @@ Claudlobby (`cd292cb` unless noted):
   `<BOT_DIR>/.claude/session.md` (#2094) is the existing plugin-writes/fleet-reads shape `entrypoint.json`
   formalizes with a schema. Decision (b) unchanged.
 - **In-flight overlap:** `origin/fix/2140-event-type-follow-ups` (`ef86465a`, `c74ad034`) removes the
-  `session_event` path and adds a writer-scan gate (#2122/#2140); P2-b rebases on it (§6 P2).
+  `session_event` path and adds a writer-scan gate (#2122/#2140); whichever of it and P2-b lands second merges `main` in (§6 P2).
 - **The digest's reader defect is a standing bug, not context:** the `source_ref LIKE 'fleet-events:%'` filter
   landed in #1456, #1503 then moved the digest onto the plane without a read-back test, so 127 `session_digest`
   rows have been invisible to `fleet-digest` since. ~~It is filed independently of P3~~ It is to be filed
@@ -1084,7 +1086,7 @@ warning, the one-week canary — then **P2-a2** (S–M) — the plane leg, landi
   - It keeps touching `.last-tool-call`.
   - The registry entries stay, and `tool_call` stays in `PRUNABLE_SYSTEM_EVENTS` so existing rows can still be pruned.
   - ~~and remove the `session_event` path (no payload carries that key)~~ — already removed on
-    `origin/fix/2140-event-type-follow-ups` (`ef86465a`, `c74ad034`): P2-b rebases on it or cites #2140,
+    `origin/fix/2140-event-type-follow-ups` (`ef86465a`, `c74ad034`): P2-b merges `main` in after it lands, or cites #2140,
     re-anchors its `bot-vitals.sh`/`registries.py`/`test_event_type_registry.py` cites at PR-open, and its writer
     change passes the #2122/#2140 writer-scan gate.
   - Update `tests/test_event_type_registry.py:100-101`, `tests/test_plane_cutover_keepalive.py:94-110`, and `tests/test_plane_emit_class.py:170-185`. (`tests/test_system_event_retention.py:100` pins `{"tool_call","wip_uncommitted"}` and stays unchanged.)
@@ -2154,14 +2156,14 @@ One plan per PR beside this file, each with `epic:` pointing here. P4 and the co
 
 | Plan | §10 order | File | Repo | Size |
 |---|---|---|---|---|
-| 1 | 4 | `2026-10-04-runtime-neutral-observability-p1-claudron-boundary-spec.md` | Claudron | S |
+| 1 | 4 | `archive/2026-10-04-runtime-neutral-observability-p1-claudron-boundary-spec.md` | Claudron | S |
 | 2 | 5 (Half A), 9 (Half B) | `2026-10-04-runtime-neutral-observability-p1-claudlobby-runtime-and-join-key.md` | Claudlobby | M — Half A S–M (release N: Tasks 1–5 with the F18 mission text, Task 7b if C10 leaked — its own PR if C10 is still open at review — Task 9b, the row-10 flip, Task 11's Half A gate; no receipt touched), then Half B S–M (Task 6 — the null-normalized receipt projection, F17(c) — Tasks 7–9, Task 10's docs and CHANGELOG, Task 11's door observation and 48 h keepalive; after Half A merges, C11 is in the run log and, if C10 leaked, Task 7b is live on every bot; release N or later) |
-| 3 | 6 | `2026-10-04-runtime-neutral-observability-p1-claudna-runtime-at-open.md` | clauDNA | M (carries the D2 mission text, Task 5 Step 2b) |
+| 3 | 6 | `archive/2026-10-04-runtime-neutral-observability-p1-claudna-runtime-at-open.md` | clauDNA | M (carries the D2 mission text, Task 5 Step 2b) |
 | 4 | 2 (P2-b), 7 (P2-a1), 8 (P2-a2) | `2026-10-04-runtime-neutral-observability-p2-otel-pipeline.md` | Claudlobby | P2-b S (Tasks 1–2, first) + P2-a1 M (Tasks 3–8: telemetry composition, the intake's raw writer and receiver, the A-F4b warning, the switch rows and docs, the gate and one-week canary) + P2-a2 S–M (Task 9: the plane leg, the first reader's repoint, the harness scenario, its own gate) — P2-a M in total, from L (no Collector, A-F4) |
-| 5 | 7 | `2026-10-04-runtime-neutral-observability-p3-claudna-export-contract.md` | clauDNA | M (nearer S–M); Task 1's `segment` object is `{sealed_at, sealed_by, counts}` (A-F6 declined) |
+| 5 | 7 | `archive/2026-10-04-runtime-neutral-observability-p3-claudna-export-contract.md` | clauDNA | M (nearer S–M); Task 1's `segment` object is `{sealed_at, sealed_by, counts}` (A-F6 declined) |
 | 6 | 3 (Task 1 Steps 1–2), 7 (6b), 8 (6a) | `2026-10-04-runtime-neutral-observability-p3-claudlobby-summaries.md` | Claudlobby | ~~M → L (eight tasks; seam after the Claudron pin)~~ **M → L** for the reason plan 6 now gives — Task 4's wedge-proofing (ironclad cycle 2) — in three PRs: order 3 (Task 1 Steps 1–2; Step 2 the operator-run canary-root check and F14(a)'s seal), 6b (Task 1 Steps 3–11, Tasks 2, 4–7, 7c and 8; Task 7's runbook document ships in 6b and the operator runs it after 6b), then 6a S (Task 3, the pin bump) |
 
-**Measured P4 plan:** [Lobby hook conformance](2026-10-16-runtime-neutral-p4-lobby-hook-conformance.md) (S; C1 recorded 2026-10-16). Owner plans follow their own measured dependencies.
+**Measured P4 plan:** [Lobby hook conformance at the recorded source commit](https://github.com/Claudfather/Claudlobby/blob/94088c2bdf61c9daa72561e3d34ef6a28383068a/documentation/plans/2026-10-16-runtime-neutral-p4-lobby-hook-conformance.md) (S; C1 recorded 2026-10-16). Owner plans follow their own measured dependencies.
 
 Plan 2 splits at its marked seam: Half A carries the vocabulary, the derivation, the F18 mission text, Task 7b and
 Task 9b — which P3 clauDNA's Task 5, P2-a1 and P3 Claudlobby consume — and Half B the doors (F1(c)) with the
@@ -2172,11 +2174,11 @@ are ratified (2026-10-05) and ride two PRs — Half A carries F18's, plan 3 carr
 cites the rulings and waits on neither, and plan 1 writes the Codex names plainly. *(Ironclad cycle 1:)* the per-bot `CLAUDNA_STATE_DIR` one-liner (§10 order 3) needs no
 plan file — one composer line, one test, a CHANGELOG line — and plan 6's Task 1 is its spec: Step 1 is that PR,
 Step 2 its activation, which carries F14(a)'s seal of the old root's bot sessions (§16 A-F14; ironclad cycle 2), and
-6b's share of Task 1 verifies that the line landed. **Topology update (2026-10-16): §10.0b governs the already published 6a/telemetry/Half B stack; the design-era rebase instruction below remains historical and is not an instruction to rewrite those branches.** Plans 4 and 6 edit the same files (`test_event_type_registry.py`, `fleet-observability.md`, the switch
+6b's share of Task 1 verifies that the line landed. **Topology update (2026-10-16): §10.0b governs the already published 6a/telemetry/Half B stack; the design-era instruction below remains historical and is not an instruction to rewrite those branches.** Plans 4 and 6 edit the same files (`test_event_type_registry.py`, `fleet-observability.md`, the switch
 tables, `system.yaml`, `observable-plane.md`, both `CLAUDE.md`/`AGENTS.md` pairs) with no ordering between P2
-and P3: whichever merges second rebases, regenerates the three switch tables and `system.yaml.example`,
+and P3: whichever merges second merges `main` in (no rebase), regenerates the three switch tables and `system.yaml.example`,
 re-copies both `AGENTS.md`, and re-runs `tests/test_instruction_budget.py`, `tests/test_switches.py` and
-`tests/test_event_type_registry.py` before pushing; the fleet-event helper (§6 P1) lands with P1 Half A (plan 2
+`tests/test_event_type_registry.py` before pushing normally; the fleet-event helper (§6 P1) lands with P1 Half A (plan 2
 Task 9b) and both consume it. The strict-mapping helpers are written for 6b landing first (plan 6 Task 1 Steps
 4–6, their canonical copy); P2-a1 and 6b run in parallel (§10 order 7), and if P2-a1 lands first it carries plan 6
 Task 1 Steps 4–6 verbatim. In the planned order P2-a1 is the registry's second registrant (`telemetry`, one line). Plans 4–6 cite pre-dependency line numbers and carry plan 1's caveat ("line numbers are pre-edit; edit

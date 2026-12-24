@@ -1,15 +1,13 @@
 """#1577: one grammar for how an MCP server's args name its package.
 
-The grammar was forked three ways — `warm-cache`, the composer's npx->node
-binary swap, and `check-npx-cache.sh`'s embedded heredoc — and exactly one copy
-knew `uvx` existed. The consequence was not a style problem: the probe that
-GATES the warm could not see a uv package, so on a fleet whose npx packages
-were cached the daily reload passed, called `debounce_clear`, and the uvx
-servers stayed cold indefinitely. A correct warm behind a gate that never opens.
+`host cache warm`, the connector launcher (for a server's start and for
+`check-npx-cache.sh`) and the opt-in validate probe all read it, so none of them
+can disagree about which token is the package, or know only one of the runtimes.
 
-These tests pin the grammar, the uv probe's own derivation (uv does NOT lay its
-cache out like npx, so the states are derived rather than transliterated), and
-the boundary this PR must not cross: the binary swap stays npx-only.
+These tests pin the grammar, the one download command, the uv probe's own
+derivation (uv does NOT lay its cache out like npx, so the states are derived
+rather than transliterated), and the boundary the binary swap must not cross: it
+stays npx-only.
 """
 
 from __future__ import annotations
@@ -20,7 +18,7 @@ from dataclasses import replace
 from pathlib import Path
 import pytest
 
-from tests.conftest import constructed_env, load_lib_module
+from tests.conftest import constructed_env, launched, load_lib_module, write_bot_mcp
 from tests.package_fixtures import source_package
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -61,45 +59,48 @@ def _equip(
 
 class TestTheGrammarReadsBothRuntimes:
     def test_npx_yields_the_package_after_dash_y(self):
-        assert g.warm_prefix("npx", ["-y", "pkg@1.0", "--flag"]) == ("pkg@1.0", ["-y", "pkg@1.0"])
-
-    def test_server_flags_and_placeholders_are_not_carried_into_the_probe(self):
-        """A fragment's own args can hold unexpanded ${VAR}; the probe is the
-        package identity only, so they never reach a subprocess."""
-        assert g.warm_prefix(
-            "npx", ["-y", "mcp-remote@0.1.38", "https://x/${TOKEN}", "--port", "${P}"]
-        ) == ("mcp-remote@0.1.38", ["-y", "mcp-remote@0.1.38"])
+        assert g.package_spec("npx", ["-y", "pkg@1.0", "--flag"]) == "pkg@1.0"
 
     def test_uvx_bare_takes_the_first_token(self):
-        assert g.warm_prefix("uvx", ["workspace-mcp", "--tools", "gmail"]) == (
-            "workspace-mcp",
-            ["workspace-mcp"],
-        )
+        assert g.package_spec("uvx", ["workspace-mcp", "--tools", "gmail"]) == "workspace-mcp"
 
-    def test_uvx_from_keeps_the_spec_AND_the_entry_point(self):
-        """`uvx --from <spec> --help` prints uv's own help and fetches nothing,
-        so dropping the entry point is a warm that silently does nothing."""
-        assert g.warm_prefix("uvx", ["--from", "ga-mcp==2.8.1", "ga4-mcp-server"]) == (
-            "ga-mcp==2.8.1",
-            ["--from", "ga-mcp==2.8.1", "ga4-mcp-server"],
-        )
+    def test_uvx_from_takes_the_spec_not_the_command(self):
+        assert g.package_spec("uvx", ["--from", "ga-mcp==2.8.1", "ga4-mcp-server"]) == "ga-mcp==2.8.1"
 
-    def test_a_command_with_no_cache_is_not_warmable(self):
-        assert g.warm_prefix("/bin/sh", ["-c", "exec foo"]) is None
+    def test_a_command_with_no_cache_names_no_package(self):
+        assert g.package_spec("/bin/sh", ["-c", "exec foo"]) is None
         assert "/bin/sh" not in g.WARM_RUNTIMES
 
     def test_an_unreadable_uvx_shape_is_refused_not_guessed(self):
         """`--python 3.12` would yield `--python` or `3.12` under either
-        obvious rule; warming the wrong token still exits 0."""
-        assert g.warm_prefix("uvx", ["--python", "3.12", "foo"]) is None
-        assert g.warm_prefix("uvx", ["--from", "some-pkg==1.0"]) is None
+        obvious rule, and neither is the package."""
+        assert g.package_spec("uvx", ["--python", "3.12", "foo"]) is None
+        assert g.package_spec("uvx", ["--from", "some-pkg==1.0"]) is None
 
     def test_an_unreadable_npx_shape_is_refused_not_guessed(self):
-        assert g.warm_prefix("npx", []) is None
+        assert g.package_spec("npx", []) is None
+
+
+class TestTheDownloadCommandStartsNoServer:
+    """npx and uvx fetch a package before running a command beside it, so each
+    is given one that does nothing. The package's own command is in neither."""
+
+    def test_npx(self):
+        assert g.download_argv("npx", "@org/pkg@1.0.0") == [
+            "npx", "--yes", "--package", "@org/pkg@1.0.0", "-c", "true"]
+
+    def test_uvx(self):
+        assert g.download_argv("uvx", "ga-mcp==2.8.1") == [
+            "uvx", "--from", "ga-mcp==2.8.1", "python", "-c", ""]
+
+    def test_the_launchers_date_goes_before_the_package(self):
+        assert g.download_argv("npx", "pkg@1.0.0", ["--before=X"])[:3] == ["npx", "--before=X", "--yes"]
+        assert g.download_argv("uvx", "pkg==1", ["--exclude-newer", "X"])[:4] == [
+            "uvx", "--exclude-newer", "X", "--from"]
 
 
 class TestOneParseServesBothConsumers:
-    """The composer wants the args it must KEEP; warm-cache wants the package it
+    """The launcher wants the args it must KEEP; a download wants the package it
     DISCARDS. They are the same boundary, and the fork is what let them drift."""
 
     def test_split_returns_the_package_and_the_rest(self):
@@ -112,19 +113,44 @@ class TestOneParseServesBothConsumers:
         pkg, rest = g.split_npx_args(args)
         assert [a for a in args if a != "-y" and a != pkg] == rest
 
-    def test_warm_prefix_and_split_agree_on_which_token_is_the_package(self):
+    def test_package_spec_and_split_agree_on_which_token_is_the_package(self):
         args = ["-y", "mcp-remote@0.1.38", "https://example.invalid/mcp", "--port", "1"]
-        assert g.warm_prefix("npx", args)[0] == g.split_npx_args(args)[0]
+        assert g.package_spec("npx", args) == g.split_npx_args(args)[0]
 
 
-class TestTheProbeNameIsNotTheWarmName:
-    """A cache is keyed by NAME; a warm should fetch exactly what the server
+class TestTheUvxSplitNamesWhatACopyRuns:
+    """#3399, 1e: the launcher runs a dated uvx pin from its copy, so it needs
+    the package, the command uvx would run, and what goes to the server."""
+
+    def test_from_gives_the_spec_the_entry_and_the_rest(self):
+        assert g.split_uvx_args(["--from", "hass-mcp==0.6.0", "hass-mcp", "--x", "y"]) == (
+            "hass-mcp==0.6.0", "hass-mcp", ["--x", "y"])
+
+    def test_the_bare_shape_runs_the_command_named_after_the_package(self):
+        assert g.split_uvx_args(["workspace-mcp==2.0.0", "--tools", "gmail"]) == (
+            "workspace-mcp==2.0.0", "workspace-mcp", ["--tools", "gmail"])
+        assert g.split_uvx_args(["demo[extra]==1.0"]) == ("demo[extra]==1.0", "demo", [])
+
+    def test_a_uv_option_before_the_package_has_no_split(self):
+        """It changes what uvx installs, which a copy would not honour."""
+        assert g.split_uvx_args(["--python", "3.12", "--from", "x==1.0", "x"]) is None
+        assert g.split_uvx_args(["--from", "x==1.0"]) is None
+        assert g.split_uvx_args(["--from", "x==1.0", "--flag"]) is None
+        assert g.split_uvx_args([]) is None
+
+    def test_it_agrees_with_package_spec(self):
+        for args in (["--from", "ga-mcp==2.8.1", "ga4-mcp-server"], ["workspace-mcp", "--t"]):
+            assert g.split_uvx_args(args)[0] == g.package_spec("uvx", args)
+
+
+class TestTheLookupNameIsNotTheDownloadSpec:
+    """A cache is keyed by NAME; a download should fetch exactly what the server
     runs. Collapsing the two would either warm an unpinned package or probe for
     a version-suffixed key that no cache holds."""
 
     def test_npm_version_suffix_is_stripped_for_the_probe_only(self):
         assert g.bare_name("npx", "docker-mcp@1.0.0") == "docker-mcp"
-        assert g.warm_prefix("npx", ["-y", "docker-mcp@1.0.0"])[0] == "docker-mcp@1.0.0"
+        assert g.package_spec("npx", ["-y", "docker-mcp@1.0.0"]) == "docker-mcp@1.0.0"
 
     def test_a_scoped_name_keeps_its_leading_at(self):
         """`@org/name` must not lose its scope to the version-stripping rule."""
@@ -154,7 +180,7 @@ class TestTheShippedFragmentsAreAllReadable:
                 if rt not in g.WARM_RUNTIMES:
                     continue
                 seen[rt] += 1
-                assert g.warm_prefix(rt, server.get("args", [])) is not None, (
+                assert g.package_spec(rt, server.get("args", [])) is not None, (
                     f"{frag.name}:{name} — unreadable arg shape"
                 )
         # A negative that asserts nothing is not evidence.
@@ -162,78 +188,69 @@ class TestTheShippedFragmentsAreAllReadable:
 
 
 class TestTheBinarySwapStaysNpxOnly:
-    """The boundary. Consolidating the shared GRAMMAR is this PR's job; making
-    the npx->node swap uvx-aware is not, and would be wrong — the swap exists
-    because a global `node` can stand in for `npx`, and uvx has no equivalent
-    shape."""
+    """The boundary. The global binary stands in for `npx` only: a global
+    `node` script can replace `npx`'s own run of the same package, and uvx has
+    no equivalent shape. The composer passes the binary only for an npx server,
+    and the launcher swaps only an npx one (#3399, 1d)."""
 
-    def test_a_uvx_server_is_never_rewritten_to_node(self, fleet_dir: Path, monkeypatch):
-        import shutil as _shutil
-
+    @staticmethod
+    def _composed(fleet_dir: Path, name: str) -> dict:
         from claudlobby.composer import compose_mcp_json
         from tests.conftest import load_test_fleet, make_paths
 
-        # The swap's precondition is TWO facts, not one: a fragment that
-        # DECLARES a global binary, and that binary resolving on the host.
-        # Without the declaration `resolved_binary` is None and compose
-        # short-circuits before the `== "npx"` check — the comparison under
-        # test here — so the monkeypatch below is inert and this test passes
-        # whatever the gate says.
+        fleet = load_test_fleet(fleet_dir)
+        return compose_mcp_json(fleet.bots["lead"], make_paths(fleet_dir))["mcpServers"][name]
+
+    def test_a_uvx_server_is_never_given_the_binary(self, fleet_dir: Path):
+        # The swap's precondition is a fragment that DECLARES a global binary:
+        # without it there is nothing to pass, and this passes whatever the
+        # gate says.
         _equip(
             fleet_dir,
             {"uvxdemo": {"command": "uvx", "args": ["workspace-mcp", "--tools", "gmail"]}},
             contracts={"_global_binary": "node"},
         )
+        args = self._composed(fleet_dir, "uvxdemo")["args"]
+        assert "--binary" not in args, "the global binary reached a uvx server"
+        assert args[args.index("--") + 1:] == ["uvx", "workspace-mcp", "--tools", "gmail"]
 
-        monkeypatch.setattr(_shutil, "which", lambda _n: "/usr/bin/node")
-        fleet = load_test_fleet(fleet_dir)
-        out = compose_mcp_json(fleet.bots["lead"], make_paths(fleet_dir))
-        server = out["mcpServers"]["uvxdemo"]
-        assert server["command"] == "uvx", "the npx->node swap reached a uvx server"
-        assert server["args"] == ["workspace-mcp", "--tools", "gmail"]
+    def test_the_launcher_starts_a_uvx_server_as_composed_even_with_a_binary(self):
+        from tests.conftest import connector_launcher
 
-    def test_an_npx_server_under_the_same_fixture_is_rewritten(
-        self, fleet_dir: Path, monkeypatch
-    ):
-        """The control the boundary test cannot stand without.
+        launch = connector_launcher()
+        g = launch._load_grammar()
+        how = launch.resolve("uvx", ["workspace-mcp"], None, g, "node", which=lambda _n: "/usr/bin/node")
+        assert (how.argv, how.how) == (["uvx", "workspace-mcp"], "as-composed")
 
-        `command == "uvx"` is satisfied both by a swap that ran and held, and
-        by a swap that never ran at all — so alone it cannot tell an intact
-        boundary from a disarmed fixture. This drives the identical fixture
-        with the one command the swap IS keyed on and requires the rewrite,
-        so a fixture that stops arming the swap fails here instead of going
-        quietly green next door.
-        """
-        import shutil as _shutil
-
-        from claudlobby.composer import compose_mcp_json
-        from tests.conftest import load_test_fleet, make_paths
+    def test_an_npx_server_under_the_same_fixture_is_swapped(self, fleet_dir: Path):
+        """The control the boundary test cannot stand without: the identical
+        fixture with the one command the swap IS keyed on gets the binary, and
+        the launcher runs it, so a fixture that stops arming the swap fails here
+        instead of going quietly green next door."""
+        from tests.conftest import connector_launcher
 
         _equip(
             fleet_dir,
             {"npxdemo": {"command": "npx", "args": ["-y", "demo@1.0", "--flag"]}},
             contracts={"_global_binary": "node"},
         )
-
-        monkeypatch.setattr(_shutil, "which", lambda _n: "/usr/bin/node")
-        fleet = load_test_fleet(fleet_dir)
-        out = compose_mcp_json(fleet.bots["lead"], make_paths(fleet_dir))
-        server = out["mcpServers"]["npxdemo"]
-        assert server["command"] == "node", "the swap did not fire — the fixture is disarmed"
-        assert server["args"] == ["/usr/bin/node", "--flag"]
+        args = self._composed(fleet_dir, "npxdemo")["args"]
+        assert args[args.index("--binary") + 1] == "node", "the fixture is disarmed"
+        launch = connector_launcher()
+        entry = launch.parse(args)
+        how = launch.resolve(entry.command, entry.args, None, launch._load_grammar(),
+                             entry.binary, which=lambda _n: "/usr/bin/node")
+        assert (how.argv, how.how) == (["node", "/usr/bin/node", "--flag"], "global")
 
 
 class TestTheProbeSeesUvPackages:
-    """#1577's actual defect: the gate could not see a uv package, so on a fleet
-    whose npx packages were cached it passed and the warm never ran."""
+    """A uvx server that starts through uv's cache is looked up there: a probe
+    that saw only npx packages would pass, and the warm would never run."""
 
-    def _root(self, tmp_path: Path, servers: dict) -> Path:
-        """The probe resolves the grammar from its OWN dirname, never from
-        $CLAUDLOBBY_ROOT, so this root carries fragments and nothing else."""
+    def _root(self, tmp_path: Path, servers: dict[str, list[str]]) -> Path:
+        """A data root whose lead bot starts each server's command."""
         root = tmp_path / "clroot"
-        (root / "library" / "mcp").mkdir(parents=True)
-        for name, server in servers.items():
-            (root / "library" / "mcp" / f"{name}.json").write_text(json.dumps({name: server}))
+        write_bot_mcp(root, {name: launched(name, *command) for name, command in servers.items()})
         return root
 
     def _run(self, tmp_path: Path, root: Path, *, tools: tuple[str, ...] = ()):
@@ -256,9 +273,7 @@ class TestTheProbeSeesUvPackages:
             "exit 1\n"
         )
         stub.chmod(0o755)
-        env = constructed_env(CLAUDLOBBY_ROOT=root,
-                              CLAUDLOBBY_LIBRARY_DIR=root / "library",
-                              NPX_CACHE_DIR=npx_cache)
+        env = constructed_env(CLAUDLOBBY_ROOT=root, NPX_CACHE_DIR=npx_cache)
         env["PATH"] = f"{bindir}:{env.get('PATH', '')}"
         return subprocess.run(
             ["bash", str(CHECKER)], capture_output=True, text=True, env=env
@@ -277,15 +292,11 @@ class TestTheProbeSeesUvPackages:
     def test_a_cold_uv_package_fails_the_gate_while_every_npx_one_is_cached(
         self, tmp_path: Path
     ):
-        """THE regression. Pre-fix this exited 0 — all npx cached, uvx unseen —
-        so reload-fleet cleared the debounce and never warmed."""
-        root = self._root(
-            tmp_path,
-            {
-                "n": {"command": "npx", "args": ["-y", "demo-mcp@1.0.0"]},
-                "u": {"command": "uvx", "args": ["--from", "cold-pkg==1.0", "cold"]},
-            },
-        )
+        """An exit 0 here would have reload-fleet clear its debounce and never warm."""
+        root = self._root(tmp_path, {
+            "n": ["npx", "-y", "demo-mcp@^1.0.0"],
+            "u": ["uvx", "--from", "cold-pkg==1.0", "cold"],
+        })
         self._cache_npx(tmp_path / "npx", "demo-mcp")
         r = self._run(tmp_path, root)
         assert r.returncode == 1, r.stdout + r.stderr
@@ -293,9 +304,7 @@ class TestTheProbeSeesUvPackages:
         assert "demo-mcp" not in r.stdout.split("MISSING")[1]
 
     def test_a_cached_uv_package_passes(self, tmp_path: Path):
-        root = self._root(
-            tmp_path, {"u": {"command": "uvx", "args": ["warm-pkg", "--tools", "x"]}}
-        )
+        root = self._root(tmp_path, {"u": ["uvx", "warm-pkg", "--tools", "x"]})
         self._cache_uv(tmp_path / "uv", "warm-pkg")
         r = self._run(tmp_path, root)
         assert r.returncode == 0, r.stdout + r.stderr
@@ -303,9 +312,7 @@ class TestTheProbeSeesUvPackages:
     def test_the_wheel_dir_version_is_globbed_not_pinned(self, tmp_path: Path):
         """uv version-stamps these directories (wheels-v1 and wheels-v6 coexist
         on a real host); a pinned name silently stops matching after upgrade."""
-        root = self._root(
-            tmp_path, {"u": {"command": "uvx", "args": ["warm-pkg"]}}
-        )
+        root = self._root(tmp_path, {"u": ["uvx", "warm-pkg"]})
         (tmp_path / "uv" / "wheels-v99" / "pypi" / "warm-pkg").mkdir(parents=True)
         r = self._run(tmp_path, root)
         assert r.returncode == 0, r.stdout + r.stderr
@@ -316,33 +323,26 @@ class TestTheProbeSeesUvPackages:
         checked, because a tool installed from a path or VCS — or one whose
         cache entry was pruned — would otherwise read MISSING forever while
         `uvx` runs it happily. That is #852's shape by another route."""
-        root = self._root(
-            tmp_path, {"u": {"command": "uvx", "args": ["tooled-pkg"]}}
-        )
+        root = self._root(tmp_path, {"u": ["uvx", "tooled-pkg"]})
         r = self._run(tmp_path, root, tools=("tooled-pkg",))
         assert r.returncode == 0, r.stdout + r.stderr
         assert "uv tool install" in r.stdout
 
     def test_the_pypi_name_is_normalized_before_lookup(self, tmp_path: Path):
-        root = self._root(
-            tmp_path, {"u": {"command": "uvx", "args": ["--from", "Warm_Pkg==1.0", "w"]}}
-        )
+        root = self._root(tmp_path, {"u": ["uvx", "--from", "Warm_Pkg==1.0", "w"]})
         self._cache_uv(tmp_path / "uv", "warm-pkg")
         r = self._run(tmp_path, root)
         assert r.returncode == 0, r.stdout + r.stderr
 
     def test_a_host_with_no_uv_at_all_reports_missing_rather_than_crashing(
-        self, tmp_path: Path
+        self, tmp_path: Path, sysbin_excluding
     ):
         """No uv stub on PATH: the probe must still answer, and must not claim
         a uv package is fine."""
-        root = self._root(tmp_path, {"u": {"command": "uvx", "args": ["some-pkg"]}})
+        root = self._root(tmp_path, {"u": ["uvx", "some-pkg"]})
         npx_cache = tmp_path / "npx"; npx_cache.mkdir()
-        bindir = tmp_path / "emptybin"; bindir.mkdir()
-        env = constructed_env(CLAUDLOBBY_ROOT=root,
-                              CLAUDLOBBY_LIBRARY_DIR=root / "library",
-                              NPX_CACHE_DIR=npx_cache)
-        env["PATH"] = f"{bindir}:/usr/bin:/bin"
+        env = constructed_env(CLAUDLOBBY_ROOT=root, NPX_CACHE_DIR=npx_cache)
+        env["PATH"] = str(sysbin_excluding("uv", "uvx"))
         r = subprocess.run(["bash", str(CHECKER)], capture_output=True, text=True, env=env)
         assert r.returncode == 1, r.stdout + r.stderr
         assert "uvx:some-pkg" in r.stdout

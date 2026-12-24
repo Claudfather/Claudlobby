@@ -9,9 +9,13 @@ name: Changelog
 # so the merge guardrails want a reviewer verdict that names every workflow change.
 # Only the PR that adds this workflow, while the default branch has neither file,
 # runs its own copy; once the workflow is on the default branch, a missing checker
-# there fails the job. The description is read live through the API: a re-run
-# replays the original event, whose copy of it can be stale. A failed read fails
-# the job. The job name, "Changelog fragment", is the check name the merger reads.
+# there fails the job. The API gives the latest description and, for the same
+# head, the current base branch. A queued event can predate a retarget. A failed
+# read fails the job. The checker uses origin/<base ref> because the API's base.sha
+# can lag behind the branch. A stacked PR may carry the
+# fragments of sub-PRs merged into it with GitHub's merge commit, each named after
+# its own head branch. The job name, "Changelog fragment", is the check name the
+# merger reads.
 
 on:
   pull_request:
@@ -26,9 +30,11 @@ jobs:
     name: Changelog fragment
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    # The check takes seconds, so a newer one waits for it. Cancelled ones left a red
+    # mark on the pull request: 28 in half a day (2026-12-23).
     concurrency:
       group: changelog-${{ github.event.pull_request.number }}
-      cancel-in-progress: true
+      queue: max
     steps:
       - uses: actions/checkout@v4
         with:
@@ -49,5 +55,13 @@ jobs:
             echo "::error title=Changelog fragment::$DEFAULT_BRANCH runs this check but has no bin/changelog.py."
             exit 1
           fi
-          gh api "repos/$REPO/pulls/$PR" --jq '.body // ""' > "$RUNNER_TEMP/body.md"
-          python3 "$RUNNER_TEMP/changelog.py" check --body "$RUNNER_TEMP/body.md"
+          gh api "repos/$REPO/pulls/$PR" > "$RUNNER_TEMP/live.json"
+          jq -e --slurpfile event "$GITHUB_EVENT_PATH" '
+            . as $live | $event[0] |
+            .pull_request |= (
+              .body = $live.body |
+              if .head.sha == $live.head.sha and .head.ref == $live.head.ref
+              then .base = $live.base else . end
+            )
+          ' "$RUNNER_TEMP/live.json" > "$RUNNER_TEMP/check.json"
+          python3 "$RUNNER_TEMP/changelog.py" check --event "$RUNNER_TEMP/check.json"

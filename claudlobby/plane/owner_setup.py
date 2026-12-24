@@ -25,7 +25,7 @@ from .owner_connected import OwnerConnected
 from .owner_source import source_host_uid, fresh_owner_setup
 
 PLAN_SECONDS = 600
-#: The most a browser accepts as one setup answer (the pane's own bound, ui/browser-owner-transport.js).
+#: The most a browser accepts as one setup answer; the website's transport must hold the same bound.
 SETUP_ANSWER_BYTES=131072
 #: What a unit keeps in the plan a person is shown. A unit's environment and admission are the
 #: computer's own working data: most of a plan's bytes, and nothing a person reads. With them a real
@@ -53,11 +53,12 @@ def preparing_seconds():
 
     Only that case uses it: while the preview lease shows Preview alive the answer is "preparing"
     however long it takes, and once the lease shows it gone the answer is "failed" at once. Not a real
-    limit: three stage processes (authorize, render, prepare) each get git_update's stage timeout, plus
-    300 s for the Git and file steps between them, and a stage's deadline restarts whenever a unit
-    finishes. Past it, an unreadable lease reads as "failed"."""
+    limit: seven stage processes (authorize, retire-render, render, connectors, and after a download
+    or a changed switch retire-render and render again, then prepare) each get git_update's stage
+    timeout, plus 300 s for the Git and file steps between them, and a stage's deadline restarts
+    whenever a unit or a connector copy finishes. Past it, an unreadable lease reads as "failed"."""
     from ..git_update import _STAGE_TIMEOUT
-    return 3 * _STAGE_TIMEOUT + 300
+    return 7 * _STAGE_TIMEOUT + 300
 
 
 _SCHEMA = (
@@ -206,6 +207,81 @@ def managed_setup(root, grant=None, *, current=True):
                 or current and package.source_revision != grant.source_revision)):
         raise AccessDenied("setup_source_changed")
     return package
+
+
+def state_lease_path(root, name):
+    """A lease file in ``state/``, as state/provider-signin is: the owner storage directory admits only its own files."""
+    state = Path(root) / "state"
+    if state.resolve() != state.absolute():
+        raise AccessUnavailable("setup state directory is not a plain directory")
+    return state / name
+
+
+@contextmanager
+def private_lease(path, busy=AccessUnavailable):
+    """Held by one process for exactly as long as it runs a step (Preview, a team plan); ``busy()`` is
+    raised when another holds it.
+
+    An advisory flock on a private file that is never removed: the operating system releases it when
+    the holder closes it or dies, so a crash leaves no marker that reads as running. flock belongs to
+    the open file, so a second open in the same process sees it held too. A read's probe
+    (``lease_held``) holds it only for an instant, so a starting step tries for a moment before
+    calling it busy.
+    """
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, 0o600)
+    try:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_nlink != 1
+                or stat.S_IMODE(info.st_mode) != 0o600):
+            raise AccessUnavailable("a setup lease is not a private regular file")
+        for attempt in range(50):
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB); break
+            except BlockingIOError:
+                if attempt == 49: raise busy() from None
+                time.sleep(0.01)
+        yield
+    finally:
+        os.close(fd)  # Closing releases the lock.
+
+
+def lease_held(path):
+    """True while a process holds the lease at ``path``, False when none does, None when it cannot be read."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError:
+        return None  # Absent (nothing took it on this root yet) or unreadable: unknown, never "gone".
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_nlink != 1:
+            return None
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        except OSError:
+            return None
+        return False
+    finally:
+        os.close(fd)
+
+
+def launch_unfinished(installation):
+    """Whether a team preparation a Launch dispatched has not finished cleanly. Reads only.
+
+    True while its update record is not ``done``, or is ``done`` with health errors (a failed Launch), and
+    when the update record cannot be read; False with no record. The parts read's ``launch_unfinished`` and
+    the starter team read's null rule (``SetupEngine._starter_shown``) both decide with this one function.
+    """
+    from ..git_update import UpdateError, read_update, team_preparation
+    try:
+        record = read_update(installation)
+        return (record is not None and team_preparation(record) and record.get("job_dispatch") is not None
+                and (record["phase"] != "done" or bool(record.get("health_errors"))))
+    except FileNotFoundError:
+        return False
+    except (UpdateError, OSError, ValueError, KeyError, TypeError):
+        return True
 
 
 def setup_still_stands(access, conn, active, grant):
@@ -424,56 +500,19 @@ class OwnerSetup:
 
     @property
     def _lease_path(self):
-        # In state/, as state/provider-signin is: the owner storage directory admits only its own files.
-        state = Path(self.access.root) / "state"
-        if state.resolve() != state.absolute():
-            raise AccessUnavailable("setup state directory is not a plain directory")
-        return state / "setup-preview.lock"
+        return state_lease_path(self.access.root, "setup-preview.lock")
 
-    @contextmanager
     def preview_lease(self):
-        """Held, by whichever process runs Preview, for exactly as long as it runs.
-
-        An advisory flock on a private file that is never removed: the operating system releases it when
-        the holder closes it or dies, so a crash leaves no marker that reads as running. flock belongs to
-        the open file, so a second open in the same process sees it held too. A context read's probe
-        holds it only for an instant, so a starting Preview tries for a moment before calling it busy.
-        """
-        fd = os.open(self._lease_path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, 0o600)
-        try:
-            info = os.fstat(fd)
-            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_nlink != 1
-                    or stat.S_IMODE(info.st_mode) != 0o600):
-                raise AccessUnavailable("setup preview lease is not a private regular file")
-            for attempt in range(50):
-                try:
-                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB); break
-                except BlockingIOError:
-                    if attempt == 49: raise AccessUnavailable() from None
-                    time.sleep(0.01)
-            yield
-        finally:
-            os.close(fd)  # Closing releases the lock.
+        """Held, by whichever process runs Preview, for exactly as long as it runs (``private_lease``)."""
+        return private_lease(self._lease_path)
 
     def preview_running(self):
         """True while a process holds the preview lease, False when none does, None when it cannot be read."""
         try:
-            fd = os.open(self._lease_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
-        except (OSError, AccessUnavailable):
-            return None  # Absent (no Preview took it on this root yet) or unreadable: unknown, never "gone".
-        try:
-            info = os.fstat(fd)
-            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_nlink != 1:
-                return None
-            try:
-                fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
-            except BlockingIOError:
-                return True
-            except OSError:
-                return None
-            return False
-        finally:
-            os.close(fd)
+            path = self._lease_path
+        except AccessUnavailable:
+            return None
+        return lease_held(path)
 
     def _scope(self, grant):
         return {"directory":grant.install_directory,
@@ -655,7 +694,9 @@ class OwnerSetup:
 
 
 class SetupEngine:
-    def __init__(self, access):
+    # live: sampler.team_live over this process's live poll, for team_state; None where there is none.
+    def __init__(self, access, live=None):
+        self.live=live
         self.store=OwnerSetup(access)
         self.root=access.root
         from threading import Lock
@@ -683,12 +724,15 @@ class SetupEngine:
 
     def _plan(self,grant,request,expires_at,phase):
         from ..config_plan import read_rendered
+        from ..commands.host_owner_setup import computer_can_finish
         rendered=read_rendered(self.root,request["config_fingerprint"])
         return {"version":3 if grant.template == "local-project" else 2,**request,"expires_at":expires_at,
             "fleets":list(rendered.fleets),"changes":[asdict(change) for change in rendered.changes],
             "effects":shown_effects(rendered.effects),"dispatch":"prepared","phase":phase,
-            # A marked approval: Launch sends this Preview's goal to the lead once. The page finishes it.
-            **({"sends_goal":True,"finish":"page"} if grant.messages is not None else {})}
+            # A marked approval: Launch sends this Preview's goal to the lead once. The computer finishes it
+            # where its own starter can (the guide's start asks the same check), else the page.
+            **({"sends_goal":True,"finish":"computer" if computer_can_finish(self.root) else "page"}
+               if grant.messages is not None else {})}
 
     def _retained_plan(self,grant,request,kept):
         """The prepared first team a Preview kept, shaped as its response, for a page whose response was lost."""
@@ -746,56 +790,182 @@ class SetupEngine:
 
         Admitted by a connected session alone (the HTTP door checks it before and after). ``computer`` is
         ``started`` for a computer started with no team (phase 1's ``start_state``) or one whose committed
-        configuration lists a team; ``teams`` counts the committed configuration's teams. ``provider`` is
-        ``linked`` exactly when a Claude sign-in line is saved on this computer, by the check every sign-in
+        configuration lists a team; ``teams`` counts the committed configuration's teams, 0 where there is
+        none yet and None where it cannot be read; ``not_started`` beside that None means "can't tell".
+        ``provider`` is ``linked`` exactly when a Claude sign-in line is saved on this computer, by the check every sign-in
         attempt already makes (the line's value is never read out); no approval and no attempt's record
-        decides it, and an empty value or an unreadable file is not linked (``environment_linked``). ``teams`` is a
+        decides it. It is ``unknown`` when the file is there and cannot be read (``saved_signin``),
+        and ``signed_out``, with ``signed_out_since``, when Claude refused a bot that uses it (``computer_signed_out``). ``teams`` is a
         count, not a running state: it is also true mid-Launch, after a failed Launch and after a stop.
         ``provider.link`` is ``available`` on a started Linux computer (phase 1's ``start_state``) with no team
         approval or Launch retained, where Claude is linked with a link approval; ``not_here`` on every other
         computer (a nine-card one, an unstarted one, a Mac). It is the same for a computer whatever its approvals.
-        ``provider.signin`` is present only while the computer holds a link approval that has not lapsed unused
-        and Claude is not linked (``_link_signin_part``); a computer with no link approval never has it.
+        ``provider.can_replace`` is true while a link run asked to replace the saved sign-in passes the quick checks
+        (``replacement_ready``), and left out otherwise. ``provider.signin`` is present only while the computer holds a link approval that has not lapsed unused
+        and Claude is not linked, or that approval replaces the saved sign-in (``_link_signin_part``); a
+        computer with no link approval never has it.
         ``team.state`` is ``launch_unfinished`` while a team preparation that a Launch dispatched has not
         finished cleanly (its update record is not ``done``, or is ``done`` with health errors), or when the
-        update record cannot be read; otherwise ``none``. A Preview nothing launched is never dispatched, so it
-        reads ``none``. Later versions add keys and states inside a part; ``version`` stays 1 while nothing is removed.
+        update record cannot be read; ``approved`` when it is not that, the retained team approval is valid
+        now (``allowed``: not withdrawn, expired, not yet valid or bound to a changed setup), and the committed
+        configuration was read and does not list that approval's team (nothing it set up runs; a ``teams`` of
+        0 alone, which an absent configuration also gives, never says so); otherwise ``none``.
+        So a computer with no committed configuration yet reads ``none`` even with an approval. ``team.start``
+        is ``team_state``'s answer, with liveness from this process's live poll, or ``unknown`` when that
+        cannot be read. Later versions add keys and states inside a part; ``version`` stays 1 while nothing is removed.
         """
-        from ..active_config import read_current_config
+        from ..active_config import config_absent, read_current_config
         from ..config_plan import PlanError
-        from ..git_update import UpdateError, read_update, team_preparation
-        from .owner_source import start_state
-        from .provider_signin import SigninRefused, environment_linked, team_retained
+        from .owner_source import STARTED, start_state
+        from .provider_signin import _TEAM_TABLES, _names, replacement_ready, saved_signin, team_retained
+        from .team_start import team_state
+        from .sampler import discover_bot_dirs
+        from ..claude_signin import computer_signed_out
         self.store.session(reader)
-        installation=managed_setup(self.root).installation
-        try: teams=len(read_current_config(self.root,installation=installation)["fleets"])
-        except (PlanError,OSError,ValueError,KeyError,TypeError): teams=0
-        here=start_state(self.root,installation)=="started"
-        started=here or teams>0
+        package=managed_setup(self.root)
+        installation=package.installation
+        try: fleets=read_current_config(self.root,installation=installation)["fleets"]; teams=len(fleets)
+        except (PlanError,OSError,ValueError,KeyError,TypeError):  # says nothing of a team
+            fleets=None; teams=0 if config_absent(self.root) else None
+        here=start_state(self.root,installation) in STARTED
+        started=here or bool(teams)
         link="not_here"
         if here and _linux():
             try:
                 with self.store.access._connection() as conn:
                     if not team_retained(self.store.access,conn): link="available"
             except (AccessDenied,AccessUnavailable): pass  # a team setup that cannot be read is not this road
-        try: linked=environment_linked(self.root)
-        except (SigninRefused,OSError): linked=False  # no environment file, or one the sign-in check refuses
-        signin=None if linked else self._link_signin_part()  # linked wins
-        try:
-            record=read_update(installation)
-            unfinished=(record is not None and team_preparation(record) and record.get("job_dispatch") is not None
-                and (record["phase"]!="done" or bool(record.get("health_errors"))))
-        except FileNotFoundError: unfinished=False
-        except (UpdateError,OSError,ValueError,KeyError,TypeError): unfinished=True  # the guide's own view stays
-        return {"version":1,"computer":"started" if started else "not_started",
-            "provider":{"state":"linked" if linked else "not_linked","link":link,**({"signin":signin} if signin is not None else {})},"team":{"state":"launch_unfinished" if unfinished else "none"},
-            "teams":teams if started else 0,"bots":[],"helper":{"state":"later" if linked else "asleep"}}
+        provider=saved_signin(self.root)
+        linked=provider=="linked"
+        signin=self._link_signin_part(replacing=linked)  # linked wins, except over an approval to replace it
+        try: refused=computer_signed_out(self.root,[path for _,_,path in discover_bot_dirs(self.root)]) if linked else None
+        except OSError: refused=None  # a bot's folder that cannot be listed says nothing of the sign-in
+        can_replace=link=="available" and replacement_ready(self.root,installation)
+        unfinished=launch_unfinished(installation)  # an unreadable record counts: the guide's own view stays
+        approved=False
+        if not unfinished and fleets is not None:
+            try:
+                with self.store.access._connection() as conn:
+                    if _names(conn)&_TEAM_TABLES:
+                        retained=self.store._retained_state(conn)
+                        approved=(retained.grant is not None and retained.state=="allowed"
+                                  and retained.grant.fleet not in fleets)
+            except (AccessDenied,AccessUnavailable): pass  # a team setup that cannot be read says nothing
+        team="launch_unfinished" if unfinished else "approved" if approved else "none"
+        try: start=team_state(self.store.access,installation,live=self.live)
+        except (AccessDenied,AccessUnavailable,OSError,ValueError,KeyError,TypeError): start={"state":"unknown"}
+        return {"version":1,"revision":package.source_revision,"computer":"started" if started else "not_started",
+            "provider":{**({"state":provider} if refused is None else {"state":"signed_out","signed_out_since":refused["since"]}),"link":link,**({"can_replace":True} if can_replace else {}),**({"signin":signin} if signin is not None else {})},
+            "team":{"state":team,"start":start,"requests_waiting":self._requests_waiting(package),
+                    "projects_change":self._projects_change(package)},
+            "teams":teams,"bots":[],"helper":{"state":"later" if linked else "asleep"}}
 
-    def _link_signin_part(self):
+    def _projects_change(self,package):
+        """``team.projects_change``: where the team projects edit in the update record stands, as
+        ``{"state","request_id"}`` (``changing``, ``done``, ``failed`` or ``refused``), None when there is no
+        such edit, or the state ``unknown`` with no request id when the record cannot be read."""
+        from .projects_read import RecordUnread, change_record
+        try: found=change_record(package.installation,self.root)
+        except RecordUnread: return {"state":"unknown","request_id":None}
+        return None if found is None else {"state":found[1],"request_id":found[2]}
+
+    def _requests_waiting(self,package):
+        """``team.requests_waiting``: the team requests waiting for an answer, up to 99, or None (``waiting_count``)."""
+        from .team_answer import waiting_count
+        return waiting_count(self.store.access,package)
+
+    def requests(self,reader):
+        """The requests read: what the teams on this computer wait to be answered. Reads only.
+
+        Admitted by a connected session alone, like ``state``. At most 20 rows, newest first, each with its
+        permission id, team, kind, who asked, the task's title (the bot's own words), when, and whether this
+        computer can show it on a card. No scope, reason or review text: only a card carries those. ``unread``
+        names the teams it could not read in full.
+        """
+        from .team_answer import waiting
+        self.store.session(reader)
+        return waiting(self.store.access,managed_setup(self.root))
+
+    def projects(self,reader):
+        """The projects read: each team's projects, each bot's copy, and the repositories on this computer.
+
+        Reads only; admitted by a connected session alone, like ``requests``. The shape, the caps and the
+        time budget are in ``projects_read``.
+        """
+        from .projects_read import read_projects
+        self.store.session(reader)
+        return read_projects(self.root,managed_setup(self.root))
+
+    def _starter_shown(self, installation):
+        """Whether the workspace may show the starter team: nothing configured, launching or launched. Reads only.
+
+        False when the committed configuration lists a team, or exists and cannot be read (an absent one is
+        the fresh state, which shows it); when a team preparation a Launch dispatched has not finished cleanly
+        (``launch_unfinished``, which ``state`` also reads: not done, or done with health errors, which is also
+        a failed Launch), or the update record cannot be read; and when the team setup's tables hold a Launch
+        reservation or a prepared request (``context``'s ``launch_reserved`` and ``request``), or cannot be
+        read. ``approved`` alone, the normal guided state before Preview, still shows it.
+
+        Anything it cannot read hides the team on purpose (fails closed): a starter team drawn over a Launch
+        this cannot see would describe a team that may not be the one running.
+        """
+        from ..active_config import config_absent, read_current_config
+        from ..config_plan import PlanError
+        from .provider_signin import _TEAM_TABLES, _names
+        try:
+            if read_current_config(self.root,installation=installation)["fleets"]: return False
+        except (PlanError,OSError,ValueError,KeyError,TypeError):
+            if not config_absent(self.root): return False
+        if launch_unfinished(installation): return False
+        try:
+            with self.store.access._connection() as conn:
+                if _names(conn)&_TEAM_TABLES:
+                    if self.store._retained_state(conn).launch_id is not None: return False
+                    for row in conn.execute("SELECT payload FROM setup_previews"):
+                        if json.loads(row["payload"]).get("request") is not None: return False
+        except (AccessDenied,AccessUnavailable,ValueError,TypeError,KeyError,AttributeError): return False
+        return True
+
+    def team(self,reader):
+        """The starter team read: the team the website will start, before Claude and before Launch. Reads only.
+
+        Admitted by a connected session alone, like ``state``. ``team`` is null whenever anything is configured,
+        launching or launched (``_starter_shown``); otherwise it describes the first team (plane/starter_team.py) over
+        the new project a start would name now (``team_start.free_project_name``), composed in memory:
+        nothing is written. ``revision`` names the installed source and the composed configuration, so a view can tell
+        whether instructions it already holds are still current.
+        """
+        from .starter_team import starter_team
+        from .team_start import free_project_name
+        self.store.session(reader)
+        package=managed_setup(self.root)
+        if not self._starter_shown(package.installation): return {"version":1,"team":None}
+        return {"version":1,"team":starter_team(self.root,package,free_project_name())}
+
+    def instructions(self,reader,bot):
+        """One starter bot's full instructions (its composed CLAUDE.md), as this computer would compose them today.
+
+        Admitted by a connected session alone, like ``team``, and refused wherever ``team`` is null or the bot is
+        not a starter member. Composes in memory, one at a time, and writes nothing. An answer whose serialized
+        body would pass ``starter_team.INSTRUCTIONS_MAX`` says ``too_long`` instead of carrying the text.
+        """
+        from .starter_team import StarterRefused, starter_instructions
+        from .team_start import free_project_name
+        self.store.session(reader)
+        package=managed_setup(self.root)
+        if not self._starter_shown(package.installation): raise AccessDenied("starter_team_absent")
+        try: return starter_instructions(self.root,package,bot,free_project_name())
+        except StarterRefused as refused: raise AccessDenied(refused.code) from None
+
+    def _link_signin_part(self,*,replacing=False):
         """The parts read's ``provider.signin``: the link approval's sign-in, which a view resumes from alone.
 
         None with no link approval, one that lapsed unused (no attempt has its generation and its
-        ``unused_until`` has passed), or one that cannot be read. Otherwise ``generation`` and ``phase``:
+        ``unused_until`` has passed), one whose whole allowance (``expires_at``) has passed with no attempt
+        running, one made under another connection than this computer's active one, or one that cannot be read:
+        the view then offers Link Claude again. One for a run's own sign-in is None too: the run is its only
+        view. ``replacing`` leaves out every
+        approval but one that replaces the saved sign-in. Otherwise ``generation`` and ``phase``:
         ``approved`` before its first attempt, ``waiting`` while its current attempt runs (a starting or
         waiting row with the sign-in lease held), else ``ended``. Then that attempt's ``attempt_id``,
         ``state`` and ``reason`` (null before one; a starting or waiting row whose lease is free reads
@@ -807,7 +977,8 @@ class SetupEngine:
         try:
             with self.store.access._connection() as conn:
                 approval=LinkStore._read(conn)
-                if approval is None: return None
+                if approval is None or approval.over_run or replacing and not approval.replaces: return None
+                if approval.binding_snapshot!=self.store.connected.standing(conn)[1]: return None  # another connection's
                 rows=0
                 current=None
                 if "setup_provider" in _names(conn):
@@ -815,8 +986,12 @@ class SetupEngine:
                     current,_=ProviderSignin._current(conn)
             part={"generation":approval.generation,"phase":"approved","attempt_id":None,"state":None,"reason":None,
                   "code_sent":False,"retryable":False,"unconfirmed":False}
+            now=self.store.access._now()
             if not rows:
-                return None if self.store.access._now()>=approval.unused_until else part
+                return None if now>=approval.unused_until else part
+            # Past the whole allowance nothing more can begin under it: an ended attempt's line gives way to Link
+            # Claude, on purpose, since its Try again or Check again could only be refused.
+            if now>=approval.expires_at and not signin_running(self.root): return None
             part["phase"]="ended"
             if current is None or current["generation"]!=approval.generation: return part
             held=signin_running(self.root)
@@ -907,7 +1082,16 @@ class SetupEngine:
                 from ..commands.setup import _account_directory
                 _account_directory(grant.account_directory)
 
+    def _guided_here(self,reader):
+        """Today's guide never prepares a team on a computer the newer setup started: after the session
+        check, ``use_team_run`` there (``started`` or ``team_added``), before any lock or effect."""
+        from .owner_source import STARTED, start_state
+        self.store.session(reader)
+        if start_state(self.root,managed_setup(self.root).installation) in STARTED:
+            raise AccessDenied("use_team_run")
+
     def preview(self,reader,generation,goal):
+        self._guided_here(reader)
         if not self._effects_lock.acquire(blocking=False): raise AccessUnavailable()
         try:
             with self.store.preview_lease():
@@ -937,6 +1121,7 @@ class SetupEngine:
         return {**plan,"goal":goal} if grant.messages is not None else plan
 
     def launch(self,reader,generation,request_id,config_fingerprint,source_revision):
+        self._guided_here(reader)
         if not self._effects_lock.acquire(blocking=False): raise AccessUnavailable()
         try:
             from ..git_update import apply_or_continue

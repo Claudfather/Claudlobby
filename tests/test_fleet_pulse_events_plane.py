@@ -13,7 +13,9 @@ from __future__ import annotations
 
 import re
 
+import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -22,7 +24,7 @@ import time
 import pytest
 
 from tests.plane_fixtures import F, REPO, _live_dispatch, _scene, ro
-from tests.test_plane_events_door import _serving
+from tests.test_plane_events_door import _door, _serving
 
 LIB = REPO / "claudlobby/_runtime_scripts"
 needs_tmux = pytest.mark.skipif(shutil.which("tmux") is None, reason="fleet-pulse needs tmux")
@@ -109,6 +111,65 @@ def test_the_escalation_and_the_summary_read_the_plane_with_no_flag(tmp_path, *,
     summary = _summary(root)
     assert "session_missing" in summary and "unknown" not in summary
     assert not list(paths.runtime_bots.glob("*/data/events/*")), "no file is written or read"
+
+
+@needs_tmux
+def test_a_bot_that_an_update_could_not_put_back_raises_nothing_here(tmp_path, *, scratch_plane_env):
+    """#2737: the real command reads the record. w1 is left out, a row of the minutes before the update included, and
+    w2, whose service is back, is judged as ever: alone, it is no reason to say "check fleet health immediately"."""
+    from claudlobby.plane.emit_api import emit_batch
+    from claudlobby.plane.fleet_events import fleet_event_request
+    root, paths = _two_dead_bots(tmp_path)
+    emit_batch(root, [fleet_event_request("session_missing", fleet=F, subject_kind="actor", subject=f"bot:{F}/w1",
+                                          source="pulse", data={})], require_commit=True)
+    home = (root.parent / (".harness-installation-" + root.name)).resolve()  # harness/compose.py
+    capture, sha = tmp_path / "tg.log", "a" * 64
+    row = {"restore": "pending", "restore_error": "down"}
+    (root / "state/update.json").write_text(json.dumps({
+        "schema": 1, "phase": "done", "maintenance": False, "git_complete": True, "quiet": {}, "scope": {},
+        "installation": str(home), "data_root": str(root.resolve()),
+        "before": "b" * 40, "target": "c" * 40, "config_fingerprint": sha,
+        "request_id": "00000000-0000-4000-8000-000000000001", "health_errors": {"w1.service": "down"},
+        "dependencies": {"path": "requirements-runtime.lock", "before": sha, "target": sha, "prepared": True},
+        "consumers": {f"{bot}.service": {**row, "service_back": bot == "w2", "intent": {
+            "bot_binding": [str((paths.runtime_bots / bot).resolve()), bot, "/tmp"]}} for bot in ("w1", "w2")}}))
+    r = _pulse(root, _pulse_lib(tmp_path, capture), scratch_plane_env=scratch_plane_env)
+    assert r.returncode == 0, r.stderr[-2000:]
+    assert "w1: the update could not put its service back" in r.stderr and "no bot is left out" not in r.stderr
+    assert _await(root, "SELECT COUNT(*) FROM events WHERE event = 'session_missing'", 2) == 2
+    assert _await(root, f"SELECT COUNT(*) FROM events WHERE subject_alias = 'bot:{F}/w1'", 1) == 1
+    assert not capture.exists() or PAGE not in capture.read_text()
+    lines = {line.split()[0]: line for line in _summary(root).splitlines() if line.strip()}
+    assert "the update could not put its service back" in lines["w1"] and "session_missing" in lines["w2"]
+
+
+@needs_tmux
+@pytest.mark.parametrize("timed_out", [("w1",), ("w1", "w2")], ids=["single", "burst"])
+def test_startup_timeouts_page_only_as_a_burst(tmp_path, scratch_plane_env, timed_out):
+    """#533: both bots have missing sessions. Only a burst adds startup timeouts to the page."""
+    root, paths = _two_dead_bots(tmp_path)
+    capture = tmp_path / "tg.log"
+    with _serving(root, scratch_plane_env) as sock:
+        for bot in timed_out:
+            args = shlex.join(["rc_timeout", "startup", "{}", str(paths.runtime_bots / bot), bot])
+            seed = _door(root, args, scratch_plane_env=scratch_plane_env, serve=False,
+                         PLANE_SOCKET=str(sock))
+            assert seed.returncode == 0, seed.stderr
+        count = len(timed_out)
+        assert _await(root, "SELECT COUNT(*) FROM events WHERE event = 'rc_timeout'", count) == count
+
+        result = _pulse(root, _pulse_lib(tmp_path, capture), scratch_plane_env=scratch_plane_env,
+                        serve=False, socket=sock,
+                        FLEET_PULSE_ESCALATION_THRESHOLD="")  # use the runtime default
+    assert result.returncode == 0, result.stderr
+    # The native unit reader can send an unrelated diagnostic on this scratch fleet.
+    page, = (line for line in capture.read_text().splitlines()
+             if "session_missing" in line or "rc_timeout" in line)
+    assert page.startswith("FLEET ALERT: session_missing on 2 bots"), page
+    if count == 2:
+        assert "rc_timeout on 2 bots (w1 w2)" in page
+    else:
+        assert "rc_timeout" not in page
 
 
 @needs_tmux

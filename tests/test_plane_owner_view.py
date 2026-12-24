@@ -1,7 +1,8 @@
-"""The protected read boundary, with out-of-band synthetic caller identity.
+"""The gate every connected read passes through, with a synthetic caller identity.
 
 These tests do not implement or claim a Tailscale verifier. All state and data
-belong to disposable roots, and the existing runtime entry point is unchanged.
+belong to disposable roots. The gate is asked directly, so a test can add a route
+or a slow answer that the website's fixed list of reads does not carry.
 """
 
 import asyncio
@@ -22,23 +23,23 @@ import pytest
 pytest.importorskip("fastapi")
 from fastapi.responses import Response, StreamingResponse
 from fastapi.testclient import TestClient
-from starlette.websockets import WebSocketDisconnect
 
 from claudlobby.plane.ids import ensure_host_uid
 from claudlobby.plane.db import db_file
 from claudlobby.plane.owner_access import (
-    AccessDenied, AccessUnavailable, OwnerAccess, PrincipalRef, SESSION_SECONDS,
+    AccessDenied, AccessUnavailable, OwnerAccess, PrincipalRef, SESSION_SECONDS, VerifiedReader,
 )
+from claudlobby.plane.owner_browser import create_owner_browser_app
 from claudlobby.plane.owner_source import bind_source
-from claudlobby.plane.owner_view import VerifiedReader, create_owner_app
+from claudlobby.plane.owner_workspace_http import WorkspaceBootstrapConfig
 from claudlobby.plane.view import begin_shutdown, create_app
+from tests.connected_session import HOST, ISSUER, ORIGIN, OWNER, connect, pair, renew, session_headers
 from tests.package_fixtures import source_package
 from tests.conftest import constructed_env
 from tests.test_plane_two_fleets import _Sampler, _seed
 
 
-OWNER = PrincipalRef("test-verifier", "human-001")
-OTHER = PrincipalRef("test-verifier", "human-002")
+OTHER = PrincipalRef(OWNER.namespace, "1002")
 
 
 def _add_route(app, path, endpoint, **kwargs):
@@ -53,28 +54,34 @@ def protected(tmp_path):
     bind_source(tmp_path)
     clock = [1_800_000_000.0]
     store = OwnerAccess.initialize(tmp_path, clock=lambda: clock[0])
-    challenge = store.begin_pairing(OWNER)
-    grant = store.confirm_pairing(challenge.token, expected_principal=OWNER)
-    session = store.open_session(OWNER)
-    identity = [VerifiedReader(OWNER, session.token)]
+    grant = pair(store)
+    session = connect(store, grant)
+    person = [OWNER]
 
     async def verify(_scope):
-        if identity[0] is None:
-            raise AccessDenied("unverified_caller")
-        return identity[0]
+        if isinstance(person[0], Exception):
+            raise person[0]
+        return person[0]
 
-    app = create_owner_app(tmp_path, verify_reader=verify,
-                           sampler=_Sampler([]), package=source_package())
-    app.access._clock = lambda: clock[0]
-    return app, TestClient(app), store, grant, identity, clock
+    service = create_owner_browser_app(tmp_path, verify_principal=verify, expected_origin=HOST,
+        sampler=_Sampler([]), package=source_package(),
+        workspace_bootstrap=WorkspaceBootstrapConfig(ISSUER, ORIGIN))
+    service.access._clock = lambda: clock[0]
+    gate = service.connected_reads.read_app
+    client = TestClient(gate, headers={"Authorization": "Bearer " + session.token})
+    return gate, client, store, grant, person, clock
 
 
-def test_every_registered_route_static_error_and_future_route_is_guarded(protected):
-    app, client, _, _, identity, _ = protected
+def _reader(client):
+    return VerifiedReader(OWNER, client.headers["Authorization"].removeprefix("Bearer "))
+
+
+def test_every_registered_unknown_and_future_route_is_guarded(protected):
+    app, client, _, _, person, _ = protected
     _add_route(app, "/future-private", lambda: {"secret": "must not escape"})
-    identity[0] = None
+    person[0] = AccessDenied("unverified_caller")
     paths = {route.path for route in app.app.routes}
-    paths.update({"/style.css", "/panel-state.js", "/favicon.ico", "/missing", "/api/receipt/test"})
+    paths.update({"/", "/index.html", "/favicon.ico", "/missing", "/api/receipt/test"})
     for path in sorted(paths):
         for method in ("GET", "HEAD"):
             result = client.request(method, path)
@@ -85,9 +92,9 @@ def test_every_registered_route_static_error_and_future_route_is_guarded(protect
                 assert "secret" not in result.text
 
 
-@pytest.mark.parametrize("path", ["/", "/index.html", "/app.js", "/style.css",
-    "/api/summary", "/api/channel", "/api/tasks", "/api/identities", "/api/fleets",
-    "/api/grid", "/api/presence", "/api/overview", "/api/inventory",
+@pytest.mark.parametrize("path", [
+    "/api/summary", "/api/channel", "/api/tasks", "/api/waiting", "/api/identities", "/api/fleets",
+    "/api/finished?since=2026-12-12T00:00:00Z", "/api/grid", "/api/presence", "/api/overview", "/api/inventory",
     "/api/equipment?alias=bot:engineering/one", "/api/org", "/api/utilization",
     "/api/search?q=work", "/api/trust", "/healthz", "/api/stream?once=1&cursor=0"])
 def test_owner_can_read_canonical_routes_with_no_store(protected, path):
@@ -112,9 +119,9 @@ def test_whole_deployment_fleet_navigation_does_not_select_another_root(protecte
 
 
 def test_claimed_headers_cookies_query_and_valid_token_do_not_verify_identity(protected):
-    _, client, _, _, identity, _ = protected
-    token = identity[0].token
-    identity[0] = None
+    _, client, _, _, person, _ = protected
+    token = _reader(client).token
+    person[0] = AccessDenied("unverified_caller")
     response = client.get("/api/tasks", params={"token": token, "principal": OWNER.subject},
         headers={"Authorization": "Bearer " + token, "Cookie": "session=" + token,
                  "Tailscale-User-Login": OWNER.subject, "X-Forwarded-For": "127.0.0.1",
@@ -124,34 +131,33 @@ def test_claimed_headers_cookies_query_and_valid_token_do_not_verify_identity(pr
 
 
 def test_token_requires_the_verified_paired_principal(protected):
-    _, client, _, _, identity, _ = protected
-    identity[0] = VerifiedReader(OTHER, identity[0].token)
+    _, client, _, _, person, _ = protected
+    person[0] = OTHER
     assert client.get("/api/channel").status_code == 403
 
 
 def test_token_from_other_deployment_is_rejected(protected, tmp_path):
-    _, client, _, _, identity, _ = protected
+    _, client, *_ = protected
     other = tmp_path / "other-deployment"
     ensure_host_uid(other / "state")
     store = OwnerAccess.initialize(other)
-    challenge = store.begin_pairing(OWNER)
-    store.confirm_pairing(challenge.token, expected_principal=OWNER)
-    identity[0] = VerifiedReader(OWNER, store.open_session(OWNER).token)
+    client.headers["Authorization"] = "Bearer " + connect(store, pair(store)).token
     assert client.get("/api/tasks").status_code == 403
 
 
 @pytest.mark.parametrize("change", ["revoke", "expire", "rotate", "end", "unavailable", "host-change"])
 def test_authority_is_rechecked_on_the_next_request(protected, change):
-    _, client, store, grant, identity, clock = protected
+    _, client, store, grant, _, clock = protected
     assert client.get("/api/tasks").status_code == 200
     if change == "revoke":
         store.revoke_owner(expected_revision=grant.revision)
     elif change == "expire":
         clock[0] += SESSION_SECONDS
     elif change == "rotate":
-        store.renew_session(identity[0].token, OWNER)
+        renew(store, _reader(client), grant)
     elif change == "end":
-        store.end_session(identity[0].token, OWNER)
+        store.connected().end(_reader(client).token, OWNER, host_uid=grant.host_uid,
+                              operational_origin=ORIGIN)
     elif change == "unavailable":
         store.path.unlink()
     else:
@@ -161,37 +167,19 @@ def test_authority_is_rechecked_on_the_next_request(protected, change):
     assert "work for engineering" not in result.text
 
 
-def test_read_authority_never_grants_writes_or_websockets(protected):
+def test_read_authority_never_grants_writes(protected):
     app, client, *_ = protected
     calls = []
     _add_route(app, "/future-write", lambda: calls.append(True), methods=["POST"])
     for method in ("POST", "PUT", "PATCH", "DELETE", "OPTIONS"):
         assert client.request(method, "/future-write").status_code == 405
     assert calls == []
-    with pytest.raises(WebSocketDisconnect) as caught:
-        with client.websocket_connect("/api/stream"):
-            pytest.fail("websocket admitted")
-    assert caught.value.code == 1008
 
 
-def test_unprepared_authority_is_never_created_by_read(tmp_path):
-    async def verify(_scope):
-        return VerifiedReader(OWNER, "a" * 43)
-
-    app = create_owner_app(tmp_path, verify_reader=verify,
-                           sampler=_Sampler([]), package=source_package())
-    assert TestClient(app).get("/api/summary").status_code == 503
-    assert not (tmp_path / "state").exists()
-    with pytest.raises(ValueError):
-        create_owner_app(tmp_path, verify_reader=None, package=source_package())
-
-
-def test_verifier_unavailability_is_generic_and_cannot_leak_its_error(tmp_path):
-    async def verify(_scope):
-        raise AccessUnavailable("private host details")
-
-    result = TestClient(create_owner_app(tmp_path, verify_reader=verify,
-                        sampler=_Sampler([]), package=source_package())).get("/")
+def test_verifier_unavailability_is_generic_and_cannot_leak_its_error(protected):
+    _, client, _, _, person, _ = protected
+    person[0] = AccessUnavailable("private host details")
+    result = client.get("/")
     assert result.status_code == 503
     assert "private host details" not in result.text
 
@@ -230,7 +218,8 @@ def test_channel_lineage_does_not_bypass_late_response_admission(protected, tmp_
     assert "Recent answer" not in response.text and "Recorded task" not in response.text
 
 
-async def _drive(app, path, on_body, *, spec="2.4", query=b""):
+async def _drive(protected, path, on_body, *, spec="2.4", query=b""):
+    app, client, *_ = protected
     messages = []
 
     async def receive():
@@ -244,7 +233,8 @@ async def _drive(app, path, on_body, *, spec="2.4", query=b""):
     scope = {"type": "http", "asgi": {"version": "3.0", "spec_version": spec},
              "method": "GET", "scheme": "http", "path": path,
              "raw_path": path.encode(), "query_string": query, "root_path": "",
-             "headers": [], "client": ("127.0.0.1", 12345),
+             "headers": [(b"authorization", client.headers["Authorization"].encode())],
+             "client": ("127.0.0.1", 12345),
              "server": ("127.0.0.1", 12346), "http_version": "1.1",
              "extensions": {"http.response.pathsend": {}, "http.response.zerocopysend": {}}}
     await asyncio.wait_for(app(scope, receive, send), timeout=5)
@@ -267,7 +257,7 @@ def test_held_real_sse_ends_before_next_private_delivery(protected, spec, change
             else:
                 store.path.unlink()
 
-    messages = asyncio.run(_drive(app, "/api/stream", on_body, spec=spec, query=b"cursor=0"))
+    messages = asyncio.run(_drive(protected, "/api/stream", on_body, spec=spec, query=b"cursor=0"))
     assert len(seen) == 1
     assert messages[-1] == {"type": "http.response.body", "body": b"", "more_body": False}
     assert messages[0]["status"] == 200  # headers already sent; termination, not a new status
@@ -281,17 +271,17 @@ def test_revocation_after_stream_headers_blocks_first_private_frame(protected):
         if b"retry:" in body:
             store.revoke_owner(expected_revision=grant.revision)
 
-    messages = asyncio.run(_drive(app, "/api/stream", on_body, query=b"cursor=0"))
+    messages = asyncio.run(_drive(protected, "/api/stream", on_body, query=b"cursor=0"))
     assert not any(b"data:" in item.get("body", b"") for item in messages)
 
 
-def test_static_bytes_pass_through_guard_even_with_sendfile_extension(protected):
+def test_a_read_passes_through_the_guard_as_plain_bytes_even_with_sendfile_extension(protected):
     app, *_ = protected
 
     async def ignore(_body):
         pass
 
-    messages = asyncio.run(_drive(app, "/style.css", ignore))
+    messages = asyncio.run(_drive(protected, "/healthz", ignore))
     assert all(item["type"] in {"http.response.start", "http.response.body"} for item in messages)
     assert any(item.get("body") for item in messages)
 
@@ -309,7 +299,7 @@ def test_chunked_response_cannot_send_a_second_private_chunk_after_revoke(protec
         if body == b"first":
             store.revoke_owner(expected_revision=grant.revision)
 
-    messages = asyncio.run(_drive(app, "/chunks", on_body))
+    messages = asyncio.run(_drive(protected, "/chunks", on_body))
     assert b"".join(item.get("body", b"") for item in messages) == b"first"
 
 
@@ -320,17 +310,17 @@ def test_refusal_is_latched_when_a_producer_swallows_it(protected, monkeypatch,
     from claudlobby.plane.owner_view import _ReadStopped
 
     app, *_ = protected
-    admit = app._admit
+    admit = app.admit_reader
     calls = []
     refusal_call = 3 if started else 2
 
-    def transient_failure(reader):
+    async def transient_failure(*args):
         calls.append(True)
         if len(calls) == refusal_call:
             raise AccessUnavailable("transient outage")
-        admit(reader)
+        await admit(*args)
 
-    monkeypatch.setattr(app, "_admit", transient_failure)
+    monkeypatch.setattr(app, "admit_reader", transient_failure)
 
     async def producer(scope, receive, send):
         headers = {"type": "http.response.start", "status": 200,
@@ -349,7 +339,7 @@ def test_refusal_is_latched_when_a_producer_swallows_it(protected, monkeypatch,
         pass
 
     app.app = producer
-    messages = asyncio.run(_drive(app, "/swallowed", ignore))
+    messages = asyncio.run(_drive(protected, "/swallowed", ignore))
     assert len(calls) == refusal_call
     assert messages[0]["status"] == (200 if started else 503)
     assert not any(b"private" in m.get("body", b"") or b"resumed" in m.get("body", b"")
@@ -367,7 +357,7 @@ def test_lifespan_and_existing_shutdown_signal_pass_through(protected):
                 if b"retry:" in body:
                     begin_shutdown(app)
 
-            messages = await _drive(app, "/api/stream", on_body)
+            messages = await _drive(protected, "/api/stream", on_body)
             assert app.state.shutting_down.is_set()
             assert messages[-1].get("more_body") is False
 
@@ -381,45 +371,40 @@ def test_existing_factory_does_not_silently_enable_owner_access(tmp_path):
 
 
 def test_reader_repr_does_not_expose_session(protected):
-    _, _, _, _, identity, _ = protected
-    assert identity[0].token not in repr(identity[0])
+    reader = _reader(protected[1])
+    assert reader.token not in repr(reader)
 
 
 @pytest.mark.parametrize("response_kind", ["sse", "fixed", "chunked"])
 def test_real_http_process_honors_out_of_process_revocation(tmp_path, response_kind):
-    """Loopback sample with an explicitly synthetic verifier, no host ingress.
+    """A real loopback server with an explicitly synthetic verifier, no host ingress.
 
-    A test-only bearer adapter lets the client select its preverified fixture
-    context. Neither the credential nor private payload goes into argv/logs.
+    The stream is read from the whole service, as the website reads it. The other two
+    ask the gate itself, for answers the website's fixed list of reads does not carry.
+    Neither the credential nor private payload goes into argv/logs.
     """
     pytest.importorskip("uvicorn")
     _seed(tmp_path)
     bind_source(tmp_path)
     store = OwnerAccess.initialize(tmp_path)
-    challenge = store.begin_pairing(OWNER)
-    grant = store.confirm_pairing(challenge.token, expected_principal=OWNER)
-    session = store.open_session(OWNER)
-    credential = tmp_path / "test-reader"
-    credential.write_text(session.token)
-    credential.chmod(0o600)
+    grant = pair(store)
+    session = connect(store, grant)
     program = '''
 import asyncio, socket, sys
 from pathlib import Path
 import uvicorn
 from fastapi.responses import StreamingResponse
-from claudlobby.plane.owner_access import AccessDenied, PrincipalRef
-from claudlobby.plane.owner_view import VerifiedReader, create_owner_app
+from claudlobby.plane.owner_browser import create_owner_browser_app
+from claudlobby.plane.owner_workspace_http import WorkspaceBootstrapConfig
+from tests.connected_session import HOST, ISSUER, ORIGIN, OWNER
 from tests.package_fixtures import source_package
 from tests.test_plane_two_fleets import _Sampler
 root = Path(sys.argv[1])
-token = (root / "test-reader").read_text()
 async def synthetic_verifier(scope):
-    values = [v for k,v in scope["headers"] if k.lower() == b"authorization"]
-    if values != [("Bearer " + token).encode()]:
-        raise AccessDenied("synthetic_verifier_refused")
-    return VerifiedReader(PrincipalRef("test-verifier", "human-001"), token)
-app = create_owner_app(root, verify_reader=synthetic_verifier,
-                       sampler=_Sampler([]), package=source_package())
+    return OWNER
+service = create_owner_browser_app(root, verify_principal=synthetic_verifier, expected_origin=HOST,
+    sampler=_Sampler([]), package=source_package(), workspace_bootstrap=WorkspaceBootstrapConfig(ISSUER, ORIGIN))
+app = service.connected_reads.read_app
 async def private_chunks():
     yield b"first"
     for _ in range(500):
@@ -434,7 +419,9 @@ async def chunks(fixed: bool = False):
     return StreamingResponse(private_chunks(), media_type="application/octet-stream", headers=headers)
 app.app.add_api_route("/private-chunks", chunks)
 app.app.router.routes.insert(0, app.app.router.routes.pop())
-server = uvicorn.Server(uvicorn.Config(app, log_level="warning", access_log=False))
+whole = sys.argv[3] == "sse"
+server = uvicorn.Server(uvicorn.Config(service if whole else app, lifespan="on" if whole else "off",
+                                       log_level="warning", access_log=False))
 server.run(sockets=[socket.socket(fileno=int(sys.argv[2]))])
 '''
     listener = socket.socket()
@@ -447,9 +434,11 @@ server.run(sockets=[socket.socket(fileno=int(sys.argv[2]))])
     env["TMPDIR"] = str(tmp_path / "tmp")
     Path(env["HOME"]).mkdir()
     Path(env["TMPDIR"]).mkdir()
-    headers = {"Authorization": "Bearer " + session.token}
+    headers = {**session_headers(session.token), "Host": HOST.removeprefix("https://")}
+    unsigned = {name: value for name, value in headers.items() if name != "Authorization"}
+    reads = "/api/owner/connected/read/" if response_kind == "sse" else "/api/"
     with log.open("w") as output:
-        proc = subprocess.Popen([sys.executable, "-c", program, str(tmp_path), str(listener.fileno())],
+        proc = subprocess.Popen([sys.executable, "-c", program, str(tmp_path), str(listener.fileno()), response_kind],
             pass_fds=(listener.fileno(),), env=env, stdout=output, stderr=subprocess.STDOUT)
     listener.close()
     held = None
@@ -457,7 +446,7 @@ server.run(sockets=[socket.socket(fileno=int(sys.argv[2]))])
         for _ in range(80):
             try:
                 with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=0.2)) as client:
-                    client.request("GET", "/api/tasks")
+                    client.request("GET", reads + "tasks", headers=unsigned)
                     result = client.getresponse()
                     assert result.status == 403
                     result.read()
@@ -468,12 +457,12 @@ server.run(sockets=[socket.socket(fileno=int(sys.argv[2]))])
         else:
             pytest.fail("loopback sample did not start")
         with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=3)) as client:
-            client.request("GET", "/api/tasks?fleet=all", headers=headers)
+            client.request("GET", reads + "tasks?fleet=all", headers=headers)
             result = client.getresponse()
             assert result.status == 200
             assert len(json.loads(result.read())["data"]["tasks"]) == 2
         held = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
-        path = ("/api/stream?cursor=0" if response_kind == "sse"
+        path = (reads + "stream?cursor=0" if response_kind == "sse"
                 else "/private-chunks?fixed=" + ("true" if response_kind == "fixed" else "false"))
         held.request("GET", path, headers=headers)
         response = held.getresponse()
@@ -501,7 +490,7 @@ server.run(sockets=[socket.socket(fileno=int(sys.argv[2]))])
                 response.read()
             assert caught.value.partial == b""
         with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=3)) as client:
-            client.request("GET", "/api/tasks", headers=headers)
+            client.request("GET", reads + "tasks", headers=headers)
             result = client.getresponse()
             assert result.status == 403
             assert b"work for engineering" not in result.read()
@@ -521,8 +510,8 @@ server.run(sockets=[socket.socket(fileno=int(sys.argv[2]))])
     assert session.token not in log.read_text()
 
 
-@pytest.mark.parametrize("path", ["/api/tasks", "/api/channel", "/api/identities",
-    "/api/fleets", "/api/summary", "/api/grid", "/api/presence", "/api/overview",
+@pytest.mark.parametrize("path", ["/api/tasks", "/api/waiting", "/api/channel", "/api/identities",
+    "/api/finished?since=2026-12-12T00:00:00Z", "/api/fleets", "/api/summary", "/api/grid", "/api/presence", "/api/overview",
     "/api/inventory", "/api/equipment?alias=foreign", "/api/org", "/api/utilization",
     "/api/search?q=foreign", "/api/trust", "/healthz", "/api/stream?once=1&cursor=0"])
 def test_foreign_source_is_generic_before_any_private_response(protected, tmp_path, path):
@@ -555,7 +544,7 @@ def test_held_stream_rechecks_source_snapshot_and_stops_without_foreign_details(
             with sqlite3.connect(db_file(tmp_path)) as conn:
                 conn.execute("UPDATE work_items SET host_uid='foreign-host', title='foreign secret'")
 
-    messages = asyncio.run(_drive(app, "/api/stream", on_body, query=b"cursor=0"))
+    messages = asyncio.run(_drive(protected, "/api/stream", on_body, query=b"cursor=0"))
     assert messages[0]["status"] == 200
     assert messages[-1] == {"type": "http.response.body", "body": b"", "more_body": False}
     assert b"data:" not in b"".join(m.get("body", b"") for m in messages)
@@ -577,7 +566,7 @@ def test_stream_envelopes_run_wholly_off_loop_without_redundant_initial_admissio
         monkeypatch.setattr(view, "_envelope", measured)
         async def ignore(_body):
             pass
-        result = await _drive(app, "/api/stream", ignore, query=query + (b"&" if query else b"") + b"once=1")
+        result = await _drive(protected, "/api/stream", ignore, query=query + (b"&" if query else b"") + b"once=1")
         assert result[0]["status"] == 200
         # Head or cursor preflight, then one tail read; no third admission.
         assert len(calls) == 2
@@ -597,7 +586,7 @@ def test_slow_stream_query_does_not_block_event_loop(protected, monkeypatch):
     async def run():
         async def ignore(_body):
             pass
-        task = asyncio.create_task(_drive(app, "/api/stream", ignore, query=b"once=1"))
+        task = asyncio.create_task(_drive(protected, "/api/stream", ignore, query=b"once=1"))
         try:
             for _ in range(100):
                 if entered.is_set():

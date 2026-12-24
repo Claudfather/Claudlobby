@@ -1,0 +1,55 @@
+name: start main's tests
+
+# Main's Linux runs (test.yml), one after another, and the nightly (release-tests.yml). A merge does not start one itself,
+# because GitHub keeps one run waiting behind the one going and cancels it when the
+# next merge comes: 115 of 126 runs ended that way in a day (2026-12-23). Instead
+# this workflow looks, at every merge and whenever a Linux run ends, and starts a run
+# for the newest commit only if none is going and that commit has had none, at most one an hour.
+# When the hour is not up yet, the look waits for it, so that the last merge of a burst gets its run. It also
+# writes the commit status "linux tests on main". The first look of a night starts the
+# nightly, which adds macOS. All of it is tests/main_runs.py.
+#
+# The last job of a Linux run starts this workflow with the run's id. A push made with
+# a workflow's own token starts no run, but a workflow_dispatch does.
+on:
+  push:
+    branches: [main]
+  # In case a start failed: every merge and every Linux run's end look as well.
+  schedule:
+    - cron: "41 */3 * * *"
+  workflow_dispatch:
+    inputs:
+      after:
+        description: The Linux run that is ending. Its result is awaited first.
+        type: string
+        default: ""
+
+# One look at a time, and every one gets its turn: two at once could each start a run.
+concurrency:
+  group: main-tests
+  queue: max
+
+permissions: {}
+
+jobs:
+  look:
+    name: Start what is due on main
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    # Up to an hour of it is the wait for the next start, and more when somebody starts a run by hand meanwhile.
+    timeout-minutes: 140
+    permissions:
+      actions: write
+      contents: read
+      statuses: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 200
+          sparse-checkout: tests/main_runs.py
+          sparse-checkout-cone-mode: false
+      - env:
+          AFTER: ${{ inputs.after }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tests/main_runs.py "$AFTER"

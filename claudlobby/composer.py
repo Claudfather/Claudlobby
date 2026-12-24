@@ -20,6 +20,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -31,10 +32,11 @@ import jinja2
 import yaml
 from jinja2.sandbox import SandboxedEnvironment
 
-from . import defaults, dotenv, tool_resolve
+from . import defaults, dotenv, mcp_direct, tool_resolve
 from . import switches as _switches
 from .boot import BootPolicy, bot_conf_lines, resolve_boot_policy
 from .context import native_environment
+from .git_projects import commit_identity, commit_title
 from .resources import selected_cli
 from .config import (
     GITHUB_APP_ENV_VARS,
@@ -44,6 +46,7 @@ from .config import (
     DEFAULT_SESSION_RESUME_COMMAND,
     BotConfig,
     FleetConfig,
+    declared_project_source,
     derived_project_sources,
     load_fleet,
     load_host_boot,
@@ -53,11 +56,20 @@ from .config import (
     HOST_OVERRIDE_ENV,
     host_override_path,
 )
-from .known_values import ENV_TIERS, HEADLESS_TRIM_VARS, NATIVE_1M_MODELS, SHELL_IDENT_RE
+from .known_values import (
+    ENV_TIERS,
+    HEADLESS_TRIM_VARS,
+    LIBRARY_MODEL_TIERS,
+    LIBRARY_SKILL_CONTEXTS,
+    MODEL_TIER_TRANSLATIONS,
+    NATIVE_1M_MODELS,
+    SHELL_IDENT_RE,
+)
 from .loader import (
     ExpertisePermissions,
     LibraryItem,
     _demote_headings,
+    _split_frontmatter,
     iter_guardrail_permissions,
     iter_library_requires,
     iter_skill_grants,
@@ -69,11 +81,13 @@ from .loader import (
 from .mcp_resolve import (
     ExpandedMcp,
     expand_mcp_entries,
+    is_shipped_fragment,
     iter_operator_contract_vars,
+    referenced_vars,
     resolve_placeholders,
 )
-from .mcp_grammar import grammar
 from .paths import Paths, _iter_fleet_dirs
+from .reference_hints import APPLY_SETTINGS
 from .supervision import build_supervision_spec, render_launchd_plist, render_systemd_unit
 from .runtime_admission import (
     RESIDENT_UNIT_PHASES, unit_systemd_command, unit_systemd_environment, wrap_unit_argv,
@@ -104,6 +118,7 @@ def _bot_template_context(
         "BOT_ID_UPPER": bot.bot_id.upper(),
         "BOT_NAME": bot.name,
         "BOT_NAME_UPPER": bot.name.upper(),
+        "BOT_ROLE": bot.role or "",
         "FLEET_NAME": fleet.name,
         "SERVICE_PREFIX": fleet.service_prefix,
         **native_environment(paths),
@@ -197,11 +212,17 @@ def _load_mcp_fragment(name: str, paths: Paths) -> dict | None:
     (which wires the servers) and the L1 source guard (which classifies the
     fragment's leaves before any output is written). Malformed JSON is a hard
     error: a fragment that will not parse cannot compose."""
+    found = _find_mcp_fragment(name, paths)
+    return None if found is None else found[1]
+
+
+def _find_mcp_fragment(name: str, paths: Paths) -> tuple[Path, dict] | None:
+    """:func:`_load_mcp_fragment`, with the file it came from."""
     frag_path = paths.find_library_file("mcp", name, ".json")
     if frag_path is None:
         return None
     try:
-        return json.loads(frag_path.read_text())
+        return frag_path, json.loads(frag_path.read_text())
     except (json.JSONDecodeError, OSError, UnicodeDecodeError) as e:
         raise ValueError(f"invalid JSON in MCP fragment {frag_path}: {e}") from e
 
@@ -226,54 +247,46 @@ def _load_bot_fragments(bot: BotConfig, paths: Paths) -> dict[str, dict]:
     }
 
 
+#: The fields of a server entry that may hold ``${VAR}`` placeholders.
+_MCP_VALUE_FIELDS = ("env", "url", "args", "headers")
+
+
 def compose_mcp_json(bot: BotConfig, paths: Paths) -> dict:
     """Compose one bot's .mcp.json from its merged MCP fragments; returns the config dict.
 
-    An armed bot's servers that must keep npx (#1604) are named in ONE warning,
-    so the saving it forgoes is visible during config planning."""
-    from . import mcp_direct
+    A server that runs on the computer (one with a ``command``) starts through
+    the connector launcher (#3399, 1d), by its absolute path in the install, so
+    starting one needs no variable from the session. The launcher's header says
+    what the arguments written here carry and what it does with them. A server
+    reached by address (``url``) is written as it is.
+    """
+    from .mcp_grammar import grammar
 
-    merged, npx_fallbacks = mcp_launch_plan(bot, paths)
-    if npx_fallbacks:
-        listed = "; ".join(
-            f"{name} ({spec + ': ' if spec else ''}{why})" for name, spec, why in npx_fallbacks
-        )
-        fix = (
-            " Run `claudlobby --fleet <fleet> host cache warm`, then stage and activate a new config plan."
-            if any(why == mcp_direct.NOT_INSTALLED for _n, _s, why in npx_fallbacks)
-            else ""
-        )
-        _log.warning(
-            "%s: mcp_direct_launch is on, but %d MCP server(s) still launch through npx: %s.%s",
-            bot.bot_id, len(npx_fallbacks), listed, fix,
-        )
-    return merged
-
-
-def mcp_launch_plan(bot: BotConfig, paths: Paths) -> tuple[dict, list[tuple[str, str, str]]]:
-    """The composed .mcp.json, and for an ARMED bot every npx server that could
-    not launch directly, as ``(server, spec, reason)``.
-
-    The one plan config staging and `doctor` both read (#1604), so the two cannot
-    disagree about which servers still carry an npm wrapper."""
-    import shutil
-
-    from . import mcp_direct
-
+    launcher = str(paths.package.runtime_native / mcp_direct.LAUNCHER_FILENAME)
     merged: dict = {"mcpServers": {}}
-    # (server, spec, reason) for every npx server an ARMED bot could not
-    # launch directly, reported once below so the forgone saving is visible.
-    npx_fallbacks: list[tuple[str, str, str]] = []
     identities = _mcp_identities_by_fragment(bot)
     for entry in bot.mcp:
-        frag = _load_mcp_fragment(entry.name, paths)
-        if frag is None:
+        found = _find_mcp_fragment(entry.name, paths)
+        if found is None:
             continue
+        frag_path, frag = found
         instances = identities.pop(entry.name, None)
         if instances is None:
             continue
         contract = frag.pop("_env_contract", {})
         global_binary = frag.pop("_global_binary", None)
+        as_of = mcp_direct.fragment_as_of(frag, paths, frag_path)
+        # The commands that resolve a package, so only they carry a date.
+        dated_runtimes = grammar(paths).WARM_RUNTIMES if as_of else {}
+        wrapper = mcp_direct.fragment_wrapper(frag, paths, frag_path)
+        # Operator-supplied variables, by canonical name: composer-provided ones
+        # (the install's own paths) are not the operator's to fill in.
+        required = {
+            var.canonical_name: var.required
+            for var in iter_operator_contract_vars(
+                contract, entry, shipped=is_shipped_fragment(frag_path, paths)
+            )
+        }
 
         # Find the server config (the non-underscore key)
         server_key = None
@@ -292,55 +305,42 @@ def mcp_launch_plan(bot: BotConfig, paths: Paths) -> tuple[dict, list[tuple[str,
 
             instance_config = copy.deepcopy(server_config)
 
-            # #1604, opt-in per bot: the pinned package runs as `node <entry>`
-            # from the copy warm-cache installed, so no `npm exec` wrapper
-            # stays resident beside the server. It goes FIRST: a PATH-global
-            # binary is whatever version someone installed, the copy is the
-            # fragment's exact pin. Anything that cannot launch directly keeps
-            # npx, which cannot break a server, only forgo the saving.
-            direct_why: tuple[str, str] | None = None
-            if bot.mcp_direct_launch and instance_config.get("command") == "npx":
-                direct, spec, why = mcp_direct.direct_launch(
-                    instance_config, paths.root, grammar(paths)
-                )
-                if direct is not None:
-                    instance_config = direct
-                else:
-                    direct_why = (spec, why)
-
-            # Use global binary if available (saves ~0.8s npx overhead per server)
-            resolved_binary = shutil.which(global_binary) if global_binary else None
-            if resolved_binary and instance_config.get("command") == "npx":
-                # DELIBERATELY npx-only, and not an oversight to be tidied up
-                # later: this swap exists because a global `node` binary can
-                # stand in for `npx`, and uvx has no equivalent shape — there
-                # is no already-resolved interpreter path that replaces a uv
-                # tool invocation. What IS shared with uvx is the arg grammar
-                # below, which is why that moved out and this test did not.
-                instance_config["command"] = "node"
-                # [-y, pkg, ...rest] -> [binary, ...rest]. The split is
-                # `claudlobby/_runtime_scripts/mcp-package-grammar.py`'s: warm-cache wants the package
-                # this discards, so one parse decides the boundary for both.
-                _pkg, rest_args = grammar(paths).split_npx_args(
-                    instance_config.get("args", [])
-                )
-                instance_config["args"] = [resolved_binary] + rest_args
-
-            # Only a server still on npx is a fallback: the global-binary swap
-            # above also removes the wrapper, just not at the pinned version.
-            if direct_why is not None and instance_config.get("command") == "npx":
-                npx_fallbacks.append((output_name, *direct_why))
-
             # Resolve ${VAR} placeholders (instance-scoped vars get prefixed)
-            for field in ["env", "url", "args", "headers"]:
+            for field in _MCP_VALUE_FIELDS:
                 if field in instance_config:
                     instance_config[field] = resolve_placeholders(
                         instance_config[field], contract, entry, identity.instance
                     )
 
+            command = instance_config.get("command")
+            if command:
+                needs = sorted(
+                    referenced_vars([instance_config.get(f) for f in _MCP_VALUE_FIELDS])
+                    & required.keys()
+                )
+                launch = [output_name]
+                if needs:
+                    launch += ["--needs", ",".join(needs)]
+                if must := [name for name in needs if required[name]]:
+                    launch += ["--required", ",".join(must)]
+                # A dated server never runs a global binary (whatever version
+                # someone installed), so only an undated one names it.
+                if global_binary and command == "npx" and not as_of:
+                    launch += ["--binary", global_binary]
+                # The day the pin was last checked (#3399, 1e): the launcher
+                # runs the copy installed as of that day.
+                if command in dated_runtimes:
+                    launch += ["--as-of", as_of]
+                # A script the launcher starts in place of the server, with the
+                # server's resolved command as its arguments (github-app).
+                if wrapper:
+                    launch += ["--wrapper", wrapper]
+                instance_config["command"] = launcher
+                instance_config["args"] = [*launch, "--", command, *instance_config.get("args", [])]
+
             merged["mcpServers"][output_name] = instance_config
 
-    return merged, npx_fallbacks
+    return merged
 
 
 def _load_mcp_contract(paths: Paths, name: str) -> dict | None:
@@ -630,6 +630,16 @@ def _shq(v: object) -> str:
     return shlex.quote(str(v))
 
 
+def _startup_prompt_line(prompt: str) -> str:
+    """The bot.conf line that gives a bot its start prompt, word for word.
+
+    The prompt is typed into the session as one line, so line breaks and other control characters become a space.
+    Escaped for double quotes; ``selfstart-snapshot.sh`` undoes that when it reads the line back.
+    """
+    text = re.sub(r"\s*[\x00-\x1f\x7f-\x9f\u2028\u2029]\s*", " ", prompt).strip()
+    return 'STARTUP_PROMPT="' + re.sub(r'([\\"$`])', r"\\\1", text) + '"'
+
+
 def _root_anchored(path: Path, paths: Paths) -> str:
     """Shell RHS for a fleet path: anchored on ``$CLAUDLOBBY_ROOT`` when it lives
     under the install root, else an absolute ``_shq`` value (vault mode). The one
@@ -700,29 +710,6 @@ def _account_enabled_plugins(bot: BotConfig, fleet: FleetConfig, paths: Paths) -
     return set(enabled)
 
 
-def fleet_alert_sender_state_dir(fleet: FleetConfig) -> str | None:
-    """The channel state dir that SENDS a fleet timer's alerts, or None (#1771).
-
-    A fleet timer's alert goes to the fleet chat, so its sender must be a bot IN
-    that chat: a declared channel bot whose own chat (its ``telegram.chat_id``,
-    else the fleet chat) is the fleet chat. The runtime picks the sender itself
-    when it sends (``_bot_with_own_chat``, lib-common.sh); the validator calls
-    this at generate time, because None — no such bot — means those alerts will
-    be refused.
-    """
-    chat = fleet.telegram_group_chat_id
-    if not chat:
-        return None
-    for bot_id in sorted(fleet.bots):
-        bot = fleet.bots[bot_id]
-        handle = telegram_handle(bot)
-        if handle is None:
-            continue
-        if str(bot.telegram.chat_id or chat) == str(chat):
-            return str(Path.home() / telegram_channel_rel(handle))
-    return None
-
-
 GITCONFIG_FILENAME = ".gitconfig"
 # The bot's own clauDNA root, relative to BOT_DIR (#2145 F14). Readers that need a bot's
 # store build it from bot_runtime(b) / CLAUDNA_STATE_SUBDIR, never from bot.conf's
@@ -730,12 +717,15 @@ GITCONFIG_FILENAME = ".gitconfig"
 CLAUDNA_STATE_SUBDIR = "data/claudna"
 # Env names compose_bot_conf exports for every bot as invariants. bot.env/secret_files
 # are emitted after them, so the validator reserves these names (_validate_reserved_env).
-COMPOSED_INVARIANT_ENV = frozenset({"CLAUDNA_STATE_DIR"})
+COMPOSED_INVARIANT_ENV = frozenset({"CLAUDLOBBY_ROOT", "CLAUDNA_STATE_DIR", "CLAUDLOBBY_NATIVE_DIR"})
 # Sibling of the composed .gitconfig holding ONLY the App [user] block, pulled
 # in by a per-org `includeIf hasconfig:remote.*.url` from the main file when an
 # App declares `orgs:` + an identity (#1300). Kept separate because includeIf
 # includes a FILE; referenced relatively so no absolute path is baked.
 GH_APP_IDENTITY_FILENAME = ".gitconfig-github-app-id"
+# The name and role a bot signs its GitHub posts with, beside its tools/gh
+# wrapper. claudlobby/github_signature.py reads it on each post.
+GITHUB_SIGNATURE_FILENAME = tool_resolve.SIGNATURE_FILENAME
 
 # GitHub ignores the username when the password is a PAT; this is its documented
 # placeholder. Hardcoding a real login here would be both PII and wrong for any
@@ -754,8 +744,12 @@ def _resolve_gh_executable() -> str | None:
     ``gh`` because this lands in a gitconfig consulted by a non-login git
     process, where an unresolvable helper is a silent auth failure — omitting
     the fallback line entirely is the honest degradation.
+
+    The key check looks for the same gh the same way: a bot's own tools/gh
+    wrapper, first on its PATH, is passed over, so the composed file names the
+    installed gh.
     """
-    return shutil.which("gh")
+    return tool_resolve.installed_program("gh")
 
 
 def _operator_gitconfig() -> Path:
@@ -767,14 +761,20 @@ def _operator_gitconfig() -> Path:
     return Path.home() / ".gitconfig"
 
 
-def _gh_app_user_block(app: "GithubAppConfig") -> str:
-    """The App ``[user]`` name/email lines — the one place the ``<slug>[bot]``
-    noreply format lives, shared by the inline (host-generic) and fragment
-    (per-org) identity paths so they cannot drift."""
-    return (
-        "[user]\n"
-        f"\tname = {app.slug}[bot]\n"
-        f"\temail = {app.bot_user_id}+{app.slug}[bot]@users.noreply.github.com\n"
+def _user_block(name: str, email: str) -> str:
+    quoted = name.replace("\\", "\\\\").replace('"', '\\"')
+    return f'[user]\n\tname = "{quoted}"\n\temail = {email}\n'
+
+
+def _gh_app_user_block(bot: BotConfig) -> str:
+    """The ``[user]`` lines of a commit made through the App: the bot's name with
+    the App's noreply email, so GitHub shows the App and the commit names the bot.
+    Shared by the inline (host-generic) and fragment (per-org) identity paths so
+    they cannot drift."""
+    app = bot.github_app
+    return _user_block(
+        commit_title(bot.bot_id, bot.name),
+        f"{app.bot_user_id}+{app.slug}[bot]@users.noreply.github.com",
     )
 
 
@@ -793,24 +793,67 @@ def compose_bot_gitconfig_app_identity(bot: BotConfig) -> str | None:
     return (
         "# Generated by claudlobby — do not hand-edit. Pulled in by a per-org\n"
         "# includeIf from .gitconfig for repos whose remote is an App org.\n"
-        + _gh_app_user_block(app)
+        + _gh_app_user_block(bot)
     )
 
 
-def compose_bot_gitconfig(bot: BotConfig, paths: Paths) -> str | None:
+def _project_identity_block(bot: BotConfig, fleet_name: str | None) -> str:
+    """A git-project bot's commit identity: its title and `<bot>@<fleet>.invalid`.
+
+    Composed, never set by the bot (the git-identity-no-overrides guardrail).
+    ``.invalid`` never resolves, so the address reaches no one.
+    """
+    if fleet_name is None:
+        raise ValueError(f"bot '{bot.bot_id}': a project bot's commit identity needs its fleet name")
+    return (
+        "\n# Commit identity for this bot's git projects, AFTER the operator "
+        "include, so these keys win.\n"
+        + _user_block(*commit_identity(bot.bot_id, bot.name, fleet_name))
+    )
+
+
+def _compose_project_gitconfig(bot: BotConfig, fleet_name: str | None) -> str:
+    """The gitconfig of a bot whose only git need is its declared projects."""
+    out = f"""# Generated by claudlobby — do not hand-edit (the next host update replaces it).
+# Git projects: this bot's commit identity.
+
+# The operator's own config first — aliases and everything else.
+[include]
+\tpath = {_operator_gitconfig()}
+"""
+    gh_bin = any(project.github for project in bot.projects) and _resolve_gh_executable()
+    if gh_bin:
+        out += f"""
+# A GitHub project is cloned over HTTPS with the host's own gh sign-in.
+[credential "https://github.com"]
+\thelper =
+\thelper = !{gh_bin} auth git-credential
+"""
+    return out + _project_identity_block(bot, fleet_name)
+
+
+def compose_bot_gitconfig(bot: BotConfig, paths: Paths, fleet_name: str | None = None) -> str | None:
     """Render one bot's git credential routing, or None when it declares none.
+
+    A bot with ``projects`` also gets its commit identity here (after the
+    operator include, so it wins), unless a GitHub App composes one; a bot
+    whose only git need is its projects gets just that identity
+    (``_compose_project_gitconfig``). ``fleet_name`` names the identity's
+    address; a bot without projects never reads it.
 
     Covers BOTH declaration surfaces: per-org PAT routing (``git_credentials``)
     and GitHub App routing (``github_app``, App-auth P3 #1273). The App block
     references ``claudlobby/_runtime_scripts/git-credential-github-app`` by BAKED ABSOLUTE PATH (the
     same precedent as the operator-gitconfig include and the resolved gh
-    fallback — gitconfig files do not expand env vars), layers ``cache
-    --timeout=3000`` in front so a mint is amortized across git operations,
+    fallback — gitconfig files do not expand env vars), with no storing helper
+    in front of it: each git connection mints its own token, as ``gh`` already
+    does at each call, so no token is kept and one bot is never handed another
+    App's token (#3399, 1c; #1286). It also
     adds the ssh→https ``insteadOf`` rewrite (App tokens are HTTPS-only; an
     ssh remote would silently bypass the helper), and — iff ``slug`` AND
-    ``bot_user_id`` are both declared — overrides the commit identity to
-    ``<slug>[bot]`` AFTER the operator include (later keys win; F-identity
-    variant a). PAT-beats-App falls out of section ORDER (first-both-fields
+    ``bot_user_id`` are both declared — overrides the commit identity to the
+    bot's name with the App's noreply email, AFTER the operator include (later
+    keys win; F-identity variant a, #3405). PAT-beats-App falls out of section ORDER (first-both-fields
     wins): explicit per-org PAT sections precede the App block.
 
     The gh fallback is emitted ONLY when the App block is org-scoped: for a
@@ -823,7 +866,7 @@ def compose_bot_gitconfig(bot: BotConfig, paths: Paths) -> str | None:
     pushes to two orgs needs two tokens — and ``gh auth setup-git`` installs a
     host-wide helper for ``https://github.com`` that answers first for every org,
     presenting the wrong token as a misleading 403. Full root cause:
-    documentation/plans/2026-07-27-per-org-git-credential-routing.md.
+    documentation/plans/archive/2026-07-27-per-org-git-credential-routing.md.
 
     Three ORDERING properties are load-bearing; a reorder breaks routing
     SILENTLY, so tests/test_composer.py pins each one separately:
@@ -852,12 +895,7 @@ def compose_bot_gitconfig(bot: BotConfig, paths: Paths) -> str | None:
     that follows it. That read-then-strip order is a git *internal*, though, where
     the two semantics above are documented; setting ``useHttpPath`` turns the one
     undocumented dependency in this design into a configured guarantee. Its actual
-    effect is to forward ``path=`` to the helper. In App mode that is no longer
-    free of consequence: the ``cache`` layer IS a storage-backed helper, and
-    with the path forwarded it keys one cached entry per repo — so the mint
-    amortization is per-repo, not per-host (D3). Accepted: correctness is
-    unchanged (every entry is a valid token) and the extra mints are bounded
-    by repo count per 50-minute window.
+    effect is to forward ``path=`` to the helper, which reads only ``host``.
 
     The helper embeds ``$VAR``, never a token: the value is read from the
     process env at push time, so this file carries no secret.
@@ -869,11 +907,11 @@ def compose_bot_gitconfig(bot: BotConfig, paths: Paths) -> str | None:
     a confusing ``rc=128`` at the first commit.
     """
     if not (bot.git_credentials or bot.github_app):
-        return None
+        return _compose_project_gitconfig(bot, fleet_name) if bot.projects else None
 
-    out = f"""# Generated by claudlobby — do not hand-edit (replaced by a staged config plan and host activation).
+    out = f"""# Generated by claudlobby — do not hand-edit (the next host update replaces it).
 # Per-org / GitHub App git credential routing. See
-# documentation/plans/2026-07-27-per-org-git-credential-routing.md
+# documentation/plans/archive/2026-07-27-per-org-git-credential-routing.md
 
 # The operator's own config first — identity, aliases, everything else.
 [include]
@@ -900,15 +938,15 @@ def compose_bot_gitconfig(bot: BotConfig, paths: Paths) -> str | None:
         # insteadOf rewrites are for.
         scopes = sorted(app.orgs) or [None]
         out += """
-# GitHub App routing: cache amortizes the ~1h installation-token mint across
-# git operations; the helper is referenced by absolute path so nothing needs
-# to be on PATH. On hard failure it emits quit=1 (loud, never a fall-through
-# to another identity).
+# GitHub App routing: the helper mints a token for each git connection and
+# nothing stores it, so a replaced key counts at once and no bot is handed
+# another App's token. It is referenced by absolute path so nothing needs to
+# be on PATH. On hard failure it emits quit=1 (loud, never a fall-through to
+# another identity).
 """
         for org in scopes:
             target = f"https://github.com/{org}" if org else "https://github.com"
             out += f"""[credential "{target}"]
-\thelper = cache --timeout=3000
 \thelper = {app_helper}
 """
         if app.composes_identity:
@@ -918,7 +956,7 @@ def compose_bot_gitconfig(bot: BotConfig, paths: Paths) -> str | None:
                 # keeps the operator identity from the include above. Keyed on
                 # the repo REMOTE via `includeIf hasconfig:remote.*.url` (git
                 # >= 2.36), not the checkout path — so a multi-org bot commits
-                # as <slug>[bot] on the App's org and as the operator elsewhere,
+                # with the App's email on its org and as the operator elsewhere,
                 # WITHOUT the App needing access to those other orgs. The
                 # identity lives in a sibling fragment file (compose_bot writes
                 # it); the include is relative so no absolute path is baked.
@@ -947,7 +985,7 @@ def compose_bot_gitconfig(bot: BotConfig, paths: Paths) -> str | None:
                 out += (
                     "\n# App commit identity (F-identity variant a) — AFTER the "
                     "operator include, so these keys win.\n"
-                    + _gh_app_user_block(app)
+                    + _gh_app_user_block(bot)
                 )
         for org in scopes:
             prefix = f"{org}/" if org else ""
@@ -970,6 +1008,8 @@ def compose_bot_gitconfig(bot: BotConfig, paths: Paths) -> str | None:
 [credential "https://github.com"]
 \thelper = !{gh_bin} auth git-credential
 """
+    if bot.projects and not (app and app.composes_identity):
+        out += _project_identity_block(bot, fleet_name)
     return out
 
 
@@ -1013,8 +1053,36 @@ def _bot_boot_policy(bot: BotConfig, fleet: FleetConfig) -> BootPolicy:
     )
 
 
+def _claude_flags(bot: BotConfig) -> list[str]:
+    # Assemble the full claude CLI flag set. claudlobby/_runtime_scripts/start-bot.sh reads
+    # CLAUDE_FLAGS verbatim and appends only --name <session>.
+    flags: list[str] = []
+    for ch in bot.channels:
+        flags.append(f"--channels {ch}")
+    if bot.remote_control:
+        flags.append("--remote-control")
+    # Permission model, in precedence order:
+    #   1. explicit permission_mode always wins;
+    #   2. else an explicit dangerously_skip_permissions opt-in bypasses prompts;
+    #   3. else the conservative default — acceptEdits auto-accepts edits while
+    #      still honoring the composed allow/deny lists (headless-safe, and unlike
+    #      dangerously-skip it does not bypass the cross-bot read isolation).
+    if bot.permission_mode:
+        flags.append(f"--permission-mode {bot.permission_mode}")
+    elif bot.dangerously_skip_permissions:
+        flags.append("--dangerously-skip-permissions")
+    else:
+        flags.append("--permission-mode acceptEdits")
+    if bot.model:
+        flags.append(f"--model {bot.model}")
+    if bot.effort:
+        flags.append(f"--effort {bot.effort}")
+    flags.extend(bot.extra_flags)
+    return flags
+
+
 def compose_bot_conf(bot: BotConfig, fleet: FleetConfig, paths: Paths,
-                     *, cascade: dict | None = None) -> str:
+                     *, cascade: dict | None = None, manifest_sha256: str | None = None) -> str:
     """Render one bot's bot.conf (env exports sourced at startup); returns the file text.
 
     ``cascade`` is the fleet's resolved ``.env`` tier cascade, threaded by
@@ -1052,7 +1120,7 @@ def compose_bot_conf(bot: BotConfig, fleet: FleetConfig, paths: Paths,
     # value, two of the three identity axes (the third is the dir-slug session).
     bot_service = f"{fleet.service_prefix}.{bot.bot_id}"
     lines = [
-        "# Generated by claudlobby — do not hand-edit. Edit authored fleet.yaml/library, then config plan, review config diff PLAN_ID, and host activate PLAN_ID.",
+        f"# Generated by claudlobby — do not hand-edit. Edit fleet.yaml or the team's own library, then run {APPLY_SETTINGS}.",
         f"# Bot: {bot.bot_id}",
         "",
         f"export CLAUDLOBBY_ROOT={_shq(str(paths.root))}",
@@ -1089,31 +1157,7 @@ def compose_bot_conf(bot: BotConfig, fleet: FleetConfig, paths: Paths,
         lines.append(f"# CLAUDE_CONFIG_DIR={_shq(config_dir)}  # default account")
     lines.append("")
 
-    # Assemble the full claude CLI flag set. claudlobby/_runtime_scripts/start-bot.sh reads
-    # CLAUDE_FLAGS verbatim and appends only --name <session>.
-    flags: list[str] = []
-    for ch in bot.channels:
-        flags.append(f"--channels {ch}")
-    if bot.remote_control:
-        flags.append("--remote-control")
-    # Permission model, in precedence order:
-    #   1. explicit permission_mode always wins;
-    #   2. else an explicit dangerously_skip_permissions opt-in bypasses prompts;
-    #   3. else the conservative default — acceptEdits auto-accepts edits while
-    #      still honoring the composed allow/deny lists (headless-safe, and unlike
-    #      dangerously-skip it does not bypass the cross-bot read isolation).
-    if bot.permission_mode:
-        flags.append(f"--permission-mode {bot.permission_mode}")
-    elif bot.dangerously_skip_permissions:
-        flags.append("--dangerously-skip-permissions")
-    else:
-        flags.append("--permission-mode acceptEdits")
-    if bot.model:
-        flags.append(f"--model {bot.model}")
-    if bot.effort:
-        flags.append(f"--effort {bot.effort}")
-    flags.extend(bot.extra_flags)
-    lines.append(f"CLAUDE_FLAGS={_shq(' '.join(flags))}")
+    lines.append(f"CLAUDE_FLAGS={_shq(' '.join(_claude_flags(bot)))}")
     lines.append("")
 
     # Prompt suggestions — off by default for headless bots.
@@ -1140,8 +1184,8 @@ def compose_bot_conf(bot: BotConfig, fleet: FleetConfig, paths: Paths,
     # `diff` reporting it is the truth, never phantom drift. Everything volatile
     # (the compose instant, the commit id, the checkout state) stays in
     # composed.json, which diff does not compare as text.
-    lines.append(
-        f"export FLEET_MANIFEST_SHA256={_shq(_sha256_file(paths.fleet_yaml) or '')}")
+    manifest_sha256 = manifest_sha256 if manifest_sha256 is not None else _sha256_file(paths.fleet_yaml)
+    lines.append(f"export FLEET_MANIFEST_SHA256={_shq(manifest_sha256 or '')}")
     lines.append(f"export SERVICE_PREFIX={_shq(fleet.service_prefix)}")
     # Pin the tmux tmpdir so `tmux -L <socket>` resolves to the same server in
     # every bot process (start parent, session, watchdog, cross-socket peers) —
@@ -1179,19 +1223,6 @@ def compose_bot_conf(bot: BotConfig, fleet: FleetConfig, paths: Paths,
     # signal `bridge_state`'s `no_handle` and #901's gate contract rest on.
     if tg_channel_handle:
         lines.append(f"export TELEGRAM_BOT_HANDLE={_shq(tg_channel_handle)}")
-
-    # The DECLARED BotFather @username — emitted ONLY when the fleet spelled a
-    # handle out, and deliberately a separate variable from TELEGRAM_BOT_HANDLE.
-    # The handle is channel identity (a state-dir slug that now defaults to
-    # bot_id); a slug is not a username. creds-check's cross-wire check compares
-    # getMe's answer against a username, so it must read a value that is absent
-    # when we were never told one — otherwise it compares a slug and declares a
-    # correctly-wired bot cross-wired, edge-alerting once per bot (#1095).
-    # "Was a username declared?" is a fact known here; making bash re-derive it
-    # by comparing the handle against BOT_ID would couple it to this default,
-    # and silently resume false-paging if the default ever moved.
-    if bot.telegram.handle:
-        lines.append(f"export TELEGRAM_BOT_USERNAME={_shq(bot.telegram.handle)}")
 
     # Model strategy — config-driven model escalation / compaction / subagent models.
     if bot.model_strategy:
@@ -1277,7 +1308,7 @@ def compose_bot_conf(bot: BotConfig, fleet: FleetConfig, paths: Paths,
         source = (
             "derived from " + " and ".join(derived_project_sources(fleet.projects))
             if fleet.projects_derived
-            else "projects.yaml"
+            else declared_project_source(fleet.projects)
         )
         lines.append(f"# Projects ({source}) — repo -> validation tier")
         for key, project in sorted(fleet.projects.items()):
@@ -1479,20 +1510,25 @@ def compose_bot_conf(bot: BotConfig, fleet: FleetConfig, paths: Paths,
     # when the bot declares credentials, so fleets that declare none compose
     # byte-identically to before. The composed file re-includes the operator's
     # ~/.gitconfig, so this extends global config rather than replacing it.
-    if bot.git_credentials or bot.github_app:
+    routed = bot.git_credentials or bot.github_app
+    if routed or bot.projects:
         lines.append("")
-        lines.append("# Git — per-org / GitHub App credential routing (composed .gitconfig)")
+        lines.append("# Git — per-org / GitHub App credential routing (composed .gitconfig)" if routed
+                     else "# Git — this bot's commit identity for its projects (composed .gitconfig)")
         lines.append(f'export GIT_CONFIG_GLOBAL="$BOT_DIR/{GITCONFIG_FILENAME}"')
-    if bot.github_app:
-        # The composed tools/gh shim must SHADOW the system gh so per-call
-        # App minting is mechanical, not remembered (#1283 R6).
-        lines.append("# tools/gh shim shadows system gh — per-call App minting")
-        lines.append('export PATH="$BOT_DIR/tools:$PATH"')
+    if bot.projects:
+        # start-bot.sh clones each missing copy into projects/<name> (clone_project_copies).
+        sources = " ".join(f"{project.name}={project.clone_url}" for project in bot.projects)
+        lines.append(f"export CLAUDLOBBY_PROJECTS={_shq(sources)}")
+    # The composed tools/gh wrapper must SHADOW the system gh, so the mention rule,
+    # signing a post and per-call App minting (#1283 R6) are mechanical, not remembered.
+    lines.append("# tools/ first: its gh wrapper shadows the system gh")
+    lines.append('export PATH="$BOT_DIR/tools:$PATH"')
 
     lines.append("")
     if bot.startup_prompt:
         rendered = _render_startup_prompt(bot.startup_prompt, bot, fleet)
-        lines.append(f"STARTUP_PROMPT={json.dumps(rendered)}")
+        lines.append(_startup_prompt_line(rendered))
     else:
         # A bot with no declared prompt begins through the universal fleet-ops
         # skill, whose exact grants cover context show and brief. Two forms,
@@ -1500,11 +1536,6 @@ def compose_bot_conf(bot: BotConfig, fleet: FleetConfig, paths: Paths,
         #   - brief.on_start armed: reuse the hook's usable payload, with one
         #     bounded normal read only when that payload did not arrive.
         #   - otherwise: ask for the canonical brief read after context show.
-        # NOTE: no backticks around the command. bot.conf is fully `source`d
-        # (claudlobby/_runtime_scripts/lib-common.sh:load_bot_conf → `. "$bot_dir/bot.conf"`), and
-        # json.dumps() does not escape `` ` `` or `$` — a literal backtick
-        # here would run as a real command substitution at every boot,
-        # not render as text.
         preface = (
             "Welcome back. Read your CLAUDE.md, including its automatically supplied "
             "fleet-ops section. If that section is unavailable, invoke /fleet-ops; "
@@ -1526,18 +1557,13 @@ def compose_bot_conf(bot: BotConfig, fleet: FleetConfig, paths: Paths,
                 "say so. Otherwise idle and await messages."
             )
         else:
-            # ASCII only: json.dumps() escapes non-ASCII as \uXXXX, and bash
-            # does not decode \u escapes in a plain double-quoted string, so
-            # an em-dash here would render to the bot as the literal 6
-            # characters, not the glyph (measured via a real
-            # private composition).
             default = (
                 preface + "Then run claudlobby --json brief --startup-wait 120 "
                 "once with a Bash tool timeout of 180000 ms. Act on what it "
                 "shows: continue your own open rows, report anything "
                 "blocked, then idle and await messages."
             )
-        lines.append(f"STARTUP_PROMPT={json.dumps(default)}")
+        lines.append(_startup_prompt_line(default))
 
     # Boot policy (design doc 2026-09-20-boot-admission-and-supervision-
     # consolidation-design.md §6.1) — computed once per bot, rendered here
@@ -1684,7 +1710,9 @@ def link_skills(bot: BotConfig, paths: Paths, log, *, skills: list[str]) -> None
     Symlinks are created under the skill's leaf name in `.claude/skills/`
     (Claude Code looks up skills by directory name, not nested path).
     Collisions (two source dirs with the same leaf) are first-wins; the
-    second is logged and skipped.
+    second is logged and skipped. A skill whose SKILL.md carries the library's
+    neutral `model_tier:` or `context:` is copied instead, its SKILL.md
+    translated for this bot's agent CLI (:func:`skill_text_for_bot`, #3312).
     """
     bot_skills_dir = paths.bot_runtime(bot.bot_id) / ".claude" / "skills"
     if bot_skills_dir.exists():
@@ -1695,7 +1723,108 @@ def link_skills(bot: BotConfig, paths: Paths, log, *, skills: list[str]) -> None
                 shutil.rmtree(entry)
     bot_skills_dir.mkdir(parents=True, exist_ok=True)
     for leaf, src in resolve_skill_sources(paths, skills, log).items():
-        (bot_skills_dir / leaf).symlink_to(src.resolve())
+        handed = translated_skill_md(src, bot, leaf, log=log)
+        if handed is None:
+            (bot_skills_dir / leaf).symlink_to(src.resolve())
+            continue
+        shutil.copytree(src.resolve(), bot_skills_dir / leaf, symlinks=True)
+        (bot_skills_dir / leaf / "SKILL.md").write_text(handed)
+
+
+def translated_skill_md(src: Path, bot: BotConfig, leaf: str, *, log=None) -> str | None:
+    """*src*'s SKILL.md as *bot* is handed it, or None when the bot gets the
+    library file unchanged (no SKILL.md, or nothing to translate). The read
+    and translate step :func:`link_skills` and ``validate`` share."""
+    try:
+        text = (src / "SKILL.md").read_text()
+    except FileNotFoundError:
+        return None
+    handed = skill_text_for_bot(text, bot, skill=leaf, log=log)
+    return None if handed == text else handed
+
+
+_NEUTRAL_SKILL_KEYS = ("model_tier", "context")
+_PLAIN_YAML_SCALAR = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+
+
+def _tier_model(row, tier: str, bot_model) -> str | None:
+    """The model a tier runs on for one bot: the row's model for the tier,
+    unless the bot's own model ranks at or below it, when the bot keeps its
+    own (a tier is a ceiling, never a floor). A model the row cannot rank (no
+    model set, `default`, a name it does not know, a name with two families
+    in it) takes the tier's model."""
+    target = row["models"][tier]
+    if target is None:
+        return None
+
+    def rank(model) -> int | None:
+        name = str(model or "").strip().lower()
+        hits = [i for i, family in enumerate(row["families"]) if family in name]
+        return hits[0] if len(hits) == 1 else None
+
+    own, ceiling = rank(bot_model), rank(target)
+    if own is not None and ceiling is not None and own <= ceiling:
+        return str(bot_model).strip()
+    return target
+
+
+def skill_text_for_bot(text: str, bot: BotConfig, *, skill: str, log=None) -> str:
+    """The SKILL.md text a bot is handed, its library metadata translated (#3312).
+
+    A library skill may say how heavy it is and where it runs, never which
+    vendor model: ``model_tier:`` (light | strong) and ``context:`` (inline |
+    fork). For a bot whose ``agent_cli`` is ``claude`` those lines become
+    Claude Code's own frontmatter, written where they stood: ``model:`` from
+    ``known_values.MODEL_TIER_TRANSLATIONS`` (never above the bot's own model,
+    :func:`_tier_model`), and for a fork ``context: fork`` with ``background:
+    false``, so the invoking turn waits for the fork's result and the fork
+    keeps the full tool set. Every other byte is kept. An agent CLI whose row
+    is inactive (codex, #2149) or missing gets the text as authored, and *log*
+    (the install's, when given) says so once for the skill, since the bot then
+    runs it inline on its own model. A skill without the
+    neutral keys is returned unchanged; a value outside the vocabulary, or a
+    neutral key beside the ``model:`` or ``background:`` it would write,
+    raises ``ValueError`` naming the skill."""
+    lines = text.splitlines(keepends=True)
+    if not lines or lines[0].rstrip("\r\n") != "---":
+        return text
+    close = next((i for i in range(1, len(lines)) if lines[i].rstrip("\r\n") == "---"), None)
+    if close is None:
+        return text
+    neutral = [i for i in range(1, close) if lines[i].split(":", 1)[0] in _NEUTRAL_SKILL_KEYS]
+    if not neutral:
+        return text
+    where = f"skill {skill!r}"
+    if any(not lines[i].split(":", 1)[1].strip() for i in neutral):
+        raise ValueError(f"{where}: write model_tier and context as one-line values")
+    fm, _body, err = _split_frontmatter(text)
+    if err is not None:
+        raise ValueError(f"{where}: {err}")
+    tier, context = fm.get("model_tier"), fm.get("context", "inline")
+    if "model_tier" in fm and tier not in LIBRARY_MODEL_TIERS:
+        raise ValueError(f"{where}: model_tier {tier!r} is not one of {', '.join(LIBRARY_MODEL_TIERS)}")
+    if context not in LIBRARY_SKILL_CONTEXTS:
+        raise ValueError(f"{where}: context {context!r} is not one of {', '.join(LIBRARY_SKILL_CONTEXTS)}")
+    clash = sorted({"model", "background"} & fm.keys())
+    if clash:
+        raise ValueError(
+            f"{where}: {', '.join(clash)} beside model_tier/context; a library skill carries "
+            "the neutral keys only, and core writes the agent CLI's own")
+    row = MODEL_TIER_TRANSLATIONS.get(bot.agent_cli)
+    if row is None or not row["active"]:
+        if log is not None:
+            log(f"  skill '{skill}': model_tier/context are not translated for agent_cli "
+                f"'{bot.agent_cli}' yet (#3312); it runs as written, inline on the bot's own model")
+        return text
+    written = []
+    model = _tier_model(row, tier, bot.model) if tier is not None else None
+    if model is not None:
+        written.append(f"model: {model if _PLAIN_YAML_SCALAR.fullmatch(model) else json.dumps(model)}\n")
+    if context == "fork":
+        written += ["context: fork\n", "background: false\n"]
+    kept = [line for i, line in enumerate(lines[:close]) if i not in neutral]
+    first = neutral[0]  # nothing before the first neutral line is dropped
+    return "".join(kept[:first] + written + kept[first:] + lines[close:])
 
 
 def resolve_skill_sources(paths: Paths, skills: list[str], log) -> dict[str, Path]:
@@ -1860,56 +1989,116 @@ def compose_tool_outputs(
             ) from None
         outputs[target_name] = content
 
-    # App-mode gh shim (App-auth P3, #1283 R6): per-call minting must be
-    # MECHANICAL, not remembered — a forgotten GH_TOKEN prefix on an App bot
-    # silently rides the operator PAT otherwise. Composer-owned content (like
-    # the gitconfig), injected here so tools/ reconciliation manages its
-    # lifecycle: rendered while github_app is declared, reaped when dropped.
-    if bot.github_app:
-        if "gh" in outputs:
-            raise ValueError(
-                f"bot '{bot.bot_id}': github_app composes a tools/gh shim, but a "
-                "declared tool also renders 'gh' — rename the tool or disable "
-                "github_app for this bot"
-            )
-        outputs["gh"] = _GH_APP_SHIM
+    # Every bot's gh wrapper (#3405): the mention rule and a signature on what it
+    # sends, and for an App bot the App's token, minted per call. Each must be
+    # MECHANICAL, not remembered: a forgotten GH_TOKEN prefix on an App bot silently
+    # rides the operator PAT otherwise (App-auth P3, #1283 R6). Composer-owned
+    # content, like the gitconfig. A declared tool of either name gives way to it,
+    # and `config validate` says so.
+    outputs["gh"] = _GH_FIND + (_GH_APP_MINT if bot.github_app else "") + _GH_RUN
+    outputs[GITHUB_SIGNATURE_FILENAME] = json.dumps({
+        "bot": bot.bot_id,
+        "fleet": fleet.name,
+        "name": commit_title(bot.bot_id, bot.name),
+        "role": bot.role,
+        **({"public_write_guard": True} if bot.public_write_guard else {}),
+    }, indent=2, ensure_ascii=False) + "\n"
     return outputs
 
 
-# The composed tools/gh shim. Runtime-only logic (no Jinja): the mint CLI
-# resolves through $CLAUDLOBBY_ROOT (always exported first in bot.conf), and
-# the REAL gh is found by stripping this shim's own directory from PATH.
+def _rendered_tools(outputs: dict[str, str]) -> dict[str, RenderedFile]:
+    """Each tool with its mode: all are programs but the signature's data file."""
+    return {name: RenderedFile(content, 0o644 if name == GITHUB_SIGNATURE_FILENAME else 0o755)
+            for name, content in outputs.items()}
+
+
+# The composed tools/gh wrapper. Runtime-only logic (no Jinja): the native
+# scripts resolve through $CLAUDLOBBY_NATIVE_DIR (exported in bot.conf). It
+# starts no process to find the real gh or to choose a road.
+_GH_FIND = """#!/bin/bash
+# __MARK__ — do not hand-edit (the next host update replaces it).
+# gh for this bot: what it sends gets the mention rule and its signature. Each
+# call keeps the login it would have without this file.
+set -euo pipefail
+# The real gh, found on PATH at run time: the first gh that is not a claudlobby
+# wrapper, told apart by the line above. A host that installs gh after the
+# composition then works with no change, and a host without gh fails here,
+# before an App bot spends a mint on a call that cannot run.
+case "${BASH_SOURCE[0]}" in */*) _self_dir=${BASH_SOURCE[0]%/*} ;; *) _self_dir=. ;; esac
+_real='' _rest="$PATH:"
+while [ -n "$_rest" ]; do
+    _dir=${_rest%%:*}
+    _rest=${_rest#*:}
+    [ -n "$_dir" ] && [ -f "$_dir/gh" ] && [ -x "$_dir/gh" ] || continue
+    _head=''
+    IFS= read -r -d '' -n 200 _head 2>/dev/null <"$_dir/gh" || true
+    case "$_head" in *"__MARK__"*) continue ;; esac
+    _real="$_dir/gh"
+    break
+done
+if [ -z "$_real" ]; then
+    printf 'gh (bot wrapper): no real gh on PATH beyond this wrapper\\n' >&2
+    exit 127
+fi
+""".replace("__MARK__", tool_resolve.COMPOSED_MARK)
+
 # Mint failure is LOUD (exit 1) — falling through to gh's own keychain auth
 # would be the silent operator-identity substitution the helper's quit=1
 # exists to stop, one surface over.
-_GH_APP_SHIM = """#!/bin/bash
-# Generated by claudlobby — do not hand-edit (replaced by a staged config plan and host activation).
-# gh with the App identity, mechanically (App-auth P3). Mints per call (F5):
-# the token dies in about an hour, so nothing is exported at boot.
-set -euo pipefail
-# Real gh resolved at RUNTIME, deliberately not the composer-baked path the
-# gitconfig fallback uses (_resolve_gh_executable): the shim only ever runs
-# after being FOUND via PATH, so PATH is the full session PATH by
-# construction — and a bake would go dead (or compose no shim at all) on a
-# host that installs gh after generate, while runtime resolution self-heals.
-# Resolved FIRST so a gh-less host fails fast instead of burning a network
-# mint and a live token on a doomed call. The tr/grep strip removes EVERY
-# occurrence of this dir; a naive ${PATH//...} single pass leaves one entry
-# behind on adjacent duplicates and exec self-loops (measured).
-_self_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-_clean="$(printf '%s' "$PATH" | tr ':' '\\n' | grep -v -F -x "$_self_dir" | tr '\\n' ':')"
-_clean="${_clean%:}"
-_real="$(PATH="$_clean" command -v gh || true)"
-if [ -z "$_real" ]; then
-    printf 'gh (App shim): no real gh on PATH beyond this shim\\n' >&2
-    exit 127
-fi
+_GH_APP_MINT = """# The App identity, mechanically (App-auth P3). Mints per call (F5): the
+# token dies in about an hour, so nothing is exported at boot.
 if [ -z "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ]; then
     if ! GH_TOKEN="$("$CLAUDLOBBY_NATIVE_DIR/mint-github-token.sh")"; then
-        printf 'gh (App shim): mint failed — refusing to fall through to another identity; see stderr above\\n' >&2
+        printf 'gh (App wrapper): mint failed — refusing to fall through to another identity; see stderr above\\n' >&2
         exit 1
     fi
     export GH_TOKEN
+fi
+"""
+
+# Straight to gh only what cannot carry text: a pr, issue or release verb that sends
+# text only through a flag, given none of them; gh api with GET (the last method
+# given), with no field, or a GraphQL query that names no mutation and reads no
+# file. Anything else that may send text goes through gh-post.sh, which runs it as
+# typed when it has nothing to do.
+_GH_RUN = """# The road: through the signer when the command may send text, else straight to gh.
+_group='' _sends='' _edit='' _text='' _fields='' _method='' _graphql='' _unsure='' _prev=''
+for _arg in "$@"; do
+    case "$_group:$_arg" in
+    :pr | :issue | :release | :api) _group=$_arg ;;
+    pr:create | pr:new | pr:comment | pr:review | issue:create | issue:new | issue:comment) _sends=1 ;;
+    release:create | release:new) _sends=1 ;;
+    pr:edit | pr:close | pr:reopen | pr:merge | pr:revert | issue:edit | issue:close | issue:reopen) _edit=1 ;;
+    release:edit) _edit=1 ;;
+    pr:--title* | pr:--body* | pr:--subject* | pr:--comment* | issue:--title* | issue:--body* | issue:--comment*) _text=1 ;;
+    release:--title* | release:--notes*) _text=1 ;;
+    pr:--* | issue:--* | release:--*) ;;
+    pr:-*[tbFc]* | issue:-*[tbFc]* | release:-*[tnF]*) _text=1 ;;
+    api:graphql) _graphql=1 ;;
+    api:--input*) _fields=1 _unsure=1 ;;
+    api:--field* | api:--raw-field*) _fields=1 ;;
+    api:--method=*) _method=${_arg#--method=} ;;
+    api:-X?*) _method=${_arg#-X} _method=${_method#=} ;;
+    api:--*) ;;
+    api:-*[fF]*) _fields=1 ;;
+    esac
+    case "$_group:$_prev" in api:-X | api:--method) _method=$_arg ;; esac
+    case "$_group:$_arg" in api:*mutation* | api:*=@*) _unsure=1 ;; esac
+    _prev=$_arg
+done
+_via=''
+case "$_group" in
+pr | issue | release) if [ -n "$_sends" ] || { [ -n "$_edit" ] && [ -n "$_text" ]; }; then _via=1; fi ;;
+api)
+    case "$_method" in [Gg][Ee][Tt]) _fields='' ;; esac
+    if [ -n "$_fields" ] && { [ -z "$_graphql" ] || [ -n "$_unsure" ]; }; then _via=1; fi
+    ;;
+esac
+if [ -n "$_via" ]; then
+    if [ -x "${CLAUDLOBBY_NATIVE_DIR:-}/gh-post.sh" ]; then
+        exec "$CLAUDLOBBY_NATIVE_DIR/gh-post.sh" "$_real" "$_self_dir" "$@"
+    fi
+    printf 'gh (bot wrapper): no gh-post.sh in CLAUDLOBBY_NATIVE_DIR, so this runs as typed, unsigned and unchecked for mentions\\n' >&2
 fi
 exec "$_real" "$@"
 """
@@ -1924,11 +2113,7 @@ def compose_tools(
     detached tools are removed on every generate; a tool's runtime outputs
     (snapshots, ledgers) belong in data/, which this never touches.
     """
-    outputs = {
-        name: RenderedFile(content, 0o755)
-        for name, content in compose_tool_outputs(bot, fleet, paths, bot_dir).items()
-    }
-    _write_tool_outputs(bot_dir, outputs)
+    _write_tool_outputs(bot_dir, _rendered_tools(compose_tool_outputs(bot, fleet, paths, bot_dir)))
 
 
 def _write_tool_outputs(bot_dir: Path, outputs: dict[str, RenderedFile]) -> None:
@@ -2351,6 +2536,7 @@ def compose_claude_md(bot: BotConfig, fleet: FleetConfig, paths: Paths) -> str:
         projects=projects,
         projects_derived=fleet.projects_derived,
         projects_sources=derived_project_sources(fleet.projects),
+        projects_declared_source=declared_project_source(fleet.projects),
         fleet_mission_extra=fleet_mission_extra,
         org_structure=org_structure,
         privilege_runners=privilege_runners,
@@ -2853,6 +3039,8 @@ def _resolve_fleet_ops_grants(bot: BotConfig, fleet: FleetConfig) -> list[str]:
         grants.append("Bash(claudlobby --json fleet notify --level * --event * --message *)")
         for verb in ("start", "stop", "restart"):
             grants.append(f"Bash(claudlobby --json fleet {verb} --workers)")
+        grants.append("Bash(claudlobby --json fleet stop --workers --now)")
+        grants.append("Bash(claudlobby --json fleet stop --workers --cancel)")
         # The public lifecycle guard admits only this exact manager operating
         # another declared bot. Enumerate targets to avoid a wildcard mutation.
         for target in fleet.bots:
@@ -2868,15 +3056,20 @@ def _resolve_fleet_ops_grants(bot: BotConfig, fleet: FleetConfig) -> list[str]:
             for verb in ("start", "stop", "restart"):
                 grants.append(f"Bash(claudlobby --json bot {verb} {target})")
             grants.append(f"Bash(claudlobby --json bot stop {target} --reason *)")
+            grants.append(f"Bash(claudlobby --json bot stop {target} --now)")
+            grants.append(f"Bash(claudlobby --json bot stop {target} --now --reason *)")
+            grants.append(f"Bash(claudlobby --json bot stop {target} --cancel)")
             grants.append(f"Bash(claudlobby --json bot restart {target} --ceiling *)")
             grants.append(f"Bash(claudlobby --json bot restart {target} --fresh)")
     # Any generated bot can request only its own restart: continuing its session,
-    # or into a fresh one that resumes from its saved handoff (#2696).
+    # or into a fresh one that resumes from its saved handoff (#2696), and only its
+    # own compaction, which records a request and types nothing (#1053).
     grants.append(f"Bash(claudlobby --json bot session {bot.bot_id})")
     grants.append(f"Bash(claudlobby --json bot logs {bot.bot_id})")
     grants.append(f"Bash(claudlobby --json bot logs {bot.bot_id} --lines *)")
     grants.append(f"Bash(claudlobby --json bot restart {bot.bot_id})")
     grants.append(f"Bash(claudlobby --json bot restart {bot.bot_id} --fresh)")
+    grants.append(f"Bash(claudlobby --json bot compact {bot.bot_id} --request-id *)")
     return grants
 
 
@@ -3071,6 +3264,7 @@ def compose_settings_local(
         "Bash(claudlobby task permission approve*)", "Bash(claudlobby * task permission approve*)",
         "Bash(claudlobby task permission decline*)", "Bash(claudlobby * task permission decline*)",
         "Bash(claudlobby task permission revoke*)", "Bash(claudlobby * task permission revoke*)",
+        "Bash(claudlobby task question answer*)", "Bash(claudlobby * task question answer*)",
     ))
 
     # Workers may not raise their own privileges; the fleet manager may.
@@ -3130,6 +3324,14 @@ def compose_settings_local(
         for note in result.notes:
             _log.warning("bot %s: Layer 0b: %s", bot.bot_id, note)
         _append_unique(deny_patterns, result.deny)
+
+    # Layer 0c: git projects. Only the lead runs `project merge`, and no bot
+    # changes a shared repository by hand; guards against mistakes only, since
+    # every bot runs as the same account (git_projects.deny_rules).
+    if bot.projects:
+        from .git_projects import deny_rules
+
+        _append_unique(deny_patterns, deny_rules(bot.projects, lead=bot.bot_id == fleet.manager))
 
     # Layer 1: Guardrail permissions (deny-capable safety rules; shared expertise
     # schema). Guardrails are usually deny-only; their rare allows join Layer 2.
@@ -3233,7 +3435,7 @@ def compose_settings_local(
     _append_unique(deny_patterns, _resolve_integration_rules(bot, paths, "deny_grants"))
 
     # Ensure base tools are present whenever allow list is non-empty
-    # (settings.local.json allow REPLACES global — without these, bots lose basic access)
+    # (allow lists union with the shared global; these keep basic access without relying on it)
     if allow_patterns:
         for t in BASE_TOOLS:
             if t not in allow_patterns and t not in bot_deny_plain:
@@ -3385,6 +3587,10 @@ def compose_settings_local(
     if mcp_server_names:
         settings["enabledMcpjsonServers"] = sorted(mcp_server_names)
 
+    # Claude Code obeys a true from any settings file, so only a true is written.
+    if bot.account_connectors is False:
+        settings["disableClaudeAiConnectors"] = True
+
     # Headless UX defaults (fleet.yaml-overridable per bot): silence the spinner
     # tip lines, disable the notification prompts, and prefer reduced motion — safe
     # now that keepalive liveness is marker-based rather than spinner-based.
@@ -3517,6 +3723,7 @@ def render_bot_files(
     *,
     boot_delay_s: int | None = None,
     cascade: dict | None = None,
+    manifest_sha256: str | None = None,
 ) -> dict[str, RenderedFile | None]:
     """Render and validate bot-relative artifacts without changing files or config.
 
@@ -3540,7 +3747,8 @@ def render_bot_files(
     files: dict[str, RenderedFile | None] = {
         "CLAUDE.md": RenderedFile(compose_claude_md(bot, fleet, paths)),
         ".mcp.json": RenderedFile(json.dumps(mcp, indent=2) + "\n"),
-        "bot.conf": RenderedFile(compose_bot_conf(bot, fleet, paths, cascade=cascade)),
+        "bot.conf": RenderedFile(compose_bot_conf(bot, fleet, paths, cascade=cascade,
+                                                  manifest_sha256=manifest_sha256)),
         ".claude/settings.local.json": RenderedFile(json.dumps(
             compose_settings_local(bot, fleet, paths, list(mcp["mcpServers"])),
             indent=2,
@@ -3551,13 +3759,13 @@ def render_bot_files(
             compose_launchd_plist(bot, fleet, paths)),
     }
     for name, content in (
-        (GITCONFIG_FILENAME, compose_bot_gitconfig(bot, paths)),
+        (GITCONFIG_FILENAME, compose_bot_gitconfig(bot, paths, fleet.name)),
         (GH_APP_IDENTITY_FILENAME, compose_bot_gitconfig_app_identity(bot)),
     ):
         files[name] = RenderedFile(content) if content is not None else None
     files.update({
-        f"tools/{name}": RenderedFile(content, 0o755)
-        for name, content in compose_tool_outputs(bot, fleet, paths, bot_dir).items()
+        f"tools/{name}": rendered
+        for name, rendered in _rendered_tools(compose_tool_outputs(bot, fleet, paths, bot_dir)).items()
     })
     for name in files:
         paths.assert_writable(bot_dir / name)
@@ -3903,7 +4111,7 @@ def _scaffold_env_merge(
 
     ``provided_upstream`` names vars that already resolve to a NON-EMPTY value at
     a higher .env tier. Their stubs are emitted commented-out, because
-    start-bot.sh sources the bot tier *last* — so a live ``export FOO=`` here
+    start-bot.sh sources the bot tier *last* — so a live ``export FOO=''`` here
     silently blanks a value the operator already set at the fleet tier. That is
     not hypothetical: following the /setup skill exactly (which writes the
     Telegram token to the fleet-tier .env) produced a bot whose token was wiped
@@ -3911,13 +4119,38 @@ def _scaffold_env_merge(
     to explain it. A commented stub still documents the per-bot override point,
     which is the real reason bot-tier stubs exist (one BotFather bot per bot).
     """
+    new_vars: list[EnvVar] = []
+
+    def merge(before: bytes) -> bytes:
+        # surrogateescape keeps a byte that is not UTF-8 as it is, and one never stops a render.
+        text, added = _scaffolded_env(before.decode("utf-8", "surrogateescape"), header, required, provided_upstream)
+        new_vars.extend(added)
+        return text.encode("utf-8", "surrogateescape")
+
+    if not dotenv.edit(env_path, merge):
+        _log.debug("%s: up to date", env_path.name)
+        if log is not None:
+            log(f"  {env_path.name}: up to date")
+    elif new_vars:
+        new_names = ", ".join(ev.name for ev in new_vars)
+        msg = f"  {env_path.name}: added {len(new_vars)} new vars ({new_names})"
+        _log.info("%s: added %d new vars (%s)", env_path.name, len(new_vars), new_names)
+        if log is not None:
+            log(msg)
+
+
+def _scaffolded_env(
+    existing_content: str,
+    header: str,
+    required: list[EnvVar],
+    provided_upstream: frozenset[str],
+) -> tuple[str, list[EnvVar]]:
+    """``existing_content`` with the stubs it lacks, and the vars those stubs are for."""
     existing_keys: set[str] = set()
-    existing_content = ""
     rewrote_stub = False
-    if env_path.is_file():
-        existing_content = env_path.read_text()
-        existing_keys = set(dotenv.read(env_path).keys())
-        # dotenv.read skips comment lines, so a stub this function previously
+    if existing_content:
+        existing_keys = set(dotenv.parse(existing_content))
+        # dotenv.parse skips comment lines, so a stub this function previously
         # commented out is invisible to it and would be appended again on the
         # next composition — unbounded growth across staged config changes.
         # Count them as present.
@@ -3927,7 +4160,7 @@ def _scaffold_env_merge(
         # key is first scaffolded, so the ordinary dev loop — generate while
         # iterating on fleet.yaml, obtain the token, fill it in, generate again —
         # leaves the original blanking stub in place forever and reproduces the
-        # bug in full. Only an untouched `export FOO=` is rewritten: an empty
+        # bug in full. Only an untouched stub is rewritten: an empty
         # value the operator typed themselves is indistinguishable from this on
         # disk, so anything carrying a value, a comment, or different spacing is
         # left exactly as found.
@@ -3955,11 +4188,7 @@ def _scaffold_env_merge(
         if ev.name not in existing_keys
     ]
     if not new_vars and existing_content and not rewrote_stub:
-        env_path.chmod(0o600)
-        _log.debug("%s: up to date", env_path.name)
-        if log is not None:
-            log(f"  {env_path.name}: up to date")
-        return
+        return existing_content, []
 
     lines: list[str] = []
     if existing_content:
@@ -3977,7 +4206,7 @@ def _scaffold_env_merge(
             if ev.name in provided_upstream:
                 # Commented, not live — see the docstring on provided_upstream.
                 # The hint must not itself be a blanking stub: uncommenting
-                # `# export FOO=` yields an empty value and reproduces exactly
+                # `# export FOO=''` yields an empty value and reproduces exactly
                 # the bug this branch exists to prevent. Make it unusable until
                 # a value is supplied.
                 lines.append(
@@ -3985,21 +4214,15 @@ def _scaffold_env_merge(
                     f" uncomment and supply a value:\n# export {ev.name}=<value>"
                 )
             else:
-                lines.append(f"export {ev.name}=")
+                lines.append(dotenv.key_line(ev.name, ""))
 
-    env_path.write_text("\n".join(lines) + "\n")
-    env_path.chmod(0o600)
-    if new_vars:
-        new_names = ", ".join(ev.name for ev in new_vars)
-        msg = f"  {env_path.name}: added {len(new_vars)} new vars ({new_names})"
-        _log.info("%s: added %d new vars (%s)", env_path.name, len(new_vars), new_names)
-        if log is not None:
-            log(msg)
+    return "\n".join(lines) + "\n", new_vars
 
 
-# Anchored so only an untouched scaffold stub matches. `rstrip("=")` also ate a
-# real value of "==" (export TOK===), silently dropping a per-bot override.
-_PRISTINE_STUB_RE = re.compile(r"export ([A-Za-z_]\w*)=")
+# Anchored so only an untouched scaffold stub matches, as `export FOO=''` or bare
+# `export FOO=`. `rstrip("=")` also ate a real value of "==" (export TOK===),
+# silently dropping a per-bot override.
+_PRISTINE_STUB_RE = re.compile(r"export ([A-Za-z_]\w*)=(?:'')?")
 _COMMENTED_STUB_RE = re.compile(r"^#\s*export ([A-Za-z_]\w*)=", re.MULTILINE)
 
 
@@ -4088,6 +4311,27 @@ def scaffold_env_files(fleet: FleetConfig, paths: Paths, log=None) -> None:
                 f"(a stub here would blank it); set it in the {ev.default_tier} .env"
             )
 
+    # The bots whose own .env gets stubs. A var whose equipment a bot attaches
+    # ITSELF goes only to that bot. One with no attaching bot is fleet-wide
+    # equipment carrying a per-bot value (a Telegram token: one BotFather bot
+    # per bot) and still goes to every bot, as before.
+    bot_targets = []
+    if bot_vars:
+        for bot_name in fleet.bots:
+            mine = [
+                ev
+                for ev in bot_vars
+                if not ev.bot_attached or bot_name in ev.bot_attached
+            ]
+            if mine:
+                bot_targets.append((bot_name, mine))
+
+    # Refuse an unsafe destination before any .env is written, as env migrate does.
+    if paths.fleet_dir:
+        dotenv.refuse_unsafe_destination(paths.fleet_dir / ".env")
+    for bot_name, _ in bot_targets:
+        dotenv.refuse_unsafe_destination(paths.bot_runtime(bot_name) / ".env")
+
     if paths.fleet_dir:
         # Guarded exactly as the bot tier is (#1206). start-bot.sh sources the
         # fleet tier AFTER $HOME/.env and the repo-root .env, so an empty fleet
@@ -4103,7 +4347,7 @@ def scaffold_env_files(fleet: FleetConfig, paths: Paths, log=None) -> None:
             provided_upstream=_upstream_env_names(paths, for_tier="fleet"),
         )
 
-    if bot_vars:
+    if bot_targets:
         # Vars already carrying a real value upstream must not be re-stubbed live
         # at the bot tier — start-bot.sh sources the bot tier last, so an empty
         # export would win over the operator's actual value. Unchanged, and it
@@ -4111,18 +4355,7 @@ def scaffold_env_files(fleet: FleetConfig, paths: Paths, log=None) -> None:
         # the most specific tier there is, where a bare stub outranks every
         # other assignment of that key on the machine.
         upstream = _upstream_env_names(paths)
-        for bot_name in fleet.bots:
-            # A var whose equipment this bot attaches ITSELF goes only here. One
-            # with no attaching bot is fleet-wide equipment carrying a per-bot
-            # value (a Telegram token: one BotFather bot per bot) and still goes
-            # to every bot, as before.
-            mine = [
-                ev
-                for ev in bot_vars
-                if not ev.bot_attached or bot_name in ev.bot_attached
-            ]
-            if not mine:
-                continue
+        for bot_name, mine in bot_targets:
             _scaffold_env_merge(
                 paths.bot_runtime(bot_name) / ".env",
                 f"# Bot environment for: {bot_name}",
@@ -4367,6 +4600,33 @@ def _interval_phase_s(interval_s: int, slot: tuple[int, int]) -> int:
     return index * (min(interval_s, _INTERVAL_SPREAD_S) // slots)
 
 
+# A plain time of day in an OnCalendar= expression: HH:MM or HH:MM:SS.
+_CALENDAR_TIME = re.compile(r"(\d{1,2}):([0-5]\d)(:\d{2})?")
+
+
+def _calendar_in_slot(expression: str, index: int) -> str:
+    """*expression* one minute later for each slot before *index*.
+
+    A calendar job that declares ``slot: true`` takes its owner's slot
+    (``_host_timer_slot``) as an anchored interval job does, so the copies
+    every fleet composes are each due in their own minute. Slot 0 keeps the
+    declared expression. Only one plain time of day moves, and only within its
+    day: any other expression, or a copy that would pass midnight, keeps its
+    declared form.
+    """
+    tokens = expression.split()
+    found = [(at, match) for at, token in enumerate(tokens)
+             if (match := _CALENDAR_TIME.fullmatch(token))]
+    if not index or len(found) != 1:
+        return expression
+    ((at, match),) = found
+    moved = int(match[1]) * 60 + int(match[2]) + index
+    if moved >= 24 * 60:
+        return expression
+    tokens[at] = f"{moved // 60:02d}:{moved % 60:02d}{match[3] or ''}"
+    return " ".join(tokens)
+
+
 def _resolve_timer_schedule(timer_cfg: dict, merged_defaults: dict,
                             slot: tuple[int, int] | None = None, second: int | None = None) -> dict:
     """Resolve timer scheduling from config.
@@ -4387,10 +4647,15 @@ def _resolve_timer_schedule(timer_cfg: dict, merged_defaults: dict,
     ``phase`` for its slot (``_interval_phase_s``). A past OnBootSec= or
     OnStartupSec= point fires a timer at once (systemd.timer(5)). An activation
     counts every OnActiveSec= from its last daemon-reload, and every
-    daemon-reload re-arms OnActiveSec= for a waiting timer.
+    daemon-reload re-arms OnActiveSec= for a waiting timer. A calendar job that
+    declares ``slot`` moves one minute later for each slot before its own
+    (``_calendar_in_slot``).
     """
     if "schedule" in timer_cfg:
-        return {"type": "calendar", "expression": timer_cfg["schedule"]}
+        expression = timer_cfg["schedule"]
+        if slot is not None and timer_cfg.get("slot"):
+            expression = _calendar_in_slot(expression, slot[0])
+        return {"type": "calendar", "expression": expression}
     seconds = int(timer_cfg.get("interval", 300))
     if "interval_from" in timer_cfg:
         ref = timer_cfg["interval_from"]
@@ -5239,11 +5504,25 @@ def _prune_leaf_manager_gated_units(timers_dir: Path, prefix: str) -> list[str]:
     return pruned
 
 
+def _timers_manifest_text(name: str, units: set[str] | list[str]) -> str:
+    """Format the membership record identically for composition and verification."""
+    if name == "DORMANT":
+        header = [
+            "# Composed-but-dormant units — the setup backbone does not enroll",
+            "# these. Opt in via fleet.yaml defaults.jobs.<name>.enroll: true.",
+        ]
+    elif name == "BRIEFING_EXPECTED":
+        header = ["# Config-declared briefing (bot,slot) units for composition diagnostics."]
+    else:
+        raise ValueError("unknown timer manifest")
+    return "\n".join([*header, *sorted(units)]) + "\n"
+
+
 def _write_timers_manifest(
-    timers_dir: Path, name: str, header: list[str], units: set[str] | list[str]
+    timers_dir: Path, name: str, units: set[str] | list[str]
 ) -> None:
     """Atomically write a timers-dir sidecar manifest (``DORMANT``,
-    ``BRIEFING_EXPECTED``): comment ``header`` lines followed by one unit
+    ``BRIEFING_EXPECTED``): comment lines followed by one unit
     basename per line, sorted.
 
     The private composer and drift audit read these sidecars, so the write is
@@ -5253,7 +5532,7 @@ def _write_timers_manifest(
     """
     if not timers_dir.is_dir():
         return
-    body = "\n".join([*header, *sorted(units)]) + "\n"
+    body = _timers_manifest_text(name, units)
     tmp = timers_dir / f"{name}.tmp"
     tmp.write_text(body)
     tmp.replace(timers_dir / name)
@@ -5266,14 +5545,7 @@ def _write_briefing_manifest(timers_dir: Path, expected: set[str]) -> None:
     Thin
     briefing-header wrapper over the shared atomic manifest writer.
     """
-    _write_timers_manifest(
-        timers_dir,
-        "BRIEFING_EXPECTED",
-        [
-            "# Config-declared briefing (bot,slot) units for composition diagnostics.",
-        ],
-        expected,
-    )
+    _write_timers_manifest(timers_dir, "BRIEFING_EXPECTED", expected)
 
 
 # Jobs whose SCRIPT reads a switch flag (the closed-scheduler-env class
@@ -5292,6 +5564,20 @@ FLEET_JOB_ARMING: dict[str, tuple[str, ...]] = _switches.jobs_with_env(
     _switches.FLEET_JOB)
 HOST_JOB_ARMING: dict[str, tuple[str, ...]] = _switches.jobs_with_env(
     _switches.HOST_JOB, _switches.HOST_SERVICE, _switches.DOOR)
+
+#: The recording switches a fleet's units carry whichever job they run; every
+#: bot.conf carries the second.
+_FLEET_BASELINE = ("PLANE_EMIT_ENABLED", "PLANE_EMIT_DISABLED")
+
+#: Every `.env` switch a render reads, by the scope it is resolved for. A
+#: managed update hands the renderers these names alone, and records what they
+#: resolved to (config_staging, #3401), so a switch read here and missing from
+#: this table reaches no unit.
+ENV_SWITCHES: dict[str, tuple[str, ...]] = {
+    "host": tuple(dict.fromkeys(flag for flags in HOST_JOB_ARMING.values() for flag in flags)),
+    "fleet": tuple(dict.fromkeys(
+        (*_FLEET_BASELINE, *(flag for flags in FLEET_JOB_ARMING.values() for flag in flags)))),
+}
 
 
 def _switch_env(cascade, flags) -> dict[str, str]:
@@ -5328,6 +5614,7 @@ def compose_fleet_timers(
     *,
     output_dir: Path | None = None,
     require_complete: bool = False,
+    cascade: dict | None = None,
 ) -> Path:
     """Generate fleet-level systemd/launchd timer units into runtime/fleet/timers/.
 
@@ -5359,6 +5646,9 @@ def compose_fleet_timers(
     ``require_complete`` is for a staged whole-tree replacement: a guard that
     would merely skip pruning in ordinary generate must refuse the plan even
     when the scratch directory contains no stale units.
+
+    ``cascade`` is the fleet's resolved .env cascade, for a caller that already
+    read it; it is resolved here otherwise.
     """
     timers = merged_defaults.get("jobs", {})
     has_leaf_manager = bool(fleet.leaf_manager_bots())
@@ -5456,7 +5746,7 @@ def compose_fleet_timers(
     job_extra_env: dict[str, dict[str, str]] = {}
     job_baseline_env: dict[str, str] = {}
     try:
-        _cascade = _env_tiers.cascade(
+        _cascade = cascade if cascade is not None else _env_tiers.cascade(
             _env_tiers.read_tiers(paths, fleet_name=fleet.name)
         )
         for _job, _flags in FLEET_JOB_ARMING.items():
@@ -5474,8 +5764,9 @@ def compose_fleet_timers(
         # GENERATE time (the registry scan), by the compositor, not by any
         # timer script. A stamp exists so a script can read its own flag, so
         # spelling a "0" onto units that never look at it would be noise.
-        if _env_tiers.armed(_cascade, "PLANE_EMIT_ENABLED"):
-            job_baseline_env = {"PLANE_EMIT_ENABLED": "1"}
+        _recording, _silencer = _FLEET_BASELINE
+        if _env_tiers.armed(_cascade, _recording):
+            job_baseline_env = {_recording: "1"}
         # THE SILENCER, on every fleet job unit — the fold's F2. The switch
         # table told an operator to put PLANE_EMIT_DISABLED in the fleet .env,
         # and that reached generate and nothing else: a timer sources no .env,
@@ -5483,7 +5774,7 @@ def compose_fleet_timers(
         # An off switch that reaches only some of its doors is not an off
         # switch. Stamped as the RESOLVED value (0 or 1), like every other
         # opt-out, and by the same one-comparison helper.
-        job_baseline_env.update(_switch_env(_cascade, ("PLANE_EMIT_DISABLED",)))
+        job_baseline_env.update(_switch_env(_cascade, (_silencer,)))
     except _env_tiers.ResolverUnavailable as exc:
         _log.warning(
             "plane switch carriers unresolved (%s) — timer units carry no"
@@ -5551,15 +5842,7 @@ def compose_fleet_timers(
         dormant = [
             f"{prefix}.{n}" for n, c in timers.items() if not c.get("enroll", True)
         ]
-        _write_timers_manifest(
-            timers_dir,
-            "DORMANT",
-            [
-                "# Composed-but-dormant units — the setup backbone does not enroll",
-                "# these. Opt in via fleet.yaml defaults.jobs.<name>.enroll: true.",
-            ],
-            dormant,
-        )
+        _write_timers_manifest(timers_dir, "DORMANT", dormant)
 
     if sweep_on:
         # Opt-in sweep timer: synthesized from fleet.sweep, not system_defaults.
@@ -5649,17 +5932,45 @@ def compose_fleet_timers(
 _HANDLE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
 
 
-def _host_guard_manifests(paths: Paths, manifests: Iterable[Path] | None):
+@dataclass(frozen=True)
+class HostGuardInputs:
+    """Detach guard values from any YAML aliases a template can mutate."""
+    bots: tuple[str, ...]
+    allowlist: tuple[str, ...]
+
+    @classmethod
+    def capture(cls, document: dict):
+        return cls(tuple(_guard_bots(document)), tuple(_guard_allowlist(document)))
+
+
+def _guard_bots(document):
+    if isinstance(document, HostGuardInputs):
+        return document.bots
+    return (document.get("fleet") or {}).get("bots") or {}
+
+
+def _guard_allowlist(document):
+    if isinstance(document, HostGuardInputs):
+        return document.allowlist
+    github = (document.get("fleet") or {}).get("github")
+    return (github.get("mention_allowlist") or []) if isinstance(github, dict) else []
+
+
+def _host_guard_manifests(paths: Paths, manifests: Iterable[Path | HostGuardInputs] | None):
+    """Use staged documents as supplied, including an explicitly empty host."""
     explicit = manifests is not None
     if manifests is None:
         manifests = (directory / "fleet.yaml"
                      for directory in _iter_fleet_dirs(paths.root / "local"))
     for manifest in manifests:
+        if isinstance(manifest, HostGuardInputs):
+            yield manifest
+            continue
         try:
             data = yaml.safe_load(manifest.read_text(encoding="utf-8")) or {}
         except (OSError, yaml.YAMLError):
             if explicit:
-                raise  # a staged host plan must cover every selected fleet
+                raise  # an explicit selection must cover every selected fleet
             continue
         if isinstance(data, dict):
             yield data
@@ -5667,7 +5978,7 @@ def _host_guard_manifests(paths: Paths, manifests: Iterable[Path] | None):
 
 def compose_host_mention_allowlist(
     paths: Paths, *, output_dir: Path | None = None,
-    manifests: Iterable[Path] | None = None,
+    manifests: Iterable[Path | HostGuardInputs] | None = None,
 ) -> Path:
     """Handles a bot MAY @-mention on GitHub. Everything else is rewritten.
 
@@ -5693,10 +6004,8 @@ def compose_host_mention_allowlist(
     name meaning our bot and silently re-arms the original bug.
     """
     names: set[str] = set()
-    for data in _host_guard_manifests(paths, manifests):
-        gh = (data.get("fleet") or {}).get("github") or {}
-        if isinstance(gh, dict):
-            names.update(gh.get("mention_allowlist") or [])
+    for guard in _host_guard_manifests(paths, manifests):
+        names.update(_guard_allowlist(guard))
 
     base = paths.assert_writable(
         output_dir if output_dir is not None else paths.root / "runtime" / "_host",
@@ -5710,12 +6019,13 @@ def compose_host_mention_allowlist(
 
 def compose_host_bot_handles(
     paths: Paths, *, output_dir: Path | None = None,
-    manifests: Iterable[Path] | None = None,
+    manifests: Iterable[Path | HostGuardInputs] | None = None,
 ) -> Path:
     """Write every bot name on the HOST, one per line, for the mention guard.
 
-    Consumed by ``claudlobby/_runtime_scripts/gh-mention-guard.sh`` (#1019), which rewrites ``@<name>``
-    out of GitHub-bound tool calls. Every one of this estate's bot names is also
+    Consumed by ``claudlobby/_runtime_scripts/gh-mention-guard.sh`` (#1019) and every bot's
+    ``tools/gh`` (``claudlobby/github_signature.py``), which rewrite ``@<name>`` out of
+    the GitHub server's tool calls and out of what a bot sends with ``gh``. Every one of this estate's bot names is also
     a real GitHub account — all 21 resolve, 19 of them to real people and 2 to
     organizations — so an unguarded teammate reference emails a stranger. One of
     them asked us to stop. There is no safe name.
@@ -5735,8 +6045,8 @@ def compose_host_bot_handles(
     fleet's generate. The cost is a narrower guard, which the hook reports.
     """
     names: set[str] = set()
-    for data in _host_guard_manifests(paths, manifests):
-        names.update((data.get("fleet") or {}).get("bots") or {})
+    for guard in _host_guard_manifests(paths, manifests):
+        names.update(_guard_bots(guard))
     base = paths.assert_writable(
         output_dir if output_dir is not None else paths.root / "runtime" / "_host",
         output_root=output_dir)
@@ -5783,7 +6093,8 @@ def _host_job_armed(name: str, cfg: dict) -> bool:
     return declared and not _switches.missing_extra(name)
 
 
-def compose_host_timers(paths: Paths, *, output_dir: Path | None = None) -> Path:
+def compose_host_timers(paths: Paths, *, output_dir: Path | None = None,
+                        cascade: dict | None = None) -> Path:
     """Emit host-global singleton units from system.yaml ``host.jobs``.
 
     Host jobs are platform equipment with a default ``claudlobby-<name>``
@@ -5792,7 +6103,8 @@ def compose_host_timers(paths: Paths, *, output_dir: Path | None = None) -> Path
     ``host-timers`` compose them; sealed CLI activation enrolls custom labels.
 
     Returns the host timers dir (``runtime/_host/timers/`` under the repo
-    root), only created when host jobs are declared.
+    root), only created when host jobs are declared. ``cascade`` is the host's
+    resolved .env cascade, for a caller that already read it.
     """
     host_jobs = load_host_jobs()
     prefix = load_host_unit_prefix()
@@ -5806,7 +6118,8 @@ def compose_host_timers(paths: Paths, *, output_dir: Path | None = None) -> Path
         return timers_dir
 
     timers_dir.mkdir(parents=True, exist_ok=True)
-    _host_cascade: dict = {}      # lazily filled by the first job that asks
+    # Filled by the first job that asks, unless the caller already read it.
+    _host_cascade: dict = {} if cascade is None else {"cascade": cascade}
     host_slot = _host_timer_slot(paths, host=True)
     host_seconds = _calendar_seconds(
         {name: _resolve_timer_schedule(cfg, {}) for name, cfg in host_jobs.items()
@@ -6047,13 +6360,18 @@ def _git_state(config_dir: Path, inputs: list[Path]) -> dict:
     return state
 
 
-def manifest_provenance(fleet: FleetConfig, paths: Paths) -> dict:
+def manifest_provenance(fleet: FleetConfig, paths: Paths, *,
+                        declaration_digests: dict[str, str | None] | None = None) -> dict:
     """Where this fleet's manifest came from, at the moment it was composed.
 
     Computed ONCE per generate (``compose_fleet`` threads nothing from it into
     bot.conf but the one stable hash): the git reads are subprocesses, and a
     per-bot call would pay them once per bot for an answer that cannot change
     mid-run.
+
+    Managed rendering supplies the captured fleet and projects digests.
+    A None digest means the declaration was absent at capture. Git state
+    still describes the checkout, independently of the staged declarations.
 
     **BOUND — this is a compose-time SNAPSHOT, not an audit trail, and the
     difference decides what it can attribute.** The git half says what the
@@ -6078,11 +6396,15 @@ def manifest_provenance(fleet: FleetConfig, paths: Paths) -> dict:
     of the fleet's composed SHAPE, which is the natural carrier for it) — #1732.
     """
     inputs = manifest_inputs(fleet, paths)
-    files = {
-        name: {"path": str(path), "sha256": _sha256_file(path),
-               "present": path.is_file()}
-        for name, path in inputs.items()
-    }
+    files = {}
+    for name, path in inputs.items():
+        if declaration_digests is not None and name in ("fleet.yaml", "projects.yaml"):
+            digest = declaration_digests[name]
+            present = digest is not None
+        else:
+            digest = _sha256_file(path)
+            present = path.is_file()
+        files[name] = {"path": str(path), "sha256": digest, "present": present}
     config_dir = paths.fleet_config_dir
     in_tree = [p for n, p in inputs.items() if n != "system.yaml"]
     return {

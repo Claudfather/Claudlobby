@@ -21,14 +21,17 @@ def _dispatch(args):
 
 def register_host_owner(hosts):
     owner = hosts.add_parser("owner", help="Locally approve or revoke Plane owner access")
-    actions = owner.add_subparsers(dest="owner_action", required=True)
+    actions = owner.add_subparsers(dest="owner_action", required=True, metavar="ACTION")
     for action, help_text in (
         ("status", "Inspect this host's owner pairing without changing it"),
+        ("connect", "Connect this computer to your claudfather.ai account (interactive)"),
+        ("disconnect", "End the connection and close this computer's private address (interactive)"),
         ("workspace-status", "Inspect retained local workspace binding metadata"),
         ("initialize-workspace", "Prepare optional workspace authority (interactive)"),
         ("initialize-connected", "Prepare optional connected read-session storage (interactive)"),
-        ("confirm-workspace", "Bind a verified workspace proposal at this terminal (interactive)"),
+        ("confirm-workspace", "Approve the website link whose eight-digit code you type here (interactive)"),
         ("revoke-workspace", "Revoke this host's workspace binding only (interactive)"),
+        ("revoke-workspace-connector", "Remove a workspace connector approval stored by an earlier version (interactive)"),
         ("initialize", "Prepare owner authority on an existing installation (interactive)"),
         ("bind-source", "Attest that this Plane database belongs to this installation (interactive)"),
         ("confirm", "Approve a browser's pairing request at this terminal (interactive)"),
@@ -44,18 +47,18 @@ def register_host_owner(hosts):
                 help="Explicitly prepare host identity and owner authority before first activation")
         route.set_defaults(func=_dispatch, public_command=f"host.owner.{action}")
     allow_actions = actions.add_parser("allow-actions",
-        help="Approve selected messages, nudges and feedback for one local human and active fleet (interactive)")
+        help="Approve selected messages, nudges, feedback and answers for one local human and active fleet (interactive)")
     allow_actions.add_argument("--target-fleet", required=True, help="Explicit active fleet name")
     allow_actions.add_argument("--actor", required=True, help="Explicit local human: actor alias")
-    allow_actions.add_argument("--capabilities", required=True, nargs="+", choices=("messages", "nudges", "feedback"),
+    allow_actions.add_argument("--capabilities", required=True, nargs="+", choices=("messages", "nudges", "feedback", "answers"),
                                help="Explicit ordinary actions to approve together; permission decisions use allow-permissions")
     allow_actions.add_argument("--register-actor", action="store_true",
                                help="Separately approve first-contact registration if the actor is absent")
     allow_actions.add_argument("--json", action="store_true", help="Not supported for interactive approval")
     allow_actions.set_defaults(func=_dispatch, public_command="host.owner.allow-actions")
     for capability, label in (("messages", "ordinary messages"), ("nudges", "selected-task nudges"),
-                              ("feedback", "task-linked comments"),
-                              ("permissions", "task permission decisions")):
+                              ("feedback", "task-linked comments"), ("answers", "answers to bots' questions"),
+                              ("permissions", "task permission decisions"), ("mission", "mission edits")):
         allow = actions.add_parser("allow-" + capability,
             help=f"Allow {label} as a local human in one active fleet (interactive)")
         allow.add_argument("--target-fleet", required=True, help="Explicit active fleet name")
@@ -64,7 +67,8 @@ def register_host_owner(hosts):
         allow.add_argument("--json", action="store_true", help="Not supported for interactive approval")
         allow.set_defaults(func=_dispatch, public_command="host.owner.allow-" + capability)
         revoke = actions.add_parser("revoke-" + capability,
-            help=f"Revoke an exact retained {label} fleet grant (interactive)")
+            help=f"Revoke an exact retained {label} fleet grant"
+                 f"{', and with it the one for answers' if capability == 'messages' else ''} (interactive)")
         revoke.add_argument("--fleet-uid", required=True, help="Exact retained fleet UID; active config is not required")
         revoke.add_argument("--json", action="store_true", help="Not supported for interactive approval")
         revoke.set_defaults(func=_dispatch, public_command="host.owner.revoke-" + capability)
@@ -81,7 +85,7 @@ def register_host_owner(hosts):
         route = actions.add_parser(action, help="Inspect/revoke the retained first-team setup approval")
         route.add_argument("--json", action="store_true")
         route.set_defaults(func=_dispatch, public_command="host.owner." + action, owner_action=action)
-    guided = actions.add_parser("setup", help="Guide fresh local owner preparation and keep its foreground server open")
+    guided = actions.add_parser("setup", help="Guide first-team setup on a paired computer and keep its foreground server open")
     guided.add_argument("--template", choices=["revenue-web-app", "local-project"], default="revenue-web-app")
     guided.add_argument("--project-directory")
     guided.add_argument("--account-directory", help="Claude profile directory; otherwise propose the operator's CLAUDE_CONFIG_DIR")
@@ -98,12 +102,12 @@ def register_host_owner(hosts):
         guided.add_argument("--" + flag, type=Path)
     guided.add_argument("--json", action="store_true", help="Not supported for interactive setup")
     guided.set_defaults(func=_dispatch, public_command="host.owner.setup")
-    api = actions.add_parser("api", help=SUPPRESS)
+    api = actions.add_parser("api")
     api.add_argument("--stdio", action="store_true", required=True, help=SUPPRESS)
     api.set_defaults(func=_dispatch, public_command="host.owner.api", json=False)
     serve = actions.add_parser("serve", help="Serve owner Plane on a private Unix socket (foreground)")
     serve.add_argument("--json", action="store_true", help="Not supported for the foreground server")
-    serve.add_argument("--origin", required=True, help="Exact external HTTPS origin configured in Tailscale Serve")
+    serve.add_argument("--origin", help="Exact external HTTPS origin configured in Tailscale Serve; default: this computer's own name on Tailscale")
     serve.add_argument("--tailscale", type=Path, required=True, help="Absolute path to the native Tailscale executable")
     serve.add_argument("--tailscale-socket", type=Path, help="Absolute native Tailscale control socket; distinct from --socket")
     serve.add_argument("--socket", type=Path, help="Private Unix socket path; default DATA_ROOT/state/plane/owner.sock")

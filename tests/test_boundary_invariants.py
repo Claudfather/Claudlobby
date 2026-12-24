@@ -97,6 +97,7 @@ def claudron_imports(source: str) -> list[str]:
 
 
 class TestModuleImportSeam:
+    @pytest.mark.every_push(reason="it reads the whole package, so no changed file names it")
     def test_only_paths_imports_claudron(self):
         offenders = {
             py.relative_to(REPO_ROOT).as_posix(): imps
@@ -172,6 +173,7 @@ def bash_vault_descents(text: str) -> list[tuple[int, str]]:
 
 
 class TestNoVaultTierAccess:
+    @pytest.mark.every_push(reason="it reads the whole package, so no changed file names it")
     def test_python_opens_no_vault_note_tier(self):
         offenders = {
             py.relative_to(REPO_ROOT).as_posix(): python_vault_tier_opens(py.read_text())
@@ -348,6 +350,8 @@ def _tracked_files() -> list[str]:
 
 
 class TestNoOperatorHomePath:
+    @pytest.mark.pin("home directories named in tracked files",
+                     steps="use a placeholder from PLACEHOLDER_HOMES in tests/test_boundary_invariants.py; add one only if it names nobody")
     def test_no_tracked_file_names_a_real_home_dir(self):
         offenders = {}
         for rel in _tracked_files():

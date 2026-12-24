@@ -1,0 +1,137 @@
+name: one-process
+
+# The whole suite in one process, one test after another in an order that changes every
+# night: it finds a test that fails only after another one. test.yml runs the same tests in
+# parts. Nothing waits for this run, and it has no say in a commit's `release tests`.
+#
+# GitHub starts a scheduled run hours late (6 to 11 in December 2026), which does no harm here.
+on:
+  schedule:
+    - cron: "23 7 * * *"
+
+permissions:
+  contents: read
+
+jobs:
+  pytest:
+    name: pytest in one process
+    runs-on: ubuntu-latest
+    # Cut off at 180 minutes on 2026-12-23 with 88% of the tests done, so it needs about
+    # 250. GitHub itself ends a job at 360. One that is cut off ends `cancelled`.
+    timeout-minutes: 350
+    env:
+      PYTHONHASHSEED: random
+      # Deleting the files fails the run when a test left some that cannot be
+      # deleted; the `rm` in Run tests does the same for pytest's own directories.
+      CLAUDLOBBY_TEST_DISPOSABLE_HOST: "0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Full history: tests/test_env_cascade.py reads an older start-bot.sh
+          # from it, and skips on a shallow clone.
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install system deps
+        # tmux backs the move-bot integration tests; bash is used by a few
+        # test_dotenv subprocess checks (already present on ubuntu runners).
+        run: sudo apt-get update && sudo apt-get install -y tmux
+      - name: Install package
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install -e '.[dev]'
+          echo "$GITHUB_WORKSPACE/.venv/bin" >> "$GITHUB_PATH"
+      - name: Prepare installed resources for editable test imports
+        # This runner checkout is disposable. Build from indexed source in a
+        # separate temporary tree, then stage only wheel resource/native assets.
+        # The Python package keeps its exact checkout origin for the P0 guard.
+        run: .venv/bin/python tests/prepare_resources.py --disposable-checkout "$GITHUB_WORKSPACE"
+      - name: Run tests
+        run: |
+          printf 'running\n' > pytest.status
+          test_scratch="$(mktemp -d)"
+          mkdir -p "$test_scratch"/{home,tmp,config,cache,state,data}
+          base="$(mktemp -d /tmp/pt.XXXX)"
+          # Exported once, so that the listing and the run see one environment.
+          export HOME="$test_scratch/home" TMPDIR="$test_scratch/tmp" \
+            XDG_CONFIG_HOME="$test_scratch/config" XDG_CACHE_HOME="$test_scratch/cache" \
+            XDG_STATE_HOME="$test_scratch/state" XDG_DATA_HOME="$test_scratch/data" \
+            PLANE_EMIT_DISABLED=1
+          set +e
+          .venv/bin/python -m pytest --collect-only --verbosity=-1 \
+            -m "not quarantine and not harness" > collection.txt 2> collection-stderr.txt
+          result=$?
+          if [ "$result" -eq 0 ]; then
+            .venv/bin/python tests/ci_shards.py ids collection.txt collected.txt
+            result=$?
+          else
+            cat collection.txt collection-stderr.txt
+          fi
+          if [ "$result" -eq 0 ]; then
+            .venv/bin/python -m pytest -v --basetemp "$base" \
+              --maxfail=20 --junitxml=pytest-results.xml \
+              -m "not quarantine and not harness" 2>&1 | tee pytest.log
+            result=${PIPESTATUS[0]}
+          fi
+          # pytest never deletes a --basetemp it was given.
+          if [ "$result" -eq 0 ] && ! rm -rf "$base"; then
+            echo "A test left files in its tmp_path that cannot be deleted." | tee -a pytest.log
+            result=1
+          fi
+          printf '%s\n' "$result" > pytest.rc
+          printf 'completed (exit %s)\n' "$result" > pytest.status
+          exit "$result"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pytest-one-process
+          path: |
+            pytest.log
+            pytest.rc
+            pytest.status
+            pytest-results.xml
+            collection.txt
+            collection-stderr.txt
+            collected.txt
+          if-no-files-found: error
+          overwrite: true
+      - name: Require the run to have run the collected suite, each test once
+        run: |
+          mkdir -p shards/part-shard-1
+          cp pytest.rc collected.txt pytest-results.xml shards/part-shard-1/
+          python3 tests/ci_shards.py check --lane pytest --splits 1 shards
+
+  report:
+    name: Report a failed or unfinished run
+    needs: [pytest]
+    if: always() && needs.pytest.result != 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Open or update the nightly-one-process issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RESULT: ${{ needs.pytest.result }}
+        run: |
+          gh label create nightly-one-process --force --color B60205 \
+            --description "The nightly run of the suite in one process did not pass" 2>/dev/null || true
+          if [ "$RESULT" = cancelled ]; then
+            title="The nightly run in one process did not finish"
+            body="The run of $GITHUB_SHA in one process was cut off by its time limit or stopped. No result, which is not a failed test: its log shows how far it got. $RUN_URL"
+          else
+            title="The nightly run in one process failed"
+            body="The run of $GITHUB_SHA in one process failed: $RUN_URL
+
+          A test that passes in test.yml and fails here depends on the tests before it (documentation/test-suite.md)."
+          fi
+          open="$(gh issue list --label nightly-one-process --state open --json number --jq '.[0].number')"
+          if [ -n "$open" ]; then
+            gh issue comment "$open" --body "$body"
+          else
+            gh issue create --title "$title" --label nightly-one-process --body "$body"
+          fi

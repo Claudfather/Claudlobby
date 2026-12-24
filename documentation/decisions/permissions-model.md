@@ -160,9 +160,16 @@ When Claude Code runs headless (e.g., via `-p` flag, tmux session with no termin
 - This is the core problem the compositor feature solves. Every tool a bot might use must be pre-allowed in `settings.local.json`.
 - With `--dangerously-skip-permissions`: all tools auto-allowed (except removals targeting `/` or `~`).
 
-**Auto mode behaviors:**
-- If the auto-mode classifier blocks an action 3 times in a row or 20 times total, the session aborts.
-- Broad allow rules (`Bash(*)`, `PowerShell(*)`) are dropped when entering auto mode. Narrow rules like `Bash(npm test)` carry over.
+**Auto mode behaviors** ([Claude Code permission modes](https://code.claude.com/docs/en/permission-modes)):
+- Broad allow rules that grant arbitrary code execution are dropped while a session is in auto mode, and restored when it leaves: blanket `Bash` or `Bash(*)` and `PowerShell(*)`; wildcarded interpreters such as `Bash(python *)`; a wrapper followed only by a wildcard, such as `Bash(timeout *)`; shell rules that start with a wildcard, such as `Bash(* --version)`; some wildcarded paths, such as `Bash($HOME/bin/*)`; package-manager run commands; `Agent` allow rules; and `Monitor` allow rules. Narrow rules like `Bash(npm test)` stay in effect. The calls those rules covered go to the classifier instead: the composed files do not change, what Claude Code applies does.
+- The classifier sees the conversation and the pending action, not grants recorded elsewhere such as `claudlobby task permission`. By default it blocks production deploys and migrations, mass deletion on cloud storage, granting repository permissions, force pushes and irreversibly destroying files that existed before the session, so an action a human allowed through core can still be refused.
+- After the classifier blocks 3 actions in a row, a terminal session shows a prompt with a two-minute countdown; if nobody answers, the action is blocked and Claude keeps working. A further prompt in that run of blocks, and the prompt after 20 blocks in a session, wait for an answer, which stops a bot nobody watches. In terminal sessions, blocks count as in a row even when allowed calls run between them. The thresholds are not configurable. A `-p` run without a permission prompt tool has nothing to fall back to: the action does not run and Claude keeps working.
+- When auto mode is unavailable to the session (a settings file such as managed `permissions.disableAutoMode`, an unsupported model, or Anthropic turning it off on its side), `--permission-mode auto` does not fail: the session starts in the prompting (manual) mode instead. A managed `disableAutoMode` that reaches a running session also moves it out of auto mode (Claude Code v2.1.251 and later).
+- Ask rules (`permissions.ask`, composed from `ask_grants`), `AskUserQuestion` and MCP tools that require user interaction still prompt in auto mode. A recognized removal of a critical path shows a two-minute countdown in the terminal and is then denied (Claude Code v2.1.281 and later); after three such prompts time out in a session, further ones are denied at once. Deny rules refuse before the classifier sees the call.
+- Classifier requests count toward token usage on accounts that use the Claude API, on Enterprise plans and on third-party providers.
+- The first team template (`examples/teams/revenue-web-app`) sets `permission_mode: auto`: under `default`, its bots stopped on approval prompts nobody could see, for an ordinary file rewrite and a read-only compound command. Auto mode drops the engineer's composed `Bash` and `Bash(python *)` and every bot's `Agent` allow rule, and at least the package-running part of the engineer's `Bash(npx *)` and `Bash(npm *)`, so those calls are judged by the classifier.
+- The `examples/teams/local-project` template, which browser first-team setup uses, also sets `permission_mode: auto` for the same reason. Every bot takes only the folder rules (`local-project`), so no role expertise grants a general shell, git or `gh` command (composition still adds narrow allows for Claudlobby's own task, assignment and workstream commands, and those that skills and guardrails declare, including `gh pr list` for the lead): `software-engineering`'s `allow_all` would compose blanket `Bash`, `Edit` and `Write`, and `orchestration` and `code-review` would compose `Bash(git *)` and `Bash(gh *)`, which match any git or GitHub CLI call, pushes and merges included. File edits are allowed only inside the approved project folder; git, other `gh`, subagent, web, install and test calls are judged by the classifier. No deny rule covers pushes, package installs or outside messages: those wait on a configured connection and the owner's approval in the bots' instructions, the `no-push-main`, `task-scoped-effects` and `confirm-before-send` guardrails, and the classifier. The reviewer keeps its `Edit`, `Write` and `NotebookEdit` denies.
+- The `examples/teams/project-team` template keeps the same shape for a git project: auto mode, only the `project-team` rules, and no `Bash(git *)` or `Bash(gh *)` allow, so every git call is judged by the classifier. The lead and the engineer may edit their own copies (`Edit(./projects/**)`); the reviewer keeps its `Edit`, `Write` and `NotebookEdit` denies. The fleet manager has one narrow shell allow, `Bash(claudlobby --json project merge *)`, from `library/expertise/project-team-lead.md`, which the loader gives to the manager and to no other bot: that command checks the owner's approval of the exact commit itself, so the allow grants no merge the owner has not approved. Every bot denies `Bash(gh auth *)` and reading or editing `~/.config/gh/**`, so the GitHub sign-in on the computer stays the owner's. For any bot with `projects`, composition also denies editing a project's shared repository, shell commands that name it, and the git commands that move `main` or turn off its push guard directly; every bot but the lead is also denied `project merge`. These are guards against mistakes, not a wall between bots: every bot runs as the same account, so a bot set on getting around them still can.
 
 **The `--dangerously-skip-permissions` flag:**
 - Enables `bypassPermissions` mode for the session
@@ -237,7 +244,7 @@ Skill(<name>)      — matches direct invocation
 Skill(<name>:*)    — matches sub-skill invocations (e.g., /skill:sub-command)
 ```
 
-The compositor already knows the bot's skill list from `bot.skills`. For each skill entry, emit both patterns.
+The compositor takes the bot's effective skills: those declared, `fleet-ops`, `briefing` when the bot has a briefing schedule, role defaults (`status` for managers) unless switched off, and the ones its protocols and integrations require. For each skill entry, emit both patterns.
 
 For folder-expanded skills (e.g., `skills/` which expands to all skills under a directory), the compositor must resolve the leaf names and emit patterns for each.
 
@@ -322,7 +329,7 @@ for sibling in siblings:
 
 ### Layer 0b — shared-config isolation (opt-in, #1665)
 
-Layer 0 names a sibling's bot dir, and most cross-bot content is not there. A transcript is written under the shared config dir (`<config>/projects/<cwd-slug>/`), beside the shared prompt history, the OAuth credential and the account config; the `.env` tiers and the install's code sit elsewhere again. With `isolation.shared_config: true` on a bot (`fleet-yaml-schema.md`, `isolation`), `claudlobby/isolation.py` adds deny rules for eight classes: other bots' transcripts, `history.jsonl`, `.credentials.json`, the account config, every `.env` tier (the bot's own included), Edit on the install's code, other bots' Telegram state dirs, and Edit on the shared settings surfaces.
+Layer 0 names a sibling's bot dir, and most cross-bot content is not there. A transcript is written under the shared config dir (`<config>/projects/<cwd-slug>/`), beside the shared prompt history, the OAuth credential and the account config; the `.env` tiers and the install's code sit elsewhere again. With `isolation.shared_config: true` on a bot (`fleet-yaml-schema.md`, `isolation`), `claudlobby/isolation.py` adds deny rules for eight classes: other bots' transcripts, `history.jsonl`, `.credentials.json`, the account config, every `.env` tier (the bot's own included) with the keys that are files, Edit on the install's code, other bots' Telegram state dirs, and Edit on the shared settings surfaces.
 
 - **Keyed on the bot's name**, not its path, where a move would change the path: `<config>/projects/<slug(root)>*-runtime-bots-<name>/**` and its `-*` subdirectory form, and `<root>/**/runtime/bots/<name>/.env*`. A path-keyed rule leaves a moved bot's new home open until the next host update recomposes every fleet, and that update then drops the rule on its old one.
 - **Per bot, never a blanket `projects/**`.** Deny always wins, and a `!` negation cannot reach a `//`-anchored rule, so "everything but mine" cannot be written. The same fact means no deny list covers sessions nobody can name in advance (the operator's own, harness runs); only a separate config dir does (#932, #1606).
@@ -361,13 +368,14 @@ For OS-level isolation, `sandbox.filesystem.denyRead`/`denyWrite` paths (merged 
   "autoMemoryDirectory": "<bot_dir>/memory",
   "permissions": {
     "deny": [
-      "Read(<sibling_dir>/**)"
+      "Read(/<sibling_dir>/**)",
+      "Edit(/<sibling_dir>/**)"
     ],
     "ask": [
       "<rule>"
     ],
     "allow": [
-      "<tool>(**)"
+      "<tool or rule>"
     ]
   },
   "sandbox": { ... },
@@ -375,7 +383,11 @@ For OS-level isolation, `sandbox.filesystem.denyRead`/`denyWrite` paths (merged 
 }
 ```
 
+`<sibling_dir>` is absolute, so those two rules begin `//`. `deny` also holds, for every bot, narrow denies for operator-only commands (`bot remove`, `fleet move`, `host job run`, `host repos pull`, `host channels approve`, `host owner`, `task permission approve|decline|revoke`); workers also get the sudo denies, a bot with `projects` the git-project rules, and a bot with shared-config isolation those rules, besides what guardrails, expertise and `tool_permissions.deny` add. A non-empty `allow` also gets `Read`, `Grep` and `Glob`, except any that `tool_permissions.deny` names.
+
 `ask` is written only when a rule survives, so a bot with none keeps the same file. It holds the `ask_grants` of the bot's skills and integrations, less any rule the fleet names in exact text under `tool_permissions.allow`; the same skills' and integrations' `deny_grants` are appended to `deny`.
+
+> **Fixed since** (#481): see [Implementation Status](#implementation-status), item 2. The paragraph below records the old behaviour.
 
 **Issue with current pattern format:** The compositor appends `(**)` to tool names from `bot.tools.allow/deny`:
 

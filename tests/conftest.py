@@ -3,14 +3,18 @@
 from __future__ import annotations
 import argparse
 import hashlib
+import http.server
 import json
 import os
 import shutil
 import shlex
+import socketserver
 import stat
 import subprocess
 import sys
 import tempfile
+import time
+from contextlib import suppress
 from pathlib import Path
 from textwrap import dedent
 
@@ -39,7 +43,8 @@ def _require_prepared_resources():
             ["git", "ls-files", "-z", "--", "claudlobby/_runtime_scripts", "library",
              "templates", "fleet.yaml.seed", "fleet.yaml.example",
              "projects.yaml.seed", ".env.seed.example", "missions/fleet.md.seed",
-             "examples/teams/revenue-web-app/fleet.yaml", "examples/teams/local-project/fleet.yaml"],
+             "examples/teams/revenue-web-app/fleet.yaml", "examples/teams/local-project/fleet.yaml",
+             "examples/teams/project-team/fleet.yaml"],
             cwd=_TEST_TREE, timeout=10).decode().split("\0")
         indexed = {name for name in indexed if name and name not in {
             "claudlobby/_runtime_scripts/CLAUDE.md",
@@ -53,7 +58,8 @@ def _require_prepared_resources():
                       else package / "_resources" / "seeds" / name if name in {
                           "fleet.yaml.seed", "fleet.yaml.example", "projects.yaml.seed",
                           ".env.seed.example", "missions/fleet.md.seed",
-                          "examples/teams/revenue-web-app/fleet.yaml", "examples/teams/local-project/fleet.yaml"}
+                          "examples/teams/revenue-web-app/fleet.yaml", "examples/teams/local-project/fleet.yaml",
+                          "examples/teams/project-team/fleet.yaml"}
                       else package / "_resources" / name)
             if (not source.is_file() or not target.is_file()
                     or hashlib.sha256(source.read_bytes()).digest() != hashlib.sha256(target.read_bytes()).digest()
@@ -63,7 +69,27 @@ def _require_prepared_resources():
         raise pytest.UsageError(f"{guidance}: {exc}") from exc
 
 
-_require_prepared_resources()
+# The variables git itself scopes to one repository.
+_GIT_REPOSITORY_VARIABLES = subprocess.check_output(
+    ["git", "rev-parse", "--local-env-vars"], text=True, timeout=10).split()
+
+
+def _forget_ambient_git(patch):
+    """Drop the repository variables the suite inherited.
+
+    An exported GIT_DIR, GIT_WORK_TREE or GIT_INDEX_FILE (from a hook, a wrapper
+    or a test runner) redirects every repository a fixture builds, and
+    GIT_CONFIG_COUNT adds config above every composed gitconfig; either failure
+    reads as a flake or a stale checkout (#1015). The list is git's own: a
+    caller's GIT_CONFIG_GLOBAL or GIT_TRACE is not on it, and stays theirs."""
+    for key in _GIT_REPOSITORY_VARIABLES:
+        patch.delenv(key, raising=False)
+
+
+# The resource check runs git before any fixture exists to isolate it.
+with pytest.MonkeyPatch.context() as _import_patch:
+    _forget_ambient_git(_import_patch)
+    _require_prepared_resources()
 
 
 _HOME_KEYS = ("HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "TMPDIR")
@@ -91,8 +117,58 @@ def _isolate_home(patch, base):
 
 def _silence_plane(patch):
     patch.setenv("PLANE_EMIT_DISABLED", "1")
-    for key in ("CLAUDLOBBY_ROOT", "CLAUDLOBBY_CLI", "PLANE_SOCKET", "PLANE_EMIT_CLI"):
+    for key in ("CLAUDLOBBY_ROOT", "CLAUDLOBBY_CLI", "PLANE_SOCKET", "PLANE_EMIT_CLI",
+                "FLEET_NAME", "CLAUDLOBBY_FLEET"):
         patch.delenv(key, raising=False)
+
+
+# A failed session leaves this file in the root it keeps (#3102).
+_KEPT_MARKER = ".retained"
+# Failed sessions' roots kept, this session's included, as pytest's own
+# tmp_path_retention_count counts its base temps.
+_KEPT_ROOTS = 3
+# A running session makes a t-* directory in its root for every test, so a
+# root unchanged this long belongs to a session that was killed (or ran
+# before roots were marked).
+_STALE_ROOT_SECONDS = 6 * 60 * 60
+
+
+def _sweep_session_roots(parent, own, now):
+    """Bound the ct-* roots that earlier sessions left in *parent* (#3102).
+
+    Keeps the newest _KEPT_ROOTS - 1 marked roots (with *own*, _KEPT_ROOTS
+    failed sessions' files), and removes unmarked roots unchanged for
+    _STALE_ROOT_SECONDS. Never touches *own*, another user's directory, or
+    a ct-* entry that is not a session root."""
+    marked, stale = [], []
+    for root in parent.glob("ct-*"):
+        try:
+            if (root == own or root.is_symlink() or not (root / "home").is_dir()
+                    or root.stat().st_uid != os.getuid()):
+                continue
+            marker = root / _KEPT_MARKER
+            if marker.is_file():
+                marked.append((marker.stat().st_mtime, root))
+            elif now - root.stat().st_mtime > _STALE_ROOT_SECONDS:
+                stale.append(root)
+        except OSError:
+            continue
+    marked.sort(reverse=True)
+    for root in [root for _, root in marked[_KEPT_ROOTS - 1:]] + stale:
+        # Another session may be sweeping the same root. Python 3.11 then still raises, whatever
+        # ignore_errors says, when a folder goes between its open and its fstat. Another session's
+        # leftovers are no reason to fail a test.
+        with suppress(OSError):
+            shutil.rmtree(root, ignore_errors=True)
+
+
+# Set to 1 where the host itself is thrown away after the run (test.yml). A
+# passed session then leaves its root behind: deleting every test's files took
+# a Linux shard up to 80 seconds, charged to whichever test ran last.
+_DISPOSABLE_HOST = "CLAUDLOBBY_TEST_DISPOSABLE_HOST"
+
+# The session directory a failed session kept, for pytest_terminal_summary to name.
+_KEPT_SESSION_DIRECTORY = pytest.StashKey[Path]()
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -106,9 +182,11 @@ def _isolate_plane_session(tmp_path_factory, request):
     # directories. A nested pytest tmp_path can exceed sun_path before tmux
     # even opens its socket, and adding children changes directory-scan tests.
     base = _short_test_directory("ct-")
+    _sweep_session_roots(base.parent, own=base, now=time.time())
     with pytest.MonkeyPatch.context() as patch:
         _isolate_home(patch, base)
         _silence_plane(patch)
+        _forget_ambient_git(patch)
         # Installed-wheel subprocesses must import their own package, not a
         # source tree inherited from the parent validation environment (#1316).
         patch.delenv("PYTHONPATH", raising=False)
@@ -117,13 +195,68 @@ def _isolate_plane_session(tmp_path_factory, request):
         tmp_path_factory.getbasetemp()
         yield base
     if request.session.testsfailed:
-        print(f"retained failed-test files: {base}", file=sys.stderr)
-    else:
+        # Kept to be read. pytest usually runs this teardown inside the last
+        # test's, with output captured, so a line printed here showed only when
+        # that test failed (#3102); pytest_terminal_summary names it instead.
+        (base / _KEPT_MARKER).touch()
+        request.config.stash[_KEPT_SESSION_DIRECTORY] = base
+    elif os.environ.get(_DISPOSABLE_HOST) != "1":
         shutil.rmtree(base)
 
 
+def pytest_terminal_summary(terminalreporter, config):
+    """Name the directory a failed session kept, whichever test ran last.
+
+    The terminal reporter writes outside output capture, once every test and
+    every session fixture has finished."""
+    kept = config.stash.get(_KEPT_SESSION_DIRECTORY, None)
+    if kept is not None:
+        terminalreporter.write_line(f"retained failed-test files: {kept}")
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _web_servers_start_without_a_name_lookup():
+    """A web server that a test starts in this process would look up the name of its address,
+    which no test reads. Where that lookup gets no answer it takes 35 seconds, as on GitHub's
+    Macs."""
+    def bind(server):
+        socketserver.TCPServer.server_bind(server)
+        server.server_name, server.server_port = server.server_address[:2]
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(http.server.HTTPServer, "server_bind", bind)
+        yield
+
+
 @pytest.fixture(autouse=True)
-def _isolate_claudlobby_root(monkeypatch, _isolate_plane_session):
+def _path_is_left_as_found():
+    """A test that changes PATH for good fails itself, not the later tests in its
+    process that then cannot find a program. The fixtures below ask for this one
+    before monkeypatch, so that monkeypatch has already put its own changes back."""
+    before = os.environ.get("PATH")
+    yield
+    after = os.environ.get("PATH")
+    if after != before:
+        if before is None:
+            del os.environ["PATH"]
+        else:
+            os.environ["PATH"] = before
+        pytest.fail(f"this test left PATH changed\nbefore: {before}\nafter:  {after}", pytrace=False)
+
+
+@pytest.fixture(autouse=True)
+def _umask_is_put_back():
+    """The product's own jobs and installers set umask 077 for good, which is right for a process of
+    their own. A test that calls one in this process would leave it to every later test, whose files
+    then get other permissions."""
+    before = os.umask(0o077)  # it can only be read by setting it
+    os.umask(before)
+    yield
+    os.umask(before)
+
+
+@pytest.fixture(autouse=True)
+def _isolate_claudlobby_root(_path_is_left_as_found, monkeypatch, _isolate_plane_session):
     """Reset the default for each test; explicit local overrides still win."""
     # The session owns cleanup after every test monkeypatch has been undone.
     # Deleting here runs before this dependent monkeypatch fixture tears down;
@@ -145,7 +278,7 @@ def _isolate_claudlobby_root(monkeypatch, _isolate_plane_session):
 
 
 @pytest.fixture(autouse=True)
-def _isolate_host_override(monkeypatch):
+def _isolate_host_override(_path_is_left_as_found, monkeypatch):
     """A host that runs the suite may carry a real host override
     (~/.config/claudlobby/system.yaml, #1251). Point the loader at a file that
     does not exist, or every host-job assertion reads that host's pauses."""
@@ -153,6 +286,16 @@ def _isolate_host_override(monkeypatch):
 
 
 from tests.quarantine_policy import pytest_collection_modifyitems  # noqa: F401
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_makereport(item, call):
+    """Say which list a failed ``pin`` test holds, and where its refresh steps are."""
+    report = (yield).get_result()
+    mark = item.get_closest_marker("pin")
+    if mark is not None and report.failed:
+        name, steps = "".join(mark.args[:1]), mark.kwargs.get("steps")
+        report.sections.append(("Pinned list", f"{name}. If the change is meant, refresh it: {steps}."))
 
 
 # Captures chat id, the (expanded) state dir the caller resolved, and the
@@ -196,6 +339,35 @@ def read_fleet_events(root, *, allow_absent=False):
     return "".join(
         json.dumps(pr.public(pr.legacy_event_row(*row)), separators=(",", ":")) + "\n"
         for row in rows)
+
+
+def socket_misses(root):
+    """Why each door under <root> that tried the daemon had to stage, oldest first."""
+    log = Path(root) / "state/plane/.socket-arms"
+    return [row.split("\t")[5] for row in log.read_text().splitlines()] if log.exists() else []
+
+
+def replay_staged(root, *, served_after=None):
+    """Record what the doors under <root> staged, as a daemon's next start does.
+    A door that waits out its one-second deadline stages its batch, and so do the
+    doors in the cooldown that follows. A fixture that stops its daemon beats the
+    replay that would record them, so it calls this before a test reads rows.
+
+    A fixture that served a daemon passes how many misses preceded it. Only a
+    slow daemon may cause one after that: a door that could not reach the daemon,
+    or was refused, must not pass because its batch is replayed here."""
+    if served_after is not None:
+        misses = socket_misses(root)[served_after:]
+        assert set(misses) <= {"timeout"}, misses
+    if not any((Path(root) / "state/plane/staged").glob("*.batch")):
+        return
+    from claudlobby.plane.daemon import PlaneDaemon
+    daemon = PlaneDaemon(root)
+    try:
+        report = daemon._replay_staged()
+        assert not report.error and not report.quarantined and not report.spooled, report
+    finally:
+        daemon.writer.close()
 
 
 class ScratchPlaneEnv:
@@ -251,6 +423,11 @@ class ScratchPlaneEnv:
                 "PLANE_SOCKET": str(socket), "PLANE_EMIT_CLI": str(cli)}
 
 
+def _names_this_python(script: Path) -> bool:
+    """For a path that is long or holds a space, pip writes a `/bin/sh` launcher: it names its Python on line 2."""
+    return str(Path(sys.executable)) in "\n".join(script.read_text().splitlines()[:2])
+
+
 @pytest.fixture(scope="session")
 def test_cli(_isolate_plane_session, tmp_path_factory):
     """Refuse a globally installed CLI or an editable install of another tree."""
@@ -265,7 +442,7 @@ def test_cli(_isolate_plane_session, tmp_path_factory):
     )
     assert Path(result.stdout.strip()).resolve().parent == repo / "claudlobby"
     # The console script must use THIS interpreter, not an ambient installation.
-    assert str(Path(sys.executable)) in cli.read_text().splitlines()[0]
+    assert _names_this_python(cli)
     return cli
 
 
@@ -344,11 +521,11 @@ def equip_grammar(root: Path) -> Path:
     Opt-in, per test module, rather than a side effect of `fleet_dir`: the
     grammar is needed by the four modules that drive composition or
     warm-cache, and planting a one-file `claudlobby/_runtime_scripts/` in all 71 fixtures to serve 4
-    is what made `claudlobby/_runtime_scripts/` EXIST without being WIRED. Thirteen helpers across
-    the suite key on `(root / "lib").exists()` to decide whether to link the
-    real tree; a partial `claudlobby/_runtime_scripts/` makes that check answer yes and skip, and the
-    test then runs against doors it cannot read (#1633's ignition tests, where
-    `task-recheck` fell back to ARMED and every scenario passed vacuously).
+    is what made `claudlobby/_runtime_scripts/` EXIST without being WIRED. Helpers across the
+    suite linked the real tree only when `root / "lib"` did not exist; a partial
+    one made them skip, and the test then ran against doors it could not read
+    (#1633's ignition tests, where `task-recheck` fell back to ARMED and every
+    scenario passed vacuously). No helper asks that any more (#1689).
 
     Copied real, never stubbed: `mcp_grammar` REFUSES when it cannot load the
     grammar — a fallback would be the second copy it exists to prevent — so a
@@ -361,6 +538,59 @@ def equip_grammar(root: Path) -> Path:
     dest = lib / "mcp-package-grammar.py"
     shutil.copy(repo / "claudlobby/_runtime_scripts" / "mcp-package-grammar.py", dest)
     return dest
+
+
+def connector_launcher():
+    """The repo's real `connector-launch.py`, loaded as a module (#3399, 1d).
+
+    Loaded from this checkout's native files, never a stub: the composer, doctor
+    and warm-cache all ask this one file how a server starts, so a test of any
+    of them that read a copy would pass exactly when the two had diverged.
+    """
+    from claudlobby.paths import load_lib_module
+
+    repo = Path(__file__).resolve().parent.parent
+    mod = load_lib_module(repo / "claudlobby" / "_runtime_scripts", "connector-launch.py")
+    assert mod is not None, "claudlobby/_runtime_scripts/connector-launch.py did not load"
+    return mod
+
+
+def write_npm_package(
+    pkg_dir: Path,
+    *,
+    name: str,
+    version: str = "1.2.3",
+    bin_field=None,
+    entry: str = "dist/index.js",
+    first_line: str = "#!/usr/bin/env node",
+) -> Path:
+    """Lay out an installed package the way npm leaves one; return its entry script."""
+    pkg_dir.mkdir(parents=True, exist_ok=True)
+    if bin_field is None:
+        bin_field = {name.rsplit("/", 1)[-1]: entry}
+    (pkg_dir / "package.json").write_text(
+        json.dumps({"name": name, "version": version, "bin": bin_field})
+    )
+    path = pkg_dir / entry
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(first_line + "\nconsole.log('server')\n")
+    return path
+
+
+def launched(name: str, *command: str, as_of: str = "") -> dict:
+    """A composed `.mcp.json` entry: ``command`` started through the connector
+    launcher, in the shape the composer writes."""
+    dated = ["--as-of", as_of] if as_of else []
+    return {"command": "/install/claudlobby/_runtime_scripts/connector-launch.py",
+            "args": [name, *dated, "--", *command]}
+
+
+def write_bot_mcp(root: Path, servers: dict[str, dict], bot: str = "lead") -> Path:
+    """The composed `.mcp.json` of ``bot`` under the data ``root``."""
+    path = root / "runtime" / "bots" / bot / ".mcp.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"mcpServers": servers}))
+    return path
 
 
 def constructed_env(**overrides):
@@ -384,15 +614,16 @@ def constructed_env(**overrides):
     return env
 
 
-def git_isolation_env(cfg, **extra):
+def git_isolation_env(cfg, base=None, **extra):
     """Subprocess env for driving real git against a COMPOSED gitconfig only.
 
     One owner of the isolation contract (GIT_CONFIG_GLOBAL + system config off
     + no terminal prompts) — it exists in several batteries and a drifted copy
     weakens an assertion silently (dropping GIT_TERMINAL_PROMPT would hang a
-    harness rather than fail a check)."""
+    harness rather than fail a check). ``base`` replaces ``os.environ`` for a
+    caller that builds its env from nothing (``constructed_env``)."""
     return {
-        **os.environ,
+        **(os.environ if base is None else base),
         **extra,
         "GIT_CONFIG_GLOBAL": str(cfg),
         "GIT_CONFIG_SYSTEM": "/dev/null",
@@ -433,7 +664,8 @@ def fake_tmux_input_box(path, state, *, echoes=True):
     each typed `send-keys` chunk is appended and drawn after a "> " prompt, and
     Enter submits it, leaving the box empty. echoes=False is a TUI that never
     draws what is typed, so the send must withhold its Enter. A leading
-    "-L <socket>" is skipped, has-session succeeds, anything else exits 0.
+    "-L <socket>" is skipped, has-session succeeds, display-message answers a pane in no tmux
+    mode (#3301), anything else exits 0.
     Shared so every such test models one box, not its own variant of it.
     """
     typed = 'printf %s "${@: -1}" >> "$S"' if echoes else ":"
@@ -443,6 +675,7 @@ def fake_tmux_input_box(path, state, *, echoes=True):
         '[ "$1" = "-L" ] && shift 2\n'
         'case "$1" in\n'
         "    has-session) exit 0 ;;\n"
+        "    display-message) echo 0 ;;\n"
         "    capture-pane) printf '> %s\\n' \"$(cat \"$S\" 2>/dev/null)\" ;;\n"
         '    send-keys) if [ "${@: -1}" = Enter ]; then : > "$S"; else ' + typed + "; fi ;;\n"
         "esac\n"
@@ -780,8 +1013,11 @@ def fleet_dir(tmp_path: Path) -> Path:
     return root
 
 
-def equip_bot_with_mcp(fleet_dir: Path, fragments: dict[str, dict]) -> Path:
+def equip_bot_with_mcp(fleet_dir: Path, fragments: dict[str, dict | None]) -> Path:
     """Write each MCP fragment into the fleet library and equip the lead bot.
+
+    A fragment given as None is equipped by name only, so the shipped
+    library's file is the one composed.
 
     The replace below is coupled to MINIMAL_FLEET_YAML's indentation, which is
     why it asserts: a silent no-op leaves the fleet with no MCP servers at all,
@@ -790,6 +1026,8 @@ def equip_bot_with_mcp(fleet_dir: Path, fragments: dict[str, dict]) -> Path:
     template breaks one place, and the failure text says which.
     """
     for name, server in fragments.items():
+        if server is None:
+            continue
         (fleet_dir / "library" / "mcp" / f"{name}.json").write_text(
             json.dumps({name: server})
         )
@@ -822,12 +1060,14 @@ class SubprocessRecorder:
         self, returncode: int = 0, stderr: str = "", missing: str | None = None
     ):
         self.calls: list[list[str]] = []
+        self.kwargs: list[dict] = []
         self.returncode = returncode
         self.stderr = stderr
         self.missing = missing
 
     def __call__(self, argv, *a, **kw):
         self.calls.append(list(argv))
+        self.kwargs.append(kw)
         if self.missing is not None and argv[0] == self.missing:
             raise FileNotFoundError(2, "No such file or directory", self.missing)
         return subprocess.CompletedProcess(

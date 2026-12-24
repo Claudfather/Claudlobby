@@ -131,6 +131,7 @@ def team_setup(tmp_path, monkeypatch):
         def _assert_locked(self):
             assert args.retained["locked"]
         def load(self):
+            self._assert_locked()
             return deepcopy(args.retained["record"])
     def prepare(store, *, target, initialization, prepare_only):
         store._assert_locked()
@@ -170,6 +171,24 @@ def test_template_setup_submits_exact_initialization_and_refuses_retarget(team_s
     assert declaration.read_bytes() == content and len(effects) == 1
 
 
+def test_fleet_setup_excludes_private_progress_when_worker_already_entered(team_setup, monkeypatch):
+    from claudlobby import git_update
+
+    args, _, _ = team_setup
+    apply = git_update.apply_or_continue
+    def entered(*values, **options):
+        result = apply(*values, **options)
+        record = result["update"]
+        record["job_dispatch"] = {"state": "entered", "attempt": 1}
+        git_update._begin_progress(record, entering=True)
+        return result
+    monkeypatch.setattr(git_update, "apply_or_continue", entered)
+    monkeypatch.setattr(git_update, "_runner_birth", lambda *a, **kw: "PRIVATE")
+    output = setup.dispatch(args).data
+    assert output["dispatch"] == "submitted"
+    assert output["update"] == {**args.dispatches[0], "job_dispatch": {"state": "entered", "attempt": 1}}
+
+
 def test_first_setup_dispatch_refuses_replacement_operation(team_setup, monkeypatch):
     from copy import deepcopy
     from claudlobby import git_update
@@ -184,7 +203,7 @@ def test_first_setup_dispatch_refuses_replacement_operation(team_setup, monkeypa
     monkeypatch.setattr(git_update, "apply_or_continue", replaced)
     with pytest.raises(CommandFailure) as refused:
         setup.dispatch(args)
-    assert refused.value.data["request_id"] == original
+    assert refused.value.data == {"request_id": original, "config_declaration": "retained"}
     assert args.retained["record"] == replacement and not args.dispatches
     assert (root / "local/shop/fleet.yaml").is_file() and len(effects) == 1
 
@@ -345,25 +364,44 @@ def test_fleet_setup_refuses_invalid_authored_config_before_any_record(team_setu
 
 
 @pytest.mark.parametrize("recorded", [False, True])
-def test_fleet_setup_rolls_back_only_before_operation_record(team_setup, monkeypatch, recorded):
+@pytest.mark.parametrize("existing", ["absent", "different", "identical"])
+def test_fleet_setup_rolls_back_only_before_operation_record(team_setup, monkeypatch, recorded, existing):
     from claudlobby import git_update
     args, root, effects = team_setup
+    monkeypatch.setenv("HOME", str(root.parent))
+    project = root.parent / "project"
+    project.mkdir()
+    args.template, args.repository, args.project_directory = "local-project", None, str(project)
     args.replace_config = True
     destination = root / "local/shop/fleet.yaml"
-    destination.parent.mkdir(parents=True)
-    prior = b"fleet:\n  name: shop\n  prior: true\n"
-    destination.write_bytes(prior)
+    expected = setup._template_config(args.template, args.fleet, None, args.goal,
+                                      project_directory=args.project_directory)
+    prior = (expected if existing == "identical" else
+             b"fleet:\n  name: shop\n  prior: true\n" if existing == "different" else None)
+    if prior is not None:
+        destination.parent.mkdir(parents=True)
+        destination.write_bytes(prior)
+    request = "00000000-0000-4000-8000-000000000001"
+
     def refused(store, **_kwargs):
         store._assert_locked()
+        assert destination.read_bytes() == expected
         if recorded:
-            args.retained["record"] = {"target": "a" * 40, "phase": "prepare"}
+            args.retained["record"] = {"target": "a" * 40, "phase": "prepare", "request_id": request}
         raise git_update.UpdateError("unknown retained preparation" if recorded else "preparation refused")
+
     monkeypatch.setattr(git_update, "_prepare_update_locked", refused)
     with pytest.raises(CommandFailure) as failure:
         setup.dispatch(args)
-    assert failure.value.data["config_declaration"] == ("unchanged" if recorded else "restored")
-    assert (destination.read_bytes() != prior) is recorded
-    assert not effects
+    declaration = "unchanged" if existing == "identical" else (
+        "retained" if recorded else "removed" if prior is None else "restored")
+    assert failure.value.data == {"config_declaration": declaration,
+                                  **({"request_id": request} if recorded else {})}
+    if recorded or prior is not None:
+        assert destination.read_bytes() == (expected if recorded else prior)
+    else:
+        assert not destination.exists() and not destination.parent.exists()
+    assert not effects and not args.dispatches
 
 
 @pytest.mark.parametrize("kind", ["nested", "system-container"])
@@ -955,7 +993,7 @@ def test_locked_dependency_verification_refuses_missing_report_contract(tmp_path
     assert len(calls) == 1 and '--find-links' not in calls[0]
 
 
-def test_local_template_is_repo_free_scoped_and_idle(tmp_path, monkeypatch):
+def test_local_template_is_repo_free_scoped_and_operational(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     from claudlobby.config import load_fleet_snapshot
     project = tmp_path / "project"
@@ -978,9 +1016,17 @@ def test_local_template_is_repo_free_scoped_and_idle(tmp_path, monkeypatch):
         assert not bot.remote_control and not bot.dangerously_skip_permissions
         assert "Wait" in bot.startup_prompt
         assert "Read(./mounts/project/**)" in bot.tool_permissions.allow
-        assert bot.expertise == ["local-project"]
-    for name in ("manager-checkin", "task-recheck", "reload-fleet", "weekly-worker-restart", "data-sweep", "creds-check", "session-export"):
-        assert defaults["jobs"][name]["enroll"] is False
+        assert bot.expertise == ["local-project"] and "worker-lifecycle" not in bot.protocols
+        assert not {"Agent", "WebFetch", "WebSearch"} & set(bot.tool_permissions.deny)
+    assert fleet.system_defaults.enabled and fleet.plugins.startup_policy == "verify-existing"
+    assert {"Edit", "Write", "NotebookEdit"} <= set(fleet.bots["reviewer"].tool_permissions.deny)
+    # The jobs a normal team runs. reload-fleet only refreshes plugins this team does not
+    # manage; weekly-worker-restart is off by default for every fleet.
+    enrolled = {name: job.get("enroll", True) for name, job in defaults["jobs"].items()}
+    for name in ("manager-checkin", "task-recheck", "data-sweep", "creds-check", "session-export"):
+        assert enrolled[name] is True, name
+    for name in ("reload-fleet", "weekly-worker-restart"):
+        assert enrolled[name] is False, name
     assert b"github" not in content.lower()
 
 
@@ -1023,6 +1069,8 @@ def test_revenue_template_projects_are_unchanged_by_project_mounts():
     content = setup._template_config("revenue-web-app", "shop", "example-org/shop", "Improve checkout tests")
     fleet, _ = load_fleet_snapshot(Path("/unused/fleet.yaml"), content, None)
     assert all(not bot.mounts for bot in fleet.bots.values())
+    assert all(not any(rule.startswith(("Read(//", "Edit(//", "Write(//"))
+                       for rule in bot.tool_permissions.allow) for bot in fleet.bots.values())
     assert set(fleet.projects) == {"shop"}
     assert (fleet.projects["shop"].repos, fleet.projects["shop"].directory) == (["example-org/shop"], None)
     assert derived_project_sources(fleet.projects) == ["scope.repos"]
@@ -1040,8 +1088,12 @@ def test_local_template_refuses_unsafe_or_mixed_scope(tmp_path, monkeypatch):
     for name in (".claude", ".ssh", ".config"):
         (tmp_path/name).mkdir()
     outside = tmp_path.parent / (tmp_path.name + "-outside"); outside.mkdir()
+    pattern_directories = [tmp_path / f"project{syntax}" for syntax in ("*", "?", "[range]", "\\escape")]
+    for directory in pattern_directories:
+        directory.mkdir()
     for path in (None, "relative", "/", str(Path.home()), str(link), str(tmp_path / "missing"),
-                 str(tmp_path/".claude"), str(tmp_path/".ssh"), str(tmp_path/".config"), str(outside), str(tmp_path/"project*")):
+                 str(tmp_path/".claude"), str(tmp_path/".ssh"), str(tmp_path/".config"), str(outside),
+                 *map(str, pattern_directories)):
         with pytest.raises(CommandFailure):
             setup._template_config("local-project", "local-team", None, "Review local code", project_directory=path)
     with pytest.raises(CommandFailure):

@@ -14,6 +14,8 @@ import types
 
 import pytest
 
+from claudlobby.plane import native_versions, workspace_entry_preflight
+from claudlobby.preinstall import pack_linux_system
 from tests import test_linux_system_preinstall as root_card
 from tests.conftest import constructed_env
 from tests.test_host_install import (  # noqa: F401 — the preparation fixture and its helpers
@@ -24,9 +26,14 @@ NODE_KEY = "nodekey:" + "a" * 64
 DNS = "fixture.example.ts.net"
 TARGET = DNS + ":443"
 HOME = "/home/user"
-ROUTE = {"Proxy": "unix:" + HOME + "/.local/share/claudlobby-browser/data/state/owner/owner.sock"}
+UID = 1001
+ROUTE = {"Proxy": "unix:/run/claudlobby-owner-1001.sock"}
+OLD_ROUTE = {"Proxy": "unix:" + HOME + "/.local/share/claudlobby-browser/data/state/owner/owner.sock"}
 EXACT = {"TCP": {"443": {"HTTPS": True}}, "Web": {TARGET: {"Handlers": {"/": ROUTE}}}}
-VERSION = root_card.payload().NATIVE_VERSION
+VERSION = root_card.STAMP
+NEWER = "1.106.4-t1a2b3c4d5-g6e7f8a9b0"
+OLDER = "1.98.0-t1a2b3c4d5-g6e7f8a9b0"
+COUNTED = "1.106.6-1-t30c547a20-g232ccd588"  # a stable build with one change count
 
 
 def daemon_status(**changes):
@@ -46,6 +53,9 @@ SERVE = {
                                    "AllowFunnel": {"other.example.ts.net:8443": True},
                                    "Services": {"svc:other": {"Tun": True}}}, "exact"),
     "exact_funnel_off": ({**EXACT, "AllowFunnel": {TARGET: False}}, "exact"),
+    "old_route": ({**EXACT, "Web": {TARGET: {"Handlers": {"/": OLD_ROUTE}}}}, "differs"),
+    "another_uid_relay": ({**EXACT, "Web": {TARGET: {"Handlers": {"/": {"Proxy": "unix:/run/claudlobby-owner-1002.sock"}}}}},
+                          "differs"),
     "nothing_served": (None, "differs"),
     "empty": ({}, "differs"),
     "funnel_on": ({**EXACT, "AllowFunnel": {TARGET: True}}, "differs"),
@@ -66,7 +76,13 @@ STATUS = {
     "stopped": (daemon_status(BackendState="Stopped"), "differs"),
     "needs_login": (daemon_status(BackendState="NeedsLogin"), "differs"),
     "no_tun": (daemon_status(TUN=False), "differs"),
+    # Any official release at or above the minimum reads alike, so an automatic
+    # Tailscale update leaves an exact route exact.
+    "newer_release": (daemon_status(Version=NEWER), "exact"),
+    "release_with_a_change_count": (daemon_status(Version=COUNTED), "exact"),
+    "older_release": (daemon_status(Version=OLDER), "differs"),
     "other_version": (daemon_status(Version="1.105.0"), "differs"),
+    "unofficial_build": (daemon_status(Version="1.106.4-t1a2b3c4d5"), "differs"),
     "other_node": (daemon_status(Self={"PublicKey": "nodekey:" + "d" * 64}), "differs"),
     "no_https": (daemon_status(CertDomains=None), "differs"),
     "other_certificate": (daemon_status(CertDomains=["other.example.ts.net"]), "differs"),
@@ -90,6 +106,7 @@ def root_inspect(monkeypatch, status, serve, *, serve_etag="fixture-etag", profi
             pw_uid=1001, pw_gid=1001, pw_dir=HOME, pw_shell=shell))
         patch.setattr(root.Path, "read_text", lambda path: 'ID=ubuntu\nVERSION_ID="24.04"\n')
         patch.setattr(root.Path, "read_bytes", lambda path: b"synthetic-machine")
+        patch.setattr(root, "relay_ready", lambda uid, account, home: None)
 
         class API:
             identity = {"pid": 123}
@@ -126,7 +143,7 @@ def host_verdict(monkeypatch, served, node_key=NODE_KEY, system="Linux", host=No
             raise answer
         return answer
     monkeypatch.setattr(host, "tailscale_get", tailscale_get)
-    return host.ingress(node_key, Path(HOME), time.monotonic() + 15), reads
+    return host.ingress(node_key, Path(HOME), UID, time.monotonic() + 15), reads
 
 
 def _definitions(source):
@@ -136,8 +153,7 @@ def _definitions(source):
 
 def test_the_predicate_is_the_root_cards_own_byte_for_byte():
     host, root = payload(), root_card.payload()
-    text = root_card.SCRIPT.read_text()
-    body = text.split("# BEGIN EMBEDDED PYTHON\n", 1)[1].split("# END EMBEDDED PYTHON\n", 1)[0]
+    body = root_card.SOURCE.read_text()
     copied, original = _definitions(host._SERVE_PREDICATE_SOURCE), _definitions(body)
     assert set(copied) == {"Refusal", "require", "canonical", "unique", "decode", "closed_map", "serve_schema",
                            "ingress_after"}
@@ -148,9 +164,11 @@ def test_the_predicate_is_the_root_cards_own_byte_for_byte():
             if not isinstance(node, (ast.FunctionDef, ast.ClassDef))]
     assert [(type(node).__name__, [(alias.name, alias.asname) for alias in node.names]) for node in rest] == [
         ("Import", [("json", None)]), ("Import", [("re", None)])]
-    # What the read shares with the root card beside the predicate.
-    assert (host.NATIVE_VERSION, host.TAILSCALE_SOCKET, host.LOCAL_API_LIMIT) == (root.NATIVE_VERSION, root.SOCKET,
-                                                                                  root.LIMIT)
+    # What the read shares with the root card beside the predicate. The admitted
+    # releases come from one file, which each reader carries (see the test below).
+    assert workspace_entry_preflight.native_versions is native_versions
+    assert root.native_versions.MINIMUM == host._native_versions()["MINIMUM"] == native_versions.MINIMUM
+    assert (host.TAILSCALE_SOCKET, host.LOCAL_API_LIMIT) == (root.SOCKET, root.LIMIT)
     assert 're.fullmatch(r"' + host.DNS_NAME.pattern + '", dns)' in body
     # Both copies answer each case alike: the same route, or the same refusal.
     predicate = host._serve_predicate()
@@ -158,10 +176,41 @@ def test_the_predicate_is_the_root_cards_own_byte_for_byte():
         outcomes = []
         for after, refusal in ((predicate["ingress_after"], predicate["Refusal"]), (root.ingress_after, root.Refusal)):
             try:
-                outcomes.append(after(serve, DNS, HOME))
+                outcomes.append(after(serve, DNS, HOME, UID))
             except refusal as error:
                 outcomes.append(error.code)
         assert outcomes[0] == outcomes[1], serve
+
+
+def test_the_admitted_releases_are_native_versions_byte_for_byte():
+    """No hand copy: the installer's block is plane/native_versions.py exactly, and
+    pack_linux_system.py, which writes it, would change nothing."""
+    text = SCRIPT.read_text()
+    block = text.split("# BEGIN PLANE NATIVE VERSIONS\n", 1)[1].split("# END PLANE NATIVE VERSIONS\n", 1)[0]
+    assert block == Path(native_versions.__file__).read_text()
+    assert pack_linux_system.render_host_install(text) == text
+    assert "NATIVE_VERSION =" not in text
+    versions = payload()._native_versions()
+    for stamp, admitted in ((VERSION, True), (NEWER, True), (OLDER, False), ("1.105.0", False), (None, False)):
+        assert versions["qualified"](stamp) is native_versions.qualified(stamp) is admitted, stamp
+
+
+def test_a_change_count_is_admitted_and_is_never_part_of_the_release():
+    """The module and the installer's copy admit a stamp with one change count, leave
+    the count out of the release found and out of the comparison with MINIMUM, and
+    still refuse every malformed stamp."""
+    below = "1.104.6-9-t30c547a20-g232ccd588"
+    for copy in (vars(native_versions), payload()._native_versions()):
+        assert copy["release"](COUNTED) == (1, 106, 6)
+        assert copy["qualified"](COUNTED) is True
+        assert copy["qualified"](below) is False
+        assert copy["refusal"](below) == {"found": "1.104.6", "minimum": "1.104.7"}
+        for malformed in ("1.106.6--t30c547a20-g232ccd588", "1.106.6-1-2-t30c547a20-g232ccd588",
+                          "1.106.6-rc1-t30c547a20-g232ccd588", "1.106.6-01-t30c547a20-g232ccd588",
+                          "1.106.6-0-t30c547a20-g232ccd588", "1.106.6-10000-t30c547a20-g232ccd588",
+                          "1.106.6-1"):
+            assert copy["qualified"](malformed) is False, malformed
+            assert copy["refusal"](malformed)["found"] == "unrecognized", malformed
 
 
 @pytest.mark.parametrize("name", sorted(CASES))
@@ -173,7 +222,7 @@ def test_the_read_agrees_with_the_root_cards_own_inspect(name, monkeypatch):
     verdict, reads = host_verdict(monkeypatch, {"status": json.dumps(status).encode(),
                                                 "serve-config": json.dumps(serve).encode()})
     assert verdict == expected
-    assert reads == (["status", "serve-config"] if name.startswith("serve_") else ["status"])
+    assert reads == (["status", "serve-config"] if name.startswith("serve_") or expected == "exact" else ["status"])
 
 
 def test_a_listed_name_outside_the_tailnet_is_never_exact(monkeypatch):
@@ -200,9 +249,14 @@ def test_the_route_is_this_accounts_own():
     """The same Serve configuration is exact for the account it names, differs for another."""
     host = payload()
     predicate = host._serve_predicate()
-    assert predicate["ingress_after"](EXACT, DNS, HOME) == EXACT
+    assert predicate["ingress_after"](EXACT, DNS, HOME, UID) == EXACT
     with pytest.raises(predicate["Refusal"]):
-        predicate["ingress_after"](EXACT, DNS, "/home/alice")
+        predicate["ingress_after"](EXACT, DNS, HOME, 1002)
+    # An old route for this same home is replaced; another account's is not.
+    old = {**EXACT, "Web": {TARGET: {"Handlers": {"/": OLD_ROUTE}}}}
+    assert predicate["ingress_after"](old, DNS, HOME, UID) == EXACT
+    with pytest.raises(predicate["Refusal"]):
+        predicate["ingress_after"](old, DNS, "/home/alice", UID)
 
 
 def _good():
@@ -343,7 +397,7 @@ def daemon(monkeypatch):
 
 def test_the_reader_asks_the_local_api_as_the_root_card_does(daemon):
     host, stand_in = daemon({"status": _http(daemon_status()), "serve-config": _http(EXACT)})
-    assert host.ingress(NODE_KEY, Path(HOME), time.monotonic() + 15) == "exact"
+    assert host.ingress(NODE_KEY, Path(HOME), UID, time.monotonic() + 15) == "exact"
     lines = [request.split("\r\n") for request in stand_in.requests]
     assert [line[0] for line in lines] == ["GET /localapi/v0/status HTTP/1.1", "GET /localapi/v0/serve-config HTTP/1.1"]
     assert all("Host: local-tailscaled.sock" in line for line in lines)
@@ -354,7 +408,7 @@ def test_a_daemon_not_run_by_root_is_unknown_before_any_request(daemon):
     if os.geteuid() == 0:
         pytest.skip("the stand-in daemon runs as root here")
     host, stand_in = daemon({"status": _http(daemon_status()), "serve-config": _http(EXACT)}, trusted=False)
-    assert host.ingress(NODE_KEY, Path(HOME), time.monotonic() + 15) == "unknown"
+    assert host.ingress(NODE_KEY, Path(HOME), UID, time.monotonic() + 15) == "unknown"
     assert stand_in.requests == []
 
 
@@ -364,10 +418,10 @@ def test_a_socket_under_folders_that_are_not_roots_is_unknown_before_any_request
     host, stand_in = daemon({"status": _http(daemon_status()), "serve-config": _http(EXACT)}, socket_trusted=False)
     with pytest.raises(OSError):
         host._root_folders(Path(stand_in.path).resolve())
-    assert host.ingress(NODE_KEY, Path(HOME), time.monotonic() + 15) == "unknown"
+    assert host.ingress(NODE_KEY, Path(HOME), UID, time.monotonic() + 15) == "unknown"
     assert stand_in.requests == []
     host.TAILSCALE_SOCKET = stand_in.path + "-missing"
-    assert host.ingress(NODE_KEY, Path(HOME), time.monotonic() + 15) == "unknown"
+    assert host.ingress(NODE_KEY, Path(HOME), UID, time.monotonic() + 15) == "unknown"
 
 
 def test_a_socket_that_is_not_roots_is_unknown_under_trusted_folders(daemon):
@@ -378,7 +432,7 @@ def test_a_socket_that_is_not_roots_is_unknown_under_trusted_folders(daemon):
                             folders_trusted=True)
     with pytest.raises(OSError, match="untrusted socket$"):
         host._native_socket()
-    assert host.ingress(NODE_KEY, Path(HOME), time.monotonic() + 15) == "unknown"
+    assert host.ingress(NODE_KEY, Path(HOME), UID, time.monotonic() + 15) == "unknown"
     assert stand_in.requests == []
 
 
@@ -387,7 +441,7 @@ def test_a_daemon_answer_the_root_card_would_not_take_is_unknown(daemon, case):
     status = {"refused": _http({"error": "denied"}, "403 Forbidden"),
               "oversize": _http(b" " * (payload().LOCAL_API_LIMIT + 1)), "not_http": b"not an answer\r\n\r\n"}[case]
     host, stand_in = daemon({"status": status, "serve-config": _http(EXACT)})
-    assert host.ingress(NODE_KEY, Path(HOME), time.monotonic() + 15) == "unknown"
+    assert host.ingress(NODE_KEY, Path(HOME), UID, time.monotonic() + 15) == "unknown"
     assert len(stand_in.requests) == 1
 
 
@@ -395,7 +449,7 @@ def test_a_silent_daemon_is_unknown_within_the_reads_own_time(daemon, monkeypatc
     host, stand_in = daemon({"status": None})
     monkeypatch.setattr(host, "INGRESS_SECONDS", 0.5)
     started = time.monotonic()
-    assert host.ingress(NODE_KEY, Path(HOME), time.monotonic() + 15) == "unknown"
+    assert host.ingress(NODE_KEY, Path(HOME), UID, time.monotonic() + 15) == "unknown"
     assert time.monotonic() - started < 3
     assert len(stand_in.requests) == 1
 
@@ -403,7 +457,7 @@ def test_a_silent_daemon_is_unknown_within_the_reads_own_time(daemon, monkeypatc
 def test_the_read_ends_before_the_actions_own_budget(daemon):
     """With 5 s or less of the action's budget left, the read asks nothing."""
     host, stand_in = daemon({"status": _http(daemon_status()), "serve-config": _http(EXACT)})
-    assert host.ingress(NODE_KEY, Path(HOME), time.monotonic() + 5) == "unknown"
+    assert host.ingress(NODE_KEY, Path(HOME), UID, time.monotonic() + 5) == "unknown"
     assert stand_in.requests == []
 
 
@@ -444,7 +498,7 @@ def _served(serve):
 
 
 def _exact_for(home):
-    return root_card.payload().ingress_after(None, DNS, str(home))
+    return root_card.payload().ingress_after(None, DNS, str(home), os.getuid())
 
 
 def test_update_status_answers_ingress_only_when_asked_and_writes_nothing(tmp_path, local_install_source):

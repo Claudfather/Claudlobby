@@ -9,6 +9,8 @@ tags: [claudfather, seed-fleet, bootstrap, onboarding, setup-assistant]
 
 # Claudfather Bot — Consolidated Implementation Spec
 
+> **Since replaced in part:** `lib/` is gone (scripts are in `claudlobby/_runtime_scripts/`, and the `lib/setup-*` scripts gave way to `claudlobby host setup` and `fleet setup`), and `/setup` now follows [Getting started](../getting-started.md) instead of the Telegram walkthrough below; `fleet.yaml.seed` still ships as an optional Telegram template.
+
 Synthesizes Mason's original plan, Greg's engineer plan, Branden's operator plan, and Rajan's adversarial review, filtered through Chris's final design direction.
 
 ---
@@ -118,6 +120,7 @@ fleet:
 **Design notes:**
 
 - `model: opus`, `effort: max` -- shipped this way since commit `d97d709` (2026-05-12), the day after this spec was written. The original recommendation here was `sonnet` "for cost efficiency" (Branden), on the theory that reading docs, running diagnostics, and guiding config do not require Opus -- but the always-on repo-guide role was judged to warrant Opus-level reasoning, and the fleet config was flipped the next day and never reverted. The fleet-level `defaults.model` remains `sonnet`; claudfather's own bot stanza overrides it. (Superseded -- see §14.)
+- 2026-12-22: the seed's effort moved to `xhigh`, for claudfather (was `max`) and for the fleet-wide `defaults.effort` (was `default`, which the loader refuses). A new team should not start at the highest effort level before anyone has chosen it; `max` stays a valid value for anyone who sets it.
 - No `dangerously_skip_permissions` -- standard permissions by default. The user approves commands during bootstrap. (Greg's position, supported by Rajan.)
 - No `teams` -- single-bot fleet, no dispatch hierarchy.
 - `require_mention: false` -- claudfather is the only bot in the seed fleet's group, so it listens to everything.

@@ -9,39 +9,94 @@ import argparse
 import json
 import os
 from pathlib import Path
+import signal
 import sys
+import threading
+import time
 
-from .git_update import (UpdateError, UpdateStore, _head, _verify_inherited_lock, _candidate_revision,
-                         _initialization_scope, _check_initialization_intent, _plain)
+from .git_update import (MissionConflict, UpdateError, UpdateStore, _head, _verify_inherited_lock, _candidate_revision,
+                         _initialization_scope, _check_initialization_intent, _pending, _plain,
+                         added_bot, closing_update, unconsented_candidate, unfinalized_addition)
 from .installation import read_installation
 
 
 def _retire_completed_render(store):
     """Persist exact cleanup intent before removing completed owned render files."""
+    store._assert_locked()
+    record = store.load()
+    if record is None or record["phase"] != "done" or record.get("health_errors"):
+        raise UpdateError("pending update render must be retained")
+    _retire_render(store, record, record["config_fingerprint"], "completed")
+
+
+def _retire_unconsented_render(store):
+    """Retire a candidate render nothing consented to, so continuing renders it afresh.
+
+    Only for `unconsented_candidate`, never once finalized, bound or dispatched, and for an
+    addition whose preparation did not finish (`unfinalized_addition`), which is cleared whole.
+    The frozen intent stays; only `candidate_render` and its owned files go, with
+    the same recorded cleanup intent a completed render's retirement keeps, so an
+    interruption resumes it. A render the record never named (the render stage
+    stopped after writing it) is read by its own manifest's digest and must
+    still be this operation's target.
+    """
+    from .config_plan import _digest, _json
+    store._assert_locked()
+    record = store.load()
+    if not unconsented_candidate(record) and not unfinalized_addition(record):
+        raise UpdateError("candidate render has consent or effects; retained")
+    intent = record.get("render_retirement")
+    fingerprint = intent.get("fingerprint") if isinstance(intent, dict) else record.get("candidate_render")
+    if fingerprint is None:
+        directory = store.work / "render"
+        if not os.path.lexists(directory):
+            return
+        manifest = directory / "render.json"
+        if directory.is_symlink() or manifest.is_symlink() or not manifest.is_file():
+            raise UpdateError("candidate render is redirected or incomplete; retained")
+        fingerprint = _digest(_json(json.loads(manifest.read_bytes())))
+    if record.get("candidate_render") not in (None, fingerprint):
+        raise UpdateError("candidate render cleanup intent changed")
+    _retire_render(store, record, fingerprint, "candidate")
+    record = store.load()
+    record.pop("candidate_render", None)
+    record.pop("render_retirement", None)
+    store.save(record)
+
+
+def _retire_closed_update(store):
+    """An update that was closed before it touched anything: its marks on the bots, then its render."""
+    from .update_operation import clear_restarting_marks
+    store._assert_locked()
+    if closing_update(store, store.load()) is None:
+        raise UpdateError("update was not closed; retained")
+    clear_restarting_marks(store)
+    record = store.load()
+    _retire_render(store, record, record["config_fingerprint"], "closed")
+
+
+def _retire_render(store, record, fingerprint, kind):
+    """Remove the owned render `fingerprint` names, recording the exact files first."""
     from .config_plan import read_rendered
     import hashlib
     import re
     import stat
 
-    store._assert_locked()
-    record = store.load()
-    if record is None or record["phase"] != "done" or record.get("health_errors"):
-        raise UpdateError("pending update render must be retained")
     directory = store.work / "render"
     if directory.is_symlink() or directory.resolve() != directory:
-        raise UpdateError("completed render directory is redirected")
+        raise UpdateError(f"{kind} render directory is redirected")
     intent = record.get("render_retirement")
     if intent is None:
         if not directory.exists():
             return
-        rendered = read_rendered(store.root, record["config_fingerprint"])
+        rendered = read_rendered(store.root, fingerprint)
         if rendered.revision != record["target"]:
-            raise UpdateError("completed render belongs to another target")
+            raise UpdateError(f"{kind} render belongs to another target")
         if {path.name for path in directory.iterdir()} != {"render.json", "files"}:
-            raise UpdateError("completed render includes unknown scratch; retained")
+            raise UpdateError(f"{kind} render includes unknown scratch; retained")
         files = directory / "files"
         if files.is_symlink() or not files.is_dir() or files.resolve() != files:
-            raise UpdateError("completed render content directory is redirected")
+            raise UpdateError(f"{kind} render content directory is redirected")
         referenced = set()
         def collect(value):
             if isinstance(value, dict):
@@ -56,10 +111,10 @@ def _retire_completed_render(store):
         paths = [directory / "render.json"]
         for path in files.iterdir():
             if path.name not in referenced or path.is_symlink() or not path.is_file():
-                raise UpdateError("completed render includes unknown content; retained")
+                raise UpdateError(f"{kind} render includes unknown content; retained")
             rendered.blob(path.name)
             paths.append(path)
-        intent = {"fingerprint": record["config_fingerprint"],
+        intent = {"fingerprint": fingerprint,
                   "directories": {"": stat.S_IMODE(directory.stat().st_mode),
                                   "files": stat.S_IMODE(files.stat().st_mode)},
                   "files": {str(path.relative_to(directory)): {
@@ -70,35 +125,35 @@ def _retire_completed_render(store):
     # This narrowly recorded set survives deletion of the original manifest or
     # any blob. Missing owned paths are complete; changed or foreign paths refuse.
     if (not isinstance(intent, dict) or set(intent) != {"fingerprint", "directories", "files"}
-            or intent["fingerprint"] != record["config_fingerprint"]
+            or intent["fingerprint"] != fingerprint
             or not isinstance(intent["directories"], dict) or set(intent["directories"]) != {"", "files"}
             or not isinstance(intent["files"], dict) or "render.json" not in intent["files"]):
-        raise UpdateError("completed render cleanup intent changed")
+        raise UpdateError(f"{kind} render cleanup intent changed")
     for name, mode in intent["directories"].items():
         if type(mode) is not int or mode < 0 or mode > 0o777:
-            raise UpdateError("completed render cleanup directory mode is invalid")
+            raise UpdateError(f"{kind} render cleanup directory mode is invalid")
         path = directory / name
         if os.path.lexists(path) and (path.is_symlink() or not path.is_dir()
                 or path.resolve() != path or stat.S_IMODE(path.stat().st_mode) != mode):
-            raise UpdateError("completed render cleanup directory changed")
+            raise UpdateError(f"{kind} render cleanup directory changed")
     for name, saved in intent["files"].items():
         if (name != "render.json" and re.fullmatch(r"files/[0-9a-f]{64}", name) is None
                 or not isinstance(saved, dict) or set(saved) != {"sha256", "mode"}
                 or not isinstance(saved["sha256"], str) or re.fullmatch(r"[0-9a-f]{64}", saved["sha256"]) is None
                 or type(saved["mode"]) is not int or not 0 <= saved["mode"] <= 0o777):
-            raise UpdateError("completed render cleanup file intent changed")
+            raise UpdateError(f"{kind} render cleanup file intent changed")
         path = directory / name
         if os.path.lexists(path) and (path.is_symlink() or not path.is_file()
                 or stat.S_IMODE(path.stat().st_mode) != saved["mode"]
                 or hashlib.sha256(path.read_bytes()).hexdigest() != saved["sha256"]):
-            raise UpdateError("completed render cleanup file changed")
+            raise UpdateError(f"{kind} render cleanup file changed")
     if not directory.exists():
         return
     if any(path.name not in {"render.json", "files"} for path in directory.iterdir()):
-        raise UpdateError("completed render includes unknown scratch; retained")
+        raise UpdateError(f"{kind} render includes unknown scratch; retained")
     files = directory / "files"
     if files.exists() and any("files/" + path.name not in intent["files"] for path in files.iterdir()):
-        raise UpdateError("completed render includes unknown content; retained")
+        raise UpdateError(f"{kind} render includes unknown content; retained")
     for name in sorted(intent["files"]):
         (directory / name).unlink(missing_ok=True)
     if files.exists():
@@ -133,6 +188,7 @@ def _authorize_conversion(store, package):
     from .update_conversion import read_sealed_baseline
     from .update_operation import conversion_baseline
     from .supervision_inventory import Adapter, collect_enrollment, is_unit_template, _catalog
+    from .update_services import read_whole_inventory
     require_operator_context()
     record = store.load()
     baseline = (conversion_baseline(store, package) if record is not None and record.get('conversion_scope')
@@ -141,9 +197,9 @@ def _authorize_conversion(store, package):
     manager, domain, _, _, _ = _catalog(adapter.read("svc_inventory_catalog"))
     if (manager, domain) != (baseline.manager, baseline.domain):
         raise UpdateError("sealed conversion requires its original native manager domain")
-    inventory = collect_enrollment(store.root, baseline.declarations, adapter=adapter,
-                                   historical_release=baseline.release,
-                                   **({"historical_parked": baseline.parked} if getattr(baseline, "parked", None) else {})).require_complete()
+    inventory = read_whole_inventory(lambda: collect_enrollment(
+        store.root, baseline.declarations, adapter=adapter, historical_release=baseline.release,
+        **({"historical_parked": baseline.parked} if getattr(baseline, "parked", None) else {})).require_complete())
     checked = 0
     for unit in inventory.units:
         parked = next((row for row in getattr(baseline, "parked", {}).values() if row["target"] == unit.target), None)
@@ -161,6 +217,55 @@ def _authorize_conversion(store, package):
                                  'evidence': baseline.evidence}}
 
 
+def _authorize_current(store, installation, package, *, mission_owner=False):
+    """The current application's operator gate, then its committed native placement.
+
+    The gate reads itself again while its only refusal is the unit catalog changing
+    during its inventory, and at most 3 times within 5 s while it finds only loaded
+    jobs it could not observe; no re-read starts after
+    ``supervision_inventory.SETTLE_S`` (120 s), so it answers within that plus one
+    read, well within the 1,200 s the updater gives this stage
+    (``git_update._STAGE_TIMEOUT``).
+    """
+    from .active_config import read_current_config
+    if mission_owner:
+        # The same verified foreground caller or enrolled owner process as the other
+        # owner actions. The parent separately binds the exact grant before reservation.
+        from types import SimpleNamespace
+        from .plane.owner_service import admitted_action, check_action_process
+        def check(caller):
+            check_action_process(caller.root, caller.package)
+        admitted_action(check)(SimpleNamespace(root=store.root, package=package))
+    else:
+        from .commands.operator_context import require_operator_context
+        require_operator_context(store.root)
+    snapshot = read_current_config(store.root, installation=installation, revision=package.source_revision)
+    placement = snapshot.get("supervision")
+    if placement is None:
+        raise UpdateError("current configuration has no committed native placement")
+    return {"directory": placement["directory"], "revision": snapshot["revision"]}
+
+
+def _authorize(store, installation, package, record, proposed, args):
+    """The authorization this request needs. The updater shows one line of a refusal, cut to a length,
+    so what to do next comes first in it and the reason after."""
+    from .command_result import CommandFailure
+    if record is not None:
+        _check_initialization_intent(record, proposed)
+    pending = _pending(record)
+    scope = proposed if proposed is not None else (record.get('initialization_scope') if pending else None)
+    try:
+        if args.convert_sealed or pending and record.get('conversion_scope') is not None:
+            return _authorize_conversion(store, package)
+        if scope is not None:
+            return _authorize_initialization(store, scope, package)
+        return _authorize_current(store, installation, package, mission_owner=args.mission_owner)
+    except CommandFailure as refused:
+        hint = refused.error.hint
+        raise UpdateError(f"{hint}; {refused.error.message}" if isinstance(hint, str)
+                          else refused.error.message) from refused
+
+
 def _render_paths(store, record, package):
     """Select original manifest paths with candidate resources, without a second composer."""
     from .active_config import read_current_config
@@ -175,6 +280,9 @@ def _render_paths(store, record, package):
     else:
         current = read_current_config(store.root, installation=store.installation)
         manifests = [item['manifest'] for item in current['fleets'].values()]
+        # An addition renders the committed teams and its own new team files, and nothing else:
+        # any other team file under local/ is still refused by the render.
+        manifests += list((record.get("addition_scope") or {}).get("manifests", {}))
     paths = [Paths(store.root, package=package, fleet_dir=(None if Path(manifest).parent == store.root
               else Path(manifest).parent)) for manifest in manifests]
     if any(str(paths_item.fleet_yaml) != manifest for paths_item, manifest in zip(paths, manifests)):
@@ -188,24 +296,102 @@ def _render_candidate(store, record, package):
     The list of teams may be empty: a start record, and any later update of a
     computer whose committed configuration lists no team.
     """
+    from .config_plan import ConfigInputChanged
     from .config_staging import render_git_configuration
+    options = {}
+    if record.get("mission_edit"):
+        if record["mission_edit"].get("kind") == "projects":
+            from .projects_edit import reviewed_declaration
+        else:
+            from .mission_edit import reviewed_declaration
+        options["declaration_edit"] = reviewed_declaration(package, record)
+    elif added_bot(record):
+        from .bot_add import approved_declaration
+        options["declaration_edit"] = approved_declaration(record)
     paths = _render_paths(store, record, package)
-    rendered = render_git_configuration(paths, revision=record["target"], root=store.root, package=package)
+    try:
+        rendered = render_git_configuration(paths, revision=record["target"], root=store.root, package=package, **options)
+    except ConfigInputChanged as exc:
+        if not record.get("mission_edit") or not unconsented_candidate(record):
+            raise
+        raise MissionConflict(str(exc)) from exc
     record["candidate_render"] = rendered.fingerprint
     store.save(record)
 
 
+def _install_connectors(store, record, package):
+    """Install the pinned copies the rendered teams' servers start from, keeping a row for each in
+    `record["connectors"]` (git_update._install_connectors). npm and uv are the daily job's, found on
+    its PATH: the updater's own can hold the managed tools alone."""
+    from .active_config import context_from_plan
+    from .commands.core import install_for_update
+    from .composer import _scheduler_tool_path
+    from .config_plan import read_rendered
+    from .paths import Paths
+    os.environ["PATH"] = _scheduler_tool_path(Paths(store.root, package=package))
+    rendered = read_rendered(store.root, record["candidate_render"])
+    contexts = [context_from_plan(rendered, fleet, package=package) for fleet in rendered.fleets]
+    record["connectors"] = record["connectors"] or {}
+    install_for_update([(context.paths, context.fleet) for context in contexts], record["connectors"],
+                       lambda: store.save(record))
+
+
+def _end_with(parent):
+    """Stop this stage's own process group once its updater is gone. No signal to the updater's group
+    reaches it, so a stuck installer would keep the update lock, and every later update out, for good."""
+    while os.getppid() == parent:
+        time.sleep(1)
+    os.killpg(os.getpid(), signal.SIGKILL)
+
+
+def _inspect(argv):
+    """Read-only entry. Never attach an UpdateStore or run a mutating stage."""
+    from .update_plan import summarize
+
+    directory, _, lock, parent, runtime, head, target, inputs, deadline = argv
+    installation = read_installation(Path(directory))
+    if (os.getppid() != int(parent) or Path(__file__).absolute().parent.parent != installation.source
+            or Path(sys.executable).absolute() != installation.environment / "bin/python"):
+        raise UpdateError("inspection differs from the installed application")
+    state = installation.data_root / "state"
+    _verify_inherited_lock(state / "update.lock", int(lock))
+    _verify_inherited_lock(state / "runtime-use.lock", int(runtime))
+    print(json.dumps(summarize(installation, head, target, None if inputs == "default" else inputs, float(deadline))))
+    return 0
+
+
+def _switches(argv):
+    """Read-only entry, like `_inspect`: the switches this checkout's render recorded, against the `.env`
+    levels now (config_staging.changed_switches). It takes no lock and names a changed switch's file alone."""
+    from .config_plan import read_rendered
+    from .config_staging import changed_switches
+    from .resources import get_resources
+
+    directory, _, fingerprint = argv
+    installation = read_installation(Path(directory))
+    package = get_resources(limit=None, installation=installation, checkout=Path(__file__).absolute().parent.parent)
+    print(json.dumps(changed_switches(read_rendered(installation.data_root, fingerprint), package)))
+    return 0
+
+
 def main(argv=None):
+    if argv is not None and argv[1:2] == ["inspect"]:
+        return _inspect(argv)
+    if argv is not None and argv[1:2] == ["switches"]:
+        return _switches(argv)
     parser = argparse.ArgumentParser(description="Private updater application stage")
     parser.add_argument("installation")
-    parser.add_argument("stage", choices=["authorize", "retire-render", "render", "prepare", "conversion-check", "quiesce", "quiet", "publish", "restore"])
+    parser.add_argument("stage", choices=["authorize", "retire-render", "render", "connectors", "prepare", "conversion-check", "check-inputs", "quiesce", "quiet", "publish", "restore"])
     parser.add_argument("lock_fd", type=int)
     parser.add_argument("parent_pid", type=int)
     parser.add_argument("request_id")
     parser.add_argument("runtime_fd", type=int, nargs="?")
+    parser.add_argument("--mission-owner", action="store_true")
     parser.add_argument("--initialization-scope")
     parser.add_argument("--convert-sealed", action="store_true")
     args = parser.parse_args(argv)
+    if args.mission_owner and (args.stage != "authorize" or args.convert_sealed or args.initialization_scope is not None):
+        raise UpdateError("invalid mission owner admission")
     if args.initialization_scope is not None and args.stage != "authorize":
         raise UpdateError("initialization consent is accepted only at operator authorization")
     if args.convert_sealed and (args.stage != "authorize" or args.initialization_scope is not None):
@@ -225,15 +411,18 @@ def main(argv=None):
     try:
         record = store.load()
         source = Path(__file__).absolute().parent.parent
-        if args.stage == "render":
+        if args.stage in {"render", "connectors"}:
             if (record["phase"] != "prepare" or record.get("finalized", True)
                     or source != Path(record["candidate_source"])):
                 raise UpdateError("candidate rendering differs from prepared source")
             _candidate_revision(store, source)
             expected_python = Path(record["candidate_python"])
         else:
+            # A candidate's retirement runs before its cutover, at `before`.
+            before = (args.stage in {"prepare", "conversion-check", "check-inputs", "quiesce", "quiet"}
+                      or args.stage == "retire-render" and record["phase"] in {"prepare", "quiesce"})
             expected = (_head(installation) if args.stage == "authorize" else
-                        record["before"] if args.stage in {"prepare", "conversion-check", "quiesce", "quiet"} else record["target"])
+                        record["before"] if before else record["target"])
             if source != installation.source or _head(installation) != expected:
                 raise UpdateError("application stage source differs from required Git revision")
             expected_python = installation.environment / "bin/python"
@@ -245,49 +434,46 @@ def main(argv=None):
             _verify_inherited_lock(store.state / "runtime-use.lock", args.runtime_fd)
         from .resources import get_resources
         if args.stage == "authorize":
-            from .commands.operator_context import require_operator_context
-            from .active_config import read_current_config
-            package = get_resources(installation=installation)
-            if record is not None:
-                _check_initialization_intent(record, proposed)
-            pending = record is not None and (record["phase"] != "done" or record.get("health_errors"))
-            scope = proposed if proposed is not None else (record.get('initialization_scope') if pending else None)
-            if args.convert_sealed or pending and record.get('conversion_scope') is not None:
-                print(json.dumps(_authorize_conversion(store, package)))
-                return 0
-            if scope is not None:
-                print(json.dumps(_authorize_initialization(store, scope, package)))
-                return 0
-            require_operator_context(store.root)
-            snapshot = read_current_config(store.root, installation=installation, revision=package.source_revision)
-            placement = snapshot.get("supervision")
-            if placement is None:
-                raise UpdateError("current configuration has no committed native placement")
-            print(json.dumps({"directory": placement["directory"], "revision": snapshot["revision"]}))
+            package = get_resources(limit=None, installation=installation)
+            print(json.dumps(_authorize(store, installation, package, record, proposed, args)))
+            return 0
+        if args.stage == "retire-render" and record["phase"] == "prepare":
+            _retire_unconsented_render(store)
+            return 0
+        if args.stage == "retire-render" and record["phase"] == "quiesce":
+            _retire_closed_update(store)
             return 0
         if args.stage == "retire-render":
+            from .update_services import retire_native_parking
             _retire_completed_render(store)
+            retire_native_parking(store, store.load())
             return 0
         from .supervision_inventory import Adapter
         from . import update_operation
         if args.stage == "render":
-            _render_candidate(store, record, get_resources(installation=installation, checkout=source))
+            _render_candidate(store, record, get_resources(limit=None, installation=installation, checkout=source))
+        elif args.stage == "connectors":
+            if os.getpgrp() == os.getpid():
+                threading.Thread(target=_end_with, args=(args.parent_pid,), daemon=True).start()
+            _install_connectors(store, record, get_resources(limit=None, installation=installation, checkout=source))
         elif args.stage == "prepare":
             from .config_plan import read_rendered
             rendered = read_rendered(store.root, record["candidate_render"])
-            update_operation.prepare_operation(store, rendered, Adapter(get_resources(installation=installation)),
+            update_operation.prepare_operation(store, rendered, Adapter(get_resources(limit=None, installation=installation)),
                 Path(record["native_install_directory"]), Path(record["host_interpreter"]), record["request_id"],
                 initialize=record.get("initialization_scope") is not None)
         elif args.stage == "conversion-check":
-            update_operation.check_conversion_before_retirement(store, Adapter(get_resources(installation=installation)))
+            update_operation.check_conversion_before_retirement(store, Adapter(get_resources(limit=None, installation=installation)))
+        elif args.stage == "check-inputs":
+            update_operation.note_changed_input(store, Adapter(get_resources(limit=None, installation=installation)))
         elif args.stage == "quiesce":
-            update_operation.quiesce_operation(store, Adapter(get_resources(installation=installation)))
+            update_operation.quiesce_operation(store, Adapter(get_resources(limit=None, installation=installation)))
         elif args.stage == "quiet":
-            update_operation.assert_operation_quiet(store, Adapter(get_resources(installation=installation)))
+            update_operation.assert_operation_quiet(store, Adapter(get_resources(limit=None, installation=installation)))
         elif args.stage == "publish":
             update_operation.publish_operation(store)
         else:
-            update_operation.restore_operation(store, Adapter(get_resources(installation=installation)))
+            update_operation.restore_operation(store, Adapter(get_resources(limit=None, installation=installation)))
         return 0
     finally:
         store.__exit__()

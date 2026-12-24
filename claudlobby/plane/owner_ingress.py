@@ -8,6 +8,8 @@ authentication; same-UID/root adversaries remain outside this boundary.
 
 The configured native CLI talks to its local daemon; no HTTP API, login name,
 email, browser credential, or long-lived identity/realm cache is used here.
+``account`` alone reads a login name, for a person at this computer's own
+terminal to recognise; nothing is decided by it.
 """
 
 from __future__ import annotations
@@ -17,9 +19,11 @@ import ipaddress
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import stat
 
+from ..stdio_json import unique_object
 from .owner_access import AccessDenied, AccessUnavailable, PrincipalRef
 
 _CONTROL_URL = "https://controlplane.tailscale.com"
@@ -33,6 +37,8 @@ _MAX_PENDING = 32
 # output without TERM; fixed TERM=dumb returned JSON and official ControlURL.
 # Select CLI mode explicitly without inheriting terminal or credential state.
 _ENV = {"PATH": "/usr/bin:/bin", "LANG": "C", "LC_ALL": "C", "TERM": "dumb"}
+_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+_OWN_NAME = re.compile(rf"{_LABEL}(?:\.{_LABEL})*\.ts\.net\.")
 
 
 def _source_ip(scope) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
@@ -55,15 +61,8 @@ def _source_ip(scope) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
 
 
 def _json_object(raw: bytes) -> dict:
-    def unique(pairs):
-        result = {}
-        for key, value in pairs:
-            if key in result:
-                raise ValueError
-            result[key] = value
-        return result
     try:
-        data = json.loads(raw.decode("utf-8"), object_pairs_hook=unique,
+        data = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_object,
                           parse_constant=lambda _: (_ for _ in ()).throw(ValueError()))
         if not isinstance(data, dict):
             raise ValueError
@@ -100,6 +99,18 @@ def _human(whois: dict, source) -> PrincipalRef:
     except ValueError:
         raise AccessDenied("owner_identity_source_mismatch") from None
     return PrincipalRef(_NAMESPACE, str(uid))
+
+
+def own_origin(status: dict) -> str | None:
+    """This computer's own HTTPS address, from its native status; None unless it is signed in and online."""
+    own = status.get("Self")
+    if (status.get("BackendState") != "Running" or not isinstance(own, dict) or own.get("Online") is not True
+            or own.get("Expired", False) is not False):
+        return None
+    name = own.get("DNSName")
+    if not isinstance(name, str) or _OWN_NAME.fullmatch(name) is None:
+        return None
+    return "https://" + name[:-1]
 
 
 async def _bounded_read(stream, limit: int) -> bytes:
@@ -212,11 +223,15 @@ class NativePrincipalResolver:
         if prefs.get("ControlURL") != _CONTROL_URL:
             raise AccessDenied("owner_identity_control_refused")
 
+    async def _who(self, source) -> tuple[PrincipalRef, dict]:
+        await self._realm()
+        whois = await self._command("whois", "--json", "--proto=tcp", str(source))
+        identity = _human(whois, source)
+        await self._realm()
+        return identity, whois["UserProfile"]
+
     async def _admit(self, source) -> PrincipalRef:
-        await self._realm()
-        identity = _human(await self._command("whois", "--json", "--proto=tcp", str(source)), source)
-        await self._realm()
-        return identity
+        return (await self._who(source))[0]
 
     async def _bounded(self, lookup):
         # Reservation does not yield: active + queued work is bounded on this
@@ -241,10 +256,18 @@ class NativePrincipalResolver:
             raise AccessDenied("owner_identity_source_refused")
         return await self._bounded(lambda: self._admit(source))
 
+    async def account(self, source) -> tuple[PrincipalRef, str]:
+        """The person behind ``source``, and the login name that Tailscale gives for them in the same answer."""
+        person, profile = await self._bounded(lambda: self._who(source))
+        name = profile.get("LoginName")
+        return person, name if isinstance(name, str) else ""
+
     async def server_status(self):
         async def inspect():
             await self._realm()
-            value = await self._command("status", "--json")
+            # Only Self and BackendState are read; a tailnet's peer list could pass
+            # the 64 KiB output cap and refuse every SSH-carried operation.
+            value = await self._command("status", "--json", "--peers=false")
             await self._realm()
             return value
         return await self._bounded(inspect)

@@ -357,6 +357,15 @@ def test_shell_api_mode_is_one_exact_word(arguments, operation):
                                          "code": "invalid_request", "retry": False}
 
 
+@pytest.mark.parametrize("word", ["connector-status", "connector-revoke", "connector-enroll", "connector-login"])
+def test_shell_retired_connector_words_are_refused_like_any_unknown_word(word):
+    result = subprocess.run(["/bin/sh", str(SCRIPT), word], input=frame(),
+                            env=constructed_env(), capture_output=True, timeout=5)
+    assert result.returncode == 2 and result.stderr == b""
+    assert json.loads(result.stdout) == {"schema_version": 1, "operation": "owner-guide-v1", "state": "refused",
+                                         "code": "invalid_request", "retry": False}
+
+
 def test_generated_selector_list_stays_with_canonical_owner():
     from claudlobby.commands.host_owner import _GENERATED
     assert payload().GENERATED == set(_GENERATED)
@@ -666,7 +675,7 @@ def test_prelude_computer_request_takes_the_link_key(known):
 
 
 @pytest.mark.parametrize("action, raw", [
-    *[("computer", frame(update_record=None, link_claude=value)) for value in (False, None, 1, "true", [True])],
+    *[("computer", frame(update_record=None, link_claude=value)) for value in (False, None, 1, "true", "replace", [True])],
     ("computer", frame(link_claude=True)),  # the computer run's record key is still required
     *[(action, frame(link_claude=True)) for action in ("setup", "status", "api")],
     *[(action, frame(update_record=None, link_claude=True)) for action in ("setup", "status", "api")],
@@ -711,4 +720,219 @@ def test_computer_with_the_link_key_takes_the_same_route_and_revision_check(inst
     stale = dict(named, source_revision=value["source_revision"])  # the receipt's, no longer the active source
     result = run_mode(module, tmp_path, home, python, "computer", stale, "-")
     assert (result.returncode, result.stdout) == (4, refusal(module, "revision_differs"))
+    assert snapshot(home) == before
+
+
+# The computer run's team intent: start_team on the first line, only as true (the line is at most 1024
+# bytes, so the goal rides the start), only for the computer run and never with the link key.
+@pytest.mark.parametrize("known", [None, RECORD])
+def test_prelude_computer_request_takes_the_team_key(known):
+    module = payload()
+    raw = frame(update_record=known, start_team=True)
+    reader, writer = os.pipe()
+    try:
+        os.write(writer, raw)
+        assert module.request(reader, time.monotonic() + .2, "computer") == json.loads(raw)
+    finally:
+        os.close(reader)
+        os.close(writer)
+
+
+@pytest.mark.parametrize("action, raw", [
+    *[("computer", frame(update_record=None, start_team=value))
+      for value in (False, None, 1, "true", [True], {}, {"goal": "A short goal"})],
+    ("computer", frame(update_record=None, start_team=True, link_claude=True)),
+    ("computer", frame(start_team=True)),  # the computer run's record key is still required
+    *[(action, frame(start_team=True)) for action in ("setup", "status", "api")],
+    *[(action, frame(update_record=None, start_team=True)) for action in ("setup", "status", "api")],
+])
+def test_prelude_team_key_refuses_anything_else(action, raw):
+    module = payload()
+    reader, writer = os.pipe()
+    try:
+        os.write(writer, raw)
+        with pytest.raises(module.Refusal) as error:
+            module.request(reader, time.monotonic() + .2, action)
+    finally:
+        os.close(reader)
+        os.close(writer)
+    assert error.value.code == "invalid_request" and error.value.exit_code == 2
+
+
+#: The website's build guard on the guide it sends: core's own bound (GUIDE_BYTE_BOUND) is wider.
+WEBSITE_GUIDE_BYTES = 65536
+
+
+def test_the_guide_with_the_team_key_fits_the_website_s_guard():
+    assert SCRIPT.stat().st_size <= WEBSITE_GUIDE_BYTES
+
+
+def test_computer_with_the_team_key_takes_the_same_route(installed, tmp_path):
+    """The team intent changes nothing in the script: the computer route, exactly as without it."""
+    module, home, _install, value, python = installed
+    before = snapshot(home)
+    result = run_mode(module, tmp_path, home, python, "computer", dict(value, update_record=None, start_team=True),
+                      "setup --stdio-computer")
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert result.stdout == b'{"type":"hello","fixture":true}\n{"retained":"following"}\n'
+    assert snapshot(home) == before
+
+
+# The computer run's answer intent: answer on the first line, only as true, only for the computer run,
+# never with the link or team key; the request itself rides the start.
+@pytest.mark.parametrize("known", [None, RECORD])
+def test_prelude_computer_request_takes_the_answer_key(known):
+    module = payload()
+    raw = frame(update_record=known, answer=True)
+    reader, writer = os.pipe()
+    try:
+        os.write(writer, raw)
+        assert module.request(reader, time.monotonic() + .2, "computer") == json.loads(raw)
+    finally:
+        os.close(reader)
+        os.close(writer)
+
+
+@pytest.mark.parametrize("action, raw", [
+    *[("computer", frame(update_record=None, answer=value))
+      for value in (False, None, 1, "true", [True], {}, {"permission_id": "perm_" + "0" * 32, "decision": "approve"})],
+    ("computer", frame(update_record=None, answer=True, link_claude=True)),
+    ("computer", frame(update_record=None, answer=True, start_team=True)),
+    ("computer", frame(answer=True)),  # the computer run's record key is still required
+    *[(action, frame(answer=True)) for action in ("setup", "status", "api")],
+    *[(action, frame(update_record=None, answer=True)) for action in ("setup", "status", "api")],
+])
+def test_prelude_answer_key_refuses_anything_else(action, raw):
+    module = payload()
+    reader, writer = os.pipe()
+    try:
+        os.write(writer, raw)
+        with pytest.raises(module.Refusal) as error:
+            module.request(reader, time.monotonic() + .2, action)
+    finally:
+        os.close(reader)
+        os.close(writer)
+    assert error.value.code == "invalid_request" and error.value.exit_code == 2
+
+
+def test_the_guide_with_the_answer_key_fits_the_website_s_guard():
+    assert SCRIPT.stat().st_size <= WEBSITE_GUIDE_BYTES
+
+
+def test_computer_with_the_answer_key_takes_the_same_route(installed, tmp_path):
+    module, home, _install, value, python = installed
+    before = snapshot(home)
+    result = run_mode(module, tmp_path, home, python, "computer", dict(value, update_record=None, answer=True),
+                      "setup --stdio-computer")
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert result.stdout == b'{"type":"hello","fixture":true}\n{"retained":"following"}\n'
+    assert snapshot(home) == before
+
+
+# Intent-first: the team or answer intent as the first guide, with a null binding and no record.
+@pytest.mark.parametrize("intent", ["answer", "start_team"])
+def test_prelude_computer_request_takes_an_intent_first_line(intent):
+    module = payload()
+    raw = frame(update_record=None, binding_sha256=None, **{intent: True})
+    assert read_with(module, raw, "computer") == json.loads(raw)
+
+
+@pytest.mark.parametrize("action, raw", [
+    ("computer", frame(update_record=None, binding_sha256=None)),  # no intent
+    ("computer", frame(update_record=None, binding_sha256=None, link_claude=True)),  # the link run names its binding
+    ("computer", frame(update_record=RECORD, binding_sha256=None, answer=True)),  # a record the page never read
+    ("computer", frame(update_record=RECORD, binding_sha256=None, start_team=True)),
+    ("computer", frame(binding_sha256=None, answer=True)),  # the record key is still required
+    ("computer", frame(update_record=None, binding_sha256="", answer=True)),
+    ("computer", frame(update_record=None, binding_sha256=0, answer=True)),
+    *[(action, frame(binding_sha256=None)) for action in ("setup", "status", "api")],
+    *[(action, frame(binding_sha256=None, answer=True)) for action in ("setup", "status", "api")],
+])
+def test_prelude_refuses_a_null_binding_otherwise(action, raw):
+    module = payload()
+    with pytest.raises(module.Refusal) as error:
+        read_with(module, raw, action)
+    assert error.value.code == "invalid_request" and error.value.exit_code == 2
+
+
+def read_with(module, raw, action):
+    reader, writer = os.pipe()
+    try:
+        os.write(writer, raw)
+        return module.request(reader, time.monotonic() + .2, action)
+    finally:
+        os.close(reader)
+        os.close(writer)
+
+
+@pytest.mark.parametrize("intent", ["answer", "start_team"])
+def test_computer_intent_first_takes_the_same_route_and_reads_the_whole_receipt(installed, tmp_path, intent):
+    module, home, install, value, python = installed
+    first = dict(value, update_record=None, binding_sha256=None, **{intent: True})
+    before = snapshot(home)
+    result = run_mode(module, tmp_path, home, python, "computer", first, "setup --stdio-computer")
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert result.stdout == b'{"type":"hello","fixture":true}\n{"retained":"following"}\n'
+    # Another revision than the one installed is revision_differs, as with a binding.
+    other = run_mode(module, tmp_path, home, python, "computer", dict(first, source_revision="e" * 40), "-")
+    assert (other.returncode, other.stdout) == (4, refusal(module, "revision_differs"))
+    # Sending no binding never skips the receipt: an incomplete one refuses, and a sent binding must match.
+    assert run_mode(module, tmp_path, home, python, "computer", dict(first, binding_sha256="0" * 64), "-").stdout == (
+        refusal(module, "installation_changed"))
+    assert snapshot(home) == before
+    path = install / "preparation.json"
+    state = json.loads(path.read_text())
+    state["complete"] = False
+    path.write_text(json.dumps(state))
+    changed = snapshot(home)
+    assert run_mode(module, tmp_path, home, python, "computer", first, "-").stdout == refusal(module, "installation_changed")
+    assert snapshot(home) == changed
+
+
+# The computer run's project intent: project on the first line, only as true, only for the computer run,
+# never with another intent; the change itself rides the start.
+@pytest.mark.parametrize("known", [None, RECORD])
+def test_prelude_computer_request_takes_the_project_key(known):
+    module = payload()
+    raw = frame(update_record=known, project=True)
+    assert read_with(module, raw, "computer") == json.loads(raw)
+
+
+@pytest.mark.parametrize("action, raw", [
+    *[("computer", frame(update_record=None, project=value))
+      for value in (False, None, 1, "true", [True], {}, {"intent": "new_project", "fleet": "web-app", "name": "notes"})],
+    ("computer", frame(update_record=None, project=True, link_claude=True)),
+    ("computer", frame(update_record=None, project=True, start_team=True)),
+    ("computer", frame(update_record=None, project=True, answer=True)),
+    ("computer", frame(project=True)),  # the computer run's record key is still required
+    *[(action, frame(project=True)) for action in ("setup", "status", "api")],
+    *[(action, frame(update_record=None, project=True)) for action in ("setup", "status", "api")],
+    ("computer", frame(update_record=RECORD, binding_sha256=None, project=True)),  # a record the page never read
+])
+def test_prelude_project_key_refuses_anything_else(action, raw):
+    module = payload()
+    with pytest.raises(module.Refusal) as error:
+        read_with(module, raw, action)
+    assert error.value.code == "invalid_request" and error.value.exit_code == 2
+
+
+def test_prelude_computer_request_takes_an_intent_first_project_line():
+    module = payload()
+    raw = frame(update_record=None, binding_sha256=None, project=True)
+    assert read_with(module, raw, "computer") == json.loads(raw)
+
+
+def test_the_guide_with_the_project_key_fits_the_website_s_guard():
+    assert SCRIPT.stat().st_size <= WEBSITE_GUIDE_BYTES
+
+
+def test_computer_with_the_project_key_takes_the_same_route(installed, tmp_path):
+    """The project intent changes nothing in the script: the computer route, exactly as without it."""
+    module, home, _install, value, python = installed
+    before = snapshot(home)
+    for extra in ({"binding_sha256": value["binding_sha256"]}, {"binding_sha256": None}):
+        result = run_mode(module, tmp_path, home, python, "computer",
+                          dict(value, update_record=None, project=True, **extra), "setup --stdio-computer")
+        assert result.returncode == 0, (result.stdout, result.stderr)
+        assert result.stdout == b'{"type":"hello","fixture":true}\n{"retained":"following"}\n'
     assert snapshot(home) == before

@@ -2,7 +2,7 @@
 # coldstart-harness.sh — mechanical half of the cold-start simulation (documentation/validating-cold-start.md).
 #
 # Builds a history-free export of the repo, records what the host looked like
-# before a cold run, and afterwards reaps everything the run created.
+# before a cold run, and afterwards reaps what the run created.
 #
 # Usage:
 #   coldstart-harness.sh prepare [--ref REF] [--dir DIR]
@@ -15,9 +15,14 @@
 # which contaminates the very thing being measured. So the run is left free and
 # the host is diffed around it. The escape is the finding.
 #
-# Safety property: reap only ever removes units, sockets and processes that are
-# ABSENT from the pre-run snapshot. A pre-existing production fleet on the same
-# host is invisible to it and cannot be torn down by it.
+# What reap changes: it stops and removes the units, unit files and tmux
+# sockets that are absent from the pre-run snapshot, kills processes whose
+# command line names the exported tree, and deletes that tree unless
+# --keep-tree is given. It then writes each pre-existing claudlobby-* host
+# unit the run changed or deleted back from its snapshot copy, which replaces
+# any later edit to that file; --dry-run lists the removals but not these
+# restorations. That is not proof that reaping on a host with a production
+# fleet is safe.
 
 set -euo pipefail
 
@@ -279,6 +284,56 @@ preflight() {
 
 # --------------------------------------------------------------------- prepare
 
+# prepare empties its tree directory before exporting into it, and reap deletes
+# the tree. Both take only a tree an earlier prepare made (prepare also a new
+# path or an empty directory). Those are listed in $STATE_DIR/trees by inode and
+# resolved path, so something else later put at the same path is not taken for
+# the tree. The inode is no proof once a tree has been removed by hand: Linux can
+# give it to the next directory. A run recorded before the list existed is known
+# by run.env's tree_real.
+real_dir() { (CDPATH='' cd -P -- "$1" >/dev/null && pwd -P); }
+
+tree_id() { printf '%s %s\n' "$(ls -di "$1" | awk '{print $1}')" "$1"; }
+
+# Takes a resolved path.
+is_own_tree() {
+    if [ -f "$STATE_DIR/trees" ]; then
+        grep -qxF -- "$(tree_id "$1")" "$STATE_DIR/trees"
+    else
+        grep -qxF -- "tree_real=$1" "$STATE_DIR/run.env" 2>/dev/null
+    fi
+}
+
+# Drops every entry for the resolved path: an earlier tree's inode may belong to
+# another directory by now. Called before the tree is deleted, because a run cut
+# off in between then leaves a tree nobody claims, not a claim to no tree. The
+# list is left in place when empty, so that run.env no longer counts.
+forget_tree() {
+    { REAL="$1" awk '{ path = $0; sub(/^[^ ]* /, "", path) } path != ENVIRON["REAL"]' \
+        "$STATE_DIR/trees" 2>/dev/null || true; } > "$STATE_DIR/trees.new"
+    mv "$STATE_DIR/trees.new" "$STATE_DIR/trees"
+}
+
+check_tree_dir() {
+    local dir="$1" leaf="$1" real home_real
+    [ -n "$dir" ] || die "refusing an empty tree directory"
+    # `$(...)` drops a trailing newline, and the list of trees has one a line.
+    case "$dir" in *$'\n'*) die "refusing $dir: its path has a newline" ;; esac
+    # `missing/../x` does not exist until mkdir -p runs, and then names x.
+    case "/$dir/" in */../*) die "refusing $dir: give the path without '..'" ;; esac
+    while [ "${leaf%/}" != "$leaf" ]; do leaf="${leaf%/}"; done
+    [ ! -L "$leaf" ] || die "refusing $dir: it is a symbolic link"
+    [ -e "$dir" ] || return 0
+    [ -d "$dir" ] || die "refusing $dir: it is not a directory"
+    real="$(real_dir "$dir")" || die "cannot read $dir"
+    home_real="$(real_dir "$HOME")" || die "cannot read the home directory"
+    [ "$real" != "/" ] || die "refusing $dir: it is the filesystem root"
+    [ "$real" != "$home_real" ] || die "refusing $dir: it is the home directory"
+    [ -n "$(ls -A "$dir")" ] || return 0
+    is_own_tree "$real" && return 0
+    die "refusing $dir: it is not empty and this harness did not make it, or was cut off while deleting it. Name a new or empty directory, or remove it yourself."
+}
+
 cmd_prepare() {
     local ref="HEAD" dir=""
     while [ $# -gt 0 ]; do
@@ -294,13 +349,22 @@ cmd_prepare() {
         local base="${TMPDIR:-/tmp}"
         dir="${base%/}/claudlobby-coldstart/tree"
     fi
+    case "$dir" in /*) ;; *) dir="./$dir" ;; esac # `cd -` is another directory
+    check_tree_dir "$dir"
 
     git -C "$CLAUDLOBBY_SRC" rev-parse --verify "$ref" >/dev/null 2>&1 \
         || die "not a valid ref: $ref"
 
     preflight
 
-    rm -rf "$dir"; mkdir -p "$dir"
+    # From here on the tree goes by its resolved path, which reap can delete
+    # from any working directory.
+    mkdir -p "$dir" "$STATE_DIR"
+    dir="$(real_dir "$dir")"
+    check_tree_dir "$dir" # again: this is the path that gets deleted
+    forget_tree "$dir"
+    rm -rf "$dir"; mkdir "$dir"
+    tree_id "$dir" >> "$STATE_DIR/trees"
     # Export, never clone: a .git carries the commit messages that describe the
     # very defects the run is supposed to rediscover.
     git -C "$CLAUDLOBBY_SRC" archive "$ref" | tar -x -C "$dir"
@@ -315,12 +379,12 @@ cmd_prepare() {
     mkdir -p "$STATE_DIR"
     {
         printf 'ref=%s\n' "$(git -C "$CLAUDLOBBY_SRC" rev-parse "$ref")"
-        printf 'tree=%s\n' "$dir"
+        printf 'tree=%q\n' "$dir"
         # Recorded now, while the tree still exists: Claude Code keys its project
         # dir by the REALPATH, and transcript lookup has to keep working after
         # reap has deleted the tree — at which point pwd -P can no longer resolve.
-        printf 'tree_real=%s\n' "$(cd "$dir" && pwd -P)"
-        printf 'src=%s\n'  "$CLAUDLOBBY_SRC"
+        printf 'tree_real=%q\n' "$dir"
+        printf 'src=%q\n'  "$CLAUDLOBBY_SRC"
     } > "$STATE_DIR/run.env"
 
     say "exported $ref -> $dir ($(find "$dir" -type f | wc -l | tr -d ' ') files, no history)"
@@ -406,8 +470,17 @@ cmd_reap() {
             [ "$dry" -eq 1 ] || printf '%s\n' "$pids" | xargs kill 2>/dev/null || true
         fi
         if [ "$keep_tree" -eq 0 ] && [ -d "$tree" ]; then
-            say "${pfx}remove tree: $tree"
-            [ "$dry" -eq 1 ] || rm -rf "$tree"
+            local real
+            real="$(real_dir "$tree")" || die "cannot read $tree"
+            if [ -L "$tree" ] || ! is_own_tree "$real"; then
+                say "leaving $tree: it is not the tree prepare made"
+            else
+                say "${pfx}remove tree: $tree"
+                if [ "$dry" -eq 0 ]; then
+                    forget_tree "$real"
+                    rm -rf "$tree"
+                fi
+            fi
         fi
     fi
 

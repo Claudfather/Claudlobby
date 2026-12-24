@@ -831,7 +831,7 @@ def decide(command):
 def main() -> int:
     command = sys.stdin.read()
     if command.endswith("\n"):
-        command = command[:-1]  # the here-string's newline
+        command = command[:-1]  # the newline the hook adds
     found = decide(command)
     if not found:
         print("allow")

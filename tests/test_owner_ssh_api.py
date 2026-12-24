@@ -72,7 +72,7 @@ def test_distinct_ssh_verifier_ignores_forged_http_identity_and_checks_server_de
         calls.append(args)
         if args == ("debug", "prefs"):
             return {"ControlURL": "https://controlplane.tailscale.com"}
-        if args == ("status", "--json"):
+        if args == ("status", "--json", "--peers=false"):
             return {
                 "BackendState": "Running",
                 "Self": {
@@ -127,6 +127,22 @@ def test_finite_operation_map_cannot_become_http_or_shell_proxy():
     ]:
         with pytest.raises(ValueError):
             operation_request(operation, value, None, None)
+
+
+def test_mission_operations_are_not_compiled_for_the_ssh_carrier():
+    from uuid import uuid4
+    from claudlobby.commands.owner_api_stdio import operation_request
+
+    request_id = str(uuid4())
+    for action, payload in (
+        ("read", {}),
+        ("preview", {"mission": "Review samples"}),
+        ("recompose", {"mission": "Review samples", "request_id": request_id, "review": "a" * 64}),
+        ("status", {"request_id": request_id}),
+    ):
+        for extra in ({}, {"target": "team"}):
+            with pytest.raises(ValueError):
+                operation_request("action-mission-" + action, {"room": "sample", **payload, **extra}, "A" * 43, None)
 
 
 def test_api_body_requires_ack_and_end_follows_canonical_shutdown():
@@ -356,7 +372,7 @@ class Recorder:
 
 
 def run_in_thread(
-    client, app, operation="session-status", payload=None, token=TOKEN, last=None
+    client, app, operation="session-status", payload=None, token=TOKEN, last=None, *, origin=ORIGIN
 ):
     from claudlobby.commands.owner_api_stdio import run_operation
 
@@ -372,7 +388,7 @@ def run_in_thread(
                     payload or {},
                     token,
                     last,
-                    origin=ORIGIN,
+                    origin=origin,
                 )
             )
             outcome.append(None)
@@ -2399,7 +2415,7 @@ def test_server_destination_and_realm_drift_refuse(monkeypatch):
     async def command(*args):
         if args == ("debug", "prefs"):
             return {"ControlURL": state["ControlURL"]}
-        if args == ("status", "--json"):
+        if args == ("status", "--json", "--peers=false"):
             return {
                 "BackendState": "Running",
                 "Self": {
@@ -2857,7 +2873,7 @@ def test_mac_guide_captures_the_server_source_before_the_profile_environment(
             def __init__(self, _in, _out):
                 super().__init__(incoming, outgoing)
 
-            def start(self):
+            def start(self, *, computer=False):
                 return dict(request)
 
         monkeypatch.setattr(owner_stdio, "OwnerStdio", Channel)
@@ -2887,21 +2903,14 @@ def test_mac_guide_captures_the_server_source_before_the_profile_environment(
     )
 
 
-def test_signin_bounds_cover_a_status_check_and_the_session_through_the_whole_conversation():
-    import re
-    from pathlib import Path
+def test_signin_bounds_cover_a_status_check_through_the_whole_conversation():
     from claudlobby.commands import owner_api_stdio
     from claudlobby.plane import provider_signin
-    ui = Path(owner_api_stdio.__file__).resolve().parents[1]/'plane/ui'
-    poll = int(re.search(r'SIGNIN_POLL_MS=(\d+)', (ui/'claude-signin.js').read_text()).group(1))
-    lifetime = int(re.search(r'SIGNIN_LIFETIME = (\d+)', (ui/'connected-read-client.js').read_text()).group(1))
     conversation = owner_api_stdio.CONVERSATION_SECONDS
     # The conversation outlives the attempt, with room for begin, staging and the call that sees its end.
     assert conversation >= provider_signin.SECONDS + 30
-    # The canonical UI's status check every poll for the whole conversation, plus begin and a code.
-    assert owner_api_stdio.CALL_LIMIT >= 2 + conversation*1000//poll
-    # The session that begins a sign-in outlives its conversation, with 15 s for admission.
-    assert lifetime >= (conversation + 15)*1000
+    # A status check every 2 s for the whole conversation, plus begin and a code.
+    assert owner_api_stdio.CALL_LIMIT >= 2 + conversation//2
 
 
 def _computer_world(monkeypatch, tmp_path, state):

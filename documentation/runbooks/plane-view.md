@@ -1,46 +1,44 @@
 ---
-title: Operator plane (plane view)
-description: Serving the Phase-4 read-only operator plane and fronting it with Tailscale Serve
+title: This computer's local reads (plane view)
+description: Running the read-only JSON service on localhost and reading what it answers
 ---
 
-# Operator plane — `claudlobby plane view`
+# This computer's local reads — `claudlobby plane view`
 
-The Phase-4 v1 UI (design walk 2026-08-28): a strictly read-only window over
-the plane db — the story-first channel, attention queue, tasks, fleet roster,
-header totals (bots · working · need you · overdue — summed by
-`/api/overview` itself, and rendered with the disclosures the fleet cards
-carry: the unconfirmed share of the bot count, a live poll that is degraded
-or unavailable, and "no fleet recorded" rather than four zeros when the host
-has recorded none), and an SSE live stream. It can observe everything and
-touch nothing: no non-GET route exists (pinned by
-`tests/test_plane_view.py`), and every db connection opens `mode=ro` with
-`PRAGMA query_only`.
+A strictly read-only service over the plane db, on localhost, answering JSON: the
+channel, tasks, bots, header totals (bots · working · need you · overdue — summed by
+`/api/overview` itself, with the unconfirmed share of the bot count, a live poll that is
+degraded or unavailable, and "no fleet recorded" rather than four zeros when the host
+has recorded none), and an SSE live stream. It serves no page: every screen belongs to
+the website, and [the front-end contract](../architecture/front-end-contract.md) lists
+what a screen can read. It can observe everything and touch nothing: no non-GET route
+exists (pinned by `tests/test_plane_view.py`), and every db connection opens `mode=ro`
+with `PRAGMA query_only`.
 
 ## Run it
 
 ```bash
 claudlobby plane view  # use the installation CLI, whose environment needs the [plane-ui] extra
-claudlobby plane open  # print/launch the URL (§17's open verb)
+curl -s http://127.0.0.1:8899/api/overview
 ```
 
 Routine `/api/summary` and `/healthz` reads return recorder state and provenance without
 counting retained history: `counts` is `null` and `counts_state` is `not_counted`, not zero.
 For exact table totals, explicitly request the native `/api/summary?counts=true` diagnostic;
 it returns `counts_state: counted` with the count object when successful. This expensive
-read retains the ordinary query deadline and can time out on large history. The connected
-workspace keeps its lightweight summary route; it does not expose this diagnostic query.
+read retains the ordinary query deadline and can time out on large history. A connected
+session's summary does not offer this diagnostic query.
 
 `/healthz` is a **data-freshness probe**: it answers 503 whenever the plane
 db is absent or unreadable — including on a brand-new host where the
 recorder simply has not written yet — so wire monitors accordingly. The
-header's recorder pill is a live daemon PROBE (typed handshake), never
+recorder state is a live daemon PROBE (typed handshake), never
 socket-file presence.
 
 Supervised: **enrolled by default since chunk N** — the Git update composes and
 enrolls its units, because a read-only localhost
-UI reaches none of the four categories the defaults rule reserves for opt-in.
-Exposing it beyond the host (Tailscale Serve, below) stays deliberately your
-step. The current Git updater refuses removal of an existing native unit, so an
+service reaches none of the four categories the defaults rule reserves for opt-in.
+The current Git updater refuses removal of an existing native unit, so an
 `enroll: false` edit is not a completed backout. Retain the installed configuration
 until an operator has reviewed stopping the unit and its future enrollment. Knobs: `PLANE_VIEW_PORT`; `PLANE_VIEW_HOST` is the raw-bind dev fallback
 only.
@@ -54,33 +52,16 @@ loop every 5s, forever** under `Restart=always` — and enrolling by default is
 what turns the first into the second. The managed installation's checked-in `requirements-runtime.lock` includes fastapi and uvicorn;
 [installation preparation](../getting-started.md) installs that lock.
 
-## Front it with Tailscale Serve (the ruled exposure)
-
-One-time on the tailnet: admin console → DNS → enable MagicDNS + HTTPS.
-Then on the host:
-
-```bash
-tailscale serve --bg --https=443 localhost:8899
-claudlobby plane open                 # now prints the https://…ts.net URL
-```
-
-The daemon stays on localhost; Serve adds TLS, tailnet-only reachability,
-and the viewer's tailnet identity (`Tailscale-User-Login`) — which is what
-will attribute the §11 reveal act when that lands.
-
 ## Capture policy and the channel
 
-The channel shows message BODIES for rows recorded under `full` capture,
-which is the **shipped default** since 2026-09-20 — the channel is the
-product, and under the previous `metadata` default every message rendered
-"captured as metadata only (N bytes)" forever on an install nobody had
-misconfigured.
+The channel answers message BODIES for rows recorded under `full` capture,
+which is the **shipped default**. Under `metadata` a row carries its size and no words.
 
 To keep shapes without words, opt out in `state/plane/capture.json` — host
 wide with `{"*": "metadata"}`, or per fleet with `{"noisy-fleet": "metadata"}`
-(a named fleet beats `*`). The mode in force is visible in three places: the
-`capture config` rung of `claudlobby plane doctor`, the `<mode> capture` label
-on every fleet card, and the trust surface. A malformed file fails LOUD and
+(a named fleet beats `*`). The mode in force is in three places: the
+`capture config` rung of `claudlobby plane doctor`, each fleet in `/api/overview`,
+and the trust read. A malformed file fails LOUD and
 resolves to no mode at all, which matters more under a `full` default than it
 did before: a silent fallback would store content an operator opted out of
 keeping.
@@ -90,23 +71,22 @@ the flip and never retroactively** — and rows already recorded as metadata
 cannot be recovered, because the body was dropped at the door.
 
 Optional `state/plane/channels.json` maps raw carrier addresses to names
-(`{"-100123": "Engineering group"}`) so a Telegram destination never renders
+(`{"-100123": "Engineering group"}`) so a Telegram destination is never answered
 as a raw chat id.
 
 ## Two fleets on one host (U, #1467)
 
-A host that runs more than one fleet gets the **fleet dimension**: a tab strip
-(one tab per fleet the plane records, plus `all`), an overview strip above the
-channel (one card per fleet, one host card), and every board scoped to the tab.
+A host that runs more than one fleet gets the **fleet dimension**: `/api/fleets`
+lists the fleets, `/api/overview` sums each one and the host, and every read can be
+scoped to one.
 
-- **Tabs and the default.** `/api/fleets` lists every fleet from the registry's
-  fleet identities (never the roster rail's last-seen window, so a quiet fleet
-  keeps its tab). `default` is the fleet whose *room* moved most recently — a
-  communication sent by the fleet or to it — and is the tab a first visit opens;
-  the viewer's pick is remembered per browser (`localStorage` key `plane.fleet`).
+- **The list and the default.** `/api/fleets` lists every fleet from the registry's
+  fleet identities (never a last-seen window, so a quiet fleet stays listed).
+  `default` is the fleet whose *room* moved most recently — a
+  communication sent by the fleet or to it.
   `_`-prefixed scope sentinels (the `_host` fleet the host probe emits under) are
   never fleets or participants.
-- **One axis, every route.** `/api/tasks`, `/api/identities`, `/api/channel`,
+- **One axis, every route.** `/api/tasks`, `/api/waiting`, `/api/finished`, `/api/identities`, `/api/channel`,
   `/api/search`, `/api/grid`, `/api/presence`, `/api/inventory`, `/api/org` and
   `/api/utilization` take `?fleet=<name>`. A fleet's bots are the aliases in
   `bot:<fleet>/…` — one case-sensitive rule on every arm (`queries.fleet_alias_range`
@@ -117,29 +97,24 @@ channel (one card per fleet, one host card), and every board scoped to the tab.
   plane's own rule, never a healthy empty room; a plane holding no fleet yet lets
   the name through to the route's idle state and its remedy. The grid and presence
   routes also accept a fleet the sampler knows from disk before its first row.
-- **The roster rail.** Inside a room, a flat list ordered by last-seen. Under
-  `all` — the only read that spans fleets — the rail groups by fleet under a
-  small header (the fleet's alias, its bot count) so the fleets do not
-  interleave; recency still orders the rows inside a group and the groups
-  themselves. Humans belong to every room and no fleet, so they get their own
-  group, headed `humans` and counted `N humans`. No row is dropped by the
-  grouping. WHICH fleet a row belongs to is stamped by the API (`fleet` on
-  every identity row — `inventory.fleet_of`, the one Python spelling of the
-  axis); the page parses no alias of its own.
-- **Names.** Inside a room, bare names. Wherever two fleets meet — the `all` room,
-  a cross-fleet thread in either room, an all-fleets inventory — every bot reads
+- **The fleet of a row.** `/api/identities` orders by last-seen and stamps `fleet` on
+  every row (`inventory.fleet_of`, the one Python spelling of the axis), so a client
+  parses no alias of its own. Humans belong to every room and no fleet.
+- **Names.** A read scoped to one fleet answers bare names. Wherever two fleets meet —
+  the `all` read, a cross-fleet thread, an all-fleets inventory — every bot reads
   `fleet/name` (`inventory.qualified_labels`), so a twin (`erlich` on both fleets)
   and a unique name are both unambiguous. Each channel message carries
   `sender_fleet` / `recipient_fleet` read off the parties' own aliases (never the
   fleet the row was emitted under) and a `cross_fleet` mark.
-- **The overview card.** Per fleet: `bots` (with the `provisional` part disclosed —
+- **The overview.** Per fleet: `bots` (with the `provisional` part disclosed —
   actors no registry scan has confirmed; a mistyped dispatch target mints one),
   presence counts scoped to the room, `open` (**the matcher's rule**,
   `OPEN_ASSIGNMENTS_AT_SQL` per actor — the same count `claudlobby brief --bot`,
   fleet-pulse and `dispatch-overdue.py` show), `attention` and `overdue` (the
   attention queue's rows and its deadline arm), `orphaned` (the watchdog's
   `.spawn` split; `null` with a reason when the view's root holds no bot
-  directories for the fleet), the newest report and the 24-hour report count,
+  directories for the fleet, or an overdue dispatch went to a bot whose folder,
+  or the `data` folder in it, can't be opened), the newest report and the 24-hour report count,
   `last_activity_at` (ledger time) and the capture policy. The host card: recorder
   up/down, spool, rows, ingest lag with its state (`none` / `ok` / `warn` past
   120s, stamped by the API), and the host probe's newest facets (load, RAM, disk,
@@ -161,7 +136,7 @@ channel (one card per fleet, one host card), and every board scoped to the tab.
   validates the served report prefix before recording and requires a committed
   plane fact; an uncertain recording must be inspected through its request UUID.
 
-## The attention rail
+## Attention
 
 `/api/tasks` shows one card per canonical fleet-owned Task, including queued
 intake. Its task ID, state, and title come from the Task reducer; a current
@@ -170,8 +145,8 @@ message delivery evidence are shown separately: assignment or delivery status
 is not task completion. Cards are not grouped by similar prose or dispatch
 time. A queued Task has no current assignee and appears as fleet intake.
 
-The rail shows cards with attention reasons, dated by recorded events or
-deadlines. It can show a manager's escalation, failed or never-activated delivery,
+Attention reasons are dated by recorded events or
+deadlines: a manager's escalation, failed or never-activated delivery,
 overdue or stale work, a waiting blocker, or an unanswered nudge. Under metadata
 capture a question may be withheld; the recorded attention reason remains.
 Inspect the canonical Task with `claudlobby --json task show TASK_ID` and, when
@@ -179,32 +154,36 @@ a delivery message exists, its proof with
 `claudlobby --json message receipt MESSAGE_ID`. A manager can explicitly
 withdraw or reassign open work through `claudlobby task withdraw` or
 `claudlobby task reassign`, using each command's required reason and fresh
-request UUID. **The page itself is read-only.**
+request UUID.
 
-The attention badge counts Task cards needing attention, not assignment rows
+The attention count covers Task cards needing attention, not assignment rows
 or inferred broadcasts. `/api/tasks` selects the newest 200 Tasks in the
-selected fleet room (or across fleets in the host view), so the badge and cards
-describe that displayed window. `truncated` warns that older work may still
+selected fleet room (or across fleets in the host-wide read), so the count and cards
+describe that window. `truncated` warns that older work may still
 need attention. `issue_count` and the labeled `issues` disclose unresolved
-Task history; at most the first 50 issues are shown, and `issue_scope` says
-whether they cover displayed Tasks or the selected fleet. A zero card count
+Task history; at most the first 50 issues are answered, and `issue_scope` says
+whether they cover the answered Tasks or the selected fleet. In the host-wide read a
+fleet whose Task records cannot be read is an `unreadable_team` issue, with its Tasks as
+unresolved cards beside the other fleets' own; asked for by itself it refuses, and so
+does the host-wide read when no fleet can be read. A zero card count
 does not establish that older work or unresolved history is clear.
 
-## The grid shows raw terminals — operators only (ruling 2026-08-29)
+`/api/waiting` is the list of what a person has to answer: every waiting request and
+raised question, however old its Task is. It names in `unread` each team that could not
+be read in full. A request shows its target in the bot's own words whatever the team's
+capture policy, as the approval card does; its conditions and reason stay on the card.
 
-The thumbnail grid and focus pane render each bot's LIVE terminal verbatim
-(`tmux capture-pane`), **ungoverned by the message-capture privacy policy**.
-Anything on a bot's screen — a token echoed by a tool, a `git remote` URL,
-vault content, PII, an in-flight credential — is visible to every tailnet
-peer of the page. This is deliberate: it is the founding "watch my fleet
-work" capability, and the trust boundary is the same as an operator running
-`tmux attach` after SSHing to the host — your fleet, your tailnet, your
-terminals.
+`/api/finished?since=TIME` is what the teams finished at or after a moment the caller names, newest
+first, 50 at a time, with each result's own words. TIME needs its zone; the host never works out
+"today". `state=failed` and `state=cancelled` give those instead. It reads what ended since then, by
+each end's own time, so it costs the same however long the team's history is.
 
-Posture, therefore: **the plane view is operators-only and tailnet-scoped.**
-Do not expose it beyond the tailnet, and treat viewer access as equivalent
-to shell access to the host. The channel's per-fleet `capture.json` policy
-does **not** apply to the grid; a metadata-only fleet's full terminal is
-still visible there. A per-bot grid opt-out / secret-redaction knob is
-tracked as a follow-up — until it lands, the grid is all-or-nothing per host
-(gate the whole view daemon if any bot must never be shown).
+## The grid answers raw terminals — operators only
+
+`/api/grid` answers each bot's LIVE terminal verbatim (`tmux capture-pane`), and
+`?focus=BOT` a taller one. The per-fleet `capture.json` policy covers recorded messages,
+not this read. The trust boundary is the same as an operator running `tmux attach` on
+the host.
+
+Keep this service on localhost, and treat access to it as shell access to the host. To
+stop answering terminals, turn the whole service off.

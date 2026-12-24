@@ -517,8 +517,9 @@ class TestComposeFleetTimers:
         svc_text = svc.read_text()
         assert "Type=oneshot" in svc_text
         assert '"--fleet" "test-fleet" "fleet" "pulse"' in svc_text
-        # The unit's own limit: the 240 s ceiling plus the stop, the reap and the
-        # summary, then 1 s per systemd kill phase (#2347). Only the pulse has one.
+        # The unit's own limit: the 233 s ceiling plus the stop's budget (the grace,
+        # the reap and the CLI's exit), then 1 s per systemd kill phase (#2347).
+        # Only the pulse has one.
         assert "TimeoutStartSec=254" in svc_text and "TimeoutStopSec=1" in svc_text
         keepalive = (timers_dir / "com.test.keepalive.service").read_text()
         assert "TimeoutStartSec" not in keepalive
@@ -542,11 +543,12 @@ class TestComposeFleetTimers:
         )
         timers_dir = compose_fleet_timers(fleet, self._paths(tmp_path), _default_merged())
         svc_text = (timers_dir / "com.test.fleet-pulse.service").read_text()
-        assert "TimeoutStartSec=614" in svc_text
+        # The configured cap plus the stop's budget: the grace, the reap and the CLI's exit.
+        assert "TimeoutStartSec=621" in svc_text
 
     def test_timer_units_carry_telegram_group_chat_id(self, tmp_path):
         """Fleet timers carry the fleet Telegram group, so a scheduled job's
-        alert (creds-check's, say) goes to the fleet chat from its minimal
+        alert goes to the fleet chat from its minimal
         scheduler env (#542). Both the systemd .service and launchd .plist."""
         from claudlobby.composer import compose_fleet_timers
 
@@ -582,16 +584,18 @@ class TestComposeFleetTimers:
 
     @pytest.mark.parametrize(("fleet_chat", "lead", "aide", "pulse", "warns"), [
         (None, "telegram", "none", None, "has no Telegram chat"),
-        ("-1009999999999", "none", "telegram", None, "is not a Telegram channel bot"),
+        ("-1009999999999", "none", "none", None, "is not a Telegram channel bot"),
+        # #3127: aide, a channel bot in the chat, sends; alert-sender names it.
+        ("-1009999999999", "none", "telegram", None, None),
         ("-1009999999999", "telegram", "none", None, None),
         (None, "telegram-own-chat", "none", None, None),
         ("-1009999999999", "none", "telegram", ("-1007777777777", "/srv/escalation"), None),
         ("-1009999999999", "none", "telegram", ("-1007777777777", None), None),
         (None, "none", "none", None, None),
         (None, "default", "default", None, None),
-    ], ids=["telegram-manager-without-a-chat", "manager-without-telegram", "fleet-chat",
-            "own-chat", "declared-pair", "chat-without-its-sender", "no-telegram",
-            "telegram-channel-by-default-only"])
+    ], ids=["telegram-manager-without-a-chat", "no-channel-bot-in-the-chat",
+            "manager-without-telegram", "fleet-chat", "own-chat", "declared-pair",
+            "chat-without-its-sender", "no-telegram", "telegram-channel-by-default-only"])
     def test_a_fleet_whose_alerts_reach_only_the_managers_pane_is_a_validator_warning(
             self, fleet_chat, lead, aide, pulse, warns):
         """#2654: with neither a declared pair nor the manager's own chat, `fleet
@@ -626,6 +630,50 @@ class TestComposeFleetTimers:
         else:
             assert len(found) == 1 and warns in found[0], found
             assert found[0].startswith("fleet manager 'lead' ")
+
+    @pytest.mark.parametrize(("lead_chat", "lead_channel", "pulse", "sent_as", "paths", "why"), [
+        (None, False, False, "aide", ("fleet-timer", "`fleet notify`"),
+         "lead is not a Telegram channel bot"),
+        ("-1008888888888", True, False, "aide", ("fleet-timer",),
+         "lead is not in this alert chat"),
+        (None, True, False, None, (), ""),
+        # The pair is composed into the fleet-pulse unit alone: the other timers
+        # still alert the fleet chat as aide.
+        (None, False, True, "aide", ("fleet-timer alerts to the fleet chat other than fleet-pulse's",),
+         "lead is not a Telegram channel bot"),
+    ], ids=["manager-without-telegram", "manager-in-another-chat", "manager-in-the-chat",
+            "declared-pair"])
+    def test_a_fleet_alert_sent_as_a_bot_other_than_the_manager_is_a_validator_warning(
+            self, lead_chat, lead_channel, pulse, sent_as, paths, why):
+        """#3127: config validate, and doctor's fleet-yaml rung with it, names the
+        bot the runtime sends a fleet alert as when it is not the fleet manager.
+        `aide` is a channel bot in the fleet chat and sorts first. A declared
+        fleet_pulse pair moves only fleet-pulse's alerts and `fleet notify`'s."""
+        from claudlobby.config import FleetPulseConfig
+        from claudlobby.validator import ValidationReport, _validate_alert_sender
+
+        lead = (self._channel_bot("lead", chat=lead_chat) if lead_channel else
+                BotConfig(bot_id="lead", name="lead", expertise=["eng"], channels=[]))
+        fleet = FleetConfig(manager="lead", name="test-fleet", service_prefix="com.test",
+                            telegram_group_chat_id="-1009999999999",
+                            bots={"lead": lead, "aide": self._channel_bot("aide")},
+                            fleet_pulse=FleetPulseConfig(
+                                escalation_chat_id="-1007777777777",
+                                escalation_state_dir="/srv/escalation") if pulse else None)
+        report = ValidationReport()
+        _validate_alert_sender(fleet, report)
+        found = [message for kind, message in report.categorized() if kind == "alert-sender"]
+        if sent_as is None:
+            assert found == []
+            return
+        assert len(found) == 1, found
+        assert f"are sent as '{sent_as}', not the fleet manager 'lead': {why}" in found[0], found
+        for path in paths:
+            assert path in found[0], found
+        assert ("other than fleet-pulse's" in found[0]) == pulse, found
+        if "`fleet notify`" not in paths:
+            # The manager sends `fleet notify` in its own chat itself, or the pair does.
+            assert "`fleet notify`" not in found[0], found
 
     @staticmethod
     def _paths(tmp_path):
@@ -693,7 +741,7 @@ class TestComposeFleetTimers:
 
         timers_dir = compose_fleet_timers(fleet, paths, _default_merged())
 
-        timer = timers_dir / "com.test.creds-check.timer"
+        timer = timers_dir / "com.test.reload-fleet.timer"
         assert timer.is_file()
         timer_text = timer.read_text()
         assert "OnCalendar=" in timer_text
@@ -701,8 +749,26 @@ class TestComposeFleetTimers:
         assert "OnActiveSec" not in timer_text and "OnUnitActiveSec" not in timer_text
 
         # A daily timer (no weekday in its OnCalendar) gets no launchd Weekday.
-        plist_text = (timers_dir / "com.test.creds-check.plist").read_text()
+        plist_text = (timers_dir / "com.test.reload-fleet.plist").read_text()
         assert "<key>Weekday</key>" not in plist_text
+
+    def test_key_check_runs_the_cli_every_hour_in_its_slot(self, tmp_path):
+        """The key check is the CLI's private tick, hourly, at a second of its
+        own in the fleet's band, with no random delay (#3400)."""
+        from claudlobby.composer import compose_fleet_timers
+
+        paths = self._paths(tmp_path)
+        fleet = FleetConfig(manager="lead", bots={"lead": BotConfig(bot_id="lead", name="lead", expertise=[])}, name="test-fleet", service_prefix="com.test")
+        timers_dir = compose_fleet_timers(fleet, paths, _default_merged())
+
+        svc = (timers_dir / "com.test.creds-check.service").read_text()
+        command = shlex.split(next(line.removeprefix("ExecStart=") for line in svc.splitlines()
+                                   if line.startswith("ExecStart=")))
+        assert command[-2:] == ["_creds-check-tick", "test-fleet"]
+        assert not (paths.package.runtime_native / "creds-check.sh").exists()
+        timer = (timers_dir / "com.test.creds-check.timer").read_text()
+        assert "RandomizedDelaySec" not in timer
+        assert "OnCalendar=*-*-* *:25:" in timer
 
     def test_all_default_timers_generated(self, tmp_path):
         from claudlobby.composer import compose_fleet_timers
@@ -721,6 +787,7 @@ class TestComposeFleetTimers:
             "log-rotation",
             "creds-check",
             "reload-fleet",
+            "connector-copies",
             "weekly-worker-restart",
         ]:
             assert (timers_dir / f"com.test.{name}.service").is_file()
@@ -834,6 +901,7 @@ _ALL_JOB_NAMES = {
     "log-rotation",
     "creds-check",
     "reload-fleet",
+    "connector-copies",
     "weekly-worker-restart",
     "data-sweep",
     "task-recheck",
@@ -1187,7 +1255,8 @@ class TestComposeHostTimers:
     def test_fleet_units_knobs_match_declarations(self, tmp_path):
         # Guard: persistent/randomized_delay appear in a fleet unit IFF the
         # job declares them — undeclared jobs must not silently grow host
-        # knobs, and declared ones (creds-check jitter) must not lose them.
+        # knobs, and a declared one must not lose them (no fleet job declares
+        # one today; the host jobs do).
         from claudlobby.composer import compose_fleet_timers
 
         paths = self._paths(tmp_path)
@@ -1543,7 +1612,7 @@ class TestLeafManagerCheckinOptOut:
         allow = settings["permissions"]["allow"]
         return {
             "section": "Silence is the default" in md,
-            "symlink": link.is_symlink(),
+            "skill": (link / "SKILL.md").is_file(),  # a translated copy since #3312
             "grant": "Skill(checkin)" in allow,
         }
 
@@ -1568,14 +1637,14 @@ class TestLeafManagerCheckinOptOut:
         assert "lead" in fleet.leaf_manager_bots()
 
         got = self._checkin_state(fleet, paths, "lead")
-        assert got == {"section": False, "symlink": False, "grant": False}, got
+        assert got == {"section": False, "skill": False, "grant": False}, got
 
     def test_the_same_fleet_with_no_opt_out_equips_only_the_leaf_manager(
         self, fleet_dir, monkeypatch
     ):
         """The contrasting positive, in the SAME file as the opt-out it is
         the baseline for: a leaf manager with no opt-out gets the section,
-        the symlink AND the grant; its worker and a separate singleton
+        the skill AND the grant; its worker and a separate singleton
         coordinator fleet get none of the three."""
         monkeypatch.setenv("TELEGRAM_TOKEN_LEAD", "123:abc")
         monkeypatch.setenv("TELEGRAM_TOKEN_WORKER1", "456:def")
@@ -1587,18 +1656,18 @@ class TestLeafManagerCheckinOptOut:
         assert fleet.leaf_manager_bots() == {"lead"}
 
         lead_got = self._checkin_state(fleet, paths, "lead")
-        assert lead_got == {"section": True, "symlink": True, "grant": True}, lead_got
+        assert lead_got == {"section": True, "skill": True, "grant": True}, lead_got
 
         assert coordinator.manager_bots() == {"coord"}
         assert coordinator.leaf_manager_bots() == set()
         coord_got = self._checkin_state(coordinator, coordinator_paths, "coord")
         assert coord_got == {
-            "section": False, "symlink": False, "grant": False,
+            "section": False, "skill": False, "grant": False,
         }, coord_got
 
         worker_got = self._checkin_state(fleet, paths, "worker-1")
         assert worker_got == {
-            "section": False, "symlink": False, "grant": False,
+            "section": False, "skill": False, "grant": False,
         }, worker_got
 
 

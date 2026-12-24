@@ -27,9 +27,9 @@ An explicit `integrations:` list adds to auto-pairing; it never replaces it. A b
 
 ## Frontmatter fields
 
-Every real integration file has YAML frontmatter with a `title:` matching its H1 (see the worked example below) — none of the 16 shipped files skip this. The permission rule lists `tool_grants:`, `ask_grants:` and `deny_grants:` are described under Grant contract below. Two more fields show up in practice:
+Every real integration file has YAML frontmatter with a `title:` matching its H1 (see the worked example below) — none of the 25 shipped files skip this. The permission rule lists `tool_grants:`, `ask_grants:` and `deny_grants:` are described under Grant contract below. Two more fields show up in practice:
 
-- **`type: mcp|cli`** — labels which of the two flavors above the file is. Present on 12 of 16 files; the 4 that omit it (`github.md`, `homeassistant.md`, `notion.md`, `shopify.md`) fit one flavor just as clearly. Nothing in `composer.py`/`validator.py` reads this field — it's documentation-only, applied inconsistently even as that. Add it for clarity, but don't rely on it being enforced.
+- **`type: mcp|cli`** — labels which of the two flavors above the file is. Present on 19 of 25 files; the 6 that omit it (`github-app.md`, `github.md`, `homeassistant.md`, `linear.md`, `notion.md`, `shopify.md`) fit one flavor just as clearly. Nothing in `composer.py`/`validator.py` reads this field — it's documentation-only, applied inconsistently even as that. Add it for clarity, but don't rely on it being enforced.
 - **`env_contract:`** — a real, code-consumed map of environment variables this integration needs, e.g. (`snowflake.md`):
 
   ```yaml
@@ -46,7 +46,7 @@ Every real integration file has YAML frontmatter with a `title:` matching its H1
   ---
   ```
 
-  `composer.py::collect_env_contracts` and `mcp_resolve.py` both read `env_contract:` (same `{description, default_tier: host|root|fleet|bot, secret, source}` shape as MCP fragments' `_env_contract` — see `library/mcp/README.md` for the full field reference and the `secret` test. **`secret` is required here too**: `type: cli` integrations such as `neon.md`, `railway.md` and `snowflake.md` have no paired MCP fragment, so this is their ONLY declaration surface, and a gate that skipped it could never reach `RAILWAY_PERSONAL_TOKEN` or `SNOWFLAKE_PRIVATE_KEY`. A var declared on BOTH surfaces must carry the SAME `secret` value — the validator rejects a disagreement, because `required_vars` yields both records and the fail-loud rung would read whichever it saw first) to fold these vars into the fleet's environment-variable contract, which `claudlobby host doctor` checks against `.env`. 10 of 25 files use it today — add it whenever an integration depends on env vars not already declared by a paired MCP fragment. (The figure read `5 of 16` and had been stale for some time independently of any one change; a count in prose is a fact with a shelf life, so treat it as indicative and re-derive before citing it. **Anchor the pattern** — `grep -rl '^env_contract:' library/integrations/*.md`: the unanchored form over-counts by matching prose ABOUT the field, including this file, and `meta-business.md`'s frontmatter comment explaining why it deliberately declares none. A file is counted for declining to have the thing, which is how the `11` this sentence used to read got there.)
+  `composer.py::collect_env_contracts` and `mcp_resolve.py` both read `env_contract:` (same `{description, default_tier: host|root|fleet|bot, secret, source}` shape as MCP fragments' `_env_contract` — see `library/mcp/README.md` for the full field reference and the `secret` test. **`secret` is required here too**: `type: cli` integrations such as `neon.md`, `railway.md` and `snowflake.md` have no paired MCP fragment, so this is their ONLY declaration surface, and a gate that skipped it could never reach `RAILWAY_PERSONAL_TOKEN` or `SNOWFLAKE_PRIVATE_KEY`. A var declared on BOTH surfaces must carry the SAME `secret` value — the validator rejects a disagreement, because `required_vars` yields both records and the fail-loud rung would read whichever it saw first) to fold these vars into the fleet's environment-variable contract, which `claudlobby host doctor` checks against `.env`. 11 of 25 files use it today — add it whenever an integration depends on env vars not already declared by a paired MCP fragment. (The figure read `5 of 16` and had been stale for some time independently of any one change; a count in prose is a fact with a shelf life, so treat it as indicative and re-derive before citing it. **Anchor the pattern** — `grep -rl '^env_contract:' library/integrations/*.md`: the unanchored form over-counts by matching prose ABOUT the field, including this file, and `meta-business.md`'s frontmatter comment explaining why it deliberately declares none. A file is counted for declining to have the thing, which is how the `11` this sentence used to read got there.)
 
 **A `type: cli` integration with NO `env_contract:` at all is invisible to the credential machinery**, and that is a third class distinct from "entry exists but lacks `secret`" — adding a field to an entry cannot help a var that has no entry. `collect_env_contracts` never sees it, so it is never scaffolded into a `.env`, never checked by `host doctor`, and can never fail loud. A prose mention in a skill is **not** a declaration.
 
@@ -57,6 +57,8 @@ Estate audit (#1226): `vercel.md` and `digitalocean.md` declare no contract. Exa
 **`modal.md` NOW DECLARES ITS CONTRACT, and how that unblocked is the point.** This paragraph used to name it alongside `digitalocean.md` as un-declarable for want of evidence. The blocker was never the design — it was that nobody had gone and looked. The names were recoverable from two independent places on this host: an estate checkout exporting `MODAL_TOKEN_ID` / `MODAL_TOKEN_SECRET`, and the installed `modal` package's own config schema, which declares `token_id` and `token_secret`. Both are `secret: true` on the `SNOWFLAKE_USER` precedent above — Modal authenticates on the PAIR, so neither half authenticates anything alone.
 
 The lesson generalises to the remaining entry: **"no evidence on the estate" is a statement about a search that was performed, not a property of the integration.** Before citing it as a reason to leave a contract undeclared, check the tool's own client library — a CLI that reads env vars almost always names them in code.
+
+**A new `secret: true` key also needs a row in `claudlobby/key_checks.yaml`**: how the hourly key check tests it, or why nothing can. See [Testing a key](../mcp/README.md#testing-a-key).
 
 ## Grant contract (`tool_grants:`)
 
@@ -114,7 +116,9 @@ Wire config: `library/mcp/github.json` (uses `${GITHUB_PAT}`).
 
 **Canonical full-file list:**
 
-    gh pr view <NN> --json files --jq '.files[].path'
+    gh api --paginate repos/OWNER/REPO/pulls/N/files --jq '.[].filename'
+
+`gh pr view N --json files` stops at 100 files, exits 0 and prints no warning; the paginated read lists at most 3,000 files of one PR.
 
 If you see exactly 30 files in the MCP response, assume truncation and re-fetch via `gh`.
 

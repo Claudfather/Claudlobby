@@ -13,13 +13,22 @@ from tests.conftest import constructed_env
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "claudlobby/preinstall/linux-system-v1.sh"
+SOURCE = ROOT / "claudlobby/preinstall/linux_system_payload.py"
+# The official build stamp of the minimum release (plane/native_versions.py MINIMUM).
+STAMP = "1.104.7-tfb3b9b296-g0651cc45e"
 
 
 def payload():
     assert SCRIPT.is_file(), "bounded root payload has not been implemented"
-    body = SCRIPT.read_text().split("# BEGIN EMBEDDED PYTHON\n", 1)[1].split("# END EMBEDDED PYTHON\n", 1)[0]
+    import shlex
+
+    # Load exactly the Python program the pinned shell invokes. The fixture name
+    # keeps the CLI entry idle while tests exercise its real operation functions.
+    shell = SCRIPT.read_text()
+    command = shell[shell.index("exec /usr/bin/python3 -I -S -B -c "):]
+    program = shlex.split(command)[6]
     module = types.ModuleType("linux_system_fixture")
-    exec(compile(body, str(SCRIPT), "exec"), module.__dict__)
+    exec(compile(program, str(SCRIPT), "exec"), module.__dict__)
     return module
 
 
@@ -80,10 +89,29 @@ def test_apt_plan_discloses_exact_install_and_upgrade():
                     {"package": "libthing", "old": "1.0", "new": "1.1", "architecture": "amd64"}]
 
 
+def test_apt_plan_accepts_dependency_ordering_marks():
+    # Ubuntu 24.04 apt 2.8 output for python3-venv beside Python security updates.
+    module = payload()
+    rows = module.parse_simulation(
+        "Inst libexpat1 [2.6.1-2ubuntu0.6] (2.6.1-2ubuntu0.9 Ubuntu:24.04/noble-updates, "
+        "Ubuntu:24.04/noble-security [amd64])\n"
+        "Inst python3.12 [3.12.3-1ubuntu0.17] (3.12.3-1ubuntu0.18 Ubuntu:24.04/noble-updates, "
+        "Ubuntu:24.04/noble-security [amd64]) []\n"
+        "Inst python3.12-minimal [3.12.3-1ubuntu0.17] (3.12.3-1ubuntu0.18 Ubuntu:24.04/noble-updates, "
+        "Ubuntu:24.04/noble-security [amd64]) [libpython3.12-minimal:amd64 ]\n"
+        "Inst python3-pip-whl (24.0+dfsg-1ubuntu1.3 Ubuntu:24.04/noble-updates [all])\n", "amd64")
+    assert rows == [{"package": "libexpat1", "old": "2.6.1-2ubuntu0.6", "new": "2.6.1-2ubuntu0.9", "architecture": "amd64"},
+                    {"package": "python3-pip-whl", "old": "-", "new": "24.0+dfsg-1ubuntu1.3", "architecture": "all"},
+                    {"package": "python3.12", "old": "3.12.3-1ubuntu0.17", "new": "3.12.3-1ubuntu0.18", "architecture": "amd64"},
+                    {"package": "python3.12-minimal", "old": "3.12.3-1ubuntu0.17", "new": "3.12.3-1ubuntu0.18",
+                     "architecture": "amd64"}]
+
+
 @pytest.mark.parametrize("line", ["Remv unwanted [1.0]", "Inst systemd (255 Ubuntu [amd64])",
     "Inst libc6 (2.39 Ubuntu [amd64])", "Inst tailscale (1.0 Ubuntu [amd64])",
     "Inst linux-image-test (1.0 Ubuntu [amd64])", "Inst git (1.0 Ubuntu [arm64])",
-    "Inst git malformed", "Purg unwanted [1.0]"])
+    "Inst git malformed", "Purg unwanted [1.0]", "Inst git (1.0 Ubuntu [amd64]) [unclosed",
+    "Inst git (1.0 Ubuntu [amd64]) [Bad Name ]", "Inst git (1.0 Ubuntu [amd64]) [] extra"])
 def test_apt_refuses_removal_critical_foreign_and_unparseable_actions(line):
     module = payload()
     with pytest.raises(module.Refusal):
@@ -108,13 +136,13 @@ def test_apt3_hook_checks_exact_package_version_architecture_and_actions():
 def test_null_serve_and_other_routes_are_preserved_with_fixed_owner_socket():
     module = payload()
     expected = {"TCP": {"443": {"HTTPS": True}}, "Web": {"fixture.example.ts.net:443": {
-        "Handlers": {"/": {"Proxy": "unix:/home/user/.local/share/claudlobby-browser/data/state/owner/owner.sock"}}}}}
-    assert module.ingress_after(None, "fixture.example.ts.net", "/home/user") == expected
+        "Handlers": {"/": {"Proxy": "unix:/run/claudlobby-owner-1001.sock"}}}}}
+    assert module.ingress_after(None, "fixture.example.ts.net", "/home/user", 1001) == expected
     old = {"TCP": {"8443": {"HTTPS": True}}, "Web": {"other.example.ts.net:8443": {
         "Handlers": {"/": {"Text": "other"}}}}, "AllowFunnel": {"other.example.ts.net:8443": True},
         "Services": {"svc:other": {"Tun": True}}}
     before = copy.deepcopy(old)
-    after = module.ingress_after(old, "fixture.example.ts.net", "/home/user")
+    after = module.ingress_after(old, "fixture.example.ts.net", "/home/user", 1001)
     assert old == before
     assert after["AllowFunnel"] == old["AllowFunnel"] and after["Services"] == old["Services"]
     assert after["TCP"]["8443"] == old["TCP"]["8443"]
@@ -129,13 +157,14 @@ def test_null_serve_and_other_routes_are_preserved_with_fixed_owner_socket():
 def test_serve_refuses_unknown_schema_foreground_funnel_and_443_conflicts(old):
     module = payload()
     with pytest.raises(module.Refusal):
-        module.ingress_after(old, "fixture.example.ts.net", "/home/user")
+        module.ingress_after(old, "fixture.example.ts.net", "/home/user", 1001)
 
 
 def root_fixture(module, tmp_path, monkeypatch, kind="system"):
     import hashlib
     store = tmp_path / "store"; store.mkdir(mode=0o700)
     monkeypatch.setattr(module, "STORE", store)
+    monkeypatch.setattr(module, "SETTLED", tmp_path / "settled")
     monkeypatch.setattr(module, "OWNER", os.geteuid())
     # The test account cannot create root-owned ancestors. Keep file/lstat,
     # atomic fsync/replace and flock real; replace only the root ancestor gate.
@@ -147,7 +176,10 @@ def root_fixture(module, tmp_path, monkeypatch, kind="system"):
     monkeypatch.setattr(module, "binding", lambda selected, api: {"selection": selected, "dns": "fixture.example.ts.net"})
     plan = {"kind": kind, "binding": {"selection": selection(), "dns": "fixture.example.ts.net"}}
     if kind == "system":
-        plan.update(packages={"actions": [], "seeds": []}, manager={"linger": False, "units": {}, "ordinary_user_bus": "unproved"})
+        plan.update(packages={"actions": [], "seeds": []}, manager={"linger": False, "units": {}, "ordinary_user_bus": "unproved"},
+                    relay={"units": {}, "state": "present"})
+        monkeypatch.setattr(module, "relay_plan", lambda selected: copy.deepcopy(plan["relay"]))
+        monkeypatch.setattr(module, "relay_activate", lambda selected, planned: None)
     monkeypatch.setattr(module, "inspect_plan", lambda selected_kind, selected, api: copy.deepcopy(plan))
     monkeypatch.setattr(module, "package_health", lambda: {})
     monkeypatch.setattr(module, "derive_selection", lambda selected, api: selection())
@@ -226,7 +258,7 @@ def test_private_receipt_files_refuse_redirected_or_foreign_storage(tmp_path, mo
 
 def test_ingress_one_original_etag_post_with_whole_after_compare_and_no_socket_probe(tmp_path, monkeypatch):
     module = payload(); source, value, plan = root_fixture(module, tmp_path, monkeypatch, "ingress")
-    after = module.ingress_after(None, "fixture.example.ts.net", selection()["home"])
+    after = module.ingress_after(None, "fixture.example.ts.net", selection()["home"], 1001)
     plan.update(before=None, etag="original-etag", after=after)
     calls = []
     def api(method, endpoint, body=None, etag=None):
@@ -243,7 +275,7 @@ def test_ingress_one_original_etag_post_with_whole_after_compare_and_no_socket_p
 @pytest.mark.parametrize("outcome", ["412", "lost", "changed"])
 def test_ingress_conflict_unknown_and_whole_state_drift_are_never_retried(tmp_path, monkeypatch, outcome):
     module = payload(); source, value, plan = root_fixture(module, tmp_path, monkeypatch, "ingress")
-    after = module.ingress_after(None, "fixture.example.ts.net", selection()["home"])
+    after = module.ingress_after(None, "fixture.example.ts.net", selection()["home"], 1001)
     plan.update(before=None, etag="approved-original", after=after)
     posts = []
     def api(method, endpoint, body=None, etag=None):
@@ -352,7 +384,7 @@ def test_private_worker_refuses_artifact_substitution_before_native_effect(tmp_p
 
 def test_ingress_existing_exact_route_is_observed_without_another_post(tmp_path, monkeypatch):
     module = payload(); source, value, plan = root_fixture(module, tmp_path, monkeypatch, "ingress")
-    after = module.ingress_after(None, "fixture.example.ts.net", selection()["home"])
+    after = module.ingress_after(None, "fixture.example.ts.net", selection()["home"], 1001)
     plan.update(before=after, after=after, etag="unchanged", no_op=True)
     def api(method, endpoint, body=None, etag=None):
         assert method == "GET", "an exact existing route must never be rewritten"
@@ -362,12 +394,86 @@ def test_ingress_existing_exact_route_is_observed_without_another_post(tmp_path,
     assert result["state"] == "completed" and result["effect"] == "none_existing_exact_route"
 
 
+def gh_fixture(module, monkeypatch, gh="missing", required_ok=True):
+    """gh: missing (no candidate), flaky (fails once, then resolves) or present (resolves)."""
+    installed = {name: {"version": "1", "architecture": "amd64"} for name in ("git", "python3-venv", "ca-certificates", "tmux", "jq")}
+    monkeypatch.setattr(module, "package_health", lambda: installed if required_ok else {})
+    asked = []
+    def native(argv, effect=False):
+        assert not effect
+        if argv == ["/usr/bin/apt-get", "--version"]: return "apt 2.8.3\n"
+        if argv == ["/usr/bin/dpkg", "--print-architecture"]: return "amd64\n"
+        if argv == ["/usr/bin/dpkg", "--print-foreign-architectures"]: return ""
+        if argv == ["/usr/bin/apt-config", "dump"]: return 'APT::Architecture "amd64";\n'
+        if argv == ["/usr/bin/apt-mark", "showhold"]: return ""
+        if argv[:2] == ["/usr/bin/apt-cache", "policy"]:
+            asked.append(argv[-1:])
+            return "gh:\n  Installed: (none)\n  Candidate: " + ("(none)" if gh == "missing" else "2.45.0") + "\n"
+        names = argv[argv.index("--") + 1:]
+        asked.append(names)
+        if gh == "missing" and "gh" in names or gh == "flaky" and len(asked) == 1: raise module.Refusal("native_inspection_failed")
+        if "gh" not in names: raise module.Refusal("native_inspection_failed")
+        return "Inst gh (2.45.0-1ubuntu0.3 Ubuntu:24.04/noble [amd64])\n"
+    monkeypatch.setattr(module, "native", native)
+    return asked
+
+
+def test_gh_is_a_system_tools_seed_from_ubuntus_own_sources(monkeypatch):
+    module = payload(); asked = gh_fixture(module, monkeypatch, "present")
+    result = module.package_plan()
+    assert asked == [["gh"]] and result["seeds"] == ["gh"] and module.DROPPED == []
+    assert [row["package"] for row in result["actions"]] == ["gh"]
+
+
+def test_a_computer_whose_sources_lack_gh_sets_up_without_it(monkeypatch):
+    module = payload(); asked = gh_fixture(module, monkeypatch, "missing")
+    result = module.package_plan()
+    # Nothing else was missing, so there is nothing left to install and no refusal.
+    assert result["seeds"] == [] and result["actions"] == [] and module.DROPPED == ["gh"]
+    assert asked == [["gh"], ["gh"], ["gh"]]  # the list, apt's policy, then gh alone
+    assert set(result) == {"seeds", "actions", "architecture", "config_digest", "hooks"}
+
+
+def test_a_passing_failure_never_silently_drops_gh(monkeypatch):
+    module = payload(); gh_fixture(module, monkeypatch, "flaky")
+    # The first simulate fails, but apt shows gh has a candidate: refuse, never drop.
+    with pytest.raises(module.Refusal) as refused:
+        module.package_plan()
+    assert refused.value.code == "native_inspection_failed" and module.DROPPED == []
+
+
+def test_a_missing_required_package_still_refuses_the_whole_step(monkeypatch):
+    module = payload(); gh_fixture(module, monkeypatch, "missing", required_ok=False)
+    with pytest.raises(module.Refusal) as refused:
+        module.package_plan()
+    assert refused.value.code == "native_inspection_failed" and module.DROPPED == []
+
+
+def test_the_card_says_what_gh_does_on_this_computer(monkeypatch):
+    module = payload()
+    def disclosure(seeds, dropped):
+        monkeypatch.setattr(module, "binding", lambda selected, api: {"selection": selected})
+        monkeypatch.setattr(module, "manager_plan", lambda selected: {"linger": False})
+        monkeypatch.setattr(module, "relay_plan", lambda selected: {})
+        def package_plan():
+            module.DROPPED.extend(dropped)
+            return {"seeds": seeds, "actions": [], "architecture": "amd64", "config_digest": "d" * 64, "hooks": []}
+        monkeypatch.setattr(module, "package_plan", package_plan)
+        plan = module.inspect_plan("system", dict(selection(), account="fixture"), None)
+        return plan["disclosure"], plan["packages"]["seeds"]
+    text, seeds = disclosure(["gh"], [])
+    assert module.GH_LINE in text and "gh" in seeds
+    text, seeds = disclosure([], ["gh"])
+    assert module.GH_DROPPED_LINE in text and module.GH_LINE not in text and "gh" not in seeds
+    text, seeds = disclosure([], [])
+    assert module.GH_PRESENT_LINE in text and module.GH_LINE not in text
+
+
 def test_index_refresh_proposal_binds_and_discloses_configured_update_hooks(tmp_path, monkeypatch):
     module = payload(); source, value, _plan = root_fixture(module, tmp_path, monkeypatch, "index-refresh")
     # Exercise production inspection, replacing only native root facts/calls.
     del source, value
-    body = SCRIPT.read_text().split("# BEGIN EMBEDDED PYTHON\n", 1)[1].split("# END EMBEDDED PYTHON\n", 1)[0]
-    real = types.ModuleType("fresh_inspection"); exec(compile(body, str(SCRIPT), "exec"), real.__dict__)
+    real = payload()
     monkeypatch.setattr(real, "binding", lambda selected, api: {"selection": selected})
     monkeypatch.setattr(real, "manager_plan", lambda selected: {"linger": False})
     monkeypatch.setattr(real, "package_health", lambda: {})
@@ -385,7 +491,7 @@ def test_missing_seed_plan_uses_only_fixed_missing_seeds_without_index_refresh(m
     module = payload(); calls = []
     monkeypatch.setattr(module, "package_health", lambda: {"git": {"version": "2", "architecture": "amd64"},
         "python3-venv": {"version": "3", "architecture": "amd64"}, "ca-certificates": {"version": "1", "architecture": "all"},
-        "tmux": {"version": "3", "architecture": "amd64"}})
+        "tmux": {"version": "3", "architecture": "amd64"}, "gh": {"version": "2", "architecture": "amd64"}})
     def native(argv, effect=False):
         assert not effect; calls.append(argv)
         if argv == ["/usr/bin/apt-get", "--version"]: return "apt 2.8.3\n"
@@ -503,10 +609,65 @@ def test_native_binding_rechecks_selected_account_node_profile_and_daemon(monkey
         with pytest.raises(module.Refusal): module.binding(selection(), api)
     with pytest.raises(module.Refusal):
         module.binding({**selection(), "uid": 1002}, API())
-    for version in ("1.104.7", "1.105.0", "1.104.7-tfb3b9b296-g0651cc45e-dev", "1.104.7-tcbc74fe48"):
+    # Any well-formed official build at or above the minimum is admitted; the
+    # version is retained in the binding as the daemon reported it.
+    for version in (STAMP, "1.104.8-t1a2b3c4d5-g6e7f8a9b0", "1.106.4-t1a2b3c4d5-g6e7f8a9b0",
+                    "2.0.0-t1a2b3c4d5e6f-g6e7f8a9b0c1d"):
+        api = API(); api.version = version
+        assert module.binding(selection(), api)["version"] == version
+    refused = {"1.104.7": "unrecognized", "1.105.0": "unrecognized", "1.104.7-tfb3b9b296-g0651cc45e-dev": "unrecognized",
+               "1.104.7-tcbc74fe48": "unrecognized", "1.104.7-TFB3B9B296-G0651CC45E": "unrecognized",
+               "01.104.7-tfb3b9b296-g0651cc45e": "unrecognized", "1.104.7-tfb3b9b2-g0651cc45e": "unrecognized",
+               "1.104.7-tfb3b9b296-g0651cc45e\n": "unrecognized", "": "unrecognized", "1.104.6-tfb3b9b296-g0651cc45e": "1.104.6",
+               "1.98.0-t1a2b3c4d5-g6e7f8a9b0": "1.98.0", "0.200.0-t1a2b3c4d5-g6e7f8a9b0": "0.200.0"}
+    for version, found in refused.items():
         api = API(); api.version = version
         with pytest.raises(module.Refusal) as error: module.binding(selection(), api)
         assert error.value.code == "native_version_unqualified"
+        assert error.value.detail == {"found": found, "minimum": "1.104.7"}
+    for version in (None, 1104, ["1.106.4-t1a2b3c4d5-g6e7f8a9b0"]):
+        api = API(); api.version = version
+        with pytest.raises(module.Refusal) as error: module.binding(selection(), api)
+        assert error.value.detail == {"found": "unrecognized", "minimum": "1.104.7"}
+
+
+def test_an_unqualified_release_is_refused_with_validated_tokens(monkeypatch, capsys):
+    """The structured answer names the release found and the minimum, both tokens,
+    and never the daemon's own text."""
+    module = payload()
+    def refuse(verb, value, source, api):
+        raise module.VersionRefusal("1.98.0-t1a2b3c4d5-g6e7f8a9b0")
+    monkeypatch.setattr(module.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(module, "read_request", lambda verb: request())
+    monkeypatch.setattr(module, "execute", refuse)
+    monkeypatch.setattr(module.sys, "argv", ["leaf", "inspect", "/fixture/bundle.sh"])
+    assert module.main() == 4
+    answer = json.loads(capsys.readouterr().out)
+    assert answer == {"schema_version": 1, "state": "refused", "code": "native_version_unqualified",
+                      "found": "1.98.0", "minimum": "1.104.7"}
+    assert all(module.TOKEN.fullmatch(answer[key]) for key in ("found", "minimum"))
+    def hostile(verb, value, source, api):
+        raise module.VersionRefusal('1.200.0"><script>')
+    monkeypatch.setattr(module, "execute", hostile)
+    assert module.main() == 4
+    assert json.loads(capsys.readouterr().out)["found"] == "unrecognized"
+    # Every other refusal keeps its three keys.
+    def other(verb, value, source, api):
+        raise module.Refusal("node_or_profile_changed")
+    monkeypatch.setattr(module, "execute", other)
+    assert module.main() == 4
+    assert json.loads(capsys.readouterr().out) == {"schema_version": 1, "state": "refused",
+                                                   "code": "node_or_profile_changed"}
+
+
+def test_reconcile_continuity_survives_a_tailscale_update():
+    """A daemon restart, an automatic update among them, leaves the context as it was."""
+    module = payload()
+    before = {"selection": selection(), "dns": DNS, "version": STAMP, "profile_digest": "e" * 64,
+              "daemon": {"pid": 1}, "machine": "9" * 64}
+    after = {**before, "version": "1.106.4-t1a2b3c4d5-g6e7f8a9b0", "daemon": {"pid": 2}}
+    assert module.continuity(before) == module.continuity(after)
+    assert module.continuity(before) != module.continuity({**after, "dns": "other.example.ts.net"})
 
 
 @pytest.mark.parametrize("mutation", ["trailing", "duplicate", "noncanonical", "float", "oversize", "multi", "nonascii"])
@@ -602,7 +763,7 @@ def test_manager_proposal_ignores_session_runtime_churn(monkeypatch):
     (True,"loaded","active",False)])
 def test_unknown_prior_operation_can_only_advance_with_positive_inactivity(tmp_path, monkeypatch, different_boot, load, active, allowed):
     module = payload(); source,value,plan = root_fixture(module,tmp_path,monkeypatch)
-    old = module.execute("inspect",value,source,None); old.update(state="unknown",dispatch={"boot_id": "3"*36 if different_boot else module.boot_id()}); module.save(old)
+    old = module.execute("inspect",value,source,None); old.update(state="unknown",dispatch={"boot_id": OTHER_BOOT if different_boot else module.boot_id()}); module.save(old)
     monkeypatch.setattr(module,"unit_state",lambda name:{"LoadState":load,"ActiveState":active,"MainPID":"0"})
     new = {**value,"request_id":"55555555-5555-4555-8555-555555555555"}
     if allowed:
@@ -714,6 +875,17 @@ def test_ingress_status_separates_exact_config_from_context_continuity(tmp_path,
     result=module.observe(record,lambda *args:(200,"etag",plan["after"]))
     assert result["postcondition_observed"] is True and result["context_continuity_observed"] is False
     assert result["causality"]=="not_proved_by_status"
+    # A real automatic update: a new release, and tailscaled restarted from a new
+    # binary. The account, node and profile it ran for are the same context.
+    recorded=record["proposal"]["binding"]
+    update={"version":"1.106.4-t1a2b3c4d5-g6e7f8a9b0","daemon":{"pid":913,"start":"5151","binary_sha256":"e"*64,
+            "binary":[64768,132,1800000000000000000,31000000],"socket":[25,1021,2]}}
+    assert update["daemon"]!=recorded.get("daemon") and update["version"]!=recorded.get("version")
+    monkeypatch.setattr(module,"binding",lambda *args:{**recorded,**update})
+    assert module.observe(record,lambda *args:(200,"etag",plan["after"]))["context_continuity_observed"] is True
+    for changed in ({"dns":"other.example.ts.net"},{"machine":"8"*64},{"profile_digest":"d"*64}):
+        monkeypatch.setattr(module,"binding",lambda *args,changed=changed:{**recorded,**update,**changed})
+        assert module.observe(record,lambda *args:(200,"etag",plan["after"]))["context_continuity_observed"] is False, changed
 
 
 def test_manager_wait_is_bounded_and_never_repairs(monkeypatch):
@@ -938,7 +1110,7 @@ NATIVE = {
     ("/usr/bin/apt-mark", "showhold"): "",
 }
 INSTALLED = ("ii  git 1:2.43.0-1ubuntu7 amd64\nii  python3-venv 3.12.3-0ubuntu1 amd64\n"
-             "ii  ca-certificates 20240203 all\nii  tmux 3.4-1build1 amd64\n")
+             "ii  ca-certificates 20240203 all\nii  tmux 3.4-1build1 amd64\nii  gh 2.45.0-1ubuntu0.3 amd64\n")
 SIMULATED = ("Inst libjq1 (1.7.1-3build1 Ubuntu:24.04/noble [amd64])\n"
              "Inst jq (1.7.1-3build1 Ubuntu:24.04/noble [amd64])\n")
 
@@ -960,6 +1132,11 @@ def native_root(module, monkeypatch, accounts=None, units=None, effects=None):
     monkeypatch.setattr(module.platform, "machine", lambda: "x86_64")
     monkeypatch.setattr(module.pwd, "getpwnam", entry)
     monkeypatch.setattr(module, "trusted_parents", lambda path: None)
+    # The relay's own files, units and socket have their tests below; here it is as installed.
+    monkeypatch.setattr(module, "relay_proxy", lambda: None)
+    monkeypatch.setattr(module, "relay_state", lambda uid, account, home: "install")
+    monkeypatch.setattr(module, "relay_ready", lambda uid, account, home: None)
+    monkeypatch.setattr(module, "relay_activate", lambda selection, planned: None)
     monkeypatch.setattr(module.Path, "read_text", lambda path: 'ID=ubuntu\nVERSION_ID="24.04"\n'
                         if str(path) == "/etc/os-release" else pytest.fail(f"unexpected read {path}"))
     monkeypatch.setattr(module.Path, "read_bytes", lambda path: b"synthetic-machine"
@@ -1001,7 +1178,7 @@ def test_other_accounts_proposals_match_the_golden_copy(monkeypatch, kind):
     """Byte for byte what the leaf proposed for them before the team account."""
     module = payload()
     native_root(module, monkeypatch)
-    api = Daemon(module.NATIVE_VERSION)
+    api = Daemon(STAMP)
     derived = module.derive_selection(minimal_selection(), api)
     assert module.canonical(derived).decode() == GOLDEN["selection"]
     assert module.canonical(module.inspect_plan(kind, derived, api)).decode() == GOLDEN["proposals"][kind]
@@ -1063,11 +1240,12 @@ class Computer:
         self.nss_uids, self.nss_gids = set(), set()  # ids NSS answers for beyond the files
         self.nodes, self.units, self.effects = {}, {}, []
         self.useradd_rc, self.apt_rc, self.made_shell = 0, 0, "/bin/bash"
-        self.daemon = Daemon(module.NATIVE_VERSION)
+        self.daemon = Daemon(STAMP)
         # The store and staged source first: native_root fences pathlib reads.
         store = tmp_path / "store"
         store.mkdir(mode=0o700)
         monkeypatch.setattr(module, "STORE", store)
+        monkeypatch.setattr(module, "SETTLED", tmp_path / "settled")
         self.source = tmp_path / "incoming.sh"
         self.source.write_bytes(SCRIPT.read_bytes())
         self.source.chmod(0o500)
@@ -1215,11 +1393,12 @@ def test_an_absent_team_account_gets_a_create_proposal(computer):
     team = {"account": "claudlobby", "uid": 1002, "gid": 1002, "home": TEAM_HOME, "node_key": NODE_KEY, "profile_id": "p001"}
     assert record["selection"] == team and record["proposal"]["binding"]["selection"] == team
     proposal = record["proposal"]
-    assert set(proposal) == {"kind", "binding", "packages", "manager", "disclosure", "login"}
+    assert set(proposal) == {"kind", "binding", "packages", "manager", "relay", "disclosure", "login"}
     assert list(proposal["login"]) == ["account", "uid", "gid", "home", "shell", "state"]
     assert proposal["login"] == {"account": "claudlobby", "uid": 1002, "gid": 1002, "home": TEAM_HOME,
                                  "shell": "/bin/bash", "state": "create"}
-    assert proposal["disclosure"] == module.DISCLOSURE + " " + module.TEAM_DISCLOSURE
+    assert proposal["disclosure"] == " ".join((module.DISCLOSURE.replace(module.GH_LINE, module.GH_PRESENT_LINE), module.TEAM_DISCLOSURE, module.RELAY_DISCLOSURE,
+                                               module.SETTLED_DISCLOSURE))
     assert "Setup never removes this account." in proposal["disclosure"]
     assert "serve-config" in computer.daemon.reads and computer.effects == []
     # Only the team's system proposal carries the block.
@@ -1319,7 +1498,8 @@ PLAN_REFUSALS = {
     "process-uid": ("team_uid_unavailable", lambda c: c.process(5555, uid=1002, gid=1001)),
     "process-gid": ("team_uid_unavailable", lambda c: c.process(5555, uid=1001, gid=1002)),
     "user-manager-active": ("team_uid_unavailable", lambda c: c.units.update({"user@1002.service": {"ActiveState": "active"}})),
-    "user-manager-failed": ("team_uid_unavailable", lambda c: c.units.update({"user@1002.service": {"ActiveState": "failed"}})),
+    "user-manager-ending": ("team_uid_unavailable", lambda c: c.units.update({"user@1002.service": {"ActiveState": "deactivating"}})),
+    "user-manager-unread": ("team_uid_unavailable", lambda c: c.units.update({"user@1002.service": {"ActiveState": ""}})),
     "runtime-dir": ("team_uid_unavailable", lambda c: c.nodes.update({"/run/user/1002": directory_node()})),
     "sss": ("team_directory_service", _set("extra", nsswitch="passwd: files sss\ngroup: files systemd\n")),
     "ldap-group": ("team_directory_service", _set("extra", nsswitch="passwd: files\ngroup: files ldap\n")),
@@ -1365,6 +1545,25 @@ def test_each_team_plan_condition_refuses_on_its_own(computer, name):
         computer.inspect()
     assert error.value.code == code
     assert not computer.module.receipt_path(RID).exists() and computer.effects == []
+
+
+def test_an_ended_session_of_a_removed_account_does_not_hold_its_uid(computer):
+    # systemd keeps a user manager that ended badly listed as failed, even after
+    # its account is deleted. Nothing of it runs, so the uid is free.
+    computer.units["user@1002.service"] = {"ActiveState": "failed"}
+    computer.write()
+    assert computer.inspect()["proposal"]["login"]["state"] == "create"
+
+
+@pytest.mark.parametrize("name", sorted(name for name, (code, _) in PLAN_REFUSALS.items()
+                                        if code == "team_uid_unavailable" and not name.startswith("user-manager")))
+def test_a_failed_session_does_not_excuse_what_is_still_there(computer, name):
+    PLAN_REFUSALS[name][1](computer)
+    computer.units["user@1002.service"] = {"ActiveState": "failed"}
+    computer.write()
+    with pytest.raises(computer.module.Refusal) as error:
+        computer.inspect()
+    assert error.value.code == "team_uid_unavailable" and computer.effects == []
 
 
 @pytest.mark.parametrize("shadow", ["claudlobby:!:20000:0::7:::", "claudlobby:*:20000:0:-1:7:-1:-1:",
@@ -1655,7 +1854,7 @@ def test_the_team_route_needs_a_conforming_account(computer):
     computer.add_team(1500)
     proposal = computer.inspect(kind="ingress", uid=1500)["proposal"]
     assert "login" not in proposal and proposal["after"]["Web"][DNS + ":443"]["Handlers"]["/"]["Proxy"] == (
-        "unix:" + TEAM_HOME + "/.local/share/claudlobby-browser/data/state/owner/owner.sock")
+        "unix:/run/claudlobby-owner-1500.sock")
     computer.users["claudlobby"]["pw_shell"] = "/bin/sh"
     computer.write()
     with pytest.raises(computer.module.Refusal) as error:
@@ -1722,10 +1921,1098 @@ def test_the_leaf_and_its_root_command_stay_within_their_bounds():
     import base64
     leaf = SCRIPT.read_bytes()
     entry = (ROOT / "claudlobby/preinstall/linux-system-entry-v1.sh").read_text()
-    assert len(leaf) <= 61440
+    assert len(leaf) <= 77824
     # The website's carrier sends one command, a single argument to the
     # login shell: sh -c '<entry>' linux-system <verb> <base64 leaf>.
     for verb in ("inspect", "apply", "status"):
         command = ("sh -c '" + entry.replace("'", "'\\''") + "' linux-system " + verb + " "
                    + base64.b64encode(leaf).decode("ascii"))
         assert len(command.encode()) < 131072
+
+
+def test_release_artifact_contains_the_exact_reviewed_python_sources():
+    import ast
+    import base64
+    import bz2
+
+    from claudlobby.preinstall.pack_linux_system import SOURCES, render_leaf
+
+    leaf = SCRIPT.read_bytes()
+    assert leaf == render_leaf()
+    loader = leaf.decode("ascii").split("import bz2\n", 1)[1].split("for name, code", 1)[0]
+    (assignment,) = ast.parse(loader).body
+    payloads = ast.literal_eval(assignment.value)
+    assert tuple(name for name, _ in payloads) == SOURCES
+    for name, encoded in payloads:
+        assert bz2.decompress(base64.b64decode(encoded, validate=True)) == (SOURCE.parent / name).read_bytes()
+
+
+def test_sealed_leaf_executes_in_isolation_from_the_source_tree(tmp_path):
+    artifact = tmp_path / "bundle.sh"
+    artifact.write_bytes(SCRIPT.read_bytes())
+    result = subprocess.run(["/bin/sh", str(artifact), "inspect"], input=b"{}\n",
+                            env=constructed_env(), capture_output=True, timeout=5)
+    assert result.returncode == 4
+    assert json.loads(result.stdout)["code"] in {"root_required", "invalid_request"}
+
+
+def test_trial_connector_uses_normal_approval_worker_and_never_replays(tmp_path, monkeypatch):
+    module = payload()
+    inspect_plan = module.inspect_plan
+    source, value, _ = root_fixture(module, tmp_path, monkeypatch, "workspace-connector-start")
+    monkeypatch.setattr(module, "inspect_plan", inspect_plan)
+    units = tmp_path / "units"
+    units.mkdir()
+    monkeypatch.setattr(module, "UNIT_DIR", units)
+    monkeypatch.setattr(module, "CONNECTOR_STATE", tmp_path / "native-state")
+    monkeypatch.setattr(module, "_publish_unit", lambda source, target: Path(source).rename(target))
+    invocation = "1" * 32
+    monkeypatch.setenv("INVOCATION_ID", invocation)
+    monkeypatch.setattr(module, "private_record", lambda rid, path: module.load(rid))
+    effects = []
+    active = set()
+
+    def native(argv, effect=False):
+        if argv[0] == "/usr/bin/systemd-run":
+            assert module.load(value["request_id"])["state"] == "dispatched"
+            assert argv[-2:] == ["_worker", value["request_id"]]
+            effects.append(("dispatch",))
+            return ""
+        assert argv[0] == module.SYSTEMCTL
+        if argv[1] == "show":
+            assert not effect
+            unit = argv[2]
+            if unit == module.unit_name(value["request_id"]):
+                return f"InvocationID={invocation}\nMainPID={os.getpid()}\n"
+            path = units / unit
+            fragment = str(path) if path.exists() else ""
+            state = "active" if unit in active else "inactive"
+            return (f"FragmentPath={fragment}\nDropInPaths=\nActiveState={state}\n"
+                    f"LoadState={'loaded' if fragment else 'not-found'}\n")
+        assert effect
+        effects.append(tuple(argv[1:]))
+        if argv[1] == "enable":
+            active.add(argv[-1])
+        return 0
+
+    monkeypatch.setattr(module, "native", native)
+    record = module.execute("inspect", value, source, None)
+    assert record["state"] == "planned" and effects == []
+    assert record["proposal"]["units"] == {module.CONNECTOR + ".service": False, module.ENTRY + ".service": False}
+    answer = approval(value, record)
+    with pytest.raises(module.Refusal, match="request_identity_conflict"):
+        module.execute("apply", {**answer, "selection": {**answer["selection"], "gid": 1002}}, source, None)
+    assert effects == []
+    assert module.execute("apply", answer, source, None)["state"] == "dispatched"
+    module.private_worker(value["request_id"], module.artifact_path(value["artifact_sha256"]), None)
+    status = module.execute("status", {k: v for k, v in value.items() if k != "kind"}, source, None)
+    assert status["record"]["state"] == "completed"
+    assert status["observation"]["trial_units"] == {module.CONNECTOR + ".service": True,
+                                                  module.ENTRY + ".service": False}
+    assert module.execute("apply", answer, source, None)["record"]["state"] == "completed"
+    assert effects == [("dispatch",), ("daemon-reload",), ("enable", "--now", module.CONNECTOR + ".service")]
+
+
+def test_trial_entry_config_rejects_wrong_origin_and_links(tmp_path, monkeypatch):
+    import hashlib
+
+    module = payload()
+    monkeypatch.setattr(module, "trusted_parents", lambda path: None)
+    home = tmp_path / "home"
+    path = home / module.CONFIG_RELATIVE
+    path.parent.mkdir(parents=True)
+    selected = {**selection(), "home": str(home), "uid": os.geteuid()}
+    dns = "fixture.example.ts.net"
+    value = {key: "fixture" for key in ("issuer", "subject", "workspace_id", "reference_id", "revision",
+                                       "operational_origin", "host_uid", "binding_generation")}
+    value.update(private_origin=f"https://{dns}", entry_origin=f"https://{dns}:8443",
+                 operational_origin="https://plane.fixture.example", connector_socket=f"/run/{module.CONNECTOR}/tailscaled.sock")
+    raw = module.canonical(value)
+    path.write_bytes(raw)
+    path.chmod(0o600)
+    assert module.trial_config(selected, dns) == (hashlib.sha256(raw).hexdigest(), value["operational_origin"], False)
+    attachment = {k: v for k, v in value.items() if k not in {
+        "reference_id", "revision", "private_origin", "host_uid", "binding_generation"}}
+    attachment.update(attachment_id="fixture", attachment_generation="fixture", previous_attachment_generation="fixture")
+    carrier_raw = module.canonical(attachment)
+    path.write_bytes(carrier_raw)
+    assert module.trial_config(selected, dns) == (hashlib.sha256(carrier_raw).hexdigest(), value["operational_origin"], True)
+    path.write_bytes(module.canonical({**attachment, "reference_id": "unexpected"}))
+    with pytest.raises(module.Refusal, match="trial_config_refused"):
+        module.trial_config(selected, dns)
+    path.write_bytes(raw)
+    with pytest.raises(module.Refusal, match="trial_config_refused"):
+        module.trial_config(selected, "other.example.ts.net")
+    external = tmp_path / "external"
+    path.rename(external)
+    path.symlink_to(external)
+    with pytest.raises(OSError):
+        module.trial_config(selected, dns)
+
+
+def test_trial_remove_refuses_active_ingress_without_writing():
+    module = payload()
+    def api(method, endpoint):
+        assert (method, endpoint) == ("GET", "serve-config")
+        return 200, "etag", {"TCP": {"443": {"HTTPS": True}, "8443": {"HTTPS": True}}}
+    with pytest.raises(module.Refusal, match="trial_publication_active"):
+        module.require_trial_unpublished(api)
+
+
+@pytest.mark.parametrize("attachment", [False, True])
+def test_entry_worker_requires_same_responding_process_before_completion(monkeypatch, attachment):
+    import struct
+    from types import SimpleNamespace
+
+    module = payload()
+    chosen = selection()
+    approved = {"config_sha256": "a" * 64, "binding": {"dns": "fixture.example.ts.net"}}
+    origin = "https://plane.fixture.example"
+    observed = {"ActiveState": "active", "MainPID": "42", "InvocationID": "a" * 32}
+    monkeypatch.setattr(module, "trial_config", lambda *args: (approved["config_sha256"], origin, attachment))
+    monkeypatch.setattr(module, "unit_state", lambda name, timeout: dict(observed))
+    response = SimpleNamespace(status=403 if attachment else 204,
+        getheader=lambda key: {"Access-Control-Allow-Origin": origin, "Cache-Control": "private, no-store"}.get(key),
+        read=lambda limit: b'{"state":"denied"}')
+    received = []
+    peer = [42, chosen["uid"], chosen["gid"]]
+    sock = SimpleNamespace(settimeout=lambda _: None, connect=lambda path: received.append(path),
+                           getsockopt=lambda *args: struct.pack("3i", *peer))
+    fake = SimpleNamespace(request=lambda *args, **kwargs: received.append((args, kwargs)),
+                           getresponse=lambda: response, close=lambda: None)
+    monkeypatch.setattr(module, "socket", SimpleNamespace(AF_UNIX=1, SOCK_STREAM=1, SOL_SOCKET=1, SO_PEERCRED=1,
+                                                         socket=lambda *args: sock))
+    monkeypatch.setattr(module, "http", SimpleNamespace(client=SimpleNamespace(
+        HTTPConnection=lambda *args, **kwargs: fake, HTTPException=Exception)))
+    assert module.trial_entry_responds(chosen, approved) is True
+    if attachment:
+        assert received[1][0] == ("POST", "/api/workspace-entry/enrollment")
+    else:
+        assert received[1][0] == ("OPTIONS", "/api/owner/connected/challenge")
+        assert received[1][1]["headers"]["Origin"] == origin
+    peer[0] = 77
+    assert module.trial_entry_responds(chosen, approved) is False
+    peer[0] = 42
+    response.status = 204 if attachment else 403
+    assert module.trial_entry_responds(chosen, approved) is False
+    monkeypatch.setattr(module, "trial_entry_responds", lambda *_: False)
+    clock = iter((0, 5))
+    monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: next(clock)))
+    with pytest.raises(module.Refusal, match="trial_entry_not_ready"):
+        module.wait_trial_entry(chosen, approved)
+
+
+@pytest.mark.parametrize(("kind", "responds", "expected_calls"), [
+    ("workspace-entry-start", True, ["entry", "wait"]),
+    ("workspace-entry-start", False, ["entry", "wait"]),
+    ("workspace-entry-publish", True, ["workspace-entry-publish"]),
+    ("workspace-entry-unpublish", True, ["workspace-entry-unpublish"]),
+])
+def test_private_worker_probes_only_entry_start(tmp_path, monkeypatch, kind, responds, expected_calls):
+    module = payload()
+    source, value, plan = root_fixture(module, tmp_path, monkeypatch, kind)
+    record = module.execute("inspect", value, source, None)
+    record.update(state="dispatched", dispatch={"boot_id": module.boot_id()})
+    module.save(record)
+    request_id = value["request_id"]
+    invocation = "1" * 32
+    monkeypatch.setenv("INVOCATION_ID", invocation)
+    monkeypatch.setattr(module, "private_record", lambda rid, path: module.load(rid))
+    monkeypatch.setattr(module, "unit_state", lambda _: {"InvocationID": invocation, "MainPID": str(os.getpid())})
+    monkeypatch.setattr(module, "inspect_trial", lambda *args: plan)
+    calls = []
+
+    def apply(selection, phase, **_):
+        assert module.load(request_id)["state"] == "running"
+        calls.append(phase)
+
+    def wait(selection, proposal):
+        assert module.load(request_id)["state"] == "running" and proposal == plan
+        calls.append("wait")
+        if not responds:
+            raise module.Refusal("trial_entry_not_ready")
+
+    def publish(current, api):
+        assert module.load(request_id)["state"] == "running"
+        calls.append(current["proposal"]["kind"])
+
+    monkeypatch.setattr(module, "apply_units", apply)
+    monkeypatch.setattr(module, "wait_trial_entry", wait)
+    monkeypatch.setattr(module, "publication_worker", publish)
+    module.private_worker(request_id, module.artifact_path(value["artifact_sha256"]), None)
+    result = module.load(request_id)
+    assert calls == expected_calls
+    if responds:
+        assert result["state"] == "completed" and result["native_returncode"] == 0
+    else:
+        assert result["state"] == "failed_partial" and result["code"] == "trial_entry_not_ready"
+
+
+@pytest.mark.parametrize("kind", ["workspace-connector-start", "workspace-entry-start", "workspace-trial-remove"])
+def test_worker_rechecks_team_policy_before_trial_start(tmp_path, monkeypatch, kind):
+    module = payload()
+    source, value, plan = root_fixture(module, tmp_path, monkeypatch, kind)
+    selected = {**selection(), "account": module.TEAM, "home": module.TEAM_HOME}
+    value["selection"]["account"] = module.TEAM
+    plan["binding"]["selection"] = selected
+    monkeypatch.setattr(module, "derive_selection", lambda *_: selected)
+    monkeypatch.setattr(module, "native", lambda *_args, **_kwargs: "")
+    monkeypatch.setattr(module, "unit_state", lambda _: {"InvocationID": "1" * 32, "MainPID": str(os.getpid())})
+    monkeypatch.setenv("INVOCATION_ID", "1" * 32)
+    monkeypatch.setattr(module, "private_record", lambda rid, _: module.load(rid))
+    inspected = module.execute("inspect", value, source, None)
+    assert module.execute("apply", approval(value, inspected), source, None)["state"] == "dispatched"
+    events = []
+    def changed_policy():
+        events.append("policy")
+        raise module.Refusal("team_account_group")
+    monkeypatch.setattr(module, "team_policy", changed_policy)
+    monkeypatch.setattr(module, "inspect_trial", lambda *_: plan)
+    monkeypatch.setattr(module, "apply_units", lambda *_args, **_kwargs: events.append("units"))
+    module.private_worker(value["request_id"], module.artifact_path(value["artifact_sha256"]), None)
+    receipt = module.load(value["request_id"])
+    if kind == "workspace-trial-remove":
+        assert receipt["state"] == "completed" and events == ["units"]
+    else:
+        assert receipt["state"] == "failed_partial" and receipt["code"] == "team_account_group"
+        assert events == ["policy"]
+
+
+# The owner relay: two root-owned system units per account uid. Serve targets
+# the root-owned relay socket; the relay reaches the account listener as that account.
+
+def relay_texts(module, uid=1001, account="fixture", home="/home/user"):
+    return {name: text.encode() for name, text in module.relay_units(uid, account, home).items()}
+
+
+def test_relay_units_are_one_exact_text():
+    module = payload()
+    units = module.relay_units(1001, "fixture", "/home/user")
+    assert module.RELAY_PROXY == "/usr/lib/systemd/systemd-socket-proxyd"
+    assert list(units) == ["claudlobby-owner-relay-1001.socket", "claudlobby-owner-relay-1001.service"]
+    assert units["claudlobby-owner-relay-1001.socket"] == (
+        "[Socket]\nListenStream=/run/claudlobby-owner-1001.sock\nSocketUser=root\nSocketGroup=root\n"
+        "SocketMode=0600\nDirectoryMode=0755\nAccept=no\nRemoveOnStop=yes\n\n[Install]\nWantedBy=sockets.target\n")
+    service = units["claudlobby-owner-relay-1001.service"]
+    assert service == (
+        "[Unit]\nRequires=claudlobby-owner-relay-1001.socket\nAfter=claudlobby-owner-relay-1001.socket\n\n"
+        "[Service]\nUser=fixture\nExecStart=/usr/lib/systemd/systemd-socket-proxyd "
+        "/home/user/.local/share/claudlobby-browser/data/state/owner/owner.sock\nNoNewPrivileges=yes\n"
+        "RestrictAddressFamilies=AF_UNIX\nPrivateNetwork=yes\nCapabilityBoundingSet=\n")
+    assert "Group=" not in service.replace("SocketGroup=", "") and "ProtectHome" not in service
+
+
+@pytest.mark.parametrize("account, home", [("fixture", "/home/user name"), ("fixture", "/home/%h"), ("fixture", "/home/user$x"),
+    ("fixture", "/home/user\n[Service]"), ("fix%ture", "/home/user"), ("fix ture", "/home/user"),
+    ("fixture", "relative/home"), ("fixture", ""), ("", "/home/user"), ("fixture", '/home/"q"')])
+def test_relay_units_refuse_paths_that_systemd_would_expand_or_split(account, home):
+    module = payload()
+    with pytest.raises(module.Refusal) as error:
+        module.relay_units(1001, account, home)
+    assert error.value.code == "relay_path_unsupported"
+
+
+@pytest.fixture
+def relay_root(tmp_path, monkeypatch):
+    """The real relay checks over a directory the test account owns."""
+    module = payload()
+    etc = tmp_path / "etc"; etc.mkdir(mode=0o755)
+    monkeypatch.setattr(module, "RELAY_DIR", etc)
+    monkeypatch.setattr(module, "OWNER", os.geteuid())
+    monkeypatch.setattr(module, "trusted_parents", lambda path: None)
+    proxy = tmp_path / "proxyd"; proxy.write_bytes(b"#!/bin/sh\n"); proxy.chmod(0o755)
+    monkeypatch.setattr(module, "RELAY_PROXY", str(proxy))
+    module.etc = etc
+    return module
+
+
+def put(module, **changes):
+    for name, raw in {**relay_texts(module), **changes}.items():
+        if raw is None:
+            continue
+        path = module.etc / name; path.write_bytes(raw); path.chmod(0o644)
+
+
+def test_relay_state_install_present_and_custom(relay_root):
+    module = relay_root
+    plan = module.relay_plan(selection())
+    assert plan["state"] == "install" and set(plan["units"]) == set(relay_texts(module))
+    import hashlib
+    assert plan["units"] == {name: hashlib.sha256(raw).hexdigest() for name, raw in relay_texts(module).items()}
+    put(module)
+    assert module.relay_plan(selection())["state"] == "present"
+
+
+@pytest.mark.parametrize("case", ["other_bytes", "mode", "symlink", "hardlink", "one_ours_one_foreign"])
+def test_relay_state_refuses_anything_else_as_custom(relay_root, case):
+    module = relay_root
+    texts = relay_texts(module)
+    first, second = list(texts)
+    if case == "one_ours_one_foreign":
+        put(module, **{second: b"[Service]\nExecStart=/bin/true\n"})
+    elif case == "other_bytes":
+        put(module, **{second: texts[second] + b"X-Extra=1\n"})
+    else:
+        put(module)
+        path = module.etc / second
+        if case == "mode":
+            path.chmod(0o664)
+        elif case == "symlink":
+            other = module.etc / "elsewhere"; path.rename(other); path.symlink_to(other)
+        else:
+            os.link(path, module.etc / "second-name")
+    with pytest.raises(module.Refusal) as error:
+        module.relay_plan(selection())
+    assert error.value.code == "relay_custom"
+
+
+def test_relay_proxy_must_be_a_root_owned_executable(relay_root, tmp_path, monkeypatch):
+    module = relay_root
+    module.relay_proxy()
+    (tmp_path / "proxyd").chmod(0o644)
+    with pytest.raises(module.Refusal) as error:
+        module.relay_plan(selection())
+    assert error.value.code == "relay_proxy_missing"
+    monkeypatch.setattr(module, "RELAY_PROXY", str(tmp_path / "absent"))
+    with pytest.raises(module.Refusal) as error:
+        module.relay_plan(selection())
+    assert error.value.code == "relay_proxy_missing"
+
+
+def sock_node(mode=0o600, uid=0, gid=0, kind=None):
+    import stat
+    from types import SimpleNamespace
+    return SimpleNamespace(st_mode=(kind or stat.S_IFSOCK) | mode, st_uid=uid, st_gid=gid, st_nlink=1)
+
+
+RELAY_FAULTS = {
+    # What systemctl show would report for a unit the manager loaded otherwise.
+    "reload_pending": (".service", "NeedDaemonReload", "yes"),
+    "wrong_user": (".service", "User", "root"),
+    "dynamic_user": (".service", "DynamicUser", "yes"),
+    "service_group": (".service", "Group", "adm"),
+    "network": (".service", "PrivateNetwork", "no"),
+    "families": (".service", "RestrictAddressFamilies", "AF_UNIX AF_INET"),
+    "capabilities": (".service", "CapabilityBoundingSet", "cap_net_admin"),
+    "privileges": (".service", "NoNewPrivileges", "no"),
+    "target": (".service", "ExecStart", "{ path=/usr/lib/systemd/systemd-socket-proxyd ; argv[]=/usr/lib/systemd/"
+               "systemd-socket-proxyd /run/elsewhere.sock ; ignore_errors=no ; start_time=[n/a] }"),
+    "extra_argument": (".service", "ExecStart", "{ path=/usr/lib/systemd/systemd-socket-proxyd ; argv[]=/usr/lib/systemd/"
+               "systemd-socket-proxyd /home/user/.local/share/claudlobby-browser/data/state/owner/owner.sock "
+               "--exit-idle-time=1 ; ignore_errors=no ; start_time=[n/a] }"),
+    "listen": (".socket", "Listen", "/run/elsewhere.sock (Stream)"),
+    "socket_mode": (".socket", "SocketMode", "0666"),
+    "socket_user": (".socket", "SocketUser", "fixture"),
+    "socket_group": (".socket", "SocketGroup", "fixture"),
+    "directory_mode": (".socket", "DirectoryMode", "0777"),
+    "accept": (".socket", "Accept", "yes"),
+    "kept_on_stop": (".socket", "RemoveOnStop", "no"),
+    "socket_reload_pending": (".socket", "NeedDaemonReload", "yes"),
+}
+
+
+def relay_units_fake(module, active, faults=(), loaded=None, manager=None):
+    """systemctl show for the two relay units: conforming unless a fault names otherwise.
+
+    ``loaded`` (a set) lists the units the manager has read; a unit outside it
+    reports what systemd shows before a reload: not found. ``manager`` (a dict)
+    holds "outdated": systemd 255 reports NeedDaemonReload=yes for every unit
+    after an enable that changed a link, until the next daemon-reload, and
+    "unit_file_state": the state the manager read at its last load."""
+    def show(name, properties=()):
+        expected = module.relay_expected(1001, "fixture", "/home/user")[name]
+        assert set(properties) == set(expected)
+        unit = {"LoadState": "loaded", "FragmentPath": str(module.RELAY_DIR / name), "DropInPaths": "",
+                "UnitFileState": (manager or {}).get("unit_file_state", "enabled"),
+                "ActiveState": active.get(name, "inactive"),
+                "NeedDaemonReload": "yes" if (manager or {}).get("outdated") else "no",
+                **expected}
+        if "ExecStart" in unit:  # systemctl show's form of one command
+            unit["ExecStart"] += " ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }"
+        if loaded is not None and name not in loaded:
+            unit.update(LoadState="not-found", FragmentPath="", UnitFileState="")
+        for fault in faults:
+            if fault in RELAY_FAULTS and name.endswith(RELAY_FAULTS[fault][0]):
+                unit[RELAY_FAULTS[fault][1]] = RELAY_FAULTS[fault][2]
+        if name.endswith(".socket") and "disabled" in faults:
+            unit["UnitFileState"] = "disabled"
+        if name.endswith(".socket") and "socket_fragment" in faults:
+            unit["FragmentPath"] = "/usr/lib/systemd/system/" + name
+        if name.endswith(".service") and "drop_in" in faults:
+            unit["DropInPaths"] = "/etc/systemd/system/" + name + ".d/override.conf"
+        if name.endswith(".service") and "fragment" in faults:
+            unit["FragmentPath"] = "/usr/lib/systemd/system/" + name
+        return unit
+    return show
+
+
+def fake_manager(module, monkeypatch, active, faults=(), loaded=None, manager=None):
+    """The manager's systemctl show answers for the relay."""
+    monkeypatch.setattr(module, "relay_unit", relay_units_fake(module, active, faults, loaded, manager))
+
+
+def test_the_worker_writes_reloads_enables_and_proves_the_relay(relay_root, monkeypatch):
+    module = relay_root
+    nodes, active = {}, {}
+    owner = os.geteuid()
+    monkeypatch.setattr(module, "lstat", lambda path: nodes.get(str(path)))
+    fake_manager(module, monkeypatch, active)
+    ran = []
+
+    def native(argv, effect=False):
+        assert effect
+        # The files are on disk before the manager is told to read them.
+        ran.append((argv, sorted(p.name for p in module.etc.iterdir())))
+        if argv[1] == "start":
+            nodes["/run/claudlobby-owner-1001.sock"] = sock_node(uid=owner, gid=0)
+            active["claudlobby-owner-relay-1001.socket"] = "active"
+        return 0
+    monkeypatch.setattr(module, "native", native)
+    module.relay_activate(selection(), "install")
+    names = sorted(relay_texts(module))
+    assert [argv for argv, _ in ran] == [["/usr/bin/systemctl", "daemon-reload"],
+        ["/usr/bin/systemctl", "enable", "--no-reload", "claudlobby-owner-relay-1001.socket"],
+        ["/usr/bin/systemctl", "daemon-reload"],
+        ["/usr/bin/systemctl", "start", "claudlobby-owner-relay-1001.socket"]]
+    assert all(files == names for _, files in ran)
+    for name, raw in relay_texts(module).items():
+        info = os.lstat(module.etc / name)
+        assert (module.etc / name).read_bytes() == raw and info.st_mode & 0o7777 == 0o644 and info.st_nlink == 1
+    assert sorted(p.name for p in module.etc.iterdir()) == names  # no temporary left behind
+    # Present and running: nothing written, nothing run.
+    ran.clear()
+    module.relay_activate(selection(), "present")
+    assert ran == []
+
+
+@pytest.mark.parametrize("fault", ["mode", "owner", "group", "not_a_socket", "inactive", "no_socket",
+                                   "disabled", "drop_in", "fragment", "socket_fragment", *RELAY_FAULTS])
+def test_the_worker_refuses_a_relay_it_cannot_prove(relay_root, monkeypatch, fault):
+    import stat
+    module = relay_root
+    owner = os.geteuid()
+    bad = {"mode": sock_node(0o666, owner), "owner": sock_node(0o600, owner + 1), "group": sock_node(0o600, owner, 5),
+           "not_a_socket": sock_node(0o600, owner, kind=stat.S_IFREG)}
+    nodes, active = {}, {}
+    monkeypatch.setattr(module, "lstat", lambda path: nodes.get(str(path)))
+    fake_manager(module, monkeypatch, active, (fault,))
+
+    def native(argv, effect=False):
+        if argv[1] == "start":
+            if fault != "no_socket":
+                nodes["/run/claudlobby-owner-1001.sock"] = bad.get(fault, sock_node(uid=owner))
+            if fault != "inactive":
+                active["claudlobby-owner-relay-1001.socket"] = "active"
+        return 0
+    monkeypatch.setattr(module, "native", native)
+    with pytest.raises(module.Refusal) as error:
+        module.relay_activate(selection(), "install")
+    # Loaded otherwise: refused before the socket is enabled. Not running as proved: refused after.
+    loaded_otherwise = fault in ("drop_in", "fragment", "socket_fragment") or fault in RELAY_FAULTS
+    assert error.value.code == ("relay_custom" if loaded_otherwise else "relay_postcondition_unproved")
+
+
+def test_the_worker_refuses_a_target_that_appeared_meanwhile(relay_root, monkeypatch):
+    module = relay_root
+    first = list(relay_texts(module))[0]  # the file being written when the other one appears
+    real = module.tempfile.mkstemp
+
+    def appears(*args, **kwargs):
+        (module.etc / first).write_bytes(b"other\n")
+        return real(*args, **kwargs)
+    monkeypatch.setattr(module.tempfile, "mkstemp", appears)
+    monkeypatch.setattr(module, "native", lambda *a, **k: pytest.fail("no effect after a refused write"))
+    with pytest.raises(module.Refusal) as error:
+        module.relay_install(1001, "fixture", "/home/user")
+    assert error.value.code in ("relay_custom",)
+    assert (module.etc / first).read_bytes() == b"other\n"
+
+
+def test_a_failed_reload_or_enable_is_a_refusal_and_the_proposal_is_rechecked(relay_root, monkeypatch):
+    module = relay_root
+    monkeypatch.setattr(module, "native", lambda argv, effect=False: 1)
+    with pytest.raises(module.Refusal) as error:
+        module.relay_activate(selection(), "install")
+    assert error.value.code == "relay_failed"
+    put(module)  # now present, but the approved state was install
+    with pytest.raises(module.Refusal) as error:
+        module.relay_activate(selection(), "install")
+    assert error.value.code == "relay_custom"
+
+
+def test_ingress_targets_the_relay_replaces_the_old_route_and_refuses_a_foreign_one():
+    module = payload()
+    dns, home = "fixture.example.ts.net", "/home/user"
+    relay = {"Handlers": {"/": {"Proxy": "unix:/run/claudlobby-owner-1001.sock"}}}
+    old = {"Handlers": {"/": {"Proxy": "unix:/home/user/.local/share/claudlobby-browser/data/state/owner/owner.sock"}}}
+    exact = {"TCP": {"443": {"HTTPS": True}}, "Web": {dns + ":443": relay}}
+    assert module.ingress_after(None, dns, home, 1001) == exact
+    assert module.ingress_after(exact, dns, home, 1001) == exact
+    assert module.ingress_after({"TCP": exact["TCP"], "Web": {dns + ":443": old}}, dns, home, 1001) == exact
+    for foreign in ({"Handlers": {"/": {"Proxy": "unix:/home/example/.local/share/claudlobby-browser/data/state/owner/owner.sock"}}},
+                    {"Handlers": {"/": {"Proxy": "unix:/run/claudlobby-owner-1002.sock"}}},
+                    {"Handlers": {"/": {"Text": "other"}}}):
+        with pytest.raises(module.Refusal) as error:
+            module.ingress_after({"Web": {dns + ":443": foreign}}, dns, home, 1001)
+        assert error.value.code == "occupied_443"
+    # The old route of another host is not this one's either.
+    with pytest.raises(module.Refusal):
+        module.ingress_after({"Web": {dns + ":443": old}}, dns, "/home/alice", 1001)
+
+
+@pytest.mark.parametrize("fault", ["absent", "custom", "partial", "inactive", "wrong_mode", "wrong_owner", "disabled",
+                                   "drop_in", "reload_pending", "wrong_user", "target"])
+def test_ingress_inspect_refuses_without_a_conforming_relay(relay_root, monkeypatch, fault):
+    module = relay_root
+    owner = os.geteuid()
+    if fault == "partial":
+        put(module, **{list(relay_texts(module))[1]: None})
+    elif fault != "absent":
+        put(module, **({list(relay_texts(module))[0]: b"[Socket]\n"} if fault == "custom" else {}))
+    node = {"wrong_mode": sock_node(0o666, owner), "wrong_owner": sock_node(0o600, owner + 1)}.get(fault, sock_node(0o600, owner))
+    monkeypatch.setattr(module, "lstat", lambda path: node if str(path).startswith("/run/") else os.lstat(path))
+    state = "inactive" if fault == "inactive" else "active"
+    fake_manager(module, monkeypatch, {"claudlobby-owner-relay-1001.socket": state}, (fault,))
+    with pytest.raises(module.Refusal) as error:
+        module.relay_ready(1001, "fixture", "/home/user")
+    assert error.value.code in (("relay_custom",) if fault == "custom" else ("relay_unavailable",))
+    if fault == "absent":
+        assert error.value.code == "relay_unavailable"
+
+
+def test_a_conforming_relay_is_ready(relay_root, monkeypatch):
+    module = relay_root
+    put(module)
+    owner = os.geteuid()
+    real = os.lstat
+    monkeypatch.setattr(module, "lstat", lambda path: sock_node(0o600, owner) if str(path).startswith("/run/") else real(path))
+    fake_manager(module, monkeypatch, {"claudlobby-owner-relay-1001.socket": "active"})
+    module.relay_ready(1001, "fixture", "/home/user")
+
+
+def test_ingress_inspect_asks_for_the_relay_before_proposing(monkeypatch):
+    module = payload(); native_root(module, monkeypatch)
+    def unavailable(uid, account, home):
+        raise module.Refusal("relay_unavailable")
+    monkeypatch.setattr(module, "relay_ready", unavailable)
+    derived = module.derive_selection(minimal_selection(), Daemon(STAMP))
+    with pytest.raises(module.Refusal) as error:
+        module.inspect_plan("ingress", derived, Daemon(STAMP))
+    assert error.value.code == "relay_unavailable"
+
+
+def test_the_system_proposal_carries_the_relay_block_and_its_disclosure(monkeypatch):
+    module = payload(); native_root(module, monkeypatch)
+    derived = module.derive_selection(minimal_selection(), Daemon(STAMP))
+    proposal = module.inspect_plan("system", derived, Daemon(STAMP))
+    assert proposal["relay"]["state"] == "install" and len(proposal["relay"]["units"]) == 2
+    assert proposal["disclosure"].endswith(module.RELAY_DISCLOSURE + " " + module.SETTLED_DISCLOSURE)
+    assert "systemctl daemon-reload" in module.RELAY_DISCLOSURE
+    monkeypatch.setattr(module, "relay_state", lambda uid, account, home: "present")
+    assert module.inspect_plan("system", derived, Daemon(STAMP))["relay"]["state"] == "present"
+    def custom(uid, account, home):
+        raise module.Refusal("relay_custom")
+    monkeypatch.setattr(module, "relay_state", custom)
+    with pytest.raises(module.Refusal) as error:
+        module.inspect_plan("system", derived, Daemon(STAMP))
+    assert error.value.code == "relay_custom"
+
+
+def test_the_worker_runs_the_relay_after_linger_and_a_plan_that_changed_refuses(tmp_path, monkeypatch):
+    module = payload(); source, value, plan = root_fixture(module, tmp_path, monkeypatch)
+    plan["relay"] = {"units": {}, "state": "install"}
+    record = module.execute("inspect", value, source, None)
+    record["state"] = "dispatched"; record["dispatch"] = {"boot_id": module.boot_id()}; module.save(record)
+    invocation = "1" * 32
+    monkeypatch.setenv("INVOCATION_ID", invocation)
+    monkeypatch.setattr(module, "private_record", lambda rid, path: module.load(rid))
+    monkeypatch.setattr(module, "unit_state", lambda name: {"InvocationID": invocation, "MainPID": str(os.getpid())})
+    monkeypatch.setattr(module, "package_plan", lambda: plan["packages"])
+    manager = copy.deepcopy(plan["manager"])
+    monkeypatch.setattr(module, "manager_plan", lambda selected: copy.deepcopy(manager))
+    order = []
+    monkeypatch.setattr(module, "relay_activate", lambda selected, planned: order.append(("relay", planned)))
+    def native(argv, effect=False):
+        order.append(argv[1]); manager["linger"] = True; return 0
+    monkeypatch.setattr(module, "native", native)
+    module.private_worker(value["request_id"], module.artifact_path(value["artifact_sha256"]), None)
+    assert module.load(value["request_id"])["state"] == "completed"
+    assert order == ["enable-linger", ("relay", "install")]
+
+
+def test_the_installers_serve_predicate_copy_is_the_leafs_own():
+    import ast
+    leaf = SOURCE.read_text()  # the release artifact test verifies these exact sealed bytes
+    host = (ROOT / "claudlobby/preinstall/host-install-v1.sh").read_text()
+    copied = host.split("# BEGIN LINUX SYSTEM SERVE PREDICATE\n", 1)[1].split("# END LINUX SYSTEM SERVE PREDICATE", 1)[0]
+    original = {node.name: ast.get_source_segment(leaf, node) for node in ast.parse(leaf).body
+                if isinstance(node, (ast.FunctionDef, ast.ClassDef))}
+    for node in ast.parse(copied).body:
+        if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
+            assert ast.get_source_segment(copied, node) == original[node.name], node.name
+    assert "def ingress_after(old, dns, home, uid):" in copied
+
+
+
+def test_the_worker_refuses_a_relay_that_changed_since_approval(tmp_path, monkeypatch):
+    module = payload(); source, value, plan = root_fixture(module, tmp_path, monkeypatch)
+    plan["relay"] = {"units": {}, "state": "install"}
+    record = module.execute("inspect", value, source, None)
+    record["state"] = "dispatched"; record["dispatch"] = {"boot_id": module.boot_id()}; module.save(record)
+    plan["relay"] = {"units": {}, "state": "present"}  # what the worker now finds differs from the approval
+    invocation = "1" * 32
+    monkeypatch.setenv("INVOCATION_ID", invocation)
+    monkeypatch.setattr(module, "private_record", lambda rid, path: module.load(rid))
+    monkeypatch.setattr(module, "unit_state", lambda name: {"InvocationID": invocation, "MainPID": str(os.getpid())})
+    monkeypatch.setattr(module, "package_plan", lambda: plan["packages"])
+    manager = copy.deepcopy(plan["manager"])
+    monkeypatch.setattr(module, "manager_plan", lambda selected: copy.deepcopy(manager))
+    order = []
+    monkeypatch.setattr(module, "relay_activate", lambda selected, planned: order.append(("relay", planned)))
+    monkeypatch.setattr(module, "native", lambda argv, effect=False: order.append(argv[1]) or 0)
+    module.private_worker(value["request_id"], module.artifact_path(value["artifact_sha256"]), None)
+    final = module.load(value["request_id"])
+    assert final["state"] == "failed_partial" and final["code"] == "proposal_changed"
+    assert order == []
+
+
+def relay_manager(module, monkeypatch, loaded):
+    """A manager that has not loaded the new files until daemon-reload. systemd 255 may load a new file
+    on demand instead; the leaf reloads either way, so this is the stricter case."""
+    nodes, active, ran = {}, {}, []
+    manager = {"outdated": False, "linked": False, "unit_file_state": "disabled"}
+    owner = os.geteuid()
+    monkeypatch.setattr(module, "lstat", lambda path: nodes.get(str(path)) if str(path).startswith("/run/") else os.lstat(path))
+    fake_manager(module, monkeypatch, active, loaded=loaded, manager=manager)
+
+    def native(argv, effect=False):
+        assert effect
+        ran.append(argv[1])
+        if argv[1] == "daemon-reload":
+            loaded.update(p.name for p in module.etc.iterdir() if not p.name.startswith("."))
+            manager.update(outdated=False, unit_file_state="enabled" if manager["linked"] else "disabled")
+        if argv[1] == "enable":
+            assert "claudlobby-owner-relay-1001.socket" in loaded, "enabled before the manager read the files"
+            assert "--now" not in argv and "--no-reload" in argv, "enable may only link, never reload or start"
+            manager.update(outdated=True, linked=True)  # the state read stays "disabled" until a reload
+        if argv[1] == "start":
+            assert not manager["outdated"], "started before the manager reloaded after enable"
+            nodes["/run/claudlobby-owner-1001.sock"] = sock_node(uid=owner, gid=0)
+            active["claudlobby-owner-relay-1001.socket"] = "active"
+        return 0
+    monkeypatch.setattr(module, "native", native)
+    return ran
+
+
+def test_an_install_stopped_after_one_file_recovers_and_writes_only_the_missing_one(relay_root, monkeypatch):
+    module = relay_root
+    texts = relay_texts(module)
+    socket_name, service_name = list(texts)
+    real_link = module.os.link
+
+    def stops_after_the_first(source, target):
+        if Path(target).name == service_name:
+            raise KeyboardInterrupt  # killed between the two files, before any reload
+        real_link(source, target)
+    monkeypatch.setattr(module.os, "link", stops_after_the_first)
+    monkeypatch.setattr(module, "native", lambda *a, **k: pytest.fail("no reload after an interrupted write"))
+    with pytest.raises(KeyboardInterrupt):
+        module.relay_activate(selection(), "install")
+    assert sorted(p.name for p in module.etc.iterdir()) == [socket_name]
+    socket_inode = os.lstat(module.etc / socket_name).st_ino
+    # The next System tools proposal reads it as an owned partial install.
+    assert module.relay_plan(selection())["state"] == "partial"
+    monkeypatch.setattr(module.os, "link", real_link)
+    ran = relay_manager(module, monkeypatch, loaded=set())
+    module.relay_activate(selection(), "partial")
+    assert ran == ["daemon-reload", "enable", "daemon-reload", "start"]
+    assert os.lstat(module.etc / socket_name).st_ino == socket_inode  # kept, not rewritten
+    assert {p.name: p.read_bytes() for p in module.etc.iterdir()} == texts
+    assert module.relay_plan(selection())["state"] == "present"
+
+
+def test_files_written_but_never_reloaded_are_reloaded_before_the_socket_is_enabled(relay_root, monkeypatch):
+    module = relay_root
+    put(module)  # both files exactly ours; the manager has not read them
+    assert module.relay_plan(selection())["state"] == "present"
+    with pytest.raises(module.Refusal) as error:
+        relay_manager(module, monkeypatch, loaded=set())
+        module.relay_ready(1001, "fixture", "/home/user")
+    assert error.value.code == "relay_unavailable"
+    ran = relay_manager(module, monkeypatch, loaded=set())
+    module.relay_activate(selection(), "present")
+    assert ran == ["daemon-reload", "enable", "daemon-reload", "start"]
+    module.relay_ready(1001, "fixture", "/home/user")
+
+
+def test_a_foreign_file_beside_an_owned_one_is_never_completed(relay_root, monkeypatch):
+    module = relay_root
+    socket_name, service_name = list(relay_texts(module))
+    put(module, **{service_name: b"[Service]\nUser=root\nExecStart=/bin/sh\n"})
+    monkeypatch.setattr(module, "native", lambda *a, **k: pytest.fail("no effect on a foreign relay"))
+    with pytest.raises(module.Refusal) as error:
+        module.relay_plan(selection())
+    assert error.value.code == "relay_custom"
+    with pytest.raises(module.Refusal) as error:
+        module.relay_activate(selection(), "partial")
+    assert error.value.code == "relay_custom"
+    assert (module.etc / service_name).read_bytes() == b"[Service]\nUser=root\nExecStart=/bin/sh\n"
+
+
+def test_the_relay_is_checked_as_the_manager_loaded_it_not_only_as_files():
+    module = payload()
+    # Literal systemctl show values, so the fake built from relay_expected is not its own proof.
+    assert module.relay_expected(1001, "fixture", "/home/user") == {
+        "claudlobby-owner-relay-1001.socket": {
+            "Listen": "/run/claudlobby-owner-1001.sock (Stream)", "SocketUser": "root", "SocketGroup": "root",
+            "SocketMode": "0600", "DirectoryMode": "0755", "Accept": "no", "RemoveOnStop": "yes"},
+        "claudlobby-owner-relay-1001.service": {
+            "User": "fixture", "Group": "", "DynamicUser": "no", "NoNewPrivileges": "yes",
+            "RestrictAddressFamilies": "AF_UNIX", "PrivateNetwork": "yes", "CapabilityBoundingSet": "",
+            "ExecStart": "{ path=/usr/lib/systemd/systemd-socket-proxyd ; argv[]=/usr/lib/systemd/"
+                         "systemd-socket-proxyd /home/user/.local/share/claudlobby-browser/data/state/owner/owner.sock ;"}}
+
+
+@pytest.mark.parametrize("fault", ["drop_in", "fragment", "socket_fragment", "reload_pending", "wrong_user", "target"])
+def test_a_relay_the_manager_loaded_otherwise_is_never_enabled(relay_root, monkeypatch, fault):
+    module = relay_root
+    ran = []
+    fake_manager(module, monkeypatch, {}, (fault,))
+    monkeypatch.setattr(module, "native", lambda argv, effect=False: ran.append(argv[1]) or 0)
+    with pytest.raises(module.Refusal) as error:
+        module.relay_activate(selection(), "install")
+    assert error.value.code == "relay_custom" and ran == ["daemon-reload"]
+
+
+SERVE_OLD = {"TCP": {"443": {"HTTPS": True}}, "Web": {"fixture.example.ts.net:443": {"Handlers": {"/": {
+    "Proxy": "unix:/home/user/.local/share/claudlobby-browser/data/state/owner/owner.sock"}}}}}
+
+
+def serve_api(config):
+    """tailscaled's serve-config: one config, replaced by each accepted POST."""
+    calls = []
+
+    def api(method, endpoint, body=None, etag=None):
+        calls.append(method)
+        if method == "POST":
+            config["value"] = copy.deepcopy(body)
+            return 200, None, None
+        return 200, "etag-" + str(len(calls)), copy.deepcopy(config["value"])
+    api.calls = calls
+    return api
+
+
+def test_an_uncertain_route_receipt_reconciles_once_and_survives_the_move_to_the_relay(tmp_path, monkeypatch):
+    module = payload(); source, value, plan = root_fixture(module, tmp_path, monkeypatch, "ingress")
+    relay = module.ingress_after(SERVE_OLD, "fixture.example.ts.net", "/home/user", 1001)
+    # An older request posted the account-socket route; its reply was lost.
+    plan.update(before=None, etag="first", after=copy.deepcopy(SERVE_OLD))
+    old = module.execute("inspect", value, source, None)
+    old.update(state="unknown", post_attempted=True); module.save(old)
+    original = copy.deepcopy(old)
+    config = {"value": copy.deepcopy(SERVE_OLD)}
+    api = serve_api(config)
+    # The move: a new request whose proposal replaces that route with the relay.
+    plan.update(before=copy.deepcopy(SERVE_OLD), etag="second", after=relay)
+    move = {**value, "request_id": "88888888-8888-4888-8888-888888888888"}
+    record = module.execute("inspect", move, source, api)
+    reconciled = module.load(value["request_id"])
+    assert reconciled["reconciled"]["causality"] == "not_proved_by_status"
+    assert reconciled["reconciled"]["postcondition_digest"] == module.digest(SERVE_OLD)
+    assert {k: v for k, v in reconciled.items() if k != "reconciled"} == original  # state and request unchanged
+    status = module.execute("status", {k: v for k, v in value.items() if k != "kind"}, source, api)
+    assert status["observation"]["reconciled"] == reconciled["reconciled"]
+    assert module.execute("apply", approval(move, record), source, api)["state"] == "completed"
+    assert config["value"] == relay
+    # A later inspection, after the route moved, is not refused by the old receipt.
+    plan.update(before=relay, after=relay, no_op=True)
+    later = {**value, "request_id": "99999999-9999-4999-8999-999999999999"}
+    assert module.execute("inspect", later, source, api)["state"] == "planned"
+    # The old request is never replayed.
+    posts = api.calls.count("POST")
+    result = module.execute("apply", approval(value, old), source, api)
+    assert result["record"]["state"] == "unknown" and result["observation"]["never_replay"] is True
+    assert api.calls.count("POST") == posts == 1 and config["value"] == relay
+
+
+@pytest.mark.parametrize("case", ["not_observed", "other_node", "daemon_restart", "binding_unread", "route_unread"])
+def test_an_unresolved_route_receipt_still_refuses_and_is_left_as_it_was(tmp_path, monkeypatch, case):
+    module = payload(); source, value, plan = root_fixture(module, tmp_path, monkeypatch, "ingress")
+    bound = {"selection": selection(), "dns": "fixture.example.ts.net", "daemon": {"pid": 10}}
+    plan.update(binding=bound, before=None, etag="first", after=copy.deepcopy(SERVE_OLD))
+    old = module.execute("inspect", value, source, None)
+    old["state"] = "unknown"; module.save(old)
+    raw = module.receipt_path(value["request_id"]).read_bytes()
+    now = {"other_node": {**bound, "dns": "other.example.ts.net"},
+           "daemon_restart": {**bound, "daemon": {"pid": 11}}}.get(case, bound)
+
+    def unread(*args, **kwargs):
+        raise OSError("tailscaled did not answer")
+    monkeypatch.setattr(module, "binding", unread if case == "binding_unread" else lambda selected, api: copy.deepcopy(now))
+    config = {"value": None if case == "not_observed" else copy.deepcopy(SERVE_OLD)}
+    new = {**value, "request_id": "88888888-8888-4888-8888-888888888888"}
+    if case == "route_unread":
+        with pytest.raises(module.Refusal) as error:
+            module.execute("inspect", new, source, unread)
+        assert error.value.code == "prior_operation_uncertain"
+        assert module.receipt_path(value["request_id"]).read_bytes() == raw
+        return
+    if case == "daemon_restart":
+        # A restarted daemon on the same account, node and profile is the same context.
+        assert module.execute("inspect", new, source, serve_api(config))["state"] == "planned"
+        assert "reconciled" in module.load(value["request_id"])
+        return
+    with pytest.raises(module.Refusal) as error:
+        module.execute("inspect", new, source, serve_api(config))
+    assert error.value.code == "prior_operation_uncertain"
+    assert module.receipt_path(value["request_id"]).read_bytes() == raw
+    assert not module.receipt_path(new["request_id"]).exists()
+
+
+@pytest.mark.parametrize("stopped_at", [0, 1])
+def test_an_install_stopped_between_link_and_unlink_is_finished(relay_root, monkeypatch, stopped_at):
+    module = relay_root
+    texts = relay_texts(module)
+    names = list(texts)
+    real_unlink = module.os.unlink
+    temporaries = []
+
+    def stops_before_unlinking(path):
+        if module.RELAY_TEMPORARY.fullmatch(Path(path).name):
+            temporaries.append(path)
+            if len(temporaries) - 1 == stopped_at:
+                raise KeyboardInterrupt  # killed after link(), before the temporary name was removed
+        real_unlink(path)
+    monkeypatch.setattr(module.os, "unlink", stops_before_unlinking)
+    monkeypatch.setattr(module, "native", lambda *a, **k: pytest.fail("no reload after an interrupted write"))
+    with pytest.raises(KeyboardInterrupt):
+        module.relay_activate(selection(), "install")
+    monkeypatch.setattr(module.os, "unlink", real_unlink)
+    assert [name for name in names if (module.etc / name).exists()] == names[:stopped_at + 1]
+    assert os.lstat(module.etc / names[stopped_at]).st_nlink == 2
+    assert len([p for p in module.etc.iterdir() if module.RELAY_TEMPORARY.fullmatch(p.name)]) == 1
+    # The next System tools proposal reads it as an owned partial install, not relay_custom.
+    assert module.relay_plan(selection())["state"] == "partial"
+    ran = relay_manager(module, monkeypatch, loaded=set())
+    module.relay_activate(selection(), "partial")
+    assert ran == ["daemon-reload", "enable", "daemon-reload", "start"]
+    assert sorted(p.name for p in module.etc.iterdir()) == sorted(names)  # the temporary name is gone
+    assert all(os.lstat(module.etc / name).st_nlink == 1 for name in names)
+    assert {name: (module.etc / name).read_bytes() for name in names} == texts
+    assert module.relay_plan(selection())["state"] == "present"
+
+
+@pytest.mark.parametrize("case", ["two_temporary_names", "other_bytes"])
+def test_a_second_name_that_no_stopped_run_explains_is_still_custom(relay_root, monkeypatch, case):
+    module = relay_root
+    texts = relay_texts(module)
+    first, second = list(texts)
+    put(module, **({second: texts[second] + b"X-Extra=1\n"} if case == "other_bytes" else {}))
+    os.link(module.etc / second, module.etc / ".claudlobby-abcd1234")
+    if case == "two_temporary_names":
+        os.link(module.etc / second, module.etc / ".claudlobby-efgh5678")
+    monkeypatch.setattr(module, "native", lambda *a, **k: pytest.fail("no effect on a relay that is not ours"))
+    with pytest.raises(module.Refusal) as error:
+        module.relay_plan(selection())
+    assert error.value.code == "relay_custom"
+    with pytest.raises(module.Refusal) as error:
+        module.relay_activate(selection(), "partial")
+    assert error.value.code == "relay_custom"
+    assert (module.etc / ".claudlobby-abcd1234").exists()  # nothing removed
+
+
+def test_a_change_between_the_two_checks_is_never_started(relay_root, monkeypatch):
+    module = relay_root
+    faults, ran, manager = [], [], {"outdated": False}
+    fake_manager(module, monkeypatch, {}, faults, manager=manager)
+
+    def native(argv, effect=False):
+        ran.append(argv[1:])
+        if argv[1] == "enable":
+            faults.append("drop_in")  # a drop-in that appeared after the first check
+            manager["outdated"] = True
+        if argv[1] == "daemon-reload":
+            manager["outdated"] = False
+        return 0
+    monkeypatch.setattr(module, "native", native)
+    with pytest.raises(module.Refusal) as error:
+        module.relay_activate(selection(), "install")
+    socket = "claudlobby-owner-relay-1001.socket"
+    assert error.value.code == "relay_custom"
+    assert ran == [["daemon-reload"], ["enable", "--no-reload", socket], ["daemon-reload"],
+                   ["disable", "--no-reload", socket]]
+
+
+@pytest.mark.parametrize("stops,code", [("enable", "relay_failed"), ("reload", "relay_failed"),
+                                        ("read", "native_inspection_failed"), ("disable", "relay_left_enabled"),
+                                        ("timeout", None), ("disable raises", "relay_left_enabled")])
+def test_a_socket_not_proved_after_enabling_never_stays_enabled(relay_root, monkeypatch, stops, code):
+    module = relay_root
+    ran = []
+    fake_manager(module, monkeypatch, {})
+    loaded = module.relay_loaded
+
+    def second_read_fails(*args):
+        if "enable" in ran and stops == "timeout":
+            raise subprocess.TimeoutExpired("systemctl", 15)
+        if "enable" in ran and stops in ("read", "disable", "disable raises"):
+            raise module.Refusal("native_inspection_failed")
+        return loaded(*args)
+
+    def native(argv, effect=False):
+        ran.append(argv[1])
+        if stops == argv[1] + " raises":
+            raise OSError("systemctl is gone")
+        failed = (argv[1] == stops or stops == "reload" and argv[1] == "daemon-reload" and "enable" in ran)
+        return 1 if failed else 0
+    monkeypatch.setattr(module, "relay_loaded", second_read_fails)
+    monkeypatch.setattr(module, "native", native)
+    with pytest.raises(module.Refusal if code else subprocess.TimeoutExpired) as error:
+        module.relay_activate(selection(), "install")
+    # A link that could not be removed says so, by its own name.
+    assert getattr(error.value, "code", None) == code and ran[-1] == "disable" and "start" not in ran
+
+
+def test_without_the_second_reload_every_unit_reads_as_needing_one(relay_root, monkeypatch):
+    # What systemd 255 reports between enable --no-reload and the next reload; the
+    # leaf's own check refuses it, which is why activation reloads after enabling.
+    module = relay_root
+    fake_manager(module, monkeypatch, {}, manager={"outdated": True})
+    assert module.relay_loaded(1001, "fixture", "/home/user") is None
+
+
+def test_a_temporary_name_gone_since_the_listing_is_skipped(relay_root, monkeypatch):
+    module = relay_root
+    texts = relay_texts(module)
+    put(module)
+    second = list(texts)[1]
+    os.link(module.etc / second, module.etc / ".claudlobby-abcd1234")
+    real_iterdir = Path.iterdir
+
+    def with_a_vanished_entry(self):
+        entries = list(real_iterdir(self))
+        if self == module.RELAY_DIR:
+            entries.insert(0, self / ".claudlobby-gone0000")  # listed, then removed before lstat
+        return iter(entries)
+    monkeypatch.setattr(Path, "iterdir", with_a_vanished_entry)
+    assert module.relay_leftover(module.etc / second) == module.etc / ".claudlobby-abcd1234"
+    assert module.relay_plan(selection())["state"] == "partial"
+
+
+OTHER_BOOT = "33333333-3333-4333-8333-333333333333"
+NEXT_ID = "88888888-8888-4888-8888-888888888888"
+
+
+@pytest.mark.parametrize("state,boot,admitted", [("running", None, True), ("dispatched", None, False),
+                                                 ("dispatched", OTHER_BOOT, True), ("dispatched", "garbage", False)])
+def test_a_run_that_is_gone_blocks_only_while_it_may_still_start(tmp_path, monkeypatch, state, boot, admitted):
+    # A worker marks itself running under the store lock, so with its unit gone (systemctl stop)
+    # it is over. One only sent may still be queued on this boot.
+    module = payload(); source, value, _ = root_fixture(module, tmp_path, monkeypatch)
+    old = module.execute("inspect", value, source, None)
+    old.update(state=state, dispatch={"boot_id": boot or module.boot_id()}); module.save(old)
+    monkeypatch.setattr(module, "unit_state", lambda name: {"LoadState": "not-found", "ActiveState": "inactive", "MainPID": "0"})
+    new = {**value, "request_id": NEXT_ID}
+    if admitted:
+        assert module.execute("inspect", new, source, None)["state"] == "planned"
+        return
+    with pytest.raises(module.Refusal) as error:
+        module.execute("inspect", new, source, None)
+    assert error.value.code == "prior_operation_not_inactive"
+
+
+@pytest.mark.parametrize("dispatch,admitted", [("this boot", False), ("another boot", True), ("no boot id", False), (None, False),
+                                               *((bad, False) for bad in ("garbage", "", OTHER_BOOT + " ", 7))])
+def test_a_route_request_never_answered_stops_blocking_after_a_restart(tmp_path, monkeypatch, dispatch, admitted):
+    module = payload(); source, value, plan = root_fixture(module, tmp_path, monkeypatch, "ingress")
+    plan.update(before=None, etag="first", after=copy.deepcopy(SERVE_OLD))
+    old = module.execute("inspect", value, source, None)
+    old.update(state="unknown", post_attempted=True)
+    if dispatch is not None:
+        old["dispatch"] = {"submitted_at": 1, "boot_id": {"this boot": module.boot_id(), "another boot": OTHER_BOOT}.get(dispatch, dispatch)}
+        if dispatch == "no boot id":
+            del old["dispatch"]["boot_id"]
+    module.save(old)
+    raw = module.receipt_path(value["request_id"]).read_bytes()
+    new = {**value, "request_id": NEXT_ID}
+    if admitted:
+        assert module.execute("inspect", new, source, serve_api({"value": None}))["state"] == "planned"
+    else:
+        with pytest.raises(module.Refusal) as error:
+            module.execute("inspect", new, source, serve_api({"value": None}))
+        assert error.value.code == "prior_operation_uncertain"
+    assert module.receipt_path(value["request_id"]).read_bytes() == raw  # its route was not seen, so nothing is recorded
+    if dispatch == "another boot":
+        # Seen later, it is still recorded, which is what lets the readiness check stop calling it uncertain.
+        module.no_pending(serve_api({"value": SERVE_OLD}))
+        assert "reconciled" in module.load(value["request_id"])
+
+
+@pytest.mark.parametrize("moment", ["before", "after"])
+def test_no_route_request_is_saved_as_sent_without_its_boot(tmp_path, monkeypatch, moment):
+    """Die just before or just after each write an approved route request makes."""
+    states = set()
+    for stop in range(1, 6):
+        root = tmp_path / str(stop); root.mkdir(mode=0o700)
+        module = payload(); source, value, plan = root_fixture(module, root, monkeypatch, "ingress")
+        plan.update(before=None, etag="first", after=copy.deepcopy(SERVE_OLD))
+        planned = module.execute("inspect", value, source, None)
+        real, writes, died = os.replace, [], False
+
+        def dies(written, target):
+            writes.append(target)
+            if len(writes) == stop and moment == "before":
+                raise KeyboardInterrupt
+            real(written, target)
+            if len(writes) == stop:
+                raise KeyboardInterrupt
+        monkeypatch.setattr(module.os, "replace", dies)
+        try:
+            module.execute("apply", approval(value, planned), source, serve_api({"value": None}))
+        except KeyboardInterrupt:
+            died = True
+        finally:
+            monkeypatch.setattr(module.os, "replace", real)
+        saved = module.load(value["request_id"]); states.add(saved["state"])
+        assert saved["state"] == "planned" or module.valid_uuid(saved["dispatch"]["boot_id"])
+        if not died:
+            break
+    assert not died and saved["state"] == "completed"
+    assert ({"planned", "dispatched"} if moment == "before" else {"dispatched"}) <= states
+
+
+def test_status_says_when_a_running_install_last_did_something(tmp_path, monkeypatch):
+    module = payload(); source, value, _ = root_fixture(module, tmp_path, monkeypatch)
+    record = module.execute("inspect", value, source, None)
+    record.update(state="running", invocation_id="1" * 32,
+                  dispatch={"boot_id": module.boot_id(), "submitted_at": 1700000000})
+    monkeypatch.setattr(module, "unit_state", lambda name: {"ActiveState": "active", "InvocationID": "1" * 32})
+    monkeypatch.setattr(module, "lstat", lambda path: os.lstat(path) if os.path.lexists(path) else None)
+    log, partial = tmp_path / "dpkg.log", tmp_path / "partial"
+    partial.mkdir(); log.write_text("x"); (partial / "private-name.deb").write_text("x")
+    monkeypatch.setattr(module, "APT_ACTIVITY", (str(log), str(partial), str(tmp_path / "missing")))
+
+    def changed(path, at):
+        os.utime(path, (at, at))
+    changed(log, 1700000100); changed(partial / "private-name.deb", 1700000200); changed(partial, 1700000050)
+    seen = module.observe(record, None)
+    assert seen["state"] == "running" and seen["last_activity_at"] == 1700000200
+    assert "private-name" not in json.dumps(seen)  # a time, never a name
+    # Before this run (a finished download carries its server's date) or in the future: not this run's.
+    changed(partial / "private-name.deb", 1600000000); changed(log, 4000000000)
+    assert module.observe(record, None)["last_activity_at"] == 1700000050
+    changed(partial, 1600000000)
+    assert "last_activity_at" not in module.observe(record, None)
+    # A link in a listed place is never followed.
+    (tmp_path / "elsewhere").mkdir(); (tmp_path / "link").symlink_to(tmp_path / "elsewhere")
+    os.utime(tmp_path / "link", (1600000000,) * 2, follow_symlinks=False)
+    monkeypatch.setattr(module, "APT_ACTIVITY", (str(tmp_path / "link"),))
+    (tmp_path / "elsewhere" / "new").write_text("x")
+    assert "last_activity_at" not in module.observe(record, None)
+    # Only a hint: a record without a send time, or files it cannot read, never cost the answer.
+    for broken in ({**record, "dispatch": {"boot_id": module.boot_id()}}, record):
+        if broken is record:
+            monkeypatch.setattr(module, "package_activity", lambda since: 1 / 0)
+        answer = module.observe(broken, None)
+        assert answer["state"] == "running" and "last_activity_at" not in answer
+    assert "last_activity_at" not in module.observe({**record, "state": "completed"}, None)

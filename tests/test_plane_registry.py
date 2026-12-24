@@ -28,14 +28,15 @@ from tests.package_fixtures import source_package
 from tests.test_config_staging import staging_case  # noqa: F401
 from claudlobby.paths import Paths
 from claudlobby.plane.contracts import (
+    BotPayload,
     ContractViolation,
+    FleetPayload,
     validate_request,
 )
 from claudlobby.plane.emit_api import emit_batch
-from claudlobby.plane.registry_emit import bot_payload, run_generate_scan
-
-
-REPO = Path(__file__).resolve().parent.parent
+from claudlobby.plane.inventory import crews
+from claudlobby.plane.registry_read import shown_fleet_names
+from claudlobby.plane.registry_emit import bot_payload, fleet_payload, run_generate_scan
 
 
 @pytest.fixture(autouse=True)
@@ -58,8 +59,6 @@ def _fleet_root(tmp_path: Path, *, armed: bool = True,
     # the estate does not use and every test passed anyway): the REAL
     # claudlobby/_runtime_scripts/env-tiers.sh resolver + a root-tier .env — exactly the estate's
     # arming surface.
-    if not (root / "lib").exists():
-        (root / "lib").symlink_to(REPO / "claudlobby/_runtime_scripts")
     # Opt-OUT since the defaults flip (chunk N): the scan runs unless a tier
     # says exactly 0. `armed=False` therefore writes the OFF value rather than
     # nothing — absence is now the ON case and has its own pin below.
@@ -545,6 +544,49 @@ def test_bot_payload_names_the_agent_cli_only_when_it_says_something(tmp_path):
     assert codex["declared_hash"] != claude["declared_hash"]
 
 
+def test_a_shown_name_is_recorded_only_when_set(tmp_path, *, scratch_plane_env):
+    """A team without one keeps the keyframe an older daemon accepts."""
+    root = _fleet_root(tmp_path)
+    fleet, _ = load_fleet(root / "fleet.yaml")
+    paths = Paths(root=root, package=source_package())
+    assert "display_name" not in fleet_payload(paths, fleet, "v1")
+    manifest = root / "fleet.yaml"
+    manifest.write_text(manifest.read_text().replace("fleet:\n", "fleet:\n  display_name: Büro 🏢\n", 1))
+    fleet, _ = load_fleet(manifest)
+    fleet.bots["lead"].display_name = "Zoë"
+    payload = fleet_payload(paths, fleet, "v1")
+    assert payload["display_name"] == "Büro 🏢"
+    FleetPayload.model_validate(payload)
+    assert "made_from" not in bot_payload(paths, fleet, fleet.bots["lead"], "v1")
+    fleet.bots["lead"].made_from = "cast.kay"
+    payload = bot_payload(paths, fleet, fleet.bots["lead"], "v1")
+    assert (payload["display_name"], payload["made_from"]) == ("Zoë", "cast.kay")
+    BotPayload.model_validate(payload)
+    _scan(root, scratch_plane_env=scratch_plane_env)
+    assert shown_fleet_names(_db(root)) == {"test-fleet": "Büro 🏢"}
+    manifest.write_text(manifest.read_text().replace("  display_name: Büro 🏢\n", ""))
+    _scan(root, scratch_plane_env=scratch_plane_env)
+    assert shown_fleet_names(_db(root)) == {"test-fleet": None}
+
+
+def test_a_crew_is_the_bots_on_record_now(tmp_path, *, scratch_plane_env):
+    root = _fleet_root(tmp_path)
+    manifest = root / "fleet.yaml"
+    whole = manifest.read_text()
+
+    def crew(text):
+        manifest.write_text(text)
+        _scan(root, scratch_plane_env=scratch_plane_env)
+        return [(it["bot"], it["display_name"], it["made_from"]) for it in crews(_db(root))["test-fleet"]]
+
+    named = whole.replace("    worker-1:\n", "    worker-1:\n      display_name: Zoë\n      made_from: cast.ivo\n")
+    assert crew(named) == [("lead", None, None), ("worker-1", "Zoë", "cast.ivo")]
+    gone = whole.split("    worker-1:\n")[0].replace("workers: [worker-1]", "workers: []")
+    assert crew(gone) == [("lead", None, None)]
+    assert crew(named.replace("ivo", "jo").replace("      display_name: Zoë\n", "")) == [
+        ("lead", None, None), ("worker-1", None, "cast.jo")]
+
+
 def test_scan_completed_names_scope_and_counts(tmp_path, *, scratch_plane_env):
     root = _fleet_root(tmp_path)
     _scan(root, scratch_plane_env=scratch_plane_env)
@@ -974,20 +1016,13 @@ def activation_scan(tmp_path, monkeypatch):
     return registry, emit_api, env_tiers, paths, fleet, entities, calls
 
 
-@pytest.mark.parametrize("stop", ["disabled", "process-opt-out", "tier-opt-out", "unreachable", "incomplete", "empty", "prior-state"])
+@pytest.mark.parametrize("stop", ["disabled", "process-opt-out", "incomplete", "empty", "prior-state"])
 def test_activation_scan_refuses_before_any_emit(activation_scan, monkeypatch, stop):
-    registry, _, tiers, paths, fleet, entities, calls = activation_scan
+    registry, _, _, paths, fleet, entities, calls = activation_scan
     if stop == "disabled":
         monkeypatch.setenv("PLANE_EMIT_DISABLED", "1")
     elif stop == "process-opt-out":
         monkeypatch.setenv("PLANE_EMIT_ENABLED", "0")
-    elif stop == "tier-opt-out":
-        monkeypatch.setattr(tiers, "resolve", lambda *a, **k: {
-            "PLANE_EMIT_ENABLED": tiers.Resolution("PLANE_EMIT_ENABLED", "0", "fleet", paths.env_file)})
-    elif stop == "unreachable":
-        def unavailable(*a, **k):
-            raise tiers.ResolverUnavailable("owned unavailable resolver")
-        monkeypatch.setattr(tiers, "resolve", unavailable)
     elif stop == "prior-state":
         (paths.root / "state/plane/plane.db").write_bytes(b"unreadable prior registry")
     else:
@@ -995,8 +1030,9 @@ def test_activation_scan_refuses_before_any_emit(activation_scan, monkeypatch, s
             (entities, False) if stop == "incomplete" else ([], True)))
     # Activation asks the same question before its record (#2611): it can answer
     # then exactly the stops that read no recorded state.
-    static = stop in ("disabled", "process-opt-out", "tier-opt-out", "unreachable")
+    static = stop in ("disabled", "process-opt-out")
     assert (registry.activation_scan_refusal(paths, fleet) is not None) is static
+    assert (registry.process_scan_refusal() is not None) is static
     with pytest.raises(registry.RegistryScanError) as caught:
         registry.run_generate_scan(paths, fleet, require_commit=True)
     assert not calls
@@ -1006,6 +1042,30 @@ def test_activation_scan_refuses_before_any_emit(activation_scan, monkeypatch, s
         assert not (paths.root / "state/plane/plane.db").exists()
     assert caught.value.summary["recording"] == "not_attempted"
     assert caught.value.summary["attempted_chunks"] == 0
+
+
+@pytest.mark.parametrize("stop", ["opted-out", "unreachable"])
+def test_a_level_refuses_the_scan_until_the_update_is_approved_and_never_after(activation_scan, monkeypatch, stop):
+    """The scan runs from an approved update: a level changed since is the next update's (#3401)."""
+    from types import SimpleNamespace
+    from claudlobby import activation_identity
+    registry, api, tiers, paths, fleet, entities, calls = activation_scan
+
+    def resolve(*a, **k):
+        if stop == "unreachable":
+            raise tiers.ResolverUnavailable("owned unavailable resolver")
+        return {"PLANE_EMIT_ENABLED": tiers.Resolution("PLANE_EMIT_ENABLED", "0", "fleet", paths.env_file)}
+    monkeypatch.setattr(tiers, "resolve", resolve)
+    monkeypatch.setattr(api, "emit_batch", lambda root, batch, **k: calls.append(batch) or [
+        api.EmitOutcome(str(i), "committed") for i in range(len(batch))])
+    contexts = [SimpleNamespace(paths=paths, fleet=fleet)]
+    with pytest.raises(activation_identity.ActivationRefusal, match="registry scan"):
+        activation_identity.preflight_registry_scan(contexts)
+    activation_identity.preflight_registry_scan(contexts, approved=True)
+    assert not calls and registry.run_generate_scan(paths, fleet, require_commit=True)["recording"] == "committed"
+    monkeypatch.setenv("PLANE_EMIT_DISABLED", "1")  # only this process can still turn it off
+    with pytest.raises(activation_identity.ActivationRefusal, match="PLANE_EMIT_DISABLED=1 in this command"):
+        activation_identity.preflight_registry_scan(contexts, approved=True)
 
 
 def test_activation_scan_refusal_reads_the_winning_tier_through_the_shipped_resolver(tmp_path, monkeypatch):
@@ -1024,15 +1084,16 @@ def test_activation_scan_refusal_reads_the_winning_tier_through_the_shipped_reso
     opted_out = "PLANE_EMIT_ENABLED=0 in {} opts fleet test-fleet out of the registry scan"
     refusal = registry.activation_scan_refusal(paths, fleet)
     assert refusal.startswith(opted_out.format(root / ".env"))
-    # The retained update froze this file, so the way out is to start over.
-    assert refusal.endswith("that first-fleet setup needs before it starts any bot;"
-                            " this update froze that file, so no step clears the refusal,"
-                            " neither an edit nor host update continue; remove that line,"
-                            " then start over with a new installation and data root")
-    # An exported value is no input of the update, which continue then resumes.
+    assert refusal.endswith("that a new team or bot needs before it starts;"
+                            " remove that line, then run host update continue")
+    # A refused addition is cleared, so there is nothing to continue.
+    for adding in ("team", "bot"):
+        assert registry.activation_scan_refusal(paths, fleet, adding=adding).endswith(
+            f"; remove that line, then add the {adding} again")
     monkeypatch.setenv("PLANE_EMIT_ENABLED", "0")
     assert registry.activation_scan_refusal(paths, fleet).endswith(
         "; unset it, then run host update continue")
+    assert registry.activation_scan_refusal(paths, fleet, adding="bot").endswith("; unset it, then add the bot again")
     monkeypatch.delenv("PLANE_EMIT_ENABLED")
     (fleet_dir / ".env").write_text("PLANE_EMIT_ENABLED=1\n")  # the fleet tier wins
     assert registry.activation_scan_refusal(paths, fleet) is None
@@ -1043,13 +1104,13 @@ def test_activation_scan_refusal_reads_the_winning_tier_through_the_shipped_reso
     assert registry.activation_scan_refusal(paths, fleet) is None
 
 
-def test_no_tier_edit_clears_the_refusal_of_a_retained_first_fleet_update(staging_case, monkeypatch):  # noqa: F811
-    """What the tier refusal claims: the retained render froze the .env tiers, so the prepare
-    stage stops at any edit, before the registry check, and only the refused bytes pass it."""
+def test_removing_the_line_clears_the_refusal_of_a_first_fleet_update(staging_case, monkeypatch):  # noqa: F811
+    """What the tier refusal says: the .env levels are no input of the render, so the prepare stage
+    reads them as they are and goes on. Once the update is approved it does not ask them again."""
     from types import SimpleNamespace
     from claudlobby import config_staging, update_operation
     from claudlobby.activation_identity import ActivationRefusal
-    from claudlobby.config_plan import PlanError, read_rendered
+    from claudlobby.config_plan import read_rendered
     case = staging_case
     monkeypatch.setenv("PLANE_EMIT_DISABLED", "0")
     monkeypatch.delenv("PLANE_EMIT_ENABLED", raising=False)
@@ -1061,18 +1122,27 @@ def test_no_tier_edit_clears_the_refusal_of_a_retained_first_fleet_update(stagin
     store = SimpleNamespace(root=case.root, installation=case.package.installation,
                             _assert_locked=lambda: None, load=lambda: record)
 
+    class PastTheScan(Exception):
+        """The next thing the prepare stage does: it reads the native catalog."""
+
+    def catalog(*_args):
+        raise PastTheScan
+
     def prepare():  # the update's prepare stage, on the render it retained
         update_operation.prepare_operation(store, read_rendered(case.root, plan.fingerprint),
-                                           SimpleNamespace(package=case.package), case.root / "units",
+                                           SimpleNamespace(package=case.package, read=catalog), case.root / "units",
                                            Path("/python"), "rid", initialize=True)
 
-    with pytest.raises(ActivationRefusal, match="no step clears the refusal"):
+    with pytest.raises(ActivationRefusal, match="remove that line, then run host update continue"):
         prepare()
     env.write_text("")  # the operator removes the line
-    with pytest.raises(PlanError, match="configuration input changed"):
+    with pytest.raises(PastTheScan):
         prepare()
-    env.write_text("export PLANE_EMIT_ENABLED=0\n")  # the refused bytes pass, and refuse again
-    with pytest.raises(ActivationRefusal, match="no step clears the refusal"):
+    env.write_text("export PLANE_EMIT_ENABLED=0\n")
+    with pytest.raises(ActivationRefusal, match="remove that line"):
+        prepare()
+    record.update(finalized=True, config_fingerprint=plan.fingerprint)
+    with pytest.raises(PastTheScan):
         prepare()
 
 

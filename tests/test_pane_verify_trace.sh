@@ -46,13 +46,16 @@ TYPED="$TMPD/typed.txt"; printf '%s\n' "> hello world payload" > "$TYPED"
 bot_tmux() {
     shift
     case "${1:-}" in
+        # #3301: the copy-mode look (pane_in_mode, session_attached): in no mode.
+        display-message) case "${*: -1}" in '#{pane_in_mode}') echo 0 ;; *) echo "0 0" ;; esac ;;
         send-keys) shift 3; printf '%s\n' "$*" >> "$SENT_LOG" ;;
         capture-pane)
-            local remaining fixture
+            local remaining fixture caller="${FUNCNAME[1]:-}"
+            [ "$caller" = pane_capture ] && caller="${FUNCNAME[2]:-}"
             # The pre-write look observes the last readiness frame. Future
             # frames describe the authored payload after send-keys, not input
             # that existed before it. Keep this snapshot across subshells.
-            if [ "${FUNCNAME[1]:-}" = _pane_send_verified_locked ] &&
+            if [ "$caller" = _pane_send_verified_locked ] &&
                 [ ! -s "$SENT_LOG" ] && [ -s "$TMPD/last-ready" ]; then
                 fixture=$(cat "$TMPD/last-ready")
                 cat "$fixture"; return 0
@@ -90,24 +93,19 @@ assert_eq "the send reached the verify and its retry" "3" "$sends_off"
 assert_eq "the same keystrokes are sent with the trace on as off" "$sends_off" "$sends_on"
 unset PANE_VERIFY_TRACE PANE_SEND_ENTER_TRIES
 
-echo "== a tick record carries what tells the three candidates apart =="
+# Capture the raw tick under the same send conditions.
 rm -f "$TMPD/last-ready"; : > "$SENT_LOG"; printf '%s\n' "$FIXTURES/input-placeholder-hint.txt" "$TYPED" "$FIXTURES/input-clean-submit.txt" > "$PANE_SCRIPT"
 TRACE_DIR="$TMPD/trace2"; export PANE_VERIFY_TRACE="$TRACE_DIR"
 pane_send_verified sock sess "hello world payload" >/dev/null 2>&1 || true
 unset PANE_VERIFY_TRACE
-# sed, not head: a reader that exits early SIGPIPEs the renderer, and under
-# pipefail that ends the suite instead of failing an assertion.
-rec=$(pane_trace_render "$TRACE_DIR" | sed -n 1p)
-for f in tick box held region_present region_lines payload_len floor candidate lines pane_b64; do
-    case "$rec" in *"\"$f\""*) got=yes ;; *) got=no ;; esac
-    assert_eq "rendered record carries $f" "yes" "$got"
-done
-
 echo "== the hot path stores RAW frames, so the analysis really is offline =="
 # The first design analysed inline and cost 202ms per tick against a 200ms poll
 # -- it more than doubled the very interval under investigation. The tick must
 # therefore write bytes and nothing else; if a tick file is ever anything but a
 # byte-identical copy of the frame, the cost has crept back onto the hot path.
+assert_eq "the first tick records its index and box" "$(printf '1\t%s' "$_PANE_BOX_DRAWN")" \
+    "$(head -1 "$TRACE_DIR/ticks.tsv")"
+assert_eq "the trace retains the probe for replay" "hello world payload" "$(cat "$TRACE_DIR/payload")"
 first_pane=$(cat "$TRACE_DIR/tick-1.pane" 2>/dev/null || printf 'MISSING')
 expected_pane=$(cat "$FIXTURES/input-clean-submit.txt")
 assert_eq "tick-1.pane is the frame verbatim, not a derived record" \
@@ -163,6 +161,15 @@ assert_eq "a tall box showing the payload's end above its rule classifies held" 
     "$(_pane_trace_candidate "$(cat "$TMPD/tall.txt")" "line one"$'\n'"line two of a tall payload"$'\n'"TALL2669 END")"
 assert_eq "...and one showing another payload's end does not" "no-region" \
     "$(_pane_trace_candidate "$(cat "$TMPD/tall.txt")" "some other payload")"
+# A paste placeholder broken over two rows, and one that ends a tall box (#3309).
+printf '%s\n' "> line one[Pasted" "  text #1 +1 line]" > "$TMPD/fold-wrapped.txt"
+printf '%s\n' "  line two of a tall payload[Pasted text #1 +1 line]" "$(printf '\342\224\200%.0s' 1 2 3 4 5 6 7 8)" "  footer" > "$TMPD/fold-tall.txt"
+for f in fold-wrapped.txt fold-tall.txt; do
+    pane=$(cat "$TMPD/$f"); payload="line one"$'\n'"line two of a tall payload"$'\n'"TALL2669 END"
+    if pane_holds_unsubmitted "$pane" "$payload"; then real=held; else real=not-held; fi
+    assert_eq "$f: held, for the trace and for the predicate" "held held" \
+        "$(_pane_trace_candidate "$pane" "$payload") $real"
+done
 
 echo
 echo "TOTAL=$TOTAL PASS=$PASS FAIL=$FAIL"

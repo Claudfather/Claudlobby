@@ -9,9 +9,9 @@ tags: [knowledge-system, indexing, shared-docs, unadopted]
 
 # INDEX.md Auto-Discovery Convention
 
-> **Status note (added 2026-07, post-ratification audit; re-verified 2026-08-28):** this convention is ratified below and still has **zero adoption in this repo**. No `INDEX.md` file exists anywhere in claudlobby (`find . -iname INDEX.md` returns nothing), and no `/index` skill -- the convention's designated sole writer -- exists under `library/skills/` here. A producer may exist in a sibling plugin repo, but that is unverifiable from claudlobby alone. Treat this as an aspirational/orphaned convention within this repo until a producer skill ships here.
+> **Historical status note (2026-07; re-verified 2026-08-28):** the audit found no `INDEX.md` in the checkout and no `/index` skill under `library/skills/`. That was a repository observation, not an inventory of fleet-owned shared trees.
 >
-> **The "real consumers" detail has partially drifted since 2026-07.** `library/protocols/dispatch.md` still reads `shared/.../INDEX.md` directly. `library/skills/precedent-check/SKILL.md` no longer does — it has been rewritten to read `shared/decisions/` and `shared/planning/active/` directly (or the Claudron vault door on a vault-wired fleet) and contains no `INDEX.md` reference as of this writing. So there is currently **one** library consumer expecting this convention, not two, which makes the zero-adoption finding above even more load-bearing: the one remaining reader has nothing to read.
+> **Reader and writer update (2026-12-04):** No `INDEX.md` is tracked in this repository, and no indexing skill lives under `library/skills/`. That does not establish whether a fleet's separate `shared/` tree has indexes. The raw-tree guidance in `library/protocols/dispatch.md`, `library/protocols/shared-documentation.md`, and `library/skills/graduate/SKILL.md` still refers to indexes; `precedent-check` reads directories directly. The shared-documentation protocol names `/claudna:index` as an external indexing option. Vault-wired fleets use their vault door instead. The decision below records the original convention, not proof that any particular fleet has an index or the external skill installed.
 
 ## Decision
 

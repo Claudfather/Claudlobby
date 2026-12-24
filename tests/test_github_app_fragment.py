@@ -59,17 +59,28 @@ class TestFragmentContract:
             assert v.default_tier == "fleet", v.canonical_name
             assert v.source is None, v.canonical_name
 
-    def test_braced_anchor_survives_into_composed_mcp_json(self):
-        # ${CLAUDLOBBY_ROOT} must be BRACED: the unbraced form dodges the
-        # placeholder walk (mcp_resolve _VAR_RE) and would silently falsify
-        # the audited-path claim. It must reach .mcp.json verbatim for
-        # runtime expansion — never baked to an absolute path.
-        mcp = compose_mcp_json(_bot(), _paths())
-        server = mcp["mcpServers"]["github-app"]
-        assert server["command"] == "/bin/sh"
-        joined = " ".join(server["args"])
-        assert "${CLAUDLOBBY_NATIVE_DIR}/github-app-mcp-wrapper.py" in joined
-        assert str(REPO_ROOT) not in joined, "anchor must not be baked at compose time"
+    def test_the_composed_entry_starts_the_server_inside_the_wrapper(self):
+        # Every local server starts through the connector launcher (#3399, 1d).
+        # The App's server is the GitHub server's own npx pin, dated (1e), so
+        # the launcher resolves it as it does for github.json, then starts the
+        # token wrapper from the install's runtime scripts, beside the launcher,
+        # with that command. The entry needs no key, so a bot whose App values
+        # live in the host file still starts.
+        paths = _paths()
+        server = compose_mcp_json(_bot(), paths)["mcpServers"]["github-app"]
+        assert Path(server["command"]).name == "connector-launch.py"
+        app = json.loads(FRAGMENT.read_text())
+        wrapper = str(paths.package.runtime_native / "github-app-mcp-wrapper.py")
+        assert server["args"] == [
+            "github-app", "--as-of", app["_resolve_as_of"], "--wrapper", wrapper, "--",
+            "npx", *app["github-app"]["args"],
+        ]
+        assert Path(wrapper).parent == Path(server["command"]).parent
+
+    def test_the_wrapper_is_a_runtime_script_that_exists(self):
+        app = json.loads(FRAGMENT.read_text())
+        script = REPO_ROOT / "claudlobby" / "_runtime_scripts" / app["_wrapper"]
+        assert script.is_file() and app["_wrapper"] == "github-app-mcp-wrapper.py"
 
     def test_composed_server_name_is_the_entry_name(self):
         # Tools are mcp__github-app__* (entry-name derivation) — no collision
@@ -88,14 +99,14 @@ class TestFragmentContract:
         assert any(a.startswith("mcp__github-app__") for a in allow), allow
         assert settings["enabledMcpjsonServers"] == ["github-app"]
 
-    def test_package_pin_matches_github_json(self):
-        # The wrapper's respawn-transparency evidence is package-specific, so
-        # the two fragments must move together.
-        github = json.loads((REPO_ROOT / "library" / "mcp" / "github.json").read_text())
-        pinned = [a for a in github["github"]["args"] if a.startswith("@modelcontextprotocol")]
+    def test_the_fragment_is_the_one_place_that_names_the_package(self):
+        # Its pin and date match github.json's by the library rule that every
+        # fragment naming one pin carries one date
+        # (`tests/test_connector_launch.py`), so one dated copy serves both.
+        # The wrapper runs the command the launcher hands it, so a pin moved
+        # in the fragment cannot leave a stale one behind in the wrapper.
         wrapper_src = (REPO_ROOT / "claudlobby/_runtime_scripts" / "github-app-mcp-wrapper.py").read_text()
-        assert len(pinned) == 1
-        assert pinned[0] in wrapper_src
+        assert "@modelcontextprotocol/" not in wrapper_src
 
     def test_tools_contract_matches_github_json(self):
         # Same coupling as the package pin, symmetric: same pinned server →
@@ -112,9 +123,10 @@ class TestFragmentContract:
 
     def test_path_audit_accepts_the_referencing_bot(self):
         # The L1 deny-by-default source guard, run for real against a bot that
-        # EQUIPS the fragment (spec gap flagged on #1283: the /bin/sh + braced-
-        # anchor choices exist to satisfy this gate, so the record must show
-        # the gate passing, not assert it by design).
+        # EQUIPS the fragment (spec gap flagged on #1283: the record must show
+        # the gate passing, not assert it by design). Since #3399 1e the
+        # fragment holds no path at all: `_wrapper` is a bare script name the
+        # composer places in the install's runtime scripts.
         from claudlobby import path_audit
 
         bot = _bot()

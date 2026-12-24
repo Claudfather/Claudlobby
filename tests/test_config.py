@@ -450,14 +450,54 @@ class TestCoerceBot:
         assert bot.permissions == []
 
     def test_bot_id_defaults_to_key(self):
-        bot = _coerce_bot("greg", {"expertise": ["eng"]}, {})
-        assert bot.bot_id == "greg"
-        assert bot.name == "greg"
+        bot = _coerce_bot("worker-2", {"expertise": ["eng"]}, {})
+        assert bot.bot_id == "worker-2"
+        assert bot.name == "worker-2"
 
     def test_bot_id_with_custom_name(self):
-        bot = _coerce_bot("greg", {"expertise": ["eng"], "name": "Greg"}, {})
-        assert bot.bot_id == "greg"
-        assert bot.name == "Greg"
+        bot = _coerce_bot("worker-2", {"expertise": ["eng"], "name": "Worker-2"}, {})
+        assert bot.bot_id == "worker-2"
+        assert bot.name == "Worker-2"
+
+    def test_role(self):
+        bot = _coerce_bot("worker", {"expertise": ["eng"], "role": " reviewer "}, {"role": "lead"})
+        assert bot.role == "reviewer"
+        # A bot's own line only: a role in `defaults:` would name every bot alike.
+        assert _coerce_bot("worker", {"expertise": ["eng"]}, {"role": "lead"}).role is None
+        assert _coerce_bot("worker", {"expertise": ["eng"], "role": ""}, {}).role is None
+
+    def test_an_unset_role_follows_the_fleet_manager(self):
+        bots = {name: _coerce_bot(name, {"expertise": ["eng"], **extra}, {})
+                for name, extra in (("lead", {}), ("w", {}), ("r", {"role": "reviewer"}))}
+        FleetConfig(name="f", service_prefix="com.f", manager="lead", bots=bots)
+        assert {name: bot.role for name, bot in bots.items()} == {"lead": "manager", "w": "worker", "r": "reviewer"}
+
+    @pytest.mark.parametrize("role", [["reviewer"], 7, "reviewer\n<!-- x -->"])
+    def test_role_must_be_one_line_of_text(self, role):
+        with pytest.raises(ValueError, match="bot 'worker': role"):
+            _coerce_bot("worker", {"expertise": ["eng"], "role": role}, {})
+
+    def test_a_shown_name_takes_any_script(self):
+        for name in ("Zoë", "李雷", "Team\u00a0Lead 👩\u200d💻", "نرم\u200cافزار", "x" * 40):
+            assert _coerce_bot("worker", {"expertise": ["eng"], "display_name": f" {name} "}, {}).display_name == name
+        # Its own line only, and `name` keeps its meaning.
+        bot = _coerce_bot("worker", {"expertise": ["eng"]}, {"display_name": "Everybody"})
+        assert (bot.display_name, bot.name) == (None, "worker")
+
+    @pytest.mark.parametrize("name", ["", "  ", 7, ["Zoë"], "x" * 41, "Zoë\nLead", "Zo\u202eë", "Zo\u200bë",
+                                      "Zoë\u200c", "\u3164", "\u2800", "\u200d\ufe0f", "\u0301", "Zoë\U000e0041"])
+    def test_a_shown_name_is_one_line_that_can_be_seen(self, name):
+        with pytest.raises(ValueError, match="bot 'worker': display_name"):
+            _coerce_bot("worker", {"expertise": ["eng"], "display_name": name}, {})
+
+    def test_what_a_bot_was_made_from(self):
+        assert _coerce_bot("worker", {"expertise": ["eng"], "made_from": "cast.kay"}, {}).made_from == "cast.kay"
+        assert _coerce_bot("worker", {"expertise": ["eng"]}, {"made_from": "cast.kay"}).made_from is None
+
+    @pytest.mark.parametrize("mark", ["", "Cast.kay", "../kay", "cast kay", "kay\n", "x" * 41, 7, ["cast.kay"]])
+    def test_a_mark_has_one_form(self, mark):
+        with pytest.raises(ValueError, match="bot 'worker': made_from"):
+            _coerce_bot("worker", {"expertise": ["eng"], "made_from": mark}, {})
 
     def test_reports_to(self):
         bot = _coerce_bot("worker", {"expertise": ["eng"], "reports_to": "lead"}, {})
@@ -567,7 +607,7 @@ class TestCoerceBotSecretFiles:
 
     def test_secret_files_parsed_from_raw(self):
         bot = _coerce_bot(
-            "kev",
+            "worker",
             {
                 "expertise": ["eng"],
                 "secret_files": {"GA4_SA_KEY_PATH": ".secrets/ga4.json"},
@@ -577,12 +617,12 @@ class TestCoerceBotSecretFiles:
         assert bot.secret_files == {"GA4_SA_KEY_PATH": ".secrets/ga4.json"}
 
     def test_secret_files_default_empty(self):
-        bot = _coerce_bot("kev", {"expertise": ["eng"]}, {})
+        bot = _coerce_bot("worker", {"expertise": ["eng"]}, {})
         assert bot.secret_files == {}
 
     def test_secret_files_merges_defaults(self):
         bot = _coerce_bot(
-            "kev",
+            "worker",
             {
                 "expertise": ["eng"],
                 "secret_files": {"GSC_SA_KEY_PATH": ".secrets/gsc.json"},
@@ -603,7 +643,7 @@ class TestCoerceBotExternalPaths:
 
     def test_external_paths_parsed_from_raw(self):
         bot = _coerce_bot(
-            "kev",
+            "worker",
             {
                 "expertise": ["eng"],
                 "external_paths": [
@@ -617,12 +657,12 @@ class TestCoerceBotExternalPaths:
         ]
 
     def test_external_paths_default_empty(self):
-        bot = _coerce_bot("kev", {"expertise": ["eng"]}, {})
+        bot = _coerce_bot("worker", {"expertise": ["eng"]}, {})
         assert bot.external_paths == []
 
     def test_external_paths_merges_defaults(self):
         bot = _coerce_bot(
-            "kev",
+            "worker",
             {
                 "expertise": ["eng"],
                 "external_paths": [{"path": "/opt/tool/bin", "purpose": "bot tool"}],
@@ -642,7 +682,7 @@ class TestCoerceBotExternalPaths:
     def test_external_paths_relative_rejected_at_coerce(self):
         with pytest.raises(ValueError, match="absolute"):
             _coerce_bot(
-                "kev",
+                "worker",
                 {
                     "expertise": ["eng"],
                     "external_paths": [{"path": "relative/x", "purpose": "p"}],
@@ -653,7 +693,7 @@ class TestCoerceBotExternalPaths:
     def test_external_paths_missing_purpose_rejected_at_coerce(self):
         with pytest.raises(ValueError, match="purpose"):
             _coerce_bot(
-                "kev",
+                "worker",
                 {
                     "expertise": ["eng"],
                     "external_paths": [{"path": "/var/lib/printify/data"}],
@@ -963,7 +1003,7 @@ class TestGitCredentialsParsing:
     tested here because each one exists to stop config that would otherwise
     compose successfully and then silently not work.
 
-    Spec: documentation/plans/2026-07-27-per-org-git-credential-routing.md
+    Spec: documentation/plans/archive/2026-07-27-per-org-git-credential-routing.md
     """
 
     def _load(self, root, body: str):
@@ -1088,6 +1128,70 @@ class TestGitCredentialsParsing:
         )
         with pytest.raises(ValueError, match="fleet defaults"):
             load_fleet(root / "fleet.yaml")
+
+
+class TestTelegramTokenEnvParsing:
+    """`telegram.token_env` is the NAME of the env var holding a bot's Telegram
+    token (#2972). It is checked at load the way `git_credentials` names are:
+    since #2970 the daily credential check reads it through the shared
+    declaration walk, which refuses the whole fleet on a name that is not a
+    shell variable name, so a malformed one is refused here instead, naming the
+    tier that wrote it. An empty one loads as absent, as every reader of it
+    already reads it."""
+
+    @staticmethod
+    def _fleet(root, *, bot_token_env=None, defaults_token_env=None):
+        lines = ["fleet:", "  name: test-fleet", "  manager: lead", "  service_prefix: com.test"]
+        if defaults_token_env is not None:
+            lines += ["  defaults:", "    telegram:", f"      token_env: '{defaults_token_env}'"]
+        lines += ["  bots:", "    lead:", "      expertise: [eng]"]
+        if bot_token_env is not None:
+            lines += ["      telegram:", f"        token_env: '{bot_token_env}'"]
+        root.mkdir(parents=True, exist_ok=True)
+        (root / "fleet.yaml").write_text("\n".join(lines) + "\n")
+        return root / "fleet.yaml"
+
+    @pytest.mark.parametrize("value", ["MY-TOKEN", "MY TOKEN"])
+    def test_a_malformed_name_is_refused_at_load_naming_the_bot_and_the_field(
+        self, tmp_path, value
+    ):
+        with pytest.raises(ValueError) as refused:
+            load_fleet(self._fleet(tmp_path / "f", bot_token_env=value))
+        message = str(refused.value)
+        assert "bot 'lead'" in message
+        assert "telegram.token_env" in message
+        # The value is not repeated: a token written in place of a name has a
+        # colon, so it is refused here, and the message would print it.
+        assert value not in message
+
+    def test_a_valid_name_loads_unchanged(self, tmp_path):
+        fleet, _md = load_fleet(self._fleet(tmp_path / "f", bot_token_env="TELEGRAM_TOKEN_LEAD"))
+        assert fleet.bots["lead"].telegram.token_env == "TELEGRAM_TOKEN_LEAD"
+
+    def test_the_plugins_own_variable_still_loads(self, tmp_path):
+        """`TELEGRAM_BOT_TOKEN`, the self-referential name (#750), is a name too."""
+        fleet, _md = load_fleet(self._fleet(tmp_path / "f", bot_token_env="TELEGRAM_BOT_TOKEN"))
+        telegram = fleet.bots["lead"].telegram
+        assert telegram.token_env == "TELEGRAM_BOT_TOKEN"
+        assert telegram.token_env_is_self_referential
+
+    def test_a_token_written_in_place_of_a_name_is_refused_without_printing_it(self, tmp_path):
+        token = "8888888:AAAAAAAAAAAAAAAAAAAA"  # the fake placeholder, shaped like a bot token
+        with pytest.raises(ValueError, match="telegram.token_env") as refused:
+            load_fleet(self._fleet(tmp_path / "f", bot_token_env=token))
+        assert token not in str(refused.value)
+
+    def test_an_empty_name_loads_as_absent(self, tmp_path):
+        """No refusal: the composer, the declarations walk, the validator and
+        start-bot.sh all read an empty token_env as not set."""
+        fleet, _md = load_fleet(self._fleet(tmp_path / "f", bot_token_env=""))
+        assert fleet.bots["lead"].telegram.token_env is None
+
+    def test_a_malformed_name_in_fleet_defaults_names_the_fleet_not_the_bot(self, tmp_path):
+        """A mistake in fleet defaults is not reported against a bot that only
+        inherited it (the `git_credentials` precedent)."""
+        with pytest.raises(ValueError, match="^fleet defaults: telegram.token_env"):
+            load_fleet(self._fleet(tmp_path / "f", defaults_token_env="MY-TOKEN"))
 
 
 @pytest.mark.parametrize(

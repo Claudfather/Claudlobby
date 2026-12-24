@@ -12,6 +12,7 @@ from __future__ import annotations
 from tests.plane_setup import initialize_plane
 
 import json
+import time
 from pathlib import Path
 
 import pytest
@@ -151,7 +152,7 @@ def test_connections_are_query_only(tmp_path):
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("path", ["/api/summary", "/api/channel",
-                                  "/api/tasks", "/api/identities",
+                                  "/api/tasks", "/api/waiting", "/api/identities",
                                   "/api/fleets", "/api/overview"])
 def test_absent_db_is_a_typed_state(client, path):
     body = client.get(path).json()
@@ -529,6 +530,38 @@ def test_channel_projects_canonical_report_content_without_promoting_other_messa
     message = next(m for t in rows["data"]["threads"] for m in t["messages"]
                    if m["msg_id"] == raw["payload"]["msg_id"])
     assert message["body_words"] == failed.reason and message["report"]["status"] == "failed"
+
+
+def test_channel_reads_an_unlinked_report_from_a_bot_as_its_summary(tmp_path):
+    """`fleet reports submit` records a bot's typed report as an ordinary chat to its
+    manager. The channel shows its summary and status, never the JSON envelope; the
+    verbatim body stays in the payload. Only a bot's message is read this way."""
+    from claudlobby.message_payload import MESSAGE_EMITTER
+    from claudlobby.report_payload import ReportPayload
+
+    initialize_plane(tmp_path)
+    _full_capture(tmp_path)
+    report = ReportPayload("completed", summary="Approved with 5 findings.")
+    bodies = {"bot": report.to_body(), "human": report.to_body(),
+              "draft": '{"format":"claudlobby.report","version":1,"status":"done"}'}
+    senders = {"bot": "bot:f/reviewer", "human": "human:owner", "draft": "bot:f/reviewer"}
+    emit_batch(tmp_path, [{"event_type": "communication", "emitter": MESSAGE_EMITTER, "fleet": "f",
+                           "payload": {"msg_id": "msg_" + ch * 32, "sender": senders[name],
+                                       "recipient": "bot:f/lead", "message_class": "chat",
+                                       "body": bodies[name]}}
+                          for name, ch in (("bot", "1"), ("human", "2"), ("draft", "3"))],
+               require_commit=True)
+    data = TestClient(create_app(tmp_path, package=source_package())).get("/api/channel").json()["data"]
+    by_id = {m["msg_id"]: m for t in data["threads"] for m in t["messages"]}
+    bot = by_id["msg_" + "1" * 32]
+    assert bot["body"] == report.to_body()
+    assert bot["body_words"] == "Approved with 5 findings."
+    assert bot["report"] == dict(state="captured", status="completed", percent=None, pr_url=None,
+                                 pr_role=None, artifacts=[], issues=[], skill=None)
+    for other in ("2", "3"):
+        message = by_id["msg_" + other * 32]
+        assert "report" not in message
+        assert message["body_words"] == message["body"]
 
 
 def test_telegram_destination_resolves_to_name_never_raw_id(tmp_path):
@@ -926,6 +959,18 @@ def test_body_words_strips_real_door_shapes():
     assert body_words("plain words, no framing") == "plain words, no framing"
     assert body_words("keep | this: colon | prose") is not None
     assert body_words(None) is None
+    assert body_words("[BOTCOMMAND]\n | | Two lines\nof it |a:1\n| b:2 \n") == "Two lines\nof it"
+    assert body_words("| a:1") == "| a:1", "a text that is all framing stays"
+
+
+@pytest.mark.parametrize("start, end", [("a", "b"), ("| k:", "\nx"), ("[BOTCOMMAND]", ""), ("[BOTCOMMAND]|", "\nx")])
+def test_a_long_text_costs_time_in_step_with_its_length(start, end):
+    """A run of spaces this long took minutes, and nothing else in the process ran meanwhile."""
+    from claudlobby.plane.view import body_words
+    text = start + " " * 400_000 + end
+    before = time.process_time()
+    assert body_words(text) == text.strip()
+    assert time.process_time() - before < 5
 
 
 def test_tasks_restriction_matches_unrestricted_derivation(tmp_path):
@@ -951,6 +996,52 @@ def test_tasks_restriction_matches_unrestricted_derivation(tmp_path):
         assert r["state"] == lifecycle[r["task_id"]]
         aid = r["current_assignment"]["assignment_id"] if r["current_assignment"] else None
         assert r["attention"] == (aid in unrestricted_att)
+
+
+def test_one_teams_unreadable_record_hides_only_its_own_tasks(tmp_path):
+    """The view of every team still answers, and says which tasks it could not read; that team's own view says
+    that it cannot be read at all."""
+    initialize_plane(tmp_path)
+    mine, other = f"wi_{'1' * 32}", f"wi_{'2' * 32}"
+    emit_batch(tmp_path, [{"event_type": "work_item", "emitter": "t", "fleet": fleet, "payload": {
+        "work_item_id": task, "title": title, "workstream_id": "ws-test", "created_by": f"bot:{fleet}/lead"}}
+        for fleet, task, title in (("example", mine, "List the hours"), ("another", other, "Pick a plan"))])
+    client = TestClient(create_app(tmp_path, package=source_package()))
+    cards = lambda: {card["task_id"]: card for card in client.get("/api/tasks").json()["data"]["tasks"]}  # noqa: E731
+    assert {task: card["title"] for task, card in cards().items()} == {mine: "List the hours", other: "Pick a plan"}
+    unreadable = lambda fleet: {"event_type": "system", "emitter": "claudlobby.tasks.v1", "fleet": fleet, "payload": {  # noqa: E731
+        "event": "task_moved", "subject_kind": "fleet", "subject": fleet, "data": {"task_id": "not a move"}}}
+    emit_batch(tmp_path, [unreadable("example")])
+    assert cards()[other]["title"] == "Pick a plan"
+    assert (cards()[mine]["state"], cards()[mine]["resolved"], cards()[mine]["attention"]) == (None, False, True)
+    assert [(issue["code"], issue.get("fleet")) for issue in client.get("/api/tasks").json()["data"]["issues"]] == [
+        ("unreadable_team", "example"), ("unresolved_task", None)]
+    strip = client.get("/api/overview").json()["data"]
+    row, beside = ({fleet["alias"]: fleet for fleet in strip["fleets"]}[name] for name in ("example", "another"))
+    assert (row["attention"], row["overdue"], row["attention_truncated"]) == (None, None, True)
+    assert "cannot be read" in row["attention_reason"]
+    assert (type(beside["attention"]), beside["attention_reason"]) == (int, None)
+    assert (strip["totals"]["attention"], strip["totals"]["overdue"]) == (None, None), "a part is not the whole"
+    assert client.get("/api/tasks?fleet=example").json()["state"] == "unreadable"
+    assert client.get("/api/tasks?fleet=another").json()["state"] == "ok"
+    emit_batch(tmp_path, [unreadable("another")])
+    assert client.get("/api/tasks").json()["state"] == "unreadable", "with no team left to show it is no longer a list"
+
+
+def test_a_whole_page_of_an_unreadable_teams_tasks_leads_on_to_the_other_teams(tmp_path):
+    initialize_plane(tmp_path)
+    emit_batch(tmp_path, [{"event_type": "work_item", "emitter": "t", "fleet": fleet, "payload": {
+        "work_item_id": f"wi_{number:032x}", "title": fleet, "workstream_id": "ws-test",
+        "created_by": f"bot:{fleet}/lead"}} for number, fleet in enumerate(["another"] + ["example"] * 200, 1)])
+    emit_batch(tmp_path, [{"event_type": "system", "emitter": "claudlobby.tasks.v1", "fleet": "example", "payload": {
+        "event": "task_moved", "subject_kind": "fleet", "subject": "example", "data": {"task_id": "not a move"}}}])
+    client = TestClient(create_app(tmp_path, package=source_package()))
+    page = client.get("/api/tasks").json()
+    assert (page["state"], page["data"]["truncated"]) == ("ok", True)
+    assert [task["state"] for task in page["data"]["tasks"]] == [None] * 200
+    assert (page["data"]["issues"][0]["code"], page["data"]["issues"][0]["fleet"]) == ("unreadable_team", "example")
+    older = client.get("/api/tasks", params={"cursor": page["data"]["task_page"]["next_cursor"]}).json()
+    assert [task["title"] for task in older["data"]["tasks"]] == ["another"]
 
 
 def test_spool_count_excludes_quarantine_and_sidecars(tmp_path):
@@ -1002,85 +1093,19 @@ def test_healthz_ok_is_one_envelope_with_summary(tmp_path, monkeypatch):
     assert "corrective" in data
 
 
-def test_index_served_from_package_data(tmp_path):
-    r = TestClient(create_app(tmp_path, package=source_package())).get("/")
-    assert r.status_code == 200
-    assert "<title>Your teams · Claudfather</title>" in r.text
-    assert r.headers.get("cache-control") == "no-store"
-    # asset refs carry the cache-bust token (defeats a pinned ES module)
-    assert "/app.js?v=" in r.text
-    assert "/workspace.css?v=" in r.text
-
-
-def test_app_js_import_is_cache_busted(tmp_path):
+@pytest.mark.parametrize("path", ["/", "/index.html", "/app.js", "/style.css", "/owner-entry.html", "/plane/ui",
+                                  "/favicon.ico", "/docs", "/openapi.json", "/api/summary/", "/healthz/"])
+def test_no_address_answers_a_page_or_a_redirect(tmp_path, path):
+    """The daemon answers reads only: every other address is the same plain 404."""
     client = TestClient(create_app(tmp_path, package=source_package()))
-    r = client.get("/app.js")
-    assert r.status_code == 200
-    assert r.headers.get("cache-control") == "no-store"
-    assert 'from "./panel-state.js?v=' in r.text  # intra-module import busts too
-    assert 'from "./api-client.js?v=' in r.text
-    assert 'from "./work-loop.js?v=' in r.text
-    work_loop = client.get("/work-loop.js")
-    assert work_loop.status_code == 200
-    assert work_loop.headers.get("cache-control") == "no-store"
-    assert 'from "./action-state.js?v=' in work_loop.text
-    assert 'from "./panel-state.js?v=' in work_loop.text
-    assert 'from "./permission-panel.js?v=' in work_loop.text
-    permissions = client.get("/permission-panel.js")
-    assert permissions.status_code == 200 and permissions.headers["cache-control"] == "no-store"
-    assert 'from "./action-state.js?v=' in permissions.text
-    assert 'from "./panel-state.js?v=' in permissions.text
-    transport = client.get("/api-client.js")
-    assert transport.status_code == 200
-    assert transport.headers.get("cache-control") == "no-store"
+    result = client.get(path, follow_redirects=False)
+    assert result.status_code == 404 and result.json() == {"detail": "Not Found"}
 
 
-def test_connected_reader_asset_uses_same_versioned_owner_graph(tmp_path, monkeypatch):
-    import os
-    import shutil
-    from claudlobby.plane import view
-    ui = tmp_path / "ui"
-    shutil.copytree(view.UI_DIR, ui)
-    monkeypatch.setattr(view, "UI_DIR", ui)
-    client = TestClient(create_app(tmp_path, package=source_package()))
-    before = client.get("/connected-read-client.js")
-    assert before.status_code == 200
-    assert before.headers["cache-control"] == "no-store"
-    assert 'from "./owner-api-client.js?v=' in before.text
-    assert 'from "./connected-actions.js?v=' in before.text
-    actions = client.get("/connected-actions.js")
-    assert actions.status_code == 200 and actions.headers["cache-control"] == "no-store"
-    assert 'from "./action-state.js?v=' in actions.text
-    module = ui / "connected-read-client.js"
-    info = module.stat()
-    os.utime(module, ns=(info.st_atime_ns, info.st_mtime_ns + 1_000_000_000))
-    after = client.get("/connected-read-client.js")
-    assert before.text != after.text
-
-
-def test_connected_workspace_entry_has_complete_versioned_static_graph(tmp_path):
-    client = TestClient(create_app(tmp_path, package=source_package()))
-    api = client.get("/api-client.js")
-    assert api.status_code == 200 and api.headers["cache-control"] == "no-store"
-    assert 'from "./connected-workspace.js?v=' in api.text
-    head = client.head("/api-client.js")
-    assert head.status_code == 200 and head.content == b""
-    assert head.headers["content-length"] == api.headers["content-length"]
-    assert head.headers["cache-control"] == "no-store"
-    workspace = client.get("/connected-workspace.js")
-    assert workspace.status_code == 200
-    assert 'from "./workspace-enrollment.js?v=' in workspace.text
-    assert workspace.headers["cache-control"] == "no-store"
-    enrollment = client.get("/workspace-enrollment.js")
-    assert enrollment.status_code == 200 and enrollment.headers["cache-control"] == "no-store"
-    assert 'from "./connected-read-client.js?v=' in workspace.text
-    assert 'from "./two-source-read.js?v=' in workspace.text
-    assert 'from "./workspace-parts.js?v=' in workspace.text
-    parts = client.get("/workspace-parts.js")
-    assert parts.status_code == 200 and parts.headers["cache-control"] == "no-store"
-    assert 'from "./claude-signin.js?v=' in parts.text
-    assert "import(" not in workspace.text
-    assert "<!--CONNECTED_CONTEXT-->" in client.get("/").text
+def test_only_reads_are_registered(tmp_path):
+    app = create_app(tmp_path, package=source_package())
+    assert {route.path for route in app.routes if not route.path.startswith("/api/")} == {"/healthz"}
+    assert all(route.methods == {"GET"} for route in app.routes)
 
 
 def test_stream_defaults_to_head_never_replays(tmp_path):
@@ -1106,33 +1131,6 @@ def test_stream_honors_last_event_id(tmp_path):
                 break
     assert payload is not None
     assert payload["rows"][0]["ingest_seq"] == 2  # resumed AFTER the id
-
-
-def test_plane_open_matches_its_own_port(monkeypatch, capsys, tmp_path):
-    """Probed in review: the first-https match opened someone else's service
-    the moment Tailscale Serve fronted a second app."""
-    import shutil
-    import types
-
-    from claudlobby.commands.plane import cmd_plane_open
-
-    stub = tmp_path / "tailscale"
-    stub.write_text(
-        "#!/bin/bash\n"
-        "cat <<'OUT'\n"
-        "https://other.tail.ts.net (tailnet only)\n"
-        "|-- proxy http://127.0.0.1:3000\n"
-        "\n"
-        "https://mini.tail.ts.net (tailnet only)\n"
-        "|-- proxy http://127.0.0.1:8899\n"
-        "OUT\n")
-    stub.chmod(0o755)
-    monkeypatch.setattr(shutil, "which",
-                        lambda name: str(stub) if name == "tailscale" else None)
-    args = types.SimpleNamespace(port=8899, no_browser=True)
-    assert cmd_plane_open(args) == 0
-    out = capsys.readouterr().out.strip()
-    assert out == "https://mini.tail.ts.net"
 
 
 # ---------------------------------------------------------------------------
@@ -1250,24 +1248,6 @@ def test_tasks_and_identities_follow_the_fleet_and_qualify_twins(tmp_path):
     assert shorts["bot:data/one"] == "data/one"
     assert shorts["bot:engineering/one"] == "engineering/one"
     assert shorts["human:chris"] == "chris"       # never fleet-qualified
-
-
-def test_index_ids_are_unique_and_the_room_panel_owns_its_id(tmp_path):
-    """U4: the fleet room shared id="fleet" with the roster rail, so
-    getElementById always returned the rail and the room never rendered
-    into its own panel. Ids are unique; app.js targets the room's id."""
-    import re
-    from importlib.resources import files
-    ui = files("claudlobby.plane").joinpath("ui")
-    html = ui.joinpath("index.html").read_text()
-    ids = re.findall(r'\bid="([^"]+)"', html)
-    assert len(ids) == len(set(ids)), sorted(
-        i for i in ids if ids.count(i) > 1)
-    assert "fleet-room" in ids and "fleet" in ids
-    js = ui.joinpath("app.js").read_text()
-    assert '$("fleet-room")' in js
-    assert re.search(r'\bjget\("/api/fleets"\s*[,)]', js)  # exact dimension source
-    assert "localStorage" in js and "try {" in js   # the remembered pick
 
 
 # ---------------------------------------------------------------------------
@@ -1518,6 +1498,36 @@ def test_overview_is_one_row_per_fleet_plus_the_host(tmp_path, monkeypatch):
             rows["engineering"]["orphaned_reason"]) == (1, None)
     assert (rows["data"]["orphaned"], rows["data"]["orphaned_reason"]) == (0, None)
 
+    # nobody can open that bot's folder: unknown for its fleet, not zero and not "no bot
+    # directories"; the other fleet still counts
+    two = tmp_path / "local/engineering/runtime/bots/two"
+    two.mkdir()
+    (two / "bot.conf").write_text('export BOT_ID="two"\n')
+    shut = {"engineering/runtime/bots/one"}
+    real = Path.stat
+
+    def answer(path, **options):  # as the system answers for a folder of mode 000, whoever runs the test
+        if path.name in ("bot.conf", ".spawn") and str(path.parent.relative_to(tmp_path / "local")) in shut:
+            raise PermissionError(13, "Permission denied")
+        return real(path, **options)
+    monkeypatch.setattr(Path, "stat", answer)
+    rows = {r["alias"]: r
+            for r in client.get("/api/overview").json()["data"]["fleets"]}
+    assert rows["engineering"]["orphaned"] is None
+    assert "one's folder can't be opened" in rows["engineering"]["orphaned_reason"]
+    assert (rows["data"]["orphaned"], rows["data"]["orphaned_reason"]) == (0, None)
+    # only its data folder is shut
+    shut = {"engineering/runtime/bots/one/data"}
+    rows = {r["alias"]: r
+            for r in client.get("/api/overview").json()["data"]["fleets"]}
+    assert rows["engineering"]["orphaned"] is None
+    assert "one's folder can't be opened" in rows["engineering"]["orphaned_reason"]
+    shut = {"engineering/runtime/bots/one", "engineering/runtime/bots/two"}
+    rows = {r["alias"]: r
+            for r in client.get("/api/overview").json()["data"]["fleets"]}
+    assert rows["engineering"]["orphaned"] is None
+    assert "none of this fleet's bot folders" in rows["engineering"]["orphaned_reason"]
+
 
 def test_overview_discloses_a_missing_live_poll_and_a_malformed_policy(tmp_path):
     """The strip never fakes the half it lacks: with no sampler the
@@ -1543,26 +1553,6 @@ def test_overview_discloses_a_missing_live_poll_and_a_malformed_policy(tmp_path)
     # nothing at all under a malformed file — CaptureConfigError — so no body is
     # stored on the strength of this display.)
     assert {r["capture"] for r in ov["fleets"]} == {"full"}
-
-
-def test_ui_carries_the_overview_strip_and_the_cross_fleet_mark():
-    """Structural: the page owns the strip's panel, app.js fetches the
-    overview door and routes card clicks through the ONE pick path the
-    tabs use, and the mark + the strip are styled."""
-    import re
-    from importlib.resources import files
-    ui = files("claudlobby.plane").joinpath("ui")
-    html = ui.joinpath("index.html").read_text()
-    assert 'id="overview"' in html
-    js = ui.joinpath("app.js").read_text()
-    assert re.search(r'\bjget\("/api/overview"\s*[,)]', js)
-    assert "function renderOverview" in js
-    assert js.count("function pickFleet") == 1
-    assert "pickFleet(b.dataset.fleet)" in js       # the tab row
-    assert "pickFleet(button.dataset.overviewFleet)" in js  # explicit strip button
-    assert "t.cross_fleet" in js and "xfleet" in js
-    css = ui.joinpath("style.css").read_text()
-    assert ".tag.xfleet" in css and ".ov-card" in css
 
 
 # --- chunk L (#1479): what the operator reads ---------------------------------
@@ -1649,54 +1639,6 @@ def test_tasks_payload_stamps_the_terminal_instant_and_the_attention_reason(tmp_
     late = rows["asg_" + "3" * 32]
     assert late["attention"] is True and late["attention_reason"] == ["overdue"]
     assert late["attention_since"] == late["current_assignment"]["expected_by"]
-
-
-def test_ui_reads_in_the_operators_language():
-    """Structural (chunk L, #1479 + its fold): the page's RULES, not its
-    identifiers. The header and the machinery rail read the overview envelope;
-    scoped invalidation may retain safe sibling snapshots, while an unscoped
-    source failure or paused session clears them (§16). The page keeps no copy of a
-    server vocabulary and re-derives no magnitude of its own; the clamp height
-    is derived from the one constant that decides a body is long."""
-    import re
-    from importlib.resources import files
-    ui = files("claudlobby.plane").joinpath("ui")
-    html = ui.joinpath("index.html").read_text()
-    assert 'id="fleet-totals"' in html and 'id="host-facts"' in html
-    assert 'id="age"' not in html and 'id="total"' not in html and 'id="spool"' not in html
-    js = ui.joinpath("app.js").read_text()
-    # one door for both: the header's totals and the rail's host line come
-    # from the overview envelope. Only an active session may retain a scoped
-    # snapshot; unscoped source failures still clear all three panels.
-    assert "renderHeader(ov)" in js and "renderHostFacts(ov)" in js
-    invalidator = re.search(r"function invalidateOverview\([^)]*\) \{([\s\S]*?)\n\}", js)
-    assert invalidator is not None
-    invalidation = invalidator.group(1)
-    assert re.search(r"!sessionPaused\s*&&\s*snapshot\?\.data\?\.sources\s*\?\s*snapshot\s*:", invalidation)
-    assert 'state: "unavailable"' in invalidation and "provenance: null" in invalidation
-    assert all(f"render{panel}(env)" in invalidation for panel in ("Header", "HostFacts", "Overview"))
-    source_failure = js.split('es.addEventListener("source", (ev) => {', 1)[1].split("es.onerror", 1)[0]
-    assert "invalidateOverview();" in source_failure
-    scoped_failure = js.split('function openStream()', 1)[1].split('es.addEventListener("source"', 1)[0]
-    assert "payload.coverage_changed || payload.overview_invalidated" in scoped_failure
-    assert "invalidateOverview(payload.overview || payload.overview_invalidated)" in scoped_failure
-    assert "hostFacts" not in js              # the dead module state is gone
-    # no copied vocabulary, no client-side re-derivation (folds F4 + F7)
-    assert "TERMINAL_STATUSES" not in js
-    assert "r.terminal_event?.occurred_at" in js
-    assert 'dueLabel(r.expected_by).replace' not in js
-    assert "attention_since" in js and "never delivered" in js
-    assert "check the worker" in js and "send failed" in js
-    # an overdue card names the remedy that keeps the assignment (#2469)
-    assert "claudlobby --json assignment reschedule ASSIGNMENT_ID --expected-by" in js
-    # the clamp: ONE number, read by the stylesheet; the toggle finds its
-    # body by structure and remembers what the operator opened
-    assert "--clamp-lines" in js and "openBodies" in js
-    assert "previousElementSibling" not in js
-    css = ui.joinpath("style.css").read_text()
-    assert ".msg .body.clamp" in css and ".card .why" in css
-    assert "var(--clamp-lines)" in css and "11.5em" not in css
-    assert "var(--panel, " not in css         # a fallback that was the wrong color
 
 
 # --- chunk L, the fold: one row, the queue's own arms, totals with caveats --
@@ -1853,6 +1795,139 @@ def test_overview_summary_skips_board_presentation_and_delivery_evidence(tmp_pat
         assert fleets[alias]["attention_truncated"] == board["truncated"]
     assert (fleets["a"]["attention"], fleets["a"]["overdue"]) == (2, 1)
     assert fleets["b"]["attention"] == 0
+
+
+def _add_unrelated_summary_constructs(root, count, *, fleet_uid=None):
+    """Only synthetic constructs in this test's private database."""
+    import sqlite3
+    conn = sqlite3.connect(root / "state" / "plane" / "plane.db")
+    conn.executemany(
+        "INSERT INTO work_items (ingest_seq,event_id,schema_version,occurred_at,"
+        "ingested_at,host_uid,fleet_uid,emitter,work_item_id,title,created_by_uid) "
+        "SELECT ?,?,'1',occurred_at,ingested_at,host_uid,?,'claudlobby.tasks.v999',?,'synthetic',"
+        "created_by_uid FROM work_items LIMIT 1",
+        [(1000000 + n, f"ev_{n:032x}", fleet_uid or "fleet_" + "f" * 32,
+          f"wi_{n:032x}") for n in range(count)])
+    conn.commit()
+    conn.close()
+
+
+def test_overview_aggregate_task_selection_work_is_shared(tmp_path):
+    from claudlobby.plane import view
+    for n in range(8):
+        _dispatch(tmp_path, f"{n + 1:x}a", fleet=f"team{n}",
+                  expected_by=FUTURE, tx_state="pane_submitted")
+    _dispatch(tmp_path, "e1", fleet="empty", expected_by=FUTURE,
+              tx_state=None, title=None)
+    def measure():
+        conn = view._ro_conn(tmp_path / "state" / "plane" / "plane.db")
+        ticks = 0
+        def progress():
+            nonlocal ticks
+            ticks += 1
+            return 0
+        conn.set_progress_handler(progress, 1000)
+        try:
+            conn.execute("BEGIN")
+            rows = view._fetch_overview(conn, view.Paths(tmp_path, package=source_package()),
+                                        [], "unavailable")["fleets"]
+            conn.set_progress_handler(None, 0)
+            for row in rows:
+                board = view._fetch_tasks(conn, row["alias"], root=tmp_path)
+                assert row["attention"] == board["attention_count"]
+                assert row["overdue"] == sum("overdue" in t["attention_reason"]
+                                              for t in board["tasks"])
+                assert row["attention_truncated"] == board["truncated"]
+                if row["alias"] == "empty":
+                    assert board["tasks"] == [] and board["issue_count"] > 0
+                    assert board["issue_scope"] == "fleet"
+        finally:
+            conn.close()
+        return ticks
+    before = measure()
+    _add_unrelated_summary_constructs(tmp_path, 12000)
+    after = measure()
+    print(f"aggregate overview SQLite callbacks/1000: {before} -> {after}")
+    # One shared traversal and the deliberately retained empty-fleet audit
+    # fit this generous allowance; nine repeated candidate scans do not.
+    assert after - before < 150
+
+
+def test_local_overview_candidate_page_and_reducer_share_snapshot(tmp_path, monkeypatch):
+    """A committed competing prune must not split selection from reduction."""
+    import sqlite3
+    from claudlobby.plane import view
+
+    _dispatch(tmp_path, "a1", fleet="owned", expected_by=PAST, tx_state=None)
+    _dispatch(tmp_path, "b1", fleet="other", expected_by=FUTURE, tx_state=None)
+    db = tmp_path / "state" / "plane" / "plane.db"
+    task_id = "wi_" + "a1" * 16
+    with sqlite3.connect(db) as writer:
+        assert writer.execute("PRAGMA journal_mode=WAL").fetchone()[0] == "wal"
+        uid = writer.execute("SELECT fleet_uid FROM work_items WHERE work_item_id=?",
+                             (task_id,)).fetchone()[0]
+    original_pages, original_read = view.task_board_candidate_pages, view.read_tasks
+    retained = []
+    writes = []
+    def concurrent_prune(conn, *, fleet_uids):
+        pages = original_pages(conn, fleet_uids=fleet_uids)
+        assert task_id in {tid for tid, _uid in pages[uid][0]}
+        with sqlite3.connect(db) as writer:
+            writes.append(writer.execute("DELETE FROM work_items WHERE work_item_id=?",
+                                         (task_id,)).rowcount)
+        return pages
+    def observed_read(conn, *, fleet_uid, task_ids=None):
+        snapshot = original_read(conn, fleet_uid=fleet_uid, task_ids=task_ids)
+        if fleet_uid == uid:
+            retained.append(any(task.task_id == task_id for task in snapshot.tasks))
+        return snapshot
+    monkeypatch.setattr(view, "task_board_candidate_pages", concurrent_prune)
+    monkeypatch.setattr(view, "read_tasks", observed_read)
+    # No owner admission callback: this is the ordinary localhost route.
+    result = TestClient(create_app(tmp_path, package=source_package())).get("/api/overview").json()
+    assert result["state"] == "ok"
+    assert writes == [1]  # The competing writer actually committed.
+    assert retained == [True]
+    with sqlite3.connect(db) as reader:
+        assert reader.execute("SELECT 1 FROM work_items WHERE work_item_id=?",
+                              (task_id,)).fetchone() is None
+
+
+def test_overview_batched_task_pages_preserve_reducer_and_board_pagination(tmp_path, monkeypatch):
+    from claudlobby.plane import view
+    _seed_conversation(tmp_path)  # completed task, linked report history
+    _dispatch(tmp_path, "a1", fleet="many", expected_by=PAST, tx_state=None)
+    _dispatch(tmp_path, "e1", fleet="empty", expected_by=FUTURE,
+              tx_state=None, title=None)
+    conn = view._ro_conn(tmp_path / "state" / "plane" / "plane.db")
+    uid = conn.execute("SELECT uid FROM identity_registry WHERE kind='fleet' AND alias='many'").fetchone()[0]
+    conn.close()
+    _add_unrelated_summary_constructs(tmp_path, 205, fleet_uid=uid)
+    original_read = view.read_tasks
+    empty_audits = []
+    def audited(conn, *, fleet_uid, task_ids=None):
+        if task_ids is None:
+            empty_audits.append(fleet_uid)
+        return original_read(conn, fleet_uid=fleet_uid, task_ids=task_ids)
+    monkeypatch.setattr(view, "read_tasks", audited)
+    client = TestClient(create_app(tmp_path, package=source_package()))
+    overview = client.get("/api/overview").json()
+    assert overview["state"] == "ok"
+    for row in overview["data"]["fleets"]:
+        board = client.get(f"/api/tasks?fleet={row['alias']}").json()["data"]
+        assert row["attention"] == board["attention_count"]
+        assert row["overdue"] == sum("overdue" in t["attention_reason"] for t in board["tasks"])
+        assert row["attention_truncated"] == board["truncated"]
+        if row["alias"] == "empty":
+            assert row["uid"] in empty_audits
+            assert board["issue_count"] > 0 and board["issue_scope"] == "fleet"
+        if row["alias"] == "many":
+            assert len(board["tasks"]) == 200 and board["truncated"]
+            assert all(not task["resolved"] for task in board["tasks"])
+            cursor = board["task_page"]["next_cursor"]
+            older = client.get("/api/tasks", params={"fleet": "many", "cursor": cursor}).json()["data"]
+            assert len(older["tasks"]) == 6 and not older["truncated"]
+            assert not {t["task_id"] for t in board["tasks"]} & {t["task_id"] for t in older["tasks"]}
 
 
 def test_host_samples_seek_latest_values_without_sorting_metric_history(tmp_path):
@@ -2138,17 +2213,6 @@ def test_a_rail_row_carries_the_fleet_the_server_says_it_belongs_to(tmp_path):
     assert {r["fleet"] for r in room} == {"data", None}   # the fleet + a human
 
 
-def test_ui_renders_one_card_per_task_and_keeps_roster_fleet_grouping():
-    from importlib.resources import files
-    js = files("claudlobby.plane").joinpath("ui/app.js").read_text()
-    assert "env.data.tasks" in js and "r.current_assignment" in js
-    assert "task ${esc(r.task_id)}" in js
-    assert "groupBroadcasts" not in js and "broadcast_key" not in js
-    assert "groupBy(rows, (a) => a.fleet" in js
-    assert "taskIssueNote(r)" in js and "Message delivery:" in js
-    assert "Older work may still need attention" in js
-
-
 # --- the task loop's human arms (chunk M-A, #1481) ---------------------------
 
 def _task_event(root: Path, stem: str, event: str, *, at: str,
@@ -2370,21 +2434,14 @@ def test_every_arm_carries_its_own_date_column(tmp_path):
     assert got["attention_since"] == got["current_assignment"]["occurred_at"]
 
 
-def test_the_page_speaks_exactly_the_arms_and_canonical_task_states():
-    """Attention names canonical work/permission reasons; lifecycle stays unchanged."""
-    import re
-    from pathlib import Path as _P
+def test_the_sheet_names_every_attention_reason_and_task_state():
+    """A screen gives each of these its own words, so the published list must name them all."""
+    from typing import get_args
 
     from claudlobby.plane.queries import ATTENTION_ARMS
+    from claudlobby.task_state import WorkState
 
-    src = (_P(__file__).resolve().parent.parent / "claudlobby" / "plane" / "ui"
-           / "app.js").read_text()
-    why = src.split("const WHY = {", 1)[1].split("\n};", 1)[0]
-    assert set(re.findall(r"^  (\w+):", why, re.M)) == \
-        ({name for name, _s, _a, _w in ATTENTION_ARMS}
-         | {"permission_pending", "permission_unavailable"})
-    status = src.split("const TASK_STATUS = {", 1)[1].split("\n};", 1)[0]
-    labelled = set(re.findall(r"^  (\w+):", status, re.M))
-    assert labelled == {"queued", "assigned", "active", "blocked",
-                        "completed", "failed", "cancelled"}
-    assert "state unknown" in src
+    sheet = (Path(__file__).resolve().parent.parent / "documentation/architecture/front-end-contract.md").read_text()
+    reasons = {name for name, _sql, _at, _window in ATTENTION_ARMS} | {"permission_pending", "permission_unavailable"}
+    for word in reasons | set(get_args(WorkState)):
+        assert f"`{word}`" in sheet, word

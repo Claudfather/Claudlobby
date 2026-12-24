@@ -4,34 +4,21 @@ import json
 from uuid import uuid4
 
 import pytest
-from fastapi.testclient import TestClient
 
 from claudlobby.plane import owner_actions
-from claudlobby.plane.owner_browser import COOKIE_NAME, create_owner_browser_app
 from claudlobby.plane.owner_source import bind_source
 from tests.test_plane_owner_messages import gateway, native_receiver  # noqa: F401
 from tests.fixtures.current_runtime import current_runtime as cold, tmp_path  # noqa: F401
 from tests.test_task_read_cli import active  # noqa: F401
-from tests.test_plane_two_fleets import _Sampler
-from tests.test_plane_owner_browser import ORIGIN, _post, _raw_http
+from tests.connected_session import ACTIONS, owner_service, post_action as post, raw_action, renew
 
 
 @pytest.fixture
-def browser_actions(gateway):
+def message_http(gateway):
     adapter, reader, owner, ctx, options = gateway
     bind_source(adapter.root)
-    principal = [reader.principal]
-    async def verify(_scope):
-        return principal[0]
-    app = create_owner_browser_app(adapter.root, verify_principal=verify,
-        expected_origin=ORIGIN, sampler=_Sampler([]), package=adapter.package)
-    client = TestClient(app, base_url=ORIGIN)
-    client.cookies.set(COOKIE_NAME, reader.token, domain="plane.example.test", path="/")
-    return app, client, adapter, reader, owner, ctx, options, principal
-
-
-def post(client, action, payload, **kwargs):
-    return _post(client, "actions/" + action, body=json.dumps(payload).encode(), **kwargs)
+    app, client, person = owner_service(adapter.root, adapter.package, reader)
+    return app, client, adapter, reader, owner, ctx, options, person
 
 
 def context(client):
@@ -46,12 +33,16 @@ def metadata(ctx, target):
         "submitted_at": "2026-10-10T01:00:00.000Z"}
 
 
-def test_context_and_send_receipt_renewal(browser_actions, monkeypatch):
-    _, client, adapter, _, _, ctx, _, _ = browser_actions
+def test_context_and_send_receipt_renewal(message_http, monkeypatch):
+    _, client, adapter, reader, owner, ctx, _, _ = message_http
     calls = native_receiver(monkeypatch)
     first = context(client)
     assert first["room"] == first["scope"]["fleet"] == "example"
     assert first["simulation"] is False and first["actions"] == ["message"]
+    assert first["viewer_actor_uid"] == ctx.caller.uid
+    assert first["viewer_actor_uid"] not in first["scope"].values()
+    # The name under which the same person's messages are on record, so a screen can say "You".
+    assert first["viewer_alias"] == ctx.caller.alias
     assert {r["id"] for r in first["recipients"]} == {a.uid for a in ctx.bots.values()}
     # Exactly one recipient is marked: the team's configured manager, the lead its task contexts name.
     manager = ctx.context.fleet.manager
@@ -59,12 +50,12 @@ def test_context_and_send_receipt_renewal(browser_actions, monkeypatch):
         {"id": ctx.bots[manager].uid, "label": manager, "lead": True}]
     assert all(set(r) == {"id", "label"} for r in first["recipients"] if r["label"] != manager)
     assert str(adapter.root) not in json.dumps(first)
-    assert _post(client, "renew").status_code == 200
+    client.headers["Authorization"] = "Bearer " + renew(adapter.access.access, reader, owner).token
     assert context(client) == first
     request = metadata(first, ctx.bots["worker"].uid)
     sent = post(client, "send", {**request, "body": "Synthetic exact body"})
     assert sent.status_code == 200 and sent.json() == {"version": 1, **request, "status": "delivered"}
-    assert sent.headers["cache-control"] == "no-store, private"
+    assert sent.headers["cache-control"] == "private, no-store"
     assert "body" not in sent.json()
     assert post(client, "receipt", request).json() == sent.json()
     assert post(client, "send", {**request, "body": "Synthetic exact body"}).json() == sent.json()
@@ -72,8 +63,8 @@ def test_context_and_send_receipt_renewal(browser_actions, monkeypatch):
 
 
 @pytest.mark.parametrize("bad", ["scope", "recipient", "kind", "task", "uuid", "extra", "body", "time"])
-def test_invalid_binding_or_shape_never_dispatches(browser_actions, monkeypatch, bad):
-    _, client, _, _, _, ctx, _, _ = browser_actions
+def test_invalid_binding_or_shape_never_dispatches(message_http, monkeypatch, bad):
+    _, client, _, _, _, ctx, _, _ = message_http
     calls = native_receiver(monkeypatch)
     request = {**metadata(context(client), ctx.bots["worker"].uid), "body": "Must not send"}
     if bad == "scope": request["scope"]["viewer"] = "forged"
@@ -89,8 +80,8 @@ def test_invalid_binding_or_shape_never_dispatches(browser_actions, monkeypatch,
 
 
 @pytest.mark.parametrize("received,altered,expected", [(False, False, "recorded"), (True, True, "recorded")])
-def test_only_exact_receiver_integrity_is_delivered(browser_actions, monkeypatch, received, altered, expected):
-    _, client, _, _, _, ctx, _, _ = browser_actions
+def test_only_exact_receiver_integrity_is_delivered(message_http, monkeypatch, received, altered, expected):
+    _, client, _, _, _, ctx, _, _ = message_http
     calls = native_receiver(monkeypatch, received=received, altered=altered)
     request = metadata(context(client), ctx.bots["worker"].uid)
     assert post(client, "send", {**request, "body": "Exact bytes"}).json()["status"] == expected
@@ -98,50 +89,50 @@ def test_only_exact_receiver_integrity_is_delivered(browser_actions, monkeypatch
     assert len(calls) == 1
 
 
-def test_missing_request_is_unknown_not_rejected_or_sent(browser_actions, monkeypatch):
-    _, client, _, _, _, ctx, _, _ = browser_actions
+def test_missing_request_is_unknown_not_rejected_or_sent(message_http, monkeypatch):
+    _, client, _, _, _, ctx, _, _ = message_http
     calls = native_receiver(monkeypatch)
     request = metadata(context(client), ctx.bots["worker"].uid)
     assert post(client, "receipt", request).json() == {"version": 1, **request, "status": "unknown"}
     assert calls == []
 
 
-@pytest.mark.parametrize("failure", ["principal", "ungranted", "source", "origin", "intent", "cookie"])
-def test_every_action_authorizes_current_boundary(browser_actions, monkeypatch, failure):
-    _, client, adapter, _, owner, ctx, _, principal = browser_actions
+@pytest.mark.parametrize("failure", ["principal", "ungranted", "source", "origin", "intent", "session"])
+def test_every_action_authorizes_current_boundary(message_http, monkeypatch, failure):
+    _, client, adapter, _, owner, ctx, _, person = message_http
     calls = native_receiver(monkeypatch)
     request = {**metadata(context(client), ctx.bots["worker"].uid), "body": "Refused"}
     kwargs = {}
     if failure == "principal":
         from claudlobby.plane.owner_access import PrincipalRef
-        principal[0] = PrincipalRef("synthetic-verifier", "other-owner")
-    if failure == "ungranted": adapter.access.revoke_messages(expected_owner=owner, fleet_uid=ctx.fleet_uid)
+        person[0] = PrincipalRef("synthetic-verifier", "other-owner")
+    if failure == "ungranted": adapter.access.access.revoke_messages(expected_owner=owner, fleet_uid=ctx.fleet_uid)
     if failure == "source":
         import sqlite3
         from claudlobby.plane.db import db_file
         with sqlite3.connect(db_file(adapter.root)) as conn:
             conn.execute("UPDATE owner_source_binding SET host_uid=?", ("host_" + "f" * 32,))
     if failure == "origin": kwargs["headers"] = {"Origin": "https://evil.example.test"}
-    if failure == "intent": kwargs["drop"] = ["X-Claudlobby-Owner"]
-    if failure == "cookie": client.cookies.clear()
+    if failure == "intent": del client.headers["X-Claudlobby-Owner"]
+    if failure == "session": del client.headers["Authorization"]
     assert post(client, "send", request, **kwargs).status_code == 403
     assert calls == []
 
 
 @pytest.mark.parametrize("body", [b'{"room":"example","room":"example"}', b'{"room":"example","extra":1}', b'{"room":NaN}', b' ' * 32769])
-def test_strict_bounded_json(browser_actions, body):
-    _, client, *_ = browser_actions
-    assert _post(client, "actions/context", body=body).status_code == 403
+def test_strict_bounded_json(message_http, body):
+    _, client, *_ = message_http
+    assert post(client, "context", body).status_code == 403
 
 
-def test_source_or_grant_revoked_during_effect_hides_response(browser_actions, monkeypatch):
-    _, client, adapter, _, owner, ctx, _, _ = browser_actions
+def test_source_or_grant_revoked_during_effect_hides_response(message_http, monkeypatch):
+    _, client, adapter, _, owner, ctx, _, _ = message_http
     calls = native_receiver(monkeypatch)
     request = metadata(context(client), ctx.bots["worker"].uid)
     original = owner_actions.OwnerMessages.inspect
     def revoke(self, *args, **kwargs):
         observed = original(self, *args, **kwargs)
-        adapter.access.revoke_messages(expected_owner=owner, fleet_uid=ctx.fleet_uid)
+        adapter.access.access.revoke_messages(expected_owner=owner, fleet_uid=ctx.fleet_uid)
         return observed
     monkeypatch.setattr(owner_actions.OwnerMessages, "inspect", revoke)
     response = post(client, "send", {**request, "body": "Already admitted"})
@@ -149,9 +140,9 @@ def test_source_or_grant_revoked_during_effect_hides_response(browser_actions, m
     assert len(calls) == 1
 
 
-def test_cancelled_http_wait_preserves_owned_send(browser_actions, monkeypatch):
+def test_cancelled_http_wait_preserves_owned_send(message_http, monkeypatch):
     import threading
-    app, client, _, reader, _, ctx, _, _ = browser_actions
+    app, client, _, reader, _, ctx, _, _ = message_http
     request = {**metadata(context(client), ctx.bots["worker"].uid), "body": "Owned pending effect"}
     started, finish, complete = threading.Event(), threading.Event(), threading.Event()
     def operation(*args):
@@ -159,51 +150,49 @@ def test_cancelled_http_wait_preserves_owned_send(browser_actions, monkeypatch):
         assert finish.wait(5)
         complete.set()
         return {"status": "unknown"}
-    monkeypatch.setattr(app.actions, "operation", operation)
+    monkeypatch.setattr(app.connected_actions.actions, "operation", operation)
     async def exercise():
-        task = asyncio.create_task(_raw_http(app, "/api/owner/actions/send", headers=[
-            (b"cookie", f"{COOKIE_NAME}={reader.token}".encode())], chunks=[{
-                "type": "http.request", "body": json.dumps(request).encode(), "more_body": False}]))
+        task = asyncio.create_task(raw_action(app, "send", reader.token, json.dumps(request).encode()))
         while not started.is_set():
             await asyncio.sleep(.01)
         task.cancel()
         with pytest.raises(asyncio.CancelledError): await task
-        assert app._inflight
+        assert app.connected_actions._workers
         finish.set()
-        while app._inflight:
+        while app.connected_actions._workers:
             await asyncio.sleep(.01)
         assert complete.is_set()
     asyncio.run(asyncio.wait_for(exercise(), 5))
 
 
-def test_missing_current_configuration_returns_generic_unavailable(browser_actions):
-    _, client, adapter, *_ = browser_actions
+def test_missing_current_configuration_returns_generic_unavailable(message_http):
+    _, client, adapter, *_ = message_http
     (adapter.root / "state/config.json").unlink()
     response = post(client, "context", {"room": "example"})
     assert response.status_code == 503 and response.json() == {"state": "unavailable"}
 
 
-def test_response_body_admission_hides_success_after_revocation(browser_actions, monkeypatch):
-    app, client, adapter, _, owner, ctx, _, _ = browser_actions
+def test_response_body_admission_hides_success_after_revocation(message_http, monkeypatch):
+    app, client, adapter, _, owner, ctx, _, _ = message_http
     request = metadata(context(client), ctx.bots["worker"].uid)
-    original = app.actions.admit_response
+    original = app.connected_actions.actions.admit_response
     def revoke(action, reader, result):
-        adapter.access.revoke_messages(expected_owner=owner, fleet_uid=ctx.fleet_uid)
+        adapter.access.access.revoke_messages(expected_owner=owner, fleet_uid=ctx.fleet_uid)
         return original(action, reader, result)
-    monkeypatch.setattr(app.actions, "admit_response", revoke)
+    monkeypatch.setattr(app.connected_actions.actions, "admit_response", revoke)
     response = post(client, "receipt", request)
     assert response.status_code == 403 and response.json() == {"state": "denied"}
     assert request["request_id"] not in response.text
 
 
-def test_nested_duplicate_key_refused(browser_actions):
-    _, client, *_ = browser_actions
+def test_nested_duplicate_key_refused(message_http):
+    _, client, *_ = message_http
     body = b'{"scope":{"fleet":"example","fleet":"example"}}'
-    assert _post(client, "actions/send", body=body).status_code == 403
+    assert post(client, "send", body).status_code == 403
 
 
-def test_reused_uuid_different_body_never_claims_new_body_delivered(browser_actions, monkeypatch):
-    _, client, _, _, _, ctx, _, _ = browser_actions
+def test_reused_uuid_different_body_never_claims_new_body_delivered(message_http, monkeypatch):
+    _, client, _, _, _, ctx, _, _ = message_http
     calls = native_receiver(monkeypatch)
     request = metadata(context(client), ctx.bots["worker"].uid)
     assert post(client, "send", {**request, "body": "First body"}).json()["status"] == "delivered"
@@ -212,9 +201,9 @@ def test_reused_uuid_different_body_never_claims_new_body_delivered(browser_acti
     assert len(calls) == 1
 
 
-def test_action_worker_saturation_cancellation_and_capacity_recovery(browser_actions, monkeypatch):
+def test_action_worker_saturation_cancellation_and_capacity_recovery(message_http, monkeypatch):
     import threading
-    app, _, _, reader, *_ = browser_actions
+    app, _, _, reader, *_ = message_http
     release = threading.Event()
     entered = []
     lock = threading.Lock()
@@ -223,47 +212,43 @@ def test_action_worker_saturation_cancellation_and_capacity_recovery(browser_act
             entered.append(1)
         assert release.wait(5)
         return {"scope": {"fleet": "example"}, "room": "example"}
-    monkeypatch.setattr(app.actions, "context", held_context)
-    monkeypatch.setattr(app.actions, "admit_response", lambda *args: None)
+    monkeypatch.setattr(app.connected_actions.actions, "context", held_context)
+    monkeypatch.setattr(app.connected_actions.actions, "admit_response", lambda *args: None)
     async def request():
-        return await _raw_http(app, "/api/owner/actions/context", headers=[
-            (b"cookie", f"{COOKIE_NAME}={reader.token}".encode())], chunks=[{
-                "type": "http.request", "body": b'{"room":"example"}', "more_body": False}])
+        return await raw_action(app, "context", reader.token, b'{"room":"example"}')
     async def exercise():
         requests = [asyncio.create_task(request()) for _ in range(8)]
         try:
             while len(entered) != 8:
                 await asyncio.sleep(.01)
-            assert app._action_workers == len(app._inflight) == 8
+            assert len(app.connected_actions._workers) == 8
             overflow = await request()
             assert overflow[0]["status"] == 503
             assert b'"state":"unavailable"' in overflow[-1]["body"]
-            overflow_send = await _raw_http(app, "/api/owner/actions/send", headers=[
-                (b"cookie", f"{COOKIE_NAME}={reader.token}".encode())], chunks=[{
-                    "type": "http.request", "body": b"{}", "more_body": False}])
+            overflow_send = await raw_action(app, "send", reader.token, b"{}")
             assert overflow_send[0]["status"] == 503
             assert json.loads(overflow_send[-1]["body"]) == {"state": "unavailable", "effect": "not_started"}
             assert len(entered) == 8
             requests[0].cancel()
             with pytest.raises(asyncio.CancelledError): await requests[0]
-            assert app._action_workers == len(app._inflight) == 8
+            assert len(app.connected_actions._workers) == 8
             assert (await request())[0]["status"] == 503
         finally:
             release.set()
             await asyncio.gather(*requests, return_exceptions=True)
-            while app._inflight:
+            while app.connected_actions._workers:
                 await asyncio.sleep(.01)
-        assert app._action_workers == 0
+        assert len(app.connected_actions._workers) == 0
         assert (await request())[0]["status"] == 200
-        assert app._action_workers == len(app._inflight) == 0
+        assert len(app.connected_actions._workers) == 0
         assert len(entered) == 9
     asyncio.run(asyncio.wait_for(exercise(), 7))
 
 
 @pytest.mark.parametrize("error,status", [("conflict", 403), ("unavailable", 503)])
-def test_context_binding_errors_are_generic_and_recover_capacity(browser_actions, monkeypatch, error, status):
+def test_context_binding_errors_are_generic_and_recover_capacity(message_http, monkeypatch, error, status):
     from claudlobby.operation_context import OperationContextError, OperationContextUnavailableError
-    app, client, *_ = browser_actions
+    app, client, *_ = message_http
     exception = OperationContextUnavailableError if error == "unavailable" else OperationContextError
     def missing(*args, **kwargs):
         raise exception("private historical alias and database path")
@@ -272,23 +257,64 @@ def test_context_binding_errors_are_generic_and_recover_capacity(browser_actions
     assert response.status_code == status
     assert response.json() == {"state": "denied" if status == 403 else "unavailable"}
     assert "historical" not in response.text
-    assert app._action_workers == len(app._inflight) == 0
+    assert len(app.connected_actions._workers) == 0
 
 
-def test_historical_room_returns_generic_unavailable(browser_actions):
-    app, client, *_ = browser_actions
+@pytest.mark.parametrize("owed", [False, True])
+def test_a_grant_the_finish_writes_while_the_context_is_read_is_admitted(message_http, monkeypatch, owed):
+    """The finish commits the grant and its "allowed" outcome after the context's first read found no
+    grant: whatever ``messages_pending`` then reads, the context reads once more and is admitted."""
+    from claudlobby.plane.owner_access import OwnerAccess
+    app, client, adapter, _, owner, ctx, _, _ = message_http
+    first = context(client)
+    adapter.access.access.revoke_messages(expected_owner=owner, fleet_uid=ctx.fleet_uid)
+    def finish_lands(self, fleet):
+        adapter.access.access.allow_messages(expected_owner=owner, fleet_uid=ctx.fleet_uid,
+                                      actor_uid=ctx.caller.uid, actor_alias=ctx.caller.alias)
+        return owed  # An "allowed" outcome reads as nothing owed; a live finish as owed.
+    monkeypatch.setattr(OwnerAccess, "messages_pending", finish_lands)
+    response = post(client, "context", {"room": "example"})
+    assert response.status_code == 200, response.text
+    assert {k: v for k, v in response.json().items() if k != "scope"} == {
+        k: v for k, v in first.items() if k != "scope"}
+    assert len(app.connected_actions._workers) == 0
+
+
+def test_a_rerun_that_still_finds_no_grant_refuses_unless_owed(message_http, monkeypatch):
+    """A second read that fails for another reason is that refusal, never "pending"."""
+    from claudlobby.plane.owner_access import AccessDenied, OwnerAccess
+    from claudlobby.plane.owner_action_authorization import ConnectedActionAuthorization
+    app, client, adapter, _, owner, ctx, _, _ = message_http
+    context(client)
+    adapter.access.access.revoke_messages(expected_owner=owner, fleet_uid=ctx.fleet_uid)
+    original = ConnectedActionAuthorization.authorize_read
+    asked, refused = [], []
+    def session_ends(self, *args, **kwargs):
+        if asked:  # The session ended between the two reads: the second admission refuses.
+            refused.append(1)
+            raise AccessDenied("sign_in_required")
+        return original(self, *args, **kwargs)
+    monkeypatch.setattr(ConnectedActionAuthorization, "authorize_read", session_ends)
+    monkeypatch.setattr(OwnerAccess, "messages_pending", lambda self, fleet: asked.append(fleet) or True)
+    response = post(client, "context", {"room": "example"})
+    assert response.status_code == 403 and response.json()["state"] != "pending"
+    assert asked == ["example"] and refused == [1]
+
+
+def test_historical_room_returns_generic_unavailable(message_http):
+    app, client, *_ = message_http
     response = post(client, "context", {"room": "historical-room"})
     assert response.status_code == 503 and response.json() == {"state": "unavailable"}
-    assert app._action_workers == 0
+    assert len(app.connected_actions._workers) == 0
 
 
 @pytest.mark.parametrize("refusal", ["grant", "body", "scope"])
-def test_pre_adapter_refusal_only_marks_this_submission(browser_actions, monkeypatch, refusal):
-    _, client, adapter, _, owner, ctx, _, _ = browser_actions
+def test_pre_adapter_refusal_only_marks_this_submission(message_http, monkeypatch, refusal):
+    _, client, adapter, _, owner, ctx, _, _ = message_http
     calls = native_receiver(monkeypatch)
     request = {**metadata(context(client), ctx.bots["worker"].uid), "body": "Kept draft"}
     if refusal == "grant":
-        adapter.access.revoke_messages(expected_owner=owner, fleet_uid=ctx.fleet_uid)
+        adapter.access.access.revoke_messages(expected_owner=owner, fleet_uid=ctx.fleet_uid)
     elif refusal == "body": request["body"] = " "
     else: request["scope"] = {**request["scope"], "viewer": "stale-viewer"}
     response = post(client, "send", request)
@@ -301,45 +327,45 @@ def test_pre_adapter_refusal_only_marks_this_submission(browser_actions, monkeyp
 
 
 @pytest.mark.parametrize("where", ["context", "response"])
-def test_unexpected_action_context_error_is_generic_unavailable(browser_actions, monkeypatch, where):
-    app, client, *_ = browser_actions
+def test_unexpected_action_context_error_is_generic_unavailable(message_http, monkeypatch, where):
+    app, client, *_ = message_http
     def malformed(*args):
         raise KeyError("private malformed activation record")
-    monkeypatch.setattr(app.actions, "_context" if where == "context" else "admit_response", malformed)
+    monkeypatch.setattr(app.connected_actions.actions, "_context" if where == "context" else "admit_response", malformed)
     response = post(client, "context", {"room": "example"})
     assert response.status_code == 503
     assert response.json() == {"state": "unavailable"}
-    assert app._action_workers == len(app._inflight) == 0
+    assert len(app.connected_actions._workers) == 0
 
 
 @pytest.mark.parametrize("where", ["adapter", "held_response"])
-def test_post_adapter_failure_never_marks_not_started(browser_actions, monkeypatch, where):
-    app, client, adapter, _, owner, ctx, _, _ = browser_actions
+def test_post_adapter_failure_never_marks_not_started(message_http, monkeypatch, where):
+    app, client, adapter, _, owner, ctx, _, _ = message_http
     calls = native_receiver(monkeypatch)
     request = {**metadata(context(client), ctx.bots["worker"].uid), "body": "Admitted effect"}
     if where == "adapter":
         original = owner_actions.OwnerMessages.send
         def revoke(self, *args, **kwargs):
             result = original(self, *args, **kwargs)
-            adapter.access.revoke_messages(expected_owner=owner, fleet_uid=ctx.fleet_uid)
+            adapter.access.access.revoke_messages(expected_owner=owner, fleet_uid=ctx.fleet_uid)
             from claudlobby.plane.owner_access import AccessDenied
             raise AccessDenied("private post effect refusal")
         monkeypatch.setattr(owner_actions.OwnerMessages, "send", revoke)
     else:
         def broken(*args): raise KeyError("private response error")
-        monkeypatch.setattr(app.actions, "admit_response", broken)
+        monkeypatch.setattr(app.connected_actions.actions, "admit_response", broken)
     response = post(client, "send", request)
     assert response.status_code == (403 if where == "adapter" else 503)
     assert "effect" not in response.json() and "private" not in response.text
     assert len(calls) == 1
 
 
-def test_reused_delivered_uuid_refusal_does_not_claim_original_rejected(browser_actions, monkeypatch):
-    _, client, adapter, _, owner, ctx, _, _ = browser_actions
+def test_reused_delivered_uuid_refusal_does_not_claim_original_rejected(message_http, monkeypatch):
+    _, client, adapter, _, owner, ctx, _, _ = message_http
     calls = native_receiver(monkeypatch)
     request = {**metadata(context(client), ctx.bots["worker"].uid), "body": "Original bytes"}
     assert post(client, "send", request).json()["status"] == "delivered"
-    adapter.access.revoke_messages(expected_owner=owner, fleet_uid=ctx.fleet_uid)
+    adapter.access.access.revoke_messages(expected_owner=owner, fleet_uid=ctx.fleet_uid)
     refused = post(client, "send", request)
     assert refused.json() == {"state": "denied", "effect": "not_started"}
     assert "status" not in refused.json()  # not an original-UUID rejected receipt
@@ -349,19 +375,19 @@ def test_reused_delivered_uuid_refusal_does_not_claim_original_rejected(browser_
 
 
 def reallow_same_actor(adapter, owner, ctx):
-    adapter.access.revoke_messages(expected_owner=owner, fleet_uid=ctx.fleet_uid)
-    return adapter.access.allow_messages(expected_owner=owner, fleet_uid=ctx.fleet_uid,
+    adapter.access.access.revoke_messages(expected_owner=owner, fleet_uid=ctx.fleet_uid)
+    return adapter.access.access.allow_messages(expected_owner=owner, fleet_uid=ctx.fleet_uid,
         actor_uid=ctx.caller.uid, actor_alias=ctx.caller.alias)
 
 
-def test_same_actor_reallow_changes_scope_and_refuses_old_send_and_receipt(browser_actions, monkeypatch):
-    _, client, adapter, _, owner, ctx, options, _ = browser_actions
+def test_same_actor_reallow_changes_scope_and_refuses_old_send_and_receipt(message_http, monkeypatch):
+    _, client, adapter, _, owner, ctx, options, _ = message_http
     calls = native_receiver(monkeypatch)
     first = context(client)
     request = metadata(first, ctx.bots["worker"].uid)
     assert post(client, "send", {**request, "body": "First generation bytes"}).json()["status"] == "delivered"
     # Repeating approval is idempotent; explicit revoke/reallow is a new grant.
-    same = adapter.access.allow_messages(expected_owner=owner, fleet_uid=ctx.fleet_uid,
+    same = adapter.access.access.allow_messages(expected_owner=owner, fleet_uid=ctx.fleet_uid,
         actor_uid=ctx.caller.uid, actor_alias=ctx.caller.alias)
     assert same == options["expected_grant"] and context(client) == first
     replacement = reallow_same_actor(adapter, owner, ctx)
@@ -384,18 +410,18 @@ def test_same_actor_reallow_changes_scope_and_refuses_old_send_and_receipt(brows
 
 
 @pytest.mark.parametrize("action", ["context", "send", "receipt"])
-def test_same_actor_reallow_denies_held_response(browser_actions, monkeypatch, action):
-    app, client, adapter, _, owner, ctx, _, _ = browser_actions
+def test_same_actor_reallow_denies_held_response(message_http, monkeypatch, action):
+    app, client, adapter, _, owner, ctx, _, _ = message_http
     calls = native_receiver(monkeypatch)
     request = metadata(context(client), ctx.bots["worker"].uid)
     payload = {"room": "example"} if action == "context" else request
     if action == "send": payload = {**request, "body": "Effect before response fence"}
-    original = app.actions.admit_response
+    original = app.connected_actions.actions.admit_response
     def rotate_then_admit(which, reader, result):
         reallow_same_actor(adapter, owner, ctx)
         return original(which, reader, result)
     with monkeypatch.context() as held:
-        held.setattr(app.actions, "admit_response", rotate_then_admit)
+        held.setattr(app.connected_actions.actions, "admit_response", rotate_then_admit)
         response = post(client, action, payload)
     assert response.status_code == 403 and response.json() == {"state": "denied"}
     assert request["request_id"] not in response.text
@@ -403,8 +429,8 @@ def test_same_actor_reallow_denies_held_response(browser_actions, monkeypatch, a
     assert context(client)["scope"]["viewer"] != request["scope"]["viewer"]
 
 
-def test_same_actor_reallow_during_inspection_hides_effect_result(browser_actions, monkeypatch):
-    _, client, adapter, _, owner, ctx, _, _ = browser_actions
+def test_same_actor_reallow_during_inspection_hides_effect_result(message_http, monkeypatch):
+    _, client, adapter, _, owner, ctx, _, _ = message_http
     calls = native_receiver(monkeypatch)
     request = metadata(context(client), ctx.bots["worker"].uid)
     original = owner_actions.OwnerMessages.inspect
@@ -422,9 +448,9 @@ def test_same_actor_reallow_during_inspection_hides_effect_result(browser_action
 
 @pytest.mark.parametrize("received", [True, False])
 @pytest.mark.parametrize("failure", ["invalid_body", "presemantic_policy"])
-def test_recovery_never_classifies_old_uuid_proof_for_different_body(browser_actions, monkeypatch, received, failure):
+def test_recovery_never_classifies_old_uuid_proof_for_different_body(message_http, monkeypatch, received, failure):
     from claudlobby import message_operations
-    _, client, _, _, _, ctx, _, _ = browser_actions
+    _, client, _, _, _, ctx, _, _ = message_http
     calls = native_receiver(monkeypatch, received=received)
     request = metadata(context(client), ctx.bots["worker"].uid)
     original = post(client, "send", {**request, "body": "Original authored bytes"})
@@ -444,18 +470,8 @@ def test_recovery_never_classifies_old_uuid_proof_for_different_body(browser_act
 
 
 @pytest.mark.parametrize("method", ["GET", "HEAD", "PUT"])
-def test_send_method_refusal_preserves_allow_without_effect_claim(browser_actions, method):
-    _, client, *_ = browser_actions
-    response = client.request(method, "/api/owner/actions/send")
-    assert response.status_code == 405 and response.headers["Allow"] == "POST"
+def test_send_method_refusal_preserves_allow_without_effect_claim(message_http, method):
+    _, client, *_ = message_http
+    response = client.request(method, ACTIONS + "send")
+    assert response.status_code == 405 and response.headers["Allow"] == "POST, OPTIONS"
     if method != "HEAD": assert "effect" not in response.json()
-
-
-def test_direct_session_action_send_records_no_provenance(browser_actions, monkeypatch):
-    _, client, adapter, _, _, ctx, _, _ = browser_actions
-    native_receiver(monkeypatch)
-    request = metadata(context(client), ctx.bots["worker"].uid)
-    sent = post(client, "send", {**request, "body": "Synthetic direct body"})
-    assert sent.status_code == 200 and sent.json()["status"] == "delivered"
-    stored = adapter.root / "state/requests" / ctx.fleet_uid / (request["request_id"] + ".json")
-    assert "provenance" not in json.loads(stored.read_bytes())

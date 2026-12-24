@@ -8,7 +8,9 @@ Skills come from two sources:
 
 1. **Global skills** (`~/.claude/skills/`) — shared by all bots. General-purpose development, review, and workflow tools. Managed by your own global-skills repository (a single repo of common slash-skills synced to `~/.claude/skills/` on every machine).
 
-2. **Project skills** (`~/claudlobby/my-bot/.claude/skills/`) — specific to one bot. Only visible when Claude runs in that bot's directory.
+2. **Project skills** (`<bot dir>/.claude/skills/`, under `runtime/bots/<name>/`) — specific to one bot, copied from the library (the fleet's overlay first): its `skills:` list plus the default and required skills. Only visible when Claude runs in that bot's directory.
+
+The clauDNA plugin, selected for a fleet by default, also supplies engineering workflows, under `/claudna:` names ([plugin configuration](fleet-yaml-schema.md#fleetplugins)).
 
 This separation means engineer bots inherit `/review-work pr` and `/worktree` from the global layer without needing their own copies, while a business bot's shop-specific skills (e.g. an order-lookup tool living in that fleet's local library overlay) stay invisible to everyone else.
 
@@ -63,8 +65,9 @@ The brain of the fleet. Converses freely, delegates to workers, monitors health.
 | Google Calendar | Scheduling, meeting prep |
 | Slack | Monitor channels, post updates |
 | Home Assistant | Smart home (optional) |
-| Spotify | Music control (optional) |
 | Docker | Container management (optional) |
+
+Gmail and Google Calendar have no `library/mcp/` fragment: equip `integrations: [gmail, google-calendar]` (the Claude account's connectors) or `mcp: [gws]`.
 
 ### Project Skills
 
@@ -76,7 +79,7 @@ The brain of the fleet. Converses freely, delegates to workers, monitors health.
 | `/fleet-pulse` | Actionable fleet health — restart dead workers, flag stuck panes, protect WIP |
 | `/prs` | PR activity across repos: authored, review requests, CI status |
 | `/status` | Readout for the human: what moved, and what is waiting on their decision. Consumes `claudlobby brief`; adds the PR surface brief lacks |
-| `/selfcheck` | Self-diagnostic — session health, MCP connectivity, tmux fleet state, fleet-state ledger |
+| `/selfcheck` | Self-diagnostic — session health, MCP connectivity, own-fleet state (`fleet status`), Telegram link |
 | `/sweep` | Periodic code-quality sweep across fleet repos (cron or on demand) |
 | `/restart` | Graceful self-restart |
 | `/briefing` | Scheduled daily digests (morning/midday/evening) |
@@ -173,7 +176,6 @@ Dedicated PR reviewer. Fast, thorough, runs on Sonnet to save cost.
 | Skill | Purpose |
 |-------|---------|
 | `/restart` | Graceful self-restart |
-| `/review-status` | Self-diagnostic |
 
 **Inherits from global:** `/review-work pr` (the core skill)
 
@@ -270,7 +272,7 @@ bots:
     briefing:
       slots:
         morning:   "*-*-* 09:00:00"
-        afternoon: "*-*-* 14:00:00"
+        afternoon: "*-*-* 14:00:00"   # custom slot: without its own `sections` it gets the morning shape
 ```
 
 ### Persona

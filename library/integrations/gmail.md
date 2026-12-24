@@ -13,10 +13,11 @@ Claude's **native Gmail connector** — tools under the `mcp__claude_ai_Gmail__*
 
 ## Availability vs grant
 
-Two independent conditions must both hold for a Gmail tool to return data headless:
+Three conditions must hold for a Gmail tool to return data headless:
 
 1. **Grant** — equipping `integrations: [gmail]` composes the `mcp__claude_ai_Gmail__*` allowlist entry into `settings.local.json`. This is what equipping this integration does.
 2. **Availability** — the connector must actually be enabled and reachable for the running session. A grant on an unreachable connector yields a permanently empty result, not an error. Verify reachability in a real headless session before building a briefing section on it.
+3. **Not turned off** — `account_connectors: false`, on the bot or under `fleet.defaults`, turns off every connection of the Claude account. `config validate` refuses this integration on such a bot.
 
 ## Common ops
 

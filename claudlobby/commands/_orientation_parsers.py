@@ -1,8 +1,13 @@
 """Dependency-light registration for read-only context and equipment views."""
 
+from argparse import SUPPRESS
 from importlib import import_module
 
+from . import lazy
 from ..command_result import execute
+
+
+_STOP_NOW = "Stop at once, even in the middle of a step"
 
 
 def _dispatch(args):
@@ -89,13 +94,28 @@ def _fleet_move_dispatch(args):
                    json_output=args.json)
 
 
-def register_orientation_subparsers(sub):
-    for domain, verbs in (("context", ("show",)),
-                          ("bot", ("list", "show", "capabilities", "start", "stop", "restart", "handoff", "interrupt", "compact")),
-                          ("fleet", ("show",)),
-                          ("project", ("list", "show"))):
-        group = sub.add_parser(domain, help=f"Read {domain} declarations and available evidence")
+def register_orientation_subparsers(sub, *, list_only=None):
+    for domain, description, verbs in (
+        ("context", "Read context declarations and available evidence", ("show",)),
+        ("bot", "List live sessions and manage individual bots",
+         ("show", "capabilities", "start", "stop", "restart", "handoff", "interrupt", "compact")),
+        ("fleet", "List deployed fleets and inspect their work", ("show",)),
+        ("project", "Read project declarations and available evidence", ("list", "show")),
+    ):
+        if list_only and domain != list_only:
+            continue
+        group = sub.add_parser(domain, help=description)
         children = group.add_subparsers(dest=f"{domain}_command", required=True)
+        if domain in {"fleet", "bot"}:
+            help_text = ("List fleets published on this host" if domain == "fleet" else
+                         "List published bots and current sessions. For authored bots use config bots.")
+            listing = children.add_parser("list", help=help_text, description=help_text)
+            listing.add_argument("--json", action="store_true")
+            if domain == "bot":
+                listing.add_argument("--running", action="store_true", help="Show ready sessions only")
+            listing.set_defaults(func=lazy(".directory_read"), public_command=f"{domain}.list", running=False)
+            if list_only:
+                return
         if domain == "fleet":
             notify = children.add_parser("notify", help="Notify this fleet through configured alert channels")
             notify.add_argument("--level", required=True, choices=("alert", "notice"))
@@ -124,12 +144,18 @@ def register_orientation_subparsers(sub):
                 "compactions", help="Record each bot's Claude Code compactions on the Plane")
             compaction_verbs = compactions.add_subparsers(dest="compactions_command", required=True)
             record = compaction_verbs.add_parser(
-                "record", help="Record each compact_boundary row appended since the last pass, once")
+                "record", help="Record each compact_boundary row appended since the last pass, once,"
+                " and the first call after each boundary, once")
             record.add_argument("--json", action="store_true", help="One schema-1 result object")
+            record.add_argument(
+                "--dry-run", action="store_true",
+                help="Print what a pass would record now, the boundaries it would leave waiting"
+                     " and the cursor; record nothing and leave the cursor as it is")
             record.set_defaults(func=_compactions_dispatch,
                                 public_command="fleet.compactions.record")
-            from ._setup_parsers import register_fleet_setup
+            from ._setup_parsers import register_fleet_add, register_fleet_setup
             register_fleet_setup(children)
+            register_fleet_add(children)
             move = children.add_parser("move", help="Move an unselected cold fleet into a system container")
             move.add_argument("--system", required=True, metavar="SYSTEM",
                               help="Destination local/SYSTEM/FLEET container")
@@ -141,6 +167,12 @@ def register_orientation_subparsers(sub):
                 if action in {"start", "stop", "restart"}:
                     route.add_argument("--workers", action="store_true",
                                        help="Operate workers serially, leaving the manager running")
+                if action == "stop":
+                    how = route.add_mutually_exclusive_group()
+                    how.add_argument("--now", action="store_true",
+                                     help=_STOP_NOW + "; without it each bot finishes its step first, the lead last")
+                    how.add_argument("--cancel", action="store_true",
+                                     help="Take back every stop in the team that is still waiting; starts nothing")
                 route.set_defaults(func=_fleet_runtime_dispatch, public_command=f"fleet.{action}")
             from ._message_write_parsers import register_report_write_subparsers
             register_report_write_subparsers(children)
@@ -151,10 +183,23 @@ def register_orientation_subparsers(sub):
                                help="Maximum items per work/report section (1–1000)")
             inbox.add_argument("--cursor", metavar="TOKEN", help="Continue the same viewer's work/report pages")
             inbox.set_defaults(func=_inbox_dispatch, public_command="fleet.inbox")
+        if domain == "project":
+            from ._project_parsers import register_project_exchange, register_project_look, register_project_merge
+            register_project_exchange(children)
+            register_project_look(children)
+            register_project_merge(children)
         if domain in ("bot", "fleet"):
             usage = children.add_parser("usage", help="Read bounded Claude transcript token counts")
             if domain == "bot":
                 usage.add_argument("bot_id", metavar="BOT", help="Exact selected-fleet bot ID")
+                usage.add_argument("--calls", type=int, nargs="?", const=20, metavar="N",
+                                   help="Also list the newest N main-chain calls (20 when N is "
+                                        "left out, at most 100) of the bot's newest own session "
+                                        "in the window: each call's context, its growth over the "
+                                        "previous call, and the 5 largest groups of rows stored "
+                                        "before it by kind, target and characters. It reads at "
+                                        "most 16 MiB back from the session's end, and the result "
+                                        "says when a limit cut it")
             usage.add_argument("--since", default="24h", metavar="DURATION",
                                help="Positive window up to 7d; default 24h")
             usage.add_argument("--json", action="store_true", help="One schema-1 result object")
@@ -162,6 +207,8 @@ def register_orientation_subparsers(sub):
         if domain == "bot":
             from ._bot_create_parsers import register_bot_create
             register_bot_create(children, _bot_create_dispatch)
+            from ._setup_parsers import register_bot_add
+            register_bot_add(children)
             remove = children.add_parser("remove", help="Unavailable until common Git roster removal is supported")
             remove.add_argument("bot_id", metavar="BOT", help="Exact retired bot ID")
             remove.add_argument("--purge", action="store_true", help="Reserved; no retained directory is currently deleted")
@@ -213,17 +260,35 @@ def register_orientation_subparsers(sub):
             route.add_argument("--json", action="store_true", help="One schema-1 result object")
             route.set_defaults(func=_bot_runtime_dispatch if domain == "bot" and verb in {"start", "stop", "restart", "handoff", "interrupt", "compact"}
                                else _dispatch, public_command=f"{domain}.{verb}")
-            if domain == "bot" and verb != "list":
+            if domain == "bot":
                 route.add_argument("bot_id", metavar="BOT", help="Exact local bot ID")
-                if verb == "restart":
+                if verb == "show":
+                    route.add_argument("--parts", action="store_true",
+                                       help="List every part of the composed CLAUDE.md by size")
+                elif verb == "restart":
                     route.add_argument("--ceiling", type=int, metavar="SECONDS",
                                        help="Override the per-bot bridge readiness ceiling")
                     route.add_argument("--fresh", action="store_true",
                                        help="Start a new session that resumes from the saved "
                                             "handoff, instead of continuing the current one")
+                elif verb == "start":
+                    # #2713: the way out when a start refuses to continue the retained session.
+                    route.add_argument("--fresh", action="store_true",
+                                       help="Start a new session that resumes from the saved "
+                                            "handoff, instead of continuing the retained one. A "
+                                            "session that is not ready is stopped and replaced "
+                                            "without saving a new handoff; a ready session is "
+                                            "refused: bot restart --fresh saves one first")
                 elif verb == "stop":
                     route.add_argument("--reason", metavar="TEXT",
                                        help="Why it is stopped, recorded with the stop (#2243)")
+                    how = route.add_mutually_exclusive_group()
+                    how.add_argument("--now", action="store_true",
+                                     help=_STOP_NOW + "; without it the bot finishes its step first")
+                    how.add_argument("--cancel", action="store_true",
+                                     help="Take back a stop that is still waiting for the step to end")
+                    # The every-minute job's (keepalive-all.sh): carry out the stop on record.
+                    how.add_argument("--carry-out", action="store_true", help=SUPPRESS)
                 elif verb == "handoff":
                     route.add_argument("--check", action="store_true",
                                        help="Send nothing; read whether the last requested handoff "
@@ -232,8 +297,14 @@ def register_orientation_subparsers(sub):
                     route.add_argument("--request-id", metavar="UUID",
                                        help="On your own ID: this request's UUID. A bot's compact "
                                             "on itself records a request and types nothing (#1053)")
-                    route.add_argument("--cancel", action="store_true",
-                                       help="On your own ID: withdraw your pending compaction request")
+                    how = route.add_mutually_exclusive_group()
+                    how.add_argument("--carry-on", action="store_true",
+                                     help="On your own ID: once the compaction is done, one line tells you to "
+                                          "carry on with your open work. Without it you stay idle until "
+                                          "somebody writes to you. A pending request, such as your "
+                                          "close's, gets the line too (#3779)")
+                    how.add_argument("--cancel", action="store_true",
+                                     help="On your own ID: withdraw your pending compaction request")
             elif domain == "project" and verb == "show":
                 route.add_argument("project_id", metavar="PROJECT", help="Exact project key")
             elif domain == "context":

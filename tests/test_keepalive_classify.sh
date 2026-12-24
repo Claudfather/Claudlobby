@@ -67,7 +67,7 @@ assert_not_state() {
 
 # assert_state_c <fixture> <state>: the same verdict under LC_ALL=C. keepalive
 # can run with no UTF-8 locale (a unit whose environment sets none), and there
-# grep reads the glyph bracket byte by byte (#2070).
+# grep reads a pattern byte by byte (#2070, #2072).
 assert_state_c() {
     local fixture="$1" expected="$2" content actual
     total=$((total + 1))
@@ -150,18 +150,34 @@ assert_state "input-held-after-enter.txt" "HELD"
 # floor, calls all three held; the first did, on a mid-turn bot.
 assert_not_state "input-queued-hint.txt" "HELD"
 assert_not_state "idle-placeholder.txt" "HELD"
+# The box after an API error holds Claude Code's faint "Resend your message to
+# try again" where the suggestion sits (#2986); idle-resend-placeholder is
+# idle-placeholder rebuilt with that text, not a capture. It read HELD, and
+# fleet-pulse paged input_held on an empty box.
+assert_not_state "idle-resend-placeholder.txt" "HELD"
 assert_not_state "menu-option.txt" "HELD"
 assert_state "input-clean-submit.txt" "IDLE"
 
-# The same, with no UTF-8 locale. Under LC_ALL=C the idle bracket matches the
-# box's border bytes, so a held box read IDLE there: a held box still reads
-# HELD, and none of the controls does.
+# The same, with no UTF-8 locale: a held box still reads HELD, and none of the
+# controls does.
 assert_state_c "input-stuck-literal.txt" "HELD"
 assert_state_c "input-held-cr.txt" "HELD"
 assert_state_c "input-held-after-enter.txt" "HELD"
 assert_not_state "input-queued-hint.txt" "HELD" C
 assert_not_state "idle-placeholder.txt" "HELD" C
+assert_not_state "idle-resend-placeholder.txt" "HELD" C
 assert_not_state "menu-option.txt" "HELD" C
+
+# No frame changes its verdict with the locale (#2072). The prompt glyph stood in
+# a bracket, and byte by byte that matched the end of every box border: a queued
+# message, a question or the usage-limit menu read IDLE under LC_ALL=C, and IDLE
+# is the arm that types into the pane.
+echo ""
+echo "--- the same verdict with and without a UTF-8 locale ---"
+_pane_utf8_locale || { echo "this host has no UTF-8 locale to compare with"; exit 1; }
+for frame in "$FIXTURE_DIR"/*.txt; do
+    assert_state_c "${frame##*/}" "$(LC_ALL="$_PANE_UTF8_LOCALE" classify_pane "$(tail -10 "$frame")")"
+done
 
 # Extensibility test: custom patterns via env vars
 echo ""

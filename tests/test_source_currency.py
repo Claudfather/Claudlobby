@@ -15,9 +15,11 @@ blocker" reads exactly like a guard that is working.
 from __future__ import annotations
 
 import atexit
+import os
 import shutil
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 
 import pytest
@@ -35,9 +37,11 @@ LIB_COMMON = Path(__file__).resolve().parent.parent / "claudlobby/_runtime_scrip
 #     GIT_DIR or GIT_WORK_TREE reproduces that exact 6-of-7 signature on demand,
 #     and the one survivor is test_non_git_dir_blocks — which passes for the
 #     WRONG REASON, because every repo now looks like "not a git checkout".
-#     Env leaks across files are real here: `_load_env` (commands/_helpers.py)
-#     injects a fleet .env into os.environ permanently, and test_main.py leaves
-#     MY_TEST_VAR/MY_OTHER_VAR behind — measured reaching this module mid-suite.
+#     Other test files can change the environment this module starts with:
+#     `_load_env` (commands/_helpers.py) writes a fleet .env into os.environ for
+#     the rest of the run. The measurement behind the closed env: test_main.py's
+#     MY_TEST_VAR and MY_OTHER_VAR reached this module mid-suite. Since #3078 that
+#     test removes both at teardown.
 #   * HOME pointed at /tmp, which is shared with every process on the host. Any
 #     /tmp/.gitconfig any of them writes becomes this module's GLOBAL git config.
 #
@@ -216,6 +220,23 @@ class TestRepoPullBlocker:
         repo = self._with_upstream(tmp_path)
         (repo / "f.txt").write_text("edited but not committed")
         assert "dirty" in _sh(f'repo_pull_blocker "{repo}"')
+
+    def test_the_dirty_check_READS_without_writing_in_the_repo(self, tmp_path):
+        """#3276: a plain `git status` creates `.git/index.lock` on every run,
+        even when the index is current, and this check runs in every repo the
+        weekly sibling update and the scheduled pull look at. It reads with
+        `--no-optional-locks` now. The `.git` mtime is set back an hour so a
+        coarse clock cannot hide a write."""
+        repo = self._with_upstream(tmp_path)
+        (repo / "f.txt").write_text("edited but not committed")
+        git_dir = repo / ".git"
+        an_hour_ago = time.time() - 3600
+        os.utime(git_dir, (an_hour_ago, an_hour_ago))
+        before = git_dir.stat().st_mtime_ns
+        assert _sh(f'repo_pull_blocker "{repo}"') == "dirty working tree"
+        assert not (git_dir / "index.lock").exists()
+        assert git_dir.stat().st_mtime_ns == before, (
+            "the check wrote in the repo's .git folder: an index.lock came and went")
 
     def test_untracked_file_blocks(self, tmp_path):
         """`git status --porcelain` counts untracked, and it should: an

@@ -25,6 +25,7 @@ from tests.plane_setup import initialize_plane
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import threading
@@ -39,6 +40,7 @@ from claudlobby.brief import _alerts_section
 from claudlobby.plane.emit_api import emit_batch
 from claudlobby.plane.daemon import PlaneDaemon
 from claudlobby.plane.registries import SYSTEM_EVENT_SEVERITY
+from tests.conftest import replay_staged, socket_misses
 from tests.plane_fixtures import F, REPO, _cli, _env, _scene, _stdlib_readers, ro as _ro
 from tests.test_plane_lookup import _run as _lookup
 
@@ -80,6 +82,7 @@ def _door_env(root, *, scratch_plane_env, **extra):
 def _serving(root, scratch_plane_env):
     initialize_plane(root)
     sock = scratch_plane_env.socket_dir() / "s"
+    before = len(socket_misses(root))
     daemon = PlaneDaemon(root, socket_override=sock, drain_interval=0.2)
     thread = threading.Thread(target=lambda: daemon.serve(install_signals=False), daemon=True)
     thread.start()
@@ -92,6 +95,8 @@ def _serving(root, scratch_plane_env):
     finally:
         daemon.stop()
         thread.join(timeout=10)
+    assert not thread.is_alive()
+    replay_staged(root, served_after=before)
 
 
 def _door(root, args, *, scratch_plane_env, serve=True, **extra):
@@ -210,6 +215,48 @@ def test_a_timer_run_door_names_its_fleet_from_the_units_carrier(tmp_path, *, sc
         assert conn.execute("SELECT subject_alias FROM events WHERE event = 'pane_stuck'").fetchone()[0] == f"bot:{F}/w1"
 
 
+def test_events_staged_behind_a_slow_daemon_are_readable_once_it_stops(tmp_path, monkeypatch, *, scratch_plane_env):
+    """The daemon is busy until both doors have given up, as a slow runner's
+    commit can keep it: the first door misses its deadline and stages, the second
+    stages in the cooldown. The fixture's readers see each event once."""
+    root, paths, _, _ = _scene(tmp_path)
+    bot_dir = _bot_dir(paths, "w1")
+    busy, left = threading.Event(), threading.Event()
+    handle = PlaneDaemon._handle
+
+    def held(self, conn):
+        busy.set()
+        assert left.wait(60)
+        self.stop()  # No tick of its own replays them first.
+        return handle(self, conn)
+
+    monkeypatch.setattr(PlaneDaemon, "_handle", held)
+    with _serving(root, scratch_plane_env) as sock, socket.socket(socket.AF_UNIX) as caller:
+        try:
+            caller.connect(str(sock))
+            assert busy.wait(60)  # Past its first replay, so it takes neither batch.
+            for event in ("pane_stuck", "disk_high"):
+                _door(root, f"{event} pulse '{{}}' \"{bot_dir}\" w1", serve=False,
+                      scratch_plane_env=scratch_plane_env, PLANE_SOCKET=str(sock))
+            staged = list((root / "state/plane/staged").glob("*.batch"))
+            assert len(staged) == 2, staged
+            assert socket_misses(root) == ["timeout"]
+        finally:
+            left.set()
+    assert not list((root / "state/plane/staged").glob("*.batch"))
+    with _ro(root) as conn:
+        assert dict(conn.execute("SELECT event, COUNT(*) FROM events WHERE event IN ('pane_stuck', 'disk_high')"
+                                 " GROUP BY event").fetchall()) == {"pane_stuck": 1, "disk_high": 1}
+
+
+def test_the_fixture_refuses_a_door_that_never_reached_its_daemon(tmp_path, *, scratch_plane_env):
+    root, paths, _, _ = _scene(tmp_path)
+    with pytest.raises(AssertionError, match="unreachable"):
+        with _serving(root, scratch_plane_env) as sock:
+            _door(root, f"pane_stuck pulse '{{}}' \"{_bot_dir(paths, 'w1')}\" w1", serve=False,
+                  scratch_plane_env=scratch_plane_env, PLANE_SOCKET=f"{sock}-wrong")
+
+
 def test_a_nested_fleet_event_never_clobbers_the_callers_own_emission_verdict(tmp_path, *, scratch_plane_env):
     """report-back emits its report, then sends through pane_send_verified —
     whose send_miss is a fleet event through THIS door — then asks
@@ -316,9 +363,45 @@ def test_the_loss_counter_ages_rows_out_and_keeps_the_recent_ones(tmp_path, *, s
     assert not _wedge_alive(w)
 
 
+def test_the_emit_bound_is_read_in_base_10(tmp_path, *, scratch_plane_env):
+    """`$(( ))` reads 090 as a bad octal number, and that error drops the
+    command around the door: the row is never written."""
+    root, paths, _, _ = _scene(tmp_path)
+    bot_dir = _bot_dir(paths, "w1")
+    r = _door(root, f'session_missing pulse \'{{"session":"w1"}}\' "{bot_dir}" w1; echo after=$?',
+              FLEET_EVENT_EMIT_TIMEOUT_S="090", scratch_plane_env=scratch_plane_env)
+    assert "after=0" in r.stdout, r.stdout + r.stderr
+    assert _await(root, "SELECT COUNT(*) FROM events WHERE event = 'session_missing'", 1) == 1, r.stderr
+
+
+def test_an_emit_bound_that_is_no_number_gets_the_default(tmp_path, *, scratch_plane_env):
+    root, paths, _, _ = _scene(tmp_path)
+    bot_dir = _bot_dir(paths, "w1")
+    w = _wedge(tmp_path, 60)
+    r = _door(root, f'session_missing pulse \'{{"session":"w1"}}\' "{bot_dir}" w1',
+              PATH=f"{tmp_path}:/usr/bin:/bin", serve=False, FLEET_EVENT_EMIT_TIMEOUT_S="soon",
+              scratch_plane_env=scratch_plane_env)
+    assert r.returncode == 0 and "reaped at 10s" in r.stderr, r.stderr
+    assert not _wedge_alive(w)
+
+
+@pytest.mark.parametrize("window, kept", [("090", ["recent"]), ("soon", ["earlier", "recent"])],
+                         ids=["leading-zero", "no-number"])
+def test_the_loss_counters_window_is_whole_seconds_in_base_10(tmp_path, window, kept):
+    """A leading zero and a word each stopped the rotation with an error."""
+    now = int(time.time())
+    losses = tmp_path / ".emit-losses"
+    losses.write_text(f"1\treap\tancient\tx\n{now - 600}\treap\tearlier\tx\n{now - 10}\treap\trecent\tx\n")
+    r = subprocess.run(["bash", "-c", f'. "{LIB}/lib-common.sh"; plane_emit_loss_rotate "$1"', "_", str(losses)],
+                       capture_output=True, text=True, timeout=60,
+                       env={"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "PLANE_LOSS_WINDOW_S": window})
+    assert r.returncode == 0, r.stderr
+    assert [row.split("\t")[2] for row in losses.read_text().splitlines()] == kept, r.stderr
+
+
 def test_a_bot_anchored_door_with_no_fleet_in_its_environment_reads_the_bots_own_conf(tmp_path, *, scratch_plane_env):
     """A hand-run pre-stop hook carries the bot dir and nothing else: the fleet
-    comes from the bot's own bot.conf (plane_peer_fleet's rule), so the row is
+    comes from the bot's own bot.conf, so the row is
     anchored on the bot — measured on the data flip, where nine such hooks
     wrote into a frozen file instead."""
     root, paths, _, _ = _scene(tmp_path)
@@ -589,26 +672,48 @@ def test_a_fast_emission_does_not_pay_a_full_second(tmp_path, *, scratch_plane_e
     twice per tool call on every bot, so that second was on the session's
     critical path all day.
 
-    Asserts the CEILING only. A floor would pin the poll granularity, which is a
-    knob (`PLANE_EMIT_POLL_S`); what must not come back is the second.
+    Asserts what the door SLEEPS, not how long it took (#3384). A wall-clock
+    ceiling on the whole door also timed starting bash and sourcing lib-common,
+    which a loaded macOS runner stretches past any fixed budget with no floor
+    present: 1.008s on the 2026-12-15 nightly, and 6 of 90 runs over 0.9s on a
+    loaded Mac, every poll there 50ms. Instead every `sleep` the door finds on
+    its PATH is recorded — the poll itself, the `|| sleep 1` fallback, or a new
+    sleep anywhere in the door or the shim — and a load spike cannot fail it.
+    Not seen: a builtin wait (`read -t`) or a sleep by absolute path; today the
+    poll is the emit path's only sleep. A ceiling only, not the knob's value
+    (`PLANE_EMIT_POLL_S`).
     """
     root, paths, _, _ = _scene(tmp_path)
     bot_dir = _bot_dir(paths, "w1")
-    # A REAL but fast rung, deliberately not PLANE_EMIT_DISABLED=1: that gate is
-    # checked by `plane_armed` BEFORE plane_emit_bounded is ever called
+    # A REAL rung, deliberately not PLANE_EMIT_DISABLED=1: that gate is checked
+    # by `plane_armed` BEFORE plane_emit_bounded is ever called
     # (lib-common.sh:1904), so a silenced emission never enters the poll loop and
-    # an assertion on its duration passes at any granularity. The first cut of
-    # this test did exactly that and stayed green with `sleep 1` restored --
-    # caught by mutating the floor back in rather than by reading it.
-    fast = _wedge(tmp_path, 0)          # native client starts immediately
-    t0 = time.monotonic()
+    # passes at any granularity. The first cut of this test did exactly that and
+    # stayed green with `sleep 1` restored -- caught by mutating the floor back
+    # in rather than by reading it. The native client waits 0.3s (by absolute
+    # path, so it is not recorded) to outlive the first liveness check: the loop
+    # must poll at least once, or there is nothing to assert.
+    client = tmp_path / "python3"
+    client.write_text(f'#!/bin/bash\n/bin/sleep 0.3\nexec "{sys.executable}" "$@"\n')
+    client.chmod(0o755)
+    slept = tmp_path / "slept"
+    recorder = tmp_path / "sleep"
+    recorder.write_text(f'#!/bin/bash\nprintf "%s\\n" "$*" >> "{slept}"\nexec /bin/sleep "$@"\n')
+    recorder.chmod(0o755)
     r = _door(root, f'session_event vitals \'{{"e":"fast"}}\' "{bot_dir}" w1',
               PATH=f"{tmp_path}:/usr/bin:/bin", serve=False, scratch_plane_env=scratch_plane_env)
-    elapsed = time.monotonic() - t0
     assert r.returncode == 0, r.stderr
-    assert elapsed < 0.90, (
-        f"a no-op emission took {elapsed:.3f}s — the 1s poll floor is back "
-        "(#1602). This door runs twice per tool call on every bot.")
+    sleeps = slept.read_text().split() if slept.exists() else []
+    assert sleeps, "the door never polled its 0.3s child: this test no longer sees the loop's sleeps"
+
+    def short(arg):
+        try:
+            return float(arg) <= 0.25
+        except ValueError:
+            return False
+    assert all(short(s) for s in sleeps), (
+        f"the door slept {sleeps} — the 1s poll floor is back (#1602). "
+        "This door runs twice per tool call on every bot.")
 
 
 def test_a_slow_but_staged_emission_is_not_reaped(tmp_path, *, scratch_plane_env):

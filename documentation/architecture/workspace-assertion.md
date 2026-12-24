@@ -17,7 +17,7 @@ and dependencies, malformed assertions, known-key signature failures and
 profile mismatches raise fixed `AssertionRefused`. Configuration is checked
 first, then token bounds, dependencies, configured keys and token verification;
 a bad token does not override an earlier unavailable configuration/key result.
-A future consumer must make any refresh conditional on its own trusted key
+A consumer must make any refresh conditional on its own trusted key
 state and bounded cooldown, never blindly refresh/retry every unavailable
 assertion. This module performs no fetch, cache, environment read, persistence
 or retry. Exact dependency bumps require the same refusal/compatibility checks
@@ -34,7 +34,9 @@ loopback fixtures. No email/display name is accepted as identity.
 
 PyJWT owns signature and registered-claim validation, with fixed EdDSA,
 strict single audience, exact issuer, required claims and five seconds of
-leeway. There is no caller-selected clock. Additional checks require positive
+leeway. The stores that keep a request or open a session allow the same five
+seconds for when the note was signed, so a clock a little off is not a refusal; a
+note's end is never stretched there. There is no caller-selected clock. Additional checks require positive
 integer time fields (excluding booleans), equal issuance/not-before times and a
 positive lifetime of at most 120 seconds. Signed ordinary user JWTs are refused.
 Token headers allow only `alg`, bounded `kid` and optional standard `typ: JWT`;
@@ -57,8 +59,9 @@ Later consumers must independently join a real outstanding challenge, trusted
 native principal, current source/owner revision and explicit local approval,
 then consume the nonce once atomically. Re-signing the same nonce is not new
 permission. Network bounds, key freshness/rotation, replay protection,
-revocation, connected credentials and actual browser transport remain separate
-work. Ephemeral Python signing tests prove this verifier; they are not proof of
+revocation, connected credentials and browser transport belong to their own
+owners: [local workspace approval](owner-workspace.md) and
+[connected reads](owner-connected-read.md). Ephemeral Python signing tests prove this verifier; they are not proof of
 an installed website signer or real host/browser access.
 
 Dependency references: [published package metadata](https://pypi.org/project/PyJWT/2.15.1/),

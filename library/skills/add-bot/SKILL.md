@@ -1,12 +1,12 @@
 ---
 name: add-bot
-description: "Use when the user wants to add a bot to a fleet. Conversational bot creation. Authors one bot, then hands the reviewed configuration to the operator's host update."
+description: "Use when the user wants to add a bot to a fleet. Conversational. Writes the bot's settings, then hands the operator the command that adds it."
 argument-hint: "[--fleet <name>] [--name <bot-name>]"
 ---
 
 # Add Bot
 
-Guide the user through adding a new bot to their fleet. Collect requirements conversationally, author the bot via `claudlobby bot create`, then hand the reviewed fleet configuration to the operator's host update.
+Guide the user through adding a new bot to their fleet. Collect requirements conversationally, write its settings, then hand the operator the command that adds it. Only the operator can add a bot.
 
 ## Procedure
 
@@ -23,23 +23,46 @@ Ask the user (or parse from arguments if provided). Do not dump all questions at
 - **What personality?** — Use the voices listed by `claudlobby library list`, which includes the selected package and fleet overlay. Voice is optional.
 - **What model?** — sonnet for cost-efficiency, opus for complex tasks. Default: inherit from fleet defaults.
 - **What repos should it work on?** — These become `scope.repos` in the bot's fleet.yaml stanza.
-- **Does it need Telegram?** — If yes, guide through @BotFather setup (see Step 3).
+- **Does it need Telegram?** — A new bot in a running team starts without it; set it up once the bot runs (see Step 4).
 
 Provide sensible defaults based on the described role. A code-review bot defaults to sonnet, software-engineering expertise, and the fleet's existing repos.
 
-### Step 2: Create the bot
+### Step 2: Write the bot
 
-Run `claudlobby bot create` with the collected inputs. This authors a bot stanza in fleet.yaml without generating or enrolling a runtime bot.
+`claudlobby fleet list` names the teams that already run on this computer.
 
-```bash
-claudlobby bot create --interactive
-# Or with fleet overlay:
-claudlobby --fleet <name> bot create --interactive
+**The team runs already.** Write the bot in a file of its own, never in the team's `fleet.yaml`: an update refuses a bot that was written there. The file holds the bot's name and the settings it would have in fleet.yaml, without `reports_to` (it reports to the lead), `manages` or `hooks`:
+
+```yaml
+name: designer
+expertise: [software-engineering]
+mission: Draw each page before it is built.
+channels: []
 ```
 
-For a noninteractive invocation, provide `--name`, `--expertise` and `--yes` (or `--dry-run`). Verify the new stanza in fleet.yaml afterward.
+**The team has not started yet.** Run `claudlobby --fleet <name> bot create` with `--name`, `--expertise` and `--yes`. It writes the bot into the team's fleet.yaml and starts nothing.
 
-### Step 3: Telegram setup (if applicable)
+### Step 3: Hand it to the operator
+
+Show the user the settings, then give the operator this exact command to run from an operator shell outside the generated bot session.
+
+For a team that runs already:
+
+```bash
+claudlobby --root <data-root> --fleet <name> bot add --config <file>
+```
+
+It only shows the plan: the bot's settings, and every bot on the computer that restarts. The operator starts that plan with the `--start REVIEW` it prints. When it refuses, it says why and changes nothing: fix the file and plan again.
+
+For a team that has not started yet:
+
+```bash
+claudlobby --root <data-root> host update apply FULL_COMMIT
+```
+
+The update owns composition and native enrollment; `bot create` only writes source.
+
+### Step 4: Telegram setup (if applicable, once the bot runs)
 
 Guide the user through creating a Telegram bot:
 
@@ -52,18 +75,9 @@ Guide the user through creating a Telegram bot:
 7. Add the token to the fleet's `.env` file as `TELEGRAM_TOKEN_<BOTNAME>` (uppercase, underscores)
 8. Disable group privacy: BotFather -> `/mybots` -> select bot -> Bot Settings -> Group Privacy -> Turn off
 9. Add the new bot to the fleet's Telegram group
+10. Set the bot's `channels` and `telegram` in the team's fleet.yaml, then the operator applies that with `host update apply`
 
-If the user does not have a Telegram token yet, that is fine. The bot can be started without Telegram and configured later.
-
-### Step 4: Hand off the update
-
-Review the new stanza, then give the operator this exact command to run from an operator shell outside the generated bot session:
-
-```bash
-claudlobby --root <data-root> host update apply FULL_COMMIT
-```
-
-The update owns composition and native enrollment; `bot create` only writes source. Verify the selected bot through `claudlobby --fleet <name> bot status <bot-name>` afterward.
+If the user does not have a Telegram token yet, that is fine. The bot works without Telegram.
 
 ### Step 5: Verify
 
@@ -74,7 +88,7 @@ The update owns composition and native enrollment; `bot create` only writes sour
 
 1. Guide conversationally. Ask one or two questions at a time, not all at once.
 2. Provide sensible defaults based on the described role.
-3. If the user does not have a Telegram token yet, skip Step 3 and note they can configure it later.
+3. If the user does not have a Telegram token yet, skip Step 4 and note they can configure it later.
 4. After the update, check the bot's native enrollment and session readiness before reporting it as running.
 5. Report success with the new bot's name, expertise, model, and directory path.
 

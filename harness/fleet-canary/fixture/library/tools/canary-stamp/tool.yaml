@@ -1,0 +1,3 @@
+type: script
+params:
+  marker: {required: true}

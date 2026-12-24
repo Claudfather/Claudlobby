@@ -52,10 +52,12 @@ Use the Agent tool to keep your main context lean:
 Handoff first, then the canonical CLI — never `systemctl` or `launchctl`
 directly. Use `/restart` if it is equipped; otherwise:
 
-1. Save a fresh session handoff to `<cwd>/.claude/session.md` (your
-   session-handoff skill if you have one, else write it yourself) with a
-   `last_updated` ISO-8601 UTC timestamp in its frontmatter — `start-bot.sh`
-   age-gates the resume on that field.
+1. Save a fresh session handoff with a `last_updated` ISO-8601 UTC timestamp
+   in its frontmatter: your session-handoff skill if you have one (clauDNA
+   0.35 and later save it in the session's own
+   `R/sessions/<native session ID>/handoff.md`), else write
+   `<cwd>/.claude/session.md` yourself. `start-bot.sh` age-gates the resume
+   on that field.
 2. Notify on the channel that the handoff is saved and the restart is
    intentional (best-effort).
 3. Request a fresh-session restart with your literal bot ID:
@@ -67,7 +69,9 @@ directly. Use `/restart` if it is equipped; otherwise:
    `--fresh` starts a new session with an empty context, and the CLI refuses it
    unless your handoff is under 300 s old. Without `--fresh` a restart continues
    this same conversation and never reads the handoff; to relieve context in
-   place, run `/compact` instead. See `claudlobby bot restart --help` for the
+   place, ask for your own compaction instead, with
+   `claudlobby --json bot compact {{BOT_ID}} --request-id UUID`
+   (`context-management`). See `claudlobby bot restart --help` for the
    exact syntax. An uncertain result needs inspection, not an automatic retry.
 4. The new session resumes from that handoff when a resume capability is
    installed. Only that fresh session can confirm resumption; this one cannot

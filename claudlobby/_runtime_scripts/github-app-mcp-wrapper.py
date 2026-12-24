@@ -16,26 +16,30 @@ helper names for non-git callers. The mint CLI is itself helper-direct
 (D1/D10: never `git credential fill`, whose pathless context silently serves
 whatever identity ambient git config answers with).
 
-IDENTITY MODEL (#1283 review consensus): the wrapper serves one of two typed
-identities and says so on every spawn —
-  app           a freshly minted ~1h ghs_ installation token
-  operator-pat  the GITHUB_PAT env var, an explicit BRIDGE only
-Rotation only ever moves TOWARD app: the refresh path mints App-only, so a
-failed App mint can never replace a serving child with the PAT (measured
-pre-fix: with GITHUB_PAT set, a healthy App child was killed every cycle and
-silently downgraded to operator identity — the attribution class this whole
-program exists to end). A PAT bridge engages only when there is NO live child
-to keep (first boot, or a dead child with an aged token), is logged loudly,
-and is upgraded to App at the short retry cadence as soon as minting heals.
+WHAT IT RUNS (#3399, 1e): its own arguments. The connector launcher starts
+this file in place of the server (library/mcp/github-app.json's `_wrapper`)
+and passes it the server command it resolved for that fragment's pin and
+`_resolve_as_of` date: node on the copy `host cache warm` installs as of the
+date, the same copy github.json starts, else `npx --before=<date>`, which the
+launcher has already recorded as `connector_npx_fallback`. So the package and
+its date are stated once, in the fragment (tests/test_github_app_fragment.py
+holds them to github.json's), and this file names no package.
+
+IDENTITY (#3399, 1a): the server only ever runs as the App, with a freshly
+minted ~1h ghs_ installation token. A failed App login never falls back to
+GITHUB_PAT or any other broader login, which would post as the owner (the
+attribution class this program exists to end, #1283). The wrapper waits for
+the App login instead, and its log names the fix. Claude Code may stop waiting
+for the server first: the bot then has no GitHub tools until the key is fixed
+and the bot is restarted. GITHUB_PAT stays scrubbed from the server's
+environment.
 
 FAILURE CONTRACT (D12 — the RTC-less Pi boot-clock window makes first-mint
 failure an every-boot class; a dead server is the outcome this file bans):
-  - first mint fails, no PAT -> stay alive, retry with backoff BEFORE the
-    first spawn (late GitHub MCP, never a dead one)
-  - first mint fails, PAT present -> spawn the PAT bridge loudly, keep
-    attempting App at the short cadence, rotate up when minting heals
-  - a REFRESH mint fails -> keep serving the live child (whatever its
-    identity) and retry sooner; brief 401s beat a dead server
+  - first mint fails -> stay alive, retry with backoff BEFORE the first spawn
+    (late GitHub MCP, never a dead one, never as the owner)
+  - a REFRESH mint fails -> keep serving the live child and retry sooner;
+    brief 401s beat a dead server
   - the child exits NONZERO -> respawn after a pause (no hot crash-loop),
     REUSING a token younger than the refresh window (no mint-per-crash)
   - the child exits ZERO -> the MCP client closed the stream: EXIT. An
@@ -43,6 +47,9 @@ failure an every-boot class; a dead server is the outcome this file bans):
     spawns in 4s, forever, invisible to the orphan reaper
   - spawn itself fails (npx missing, fork ENOMEM) -> same retry-with-backoff
     posture as minting, never an uncaught crash
+  - started with no server command (an entry composed before 1e, or a
+    fleet's own github-app.json without `_wrapper`) -> say so and exit 2:
+    this file no longer knows a package to run
   - every mint failure was already evented (auth_mint_failed) by the helper
 On Linux the child gets PR_SET_PDEATHSIG=SIGTERM, so a hard-killed wrapper
 cannot leave an orphan MCP server holding the session pipes (macOS has no
@@ -65,10 +72,6 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-
-# Same pin as library/mcp/github.json — the two fragments move together
-# (pinned by tests/test_github_app_fragment.py).
-MCP_PACKAGE = "@modelcontextprotocol/server-github@2025.4.8"
 
 MINT_CLI = Path(
     os.environ.get("GITHUB_APP_MINT_CLI")
@@ -111,14 +114,8 @@ TERMINATE_GRACE_SEC = 5
 ONE_SHOT = os.environ.get("GITHUB_MCP_ONE_SHOT", "") == "1"
 
 
-def _child_argv() -> list:
-    return ["npx", "-y", MCP_PACKAGE] + sys.argv[1:]
-
-
 def mint_app_once() -> str:
-    """One App mint through the CLI door. Returns the token, or '' — NEVER
-    the PAT: callers decide whether a bridge identity is permitted, because
-    the refresh path must not be able to rotate a child onto the PAT.
+    """One App mint through the CLI door. Returns the token, or ''.
 
     stdin is closed off — the helper family ships stdin-drain code, and this
     process's fd 0 is the live MCP protocol stream. stderr is inherited, so
@@ -139,32 +136,30 @@ def mint_app_once() -> str:
     return proc.stdout.strip() if proc.returncode == 0 else ""
 
 
-def acquire_token() -> tuple:
-    """(token, identity) for a spawn with NO live child to keep.
+def acquire_token() -> str:
+    """An App token for a spawn with NO live child to keep.
 
-    With a PAT available: one App attempt, then the loud bridge — a session
-    with a working PAT should not wait out a clock-sync window token-dead.
-    Without one: D12 backoff until the App mint heals.
+    D12 backoff until the App mint heals. Never another login: a failed App
+    login pauses this bot's GitHub tools rather than running them as the
+    owner (#3399, 1a).
     """
     token = mint_app_once()
     if token:
-        return token, "app"
-    pat = os.environ.get("GITHUB_PAT", "")
-    if pat:
-        _log(
-            "App mint failing — serving OPERATOR-PAT identity as a bridge; "
-            "writes attribute to the PAT owner until the next successful App "
-            "mint upgrades this child (see auth_mint_failed events)"
-        )
-        return pat, "operator-pat"
+        return token
+    _log(
+        "App login failed, so the GitHub tools wait for it; they never use "
+        "GITHUB_PAT or another login. Fix the App key (claudlobby host "
+        "github-app setup checks it), then restart this bot if its GitHub "
+        "tools did not start"
+    )
     delay = RETRY_BASE_SECONDS
     while True:
-        _log(f"no token from mint CLI and no GITHUB_PAT — retrying in {delay:.0f}s")
+        _log(f"no App token yet; retrying in {delay:.0f}s")
         time.sleep(delay)
         delay = min(delay * 2, RETRY_MAX_SECONDS)
         token = mint_app_once()
         if token:
-            return token, "app"
+            return token
 
 
 def _preexec():  # pragma: no cover — one line of platform glue
@@ -178,25 +173,32 @@ def _preexec():  # pragma: no cover — one line of platform glue
         pass
 
 
-def spawn_child(token: str, identity: str) -> subprocess.Popen:
-    """Spawn with the same never-give-up posture as minting (fork ENOMEM on a
-    loaded Pi at a refresh boundary must not crash the wrapper)."""
+def _child_env(token: str) -> dict:
+    """The server's environment: the App token, and none of the scrubbed
+    variables (GITHUB_PAT among them), in loop and one-shot mode alike."""
     env = os.environ.copy()
     for k in _SCRUB_FROM_CHILD:
         env.pop(k, None)
     env["GITHUB_PERSONAL_ACCESS_TOKEN"] = token
+    return env
+
+
+def spawn_child(token: str, argv: list) -> subprocess.Popen:
+    """Spawn with the same never-give-up posture as minting (fork ENOMEM on a
+    loaded Pi at a refresh boundary must not crash the wrapper)."""
+    env = _child_env(token)
     delay = RETRY_BASE_SECONDS
     while True:
         try:
             child = subprocess.Popen(
-                _child_argv(),
+                argv,
                 env=env,
                 stdin=sys.stdin,
                 stdout=sys.stdout,
                 stderr=sys.stderr,
                 preexec_fn=_preexec if sys.platform.startswith("linux") else None,
             )
-            _log(f"spawned MCP server pid={child.pid} identity={identity}")
+            _log(f"spawned MCP server pid={child.pid} identity=app")
             return child
         except OSError as e:
             _log(f"spawn failed ({e}); retrying in {delay:.0f}s")
@@ -234,14 +236,22 @@ def _terminate(child: subprocess.Popen) -> None:
 
 
 def main() -> int:
+    # The server's command, as the connector launcher resolved it for
+    # github-app.json's pin and date (#3399, 1e).
+    argv = sys.argv[1:]
+    if not argv:
+        _log(
+            "started with no server command: the connector launcher passes it, "
+            "from github-app.json's `_wrapper`. Apply the update that composes "
+            "it (or add `_wrapper` to a fleet's own github-app.json), then "
+            "restart this bot"
+        )
+        return 2
     if ONE_SHOT:
-        token, identity = acquire_token()
-        os.environ["GITHUB_PERSONAL_ACCESS_TOKEN"] = token
-        for k in _SCRUB_FROM_CHILD:
-            os.environ.pop(k, None)
-        _log(f"one-shot exec identity={identity}")
+        token = acquire_token()
+        _log("one-shot exec identity=app")
         try:
-            os.execvp("npx", _child_argv())
+            os.execvpe(argv[0], argv, _child_env(token))
         except OSError as e:
             _log(f"one-shot exec failed: {e}")
             return 1
@@ -259,15 +269,13 @@ def main() -> int:
     signal.signal(signal.SIGTERM, on_signal)
     signal.signal(signal.SIGINT, on_signal)
 
-    token, identity = acquire_token()
+    token = acquire_token()
     minted_at = time.monotonic()
-    child = spawn_child(token, identity)
+    child = spawn_child(token, argv)
     if shutting_down["flag"]:
         _terminate(child)
         return 0
-    # A PAT bridge retries App at the short cadence; a real App token waits
-    # out the full refresh window.
-    wait_for = REFRESH_RETRY_SECONDS if identity == "operator-pat" else REFRESH_SECONDS
+    wait_for = REFRESH_SECONDS
 
     while True:
         rc = _wait_child(child, wait_for)
@@ -283,43 +291,34 @@ def main() -> int:
             _log(f"child exited rc={rc}; respawning in {RESPAWN_PAUSE_SECONDS:.0f}s")
             time.sleep(RESPAWN_PAUSE_SECONDS)
             age = time.monotonic() - minted_at
-            if identity != "app" or age >= REFRESH_SECONDS:
-                token, identity = acquire_token()
+            if age >= REFRESH_SECONDS:
+                token = acquire_token()
                 minted_at = time.monotonic()
                 age = 0.0
-            child = spawn_child(token, identity)
+            child = spawn_child(token, argv)
             if shutting_down["flag"]:
                 _terminate(child)
                 return 0
-            wait_for = (
-                REFRESH_RETRY_SECONDS
-                if identity == "operator-pat"
-                else max(5.0, REFRESH_SECONDS - age)
-            )
+            wait_for = max(5.0, REFRESH_SECONDS - age)
         else:
-            # Refresh due. App-only mint: rotation may only move TOWARD the
-            # App identity, so a failed mint (or a PAT-only fleet) keeps the
-            # live child serving — never a pointless or downgrading respawn.
+            # Refresh due. A failed mint keeps the live child serving on its
+            # current token — never a pointless respawn.
             fresh = mint_app_once()
             if fresh:
-                if identity == "operator-pat":
-                    _log("App mint healed; upgrading the PAT bridge to App identity")
-                else:
-                    _log("refresh interval reached; rotating token + respawning child")
+                _log("refresh interval reached; rotating token + respawning child")
                 _terminate(child)
-                token, identity = fresh, "app"
+                token = fresh
                 minted_at = time.monotonic()
-                child = spawn_child(token, identity)
+                child = spawn_child(token, argv)
                 if shutting_down["flag"]:
                     _terminate(child)
                     return 0
                 wait_for = REFRESH_SECONDS
             else:
-                if identity == "app":
-                    _log(
-                        "refresh mint failed; keeping live child, retrying in "
-                        f"{REFRESH_RETRY_SECONDS:.0f}s"
-                    )
+                _log(
+                    "refresh mint failed; keeping live child, retrying in "
+                    f"{REFRESH_RETRY_SECONDS:.0f}s"
+                )
                 wait_for = REFRESH_RETRY_SECONDS
 
 

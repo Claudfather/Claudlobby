@@ -9,6 +9,18 @@ from ._helpers import _resolve_paths
 
 log = logging.getLogger("claudlobby")
 
+def _runs_here(paths, fleet):
+    """Whether this computer's published configuration has the team."""
+    from ..active_config import read_current_config
+    installation = paths.package.installation
+    if installation is None or installation.data_root != paths.root:
+        return False
+    try:
+        return fleet in read_current_config(paths.root, installation=installation)["fleets"]
+    except (OSError, ValueError, RuntimeError):
+        return False
+
+
 _SLUG_RE = re.compile(r"^[a-z][a-z0-9_-]*$")
 
 
@@ -18,9 +30,10 @@ def cmd_new_bot(args):
     import yaml
     from ..command_result import CommandFailure, CommandOutput
     from ..context import generated_selectors, load_context, resolve_paths
+    from ..dotenv import set_key
     from ..newbot import (FleetYamlEditError, NewBotInputs, insert_bot_stanza,
                           interactive_collect, materialize_voice, render_stanza,
-                          write_token_to_env)
+                          token_env_refusal)
     from ..paths import InvalidPathSelector
     from .setup import _write_config
 
@@ -47,6 +60,12 @@ def cmd_new_bot(args):
         raise CommandFailure("invalid_argument", "invalid root or fleet selector") from exc
     except (OSError, ValueError, yaml.YAMLError) as exc:
         raise CommandFailure("conflict", "fleet source cannot be loaded") from exc
+    if _runs_here(paths, context.fleet.name):
+        # An update refuses a bot that only the team's file names, and so every later update with it.
+        raise CommandFailure("conflict", f"The team {context.fleet.name} already runs on this computer. "
+                             "bot create is for a team that has not started yet; nothing was written.",
+                             hint="write the bot's name and settings in a file of its own, then plan it with "
+                             f"claudlobby --fleet {context.fleet.name} bot add --config FILE")
 
     if interactive:
         try:
@@ -82,6 +101,8 @@ def cmd_new_bot(args):
 
     if not inp.name or not _SLUG_RE.fullmatch(inp.name) or not inp.expertise:
         raise CommandFailure("invalid_argument", "bot name or expertise is invalid")
+    if (refusal := token_env_refusal(inp.token_env, inp.name)) is not None:
+        raise CommandFailure("invalid_argument", refusal)
     if inp.name in context.fleet.bots:
         raise CommandFailure("conflict", f"bot is already declared: {inp.name}")
     if inp.team and inp.team not in context.fleet.teams:
@@ -101,6 +122,7 @@ def cmd_new_bot(args):
             if legacy.exists() or legacy.is_symlink():
                 raise CommandFailure("conflict", "fleet voice source already exists at the old voices/ path")
         if inp.telegram_token:
+            set_key(paths.env_file, inp.token_env, inp.telegram_token, check_only=True)
             paths.assert_writable(paths.env_file)
             if paths.env_file.resolve() != paths.env_file:
                 raise CommandFailure("conflict", "fleet token tier is redirected")
@@ -110,10 +132,8 @@ def cmd_new_bot(args):
     except (ValueError, OSError, FleetYamlEditError, yaml.YAMLError) as exc:
         raise CommandFailure("conflict", "bot declaration cannot be authored in the selected fleet") from exc
 
-    guidance = (f"Review {paths.fleet_yaml}, then stage with `claudlobby --root {paths.root} "
-                f"config plan --release <release-id>` and activate the reviewed plan with "
-                f"`claudlobby --root {paths.root} host activate <plan-id> "
-                "--install-directory <native-user-unit-dir>` from an operator shell.")
+    guidance = (f"Review {paths.fleet_yaml}, then apply it with `claudlobby --root {paths.root} "
+                "host update apply FULL_COMMIT_SHA` from an operator shell.")
     data = {"fleet": context.fleet.name, "bot": inp.name, "fleet_yaml": str(paths.fleet_yaml),
             "stanza": stanza, "dry_run": args.dry_run, "written": False,
             "voice_path": str(paths.overlay_voices / f"{inp.name}.md") if inp.voice_text else None,
@@ -127,10 +147,11 @@ def cmd_new_bot(args):
         backup.write_text(paths.fleet_yaml.read_text())
         if inp.voice_text:
             materialize_voice(paths, inp.name, None, inp.voice_text)
+        # A temporary file beside each (created owner-only), then a rename: a reader
+        # or a crash never meets a truncated file, and the token never reaches a file
+        # another account can read, even through a descriptor opened earlier.
         if inp.telegram_token:
-            write_token_to_env(paths.env_file, inp.token_env, inp.telegram_token)
-        # A temporary file beside it, then a rename: a reader or a crash never
-        # meets a truncated manifest.
+            set_key(paths.env_file, inp.token_env, inp.telegram_token)
         _write_config(paths.fleet_yaml, new_text.encode("utf-8"), replace=True)
     except OSError as exc:
         raise CommandFailure("unavailable", "bot source write did not complete; inspect authored files") from exc

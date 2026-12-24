@@ -192,7 +192,9 @@ purge_projects_safe() {
     [ -d "$BOT_DIR/projects" ] || return 0
     while IFS= read -r -d '' git_entry; do
         repo="$(dirname "$git_entry")"
-        status=$(git -C "$repo" status --porcelain --untracked-files=all) || {
+        # A read that takes no lock (#3276): a plain `status` creates .git/index.lock
+        # on every run, so a refused purge still wrote in the repo it kept.
+        status=$(git --no-optional-locks -C "$repo" status --porcelain --untracked-files=all) || {
             echo "spin-down-bot: purge refused: cannot inspect $repo" >&2; return 3;
         }
         [ -z "$status" ] || { echo "spin-down-bot: purge refused: dirty $repo" >&2; return 3; }

@@ -151,6 +151,7 @@ def incidental_session(_isolate_plane_session):
     assert os.environ["PLANE_EMIT_DISABLED"] == "1"
     assert "CLAUDLOBBY_ROOT" not in os.environ
     assert "PLANE_SOCKET" not in os.environ and "PLANE_EMIT_CLI" not in os.environ
+    assert "FLEET_NAME" not in os.environ and "CLAUDLOBBY_FLEET" not in os.environ
 ''')
         (probe / "test_probe.py").write_text('''import os, subprocess
 
@@ -159,9 +160,11 @@ def test_session(incidental_session, tmp_path_factory, _isolate_claudlobby_root)
     base = tmp_path_factory.getbasetemp()
     assert not base.is_relative_to(_isolate_claudlobby_root)
     (base / "session-lifetime").write_text("survives")
+    (base / "umask").write_text(str(os.umask(0o077)))  # as the product's own jobs do, for good
 
 def test_function(tmp_path, tmp_path_factory):
     assert (tmp_path_factory.getbasetemp() / "session-lifetime").read_text() == "survives"
+    assert str(os.umask(0o077)) == (tmp_path_factory.getbasetemp() / "umask").read_text()
     assert tmp_path.is_dir()
     result = subprocess.run(["bash", os.environ["ISOLATION_SHIM"]],
                             input=os.environ["ISOLATION_BATCH"], text=True,
@@ -170,10 +173,12 @@ def test_function(tmp_path, tmp_path_factory):
     assert os.environ["PLANE_EMIT_DISABLED"] == "1"
     assert "CLAUDLOBBY_ROOT" not in os.environ
     assert "PLANE_SOCKET" not in os.environ and "PLANE_EMIT_CLI" not in os.environ
+    assert "FLEET_NAME" not in os.environ and "CLAUDLOBBY_FLEET" not in os.environ
 ''')
         env = constructed_env(HOME=tmp_path / "home", PYTHONPATH=REPO, ISOLATION_SHIM=SHIM,
                               ISOLATION_BATCH=BATCH, CLAUDLOBBY_ROOT=sentinel["root"],
-                              PLANE_SOCKET=sentinel["socket"], PLANE_EMIT_CLI=sentinel["cli"])
+                              PLANE_SOCKET=sentinel["socket"], PLANE_EMIT_CLI=sentinel["cli"],
+                              FLEET_NAME="ambient", CLAUDLOBBY_FLEET="ambient")
         if initial_guard is None:
             env.pop("PLANE_EMIT_DISABLED")
         else:
@@ -181,7 +186,7 @@ def test_function(tmp_path, tmp_path_factory):
         before = _artifacts(REPO)
         result = subprocess.run([sys.executable, "-m", "pytest", "-v", "--override-ini=addopts=",
                                  str(probe / "test_probe.py")],
-                                cwd=REPO, env=env, capture_output=True, text=True, timeout=60)
+                                cwd=REPO, env=env, capture_output=True, text=True, timeout=60, umask=0o022)
         assert result.returncode == 0, result.stdout + result.stderr
         relative = probe.relative_to(REPO)
         for name in ("test_session", "test_function"):

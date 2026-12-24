@@ -4,7 +4,7 @@ How to connect bots to Notion for task management, project tracking, and kanban 
 
 ## Overview
 
-Each Notion workspace needs its own integration token. Bots only see workspaces whose tokens are in their `.mcp.json` — this provides natural isolation. A personal bot can't see a work workspace and vice versa.
+Each Notion workspace needs its own integration token. `.mcp.json` decides which workspaces a bot's Notion tools use. Every bot is given the fleet `.env`, so a token set there is in every bot's environment; put a token that only one bot should hold in that bot's own `.env`.
 
 ## Setup
 
@@ -30,7 +30,7 @@ Each Notion workspace needs its own integration token. Bots only see workspaces 
    ```
 
 2. Fill in the real token in `local/<fleet>/.env` (or the root `.env` in root-mode): `NOTION_TOKEN=ntn_your_token_here`.
-3. The operator applies the reviewed change with `claudlobby host update apply FULL_COMMIT` from a shell outside any bot session. The update writes the resolved `.mcp.json` and owns the required restarts.
+3. The operator applies the reviewed change with `claudlobby host update apply` from a shell outside any bot session. The update writes the resolved `.mcp.json` and owns the required restarts.
 
 For bots that access multiple Notion workspaces, use the `instances:` form instead of hand-picking separate server names — the compositor derives the server names and the canonical env var names for you:
 
@@ -43,7 +43,7 @@ fleet:
             instances: [personal, work]
 ```
 
-This produces two `.mcp.json` entries (`notion-personal`, `notion-work`) and expects two distinct env vars: `NOTION_PERSONAL_TOKEN` and `NOTION_WORK_TOKEN`. (`library/mcp/notion.json`'s `${TOKEN}` placeholder is instance-scoped, so it's namespaced per instance — see `claudlobby/mcp_resolve.py`.) Set both in `.env`; the operator then applies the reviewed change with `host update apply FULL_COMMIT`.
+This produces two `.mcp.json` entries (`notion-personal`, `notion-work`) and expects two distinct env vars: `NOTION_PERSONAL_TOKEN` and `NOTION_WORK_TOKEN`. (`library/mcp/notion.json`'s `${TOKEN}` placeholder is instance-scoped, so it's namespaced per instance — see `claudlobby/mcp_resolve.py`.) Set both in `.env`; the operator then applies the reviewed change with `claudlobby host update apply`.
 
 ### 3. Share Pages with the Integration
 
@@ -57,17 +57,10 @@ The integration can only see pages explicitly shared with it:
 
 ### 4. Restart the Bot
 
-MCP servers are wired up at Claude Code startup, so applying the new `.mcp.json` needs a real restart, not just a reload. The cross-platform, idempotent way (picks systemd vs. launchd for you):
+MCP servers are wired up at Claude Code startup, so a new `.mcp.json` needs a restart, not just a reload. The update in step 2 restarts the bot if it was running. To restart it again (use `bot start` if it is stopped; `$CLI` and `$DATA` as in [Getting started](../getting-started.md)):
 
 ```bash
-claudlobby/_runtime_scripts/spin-up-bot.sh runtime/bots/my-bot
-```
-
-Or restart the supervised unit directly:
-
-```bash
-systemctl --user restart <BOT_SERVICE>              # Linux
-launchctl kickstart -k gui/$(id -u)/<BOT_SERVICE>    # macOS
+"$CLI" --root "$DATA" --fleet <fleet> bot restart my-bot
 ```
 
 ## Creating Databases Programmatically
@@ -162,7 +155,7 @@ Use the notion MCP server for all database operations.
 | Company Bot | `notion` | Company | Company data only |
 | Work Engineer | `notion-work` | Work Org | Work tracker only |
 
-Each bot only has tokens for its own workspace(s). There's no way for a bot to access a workspace it doesn't have a token for.
+Each bot's Notion tools use only the tokens named in its `.mcp.json`; the [Overview](#overview) says where tokens are set.
 
 ## Direct API fallback
 

@@ -8,7 +8,7 @@ Two mechanics run through most of these patterns. Read them once here:
 
 - **Every bot runs on its own tmux server.** A bot's session lives on a *private* tmux server addressed by `-L <socket>`, where the socket name is the bot's `BOT_SERVICE` (also written to `bot.conf` as `TMUX_SOCKET`). One server's death drops only that bot, never the fleet. Use the canonical task, assignment, message, and report commands for work; Section 5 covers that model. Legacy lifecycle scripts that inspect or restart a pane must address its private socket.
 
-- **Several patterns below ship as library skills, not recipes.** Where a pattern is a real skill, add its name to a bot's `skills:` list in `fleet.yaml` and apply the reviewed change through the managed Git updater (see the [update guide](fleet-update-lifecycle.md#managed-git-delivery)). The compositor links `library/skills/<name>/` into that bot's `.claude/skills/<name>/`. Never hand-author a skill in a generated bot directory. For those patterns, this doc gives the *why*, the wiring and scheduling; the skill file itself owns the steps.
+- **Several patterns below ship as library skills, not recipes.** Where a pattern is a real skill, add its name to a bot's `skills:` list in `fleet.yaml` and apply the reviewed change through the managed Git updater (see the [update guide](fleet-update-lifecycle.md#managed-git-delivery)). The updater copies `library/skills/<name>/` into that bot's `.claude/skills/<name>/`. Never hand-author a skill in a generated bot directory. For those patterns, this doc gives the *why*, the wiring and scheduling; the skill file itself owns the steps.
 
 ---
 
@@ -97,7 +97,7 @@ Same as the alert sweep: declare the fleet job and apply it through the managed 
 
 ## 4. Graceful Restart & Pre-Stop Handoff
 
-A planned restart continues the bot's exact session and needs no handoff: `claudlobby bot restart BOT` waits for an idle prompt, proves the transcript retained, restarts the unit and resumes the same conversation. `claudlobby bot restart BOT --fresh` starts a new session with an empty context that resumes from the bot's saved handoff (`.claude/session.md`), so capture the handoff first. The capture mechanism (`claudlobby/_runtime_scripts/pre-stop-handoff.sh`) is real and current, but it is *not* wired to systemd `ExecStop`.
+A planned restart continues the bot's exact session and needs no handoff: `claudlobby bot restart BOT` waits for an idle prompt, proves the transcript retained, restarts the unit and resumes the same conversation. `claudlobby bot restart BOT --fresh` starts a new session with an empty context that resumes from the bot's saved handoff (the session's own `R/sessions/<native session ID>/handoff.md` under clauDNA 0.35 and later, R being the bot's `CLAUDNA_STATE_DIR`, else `.claude/session.md`), so capture the handoff first. The capture mechanism (`claudlobby/_runtime_scripts/pre-stop-handoff.sh`) is real and current, but it is *not* wired to systemd `ExecStop`.
 
 ### Why
 
@@ -115,13 +115,14 @@ Which path writes the handoff depends on *who* gives the bot a fresh session:
 
 This is an internal delivery helper, run by `bot handoff`. It loads the bot configuration, resolves its
 private tmux session, checks the existing capture through the shared parser, and
-sends the configured handoff command when needed. Explicit mode reports whether
-a capture was saved, still pending, or unavailable; its short wait is not the end
-of the handoff, which often takes minutes.
+sends the configured handoff command when needed. It reports whether a capture
+was saved, still pending, or unavailable; its short wait is not the end of the
+handoff, which often takes minutes. It has one mode, `--explicit`, and refuses a
+call without it: the best-effort stop mode its name comes from had no caller and
+is gone.
 
 A pending or unknown handoff is never resent automatically. Continue by inspecting
-the same request, never by sending a replacement. Low-level best-effort behavior is
-not a supported restart shortcut.
+the same request, never by sending a replacement.
 
 ### Resume on a fresh start
 
@@ -143,16 +144,18 @@ delivery, and delivery is not worker acceptance. Retain a distinct request UUID
 for each operation and inspect recording and notification separately.
 
 ```bash
-# Manager: admit, assign, then deliver the exact assignment from a UTF-8 file.
+# Manager: admit, assign, then deliver the exact assignment.
 claudlobby --json task admit --title "Implement X" --request-id ADMIT_UUID
 claudlobby --json task assign TASK_ID --bot WORKER --request-id ASSIGN_UUID
-claudlobby --json assignment deliver ASSIGNMENT_ID --file INSTRUCTIONS_FILE --request-id DELIVER_UUID
+claudlobby --json assignment deliver ASSIGNMENT_ID --text 'Implement the rate limit' --request-id DELIVER_UUID
 
 # Worker: accept, then report against that current assignment.
 claudlobby --json assignment accept ASSIGNMENT_ID --request-id ACCEPT_UUID
 claudlobby --json assignment progress ASSIGNMENT_ID --summary "Refactoring auth" --percent 40 --request-id PROGRESS_UUID
 claudlobby --json assignment complete ASSIGNMENT_ID --summary "Rate limit landed" --pr https://github.com/org/api/pull/87 --pr-role authored --request-id COMPLETE_UUID
 ```
+
+Use `--file INSTRUCTIONS_FILE` for instructions already in a UTF-8 file.
 
 A blocker that leaves the worker owning the assignment uses `assignment
 block --reason`; a worker yielding it uses `assignment return --reason`.
@@ -171,6 +174,38 @@ ID in `data.resolved_from_prefix`. One that names several returns
 resolves none. One that names nothing is `not_found` only after that search; a
 shorter prefix is `invalid_argument`. Every mutation, and a reply's parent,
 still takes the full ID: copy it from the read's result before acting on it.
+
+`message list` uses the same visibility as `message show`. A bot sees messages
+it sent or received, including across fleets. An operator selects a fleet and
+sees messages recorded for it or involving one of its bots.
+
+```bash
+# See who received task requests from the manager over the last 72 hours.
+claudlobby --fleet example --json message list --since 72h --from manager --kind task_request
+
+# From the manager's bot context, check its inbound messages since the box was last empty.
+claudlobby --json message list --since 30m --to manager
+```
+
+Use an ISO timestamp with an offset for exact bounds. `--since` is inclusive,
+`--until` is exclusive and defaults to the first page's query time. The window
+is at most seven days. A bare bot name resolves in the selected fleet, and
+`FLEET/BOT` or `bot:FLEET/BOT` names a bot in a specific fleet. Rows in
+`data.items` carry metadata only. They sort newest first, breaking timestamp
+ties by message ID. Continue with `data.next_cursor` and the same window and
+filters until the cursor is null.
+
+`receipt_observation` distinguishes a committed receipt (`received`), staged
+proof (`pending`), unavailable evidence (`unavailable`), an observable
+recipient with no matching receipt (`missing`), and a recipient with no
+receipt history (`no_history`). A send and `message receipt --wait` keep looking
+until their wait is over in both of the last two cases, because a new bot's first
+receipt can still be on its way. A human destination has `not_applicable`.
+`received_at` is the recorded receiver timestamp when present. Check
+`integrity_verdict` for byte-level delivery confirmation. Delivery-state
+filtering would need a way to evaluate receipt
+and queue evidence across all matching rows before taking a page. This read
+observes delivery for the returned page.
 
 Read reports with `claudlobby --json fleet reports list`, optionally filtering
 with `--bot`, `--status`, or `--since RFC3339_CUTOFF`. The cutoff must be a
@@ -203,7 +238,7 @@ The CLI identifies a trusted local caller by its OS account. Optional `--by`
 records provenance for an existing allowed actor; it does not grant that actor's
 authority. Local callers may assign work, but delivery requires the generated
 fleet manager, and linked worker reports require the assigned bot's context.
-The shipped Plane web UI is read-only. This CLI contract does not establish that
+The local reads (`claudlobby plane view`) are read-only. This CLI contract does not establish that
 an independently deployed integration has adopted it.
 
 ---
@@ -253,11 +288,11 @@ fleet:
   sweep:
     owner_bot: astrid              # bot whose session runs the audit
     repos: [acme/api, acme/web]    # optional; defaults to owner_bot's scope.repos
-    audit_types: [tech-debt, security-audit]  # rotated per run
+    audit_types: [tech-debt, security]  # rotated per run
     # label / schedule / enabled have sensible defaults
 ```
 
-On a timer, the no-LLM selector `claudlobby/_runtime_scripts/code-audit-sweep.sh` asks GitHub for the most recent issue on each repo carrying the staleness label (default `auto-audit`), picks the **stalest** repo (oldest newest-audit, or never audited), and dispatches `/code-audit-sweep <org/repo> <audit-type>` into the owner bot's session via `claudlobby/_runtime_scripts/bot-sweep-cron.sh`. The `code-audit-sweep` skill runs the corresponding `/claudna:<audit-type>` audit and **guarantees the `auto-audit` label on every issue it files**.
+On a timer, the no-LLM selector `claudlobby/_runtime_scripts/code-audit-sweep.sh` asks GitHub for the most recent issue on each repo carrying the staleness label (default `auto-audit`), picks the **stalest** repo (oldest newest-audit, or never audited), and dispatches `/code-audit-sweep <org/repo> <audit-type>` into the owner bot's session via `claudlobby/_runtime_scripts/bot-sweep-cron.sh`. The `code-audit-sweep` skill runs the corresponding audit (with clauDNA, `/claudna:audit <audit-type>`, or `/claudna:product-enhance` for that type) and **guarantees the `auto-audit` label on every issue it files**.
 
 The design's key property: **GitHub is the only ledger.** The labelled issues *are* the staleness record — an audit's own filed issues make its repo look "fresh" for the next run — so there's no local tracker file to maintain and nothing to drift out of sync. (Earlier guidance here described a hand-built `next-audit-target.py` + `audit-tracker.json`; that approach was replaced precisely because a local tracker drifts.)
 

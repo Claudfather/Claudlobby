@@ -44,7 +44,6 @@ from claudlobby.composer import (
     scaffold_env_files,
     telegram_handle,
 )
-from claudlobby.diff import diff_bot
 from tests.package_fixtures import git_package, source_package
 from claudlobby.paths import Paths
 
@@ -92,12 +91,25 @@ class TestRevenueWebAppCandidate:
             assert f"{fleet.service_prefix}.manager-checkin" not in (timers / "DORMANT").read_text()
             assert "Auto-merge (`gh pr merge --squash`)" in instructions
             assert "only when the selected merge guardrails allow it" in instructions
-            assert "Re-merge only when the selected merge guardrails allow it" in instructions
+            assert "Merge the pull request only when the selected merge guardrails allow it" in instructions
             assert "auto-merge and re-merge guidance: reviewer approval alone never authorizes a merge" in instructions
             assert "check its current scope immediately before acting" in instructions
         assert bot.channels == []
         assert not bot.remote_control
-        assert bot.permission_mode == "default"
+        # Unattended bots must not stop on approval prompts nobody can see.
+        assert bot.permission_mode == "auto"
+        assert "--permission-mode auto" in conf
+        assert "--permission-mode default" not in conf
+        assert settings["skipAutoPermissionPrompt"] is True
+        assert settings["skillOverrides"]["auto-mode-setup"] == "off"
+        # Auto mode must not widen what is denied: the workers keep exactly the
+        # sudo-family deny, the lead has none, and nothing turns auto mode off
+        # or picks another mode from settings.
+        assert sorted(_sudo_rules(settings["permissions"]["deny"])) == (
+            [] if bot_id == "lead" else _SUDO_RULES
+        )
+        assert "disableAutoMode" not in settings["permissions"]
+        assert "defaultMode" not in settings["permissions"]
         assert not bot.dangerously_skip_permissions
         assert "--dangerously-skip-permissions" not in conf
         assert "--remote-control" not in conf
@@ -441,11 +453,14 @@ def _expected_default_fleet_ops_allow() -> list[str]:
         "Bash(claudlobby --json fleet start --workers)",
         "Bash(claudlobby --json fleet stop --workers)",
         "Bash(claudlobby --json fleet restart --workers)",
+        "Bash(claudlobby --json fleet stop --workers --now)",
+        "Bash(claudlobby --json fleet stop --workers --cancel)",
         "Bash(claudlobby --json bot session solo)",
         "Bash(claudlobby --json bot logs solo)",
         "Bash(claudlobby --json bot logs solo --lines *)",
         "Bash(claudlobby --json bot restart solo)",
         "Bash(claudlobby --json bot restart solo --fresh)",
+        "Bash(claudlobby --json bot compact solo --request-id *)",
     ]
 
 
@@ -531,6 +546,13 @@ class TestComposeSettingsLocal:
         assert "Bash(claudlobby --json bot compact worker)" in lead_grants
         assert "Bash(claudlobby --json bot stop worker --reason *)" in lead_grants
         assert "Bash(claudlobby --json bot stop lead --reason *)" not in lead_grants
+        stops_now = [g for g in lead_grants if "stop" in g and "--now" in g]
+        assert stops_now == ["Bash(claudlobby --json fleet stop --workers --now)",
+                             "Bash(claudlobby --json bot stop worker --now)",
+                             "Bash(claudlobby --json bot stop worker --now --reason *)"]
+        assert not any("--now" in g for g in worker_grants)
+        assert "Bash(claudlobby --json bot stop worker --cancel)" in lead_grants
+        assert not any("stop" in g and "--cancel" in g for g in worker_grants)
         assert "Bash(claudlobby --json fleet notify --level * --event * --message *)" in lead_grants
         assert "Bash(claudlobby --json bot handoff lead)" not in lead_grants
         assert "Bash(claudlobby --json bot restart worker)" in worker_grants
@@ -539,6 +561,11 @@ class TestComposeSettingsLocal:
         assert "Bash(claudlobby --json bot handoff worker --check)" not in worker_grants
         assert "Bash(claudlobby --json bot interrupt worker)" not in worker_grants
         assert "Bash(claudlobby --json bot compact worker)" not in worker_grants
+        # #1053: every bot may request its own compaction, and only its own:
+        # the request names the caller's ID and records, never types.
+        for bot_id, grants in (("lead", lead_grants), ("worker", worker_grants)):
+            requests = [g for g in grants if "bot compact" in g and "--request-id" in g]
+            assert requests == [f"Bash(claudlobby --json bot compact {bot_id} --request-id *)"], bot_id
         assert "Bash(claudlobby --json fleet notify --level * --event * --message *)" not in worker_grants
         assert "Bash(claudlobby --json fleet pulse)" in lead_grants
         assert "Bash(claudlobby --json fleet pulse)" not in worker_grants
@@ -731,6 +758,19 @@ class TestComposeSettingsLocal:
         bash = [rule for rule in deny if rule.startswith("Bash(")]
         for own in ("task permission request t1", "task permission check p1", "task permission show p1"):
             assert not any(_bash_grant_matches(rule, f"claudlobby --json {own}") for rule in bash), own
+
+    @pytest.mark.parametrize("manager", ["lead", "worker"])
+    def test_no_bot_may_answer_a_persons_question_whoever_leads(self, tmp_path, manager):
+        """A question waits for the person: the lead is denied like the rest, also after the manager changes."""
+        from tests.test_checkin_library import _bash_grant_matches
+        paths = self._make_paths_with_runtime(tmp_path)
+        fleet = self._make_fleet_with_bots("lead", "worker", manager=manager)
+        for bot in fleet.bots.values():
+            deny = [rule for rule in compose_settings_local(bot, fleet, paths)["permissions"]["deny"]
+                    if rule.startswith("Bash(")]
+            for command in ("claudlobby task question answer q --text Yes",
+                            "claudlobby --json --fleet f task question answer q --text Yes"):
+                assert any(_bash_grant_matches(rule, command) for rule in deny), (bot.bot_id, command)
 
     def test_a_worker_denies_the_sudo_family_and_its_manager_does_not(self, tmp_path):
         """Every worker's settings deny each sudo-family command, bare and by
@@ -1009,7 +1049,8 @@ class TestComposeBotConfExportedVars:
             capture_output=True, text=True, check=True).stdout
         assert out == str(tmp_path / "cl" / "runtime" / "bots" / "w" / "data" / "claudna"), out
 
-    def test_a_bot_cannot_override_its_claudna_root(self, tmp_path):
+    @pytest.mark.parametrize("key", ["CLAUDLOBBY_ROOT", "CLAUDNA_STATE_DIR", "CLAUDLOBBY_NATIVE_DIR"])
+    def test_a_bot_cannot_override_what_is_composed_for_every_bot(self, tmp_path, key):
         """env:/secret_files: are emitted after the invariant, so the validator reserves the key."""
         from claudlobby.composer import COMPOSED_INVARIANT_ENV
         from claudlobby.validator import ValidationReport, _validate_reserved_env
@@ -1019,13 +1060,30 @@ class TestComposeBotConfExportedVars:
 
         for block in ("env", "secret_files"):
             bot = BotConfig(bot_id="w", name="w", expertise=["eng"], telegram=TelegramConfig(handle="w_bot"),
-                            **{block: {"CLAUDNA_STATE_DIR": "/tmp/x", "OTHER": "y"}})
+                            **{block: {key: "/tmp/x", "OTHER": "y"}})
             fleet = FleetConfig(manager="w", bots={"w": bot}, name="test-fleet", service_prefix="com.test",
                                 telegram_group_chat_id="-100999")
             report = ValidationReport()
             _validate_reserved_env(fleet, report)
             assert len(report.errors) == 1, report.errors
-            assert f"{block} key 'CLAUDNA_STATE_DIR' is reserved" in report.errors[0]
+            assert f"{block} key '{key}' is reserved" in report.errors[0]
+
+    @pytest.mark.parametrize("block", ["env", "secret_files"])
+    @pytest.mark.parametrize("guarded", [True, False])
+    def test_a_teams_file_cannot_move_a_guards_lists(self, block, guarded):
+        from claudlobby.validator import ValidationReport, _validate_reserved_env
+
+        needs = {"BASH_ENV", "HOME", "PYTHONHOME", "PYTHONPATH"}
+        always = {"PUBLIC_WRITE_GUARD_TERMS", "GH_MENTION_HANDLES_FILE", "GH_MENTION_ALLOWLIST_FILE"}
+        keys = dict.fromkeys([*needs, *always, "OTHER"], "x")
+        bot = BotConfig(bot_id="w", name="w", expertise=["eng"], public_write_guard=guarded, **{block: keys})
+        fleet = FleetConfig(manager="w", bots={"w": bot}, name="test-fleet", service_prefix="com.test",
+                            telegram_group_chat_id="-100999")
+        report = ValidationReport()
+        _validate_reserved_env(fleet, report)
+        refused = always | (needs if guarded else set())
+        assert {e.split("'")[3] for e in report.errors} == refused
+        assert all(f"{block} key" in e and e.endswith("Remove the key") for e in report.errors)
 
 
 class TestComposeBotConfServicePrefix:
@@ -1086,24 +1144,24 @@ class TestComposeBotConfFleetRoot:
 
     def _bot(self):
         return BotConfig(
-            bot_id="kev",
-            name="kev",
+            bot_id="worker",
+            name="worker",
             expertise=["eng"],
-            telegram=TelegramConfig(handle="kev_bot"),
+            telegram=TelegramConfig(handle="worker_bot"),
         )
 
     def _fleet(self):
         return FleetConfig(
-            manager="kev", bots={"kev": self._bot()},
-            name="tl",
-            service_prefix="com.crog.tl",
+            manager="worker", bots={"worker": self._bot()},
+            name="test-fleet",
+            service_prefix="com.test",
             telegram_group_chat_id="-100999",
         )
 
     def test_root_mode_fleet_root_equals_install_root(self, tmp_path):
 
         root = tmp_path / "claudlobby"
-        (root / "runtime" / "bots" / "kev").mkdir(parents=True)
+        (root / "runtime" / "bots" / "worker").mkdir(parents=True)
         (root / "lib").mkdir()
         paths = Paths(root=root, fleet_dir=root, package=git_package(root))
         conf = compose_bot_conf(self._bot(), self._fleet(), paths)
@@ -1113,20 +1171,20 @@ class TestComposeBotConfFleetRoot:
     def test_nested_overlay_fleet_root_is_anchor_relative(self, tmp_path):
 
         root = tmp_path / "claudlobby"
-        fleet_dir = root / "local" / "home" / "tl"
-        (fleet_dir / "runtime" / "bots" / "kev").mkdir(parents=True)
+        fleet_dir = root / "local" / "home" / "test-fleet"
+        (fleet_dir / "runtime" / "bots" / "worker").mkdir(parents=True)
         (root / "lib").mkdir(parents=True)
         paths = Paths(root=root, fleet_dir=fleet_dir, package=git_package(root))
         conf = compose_bot_conf(self._bot(), self._fleet(), paths)
         # Nested overlay — anchored under the install root, so a re-nest of the
         # fleet only moves FLEET_ROOT; every derived path follows.
-        assert 'export FLEET_ROOT="$CLAUDLOBBY_ROOT/local/home/tl"' in conf
+        assert 'export FLEET_ROOT="$CLAUDLOBBY_ROOT/local/home/test-fleet"' in conf
 
     def test_vault_mode_fleet_root_is_absolute(self, tmp_path):
 
         root = tmp_path / "install"
-        vault_fleet = tmp_path / "vault" / "tl"
-        (vault_fleet / "runtime" / "bots" / "kev").mkdir(parents=True)
+        vault_fleet = tmp_path / "vault" / "test-fleet"
+        (vault_fleet / "runtime" / "bots" / "worker").mkdir(parents=True)
         (root / "lib").mkdir(parents=True)
         paths = Paths(root=root, fleet_dir=vault_fleet, package=git_package(root))
         conf = compose_bot_conf(self._bot(), self._fleet(), paths)
@@ -1136,7 +1194,7 @@ class TestComposeBotConfFleetRoot:
     def test_fleet_root_always_emitted(self, tmp_path):
 
         root = tmp_path / "claudlobby"
-        (root / "runtime" / "bots" / "kev").mkdir(parents=True)
+        (root / "runtime" / "bots" / "worker").mkdir(parents=True)
         (root / "lib").mkdir()
         paths = Paths(root=root, fleet_dir=root, package=git_package(root))
         conf = compose_bot_conf(self._bot(), self._fleet(), paths)
@@ -1151,23 +1209,23 @@ class TestComposeBotConfSecretFiles:
 
     def _fleet(self):
         return FleetConfig(
-            manager="kev", bots={"kev": self._bot()},
-            name="tl", service_prefix="com.crog.tl", telegram_group_chat_id="-100999"
+            manager="worker", bots={"worker": self._bot()},
+            name="test-fleet", service_prefix="com.test", telegram_group_chat_id="-100999"
         )
 
     def _paths(self, tmp_path):
         root = tmp_path / "claudlobby"
-        fleet_dir = root / "local" / "home" / "tl"
-        (fleet_dir / "runtime" / "bots" / "kev").mkdir(parents=True)
+        fleet_dir = root / "local" / "home" / "test-fleet"
+        (fleet_dir / "runtime" / "bots" / "worker").mkdir(parents=True)
         (root / "lib").mkdir(parents=True)
         return Paths(root=root, fleet_dir=fleet_dir, package=git_package(root))
 
     def _bot(self, **kw):
         return BotConfig(
-            bot_id="kev",
-            name="kev",
+            bot_id="worker",
+            name="worker",
             expertise=["eng"],
-            telegram=TelegramConfig(handle="kev_bot"),
+            telegram=TelegramConfig(handle="worker_bot"),
             **kw,
         )
 
@@ -1212,7 +1270,7 @@ class TestComposeBotConfSecretFiles:
         from claudlobby.composer import compose_bot_conf
 
         bot = self._bot(
-            secret_files={"GA4_SA_KEY_PATH": "/home/user/local/tl/.secrets/ga4.json"}
+            secret_files={"GA4_SA_KEY_PATH": "/home/user/local/test-fleet/.secrets/ga4.json"}
         )
         with pytest.raises(ValueError, match="fleet-relative"):
             compose_bot_conf(bot, self._fleet(), self._paths(tmp_path))
@@ -1254,18 +1312,18 @@ class TestComposerProvidedPathAnchorsExported:
         from claudlobby.path_audit import COMPOSER_PROVIDED_PATH_ANCHORS
 
         bot = BotConfig(
-            bot_id="kev",
-            name="kev",
+            bot_id="worker",
+            name="worker",
             expertise=["eng"],
-            telegram=TelegramConfig(handle="kev_bot"),
+            telegram=TelegramConfig(handle="worker_bot"),
         )
         fleet = FleetConfig(
             manager=bot.bot_id, bots={bot.bot_id: bot},
-            name="tl", service_prefix="com.crog.tl", telegram_group_chat_id="-100999"
+            name="test-fleet", service_prefix="com.test", telegram_group_chat_id="-100999"
         )
         root = tmp_path / "claudlobby"
-        fleet_dir = root / "local" / "home" / "tl"
-        (fleet_dir / "runtime" / "bots" / "kev").mkdir(parents=True)
+        fleet_dir = root / "local" / "home" / "test-fleet"
+        (fleet_dir / "runtime" / "bots" / "worker").mkdir(parents=True)
         (root / "lib").mkdir(parents=True)
         paths = Paths(root=root, fleet_dir=fleet_dir, package=git_package(root))
         conf = compose_bot_conf(bot, fleet, paths)
@@ -1278,13 +1336,13 @@ class TestBotConfExportsTheRuntime:
     a door with no value reads `claude`, so an un-regenerated bot behaves the same."""
 
     def _conf(self, tmp_path, **bot_fields):
-        bot = BotConfig(bot_id="kev", name="kev", expertise=["eng"],
-                        telegram=TelegramConfig(handle="kev_bot"), **bot_fields)
-        fleet = FleetConfig(manager=bot.bot_id, bots={bot.bot_id: bot}, name="tl",
-                            service_prefix="com.crog.tl", telegram_group_chat_id="-100999")
+        bot = BotConfig(bot_id="worker", name="worker", expertise=["eng"],
+                        telegram=TelegramConfig(handle="worker_bot"), **bot_fields)
+        fleet = FleetConfig(manager=bot.bot_id, bots={bot.bot_id: bot}, name="test-fleet",
+                            service_prefix="com.test", telegram_group_chat_id="-100999")
         root = tmp_path / "claudlobby"
-        fleet_dir = root / "local" / "home" / "tl"
-        (fleet_dir / "runtime" / "bots" / "kev").mkdir(parents=True)
+        fleet_dir = root / "local" / "home" / "test-fleet"
+        (fleet_dir / "runtime" / "bots" / "worker").mkdir(parents=True)
         (root / "lib").mkdir(parents=True)
         return compose_bot_conf(bot, fleet, Paths(root=root, fleet_dir=fleet_dir, package=git_package(root)))
 
@@ -1601,8 +1659,10 @@ class TestTelegramHandleDefault:
         conf = compose_bot_conf(bot, fleet, paths)
         assert "TELEGRAM_BOT_HANDLE" not in conf
 
-    def test_declared_handle_also_emits_username(self, tmp_path):
-        """A declared handle is a @username too — creds-check's cross-wire input."""
+    def test_declared_handle_is_the_handle_and_no_username_line(self, tmp_path):
+        """A declared handle is the channel's handle. bot.conf carries no
+        TELEGRAM_BOT_USERNAME: its one reader was the old shell check, and the
+        key check reads the declared username from the fleet file (#3400)."""
         paths = _make_paths(tmp_path)
         bot = BotConfig(
             bot_id="worker",
@@ -1613,15 +1673,6 @@ class TestTelegramHandleDefault:
         fleet = FleetConfig(manager="worker", name="t", service_prefix="p", bots={"worker": bot})
         conf = compose_bot_conf(bot, fleet, paths)
         assert "export TELEGRAM_BOT_HANDLE=example_worker_bot" in conf
-        assert "export TELEGRAM_BOT_USERNAME=example_worker_bot" in conf
-
-    def test_defaulted_handle_emits_no_username(self, tmp_path):
-        """A slug is not a username: comparing them false-fails a correct token."""
-        paths = _make_paths(tmp_path)
-        bot = BotConfig(bot_id="worker", name="worker", expertise=["eng"])
-        fleet = FleetConfig(manager="worker", name="t", service_prefix="p", bots={"worker": bot})
-        conf = compose_bot_conf(bot, fleet, paths)
-        assert "export TELEGRAM_BOT_HANDLE=worker" in conf
         assert "TELEGRAM_BOT_USERNAME" not in conf
 
     def test_state_dir_and_handle_agree(self, tmp_path):
@@ -3049,6 +3100,31 @@ class TestDeclaredManagerRecognition:
         ]
 
 
+@pytest.fixture
+def no_default_plugins_fleet(tmp_path):
+    """fleet.yaml text whose `plugins:` stanza sets `include_defaults: false`,
+    parsed by `load_fleet`. `lead` keeps the default Telegram channel, which
+    pins one plugin; `worker` declares `channels: []` and pins none."""
+    root = tmp_path / "claudlobby"
+    root.mkdir()
+    (root / "fleet.yaml").write_text(dedent("""\
+        fleet:
+          name: test-fleet
+          manager: lead
+          service_prefix: com.test
+          plugins:
+            include_defaults: false
+          bots:
+            lead:
+              expertise: [eng]
+            worker:
+              expertise: [eng]
+              channels: []
+    """))
+    fleet, _md = load_fleet(root / "fleet.yaml")
+    return fleet, _make_paths(root)
+
+
 class TestPluginsBotConf:
     """compose_bot_conf emits CLAUDE_CODE_SYNC_PLUGIN_INSTALL when fleet has plugins."""
 
@@ -3092,8 +3168,9 @@ class TestPluginsBotConf:
         assert "export FLEET_PLUGINS_REQUIRED=claudna@Claudfather" in conf
         assert "CLAUDE_CODE_SYNC_PLUGIN_INSTALL" not in conf
 
-    def test_bot_conf_no_sync_without_plugins(self, tmp_path):
-        conf = self._compose(tmp_path)
+    def test_bot_conf_no_sync_without_plugins(self, no_default_plugins_fleet):
+        fleet, paths = no_default_plugins_fleet
+        conf = compose_bot_conf(fleet.bots["worker"], fleet, paths)
         assert "CLAUDE_CODE_SYNC_PLUGIN_INSTALL" not in conf
 
     def test_bot_conf_emits_fleet_plugins_required(self, tmp_path):
@@ -3108,8 +3185,11 @@ class TestPluginsBotConf:
             in conf
         )
 
-    def test_bot_conf_no_fleet_plugins_required_without_plugins(self, tmp_path):
-        conf = self._compose(tmp_path)
+    def test_bot_conf_no_fleet_plugins_required_without_plugins(
+        self, no_default_plugins_fleet
+    ):
+        fleet, paths = no_default_plugins_fleet
+        conf = compose_bot_conf(fleet.bots["worker"], fleet, paths)
         assert "FLEET_PLUGINS_REQUIRED" not in conf
 
     def test_bot_conf_emits_fleet_plugins_marketplaces(self, tmp_path):
@@ -3240,17 +3320,11 @@ class TestPluginsSettingsLocal:
             }
         }
 
-    def test_settings_local_no_marketplaces_without_decl(self, tmp_path):
-        from claudlobby.config import PluginsConfig
-
-        paths = self._make_paths_with_runtime(tmp_path)
-        bot = BotConfig(bot_id="worker", name="worker", expertise=["eng"])
-        plugins = PluginsConfig(required=["telegram@claude-plugins-official"])
-        fleet = FleetConfig(
-            manager="worker",
-            name="t", service_prefix="p", bots={"worker": bot}, plugins=plugins
-        )
-        result = compose_settings_local(bot, fleet, paths)
+    def test_settings_local_no_marketplaces_without_decl(
+        self, no_default_plugins_fleet
+    ):
+        fleet, paths = no_default_plugins_fleet
+        result = compose_settings_local(fleet.bots["lead"], fleet, paths)
         assert "enabledPlugins" in result
         assert "extraKnownMarketplaces" not in result
 
@@ -3436,20 +3510,27 @@ class TestComposeBotConfObservability:
         return compose_bot_conf(bot, fleet, paths)
 
     def test_default_observability_values(self, tmp_path):
-        # After system defaults merge, fields are populated.
-        # Simulate by passing explicit values matching system.yaml defaults.
-        from claudlobby.config import ObservabilityConfig
-
-        obs = ObservabilityConfig(
-            pulse_interval=300,
-            activity_stuck_threshold=1800,
-            dispatch_deadline=1800,
-        )
-        conf = self._compose(tmp_path, observability=obs)
+        """A fleet.yaml with no `observability:` stanza composes
+        `claudlobby/system.yaml`'s observability tier into bot.conf."""
+        root = tmp_path / "claudlobby"
+        (root / "library" / "expertise").mkdir(parents=True)
+        (root / "library" / "expertise" / "eng.md").write_text("# Eng\n\nBuild.\n")
+        (root / "runtime" / "bots" / "worker").mkdir(parents=True)
+        (root / "fleet.yaml").write_text(dedent("""\
+            fleet:
+              name: test-fleet
+              manager: worker
+              service_prefix: com.test
+              bots:
+                worker:
+                  expertise: [eng]
+        """))
+        fleet, _md = load_fleet(root / "fleet.yaml")
+        conf = compose_bot_conf(fleet.bots["worker"], fleet, _make_paths(root))
         assert "export OBSERVABILITY_PULSE_INTERVAL=300" in conf
         assert "OBSERVABILITY_REAP_DAYS" not in conf          # the knob is retired (F18 closure): never composed
         assert "export OBSERVABILITY_ACTIVITY_STUCK_THRESHOLD=1800" in conf
-        assert "export OBSERVABILITY_DISPATCH_DEADLINE=1800" in conf
+        assert "export OBSERVABILITY_DISPATCH_DEADLINE=86400" in conf
 
     def test_custom_observability_values(self, tmp_path):
         from claudlobby.config import ObservabilityConfig
@@ -3907,10 +3988,20 @@ class TestDefaultStartupPromptIgnition:
         assert "Bash tool timeout of 180000 ms" in line
         assert "report its error and stop" in line
         assert line != 'STARTUP_PROMPT="Welcome back. Read your CLAUDE.md. Idle and await Telegram messages."'
-        # bot.conf is fully `source`d (load_bot_conf), and json.dumps() does
-        # not shell-escape — a literal backtick here would run as a real
-        # command substitution at every boot, not render as text.
-        assert "`" not in line
+
+    def test_a_start_prompt_reaches_the_session_as_it_was_written(self, tmp_path):
+        written = 'Costs $5, not $HOME; press ` or $( and say "hi" \\ it\'s caf\u00e9 \u2014 now!\\n'
+        bot = self._bot(startup_prompt=written + " \n\tThen\u2028wait.\n")
+        conf = tmp_path / "bot.conf"
+        conf.write_text(compose_bot_conf(bot, self._fleet(bot), self._paths(tmp_path)))
+        # Sourced, as a start does; and read back, as the check after a restart does.
+        script = Path(__file__).resolve().parents[1] / "claudlobby/_runtime_scripts/selfstart-snapshot.sh"
+        read = next(line for line in script.read_text().splitlines() if "bot_conf_get" in line and "STARTUP_PROMPT" in line)
+        for code in ('source "$1/bot.conf"; printf %s "$STARTUP_PROMPT"',
+                     f'source "$2/lib-common.sh"; botdir="$1"; {read.strip()}; printf %s "$startup_prompt"'):
+            result = subprocess.run(["/bin/bash", "-c", code, "_", str(tmp_path), str(script.parent)],
+                                    env=constructed_env(), capture_output=True, text=True)
+            assert result.stdout == written + " Then wait.", result.stderr
 
     def test_default_startup_prompt_uses_generated_context_in_overlay_mode(self, tmp_path):
         bot = self._bot()
@@ -4875,10 +4966,10 @@ class TestTimerUnitPath:
 def _git_cred_bot(creds=None):
     """A bot declaring per-org git credentials (default: one org)."""
     return BotConfig(
-        bot_id="kev",
-        name="kev",
+        bot_id="worker",
+        name="worker",
         expertise=["eng"],
-        telegram=TelegramConfig(handle="kev_bot"),
+        telegram=TelegramConfig(handle="worker_bot"),
         git_credentials={"OrgA": "ORG_A_PAT"} if creds is None else creds,
     )
 
@@ -4895,10 +4986,10 @@ class TestPerOrgGitCredentialRouting:
     is no most-specific-wins rule. `useHttpPath` is a fourth line but is not one
     of the three; see its own test for what it does and does not do.
 
-    Spec: documentation/plans/2026-07-27-per-org-git-credential-routing.md
+    Spec: documentation/plans/archive/2026-07-27-per-org-git-credential-routing.md
     """
 
-    def _render(self, tmp_path, monkeypatch, creds=None):
+    def _render(self, tmp_path, monkeypatch, creds=None, bot=None):
         """Both host seams stubbed so the assertions are host-independent — and
         so a test can never invoke the real gh helper (which would answer with
         the operator's actual token and print it into pytest output)."""
@@ -4908,7 +4999,9 @@ class TestPerOrgGitCredentialRouting:
         monkeypatch.setattr(
             comp, "_operator_gitconfig", lambda: tmp_path / "user.gitconfig"
         )
-        return comp.compose_bot_gitconfig(_git_cred_bot(creds), _make_paths(tmp_path))
+        if bot is None:
+            bot = _git_cred_bot(creds)
+        return comp.compose_bot_gitconfig(bot, _make_paths(tmp_path))
 
     # --- the three load-bearing ordering properties -----------------------
 
@@ -4964,22 +5057,42 @@ class TestPerOrgGitCredentialRouting:
         assert '[credential "https://github.com/OrgB"]' in out
         assert "password=$A_PAT" in out and "password=$B_PAT" in out
 
-    def test_no_credentials_declared_composes_nothing(self, tmp_path, monkeypatch):
-        """Fleets declaring none must compose byte-identically to before."""
-        assert self._render(tmp_path, monkeypatch, {}) is None
-
-    def test_bot_conf_exports_git_config_global_only_when_declared(self, tmp_path):
+    @pytest.fixture
+    def parsed_fleet(self, tmp_path):
+        """`lead` declares one org's credentials in fleet.yaml text and `worker`
+        declares none; `load_fleet` parses both."""
         root = tmp_path / "claudlobby"
-        (root / "runtime" / "bots" / "kev").mkdir(parents=True)
-        (root / "lib").mkdir()
-        paths = _make_paths(root)
-        bot = _git_cred_bot()
-        fleet = FleetConfig(manager=bot.bot_id, bots={bot.bot_id: bot}, name="tl", service_prefix="com.crog.tl")
+        root.mkdir()
+        (root / "fleet.yaml").write_text(dedent("""\
+            fleet:
+              name: test-fleet
+              manager: lead
+              service_prefix: com.test
+              bots:
+                lead:
+                  expertise: [eng]
+                  git_credentials:
+                    OrgA: ORG_A_PAT
+                worker:
+                  expertise: [eng]
+        """))
+        fleet, _md = load_fleet(root / "fleet.yaml")
+        return fleet, _make_paths(root)
+
+    def test_no_credentials_declared_composes_nothing(
+        self, tmp_path, monkeypatch, parsed_fleet
+    ):
+        """Fleets declaring none must compose byte-identically to before."""
+        fleet, _paths = parsed_fleet
+        assert self._render(tmp_path, monkeypatch, bot=fleet.bots["worker"]) is None
+
+    def test_bot_conf_exports_git_config_global_only_when_declared(self, parsed_fleet):
+        fleet, paths = parsed_fleet
         assert 'export GIT_CONFIG_GLOBAL="$BOT_DIR/.gitconfig"' in compose_bot_conf(
-            bot, fleet, paths
+            fleet.bots["lead"], fleet, paths
         )
         assert "GIT_CONFIG_GLOBAL" not in compose_bot_conf(
-            _git_cred_bot({}), fleet, paths
+            fleet.bots["worker"], fleet, paths
         )
 
 
@@ -5142,23 +5255,6 @@ class TestGitConfigLifecycleThroughComposeBot:
         stale.write_text("stale routing\n")
         compose_bot(bot, fleet, paths)
         assert not stale.exists(), "a dropped declaration must remove the file"
-
-    def test_diff_surfaces_a_hand_edited_gitconfig(self, fleet_dir):
-        """F1's whole mitigation: `git config --global` inside a bot session
-        writes to the composed file and is lost on regenerate, so drift
-        detection is the only thing that surfaces the loss."""
-        paths = _make_paths(fleet_dir)
-        fleet, _md = load_fleet(fleet_dir / "fleet.yaml")
-        bot = fleet.bots["lead"]
-        bot.git_credentials = {"OrgA": "ORG_A_PAT"}
-        compose_bot(bot, fleet, paths)
-        gitconfig = paths.bot_runtime("lead") / GITCONFIG_FILENAME
-        assert gitconfig.is_file()
-        gitconfig.write_text(gitconfig.read_text() + "\n[user]\n\tname = Hand Edited\n")
-        out = diff_bot("lead", fleet, paths)
-        assert ".gitconfig drift in lead" in out
-        assert "Hand Edited" in out
-
 
 class TestBotEnvStubDoesNotShadowUpstream:
     """A bot-tier stub must never blank a value the fleet tier already set.
@@ -5716,10 +5812,10 @@ class TestTaskRecheckTimer:
     _FLEET = """\
         fleet:
           name: rc-fleet
-          manager: kev
+          manager: worker
           service_prefix: com.test
           bots:
-            kev:
+            worker:
               expertise: [eng]
     """
 
@@ -6312,42 +6408,136 @@ def test_no_retired_hook_is_composed(tmp_path):
 
 
 @pytest.mark.parametrize("bot_id", ["lead", "engineer", "reviewer"])
-def test_local_project_effective_composition_has_no_remote_or_blanket_grants(tmp_path, bot_id, monkeypatch):
+@pytest.mark.parametrize(("project_name", "project_key"), [
+    ("project", "project"),
+    ("Project: local (2024)", "project-local-2024"),
+])
+def test_local_project_effective_composition_is_operational_and_folder_scoped(
+    tmp_path, bot_id, project_name, project_key, monkeypatch,
+):
     monkeypatch.setenv("HOME", str(tmp_path))
     from claudlobby.commands.setup import _template_config
     from claudlobby.config import load_fleet_snapshot
-    from claudlobby.composer import compose_claude_md
-    project = tmp_path / "project"; project.mkdir()
+    from claudlobby.composer import render_bot_files, resolve_mount_sources
+    project = tmp_path / project_name; project.mkdir()
     content = _template_config("local-project", "local-team", None, "Review this project", project_directory=str(project))
     fleet, defaults = load_fleet_snapshot(tmp_path / "fleet.yaml", content, None)
     bot = fleet.bots[bot_id]; paths = _make_paths(tmp_path / "data")
-    from claudlobby.composer import resolve_mount_sources
     assert resolve_mount_sources(bot, paths.bot_runtime(bot_id), lambda _: None) == {"project": project}
-    settings = compose_settings_local(bot, fleet, paths)
-    mcp = compose_mcp_json(bot, paths)
+    files = render_bot_files(bot, fleet, paths)
+    settings = json.loads(files[".claude/settings.local.json"].content)
+    mcp = json.loads(files[".mcp.json"].content)
     assert not mcp.get("mcpServers")
-    assert not fleet.plugins.required and bot.expertise == ["local-project"]
+    # Setup installs no plugins into the selected profile, so none are required.
+    assert not fleet.plugins.required
+    # Only the folder rules: the role expertise composes broad allows that skip
+    # auto mode's classifier (software-engineering's allow_all, and Bash(git *)
+    # and Bash(gh *) from orchestration and code-review).
+    assert bot.expertise == ["local-project"]
+    # System defaults are on, as on any operational team.
+    assert fleet.system_defaults.enabled
+    assert {"task-scoped-effects", "no-push-main", "no-destructive-git", "pii-protection",
+            "no-fabrication", "confirm-before-send", "claudlobby-dev-in-projects"} <= set(bot.guardrails)
+    assert {"report-back", "context-management"} <= set(bot.protocols)
+    # worker-lifecycle's complete step would close the whole task before review.
+    assert "worker-lifecycle" not in bot.protocols
     allow = settings["permissions"]["allow"]
+    deny = settings["permissions"]["deny"]
     assert "Bash" not in allow and "Bash(*)" not in allow
-    assert not any("gh " in rule or "github" in rule.lower() for rule in allow)
+    assert "Bash(claudlobby assignment --help)" in allow
+    assert "Bash(claudlobby assignment *)" not in allow
+    # No deny shuts out subagents or the web any more; auto mode judges them.
+    assert not {"Agent", "WebFetch", "WebSearch"} & set(deny)
+    assert not any(rule.startswith(("Bash(git push", "Bash(npm", "Bash(pip")) for rule in deny)
+    # Git and GitHub calls go to auto mode's classifier: no broad git or gh allow. The
+    # manager's system `status` skill grants only its read `Bash(gh pr list *)`.
+    assert not any(rule.startswith(("Bash(git ", "Bash(git)")) for rule in allow)
+    assert [rule for rule in allow if "gh " in rule or "github" in rule.lower()] == (
+        ["Bash(gh pr list *)"] if bot_id == "lead" else []
+    )
     assert "Read(./mounts/project/**)" in allow
+    project_rule = f"/{project}/**"
+    assert f"Read({project_rule})" in allow
+    assert {rule for rule in allow if rule.startswith("Edit(//")} == (
+        {f"Edit({project_rule})"} if bot_id == "engineer" else set()
+    )
+    assert "Edit" not in allow and "Write" not in allow
+    assert not any(rule.startswith("Write(") for rule in allow)
+    # Browser first-team setup uses this example; a prompt nobody can see stalls a bot.
+    assert bot.permission_mode == "auto"
+    conf = compose_bot_conf(bot, fleet, paths)
+    assert "--permission-mode auto" in conf
+    assert "--permission-mode default" not in conf
+    assert "disableAutoMode" not in settings["permissions"]
+    assert "defaultMode" not in settings["permissions"]
+    assert settings["skipAutoPermissionPrompt"] is True
+    assert settings["skillOverrides"]["auto-mode-setup"] == "off"
+    assert "additionalDirectories" not in settings["permissions"]
+    if bot_id == "engineer":
+        assert "Edit(./mounts/project/**)" in allow
+        assert "install the dependencies it declares and run its tests" in bot.mission
+        assert "task permission request/check flow" in bot.mission
+        assert "never push to the main branch" in bot.mission
+        assert "never `assignment complete`" in bot.mission
+        assert "approval before running test commands" not in bot.mission
     if bot_id == "reviewer":
-        assert "Edit" in settings["permissions"]["deny"] and "Write" in settings["permissions"]["deny"]
-    instructions = compose_claude_md(bot, fleet, paths)
+        # Independent review stays read-only for the native file tools.
+        assert {"Edit", "Write", "NotebookEdit"} <= set(deny)
+    instructions = files["CLAUDE.md"].content
     assert "Do not seek or invent work" in instructions
     assert "explicitly assigned task" in instructions
-    assert "All work lands via PR" not in instructions and "gh pr create" not in instructions
     assert "Do not invent tasks" in instructions
+    assert "### Never push to main/master" in instructions
     prose = " ".join(instructions.split())
-    assert "The startup goal is scope, not task admission" in prose
+    assert "The goal copied into your startup instructions defines scope" in prose
+    assert "an allowed call is not permission to exceed this role" in prose
+    assert "these local-project rules decide for this project" in prose
+    # The explicit overrides of the general protocols and guardrails.
+    assert "never run `assignment complete`, which closes the whole task before review" in prose
+    assert "Review happens on the same task, reassigned to the reviewer" in prose
+    assert "`report-back`'s `--artifact` URL is not needed" in prose
+    assert "Where it has none, skip every pull, push and pull request step" in prose
+    assert "### Worker Lifecycle Protocol" not in instructions
+    # no-push-main and core's merge permission agree: main moves only through an approved merge.
+    assert "Nobody pushes to the main branch" in prose
+    assert "A change reaches it only through a `merge` task permission the owner approves" in prose
+    # The first-run bans are gone; outward steps wait on a connection and the owner.
+    for retired in ("access remote repositories", "install packages", "spawn additional agents",
+                    "grants no shell, network or repository permissions"):
+        assert retired not in prose
+    assert ("only where the project already has that connection configured; "
+            "never set one up unasked") in prose
+    assert "the lead shows it to the owner in the original request thread" in prose
     assert "If a human request already references a task, reuse that task" in prose
     assert "retain the original task and request UUID" in prose
-    assert "only the lead completes it after accepting independent review" in prose
+    assert "Only the lead completes the task after accepting independent review" in prose
+    assert "a short, usable excerpt from the artifact if it can be shared with the requester" in prose
+    assert "`assignment complete` summary" in prose
+    assert (
+        '`claudlobby --json message reply MESSAGE_ID --file "./mounts/project/RELATIVE_PATH" --request-id UUID`'
+        in prose
+    )
+    assert "include the checklist in the reply" in prose
+    assert "at most 16,384 bytes" in prose
+    assert "new request UUID distinct from the acknowledgement" in prose
+    assert "As the assigned engineer or reviewer, record a blocker on your current assignment" in prose
     if bot_id == "lead":
         assert "explicit delivered human request" in bot.mission
+        assert "Admit new work only from an explicit delivered human request, never from the startup goal" in bot.mission
+        assert "Reviewer approval alone never authorizes a merge" in bot.mission
+        assert "do not file issues or pre-scope unrequested work" in bot.mission
+        # The check-in beat is enrolled; the lead is equipped for it.
+        assert "Skill(checkin)" in allow and "### Check-in" in instructions
         assert "The ack precedes the substance" in instructions
+        assert (
+            "Use `message reply` on the original message to record your acknowledgement "
+            "in the existing host thread."
+        ) in prose
         # The approved folder is the project the lead admits work against (41-05).
-        assert f"| project | {project} |  | review |" in instructions
+        assert f"| {project_key} | {project} |  | review |" in instructions
+        assert "task admit --project KEY" in instructions
+        assert "Use `assignment deliver --text` for both handoffs" in prose
+        assert "lead copies that exact path into a distinct reviewer assignment on the same task" in prose
         assert "Bash(claudlobby --json task assign *)" in allow
         assert "Bash(claudlobby --json assignment deliver *)" in allow
     else:
@@ -6355,5 +6545,106 @@ def test_local_project_effective_composition_has_no_remote_or_blanket_grants(tmp
         assert "do not admit or seek tasks" in bot.startup_prompt
         assert "Bash(claudlobby --json task assign *)" not in allow
         assert "Bash(claudlobby --json assignment deliver *)" not in allow
-    assert all(not defaults["jobs"][job]["enroll"] for job in (
-        "manager-checkin", "task-recheck", "reload-fleet", "weekly-worker-restart", "data-sweep", "creds-check", "session-export"))
+        assert "Bash(claudlobby --json assignment block *)" in allow
+        assert "available native file tools in `./mounts/project/`" in prose
+        assert "rejects the path format before acting" in prose
+        assert "same tool on the same authorized file" in prose
+        assert "explicit file-not-found result for that output in the accessible project mount" in prose
+        assert "inspect the same authorized file with `Read` before making another change" in prose
+        assert "a required read is inconclusive, a user or tool denies the operation" in prose
+        assert "before proceeding" in prose and "claudlobby --json assignment block ASSIGNMENT_ID" in prose
+    enrolled = {name: job.get("enroll", True) for name, job in defaults["jobs"].items()}
+    assert all(enrolled[job] for job in (
+        "manager-checkin", "task-recheck", "data-sweep", "creds-check", "session-export"))
+    assert not enrolled["reload-fleet"] and not enrolled["weekly-worker-restart"]
+
+
+# --- library model tiers (#3312): the check-in on a light model, in a fork ----
+
+def _skill_frontmatter(text: str) -> dict:
+    from claudlobby.loader import parse_frontmatter
+    return parse_frontmatter(text)[0]
+
+
+@pytest.mark.parametrize("bot_model,installed", [
+    (None, "sonnet"), ("opus", "sonnet"), ("fable", "sonnet"), ("claude-opus-4-8", "sonnet"),
+    ("opusplan", "sonnet"), ("some-future-model", "sonnet"), ("sonnet", "sonnet"),
+    ("claude-sonnet-4-5", "claude-sonnet-4-5"), ("haiku", "haiku"),
+    ("claude-haiku-4-5", "claude-haiku-4-5"), ("haiku[1m]", "haiku[1m]"),
+    ("haiku-sonnet-blend", "sonnet"),  # two families: unranked, so the tier's model
+])
+def test_a_claude_bots_checkin_copy_runs_forked_on_the_light_model_never_above_its_own(
+        tmp_path, bot_model, installed):
+    """The library says `model_tier: light` and `context: fork`; a claude bot's
+    installed copy says what Claude Code reads instead, in the same place:
+    `model:` (Sonnet, or the bot's own model when that is no costlier), then
+    `context: fork` and `background: false`. Nothing else in the file moves."""
+    from claudlobby.composer import link_skills
+    root = tmp_path / "claudlobby"
+    (root / "runtime" / "bots" / "lead").mkdir(parents=True)
+    paths = Paths(root=root, fleet_dir=None, package=git_package(root))
+    bot = BotConfig(bot_id="lead", name="lead", expertise=["eng"], model=bot_model)
+    link_skills(bot, paths, lambda *_: None, skills=["checkin"])
+    installed_dir = paths.bot_runtime("lead") / ".claude/skills/checkin"
+    library_text = (paths.find_library_dir("skills", "checkin") / "SKILL.md").read_text()
+    text = (installed_dir / "SKILL.md").read_text()
+    assert not installed_dir.is_symlink()
+    fm = _skill_frontmatter(text)
+    assert (fm["model"], fm["context"], fm["background"]) == (installed, "fork", False)
+    assert not {"model_tier", "agent", "effort"} & set(fm)
+    assert fm["tool_grants"] == _skill_frontmatter(library_text)["tool_grants"]
+    written = f"model: {json.dumps(installed) if '[' in installed else installed}\ncontext: fork\nbackground: false\n"
+    assert text.replace(written, "model_tier: light\ncontext: fork\n", 1) == library_text
+
+
+def test_a_codex_bot_is_declared_but_its_tier_row_is_inactive(tmp_path):
+    """The codex row names its light model, and nothing reads it: core composes
+    no Codex bot yet (#2149), so a codex bot is handed the text as authored,
+    and the install says so once, since the skill then runs on the bot's own
+    model."""
+    from claudlobby.composer import link_skills, skill_text_for_bot
+    from claudlobby.known_values import MODEL_TIER_TRANSLATIONS
+    codex = MODEL_TIER_TRANSLATIONS["codex"]
+    assert codex["active"] is False and codex["models"]["light"]
+    assert MODEL_TIER_TRANSLATIONS["claude"]["active"] is True
+    assert set(codex["models"]) == set(MODEL_TIER_TRANSLATIONS["claude"]["models"]) == {"light", "strong"}
+    root = tmp_path / "claudlobby"
+    (root / "runtime" / "bots" / "lead").mkdir(parents=True)
+    paths = Paths(root=root, fleet_dir=None, package=git_package(root))
+    bot = BotConfig(bot_id="lead", name="lead", expertise=["eng"], agent_cli="codex")
+    library = paths.find_library_dir("skills", "checkin") / "SKILL.md"
+    assert skill_text_for_bot(library.read_text(), bot, skill="checkin") == library.read_text()
+    said = []
+    link_skills(bot, paths, said.append, skills=["checkin"])
+    assert (paths.bot_runtime("lead") / ".claude/skills/checkin").is_symlink()
+    assert said == ["  skill 'checkin': model_tier/context are not translated for agent_cli 'codex'"
+                    " yet (#3312); it runs as written, inline on the bot's own model"]
+    # a claude bot's install, and a skill without the neutral keys, say nothing
+    for who, skill in ((BotConfig(bot_id="lead", name="lead", expertise=["eng"]), "checkin"),
+                       (bot, "status")):
+        said.clear()
+        link_skills(who, paths, said.append, skills=[skill])
+        assert said == [], (who.agent_cli, skill)
+
+
+def test_the_tier_translation_keeps_every_other_byte_and_refuses_what_it_cannot_write():
+    from claudlobby.composer import skill_text_for_bot
+    claude = BotConfig(bot_id="b", name="b", expertise=["eng"])
+    head, tail = "---\nname: s\ndescription: \"Use when: x\"\n", "tool_grants:\n  - \"Bash(x *)\"\n---\nmodel_tier: light\n"
+    # strong writes no model; inline writes no context; the neutral lines go
+    assert skill_text_for_bot(head + "model_tier: strong\n" + tail, claude, skill="s") == head + tail
+    assert skill_text_for_bot(head + "context: inline\n" + tail, claude, skill="s") == head + tail
+    assert skill_text_for_bot(head + "context: fork\n" + tail, claude, skill="s") == (
+        head + "context: fork\nbackground: false\n" + tail)
+    assert skill_text_for_bot(head + "model_tier: light\ncontext: inline\n" + tail, claude, skill="s") == (
+        head + "model: sonnet\n" + tail)
+    # a skill without the neutral keys, or without frontmatter, is untouched
+    for text in (head + tail, "model_tier: light\n", "---\nname: s\n", head + "  model_tier: light\n" + tail):
+        assert skill_text_for_bot(text, claude, skill="s") == text
+    for bad, why in (("model_tier: heavy\n", "model_tier 'heavy'"), ("context: background\n", "context 'background'"),
+                     ("model_tier: light\nmodel: opus\n", "model beside"),
+                     ("context: fork\nbackground: true\n", "background beside"),
+                     ("model_tier:\n  light\n", "one-line values")):
+        with pytest.raises(ValueError, match=why) as caught:
+            skill_text_for_bot(head + bad + tail, claude, skill="s")
+        assert "skill 's'" in str(caught.value)

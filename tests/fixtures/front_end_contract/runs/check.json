@@ -1,0 +1,472 @@
+{
+  "door": "The website's `check` run: the installer script's `update-status`",
+  "about": "Is there an update, and how is it going? Reads only. The installer's records here are staged by the test. `exit` is the command's exit code. The page itself runs it; a view cannot ask for it. The website always sends `compare_revision`, its own version; without it there is no `relation`.",
+  "command_line": "claudlobby host update status",
+  "guesses": {},
+  "cases": {
+    "nothing-installed": {
+      "about": "No Claudlobby on this computer: everything about it is null.",
+      "world": "updates",
+      "request": {
+        "action": "update-status",
+        "input": {
+          "schema_version": 1,
+          "expected_uid": 1000,
+          "compare_revision": "0000000000000000000000000000000000000003"
+        }
+      },
+      "exit": 0,
+      "answer": {
+        "binding_sha256": null,
+        "installed_revision": null,
+        "interpreter": null,
+        "operation": "host-update-status-v1",
+        "receipt_is_ancestor": null,
+        "recorded_revision": null,
+        "relation": null,
+        "schema_version": 1,
+        "setup": null,
+        "state": "absent",
+        "update": null
+      }
+    },
+    "up-to-date": {
+      "about": "`relation` compares it with the version the page knows: `same`, `ahead` or `other`.",
+      "world": "updates",
+      "request": {
+        "action": "update-status",
+        "input": {
+          "schema_version": 1,
+          "expected_uid": 1000,
+          "compare_revision": "0000000000000000000000000000000000000003"
+        }
+      },
+      "exit": 0,
+      "answer": {
+        "binding_sha256": "0000000000000000000000000000000000000000000000000000000000000001",
+        "installed_revision": "0000000000000000000000000000000000000003",
+        "interpreter": "same",
+        "operation": "host-update-status-v1",
+        "receipt_is_ancestor": true,
+        "recorded_revision": "0000000000000000000000000000000000000003",
+        "relation": "same",
+        "schema_version": 1,
+        "setup": "started",
+        "state": "recorded",
+        "update": null
+      }
+    },
+    "an-update-is-running": {
+      "about": "The update to the website's own version: `target` is `compare_revision`. The website follows it. `runner: entered` says that the computer recorded its start. `units` counts restarted services when it is known.",
+      "world": "updates",
+      "request": {
+        "action": "update-status",
+        "input": {
+          "schema_version": 1,
+          "expected_uid": 1000,
+          "compare_revision": "0000000000000000000000000000000000000004"
+        }
+      },
+      "exit": 0,
+      "answer": {
+        "binding_sha256": "0000000000000000000000000000000000000000000000000000000000000001",
+        "installed_revision": "0000000000000000000000000000000000000003",
+        "interpreter": "same",
+        "operation": "host-update-status-v1",
+        "receipt_is_ancestor": true,
+        "recorded_revision": "0000000000000000000000000000000000000003",
+        "relation": "other",
+        "schema_version": 1,
+        "setup": "started",
+        "state": "recorded",
+        "update": {
+          "dispatched": true,
+          "entered_seconds": null,
+          "failed": false,
+          "health_errors": [],
+          "kind": "update",
+          "maintenance": true,
+          "outcome": null,
+          "pending_seconds": null,
+          "phase": "environment",
+          "refused_edit": false,
+          "request_id": "00000000-0000-4000-8000-000000000001",
+          "runner": "entered",
+          "runtime_busy": false,
+          "stage": null,
+          "target": "0000000000000000000000000000000000000004",
+          "unhealthy_units": 0,
+          "units": null,
+          "waiting": false
+        }
+      }
+    },
+    "an-update-left-a-bot-down": {
+      "about": "The update finished and the lead's service did not come up: `failed` is true and `health_errors` names it.",
+      "world": "updates",
+      "request": {
+        "action": "update-status",
+        "input": {
+          "schema_version": 1,
+          "expected_uid": 1000,
+          "compare_revision": "0000000000000000000000000000000000000003"
+        }
+      },
+      "exit": 0,
+      "answer": {
+        "binding_sha256": "0000000000000000000000000000000000000000000000000000000000000001",
+        "installed_revision": "0000000000000000000000000000000000000003",
+        "interpreter": "same",
+        "operation": "host-update-status-v1",
+        "receipt_is_ancestor": true,
+        "recorded_revision": "0000000000000000000000000000000000000003",
+        "relation": "same",
+        "schema_version": 1,
+        "setup": "started",
+        "state": "recorded",
+        "update": {
+          "dispatched": true,
+          "entered_seconds": null,
+          "failed": true,
+          "health_errors": [
+            "web-app.lead.service"
+          ],
+          "kind": "update",
+          "maintenance": false,
+          "outcome": null,
+          "pending_seconds": null,
+          "phase": "done",
+          "refused_edit": false,
+          "request_id": "00000000-0000-4000-8000-000000000001",
+          "runner": "finished",
+          "runtime_busy": false,
+          "stage": null,
+          "target": "0000000000000000000000000000000000000003",
+          "unhealthy_units": 1,
+          "units": null,
+          "waiting": false
+        }
+      }
+    },
+    "an-update-can-start": {
+      "about": "THE FIRST LOOK BEFORE AN UPDATE. `relation: other`: the computer is behind the website's version. An update may start, because the last record is finished and healthy, `setup` is `started`, `interpreter` is `same`, `ingress` is `exact` and `system` is `settled`. Its `installed_revision` goes into the update as `expected_installed_revision`. The website asks for `ingress` and `system` only before an update, by sending the last two fields. The test sets what they find.",
+      "world": "updates",
+      "request": {
+        "action": "update-status",
+        "input": {
+          "schema_version": 1,
+          "expected_uid": 1000,
+          "compare_revision": "0000000000000000000000000000000000000004",
+          "ingress_node_key": "nodekey:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "system_leaf_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        }
+      },
+      "exit": 0,
+      "answer": {
+        "binding_sha256": "0000000000000000000000000000000000000000000000000000000000000001",
+        "ingress": "exact",
+        "installed_revision": "0000000000000000000000000000000000000003",
+        "interpreter": "same",
+        "operation": "host-update-status-v1",
+        "receipt_is_ancestor": true,
+        "recorded_revision": "0000000000000000000000000000000000000003",
+        "relation": "other",
+        "schema_version": 1,
+        "setup": "started",
+        "state": "recorded",
+        "system": "settled",
+        "update": {
+          "dispatched": true,
+          "entered_seconds": null,
+          "failed": false,
+          "health_errors": [],
+          "kind": "update",
+          "maintenance": false,
+          "outcome": null,
+          "pending_seconds": null,
+          "phase": "done",
+          "refused_edit": false,
+          "request_id": "00000000-0000-4000-8000-000000000001",
+          "runner": "finished",
+          "runtime_busy": false,
+          "stage": null,
+          "target": "0000000000000000000000000000000000000003",
+          "unhealthy_units": 0,
+          "units": null,
+          "waiting": false
+        }
+      }
+    },
+    "setup-has-to-come-first": {
+      "about": "The same look, and the system tools are not as this version needs them: `system: unsettled`. The website shows `needsSetup` and starts nothing. `ingress` `differs` or `unknown` leads to the same.",
+      "world": "updates",
+      "request": {
+        "action": "update-status",
+        "input": {
+          "schema_version": 1,
+          "expected_uid": 1000,
+          "compare_revision": "0000000000000000000000000000000000000004",
+          "ingress_node_key": "nodekey:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "system_leaf_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        }
+      },
+      "exit": 0,
+      "answer": {
+        "binding_sha256": "0000000000000000000000000000000000000000000000000000000000000001",
+        "ingress": "exact",
+        "installed_revision": "0000000000000000000000000000000000000003",
+        "interpreter": "same",
+        "operation": "host-update-status-v1",
+        "receipt_is_ancestor": true,
+        "recorded_revision": "0000000000000000000000000000000000000003",
+        "relation": "other",
+        "schema_version": 1,
+        "setup": "started",
+        "state": "recorded",
+        "system": "unsettled",
+        "update": {
+          "dispatched": true,
+          "entered_seconds": null,
+          "failed": false,
+          "health_errors": [],
+          "kind": "update",
+          "maintenance": false,
+          "outcome": null,
+          "pending_seconds": null,
+          "phase": "done",
+          "refused_edit": false,
+          "request_id": "00000000-0000-4000-8000-000000000001",
+          "runner": "finished",
+          "runtime_busy": false,
+          "stage": null,
+          "target": "0000000000000000000000000000000000000003",
+          "unhealthy_units": 0,
+          "units": null,
+          "waiting": false
+        }
+      }
+    },
+    "an-update-to-another-version-is-running": {
+      "about": "The same update, looked at by a page that knows another version. The website ends as `said`, `finishing`: it neither follows it nor starts one.",
+      "world": "updates",
+      "request": {
+        "action": "update-status",
+        "input": {
+          "schema_version": 1,
+          "expected_uid": 1000,
+          "compare_revision": "0000000000000000000000000000000000000003"
+        }
+      },
+      "exit": 0,
+      "answer": {
+        "binding_sha256": "0000000000000000000000000000000000000000000000000000000000000001",
+        "installed_revision": "0000000000000000000000000000000000000003",
+        "interpreter": "same",
+        "operation": "host-update-status-v1",
+        "receipt_is_ancestor": true,
+        "recorded_revision": "0000000000000000000000000000000000000003",
+        "relation": "same",
+        "schema_version": 1,
+        "setup": "started",
+        "state": "recorded",
+        "update": {
+          "dispatched": true,
+          "entered_seconds": null,
+          "failed": false,
+          "health_errors": [],
+          "kind": "update",
+          "maintenance": true,
+          "outcome": null,
+          "pending_seconds": null,
+          "phase": "environment",
+          "refused_edit": false,
+          "request_id": "00000000-0000-4000-8000-000000000001",
+          "runner": "entered",
+          "runtime_busy": false,
+          "stage": null,
+          "target": "0000000000000000000000000000000000000004",
+          "unhealthy_units": 0,
+          "units": null,
+          "waiting": false
+        }
+      }
+    },
+    "the-page-stops-the-run": {
+      "about": "Why the website's page stops a run before its question, today. The same for every kind, but for `older`, and none of them is tried again by itself. After `offline`, `older` and `unapproved` nothing changed on the computer. The others can also come once the run has begun: read setup/state before offering it again.",
+      "by_hand": "Written from the website's lib/workspace-runs.ts, lib/connected-workspace.ts and lib/workspace-update.ts at 07966110; no computer answers this.",
+      "issues": {
+        "approval": "Tailscale wants a new sign-in, or this browser was never approved.",
+        "otherTab": "Another tab of the website holds the connection.",
+        "session": "The person is signed out of the website.",
+        "offline": "THE COMPUTER DOES NOT ANSWER: Tailscale says it is not online.",
+        "older": "The computer's version is older than the page needs: update first. An update or a check never ends so; a check shows `behind` instead.",
+        "unapproved": "Tailscale asked for an approval of its own, and it was not given.",
+        "failed": "Everything else: a computer that isn't Linux, an answer the page can't use, a step that ran out of time, and THE COMPUTER DOES NOT ANSWER: no connection within 60 seconds though Tailscale says it is online."
+      }
+    },
+    "setup-looks-at-a-new-computer": {
+      "about": "Setup asks with `detail_version`: nothing is installed. `fault` and `left_off` come with it.",
+      "world": "updates",
+      "request": {
+        "action": "update-status",
+        "input": {
+          "schema_version": 1,
+          "expected_uid": 1000,
+          "compare_revision": "0000000000000000000000000000000000000003",
+          "detail_version": 1
+        }
+      },
+      "exit": 0,
+      "answer": {
+        "binding_sha256": null,
+        "fault": null,
+        "installed_revision": null,
+        "interpreter": null,
+        "left_off": null,
+        "operation": "host-update-status-v1",
+        "receipt_is_ancestor": null,
+        "recorded_revision": null,
+        "relation": null,
+        "schema_version": 1,
+        "setup": null,
+        "state": "absent",
+        "update": null
+      }
+    },
+    "an-install-was-cut-off": {
+      "about": "An install stopped part way at the page's own version (`relation: same`): installing again goes on with it.",
+      "world": "updates",
+      "request": {
+        "action": "update-status",
+        "input": {
+          "schema_version": 1,
+          "expected_uid": 1000,
+          "compare_revision": "0000000000000000000000000000000000000003",
+          "detail_version": 1
+        }
+      },
+      "exit": 0,
+      "answer": {
+        "binding_sha256": null,
+        "fault": null,
+        "installed_revision": null,
+        "interpreter": null,
+        "left_off": null,
+        "operation": "host-update-status-v1",
+        "receipt_is_ancestor": null,
+        "recorded_revision": "0000000000000000000000000000000000000003",
+        "relation": "same",
+        "schema_version": 1,
+        "setup": null,
+        "state": "incomplete",
+        "update": null
+      }
+    },
+    "an-install-of-another-version-was-cut-off": {
+      "about": "The same, but at another version (`relation: other`): installing the page's version can't go on with it.",
+      "world": "updates",
+      "request": {
+        "action": "update-status",
+        "input": {
+          "schema_version": 1,
+          "expected_uid": 1000,
+          "compare_revision": "ffffffffffffffffffffffffffffffffffffffff",
+          "detail_version": 1
+        }
+      },
+      "exit": 0,
+      "answer": {
+        "binding_sha256": null,
+        "fault": null,
+        "installed_revision": null,
+        "interpreter": null,
+        "left_off": null,
+        "operation": "host-update-status-v1",
+        "receipt_is_ancestor": null,
+        "recorded_revision": "0000000000000000000000000000000000000003",
+        "relation": "other",
+        "schema_version": 1,
+        "setup": null,
+        "state": "incomplete",
+        "update": null
+      }
+    },
+    "a-start-never-handed-over": {
+      "about": "The first start was written down and never began (`left_off`): `update-continue` with its `request_id` goes on.",
+      "world": "updates",
+      "request": {
+        "action": "update-status",
+        "input": {
+          "schema_version": 1,
+          "expected_uid": 1000,
+          "compare_revision": "0000000000000000000000000000000000000003",
+          "detail_version": 1
+        }
+      },
+      "exit": 0,
+      "answer": {
+        "binding_sha256": "0000000000000000000000000000000000000000000000000000000000000002",
+        "fault": null,
+        "installed_revision": "0000000000000000000000000000000000000003",
+        "interpreter": "same",
+        "left_off": true,
+        "operation": "host-update-status-v1",
+        "receipt_is_ancestor": true,
+        "recorded_revision": "0000000000000000000000000000000000000003",
+        "relation": "same",
+        "schema_version": 1,
+        "setup": "in_use",
+        "state": "recorded",
+        "update": {
+          "dispatched": false,
+          "entered_seconds": null,
+          "failed": false,
+          "health_errors": [],
+          "kind": "start",
+          "maintenance": false,
+          "outcome": null,
+          "pending_seconds": null,
+          "phase": "quiesce",
+          "refused_edit": false,
+          "request_id": "00000000-0000-4000-8000-000000000001",
+          "runner": "none",
+          "runtime_busy": false,
+          "stage": null,
+          "target": "0000000000000000000000000000000000000003",
+          "unhealthy_units": 0,
+          "units": null,
+          "waiting": false
+        }
+      }
+    },
+    "setups-folder-holds-something-else": {
+      "about": "`blocked`: something in setup's folder isn't from setup. `fault` names the kind; nothing is removed.",
+      "world": "updates",
+      "request": {
+        "action": "update-status",
+        "input": {
+          "schema_version": 1,
+          "expected_uid": 1000,
+          "compare_revision": "0000000000000000000000000000000000000003",
+          "detail_version": 1
+        }
+      },
+      "exit": 0,
+      "answer": {
+        "binding_sha256": null,
+        "fault": "unknown_content",
+        "installed_revision": null,
+        "interpreter": null,
+        "left_off": null,
+        "operation": "host-update-status-v1",
+        "receipt_is_ancestor": null,
+        "recorded_revision": null,
+        "relation": null,
+        "schema_version": 1,
+        "setup": null,
+        "state": "blocked",
+        "update": null
+      }
+    }
+  }
+}

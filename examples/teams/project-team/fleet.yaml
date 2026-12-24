@@ -1,0 +1,79 @@
+# Package-owned candidate. `fleet setup --template project-team --project-new NAME`
+# starts a new git project on this computer and declares it under defaults.projects.
+fleet:
+  name: project-team
+  manager: lead
+  service_prefix: com.example.project-team
+  # No mission here: `fleet setup --goal` writes the goal, and the working rules live in
+  # library/expertise/project-team.md and, for the manager, project-team-lead.md.
+  accounts:
+    default: ~/.claude
+  # Default plugins stay off, as in local-project: setup installs none into the
+  # selected Claude profile.
+  plugins:
+    include_defaults: false
+    additional: []
+    startup_policy: verify-existing
+  defaults:
+    account: default
+    model: sonnet
+    channels: []
+    mcp: []
+    # The bots don't use the connections of the person's own Claude account.
+    account_connectors: false
+    remote_control: false
+    permission_mode: auto
+    dangerously_skip_permissions: false
+    guardrails: [task-scoped-effects, no-push-main, no-destructive-git, pii-protection, no-fabrication, confirm-before-send]
+    # Not worker-lifecycle: its complete step closes the whole task before review,
+    # and its PR steps assume GitHub.
+    protocols: [report-back, context-management]
+    # Setup fills this in: one {name, origin: {local: PATH}, merge: ask}.
+    projects: []
+    # No Bash(git *) or Bash(gh *): auto mode's classifier reviews each git
+    # command. The GitHub sign-in on this computer stays the owner's: `fleet
+    # setup` also adds Read and Edit denies of the home's .config/gh/** as
+    # absolute rules, and any other path that declares this team must too.
+    tool_permissions:
+      allow: ["Read(./projects/**)"]
+      deny: ["Bash(gh auth *)"]
+    jobs:
+      manager-checkin: { enroll: true }
+      # The daily plugin refresh has nothing to refresh: plugins are not managed here.
+      reload-fleet: { enroll: false }
+  teams:
+    project:
+      manager: lead
+      workers: [engineer, reviewer]
+  # Every bot takes only the project-team rules; the loader adds project-team-lead
+  # to the manager. Role expertise would compose broad allows that skip auto
+  # mode's classifier.
+  bots:
+    lead:
+      expertise: [project-team]
+      startup_prompt: "Read current CLAUDE.md and /fleet-ops, confirm context and read your brief once. Wait for an explicit delivered human request or canonical assignment. Do not admit work from a mission or seek work."
+      model: opus
+      manages: [engineer, reviewer]
+      skills: [dispatch, fleet-status]
+      protocols: [inbound-acknowledgment, dispatch, fleet-observability]
+      tool_permissions:
+        # The merge command's allow comes with the manager's project-team-lead rules.
+        allow: ["Edit(./projects/**)"]
+      mission: "Take the owner's requests, plan the work, hand it out, and report back."
+    engineer:
+      expertise: [project-team]
+      role: engineer
+      startup_prompt: "Read current CLAUDE.md and /fleet-ops, confirm context and read your brief once. Wait for an explicit assignment; do not admit or seek tasks."
+      reports_to: lead
+      tool_permissions:
+        allow: ["Edit(./projects/**)"]
+      mission: "Do the assigned work in the project and show how it was checked."
+    reviewer:
+      expertise: [project-team]
+      role: reviewer
+      startup_prompt: "Read current CLAUDE.md and /fleet-ops, confirm context and read your brief once. Wait for an explicit assignment; do not admit or seek tasks."
+      reports_to: lead
+      tool_permissions:
+        # Independent review stays read-only for the native file tools.
+        deny: [Edit, Write, NotebookEdit]
+      mission: "Review each piece of work independently before it is called done."

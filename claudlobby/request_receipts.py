@@ -105,7 +105,10 @@ class MessageRouteBinding:
 class RecordedReplyBinding:
     """A bot's answer to a human sender (#2068): recorded on the Plane and carried
     by nothing, because a human has no pane. The recipient is named positively,
-    so a reply whose native route is merely missing never takes this shape."""
+    so a reply whose native route is merely missing never takes this shape.
+
+    With no parent (None) it is a team lead's one opening to the person who holds
+    its team's message grant (``message open``), an ordinary ``message.send``."""
 
     activation_id: str | None
     plan_id: str | None
@@ -113,7 +116,7 @@ class RecordedReplyBinding:
     caller_fleet_uid: str
     caller_alias: str
     recipient_alias: str
-    parent_message_id: str
+    parent_message_id: str | None
     revision: str | None = None
     config_fingerprint: str | None = None
 
@@ -161,6 +164,7 @@ class TransportObservation:
     wire_sha256: str | None = None
     wire_bytes: int | None = None
     native_returncode: int | None = None
+    reason: str | None = None  # the transport's fixed words for a failed or unknown result
 
 
 @dataclass(frozen=True)
@@ -188,10 +192,11 @@ class RequestReceipt:
 
 _OPERATIONS = frozenset(
     "task.permission.request task.permission.approve task.permission.decline task.permission.revoke "
+    "task.question.answer task.question.withdraw "
     "task.admit task.assign task.withdraw task.reassign task.escalate task.nudge task.recheck task.feedback task.move "
     "assignment.deliver assignment.reschedule assignment.accept assignment.progress assignment.block assignment.return "
     "assignment.complete assignment.fail message.send message.reply fleet.reports.submit fleet.reports.ack "
-    "checkin.record workstream.open workstream.progress workstream.renew workstream.block "
+    "checkin.record project.merge workstream.open workstream.progress workstream.renew workstream.block "
     "workstream.unblock workstream.close workstream.prune workstream.backfill".split())
 _STATUSES = {"recording": {"prepared", "unknown", "committed", "unrecorded"},
              "delivery": {"prepared", "unknown", "received", "submitted", "failed"},
@@ -291,17 +296,34 @@ def _message_route(intent):
         raise ReceiptError("message route aliases differ from native destinations")
 
 
-def _recorded_reply(intent):
+#: ``message open``'s one request per team (``opening_request_id``).
+_OPENING_LABEL = "claudlobby:team-opening:"
+
+
+def opening_request_id(fleet_uid: str) -> str:
+    """A team lead's opening's request id, derived from the team alone: one opening per team, ever.
+    The only request id a carrier-less ``message.send`` may have (``_recorded_reply``)."""
+    from uuid import NAMESPACE_URL, uuid5
+    return str(uuid5(NAMESPACE_URL, _OPENING_LABEL + fleet_uid))
+
+
+def _recorded_reply(intent, request_id):
     """The one message shape with no delivery stage (#2068), keyed on positive
-    facts only: a reply, from a bot, to a recorded human, planning one recording."""
+    facts only: a reply, from a bot, to a recorded human, planning one recording;
+    or a lead's opening to its person, a send with no parent under the team's own
+    opening request id and no other."""
     route = intent.route
-    if intent.operation != "message.reply":
-        raise ReceiptError("only a reply can be recorded without a carrier")
+    opening = intent.operation == "message.send" and route.parent_message_id is None
+    if intent.operation != "message.reply" and not opening:
+        raise ReceiptError("only a reply or a lead's opening can be recorded without a carrier")
+    if opening and request_id != opening_request_id(intent.fleet_uid):
+        raise ReceiptError("a carrier-less send is only its team's one opening")
     if intent.recipient_uid is None or intent.message_id is None:
         raise ReceiptError("a recorded reply requires a recipient and message ID")
     _selection_stamp(route)
     _id(route.caller_fleet_uid, "fleet")
-    _id(route.parent_message_id, "msg")
+    if not opening:
+        _id(route.parent_message_id, "msg")
     if (not isinstance(route.caller_alias, str)
             or not re.fullmatch(r"bot:[A-Za-z0-9_-]+/[A-Za-z0-9_-]+", route.caller_alias)):
         raise ReceiptError("a recorded reply comes from a bot caller")
@@ -361,7 +383,7 @@ def _validate(receipt):
     is_message = intent.operation in _O1_NATIVE
     native_stage = _NATIVE_STAGES.get(intent.operation)
     if isinstance(intent.route, RecordedReplyBinding):
-        _recorded_reply(intent)
+        _recorded_reply(intent, receipt.request_id)
         is_message, native_stage = False, None  # recorded, and carried by nothing
     elif is_message or intent.route is not None:
         if native_stage is None:
@@ -432,6 +454,8 @@ def _validate(receipt):
                     raise ReceiptError("invalid message wire proof")
                 if observation.native_returncode is not None and type(observation.native_returncode) is not int:
                     raise ReceiptError("invalid native return code")
+                if observation.reason is not None and not isinstance(observation.reason, str):
+                    raise ReceiptError("invalid native transport reason")
                 if (observation.status == "submitted" and observation.native_returncode != 0
                         or observation.status == "failed" and (
                             observation.native_returncode is not None or observation.wire_sha256 is not None)):
@@ -500,6 +524,11 @@ def _decode(raw):
             StagePlan(**{**s, "facts": tuple(ExpectedFact(**{**f, "fields": tuple(f["fields"])})
                                              for f in s["facts"])})
             for s in intent["stages"])})
+        # Receipts written before transport reasons were kept name none. The round-trip
+        # check below compares against this raw, so the key is filled in here.
+        raw = {**raw, "message_attempts": [
+            {**item, "observation": {"reason": None, **item["observation"]}}
+            if item["observation"] is not None else item for item in raw["message_attempts"]]}
         attempts = tuple(MessageAttempt(**{
             **item,
             "observation": (TransportObservation(**item["observation"])

@@ -320,8 +320,12 @@ def started_without_team(root: Path, installation) -> bool:
     return True
 
 
+#: ``start_state``'s computers the newer setup started: with no team, or with the first team a team start added.
+STARTED = ("started", "team_added")
+
+
 def start_state(root: Path, installation) -> str:
-    """`fresh`, `starting`, `started` or `other`: where a no-team start stands. Reads only.
+    """`fresh`, `starting`, `started`, `team_added` or `other`: where a no-team start stands. Reads only.
 
     `starting` is an unfinished start record, by the update record's own rule:
     not `done`, or `done` with health errors. It also covers a start that was
@@ -330,9 +334,13 @@ def start_state(root: Path, installation) -> str:
     `failed` with its request id, and it is continued by that id. Any
     other unfinished record is an ordinary update: a started computer with no
     team stays `started` while one is in flight or after it ends with health
-    errors, and any other computer reads `other`.
+    errors, and any other computer reads `other`. `team_added` is a started
+    computer whose first team a team start added (``team_start.team_added``):
+    from its dispatch on, in flight, failed or done; an addition never handed
+    to the updater leaves it `started`.
     """
     from ..git_update import UpdateError, read_update
+    from .team_start import team_added
 
     root = Path(root).absolute()
     try:
@@ -345,6 +353,8 @@ def start_state(root: Path, installation) -> str:
         scope = record.get("initialization_scope")
         if isinstance(scope, dict) and scope.get("manifests") == []:
             return "starting"
+    if team_added(root, installation, record):
+        return "team_added"
     if started_without_team(root, installation):
         return "started"
     if record is None:

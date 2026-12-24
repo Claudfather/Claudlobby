@@ -141,6 +141,12 @@ SYSTEM_EVENT_SEVERITY: dict[str, str] = {
     "overdue_dispatch": "critical",
     "bridge_down": "critical",
     "reload_failed": "critical",
+    # #3090: a required-plugin update that failed at a bot start, raised
+    # through emit_failure_alert once for the start, after the bot is up. A
+    # failed update in the daily reload is reload_failed.
+    "plugin_update_failed": "critical",
+    # #3399: a daily connector download still at one package a day later.
+    "connector_copies_stuck": "critical",
     "restart_failed": "critical",
     "rc_timeout": "critical",
     # #2423: Claude Code skipped the bot's Telegram channel at connect (the
@@ -148,6 +154,11 @@ SYSTEM_EVENT_SEVERITY: dict[str, str] = {
     # out, and no inbound message reaches the session. Raised through
     # emit_failure_alert by bring-up and keepalive.
     "channel_refused": "critical",
+    # #2713: a bot start whose native launch refused to continue the retained
+    # conversation, so the bot stays down while its service manager retries.
+    # Raised through emit_failure_alert by start-bot.sh once per reason
+    # (data/.launch-refused), naming the way out: `bot start BOT --fresh`.
+    "native_launch_refused": "critical",
     # #1769: a unit failing its start over and over, which the per-phase boot
     # gate had been reading as "boot in flight" forever. Critical so the
     # escalation read (severity = 'critical') can page it.
@@ -187,6 +198,20 @@ SYSTEM_EVENT_SEVERITY: dict[str, str] = {
     # (data.menu, data.outcome).
     "usage_limit_hit": "notice",
     "keepalive_limit_resume": "notice",
+    # #3126: the same hook recording a turn that ended on any other error but a refused
+    # sign-in (data.error, Claude Code's own name for it). The record alone: fleet-pulse
+    # tells the manager while the bot sits idle after it (_check_failed_turn).
+    "turn_failed": "notice",
+    # A turn a restart cut off, or one Claude refused for its sign-in (start-bot.sh
+    # found data/.turn-open or data/.signed-out at a resumed start): keepalive's one recovery prompt once the bot is idle, submitted
+    # (work_resume_prompt, the record the fleet digest times the next report
+    # from), or not sent (work_resume_failed, raised through emit_failure_alert,
+    # anchored on the fleet like every FLEET ALERT, and never retried).
+    "work_resume_prompt": "notice",
+    "work_resume_failed": "critical",
+    # A new Claude sign-in is saved for a bot Claude refused, and keepalive's one
+    # restart for it failed (emit_failure_alert, anchored the same way, never retried).
+    "signin_restart_failed": "critical",
     # #2243: the stop door's audit rows, who stopped or started a bot and why
     # (data.by, data.reason). fleet-pulse reads the stop door's local record, never these.
     "bot_stopped": "notice",
@@ -235,6 +260,13 @@ SYSTEM_EVENT_SEVERITY: dict[str, str] = {
     # #1826: a slot that was missed, sent once as a FLEET NOTICE. notice -- the
     # notice path's own manager push and Telegram line are the page.
     "briefing_missed": "notice",
+    # #3405: a post a bot makes on GitHub with gh. github_post is recorded before
+    # it is sent (its hidden ID, kind, repository and the bot's open tasks, never
+    # its text), github_post_sent holds its link, and the reason when it went out
+    # unsigned. Neither is on retention's prune list: they say who wrote what for
+    # as long as the Plane lives.
+    "github_post": "notice",
+    "github_post_sent": "notice",
     # manager check-in (spec section 5): the beat fired, or it did not and why.
     # Ratelimit and unreachable are deliberately NOT rows -- the first is
     # derivable from checkin_triggered, the second cannot reach the plane.
@@ -251,6 +283,10 @@ SYSTEM_EVENT_SEVERITY: dict[str, str] = {
     # cutover B2 — the keepalive tick's transitions and the vitals hook, through
     # the fleet-event door (the per-tick verdicts ride the heartbeat sample)
     "keepalive_restart": "notice",
+    # start-bot.sh, once per session it starts: `cause` (watchdog, operator,
+    # rolling, weekly, update, retry, boot or unattributed) and `conversation`
+    # (resume or fresh). Every start records one, so it is never an alert.
+    "bot_session_started": "notice",
     "bridge_heal": "notice",
     "keepalive_skip": "notice",
     "keepalive_reload": "notice",
@@ -270,8 +306,12 @@ SYSTEM_EVENT_SEVERITY: dict[str, str] = {
     # One Claude Code compaction, from its compact_boundary transcript row,
     # recorded once by the pulse (claudlobby.compactions, #2206).
     "compaction": "notice",
-    # #1053: a bot's request for its own compaction (`bot compact` on itself:
-    # data.request_id, data.context) and its withdrawal (`--cancel`). A reader
+    # The prompt tokens of the first main-chain call after a compaction, beside
+    # its post_tokens, recorded once by the pulse (claudlobby.compactions, #2206).
+    "compaction_first_call": "notice",
+    # #1053: a bot's request for its own compaction (`bot compact` on itself, or
+    # its close of an assignment past the floor: data.by, data.request_id,
+    # data.context) and its withdrawal (`--cancel`). A reader
     # acts on the request file, data/.compact-request, never on these rows.
     "compact_requested": "notice",
     "compact_cancelled": "notice",
@@ -287,6 +327,13 @@ SYSTEM_EVENT_SEVERITY: dict[str, str] = {
     "compaction_proven": "notice",
     "compaction_not_proven": "critical",
     "compaction_skipped": "notice",
+    # #3779: the one line that a request made with --carry-on gets after its
+    # proof: sent; skipped, since a turn had begun without it; or failed,
+    # critical, since nothing sends it again and the bot can stand idle with
+    # open work.
+    "compaction_carry_on_sent": "notice",
+    "compaction_carry_on_skipped": "notice",
+    "compaction_carry_on_failed": "critical",
     # manager check-in (spec §7): the decision record, and the join row a
     # `dispatch-task.sh --checkin` appends to its batch. notice — the record
     # IS the point; nothing here pages.
@@ -326,6 +373,21 @@ SYSTEM_EVENT_SEVERITY: dict[str, str] = {
     # process the caller did not start (the kinds of target, never the
     # command). The record, never a page.
     "signal_guard_refused": "notice",
+    # #2697: a SessionStart the native-session capture refused to bind to the bot's
+    # receipt (data.reason, data.label), until then only a line on the pane. A
+    # headless session's hook is refused by design. The record, never a page.
+    "native_capture_refused": "notice",
+    # #3399, 1d: the connector launcher, at each start of a local MCP server.
+    # A server not started because a key it cannot work without is empty is
+    # critical: the bot runs without that service until someone sets the key,
+    # so it shows in `claudlobby event list --critical` and the bot's brief. It
+    # does not page. A server started with an empty key it may not need, and
+    # one that fell back to npx, are the record. 1e: so is a dated uvx server
+    # that started through uvx because its copy is missing or its Python gone.
+    "connector_not_started": "critical",
+    "connector_key_empty": "notice",
+    "connector_npx_fallback": "notice",
+    "connector_uvx_fallback": "notice",
     # FLEET ALERTs (emit_failure_alert): each records its caller's own type and
     # pages the manager and Telegram. Where each row lands is in the
     # fleet-observability protocol's table. From the host jobs: disk-monitor,
@@ -343,9 +405,12 @@ SYSTEM_EVENT_SEVERITY: dict[str, str] = {
     "binary_unrunnable": "critical",
     "vault_sync_failed": "critical",
     # ...and from the fleet jobs: a bot's keepalive that failed to run
-    # (keepalive-all), a halted rolling restart, and the alert target checks of
-    # fleet-pulse and creds-check.
+    # (keepalive-all), the live bots no keepalive tick has watched past the
+    # threshold (fleet-pulse, one alert an episode that names them, #2862), a
+    # halted rolling restart, and the alert target checks of fleet-pulse and
+    # the key check (key_problems).
     "keepalive_failed": "critical",
+    "keepalive_silent": "critical",
     "rolling_restart_stalled": "critical",
     "alert_target_refused": "critical",
     "alert_pair_unreachable": "critical",
@@ -389,6 +454,35 @@ SYSTEM_EVENT_SEVERITY: dict[str, str] = {
     "task_recheck_noop": "notice",
     "workstream_prune_noop": "notice",
     "task_moved": "notice",
+    # `claudlobby project merge` moved a project's main to include one approved
+    # commit (git_projects: data.project, task_id, permission_id, branch,
+    # commit, before, after, commit_subject).
+    "project_merged": "notice",
+    # A bot start could not clone a declared project into projects/<name>
+    # (lib-common's clone_project_copies: data.project, data.reason, one of
+    # clone_failed, not_a_clone, origin_differs, not_a_shared_repository). The bot
+    # starts without that copy; critical so its brief shows the missing copy.
+    "project_clone_failed": "critical",
+    # A run of the managed updater's job ended unfinished or refused, left a unit
+    # unhealthy, or was killed (git_update: data.reason, request_id, phase,
+    # attempt). Once a run: by the run itself or, for a killed one, by the next
+    # `host update continue`. The updater posts its own Telegram alert.
+    "host_update_stopped": "critical",
+    # The key check (key_problems, #3400): a key at one level that a provider
+    # refused, or that nothing gives a bot, opens a problem; reminders follow at
+    # 1, 3 and 7 days and then weekly, and a works ends it. The newest of these
+    # says whether it is open. A key that gets no answer is never a problem:
+    # it says "not verified since" on the same days. Kept for good, since a
+    # problem's age is read from them.
+    "key_problem_opened": "critical",
+    "key_problem_reminded": "critical",
+    "key_problem_recovered": "notice",
+    "key_unverified_reminded": "notice",
+    # A key was saved or removed through claudlobby (connector_changes, #3401):
+    # which key, at which level, what was done and through what, never the
+    # value or anything about it. Kept for good, as the record of when each
+    # key changed.
+    "key_changed": "notice",
 }
 
 # ---------------------------------------------------------------------------
@@ -428,6 +522,11 @@ METRIC_NAMES: dict[str, dict] = {
     "vault.fetch_failed": {"unit": "bool",
                            "description": "a failed fetch must never render"
                                           " as up-to-date"},
+    "vault.sync_result": {"unit": "state",
+                          "description": "ok, warning or failed; a warning is"
+                                         " a sync that succeeded but left"
+                                         " files uncommitted or whose commit"
+                                         " did not take (#3308)"},
     "bot.session_up": {"unit": "bool", "description": "tmux session alive"},
     "bot.bridge_up": {"unit": "bool", "description": "telegram poller alive"},
     "bot.rc_ok": {"unit": "bool", "description": "remote control live"},
@@ -435,7 +534,8 @@ METRIC_NAMES: dict[str, dict] = {
     "bot.heartbeat": {"unit": "run", "description": "keepalive heartbeat"},
     "bot.rss_mb": {"unit": "MB", "description": "resident set size"},
     "env.key_state": {"unit": "state",
-                      "description": "creds-check key state (names never"
-                                     " values; the #1213 present-but-empty"
-                                     " class)"},
+                      "description": "the key check's answer for one bot's key:"
+                                     " its name, level, result, any other value"
+                                     " at fault and its problem; never a value"
+                                     " (key_problems, #3400)"},
 }

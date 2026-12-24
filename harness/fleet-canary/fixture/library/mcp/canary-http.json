@@ -1,0 +1,8 @@
+{
+  "_env_contract": {
+    "CANARY_MCP_URL": {"secret": false, "default_tier": "bot", "description": "Disposable loopback MCP endpoint"},
+    "TOKEN": {"scope": "instance", "secret": true, "default_tier": "bot", "description": "Disposable HTTP principal"}
+  },
+  "_permissions_contract": {"tools": ["observe", "restricted"], "read_only_tools": ["observe"]},
+  "canary-http": {"type": "http", "url": "${CANARY_MCP_URL}", "headers": {"Authorization": "Bearer ${TOKEN}"}}
+}

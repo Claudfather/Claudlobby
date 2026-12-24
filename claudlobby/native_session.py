@@ -18,6 +18,8 @@ from uuid import UUID, uuid4
 
 TAIL_BYTES = 65536
 NAME = "native-session.json"
+# The identity a renewal replaced, beside the receipt (#2924).
+PREDECESSOR = "native-session-predecessor.json"
 
 
 class NativeSessionError(ValueError):
@@ -47,6 +49,13 @@ def _plain(path, *, directory=False):
     if info.st_uid != os.getuid() or not (stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode)):
         raise NativeSessionError("native session path is not owned")
     return path
+
+
+# SessionStart sources: the recorded process may change its own conversation
+# (/clear, an in-pane /resume, a fork) and the receipt follows it (#2697); a
+# startup or compaction never does.
+_FOLLOWED_SOURCES = frozenset({"clear", "resume", "fork"})
+_HELD_SOURCES = frozenset({"startup", "compact"})
 
 
 def _inside(value, bot_dir):
@@ -110,21 +119,49 @@ def _write(bot_dir, value, *, expected=None, allow_checkpoint_change=False):
                 raise NativeSessionError("native session identity changed before receipt publication")
         if os.path.lexists(path):
             _plain(path)
-        fd, name = tempfile.mkstemp(prefix=".native-session-", dir=path.parent)
-        temporary = Path(name)
+        _replace(path, value, ".native-session-")
+
+
+def _replace(path, value, prefix):
+    """Write value as JSON to path by an atomic rename, durably."""
+    fd, name = tempfile.mkstemp(prefix=prefix, dir=path.parent)
+    temporary = Path(name)
+    try:
+        with os.fdopen(fd, "wb") as out:
+            out.write(json.dumps(value, sort_keys=True).encode())
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(temporary, path)
+        fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
-            with os.fdopen(fd, "wb") as out:
-                out.write(json.dumps(value, sort_keys=True).encode())
-                out.flush()
-                os.fsync(out.fileno())
-            os.replace(temporary, path)
-            fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-            try:
-                os.fsync(fd)
-            finally:
-                os.close(fd)
+            os.fsync(fd)
         finally:
-            temporary.unlink(missing_ok=True)
+            os.close(fd)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def predecessor(bot_dir, session_id):
+    """The session a renewal replaced with session_id, or None (#2924).
+
+    A fresh session resumes from the handoff the session it replaced saved, and
+    the receipt names only the new one. Only `renew` writes the record, and it
+    names both, so a launch no renewal began (a new bot, a host update's
+    continuation) or one a later renewal replaced reads None.
+    """
+    path = _path(bot_dir).with_name(PREDECESSOR)
+    try:
+        raw = _plain(path).read_bytes()
+    except FileNotFoundError:
+        return None
+    try:
+        value = json.loads(raw)
+        if (set(value) != {"schema", "session_id", "predecessor"} or value["schema"] != 1
+                or not _uuid(value["session_id"]) or not _uuid(value["predecessor"])):
+            raise ValueError()
+    except (ValueError, TypeError) as exc:
+        raise NativeSessionError("native session predecessor record is invalid") from exc
+    return value["predecessor"] if value["session_id"] == session_id else None
 
 
 def _binding(value, bot_dir, label, tmpdir, account=None):
@@ -349,10 +386,17 @@ def renew(bot_dir, label, tmpdir, account):
 
     The next launch starts it as a fresh session, as it starts any launch that
     never reached SessionStart; the retired transcript stays on disk. The
-    receipt is replaced only if it is still the one read here.
+    receipt is replaced only if it is still the one read here. The identity it
+    replaces is recorded first (`predecessor`), so the fresh session's resume
+    reads the handoff that session saved; a record whose new identity never
+    became current names no launch (#2924).
     """
     current = read(bot_dir)
     value = _new_session(bot_dir, label, tmpdir, account)
+    if current is not None:
+        _replace(_path(bot_dir).with_name(PREDECESSOR),
+                 {"schema": 1, "session_id": value["session_id"], "predecessor": current["session_id"]},
+                 ".native-session-predecessor-")
     _write(bot_dir, value, expected=current)
     return value
 
@@ -385,7 +429,7 @@ def capture(bot_dir, label, tmpdir, account, adapter, payload, *, caller):
     # The payload names the session's current directory, which follows its shell
     # into a checkout. The receipt keeps the bot directory a resume starts in.
     if (not isinstance(payload, dict) or payload.get("hook_event_name") != "SessionStart"
-            or payload.get("source") not in {"startup", "resume", "clear", "compact"}
+            or payload.get("source") not in _FOLLOWED_SOURCES | _HELD_SOURCES
             or not _uuid(payload.get("session_id")) or not _inside(payload.get("cwd"), bot_dir)):
         raise NativeSessionError("unsupported native SessionStart identity")
     current = observe(adapter, bot_dir, label, tmpdir, caller=caller)
@@ -393,7 +437,8 @@ def capture(bot_dir, label, tmpdir, account, adapter, payload, *, caller):
     if prior["pending"]:
         if payload["session_id"] != prior["session_id"]:
             raise NativeSessionError("SessionStart does not match the retained launch identity")
-    elif prior["process"] != current["process"] or (payload["source"] != "clear" and payload["session_id"] != prior["session_id"]):
+    elif (prior["process"] != current["process"]
+          or (payload["source"] in _HELD_SOURCES and payload["session_id"] != prior["session_id"])):
         raise NativeSessionError("SessionStart does not belong to the recorded native process")
     from .isolation import transcript_slug
     transcript = account / "projects" / transcript_slug(bot_dir) / (payload["session_id"] + ".jsonl")
@@ -476,11 +521,36 @@ def require_provider(context):
         raise NativeSessionError("native continuation requires Claude Code >= 2.1.257 (--system-prompt-snapshot off); configured provider is " + version.version)
 
 
+def _record_refused(root, context, label, reason):
+    """Record a refused capture on the plane as `native_capture_refused` (#2697).
+
+    The hook's error shows only on the bot's pane, and a refused /clear or /resume
+    leaves the receipt naming the conversation the next restart reopens. The row
+    names the bot once its committed configuration was read, else the host. A
+    locked plane stages it for replay. Returns why it was not recorded, or None.
+    """
+    try:
+        import platform
+        from .plane.emit_api import emit_batch
+        from .plane.fleet_events import fleet_event_request
+        if context is not None:
+            fleet, kind, subject = context.fleet.name, "actor", f"bot:{context.fleet.name}/{context.bot_id}"
+        else:
+            fleet, kind, subject = "_host", "host", platform.node()
+        emit_batch(root, [fleet_event_request("native_capture_refused", fleet=fleet, subject_kind=kind,
+                                              subject=subject, source="native-session",
+                                              data={"label": label, "reason": reason})])
+    except Exception as exc:  # noqa: BLE001 - recording a refusal must not raise past it
+        return str(exc) or type(exc).__name__
+    return None
+
+
 def entry(args):
     """Private short-lived CLI entry; no update lock or model/tool invocation."""
     import sys
     from .resources import get_resources
     from .supervision_inventory import Adapter
+    context = None
     try:
         package = get_resources()
         root, bot_dir = Path(args.root), Path(args.directory)
@@ -506,4 +576,8 @@ def entry(args):
         return 75
     except (OSError, ValueError, KeyError, TypeError, RuntimeError) as exc:
         print("native continuation unavailable: " + str(exc), file=sys.stderr)
+        if args.action == "capture":
+            unrecorded = _record_refused(Path(args.root), context, args.label, str(exc))
+            if unrecorded is not None:
+                print("native_capture_refused not recorded: " + unrecorded, file=sys.stderr)
         return 6

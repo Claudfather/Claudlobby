@@ -18,7 +18,7 @@ Contract: the `fleet-monitoring` protocol. Read its evidence-contract and
 token-discipline sections before changing anything here.
 
 **Arguments:** `$1` = window in days (default `7`). `$2` = fleet label for the
-coverage rows (default: your own fleet's name from `claudlobby --json context
+coverage rows (required: your own fleet's name from `claudlobby --json context
 show`).
 
 ## Step 1 — Scope: your own fleet
@@ -181,6 +181,62 @@ halved is a different story from the same spike at steady load.
 If a rollup command fails, report the failure verbatim and continue with the
 rest. Never synthesise a rollup you did not get.
 
+### Restarts per bot, by cause
+
+A standing measure. Every session a bot starts records one `bot_session_started`
+event, whose `data.cause` says why: `watchdog`, `operator`, `rolling`, `weekly`,
+`update`, `retry` (systemd retrying a failed start), `boot` or `unattributed`.
+Read them over Step 2's window the way Step 2 reads its rows:
+
+```bash
+: > /tmp/starts.jsonl
+cursor=""; starts_failed=0
+while :; do
+  if [ -n "$cursor" ]; then
+    out="$(claudlobby --json event list --type bot_session_started --since "${DAYS}d" --limit 1000 --cursor "$cursor")"; rc=$?
+  else
+    out="$(claudlobby --json event list --type bot_session_started --since "${DAYS}d" --limit 1000)"; rc=$?
+  fi
+  if [ "$rc" -ne 0 ]; then starts_failed=1; break; fi
+  printf '%s\n' "$out" | jq -c --arg since "$SINCE" \
+    '.data.items[] | select((.occurred_at // "")[0:10] >= $since) | {fleet, bot, cause: (.data.cause // "unrecorded")}' \
+    >> /tmp/starts.jsonl
+  cursor="$(printf '%s\n' "$out" | jq -r '.data.next_cursor // empty')"
+  [ -n "$cursor" ] || break
+done
+jq -s 'group_by([.fleet, .bot]) | map({fleet: .[0].fleet, bot: .[0].bot, starts: length,
+  by_cause: (group_by(.cause) | map({(.[0].cause): length}) | add)})' /tmp/starts.jsonl
+```
+
+With `starts_failed=1` the count is unknown, not zero: report `UNREACHABLE`.
+Report `unattributed` as it is; never assign those starts a cause. A bot with no
+row started no session in the window, or runs a runtime that does not record
+the event yet.
+
+## Step 5b — Time from a recovery prompt to the next report
+
+When a restart cuts off a bot's turn, or Claude refuses it for its sign-in,
+keepalive sends the bot one recovery prompt once it is idle and records `work_resume_prompt`. The measure is the time from
+each such prompt to that bot's next task event: its first report after the
+prompt.
+
+```bash
+claudlobby --json event list --type work_resume_prompt --since "${DAYS}d" --limit 1000
+```
+
+Follow `data.next_cursor` until empty, as in Step 2. For each item, take its
+`bot` and `occurred_at`, then the earliest report in Step 5's report pages whose
+`author` is that bot and whose `occurred_at` is later. Compare instants, never
+strings, since the two readers can print different offsets; this gives the
+minutes between two instants:
+
+```bash
+python3 -c 'import sys; from datetime import datetime as d; a, b = (d.fromisoformat(x.replace("Z", "+00:00")) for x in sys.argv[1:3]); print(round((b - a).total_seconds() / 60, 1))' PROMPT_AT REPORT_AT
+```
+
+A prompt with no later report is `open`, never zero. A failed read is
+`unknown`, as in Step 2. No prompts in the window is a count of 0, not a gap.
+
 ## Step 6 — Bound the output
 
 Budget at **≈4 characters per token** (planning estimate only — use
@@ -218,6 +274,12 @@ FRICTION THEMES (each with citable session_ids)
 
 ROLLUPS
   uptime / utilization / fleet report highlights, or the verbatim failure
+
+RESTARTS (per bot, by cause)
+  <bot>: <starts> starts — <cause> <N> · <cause> <N> ...   (or UNREACHABLE)
+
+RECOVERY PROMPTS
+  <N> in the window  |  <bot> <prompt time>: <minutes> min to its next report, or open, or unknown
 
 UNRESOLVED
   anything the digests could not answer — a gap here is a finding for /fleet-observe

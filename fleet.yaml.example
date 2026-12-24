@@ -56,7 +56,7 @@ fleet:
 
   defaults:
     model: opus
-    effort: max
+    effort: xhigh
     # agent_cli: claude                        # claude | codex — codex waits for the execution adapter (#2149)
     account: default
     prompt_suggestions: false                # disable autocomplete suggestions (headless bots don't need them)
@@ -125,7 +125,7 @@ fleet:
 
   bots:
     lead:
-      name: Lead                              # optional display name (defaults to dict key)
+      name: Lead                              # optional: letters, digits, - and _ (defaults to dict key)
       expertise: [orchestration]              # area(s) of expertise from library/expertise/
       mission: "Coordinate the engineering team end-to-end. Dispatch work, monitor reports, surface blockers to the human within 5 minutes."
       manages: [eng-1, reviewer-1]            # bot_ids this bot manages (generates Org Structure section)
@@ -148,6 +148,7 @@ fleet:
 
     eng-1:
       expertise: [software-engineering]
+      role: engineer                           # signs its GitHub posts; default: manager or worker
       mission: "Implement features and fix bugs in fleet repos. Branch + PR. Tests pass before report-back."
       reports_to: lead                         # bot_id of manager (generates Org Structure section)
       telegram:
@@ -156,6 +157,7 @@ fleet:
 
     reviewer-1:
       expertise: [code-review]
+      role: reviewer
       mission: "Review PRs the manager dispatches. Mutation-test assertions. Verdict-first comments. No commits, no merges."
       model: sonnet                            # reviewers run hot — Sonnet is enough
       protocols: [review-flow]
@@ -178,10 +180,10 @@ fleet:
 #     resources:
 #       - timezone
 #
-#     # lessons — library/lessons/ is FROZEN (L3). Existing referential lessons still
-#     # compose for non-vault fleets; a vault-wired fleet reaches them via `claudron recall`
-#     # instead. New behavior rules → protocols/guardrails; new referential findings → the
-#     # vault (`claudlobby migration lessons`, /claudna:capture). See library/lessons/README.md.
+#     # lessons — library/lessons/ is FROZEN (L3). Existing lessons still compose for
+#     # fleets that list them here; the referential ones are meant for the vault, where a
+#     # vault-wired fleet reaches them only if they were copied in. New behavior rules → protocols/guardrails; new referential findings → the
+#     # vault (/claudna:capture). See library/lessons/README.md.
 #     lessons:
 #       - review/empirical-verification
 #       - telegram/mcp-drops
@@ -323,6 +325,11 @@ fleet:
 #     # remote_control — run with --remote-control (default: true for the
 #     # fleet manager, false for every other bot). Set true to opt a worker in.
 #     remote_control: true
+#
+#     # account_connectors — false: the bot doesn't use the connections (Gmail,
+#     # Google Calendar) of the Claude account it runs on. Unset or true leaves
+#     # that to Claude Code; true can't turn on what the account's settings turn off.
+#     account_connectors: false
 #
 #     # channels — Claude Code channel plugins for messaging (default: [plugin:telegram@claude-plugins-official])
 #     # Override to use a different channel or disable Telegram.

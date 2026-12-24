@@ -7,8 +7,10 @@
 #   projects.yaml — WHAT the work is, and what "done" requires per project
 #
 # Placement mirrors fleet.yaml: overlay mode local/<fleet>/projects.yaml,
-# root mode <root>/projects.yaml. The file is optional — no projects.yaml
-# means no project tier map is composed.
+# root mode <root>/projects.yaml. Without an explicit registry, Claudlobby
+# derives a project at tier `review` for each repository in bots' `scope.repos`
+# and each directory they mount as a project. A populated projects.yaml
+# supplies the entire registry.
 #
 # `repos` is the join key: when a sprint or autonomous-runner bot closes work,
 # it resolves the working repo to a project and refuses to close below that

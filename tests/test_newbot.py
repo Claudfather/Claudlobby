@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import os
+import re
 from dataclasses import replace
 from textwrap import dedent
 
 import pytest
 
+from claudlobby.known_values import KNOWN_EFFORTS
 from claudlobby.newbot import (
     NewBotInputs,
     _yaml_list,
@@ -17,7 +20,6 @@ from claudlobby.newbot import (
     _add_to_team,
     maybe_create_voice,
     interactive_collect,
-    write_token_to_env,
 )
 from tests.package_fixtures import source_package
 from claudlobby.paths import Paths
@@ -409,6 +411,38 @@ def test_interactive_collect_offers_the_inherited_remote_control(
         assert line in stanza
 
 
+def test_interactive_collect_starts_a_new_bot_at_xhigh(tmp_path, monkeypatch):
+    """A blank answer to the effort question gives xhigh, and the question
+    names every level a person can choose."""
+    root = tmp_path / "repo"
+    (root / "library" / "expertise").mkdir(parents=True)
+    (root / "library" / "expertise" / "base-engineering.md").write_text("base")
+    paths = Paths(root=root, package=replace(source_package(), library=root / "library"))
+    answers, prompts = iter(_wizard_answers("")), []
+
+    def answer(prompt):
+        prompts.append(prompt)
+        return next(answers)
+
+    monkeypatch.setattr("builtins.input", answer)
+    result = interactive_collect(paths)
+    assert result.effort == "xhigh"
+    assert "      effort: xhigh" in render_stanza(result)
+    question = next(p for p in prompts if p.startswith("Effort"))
+    offered = question.split("(", 1)[1].split(")", 1)[0].split("/")
+    assert set(offered) == KNOWN_EFFORTS
+
+
+def test_bot_create_help_names_the_effort_levels(capsys):
+    from claudlobby.__main__ import main
+
+    with pytest.raises(SystemExit):
+        main(["bot", "create", "--help"])
+    text = " ".join(capsys.readouterr().out.split())
+    offered = re.search(r"--effort EFFORT ([a-z]+(?: / [a-z]+)*)", text).group(1)
+    assert set(offered.split(" / ")) == KNOWN_EFFORTS
+
+
 def test_interactive_collect_retains_pasted_voice_without_writing(tmp_path, monkeypatch):
     """Keep pasted content for the command's dry-run and confirmation gates."""
     root = tmp_path / "repo"
@@ -431,7 +465,7 @@ def test_interactive_collect_retains_pasted_voice_without_writing(tmp_path, monk
     assert not (root / "voices").exists() and not (root / "library" / "voices").exists()
 
 
-@pytest.mark.parametrize("mode", ["dry-run", "decline", "confirm"])
+@pytest.mark.parametrize("mode", ["dry-run", "decline", "confirm", "confirm-existing"])
 def test_new_bot_materializes_pending_voice_only_after_confirmation(
     tmp_path, monkeypatch, capsys, mode
 ):
@@ -457,18 +491,34 @@ def test_new_bot_materializes_pending_voice_only_after_confirmation(
     if mode == "dry-run":
         argv.append("--dry-run")
 
+    token_file = root / ".env"
+    reader = None
+    if mode == "confirm-existing":
+        # A readable .env with another secret, and a reader that opened it earlier.
+        token_file.write_text("OTHER=keep\n")
+        token_file.chmod(0o644)
+        reader = token_file.open()
+
     assert main(argv) == (4 if mode == "decline" else 0)
     output = capsys.readouterr()
 
     voice = root / "library" / "voices" / "bot-a.md"
     backup = root / "fleet.yaml.bak"
-    token_file = root / ".env"
-    if mode == "confirm":
-        assert "config plan" in output.out
+    if mode.startswith("confirm"):
+        assert "host update apply FULL_COMMIT_SHA" in output.out and "config plan" not in output.out
         assert "Terse and blunt." in voice.read_text()
         assert "voice: voices/bot-a.md" in (root / "fleet.yaml").read_text()
         assert backup.read_text() == FLEET_WITH_BOTS
-        assert "TELEGRAM_TOKEN_BOT_A=fixture-token" in token_file.read_text()
+        kept = "OTHER=keep\n" if mode == "confirm-existing" else ""
+        try:
+            assert token_file.read_text() == kept + "export TELEGRAM_TOKEN_BOT_A='fixture-token'\n"
+            assert (token_file.stat().st_mode & 0o777) == 0o600
+            if reader is not None:
+                # The token went to a new file: the earlier reader still sees only the old one.
+                assert reader.read() == "OTHER=keep\n"
+        finally:
+            if reader is not None:
+                reader.close()
     else:
         assert not voice.exists() and not backup.exists() and not token_file.exists()
         assert (root / "fleet.yaml").read_text() == FLEET_WITH_BOTS
@@ -581,7 +631,7 @@ def test_bot_create_json_requires_complete_flags_and_only_authors_source(
     assert "newbie:" in (tmp_path / "fleet.yaml").read_text()
     assert not (tmp_path / "runtime" / "bots" / "newbie").exists()
     assert "telegram:" not in created["data"]["stanza"]
-    assert "config plan" in created["data"]["next_step"]
+    assert "host update apply FULL_COMMIT_SHA" in created["data"]["next_step"] and "config plan" not in created["data"]["next_step"]
     with pytest.raises(SystemExit) as retired:
         main(["new-bot"])
     assert retired.value.code == 2
@@ -667,31 +717,101 @@ def test_bot_create_writes_library_voices_and_never_shadows_a_voice_at_the_old_p
 
 
 # ---------------------------------------------------------------------------
-# .env token management
+# The token's variable name (#2975)
 # ---------------------------------------------------------------------------
 
+# Plain values with no shell syntax in them: a hyphen, a space, a leading digit.
+NOT_VARIABLE_NAMES = {"hyphen": "MY-TOKEN", "space": "MY TOKEN", "leading-digit": "1TOKEN"}
+TOKEN_ENV_RULE = "telegram.token_env must be an env var NAME"
+FAKE_TOKEN = "8888888:AAAAAAAAAAAAAAAAAAAA"
 
-class TestWriteTokenToEnv:
-    def test_creates_new_env(self, tmp_path):
-        env = tmp_path / ".env"
-        write_token_to_env(env, "MY_TOKEN", "secret123")
-        assert env.is_file()
-        assert "MY_TOKEN=secret123" in env.read_text()
-        assert (env.stat().st_mode & 0o777) == 0o600
 
-    def test_appends_to_existing(self, tmp_path):
-        env = tmp_path / ".env"
-        env.write_text("EXISTING=value\n")
-        write_token_to_env(env, "NEW_TOKEN", "abc")
-        text = env.read_text()
-        assert "EXISTING=value" in text
-        assert "NEW_TOKEN=abc" in text
+def _files(root):
+    return {path.relative_to(root).as_posix(): path.read_bytes() if path.is_file() else None
+            for path in sorted(root.rglob("*"))}
 
-    def test_updates_existing_key(self, tmp_path):
-        env = tmp_path / ".env"
-        env.write_text("MY_TOKEN=old\nOTHER=keep\n")
-        write_token_to_env(env, "MY_TOKEN", "new")
-        text = env.read_text()
-        assert "MY_TOKEN=new" in text
-        assert "MY_TOKEN=old" not in text
-        assert "OTHER=keep" in text
+
+@pytest.mark.parametrize("name", list(NOT_VARIABLE_NAMES.values()), ids=list(NOT_VARIABLE_NAMES))
+def test_bot_create_refuses_a_token_env_that_is_not_a_variable_name(tmp_path, monkeypatch, capsys, name):
+    """--token-env meets the loader's rule before anything is written: the
+    refusal says what a name must be and never repeats the value, and
+    fleet.yaml and the fleet's .env stay byte-identical, with nothing added."""
+    import json
+    from claudlobby import context
+    from claudlobby.__main__ import main
+
+    (tmp_path / "fleet.yaml").write_text(FLEET_WITH_BOTS)
+    (tmp_path / ".env").write_text("OTHER=keep\n")
+    before = _files(tmp_path)
+    paths = Paths(root=tmp_path, package=source_package())
+    monkeypatch.setattr(context, "resolve_paths", lambda **kwargs: paths)
+    assert main(["--root", str(tmp_path), "--json", "bot", "create", "--name", "newbie",
+                 "--expertise", "orchestration", "--telegram-handle", "newbie_bot",
+                 "--token-env", name, "--yes"]) == 2
+    out = capsys.readouterr()
+    refused = json.loads(out.out)
+    assert refused["command"] == "bot.create" and refused["error"]["code"] == "invalid_argument"
+    assert TOKEN_ENV_RULE in refused["error"]["message"]
+    assert name not in out.out + out.err
+    assert _files(tmp_path) == before
+
+
+def test_bot_create_asks_again_until_the_token_env_is_a_variable_name(tmp_path, monkeypatch, capsys):
+    """The wizard asks again after each answer that is not a variable name,
+    saying what a name must be and never repeating the answer; the variable
+    name it then gets writes both the .env line and the fleet.yaml entry."""
+    from claudlobby import context
+    from claudlobby.__main__ import main
+
+    (tmp_path / "fleet.yaml").write_text(FLEET_WITH_BOTS)
+    paths = Paths(root=tmp_path, package=source_package())
+    monkeypatch.setattr(context, "resolve_paths", lambda **kwargs: paths)
+    base = _wizard_answers("")  # index 18 answers the token's variable name, 21 "have a token?"
+    answers = iter(base[:18] + [*NOT_VARIABLE_NAMES.values(), "TELEGRAM_TOKEN_OK"]
+                   + base[19:21] + ["y", FAKE_TOKEN] + base[22:])
+    monkeypatch.setattr("builtins.input", lambda *_a: next(answers))
+
+    assert main(["--root", str(tmp_path), "bot", "create", "--interactive", "--yes"]) == 0
+    out = capsys.readouterr()
+    assert next(answers, None) is None
+    assert (tmp_path / ".env").read_text() == f"export TELEGRAM_TOKEN_OK='{FAKE_TOKEN}'\n"
+    assert "token_env: TELEGRAM_TOKEN_OK" in (tmp_path / "fleet.yaml").read_text()
+    assert out.out.count(TOKEN_ENV_RULE) == len(NOT_VARIABLE_NAMES)
+    assert not any(name in out.out + out.err for name in NOT_VARIABLE_NAMES.values())
+
+
+def test_the_wizard_asks_again_for_a_token_name_a_key_cannot_have(tmp_path, monkeypatch, capsys):
+    """A variable name the .env writer refuses is caught at its question, not after the last one."""
+    (tmp_path / "fleet.yaml").write_text(FLEET_WITH_BOTS)
+    base = _wizard_answers("")
+    answers = iter(base[:18] + ["telegram_token", "PATH", "TELEGRAM_TOKEN_OK"] + base[19:])
+    monkeypatch.setattr("builtins.input", lambda *_a: next(answers))
+    assert interactive_collect(Paths(root=tmp_path, package=source_package())).token_env == "TELEGRAM_TOKEN_OK"
+    out = capsys.readouterr().out
+    assert "capital letters" in out and "PATH is a name the computer" in out
+
+
+@pytest.mark.parametrize("case", ["quote", "linked"])
+def test_bot_create_refuses_a_token_it_cannot_save_before_writing_anything(tmp_path, monkeypatch, capsys, case):
+    from claudlobby import context, newbot
+    from claudlobby.__main__ import main
+
+    root = tmp_path / "data"
+    root.mkdir()
+    (root / "fleet.yaml").write_text(FLEET_WITH_BOTS)
+    if case == "linked":
+        (root / "shared.env").write_text("OTHER=keep\n")
+        (root / ".env").symlink_to(root / "shared.env")
+    else:
+        (root / ".env").write_text("OTHER=keep\n")
+    before = _files(tmp_path)
+    token = "fake'token" if case == "quote" else FAKE_TOKEN
+    pending = NewBotInputs(name="bot-a", expertise=["software-engineering"], voice="voices/bot-a.md",
+                           voice_text="Terse.", token_env="TELEGRAM_TOKEN_BOT_A", telegram_token=token)
+    monkeypatch.setattr(context, "resolve_paths", lambda **kwargs: Paths(root=root, package=source_package()))
+    monkeypatch.setattr(newbot, "interactive_collect", lambda paths: pending)
+    assert main(["--root", str(root), "bot", "create", "--interactive", "--yes"]) == (2 if case == "quote" else 4)
+    out = capsys.readouterr()
+    assert ("single quote" if case == "quote" else f"symlink to {(root / 'shared.env').resolve()}") in out.out + out.err
+    assert token not in out.out + out.err
+    assert _files(tmp_path) == before

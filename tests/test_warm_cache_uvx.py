@@ -1,26 +1,17 @@
-"""#1497: warm-cache covered npx and nothing else, so uvx servers lost cold.
+"""#1497: `host cache warm` covers uvx servers as well as npx ones.
 
-`cmd_warm_cache` gated on `command == "npx"`, and every layer beneath that gate
-was npx-shaped too: the extractor walked args for `-y`, the collection was a
-`set[str]` that can hold a name but not a pinned spec plus a separate console
-script, and the invocation was rebuilt from that name as `npx -y <pkg> --help`.
+A uvx server loses its first start deterministically on a cold cache: a cold
+`uvx workspace-mcp` took 33.0s on an idle host against a 30s MCP connect budget,
+a warm one 3.4s and 2.9s.
 
-The measurement that motivates it (clog, idle host, no contention): a cold
-`uvx workspace-mcp --help` took 33.0s against a 30s MCP connect budget, warm
-3.4s and 2.9s. So a uvx server loses *deterministically* on a cold cache —
-boot-storm contention is not needed, which is what refines the framing in #1497.
+uvx has two arg shapes and neither is npx's: the bare one (`uvx <pkg> ...`), and
+`uvx --from <spec> <command>`, which every shipped uvx fragment uses. In the
+second the package to download and the command to run are *different tokens*.
 
-The four shipped uvx fragments have two arg shapes and neither is npx's:
-
-    gws                     ["workspace-mcp", "--tools", "gmail", "calendar"]
-    google-analytics        ["--from", "google-analytics-mcp==2.8.1", "ga4-mcp-server"]
-    google-search-console   ["--from", "mcp-search-console==0.3.2", "mcp-search-console"]
-    homeassistant           ["--from", "hass-mcp==0.6.0", "hass-mcp"]
-
-The `--from` shape is the load-bearing one: the package to download and the
-entry point to run are *different tokens*, so a warm rebuilt from the package
-alone (`uvx --from <spec> --help`) prints uv's own help and fetches nothing —
-a no-op that reports success.
+The servers here have no copy pin (npx with no exact version, uvx with no date),
+so the warm downloads them into npx's or uvx's cache. Installing the copies of
+those that have one is `test_connector_launch.py`'s, and what an installer is
+given, and what the cache check then says, `test_warm_only_downloads.py`'s.
 """
 
 from __future__ import annotations
@@ -47,8 +38,14 @@ SHIPPED_MCP = REPO_ROOT / "library" / "mcp"
 
 GWS = {"command": "uvx", "args": ["workspace-mcp", "--tools", "gmail", "calendar"]}
 GA4 = {"command": "uvx", "args": ["--from", "google-analytics-mcp==2.8.1", "ga4-mcp-server"]}
-NPXPKG = "demo-mcp@1.2.3"
+NPXPKG = "demo-mcp@^1.2.0"
 NPX = {"command": "npx", "args": ["-y", NPXPKG]}
+PINNED = {"command": "npx", "args": ["-y", "demo-mcp@1.2.3"]}
+
+#: The downloads of GWS, GA4 and NPX: none names the command its server runs.
+GWS_DOWNLOAD = ["uvx", "--from", "workspace-mcp", "python", "-c", ""]
+GA4_DOWNLOAD = ["uvx", "--from", "google-analytics-mcp==2.8.1", "python", "-c", ""]
+NPX_DOWNLOAD = ["npx", "--yes", "--package", NPXPKG, "-c", "true"]
 
 
 def test_public_host_cache_warm_dry_run_uses_package_grammar(fleet_dir, capsys, monkeypatch):
@@ -66,7 +63,7 @@ def test_public_host_cache_warm_dry_run_uses_package_grammar(fleet_dir, capsys, 
 
 
 class TestUvxFragmentsAreWarmedAtAll:
-    """The gate. `command == "npx"` meant uvx servers were never seen."""
+    """A gate on `command == "npx"` would never see a uvx server."""
 
     def test_a_bare_uvx_fragment_is_warmed(self, fleet_dir: Path, monkeypatch, caplog):
         """gws' shape: the package is the first arg, its own flags follow."""
@@ -75,7 +72,7 @@ class TestUvxFragmentsAreWarmedAtAll:
         monkeypatch.setattr(subprocess, "run", rec)
         with caplog.at_level(logging.INFO):
             assert cmd_warm_cache(warm_cache_args(fleet_dir)) == 0
-        assert rec.argv_for("uvx") == [["uvx", "workspace-mcp", "--help"]]
+        assert rec.calls == [GWS_DOWNLOAD]
 
     def test_a_uvx_package_is_never_warmed_through_npx(
         self, fleet_dir: Path, monkeypatch, caplog
@@ -89,40 +86,19 @@ class TestUvxFragmentsAreWarmedAtAll:
         assert rec.argv_for("npx") == [], "a uvx package was handed to npx"
 
 
-class TestTheFromShapeSurvivesTheRoundTrip:
-    """The data-structure half. A `set[str]` cannot hold spec-plus-entrypoint."""
-
-    def test_from_shape_reconstructs_both_the_spec_and_the_entry_point(
-        self, fleet_dir: Path, monkeypatch, caplog
-    ):
-        """`uvx --from <spec> --help` prints uv's help and fetches nothing, so
-        dropping the entry point is a warm that silently does nothing."""
+    def test_the_from_shape_downloads_the_pinned_spec(self, fleet_dir: Path, monkeypatch, caplog):
+        """An unpinned download would fill a cache entry the server will not
+        use: the fragment pins the version it actually runs."""
         equip_bot_with_mcp(fleet_dir, {"ga": GA4})
         rec = SubprocessRecorder()
         monkeypatch.setattr(subprocess, "run", rec)
         with caplog.at_level(logging.INFO):
             assert cmd_warm_cache(warm_cache_args(fleet_dir)) == 0
-        assert rec.argv_for("uvx") == [
-            ["uvx", "--from", "google-analytics-mcp==2.8.1", "ga4-mcp-server", "--help"]
-        ]
-
-    def test_the_pinned_version_is_not_stripped(
-        self, fleet_dir: Path, monkeypatch, caplog
-    ):
-        """Warming an unpinned package populates a cache entry the server will
-        not use — the fragment pins the version it actually runs."""
-        equip_bot_with_mcp(fleet_dir, {"ga": GA4})
-        rec = SubprocessRecorder()
-        monkeypatch.setattr(subprocess, "run", rec)
-        with caplog.at_level(logging.INFO):
-            cmd_warm_cache(warm_cache_args(fleet_dir))
-        assert "google-analytics-mcp==2.8.1" in rec.argv_for("uvx")[0]
+        assert rec.calls == [GA4_DOWNLOAD]
 
 
-class TestTheNpxPathIsUnchanged:
-    """Guard. Every npx behaviour predates this and must survive it."""
-
-    def test_npx_invocation_is_byte_identical(
+class TestTheNpxPath:
+    def test_an_npx_package_is_downloaded_and_not_started(
         self, fleet_dir: Path, monkeypatch, caplog
     ):
         equip_bot_with_mcp(fleet_dir, {"npxdemo": NPX})
@@ -130,15 +106,31 @@ class TestTheNpxPathIsUnchanged:
         monkeypatch.setattr(subprocess, "run", rec)
         with caplog.at_level(logging.INFO):
             assert cmd_warm_cache(warm_cache_args(fleet_dir)) == 0
-        assert rec.calls == [["npx", "-y", NPXPKG, "--help"]]
+        assert rec.calls == [NPX_DOWNLOAD]
 
-    def test_a_failed_npx_warm_still_exits_nonzero(
+    def test_a_package_two_servers_share_is_downloaded_once(
+        self, fleet_dir: Path, monkeypatch, caplog
+    ):
+        equip_bot_with_mcp(fleet_dir, {"npxdemo": NPX, "again": {**NPX, "args": [*NPX["args"], "--x"]}})
+        rec = SubprocessRecorder()
+        monkeypatch.setattr(subprocess, "run", rec)
+        summary = {}
+        with caplog.at_level(logging.INFO):
+            assert cmd_warm_cache(warm_cache_args(fleet_dir), summary=summary) == 0
+        assert rec.calls == [NPX_DOWNLOAD]
+        assert summary == {"packages": [{"package": NPXPKG, "runtime": "npx"}],
+                           "unreadable": [], "failed": [], "dry_run": False}
+
+    def test_a_failed_download_fails_the_warm_and_is_named(
         self, fleet_dir: Path, monkeypatch, caplog
     ):
         equip_bot_with_mcp(fleet_dir, {"npxdemo": NPX})
-        monkeypatch.setattr(subprocess, "run", SubprocessRecorder(returncode=1))
+        monkeypatch.setattr(subprocess, "run", SubprocessRecorder(1, "npm error code E404"))
+        summary = {}
         with caplog.at_level(logging.INFO):
-            assert cmd_warm_cache(warm_cache_args(fleet_dir)) != 0
+            assert cmd_warm_cache(warm_cache_args(fleet_dir), summary=summary) == 1
+        assert summary["failed"] == [NPXPKG]
+        assert "E404" in caplog.text
 
     def test_dry_run_spawns_nothing_but_names_both_runtimes(
         self, fleet_dir: Path, monkeypatch, caplog
@@ -173,7 +165,7 @@ class TestAMissingToolchainIsScopedToItsOwnEcosystem:
         monkeypatch.setattr(subprocess, "run", rec)
         with caplog.at_level(logging.INFO):
             rc = cmd_warm_cache(warm_cache_args(fleet_dir))
-        assert rec.argv_for("uvx") == [["uvx", "workspace-mcp", "--help"]], (
+        assert rec.argv_for("uvx") == [GWS_DOWNLOAD], (
             "an absent npx stopped uvx from warming"
         )
         assert rc != 0, "an unwarmed ecosystem must not read as success"
@@ -188,7 +180,7 @@ class TestAMissingToolchainIsScopedToItsOwnEcosystem:
         monkeypatch.setattr(subprocess, "run", rec)
         with caplog.at_level(logging.INFO):
             rc = cmd_warm_cache(warm_cache_args(fleet_dir))
-        assert rec.argv_for("npx") == [["npx", "-y", NPXPKG, "--help"]]
+        assert rec.argv_for("npx") == [NPX_DOWNLOAD]
         assert rc != 0
 
     def test_missing_uvx_names_uv_not_node(
@@ -224,6 +216,22 @@ class TestAMissingToolchainIsScopedToItsOwnEcosystem:
             cmd_warm_cache(warm_cache_args(fleet_dir))
         assert len(rec.argv_for("uvx")) == 1
 
+    def test_an_absent_npm_is_said_once_for_its_copies_and_downloads(
+        self, fleet_dir: Path, monkeypatch, caplog
+    ):
+        """npm installs the copies and npx, which comes with it, fills the
+        cache: one absent toolchain, so one diagnostic, and uvx still runs."""
+        other = {"command": "npx", "args": ["-y", "other-mcp@1.0.0"]}
+        equip_bot_with_mcp(fleet_dir, {"pinned": PINNED, "other": other, "npxdemo": NPX, "gws": GWS})
+        rec = SubprocessRecorder(missing="npm")
+        monkeypatch.setattr(subprocess, "run", rec)
+        summary = {}
+        with caplog.at_level(logging.INFO):
+            assert cmd_warm_cache(warm_cache_args(fleet_dir), summary=summary) == 1
+        assert [c[0] for c in rec.calls] == ["npm", "uvx"]
+        assert caplog.text.count("install Node.js first") == 1
+        assert summary["failed"] == ["demo-mcp@1.2.3", NPXPKG, "other-mcp@1.0.0"]
+
 
 class TestAnUnreadableShapeIsReportedNotGuessed:
     """A uvx arg vector this cannot parse must say so. Guessing produces a warm
@@ -249,8 +257,8 @@ class TestAnUnreadableShapeIsReportedNotGuessed:
     def test_from_without_an_entry_point_is_not_warmed(
         self, fleet_dir: Path, monkeypatch, caplog
     ):
-        """`uvx --from <spec> --help` is uv's own help — it fetches nothing, so
-        emitting it would report a warm that never happened."""
+        """uvx has no command to run in that shape, so the server cannot start
+        and the fragment is what needs fixing."""
         equip_bot_with_mcp(
             fleet_dir, {"odd": {"command": "uvx", "args": ["--from", "some-pkg==1.0"]}}
         )
@@ -266,11 +274,8 @@ class TestTheShippedFragmentsAreAllReadable:
     """Reads the real library, not a fixture. A fixture is written by the same
     person at the same sitting and cannot surprise you about the real shape."""
 
-    def test_every_shipped_uvx_fragment_yields_a_warm_command(self):
-        # `_warm_prefix` moved out of core.py into the shared grammar when
-        # #1577 consolidated it (bash needs to exec it too). Same function,
-        # new home — the call below is unchanged.
-        _warm_prefix = load_lib_module("mcp-package-grammar").warm_prefix
+    def test_every_shipped_uvx_fragment_names_a_package(self):
+        package_spec = load_lib_module("mcp-package-grammar").package_spec
 
         seen = 0
         for frag in sorted(SHIPPED_MCP.glob("*.json")):
@@ -280,8 +285,8 @@ class TestTheShippedFragmentsAreAllReadable:
                 if server.get("command") != "uvx":
                     continue
                 seen += 1
-                target = _warm_prefix("uvx", server.get("args", []))
-                assert target is not None, f"{frag.name}:{name} — unreadable arg shape"
+                spec = package_spec("uvx", server.get("args", []))
+                assert spec is not None, f"{frag.name}:{name} — unreadable arg shape"
         # A negative that asserts nothing is not evidence: if the sweep found no
         # uvx fragments, the loop above passed without testing anything.
         assert seen >= 3, f"expected at least the 3 shipped uvx fragments, found {seen}"

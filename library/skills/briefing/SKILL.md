@@ -61,7 +61,7 @@ Delivered to a phone via Telegram — optimize for a glance:
 
 - **Lead with what needs attention.** The first line is the single most important thing (an overdue item, a failing check, a calendar conflict). If nothing needs attention, say so in one line.
 - **Tight sections.** One short header per section, 1–5 bullets, no paragraph over ~40 words. Drop an empty section entirely rather than printing "nothing."
-- **Plain text.** Do **not** pass `parseMode` — send plain per the `telegram-formatting` protocol.
+- **Plain text.** Do **not** pass `format` — send plain per the `telegram-formatting` protocol.
 - **Scannable order:** attention-needing first, then time-bound (calendar), then FYI. End with the skip footer if any source was absent.
 
 Deliver through the bot's normal Telegram reply path.

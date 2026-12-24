@@ -2,7 +2,7 @@
 
 Project documentation for claudlobby. Each subdirectory has a specific purpose:
 
-- `getting-started.md` — Clone-to-fleet walkthrough (entry point for new users)
+- `getting-started.md` — Managed installation and first-fleet walkthrough (entry point for new users)
 - `system-yaml-schema.md` — Every config field in system.yaml
 - `fleet-yaml-schema.md` — Every config field in fleet.yaml
 - `projects-yaml-schema.md` — Every config field in projects.yaml
@@ -13,10 +13,11 @@ Project documentation for claudlobby. Each subdirectory has a specific purpose:
 - `decisions/` — Architecture Decision Records (ADRs)
 - `plans/` — Hand-authored implementation plans, one per PR/feature, dated filenames, `type: plan` frontmatter with a `status` (draft/approved/completed)
 - `planning/` — Dated session output from the `/claudna:audit` lens skills (`tech_debt/`, `security/`, `access-paths/`, `phases/`, `product-vision/`, `investigations/` subdirs) — machine-generated remediation plans, not hand-authored
-- `baselines/` — Dated JSON snapshots consumed by gates such as `naked-bot-observe.py --baseline` (recorded output, not hand-authored)
+- `baselines/` — [Runtime observation procedures](baselines/runtime-observations.md) and Mac measurements of [synthetic hook costs](baselines/runtime-canary-macos-2026-12-12.md), [ten minutes of watchdog coverage](baselines/runtime-watchdog-macos-2026-12-13.md) and [one hour plus recorded hook costs](baselines/runtime-macos-2026-12-14.md). Gates such as `naked-bot-observe.py --baseline` consume recorded JSON snapshots.
 - `screenshots/` — Issue/PR reference images (committed on asset branches for private repos)
 - `integrations/` — External service integration guides
-- `reflections/` — Dated session retrospectives (`type: knowledge`)
-- `archive/` — Not used: a completed or superseded doc is deleted, and git history keeps it
+- `specs/` — Reserved for system specifications
+- `testing/` — Testing procedures and native evidence
+- `archive/` — Reserved for archived documentation; `plans/archive/` retains archived plans where present
 
 Top-level files are general guides. Categorized content goes in subdirectories.

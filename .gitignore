@@ -54,6 +54,7 @@ lib/fleet-state.json.lock
 lib/creds-check-state.json
 lib/creds-check-state.json.lock
 lib/host-health-check.state
+claudlobby/_runtime_scripts/personal/data/
 
 *.log
 
@@ -89,3 +90,4 @@ projects.yaml
 missions/*.md
 
 !/examples/teams/local-project/fleet.yaml
+!/examples/teams/project-team/fleet.yaml

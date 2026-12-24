@@ -7,6 +7,7 @@ import shutil
 from dataclasses import replace
 from pathlib import Path
 
+import yaml
 
 from claudlobby.config import load_fleet
 from tests.package_fixtures import git_package, source_package
@@ -40,6 +41,20 @@ class TestSeedFleetConfig:
         """Claudfather uses opus per seed fleet config."""
         fleet, _md = load_fleet(SEED_FLEET_YAML)
         assert fleet.bots["claudfather"].model == "opus"
+
+    def test_seed_bot_effort_xhigh(self):
+        """A new team does not start at max effort."""
+        fleet, _md = load_fleet(SEED_FLEET_YAML)
+        assert fleet.bots["claudfather"].effort == "xhigh"
+
+    def test_a_bot_added_to_the_seed_team_gets_xhigh(self, tmp_path):
+        """A bot with no effort line of its own inherits the seed's defaults:."""
+        raw = yaml.safe_load(SEED_FLEET_YAML.read_text())
+        raw["fleet"]["bots"]["helper"] = {"expertise": ["software-engineering"]}
+        path = tmp_path / "fleet.yaml"
+        path.write_text(yaml.safe_dump(raw, sort_keys=False))
+        fleet, _md = load_fleet(path)
+        assert fleet.bots["helper"].effort == "xhigh"
 
     def test_seed_bot_no_skip_permissions(self):
         """Standard permissions — no dangerously_skip_permissions."""

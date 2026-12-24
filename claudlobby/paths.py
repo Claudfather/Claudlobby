@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import logging
 import os
+import sys
 from collections.abc import Iterator
 from pathlib import Path
 from dataclasses import dataclass, field
@@ -62,6 +63,14 @@ try:
     _HAS_CLAUDRON = True
 except ImportError:
     _HAS_CLAUDRON = False
+
+
+def managed_settings_path() -> Path | None:
+    """The Claude settings an administrator sets for this whole computer, which win over every other settings
+    file, or None on a system where their place is not known here."""
+    if sys.platform == "darwin":
+        return Path("/Library/Application Support/ClaudeCode/managed-settings.json")
+    return Path("/etc/claude-code/managed-settings.json") if sys.platform.startswith("linux") else None
 
 
 def _read_claudron_config(path: Path) -> dict[str, str]:
@@ -708,8 +717,7 @@ class Paths:
         """Directory for fleet-scoped runtime state (the brief cursors,
         the workstreams lock): the fleet's own ``runtime/`` in overlay mode, the
         shared ``runtime/fleet/`` in root mode. The single home for that
-        overlay-vs-root rule on the Python side (bash twin: ``fleet_runtime_dir``
-        in lib-common.sh)."""
+        overlay-vs-root rule."""
         return self.runtime if self.fleet_dir else self.runtime_fleet
 
     @property

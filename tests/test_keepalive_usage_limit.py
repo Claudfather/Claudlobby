@@ -58,7 +58,15 @@ def log(s):
 cmd = args[0] if args else ""
 if cmd == "has-session":
     sys.exit(0)
+if cmd == "display-message":
+    # The mode look before a send: a pane in no mode, no client attached.
+    if args[-1:] == ["#{pane_in_mode} #{session_attached}"]:
+        sys.stdout.write("0 0\n")
+    sys.exit(0)
 if cmd == "capture-pane":
+    wr("capture-target", args[args.index("-t") + 1])
+    if rd("refuse"):
+        sys.exit(1)
     frame, typed = rd("frame"), rd("typed")
     if typed:
         lines = frame.split("\n")
@@ -193,6 +201,22 @@ def rig(tmp_path):
     return lambda armed=True, **env: Rig(tmp_path, env, armed)
 
 
+def test_missing_pane_keeps_unknown_telemetry_without_verifying_work(rig):
+    r = rig()
+    r.show("unrecognized")
+    observed = r.stub_dir / "checked"
+    with (r.lib / "runtime-admission.sh").open("a") as guard:
+        guard.write('\nexec 8>>"$STUB_DIR/checked"\nCLAUDLOBBY_JOB_FD=8\n')
+    (r.stub_dir / "refuse").write_text("1")
+    r.tick()
+    assert (r.bot / "data/.unknown").is_file()
+    assert observed.read_text() == ""
+    (r.stub_dir / "refuse").unlink()
+    r.tick()
+    assert observed.read_text().splitlines() == ["b1"]
+    assert (r.stub_dir / "capture-target").read_text() == "=b1:"
+
+
 def _past_reset():
     """A reset 10 minutes gone, seen first 15 minutes ago."""
     now = int(time.time())
@@ -296,6 +320,20 @@ def test_no_keys_before_the_reset(rig):
     r.tick()
     assert "resume due" in r.log()
     assert r.keys() == [] and not r.data(".limit-resumed").exists()
+
+
+@pytest.mark.parametrize("value,grace", [("0120", 120), ("090", 90)])
+def test_a_leading_zero_in_the_resume_grace_is_read_in_base_10(rig, value, grace):
+    r = rig()
+    conf = r.bot / "bot.conf"
+    conf.write_text(conf.read_text().replace("GRACE_S=0\n", f"GRACE_S={value}\n"))
+    hit, reset = _future_reset()
+    r.show(_frame("held", reset))
+    r.hook_record(hit)
+    r.tick()
+    due = int(r.data(".limit").read_text().split()[1]) + 60 + grace
+    stamp = datetime.datetime.fromtimestamp(due, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    assert f"resume due {stamp}" in r.log()
 
 
 def test_resume_off_sends_no_keys_after_the_reset(rig):
@@ -468,6 +506,23 @@ def test_the_menu_gets_one_enter_on_the_wait_label_then_the_prompt(rig):
     assert "menu confirmed, outcome submitted" in r.log()
 
 
+def test_the_spend_limit_menus_wait_option_gets_the_same_one_enter(rig):
+    """#2339: at a monthly spend limit the option is called "Wait for limit to reset"."""
+    r = rig()
+    hit, reset = _past_reset()
+    r.show(
+        _menu(reset, ["     1. Adjust monthly spend limit", "   ❯ 2. Wait for limit to reset"]),
+        on_menu_enter=_frame("menu-closed", reset),
+        on_submit=_frame("resumed", reset),
+    )
+    r.hook_record(hit)
+    r.tick()
+    keys = r.keys()
+    assert keys[0] == "KEY Enter", keys  # the menu's wait option
+    assert _typed(keys).startswith(PROMPT_START)
+    assert keys.count("KEY Enter") == 2, keys  # the option, then the prompt
+
+
 def _menu(reset: str, options: list[str]) -> str:
     lines = _frame("menu", reset).split("\n")
     start = next(i for i, l in enumerate(lines) if "1. Stop and wait" in l)
@@ -475,7 +530,8 @@ def _menu(reset: str, options: list[str]) -> str:
     return "\n".join(lines[:start] + options + lines[end:])
 
 
-def test_credits_are_never_chosen(rig):
+@pytest.mark.parametrize("wait", ["Stop and wait for limit to reset", "Wait for limit to reset"])
+def test_credits_are_never_chosen(rig, wait):
     """A server flag puts the credits options first, where the pointer starts.
     Enter there would choose credits, so no key at all."""
     r = rig()
@@ -485,7 +541,7 @@ def test_credits_are_never_chosen(rig):
             reset,
             [
                 "   ❯ 1. Switch to usage credits",
-                "     2. Stop and wait for limit to reset",
+                f"     2. {wait}",
                 "     3. Upgrade your plan",
             ],
         )
@@ -494,7 +550,8 @@ def test_credits_are_never_chosen(rig):
     r.tick()
     r.tick()
     assert r.keys() == []
-    assert 'pointer is not on "Stop and wait for limit to reset"; no keys' in r.log()
+    assert "the usage-limit menu's pointer is not on its wait option" in r.log()
+    assert "no keys" in r.log()
     assert not r.data(".limit-resumed").exists()
 
 
@@ -540,7 +597,8 @@ def test_the_resume_is_a_plane_event_and_the_tick_a_limit_sample(
     tmp_path, scratch_plane_env
 ):
     from tests.conftest import read_fleet_events
-    from tests.test_plane_keepalive_door import _replay_pending, _samples
+    from tests.conftest import replay_staged
+    from tests.test_plane_keepalive_door import _samples
 
     r = Rig(tmp_path, {}, armed=True)
     (tmp_path / "state" / "plane").mkdir(parents=True, exist_ok=True)
@@ -555,7 +613,7 @@ def test_the_resume_is_a_plane_event_and_the_tick_a_limit_sample(
     while time.monotonic() < deadline:
         # The heartbeat emit is backgrounded, so a batch can be staged after
         # the replay: replay and read again until a read sees no staged batch.
-        _replay_pending(tmp_path)
+        replay_staged(tmp_path)
         try:
             text = read_fleet_events(tmp_path, allow_absent=True)
         except AssertionError:

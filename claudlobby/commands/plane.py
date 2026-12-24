@@ -31,7 +31,7 @@ RC_SPOOLED = 6
 
 def _guarded(label: str, fn) -> int:
     """THE exception-to-exit mapping (one copy). DowngradeError is caught for
-    every door. Ordinary readers/writers require explicit migration first;
+    every door. Ordinary readers/writers require the current schema;
     they never create or advance the schema while answering a diagnostic."""
     try:
         return fn()
@@ -413,7 +413,8 @@ def cmd_plane_doctor(args) -> int:
         try:
             failing = run()
         except PendingMigrationError:
-            refuse("migration_required", "plane doctor: explicit Plane migration is required")
+            refuse("migration_required", ("plane doctor: Plane storage is missing or older than this release; "
+                                          "no command migrates an existing database"))
         except DowngradeError:
             refuse("downgrade", "plane doctor: Plane storage is newer than this release")
         except sqlite3.Error:
@@ -612,10 +613,9 @@ def cmd_plane_import_workstreams(args) -> int:
 
 
 def cmd_plane_view(args) -> int:
-    """Run the Phase-4 operator-plane view daemon in the foreground (same
-    supervision posture as serve: systemd/launchd own backgrounding). Binds
-    LOCALHOST by default — Tailscale Serve fronts it per the design walk;
-    --host is the raw-bind dev fallback."""
+    """Serve this computer's local reads in the foreground (same supervision
+    posture as serve: systemd/launchd own backgrounding). Binds LOCALHOST by
+    default; --host is for development."""
     paths = _resolve_paths(args)
     root = paths.root
     try:
@@ -623,7 +623,7 @@ def cmd_plane_view(args) -> int:
         import uvicorn
     except (ImportError, RuntimeError) as exc:
         print(
-            "plane view: the UI needs the optional [plane-ui] extra — "
+            "plane view: the local reads need the optional [plane-ui] extra — "
             "install with: pip install -e '.[plane-ui]'"
             f" ({exc})", file=sys.stderr)
         return 1
@@ -654,46 +654,6 @@ def cmd_plane_view(args) -> int:
     _ViewServer(config).run()
     # Unreachable under SIGTERM: uvicorn re-raises the captured signal on the
     # way out, so the process dies with rc -15 rather than returning here.
-    return 0
-
-
-def cmd_plane_open(args) -> int:
-    """Print (and best-effort launch) the operator plane URL (§17 golden
-    path). Prefers the Tailscale Serve HTTPS URL when Serve fronts the port;
-    falls back to the local bind."""
-    import shutil as _shutil
-    import subprocess as _subprocess
-
-    url = f"http://127.0.0.1:{args.port}/"
-    ts = _shutil.which("tailscale") or (
-        "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
-        if Path("/Applications/Tailscale.app").exists() else None)
-    if ts:
-        try:
-            out = _subprocess.run(  # noqa: S603 - fixed argv
-                [ts, "serve", "status"], capture_output=True, text=True,
-                timeout=5).stdout
-            # Adopt the https URL ONLY from the block that proxies OUR port
-            # (gauntlet, probed: the first-https match opened someone
-            # else's service the moment Serve fronted a second app).
-            current = None
-            for line in out.splitlines():
-                stripped = line.strip()
-                if stripped.startswith("https://"):
-                    current = stripped.split()[0]
-                elif current and f"127.0.0.1:{args.port}" in stripped:
-                    url = current
-                    break
-                elif stripped.startswith("http://") or not stripped:
-                    current = current if stripped else None
-        except (OSError, _subprocess.SubprocessError):
-            pass
-    print(url)
-    opener = _shutil.which("open") or _shutil.which("xdg-open")
-    if opener and not getattr(args, "no_browser", False):
-        _subprocess.Popen([opener, url],  # noqa: S603 - fixed argv
-                          stdout=_subprocess.DEVNULL,
-                          stderr=_subprocess.DEVNULL)
     return 0
 
 

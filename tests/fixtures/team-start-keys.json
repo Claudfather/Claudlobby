@@ -1,0 +1,26 @@
+{
+  "about": "The exact shapes of the first team's start, one file for every side that must agree: core's start intent and card, the browser carrier (tsconnect) and the page (lib/). Synthetic values only. Core keeps its own copy of this JSON and tests it against its own code; a change to one copy only fails there or in the website's tests/team-start-keys.test.ts.",
+  "intent": {
+    "key": "start_team",
+    "shapes": [[], ["goal"]],
+    "goalMax": 2000
+  },
+  "project": {
+    "default": "first-project",
+    "next": "first-project-2",
+    "name": "^[a-z][a-z0-9-]{0,39}$",
+    "card": "^~/claudfather-projects/([a-z][a-z0-9-]{0,39})\\.git$",
+    "cardMax": 400
+  },
+  "card": {
+    "keys": ["expires_at", "fleet", "goal", "plan_id", "project", "team"],
+    "team": ["asks_first", "can", "members", "owner"],
+    "goalNullFor": ["finish_team", "start_team"],
+    "outputBytes": 32768
+  },
+  "refusals": [
+    "busy", "goal_format", "goal_unsendable", "installation_changed", "no_team", "not_here", "not_linked",
+    "not_started", "other", "preview_lapsed", "project_exists", "project_unavailable", "revision_differs",
+    "sender_name_refused", "setup_denied", "team_exists", "team_start_failed", "use_full_guide"
+  ]
+}

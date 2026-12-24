@@ -1,15 +1,17 @@
-"""Check that a supported platform's shards ran its collected suite, each test once.
+"""Check that a lane's shards ran its collected suite, each test once.
 
-CI runs each supported platform's suite in TEST_SPLITS shards
-(.github/workflows/test.yml). pytest-split hands each shard a share of the
-collected suite by the times in .test_durations, and the shares add up to the
+CI runs each supported platform's suite, the Linux harness, and a release run's
+Linux 3.11 suite in shards (.github/workflows/test.yml: TEST_SPLITS, MACOS_TEST_SPLITS,
+HARNESS_SPLITS, PYTEST_SPLITS; one-process.yml's suite is one shard).
+pytest-split hands each shard a share of the collected suite by the times in
+.test_durations, or by count where it holds none, and the shares add up to the
 suite only while every shard collects the same tests in the same order. So each
 shard lists the suite it collected, in the step and the environment it runs it
 in, before it runs its share:
 
     .venv/bin/python tests/ci_shards.py ids collection.txt collected.txt
 
-and the platform's gate job, which carries the platform's check name, reads
+and the lane's gate job, which carries the lane's check name, reads
 every shard's list and JUnit report:
 
     python3 tests/ci_shards.py check --lane NAME --splits N shards/
@@ -33,14 +35,16 @@ from __future__ import annotations
 
 import argparse
 from collections import defaultdict
+import functools
 import hashlib
+import importlib.util
 import json
 from pathlib import Path
 import re
 import sys
 import xml.etree.ElementTree as ET
 
-# The most tests each platform's suite may skip, counted the way one run of the
+# The most tests each lane's suite may skip, counted the way one run of the
 # whole suite counts them: each test skipped in any shard, and each module
 # skipped at collection once (every shard collects the suite, so every shard
 # reports that module). Each shard's skips can sit under a ceiling that their
@@ -49,9 +53,50 @@ import xml.etree.ElementTree as ET
 # a margin above it. A change that adds a skip raises the ceiling here and says
 # why in its pull request; when a change removes skips, the check prints a
 # notice until the ceiling comes down to the count.
+#
+# Linux skips the same tests on 3.10 and 3.11, and a pull request runs only 3.10:
+# one number, so that raising it there cannot leave the nightly's 3.11 behind.
+#
+# A new test that skips on Linux because it needs a Mac also goes into
+# MAC_ONLY in tests/macos_choice.py: no pull request runs it otherwise.
+_LINUX_SKIPS = 35
 SKIP_CEILINGS = {
-    "supported (ubuntu-latest, py3.10)": 33,  # +16 Darwin-only BSD-stat/Bash-3.2 cases: 8 + 3 + 4 + 1.
-    "supported (macos-latest, py3.11)": 129,
+    # 35: 17, +16 Darwin-only BSD-stat/Bash-3.2 cases (8 + 3 + 4 + 1), and +1
+    # from #2977: the zsh case in tests/test_telegram_token_env_name.py needs zsh,
+    # which the Ubuntu runner image does not install; the macOS lane runs it. +1: the switch of a
+    # team's job on a real launchd (tests/test_macos_supervision.py); Linux has its own workflow for it.
+    "supported (ubuntu-latest, py3.10)": _LINUX_SKIPS,
+    # Without most slow tests (tests/linux_choice.py). A skipped test takes no time, so these skips are all there.
+    "pull request tests (ubuntu-latest, py3.10)": _LINUX_SKIPS,
+    "pytest": _LINUX_SKIPS,  # Linux 3.11, in release runs only
+    # 145 from #2930: three tests in tests/test_stand_in_fixtures.py read a
+    # running stand-in's Linux /proc name, and macOS keeps copies. 146 from
+    # #3112: its test of a list read that runs out of memory needs an
+    # address-space limit (RLIMIT_AS), which macOS does not enforce.
+    # 147 from #3038: tests/test_timer_phase.py reads the reload's copies with
+    # systemd-analyze, which macOS does not have. 148 from #3149: a test in
+    # tests/test_git_native_entry.py reads a process's start from /proc. 150 from
+    # #3213: two tests in tests/test_heavy_slot_render.py read the command a
+    # render's scope is asked to start, through a systemd-run stand-in, and only
+    # a Linux host's render reaches systemd-run. 153 from #3242: three more tests
+    # in that file read the flag a render's keeper sets with prctl, one of them
+    # with a browser started under it, and only Linux has the flag. 184 from
+    # #3221: thirty-one tests of a render's proxy read /proc, the kernel's
+    # parent-death signal or the address-space limit (RLIMIT_AS), or start a
+    # render's scope, and only Linux has them. 194: a plain run starts a browser
+    # on Linux only, so the ten cases that run a browser through plain run in
+    # tests/test_heavy_slot_render.py run there alone. 195 from #3710: a test in
+    # that file left quarantine, and it stops a render's scope. 197 from #3668:
+    # two cases in tests/test_replace_claude_signin.py need os.waitid, which a
+    # Mac's Python has from 3.13, and the sign-in they test runs on Linux only.
+    # 209 from #3728: twelve cases in tests/test_bridge_state.py read a live
+    # bridge's owner from /proc; its token half has a test that runs on macOS too.
+    # 211 from #3829: two cases in tests/test_fleet_pulse_stopped.py, a file that
+    # drives the systemd branch and so runs on Linux only.
+    "supported (macos-latest, py3.11)": 211,
+    # The heavy-slot render case that needs a sandboxed Chromium, which the Ubuntu
+    # runner image does not allow.
+    "harness": 1,
 }
 
 # pytest's count line after a --collect-only listing: "9997/10002 tests
@@ -183,12 +228,14 @@ def _same_suite(lists: dict[int, list[str]]) -> list[str]:
     return suite
 
 
-def check(root: Path, lane: str, splits: int, require_passed: list[str]) -> list[str]:
+def check(root: Path, lane: str, splits: int, require_passed: list[str], *, whole: bool = True) -> list[str]:
     """What the shards in root show, as lines for the job log; raises
-    ShardError naming every problem found."""
-    if lane not in SKIP_CEILINGS:
+    ShardError naming every problem found. With `whole` false the lane ran a
+    chosen part of the suite (tests/macos_choice.py): a ceiling counts the skips
+    of a whole suite, so none applies."""
+    if whole and lane not in SKIP_CEILINGS:
         raise ShardError(f"no skip ceiling for {lane!r}; SKIP_CEILINGS has {sorted(SKIP_CEILINGS)}")
-    ceiling = SKIP_CEILINGS[lane]
+    ceiling = SKIP_CEILINGS[lane] if whole else None
     shards = _shards(root, splits)
     for group, path in shards.items():
         rc = _read(path / "pytest.rc").strip()
@@ -234,7 +281,7 @@ def check(root: Path, lane: str, splits: int, require_passed: list[str]) -> list
         problems.append(f"{len(twice)} test(s) ran in more than one shard:{_listed(twice)}")
     if partial:
         problems.append(f"module(s) skipped at collection in some shards only:{_listed(partial)}")
-    if len(skipped) > ceiling:
+    if whole and len(skipped) > ceiling:
         problems.append(
             f"{len(skipped)} tests skipped across the {splits} shards, over the ceiling of "
             f"{ceiling} for {lane} (SKIP_CEILINGS in tests/ci_shards.py). A skip is a test that "
@@ -255,8 +302,8 @@ def check(root: Path, lane: str, splits: int, require_passed: list[str]) -> list
         mine = [outcome for key, outcome, _ in cases if key in keys]
         lines.append(f"  shard {group}: {len(mine)} ran, {mine.count('skipped')} skipped")
     lines.append("Every collected test ran in exactly one shard.")
-    lines.append(f"Skipped: {len(skipped)} (ceiling {ceiling}).")
-    if len(skipped) < ceiling:
+    lines.append(f"Skipped: {len(skipped)}" + (f" (ceiling {ceiling})." if whole else "."))
+    if whole and len(skipped) < ceiling:
         lines.append(
             f"::notice::{lane} skips {len(skipped)} tests, under its ceiling of {ceiling}: "
             f"lower its entry in SKIP_CEILINGS (tests/ci_shards.py) to {len(skipped)}."
@@ -265,24 +312,52 @@ def check(root: Path, lane: str, splits: int, require_passed: list[str]) -> list
     return lines
 
 
-def merge_durations(root: Path) -> dict[str, float]:
-    """Every shard's durations file, as one: each shard stored the times of
-    exactly the tests it ran (pytest-split's --store-durations
-    --clean-durations), so the files hold disjoint tests.
+@functools.cache
+def _content_check():
+    path = Path(__file__).resolve().parent.parent / ".github/actions/content-check/content_check.py"
+    spec = importlib.util.spec_from_file_location("content_check", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
-    A node id holding an @ is left out: the content check, which a pull
-    request must pass, reads a user@host in an added line as an address (a
-    test's URL with user:password@ is one). A test left out still runs, at the
-    average time."""
-    merged = {}
+
+def _publishable(nodeid: str) -> bool:
+    """Whether .test_durations may name this test. The content check, which a pull
+    request must pass, takes a made-up address or token in a test's name for a real
+    one, so its own generic patterns decide."""
+    return not _content_check().layer1(nodeid)
+
+
+def measured_times(root: Path) -> dict[str, float]:
+    """The time of every test the shards ran, from their JUnit reports: its
+    setup, call and teardown, as pytest-split counts them. Each shard ran its
+    tests in parallel, which pytest-split cannot store times under, and a test
+    beside others takes longer than alone, but only the proportions matter."""
+    merged, untimed = {}, set()
     for path in sorted(p for p in root.iterdir() if p.is_dir()):
-        merged.update(json.loads(_read(path / "durations.json")))
-    # Four decimals keep the file small, and the floor keeps every time above
-    # zero, so that a test timed at under 50 microseconds still weighs something.
+        nodeids = {junit_key(nodeid): nodeid for nodeid in _read(path / "collected.txt").splitlines()}
+        for case in ET.fromstring(_read(path / "pytest-results.xml")).iter("testcase"):
+            nodeid = nodeids.get((case.get("classname", ""), case.get("name", "")))
+            if nodeid is not None and "time" in case.attrib:  # A module skipped at collection is no test.
+                merged[nodeid] = float(case.get("time"))
+        untimed.update(nodeids.values())
+    untimed -= merged.keys()
+    if untimed:
+        raise ShardError(f"no time for {len(untimed)} collected test(s):{_listed(sorted(untimed))}")
+    return merged
+
+
+def merge_durations(root: Path) -> dict[str, float]:
+    """The measured times as .test_durations holds them.
+
+    A name the content check's generic patterns refuse is left out (_publishable).
+    Its test still runs, at the average time."""
+    # The report rounds to a millisecond. The floor keeps every time above zero,
+    # so that a test timed at under half of one still weighs something.
     return {
-        nodeid: max(round(secs, 4), 0.0001)
-        for nodeid, secs in sorted(merged.items())
-        if "@" not in nodeid
+        nodeid: max(secs, 0.0001)
+        for nodeid, secs in sorted(measured_times(root).items())
+        if _publishable(nodeid)
     }
 
 

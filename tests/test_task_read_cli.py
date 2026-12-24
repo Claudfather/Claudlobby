@@ -5,6 +5,7 @@ from dataclasses import asdict
 import json
 from pathlib import Path
 import re
+import shlex
 import sqlite3
 
 import pytest
@@ -32,6 +33,64 @@ def _call(capsys, root, *argv, expected=0):
     assert result["schema_version"] == 1 and result["ok"] is (expected == 0)
     assert result["request_id"] is None
     return result
+
+
+def test_finished_since_a_moment_lists_the_newest_end_first_with_its_words(active, capsys):
+    root, host = active
+    from claudlobby.activation_identity import read_current_identity_bindings
+    bindings = read_current_identity_bindings(root, "example", package=host.package)
+    worker, fleet_uid = bindings["bots"]["worker"], bindings["fleet_uid"]
+    with sqlite3.connect(db_file(root)) as conn:
+        for name, day in (("old", 1), ("first", 11), ("second", 12)):
+            _task(conn, f"wi_{name}", fleet_uid=fleet_uid)
+            _assignment(conn, f"asg_{name}", f"wi_{name}", fleet_uid=fleet_uid)
+            _event(conn, f"wi_{name}", f"asg_{name}", "completed", fleet_uid=fleet_uid, actor_uid=worker,
+                   detail=json.dumps({"summary": f"The {name}\none."}))
+            conn.execute("UPDATE assignments SET assignee_uid=? WHERE work_item_id=?",
+                         (worker, f"wi_{name}"))
+            conn.execute("UPDATE events SET occurred_at=? WHERE work_item_id=?", (f"2026-09-{day:02}T08:00:00+00:00", f"wi_{name}"))
+    listing = ("task", "list", "--state", "completed", "--since", "2026-09-11T00:00:00+02:00")
+    data = _call(capsys, root, *listing)["data"]
+    assert [(row["task_id"], row["summary"], row["finished_by_uid"]) for row in data["items"]] == [
+        ("wi_second", "The second\none.", worker), ("wi_first", "The first\none.", worker)]
+    assert (data["next_cursor"], data["unread"]) == (None, [])
+    assert len(_call(capsys, root, *listing, "--bot", "worker")["data"]["items"]) == 2
+    assert _call(capsys, root, *listing, "--bot", bindings["manager"])["data"]["items"] == []
+    page = _call(capsys, root, *listing, "--limit", "1")["data"]
+    rest = _call(capsys, root, *listing, "--limit", "1", "--cursor", page["next_cursor"])["data"]
+    assert [row["task_id"] for row in rest["items"]] == ["wi_first"] and rest["next_cursor"] is None
+    assert main(["--root", str(root), *listing]) == 0
+    assert capsys.readouterr().out.splitlines()[0].endswith("\tKeep my title\tThe second one.")
+    for refused in (("--state", "completed", "--since", "2026-09-11"), ("--since", "2026-09-11T00:00:00Z"),
+                    ("--state", "completed", "--since", "2026-09-11T00:00:00Z", "--limit", "51")):
+        error = _call(capsys, root, "task", "list", *refused, expected=2)["error"]
+        assert error["code"] == "invalid_argument" and any(word in error["message"] for word in ("zone", "states", "50"))
+
+
+@pytest.mark.parametrize("command, also, recorded", [
+    (("list", "--state", "all"), "", ()),
+    (("list", "--state", "completed", "--since", "2026-09-11T00:00:00Z"), "\tAll\\u001b[2J done. Twice.\n", ("summary",)),
+    (("show", "wi_odd"), "\nhttps://example.invalid/\\u001b[2J1\tunknown\n", ("pr_url",))])
+def test_what_people_and_bots_wrote_is_shown_with_its_control_characters_written_out(active, capsys, command, also, recorded):
+    root, host = active
+    from claudlobby.activation_identity import read_current_identity_bindings
+    bindings = read_current_identity_bindings(root, "example", package=host.package)
+    worker, fleet_uid = bindings["bots"]["worker"], bindings["fleet_uid"]
+    wrote = {"summary": "All\x1b[2J done.\nTwice.", "pr_url": "https://example.invalid/\x1b[2J1"}
+    title = "Paint\x1b[2J\nthe \u202edoor"
+    with sqlite3.connect(db_file(root)) as conn:
+        _task(conn, "wi_odd", fleet_uid=fleet_uid)
+        _assignment(conn, "asg_odd", "wi_odd", fleet_uid=fleet_uid)
+        _event(conn, "wi_odd", "asg_odd", "completed", fleet_uid=fleet_uid, actor_uid=worker,
+               detail=json.dumps(wrote))
+        conn.execute("UPDATE assignments SET assignee_uid=?", (worker,))
+        conn.execute("UPDATE work_items SET title=?", (title,))
+        conn.execute("UPDATE events SET occurred_at='2026-09-12T08:00:00+00:00', source_ref='report:odd'")
+    assert main(["--root", str(root), "task", *command]) == 0
+    plain = capsys.readouterr().out
+    assert "\tPaint\\u001b[2J\\nthe \\u202edoor" in plain and also in plain and "\x1b" not in plain
+    data = json.dumps(_call(capsys, root, "task", *command)["data"])
+    assert all(json.dumps(text) in data for text in (title, *(wrote[key] for key in recorded)))
 
 
 def test_list_show_assignment_and_scoped_reference_hints_are_read_only(active, capsys):
@@ -80,7 +139,9 @@ def test_list_show_assignment_and_scoped_reference_hints_are_read_only(active, c
         assert missing["hint"]["candidates"] == []
     _call(capsys, root, "task", "list", "--limit", "2", "--cursor",
           first["next_cursor"], expected=2)
-    _call(capsys, root, "task", "list", "--bot", "outside", expected=3)
+    outside = _call(capsys, root, "task", "list", "--bot", "outside", expected=3)
+    assert shlex.split(outside["error"]["hint"]) == [
+        "inspect", "claudlobby", "--root", str(root.resolve()), "--fleet", "example", "bot", "list"]
     with sqlite3.connect(db_file(root)) as conn:
         after = (conn.execute("SELECT COUNT(*) FROM identity_registry").fetchone()[0],
                  conn.execute("SELECT COUNT(*) FROM ingest_ledger").fetchone()[0])
@@ -202,6 +263,26 @@ def test_task_reviews_reads_host_evidence_without_writing_and_refuses_plane_outa
     assert _call(capsys, root, "task", "reviews", "org/repo", "--pr", "1046",
                  expected=6)["error"]["code"] == "unavailable"
     assert not db_file(root).exists()
+
+
+def test_task_reviews_matches_recorded_verdict_url_with_mixed_case_repo(active, monkeypatch, capsys):
+    from claudlobby import review_queries
+    from tests.test_who_reviewed import LPR, _gh_review, _payload, _review_url, _reviewed, _verdict
+
+    root, _ = active
+    ts = "2000-01-01T12:00:00Z"
+    url = _review_url(1)
+    _reviewed(root, "worker", ts, url, fleet="example")
+    payload = _payload(reviews=[_gh_review(ts, _verdict("worker"), "review-node")])
+    monkeypatch.setattr(review_queries, "_gh", lambda args: payload)
+    monkeypatch.setattr(review_queries, "fetch_review_urls", lambda repo, number: {"review-node": url})
+
+    data = _call(capsys, root, "task", "reviews", "OrG/RePo", "--pr", str(LPR))["data"]
+    attribution, = data["attribution_events"]
+    event, = attribution["events"]
+    assert attribution["review_urls"]["state"] == "read"
+    assert (event["verdict"], event["method"], event["actor"]) == ("MATCH", "url", "bot:example/worker")
+    assert data["prs"][0]["blocking"] == []
 
 
 def test_help_and_syntax_remain_dependency_light(monkeypatch, capsys):
@@ -393,8 +474,9 @@ def test_task_show_prints_each_event_once_and_keeps_every_fact(active, capsys):
             old = json.loads(json.dumps(asdict(show_task(conn, tid, fleet_uid=fleet))))
             assert _old_task_show(data) == old
             assert old["history"] == [e for e in events if e["task_id"] == tid]
-            # Every other key of data (fleet, manager, provenance) is what task list prints; no prefix note.
-            assert ({k: v for k, v in data.items() if k not in ("task", "events")}
+            assert data["pull_requests"] == []
+            # Fleet, manager and provenance still agree with the list.
+            assert ({k: v for k, v in data.items() if k not in ("task", "events", "pull_requests")}
                     == {k: v for k, v in listed.items() if k not in ("bot", "items", "events", "next_cursor", "issues")})
     wi_main, other, two, one = (shown[t]["task"] for t in ("wi_main", "wi_other", "wi_two", "wi_one"))
     main_events = shown["wi_main"]["events"]
@@ -420,6 +502,69 @@ def test_task_show_prints_each_event_once_and_keeps_every_fact(active, capsys):
     assert prefixed["resolved_from_prefix"] == {"prefix": "wi_c0ffee11", "id": TASK_HEX}
     assert {k: v for k, v in prefixed.items() if k != "resolved_from_prefix"} == shown[TASK_HEX]
     assert shown[TASK_HEX]["task"]["current_assignment_id"] == "asg_hex"
+
+
+def test_task_show_reads_each_reported_pr_and_preserves_the_task(active, monkeypatch, capsys):
+    from claudlobby import review_queries
+    from claudlobby.activation_identity import read_current_identity_bindings
+    from claudlobby.plane.emit_api import emit_batch
+    from claudlobby.report_payload import ReportLink, ReportPayload, encode_report_facts
+
+    root, host = active
+    fleet = read_current_identity_bindings(root, "example", package=host.package)["fleet_uid"]
+    task_id, assignment_id = "wi_" + "a" * 32, "asg_" + "b" * 32
+    other_id, other_assignment = "wi_" + "c" * 32, "asg_" + "d" * 32
+    with sqlite3.connect(db_file(root)) as conn:
+        for tid, aid in ((task_id, assignment_id), (other_id, other_assignment)):
+            _task(conn, tid, fleet_uid=fleet)
+            _assignment(conn, aid, tid, fleet_uid=fleet)
+
+    base = "https://github.com/example/repo/pull/"
+    urls = [base + str(n) for n in range(1, 7)]
+    unsupported = ["https://example.invalid/repo/pull/1", base + "1/../2", base + "1/%2e%2e/2"]
+    duplicate = "https://github.com/Example/Repo/pull/1/files#discussion"
+    reports = [(task_id, assignment_id, url) for url in [*urls, duplicate, *unsupported]]
+    reports.append((other_id, other_assignment, base + "7"))
+    for i, (tid, aid, url) in enumerate(reports, start=1):
+        facts = encode_report_facts(
+            ReportPayload("progress", summary="In progress", pr_role="authored", pr_url=url),
+            fleet="example", sender="bot:example/worker", recipient="bot:example/manager",
+            msg_id=f"msg_{i:032x}", event_ids=(f"ev_{2 * i:032x}", f"ev_{2 * i + 1:032x}"),
+            occurred_at="2000-01-01T12:00:00Z", link=ReportLink(tid, aid, "progress"))
+        emit_batch(root, facts, require_commit=True)
+
+    answers = {
+        urls[0]: {"state": "MERGED", "mergedAt": "2000-01-01T12:00:00Z"},
+        urls[1]: {"state": "CLOSED", "mergedAt": None},
+        urls[2]: {"state": "OPEN", "mergedAt": None},
+        urls[3]: OSError("offline"),
+        urls[4]: {"state": "CLOSED"},
+        urls[5]: {"state": "OPEN", "mergedAt": "inconsistent"},
+    }
+    reads = []
+
+    def github(args, *, timeout):
+        verb, view, url, flag, fields = args
+        assert (verb, view, flag, fields) == ("pr", "view", "--json", "state,mergedAt")
+        assert timeout > 0
+        reads.append(url)
+        answer = answers[url]
+        if isinstance(answer, OSError):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(review_queries, "_gh", github)
+    result = _call(capsys, root, "task", "show", task_id)
+    assert result["command"] == "task.show" and result["error"] is None
+    assert reads == urls
+    assert result["data"]["task"]["state"] == "active"
+    outcomes = result["data"]["pull_requests"]
+    assert [item["url"] for item in outcomes] == [*urls, *unsupported]
+    assert [item["state"] for item in outcomes[:3]] == ["merged", "closed_unmerged", "open"]
+    assert all(item["state"] == "unknown" for item in outcomes[3:])
+    assert main(["--root", str(root), "task", "show", task_id]) == 0
+    plain = capsys.readouterr().out
+    assert f"{urls[0]}\tmerged" in plain and f"{urls[1]}\tclosed without merging" in plain
 
 
 def _events_printed(value) -> list:

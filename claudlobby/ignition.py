@@ -26,6 +26,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from .reference_hints import APPLY_SETTINGS
+
 if TYPE_CHECKING:  # pragma: no cover — typing only
     from .config import FleetConfig
     from .paths import Paths
@@ -82,7 +84,7 @@ def ignition_doors(fleet: "FleetConfig", paths: "Paths") -> list["Door"]:
         Door(
             "briefing.slots",
             briefing_armed,
-            "bots.<bot>.briefing.slots in fleet.yaml, then config plan, config diff PLAN_ID, and claudlobby --root <data-root> host activate PLAN_ID --install-directory <native-user-unit-dir>",
+            f"bots.<bot>.briefing.slots in fleet.yaml, then {APPLY_SETTINGS}",
         )
     )
 
@@ -94,7 +96,7 @@ def ignition_doors(fleet: "FleetConfig", paths: "Paths") -> list["Door"]:
             boot_brief_armed,
             boot_brief_switch.arm
             if boot_brief_switch is not None
-            else "bots.<bot>.brief.on_start: true in fleet.yaml, then claudlobby --root <data-root> host update apply FULL_COMMIT_SHA",
+            else f"bots.<bot>.brief.on_start: true in fleet.yaml, then {APPLY_SETTINGS}",
         )
     )
 

@@ -14,7 +14,7 @@ from pathlib import Path
 import re
 
 from .owner_access import AccessDenied
-from .owner_ingress import NativePrincipalResolver
+from .owner_ingress import NativePrincipalResolver, own_origin
 
 # The explicit persisted transport discriminator for a computer reached this way.
 TRANSPORT = "mac_openssh"
@@ -70,19 +70,15 @@ class SSHSessionVerifier:
         own = value.get('Self')
         if not isinstance(own, dict):
             raise AccessDenied('owner_ssh_server_refused')
-        dns = own.get('DNSName')
+        origin = own_origin(value)
         addresses = own.get('TailscaleIPs')
-        if (value.get('BackendState') != 'Running' or own.get('Online') is not True
-                or own.get('Expired', False) is not False or not isinstance(addresses, list)
-                or str(self.source.server_ip) not in addresses
-                or not isinstance(dns, str) or re.fullmatch(
-                    r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*\.ts\.net\.', dns) is None):
+        if origin is None or not isinstance(addresses, list) or str(self.source.server_ip) not in addresses:
             raise AccessDenied('owner_ssh_server_refused')
-        server = (own.get('ID'), own.get('PublicKey'), own.get('UserID'), dns, tuple(addresses))
+        server = (own.get('ID'), own.get('PublicKey'), own.get('UserID'), origin, tuple(addresses))
         if self._server is not None and self._server != server:
             raise AccessDenied('owner_ssh_server_changed')
         self._server = server
-        return 'https://' + dns[:-1]  # logical key, never evidence of HTTPS reachability
+        return origin  # logical key, never evidence of HTTPS reachability
 
     async def __call__(self, _scope):
         await self.origin()

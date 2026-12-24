@@ -10,10 +10,12 @@ import json
 import re
 import subprocess
 import sqlite3
+import time
 from urllib.parse import urlsplit
 
 from . import review_rules
 from .report_payload import decode_report_body
+from .task_state import TASK_EMITTER, Task, TaskEvent
 
 # A review report normally follows the GitHub event; bound both clock directions.
 DEFAULT_TOLERANCE_S = 120
@@ -88,7 +90,7 @@ def pr_patterns(repo: str, number: int) -> tuple[re.Pattern, re.Pattern]:
     n = re.escape(str(number))
     r = re.escape(repo)
     return (
-        re.compile(rf"(?<!\w){r}/pull/{n}(?!\d)"),
+        re.compile(rf"(?<!\w)(?ai:{r})/pull/{n}(?!\d)"),
         re.compile(rf"(?<!\d)pull/{n}(?!\d)"),
     )
 
@@ -481,17 +483,127 @@ def load_review_rows(conn: sqlite3.Connection) -> list[dict]:
     return rows
 
 
+def _reviewer_reports(task: Task, reviewer_uid: str) -> list[tuple[TaskEvent, str]]:
+    """The reviewer's own reports on work it was given in this task, oldest first, as (event, words)."""
+    owned = {a.assignment_id for a in task.assignments if a.assignee_uid == reviewer_uid}
+    events = {event.event_id: event for event in task.history}
+    for assignment in task.assignments:
+        events.update({event.event_id: event for event in assignment.history})
+    reports = []
+    for event in sorted(events.values(), key=lambda event: event.ingest_seq):
+        if event.event != "progress" or event.assignment_id not in owned:
+            continue
+        # Only the task owner's own report counts, and it always names its sender. An event with no actor
+        # comes from generic ingest, which a bot may call with any fields, so it is never a review.
+        if event.emitter != TASK_EMITTER or event.actor_uid != reviewer_uid:
+            continue
+        try:
+            summary = json.loads(event.detail or "")["summary"]
+        except (ValueError, KeyError, TypeError):
+            continue
+        if isinstance(summary, str):
+            reports.append((event, summary))
+    return reports
+
+
+#: How a reviewer's report opens when it judges a commit, which it names in full.
+_JUDGED = re.compile(r"\s*(APPROVE|CHANGES) ([0-9a-f]{40,64})(?![0-9a-f])")
+
+
+def _naming(reports: list[tuple[TaskEvent, str]], commit: str) -> tuple[TaskEvent, str, str] | None:
+    named = [report for report in reports if commit in report[1]]
+    if not named:
+        return None
+    event, summary = named[-1]
+    judged = _JUDGED.match(summary)
+    return event, summary, judged[1].lower() if judged and judged[2] == commit else "unclear"
+
+
+def reviewer_report(task: Task, reviewer_uid: str, commit: str) -> tuple[TaskEvent, str, str] | None:
+    """The reviewer's newest report that names ``commit``, as (event, words, verdict), else None.
+
+    A report counts only when its text holds the full commit id. The verdict is the first line's
+    ``APPROVE <commit>`` or ``CHANGES <commit>``, else ``unclear``.
+    """
+    return _naming(_reviewer_reports(task, reviewer_uid), commit)
+
+
+def newest_review(task: Task, reviewer_uid: str) -> dict | None:
+    """The review recorded on a task, by the rule an approval card uses, or None when there is none.
+
+    The commit is the one the reviewer judged last. Nothing records which commit a task ended with, so the
+    answer names it and never says that the finished work is what was reviewed.
+    """
+    reports = _reviewer_reports(task, reviewer_uid)
+    judged = [found[2] for _, summary in reports if (found := _JUDGED.match(summary))]
+    if not judged:
+        return None
+    event, _, verdict = _naming(reports, judged[-1])
+    return {"verdict": verdict, "at": event.occurred_at, "commit": judged[-1]}
+
+
 def plane_epoch(conn: sqlite3.Connection) -> str | None:
     """Earliest Plane fact, not earliest PR-citing fact."""
     row = conn.execute("SELECT MIN(occurred_at) FROM events").fetchone()
     return row[0] if row else None
 
 
-def _gh(args: list[str]) -> dict | list:
-    proc = subprocess.run(["gh", *args], capture_output=True, text=True, timeout=60)
+def _gh(args: list[str], *, timeout: float = 60) -> dict | list:
+    proc = subprocess.run(["gh", *args], capture_output=True, text=True, timeout=timeout)
     if proc.returncode:
         raise RuntimeError(f"gh failed (rc={proc.returncode}): {proc.stderr.strip()}")
     return json.loads(proc.stdout)
+
+
+def task_report_pr_urls(conn: sqlite3.Connection, task_id: str, fleet_uid: str) -> list[str]:
+    """The task's explicit report links, including legacy report-back companions."""
+    rows = conn.execute(
+        "SELECT json_extract(detail, '$.pr_url') FROM events INDEXED BY idx_events_item"
+        " WHERE kind='task' AND work_item_id=? AND fleet_uid=? AND detail_truncated=0"
+        " AND (source_ref LIKE 'report:%' OR source_ref LIKE 'report-back:%')"
+        " AND json_valid(detail) ORDER BY ingest_seq", (task_id, fleet_uid))
+    return [url for (url,) in rows if isinstance(url, str) and url]
+
+
+# Accept the PR and its tabs. A path like pull/1/../2 names a different PR.
+_PR_LINK = re.compile(
+    r"(https://github\.com/[\w-]+/(?!\.{1,2}/)[\w.-]+/pull/[1-9][0-9]*)"
+    r"(?:/(?:files|changes|commits|checks)(?:/[0-9a-f]{40})?)?/?(?:[?#].*)?",
+    re.ASCII | re.IGNORECASE)
+_PR_OUTCOME_BUDGET_S = 10
+
+
+def _pr_outcome(url: str, timeout: float) -> str:
+    try:
+        payload = _gh(["pr", "view", url, "--json", "state,mergedAt"], timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired, ValueError, RuntimeError):
+        return "unknown"
+    if not isinstance(payload, dict) or "mergedAt" not in payload:
+        return "unknown"
+    state, merged_at = payload.get("state"), payload["mergedAt"]
+    if state == "MERGED" and parse_ts(merged_at) is not None:
+        return "merged"
+    if merged_at is None:
+        if state == "CLOSED":
+            return "closed_unmerged"
+        if state == "OPEN":
+            return "open"
+    return "unknown"
+
+
+def fetch_pr_outcomes(urls: list[str]) -> list[dict]:
+    """Read each distinct PR once within one time budget for the whole task."""
+    deadline = time.monotonic() + _PR_OUTCOME_BUDGET_S
+    outcomes = {}
+    for url in urls:
+        match = _PR_LINK.fullmatch(url)
+        key = match[1].lower() if match else url
+        if key in outcomes:
+            continue
+        remaining = deadline - time.monotonic()
+        state = _pr_outcome(key, remaining) if match and remaining > 0 else "unknown"
+        outcomes[key] = {"url": url, "state": state}
+    return list(outcomes.values())
 
 
 def fetch_payloads(repo: str, *, pr: int | None, limit: int) -> list[dict]:

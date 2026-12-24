@@ -6,7 +6,10 @@
 # PostToolUse hook.
 #
 # Captures: tool_call. A Pre/PostToolUse payload carries no session lifecycle
-# field, so no session event can be derived here.
+# field, so no session event can be derived here. On a Skill call, tool_call
+# also carries skill: the name in the payload's tool_input.skill, as given, so
+# the plane can count which library skills run. The call's args are never
+# read: they can carry text the user wrote.
 # NOTE: context_warning and rate_limit are NOT available via the Claude Code
 # hook payload (PreToolUse/PostToolUse). Managers must use live checks for those.
 #
@@ -19,6 +22,12 @@
 # It needs BOT_DIR, an existing absolute dir (bot.conf exports it). Without one it
 # does nothing (#874): a bot's working directory is its project checkout, so
 # neither the marker nor a plane row may fall back to it.
+#
+# On PreToolUse it also creates data/.turn-open, the flag turn-marker.sh opens
+# on a prompt and removes when a turn ends (see that hook's header): a Stop that
+# another Stop hook blocks lets the turn go on, and its next tool call opens the
+# flag again. A shell builtin writes it, so it starts no process; nothing is
+# written when data/ is missing.
 #
 # Each event: <type>\t<data-json>, handed to emit_fleet_event (source "vitals").
 
@@ -42,6 +51,15 @@ PLANE_EMIT_CLASS=hook   # a live Claude Code turn waits on its plane record: its
 
 # --- Read hook payload from stdin (Claude Code sends JSON) ---
 payload="$(cat)"
+
+# --- Turn-open flag (see header), before the plane record ---
+# The event from the payload's key, as turn-marker.sh reads it: JSON escapes
+# every quote inside a string, so quoted text cannot match. A tool input that
+# nests the key can, and only on a call made inside a turn.
+_turn_re='"hook_event_name"[[:space:]]*:[[:space:]]*"PreToolUse"'
+if [[ $payload =~ $_turn_re ]]; then
+    { : >"$BOT_DIR/data/.turn-open"; } 2>/dev/null || true
+fi
 
 bot="${BOT_ID:-unknown}"
 
@@ -70,9 +88,17 @@ events = []
 def evt(etype, data):
     events.append(etype + '\t' + json.dumps(data, separators=(',', ':')))
 
-# Always emit a tool_call event for any hook invocation with a tool name
+# Always emit a tool_call event for any hook invocation with a tool name.
+# A Skill call also names its skill: tool_input.skill as given, when that is
+# a non-empty string. Its args are never read.
 if tool:
-    evt('tool_call', {'tool': tool, 'event': hook_event, 'session': session})
+    data = {'tool': tool, 'event': hook_event, 'session': session}
+    if tool == 'Skill':
+        tool_input = p.get('tool_input')
+        skill = tool_input.get('skill') if isinstance(tool_input, dict) else None
+        if isinstance(skill, str) and skill:
+            data['skill'] = skill
+    evt('tool_call', data)
 
 # MCP tool errors are not observable from this hook. A failing tool call —
 # including an MCP server returning isError — fires the PostToolUseFailure

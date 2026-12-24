@@ -376,3 +376,75 @@ def test_change_effect_reads_what_apply_wrote_as_unchanged_and_names_what_differ
     _file(runtime / "retired.sh", b"restored by hand\n")
     again = effects(_re_record(plan))
     assert [again[path] for path in (settings, link, runtime / "retired.sh")] == ["content"] * 3
+
+
+@pytest.fixture
+def mission_publication(update):  # noqa: F811
+    installation, revision, _, _ = update
+    root = installation.data_root
+    manifest = _file(root / "fleet.yaml", b"old authored mission\n", 0o600)
+    instructions = _file(root / "runtime/engineer/CLAUDE.md", b"old instructions\n")
+    builder = ConfigPlanBuilder(root, ("fleet",), effects={"authored_edit": str(manifest)})
+    original, _ = builder.input_snapshot(manifest)
+    builder.edit_declaration(manifest, original, b"new authored mission\n")
+    builder.file(instructions, b"new instructions\n")
+    return builder.freeze(revision), installation, manifest, instructions
+
+
+@pytest.mark.parametrize("save_before_move", [True, False])
+def test_mission_publication_preserves_concurrent_authored_save(mission_publication, monkeypatch, save_before_move):
+    plan, installation, manifest, instructions = mission_publication
+    actual_replace = install._replace
+    editor = b"another authored setting\n"
+
+    def concurrent_save(source, target):
+        is_manifest = source == manifest
+        if is_manifest and save_before_move:
+            manifest.write_bytes(editor)
+        actual_replace(source, target)
+        if is_manifest and not save_before_move:
+            manifest.write_bytes(editor)
+
+    with _publication_store(plan, installation) as store:
+        assert install.prepare_publication(plan, store) == "prepared"
+        request_id = store.load()["request_id"]
+        assert manifest.read_bytes() == b"old authored mission\n"
+        with monkeypatch.context() as patch:
+            patch.setattr(install, "_replace", concurrent_save)
+            with pytest.raises(install.ConfigInstallError, match="reviewed declaration changed"):
+                install.apply_publication(plan, store)
+    assert manifest.read_bytes() == editor
+    assert instructions.read_bytes() == b"old instructions\n"
+
+    # After the operator resolves the competing edit, continue the same request.
+    _file(manifest, b"old authored mission\n", 0o600)
+    with _publication_store(plan, installation) as store:
+        assert store.load()["request_id"] == request_id
+        assert install.apply_publication(plan, store) == "applied"
+    assert manifest.read_bytes() == b"new authored mission\n"
+    assert instructions.read_bytes() == b"new instructions\n"
+
+
+def test_mission_publication_resumes_after_displacing_the_reviewed_source(mission_publication, monkeypatch):
+    plan, installation, manifest, instructions = mission_publication
+    replace = install._replace
+
+    def interrupted(source, target):
+        replace(source, target)
+        if source == manifest:
+            raise InterruptedError("after displacing the reviewed declaration")
+
+    with _publication_store(plan, installation) as store:
+        install.prepare_publication(plan, store)
+        request_id = store.load()["request_id"]
+        with monkeypatch.context() as patch:
+            patch.setattr(install, "_replace", interrupted)
+            with pytest.raises(InterruptedError, match="after displacing"):
+                install.apply_publication(plan, store)
+        assert instructions.read_bytes() == b"old instructions\n"
+    with _publication_store(plan, installation) as store:
+        assert store.load()["request_id"] == request_id
+        assert install.apply_publication(plan, store) == "applied"
+    assert manifest.read_bytes() == b"new authored mission\n"
+    assert manifest.stat().st_mode & 0o777 == 0o600
+    assert instructions.read_bytes() == b"new instructions\n"

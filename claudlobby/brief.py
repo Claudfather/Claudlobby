@@ -353,9 +353,9 @@ def _mission_section(fleet, bot, paths: Paths) -> dict:
     # the config already models (projects declare `repos`, bots declare scope).
     # A folder project is joined on the bot's own `project` mount instead, and
     # is listed with or without a mission file: it is where the bot may work.
-    from .config import project_mount_folder
+    from .config import project_mount_folder, scope_repos, shares_repo
 
-    bot_repos = {r.lower() for r in (bot.scope.repos if bot.scope else [])}
+    bot_repos = scope_repos(bot)
     bot_folder = project_mount_folder((getattr(bot, "mounts", None) or {}).get("project"))
     projects = []
     for key, proj in sorted(getattr(fleet, "projects", {}).items()):
@@ -365,7 +365,7 @@ def _mission_section(fleet, bot, paths: Paths) -> dict:
                 continue
         elif not proj.mission_file:
             continue
-        elif bot_repos and not {r.lower() for r in proj.repos} & bot_repos:
+        elif bot_repos and not shares_repo(bot, proj):
             continue
         projects.append(
             {
@@ -705,6 +705,25 @@ def _alerts_section(
     ]
 
 
+def _key_problems_section(fleet, bot_id: str, degraded: list[Degradation], plane) -> list[dict]:
+    """The key problems open now that this bot should know of: every one for
+    the fleet's manager, and those that name this bot for any other (#3400,
+    #2109). Each is the newest record ``key_problems`` keeps: the key, its
+    level, the result, the bots, since when, and the step that fixes it."""
+    import sqlite3
+
+    from .key_problems import open_problems
+
+    try:
+        problems = open_problems(plane.conn, fleet.name)
+    except (sqlite3.Error, RuntimeError) as exc:
+        degraded.append(Degradation(field="key_problems", mode="omitted", issue="#3400",
+                                    reason=f"the plane cannot answer: {exc}"))
+        return []
+    manager = _manages_fleet(fleet, bot_id)
+    return [p for p in problems if manager or bot_id in p.get("bots", ())]
+
+
 def _emit_losses_label(paths: Paths, now: int, degraded: list[Degradation]) -> None:
     """#2165: the emits this host did NOT record label `alerts`.
 
@@ -771,11 +790,11 @@ def build_brief(fleet, paths: Paths, bot_id: str, now: int, *,
     # cannot answer omits every plane-served section, each field named.
     plane, note = plane_session(paths, fleet.name)
     if plane is None:
-        for field in ("work", "workstreams", "reports", "alerts"):
+        for field in ("work", "workstreams", "reports", "alerts", "key_problems"):
             degraded.append(Degradation(field=field, mode="omitted", issue="#1467",
                                         reason=f"the plane cannot answer: {note} — no state is"
                                                " served rather than a wrong one"))
-        sections = {"work": {}, "workstreams": {}, "reports": {}, "alerts": []}
+        sections = {"work": {}, "workstreams": {}, "reports": {}, "alerts": [], "key_problems": []}
     else:
         with plane:
             # The native adapter caches a roster before entering the context.
@@ -795,6 +814,7 @@ def build_brief(fleet, paths: Paths, bot_id: str, now: int, *,
                 "reports": _reports_section(paths, bot_id, terminal, degraded, plane=plane,
                                             manager=_manages_fleet(fleet, bot_id)),
                 "alerts": _alerts_section(paths, bot_id, now, degraded, plane=plane),
+                "key_problems": _key_problems_section(fleet, bot_id, degraded, plane),
             }
     brief = {
         "schema": SCHEMA_VERSION,
@@ -1069,6 +1089,20 @@ def format_brief(brief: dict) -> str:
             out.append(f"  {_short(a['ts'])}  {a['type']:<20} {a.get('source') or ''}")
         out.extend(more)
     out.append("")
+    problems = brief.get("key_problems", [])
+    if any(entry["mode"] == "omitted" for entry in _section_degraded(deg, "key_problems")):
+        out.append(f"KEY PROBLEMS{mark('key_problems')}")
+        out.append("  (unavailable — see DEGRADED)")
+        out.append("")
+    elif problems:
+        out.append(f"KEY PROBLEMS — keys a bot needs that do not work ({len(problems)}){mark('key_problems')}")
+        for p in problems:
+            out.append(f"  {p.get('label') or p.get('key')} ({p.get('where') or p.get('level')}): "
+                       f"{p.get('result')} since {_short(p.get('since'))}; bots: "
+                       f"{', '.join(p.get('bots') or ()) or '-'}")
+            if p.get("fix"):
+                out.append(f"    To fix: {p['fix']}")
+        out.append("")
     if "usage" in brief:
         usage = brief["usage"]
         counts = usage["usage"]

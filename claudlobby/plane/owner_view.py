@@ -1,8 +1,8 @@
-"""Protected canonical Plane reads shared by direct and connected ingress.
+"""Protected canonical Plane reads for the owner service.
 
-Credential adapters supply trusted verifiers. This gate owns fresh admission
-before the response and its body; it never creates identity or grants. Only
-finite API data reads reserve shared capacity; root/static authorization stays
+The connected adapter supplies the trusted verifier and admission. The gate owns
+fresh admission before the response and its body; it never creates identity or
+grants. Only finite API data reads reserve shared capacity; everything else stays
 on this same gate without competing for data slots.
 """
 
@@ -16,10 +16,11 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from ..context import resolve_paths
 from .finite_reads import finite_read
 from .owner_source import admit_source, source_host_uid
-from .owner_access import AccessDenied, AccessUnavailable, OwnerAccess, PrincipalRef, VerifiedReader
+from .owner_access import AccessDenied, AccessUnavailable, OwnerAccess, VerifiedReader
 
 
 ReaderVerifier = Callable[[Scope], Awaitable[VerifiedReader]]
+ReaderAdmission = Callable[[Scope, VerifiedReader, str], Awaitable[None]]
 
 
 class _ReadStopped(Exception):
@@ -59,27 +60,18 @@ def _refusal(exc: Exception) -> JSONResponse:
 
 
 class _OwnerReadGate:
-    def __init__(self, app: ASGIApp, root: Path, verify_reader: ReaderVerifier, admit_reader=None):
+    """Admits one reader before the response and again before every body message."""
+
+    def __init__(self, app: ASGIApp, root: Path, verify_reader: ReaderVerifier, admit_reader: ReaderAdmission):
         self.app = app
-        self.state = app.state  # preserve begin_shutdown's existing lifecycle
-        self.access = OwnerAccess(root)  # never initialize or repair on a read
+        self.state = app.state
+        self.root = root
         self.verify_reader = verify_reader
         self.admit_reader = admit_reader
 
-    def with_admission(self, verify_reader, admit_reader):
-        """Another credential gate over the same canonical app/lifecycle."""
-        return _OwnerReadGate(self.app, self.access.root, verify_reader, admit_reader)
-
     async def _admission(self, scope, reader):
-        if self.admit_reader is None:
-            await run_in_threadpool(self._admit, reader)
-        else:
-            host_uid = await run_in_threadpool(source_host_uid, self.access.root)
-            await self.admit_reader(scope, reader, host_uid)
-
-    def _admit(self, reader: VerifiedReader) -> None:
-        host_uid = source_host_uid(self.access.root)
-        self.access.authorize_read(reader.token, reader.principal, host_uid=host_uid)
+        host_uid = await run_in_threadpool(source_host_uid, self.root)
+        await self.admit_reader(scope, reader, host_uid)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if finite_read(scope):
@@ -88,14 +80,6 @@ class _OwnerReadGate:
             await self._serve(scope, receive, send)
 
     async def _serve(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] == "lifespan":
-            await self.app(scope, receive, send)
-            return
-        if scope["type"] == "websocket":
-            await send({"type": "websocket.close", "code": 1008})
-            return
-        if scope["type"] != "http":
-            return
         try:
             reader = await self.verify_reader(scope)
             if not isinstance(reader, VerifiedReader):
@@ -153,7 +137,7 @@ class _OwnerReadGate:
                 started = True
             await send(message)
 
-        # File responses must traverse guarded_send; no sendfile bypass.
+        # Any file response must traverse guarded_send; no sendfile bypass.
         inner_scope = {**scope, "extensions": {
             key: value for key, value in scope.get("extensions", {}).items()
             if key not in {"http.response.pathsend", "http.response.zerocopysend"}
@@ -169,16 +153,31 @@ class _OwnerReadGate:
             await end_refused(refusal)
 
 
-def create_owner_app(root: Path, *, verify_reader: ReaderVerifier,
-                     sampler=None, package=None):
-    """Guard the canonical view, including static/health/error/stream paths.
+class OwnerReadApp:
+    """The canonical view and its lifecycle. It answers no request itself.
 
-    This factory supplies no login/session route or default verifier. Browser
-    and connected adapters provide credential handling around this same gate.
-    The source root selects the authority; a request cannot do so.
+    Every HTTP read goes through ``with_admission``, whose caller supplies the
+    credential handling. The source root selects the authority; a request cannot
+    do so.
     """
-    if not callable(verify_reader):
-        raise ValueError("an explicit trusted reader verifier is required")
+
+    def __init__(self, app: ASGIApp, root: Path):
+        self.app = app
+        self.state = app.state  # preserve begin_shutdown's existing lifecycle
+        self.access = OwnerAccess(root)  # never initialize or repair on a read
+
+    def with_admission(self, verify_reader: ReaderVerifier, admit_reader: ReaderAdmission) -> _OwnerReadGate:
+        return _OwnerReadGate(self.app, self.access.root, verify_reader, admit_reader)
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "lifespan":
+            await self.app(scope, receive, send)
+        elif scope["type"] == "websocket":
+            await send({"type": "websocket.close", "code": 1008})
+
+
+def create_owner_app(root: Path, *, sampler=None, package=None) -> OwnerReadApp:
+    """The canonical view over an attested source, with refusals the gate can answer."""
     from .view import create_app
 
     paths = resolve_paths(root=root, package=package)
@@ -196,4 +195,4 @@ def create_owner_app(root: Path, *, verify_reader: ReaderVerifier,
 
     view.add_exception_handler(AccessDenied, source_refused)
     view.add_exception_handler(AccessUnavailable, source_refused)
-    return _OwnerReadGate(view, paths.root, verify_reader)
+    return OwnerReadApp(view, paths.root)

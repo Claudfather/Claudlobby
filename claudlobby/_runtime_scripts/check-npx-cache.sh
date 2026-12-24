@@ -1,21 +1,22 @@
 #!/bin/bash
-# check-npx-cache.sh — verify the on-demand package caches hold what the
-# fleet's MCP servers need. Covers BOTH runtimes: npx (~/.npm/_npx) and uvx
-# (uv cache + installed uv tools). The filename still says npx; it is
-# referenced by reload-fleet, reconcile-fleet, doctor.py, two test modules and
-# a composed skill, so the rename is deliberately deferred rather than bundled
-# into #1577 (see that issue).
+# check-npx-cache.sh — verify that what the bots' MCP servers start from is
+# downloaded: the pinned copies `host cache warm` installs under state/mcp/, and
+# the npx (~/.npm/_npx) or uvx (uv cache + installed uv tools) cache for each
+# server that starts through one of those instead. The filename says npx only; it
+# is referenced by reconcile-fleet, doctor.py, test modules and a
+# composed skill, so the rename is deliberately deferred (#1577).
 #
-# These caches are load-bearing infrastructure. Without them MCP server
+# These downloads are load-bearing infrastructure. Without them MCP server
 # startup goes from ~1.5s to a download that can exceed Claude Code's 30s
 # connect budget; with 8 bots sharing packages, a cold cache on restart causes
 # catastrophic IO contention on SD card hardware.
 #
 # Usage: check-npx-cache.sh [--fleet <name>]
-#   Scans the fleet MCP fragments for npx- and uvx-fetched packages and
-#   verifies each is resolvable without a download.
-#   Exit 0 all resolvable, 1 some missing (listed), 2 the probe could not
-#   answer (the shared grammar is unreachable) — never 0 for "cannot tell".
+#   Asks the connector launcher what the declared bots' composed .mcp.json files
+#   start from, and looks for each part of the answer.
+#   Exit 0 nothing missing, 1 some missing (listed), 2 the probe could not
+#   answer (the launcher or its grammar is unreachable) — never 0 for "cannot
+#   tell".
 #
 # Designed to be called from reconcile-fleet.sh or as a standalone health check.
 set -euo pipefail
@@ -25,7 +26,7 @@ LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$LIB_DIR/lib-common.sh"
 install_error_trap ""
 
-NPX_CACHE="${NPX_CACHE_DIR:-$HOME/.npm/_npx}"
+NPX_CACHE="${NPX_CACHE_DIR:-${npm_config_cache:-$HOME/.npm}/_npx}"
 
 # Parse --fleet arg
 FLEET=""
@@ -36,49 +37,43 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-# Scan the shared library — the canonical source of npx package names —
-# plus the fleet's local overlay (local/<fleet>/library/mcp/), which can add
-# or override fragments with packages the base library doesn't know about.
-MCP_DIR="${CLAUDLOBBY_LIBRARY_DIR:?resolved package library required}/mcp"
-
-if [ ! -d "$MCP_DIR" ]; then
-    echo "check-npx-cache: MCP library not found at $MCP_DIR" >&2
-    exit 2
-fi
-
-MCP_DIRS=("$MCP_DIR")
 if [ -n "${FLEET_ROOT:-}" ]; then
-    FLEET_MCP_DIR="$FLEET_ROOT/library/mcp"
-    [ -d "$FLEET_MCP_DIR" ] && MCP_DIRS+=("$FLEET_MCP_DIR")
-elif [ -n "$FLEET" ]; then
-    _fleet_dir=$(resolve_fleet_dir "$FLEET") || _fleet_dir="$CLAUDLOBBY_ROOT/local/$FLEET"
-    FLEET_MCP_DIR="$_fleet_dir/library/mcp"
-    [ -d "$FLEET_MCP_DIR" ] && MCP_DIRS+=("$FLEET_MCP_DIR")
+    BOTS_DIR="$FLEET_ROOT/runtime/bots"
+else
+    BOTS_DIR=$(resolve_bots_dir "$FLEET")
 fi
 
-# Extract every warmable package across base + overlay in ONE call to the
-# shared grammar (claudlobby/_runtime_scripts/mcp-package-grammar.py), which is also what warm-cache
-# and the composer read. This used to be an embedded python3 heredoc spawned
-# once PER FRAGMENT, and it was the only copy of the grammar that did not know
-# uvx existed -- so a uv MCP server was invisible here, this probe passed, and
-# reload-fleet never invoked the warm that would have fetched it (#1577).
-# Rows are <runtime>\t<display spec>\t<bare name>.
-# Unreachable is NOT empty. Discarding this failure would collapse "cannot
-# read the grammar" into "the library has no packages", exit 0, and let
-# reload-fleet call debounce_clear -- #1577 rebuilt one layer up, at the seam
-# built to close it. Exit 2 says the probe could not answer (source_state.py
-# rule); reload-fleet treats any nonzero as warm, which is the safe direction.
-if ! TARGETS=$(python3 "$LIB_DIR/mcp-package-grammar.py" --probe-targets "${MCP_DIRS[@]}" 2>&1); then
-    echo "check-npx-cache: cannot reach the package grammar at $LIB_DIR/mcp-package-grammar.py" >&2
-    printf '%s\n' "$TARGETS" >&2
-    exit 2
-fi
+# The declared bots' composed files, not the library: warm downloads only what a
+# declared bot uses, so a package no bot starts, or one only a leftover bot
+# directory holds, must not keep this probe failing. An empty roster reads every
+# directory, as root mode does (bot_in_fleet); this only reads.
+_declared=$(parse_fleet_bots "${BOTS_DIR%/runtime/bots}/fleet.yaml")
+COMPOSED=()
+for _f in "$BOTS_DIR"/*/.mcp.json; do
+    [ -f "$_f" ] || continue
+    _b=${_f%/.mcp.json}
+    bot_in_fleet "${_b##*/}" "$_declared" || continue
+    COMPOSED+=("$_f")
+done
 
-if [ -z "$TARGETS" ]; then
-    echo "check-npx-cache: no npx- or uvx-based packages found in MCP fragments"
+if [ ${#COMPOSED[@]} -eq 0 ]; then
+    echo "check-npx-cache: no bot here has a composed .mcp.json, so there is nothing to check"
     exit 0
 fi
 
+# One question to the launcher, which answers by its own rules, so this probe
+# holds no copy of them. Rows are `copy<TAB><pin>` for a missing copy, and
+# `<runtime><TAB><spec><TAB><bare name>` for a package that starts through the
+# npx or uvx cache.
+# Unreachable is NOT empty: discarding this failure would read as nothing
+# missing. Exit 2 says so (source_state.py rule).
+if ! ROWS=$(python3 "$LIB_DIR/connector-launch.py" --cache-check ${COMPOSED[@]+"${COMPOSED[@]}"} 2>&1); then
+    echo "check-npx-cache: cannot ask $LIB_DIR/connector-launch.py what the MCP servers start from" >&2
+    printf '%s\n' "$ROWS" >&2
+    exit 2
+fi
+
+NO_COPY=()
 MISSING=()
 GLOBAL=()
 TOOLED=()
@@ -148,6 +143,10 @@ _uv_cached() {
 
 while IFS=$'\t' read -r rt spec bare; do
     [ -n "$rt" ] || continue
+    if [ "$rt" = "copy" ]; then
+        NO_COPY+=("$spec")
+        continue
+    fi
     TOTAL=$((TOTAL + 1))
     found=0
 
@@ -205,7 +204,7 @@ while IFS=$'\t' read -r rt spec bare; do
     fi
 
     [ $found -eq 0 ] && MISSING+=("$rt:$spec")
-done <<< "$TARGETS"
+done <<< "$ROWS"
 
 # What this probe still cannot see, stated so a future reader does not mistake
 # a pass for more than it is. Both runtimes: the version is not checked, so a
@@ -225,16 +224,28 @@ _report_extra() {
     done
 }
 _extra_n=$(( ${#GLOBAL[@]} + ${#TOOLED[@]} ))
-if [ ${#MISSING[@]} -eq 0 ]; then
-    echo "check-npx-cache: all $TOTAL packages resolvable ✓ ($(( TOTAL - _extra_n )) cached, $_extra_n preinstalled)"
+_report_no_copy() {
+    [ ${#NO_COPY[@]} -eq 0 ] && return 0
+    echo "check-npx-cache: ${#NO_COPY[@]} pinned cop$([ ${#NO_COPY[@]} -eq 1 ] && echo y || echo ies) MISSING (their servers start through npx or uvx until installed):"
+    for _n in "${NO_COPY[@]}"; do
+        echo "  - $_n"
+    done
+}
+if [ ${#MISSING[@]} -eq 0 ] && [ ${#NO_COPY[@]} -eq 0 ]; then
+    _ok="check-npx-cache: no pinned copy missing"
+    [ "$TOTAL" -eq 0 ] || _ok="$_ok; all $TOTAL npx or uvx packages resolvable ($(( TOTAL - _extra_n )) cached, $_extra_n preinstalled)"
+    echo "$_ok ✓"
     _report_extra
     exit 0
 else
-    echo "check-npx-cache: ${#MISSING[@]}/$TOTAL packages MISSING (not cached, not preinstalled):"
-    for pkg in "${MISSING[@]}"; do
-        echo "  - $pkg"
-    done
+    if [ ${#MISSING[@]} -gt 0 ]; then
+        echo "check-npx-cache: ${#MISSING[@]}/$TOTAL packages MISSING (not cached, not preinstalled):"
+        for pkg in "${MISSING[@]}"; do
+            echo "  - $pkg"
+        done
+    fi
     _report_extra
+    _report_no_copy
     echo ""
     echo "  Fix: claudlobby host cache warm"
     exit 1

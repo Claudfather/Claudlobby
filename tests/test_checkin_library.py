@@ -127,11 +127,28 @@ def _skill_command_lines() -> list[str]:
     return [_flat(c) for c in cmds]
 
 
+def test_the_library_skill_asks_for_a_light_fork_in_neutral_terms_only():
+    """#3312: the library names a tier and a context, never a vendor model;
+    core writes the agent CLI's own fields into each bot's copy. Run in a fork,
+    the skill sees no conversation, so it posts its ask through tg-post.sh and
+    ends with a Return the invoking session answers from."""
+    fm, body = parse_frontmatter(SKILL.read_text())
+    assert (fm["model_tier"], fm["context"]) == ("light", "fork")
+    assert not {"model", "background", "agent", "effort"} & set(fm), fm
+    flat = _flat(body)
+    assert "## Return" in body and "does not redo the check-in" in flat
+    assert "the reply tool when this check-in arrived on Telegram" not in flat
+    assert "sonnet" not in body.lower()
+    _pfm, protocol = parse_frontmatter((LIB / "protocols" / "checkin.md").read_text())
+    assert "runs on a light model in its own context" in _flat(protocol)
+    assert "sonnet" not in protocol.lower()
+
+
 def test_the_skill_grants_cover_its_own_commands_and_nothing_forbidden():
     fm, _ = parse_frontmatter(SKILL.read_text())
     grants = fm["tool_grants"]
     assert not [g for g in grants if g in FORBIDDEN], grants
-    assert "mcp__plugin_telegram_telegram__reply" in grants           # ask posts through the reply tool
+    assert "mcp__plugin_telegram_telegram__reply" in grants           # the invoking session answers a person with it
     bash_grants = [g for g in grants if g.startswith("Bash(")]
     assert "Bash(*dispatch-task.sh*)" not in grants
     assert "Bash(claudlobby --json fleet inbox)" in bash_grants

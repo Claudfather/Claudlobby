@@ -7,7 +7,7 @@ import json
 import pytest
 
 from claudlobby.message_payload import (
-    MessageBody, MessagePayloadError, encode_communication, encode_transmission,
+    MessageBody, MessagePayloadError, PERMISSION_NOTICE_EMITTER, encode_communication, encode_transmission,
     native_message_envelope,
 )
 from claudlobby.plane.emit_api import validate_item
@@ -64,12 +64,12 @@ def test_text_and_file_inputs_share_one_raw_utf8_cap_and_digest():
     assert text.authored_sha256 == "sha256:" + hashlib.sha256(authored.encode("utf-8")).hexdigest()
     cap = cap_for("communication", "body")
     assert MessageBody.from_input("é" * (cap // 2)).byte_count == cap
-    for invalid in ("", " \n\t ", "\0hidden", b"\xff", "\ud800", "x" * (cap + 1),
-                    "é" * (cap // 2 + 1), None):
-        with pytest.raises(MessagePayloadError):
+    over = f"over the limit of {cap} bytes"
+    for invalid, says in (("", "is empty"), (" \n\t ", "is empty"), ("\0hidden", "null byte"),
+                          (b"\xff", "file must be UTF-8"), ("\ud800", "must be valid UTF-8"), ("x" * (cap + 1), over),
+                          ("é" * (cap // 2 + 1), over), (None, "must be text"), ("\x1b[31m\x1b[0m", "capturable")):
+        with pytest.raises(MessagePayloadError, match=says):
             MessageBody.from_input(invalid)
-    with pytest.raises(MessagePayloadError, match="capturable"):
-        MessageBody.from_input("\x1b[31m\x1b[0m")
 
 
 def test_send_kind_and_capture_keep_authored_hash_distinct_from_stored_projection(tmp_path):
@@ -144,8 +144,12 @@ def test_transmission_states_do_not_promote_uncertain_native_effects(tmp_path):
     validate_item(submitted, {})
     unknown = _transmission(intent, TransportObservation("unknown", proof, 42, -9))
     assert unknown["payload"]["state"] == "unknown"
-    assert "wire_sha256" not in unknown["payload"] and "wire_bytes" not in unknown["payload"]
+    # #3001: the proof rides the uncertain row; only a receipt makes it a verdict.
+    assert (unknown["payload"]["wire_sha256"], unknown["payload"]["wire_bytes"]) == (proof, 42)
     validate_item(unknown, {})
+    bare = _transmission(intent, TransportObservation("unknown", native_returncode=3))
+    assert "wire_sha256" not in bare["payload"] and "wire_bytes" not in bare["payload"]
+    validate_item(bare, {})
     failed = _transmission(intent, TransportObservation("failed"))
     assert failed["payload"]["state"] == "failed"
     validate_item(failed, {})
@@ -160,3 +164,15 @@ def test_transmission_states_do_not_promote_uncertain_native_effects(tmp_path):
     assert _transmission(linked, TransportObservation("submitted", proof, 42, 0))["payload"] == submitted["payload"]
     with pytest.raises(MessagePayloadError, match="unsupported"):
         _transmission(replace(intent, operation="task.admit"), TransportObservation("submitted", proof, 42, 0))
+
+
+def test_emitter_defaults_to_the_message_emitter_and_accepts_only_known_markers(tmp_path):
+    intent = _intent(tmp_path)
+    body = MessageBody.from_input("hello")
+    assert _communication(intent, body)["emitter"] == "claudlobby.message.v1"
+    marked = _communication(intent, body, kind="notice", emitter=PERMISSION_NOTICE_EMITTER)
+    assert marked["emitter"] == "claudlobby.permission.notice.v1"
+    assert marked["payload"]["message_class"] == "notice"
+    validate_item(marked, {})
+    with pytest.raises(MessagePayloadError, match="emitter"):
+        _communication(intent, body, emitter="claudlobby.tasks.v1")

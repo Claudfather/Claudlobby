@@ -25,6 +25,11 @@ the operator. Rules that are not about cadence stand unchanged.
 
 ## Manager
 
+`/checkin` runs on a light model in its own context, whoever invokes it (a
+bot whose own model is cheaper keeps its own), and hands your session a short
+summary: the action, the check-in ID and what was posted. Read it; do not redo
+the check-in. When a person asked for the check-in, answer them from it.
+
 **Silence is the default.** A post is the exception the judgment must
 justify and record. A check-in that dispatches or chooses `nothing` posts
 nothing — it is in the plane. A justified post is fixed in shape: one status
