@@ -2008,15 +2008,22 @@ def _coerce_briefing(raw: dict | None) -> BriefingConfig | None:
             "briefing.slots must declare at least one slot "
             "(e.g. slots: {morning: '*-*-* 08:30:00'})"
         )
-    slots: dict[str, str] = {}
-    for name, expr in slots_raw.items():
-        name = str(name)
+    sections_raw = _shaped(
+        "briefing.sections",
+        raw.get("sections"),
+        dict,
+        "sections: {morning: [overnight]}",
+    )
+    for name in map(str, [*slots_raw, *sections_raw]):
         if not SHELL_IDENT_RE.match(name):
             raise ValueError(
                 f"briefing slot name {name!r} is not a shell identifier "
                 "([A-Za-z_][A-Za-z0-9_]*) — it becomes the BRIEFING_SECTIONS_<SLOT> "
                 "env-var suffix"
             )
+    slots: dict[str, str] = {}
+    for name, expr in slots_raw.items():
+        name = str(name)
         expr = _shaped(f"briefing.slots.{name}", expr, str, "'*-*-* 08:30:00'")
         if len(expr.split()) == 5:
             raise ValueError(
@@ -2024,12 +2031,6 @@ def _coerce_briefing(raw: dict | None) -> BriefingConfig | None:
                 "use a systemd OnCalendar expression (e.g. '*-*-* 08:30:00')"
             )
         slots[name] = expr
-    sections_raw = _shaped(
-        "briefing.sections",
-        raw.get("sections"),
-        dict,
-        "sections: {morning: [overnight]}",
-    )
     sections = {
         str(k): [
             str(s) for s in _shaped(f"briefing.sections.{k}", v, list, "[overnight]")

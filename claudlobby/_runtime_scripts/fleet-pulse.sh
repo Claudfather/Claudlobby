@@ -68,6 +68,7 @@ _RENOTIFY_AFTER_S="${FLEET_PULSE_RENOTIFY_AFTER_S:-21600}"  # 6h
 # days again. 0 turns the reminder off.
 _STOPPED_REMIND_DAYS="${FLEET_PULSE_STOPPED_REMIND_DAYS:-3}"
 case "$_STOPPED_REMIND_DAYS" in ''|*[!0-9]*) _STOPPED_REMIND_DAYS=3 ;; esac
+_STOPPED_REMIND_DAYS=$((10#$_STOPPED_REMIND_DAYS))
 # A stop record beside an installed unit is left from a stop that is over
 # (#2243): the unit came back through a door that does not clear the record
 # (spin-up-bot.sh, reconcile-fleet.sh --enroll, a hand install), a start or a
@@ -1247,6 +1248,7 @@ for bot_dir in "$BOTS_DIR"/*/; do
                 _l_reset=null
                 _l_stuck=$(bot_conf_get "$bot_dir" OBSERVABILITY_ACTIVITY_STUCK_THRESHOLD 1800)
                 case "$_l_stuck" in ''|*[!0-9]*) _l_stuck=1800 ;; esac
+                _l_stuck=$((10#$_l_stuck))
                 _l_due=$(( _l_first + _l_stuck ))
                 ;;
             *)
@@ -1254,7 +1256,7 @@ for bot_dir in "$BOTS_DIR"/*/; do
                 case "$_l_grace" in ''|*[!0-9]*) _l_grace=120 ;; esac
                 _l_slack=$(bot_conf_get "$bot_dir" OBSERVABILITY_USAGE_LIMIT_SLACK_S 300)
                 case "$_l_slack" in ''|*[!0-9]*) _l_slack=300 ;; esac
-                _l_due=$(( _l_reset + 60 + _l_grace + _l_slack ))
+                _l_due=$(( _l_reset + 60 + 10#$_l_grace + 10#$_l_slack ))
                 ;;
         esac
         if [ "$now_epoch" -ge "$_l_due" ]; then

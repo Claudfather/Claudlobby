@@ -536,6 +536,9 @@ jobs:
         # separate temporary tree, then stage only wheel resource/native assets.
         # The Python package keeps its exact checkout origin for the P0 guard.
         run: .venv/bin/python tests/prepare_resources.py --disposable-checkout "$GITHUB_WORKSPACE"
+      - name: Count the tests only a Mac can run with their times on a Mac
+        # A release run of a commit from before this command shares the suite by the recorded times.
+        run: .venv/bin/python tests/macos_choice.py times mac-durations.json || cp .test_durations mac-durations.json
       - name: Run this shard of the supported-platform suite
         env:
           CLAUDLOBBY_CI_NATIVE_SMOKE: '1'
@@ -566,7 +569,7 @@ jobs:
               --maxfail=20 --junitxml=pytest-results.xml \
               -m "not quarantine and not harness" \
               --splits "$MACOS_TEST_SPLITS" --group "$TEST_GROUP" --splitting-algorithm least_duration \
-              --durations-path .test_durations 2>&1 | tee pytest.log
+              --durations-path mac-durations.json 2>&1 | tee pytest.log
             result=${PIPESTATUS[0]}
           fi
           printf '%s\n' "$result" > pytest.rc
@@ -632,6 +635,7 @@ jobs:
             --require-passed 'test_native_plutil_accepts_composed_plist' \
             --require-passed 'test_native_launchd_scratch_lifecycle[success]' \
             --require-passed 'test_native_launchd_scratch_lifecycle[assertion-failure]' \
+            --require-passed 'test_native_launchd_follows_the_switch_of_a_teams_job' \
             --require-passed 'test_native_host_long_exec_path_reads_up' \
             --require-passed 'test_native_bridge_startup_failure_reaps_tree[no-pidfile]' \
             --require-passed 'test_native_bridge_startup_failure_reaps_tree[early-exit]' \

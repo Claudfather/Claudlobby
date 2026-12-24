@@ -1059,3 +1059,69 @@ def test_feedback_requires_current_reader_and_host(access, change):
         action_grant(store, "feedback", session.token, OTHER if change == "principal" else OWNER,
                      host_uid="foreign-host" if change == "host" else None)
     assert store.path.read_bytes() == before
+
+
+def _older_version(monkeypatch):
+    """The access file as a version reads it that knows nothing of answers."""
+    from claudlobby.plane import owner_access, owner_replacement
+    kinds = {kind: held for kind, held in owner_access._ACTION_GRANTS.items() if kind != "answer"}
+    real = OwnerAccess._has_grants
+    monkeypatch.setattr(owner_access, "_ACTION_GRANTS", kinds)
+    monkeypatch.setattr(OwnerAccess, "_has_grants",
+                        staticmethod(lambda conn, kind: kind in kinds and real(conn, kind)))
+    monkeypatch.setattr(owner_replacement, "_ENDS_WITH_A_CONNECTION", tuple(
+        table for table in owner_replacement._ENDS_WITH_A_CONNECTION if table != "answer_grants"))
+
+
+def test_answering_is_a_permission_of_its_own_and_appears_only_when_it_is_given(access):
+    from claudlobby.plane.owner_access import OwnerAnswerGrant
+    store, _ = access
+    owner = pair(store)
+    token = connect(store, owner).token
+    binding = dict(expected_owner=owner, fleet_uid=FLEET, actor_uid=ACTOR, actor_alias=ALIAS)
+    store.allow_actions(actions=("message", "nudge", "feedback"), **binding)
+    before = store.path.read_bytes()
+    with pytest.raises(AccessDenied, match="answers_not_allowed"):
+        action_grant(store, "answer", token)
+    assert store.local_action_status().answer_grants == () and store.path.read_bytes() == before
+    with sqlite3.connect(store.path) as conn:
+        assert not conn.execute("SELECT 1 FROM sqlite_master WHERE name='answer_grants'").fetchall()
+
+    message, first = store.allow_actions(actions=("message", "answer"), **binding)
+    assert type(first) is OwnerAnswerGrant and first.generation != message.generation
+    assert action_grant(store, "answer", token) == first == store.allow_answers(**binding)
+    assert store.local_action_status().answer_grants == (first,)
+    with pytest.raises(AccessDenied, match="answers_not_allowed"):
+        action_grant(store, "answer", token, fleet_uid=OTHER_FLEET)
+
+    store.revoke_messages(expected_owner=owner, fleet_uid=FLEET)
+    assert store.current_answer_grant(expected_owner=owner, fleet_uid=FLEET) == first
+    store.revoke_answers(expected_owner=owner, fleet_uid=FLEET, expected_grant=first)
+    with pytest.raises(AccessDenied, match="answers_not_allowed"):
+        action_grant(store, "answer", token)
+    assert store.allow_answers(**binding).generation != first.generation
+    store.revoke_owner(expected_revision=owner.revision)
+    with pytest.raises(AccessDenied):
+        action_grant(store, "answer", token)
+
+
+def test_a_version_without_answers_still_reads_the_file_and_what_it_ends_stays_ended(access, monkeypatch):
+    store, _ = access
+    owner = pair(store)
+    connect(store, owner)
+    store.prepare_first_fleet()
+    binding = dict(expected_owner=owner, fleet_uid=FLEET, actor_uid=ACTOR, actor_alias=ALIAS)
+    message, _answer = store.allow_actions(actions=("message", "answer"), **binding)
+    with monkeypatch.context() as older:
+        _older_version(older)
+        store.validate_storage()
+        assert store.local_status() == (owner, (message,))
+        assert store.allow_messages(**binding) == message
+        store.replacement().end(expected=store.replacement().connection())
+    with sqlite3.connect(store.path) as conn:
+        assert conn.execute("SELECT count(*) FROM answer_grants").fetchone() == (1,), "the older one leaves the row"
+    again = pair(store)
+    token = connect(store, again).token
+    assert store.local_action_status().answer_grants == ()
+    with pytest.raises(AccessDenied, match="answers_not_allowed"):
+        action_grant(store, "answer", token)

@@ -471,6 +471,10 @@ assert_eq "the unlaunched bot is now a genuine strand" \
     "STRANDED" "$(section_of "$OUT8" late)"
 assert_contains "the not-yet-due section is empty past the window" \
     "they are NOT strands (0)" "$OUT8"
+for a in 0120 090; do
+    assert_contains "an allowance of $a is read in base 10" "first turn $((10#$a))s" \
+        "$(run_snapshot "$BOOT" SELFSTART_FIRST_TURN_ALLOWANCE_S="$a")"
+done
 
 # ── Case 7: exit-code precedence when both refusals hold ────────────────────
 # TOO_EARLY (5) and INCOMPLETE (4) are independent, so both can fire at once and

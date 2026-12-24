@@ -43,6 +43,9 @@ claudlobby library list  # available building blocks
 claudlobby bot create --interactive  # author a bot for a team that has not started yet; this does not start it
 claudlobby --fleet <TEAM> bot add --config <FILE>  # plan a bot for a running team; --start REVIEW starts it
 claudlobby fleet add --config <FILE>  # plan another team on this computer; --start REVIEW starts it
+claudlobby project look <FOLDER>  # whether a team could work on a folder you have, and what would stay behind; reads only
+claudlobby project bring-back <PROJECT>  # shows the team's result; with --yes REVIEW it comes as a new folder beside yours
+claudlobby project take-latest <PROJECT>  # shows what your newer files change for the team; --yes REVIEW gives them
 
 # Disposable runtime validation (see validating-bot-changes.md)
 claudlobby --json canary up  # allocates its own root and starts two offline agents
@@ -78,7 +81,8 @@ claudlobby host spec  # the host's facts with their sources, and what its OS can
 claudlobby host credentials reconcile  # declared vs stored vs equipped credentials
 claudlobby --fleet F connector keys list [--bot BOT]  # where each key comes from, its last test and the running bots without it
 claudlobby --fleet F connector keys test [NAME]  # test the saved keys now, or one of them, and record the answers
-claudlobby --fleet F connector keys set NAME  # ask for a key at your terminal, test it, save it for the team and offer the restarts
+claudlobby --fleet F connector keys set NAME [--bot BOT]  # ask for a key at your terminal, test it, save it for the team or one bot and offer the restarts
+claudlobby --fleet F connector keys remove NAME [--bot BOT]  # say what the bots get instead of a key, remove it on your yes and offer the restarts
 claudlobby config validate --runtime  # self-containment audit (--strict, --bot)
 claudlobby host supervision reap-orphans --dry-run  # stale supervision units; --apply removes
 claudlobby fleet reports list [--since <RFC3339>]  # the fleet's reports, from the plane
@@ -99,6 +103,9 @@ claudlobby bot move <bot> --to <fleet> # refuses today: Git roster changes are n
 # A manager's acts on one open task (#1481), and the check-in
 claudlobby --json task withdraw TASK_ID --reason "…" --request-id UUID  # terminal withdrawal
 claudlobby --json task escalate TASK_ID --question "…" --request-id UUID  # non-terminal: ask a human
+claudlobby --fleet F task question answer QUESTION_ID --text "…" --request-id UUID  # a person's answer, at this computer's terminal; the bot that asked is told
+claudlobby --fleet F task question show QUESTION_ID  # the question and its answer; `fleet inbox` lists the IDs
+claudlobby --json task question withdraw QUESTION_ID --request-id UUID  # the bot that asked, or the lead, takes it back
 claudlobby --json task nudge TASK_ID --reason TEXT --request-id UUID  # record a nudge and notify the fleet manager
 claudlobby --json task move TASK_ID --workstream ID --reason TEXT --request-id UUID  # move open work into another open workstream
 claudlobby --fleet <F> task recheck --request-id UUID [--dry-run]  # ask the manager about due work
@@ -113,6 +120,61 @@ claudlobby --fleet F migration workstream-backfill [--apply --request-id UUID]  
 ```
 
 ## A team's keys
+
+`connector keys set` and `connector keys remove` change one key at one level: the team's, in the team's `.env`, or with
+`--bot BOT` that bot's own, in the `.env` of its folder. They ask at a person's terminal and are refused to a bot. Both say
+what would happen, change the file only on your `yes`, and then look at the key each running bot really has. They offer
+to restart the bots that still have the old one, and restart only those you name.
+
+- **For one bot.** A bot's own value wins over the team's, this installation's and this computer's. `set` says which of
+  them it will hide, for that bot alone. `remove --bot BOT` gives the bot the nearest of them back.
+- **What a removal does.** Before the question, `remove` says what each bot needs the key for, which level and file it goes
+  from, what each bot gets instead, and who is told when that does not work. What a bot gets is the value of another level,
+  which is tested first, or nothing, and then what stops working. A key that a connector needs can be removed all the same.
+  Only the lines for that name go, at that level. When that level has no value, the command says so and what the bots have
+  now, and changes nothing. An empty line that hides another level's value can be removed too.
+- **What it cannot tell.** Some lines, such as an unquoted `OTHER=your(token)`, stop one shell from reading the rest of the
+  file and not another. Where that decides what a bot gets, `remove` names the line and both possibilities, and nothing is
+  tested. The old key then has to stay valid until each bot was seen without it and what it has instead is known to work.
+- **A team in the installation's own folder.** Its `.env` is also the installation's, which every other team reads. Both
+  commands name the bots of other teams that a change reaches. They offer no restart for those: `connector keys list` of
+  that team says what each has then.
+- **A key that no bot declares.** Its connector may be gone already, so `remove` takes the name all the same. What reads it
+  is not known, so every bot counts as one that uses it. When neither its name says that it is a key, as `LINEAR_API_KEY` or
+  `GITHUB_PAT` do, nor its form, as a Telegram token's does, nothing is said of deleting it at a provider.
+- **What it leaves to you.** A `.env` that is a link, and a line that sets more than this one name, are refused with the
+  reason. So are Claude's own sign-in variables: `connector keys list` says which bots use one, and you delete its line
+  yourself. A value in fleet.yaml, a Claude settings file or a Telegram channel's folder stays, and the command says which
+  bots keep it.
+- **When the old key can go.** Whatever still has the old key is a reason to keep it valid at its provider, also where nothing
+  declares a use of it. So afterwards both commands look for it, under any name, in:
+  - every running bot of every team of this installation. One that could not be seen counts as one that has it, and so does a
+    stopped one that uses the key. A bot of this team that has the key and declares no use of it is offered a restart too;
+  - every file that those bots start from: each `.env`, `bot.conf` and `.mcp.json`, Claude's settings and account files, the
+    files under `secret_files:`, and the folders of the Telegram channels and of the bot that sends the alerts;
+  - the files that it finds named in those by a whole path, such as a private key's file, one that a `.` line reads, or one
+    that a connector's program is given. Of a folder that is the `.env` in it. Large programs, claudlobby's own files and what
+    a settings file denies are left out;
+  - this computer's GitHub sign-in (`gh`), when the old key looks like a GitHub token.
+
+  For each place that has it, the command names the place, what to do there, and to keep the old key. It says the same when
+  what the bots have instead is not known to work, or changed after it was tested. A bot that a file may give the old key at
+  each start is named with that file, which has to change first. When it does not find the key, it says where it looked, with
+  each named file that it found and looked in, names what it could not look at, and says that you can delete the key at its
+  provider if nothing else uses it. So a file that is not in that list was not looked in. It only reads: it runs no line of a
+  file, and a line of a `.env` whose text does not tell which file it reads is one of the places that it could not look at. Of
+  a file in a folder that is closed to this account it names the folder, and nothing else of the text.
+- **Where it does not look.** In other programs and other computers, and in the files where a program keeps a sign-in of its
+  own, such as `~/.netrc`; in what a shell reads by itself, such as `~/.zshenv`; in what a named file names in turn; in a
+  change of fleet.yaml that is not applied yet; and inside an encoded text, such as base64 or UTF-16. It also cannot see what a settings
+  file gave a connector before that file was changed, until its bot restarts. If the key is in use in such a place, replace it
+  there before you delete it.
+
+With `--json`, both have `keep_the_old_one`: the reasons to keep the old key, an empty list when it was not found, or null
+when no other key was there. `not_looked_in` names what could not be looked in. `remove` also has `level`, `bot`, `file` and
+`removed` in `data`, and in `instead[]` for each `bot` the `level` it gets a value from (null when that cannot be told), whether
+that is `set` (null when it cannot be told, with the `problem`), and the key it has `in_its_place`. No field has any part of a
+value.
 
 `connector keys list` reads only: it asks no provider and changes nothing. It has one block per key and place, by name.
 Two bots for which it differs have a block each. It says:

@@ -184,7 +184,9 @@ def register_orientation_subparsers(sub, *, list_only=None):
             inbox.add_argument("--cursor", metavar="TOKEN", help="Continue the same viewer's work/report pages")
             inbox.set_defaults(func=_inbox_dispatch, public_command="fleet.inbox")
         if domain == "project":
-            from ._project_parsers import register_project_merge
+            from ._project_parsers import register_project_exchange, register_project_look, register_project_merge
+            register_project_exchange(children)
+            register_project_look(children)
             register_project_merge(children)
         if domain in ("bot", "fleet"):
             usage = children.add_parser("usage", help="Read bounded Claude transcript token counts")

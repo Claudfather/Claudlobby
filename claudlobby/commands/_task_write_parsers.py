@@ -20,6 +20,7 @@ _PROGRESS_HELP = ("Record that you are working on the assignment, with what is d
 
 def _dispatch(args):
     module = (".task_permissions" if args.public_command.startswith("task.permission.") else
+              ".task_questions" if args.public_command.startswith("task.question.") else
               ".assignment_delivery" if args.public_command == "assignment.deliver" else
               ".task_recheck" if args.public_command == "task.recheck" else ".task_write")
     return execute(args.public_command,
@@ -65,8 +66,28 @@ def _register_permissions(task_children):
         child.set_defaults(func=_dispatch, public_command="task.permission." + verb)
 
 
+def _register_questions(task_children):
+    parser = task_children.add_parser("question", help="Read, answer or take back a question a bot asked a person")
+    children = parser.add_subparsers(dest="question_action", required=True)
+    for verb, help in (("show", "Show a question, and its answer if it has one"),
+                       ("answer", "Answer it, as a person at this computer; the bot that asked is told"),
+                       ("withdraw", "Take it back: for the bot that asked, or its team's lead")):
+        child = children.add_parser(verb, help=help)
+        child.add_argument("--json", action="store_true", help="One schema-1 result object")
+        child.add_argument("question_id", metavar="QUESTION_ID", help="The event ID of the question, from fleet inbox")
+        if verb != "show":
+            child.add_argument("--request-id", required=True, metavar="UUID",
+                               help="Caller-retained canonical UUID for this operation")
+        if verb == "answer":
+            words = child.add_mutually_exclusive_group(required=True)
+            words.add_argument("--text", metavar="TEXT", help="The answer, up to 4,000 bytes")
+            words.add_argument("--file", metavar="FILE", help="Read the answer from a UTF-8 file")
+        child.set_defaults(func=_dispatch, public_command="task.question." + verb)
+
+
 def register_task_write_subparsers(task_children, assignment_children):
     _register_permissions(task_children)
+    _register_questions(task_children)
     admitting = _route(task_children, "admit", "task.admit", "Admit unassigned fleet work")
     admitting.add_argument("--title", required=True, metavar="TEXT")
     admitting.add_argument("--body-file", metavar="FILE")

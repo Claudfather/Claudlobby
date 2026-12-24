@@ -16,7 +16,9 @@ import signal
 import stat
 import subprocess
 import sys
+import time
 import types
+from contextlib import suppress
 from pathlib import Path
 
 import pytest
@@ -277,6 +279,16 @@ def test_a_new_key_never_follows_a_line_that_is_not_finished(tmp_path, content, 
     _is_refused(env, lambda **only: set_key(env, "KEY", NEW, **only), row, f"is not finished: it has {left}", "or delete the line")
     remove_key(env, "KEY")  # nothing to add, so nothing to refuse
     assert env.read_text() == content
+
+
+@pytest.mark.parametrize("many", [" ", "#", "${#", "?", " ?", "'", '"', "\\", "a"])
+def test_a_long_line_for_the_key_is_read_without_a_wait(tmp_path, many):
+    """Whether it can go or is refused."""
+    env = _env(tmp_path, f"KEY={many * (100_000 // len(many))}x y\n")
+    began = time.monotonic()
+    with suppress(CommandFailure):
+        remove_key(env, "KEY")
+    assert time.monotonic() - began < 20
 
 
 @pytest.mark.parametrize("line", [SAVED.decode(), ""], ids=["set", "removed"])
@@ -986,6 +998,8 @@ def test_only_these_functions_write_a_env_file():
         "connector_changes.py:begin_set",              # connector keys set: could the file take the key, unasked
         "connector_changes.py:test",                   # could it take this value; neither of these two writes
         "connector_changes.py:save",                   # the save itself, on the owner's yes
+        "key_removal.py:begin_remove",                 # connector keys remove: could its lines be taken out, unasked
+        "key_removal.py:remove",                       # the removal itself, on the owner's yes
     }
     assert private == {
         "dotenv.py:edit", "dotenv.py:set_key_file",

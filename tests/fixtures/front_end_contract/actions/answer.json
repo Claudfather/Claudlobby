@@ -1,0 +1,931 @@
+{
+  "door": "POST /api/owner/connected/actions/context, send, receipt",
+  "about": "A person's answer to a bot's question. It is recorded once and goes to the bot that asked, by itself. It approves nothing: a merge or a deploy still needs its own approval.",
+  "command_line": "`claudlobby task question answer`; `claudlobby task question show` for the receipt.",
+  "guesses": {
+    "answer.notified": "True when the bot's terminal took the message. It does not say that the bot has read it or acted on it.",
+    "answer.waits_for": "Read from the bot's terminal at the moment of asking, so it can change before the next look."
+  },
+  "cases": {
+    "not-allowed": {
+      "about": "Messages are allowed and answers are not: a connection from before answers existed. Only the computer's terminal can allow it.",
+      "world": "question_answers",
+      "request": {
+        "post": "/api/owner/connected/actions/context",
+        "body": {
+          "room": "web-app",
+          "kind": "answer"
+        }
+      },
+      "status": 403,
+      "answer": {
+        "state": "denied",
+        "code": "answers_not_allowed"
+      }
+    },
+    "may-answer": {
+      "about": "Who is answering, and the longest answer in bytes. `prepare` does not exist for an answer.",
+      "world": "question_answers",
+      "request": {
+        "post": "/api/owner/connected/actions/context",
+        "body": {
+          "room": "web-app",
+          "kind": "answer"
+        }
+      },
+      "status": 200,
+      "answer": {
+        "version": 1,
+        "room": "web-app",
+        "scope": {
+          "workspace": "0000000000000000000000000000000000000000000000000000000000000001",
+          "host": "host_00000000000000000000000000000001",
+          "fleet": "web-app",
+          "viewer": "0000000000000000000000000000000000000000000000000000000000000002"
+        },
+        "simulation": false,
+        "actions": [
+          "answer"
+        ],
+        "viewer_actor_uid": "actor_00000000000000000000000000000002",
+        "viewer_alias": "human:paired-owner",
+        "max_bytes": 4000
+      }
+    },
+    "answered": {
+      "about": "Recorded, and the bot has it.",
+      "world": "question_answers",
+      "request": {
+        "post": "/api/owner/connected/actions/send",
+        "body": {
+          "request_id": "00000000-0000-4000-8000-000000000001",
+          "kind": "answer",
+          "scope": {
+            "workspace": "0000000000000000000000000000000000000000000000000000000000000001",
+            "host": "host_00000000000000000000000000000001",
+            "fleet": "web-app",
+            "viewer": "0000000000000000000000000000000000000000000000000000000000000002"
+          },
+          "submitted_at": "2027-01-15T08:01:00+00:00",
+          "target": {
+            "recipient": "actor_00000000000000000000000000000003",
+            "task_id": "wi_00000000000000000000000000000004",
+            "question_id": "ev_00000000000000000000000000000005"
+          },
+          "body": "Yes, until noon."
+        }
+      },
+      "status": 200,
+      "answer": {
+        "version": 1,
+        "request_id": "00000000-0000-4000-8000-000000000001",
+        "submitted_at": "2027-01-15T08:01:00+00:00",
+        "kind": "answer",
+        "scope": {
+          "workspace": "0000000000000000000000000000000000000000000000000000000000000001",
+          "host": "host_00000000000000000000000000000001",
+          "fleet": "web-app",
+          "viewer": "0000000000000000000000000000000000000000000000000000000000000002"
+        },
+        "target": {
+          "recipient": "actor_00000000000000000000000000000003",
+          "task_id": "wi_00000000000000000000000000000004",
+          "question_id": "ev_00000000000000000000000000000005"
+        },
+        "status": "answered",
+        "bot": "lead",
+        "notified": true,
+        "waits_for": null,
+        "later": false
+      }
+    },
+    "answered-receipt": {
+      "about": "Asked again later: the same answer, with how it stands now.",
+      "world": "question_answers",
+      "request": {
+        "post": "/api/owner/connected/actions/receipt",
+        "body": {
+          "request_id": "00000000-0000-4000-8000-000000000001",
+          "kind": "answer",
+          "scope": {
+            "workspace": "0000000000000000000000000000000000000000000000000000000000000001",
+            "host": "host_00000000000000000000000000000001",
+            "fleet": "web-app",
+            "viewer": "0000000000000000000000000000000000000000000000000000000000000002"
+          },
+          "submitted_at": "2027-01-15T08:01:00+00:00",
+          "target": {
+            "recipient": "actor_00000000000000000000000000000003",
+            "task_id": "wi_00000000000000000000000000000004",
+            "question_id": "ev_00000000000000000000000000000005"
+          }
+        }
+      },
+      "status": 200,
+      "answer": {
+        "version": 1,
+        "request_id": "00000000-0000-4000-8000-000000000001",
+        "submitted_at": "2027-01-15T08:01:00+00:00",
+        "kind": "answer",
+        "scope": {
+          "workspace": "0000000000000000000000000000000000000000000000000000000000000001",
+          "host": "host_00000000000000000000000000000001",
+          "fleet": "web-app",
+          "viewer": "0000000000000000000000000000000000000000000000000000000000000002"
+        },
+        "target": {
+          "recipient": "actor_00000000000000000000000000000003",
+          "task_id": "wi_00000000000000000000000000000004",
+          "question_id": "ev_00000000000000000000000000000005"
+        },
+        "status": "answered",
+        "bot": "lead",
+        "notified": true,
+        "waits_for": null,
+        "later": false
+      }
+    },
+    "pressed-again": {
+      "about": "The same press sent twice gives the first result. The bot is not told twice.",
+      "world": "question_answers",
+      "request": {
+        "post": "/api/owner/connected/actions/send",
+        "body": {
+          "request_id": "00000000-0000-4000-8000-000000000001",
+          "kind": "answer",
+          "scope": {
+            "workspace": "0000000000000000000000000000000000000000000000000000000000000001",
+            "host": "host_00000000000000000000000000000001",
+            "fleet": "web-app",
+            "viewer": "0000000000000000000000000000000000000000000000000000000000000002"
+          },
+          "submitted_at": "2027-01-15T08:01:00+00:00",
+          "target": {
+            "recipient": "actor_00000000000000000000000000000003",
+            "task_id": "wi_00000000000000000000000000000004",
+            "question_id": "ev_00000000000000000000000000000005"
+          },
+          "body": "Yes, until noon."
+        }
+      },
+      "status": 200,
+      "answer": {
+        "version": 1,
+        "request_id": "00000000-0000-4000-8000-000000000001",
+        "submitted_at": "2027-01-15T08:01:00+00:00",
+        "kind": "answer",
+        "scope": {
+          "workspace": "0000000000000000000000000000000000000000000000000000000000000001",
+          "host": "host_00000000000000000000000000000001",
+          "fleet": "web-app",
+          "viewer": "0000000000000000000000000000000000000000000000000000000000000002"
+        },
+        "target": {
+          "recipient": "actor_00000000000000000000000000000003",
+          "task_id": "wi_00000000000000000000000000000004",
+          "question_id": "ev_00000000000000000000000000000005"
+        },
+        "status": "answered",
+        "bot": "lead",
+        "notified": true,
+        "waits_for": null,
+        "later": false
+      }
+    },
+    "the-same-press-with-other-words": {
+      "about": "One `request_id` belongs to one answer. Nothing changed: the first words stay.",
+      "world": "question_answers",
+      "request": {
+        "post": "/api/owner/connected/actions/send",
+        "body": {
+          "request_id": "00000000-0000-4000-8000-000000000001",
+          "kind": "answer",
+          "scope": {
+            "workspace": "0000000000000000000000000000000000000000000000000000000000000001",
+            "host": "host_00000000000000000000000000000001",
+            "fleet": "web-app",
+            "viewer": "0000000000000000000000000000000000000000000000000000000000000002"
+          },
+          "submitted_at": "2027-01-15T08:01:00+00:00",
+          "target": {
+            "recipient": "actor_00000000000000000000000000000003",
+            "task_id": "wi_00000000000000000000000000000004",
+            "question_id": "ev_00000000000000000000000000000005"
+          },
+          "body": "No."
+        }
+      },
+      "status": 200,
+      "answer": {
+        "version": 1,
+        "request_id": "00000000-0000-4000-8000-000000000001",
+        "submitted_at": "2027-01-15T08:01:00+00:00",
+        "kind": "answer",
+        "scope": {
+          "workspace": "0000000000000000000000000000000000000000000000000000000000000001",
+          "host": "host_00000000000000000000000000000001",
+          "fleet": "web-app",
+          "viewer": "0000000000000000000000000000000000000000000000000000000000000002"
+        },
+        "target": {
+          "recipient": "actor_00000000000000000000000000000003",
+          "task_id": "wi_00000000000000000000000000000004",
+          "question_id": "ev_00000000000000000000000000000005"
+        },
+        "status": "unknown"
+      }
+    },
+    "already-answered": {
+      "about": "A new press on a question somebody has answered. The first answer stays, and comes along to be shown.",
+      "world": "question_answers",
+      "request": {
+        "post": "/api/owner/connected/actions/send",
+        "body": {
+          "request_id": "00000000-0000-4000-8000-000000000002",
+          "kind": "answer",
+          "scope": {
+            "workspace": "0000000000000000000000000000000000000000000000000000000000000001",
+            "host": "host_00000000000000000000000000000001",
+            "fleet": "web-app",
+            "viewer": "0000000000000000000000000000000000000000000000000000000000000002"
+          },
+          "submitted_at": "2027-01-15T08:01:00+00:00",
+          "target": {
+            "recipient": "actor_00000000000000000000000000000003",
+            "task_id": "wi_00000000000000000000000000000004",
+            "question_id": "ev_00000000000000000000000000000005"
+          },
+          "body": "No."
+        }
+      },
+      "status": 200,
+      "answer": {
+        "version": 1,
+        "request_id": "00000000-0000-4000-8000-000000000002",
+        "submitted_at": "2027-01-15T08:01:00+00:00",
+        "kind": "answer",
+        "scope": {
+          "workspace": "0000000000000000000000000000000000000000000000000000000000000001",
+          "host": "host_00000000000000000000000000000001",
+          "fleet": "web-app",
+          "viewer": "0000000000000000000000000000000000000000000000000000000000000002"
+        },
+        "target": {
+          "recipient": "actor_00000000000000000000000000000003",
+          "task_id": "wi_00000000000000000000000000000004",
+          "question_id": "ev_00000000000000000000000000000005"
+        },
+        "status": "already_answered",
+        "answer": {
+          "text": "Yes, until noon.",
+          "withheld": false,
+          "by": "human:paired-owner",
+          "at": "2027-01-15T08:01:00.123456+00:00",
+          "via": "website"
+        }
+      }
+    },
+    "too-long": {
+      "about": "Past `max_bytes`. Nothing was recorded, and nothing is ever cut.",
+      "world": "question_answers",
+      "request": {
+        "post": "/api/owner/connected/actions/send",
+        "body": {
+          "request_id": "00000000-0000-4000-8000-000000000003",
+          "kind": "answer",
+          "scope": {
+            "workspace": "0000000000000000000000000000000000000000000000000000000000000001",
+            "host": "host_00000000000000000000000000000001",
+            "fleet": "web-app",
+            "viewer": "0000000000000000000000000000000000000000000000000000000000000002"
+          },
+          "submitted_at": "2027-01-15T08:02:00+00:00",
+          "target": {
+            "recipient": "actor_00000000000000000000000000000003",
+            "task_id": "wi_00000000000000000000000000000006",
+            "question_id": "ev_00000000000000000000000000000007"
+          },
+          "body": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      },
+      "status": 403,
+      "answer": {
+        "state": "denied",
+        "effect": "not_started",
+        "code": "answer_too_long"
+      }
+    },
+    "busy": {
+      "about": "Something else was changing the task just then. Nothing was recorded: send the same press again.",
+      "world": "question_answers",
+      "request": {
+        "post": "/api/owner/connected/actions/send",
+        "body": {
+          "request_id": "00000000-0000-4000-8000-000000000003",
+          "kind": "answer",
+          "scope": {
+            "workspace": "0000000000000000000000000000000000000000000000000000000000000001",
+            "host": "host_00000000000000000000000000000001",
+            "fleet": "web-app",
+            "viewer": "0000000000000000000000000000000000000000000000000000000000000002"
+          },
+          "submitted_at": "2027-01-15T08:02:00+00:00",
+          "target": {
+            "recipient": "actor_00000000000000000000000000000003",
+            "task_id": "wi_00000000000000000000000000000006",
+            "question_id": "ev_00000000000000000000000000000007"
+          },
+          "body": "Yes, until noon."
+        }
+      },
+      "status": 200,
+      "answer": {
+        "version": 1,
+        "request_id": "00000000-0000-4000-8000-000000000003",
+        "submitted_at": "2027-01-15T08:02:00+00:00",
+        "kind": "answer",
+        "scope": {
+          "workspace": "0000000000000000000000000000000000000000000000000000000000000001",
+          "host": "host_00000000000000000000000000000001",
+          "fleet": "web-app",
+          "viewer": "0000000000000000000000000000000000000000000000000000000000000002"
+        },
+        "target": {
+          "recipient": "actor_00000000000000000000000000000003",
+          "task_id": "wi_00000000000000000000000000000006",
+          "question_id": "ev_00000000000000000000000000000007"
+        },
+        "status": "busy"
+      }
+    },
+    "unknown": {
+      "about": "The computer lost its way while recording. Send the same press again: that is safe here, unlike for a message.",
+      "world": "question_answers",
+      "request": {
+        "post": "/api/owner/connected/actions/send",
+        "body": {
+          "request_id": "00000000-0000-4000-8000-000000000003",
+          "kind": "answer",
+          "scope": {
+            "workspace": "0000000000000000000000000000000000000000000000000000000000000001",
+            "host": "host_00000000000000000000000000000001",
+            "fleet": "web-app",
+            "viewer": "0000000000000000000000000000000000000000000000000000000000000002"
+          },
+          "submitted_at": "2027-01-15T08:02:00+00:00",
+          "target": {
+            "recipient": "actor_00000000000000000000000000000003",
+            "task_id": "wi_00000000000000000000000000000006",
+            "question_id": "ev_00000000000000000000000000000007"
+          },
+          "body": "Yes, until noon."
+        }
+      },
+      "status": 200,
+      "answer": {
+        "version": 1,
+        "request_id": "00000000-0000-4000-8000-000000000003",
+        "submitted_at": "2027-01-15T08:02:00+00:00",
+        "kind": "answer",
+        "scope": {
+          "workspace": "0000000000000000000000000000000000000000000000000000000000000001",
+          "host": "host_00000000000000000000000000000001",
+          "fleet": "web-app",
+          "viewer": "0000000000000000000000000000000000000000000000000000000000000002"
+        },
+        "target": {
+          "recipient": "actor_00000000000000000000000000000003",
+          "task_id": "wi_00000000000000000000000000000006",
+          "question_id": "ev_00000000000000000000000000000007"
+        },
+        "status": "unknown"
+      }
+    },
+    "not-proven": {
+      "about": "Nothing proves which bot asked, so an answer has nobody to go to. Offer a message to the team instead.",
+      "world": "question_answers",
+      "request": {
+        "post": "/api/owner/connected/actions/send",
+        "body": {
+          "request_id": "00000000-0000-4000-8000-000000000003",
+          "kind": "answer",
+          "scope": {
+            "workspace": "0000000000000000000000000000000000000000000000000000000000000001",
+            "host": "host_00000000000000000000000000000001",
+            "fleet": "web-app",
+            "viewer": "0000000000000000000000000000000000000000000000000000000000000002"
+          },
+          "submitted_at": "2027-01-15T08:02:00+00:00",
+          "target": {
+            "recipient": "actor_00000000000000000000000000000003",
+            "task_id": "wi_00000000000000000000000000000006",
+            "question_id": "ev_00000000000000000000000000000007"
+          },
+          "body": "Yes, until noon."
+        }
+      },
+      "status": 200,
+      "answer": {
+        "version": 1,
+        "request_id": "00000000-0000-4000-8000-000000000003",
+        "submitted_at": "2027-01-15T08:02:00+00:00",
+        "kind": "answer",
+        "scope": {
+          "workspace": "0000000000000000000000000000000000000000000000000000000000000001",
+          "host": "host_00000000000000000000000000000001",
+          "fleet": "web-app",
+          "viewer": "0000000000000000000000000000000000000000000000000000000000000002"
+        },
+        "target": {
+          "recipient": "actor_00000000000000000000000000000003",
+          "task_id": "wi_00000000000000000000000000000006",
+          "question_id": "ev_00000000000000000000000000000007"
+        },
+        "status": "not_proven"
+      }
+    },
+    "taken-back": {
+      "about": "The bot took its question back while the person was writing.",
+      "world": "question_answers",
+      "request": {
+        "post": "/api/owner/connected/actions/send",
+        "body": {
+          "request_id": "00000000-0000-4000-8000-000000000003",
+          "kind": "answer",
+          "scope": {
+            "workspace": "0000000000000000000000000000000000000000000000000000000000000001",
+            "host": "host_00000000000000000000000000000001",
+            "fleet": "web-app",
+            "viewer": "0000000000000000000000000000000000000000000000000000000000000002"
+          },
+          "submitted_at": "2027-01-15T08:02:00+00:00",
+          "target": {
+            "recipient": "actor_00000000000000000000000000000003",
+            "task_id": "wi_00000000000000000000000000000006",
+            "question_id": "ev_00000000000000000000000000000007"
+          },
+          "body": "Yes, until noon."
+        }
+      },
+      "status": 200,
+      "answer": {
+        "version": 1,
+        "request_id": "00000000-0000-4000-8000-000000000003",
+        "submitted_at": "2027-01-15T08:02:00+00:00",
+        "kind": "answer",
+        "scope": {
+          "workspace": "0000000000000000000000000000000000000000000000000000000000000001",
+          "host": "host_00000000000000000000000000000001",
+          "fleet": "web-app",
+          "viewer": "0000000000000000000000000000000000000000000000000000000000000002"
+        },
+        "target": {
+          "recipient": "actor_00000000000000000000000000000003",
+          "task_id": "wi_00000000000000000000000000000006",
+          "question_id": "ev_00000000000000000000000000000007"
+        },
+        "status": "closed",
+        "why": "withdrawn"
+      }
+    },
+    "no-such-question": {
+      "about": "No such question in this team. Another team's question gets the same word.",
+      "world": "question_answers",
+      "request": {
+        "post": "/api/owner/connected/actions/send",
+        "body": {
+          "request_id": "00000000-0000-4000-8000-000000000003",
+          "kind": "answer",
+          "scope": {
+            "workspace": "0000000000000000000000000000000000000000000000000000000000000001",
+            "host": "host_00000000000000000000000000000001",
+            "fleet": "web-app",
+            "viewer": "0000000000000000000000000000000000000000000000000000000000000002"
+          },
+          "submitted_at": "2027-01-15T08:02:00+00:00",
+          "target": {
+            "recipient": "actor_00000000000000000000000000000003",
+            "task_id": "wi_00000000000000000000000000000006",
+            "question_id": "ev_ffffffffffffffffffffffffffffffff"
+          },
+          "body": "Yes, until noon."
+        }
+      },
+      "status": 200,
+      "answer": {
+        "version": 1,
+        "request_id": "00000000-0000-4000-8000-000000000003",
+        "submitted_at": "2027-01-15T08:02:00+00:00",
+        "kind": "answer",
+        "scope": {
+          "workspace": "0000000000000000000000000000000000000000000000000000000000000001",
+          "host": "host_00000000000000000000000000000001",
+          "fleet": "web-app",
+          "viewer": "0000000000000000000000000000000000000000000000000000000000000002"
+        },
+        "target": {
+          "recipient": "actor_00000000000000000000000000000003",
+          "task_id": "wi_00000000000000000000000000000006",
+          "question_id": "ev_ffffffffffffffffffffffffffffffff"
+        },
+        "status": "not_found"
+      }
+    },
+    "saved-and-the-bot-is-stopped": {
+      "about": "Recorded. The bot is not running, and gets the answer by itself once it is.",
+      "world": "question_answers",
+      "request": {
+        "post": "/api/owner/connected/actions/send",
+        "body": {
+          "request_id": "00000000-0000-4000-8000-000000000004",
+          "kind": "answer",
+          "scope": {
+            "workspace": "0000000000000000000000000000000000000000000000000000000000000001",
+            "host": "host_00000000000000000000000000000001",
+            "fleet": "web-app",
+            "viewer": "0000000000000000000000000000000000000000000000000000000000000002"
+          },
+          "submitted_at": "2027-01-15T08:03:00+00:00",
+          "target": {
+            "recipient": "actor_00000000000000000000000000000003",
+            "task_id": "wi_00000000000000000000000000000008",
+            "question_id": "ev_00000000000000000000000000000009"
+          },
+          "body": "Yes, until noon."
+        }
+      },
+      "status": 200,
+      "answer": {
+        "version": 1,
+        "request_id": "00000000-0000-4000-8000-000000000004",
+        "submitted_at": "2027-01-15T08:03:00+00:00",
+        "kind": "answer",
+        "scope": {
+          "workspace": "0000000000000000000000000000000000000000000000000000000000000001",
+          "host": "host_00000000000000000000000000000001",
+          "fleet": "web-app",
+          "viewer": "0000000000000000000000000000000000000000000000000000000000000002"
+        },
+        "target": {
+          "recipient": "actor_00000000000000000000000000000003",
+          "task_id": "wi_00000000000000000000000000000008",
+          "question_id": "ev_00000000000000000000000000000009"
+        },
+        "status": "answered",
+        "bot": "lead",
+        "notified": false,
+        "waits_for": "bot",
+        "later": true
+      }
+    },
+    "saved-and-the-bot-shows-a-menu": {
+      "about": "The receipt of the same answer a little later: the bot runs now, with a menu on its screen.",
+      "world": "question_answers",
+      "request": {
+        "post": "/api/owner/connected/actions/receipt",
+        "body": {
+          "request_id": "00000000-0000-4000-8000-000000000004",
+          "kind": "answer",
+          "scope": {
+            "workspace": "0000000000000000000000000000000000000000000000000000000000000001",
+            "host": "host_00000000000000000000000000000001",
+            "fleet": "web-app",
+            "viewer": "0000000000000000000000000000000000000000000000000000000000000002"
+          },
+          "submitted_at": "2027-01-15T08:03:00+00:00",
+          "target": {
+            "recipient": "actor_00000000000000000000000000000003",
+            "task_id": "wi_00000000000000000000000000000008",
+            "question_id": "ev_00000000000000000000000000000009"
+          }
+        }
+      },
+      "status": 200,
+      "answer": {
+        "version": 1,
+        "request_id": "00000000-0000-4000-8000-000000000004",
+        "submitted_at": "2027-01-15T08:03:00+00:00",
+        "kind": "answer",
+        "scope": {
+          "workspace": "0000000000000000000000000000000000000000000000000000000000000001",
+          "host": "host_00000000000000000000000000000001",
+          "fleet": "web-app",
+          "viewer": "0000000000000000000000000000000000000000000000000000000000000002"
+        },
+        "target": {
+          "recipient": "actor_00000000000000000000000000000003",
+          "task_id": "wi_00000000000000000000000000000008",
+          "question_id": "ev_00000000000000000000000000000009"
+        },
+        "status": "answered",
+        "bot": "lead",
+        "notified": false,
+        "waits_for": "menu",
+        "later": true
+      }
+    },
+    "no-longer-allowed": {
+      "about": "The permission was taken back at the computer. This press recorded nothing.",
+      "world": "question_answers",
+      "request": {
+        "post": "/api/owner/connected/actions/send",
+        "body": {
+          "request_id": "00000000-0000-4000-8000-000000000004",
+          "kind": "answer",
+          "scope": {
+            "workspace": "0000000000000000000000000000000000000000000000000000000000000001",
+            "host": "host_00000000000000000000000000000001",
+            "fleet": "web-app",
+            "viewer": "0000000000000000000000000000000000000000000000000000000000000002"
+          },
+          "submitted_at": "2027-01-15T08:03:00+00:00",
+          "target": {
+            "recipient": "actor_00000000000000000000000000000003",
+            "task_id": "wi_00000000000000000000000000000008",
+            "question_id": "ev_00000000000000000000000000000009"
+          },
+          "body": "Yes, until noon."
+        }
+      },
+      "status": 403,
+      "answer": {
+        "state": "denied",
+        "effect": "not_started",
+        "code": "answers_not_allowed"
+      }
+    },
+    "saved-and-the-permission-was-removed": {
+      "about": "The answer from before stays on record. It is not sent any more, because the permission it was given under is gone; a new permission does not bring it back.",
+      "world": "question_answers",
+      "request": {
+        "post": "/api/owner/connected/actions/receipt",
+        "body": {
+          "request_id": "00000000-0000-4000-8000-000000000004",
+          "kind": "answer",
+          "scope": {
+            "workspace": "0000000000000000000000000000000000000000000000000000000000000001",
+            "host": "host_00000000000000000000000000000001",
+            "fleet": "web-app",
+            "viewer": "0000000000000000000000000000000000000000000000000000000000000003"
+          },
+          "submitted_at": "2027-01-15T08:03:00+00:00",
+          "target": {
+            "recipient": "actor_00000000000000000000000000000003",
+            "task_id": "wi_00000000000000000000000000000008",
+            "question_id": "ev_00000000000000000000000000000009"
+          }
+        }
+      },
+      "status": 200,
+      "answer": {
+        "version": 1,
+        "request_id": "00000000-0000-4000-8000-000000000004",
+        "submitted_at": "2027-01-15T08:03:00+00:00",
+        "kind": "answer",
+        "scope": {
+          "workspace": "0000000000000000000000000000000000000000000000000000000000000001",
+          "host": "host_00000000000000000000000000000001",
+          "fleet": "web-app",
+          "viewer": "0000000000000000000000000000000000000000000000000000000000000003"
+        },
+        "target": {
+          "recipient": "actor_00000000000000000000000000000003",
+          "task_id": "wi_00000000000000000000000000000008",
+          "question_id": "ev_00000000000000000000000000000009"
+        },
+        "status": "answered",
+        "bot": "lead",
+        "notified": "access_removed",
+        "waits_for": null,
+        "later": false
+      }
+    },
+    "start-the-team-first": {
+      "about": "The team keeps no words and its bot is not running, so the answer could not be kept for later. Nothing was recorded.",
+      "world": "question_answers",
+      "request": {
+        "post": "/api/owner/connected/actions/send",
+        "body": {
+          "request_id": "00000000-0000-4000-8000-000000000005",
+          "kind": "answer",
+          "scope": {
+            "workspace": "0000000000000000000000000000000000000000000000000000000000000001",
+            "host": "host_00000000000000000000000000000001",
+            "fleet": "web-app",
+            "viewer": "0000000000000000000000000000000000000000000000000000000000000003"
+          },
+          "submitted_at": "2027-01-15T08:06:00+00:00",
+          "target": {
+            "recipient": "actor_00000000000000000000000000000003",
+            "task_id": "wi_00000000000000000000000000000010",
+            "question_id": "ev_00000000000000000000000000000011"
+          },
+          "body": "Yes, until noon."
+        }
+      },
+      "status": 200,
+      "answer": {
+        "version": 1,
+        "kind": "answer",
+        "submitted_at": "2027-01-15T08:06:00+00:00",
+        "target": {
+          "recipient": "actor_00000000000000000000000000000003",
+          "task_id": "wi_00000000000000000000000000000010",
+          "question_id": "ev_00000000000000000000000000000011"
+        },
+        "scope": {
+          "workspace": "0000000000000000000000000000000000000000000000000000000000000001",
+          "host": "host_00000000000000000000000000000001",
+          "fleet": "web-app",
+          "viewer": "0000000000000000000000000000000000000000000000000000000000000003"
+        },
+        "request_id": "00000000-0000-4000-8000-000000000005",
+        "status": "start_team_first"
+      }
+    },
+    "an-update-holds-it": {
+      "about": "An update is restarting the bot, which gets the answer afterwards.",
+      "world": "question_answers",
+      "request": {
+        "post": "/api/owner/connected/actions/receipt",
+        "body": {
+          "request_id": "00000000-0000-4000-8000-000000000001",
+          "kind": "answer",
+          "scope": {
+            "workspace": "0000000000000000000000000000000000000000000000000000000000000001",
+            "host": "host_00000000000000000000000000000001",
+            "fleet": "web-app",
+            "viewer": "0000000000000000000000000000000000000000000000000000000000000002"
+          },
+          "submitted_at": "2027-01-15T08:01:00+00:00",
+          "target": {
+            "recipient": "actor_00000000000000000000000000000003",
+            "task_id": "wi_00000000000000000000000000000004",
+            "question_id": "ev_00000000000000000000000000000005"
+          }
+        }
+      },
+      "status": 200,
+      "answer": {
+        "version": 1,
+        "kind": "answer",
+        "submitted_at": "2027-01-15T08:01:00+00:00",
+        "target": {
+          "recipient": "actor_00000000000000000000000000000003",
+          "task_id": "wi_00000000000000000000000000000004",
+          "question_id": "ev_00000000000000000000000000000005"
+        },
+        "scope": {
+          "workspace": "0000000000000000000000000000000000000000000000000000000000000001",
+          "host": "host_00000000000000000000000000000001",
+          "fleet": "web-app",
+          "viewer": "0000000000000000000000000000000000000000000000000000000000000002"
+        },
+        "request_id": "00000000-0000-4000-8000-000000000001",
+        "status": "answered",
+        "bot": "lead",
+        "notified": "held",
+        "waits_for": null,
+        "later": true
+      }
+    },
+    "nobody-can-say-whether-it-arrived": {
+      "about": "Sent, and no proof came back. It may have arrived; the bot is never sent it twice.",
+      "world": "question_answers",
+      "request": {
+        "post": "/api/owner/connected/actions/receipt",
+        "body": {
+          "request_id": "00000000-0000-4000-8000-000000000001",
+          "kind": "answer",
+          "scope": {
+            "workspace": "0000000000000000000000000000000000000000000000000000000000000001",
+            "host": "host_00000000000000000000000000000001",
+            "fleet": "web-app",
+            "viewer": "0000000000000000000000000000000000000000000000000000000000000002"
+          },
+          "submitted_at": "2027-01-15T08:01:00+00:00",
+          "target": {
+            "recipient": "actor_00000000000000000000000000000003",
+            "task_id": "wi_00000000000000000000000000000004",
+            "question_id": "ev_00000000000000000000000000000005"
+          }
+        }
+      },
+      "status": 200,
+      "answer": {
+        "version": 1,
+        "kind": "answer",
+        "submitted_at": "2027-01-15T08:01:00+00:00",
+        "target": {
+          "recipient": "actor_00000000000000000000000000000003",
+          "task_id": "wi_00000000000000000000000000000004",
+          "question_id": "ev_00000000000000000000000000000005"
+        },
+        "scope": {
+          "workspace": "0000000000000000000000000000000000000000000000000000000000000001",
+          "host": "host_00000000000000000000000000000001",
+          "fleet": "web-app",
+          "viewer": "0000000000000000000000000000000000000000000000000000000000000002"
+        },
+        "request_id": "00000000-0000-4000-8000-000000000001",
+        "status": "answered",
+        "bot": "lead",
+        "notified": "unknown",
+        "waits_for": null,
+        "later": false
+      }
+    },
+    "the-task-ended-first": {
+      "about": "Recorded, and the task ended before the bot got it. It is not sent any more.",
+      "world": "question_answers",
+      "request": {
+        "post": "/api/owner/connected/actions/receipt",
+        "body": {
+          "request_id": "00000000-0000-4000-8000-000000000006",
+          "kind": "answer",
+          "scope": {
+            "workspace": "0000000000000000000000000000000000000000000000000000000000000001",
+            "host": "host_00000000000000000000000000000001",
+            "fleet": "web-app",
+            "viewer": "0000000000000000000000000000000000000000000000000000000000000002"
+          },
+          "submitted_at": "2027-01-15T08:04:00+00:00",
+          "target": {
+            "recipient": "actor_00000000000000000000000000000003",
+            "task_id": "wi_00000000000000000000000000000015",
+            "question_id": "ev_00000000000000000000000000000016"
+          }
+        }
+      },
+      "status": 200,
+      "answer": {
+        "version": 1,
+        "kind": "answer",
+        "submitted_at": "2027-01-15T08:04:00+00:00",
+        "target": {
+          "recipient": "actor_00000000000000000000000000000003",
+          "task_id": "wi_00000000000000000000000000000015",
+          "question_id": "ev_00000000000000000000000000000016"
+        },
+        "scope": {
+          "workspace": "0000000000000000000000000000000000000000000000000000000000000001",
+          "host": "host_00000000000000000000000000000001",
+          "fleet": "web-app",
+          "viewer": "0000000000000000000000000000000000000000000000000000000000000002"
+        },
+        "request_id": "00000000-0000-4000-8000-000000000006",
+        "status": "answered",
+        "bot": "lead",
+        "notified": "task_ended",
+        "waits_for": null,
+        "later": false
+      }
+    },
+    "it-can-not-be-sent-any-more": {
+      "about": "Recorded, and no later try can send it. Offer a message to the team instead.",
+      "world": "question_answers",
+      "request": {
+        "post": "/api/owner/connected/actions/receipt",
+        "body": {
+          "request_id": "00000000-0000-4000-8000-000000000007",
+          "kind": "answer",
+          "scope": {
+            "workspace": "0000000000000000000000000000000000000000000000000000000000000001",
+            "host": "host_00000000000000000000000000000001",
+            "fleet": "web-app",
+            "viewer": "0000000000000000000000000000000000000000000000000000000000000002"
+          },
+          "submitted_at": "2027-01-15T08:05:00+00:00",
+          "target": {
+            "recipient": "actor_00000000000000000000000000000003",
+            "task_id": "wi_00000000000000000000000000000017",
+            "question_id": "ev_00000000000000000000000000000018"
+          }
+        }
+      },
+      "status": 200,
+      "answer": {
+        "version": 1,
+        "kind": "answer",
+        "submitted_at": "2027-01-15T08:05:00+00:00",
+        "target": {
+          "recipient": "actor_00000000000000000000000000000003",
+          "task_id": "wi_00000000000000000000000000000017",
+          "question_id": "ev_00000000000000000000000000000018"
+        },
+        "scope": {
+          "workspace": "0000000000000000000000000000000000000000000000000000000000000001",
+          "host": "host_00000000000000000000000000000001",
+          "fleet": "web-app",
+          "viewer": "0000000000000000000000000000000000000000000000000000000000000002"
+        },
+        "request_id": "00000000-0000-4000-8000-000000000007",
+        "status": "answered",
+        "bot": "lead",
+        "notified": "cannot_send",
+        "waits_for": null,
+        "later": false
+      }
+    }
+  }
+}

@@ -22,6 +22,7 @@ import re
 import shutil
 import stat
 import subprocess
+import tempfile
 import time
 
 #: The home folder holding the shared repositories of new local projects.
@@ -84,17 +85,42 @@ class ProjectGitError(Exception):
         self.reason = reason
 
 
-def _run(git_dir: Path, *args: str, input: str | None = None,
-         identity: tuple[str, str] | None = None) -> subprocess.CompletedProcess:
-    # Only the repository's own configuration applies: no ambient repository
-    # variables, no global or system config (signing, hooks paths), no prompts.
+#: Our own git's settings, over the repository's. A push by a bot follows the repository's (``_GUARDS``).
+_SETTINGS = tuple(part for setting in (f"core.hooksPath={os.devnull}", f"core.attributesFile={os.devnull}",
+                                       "core.commitGraph=false", "log.showSignature=false")
+                  for part in ("-c", setting))
+
+
+def _env() -> dict:
+    """The environment of every git command here: no ambient repository variables, no global or system
+    configuration, no prompts, nothing fetched, and each commit as it is stored."""
     env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
-    env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_TERMINAL_PROMPT="0")
+    env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_ATTR_NOSYSTEM="1", GIT_TERMINAL_PROMPT="0",
+               GIT_NO_REPLACE_OBJECTS="1", GIT_GRAFT_FILE=os.devnull, GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="")
+    return env
+
+
+def _run(git_dir: Path, *args: str, input: str | None = None, identity: tuple[str, str] | None = None,
+         objects_of: Path | None = None) -> subprocess.CompletedProcess:
+    """Run git on *git_dir*, with the objects of the repository *objects_of* when it names one."""
+    env = _env()
     if identity is not None:
         env.update(GIT_AUTHOR_NAME=identity[0], GIT_AUTHOR_EMAIL=identity[1],
                    GIT_COMMITTER_NAME=identity[0], GIT_COMMITTER_EMAIL=identity[1])
+    if objects_of is not None:
+        # `shallow` says where a history that was cloned in part ends.
+        env.update(GIT_OBJECT_DIRECTORY=str(objects_of / "objects"), GIT_SHALLOW_FILE=str(objects_of / "shallow"))
+    if args[0] == "update-ref":
+        # Newer git also takes hooks from settings, each under a name of its own.
+        named = {key.rpartition(".")[0] for key in
+                 _run(git_dir, "config", "-z", "--name-only", "--get-regexp", r"^hook\.").stdout.split("\0") if key}
+        env["GIT_CONFIG_COUNT"] = str(len(named))
+        for number, hook in enumerate(sorted(named)):
+            env.update({f"GIT_CONFIG_KEY_{number}": f"{hook}.enabled", f"GIT_CONFIG_VALUE_{number}": "false"})
+    # `config` reads and writes what the repository itself says.
+    settings = () if args[0] == "config" else _SETTINGS
     try:
-        return subprocess.run(["git", f"--git-dir={git_dir}", *args], input=input, env=env,
+        return subprocess.run(["git", f"--git-dir={git_dir}", *settings, *args], input=input, env=env,
                               capture_output=True, text=True, timeout=_TIMEOUT.get())
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise ProjectGitError("unavailable", "git could not run on the shared repository") from exc
@@ -139,6 +165,34 @@ def create_local_project(path: Path, name: str) -> None:
     except BaseException:
         shutil.rmtree(path, ignore_errors=True)
         raise
+
+
+def adopt_copy(path: Path, commit: str, message: str) -> None:
+    """Make a bare repository that holds *commit* and no ref a shared one: guarded, with `main` at that commit."""
+    path.chmod(0o700)
+    _guard(path)
+    _git(path, "update-ref", "--create-reflog", "-m", message, _MAIN, commit, "", identity=_STARTER)
+
+
+def move_main(path: Path, before: str, after: str, message: str) -> None:
+    """Move `main` from *before* to *after*, or refuse when it isn't at *before* any more."""
+    if _run(path, "update-ref", "--create-reflog", "-m", message, _MAIN, after, before, identity=_STARTER).returncode:
+        raise ProjectGitError("main_moved", "the team's version changed meanwhile, so nothing was given; look again")
+
+
+def keep_branch(path: Path, branch: str, commit: str, message: str) -> str:
+    """Have a branch that holds *commit*, and answer its name: *branch*, or with a number when that one holds other work.
+    One that holds it already stays as it is: a bot may have worked on it since."""
+    number, name = 1, branch
+    # Asked without looking whether what it names is there: a branch that can't be read holds nothing of ours.
+    while (tip := _run(path, "rev-parse", "--verify", "--quiet", f"refs/heads/{name}")).returncode == 0:
+        if _run(path, "merge-base", "--is-ancestor", commit, tip.stdout.strip()).returncode == 0:
+            return name
+        number += 1
+        name = f"{branch}-{number}"
+    _git(path, "update-ref", "--create-reflog", "-m", message, f"refs/heads/{name}", commit, "",
+         identity=_STARTER)
+    return name
 
 
 def _guard(path: Path) -> None:
@@ -230,6 +284,20 @@ def recorded_update(git_dir: Path, message: str) -> tuple[str, str] | None:
     return None
 
 
+def _merge_tree(git_dir: Path, ours: str, theirs: str) -> subprocess.CompletedProcess:
+    """Merge two commits' files into a new tree in *git_dir*, by git's own rules: git runs in an empty
+    repository that shares the objects, and who may read them."""
+    shared = _run(git_dir, "config", "--get", "core.sharedRepository").stdout.strip() or "umask"
+    try:
+        with tempfile.TemporaryDirectory(prefix="claudlobby-merge-") as folder:
+            empty = Path(folder)
+            _git(empty, "init", "--bare", "--quiet", "--template=", f"--shared={shared}",
+                 f"--object-format={'sha1' if len(ours) == 40 else 'sha256'}")
+            return _run(empty, "merge-tree", "--write-tree", ours, theirs, objects_of=git_dir)
+    except OSError as exc:
+        raise ProjectGitError("unavailable", "git had no temporary folder to merge in") from exc
+
+
 def merge_into_main(git_dir: Path, commit: str, *, message: str, reflog: str,
                     identity: tuple[str, str]) -> tuple[str, str]:
     """Move `main` to include *commit*; return (before, after).
@@ -246,7 +314,7 @@ def merge_into_main(git_dir: Path, commit: str, *, message: str, reflog: str,
     if _is_ancestor(git_dir, before, commit):
         after = commit
     else:
-        merged = _run(git_dir, "merge-tree", "--write-tree", before, commit)
+        merged = _merge_tree(git_dir, before, commit)
         if merged.returncode == 1:
             raise ProjectGitError("merge_conflict", "the branch conflicts with main; merge main into the "
                                   "branch, review it again and ask again")
@@ -322,7 +390,7 @@ def copy_state(bot_dir: Path, project, *, changing: bool = False, deadline: floa
             return "unknown"
     try:
         result = subprocess.run(["git", "config", "--file", str(config), "--no-includes", "--get", "remote.origin.url"],
-                                env=_copy_env(), cwd="/", capture_output=True, text=True, timeout=limit)
+                                env=_env(), cwd="/", capture_output=True, text=True, timeout=limit)
     except (OSError, subprocess.TimeoutExpired):
         return "unknown"
     if result.returncode not in (0, 1):
@@ -401,12 +469,6 @@ def plain_origin_url(git: Path) -> str | None:
     return urls[0] if len(urls) == 1 else None
 
 
-def _copy_env() -> dict:
-    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
-    env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_TERMINAL_PROMPT="0")
-    return env
-
-
 def root_commits(git_dir: Path) -> tuple[str, ...]:
     """The root commits of the shared repository's `main`, sorted; empty when it has no `main`.
     A git that cannot run or times out raises ``ProjectGitError("unavailable")``."""
@@ -441,7 +503,7 @@ def copy_matches(bot_dir: Path, project, roots, *, deadline: float | None = None
             raise ProjectGitError("unavailable", "a bot's copy could not be read in time")
         try:
             result = subprocess.run(["git", f"--git-dir={git}", "cat-file", "-e", f"{commit}^{{commit}}"],
-                                    env=_copy_env(), cwd="/", capture_output=True, text=True, timeout=limit)
+                                    env=_env(), cwd="/", capture_output=True, text=True, timeout=limit)
         except (OSError, subprocess.TimeoutExpired):
             raise ProjectGitError("unavailable", "a bot's copy could not be read") from None
         if result.returncode:
