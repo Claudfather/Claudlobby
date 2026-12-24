@@ -41,6 +41,7 @@ from typing import Literal
 from .phase_timing import phase
 from .plane.ids import ID_PATTERNS
 from .resources import PackageResources
+from .turn_marks import still_starting
 
 
 @dataclass(frozen=True)
@@ -254,18 +255,9 @@ def _await_compaction(package: PackageResources, destination: TransportDestinati
 
 def _await_start(destination: TransportDestination, began: float) -> bool:
     """Wait while a start still has its own first input to type, the resume command and
-    the startup prompt, until _COMPACTION_WAIT_S after ``began``. False: it still has.
-
-    start-bot.sh names its process in this file from before a new session exists until
-    both are in. A start that died before it could remove the file counts for nothing."""
-    marker = destination.root / "state/pane-send" / f"{destination.socket}--{destination.session}.starting"
-
+    the startup prompt, until _COMPACTION_WAIT_S after ``began``. False: it still has."""
     def starting() -> bool:
-        try:
-            os.kill(int(marker.read_text()), 0)
-        except (OSError, ValueError):
-            return False
-        return True
+        return still_starting(destination.root, destination.socket, destination.session)
 
     if not starting():
         return True

@@ -5,7 +5,8 @@ keepalive.sh types `/compact` into a bot's pane for a pending request, the file
 `data/.compact-request` that `bot compact <its own ID>` writes (PR 2), once every
 guard holds. The guards about the pane (the turn markers, the whole screen, the
 send lock) and the host's compaction slot are keepalive's. This script holds the
-guards about the request, takes a request away, and reads the proof.
+guards about the request, takes a request away, reads the proof, and says whether
+a start still has its own first input to type.
 
 ``check --bot-dir D --root R --fleet F --bot B --transcripts DIR --loop V --reflect V``
     Prints one tab-separated line, ``verdict reason hook request_id by
@@ -49,13 +50,18 @@ guards about the request, takes a request away, and reads the proof.
     (`transcript_usage.compaction_since`). One line ``proven at trigger
     pre_tokens post_tokens``, ``none`` or ``unknown reason``, then the JSON.
 
-The request and the transcript are read by the package's own stdlib modules,
-`compact_request` and `transcript_usage`, loaded from this script's build (the
-`plane-readers.py` rule: never an installed package or PYTHONPATH); the plane by
-`plane-readers.py` beside it, read-only. A plane that holds no identity for the
-fleet is a wrong root, read as unknown, never as no delivery.
+``starting --root R --socket S --session N``
+    One line, ``yes`` or ``no``: does a start of this bot still have its own first
+    input to type? By `turn_marks.still_starting`, as the message door asks it.
 
-Exit 0 with the two lines; 2 for a usage or load error. Stdlib only, Python 3.9;
+The request, the transcript and a start's mark are read by the package's own
+stdlib modules, `compact_request`, `transcript_usage` and `turn_marks`, loaded
+from this script's build (the `plane-readers.py` rule: never an installed
+package or PYTHONPATH); the plane by `plane-readers.py` beside it, read-only. A
+plane that holds no identity for the fleet is a wrong root, read as unknown,
+never as no delivery.
+
+Exit 0 with those lines; 2 for a usage or load error. Stdlib only, Python 3.9;
 keepalive runs it as `python3 -S -E`.
 
 Test seams: COMPACT_GUARD_NOW (epoch seconds for the clock),
@@ -94,7 +100,7 @@ class GuardError(Exception):
 
 def _package_module(name: str):
     """One of the package's stdlib modules, from this script's own build."""
-    if name not in {"compact_request", "transcript_usage"}:
+    if name not in {"compact_request", "transcript_usage", "turn_marks"}:
         raise GuardError(f"unsupported package module {name}")
     if (os.path.basename(HERE) != "_runtime_scripts"
             or os.path.basename(os.path.dirname(HERE)) != "claudlobby"):
@@ -360,6 +366,12 @@ def proof(args) -> int:
     return 0
 
 
+def starting(args) -> int:
+    tm = _package_module("turn_marks")
+    print("yes" if tm.still_starting(Path(args.root), args.socket, args.session) else "no")
+    return 0
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(prog="compact-guard.py",
                                      description="The request side of keepalive's compaction.")
@@ -374,9 +386,12 @@ def main(argv=None) -> int:
     p = verbs.add_parser("proof")
     p.add_argument("--transcripts", required=True)
     p.add_argument("--since", required=True, type=float)
+    s = verbs.add_parser("starting")
+    for name in ("--root", "--socket", "--session"):
+        s.add_argument(name, required=True)
     args = parser.parse_args(argv)
     try:
-        return {"check": check, "take": take, "proof": proof}[args.verb](args)
+        return {"check": check, "take": take, "proof": proof, "starting": starting}[args.verb](args)
     except GuardError as exc:
         print(f"compact-guard.py: {exc}", file=sys.stderr)
         return 2

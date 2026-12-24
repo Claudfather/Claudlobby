@@ -207,7 +207,8 @@ def record_own_compaction(root: Path, *, fleet: str, bot: str, bot_dir: Path, re
     pending = read_request(bot_dir)
     if pending is not None:
         if carry_on and pending and pending.get("carry_on") is not True:
-            # The caller's own turn is running, so no reader acts on it in between.
+            # The caller's own turn is running, so nothing types /compact in between. keepalive's drop
+            # doesn't wait for a turn: this puts a request dropped just now back, and the next tick drops it again.
             pending = {**pending, "carry_on": True}
             write_request(bot_dir, pending, replace=True)
         return "pending", pending, None

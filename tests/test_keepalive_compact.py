@@ -716,6 +716,27 @@ def test_a_turn_begun_since_the_compaction_needs_no_line(rig, marker):
     assert _lines(rig) == 0 and _carry_rows(rig) == [("skipped", "turn_since_compaction")]
 
 
+@pytest.mark.parametrize("then,row", [("its-first-prompt-is-in", ("skipped", "turn_since_compaction")),
+                                      ("the-start-died", ("sent", None))])
+def test_a_fresh_session_gets_its_own_first_prompt_before_any_line(rig, then, row):
+    """start-bot.sh names its process in this file from before the session exists until that prompt is in."""
+    _compacted(rig, carry_on=True)
+    mark = rig.tmp / "state/pane-send/com.k.b1--b1.starting"
+    mark.write_text(f"{os.getpid()}\n")
+    rig.tick()
+    assert _lines(rig) == 0 and _carry_rows(rig) == [] and (rig.data / ".compact-carry-on").exists()
+    assert _waits(rig, "a fresh session waits for its own first prompt")
+    if then == "the-start-died":
+        died = subprocess.Popen(["true"])
+        died.wait()
+        mark.write_text(f"{died.pid}\n")
+    else:
+        mark.unlink()
+        (rig.data / ".turn-input").touch()
+    rig.tick()
+    assert _carry_rows(rig) == [row] and _lines(rig) == (row[0] == "sent")
+
+
 @pytest.mark.parametrize("held_by", ["held-box", "question-menu", "a-stop-that-waits", "a-screen-that-moves",
                                      "a-turn-that-starts"])
 def test_a_line_that_cannot_go_yet_goes_at_a_later_tick(rig, held_by):

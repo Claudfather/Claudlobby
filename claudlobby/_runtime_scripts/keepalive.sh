@@ -451,10 +451,12 @@ fi
 # the note data/.compact-carry-on, so a keepalive that ends in between changes
 # nothing. The line goes through the looks and the lock of /compact, with the
 # send's own repairs on, since the box shows an ordinary message until it is
-# taken. A turn begun since the /compact makes it needless (skipped). A pane
-# that is not ready is looked at again each tick; one still not ready after 10
-# minutes ends it. A send that did not work or was cut off is never repeated.
-# Both are compaction_carry_on_failed (critical).
+# taken. A turn begun since the /compact makes it needless (skipped). A fresh
+# session's own first prompt goes before it, as before any message: while
+# start-bot.sh still has that to type, the line waits. A pane that is not ready
+# is looked at again each tick; one still not ready after 10 minutes ends it. A
+# send that did not work or was cut off is never repeated. Both are
+# compaction_carry_on_failed (critical).
 _COMPACT_SENT="$BOT_DIR/data/.compact-sent"
 _COMPACT_SKIPPED="$BOT_DIR/data/.compact-skipped"
 _COMPACT_CARRY="$BOT_DIR/data/.compact-carry-on"
@@ -571,9 +573,17 @@ _compact_turn_since() {
 # renames the note types the line. A note still renamed once the lock is free
 # belongs to a send that was cut off (6). A 4 typed nothing: the line stays owed.
 _compact_carry_locked() {
-    local rc=0
+    local rc=0 starting
     [ ! -e "$_COMPACT_CARRY.typing" ] || return 6
     _compact_look_locked "$1" || return 5
+    # Asked after the look: a start leaves its mark before the session it makes can be on the screen.
+    starting=$(_compact_guard starting --root "${CLAUDLOBBY_ROOT:-}" --socket "$TMUX_SOCKET" \
+        --session "$TMUX_SESSION") || starting=""
+    case "$starting" in
+        no) ;;
+        yes) printf 'veto a fresh session waits for its own first prompt'; return 5 ;;
+        *) printf 'veto the mark of a start could not be read'; return 5 ;;
+    esac
     mv "$_COMPACT_CARRY" "$_COMPACT_CARRY.typing" 2>/dev/null || { printf 'veto note_gone'; return 5; }
     PANE_SEND_IDLE_ONLY=1 _pane_send_verified_locked "$TMUX_SOCKET" "$TMUX_SESSION" "$_COMPACT_CARRY_LINE" || rc=$?
     [ "$rc" -ne 4 ] || mv "$_COMPACT_CARRY.typing" "$_COMPACT_CARRY"
