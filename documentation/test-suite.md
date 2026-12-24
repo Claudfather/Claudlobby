@@ -314,6 +314,6 @@ can end up in one macOS shard, so compare both platforms' shards after a refresh
 its six minutes by these times: the staler they are, the longer it runs, and so it does after a run on quick machines. Judge drift over several green runs, not one:
 runner speed alone moves a shard a long way (with the same tests, one macOS shard took 10
 minutes in one run and 16 in the next). When the macOS shards stay more than about a quarter
-apart run after run, take the `test-durations` artifact of a green `tests` run (the
-newest on main, say) and commit it at the repository root: `rm .test_durations`, since `gh run download`
+apart run after run, take the `test-durations` artifact of a green nightly (a
+run on quick machines alone records times that are too short for the macOS job) and commit it at the repository root: `rm .test_durations`, since `gh run download`
 will not overwrite it, then `gh run download <run-id> -n test-durations`.

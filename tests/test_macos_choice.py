@@ -150,6 +150,7 @@ def test_the_changed_tests_of_a_file_are_those_whose_own_code_changed(tmp_path, 
 @pytest.mark.parametrize("paths", [
     ["claudlobby/git_update.py"], ["claudlobby/commands/host.py"], ["claudlobby/_runtime_scripts/lib-common.sh"],
     ["tests/conftest.py"], ["tests/test_add_team_or_bot.py", "tests/test_host_install.py", "tests/scenarios/test_canary.py"],
+    ["tests/test_macos_supervision.py"],
 ])
 def test_no_change_goes_over_the_ceiling(paths):
     choice = macos_choice.choose(paths)
@@ -157,7 +158,10 @@ def test_no_change_goes_over_the_ceiling(paths):
     # Counted anew from what pytest is given: nothing runs outside the ceiling.
     tests = macos_choice.selected(choice)
     files = macos_choice.expected_seconds({test for test in tests if "::" not in test}, macos_choice._test_local())
-    files.update({test: taken for test, taken in macos_choice.MAC_ONLY.items() if test in files})
+    for test, taken in macos_choice.MAC_ONLY.items():  # one of a file that runs whole is not listed by itself
+        name = test.split("::")[0]
+        if name in files:
+            files[name] = taken + (files[name] if "::" in test else 0)
     parts = {test: taken for name in choice["cut"] for test, taken in macos_choice.changed_tests(name, "HEAD^1").items()}
     alone = sum(({**parts, **macos_choice.MAC_ONLY})[test] for test in tests if "::" in test)
     assert (sum(files.values()) + alone) / 60 / macos_choice.WORKERS <= macos_choice.LIMIT_MINUTES + 0.1

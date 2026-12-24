@@ -41,7 +41,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from tests import ci_shards  # noqa: E402
 
-LIMIT_MINUTES = 6  # by the recorded times, which are Linux's: up to 10 on a Mac (2026-12-23)
+LIMIT_MINUTES = 6  # by the recorded times, which are Linux's except MAC_ONLY's: up to 10 on a Mac (2026-12-24)
 STOP_MINUTES = 15  # macos-changes.yml stops the tests then: some took longer than their recorded times
 # Why a test file runs for a changed file, in the order they go in. SPARE: it uses a file that has a
 # test file of exactly its name, so it runs only when that one does not fit.
