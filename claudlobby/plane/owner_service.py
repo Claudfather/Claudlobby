@@ -51,6 +51,24 @@ def unit_socket(unit):
     return Path(options.get("--socket", str(unit.root / "state/plane/owner.sock")))
 
 
+def enrolled(snapshot, platform):
+    """The settings and the socket that the committed configuration starts the owner service with, or None while it is off."""
+    from ..config_units import current_git_declarations
+    from ..installation import parse_git_unit_argv
+
+    admissions = {item["source"]: item["admission"] for item in snapshot["units"] if item["enroll"]}
+    for declaration in current_git_declarations(snapshot, platform):
+        admission = admissions.get(str(declaration.source))
+        if admission is None:
+            continue
+        unit = parse_git_unit_argv(admission["argv"])
+        socket = unit_socket(unit)
+        if socket is not None:
+            return {key[2:].replace("-", "_"): value
+                    for key, value in zip(unit.command[6::2], unit.command[7::2])}, socket
+    return None
+
+
 def preflight(starts, *, managed=()):
     """Refuse foreground conflicts; normal activation quiesces managed units."""
     from .owner_server import check_listener_available, OwnerServerConfigurationError

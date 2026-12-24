@@ -76,7 +76,7 @@ _PUBLIC.update({("connector", "keys", action): f"connector.keys.{action}" for ac
 _PUBLIC.update({("host", "backup", action): f"host.backup.{action}"
                 for action in ("create", "inspect", "restore")})
 _PUBLIC.update({("host", "owner", action): f"host.owner.{action}"
-                for action in ("status", "initialize", "confirm", "revoke", "serve", "bind-source",
+                for action in ("status", "connect", "disconnect", "initialize", "confirm", "revoke", "serve", "bind-source",
                                "allow-messages", "revoke-messages", "allow-nudges", "revoke-nudges",
                                "allow-feedback", "revoke-feedback", "allow-permissions", "revoke-permissions", "allow-mission", "revoke-mission")})
 _PUBLIC.update({("plane", action): f"plane.{action}" for action in
