@@ -643,18 +643,6 @@ def test_a_bot_that_runs_without_a_token_by_design_misses_none(crew, listed):  #
     assert _tested(listed)["LEAD_TG"] == "not_checked"
 
 
-def test_a_telegram_bot_whose_own_name_has_no_token_is_listed_with_the_plugins(crew, listed):  # noqa: F811
-    lead = crew.fleet.bots["lead"]
-    lead.channels, lead.telegram = ["telegram"], TelegramConfig(handle="lead_bot", token_env="LEAD_TG")
-    crew.needs["lead"] = [decl("LEAD_TG", "telegram/lead")]
-    crew.level.write_text("TELEGRAM_BOT_TOKEN=made-up-token-7q9z\n")
-    crew.started("lead")
-    rows = {row["key"]: row for row in listed()["keys"] if row["key"] in ("LEAD_TG", "TELEGRAM_BOT_TOKEN")}
-    assert [(rows[key]["set"], rows[key]["level"], rows[key]["used_for"], rows[key]["bots"][0]["instead"])
-            for key in ("LEAD_TG", "TELEGRAM_BOT_TOKEN")] == [
-        (False, "", ["Telegram"], "TELEGRAM_BOT_TOKEN"), (True, "fleet", ["Telegram"], None)]
-
-
 @pytest.mark.parametrize("declared", [True, False])
 def test_a_value_is_told_the_test_of_the_key_that_uses_it(crew, listed, declared):  # noqa: F811
     """Also one that no bot declares and only that test reads."""

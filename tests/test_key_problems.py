@@ -10,6 +10,7 @@ replaced by recorders: what is sent, and to whom, is the contract.
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from functools import partial
 import sqlite3
 from types import SimpleNamespace
 
@@ -198,6 +199,36 @@ def test_a_bot_whose_next_value_fails_too_is_not_told_to_take_up_the_work(run, r
     ended = [bot for bot, text in run.delivered if "Take up the work" in text]
     assert ended == told and ("worker" in [bot for bot, text in run.delivered if "Pause" in text]) == (result == "missing")
     assert run.events()[-1] == "key_problem_recovered"  # the manager is told of both
+
+
+def test_a_bot_that_gets_a_working_key_elsewhere_leaves_the_problem_to_the_others(run):
+    """It is told once, by a run that asked about it alone or about all. No answer, or one that fails too, is no such key."""
+    dead, own = row(result="rejected"), partial(row, bot="writer", level="bot")
+    run(check(dead, row(bot="writer", result="rejected"), row(bot="tester", result="rejected")), at())
+    run.delivered.clear()
+    run(check(dead, own(result="no_answer"), row(bot="tester", result="rejected")), at(hours=1))
+    assert run.delivered == [] and run.events() == ["key_problem_opened"]
+    run(check(own(), whole=False), at(hours=2))
+    for hour in (3, 4):
+        run(check(dead, own(), row(bot="tester", level="bot")), at(hours=hour))
+    assert [bot for bot, text in run.delivered if "Take up the work" in text] == ["writer", "tester"]
+    assert run.events() == ["key_problem_opened", "key_problem_reminded", "key_problem_reminded"]
+    assert run.sent[1][1].startswith("Key problem, no longer for writer: ") and "Bots: tester, worker." in run.sent[1][1]
+    # It comes back, leaves as another one joins, and comes back again: each is one message, and one record.
+    writers, testers = row(bot="writer", result="rejected"), row(bot="tester", result="rejected")
+    for hour, rows in enumerate([(writers,), (own(), testers), (writers, row(bot="tester", level="bot")), (writers,)], 5):
+        run(check(dead, *rows), at(hours=hour))
+    assert len(run.sent) == 6
+    with ro(run.root) as conn:
+        assert [p["bots"] for p in kp.open_problems(conn, FLEET)] == [["worker", "writer"]]
+        assert conn.execute("SELECT count(*) FROM events WHERE event = 'key_problem_reminded'").fetchone()[0] == 5
+    # What fails for it now is its own key, so the end of the other problem is none for it. That of its own is, once.
+    run.delivered.clear()
+    run(check(dead, own(result="rejected")), at(hours=10))
+    run(check(row(), own(result="rejected")), at(hours=11))
+    assert [bot for bot, text in run.delivered if "Take up the work" in text] == ["worker"]
+    run(check(row(), own()), at(hours=12))
+    assert [bot for bot, text in run.delivered if "Take up the work" in text] == ["worker", "writer"]
 
 
 def test_a_bot_that_an_open_problem_reaches_later_is_told_once(run):

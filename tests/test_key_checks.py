@@ -627,15 +627,6 @@ class TestTelegramTokens:
         answer = one(estate.check(), "TELEGRAM_BOT_TOKEN")
         assert (answer.result, answer.level) == ("works", "channel")
 
-    @pytest.mark.parametrize("own", [{}, {"MANAGER_TG": ("", "bot")}])
-    def test_with_none_of_its_own_name_the_plugins_variable_is_checked(self, estate, fake, own):
-        """start-bot.sh leaves that as the levels give it, and the channel's own .env comes after it."""
-        telegram(fake, {TG: "manager_bot"})
-        estate.add("manager", decl("MANAGER_TG", "telegram/manager"), telegram=True, token_env="MANAGER_TG",
-                   levels={"TELEGRAM_BOT_TOKEN": (TG, "host"), **own})
-        estate.channel("manager", TG + "-of-the-channel")
-        assert [(r.key, r.result, r.level) for r in estate.check().results] == [("TELEGRAM_BOT_TOKEN", "works", "host")]
-
     def test_no_token_anywhere_is_missing(self, estate):
         estate.add("manager", telegram=True)
         answer = one(estate.check(), "TELEGRAM_BOT_TOKEN")

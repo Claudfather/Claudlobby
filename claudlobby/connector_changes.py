@@ -50,7 +50,7 @@ from urllib.parse import unquote
 from . import dotenv, env_tiers, key_problems, session_environment, stop_request
 from .command_result import CommandFailure
 from .config import TELEGRAM_PLUGIN_TOKEN_VAR, telegram_channel_rel, telegram_handle
-from .credentials import DeclarationsUnreadable, declared_and_resolved
+from .credentials import DeclarationsUnreadable, declared_and_resolved, unset
 from .key_checks import _ALIKE, CHANNEL_TOKEN_FILE, FleetCheck, channel_token, plan_fleet
 from .operation_context import resolve_operation_scope
 from .paths import managed_settings_path
@@ -172,13 +172,25 @@ def written_in(files, old, is_key: bool) -> tuple[list[tuple[Path, int]], list[P
     return found, unreadable
 
 
+class Reader(NamedTuple):
+    """One who gets a value from a file that every team of the installation reads, but is of another team."""
+
+    #: "dan of others", or "the team others" where its bots' keys are not known.
+    who: str
+    #: The team and the bot, or None then.
+    at: tuple[str, str] | None = None
+    #: What the bot needs it for, or why that is not known.
+    why: str = ""
+
+
 def why_keep(name: str, fleet: str, reads, seen: dict[tuple[str, str], Seen], written, unreadable,
-             channel=frozenset(), shared=()) -> list[str]:
+             channel=frozenset(), shared=(), also=(), back=frozenset()) -> list[str]:
     """Why an old key has to stay valid, as one phrase each: every bot that has it or may have it and uses it, by the
     names in ``reads`` for the bots of this ``fleet``, and every file that would give it to a bot. What another
     fleet's bot uses is not known here, so whatever name that has it under counts. A Telegram bot in ``channel`` that
-    has no token in its session runs with the one its channel's folder had when it started. Other bots read the files in
-    ``shared`` too. When nothing at all was ``seen``, there may be other teams."""
+    has no token in its session runs with the one its channel's folder had when it started, unless it came ``back`` from
+    a restart since. Other bots read the files in ``shared`` too, and those of ``also`` read this one. When nothing at all
+    was ``seen``, there may be other teams."""
     why, users = [], {bot for bot, names in reads.items() if name in names}
     for (team, bot), one in sorted({**{(fleet, bot): Seen(UNSEEN) for bot in users}, **seen}.items()):
         ours, uses = team == fleet, team == fleet and bot in users
@@ -189,9 +201,12 @@ def why_keep(name: str, fleet: str, reads, seen: dict[tuple[str, str], Seen], wr
             why.append(f"what {who} runs with could not be seen")
         elif one.has == STOPPED and uses:
             why.append(f"{who} is not running, so what it gets has not been seen")
-        elif one.has == NONE and ours and bot in channel:
+        elif one.has == STOPPED and any(reader.at == (team, bot) for reader in also):
+            why.append(f"{who} is not running, so what it gets has not been seen")
+        elif one.has == NONE and ours and bot in channel and bot not in back:
             why.append(f"what {who}'s Telegram channel runs with is not in its session, and it read its token when it "
                        "started")
+    why += [f"whether {reader.who} uses it is not known: {reader.why}" for reader in also if reader.at is None]
     if not seen:
         why.append("whether a bot of another team runs with it is not known: no running bot could be looked at")
     for path in dict.fromkeys(path for path, _at in written):
@@ -333,7 +348,7 @@ class KeyChange:
     own_values: dict[str, str] = field(default_factory=dict, repr=False)
     #: Which place each bot of ``own`` and ``blank`` has its line in: "bot", `env_tiers.IN_FLEET_YAML` or ``SETTINGS``.
     source: dict[str, str] = field(default_factory=dict)
-    #: The Telegram bots that got no token by this name, so their channel reads the one in its own folder.
+    #: The Telegram bots whose token this is. With none in its session, a channel reads the one in its own folder.
     channel: frozenset[str] = frozenset()
     #: The names of the keys each bot of this fleet uses, by what it declares.
     reads: dict[str, set[str]] = field(default_factory=dict)
@@ -342,8 +357,10 @@ class KeyChange:
     level: str = "fleet"
     #: The bot whose own level it is, or None for the fleet's.
     bot: str | None = None
-    #: The bots of other teams that read this level's file too, by the key's name (``read_for``).
-    also: tuple[str, ...] = ()
+    #: Those of other teams that get the key from this level's file too (``read_for``).
+    also: tuple[Reader, ...] = ()
+    #: The variable that names a file which may hold the same key, where a bot has one (``read_for``).
+    beside: str | None = None
     #: For one bot's level: the files of the less specific ones, which other bots read too.
     shared: tuple[Path, ...] = ()
     #: The value to save, once there is one.
@@ -417,7 +434,10 @@ class KeyChange:
         if not unclear and (not self.others or any(
                 _has_one((one,), new, True) or _has_one((new,), one, True) for one in self.others for new in self.given)):
             return [f"{self.this} looks like the same key"]
-        why = why_keep(self.name, self.fleet, self.reads, self.seen, self.written, self.unreadable, self.channel, self.shared)
+        why = why_keep(self.name, self.fleet, self.reads, self.seen, self.written, self.unreadable, self.channel,
+                       self.shared, self.also, {bot for bot in self.restarted if self.is_back(bot)})
+        if self.beside:
+            why.append(f"whether the file that {self.beside} names has the same key was not looked at")
         if unclear and unclear not in self.unreadable:
             why.append(f"what it was cannot be told from {unclear}")
         return [*why, *self.unproven]
@@ -732,11 +752,11 @@ def in_settings(context, bot: str, name: str) -> tuple[Path, str] | None:
     return next(iter(_in_settings(context, bot, name)), None)
 
 
-def bots_using(plan, name: str, done: str, besides=(), bot: str | None = None) -> list[str]:
-    """The bots that use ``name``, by a ``FleetPlan``, or ``bot`` alone. A name that none uses is refused, without being
-    repeated since it may be a value typed in the wrong place; ``done`` is what so was not done. The refusal names the
-    keys that they do use, with those of ``besides``."""
-    reads = {one: names for one, names in plan.reads.items() if bot in (None, one)}
+def bots_using(plan, name: str, done: str, besides=(), bot: str | None = None, reads=None) -> list[str]:
+    """The bots that use ``name``, by a ``FleetPlan`` or by ``reads`` from one, or ``bot`` alone. A name that none uses is
+    refused, without being repeated since it may be a value typed in the wrong place; ``done`` is what so was not done.
+    The refusal names the keys that they do use, with those of ``besides``."""
+    reads = {one: names for one, names in (plan.reads if reads is None else reads).items() if bot in (None, one)}
     if users := [one for one in sorted(reads) if name in reads[one]]:
         return users
     needs = [plan.needs[one] for one in reads]
@@ -767,10 +787,14 @@ class Reading(NamedTuple):
     #: The level that is changed, and the less specific ones, the least specific first.
     level: env_tiers.EnvTier
     wider: list[env_tiers.EnvTier]
-    #: The names of the keys each bot uses, a Telegram bot's by the name its channel has it under too.
+    #: The names of the keys each bot uses.
+    uses: dict[str, set[str]]
+    #: The same, with the name that a Telegram bot's channel has its token under.
     reads: dict[str, set[str]]
-    #: The bots of other teams that get ``name`` from the same file, in words.
-    also: tuple[str, ...]
+    #: Those of other teams that get ``name`` from the same file.
+    also: tuple[Reader, ...]
+    #: The variable that names a file which may hold the same key, where a bot has one.
+    beside: str | None
 
 
 def read_for(*, root: Path, fleet: str | None, name: str, bot: str | None) -> Reading:
@@ -789,10 +813,13 @@ def read_for(*, root: Path, fleet: str | None, name: str, bot: str | None) -> Re
         for why in getattr(needs, "unread", {}).values():
             raise DeclarationsUnreadable(one, ValueError(why))
     plan = plan_fleet(paths, config, declared=declared)
-    reads = plan.reads
+    uses, reads = plan.reads, plan.reads
     for target in plan.targets:
-        if target.service == "telegram":  # its token goes to the channel by that name, which is none to save it under
-            reads[target.bot].add(TELEGRAM_PLUGIN_TOKEN_VAR)
+        if target.service == "telegram":  # one with no name of its own for its token declares none
+            uses[target.bot].add(target.key)
+            reads[target.bot] |= {target.key, TELEGRAM_PLUGIN_TOKEN_VAR}  # which start-bot.sh gives every channel
+    file = f"{name}_PATH"
+    beside = file if any(not unset(values.get(file)) for _needs, values in declared.values()) else None
     tiers = env_tiers.read_tiers(paths, bot_name=bot, fleet_name=config.name)
     at = next(at for at, tier in enumerate(tiers) if tier.tier == ("fleet" if bot is None else "bot"))
     if tiers[at].path is None:
@@ -800,27 +827,35 @@ def read_for(*, root: Path, fleet: str | None, name: str, bot: str | None) -> Re
     # A fleet in the installation's own folder has one file for two levels, and the other teams read it as the second.
     wider = [tier for tier in tiers[:at] if tier.path != tiers[at].path]
     also = tuple(_other_teams(context, name, tiers[at].path)) if len(wider) < at else ()
-    return Reading(context, declared, plan, tiers[at], wider, reads, also)
+    return Reading(context, declared, plan, tiers[at], wider, uses, reads, also, beside)
 
 
-def _other_teams(context, name: str, path: Path) -> list[str]:
-    """The bots of the installation's other teams that get ``name`` from ``path``, in words. One that cannot be read is
-    said to be."""
+def _other_teams(context, name: str, path: Path) -> list[Reader]:
+    """The bots of the installation's other teams that get ``name`` from ``path``, and those for which that is not
+    known."""
+    from .key_listing import _used_for
+
     contexts, found = _sessions(context.paths.root)[0], []
     if not contexts:
-        return ["perhaps other teams, which could not be looked up"]
+        return [Reader("another team", why="the teams could not be looked up")]
     for team in contexts:
         paths, fleet = team.paths, team.fleet
         if fleet.name == context.fleet.name:
             continue
         try:
             declared = declared_and_resolved(fleet, paths)
-            reads = plan_fleet(paths, fleet, declared=declared).reads
+            plan = plan_fleet(paths, fleet, declared=declared)
         except (DeclarationsUnreadable, env_tiers.ResolverUnavailable):
-            found.append(f"perhaps {fleet.name}, whose keys cannot be read")
+            found.append(Reader(f"the team {fleet.name}", why="its keys cannot be read"))
             continue
-        found += [f"{bot} of {fleet.name}" for bot, (_needs, values) in declared.items() if name in reads[bot] and any(
-            line.file == path for line in lines_giving(team, bot, name, values.get(name))[:1])]
+        for bot, (needs, values) in declared.items():
+            if not any(line.file == path for line in lines_giving(team, bot, name, values.get(name))[:1]):
+                continue
+            who, targets = f"{bot} of {fleet.name}", [target for target in plan.targets if target.bot == bot]
+            if uses := _used_for(name, needs, targets):
+                found.append(Reader(who, (fleet.name, bot), " and ".join(sorted(uses))))
+            elif unread := getattr(needs, "unread", None):
+                found.append(Reader(who, why=f"which keys its tool {min(unread)} reads cannot be told"))
     return found
 
 
@@ -831,8 +866,8 @@ def begin_set(*, root: Path, fleet: str | None, name: str, bot: str | None = Non
     may be a value typed in the wrong place, and a level file that could not take the key, or whose
     shell would stop before it.
     """
-    context, declared, plan, level, wider, reads, also = read_for(root=root, fleet=fleet, name=name, bot=bot)
-    config, targets, users = context.fleet, plan.targets, bots_using(plan, name, "changed", bot=bot)
+    context, declared, plan, level, wider, uses, reads, also, beside = read_for(root=root, fleet=fleet, name=name, bot=bot)
+    config, targets, users = context.fleet, plan.targets, bots_using(plan, name, "changed", bot=bot, reads=uses)
     values = {one: declared[one][1].get(name) for one in users}
     at_bot = {one: line for one, found in values.items() if (line := _own_line(context, one, name, found, level.tier))}
     bots = tuple(one for one in users if one not in at_bot)
@@ -856,11 +891,18 @@ def begin_set(*, root: Path, fleet: str | None, name: str, bot: str | None = Non
     if stops is not None and at:  # an empty line hides nothing, but a shell takes it like any other
         raise _unread(level.path, name, stops, list(at)[-1])
     return KeyChange(
-        context, name, level.path, bots, **own_lines(at_bot), channel=frozenset(tokens), reads=reads, old=old,
-        unclear=unclear, level=level.tier, bot=bot, also=also, shared=tuple(tier.path for tier in wider if bot),
+        context, name, level.path, bots, **own_lines(at_bot), channel=channels(targets, name), reads=reads, old=old,
+        unclear=unclear, level=level.tier, bot=bot, also=also, beside=beside,
+        shared=tuple(tier.path for tier in wider if bot),
         hides=tuple(tier for tier, found in at.items() if not found.empty),
         replaces=bool(here and not here.empty), what="key" if _names_a_key(name, needs) else "value",
         _declared=declared)
+
+
+def channels(targets, name: str) -> frozenset[str]:
+    """The Telegram bots whose token ``name`` is, by their own name for it or by the one that every channel reads."""
+    return frozenset(target.bot for target in targets if target.service == "telegram"
+                     and name in (target.key, TELEGRAM_PLUGIN_TOKEN_VAR))
 
 
 def own_lines(at_bot: dict[str, tuple[str, str, str | None]]) -> dict[str, dict[str, str]]:

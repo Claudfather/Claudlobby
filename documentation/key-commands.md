@@ -131,7 +131,11 @@ to restart the bots that still have the old one, and restart only those you name
   file and not another. Where that decides what a bot gets, `remove` names the line and both possibilities, and nothing is
   tested. The old key then has to stay valid until each bot was seen without it and what it has instead is known to work.
 - **A team in the installation's own folder.** Its `.env` is also the installation's, which every other team reads. Both
-  commands name the bots of other teams that a change reaches.
+  commands name the bots of other teams that a change reaches. They offer no restart for those: `connector keys list` of
+  that team says what each has then.
+- **A key that no bot declares.** Its connector may be gone already, so `remove` takes the name all the same. What reads it
+  is not known, so every bot counts as one that uses it. When its name does not say that it is a key, as `LINEAR_API_KEY`
+  or `GITHUB_PAT` do, nothing is said of deleting it at a provider.
 - **What it leaves to you.** A `.env` that is a link, and a line that sets more than this one name, are refused with the
   reason. So are Claude's own sign-in variables: `connector keys list` says which bots use one, and you delete its line
   yourself. A value in fleet.yaml, a Claude settings file or a Telegram channel's folder stays, and the command says which
@@ -139,8 +143,9 @@ to restart the bots that still have the old one, and restart only those you name
 - **When the old key can go.** A running bot keeps the old key until it restarts. The command says that you can delete it at
   its provider only when no bot that uses it still has it, in any team of this installation, no file they start from has it,
   and what they have instead works. A bot that uses it and is stopped or could not be seen is named, and so is one that was
-  restarted and does not have what it was to get. Then the old key has to stay valid. After a removal that leaves the bots
-  with nothing, there is no other key that has to work.
+  restarted and does not have what it was to get. Then the old key has to stay valid. The same holds for what it could not
+  look at: a file that `NAME_PATH` names, a team or a tool whose keys cannot be read, or what the bots get instead when that
+  changed after it was tested. After a removal that leaves the bots with nothing, there is no other key that has to work.
 
 With `--json`, `remove` has `level`, `bot`, `file` and `removed` in `data`, and in `instead[]` for each `bot` the `level` it
 gets a value from (null when that cannot be told), whether that is `set` (null when it cannot be told, with the `problem`),

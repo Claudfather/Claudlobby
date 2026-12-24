@@ -133,9 +133,9 @@ class Crew:
         self.sessions[team, name], self.process[team, name] = "ready", next(self._next)
         self.variables[self.process[team, name]] = {**gave, **has}
 
-    def down(self, name: str) -> None:
-        self.sessions[FLEET, name] = "absent"
-        self.process.pop((FLEET, name), None)
+    def down(self, name: str, team: str = FLEET) -> None:
+        self.sessions[team, name] = "absent"
+        self.process.pop((team, name), None)
 
     def unseen(self, name: str, team: str = FLEET) -> None:
         """Its session runs, and what it has cannot be read, as before its shell has become Claude."""

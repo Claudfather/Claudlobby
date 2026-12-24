@@ -14,6 +14,7 @@ from contextlib import contextmanager, suppress
 from dataclasses import asdict
 import io
 import os
+import re
 import select
 import signal
 import sys
@@ -22,6 +23,8 @@ import termios
 from ..command_result import CommandFailure, CommandOutput
 
 
+#: What an option looks like, and a private key's text does not.
+_OPTION = re.compile(r"--[a-z]")
 #: What ends a program at once unless it says otherwise. The person's terminal would then stay as it was left.
 _ENDS = (signal.SIGHUP, signal.SIGQUIT, signal.SIGTERM)
 
@@ -196,10 +199,10 @@ def _before(change) -> list[str]:
     return [*lines, *_also(change)]
 
 
-def _also(change) -> list[str]:
-    """The bots of other teams that a change of this file reaches."""
-    return [f"  Also       {_names(change.also)}: every team of this installation reads this file, so this reaches them too"
-            ] if change.also else []
+def _also(change, so: str = "this reaches them too") -> list[str]:
+    """The bots of other teams that a change of this file reaches, and what that is to them."""
+    who = [f"{reader.who}, for {reader.why}" if reader.at else f"perhaps {reader.who} ({reader.why})" for reader in change.also]
+    return [f"  Also       {'; '.join(who)}: every team of this installation reads this file, so {so}"] if who else []
 
 
 def _to_restart(change) -> tuple[list[str], list[str], list[str]]:
@@ -212,14 +215,16 @@ def _to_restart(change) -> tuple[list[str], list[str], list[str]]:
             [bot for bot in change.bots if change.saw(bot).has == STOPPED])
 
 
-def _answers(change, groups) -> list[str]:
+def _answers(change, groups, in_its_place=()) -> list[str]:
     """What the providers said, for the summary."""
+    def which(key: str, label: str) -> str:
+        return "" if key == change.name else f"{label}, which is {'in its place' if key in in_its_place else 'tested with it'}, "
+
     if change.untested:
         return [f"  Test       not known: {change.untested}"]
     if not change.bots:
         return ["  Test       not tested: no bot reads it from here"]
-    return [f"  Test       {'' if group.key == change.name else f'{group.label}, which is tested with it, '}{_tested(group)}"
-            for group in groups] or ["  Test       not tested: nothing checks this value"]
+    return [f"  Test       {which(group.key, group.label)}{_tested(group)}" for group in groups] or ["  Test       not tested: nothing checks this value"]
 
 
 def _summary(change, value: str, groups) -> list[str]:
@@ -292,7 +297,8 @@ def _stands(change, bot: str) -> str:
         line += f". It reads {gets} when it is restarted{'.' if blank else again}"
     elif change.late(bot) and has != UNSEEN:
         over = own or blank or (change.path if saved else has != OLD and change.then[bot].file)
-        line += f", so something in the files it starts from {f'wins over {over}' if over else 'still gives it that'}."
+        line += (f", so something in the files it starts from wins over {over}." if over else
+                 "." if has == NONE else ", so something in the files it starts from still gives it that.")
     elif has == OLD and own and (change.is_back(bot) or bot in change.own_values):  # its own line gives the old one
         line += f", which is {gets}."
     elif has in (UNSEEN, ANOTHER) or has == OLD and own:
@@ -374,9 +380,10 @@ def at_a_terminal(args, begin, go, *, again: str, why: str) -> CommandOutput:
     """Begin a change of the key ``args`` names, with the person who runs this, and ``go`` on with it at their terminal.
     ``why`` is said to who typed more than a name, and ``again`` to who stops it halfway."""
     if args.extra or "=" in args.name:
+        option = "`--fleet` goes before `connector`. " if any(_OPTION.match(one) for one in args.extra) else ""
         raise CommandFailure(
-            "invalid_argument", f"{args.public_command.replace('.', ' ')} takes one key's name and nothing after it; "
-                                "nothing was changed", hint=why)
+            "invalid_argument", f"{args.public_command.replace('.', ' ')} takes one key's name, and only --bot and --json after "
+                                "it; nothing was changed", hint=option + why[:1].upper() * bool(option) + why[bool(option):])
     if args.seed:
         raise CommandFailure("invalid_argument", "the seed fleet keeps no keys")
     from ..context import resolve_paths

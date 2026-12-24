@@ -120,6 +120,9 @@ def table(fake: Fake) -> dict:
     rows["regional"] = {"REGIONAL_KEY": kc.Row("regional", "REGIONAL_KEY", False, {
         "kind": "http", "request": f"GET {fake.base}/linear/viewer",
         "send": {"Authorization": "${REGIONAL_KEY}", "Region": "${REGIONAL_PLACE:-eu}"}})}
+    rows["paired"] = {name: kc.Row("paired", name, False, {
+        "kind": "http", "request": f"GET {fake.base}/linear/viewer", "send": {"Authorization": f"${{{name}}}"}}, either=other)
+        for name, other in (("PAIRED_KEY", "PAIRED_FILE"), ("PAIRED_FILE", "PAIRED_KEY"))}
     return rows
 
 

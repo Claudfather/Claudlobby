@@ -490,7 +490,7 @@ def _telegram_writer(crew, fake) -> Path:  # noqa: F811
     """``writer`` is a Telegram bot with no token by the name that is changed: its channel's folder has the token."""
     fake.on("GET", r"/tg/bot.+/getMe", 200, {"ok": True, "result": {"username": "writer"}})
     crew.fleet.bots["writer"] = bot("writer", telegram=True, handle="writer", token_env="WRITER_TG")
-    crew.needs["writer"] = [decl("WRITER_TG", "telegram")]
+    crew.needs["writer"] = [decl("WRITER_TG", "telegram/writer")]
     path = crew.home / ".claude/channels/telegram-writer/.env"
     path.parent.mkdir(parents=True)
     path.write_text("TELEGRAM_BOT_TOKEN=made-up-old-token\n")
@@ -519,6 +519,28 @@ def test_a_telegram_bot_that_runs_on_with_its_channel_folders_token_keeps_that_v
     assert crew.restarts == [] and "runs without WRITER_TG" in _line(out, "writer")
     assert out.splitlines()[-1] == ("Keep the old key valid at its provider: what writer's Telegram channel runs with is not in "
                                     "its session, and it read its token when it started.")
+
+
+def test_the_token_of_a_channel_that_was_not_restarted_since_its_folder_was_emptied_is_kept(crew, at_a_terminal, fake):  # noqa: F811
+    """It moved from the folder to the team's file, so no file has the one that the channel read, and neither has a session."""
+    path = _telegram_writer(crew, fake)
+    path.unlink()
+    for verb, *answers in (("set", "made-up-new-token", "yes", ""), ("remove", "yes")):
+        crew.level.write_text("WRITER_TG=made-up-old-token\n")
+        out = at_a_terminal(verb, *answers, words=("WRITER_TG",))[1]
+        assert "what writer's Telegram channel runs with is not in its session, and it read its token when" in out
+        assert CAN_GO not in out and crew.restarts == []
+
+
+def test_the_token_of_a_plain_telegram_bot_can_be_saved_again(crew, at_a_terminal, fake):  # noqa: F811
+    """No line of fleet.yaml names that variable, which its plugin reads."""
+    fake.on("GET", r"/tg/bot.+/getMe", 200, {"ok": True, "result": {"username": "writer"}})
+    crew.fleet.bots["writer"], crew.needs["writer"] = bot("writer", telegram=True, handle="writer"), []
+    words = ("TELEGRAM_BOT_TOKEN", "--bot", "writer")
+    crew.started("writer")
+    status, out, shown = at_a_terminal("set", "made-up-new-token", "yes", "yes", words=words)
+    assert status == 0 and "  Used by    writer\n" in shown and "  Test       works: " in shown
+    assert _line(out, "writer") == "  writer was restarted and runs with the new key."
 
 
 def test_a_telegram_token_counts_under_the_channels_name_and_cannot_be_saved_under_it(crew, set_key, fake):  # noqa: F811

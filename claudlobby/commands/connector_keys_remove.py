@@ -36,18 +36,16 @@ def _needed_by(change) -> list[str]:
 
 def _instead(change) -> list[str]:
     """What the bots have without it, and what stops working where that is nothing, or does not work already."""
-    from ..key_listing import CHANNEL, in_words
+    from ..key_listing import CHANNEL
 
     def works(uses) -> str:
         return _s(uses, "stops working", "stop working") if change.there else _s(uses, "does not work", "do not work")
 
-    said, (rest, unclear) = [], change.rest
-    if not change.users:  # then nothing here says who reads that one
-        return [f"not known: {unclear}" if unclear else
-                f"the {change.what} of {in_words(rest.tier)}: {rest.path}" if rest and rest.value else "nothing"]
-    for (source, other, spared), bots in _by(change.bots, {
-            bot: (change.then[bot], change.enough.get(bot), bot in change.spared) for bot in change.bots}):
-        gets, uses = _s(bots, "gets", "get"), sorted(set().union(*(change.needed_for[bot] for bot in bots)))
+    said, left = [], change.left
+    for (source, other, needs, still), bots in _by(change.bots, {
+            bot: (change.then[bot], left.enough.get(bot), frozenset(change.needed_for[bot]), left.still.get(bot, frozenset()))
+            for bot in change.bots}):
+        gets, goes_on, stops = _s(bots, "gets", "get"), sorted(needs & still), sorted(needs - still)
         if not source.level and source.unclear:
             said.append(f"what {_names(bots)} {gets} is not known: {source.unclear}")
         elif source.set is not False:
@@ -56,9 +54,9 @@ def _instead(change) -> list[str]:
         else:
             empty = f" (the line for it in {source.file} is empty)" if source.file and source.level != CHANNEL else ""
             said.append(f"{_names(bots)} {gets} nothing{empty}" + (
-                f", and {_s(bots, 'has', 'have')} {other} in its place" if other else
-                f", which {_names(uses)} can do without" if spared else
-                f", so {_names(uses)} {works(uses)} for {_s(bots, 'it', 'them')}" if uses else ""))
+                f", and {_s(bots, 'has', 'have')} {other} in its place" + (f" for {_names(goes_on)}" if stops else "") if other
+                else f", which {_names(goes_on)} can do without" if goes_on else "") + (
+                f", so {_names(stops)} {works(stops)} for {_s(bots, 'it', 'them')}" if stops else ""))
     return said
 
 
@@ -81,11 +79,12 @@ def _summary(change, groups) -> list[str]:
     value = change.values[-1]
     what = "an empty line" if not value else shown_ending(value) if value in change.old else "set"
     more = f", and {len(change.lines) - 1} more for it above that" if len(change.lines) > 1 else ""
-    lines = ["", *_several("Needed by", _needed_by(change)), *_also(change),
+    lines = ["", *_several("Needed by", _needed_by(change)), *_others(change),
              f"  Removes    {change.name}, {what}{more}",
              f"  From       {in_words(change.level, change.bot or '')}: {change.path}", *_several("Instead", _instead(change))]
-    if change.spared or any(source.level and source.set is not False for source in change.then.values()):
-        lines += _answers(change, groups)  # with nothing instead, or what is not known, there is nothing to test
+    if change.left.still or any(source.level and source.set is not False for source in change.then.values()):
+        # With nothing instead, or what is not known, there is nothing to test.
+        lines += _answers(change, groups, change.left.enough.values())
     if told := {bot for group in groups if group.state == "failing" for bot in group.affected}:
         told = sorted(told - {change.context.fleet.manager})
         lines.append(f"  Message    {_names(['the manager', 'the alert chat', *told])} are told of this key problem, unless "
@@ -106,6 +105,18 @@ def _summary(change, groups) -> list[str]:
     return [*lines, *_own(change), ""]
 
 
+def _others(change) -> list[str]:
+    """Who loses the key in the other teams that read this file too."""
+    lines = _also(change, "they lose it there too, and no restart is offered for them here")
+    return [*lines, *(f"             What each has then: claudlobby --fleet {team} connector keys list"
+                      for team in dict.fromkeys(reader.at[0] for reader in change.also if reader.at))]
+
+
+def _instead_data(change) -> list[dict]:
+    return [{"bot": bot, "level": source.level or None, "set": source.set, "problem": source.unclear,
+             "in_its_place": change.left.enough.get(bot)} for bot, source in change.then.items()]
+
+
 def _nothing_there(change) -> tuple[str, ...]:
     """Why there is nothing to remove, and where its bots have a value from."""
     from ..key_listing import in_words
@@ -118,17 +129,17 @@ def _nothing_there(change) -> tuple[str, ...]:
 
 
 def _ask_and_remove(terminal, change) -> CommandOutput:
-    data = _data(change, "removed") | {"instead": [
-        {"bot": bot, "level": source.level or None, "set": source.set, "problem": source.unclear, "in_its_place":
-         change.enough.get(bot)} for bot, source in change.then.items()]}
+    data = _data(change, "removed") | {"instead": _instead_data(change)}
     if not change.there:
         return CommandOutput(data, lines=_nothing_there(change))
     terminal.say(f"{change.name}, for {_whose(change) if change.bot else f'the whole of {change.fleet}'}")
-    if change.gets_another or change.spared:
+    if change.gets_another or change.left.still:
         terminal.say("  Asking the provider about what applies instead...")
     groups = change.test()
     data |= _tests(change, groups)
     terminal.say(*_summary(change, groups))
     if terminal.ask("Remove it? Type yes, or press Enter to change nothing: ").lower() not in ("yes", "y"):
         return CommandOutput(data, lines=("Nothing was changed.",))
-    return finish(terminal, change, data, "removed", change.remove)
+    done = finish(terminal, change, data, "removed", change.remove)
+    data["instead"] = _instead_data(change)  # as it was read again after that
+    return done

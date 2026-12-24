@@ -1238,20 +1238,16 @@ def runs_without_token(bot) -> bool:
 
 def _telegram_target(session: _Session, bot_id: str, bot, values: dict) -> tuple[str, _Target] | None:
     """The token the bot's channel runs with, and its target: the variable
-    ``token_env`` names, as ``start-bot.sh`` exports it, else the plugin's
-    own variable where a level sets that, else the token the channel's own
-    ``.env`` holds, which the channel reads when none is exported."""
+    ``token_env`` names, as ``start-bot.sh`` exports it, else the token the
+    channel's own ``.env`` holds, which the channel reads when none is
+    exported."""
     handle = telegram_handle(bot)
     if handle is None or runs_without_token(bot):
         return None  # not a channel bot, or one that runs without a token by design
     name = bot.telegram.token_env or TELEGRAM_PLUGIN_TOKEN_VAR
+    level = _level(values.get(name))
     # A token_env token is read by the session's own shell, exported or not.
     token = _bot_value(session, values, name, exported=not bot.telegram.token_env)
-    if bot.telegram.token_env and isinstance(token, Answer) and token.result == "missing":
-        plugins = _bot_value(session, values, TELEGRAM_PLUGIN_TOKEN_VAR)
-        if not isinstance(plugins, Answer) or plugins.result != "missing":
-            name, token = TELEGRAM_PLUGIN_TOKEN_VAR, plugins
-    level = _level(values.get(name))
     if isinstance(token, Answer) and token.result == "unknown":
         target = _Target(bot_id, name, "telegram", level)
         not_a_key = _a_path(values, name)
@@ -1524,8 +1520,6 @@ def plan_fleet(paths, fleet, *, endpoints: Endpoints = Endpoints(),
             seen.add(telegram[1].key)
             telegram_targets[bot_id] = telegram
             bot_targets.append(telegram[1])
-            if telegram[1].key != (bot.telegram.token_env or telegram[1].key):
-                instead[bot_id, bot.telegram.token_env] = telegram[1].key
         planned = []
         covered: dict[str, str] = {}
         for decl in declarations:

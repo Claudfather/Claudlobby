@@ -133,6 +133,10 @@ class Notice:
     text: str
     #: The bots whose sessions get it besides the manager's.
     bots: tuple[str, ...] = ()
+    #: Those that were told of the problem and have it no more, while other bots do.
+    left: tuple[str, ...] = ()
+    #: How often a bot joined or left it.
+    changes: int = 0
 
 
 @dataclass(frozen=True)
@@ -215,6 +219,12 @@ def decide(groups: list[Group], record: Record, now: datetime, fleet: str, *,
     a bot with neither key of a pair has its answer under the other one."""
     answered = {(bot, g.key) for g in groups for bot in g.bots}
     unread = {bot for g in groups if g.level == TOOL_FILE for bot in g.bots}
+    failing = {(bot, g.key) for g in groups for bot in g.affected}
+    failing |= {(bot, key) for (bot, key), other in (neither or {}).items() if (bot, other) in failing}
+    works = {(bot, g.key) for g in groups if g.state == "works" for bot in g.bots}
+
+    def told(data: dict) -> tuple[str, ...]:
+        return tuple(b for b in data.get("bots") or () if isinstance(b, str))
 
     def may_end(data: dict) -> bool:
         bots = data.get("bots") or ()
@@ -229,24 +239,30 @@ def decide(groups: list[Group], record: Record, now: datetime, fleet: str, *,
         problem = record.problems.get(g.problem)
         open_ = problem is not None and problem.open
         if g.state == "failing":
-            before = tuple(b for b in problem.data.get("bots") or () if isinstance(b, str)) if open_ else ()
+            before = told(problem.data) if open_ else ()
             joined = tuple(b for b in g.affected if b not in before)
-            if not whole:  # a bot that it did not ask about still has the problem
-                g = replace(g, affected=tuple(sorted({*before, *joined})))
+            left = tuple(b for b in before if (b, g.key) in works)  # with a value from another level
+            # One that it did not ask about, or got no answer for, still has the problem.
+            still = {b for b in before if (b, g.key) not in works | failing and (
+                not whole or b in unread or (b, g.key) in answered)}
+            g = replace(g, affected=tuple(sorted({*g.affected, *still})))
             body = f"{g.named}: {g.detail}. Bots: {_names(g.affected)}. To fix: {_fix(g, fleet)}."
             if not open_:
                 notices.append(Notice(OPENED, g, now, 0, f"Key problem since {_when(now)}: {body}", joined))
                 continue
             days = (now - problem.since).days
             due = days >= reminder_due(problem.reminders)
-            if joined or due:
-                said = [f"now for {_names(joined)} too"] * bool(joined) + [f"still open after {_days(days)}"] * due
+            if joined or left or due:
+                said = ([f"now for {_names(joined)} too"] * bool(joined) + [f"no longer for {_names(left)}"] * bool(left)
+                        + [f"still open after {_days(days)}"] * due)
                 notices.append(Notice(REMINDED, g, problem.since, problem.reminders + due,
-                                      f"Key problem, {', '.join(said)}: {body}", joined))
+                                      f"Key problem, {', '.join(said)}: {body}", joined, left,
+                                      _changes(problem.data) + bool(joined or left)))
         elif g.state == "works" and open_ and may_end(problem.data):
             notices.append(Notice(RECOVERED, g, problem.since, problem.reminders,
                                   f"Key problem ended: {g.named} works again. "
-                                  f"It was open since {_when(problem.since)}.", g.bots))
+                                  f"It was open since {_when(problem.since)}.",
+                                  (*g.bots, *(b for b in told(problem.data) if b not in g.bots and (b, g.key) in works))))
         elif g.state == "unverified":
             since = record.last_definite.get(g.problem)
             episode = record.unverified.get(g.problem)
@@ -259,21 +275,37 @@ def decide(groups: list[Group], record: Record, now: datetime, fleet: str, *,
                                       f"Not verified since {_when(since)} ({_days(days)}): "
                                       f"{g.named}. "
                                       f"{g.detail}. No answer is no evidence the key is dead."))
-    checked, failing = {g.problem for g in groups}, {(bot, g.key) for g in groups for bot in g.affected}
-    failing |= {(bot, key) for (bot, key), other in (neither or {}).items() if (bot, other) in failing}
+    checked = {g.problem for g in groups}
     for identity, problem in sorted(record.problems.items()):
-        if problem.open and identity not in checked and may_end(problem.data) and not may_be_used(problem.data):
+        if not problem.open or identity in checked:
+            continue
+        if may_end(problem.data) and not may_be_used(problem.data):
             # No bot uses the key at this level any more: it was removed, or
             # moved to another level, which is a problem identity of its own.
             # Its problem ends here, or it would read as open for good.
             # A bot whose value from elsewhere fails too was told so above, and takes up nothing yet.
             gone = _gone(identity, problem.data)
-            paused = tuple(b for b in problem.data.get("bots") or () if isinstance(b, str) and (b, gone.key) not in failing)
+            paused = tuple(b for b in told(problem.data) if (b, gone.key) not in failing)
             notices.append(Notice(RECOVERED, gone, problem.since, problem.reminders,
                                   f"Key problem closed: {gone.named} is no longer "
                                   f"used by any bot at that level. It was open since "
                                   f"{_when(problem.since)}.", paused))
+        elif left := tuple(b for b in told(problem.data) if (b, problem.data.get("key")) in works):
+            # The run did not ask about it, as when one bot gets a key of its own.
+            at_fault = problem.data.get("at_fault")
+            g = replace(_gone(identity, problem.data), state="failing", result=str(problem.data.get("result") or ""),
+                        detail=str(problem.data.get("detail") or ""), at_fault=at_fault if isinstance(at_fault, str) else None,
+                        affected=tuple(b for b in told(problem.data) if b not in left))
+            notices.append(Notice(REMINDED, g, problem.since, problem.reminders,
+                                  f"Key problem, no longer for {_names(left)}: {g.named}: {g.detail}. "
+                                  f"Bots: {_names(g.affected)}. To fix: {_fix(g, fleet)}.", (), left,
+                                  _changes(problem.data) + 1))
     return notices
+
+
+def _changes(data: dict) -> int:
+    """How often a bot joined or left the problem, by its newest record. One made before that was counted has none."""
+    return data["changes"] if isinstance(data.get("changes"), int) else 0
 
 
 def _gone(identity: str, data: dict) -> Group:
@@ -514,7 +546,7 @@ def _event_data(notice: Notice, fleet: str) -> dict:
             "where": g.where, "service": g.service, "result": g.result, "at_fault": g.at_fault,
             "detail": g.detail, "fix": _fix(g, fleet), "bots": list(g.affected or notice.bots or g.bots),
             "since": notice.since.astimezone(timezone.utc).isoformat(),
-            "reminders": notice.reminders}
+            "reminders": notice.reminders, "changes": notice.changes}
 
 
 def events(fleet: str, notices: list[Notice], now: datetime, *, refused: bool = False) -> list[dict]:
@@ -528,8 +560,8 @@ def events(fleet: str, notices: list[Notice], now: datetime, *, refused: bool = 
     for notice in notices:
         data = _event_data(notice, fleet)
         key = f"{fleet}:{notice.event}:{data['problem']}:{data['since']}:{data['reminders']}"
-        if notice.event == REMINDED and notice.bots:  # one that a bot joined is no other reminder by its number
-            key += f":{','.join(notice.bots)}"
+        if notice.changes:  # one that a bot joined or left is no other reminder by its number
+            key += f":{notice.changes}"
         common = dict(fleet=fleet, subject_kind="fleet", subject=fleet, source=SOURCE, data=data,
                       occurred_at=at, legacy_ts=at, event_id=derive_uid("ev", key), key=key)
         if notice.event == OPENED:
@@ -596,7 +628,7 @@ def report(context, check: FleetCheck, *, now: datetime | None = None,
             except Exception as exc:  # noqa: BLE001 - see the module docstring
                 unusable = f"the Plane could not record this run ({type(exc).__name__})"
                 notices = []
-    sent = []
+    sent, went_on = [], set()
     if unusable is not None and check.whole:
         failing = [g for g in groups if g.state == "failing"]
         listed = "; ".join(f"{g.named}: {g.detail}" for g in failing) or "no key fails"
@@ -605,15 +637,24 @@ def report(context, check: FleetCheck, *, now: datetime | None = None,
         sent.append(notify(context, check, UNUSABLE, text))
     for notice in notices:
         sent.append(notify(context, check, notice.event, notice.text))
-        for bot in notice.bots:
+        for bot in (*notice.bots, *notice.left):
             # A bot no longer in the fleet has no session to tell.
-            if bot != context.fleet.manager and bot in context.fleet.bots:
-                sent.append(deliver(context, bot, _bot_text(notice)))
+            if bot == context.fleet.manager or bot not in context.fleet.bots:
+                continue
+            left = bot in notice.left
+            if left or notice.event == RECOVERED:
+                if (bot, notice.group.key) in went_on:
+                    continue  # it had the key's problem at two levels, and one end of it is enough
+                went_on.add((bot, notice.group.key))
+            sent.append(deliver(context, bot, _bot_text(notice, left)))
     return Report(tuple(groups), tuple(notices), unusable, tuple(s for s in sent if s), unrecorded)
 
 
-def _bot_text(notice: Notice) -> str:
+def _bot_text(notice: Notice, left: bool = False) -> str:
     g = notice.group
+    if left:
+        return (f"[key problem ended] {g.named} still does not work, but you have another one now, which does. "
+                "Take up the work you paused for it.")
     if notice.event == RECOVERED:
         now = "is no longer used at that level" if g.state == "gone" else "works again"
         return f"[key problem ended] {g.named} {now}. Take up the work you paused for it."

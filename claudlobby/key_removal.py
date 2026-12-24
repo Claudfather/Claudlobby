@@ -8,7 +8,7 @@ The other change on ``connector_changes.KeyChange``, in the same order:
     change.test()                the provider's answer about what the bots get instead
     change.remove()              gone, or raises with nothing changed
     change.record(), look() and restart(bot)
-                                 as for a key that is saved
+                                 as for a key that is saved. Each look also reads again what the bots get instead
 
 What a bot has without the lines is what `connector keys list` would say of the other levels (``key_listing``), so the
 two cannot disagree. Nothing here prints or asks, and no result, error or record has any part of a value.
@@ -19,15 +19,32 @@ from __future__ import annotations
 import copy
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+import re
+from typing import Any, NamedTuple
 
 from . import dotenv, env_tiers, key_problems
 from .command_result import CommandFailure
 from .config import TELEGRAM_PLUGIN_TOKEN_VAR
-from .connector_changes import (_FINDABLE, ANOTHER, NONE, OLD, UNSEEN, KeyChange, _bare, _names_a_key, _own_line,
-                                _stops_at, bots_using, own_lines, read_for, stopped_shell)
+from .connector_changes import (_FINDABLE, ANOTHER, NONE, OLD, SETTINGS, UNSEEN, KeyChange, Reading, _bare, _names_a_key,
+                                _own_line, _stops_at, bots_using, channels, lines_giving, own_lines, read_for, stopped_shell)
+from .credentials import unset
 from .key_checks import _ALIKE, plan_fleet
 from .key_listing import _CLAUDES, CHANNEL, Source, _source, _used_for, in_words
+
+
+class Left(NamedTuple):
+    """What each user of a key has once the lines that go are gone."""
+
+    #: The line of its own that a bot keeps, by ``_own_line``. No other bot is in here.
+    keeps: dict[str, tuple[str, str, str | None]]
+    gets: dict[str, Source]
+    #: The other key that a bot has in the place of this one.
+    enough: dict[str, str]
+    #: What goes on for a bot without a value of this name: with that other key, or since it can do without.
+    still: dict[str, frozenset[str]]
+    #: What a test of all that asks, by bot and key (``key_checks._Target.signature``).
+    asks: dict[tuple[str, str], tuple]
+    plan: Any
 
 
 @dataclass
@@ -36,21 +53,22 @@ class KeyRemoval(KeyChange):
 
     #: The lines that go, as the file has them. A yes is for these and no others.
     lines: list[str] = field(default_factory=list, repr=False)
-    #: What each of ``bots`` has once they are gone.
-    then: dict[str, Source] = field(default_factory=dict)
-    #: What each of ``users`` needs the key for, by what it declares.
+    #: What each user needs the key for, by what it declares.
     needed_for: dict[str, set[str]] = field(default_factory=dict)
-    #: The other key that a bot has in the place of this one, which is enough for it.
-    enough: dict[str, str] = field(default_factory=dict)
-    #: The bots whose service can do without a value of this name.
-    spared: frozenset[str] = frozenset()
-    #: What the less specific levels give the name, an `env_tiers.Resolution` or None, and why that is not known, or None.
-    rest: tuple[Any, str | None] = field(default=(None, None), repr=False)
-    _plan: Any = field(default=None, repr=False)
+    left: Left = field(default=None, repr=False)
+    #: What that was when it was tested, and shown before the yes.
+    tested: Left = field(default=None, repr=False)
+    #: Why what the bots get instead is not what was tested any more, or None.
+    moved: str | None = None
 
     action = "removed"
     this = "the one that applies instead"
     told_when_it_works = " If your session began before another one was removed, it gets this one when it next starts."
+
+    @property
+    def then(self) -> dict[str, Source]:
+        """What each of ``bots`` has once the lines are gone."""
+        return {bot: self.left.gets[bot] for bot in self.bots}
 
     @property
     def values(self) -> list[str]:
@@ -68,24 +86,31 @@ class KeyRemoval(KeyChange):
         return any(source.set is not False for source in self.then.values())
 
     @property
+    def others(self) -> set[str]:
+        """What went is an old one also when a bot gets the same from another level."""
+        gone = {form for value in self.values for form in (value, _bare(value))}
+        return self.old & gone | super().others
+
+    @property
     def unproven(self) -> list[str]:
-        return super().unproven if self.gets_another else []
+        return [self.moved] * bool(self.moved) + (super().unproven if self.gets_another or self.left.enough else [])
 
     @property
     def works(self) -> bool:
-        return super().works and all(source.sure or source.set is False for source in self.then.values())
+        return not self.moved and super().works and all(source.sure or source.set is False for source in self.then.values())
 
     def _answered(self) -> list:
         """A bot that has nothing instead says nothing of what another one has."""
-        return [one for one in self.check.results if one.bot in self.enough or one.bot not in self.then
-                or self.then[one.bot].set is not False]
+        then = self.then
+        return [one for one in self.check.results if one.bot in self.left.enough or one.bot not in then
+                or then[one.bot].set is not False]
 
     @property
     def given(self) -> set[str]:
         return {source.value for source in self.then.values()} - {""}
 
     def due(self, bot: str | None) -> str:
-        return self.then[bot].value if bot in self.then else ""
+        return self.left.gets[bot].value if bot in self.bots else ""
 
     def gives(self, bot: str) -> str:
         source = self.then.get(bot)
@@ -99,12 +124,13 @@ class KeyRemoval(KeyChange):
 
     def without(self, bot: str) -> str:
         """That it runs with no value, in words. What its Telegram channel reads in its own folder is in no session."""
-        reads = bot in self.then and self.then[bot].level == CHANNEL and self.then[bot].set
+        source, other = self.then.get(bot), self.left.enough.get(bot)
+        reads = source is not None and source.level == CHANNEL and source.set
         return super().without(bot) + (f", so its Telegram channel reads the {self.what} in its own folder" if reads else
-                                       f", and has {self.enough[bot]} in its place" if bot in self.enough else "")
+                                       f", and has {other} in its place" if other else "")
 
     def late(self, bot: str) -> bool:
-        if bot not in self.then:
+        if bot not in self.bots:
             return super().late(bot)
         has, then = self.saw(bot).has, self.then[bot]
         return has in (OLD, UNSEEN) or has == ANOTHER and (then.sure or then.set is False) or (
@@ -112,7 +138,22 @@ class KeyRemoval(KeyChange):
 
     def test(self) -> list[key_problems.Group]:
         """Ask the provider about what the bots get instead, before anything is removed."""
-        return self._ask(lambda: self._plan)
+        return self._ask(lambda: self.left.plan)
+
+    def look(self) -> None:
+        """See also whether what the bots get instead is still what was tested: a file can change until the last of them
+        has started, and only what is known of what they get then says anything about the key that went."""
+        if self.changed_at is not None:
+            try:
+                now = _left(read_for(root=self.context.paths.root, fleet=self.fleet, name=self.name, bot=self.bot), self.name,
+                            self.users, self.bots)
+            except Exception as exc:  # noqa: BLE001 - what cannot be read again never hides the change
+                self.moved = f"what the bots get instead could not be read again ({type(exc).__name__})"
+            else:
+                same = now._replace(plan=None, keeps=None) == self.tested._replace(plan=None, keeps=None)
+                self.moved = None if same else "what the bots get instead has changed since it was tested"
+                self.left = now
+        super().look()
 
     def remove(self) -> None:
         """Take the lines away. A failure raises ``CommandFailure``, with the file as it was."""
@@ -131,67 +172,33 @@ def begin_remove(*, root: Path, fleet: str | None, name: str, bot: str | None = 
     Refuses what Claude signs in with, a file whose lines for the name cannot be taken out whole, and, without repeating
     it, a name that neither a bot uses nor the file has. One that only the file has can go: whatever used it may be gone
     already."""
-    context, declared, plan, level, wider, reads, also = read_for(root=root, fleet=fleet, name=name, bot=bot)
-    config = context.fleet
+    reading = read_for(root=root, fleet=fleet, name=name, bot=bot)
+    context, declared, plan, level, reads = reading.context, reading.declared, reading.plan, reading.level, reading.reads
     if name in _CLAUDES:
         raise CommandFailure(
             "conflict", f"{name} is what Claude signs in with, so it is not removed here; nothing was changed",
-            hint=f"`claudlobby --fleet {config.name} connector keys list` says which bots use it. Without it, a bot signs in "
-                 f"with its account. To take it away, delete its line in {level.path} yourself")
+            hint=f"`claudlobby --fleet {context.fleet.name} connector keys list` says which bots use it. Without it, a bot signs "
+                 f"in with its account. To take it away, delete its line in {level.path} yourself")
     dotenv.remove_key(level.path, name, check_only=True)
-    lines, uses = dotenv.lines_for(level.path, name), plan.reads
-    for target in plan.targets:  # a Telegram bot with no name of its own for its token declares none
-        uses[target.bot].add(target.key)
-    users = [one for one in sorted(uses) if name in uses[one] and bot in (None, one)]
+    lines, channel = dotenv.lines_for(level.path, name), channels(plan.targets, name)
+    # start-bot.sh gives a channel its plugin's variable as the levels have it where the bot's own is empty.
+    given = {target.bot for target in plan.targets if target.bot in channel and unset(declared[target.bot][1].get(target.key))}
+    users = [one for one in sorted(declared) if bot in (None, one) and (name in reading.uses[one] or one in given)]
     used = bool(users)
-    if not (users or lines):
-        bots_using(plan, name, "removed", bot=bot)  # which refuses it
-    if bot and not users:  # it has the value, whatever reads that
-        users = [bot]
-        reads[bot].add(name)
-
-    there = [found for tier in (*wider, level) if (found := env_tiers.cascade([tier]).get(name))]
-    left = [one for one in there if one.path != level.path]
-    at_bot, unread, proposed, unclear = {}, {}, {}, {}
-    for one in users:
-        found = declared[one][1].get(name)
-        line = _own_line(context, one, name, found, level.tier)
-        if line and line[0] == "bot" and _applies([*there, found], name)[1]:  # so it may have this level's value now
-            unread[one] = found._replace(assignments=found.assignments[-1:])  # as its file alone gives it
-        elif line:
-            at_bot[one] = line
-    bots = tuple(one for one in users if one not in at_bot)
-    for one, (needs, values) in declared.items():
-        if one in bots:
-            values = copy.copy(values)
-            values.pop(name, None)
-            found, unclear[one] = _applies([*left, *([unread[one]] if one in unread else [])], name)
-            if found is not None:
-                values[name] = found
-        proposed[one] = needs, values
-    planned = plan_fleet(context.paths, config, declared=proposed)
-    planned.targets = [target for target in planned.targets if not unclear.get(target.bot)]  # it is not known what to test
-    token = name == TELEGRAM_PLUGIN_TOKEN_VAR
-    for target in planned.targets if token else ():
-        if target.service == "telegram" and target.key != name:  # its channel's own token, by the name the bot declares
-            target.reads = (*target.reads, name)
-    needed_for, then = {}, {}
-    for one in users:
-        needed_for[one] = _used_for(name, declared[one][0], [target for target in plan.targets if target.bot == one])
-        if one in bots:
-            if unclear[one]:
-                then[one] = Source("", unclear=unclear[one])
-                continue
-            test = next((target for target in planned.targets if target.bot == one and (
-                target.key == name or token and target.service == "telegram")), None)
-            then[one] = _source(context, planned, one, name, proposed[one][1], _stops_at, test)
-
+    if not used:
+        if not lines:
+            bots_using(plan, name, "removed", bot=bot)  # which refuses it
+        users = [bot] if bot else sorted(declared)  # each has the value, whatever reads that
+        for one in users:
+            reads[one].add(name)
+    left = _left(reading, name, users)
+    needed_for = {one: _used_for(name, declared[one][0], [target for target in plan.targets if target.bot == one])
+                  | ({"Telegram"} if used and one in channel else set()) for one in users}
     change = KeyRemoval(
-        context, name, level.path, bots, **own_lines(at_bot), reads=reads, level=level.tier, bot=bot, hides=(), also=also,
-        shared=tuple(tier.path for tier in wider if bot), replaces=False, what="key", old=set(), lines=lines, then=then,
-        needed_for=needed_for, rest=_applies(left, name), _plan=planned,
-        spared=frozenset(target.bot for target in planned.targets if target.bot in bots and name in target.optional),
-        enough={one: other for (one, key), other in planned.instead.items() if key == name and one in bots})
+        context, name, level.path, tuple(one for one in users if one not in left.keeps), **own_lines(left.keeps), reads=reads,
+        level=level.tier, bot=bot, hides=(), also=reading.also, beside=reading.beside, channel=channel,
+        shared=tuple(tier.path for tier in reading.wider if bot), replaces=False, what="key", old=set(), lines=lines,
+        needed_for=needed_for, left=left, tested=left)
     needs = [need for needs, _values in declared.values() for need in needs if need.name == name]
     if not (_names_a_key(name, needs) if used else _looks_like_a_key(name, change.values)):
         change.what = "value"
@@ -201,6 +208,58 @@ def begin_remove(*, root: Path, fleet: str | None, name: str, bot: str | None = 
         elif value:
             change.unclear = level.path, _bare(value)
     return change
+
+
+def _left(reading: Reading, name: str, users, bots=None) -> Left:
+    """What each of ``users`` has without the lines of the level that ``reading`` is of. Once these are gone, ``bots`` are
+    the ones that they were for."""
+    context, declared, _plan, level = reading[:4]
+    there = [found for tier in (*reading.wider, level) if (found := env_tiers.cascade([tier]).get(name))]
+    stay = [one for one in there if bots is not None or one.path != level.path]
+    keeps, after, unclear = {}, dict(declared), {}
+    for one in users:
+        needs, values = declared[one]
+        found, line = values.get(name), _own_line(context, one, name, values.get(name), level.tier)
+        own = line and found and found._replace(assignments=found.assignments[-1:])  # as that place alone gives it
+        if line and line[0] == SETTINGS:
+            own = None  # Claude puts that over what the levels give
+        if line and (line[0] != "bot" or (_applies([*there, found], name)[1] is None if bots is None else one not in bots)):
+            keeps[one], given = line, own
+        else:  # its own line, if any, is one that its shell may not reach, so it may have this level's value now
+            given, unclear[one] = _applies([*stay, *([own] if own else [])], name)
+        values = copy.copy(values)
+        values.pop(name, None)
+        if given is not None:
+            values[name] = given
+        after[one] = needs, values
+    for target in reading.plan.targets:
+        # As in ``begin_remove``, a channel can have its plugin's variable.
+        if target.service == "telegram" and target.bot in unclear and name in (target.key, TELEGRAM_PLUGIN_TOKEN_VAR):
+            values = after[target.bot][1]
+            other = lines_giving(context, target.bot, TELEGRAM_PLUGIN_TOKEN_VAR, values.get(TELEGRAM_PLUGIN_TOKEN_VAR))
+            if unset(values.get(target.key)) and other and not other[0].empty:
+                unclear[target.bot] = (f"{TELEGRAM_PLUGIN_TOKEN_VAR} in {other[0].file} takes its place, and whose token that "
+                                       "is was not looked at")
+    plan = plan_fleet(context.paths, context.fleet, declared=after)
+    plan.targets = [target for target in plan.targets if not unclear.get(target.bot)]  # it is not known what to test
+    gets, enough, still = {}, {}, {}
+    for one in users:
+        if unclear.get(one):
+            gets[one] = Source("", unclear=unclear[one])
+            continue
+        needs, targets = after[one][0], [target for target in plan.targets if target.bot == one]
+        channel = next((target for target in targets if target.service == "telegram"), None)
+        if channel and name == TELEGRAM_PLUGIN_TOKEN_VAR != channel.key:  # its own token, by the name the bot declares
+            channel.reads = (*channel.reads, name)
+        gets[one] = _source(context, plan, one, name, after[one][1], _stops_at, next(
+            (target for target in targets if target.key == name), channel if name == TELEGRAM_PLUGIN_TOKEN_VAR else None))
+        for target in targets if one not in keeps else ():
+            if target.key == plan.instead.get((one, name)):
+                enough[one], target.reads = target.key, (*target.reads, name)
+            if target.key == enough.get(one) or name in target.optional:
+                still[one] = still.get(one, frozenset()) | _used_for(target.key, needs, targets)
+    asks = {(target.bot, target.key): target.signature for target in plan.only(name, users).targets}
+    return Left(keeps, gets, enough, still, asks, plan)
 
 
 def _applies(lines: list, name: str) -> tuple[Any, str | None]:
@@ -228,6 +287,10 @@ def _given(line: str) -> str:
     return next((one for one in alike.groups() if one), "") if alike else next(iter(dotenv.parse(line).values()), "")
 
 
+#: A name that says that it holds a key. Without a bot that declares it, nothing else does.
+_A_KEYS_NAME = re.compile(r"(?:KEY|TOKEN|SECRET|PASSWORD|(?:^|_)(?:PASS|PAT))S?(?:_?\d+)?$")
+
+
 def _looks_like_a_key(name: str, values: list[str]) -> bool:
     """Whether what no bot declares may be a key. A short value is in other places by chance."""
-    return all(len(value) >= _FINDABLE for value in values if value) and not name.endswith(("_PATH", "_ID", "_USER"))
+    return bool(_A_KEYS_NAME.search(name)) and all(len(value) >= _FINDABLE for value in values if value)
