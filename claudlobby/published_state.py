@@ -129,10 +129,11 @@ def require_same_inputs(before, rendered, manifests):
     edited it since. Connector downloads can come in between, so that can be many minutes.
     A switch in an ``.env`` file counts as such a file does, and a key there never does.
     ``manifests`` maps each committed team to its file, to name the team an edit belongs to."""
+    from .config_plan import same_input
     if not before:
         return
     changed = sorted({path for path, state in before.inputs.items()
-                      if json.loads(json.dumps(rendered.inputs.get(path))) != state} | _moved_switches(before))
+                      if not same_input(json.loads(json.dumps(rendered.inputs.get(path))), state)} | _moved_switches(before))
     if changed:
         raise ChangesNotLive(sorted(name for name, manifest in manifests.items()
                                     if any(Path(path).is_relative_to(Path(manifest).parent) for path in changed)),

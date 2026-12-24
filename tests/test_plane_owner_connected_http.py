@@ -13,8 +13,9 @@ import pytest
 from fastapi.testclient import TestClient
 
 from claudlobby.plane.owner_access import AccessUnavailable, PrincipalRef, VerifiedReader
+from claudlobby.plane.owner_connected_http import _READS
 from claudlobby.plane.owner_source import SourceDenied
-from claudlobby.plane.session_assertion import PURPOSE
+from claudlobby.plane.session_assertion import LENT_PURPOSE, PURPOSE
 from claudlobby.plane.workspace_assertion import verify_workspace_assertion
 from tests.connected_session import answered_unread
 from tests.test_plane_owner_workspace_http import http, token as enrollment_token, OWNER, HOST, PLANE
@@ -65,6 +66,12 @@ def login(client, fixture):
     result = post(client, "issue", {"nonce": c["nonce"], "assertion": assertion(fixture, c)})
     assert result.status_code == 200, result.text
     return result.json()
+
+
+def lent_login(client, fixture, **claims):
+    c = post(client, "challenge", {"session": "lent"}).json()
+    return post(client, "issue", {"nonce": c["nonce"], "assertion": assertion(fixture, c,
+        **{"purpose": LENT_PURPOSE, "endpoint_origin": HOST, **claims})})
 
 
 async def bounded(awaitable, what, state, seconds=5):
@@ -119,6 +126,53 @@ def move_clock(monkeypatch, module):
         finally:
             still[0] = None
     return advance, paused
+
+
+def test_a_lent_session_reads_what_the_app_shows_and_nothing_else(connected_http):
+    app, *_ = connected_http
+    with TestClient(app, base_url=HOST) as client:
+        opened = lent_login(client, connected_http)
+        assert opened.status_code == 200, opened.text
+        assert opened.json()["session"] == "lent"
+        assert client.get(PREFIX + "status", headers=headers(opened.json()["token"])).json()["session"] == "lent"
+        renewed = post(client, "renew", token=opened.json()["token"]).json()
+        assert renewed["session"] == "lent"
+        full = login(client, connected_http)["token"]
+        # Every read there is: one added later has to be decided on here.
+        asked = {**{name: "" for name in _READS}, "tasks/wi_" + "0" * 32: "", "search": "?q=x",
+                 "equipment": "?alias=none", "stream": "?once=1"}
+        answers = {name: {kind: client.get(PREFIX + "read/" + name + query, headers=headers(token)).status_code
+                          for kind, token in (("lent", renewed["token"]), ("full", full))}
+                   for name, query in asked.items()}
+        closed = {name for name, answer in answers.items() if answer["lent"] == 403}
+        assert closed == {"summary", "trust", "identities", "utilization", "search", "grid", "stream"}, answers
+        assert all(answer["full"] != 403 for answer in answers.values()), answers
+        assert all(answer["lent"] == answer["full"] for name, answer in answers.items() if name not in closed), answers
+        assert post(client, "logout", token=renewed["token"]).status_code == 200
+        assert client.get(PREFIX + "status", headers=headers(renewed["token"])).status_code == 403
+
+
+def test_the_challenge_says_whether_this_version_knows_a_lent_session(connected_http):
+    app, access, *_ = connected_http
+    with TestClient(app, base_url=HOST) as client:
+        plain, lent = post(client, "challenge").json(), post(client, "challenge", {"session": "lent"}).json()
+        assert "session" not in plain and lent.pop("session") == "lent" and set(lent) == set(plain)
+        for body in ({"session": "full"}, {"session": None}, {"session": "lent", "more": 1}, {"other": "lent"}):
+            assert post(client, "challenge", body).status_code == 400
+        token = login(client, connected_http)
+        assert "session" not in token
+        for action in ("renew", "logout"):
+            assert post(client, action, {"session": "lent"}, token["token"]).status_code == 400
+
+
+def test_a_statement_for_another_address_opens_nothing(connected_http):
+    app, access, *_ = connected_http
+    with TestClient(app, base_url=HOST) as client:
+        for claims in ({"endpoint_origin": "https://other.example.test"}, {"endpoint_origin": HOST + ":8443"},
+                       {"purpose": PURPOSE}):
+            assert lent_login(client, connected_http, **claims).status_code == 403
+        with sqlite3.connect(access.path) as conn:
+            assert conn.execute("SELECT count(*) FROM connected_sessions").fetchone() == (0,)
 
 
 def test_actual_crypto_read_profile_status_and_canonical_reads(connected_http):
