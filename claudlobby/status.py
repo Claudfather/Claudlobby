@@ -131,7 +131,9 @@ class BotStatus:
     # state "signed_out": when Claude first refused this bot's sign-in
     signed_out_since: str | None = None
     # state "first_use": the screen of Claude's that its window waits at (first_use.py)
+    # and what a person does about it
     first_use: first_use.FirstUse | None = None
+    first_use_do: str | None = None
     # the live context (#2206): transcript_usage.current_context's answer,
     # tokens None with its reason when the transcript cannot answer; model
     # (#2979) is the same call's, None with them
@@ -592,8 +594,8 @@ def collect_fleet_status(
             bs.state, bs.signed_out_since = "signed_out", refused["since"]
         if bs.tmux_alive and current_services is not None:
             from .supervision_inventory import Adapter
-            bs.first_use = first_use.waiting(Adapter(paths.package), bot_dir)
-            bs.state = "first_use" if bs.first_use else bs.state
+            if seen := first_use.waiting(Adapter(paths.package), bot_dir):
+                bs.state, bs.first_use, bs.first_use_do = "first_use", seen, seen.then_start(bot_id, fleet.name)
         if not bs.tmux_alive:
             if current_services is not None:
                 installed = current_services[bot_id][2]
@@ -994,7 +996,7 @@ def format_bot_detail(bs: BotStatus) -> str:
         lines.append(f"  Claude:     signed out since {bs.signed_out_since or 'unknown'}; it needs a new sign-in")
     if bs.first_use:
         lines.append(f"  Claude:     {bs.first_use}, and only a person gets past it:")
-        lines.append(f"              {bs.first_use.way_on}; then run bot start {bs.name}")
+        lines.append(f"              {bs.first_use_do}")
     lines.append(f"  Service:    {_service_display(bs)} ({bs.service_sub})")
     lines.append(f"  Tmux:       {_tmux_display(bs)}")
     lines.append(f"  Heartbeat:  {_heartbeat_display(bs)}"
@@ -1078,7 +1080,7 @@ def format_json(statuses: list[BotStatus], fleet_name: str,
                 # null unless state is "signed_out"
                 "signed_out_since": bs.signed_out_since,
                 # null unless state is "first_use": the screen, and what a person does
-                "first_use": bs.first_use and {"screen": bs.first_use.screen, "do": bs.first_use.way_on},
+                "first_use": bs.first_use and {"screen": bs.first_use.screen, "do": bs.first_use_do},
             }
         )
     payload: dict = {"fleet": fleet_name, "bots": bots}

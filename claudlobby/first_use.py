@@ -33,6 +33,10 @@ class FirstUse:
     def way_on(self) -> str:
         return f"open {self.command} once in a terminal on this computer, {DO}"
 
+    def then_start(self, bot: str, fleet: str | None) -> str:
+        """The same, and the command that starts the bot again after it."""
+        return f"{self.way_on}; then run claudlobby {f'--fleet {fleet} ' if fleet else ''}bot start {bot}"
+
 
 def answered(line: str) -> FirstUse | None:
     """The screen that a readiness answer names, or None for any other answer."""

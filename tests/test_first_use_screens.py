@@ -89,7 +89,10 @@ def test_only_the_screens_themselves_are_taken_for_them(tmp_path, bot):
     # Somebody talks about them, in a window that has its input box, or none of it on this page.
     others = [f"● It shows:\n\n{STYLE}{BOX}", f"● It shows:\n\n{NOTES}{BOX}", f"{STYLE}\n{RULE}\n Do you trust this folder?\n",
               " Security notes:\n\n ● Read them, then\n Press Enter to continue\n ✻ Reading… (3s)\n",
-              "● I would Choose the text style that looks best with your terminal\n"]
+              "● I would Choose the text style that looks best with your terminal\n To change this later, run /theme\n",
+              # a panel of Claude's in place of its input box, as /model draws one
+              f"● It shows:\n\n{STYLE}\n{'▔' * 80}\n  Select model\n  ❯ 1. Default\n",
+              f"● It shows:\n\n{NOTES}\n{'▔' * 80}\n  Select model\n Press Enter to continue\n"]
     others += [path.read_text() for path in sorted(SAMPLES.glob("*.txt")) if not path.name.startswith("first-use")]
     assert seen_by(tmp_path, bot, *others) == [""] * len(others)
 
@@ -234,6 +237,12 @@ def test_a_person_opens_claude_on_the_bots_own_account():
     assert FirstUse("text-style", "/a/b c").command == "CLAUDE_CONFIG_DIR='/a/b c' claude"
 
 
+def test_the_command_to_run_then_names_the_team():
+    seen = FirstUse("text-style")
+    assert seen.then_start("ada", "acme") == f"{seen.way_on}; then run claudlobby --fleet acme bot start ada"
+    assert seen.then_start("ada", None) == f"{seen.way_on}; then run claudlobby bot start ada"
+
+
 def test_the_updaters_words_are_the_same():
     """git_update.py runs on its own too, so it holds them itself."""
     assert {name: git_update._WHY_DOWN[name][0].format("claude") for name in first_use.SCREENS} == {
@@ -284,7 +293,8 @@ def test_the_person_is_told_which_screen_and_what_to_do(cold, monkeypatch, capsy
     assert failed["error"]["message"] == ("worker waits at Claude's first-use screen (the security notes), and only a "
                                           "person gets past it")
     assert failed["error"]["hint"] == ("open CLAUDE_CONFIG_DIR='/a/b c' claude once in a terminal on this computer, keep "
-                                       "the text style and press Enter past the security notes; then run bot start worker")
+                                       "the text style and press Enter past the security notes; then run claudlobby bot "
+                                       "start worker")
     assert failed["data"]["native_outcome"] == "unknown" and failed["data"]["target"] == worker.native.target
 
 
@@ -315,7 +325,8 @@ def test_bot_start_replaces_a_bot_that_waits_there(cold, monkeypatch, capsys, se
 @pytest.mark.parametrize("been_past", [False, True])
 @pytest.mark.parametrize("added", [False, True])
 def test_continue_starts_the_bot_again_that_an_update_left_there(tmp_path, monkeypatch, added, been_past):
-    """Once for each run, and only while its window still waits there."""
+    """Once for each run, and only while its window still waits there. The first start's log lines answer nothing for
+    the second, though the old window is still up when its start returns."""
     row = added_intent(tmp_path, monkeypatch)[0] if added else intent(tmp_path)
     row.update(bot_binding=[str(tmp_path), "b1", str(tmp_path)], disposition="running")
     if added:
@@ -326,20 +337,27 @@ def test_continue_starts_the_bot_again_that_an_update_left_there(tmp_path, monke
     key, store = row["target"], Store(tmp_path, row)
     store.record.update(phase="done", job_dispatch={"state": "entered", "attempt": 1})
     launched(tmp_path, tmp_path)
-    shown = ["first-use\ttext-style\t/a/b c"]
+    screen = "first-use\ttext-style\t/a/b c"
+    shown, starts, logged = [screen], [screen], set()  # the window, what the starts to come will show, fences with lines
 
     class Waiting(StartingBotNative):
         def call(self, function, *args, timeout=30):
-            if function == "svc_activation_bot_ready" and shown[0]:
-                self.calls.append((function, args))
-                return subprocess.CompletedProcess([], 0, shown[0], "")
+            if function == "svc_activation_bot_ready":
+                fence = args[3]
+                if fence not in logged and starts:
+                    shown[0] = starts.pop()
+                    logged.add(fence)
+                if shown[0]:
+                    return subprocess.CompletedProcess([], 0, shown[0], "")
             if function == "svc_bot_first_use":
                 return subprocess.CompletedProcess([], 0, shown[0], "")
+            if function == "svc_activation_bot_fence" and logged:
+                return subprocess.CompletedProcess([], 0, f"210\tRR_FENCE_{len(logged)}", "")
             if function in {"svc_activation_start", "svc_activation_resume"}:
                 self.state = "enabled loaded active"
             if function == "svc_bot_enroll_exact":
                 self.calls.append((function, args))
-                shown[0] = "" if been_past else shown[0]
+                starts.append("" if been_past else screen)
                 return subprocess.CompletedProcess([], 0, "", "")
             return super().call(function, *args, timeout=timeout)
 
@@ -368,7 +386,7 @@ def test_continue_starts_the_bot_again_that_an_update_left_there(tmp_path, monke
 
 
 @pytest.mark.parametrize("own_account, claude", [(False, "claude"), (True, (
-    "claude on the account the bot uses (claudlobby bot status BOT shows the command)"))])
+    "claude on the account the bot uses (claudlobby --fleet acme bot status BOT shows the command)"))])
 def test_the_update_says_which_screen_and_what_to_do(own_account, claude):
     from tests.test_update_failed_unit import RETRY, bot, finished
     seen = {"screen": "security-notes", "own_account": own_account}

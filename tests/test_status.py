@@ -1023,12 +1023,12 @@ class TestRecordedStop:
             mock_paths.package, installation=SimpleNamespace(
                 native=mock_paths.package.native, data_root=mock_paths.root)))
         do = ("open CLAUDE_CONFIG_DIR='/a/b c' claude once in a terminal on this computer, keep the text style and press "
-              "Enter past the security notes")
+              "Enter past the security notes; then run claudlobby --fleet test-fleet bot start alice")
         alice, row = self._alice(mock_fleet, mock_paths, sessions={"alice"})
         assert (row["state"], row["first_use"]) == ("first_use", {"screen": "security-notes", "do": do})
         assert "1 at Claude's first-use screens (bot status BOT says what to do)" in format_table([alice], "test-fleet")
         assert ("  Claude:     waits at Claude's first-use screen (the security notes), and only a person gets past it:\n"
-                f"              {do}; then run bot start alice\n") in format_bot_detail(alice)
+                f"              {do}\n") in format_bot_detail(alice)
         alice, row = self._alice(mock_fleet, mock_paths)  # its window is gone
         assert row["first_use"] is None and row["state"] != "first_use"
 

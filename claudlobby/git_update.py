@@ -3783,7 +3783,7 @@ def _down_unit(key, item):
     back = item.get("service_back")  # None: not known
     if seen := item.get("first_use"):
         unit = "claude" if not seen["own_account"] else (
-            "claude on the account the bot uses (claudlobby bot status BOT shows the command)")
+            f"claude on the account the bot uses (claudlobby --fleet {team} bot status BOT shows the command)")
     why = ("unknown" if not intent or state == "done" and not bot
            else "paused" if intent.get("preserved_mask") else "session" if state == "done"
            else "token" if item.get("no_token") else seen["screen"] if seen else "files" if state != "pending"

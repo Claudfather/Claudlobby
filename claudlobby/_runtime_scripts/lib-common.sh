@@ -4614,11 +4614,12 @@ _pane_region_is_menu() {
 # signs in without either, so a bot's window can be the first to show them, and
 # nobody presses the Enter there that they wait for.
 #
-# A conversation can hold the same words, so they count only as Claude draws
-# them: the heading alone on its line, with no rule (a run of U+2500) below it,
-# as every input box and dialog has one, and the notes only with their own last
-# line. Asked of windows that almost never show either, so a builtin answers
-# first. Byte-safe: the locale changes nothing.
+# A conversation can hold the same words, and /theme has the same heading, so
+# they count only as Claude draws them: the heading alone on its line, that of
+# the text style with its own next line and the notes with their own last line,
+# and no rule below, as the input box (a run of U+2500) and Claude's panels (a run
+# of U+2594) have one. Asked of windows that almost never show either, so a
+# builtin answers first. Byte-safe: the locale changes nothing.
 pane_first_use() {
     case "$1" in
         *'Choose the text style that looks best with your terminal'*) ;;
@@ -4627,9 +4628,11 @@ pane_first_use() {
     esac
     printf '%s\n' "$1" | LC_ALL=C awk '
         { line = $0; gsub(/^[ \t]+|[ \t\r]+$/, "", line) }
-        line == "Choose the text style that looks best with your terminal" { screen = "text-style" }
+        heading && line == "To change this later, run /theme" { screen = "text-style" }
+        { heading = (line == "Choose the text style that looks best with your terminal") }
         line == "Security notes:" || line == "Security notes" { screen = "security-notes" }
         index(line, "\342\224\200\342\224\200\342\224\200") { screen = "" }
+        index(line, "\342\226\224\342\226\224\342\226\224") { screen = "" }
         line != "" { last = line }
         END {
             if (screen == "security-notes" && index(last, "Press Enter to continue") != 1) screen = ""
