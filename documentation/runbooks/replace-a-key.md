@@ -3,7 +3,7 @@
 For the person who looks after a team. It says what to do, in order, when:
 
 - [you want another key, or the one you have ends soon](#replace-a-key);
-- [a provider refuses a key](#when-a-key-stops-working), or you have to end one at once;
+- [a provider refuses a key, or a key is missing](#when-a-key-stops-working), or you have to end one at once;
 - [a team or a bot no longer needs a key](#take-a-key-away);
 - [the computer was set up again](#a-computer-that-was-set-up-again), also from a backup.
 
@@ -172,8 +172,9 @@ what puts it right. The bots that use the key are told to pause the work that ne
 1. **Only a permission is missing:** add it at the provider and run `connector keys test NAME`. You are done when it says
    `works`.
 2. **The key is refused:** make a new one at the provider. **It is missing:** use the one you have, or make one.
-3. **Save it where the message says,** and restart the bots, as in steps 3 and 4 above. In the message, "the root .env" is
-   this installation's file and "the host .env" this computer's: [every team reads those](#a-key-that-every-team-reads).
+3. **Save it where the message says,** or the key's block in `connector keys list`, and restart the bots, as in steps 3
+   and 4 above. In the message, "the root .env" is this installation's file and "the host .env" this computer's:
+   [every team reads those](#a-key-that-every-team-reads).
    When the new key works, the bots and the lead are told that the problem has ended, also when you didn't wait for the
    next hourly check.
 4. **Change the places that still have the old key.** It is refused already, so there is nothing to keep valid. But what
