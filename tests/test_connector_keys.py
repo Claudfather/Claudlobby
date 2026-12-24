@@ -1245,8 +1245,8 @@ def test_the_terminal_is_left_as_it_was_found(tmp_path, crew, fake, script, code
 
 
 def _in_a_terminal(folder: Path, base: str, name: str, script: list[tuple], opened: list[int] | None = None,
-                   shell: str = "") -> tuple[int, str]:
-    """Run `connector keys set NAME` on a new terminal, typing each answer when its prompt ends: text and Enter, bytes
+                   shell: str = "", verb: str = "set") -> tuple[int, str]:
+    """Run `connector keys set NAME`, or another ``verb``, on a new terminal, typing each answer when its prompt ends: text and Enter, bytes
     as they are, or a signal, which the command gets instead. An answer of None closes the terminal there. ``opened``
     is given the terminal, to type on at any time. With ``shell``, a shell runs it, says whether the terminal is as it
     was, and then does that."""
@@ -1255,7 +1255,7 @@ def _in_a_terminal(folder: Path, base: str, name: str, script: list[tuple], open
     mine, its = os.openpty()
     if opened is not None:
         opened.append(mine)
-    command = [sys.executable, "-m", "tests.fixtures.key_crew", str(folder), base, "connector", "keys", "set", name]
+    command = [sys.executable, "-m", "tests.fixtures.key_crew", str(folder), base, "connector", "keys", verb, name]
     if shell:
         then = ('trap : INT QUIT; before=$(stty -g); "$@"; code=$?; [ "$before" = "$(stty -g)" ] && echo "the terminal is '
                 f'as it was"; {shell}; exit $code')

@@ -10,6 +10,7 @@ from dataclasses import replace
 from functools import partial
 import json
 import os
+import signal
 
 import pytest
 
@@ -21,11 +22,13 @@ from claudlobby.key_removal import begin_remove
 from tests.fixtures.fake_provider import bot, decl, fake  # noqa: F401 - a fixture
 from tests.fixtures.key_crew import BEFORE, FLEET, KEY, NEW_KEY, OLD_KEY, tells_length
 from tests.test_connector_keys import (  # noqa: F401 - fixtures
-    CAN_GO, SHELLS, _events, _line, _problem, _samples, _telegram_writer, at_a_terminal, crew)
+    CAN_GO, SHELLS, _events, _in_a_terminal, _line, _problem, _samples, _telegram_writer, _typed_while_asked, at_a_terminal,
+    crew)
 
 LINE = key_line(KEY, OLD_KEY) + "\n"
 WRITERS = (KEY, "--bot", "writer")
 ASKED = "Remove it?"
+YES_OR_NO = "to change nothing: "
 
 
 @pytest.fixture
@@ -668,6 +671,29 @@ def test_without_a_terminal_nothing_is_removed(crew, capsys):  # noqa: F811
 
     assert main(["--root", str(crew.root), "--fleet", FLEET, "connector", "keys", "remove", KEY]) == 2
     assert "terminal" in capsys.readouterr().err and _untouched(crew, (crew.level, BEFORE.encode()))
+
+
+@pytest.mark.parametrize("script, code", [
+    ([(YES_OR_NO, "")], 0), ([(YES_OR_NO, b"\x03")], 0), ([(YES_OR_NO, signal.SIGHUP)], 128 + signal.SIGHUP),
+    ([(YES_OR_NO, "yes"), ("leave them running: ", "")], 0)])
+def test_a_yes_at_a_real_terminal_and_nothing_else_removes_it(tmp_path, crew, fake, script, code):  # noqa: F811
+    status, shown = _in_a_terminal(tmp_path, fake.base, KEY, script, shell=":", verb="remove")
+    assert "the terminal is as it was" in shown and status == code, shown
+    assert crew.level.read_bytes() == BEFORE.replace(*((LINE, "") if script[0][1] == "yes" else ("", ""))).encode()
+
+
+def test_a_yes_typed_before_the_question_removes_nothing(tmp_path, crew, fake):  # noqa: F811
+    """As when a person types on while the provider is asked about the computer's key."""
+    (crew.home / ".env").write_text(key_line(KEY, NEW_KEY) + "\n")
+    terminal = _typed_while_asked(fake, "yes\nyes\n")
+    status, shown = _in_a_terminal(tmp_path, fake.base, KEY, [(YES_OR_NO, "")], terminal, verb="remove")
+    assert status == 0 and "Nothing was changed." in shown and crew.level.read_bytes() == BEFORE.encode(), shown
+
+
+def test_a_window_closed_after_the_yes_loses_neither_record(tmp_path, crew, fake):  # noqa: F811
+    _status, shown = _in_a_terminal(tmp_path, fake.base, KEY, [(YES_OR_NO, "yes"), ("Removed.", None)], verb="remove")
+    assert "Removed." in shown and crew.level.read_bytes() == BEFORE.replace(LINE, "").encode()
+    assert _events(crew, "key_changed")[0][1]["action"] == "removed" and _events(crew, "key_problem_opened")
 
 
 def test_only_the_terminal_shows_the_last_four_characters(crew, own, remove):  # noqa: F811
