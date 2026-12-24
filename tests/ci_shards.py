@@ -66,6 +66,8 @@ SKIP_CEILINGS = {
     # which the Ubuntu runner image does not install; the macOS lane runs it. +1: the switch of a
     # team's job on a real launchd (tests/test_macos_supervision.py); Linux has its own workflow for it.
     "supported (ubuntu-latest, py3.10)": _LINUX_SKIPS,
+    # Without most slow tests (tests/linux_choice.py). A skipped test takes no time, so these skips are all there.
+    "pull request tests (ubuntu-latest, py3.10)": _LINUX_SKIPS,
     "pytest": _LINUX_SKIPS,  # Linux 3.11, in release runs only
     # 145 from #2930: three tests in tests/test_stand_in_fixtures.py read a
     # running stand-in's Linux /proc name, and macOS keeps copies. 146 from
@@ -326,14 +328,11 @@ def _publishable(nodeid: str) -> bool:
     return not _content_check().layer1(nodeid)
 
 
-def merge_durations(root: Path) -> dict[str, float]:
+def measured_times(root: Path) -> dict[str, float]:
     """The time of every test the shards ran, from their JUnit reports: its
     setup, call and teardown, as pytest-split counts them. Each shard ran its
     tests in parallel, which pytest-split cannot store times under, and a test
-    beside others takes longer than alone, but only the proportions matter.
-
-    A name the content check's generic patterns refuse is left out (_publishable).
-    Its test still runs, at the average time."""
+    beside others takes longer than alone, but only the proportions matter."""
     merged, untimed = {}, set()
     for path in sorted(p for p in root.iterdir() if p.is_dir()):
         nodeids = {junit_key(nodeid): nodeid for nodeid in _read(path / "collected.txt").splitlines()}
@@ -345,11 +344,19 @@ def merge_durations(root: Path) -> dict[str, float]:
     untimed -= merged.keys()
     if untimed:
         raise ShardError(f"no time for {len(untimed)} collected test(s):{_listed(sorted(untimed))}")
+    return merged
+
+
+def merge_durations(root: Path) -> dict[str, float]:
+    """The measured times as .test_durations holds them.
+
+    A name the content check's generic patterns refuse is left out (_publishable).
+    Its test still runs, at the average time."""
     # The report rounds to a millisecond. The floor keeps every time above zero,
     # so that a test timed at under half of one still weighs something.
     return {
         nodeid: max(secs, 0.0001)
-        for nodeid, secs in sorted(merged.items())
+        for nodeid, secs in sorted(measured_times(root).items())
         if _publishable(nodeid)
     }
 
