@@ -19,9 +19,8 @@ from claudlobby.plane.owner_connected import OwnerConnected
 from claudlobby.plane.owner_consent import WorkspaceConsentChanged, preview_workspace_binding
 from claudlobby.plane.owner_replacement import OPEN_SECONDS, Connection
 from claudlobby.plane.owner_setup import setup_still_stands
-from claudlobby.plane.owner_workspace import link_code
 from claudlobby.plane.team_start import _PLANS
-from tests.connected_session import ISSUER, NEXT_OWNER, ORIGIN, OWNER, ask, issue, open_for, pair
+from tests.connected_session import ISSUER, NEXT_OWNER, ORIGIN, OWNER, ask, code_of, issue, open_for, pair
 from tests.test_plane_owner_workspace import USER, WORKSPACE, local, proposed  # noqa: F401
 
 NEW = {"subject": "00000000-0000-4000-8000-00000000000a", "workspace_id": "00000000-0000-4000-8000-00000000000b"}
@@ -76,7 +75,7 @@ def test_another_person_takes_over_and_nothing_of_the_first_one_is_left(used):
         access.connected().begin(NEXT_OWNER)
     assert access.current_grant() == used.owner and workspace.status() == ("active", used.binding)
 
-    started = access.replacement().replace(now_open, expected_proposal=workspace.inspect_code(link_code(proposal.digest)))
+    started = access.replacement().replace(now_open, expected_proposal=workspace.inspect_code(code_of(proposal)))
 
     assert started.owner == replace(now_open.owner, active=True) == access.current_grant()
     assert workspace.status() == ("active", started.binding) and started == access.replacement().connection()
@@ -225,7 +224,7 @@ def test_the_ordinary_yes_never_replaces_a_connection(used):
     with pytest.raises(AccessDenied, match="workspace_replacement_open"):
         workspace.confirm(expected_proposal=proposal)
     with pytest.raises(WorkspaceConsentChanged):
-        preview_workspace_binding(access, link_code(proposal.digest), by_link_code=True, expected_owner=used.owner,
+        preview_workspace_binding(access, code_of(proposal), by_link_code=True, expected_owner=used.owner,
                                   expected_binding=workspace.status())
     assert access.replacement().connection() == Connection(used.owner, used.binding)
 
@@ -236,7 +235,7 @@ def test_a_request_from_before_never_gets_the_yes(local):
     before = proposed(local)
     now_open = open_for(access, OWNER)
     with pytest.raises(AccessDenied, match="workspace_request_expired"):
-        workspace.inspect_code(link_code(before.digest))
+        workspace.inspect_code(code_of(before))
     with pytest.raises(AccessDenied, match="workspace_request_expired"):
         access.replacement().replace(now_open, expected_proposal=before)
     asked = ask(access, OWNER)

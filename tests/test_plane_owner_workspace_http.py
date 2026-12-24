@@ -179,9 +179,11 @@ def test_the_next_owner_asks_beside_a_link_that_stands_and_nobody_else_does(http
             answer = post(client, "link", {"subject": subject, "workspace_id": workspace_id})
             return answer.status_code, answer.json()["state"]
         assert link() == (202, 202)
-        with sqlite3.connect(store.path) as conn:
-            digest = conn.execute("SELECT digest FROM workspace_challenges").fetchone()[0]
-        store.workspace().confirm(expected_proposal=store.workspace().inspect_code(link_code(digest)))
+        def waiting():
+            with sqlite3.connect(store.path) as conn:
+                (digest, proposal), = conn.execute("SELECT digest,proposal FROM workspace_challenges").fetchall()
+            return store.workspace().inspect_code(link_code(digest, json.loads(proposal)["jti"]))
+        store.workspace().confirm(expected_proposal=waiting())
         assert state() == (200, "linked") and link()[0] == 403
         identity[0] = NEXT_OWNER
         assert state() == (403, "denied") and link()[0] == 403
@@ -190,9 +192,7 @@ def test_the_next_owner_asks_beside_a_link_that_stands_and_nobody_else_does(http
         for other in (OWNER, PrincipalRef(OWNER.namespace, "1003")):
             identity[0] = other
             assert state() == (403, "denied") and link()[0] == 403
-        with sqlite3.connect(store.path) as conn:
-            (digest,), = conn.execute("SELECT digest FROM workspace_challenges").fetchall()
-        replacement.replace(opened, expected_proposal=store.workspace().inspect_code(link_code(digest)))
+        replacement.replace(opened, expected_proposal=waiting())
         assert state() == (403, "denied")
         identity[0] = NEXT_OWNER
         assert state() == (200, "linked")
