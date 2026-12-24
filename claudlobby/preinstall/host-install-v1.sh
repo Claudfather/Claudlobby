@@ -1996,7 +1996,7 @@ def in_the_way(code, serve, target, home, uid):
         mine = {"unix:/run/claudlobby-owner-" + str(uid) + ".sock", "unix:" + home + legacy}
         if not found <= mine:
             return "another_account"
-        if target not in routes:
+        if routes.keys() - {target}:
             return "older_address"
     return "another_program"
 

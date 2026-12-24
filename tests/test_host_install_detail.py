@@ -196,12 +196,20 @@ def _serve(proxy, name=DNS, **more):
     return {"TCP": {"443": {"HTTPS": True}}, "Web": {name + ":443": {"Handlers": {"/": {"Proxy": proxy}}}}, **more}
 
 
+def _both_names(proxy):
+    """Ours under today's name, and ``proxy`` under an older one."""
+    today, older = _serve(OURS), _serve(proxy, "old-name.example.ts.net")
+    return {**today, "Web": {**today["Web"], **older["Web"]}}
+
+
 @pytest.mark.parametrize("serve, word, way", [
     (EXACT, "exact", []),
     (None, "differs", []),                       # nothing there: the card can set it
     (_serve(OLD), "differs", []),                # ours from before, which the card replaces
     (_serve(OURS, "old-name.example.ts.net"), "differs", ["older_address"]),
     (_serve(OLD, "old-name.example.ts.net"), "differs", ["older_address"]),
+    (_both_names(OURS), "differs", ["older_address"]),  # ours under both: the older one is what is refused
+    (_both_names("http://127.0.0.1:3000"), "differs", ["another_program"]),
     (_serve(f"unix:/run/claudlobby-owner-{UID + 1}.sock"), "differs", ["another_account"]),
     (_serve("http://127.0.0.1:3000"), "differs", ["another_program"]),
     ({**_serve(OURS, "old-name.example.ts.net"), "TCP": {"443": {"TCPForward": "127.0.0.1:22"}}}, "differs",
