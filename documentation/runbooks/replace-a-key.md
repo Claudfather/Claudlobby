@@ -146,7 +146,8 @@ Add `--bot BOT` when `From` says BOT itself. On your `yes`, the command saves a 
 your user only. The bots read that copy from their next start. What is different from a key that is a value:
 
 - **A bot that was started before the save** counts as having the old key until it restarts, whatever is in the old file by
-  then. The program that uses the key may have read it already.
+  then. The program that uses the key may have read it already. So don't put the new key into the old file yourself:
+  nothing can tell then which of the two a running bot has.
 - **`Not for the shell of BOT`** comes when a bot has both isolation and the sandbox on. Its connectors can read the copy,
   but what its shell starts, such as `git`, can't. If it has to, leave `--file` out and type the whole path of a file in
   another folder. That file is then the one that the bots read, so leave it there.

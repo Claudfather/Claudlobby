@@ -1008,8 +1008,6 @@ class KeyFileChange(KeyChange):
         with suppress(FileNotFoundError):
             self.old |= {str(one) for one in self.folder.iterdir() if one.name.startswith(f"{self.name}.")}
         self.had.clear()
-        for path in self.old:  # now, since a person may move one away while a question is open
-            self._was_in(path)
 
     def _was_in(self, path: str) -> tuple[str | None, bool]:
         if path not in self.had:

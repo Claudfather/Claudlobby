@@ -68,6 +68,7 @@ def test_a_new_file_is_saved_and_whatever_still_has_the_old_one_is_named(crew, f
     answers, words = (["yes", "writer"], [NAME, "--file", str(new)]) if not typed else ([str(new), "yes", "writer"], [NAME])
     status, out, shown = set_key(*answers, words=words)
     assert status == 0 and f"  Key        {NAME}, the one in {new}\n" in shown and "  Test       works" in shown
+    assert "  Restart    lead, tester and writer read a changed key only at a restart" in shown
     path = Path(read(crew.level)[NAME])
     if typed:
         assert path == new and _copies(crew) == [] and "Copied to" not in shown and "that you gave" not in out
@@ -93,17 +94,49 @@ def test_the_old_one_can_go_once_nothing_names_it_and_no_file_is_deleted(crew, f
     assert old.exists()
 
 
+@pytest.mark.parametrize("line", ['{}="$HOME/old.json"', "export {}=~/old.json"])
+def test_a_line_that_begins_with_the_home_folder_names_the_old_file_too(crew, files, set_key, line):  # noqa: F811
+    _old, new = files
+    (old := crew.home / "old.json").write_text(OLD_TEXT)
+    crew.level.write_text(line.format(NAME) + "\n")
+    crew.started("dan", "others", HANDED_ON=OLD_TEXT)
+    crew.down("writer"), crew.down("tester")  # so that only the line tells which file it was
+    out = set_key("yes", words=(NAME, "--file", str(new)))[1]
+    assert f"  - dan of others runs with it, as HANDED_ON, until it restarts: {OTHERS}.\n" in out
+    assert f"Older file of {NAME}, still there: {old}. Leave it" in out
+
+
+def test_a_bot_whose_own_line_still_names_the_old_file_is_offered_no_restart(crew, files, set_key, tmp_path):  # noqa: F811
+    """It would start with the old key again."""
+    old, new = files
+    (link := tmp_path / "link.json").symlink_to(old)
+    (own := crew.paths.bot_runtime("writer") / ".env").write_text(key_line(NAME, str(link)) + "\n")
+    crew.started("writer", **{NAME: str(old)})
+    out = set_key("yes", "yes", words=(NAME, "--file", str(new)))[1]
+    assert crew.restarts == ["tester"] and f"{own} still names the old file, {link}, in line 1, so change that there first" in out
+
+
+def test_an_old_file_with_more_than_a_key_in_it_is_looked_for_as_a_whole(crew, files, set_key):  # noqa: F811
+    """What of it is the key cannot be told, so it says that it did not look for a part of it."""
+    old, new = files
+    old.write_text("user = made-up-user\npassword = made0up0old0password\n")
+    out = set_key("yes", "yes", words=(NAME, "--file", str(new)))[1]
+    assert "It could not look at:\n  - a text with only a part of the old file in it, since which part of it is the key" in out
+
+
 def test_every_older_copy_is_named_and_a_bot_that_names_one_counts(crew, files, set_key, pem):  # noqa: F811
     old, new = files
     set_key("yes", "yes", words=(NAME, "--file", str(new)))
     first, = _copies(crew)
     first.write_text("-----BEGIN PRIVATE KEY-----\nmade0up0older0key\n-----END PRIVATE KEY-----\n")
     (second := first.with_name(f"{NAME}.2026-12-24-000000")).write_text(OLD_TEXT)
+    (third := first.with_name(f"{NAME}.2026-12-23-000000")).write_bytes(new.read_bytes())  # the new key, from an earlier try
     crew.level.write_text(key_line(NAME, str(second)) + "\n")
     crew.started("dan", "others", SOME_FILE=str(first))
+    crew.started("lead", **{NAME: ""}, SOME_FILE=str(third))
     out = set_key("yes", "yes", words=(NAME, "--file", str(new)))[1]
     assert f"valid at its provider: dan of others runs with it, as SOME_FILE, until it restarts: {OTHERS}.\n" in out
-    assert f"Older files of {NAME}, still there: {', '.join(sorted(map(str, (first, second))))}. Leave them there until" in out
+    assert f"Older files of {NAME}, still there: {', '.join(sorted(map(str, (first, second, third))))}. Leave them there until" in out
 
 
 @pytest.mark.parametrize("given", ["the same file", "the same content", "the same key in another file", "its own copy"])
@@ -123,11 +156,14 @@ def test_the_same_key_again_is_never_one_to_delete(crew, files, set_key, pem, gi
     before = {"the same file": new, "the same content": old, "the same key in another file": old}[given]
     before.write_text(pem.read_text() if given == "the same key in another file" else new.read_text())
     crew.level.write_text(key_line(NAME, str(before)) + "\n")
+    (older := crew.root / "state/keys" / FLEET / f"{NAME}.2025-01-01-000000").parent.mkdir(parents=True, mode=0o700)
+    older.write_text(OLD_TEXT)  # another key, which nothing uses any more: that says nothing of the one before this
     for bot in ("writer", "tester"):
         crew.started(bot)
     out = set_key("yes", "yes", words=(NAME, "--file", str(new)))[1]
     assert f"Keep the old {NAME} valid at its provider: this one looks like the same key.\n" in out and CAN_GO not in out
-    assert f"Older file of {NAME}, still there: {before}. Leave it" in out and crew.restarts == ["tester", "writer"]
+    assert f"Older files of {NAME}, still there: {', '.join(sorted(map(str, (before, older))))}. Leave them" in out
+    assert crew.restarts == ["tester", "writer"]
     assert ("The file that you gave still has" in out) == (before != new)
 
 
@@ -135,8 +171,10 @@ def test_the_same_key_again_is_never_one_to_delete(crew, files, set_key, pem, gi
 def test_an_old_file_that_cannot_be_read_keeps_its_key(crew, files, set_key, gone):  # noqa: F811
     old, new = files
     old.unlink() if gone else old.chmod(0)
+    (own := crew.contexts[1].paths.bot_runtime("dan") / ".env").write_text(f"SOME_FILE={old}\n")
     out = set_key("yes", "yes", words=(NAME, "--file", str(new)))[1]
-    assert f"valid at its provider: the old file, {old}, could not be read, so what its key was cannot be told.\n" in out
+    assert f"the old file, {old}, could not be read, so what its key was cannot be told" in out
+    assert (f"{own} still names the old file, {old}, in line 1" in out) == (not gone)
     assert (f"still there: {old}" in out) == (not gone)
 
 
