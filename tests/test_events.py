@@ -36,7 +36,7 @@ from claudlobby.commands.events import (
 from tests.package_fixtures import source_package
 from claudlobby.paths import Paths
 from claudlobby.plane.registries import SYSTEM_EVENT_SEVERITY
-from tests.plane_fixtures import F, _scene
+from tests.plane_fixtures import F, _scene, plan_steps
 from tests.plane_fixtures import _env as plane_env
 from tests.test_plane_events_door import _drop_plane, _events_cmd, _land, _rows
 
@@ -257,6 +257,38 @@ def test_the_window_the_docs_print_is_served(tmp_path):
     r = _events_cmd(root, "--since", "24h", "--json")
     assert [e["type"] for e in _rows(r)] == ["service_down"]
     assert "24h window" in json.loads(r.stdout)["data"]["coverage"]
+
+
+@pytest.mark.parametrize("asked", [{"event_type": "service_down"}, {"descending": True, "limit": 4}, {"bot": "alpha"}],
+                         ids=["bot.status", "event.list", "brief"])
+def test_a_window_is_sought_by_its_start_and_not_filtered_from_the_whole_history(tmp_path, asked):
+    """An index holds a fleet's system events by time. The window's start reaches it only as a plain
+    bound: behind `? IS NULL OR …` every event the fleet ever recorded is read first."""
+    from claudlobby.paths import load_lib_module
+    root, paths, _, _ = _scene(tmp_path)
+    # In UTC, as every event is stamped: the start is compared with the stored time as text.
+    _land(root, "alpha", "session_missing", "2026-06-10T14:00:00Z", {"session": "alpha"})
+    _land(root, "alpha", "service_down", "2026-06-10T14:05:00Z", {"unit": "com.test.eng.alpha", "state": "failed"})
+    _land(root, "alpha", "keepalive", "2026-06-10T14:15:00Z", {"state": "IDLE"}, source="keepalive")
+    reader = load_lib_module(paths.lib, "plane-readers.py")
+    conn, note = plane_events_conn(paths)
+    assert conn is not None, note
+    try:
+        everything = reader.fleet_events(conn, F, **asked)
+        start = next(row for row in everything if row["type"] == "service_down")["_occurred_at"]
+        sent: list[str] = []
+        conn.set_trace_callback(lambda sql: sent.append(sql) if "fleet-events:%" in sql else None)
+        window = reader.fleet_events(conn, F, since=start, **asked)
+        conn.set_trace_callback(None)
+        [query] = sent
+        [step] = plan_steps(conn, query, (), "e")
+    finally:
+        conn.close()
+    assert step.endswith("idx_events_fleet_system (fleet_uid=? AND occurred_at>?)"), step
+    # the start belongs to the window, and what lies before it does not
+    assert window == [row for row in everything if row["_occurred_at"] >= start]
+    kinds = {row["type"] for row in window}
+    assert "service_down" in kinds and "session_missing" not in kinds
 
 
 def test_event_list_pages_stable_ids_and_rejects_changed_filter_cursor(scene):
