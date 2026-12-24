@@ -25,8 +25,8 @@ from claudlobby.credentials import DeclarationsUnreadable, Declared
 from claudlobby.doctor import DoctorReport, check_credentials
 from claudlobby.key_checks import SIGN_IN, FleetCheck, FleetPlan, KeyResult
 from tests.fixtures.fake_provider import decl, fake  # noqa: F401 - a fixture
-from tests.fixtures.key_crew import BEFORE, FLEET, KEY, NEW_KEY, OLD_KEY, like
-from tests.test_connector_keys import _events, _problem, _samples, crew, set_key  # noqa: F401 - fixtures
+from tests.fixtures.key_crew import BEFORE, FLEET, KEY, NEW_KEY, OLD_KEY, like, tells_length
+from tests.test_connector_keys import _events, _problem, _samples, at_a_terminal, crew, set_key  # noqa: F401
 
 AT = datetime(2026, 12, 23, 9, 17, tzinfo=timezone.utc)
 SET = f"claudlobby --fleet crew connector keys set {KEY}"
@@ -118,7 +118,7 @@ def test_no_part_of_a_key_leaves_a_persons_terminal(crew, keys, monkeypatch, how
         monkeypatch.setenv("BOT_ID", "writer")
     status, out = keys("list", *(["--json"] if how == "json" else []), person=how != "pipe")
     assert status == 0 and KEY in out
-    assert NEW_KEY[-4:] not in out and OLD_KEY[-4:] not in out and str(len(NEW_KEY)) not in out
+    assert NEW_KEY[-4:] not in out and OLD_KEY[-4:] not in out and not tells_length(out, NEW_KEY)
     if how != "json":
         assert "  Value      set\n" in out
 
@@ -699,7 +699,7 @@ def test_a_tool_that_cannot_be_read_is_named_and_the_rest_listed(crew, listed, s
     assert [row["key"] for row in found["keys"]] == [KEY]
     assert found["unread"] == [{"bot": "writer", "tool": "report", "problem": "tool 'report' not in any library/tools/"}]
     assert ("The keys that writer's tool report reads are not listed, because it cannot be read: "
-            "tool 'report' not in any library/tools/\nUntil it can be read, `connector keys set` saves no key for this team."
+            "tool 'report' not in any library/tools/\nUntil it can be read, `connector keys` sets and removes no key of this team."
             ) in screen.values()
     assert "tool 'report' not in any library/tools/" in set_key()[1]
 

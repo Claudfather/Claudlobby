@@ -68,6 +68,10 @@ class AccessDenied(ValueError):
         super().__init__(code)
 
 
+class SaidRefusal(AccessDenied):
+    """A refusal whose code the admitted person may be told, since it says what they can do about it."""
+
+
 class AccessUnavailable(RuntimeError):
     """Missing, incompatible or unreadable authority is never permission."""
 
@@ -162,6 +166,11 @@ class OwnerFeedbackGrant(FleetActionGrant):
 
 
 @dataclass(frozen=True)
+class OwnerAnswerGrant(FleetActionGrant):
+    """Answers to the questions that bots ask a person."""
+
+
+@dataclass(frozen=True)
 class OwnerPermissionGrant(FleetActionGrant):
     """Task permission decisions."""
 
@@ -177,12 +186,13 @@ class OwnerMissionGrant(FleetActionGrant):
 _ACTION_GRANTS = {"message": ("message_grants", OwnerMessageGrant),
                   "nudge": ("nudge_grants", OwnerNudgeGrant),
                   "feedback": ("feedback_grants", OwnerFeedbackGrant),
+                  "answer": ("answer_grants", OwnerAnswerGrant),
                   "permission": ("permission_grants", OwnerPermissionGrant),
                   "mission": ("mission_grants", OwnerMissionGrant)}
 ACTION_TABLES = tuple(table for table, _ in _ACTION_GRANTS.values())
 ACTION_DENIALS = {"message": "messages_not_allowed", "nudge": "nudges_not_allowed",
-                  "feedback": "feedback_not_allowed", "permission": "permissions_not_allowed",
-                  "mission": "mission_not_allowed"}
+                  "feedback": "feedback_not_allowed", "answer": "answers_not_allowed",
+                  "permission": "permissions_not_allowed", "mission": "mission_not_allowed"}
 
 
 @dataclass(frozen=True)
@@ -193,6 +203,7 @@ class OwnerLocalStatus:
     feedback_grants: tuple[OwnerFeedbackGrant, ...]
     permission_grants: tuple[OwnerPermissionGrant, ...]
     mission_grants: tuple[OwnerMissionGrant, ...] = ()
+    answer_grants: tuple[OwnerAnswerGrant, ...] = ()
 
 
 def _digest(token: str) -> str:
@@ -217,7 +228,7 @@ class OwnerAccess:
     """Explicit, host-scoped state, separate from the append-only Plane ledger.
 
     Pairing names the one owner. Each action needs its own explicit local grant
-    under that pairing; a message grant confers no nudge, comment, permission or
+    under that pairing; a message grant confers no nudge, comment, answer, permission or
     mission authority. ``connected()`` admits a session and its grants on every
     request; never cache its result. This class performs no delivery. The optional
     ``workspace()`` door binds local workspace metadata but issues no session.
@@ -576,7 +587,7 @@ class OwnerAccess:
                     "WHERE owner_revision = ? ORDER BY fleet_uid", (owner.revision,)).fetchall()
                 return tuple(self._action_grant(conn, owner, row["fleet_uid"], action) for row in fleets)
             return OwnerLocalStatus(owner, retained("message"), retained("nudge"), retained("feedback"),
-                                    retained("permission"), retained("mission"))
+                                    retained("permission"), retained("mission"), retained("answer"))
 
     def local_status(self) -> tuple[OwnerGrant | None, tuple[OwnerMessageGrant, ...]]:
         """Compatibility read of pairing and its retained ordinary-message grants."""
@@ -659,7 +670,7 @@ class OwnerAccess:
         Matching retained grants keep their generations, including requests
         already prepared against them. Permission decisions use their own door.
         """
-        if (not actions or any(action not in ("message", "nudge", "feedback") for action in actions)
+        if (not actions or any(action not in ("message", "nudge", "feedback", "answer") for action in actions)
                 or len(set(actions)) != len(actions)):
             raise AccessDenied("invalid_actions_binding")
         with self._connection(write=True) as conn:
@@ -756,6 +767,20 @@ class OwnerAccess:
                         expected_grant: OwnerFeedbackGrant | None = None) -> None:
         """Revoke only feedback; the exact generation fences replacements."""
         self._revoke_action("feedback", expected_owner, fleet_uid, expected_grant)
+
+    def allow_answers(self, *, expected_owner: OwnerGrant, fleet_uid: str,
+                      actor_uid: str, actor_alias: str) -> OwnerAnswerGrant:
+        """Local approval of answers to bots' questions; a permission for messages never includes it."""
+        return self._allow_action("answer", expected_owner, fleet_uid, actor_uid, actor_alias)
+
+    def current_answer_grant(self, *, expected_owner: OwnerGrant, fleet_uid: str) -> OwnerAnswerGrant:
+        """Local read of the permission to answer questions, without repair."""
+        return self._current_action("answer", expected_owner, fleet_uid)
+
+    def revoke_answers(self, *, expected_owner: OwnerGrant, fleet_uid: str,
+                       expected_grant: OwnerAnswerGrant | None = None) -> None:
+        """End only the permission to answer; the exact generation fences a replacement."""
+        self._revoke_action("answer", expected_owner, fleet_uid, expected_grant)
 
     def allow_mission(self, *, expected_owner, fleet_uid, actor_uid, actor_alias):
         return self._allow_action("mission", expected_owner, fleet_uid, actor_uid, actor_alias)

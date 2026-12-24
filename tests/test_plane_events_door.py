@@ -363,6 +363,42 @@ def test_the_loss_counter_ages_rows_out_and_keeps_the_recent_ones(tmp_path, *, s
     assert not _wedge_alive(w)
 
 
+def test_the_emit_bound_is_read_in_base_10(tmp_path, *, scratch_plane_env):
+    """`$(( ))` reads 090 as a bad octal number, and that error drops the
+    command around the door: the row is never written."""
+    root, paths, _, _ = _scene(tmp_path)
+    bot_dir = _bot_dir(paths, "w1")
+    r = _door(root, f'session_missing pulse \'{{"session":"w1"}}\' "{bot_dir}" w1; echo after=$?',
+              FLEET_EVENT_EMIT_TIMEOUT_S="090", scratch_plane_env=scratch_plane_env)
+    assert "after=0" in r.stdout, r.stdout + r.stderr
+    assert _await(root, "SELECT COUNT(*) FROM events WHERE event = 'session_missing'", 1) == 1, r.stderr
+
+
+def test_an_emit_bound_that_is_no_number_gets_the_default(tmp_path, *, scratch_plane_env):
+    root, paths, _, _ = _scene(tmp_path)
+    bot_dir = _bot_dir(paths, "w1")
+    w = _wedge(tmp_path, 60)
+    r = _door(root, f'session_missing pulse \'{{"session":"w1"}}\' "{bot_dir}" w1',
+              PATH=f"{tmp_path}:/usr/bin:/bin", serve=False, FLEET_EVENT_EMIT_TIMEOUT_S="soon",
+              scratch_plane_env=scratch_plane_env)
+    assert r.returncode == 0 and "reaped at 10s" in r.stderr, r.stderr
+    assert not _wedge_alive(w)
+
+
+@pytest.mark.parametrize("window, kept", [("090", ["recent"]), ("soon", ["earlier", "recent"])],
+                         ids=["leading-zero", "no-number"])
+def test_the_loss_counters_window_is_whole_seconds_in_base_10(tmp_path, window, kept):
+    """A leading zero and a word each stopped the rotation with an error."""
+    now = int(time.time())
+    losses = tmp_path / ".emit-losses"
+    losses.write_text(f"1\treap\tancient\tx\n{now - 600}\treap\tearlier\tx\n{now - 10}\treap\trecent\tx\n")
+    r = subprocess.run(["bash", "-c", f'. "{LIB}/lib-common.sh"; plane_emit_loss_rotate "$1"', "_", str(losses)],
+                       capture_output=True, text=True, timeout=60,
+                       env={"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "PLANE_LOSS_WINDOW_S": window})
+    assert r.returncode == 0, r.stderr
+    assert [row.split("\t")[2] for row in losses.read_text().splitlines()] == kept, r.stderr
+
+
 def test_a_bot_anchored_door_with_no_fleet_in_its_environment_reads_the_bots_own_conf(tmp_path, *, scratch_plane_env):
     """A hand-run pre-stop hook carries the bot dir and nothing else: the fleet
     comes from the bot's own bot.conf, so the row is

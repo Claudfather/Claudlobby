@@ -168,6 +168,18 @@ assert_contains "closed at the bound" "reason=bound" "$(cat "$D4/closed")"
 assert_contains "the unaccounted bot is named, not merely counted" "unaccounted=down" "$(cat "$D4/closed")"
 assert_contains "the denominator is stated" "declared=2 observed=1" "$(cat "$D4/closed")"
 
+echo "== 4b. a bound with a leading zero is read in base 10 =="
+R4C="$TMP/r4c"; mkroot "$R4C" upc:3 downc:6
+B4C=$(( $(date +%s) - 100 )); session_up "$R4C" upc
+tick "$R4C" "$B4C" 0120 > /dev/null
+assert_eq "0120 is 120 s: still open 100 s after the boot" "no" \
+    "$([ -f "$(statedir "$R4C" "$B4C")/closed" ] && echo yes || echo no)"
+R4D="$TMP/r4d"; mkroot "$R4D" upd:3 downd:6
+B4D=$(( $(date +%s) - 200 )); session_up "$R4D" upd
+tick "$R4D" "$B4D" 090 > /dev/null
+assert_contains "090 is 90 s: closed at the bound" " bound_s=90 " \
+    "$(cat "$(statedir "$R4D" "$B4D")/closed" 2>/dev/null)"
+
 echo "== 5. an empty roster loses a boot, so it refuses rather than closing =="
 R5="$TMP/r5"; mkdir -p "$R5/local"
 B5=$(( $(date +%s) - 100 ))

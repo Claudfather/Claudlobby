@@ -175,6 +175,12 @@
             "permission_pending": 0,
             "permission_incomplete": false,
             "delivery": null,
+            "questions": [],
+            "questions_window": {
+              "limit": 50,
+              "truncated": false,
+              "unread": false
+            },
             "report_threads": [
               {
                 "key": "wi_00000000000000000000000000000025",
@@ -433,6 +439,12 @@
             "permission_pending": 0,
             "permission_incomplete": false,
             "delivery": null,
+            "questions": [],
+            "questions_window": {
+              "limit": 50,
+              "truncated": false,
+              "unread": false
+            },
             "report_threads": [
               {
                 "key": "wi_00000000000000000000000000000013",
@@ -641,6 +653,12 @@
             "permission_pending": 0,
             "permission_incomplete": false,
             "delivery": null,
+            "questions": [],
+            "questions_window": {
+              "limit": 50,
+              "truncated": false,
+              "unread": false
+            },
             "report_threads": [
               {
                 "key": "wi_00000000000000000000000000000020",
@@ -901,6 +919,12 @@
             "permission_pending": 0,
             "permission_incomplete": false,
             "delivery": null,
+            "questions": [],
+            "questions_window": {
+              "limit": 50,
+              "truncated": false,
+              "unread": false
+            },
             "report_threads": [
               {
                 "key": "wi_00000000000000000000000000000017",
@@ -1122,6 +1146,12 @@
             "permission_pending": 0,
             "permission_incomplete": false,
             "delivery": null,
+            "questions": [],
+            "questions_window": {
+              "limit": 50,
+              "truncated": false,
+              "unread": false
+            },
             "report_threads": [],
             "reports_window": {
               "limit": 8,
@@ -1225,6 +1255,12 @@
             "permission_pending": 0,
             "permission_incomplete": false,
             "delivery": null,
+            "questions": [],
+            "questions_window": {
+              "limit": 50,
+              "truncated": false,
+              "unread": false
+            },
             "report_threads": [],
             "reports_window": {
               "limit": 8,
@@ -1302,6 +1338,12 @@
             "permission_pending": 0,
             "permission_incomplete": false,
             "delivery": null,
+            "questions": [],
+            "questions_window": {
+              "limit": 50,
+              "truncated": false,
+              "unread": false
+            },
             "report_threads": [],
             "reports_window": {
               "limit": 8,
@@ -1467,6 +1509,24 @@
             "permission_pending": 0,
             "permission_incomplete": false,
             "delivery": null,
+            "questions": [
+              {
+                "question_id": "ev_00000000000000000000000000000035",
+                "asker_uid": "actor_00000000000000000000000000000007",
+                "asker_alias": "bot:web-app/lead",
+                "cannot_answer": null,
+                "question": "Is the shop open on Sundays?",
+                "at": "2027-01-15T07:30:00.123456+00:00",
+                "state": "waiting",
+                "withdrawn_by": null,
+                "answer": null
+              }
+            ],
+            "questions_window": {
+              "limit": 50,
+              "truncated": false,
+              "unread": false
+            },
             "report_threads": [],
             "reports_window": {
               "limit": 8,
@@ -1590,6 +1650,12 @@
             "permission_pending": 1,
             "permission_incomplete": false,
             "delivery": null,
+            "questions": [],
+            "questions_window": {
+              "limit": 50,
+              "truncated": false,
+              "unread": false
+            },
             "report_threads": [],
             "reports_window": {
               "limit": 8,
@@ -1630,6 +1696,125 @@
           "last_ingest_at": "2027-01-15T07:59:00.123456+00:00"
         },
         "remediation": "Select the task's recorded team to read its detail."
+      }
+    },
+    "an-answer-that-waits": {
+      "about": "A question that was answered on the website, with its answer. The bot does not have it yet, and `waits_for` says why.",
+      "world": "question_answers",
+      "request": "GET /api/owner/connected/read/tasks/wi_00000000000000000000000000000008?fleet=web-app",
+      "status": 200,
+      "answer": {
+        "state": "ok",
+        "provenance": {
+          "db": "/home/claudlobby/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "checked_at": "2027-01-15T08:03:00.123456+00:00",
+          "last_ingest_seq": 23,
+          "last_ingest_at": "2027-01-15T08:03:00.123456+00:00"
+        },
+        "data": {
+          "task": {
+            "task_id": "wi_00000000000000000000000000000008",
+            "fleet_uid": "fleet_00000000000000000000000000000014",
+            "title": "Write the opening times page",
+            "body": null,
+            "repo": null,
+            "project_key": null,
+            "workstream_id": "ws_00000000000000000000000000000008",
+            "created_by_uid": "actor_00000000000000000000000000000003",
+            "occurred_at": "2027-01-15T08:03:00.123456+00:00",
+            "state": "queued",
+            "fleet": "web-app",
+            "created_by_alias": "bot:web-app/lead",
+            "resolved": true,
+            "current_assignment": null,
+            "assignments": [],
+            "history": [
+              {
+                "event_id": "ev_00000000000000000000000000000009",
+                "task_id": "wi_00000000000000000000000000000008",
+                "assignment_id": null,
+                "event": "escalated",
+                "actor_uid": "actor_00000000000000000000000000000003",
+                "occurred_at": "2027-01-15T08:03:00.123456+00:00",
+                "detail": "{\"question\": \"Shall the page show the holidays?\", \"by\": \"bot:web-app/lead\", \"workstream_id\": \"ws_00000000000000000000000000000008\"}",
+                "deadline": null,
+                "successor_id": null,
+                "actor_alias": "bot:web-app/lead",
+                "actor_short": "lead"
+              }
+            ],
+            "terminal_event": null,
+            "issues": [],
+            "display_ids": [],
+            "history_window": {
+              "total": 1,
+              "shown": 1,
+              "limit": 500,
+              "truncated": false
+            },
+            "assignments_window": {
+              "total": 0,
+              "shown": 0,
+              "limit": 100,
+              "truncated": false
+            },
+            "issues_window": {
+              "total": 0,
+              "shown": 0,
+              "limit": 100,
+              "truncated": false
+            },
+            "display_ids_window": {
+              "total": 0,
+              "shown": 0,
+              "limit": 100,
+              "truncated": false
+            },
+            "attention": false,
+            "attention_reason": [],
+            "attention_since": null,
+            "attention_question": null,
+            "attention_by": null,
+            "attention_act_reason": null,
+            "permission_pending": 0,
+            "permission_incomplete": false,
+            "delivery": null,
+            "questions": [
+              {
+                "question_id": "ev_00000000000000000000000000000009",
+                "asker_uid": "actor_00000000000000000000000000000003",
+                "asker_alias": "bot:web-app/lead",
+                "cannot_answer": null,
+                "question": "Shall the page show the holidays?",
+                "at": "2027-01-15T08:03:00.123456+00:00",
+                "state": "answered",
+                "withdrawn_by": null,
+                "answer": {
+                  "text": "Yes, until noon.",
+                  "withheld": false,
+                  "by": "human:paired-owner",
+                  "at": "2027-01-15T08:03:00.123456+00:00",
+                  "via": "website",
+                  "bot": "lead",
+                  "notified": false,
+                  "waits_for": "menu",
+                  "later": true
+                }
+              }
+            ],
+            "questions_window": {
+              "limit": 50,
+              "truncated": false,
+              "unread": false
+            },
+            "report_threads": [],
+            "reports_window": {
+              "limit": 8,
+              "truncated": false
+            }
+          },
+          "payload_limit_bytes": 2097152
+        }
       }
     }
   }

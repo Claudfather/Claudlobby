@@ -759,6 +759,19 @@ class TestComposeSettingsLocal:
         for own in ("task permission request t1", "task permission check p1", "task permission show p1"):
             assert not any(_bash_grant_matches(rule, f"claudlobby --json {own}") for rule in bash), own
 
+    @pytest.mark.parametrize("manager", ["lead", "worker"])
+    def test_no_bot_may_answer_a_persons_question_whoever_leads(self, tmp_path, manager):
+        """A question waits for the person: the lead is denied like the rest, also after the manager changes."""
+        from tests.test_checkin_library import _bash_grant_matches
+        paths = self._make_paths_with_runtime(tmp_path)
+        fleet = self._make_fleet_with_bots("lead", "worker", manager=manager)
+        for bot in fleet.bots.values():
+            deny = [rule for rule in compose_settings_local(bot, fleet, paths)["permissions"]["deny"]
+                    if rule.startswith("Bash(")]
+            for command in ("claudlobby task question answer q --text Yes",
+                            "claudlobby --json --fleet f task question answer q --text Yes"):
+                assert any(_bash_grant_matches(rule, command) for rule in deny), (bot.bot_id, command)
+
     def test_a_worker_denies_the_sudo_family_and_its_manager_does_not(self, tmp_path):
         """Every worker's settings deny each sudo-family command, bare and by
         absolute path; the fleet manager's deny none, so root goes through it."""
@@ -1036,7 +1049,8 @@ class TestComposeBotConfExportedVars:
             capture_output=True, text=True, check=True).stdout
         assert out == str(tmp_path / "cl" / "runtime" / "bots" / "w" / "data" / "claudna"), out
 
-    def test_a_bot_cannot_override_its_claudna_root(self, tmp_path):
+    @pytest.mark.parametrize("key", ["CLAUDNA_STATE_DIR", "CLAUDLOBBY_NATIVE_DIR"])
+    def test_a_bot_cannot_override_what_is_composed_for_every_bot(self, tmp_path, key):
         """env:/secret_files: are emitted after the invariant, so the validator reserves the key."""
         from claudlobby.composer import COMPOSED_INVARIANT_ENV
         from claudlobby.validator import ValidationReport, _validate_reserved_env
@@ -1046,20 +1060,20 @@ class TestComposeBotConfExportedVars:
 
         for block in ("env", "secret_files"):
             bot = BotConfig(bot_id="w", name="w", expertise=["eng"], telegram=TelegramConfig(handle="w_bot"),
-                            **{block: {"CLAUDNA_STATE_DIR": "/tmp/x", "OTHER": "y"}})
+                            **{block: {key: "/tmp/x", "OTHER": "y"}})
             fleet = FleetConfig(manager="w", bots={"w": bot}, name="test-fleet", service_prefix="com.test",
                                 telegram_group_chat_id="-100999")
             report = ValidationReport()
             _validate_reserved_env(fleet, report)
             assert len(report.errors) == 1, report.errors
-            assert f"{block} key 'CLAUDNA_STATE_DIR' is reserved" in report.errors[0]
+            assert f"{block} key '{key}' is reserved" in report.errors[0]
 
     @pytest.mark.parametrize("block", ["env", "secret_files"])
     @pytest.mark.parametrize("guarded", [True, False])
     def test_a_teams_file_cannot_move_the_public_write_guards_list(self, block, guarded):
         from claudlobby.validator import ValidationReport, _validate_reserved_env
 
-        needs = {"BASH_ENV", "CLAUDLOBBY_NATIVE_DIR", "CLAUDLOBBY_ROOT", "HOME", "PYTHONHOME", "PYTHONPATH"}
+        needs = {"BASH_ENV", "CLAUDLOBBY_ROOT", "HOME", "PYTHONHOME", "PYTHONPATH"}
         keys = dict.fromkeys([*needs, "PUBLIC_WRITE_GUARD_TERMS", "OTHER"], "x")
         bot = BotConfig(bot_id="w", name="w", expertise=["eng"], public_write_guard=guarded, **{block: keys})
         fleet = FleetConfig(manager="w", bots={"w": bot}, name="test-fleet", service_prefix="com.test",
@@ -3973,10 +3987,20 @@ class TestDefaultStartupPromptIgnition:
         assert "Bash tool timeout of 180000 ms" in line
         assert "report its error and stop" in line
         assert line != 'STARTUP_PROMPT="Welcome back. Read your CLAUDE.md. Idle and await Telegram messages."'
-        # bot.conf is fully `source`d (load_bot_conf), and json.dumps() does
-        # not shell-escape — a literal backtick here would run as a real
-        # command substitution at every boot, not render as text.
-        assert "`" not in line
+
+    def test_a_start_prompt_reaches_the_session_as_it_was_written(self, tmp_path):
+        written = 'Costs $5, not $HOME; press ` or $( and say "hi" \\ it\'s caf\u00e9 \u2014 now!\\n'
+        bot = self._bot(startup_prompt=written + " \n\tThen\u2028wait.\n")
+        conf = tmp_path / "bot.conf"
+        conf.write_text(compose_bot_conf(bot, self._fleet(bot), self._paths(tmp_path)))
+        # Sourced, as a start does; and read back, as the check after a restart does.
+        script = Path(__file__).resolve().parents[1] / "claudlobby/_runtime_scripts/selfstart-snapshot.sh"
+        read = next(line for line in script.read_text().splitlines() if "bot_conf_get" in line and "STARTUP_PROMPT" in line)
+        for code in ('source "$1/bot.conf"; printf %s "$STARTUP_PROMPT"',
+                     f'source "$2/lib-common.sh"; botdir="$1"; {read.strip()}; printf %s "$startup_prompt"'):
+            result = subprocess.run(["/bin/bash", "-c", code, "_", str(tmp_path), str(script.parent)],
+                                    env=constructed_env(), capture_output=True, text=True)
+            assert result.stdout == written + " Then wait.", result.stderr
 
     def test_default_startup_prompt_uses_generated_context_in_overlay_mode(self, tmp_path):
         bot = self._bot()
