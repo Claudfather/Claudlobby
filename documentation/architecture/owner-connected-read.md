@@ -32,10 +32,10 @@ Under `/api/owner/connected/`:
 
 | Door | Input | Success |
 | --- | --- | --- |
-| POST challenge | JSON `{}`, no credential | 202 awaiting_session_assertion, version1, nonce, issuer, host_uid, operational_origin, binding_revision/generation, expires_at |
+| POST challenge | JSON `{}` or `{"session":"lent"}` ([below](#a-session-for-a-connection-over-the-websites-page)), no credential | 202 awaiting_session_assertion, version1, nonce, issuer, host_uid, operational_origin, binding_revision/generation, expires_at |
 | POST issue | exactly `{nonce,assertion}`, no credential | 200 ready plus token |
 | GET status | one Authorization: Bearer token | 200 ready without token |
-| POST renew | bearer and JSON `{}` | 200 ready plus replacement token, old token invalid; 403 once the session is 30 days past its sign-in |
+| POST renew | bearer and JSON `{}` | 200 ready plus replacement token, old token invalid; 403 once the session is 30 days past its sign-in (a lent one: 11 h 45 min) |
 | POST logout | bearer and JSON `{}` | 200 version1 signed_out |
 | GET/HEAD read/<suffix> | bearer, canonical queries | unchanged canonical read envelope or SSE |
 
@@ -77,6 +77,32 @@ session_context with exactly issuer,subject,workspace_id,binding_revision,
 binding_generation,operational_origin. The profile names the canonical
 direct-to-host read protocol, not cookie authentication. Holding a profile is not
 authentication.
+
+## A session for a connection over the website's page
+
+A device that isn't on Tailscale can reach a computer over the website's page. That
+connection gets a session of its own kind, a lent one. It can read what the app shows and
+send where the person allowed it, and it is over 12 hours after its sign-in.
+
+- **Asking:** the app sends `{"session":"lent"}` with the challenge and gets the usual answer
+  plus `"session":"lent"`. A version that doesn't know the kind answers 400 `invalid_request`
+  to a linked owner. An app that gets that answer says that the computer needs an update; it
+  never asks for an ordinary session over this connection instead.
+- **The statement:** the 14 claims above plus `endpoint_origin`, the address the website has
+  saved for this computer. Its purpose is `claudfather-workspace-host-lent-session-v1`. The
+  host accepts it only when `endpoint_origin` is exactly its own configured address:
+  lower case, and a port only when it isn't 443. The statement decides the kind, not the
+  challenge. The website can't widen what the session may do: the lists are the host's.
+- **Reads:** overview, fleets, waiting, finished, presence, tasks, tasks/wi_ID, channel,
+  inventory, org and equipment.
+- **Actions:** context, send and receipt, for a message and for an answer to a bot's question,
+  each under the person's own permission for that team.
+- **Everything else answers 403,** setup and Claude's sign-in included. A door added later is
+  closed to such a session until it is opened to one by name.
+- **Its end:** renewal keeps the kind and stops 15 minutes before the 12 hours are over, so the
+  last token ends with them. The answers to issue, status and renew carry `"session":"lent"`.
+- **Stored** in the same table, under `lent:` and the token's digest. An older version finds no
+  session there and refuses.
 
 ## Canonical reads and loss
 
