@@ -49,6 +49,7 @@ from pathlib import Path
 
 from ..claude_signin import signed_out
 from ..context import resolve_paths
+from ..finished_tasks import PAGE as FINISHED_PAGE, list_finished, shortened
 from ..git_projects import merge_scope, parse_merge_target
 from ..planned_restart import held_message_ids
 from .health import staged_summary
@@ -1347,10 +1348,6 @@ _RAISED_TASKS_SQL = (
     " WHERE e.kind = 'task' AND e.event = 'escalated'")
 
 
-def _shortened(text: str | None, limit: int) -> str | None:
-    return text if text is None or len(text) <= limit else text[:limit - 1].rstrip() + "…"
-
-
 def _team_waiting(conn: sqlite3.Connection, uid: str, alias: str, raised: set, *, root: Path,
                   host_uid: str | None) -> tuple[list[dict], bool, bool]:
     """One team's part of ``_fetch_waiting``: its rows, whether it has others, and whether some that wait may
@@ -1370,7 +1367,7 @@ def _team_waiting(conn: sqlite3.Connection, uid: str, alias: str, raised: set, *
 
     def row(kind, task, asked_at, asked_by_uid, **extra):
         return {"kind": kind, "fleet": alias, "fleet_uid": uid, "task_id": task.task_id,
-                "task_title": _shortened(task.title, _WAITING_TITLE), "asked_at": asked_at,
+                "task_title": shortened(task.title, _WAITING_TITLE), "asked_at": asked_at,
                 "asked_by_uid": asked_by_uid, **extra}
 
     # A task has no state while it is unfinished and its history does not add up. What it asked may still wait.
@@ -1387,7 +1384,7 @@ def _team_waiting(conn: sqlite3.Connection, uid: str, alias: str, raised: set, *
                             permission_id=permission.permission_id, target=scope.target, project=project, branch=branch))
     for item in task_escalations_from_snapshot(snapshot).items:
         rows.append(row("question", snapshot.get(item.task_id), item.occurred_at, item.actor_uid,
-                        event_id=item.event_id, question=_shortened(item.question, _WAITING_QUESTION)))
+                        event_id=item.event_id, question=shortened(item.question, _WAITING_QUESTION)))
     return rows, more, missed
 
 
@@ -1426,6 +1423,19 @@ def _fetch_waiting(conn: sqlite3.Connection, fleet: str | None = None, *, root: 
     for item in rows:
         item["asked_by_alias"] = names.get(item["asked_by_uid"])
     return {"waiting": rows, "more": more, "unread": unread, "limit": _WAITING_LIMIT}
+
+
+def _fetch_finished(conn: sqlite3.Connection, since: str | None, state: str, fleet: str | None = None,
+                    cursor: str | None = None) -> dict:
+    """What one team or all of them finished at or after ``since``, newest first (``finished_tasks``)."""
+    fleet = _fleet_scope(conn, fleet)
+    fleets = {uid: alias for uid, alias, *_ in conn.execute(_FLEET_ROWS_SQL) if fleet is None or alias == fleet}
+    try:
+        page = list_finished(conn, fleets=fleets, since=since, state=state, cursor=cursor)
+    except TaskQueryError as exc:
+        raise TaskDetailError("invalid", str(exc)) from exc
+    return {"finished": list(page.items), "since": since, "state": state, "more": page.next_cursor is not None,
+            "next_cursor": page.next_cursor, "unread": list(page.unread), "limit": FINISHED_PAGE}
 
 
 # The rail renders PARTICIPANTS. The 2b registry scan mints an identity
@@ -2380,6 +2390,12 @@ def create_app(
     def waiting(fleet: str | None = None):
         """Every request and question that waits for a person, all teams or one."""
         return JSONResponse(envelope(lambda c: _fetch_waiting(c, fleet, root=root), snapshot=True))
+
+    @app.get("/api/finished")
+    def finished(since: str | None = None, state: str = "completed", fleet: str | None = None,
+                 cursor: str | None = None):
+        """What the teams finished since the moment the caller names, all of them or one."""
+        return JSONResponse(envelope(lambda c: _fetch_finished(c, since, state, fleet, cursor), snapshot=True))
 
     @app.get("/api/identities")
     def identities(fleet: str | None = None):

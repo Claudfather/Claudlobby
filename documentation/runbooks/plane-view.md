@@ -86,7 +86,7 @@ scoped to one.
   communication sent by the fleet or to it.
   `_`-prefixed scope sentinels (the `_host` fleet the host probe emits under) are
   never fleets or participants.
-- **One axis, every route.** `/api/tasks`, `/api/waiting`, `/api/identities`, `/api/channel`,
+- **One axis, every route.** `/api/tasks`, `/api/waiting`, `/api/finished`, `/api/identities`, `/api/channel`,
   `/api/search`, `/api/grid`, `/api/presence`, `/api/inventory`, `/api/org` and
   `/api/utilization` take `?fleet=<name>`. A fleet's bots are the aliases in
   `bot:<fleet>/…` — one case-sensitive rule on every arm (`queries.fleet_alias_range`
@@ -172,6 +172,11 @@ does not establish that older work or unresolved history is clear.
 raised question, however old its Task is. It names in `unread` each team that could not
 be read in full. A request shows its target in the bot's own words whatever the team's
 capture policy, as the approval card does; its conditions and reason stay on the card.
+
+`/api/finished?since=TIME` is what the teams finished at or after a moment the caller names, newest
+first, 50 at a time, with each result's own words. TIME needs its zone; the host never works out
+"today". `state=failed` and `state=cancelled` give those instead. It reads what ended since then, by
+each end's own time, so it costs the same however long the team's history is.
 
 ## The grid answers raw terminals — operators only
 

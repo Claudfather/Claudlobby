@@ -632,6 +632,7 @@ jobs:
             --require-passed 'test_native_plutil_accepts_composed_plist' \
             --require-passed 'test_native_launchd_scratch_lifecycle[success]' \
             --require-passed 'test_native_launchd_scratch_lifecycle[assertion-failure]' \
+            --require-passed 'test_native_launchd_follows_the_switch_of_a_teams_job' \
             --require-passed 'test_native_host_long_exec_path_reads_up' \
             --require-passed 'test_native_bridge_startup_failure_reaps_tree[no-pidfile]' \
             --require-passed 'test_native_bridge_startup_failure_reaps_tree[early-exit]' \

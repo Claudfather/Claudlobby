@@ -455,4 +455,4 @@ def test_a_bot_stopped_on_purpose_closes_the_episode_with_its_session():
     is pushed afresh (the stopped bot's clear list, beside bridge_down's)."""
     src = (LIB / "fleet-pulse.sh").read_text()
     stopped = src[src.index('if [ "$_stopped" -eq 1 ]; then'):src.index("_STOPPED_REMIND_DAYS\" -gt 0")]
-    assert "for _ep in bridge_alerted subreaper_alerted activity_alerted held_alerted limit_alerted; do" in stopped
+    assert "for _ep in bridge_alerted subreaper_alerted activity_alerted held_alerted limit_alerted turn_failed_alerted; do" in stopped

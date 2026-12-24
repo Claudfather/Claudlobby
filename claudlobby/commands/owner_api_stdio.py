@@ -47,6 +47,7 @@ _FIELDS = {
     'read-summary': (), 'read-overview': (), 'read-fleets': (), 'read-trust': (),
     'read-channel': ('fleet', 'limit'), 'read-tasks': ('fleet', 'cursor'),
     'read-task': ('task_id', 'fleet'), 'read-waiting': ('fleet',),
+    'read-finished': ('since', 'state', 'fleet', 'cursor'),
     'read-identities': ('fleet',), 'read-inventory': ('fleet',),
     'read-org': ('fleet',), 'read-utilization': ('fleet',), 'read-presence': ('fleet',),
     'read-equipment': ('alias',), 'read-search': ('q', 'fleet', 'limit'),
