@@ -12,12 +12,19 @@ def register_connector_subparsers(sub):
     keys = families.add_parser("keys", help="Change, list or test the keys the selected fleet's bots use")
     actions = keys.add_subparsers(dest="connector_keys_command", required=True)
     set_ = actions.add_parser(
-        "set", help="Ask for one key without showing it, test it, save it for the whole fleet and offer the restarts")
+        "set", help="Ask for one key without showing it, test it, save it for the whole fleet or one bot and offer the restarts")
     set_.add_argument("name", metavar="NAME", help="The key's name. Its value is asked for, never given here")
-    # Taken so that a value typed after the name is refused with a reason, which argparse would not give.
-    set_.add_argument("extra", nargs="*", help=argparse.SUPPRESS)
-    set_.add_argument("--json", action="store_true", help="One schema-1 result object")
+    set_.add_argument("--bot", metavar="BOT", action=SingleSelector, help="Save it for this bot alone, not for the whole fleet")
     set_.set_defaults(func=lazy(".connector_keys"), public_command="connector.keys.set")
+    remove = actions.add_parser(
+        "remove", help="Say what the bots get instead of one key, remove it on a yes and offer the restarts")
+    remove.add_argument("name", metavar="NAME", help="The key's name")
+    remove.add_argument("--bot", metavar="BOT", action=SingleSelector,
+                        help="Remove the value that this bot alone has, not the whole fleet's")
+    remove.set_defaults(func=lazy(".connector_keys"), public_command="connector.keys.remove")
+    for one in (set_, remove):
+        # Taken so that a value typed after the name is refused with a reason, which argparse would not give.
+        one.add_argument("extra", nargs="*", help=argparse.SUPPRESS)
     list_ = actions.add_parser(
         "list", help="Say where each key comes from, what its last test answered and which running bots have another one")
     list_.add_argument("--bot", metavar="BOT", action=SingleSelector, help="The keys of this bot alone")
@@ -26,5 +33,5 @@ def register_connector_subparsers(sub):
         "test", help="Ask each provider whether the saved keys work, and record the answers")
     test.add_argument("name", metavar="NAME", nargs="?", help="One key's name. Every key is tested without it")
     test.set_defaults(func=lazy(".connector_keys"), public_command="connector.keys.test")
-    for one in (list_, test):
+    for one in (set_, remove, list_, test):
         one.add_argument("--json", action="store_true", help="One schema-1 result object")

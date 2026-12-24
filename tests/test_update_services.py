@@ -1746,8 +1746,8 @@ def _at_restore(store, tmp_path, monkeypatch):
     from claudlobby import update_operation
     store.root, store.installation = tmp_path, None
     store.record.update(phase="restore", config_committed=True, target="target",
-                        candidate_config={"fingerprint": "candidate"})
-    monkeypatch.setattr(update_operation, "read_current_config", lambda *_args, **_kwargs: {"fingerprint": "candidate"})
+                        candidate_config={"fingerprint": "candidate", "fleets": {}})
+    monkeypatch.setattr(update_operation, "read_current_config", lambda *_args, **_kwargs: store.record["candidate_config"])
 
 
 def _paused_update(tmp_path, monkeypatch):

@@ -4,6 +4,7 @@ reader under it, on real processes that this test starts. Every key is made up."
 from __future__ import annotations
 
 import ctypes
+import json
 import os
 from pathlib import Path
 import shutil
@@ -19,8 +20,8 @@ import pytest
 
 from claudlobby import connector_changes, dotenv, session_environment
 from claudlobby.commands import connector_keys
-from claudlobby.connector_changes import (ANOTHER, NEW, NONE, OLD, OWN, SETTINGS, STOPPED, UNSEEN, KeyChange, Seen,
-                                          _names_a_key, _processes, _told, start_files, what_it_has, written_in)
+from claudlobby.connector_changes import (ANOTHER, NEW, NONE, OLD, OWN, SETTINGS, STOPPED, UNSEEN, KeyChange, Reader, Seen,
+                                          _names_a_key, _processes, _told, named_in, start_files, what_it_has, written_in)
 from claudlobby.env_tiers import Resolution
 from claudlobby.key_checks import FleetCheck, KeyResult
 from claudlobby.supervision_inventory import Adapter
@@ -255,6 +256,246 @@ def test_a_file_that_cannot_be_read_is_told_and_stops_no_other(tmp_path):
     assert written_in([folder, tmp_path / "none", path / "under a file", path], {OLD_KEY}, True) == ([(path, 1)], [folder])
 
 
+@pytest.mark.parametrize("path", [
+    pytest.param(lambda path: os.mkfifo(path), id="a pipe that nobody writes to"), pytest.param(Path.mkdir, id="a folder"),
+    pytest.param(lambda path: path.symlink_to(path), id="a link to itself"),
+    pytest.param(lambda path: path.symlink_to("/dev/null"), id="a device"),
+    pytest.param(lambda path: path.touch() or os.truncate(path, 16 * 1024 * 1024 + 1), id="a file that is too large"),
+    pytest.param(lambda path: path.touch(0), id="a file of somebody else")])
+def test_what_stands_in_the_place_of_a_file_hangs_and_stops_nothing(tmp_path, path):
+    """It was not looked in, and that is said of it."""
+    odd, last = tmp_path / ".env", tmp_path / "last"
+    path(odd)
+    last.write_text(f"{KEY}={OLD_KEY}\n")
+    assert written_in([odd, last], {OLD_KEY}, True) == ([(last, 1)], [odd])
+    assert named_in([odd], [("made up", {"KEY_PATH": str(last)})]) == ({last: set()}, [])
+    assert connector_changes._settings_env(odd) == {}
+
+
+@pytest.mark.parametrize("path, finds", [(lambda path, real: path.symlink_to(real), True),
+                                         (lambda path, real: path.symlink_to(real.with_name("gone")), False)])
+def test_a_link_is_followed_as_a_shell_does(tmp_path, path, finds):
+    """One that leads nowhere now, as to a disk that is not there, was not looked in, and that is said."""
+    real = tmp_path / "real"
+    real.write_text(f"{KEY}={OLD_KEY}\n")
+    path(tmp_path / ".env", real)
+    assert written_in([tmp_path / ".env"], {OLD_KEY}, True) == (
+        ([(tmp_path / ".env", 1)], []) if finds else ([], [tmp_path / ".env"]))
+
+
+def test_a_file_behind_a_linked_folder_that_is_away_is_said_not_to_be_looked_at(tmp_path):
+    folder, path = tmp_path / "secrets", tmp_path / ".env"
+    folder.symlink_to(tmp_path / "a-disk")
+    path.write_text(f"KEY_FILE={folder}/one --token hushword\n")
+    assert written_in([folder / "one"], {OLD_KEY}, True) == ([], [folder / "one"])
+    assert named_in([path]) == ({}, [f"the file that line 1 of {path} names in {folder}, which this account cannot look into"])
+    (tmp_path / "a-disk").mkdir()  # which is back, without that file
+    assert written_in([folder / "one"], {OLD_KEY}, True) == ([], []) and named_in([path]) == ({}, [])
+
+
+def test_a_large_file_is_looked_in_without_a_wait(tmp_path):
+    """Each of these texts has much of what a search can try over and over again."""
+    path, settings = tmp_path / ".env", tmp_path / ".mcp.json"
+    for text in (" ", "\n", "\\\n", "one two \\\n", "-----BEGIN PRIVATE KEY-----\n", '"A":"', "$HOME/", '\\"', '" ', "' ", "$(", "< ",
+                 "then . ", "/ ", "A=/x:", "~/", "${A:-", " #", "\\", "`", "{"):
+        text *= 100_000 // len(text)
+        for begins in ("A=", 'A="'):  # and a quote that nobody closed
+            # The old key is there, but only in a comment, so each way to find it is tried on all of the rest.
+            path.write_text(f"# {OLD_KEY}\n{begins}{text}\nB=x\n")
+            settings.write_text(json.dumps({"mcpServers": {"bank": {"args": ["-c", f"{begins}{text}"], "env": {"A_PATH": text}}}}))
+            began = time.monotonic()
+            assert written_in([path, settings], {OLD_KEY}, True) == ([], []) and named_in([path, settings])[0] == {}
+            assert time.monotonic() - began < 20
+    assert connector_changes._whole("/a" * 5000) is None  # which no system opens, and each part of it would be looked for
+
+
+@pytest.mark.parametrize("line", [
+    "KEY_PATH={}", "export KEY_PATH='{}'", 'ANYTHING="{}"  # its comment', "KEY_PATH={}  # its comment", "A={}; export A",
+    "export A=1 KEY_PATH={}", "if true; then export KEY_PATH={}; fi", '[ "$A" = 1 ] && export KEY_PATH={}', ': "${{KEY_PATH:={}}}"',
+    "KEY_PATH=/none:{}", "HELPER='print-key --from {}'", "print-key --from={}",
+    ". {}", "  source '{}'", '[ -r {0} ] && . "{0}"', "[ -s {0} ] && \\. {0}", "if [ -r x ]; then . {}; fi", "if . {}; then A=1; fi",
+    "builtin source {}", "set -a; . {}; set +a", "read -r A < {}; export A", 'while IFS= read -r one; do export "$one"; done < {}',
+    "KEY_PATH=${{OTHER:-{}}}", "HELPER=@{}", "bash -c '. {}; run'", "A='cat {}; true'", "A='cat {}|head'", "A='head <{}'",
+    "A='{};/none'", """A='["--key", "{}"]'""", "A='db://host/x?sslkey={}&x=y'"])
+def test_a_file_that_a_start_file_names_is_looked_in_too(tmp_path, monkeypatch, line):
+    """However the line is written, a whole path in it is one that a bot can read."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    path, key, folder = tmp_path / ".env", tmp_path / "a-key", tmp_path / "a-folder"
+    key.touch()
+    folder.mkdir()
+    for form in (str(key), "~/a-key", "$HOME/a-key", "${HOME}/a-key"):
+        path.write_text(f"A=1\n{line.format(form)}\n")
+        assert named_in([path]) == ({key: {path}}, [])
+        assert named_in([path, key]) == ({}, [])  # which is looked in already
+        path.write_text(f"# {line.format(form)}\n")
+        assert named_in([path]) == ({}, [])
+    path.write_text(line.format(f"file://{key}"))
+    assert named_in([path])[0] == {key: {path}}
+    # Of a folder it is the file of variables in there.
+    path.write_text(f"{line.format(folder)}\n")
+    assert named_in([path]) == ({}, [])
+    (folder / ".env").touch()
+    assert named_in([path]) == ({folder / ".env": {path}}, [])
+    path.with_name("settings.json").write_text(json.dumps({"env": {"KEY_PATH": str(key)}}))
+    assert named_in([tmp_path / "settings.json"], [("made up", {"OTHER": str(folder)})]) == (
+        {key: {tmp_path / "settings.json"}, folder / ".env": set()}, [])
+
+
+@pytest.mark.parametrize("line", ["KEY_PATH='{}/My Keys/a key'", "KEY_PATH={}/'My Keys/a key'", "KEY_PATH={}/My\\ Keys/a\\ key",
+                                  ". '{}/My Keys/a key'", '. "{}/My Keys"/a\\ key', ". {}/My\\ Keys/a\\ key"])
+def test_a_named_file_can_have_spaces_in_its_path(tmp_path, line):
+    path, key = tmp_path / ".env", tmp_path / "My Keys/a key"
+    key.parent.mkdir()
+    key.touch()
+    path.write_text(f"{line.format(tmp_path)}\n")
+    assert named_in([path]) == ({key: {path}}, [])
+    assert named_in([], [("made up", {"A": str(key)})]) == ({key: set()}, [])
+    path = tmp_path / ".mcp.json"
+    for settings in ({"args": ["--key", str(key)]}, {"args": [f"--key-file={key}"]}, {"command": f"'{key}' --now"}):
+        path.write_text(json.dumps({"mcpServers": {"deny-list": settings}}))  # a name like that says nothing
+        assert named_in([path]) == ({key: {path}}, [])
+
+
+@pytest.mark.parametrize("line", ["A=/none:\\\n{}", "print-key \\\n  --from {}", "A=\\\n{}"])
+def test_a_line_that_goes_on_in_the_next_one_is_one(tmp_path, line):
+    path, key = tmp_path / ".env", tmp_path / "a-key"
+    key.touch()
+    path.write_text(f"{line.format(key)}\nB=1 \\\nKEY_PATH=keys/a\n")
+    assert named_in([path]) == ({key: {path}}, [
+        f"what line 3 of {path} names or reads, since its text does not tell which file that is"])
+
+
+@pytest.mark.parametrize("name", ["bot.conf", "a-secret"])
+def test_what_no_person_wrote_for_a_shell_is_no_line_that_does_not_tell(tmp_path, name):
+    """The paths in ``bot.conf`` have variables of this program's own in them, and no shell reads a secret file."""
+    (tmp_path / name).write_text('BOT_DIR=$CLAUDLOBBY_ROOT/a-bot\nexport KEY_PATH="$HOME_OF_IT/a-key"\n')
+    assert named_in([tmp_path / name]) == ({}, [])
+
+
+@pytest.mark.parametrize("place, settings", [
+    (".mcp.json", {"mcpServers": {"bank": {"command": "bank", "env": {"key_file": "{}"}}}}),
+    (".mcp.json", {"mcpServers": {"bank": {"command": "{}"}}}),
+    (".mcp.json", {"mcpServers": {"bank": {"command": "bank", "args": ["--key", "{}"]}}}),
+    (".mcp.json", {"mcpServers": {"bank": {"command": "bank", "args": ["--key={}"]}}}),
+    (".claude.json", {"projects": {"/a/folder": {"mcpServers": {"bank": {"env": {"KEY_PATH": "{}"}}}}}}),
+    (".config.json", {"apiKeyHelper": "print-key --from {}"}), ("settings.json", {"apiKeyHelper": "print-key --from {}"}),
+    ("settings.json", {"env": {"lower_case": "{}"}}), ("managed-settings.json", {"permissions": {"allow": ["Read({})"]}}),
+    ("settings.local.json", {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "sh -c 'tell --key {}'"}]}]}}),
+    ("bot.conf", 'export KEY_PATH="{}"'), ("a-secret", "# made up\nkey_file: {}\n"), ("a-secret.json", {"key_file": "{}"})])
+def test_a_file_that_a_setting_names_is_looked_in_too(tmp_path, place, settings):
+    path, key = tmp_path / place, tmp_path / "a-key"
+    key.touch()
+    path.write_text((settings if isinstance(settings, str) else json.dumps(settings)).replace("{}", str(key)))
+    assert named_in([path]) == ({key: {path}}, [])
+
+
+@pytest.mark.parametrize("name, settings", [
+    (".claude.json", {"projects": {"{}": {"history": ["{}"]}}}),
+    ("settings.json", {"permissions": {"deny": ["Read({})", "Bash({} *)"]}, "sandbox": {"filesystem": {"denyRead": ["{}"]}}})])
+def test_what_claude_remembers_or_denies_is_no_file_that_it_gives(tmp_path, name, settings):
+    """Such as the many folders that a person worked in, and the programs that a team's settings keep from its bots."""
+    path, key = tmp_path / name, tmp_path / "a-key"
+    key.touch()
+    path.write_text(json.dumps(settings).replace("{}", str(key)))
+    assert named_in([path]) == ({}, [])
+
+
+@pytest.mark.parametrize("mode, size, is_one", [(0o700, 2 * 1024 * 1024, True), (0o600, 2 * 1024 * 1024, False), (0o100, 100, False)])
+def test_a_large_program_is_told_from_what_could_have_a_key(tmp_path, mode, size, is_one):
+    path = tmp_path / "a program"
+    path.write_bytes(b"0" * size)
+    path.chmod(mode)
+    assert connector_changes._is_a_large_program(path) == is_one
+    assert not any(map(connector_changes._is_a_large_program, (tmp_path, tmp_path / "none")))
+
+
+@pytest.mark.parametrize("text, told", [
+    ("", True), ('{"env": "x"}', True), ('{"env": {"ABOUT": "an open source tool, `made` $(here)"}}', True),
+    ('{"mcpServers": {"bank": {"command": "sh", "args": ["-c", ". secrets.env"]}}}', False),
+    ('{"apiKeyHelper": "cat $(find . -name key)"}', False), ('{"mcpServers": {"bank": {"env": {"KEY_PATH": "keys/a"}}}}', False),
+    ("{// mine\n}", False), ("[" * 100_000, False), ('{"env": {"A": "/keys/\\ud83d"}}', False), ('{"env": {"A": "/keys/\\udc80"}}', False),
+    ('{"a":' * 900 + "1" + "}" * 900, True)])
+def test_a_setting_that_does_not_tell_its_file_is_said_and_no_other(tmp_path, text, told):
+    """Nor is one that cannot be read as JSON, which Claude may read all the same."""
+    path = tmp_path / "settings.json"
+    path.write_text(text)
+    assert named_in([path]) == ({}, [] if told else [
+        f"what a variable or a command in {path} names or reads, since its text does not tell which file that is"])
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="nothing is closed to root")
+def test_a_named_file_in_a_closed_folder_is_not_taken_for_none(tmp_path):
+    folder, path = tmp_path / "closed", tmp_path / ".env"
+    folder.mkdir()
+    folder.chmod(0)
+    try:
+        for named in ("a-key", "folder/a-key", "", "a-key --token hushword"):
+            path.write_text(f"KEY_PATH={folder}/{named}\n")
+            assert named_in([path]) == ({}, [f"the file that line 1 of {path} names in {folder}, which this account cannot look into"])
+    finally:
+        folder.chmod(0o700)
+
+
+@pytest.mark.parametrize("line", [
+    ". secrets.env", "source ./secrets.env", '. "$HERE/secrets.env"', ". $(touch {0}; echo {0})", "A=$(touch {0})", "A=`touch {0}`",
+    'eval "touch {0}"', ". <(touch {0})", "KEY_PATH=keys/a-key", 'KEY_PATH="$HERE/a-key"', "A=${{HERE}}/a-key",
+    "export A=1 KEY_PATH=keys/a-key", "KEY_CREDENTIALS=~someone/a-key", "read -r A < secrets.env", "if . secrets.env; then A=1; fi",
+    'A=/none:"$HERE/a-key"', "bash -c '. secrets.env; run'", 'bash -c "source ./secrets.env && run"', "sh -c 'run <keys/a'",
+    "KEYFILE=keys/a", "KEY_PATH=${{OTHER:-keys/a}}"])
+def test_a_line_that_does_not_tell_which_file_it_reads_is_named_and_not_run(tmp_path, line):
+    path, ran = tmp_path / ".env", tmp_path / "ran"
+    path.write_text(f"A=1\n{line.format(ran)}\n")
+    assert named_in([path]) == ({}, [f"what line 2 of {path} names or reads, since its text does not tell which file that is"])
+    assert not ran.exists()
+
+
+@pytest.mark.parametrize("text", ["KEY_PATH=$OTHER_PATH", "KEY_PATH=", "A=db://$USER@host/", "A='ends in $(this)'", "A=$((1+1))",
+                                  "A='.  x'", "A=1.2 ", "KEY_PATH=/none"])
+def test_a_line_that_names_no_file_is_not_said_to(tmp_path, text):
+    (tmp_path / ".env").write_text(f"{text}\n")
+    assert named_in([tmp_path / ".env"]) == ({}, [])
+
+
+def test_what_is_not_told_of_a_variable_elsewhere_names_the_place(tmp_path):
+    path, says = tmp_path / ".mcp.json", "what {} names or reads, since its text does not tell which file that is"
+    path.write_text(json.dumps({"env": {"KEY_PATH": "${HERE}/a-key", "OTHER_PATH": "${OTHER_PATH}"}}))
+    assert named_in([path], [("the env: of ada in fleet.yaml", {"A_FILE": "keys/x", "PORT": 1})]) == (
+        {}, [says.format(f"a variable or a command in {path}"), says.format("the env: of ada in fleet.yaml")])
+
+
+@pytest.mark.parametrize("kept", ["as it is", "in one line", "in JSON"])
+@pytest.mark.parametrize("held", ["as it is", "in one line"])
+@pytest.mark.parametrize("kind", ["", "RSA "])
+def test_a_private_key_is_known_by_what_is_between_its_marks(tmp_path, kept, held, kind):
+    """A file has it with its line breaks, and a variable often in one line. A file can have another one before it."""
+    pem = f"-----BEGIN {kind}PRIVATE KEY-----\nTUFERS1VUC1PTkU=\nTUFERS1VUC1UV08=\n-----END {kind}PRIVATE KEY-----"
+    other = pem.replace("TUFERS", "QU5PVEhFUi")
+    forms = {"as it is": pem, "in one line": pem.replace("\n", "\\n"), "in JSON": json.dumps({"private_key": pem})}
+    path = tmp_path / "a-key"
+    path.write_text(f"hushword\n{forms[kept]}\n")
+    assert written_in([path], {forms[held]}, True) == ([(path, 2)], [])
+    assert written_in([path], {forms[held].replace("TUFERS", "QU5PVEhFUi")}, True) == ([], [])
+    path.write_text(f"{other}\n{forms[kept]}\n")
+    assert written_in([path], {forms[held]}, True) == ([(path, 5)], [])
+    # A session has it in the one form while the file that gave it has the other.
+    seen = what_it_has({"A": "1", "SECOND": forms[kept], "THIRD": other}, KEY, NEW_KEY, {forms[held]}, True)
+    assert seen == Seen(NONE, ("SECOND",))
+
+
+def test_a_key_of_many_lines_is_found_as_it_is(tmp_path):
+    path = tmp_path / "a-key"
+    path.write_text("hushword\nmade-up-first-line\nmade-up-second-line\n")
+    assert written_in([path], {"made-up-first-line\nmade-up-second-line"}, True) == ([(path, 2)], [])
+    assert written_in([path], {"made-up-first-line\nmade-up-other-line"}, True) == ([], [])
+
+
+@pytest.mark.parametrize("line, found", [("{}", True), ("A={}", True), ("  {}  ", True), ("# {}", False), ("#A={}", False)])
+def test_a_key_that_begins_as_a_comment_does_is_found(tmp_path, line, found):
+    path = tmp_path / "a-key"
+    path.write_text(line.format("#made-up-old-key") + "\n")
+    assert written_in([path], {"#made-up-old-key"}, True)[0] == [(path, 1)] * found
+
+
 def test_every_file_a_bot_starts_from_is_looked_in(tmp_path, monkeypatch):
     from claudlobby.config import FleetConfig
     from tests.fixtures.fake_provider import bot
@@ -266,11 +507,14 @@ def test_every_file_a_bot_starts_from_is_looked_in(tmp_path, monkeypatch):
     ada.account = "work"
     paths = SimpleNamespace(root=tmp_path / "root", fleet_config_dir=tmp_path / "crew", bot_runtime=tmp_path.joinpath)
     fleet = FleetConfig(name="crew", manager="ada", service_prefix="t", bots={"ada": ada},
-                        accounts={"work": str(tmp_path / "work")})
+                        accounts={"work": str(tmp_path / "work")},
+                        fleet_pulse=SimpleNamespace(escalation_state_dir="~/alerts"))
+    (tmp_path / "computer/managed-settings.d").mkdir(parents=True)
+    (tmp_path / "computer/managed-settings.d/10-ours.json").touch()
     assert {str(path.relative_to(tmp_path)) for path in start_files([SimpleNamespace(paths=paths, fleet=fleet)])} == {
         "home/.env", "root/.env", "crew/.env", "ada/.env", "ada/bot.conf", "ada/.mcp.json", "ada/.claude/settings.json",
         "ada/.claude/settings.local.json", "work/settings.json", "work/.claude.json", "work/.config.json",
-        "computer/managed-settings.json", "home/.claude/channels/telegram-ada_bot/.env", "crew/secrets/bank"}
+        "computer/managed-settings.json", "computer/managed-mcp.json", "computer/managed-settings.d/10-ours.json", "home/.claude/channels/telegram-ada_bot/.env", "crew/secrets/bank", "home/alerts/.env"}
 
 
 @pytest.mark.parametrize("name, declared, is_key", [
@@ -314,6 +558,8 @@ def _with(*bot, has, old_in=()):
 
 
 ADA, CLEO, OTHERS = ("crew", "ada"), ("crew", "cleo"), ("others", "dan")
+ADAS, CLEOS, DANS = (f"claudlobby --fleet {team} bot restart {bot}" for team, bot in (ADA, CLEO, OTHERS))
+STARTED = "is not running, so what it gets has not been seen: `claudlobby --fleet {} connector keys list` says that once it runs"
 AT_ADA = dict(bots=("ben",), own={"ada": str(ADAS_FILE)}, own_values={"ada": "made-up-third-key"}, source={"ada": "bot"})
 
 
@@ -324,27 +570,39 @@ AT_ADA = dict(bots=("ben",), own={"ada": str(ADAS_FILE)}, own_values={"ada": "ma
     (dict(kept=True, old={NEW_KEY}), None),
     # A bot has it, or may have it.
     (dict(seen=_with(*ADA, has=OLD, old_in=(KEY,))), ["ada runs with it"]),
-    (dict(seen=_with(*ADA, has=NEW, old_in=("SECOND", "THIRD"))), ["ada runs with it, as SECOND"]),
+    (dict(seen=_with(*ADA, has=NEW, old_in=("SECOND", "THIRD"))), [
+        f"ada runs with it, as SECOND and THIRD, until it restarts: {ADAS}"]),
     (dict(seen=_with(*ADA, has=OLD, old_in=(KEY, "SECOND"))), [f"ada runs with it, as {KEY} and SECOND"]),
     (dict(seen=_with(*CLEO, has=NEW, old_in=("SECOND",))), ["cleo runs with it, as SECOND"]),
-    (dict(seen=_with(*OTHERS, has=OLD, old_in=(KEY,))), [f"dan of others runs with it, as {KEY}"]),
-    (dict(seen=_with(*OTHERS, has=NONE, old_in=("THIRD",))), ["dan of others runs with it, as THIRD"]),
-    (dict(seen=_with(*ADA, has=UNSEEN)), ["what ada runs with could not be seen"]),
-    (dict(seen=_with(*OTHERS, has=UNSEEN)), ["what dan of others runs with could not be seen"]),
-    (dict(seen={}), ["what ada runs with could not be seen", "what ben runs with could not be seen"]),
-    (dict(seen=_with(*ADA, has=STOPPED)), ["ada is not running, so what it gets has not been seen"]),
-    (dict(seen=_with(*ADA, has=STOPPED), **AT_ADA), ["ada is not running, so what it gets has not been seen"]),
-    # A bot that does not use it, or not by that name, is no reason, and its files are searched all the same.
-    (dict(seen=_with(*CLEO, has=OLD, old_in=(KEY,))), []),
-    (dict(seen=_with(*CLEO, has=UNSEEN)), []),
+    (dict(seen=_with(*OTHERS, has=OLD, old_in=(KEY,))), [f"dan of others runs with it, as {KEY}, until it restarts: {DANS}"]),
+    (dict(seen=_with(*OTHERS, has=NONE, old_in=("THIRD",))), [f"dan of others runs with it, as THIRD, until it restarts: {DANS}"]),
+    (dict(seen=_with(*ADA, has=UNSEEN)), [f"what ada runs with could not be seen, so restart it: {ADAS}"]),
+    (dict(seen=_with(*OTHERS, has=UNSEEN)), [f"what dan of others runs with could not be seen, so restart it: {DANS}"]),
+    (dict(seen={}), [*(f"what {bot} runs with could not be seen, so restart it: claudlobby --fleet crew bot restart {bot}"
+                       for bot in ("ada", "ben", "cleo")),
+                     "whether a bot of another team runs with it is not known: no running bot could be looked at"]),
+    (dict(seen=_with(*ADA, has=STOPPED)), [f"ada {STARTED.format('crew')}"]),
+    (dict(seen=_with(*ADA, has=STOPPED), **AT_ADA), [f"ada {STARTED.format('crew')}"]),
+    # Who has it counts, and not who declares it: any program of a session can use what is in there.
+    (dict(seen=_with(*CLEO, has=OLD, old_in=(KEY,))), ["cleo runs with it, though it declares no use of it"]),
+    (dict(seen=_with(*CLEO, has=UNSEEN)), [f"what cleo runs with could not be seen, so restart it: {CLEOS}"]),
+    (dict(seen=_with(*ADA, has=NEW, old_in=("THIRD",))), [
+        f"ada runs with it, as THIRD, though it declares no use of it, until it restarts: {ADAS}"]),
+    *((dict(seen=_with(*CLEO, has=NONE, old_in=(name,))), [f"cleo runs with it, as {name}"])  # Claude's, or gh's, sign-in
+      for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "GH_TOKEN", "GITHUB_TOKEN")),
+    # One that does not run has nothing, and the files that it starts from are looked in. One that is to get the change is
+    # named all the same.
     (dict(seen=_with(*CLEO, has=STOPPED)), []),
-    (dict(seen=_with(*ADA, has=NEW, old_in=("THIRD",))), []),
     (dict(seen=_with(*OTHERS, has=STOPPED)), []),
+    (dict(seen=_with(*OTHERS, has=STOPPED), also=(Reader("dan of others", OTHERS, "linear"),)), [
+        f"dan of others {STARTED.format('others')}"]),
+    (dict(also=(Reader("the team others", why="its keys cannot be read"),)), [
+        "whether the team others uses it is not known: its keys cannot be read"]),
     (dict(seen=_with(*ADA, has=OWN), **AT_ADA), []),
     (dict(seen=_with(*ADA, has=NONE), bots=("ben",), blank={"ada": ADAS_FILE}), []),
     # A channel read its token when it began, whatever its folder has by now.
     (dict(seen=_with(*ADA, has=NONE), channel=frozenset({"ada"})), [
-        "what ada's Telegram channel runs with is not in its session, and it read its token when it started"]),
+        f"what ada's Telegram channel runs with is not in its session, and it read its token when it started, so restart it: {ADAS}"]),
     (dict(seen=_with(*ADA, has=NONE, old_in=("SECOND",)), channel=frozenset({"ada"})), ["ada runs with it, as SECOND"]),
     (dict(channel=frozenset({"ada"})), []),
     (dict(seen=_with("others", "ada", has=NONE), channel=frozenset({"ada"})), []),
@@ -360,7 +618,12 @@ AT_ADA = dict(bots=("ben",), own={"ada": str(ADAS_FILE)}, own_values={"ada": "ma
     (dict(written=[(ADAS_FILE.with_name("bot.conf"), 7)]), [
         f"{ADAS_FILE.with_name('bot.conf')} has it, in line 7, so replace or delete it first in the fleet's own files, which "
         "that one is made from"]),
+    (dict(written=[(FLEET_FILE, 1)], shared=(FLEET_FILE,)), [
+        f"{FLEET_FILE} has it, in line 1, and other bots read it there, so give them another one first"]),
     (dict(unreadable=[ADAS_FILE]), [f"{ADAS_FILE} could not be read, and may have it"]),
+    (dict(named={ADAS_FILE: {FLEET_FILE}}), [f"{ADAS_FILE} has it too, and a file that the bots start from names that one, so give it another "
+                               "one first"]),
+    (dict(signed_in=True), ["this computer's GitHub sign-in is the same token, so sign `gh` in with another one first"]),
     # Which one it was is not known.
     (dict(old=set(), unclear=(FLEET_FILE, "$OTHER")), [f"what it was cannot be told from {FLEET_FILE}"]),
     (dict(unclear=(FLEET_FILE, "$OTHER")), [f"what it was cannot be told from {FLEET_FILE}"]),
@@ -374,43 +637,36 @@ AT_ADA = dict(bots=("ben",), own={"ada": str(ADAS_FILE)}, own_values={"ada": "ma
     (dict(result="rejected"), ["this one is not known to work"]),
     (dict(result="no_answer"), ["this one is not known to work"]),
     (dict(check=None), ["this one is not known to work"]),
+    *((dict(seen=_with(*ADA, has=has), restarted=restarted), ["ada has not been seen with this one"])
+      for has in (NONE, ANOTHER) for restarted in ({"ada": None}, {"ada": "the restart failed"}, {})),
     (dict(result="rejected", seen=_with(*ADA, has=OLD, old_in=(KEY,))), ["ada runs with it", "this one is not known to work"]),
 ])
 def test_an_old_key_can_go_only_when_nothing_here_has_it_or_may_have_it(fields, says):
     change = _change(**fields)
     assert change.keep == says
     text = "\n".join(connector_keys._after(change)[0])
-    assert ("You can delete it" in text) == (says == []) and ("Keep the old key valid" in text) == bool(says)
+    assert ("you can delete it" in text) == (says == []) and (f"Keep the old {KEY} valid" in text) == bool(says)
     assert all(why in text for why in says or ()) and OLD_KEY not in text and NEW_KEY not in text + repr(change)
 
 
-@pytest.mark.parametrize("seen, unused, says", [
-    ({CLEO: Seen(OLD, (KEY,))}, ["cleo"], " cleo still has it too, until its next start, though nothing it declares uses it."),
-    ({CLEO: Seen(OLD, (KEY,)), ("crew", "dot"): Seen(OLD, (KEY,))}, ["cleo", "dot"],
-     " cleo and dot still have it too, until their next start, though nothing they declare uses it."),
-    ({ADA: Seen(NEW, ("THIRD",))}, ["ada"], " ada still has it too, until its next start, though nothing it declares uses it."),
-    ({CLEO: Seen(NEW, (KEY, "SECOND"))}, [], None),      # it uses the second name, so it is a reason to keep it
-    ({OTHERS: Seen(OLD, (KEY,))}, [], None),               # and what another team's bot uses is not known here
-    ({CLEO: Seen(UNSEEN)}, [], " What cleo runs with could not be seen."),
-    ({CLEO: Seen(UNSEEN), ADA: Seen(NEW, ("THIRD",))}, ["ada"], " ada still has it too, until its next start, though nothing it "
-     "declares uses it. What cleo runs with could not be seen."),
-    ({CLEO: Seen(STOPPED)}, [], ""),
-    ({}, [], ""),
+@pytest.mark.parametrize("seen, restarted, late, says", [
+    (Seen(OLD, (KEY,)), {}, True, f"has the old key in its session, though it declares no use of it. Only a restart takes it out: {CLEOS}"),
+    (Seen(NONE, ("THIRD",)), {}, True, f"has the old key in its session, though it declares no use of it. Only a restart takes it "
+     f"out: {CLEOS}"),
+    (Seen(OLD, (KEY,)), {"cleo": "it did not come up"}, True, "has the old key in its session, though it declares no use of it. Only "
+     f"a restart takes it out: {CLEOS}\n    Its restart reported: it did not come up."),
+    (Seen(OLD, (KEY,)), {"cleo": None}, True, "was restarted and has the old key in its session."),
+    (Seen(NONE), {"cleo": None}, False, "was restarted and no longer has the old key in its session."),
+    (Seen(UNSEEN), {"cleo": None}, False, "was restarted and could not be looked at, so what it runs with is not known."),
 ])
-def test_a_bot_that_has_an_old_key_and_does_not_use_it_is_told_and_keeps_nothing_back(seen, unused, says):
-    change = _change(seen={**_change().seen, **seen})
-    last = connector_keys._after(change)[0][-1]
-    assert change.unused_in == unused
-    assert change.unused_not_seen == (["cleo"] if change.saw("cleo").has == UNSEEN else [])
-    assert last.startswith("Keep the old key valid") if says is None else last.endswith(f"unless something else uses it.{says}")
+def test_a_bot_that_declares_no_use_of_the_key_is_told_of_the_old_one_all_the_same(seen, restarted, late, says):
+    change = _change(seen=_with(*CLEO, has=seen.has, old_in=seen.old_in), restarted=restarted)
+    assert (change.late("cleo"), change.holders) == (late, ["cleo"] if late else [])
+    assert f"\n  cleo {says}\n" in "\n".join(connector_keys._after(change)[0])
 
 
-def test_bots_that_do_not_use_a_key_and_could_not_be_seen_are_told_together():
-    change = _change(reads={**_change().reads, "dot": set()})
-    change.seen.pop(CLEO)
-    assert change.unused_not_seen == ["cleo", "dot"] and change.keep == []
-    assert connector_keys._after(change)[0][-1].endswith("it. What cleo and dot run with could not be seen.")
-    assert _change(what="value", seen={}).unused_not_seen == []
+def test_a_bot_that_declares_no_use_of_a_number_is_not_told_of_an_old_one():
+    assert _change(what="value", seen=_with(*CLEO, has=OLD, old_in=(KEY,))).holders == []
 
 
 BLANK_ADA = dict(bots=("ben",), blank={"ada": str(ADAS_FILE)}, source={"ada": "bot"})
@@ -488,12 +744,12 @@ def look(tmp_path, monkeypatch):
     and the variables of that."""
     def run(session: str, processes: list, variables: dict, **fields) -> KeyChange:
         asked = iter(processes)
-        paths = SimpleNamespace(root=tmp_path, bot_runtime=tmp_path.joinpath)
+        paths = SimpleNamespace(root=tmp_path, bot_runtime=tmp_path.joinpath, package=SimpleNamespace(installation=None))
         monkeypatch.setattr(connector_changes, "_sessions", lambda _root: ((), {ADA: (session, lambda: next(asked))}))
         monkeypatch.setattr(connector_changes, "_is_stopping", lambda *_: False)
         monkeypatch.setattr(connector_changes, "start_files", lambda _contexts: [])
         monkeypatch.setattr(session_environment, "read", lambda _process: {"PATH": "/bin", **variables})
-        change = _change(context=SimpleNamespace(paths=paths, fleet=SimpleNamespace(name="crew")), **fields)
+        change = _change(context=SimpleNamespace(paths=paths, fleet=SimpleNamespace(name="crew", bots={})), **fields)
         change.look()
         return change
     return run

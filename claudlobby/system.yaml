@@ -48,9 +48,10 @@
 # by the validator, so this file and that one cannot drift apart quietly.
 #
 # `enroll: false` makes a job dormant. Fleet job definitions are emitted and
-# recorded as dormant, so the managed Git updater skips their enrollment.
-# A dormant host job emits no unit. An update that would remove a committed
-# native consumer is refused. A fleet opts a fleet job in via fleet.yaml:
+# recorded as dormant: the managed Git updater does not install them, and
+# removes one that is installed. A dormant host job emits no unit, and an
+# update that would remove a committed one is refused.
+# A fleet opts a fleet job in via fleet.yaml:
 #   defaults:
 #     jobs:
 #       weekly-worker-restart: { enroll: true }

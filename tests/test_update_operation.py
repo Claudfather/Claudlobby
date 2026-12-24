@@ -54,7 +54,7 @@ def record():
         row = {"manager": "Linux", "bot_binding": None, "disposition": "resident", **fields}
         rows[key] = {"intent": row}
     return {"phase": "quiesce", "request_id": "original", "config_fingerprint": "render",
-            "previous_config": "previous", "candidate_config": {"fingerprint": "candidate"},
+            "previous_config": "previous", "candidate_config": {"fingerprint": "candidate", "fleets": {}},
             "target": "target", "consumers": rows, "sql_schema": 14, "scope": _scope(rows)}
 
 

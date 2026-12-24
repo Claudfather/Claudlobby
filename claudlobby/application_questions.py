@@ -6,6 +6,7 @@ Below the command line and the website. The caller holds runtime admission and p
 from __future__ import annotations
 
 from contextlib import closing
+from functools import cached_property
 import json
 import sys
 from uuid import UUID, uuid5
@@ -28,13 +29,14 @@ def _message_request(answer_request_id):
     return str(uuid5(UUID(answer_request_id), "claudlobby.question.answer.v1"))
 
 
-def recipient(manager, bot_uids, question):
+def recipient(manager, bot_uids, asker_uid):
     """The bot an answer goes to: the one that asked, or the lead when that one is no longer in the team."""
-    return next((bot for bot, uid in bot_uids.items() if question.asker and uid == question.asker.uid), manager)
+    return next((bot for bot, uid in bot_uids.items() if uid == asker_uid), manager)
 
 
 def bot_for(ctx, question):
-    return recipient(ctx.context.fleet.manager, {bot: actor.uid for bot, actor in ctx.bots.items()}, question)
+    return recipient(ctx.context.fleet.manager, {bot: actor.uid for bot, actor in ctx.bots.items()},
+                     question.asker and question.asker.uid)
 
 
 def _bot_name(conn, uid):
@@ -42,11 +44,12 @@ def _bot_name(conn, uid):
     return row[0].rsplit("/", 1)[-1] if row else "a bot that is gone"
 
 
-def answer_reached(conn, root, fleet_uid, end):
+def answer_reached(conn, root, fleet_uid, end, *, held=None):
     """(whether a bot has the answer, the UID of the bot it was addressed to). Reads only.
 
     The first is True, False when it certainly was not sent, ``held`` while an update restarts the bot, or
-    ``unknown``. The second is None while no message for it is on record."""
+    ``unknown``. The second is None while no message for it is on record. ``held``: a read of many answers looks up
+    once which messages an update holds."""
     from .planned_restart import held_message_ids
     from .plane.queries import DELIVERY_STATUS_SQL
     from .request_queries import RequestNotFoundError, RequestQueryError, read_request
@@ -66,13 +69,41 @@ def answer_reached(conn, root, fleet_uid, end):
     row = conn.execute(DELIVERY_STATUS_SQL.format(ph="?"), (sent.message_id,)).fetchone()
     if row is not None and row[3] == "delivered":
         told = True
-    elif sent.message_id in held_message_ids(root):
+    elif sent.message_id in (held_message_ids(root) if held is None else held):
         told = "held"
     elif all(attempt.transport is not None and attempt.transport.status == "failed" for attempt in sent.transmissions):
         told = False
     else:
         told = "unknown"
     return told, sent.recipient_uid
+
+
+def carries_answer(conn, root, message, request_id, question_id, answer, end) -> bool:
+    """Whether ``message``, a row of ``communications``, took ``answer``, the recorded event that ``end`` proves, to its
+    bot: it is the person's own send under the request made from the answer's, recorded after it, with its words. A
+    team that keeps no words has none to compare: there the person's own other message under that request, sent in the
+    moment between the answer and its message, would pass."""
+    from types import SimpleNamespace
+
+    from .request_facts import reconcile_facts
+    from .request_queries import _read_receipt
+    from .request_receipts import semantic_digest
+
+    if (request_id != _message_request(end.request_id) or message["sender_uid"] != end.by.uid
+            or message["ingest_seq"] < answer["ingest_seq"]):
+        return False
+    intent = _read_receipt(root, message["fleet_uid"], request_id).intent
+    facts = intent.stages[0].facts
+    if ((intent.operation, intent.host_uid, intent.caller_uid, intent.message_id)
+            != ("message.send", message["host_uid"], end.by.uid, message["msg_id"])
+            or [fact.event_id for fact in facts] != [message["event_id"]]):
+        return False
+    if not end.withheld:
+        question = SimpleNamespace(question_id=question_id, task_id=json.loads(answer["detail"])["task_id"])
+        body = answer_message(question, end.text)
+        if intent.semantic_sha256 != semantic_digest({"body": body.text.encode("utf-8"), "kind": "chat"}):
+            return False
+    return reconcile_facts(conn, facts).status == "committed"
 
 
 def _refuse_other_words(ctx, answer_request_id, body):
@@ -101,10 +132,33 @@ def _changed_for_good(ctx, end, route, keep_words):
     return keep_words == end.withheld or not same_native_route(sent.route, route.receipt_binding())
 
 
+def standing_answer_grants(root):
+    """The permissions to answer from the website that stand now, or None when that can't be read. An answer goes out
+    only while the one it was given under is among them: a device that lost its access must not go on speaking. So
+    none stands while the link to the website is taken back."""
+    from .plane.owner_access import AccessDenied, AccessUnavailable, OwnerAccess
+
+    try:
+        access = OwnerAccess(root)
+        if access.workspace().status()[0] != "active":
+            return frozenset()
+        status = access.local_action_status()
+    except (AccessDenied, AccessUnavailable):
+        return None
+    return frozenset(grant.generation for grant in status.answer_grants if status.owner.active)
+
+
+def runs(context, bot):
+    """Whether this bot runs now."""
+    from .status import _check_tmux_sessions
+
+    return bot in _check_tmux_sessions(context.fleet, context.paths, bots=(bot,))
+
+
 def _send(ctx, package, question, text, *, keep_words, ready):
     """Send a recorded answer if no earlier try can have sent it. Returns (the bot's name, what came of it): as
-    ``answer_reached`` says, ``cannot_send`` when no later try can send it either, ``task_ended``, or ``unread``
-    when its record can't be read now. The caller holds the answer's own request."""
+    ``answer_reached`` says, ``cannot_send`` when no later try can send it either, ``access_removed`` when the
+    permission it was given under no longer stands, ``task_ended``, or ``unread`` when its record can't be read now. The caller holds the answer's own request."""
     from .application_messages import deliver_bound_message
     from .message_context import resolve_message_route
     from .request_receipts import ReceiptConflict
@@ -127,6 +181,10 @@ def _send(ctx, package, question, text, *, keep_words, ready):
             return name, told
         if not question.task_open:
             return name, "task_ended"
+        if end.grant is not None:
+            standing = standing_answer_grants(ctx.root)
+            if standing is None or end.grant not in standing:
+                return name, "unread" if standing is None else "access_removed"
         if name != bot:  # it was addressed to a bot that has left, and a message keeps its address
             return name, "cannot_send"
         route = resolve_message_route(bot, root=ctx.root, fleet=ctx.context.fleet.name, package=package,
@@ -159,19 +217,19 @@ def _tell(ctx, package, question, text, *, keep_words, ready=lambda route: True)
     try:
         with locked_request(ctx.root, ctx.fleet_uid, question.end.request_id):
             bot, told = _send(ctx, package, question, text, keep_words=keep_words, ready=ready)
-            if question.end.withheld or told not in (False, "held", "unread", "cannot_send"):
+            if question.end.withheld or told not in (False, "held", "unread", "cannot_send", "access_removed"):
                 answers_to_send.forget(ctx.root, fleet, question_id)
                 return bot, told, False
-            name = answers_to_send.STUCK if told == "cannot_send" else bot
+            name = answers_to_send.STUCK if told in ("cannot_send", "access_removed") else bot
             return bot, told, answers_to_send.note(ctx.root, fleet, question_id, name)
     except (ReceiptBusy, OSError):  # something else is sending it right now, or nothing can be locked
         return bot_for(ctx, question), "unread", False
 
 
-def answer_and_tell(ctx, package, request_id, question, *, text, keep_words, admit_read=None):
+def answer_and_tell(ctx, package, request_id, question, *, text, keep_words, grant=None, admit_read=None):
     """Record the answer to a question that was read before, then send it. Returns (result, bot, notified, later):
-    the bot it went or goes to, what came of it (True, False, ``held``, ``unknown``, ``cannot_send`` or
-    ``task_ended``), and whether the every-minute job sends it later.
+    the bot it went or goes to, what came of it (True, False, ``held``, ``unknown``, ``cannot_send``,
+    ``access_removed`` or ``task_ended``), and whether the every-minute job sends it later.
 
     The message has a request ID made from the answer's, so the same answer pressed again is the same message, and
     it goes again only when no earlier try can have sent it. The note for the every-minute job is there before the
@@ -182,7 +240,7 @@ def answer_and_tell(ctx, package, request_id, question, *, text, keep_words, adm
 
     if keep_words:
         answers_to_send.note(ctx.root, ctx.context.fleet.name, question.question_id, bot_for(ctx, question), new=True)
-    result = answer_question(ctx, request_id, question.question_id, text=text, keep_words=keep_words,
+    result = answer_question(ctx, request_id, question.question_id, text=text, keep_words=keep_words, grant=grant,
                              admit_read=admit_read)
     if result.replayed:
         _refuse_other_words(ctx, request_id, answer_message(result.question, text))
@@ -208,35 +266,83 @@ def _waits_for(context, bot):
     return {"empty": None, "held": "typed_text", "menu": "menu", "none": "input_box"}.get(place, "bot")
 
 
+class Outlook:
+    """What became of a team's answers on the way to their bots, and why one still waits. Reads only, and looks at
+    each bot's screen and at the permissions once at most, and only when an answer needs it."""
+
+    def __init__(self, conn, context, *, bot_uids, fleet_uid):
+        self.conn, self.context, self.bot_uids, self.fleet_uid = conn, context, bot_uids, fleet_uid
+        self._screens = {}
+
+    def _screen(self, bot):
+        if bot not in self._screens:
+            try:
+                self._screens[bot] = _waits_for(self.context, bot)
+            except Exception:  # a hint only: the rest of the read stands without it
+                self._screens[bot] = "bot"
+        return self._screens[bot]
+
+    @cached_property
+    def notes(self):
+        """The bot's name, or ``STUCK``, for each answer that the every-minute job knows of."""
+        return dict(answers_to_send.waiting(self.context.paths.root, self.context.fleet.name))
+
+    @cached_property
+    def _held(self):
+        from .planned_restart import held_message_ids
+
+        return held_message_ids(self.context.paths.root)
+
+    @cached_property
+    def _standing(self):
+        return standing_answer_grants(self.context.paths.root)
+
+    def of(self, question):
+        """{``bot``: whom it goes to, ``notified``: as ``answer_and_tell``, ``waits_for``: as ``_waits_for``,
+        ``later``: whether it still goes out by itself, which takes a note}."""
+        end, note = question.end, self.notes.get(question.question_id)
+        told, uid = answer_reached(self.conn, self.context.paths.root, self.fleet_uid, end, held=self._held)
+        bot = recipient(self.context.fleet.manager, self.bot_uids, question.asker and question.asker.uid)
+        left = uid not in (None, self.bot_uids.get(bot))
+        if told is False:
+            if not question.task_open:
+                told = "task_ended"
+            elif end.grant is not None and self._standing is not None and end.grant not in self._standing:
+                told = "access_removed"
+            elif left or note == answers_to_send.STUCK:
+                told = "cannot_send"
+        waits = told is False and not end.withheld
+        return {"bot": _bot_name(self.conn, uid) if left else bot, "notified": told,
+                "waits_for": self._screen(bot) if waits else None, "later": (waits or told == "held") and note is not None}
+
+
+def recorded_answer(end) -> dict:
+    """What was answered, by whom, when and on which road."""
+    return {"text": end.text, "withheld": end.withheld, "by": end.by.alias, "at": end.at,
+            "via": "website" if end.grant else "terminal"}
+
+
+def answer_view(question, outlook) -> dict:
+    """The answer to an answered question as every read of the website shows it."""
+    return {**recorded_answer(question.end), **outlook.of(question)}
+
+
 def answers_on_their_way(conn, context, *, bot_uids, host_uid, fleet_uid):
     """The noted answers of open tasks that their bot is not known to have, as rows. Reads only."""
     from .task_queries import TaskQueryError
-    from .task_questions import read_question
+    from .task_questions import read_questions
 
-    root, fleet, seen, rows = context.paths.root, context.fleet.name, {}, []
-    for question_id, noted in answers_to_send.waiting(root, fleet):
-        try:
-            question = read_question(conn, question_id, root=root, host_uid=host_uid, fleet_uid=fleet_uid)
-        except TaskQueryError:
+    outlook, rows = Outlook(conn, context, bot_uids=bot_uids, fleet_uid=fleet_uid), []
+    for question_id, question in read_questions(conn, outlook.notes, root=context.paths.root, host_uid=host_uid,
+                                                fleet_uid=fleet_uid).items():
+        if isinstance(question, TaskQueryError) or not _goes_out(question):
             continue  # not of this team, or not to be read: the list of questions says so
-        if not _goes_out(question):
+        came = outlook.of(question)
+        if came["notified"] is True:
             continue
-        told, uid = answer_reached(conn, root, fleet_uid, question.end)
-        if told is True:
-            continue
-        bot = recipient(context.fleet.manager, bot_uids, question)
-        left = uid not in (None, bot_uids.get(bot))
-        if told is False and (left or noted == answers_to_send.STUCK):
-            told = "cannot_send"
-        if told is False and bot not in seen:
-            try:
-                seen[bot] = _waits_for(context, bot)
-            except Exception:  # a hint only: the rest of the list stands without it
-                seen[bot] = "bot"
-        rows.append({"question_id": question_id, "task_id": question.task_id,
-                     "bot": _bot_name(conn, uid) if left else bot,
+        rows.append({"question_id": question_id, "task_id": question.task_id, "bot": came["bot"],
                      "answered_by_alias": question.end.by.alias, "answered_at": question.end.at,
-                     "notified": told, "waits_for": seen[bot] if told is False else None})
+                     "notified": came["notified"], "waits_for": came["waits_for"]})
     return rows
 
 
