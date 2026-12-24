@@ -16,12 +16,12 @@ Use the `vercel` CLI. Ensure it's on PATH (via Homebrew, npm global, or similar)
 Projects under `<FLEET_ORG>`: `<VERCEL_PROJECTS>` *(e.g., `<api-backend>, <data-dashboard>, <frontend-app>, <secondary-frontend>`)*
 
 ```bash
-vercel ls --token=$VERCEL_TOKEN 2>&1 | head -30
+vercel ls 2>&1 | head -30
 ```
 
 For a specific project:
 ```bash
-vercel ls <project-name> --token=$VERCEL_TOKEN 2>&1 | head -20
+vercel ls <project-name> 2>&1 | head -20
 ```
 
 ### Railway
