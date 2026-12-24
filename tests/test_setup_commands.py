@@ -834,15 +834,23 @@ def test_unresolved_preparation_refuses_retained_progress_before_writes_or_git(
     assert not (directory / 'env').exists() and not (directory / 'bin').exists()
 
 
-def test_git_preparation_uses_final_paths_without_activation_and_verifies_retry(git_preparation):
+@pytest.mark.parametrize("launcher", ["standalone/installation.py", "installation.py"])
+def test_git_preparation_uses_final_paths_without_activation_and_verifies_retry(git_preparation, launcher):
     bootstrap, directory, data, kwargs, git, revision, calls = git_preparation
+    if launcher == "installation.py":
+        from tests.test_package_resources import _pre_move_launcher
+        _pre_move_launcher(Path(kwargs['remote']) / 'claudlobby')
+        git('add', '-A')
+        git('commit', '--quiet', '-m', 'Pre-move installation layout')
+        kwargs['ref'] = revision = git('rev-parse', 'HEAD')
     result = bootstrap.prepare_git_installation(directory, data, **kwargs)
     assert result['source_revision'] == revision and result['activated'] is False
     assert calls[0][-1] == str(directory / 'env')
     assert '--require-hashes' in calls[1] and '--no-deps' in calls[1]
     assert calls[2][1] == directory / 'env/bin/python'
-    assert (directory / 'bin/claudlobby').read_bytes() == (
-        f"#!{kwargs['interpreter']}\n".encode() + (directory / 'src/claudlobby/standalone/installation.py').read_bytes())
+    for entry, source in [('claudlobby', launcher), ('claudlobby-update', 'git_update.py')]:
+        assert (directory / 'bin' / entry).read_bytes() == (
+            f"#!{kwargs['interpreter']}\n".encode() + (directory / 'src/claudlobby' / source).read_bytes())
     assert not (data / 'state/config.json').exists()
     assert not (data / 'state/update.json').exists()
     before = len(calls)

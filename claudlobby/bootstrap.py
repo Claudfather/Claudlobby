@@ -441,12 +441,15 @@ def prepare_git_installation(directory: Path, data_root: Path, *, remote: str, r
         else:
             verify_locked_dependencies(python, lock, wheels if wheels.is_dir() else None)
         preflight()
-        for name in ('standalone/installation.py', 'git_update.py'):
-            target = source / 'claudlobby' / name
-            if target.is_symlink() or target.read_bytes() != git('show', revision + ':claudlobby/' + name).stdout:
+        launchers = ('claudlobby/standalone/installation.py', 'claudlobby/installation.py')
+        tracked = git('ls-tree', '--name-only', revision, '--', *launchers).stdout.decode().splitlines()
+        if len(tracked) != 1 or tracked[0] not in launchers:
+            raise BundleError("frozen target must contain exactly one recognized launcher")
+        entries = {'claudlobby': source / tracked[0], 'claudlobby-update': source / 'claudlobby/git_update.py'}
+        for target in entries.values():
+            if (target.resolve() != target or not target.is_file()
+                    or target.read_bytes() != git('show', revision + ':' + str(target.relative_to(source))).stdout):
                 raise BundleError("stable entry source differs from the frozen target commit")
-        entries = {'claudlobby': source / 'claudlobby/standalone/installation.py',
-                   'claudlobby-update': source / 'claudlobby/git_update.py'}
         if installation.bin.is_symlink() or installation.bin.resolve() != installation.bin:
             raise BundleError("stable entry directory is redirected")
         if installation.bin.exists() and set(path.name for path in installation.bin.iterdir()) - set(entries):
@@ -468,7 +471,7 @@ def prepare_git_installation(directory: Path, data_root: Path, *, remote: str, r
                     'source_revision': revision, 'cli': str(installation.cli), 'prepared': True, 'activated': False}
         if isolated:
             _browser_data_preflight(installation.data_root)
-        namespace = runpy.run_path(str(source / 'claudlobby/standalone/installation.py'), run_name='_prepared_installation')
+        namespace = runpy.run_path(str(entries['claudlobby']), run_name='_prepared_installation')
         target_installation = namespace['Installation'](installation.directory, installation.data_root)
         namespace['install_launcher'](target_installation, interpreter=interpreter)
         namespace['install_updater'](target_installation, interpreter=interpreter)

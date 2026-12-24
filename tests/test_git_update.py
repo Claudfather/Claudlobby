@@ -962,6 +962,62 @@ def test_runner_uses_old_then_fresh_target_process_under_shared_parent_lock(upda
                                     ["publish", "TARGET"], ["restore", "TARGET"]]
 
 
+def test_revert_keeps_the_request_updater_through_restore_and_health_retry(update):
+    import runpy
+    from tests.test_package_resources import _pre_move_launcher
+
+    installation, _, _, commit = update
+    before, _ = _runner_source(installation, commit)
+    interpreter = Path(sys.executable).resolve()
+    install_launcher(installation, interpreter=interpreter)
+    install_updater(installation, interpreter=interpreter)
+    updater = installation.bin / "claudlobby-update"
+    original = updater.read_bytes()
+
+    # A revert is a descendant, with the old publisher's imports and install order.
+    package = installation.source / "claudlobby"
+    _pre_move_launcher(package)
+    (package / "update_operation.py").write_text("from .installation import install_launcher, install_updater\n")
+    entry = package / "update_entry.py"
+    entry.write_text(entry.read_text().replace("from .standalone.installation", "from .installation")
+                     .replace('    elif stage=="publish":', '''    elif stage=="publish":
+        from . import update_operation
+        host = pathlib.Path(record["host_interpreter"])
+        update_operation.install_launcher(installation, interpreter=host)
+        update_operation.install_updater(installation, interpreter=host)''')
+                     .replace('record.update(phase="done")', 'record.update(phase="done", health_errors={})'))
+    with (package / "git_update.py").open("a") as target_updater:
+        target_updater.write("\n# previous updater\n")
+    target = commit("Revert the standalone package move")
+    _run(["git", "-C", installation.source, "checkout", "--quiet", before], installation.data_root)
+    with UpdateStore(installation) as store:
+        record = prepare(store, target)
+        record.update(phase="quiesce", host_interpreter=str(interpreter))
+        store.save(record)
+        git_update._prepare_job_support(store)
+        quiet(store)
+        store.cutover_git()
+        record = store.load()
+        record["phase"] = "publish"
+        store.save(record)
+        with git_update._exclusive_runtime(store, "cutover") as fd:
+            git_update._application_stage(store, "publish", runtime_fd=fd)
+        assert store.load()["phase"] == "restore"
+
+    # Lose the coordinator. The installed entry must still load the frozen job.
+    assert updater.read_bytes() == original
+    resumed = runpy.run_path(str(updater))
+    with resumed["UpdateStore"](installation) as store:
+        resumed["_retained_job"](store)
+        record = store.load()
+        record.update(phase="done", health_errors={"example.service": "still down"})
+        store.save(record)
+        resumed["_finish"](store)
+        assert updater.read_bytes() == original
+        assert resumed["healthy_done"](resumed["run_prepared_update"](store))
+        assert updater.read_bytes() == f"#!{interpreter}\n".encode() + (package / "git_update.py").read_bytes()
+
+
 def test_runner_reobserves_quiet_after_git_effect_before_environment_resume(update):
     from claudlobby.git_update import run_prepared_update, _prepare_quiet_support
     installation, _, _, commit = update

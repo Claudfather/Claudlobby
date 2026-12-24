@@ -1326,6 +1326,11 @@ from claudlobby import update_entry
 if pathlib.Path(update_entry.__file__).resolve()!=source/'claudlobby/update_entry.py':
     raise SystemExit('application stage entry differs from explicit source')
 try:
+    # Pre-move publishers install an updater that cannot read this request's
+    # retained package. Only defer that write, in this one stage process.
+    if sys.argv[3]=='publish' and (source/'claudlobby/installation.py').is_file():
+        from claudlobby import update_operation
+        update_operation.install_updater=lambda installation, *, interpreter: None
     code=update_entry.main(sys.argv[2:])
 except (OSError,ValueError,RuntimeError) as exc:
     line=(str(exc).strip().splitlines() or [''])[0]
@@ -2592,9 +2597,21 @@ def cleanup_candidate(store):
 def _finish(store):
     """The clean-up at the end of a run. A temporary checkout that stays never makes a finished update unfinished:
     status says that it is still there, why, and what removes it (#3529)."""
-    if left := unhealthy_words(store.load()):
+    record = store.load()
+    installation = store.installation
+    package = installation.source / "claudlobby"
+    if healthy_done(record) and (package / "installation.py").is_file():
+        # A revert can hand off to the flat reader only once no continuation
+        # needs the original snapshot. Use the published launcher's atomic writer.
+        if _head(installation) != record["target"]:
+            raise UpdateError("updater handoff requires the exact restored checkout")
+        policy = _installation_policy()
+        bound = policy.Installation(installation.directory, installation.data_root)
+        policy._install_entry(bound, Path(record["host_interpreter"]), _plain(package / "git_update.py"),
+                              installation.bin / "claudlobby-update")
+    if left := unhealthy_words(record):
         _say(f"claudlobby update: {left}")
-    if said := _not_recorded(store.load()):
+    if said := _not_recorded(record):
         _say(f"claudlobby update: {said}")
     try:
         _drop_replaced(store)

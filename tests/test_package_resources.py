@@ -31,6 +31,15 @@ def _run(args, cwd):
     return result.stdout
 
 
+def _pre_move_launcher(package):
+    """Restore the launcher and its sibling updater lookup from before the package move."""
+    launcher = package / "standalone/installation.py"
+    flat = package / "installation.py"
+    flat.write_text(launcher.read_text().replace('Path(__file__).parent.parent / "git_update.py"',
+                                                'Path(__file__).with_name("git_update.py")'))
+    launcher.unlink()
+
+
 def _source_installation(tmp_path):
     """A real tiny Git checkout, with no built resource/artifact copies."""
     from claudlobby.standalone.installation import Installation, write_installation
