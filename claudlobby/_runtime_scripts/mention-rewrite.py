@@ -235,7 +235,7 @@ def main() -> int:
     bots, allowed, missing = lists()
     if missing:
         return NO_BOT_NAMES
-    json.dump(within(json.loads(sys.stdin.read()), bots, allowed), sys.stdout)
+    json.dump(within(json.loads(sys.stdin.buffer.read()), bots, allowed), sys.stdout)
     return 0
 
 

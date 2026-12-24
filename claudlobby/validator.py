@@ -1923,8 +1923,8 @@ def _validate_reserved_env(fleet: FleetConfig, report: ValidationReport) -> None
                     )
                 elif key in COMPOSED_INVARIANT_ENV:
                     report.errors.append(
-                        f"bot '{bot_name}': {block} key '{key}' is reserved — bot.conf "
-                        "composes it for every bot, and this entry would override it"
+                        f"bot '{bot_name}': {block} key '{key}' is reserved. Claudlobby sets "
+                        "it itself for every bot. Remove the key"
                     )
                 elif project_prefixes and key.startswith(project_prefixes):
                     report.errors.append(

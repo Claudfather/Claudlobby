@@ -50,7 +50,7 @@ def desk(tmp_path_factory):
     return desk
 
 
-def _answers(desk, guard, request):
+def _answers(desk, guard, request, **settings):
     """What the guard prints and what it records, with jq and without."""
     for folder in ("with-jq", "without-jq"):
         recorded = desk / f"recorded-{folder}"
@@ -61,7 +61,7 @@ def _answers(desk, guard, request):
             [shutil.which("bash"), str(desk / f"{guard}-guard.sh")], capture_output=True, timeout=60,
             input=request if isinstance(request, bytes) else json.dumps(request).encode(),
             env=constructed_env(PATH=str(desk / folder), RECORDED=str(recorded), TMPDIR=str(scratch),
-                                CLAUDRON_VAULT_PATH=str(desk / "vault"), CLAUDLOBBY_ROOT=str(desk)))
+                                CLAUDRON_VAULT_PATH=str(desk / "vault"), CLAUDLOBBY_ROOT=str(desk), **settings))
         assert done.returncode == 0 and list(scratch.iterdir()) == []
         yield done.stdout.decode(), recorded.read_text()
 
@@ -93,3 +93,15 @@ def test_a_guard_answers_and_records_the_same_without_jq(desk, guard, request_, 
     # Without jq it says so too, and that the guard is not off: last, so that the answer never waits for it.
     rest, said = noted_without[:len(noted)], noted_without[len(noted):]
     assert rest == noted and said.startswith("error jq not available") and "does not switch it off" in said
+
+
+@pytest.mark.parametrize("guard, request_, printed", [
+    ("vault-git", _bash("git rebase main"), DENIED), ("signal", _bash("pkill worker"), DENIED),
+    ("credential-echo", _bash("neonctl --help"), DENIED),
+    ("gh-mention", {"tool_name": GITHUB, "tool_input": {"issue_number": 7, "body": "thanks @vera"}}, "`vera`")])
+def test_a_bots_python_settings_change_nothing_for_a_guard(desk, tmp_path, guard, request_, printed):
+    for module in ("argparse", "json", "re", "shlex"):
+        (tmp_path / f"{module}.py").write_text("raise SystemExit(9)\n")
+    request_ = {**request_, "cwd": str(desk / "vault")}
+    assert all(printed in answer for answer, _ in _answers(desk, guard, request_, PYTHONPATH=str(tmp_path)))
+    assert not (desk / "__pycache__").exists()

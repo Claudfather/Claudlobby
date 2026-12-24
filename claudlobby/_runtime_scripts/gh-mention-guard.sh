@@ -92,11 +92,12 @@ _feed() { # <text> <command...> — the command reads the text through a pipe; i
 
 PY_BIN="$(command -v python3 || true)"
 [ -n "$PY_BIN" ] || _bail "python3 not available"
+# -S -E -B: without a bot's Python settings, and no compiled file, which a full disk can cut short.
 # Without jq, python3 reads the request and writes the answer: slower, the same answer.
 JQ=(jq)
 command -v jq >/dev/null 2>&1 || {
-    JQ=("$PY_BIN" "$LIB_DIR/guard-json.py")
-    [ -r "${JQ[1]}" ] || _bail "jq not available and guard-json.py missing"
+    JQ=("$PY_BIN" -S -E -B "$LIB_DIR/guard-json.py")
+    [ -r "$LIB_DIR/guard-json.py" ] || _bail "jq not available and guard-json.py missing"
     # Recorded as the hook ends: the answer never waits for its record.
     trap 'LIB_COMMON_NO_SCRATCH=1 _record "jq not available — python3 does its work, so this only slows the GitHub mention guard, and does not switch it off; install jq"' EXIT
 }
@@ -110,7 +111,7 @@ mcp__*github*__*) ;;
 esac
 
 orig="$(_feed "$payload" "${JQ[@]}" -c '.tool_input' 2>/dev/null)"
-updated="$(_feed "$orig" "$PY_BIN" "$REWRITER" 2>/dev/null)"
+updated="$(_feed "$orig" "$PY_BIN" -S -E -B "$REWRITER" 2>/dev/null)"
 case $? in
 0) ;;
 3) _bail "no bot-handles manifest in ${CLAUDLOBBY_ROOT:-}/runtime/_host (run: claudlobby --root <data-root> host update apply FULL_COMMIT_SHA)" ;;
