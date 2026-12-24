@@ -241,7 +241,7 @@ def check_jq(report: DoctorReport) -> None:
     if jq is None:
         return
     needs = "the hooks need jq {}.{} or newer".format(*_JQ_FLOOR)
-    code, said = _run([jq, "--version"])
+    code, said = _run(["jq", "--version"])
     found = re.match(r"jq(?:-| version )(\d+)\.(\d+)", said.strip()) if code == 0 else None
     if found is None:
         report.add("jq", "warn", f"the version of {jq} could not be read; {needs}")
