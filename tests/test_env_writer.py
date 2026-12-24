@@ -218,7 +218,9 @@ def test_every_line_the_guides_tell_people_to_write_is_accepted(tmp_path):
             env = _env(tmp_path, f"A=1\n{line}\nB=2\n")
             set_key(env, name, NEW)
             assert env.read_text() == f"A=1\nexport {name}='{NEW}'\nB=2\n", line
-    for example in examples:  # and the whole file, as somebody copies it
+    for example in examples:  # each line as `connector keys set` writes it, and the whole file, as somebody copies it
+        rows = re.findall(r"^(?:# )?((?:export )?([A-Z][A-Z0-9_]*)=[' ]*(.*?)[' ]*)$", example.read_text(), re.M)
+        assert rows and [line for line, *_ in rows] == [dotenv.key_line(name, value) for _, name, value in rows]
         env = _env(tmp_path, example.read_bytes())
         names = set(read(env)) | {"KEY"}
         for name in names:
@@ -475,7 +477,7 @@ def test_every_program_and_place_the_launch_reads_is_reserved():
 def test_the_librarys_own_key_names_are_not_reserved():
     names = {name for source in (REPO / "library" / "mcp").glob("*.json")
              for name in re.findall(r"\$\{([A-Z][A-Z0-9_]*)", source.read_text())}
-    names |= set(re.findall(r"^#? ?([A-Z][A-Z0-9_]*)=", (REPO / ".env.example").read_text(), re.M))
+    names |= set(re.findall(r"^#? ?export ([A-Z][A-Z0-9_]*)=", (REPO / ".env.example").read_text(), re.M))
     names -= {"FLEET_ROOT", "CLAUDLOBBY_ROOT", "BOT_DIR", "HOME", "TELEGRAM_GROUP_CHAT_ID"}  # places and settings, not keys
     assert "GITHUB_PAT" in names
     assert not {name for name in names | {"CLAUDE_CODE_OAUTH_TOKEN", "TELEGRAM_BOT_TOKEN", "TELEGRAM_TOKEN_WORKER"}
