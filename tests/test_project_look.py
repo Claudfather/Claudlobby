@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -606,3 +607,18 @@ def test_a_refused_look_prints_no_path_and_no_target(plain, command, capsys):
     (plain / "link").symlink_to("/etc/hosts")
     code, out, _ = _run(capsys, str(plain), "--json")
     assert code == 4 and str(plain) not in out and "/etc/hosts" not in out
+
+
+def test_what_git_tidies_up_while_we_look_doesnt_matter(repo, monkeypatch):
+    """After a commit git works on in the background: a lock comes and goes, and single objects move into a pack."""
+    objects, real = repo / ".git/objects", os.walk
+    size = scan._objects(str(repo / ".git"))
+    _files(objects, {"maintenance.lock": "", "zz/gone": "x"})
+
+    def late(top, **asked):
+        for step in real(top, **asked):
+            (objects / "maintenance.lock").unlink(missing_ok=True)
+            shutil.rmtree(objects / "zz", ignore_errors=True)
+            yield step
+    monkeypatch.setattr(scan.os, "walk", late)
+    assert scan._objects(str(repo / ".git")) == size

@@ -317,16 +317,23 @@ def _tip(git_dir: str) -> tuple[str, str]:
 
 
 def _objects(git_dir: str) -> int:
-    """The history's bytes. Refuses a history that is partly somewhere else: git would follow it there."""
+    """The history's bytes. Refuses a history that is partly somewhere else: git would follow it there.
+
+    git tidies up in the background after a commit, so a file or a folder may be gone before we get to it.
+    """
     def stop(error):
-        raise error
+        if not isinstance(error, FileNotFoundError):
+            raise error
 
     folder, total = f"{git_dir}/objects", 0
     if not os.path.lexists(folder) or not stat.S_ISDIR(os.lstat(folder).st_mode):
         raise Refused("git_unsupported")
     for above, folders, files in os.walk(folder, onerror=stop):
         for name in folders + files:
-            info = os.lstat(f"{above}/{name}")
+            try:
+                info = os.lstat(f"{above}/{name}")
+            except FileNotFoundError:
+                continue
             if not stat.S_ISDIR(info.st_mode) and not stat.S_ISREG(info.st_mode):
                 raise Refused("git_unsupported")
             if _away(info):
