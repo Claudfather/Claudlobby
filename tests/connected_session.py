@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 from claudlobby.plane.owner_access import OwnerAccess, PrincipalRef, VerifiedReader
 from claudlobby.plane.owner_action_authorization import ConnectedActionAuthorization
 from claudlobby.plane.owner_browser import create_owner_browser_app
-from claudlobby.plane.owner_workspace import WorkspaceBinding
+from claudlobby.plane.owner_workspace import WorkspaceBinding, link_code
 from claudlobby.plane.owner_workspace_http import WorkspaceBootstrapConfig
 from claudlobby.plane.session_assertion import SessionAttestation
 from claudlobby.plane.workspace_assertion import WorkspaceAttestation
@@ -61,6 +61,11 @@ def ask(access: OwnerAccess, person: PrincipalRef = OWNER, *, subject=None, work
     now = int(access._now())
     return workspace.stage(WorkspaceAttestation(ISSUER, subject or str(uuid4()), workspace_id or str(uuid4()),
         challenge.owner.host_uid, challenge.nonce, ORIGIN, now, now + 120, str(uuid4())), person)
+
+
+def code_of(proposal) -> str:
+    """The eight digits its page shows for a staged request."""
+    return link_code(proposal.digest, proposal.attestation.jti)
 
 
 def open_for(access: OwnerAccess, person: PrincipalRef, **changed):

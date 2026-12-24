@@ -1040,9 +1040,11 @@ def test_the_composer_finds_the_real_gh_past_a_wrapper(bot, monkeypatch):
 
 @pytest.fixture
 def guarded(bot, tmp_path):
-    terms = tmp_path / "terms"
+    home = tmp_path / "guarded-home"
+    terms = home / ".config" / "claudlobby" / "public-write-terms"
+    terms.parent.mkdir(parents=True)
     bot.be("w1", name="Laura", public_write_guard=True)
-    bot.env["PUBLIC_WRITE_GUARD_TERMS"] = str(terms)
+    bot.env["HOME"] = str(home)
     return bot, terms
 
 

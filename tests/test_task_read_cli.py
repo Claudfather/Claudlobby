@@ -35,6 +35,38 @@ def _call(capsys, root, *argv, expected=0):
     return result
 
 
+def test_finished_since_a_moment_lists_the_newest_end_first_with_its_words(active, capsys):
+    root, host = active
+    from claudlobby.activation_identity import read_current_identity_bindings
+    bindings = read_current_identity_bindings(root, "example", package=host.package)
+    worker, fleet_uid = bindings["bots"]["worker"], bindings["fleet_uid"]
+    with sqlite3.connect(db_file(root)) as conn:
+        for name, day in (("old", 1), ("first", 11), ("second", 12)):
+            _task(conn, f"wi_{name}", fleet_uid=fleet_uid)
+            _assignment(conn, f"asg_{name}", f"wi_{name}", fleet_uid=fleet_uid)
+            _event(conn, f"wi_{name}", f"asg_{name}", "completed", fleet_uid=fleet_uid, actor_uid=worker,
+                   detail=json.dumps({"summary": f"The {name}\none."}))
+            conn.execute("UPDATE assignments SET assignee_uid=? WHERE work_item_id=?",
+                         (worker, f"wi_{name}"))
+            conn.execute("UPDATE events SET occurred_at=? WHERE work_item_id=?", (f"2026-09-{day:02}T08:00:00+00:00", f"wi_{name}"))
+    listing = ("task", "list", "--state", "completed", "--since", "2026-09-11T00:00:00+02:00")
+    data = _call(capsys, root, *listing)["data"]
+    assert [(row["task_id"], row["summary"], row["finished_by_uid"]) for row in data["items"]] == [
+        ("wi_second", "The second\none.", worker), ("wi_first", "The first\none.", worker)]
+    assert (data["next_cursor"], data["unread"]) == (None, [])
+    assert len(_call(capsys, root, *listing, "--bot", "worker")["data"]["items"]) == 2
+    assert _call(capsys, root, *listing, "--bot", bindings["manager"])["data"]["items"] == []
+    page = _call(capsys, root, *listing, "--limit", "1")["data"]
+    rest = _call(capsys, root, *listing, "--limit", "1", "--cursor", page["next_cursor"])["data"]
+    assert [row["task_id"] for row in rest["items"]] == ["wi_first"] and rest["next_cursor"] is None
+    assert main(["--root", str(root), *listing]) == 0
+    assert capsys.readouterr().out.splitlines()[0].endswith("\tKeep my title\tThe second one.")
+    for refused in (("--state", "completed", "--since", "2026-09-11"), ("--since", "2026-09-11T00:00:00Z"),
+                    ("--state", "completed", "--since", "2026-09-11T00:00:00Z", "--limit", "51")):
+        error = _call(capsys, root, "task", "list", *refused, expected=2)["error"]
+        assert error["code"] == "invalid_argument" and any(word in error["message"] for word in ("zone", "states", "50"))
+
+
 def test_list_show_assignment_and_scoped_reference_hints_are_read_only(active, capsys):
     root, host = active
     from claudlobby.activation_identity import read_current_identity_bindings

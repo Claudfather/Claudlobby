@@ -59,6 +59,7 @@ MAC_ONLY = (
     "tests/test_env_writer.py::test_only_the_keys_own_rows_change[zsh]",
     "tests/test_heavy_slot_render.py::test_refused_where_there_is_no_systemd",
     "tests/test_macos_supervision.py::test_launchctl_is_reachable",
+    "tests/test_macos_supervision.py::test_native_launchd_follows_the_switch_of_a_teams_job",
     "tests/test_macos_supervision.py::test_native_launchd_scratch_lifecycle[assertion-failure]",
     "tests/test_macos_supervision.py::test_native_launchd_scratch_lifecycle[success]",
     "tests/test_macos_supervision.py::test_native_plutil_accepts_composed_plist",

@@ -71,6 +71,7 @@ _PUBLIC.update({("bot", "automation", action): f"bot.automation.{action}"
                 for action in ("status", "pause", "resume", "record")})
 _PUBLIC.update({("task", "permission", action): f"task.permission.{action}"
                 for action in ("request", "show", "check", "approve", "decline", "revoke")})
+_PUBLIC.update({("task", "question", action): f"task.question.{action}" for action in ("show", "answer", "withdraw")})
 _PUBLIC.update({("connector", "keys", action): f"connector.keys.{action}" for action in ("set", "remove", "list", "test")})
 _PUBLIC.update({("host", "backup", action): f"host.backup.{action}"
                 for action in ("create", "inspect", "restore")})

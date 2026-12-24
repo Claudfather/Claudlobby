@@ -57,9 +57,10 @@ In the setup cases that can't be read, the test damages the computer's real file
 | --- | --- |
 | Nothing yet | `no-team-yet` and `a-team-with-no-work-yet` in `reads/*`; `a-new-computer` in `setup/state` |
 | The computer doesn't answer | `the-computer-does-not-answer` in `reads/refusals`, `actions/message` and `setup/state`; `offline` and `failed` in `runs/check` |
-| The computer answers but can't read its records | `the-records-are-slow` and `the-records-cannot-be-read` in `reads/refusals`; `the-team-list-cannot-be-read` and `the-last-start-cannot-be-read` in `setup/state`; `a-team-it-cannot-read-in-full` in `reads/waiting` and `setup/requests` |
+| The computer answers but can't read its records | `the-records-are-slow` and `the-records-cannot-be-read` in `reads/refusals`; `the-team-list-cannot-be-read` and `the-last-start-cannot-be-read` in `setup/state`; `a-team-it-cannot-read-in-full` in `reads/waiting`, `reads/finished` and `setup/requests` |
 | A message nobody can account for | `unknown` and `no-answer-after-it-started` in `actions/message` |
-| A failed task | `failed` in `reads/task`; the "Publish the site" card in `reads/tasks` |
+| A failed task | `failed` in `reads/task`; the "Publish the site" card in `reads/tasks`; `what-failed` in `reads/finished` |
+| What got done today | `since-midnight` in `reads/finished`; `nothing-finished-yet` when there is nothing |
 | A bot Claude has signed out | `a-bot-signed-out-of-claude` in `reads/presence` |
 | A bot that finishes its step and then stops | `a-bot-that-is-stopping` in `reads/presence` |
 | A bot whose waiting stop can't be read | `a-bot-whose-stop-cannot-be-read` in `reads/presence` |
@@ -92,6 +93,7 @@ out of range becomes the nearest one allowed. The website's road to a computer i
 | `channel` | `fleet`, `limit` | 120 messages; 1 to 500; no next page; the last 10 check-ins; replies followed 32 steps back, looking up 1,000 older messages at most | `message list --since TIME`, `message show`; `checkin list` |
 | `tasks` | `fleet`, `cursor` | 200 on a page, then `task_page.next_cursor`; each card's last 5 assignments; 50 issues beside the cards | `task list --state all`, 100 on a page |
 | `waiting` | `fleet` | 100, oldest first, then `more`; no next page | `task permission list` for the requests and `inbox` for the questions, one team at a time |
+| `finished` | `since`, required; `state`, `completed` unless it says `failed` or `cancelled`; `fleet`, `cursor` | 50, newest first, then `next_cursor` | `task list --state completed --since TIME`, one team at a time |
 | `tasks/ID` (`wi_` and 32 hex digits) | `fleet`, one team, required, up to 240 characters | 100 assignments with 100 events each, 500 events, 100 issues, 8 report messages; past 2 MiB the oldest reports go first, then `report_threads` and `reports_window` are missing; a task over 2 MiB without them is `unavailable` | `task show ID` |
 | `identities` | `fleet` | 200, last seen first, no next page | none; `plane registry` comes nearest |
 | `inventory` | `fleet` | none | `plane registry --type bot`, `project` or `library_item` |
@@ -113,13 +115,40 @@ old request can be missing from it. A row's `kind` is `question`, or what is ask
 `delete`. `project` and `branch` are what the bot wrote; that the team has the project is checked when someone answers.
 `target` is what the bot asked for; its conditions and its reason are only on the card, so a row is never enough to
 approve by. A title longer than 300 characters and a question longer than 2,000 are cut and end in `…`. Who asked a
-request is proven; who raised a question is what the record says.
+request is proven. For a question `asked_by_uid` and `asked_by_alias` are the name the bot gave; `asker_uid` and
+`asker_alias` are who is proven to have asked, and the bot an answer goes to, or null.
+A question's `question_id` names it for an answer (`event_id` is the same value). It leaves the list once a person
+answers it or a bot takes it back, once the task moves on without an answer, or once its task ends. `cannot_answer` is
+null, or says why nobody can answer it: `not_proven` when nothing on the computer proves which bot asked, or when what
+was recorded about it later can't be read.
 A request leaves the list once it is answered, or once its task ends or goes to another bot, since nobody can
 approve it then. Say "nothing is waiting" only when `waiting` and `unread` are both empty and `more` is false: `unread`
 names the teams that could not be read in full. When `more` is true, ask team by team with `fleet`: one team's long list
 can hide another's. A team with more than 1,000 requests on record is in `unread` while one of
 the older ones was never answered, even if its task has ended. A request from a bot that has left the team is still listed,
 though it can't be approved. Showing a request does not mean that this road can answer it.
+
+**`finished` is the list for "done today".** The browser sends the moment the day began where the person is, as
+`since`, with its zone: `2027-01-15T00:00:00+01:00`, the plus sign written as `%2B`, or the same moment in UTC with a `Z`.
+The computer never works out "today" and answers `invalid` to a time without a zone. What counts is when a task ended,
+not when that was recorded. A task ends once, so it is in the list once.
+- `summary` is what the bot wrote when it ended the task: its result, or its reason for a failed or cancelled one. Past
+  280 characters it is cut and ends in `…`; `tasks/ID` has the rest. `summary_state` is `captured`; `withheld` when the
+  team keeps its words private; or `missing` when none are on record and nothing says why. With the last two, `summary` is null.
+- `finished_by_alias` recorded the end, and is null when nothing says who did. That is often the lead and not always, so don't call it the lead's summary.
+- `links` are what the report named: `pr_url` with `pr_role` (`authored` or `reviewed`), `artifacts` and `issues`. Null
+  in the last two means that no report can be shown, never that there were no links. A bot wrote them and any kind of address is
+  possible: make a link only of one that starts with `https://`.
+- `review` has `by_alias`, `verdict` (`approve`, `changes` or `unclear`), `at` and the `commit` judged last. Only a review
+  by a bot called exactly `reviewer`, on this task, is found. So null never means that nobody checked: another bot may
+  have, or the team keeps its words private. With null, say nothing. Nothing records which commit the task ended with, so
+  say "checked by", never that the finished work is what was checked.
+- **Finished is what the bot says,** not that it is right or that it is live.
+- Files, changed lines and tests aren't in it, because nothing records them.
+
+Say "nothing finished" only when `finished` and `unread` are both empty: `unread` names the teams that could not be read in
+full on this page, so add it up over the pages. A `next_cursor` goes with the same `since`, `state` and `fleet`. What ends, or is
+recorded late, while somebody turns pages may be missing from them: ask again from the start.
 
 **`stream` stays open.** It has 15 seconds to open and takes none of the 8 places. It starts after the
 `Last-Event-ID` header when that is digits, else after `cursor`, else from now. First comes `retry: 3000`, then an
@@ -370,6 +399,7 @@ too. `body_words`, `delivery_state` and every `line` are text to show, not value
 | an assignment's `state` | `assigned`, `active`, `blocked`, `closed` |
 | `attention_reason`, for the person | `escalated` (a question), `permission_pending` (an approval) |
 | `attention_reason`, for information | `overdue`, `blocked_waiting`, *`permission_unavailable`* (not every approval can be read), *`send_failed`*, *`never_activated`* (sent, and the bot didn't start), *`nudged`* (pushed, and still quiet), *`stale_task`* (no word for hours) |
+| a question's `cannot_answer` in `waiting` | null, *`not_proven`* (offer to send the bot a message instead) |
 | `stale_tier` | null, *`amber`*, *`red`*: how long a `stale_task` has been quiet |
 | a message's `delivery` | `delivered`, `unconfirmed`, `truncated`, `altered`, or null when nothing was sent to a terminal |
 | a task card's `delivery` | null, or *`message_id` and `integrity`*, which holds one of the values above |
