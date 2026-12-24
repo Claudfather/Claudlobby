@@ -121,6 +121,9 @@ claudlobby --fleet F migration workstream-backfill [--apply --request-id UUID]  
 
 ## A team's keys
 
+To replace a key step by step, or to give a computer that was set up again its keys, follow
+[Replace a key](runbooks/replace-a-key.md). This section says what each command does.
+
 `connector keys set` and `connector keys remove` change keys at one level: the team's, in the team's `.env`, or with
 `--bot BOT` that bot's own, in the `.env` of its folder. They ask at a person's terminal and are refused to a bot. Both say
 what would happen, change the file only on your `yes`, and then look at the key each running bot really has. They offer
