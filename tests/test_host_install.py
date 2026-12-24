@@ -532,7 +532,7 @@ def test_fixed_git_environment_disables_replacement_refs_for_exact_pin(tmp_path,
 @pytest.mark.parametrize("action", ["status", "prepare"])
 def test_completed_preparation_missing_inactive_skeleton_refuses_without_repair(
         tmp_path, local_install_source, missing, action):
-    home, family = _prepared(local_install_source)
+    home, family = _prepared(tmp_path, local_install_source)
     data = family / "data"
     record = family / "install/preparation.json"
     receipt_bytes = record.read_bytes()
@@ -565,7 +565,7 @@ def add_setup_state(family):
 
 def test_status_reports_its_own_completed_preparation_in_use_once_setup_has_started(tmp_path, local_install_source):
     import fcntl
-    home, family = _prepared(local_install_source)
+    home, family = _prepared(tmp_path, local_install_source)
     add_setup_state(family)
     before = snapshot(home)
     status = invoke_fixture(tmp_path, home, local_install_source, "status")
@@ -631,7 +631,7 @@ UNKNOWN_BESIDE_STARTED_SETUP = {
 
 @pytest.mark.parametrize("unknown", sorted(UNKNOWN_BESIDE_STARTED_SETUP))
 def test_status_refuses_unknown_state_beside_a_started_setup(tmp_path, local_install_source, unknown):
-    home, family = _prepared(local_install_source)
+    home, family = _prepared(tmp_path, local_install_source)
     add_setup_state(family)
     change, code = UNKNOWN_BESIDE_STARTED_SETUP[unknown]
     change(family)
@@ -647,7 +647,7 @@ def test_status_refuses_unknown_state_beside_a_started_setup(tmp_path, local_ins
 def test_any_later_state_under_the_private_roots_means_in_use(tmp_path, local_install_source, later):
     # The guide runs with its temporary files in staging, so it can leave one
     # there before it has created any folder of its own.
-    home, family = _prepared(local_install_source)
+    home, family = _prepared(tmp_path, local_install_source)
     (family / later).write_text("FIXTURE-LATER-STATE")
     before = snapshot(home)
     status = invoke_fixture(tmp_path, home, local_install_source, "status")
@@ -670,7 +670,7 @@ def add_update_job(family, name=None):
 
 
 def test_status_after_a_launch_reads_the_updater_job_definition_as_in_use(tmp_path, local_install_source):
-    home, family = _prepared(local_install_source)
+    home, family = _prepared(tmp_path, local_install_source)
     add_setup_state(family)
     add_update_job(family)
     before = snapshot(home)
@@ -689,8 +689,8 @@ def test_status_after_a_launch_reads_the_updater_job_definition_as_in_use(tmp_pa
 def test_the_updater_job_definition_alone_is_not_in_use(tmp_path, local_install_source):
     # Only an update writes it, and an update needs setup. Beside an untouched
     # preparation it is unknown to both actions.
-    home, _family = _prepared(local_install_source)
-    add_update_job(home / ".local/share/claudlobby-browser")
+    home, family = _prepared(tmp_path, local_install_source)
+    add_update_job(family)
     before = snapshot(home)
     for action in ("status", "prepare"):
         result = invoke_fixture(tmp_path, home, local_install_source, action)
@@ -699,7 +699,7 @@ def test_the_updater_job_definition_alone_is_not_in_use(tmp_path, local_install_
 
 
 def test_a_job_definition_at_the_size_limit_is_admitted(tmp_path, local_install_source):
-    home, family = _prepared(local_install_source)
+    home, family = _prepared(tmp_path, local_install_source)
     add_setup_state(family)
     add_update_job(family).write_bytes(b"#" * 8192)
     status = invoke_fixture(tmp_path, home, local_install_source, "status")
@@ -710,7 +710,7 @@ def test_a_job_definition_at_the_size_limit_is_admitted(tmp_path, local_install_
 def test_status_on_a_mac_admits_the_launchd_job_definition(tmp_path, local_install_source, monkeypatch):
     # The status action with the platform set to Darwin. The runtime profile is
     # the fixture's and Git runs as on Linux, so what differs is the job name.
-    home, family = _prepared(local_install_source)
+    home, family = _prepared(tmp_path, local_install_source)
     add_setup_state(family)
     (family / "runtime").mkdir(mode=0o700)
     add_update_job(family, _update_job_name(family, ".plist"))
@@ -760,7 +760,7 @@ UNKNOWN_UPDATE_JOB = {
 
 @pytest.mark.parametrize("unknown", sorted(UNKNOWN_UPDATE_JOB))
 def test_status_refuses_anything_but_the_exact_updater_job_definition(tmp_path, local_install_source, unknown):
-    home, family = _prepared(local_install_source)
+    home, family = _prepared(tmp_path, local_install_source)
     add_setup_state(family)
     UNKNOWN_UPDATE_JOB[unknown](family)
     before = snapshot(home)
@@ -773,7 +773,7 @@ def test_status_refuses_anything_but_the_exact_updater_job_definition(tmp_path, 
 
 def test_untouched_completed_preparation_keeps_its_strict_status(tmp_path, local_install_source):
     import fcntl
-    home, _family = _prepared(local_install_source)
+    home, _family = _prepared(tmp_path, local_install_source)
     state = home / ".local/share/claudlobby-browser/data/state"
     # With nothing added since, a held runtime lock still means busy.
     held = os.open(state / "runtime-use.lock", os.O_RDWR)
@@ -1133,7 +1133,7 @@ def _record_older_python(family):
 
 
 def test_actual_status_in_use_after_a_system_python_update(tmp_path, local_install_source):
-    home, family = _prepared(local_install_source)
+    home, family = _prepared(tmp_path, local_install_source)
     value = _record_older_python(family)
     add_setup_state(family)
     record = (family / "install/preparation.json").read_bytes()
@@ -1308,11 +1308,12 @@ def _installation(home):
     return Installation(family / "install", family / "data")
 
 
-def _prepared(local_install_source, *, setup="untouched"):
+def _prepared(tmp_path, local_install_source, *, setup="untouched"):
     """A home of the test's own, as one real preparation left it.
 
     The preparation runs once for each `local_install_source`. Its records hold absolute paths, so every test gets
-    the copy back at the path it was prepared at. A test about preparing itself runs its own instead."""
+    the copy back at the path it was prepared at, which is not in `tmp_path`. A test about preparing itself runs its
+    own instead."""
     root = local_install_source[0].parent
     home, copy = root / "account", root / "account-as-prepared"
     if home.exists():
@@ -1518,7 +1519,7 @@ def test_update_actions_report_a_foreign_cli_before_any_effect(tmp_path, action,
 
 def test_update_actions_keep_a_managed_source_git_lock_unavailable(tmp_path, local_install_source):
     _, _, revision = local_install_source
-    home, family = _prepared(local_install_source, setup="started")
+    home, family = _prepared(tmp_path, local_install_source, setup="started")
     lock = family / "install/src/.git/index.lock"
     lock.write_text("possibly in progress")
     before = snapshot(home)
@@ -1539,7 +1540,7 @@ def test_update_actions_keep_a_managed_source_git_lock_unavailable(tmp_path, loc
 @pytest.mark.parametrize("setup", ["untouched", "in_use", "started"])
 def test_update_status_reads_the_recorded_and_installed_revisions(tmp_path, local_install_source, setup):
     _remote, _wheels, revision = local_install_source
-    home, family = _prepared(local_install_source, setup=setup)
+    home, family = _prepared(tmp_path, local_install_source, setup=setup)
     receipt = json.loads((family / "install/preparation.json").read_text())
     before = snapshot(home)
     result, answer, children = invoke_update(tmp_path, home, "update-status", update_frame())
@@ -1570,7 +1571,7 @@ def _commit(source, *parents, message="later"):
 
 def test_update_status_reports_an_installed_revision_ahead_of_its_receipt(tmp_path, local_install_source):
     _remote, _wheels, revision = local_install_source
-    home, family = _prepared(local_install_source, setup="started")
+    home, family = _prepared(tmp_path, local_install_source, setup="started")
     later, git = _commit(family / "install/src", "HEAD")
     git("update-ref", "--no-deref", "HEAD", later)
     receipt = (family / "install/preparation.json").read_bytes()
@@ -1602,7 +1603,7 @@ RECORDS = {
 def test_update_status_negotiates_older_updaters(tmp_path, local_install_source, supports_full):
     """Only an unknown status option advances to the next older read-only spelling."""
     _remote, _wheels, revision = local_install_source
-    home, _family = _prepared(local_install_source, setup="started")
+    home, _family = _prepared(tmp_path, local_install_source, setup="started")
     record = _record(home, revision, "start", phase="done", job_dispatch={"state": "finished", "attempt": 1},
                      health_errors={"b.service": "x", "a.timer": "y"})
     whole = json.dumps({"read_only": True, "update": record}, sort_keys=True) + "\n"
@@ -1640,7 +1641,7 @@ def test_published_status_reader_cannot_miss_health_errors():
 def test_browser_status_at_and_above_the_full_record_child_limit(tmp_path, local_install_source):
     from tests.test_git_update import _with_units
     _remote, _wheels, revision = local_install_source
-    home, family = _prepared(local_install_source, setup="started")
+    home, family = _prepared(tmp_path, local_install_source, setup="started")
     module = payload()
     python = Path(sys._base_executable).resolve()
     found = {"install": family / "install", "data": family / "data"}
@@ -1684,7 +1685,7 @@ def test_browser_status_at_and_above_the_full_record_child_limit(tmp_path, local
 @pytest.mark.parametrize("name", sorted(RECORDS))
 def test_update_status_reports_the_record_and_its_kind(tmp_path, local_install_source, name):
     _remote, _wheels, revision = local_install_source
-    home, _family = _prepared(local_install_source, setup="started")
+    home, _family = _prepared(tmp_path, local_install_source, setup="started")
     kind, changes, expected = RECORDS[name]
     record = _record(home, revision, kind, **changes)
     result, answer, _children = invoke_update(tmp_path, home, "update-status", update_frame())
@@ -1701,7 +1702,7 @@ def test_update_status_confirms_a_refused_projects_change(tmp_path, local_instal
     refused edit, so a client can update from the revision still installed."""
     from tests.test_git_update import _PROJECTS_EDIT
     _remote, _wheels, revision = local_install_source
-    home, _family = _prepared(local_install_source, setup="started")
+    home, _family = _prepared(tmp_path, local_install_source, setup="started")
     record = _record(home, revision, phase="done", mission_edit=_PROJECTS_EDIT, mission_refused=True,
                      config_committed=False, finalized=False, config_fingerprint=None, scope={}, quiet={},
                      stage_error={"stage": "prepare", "detail": "configuration inputs changed"})
@@ -1934,7 +1935,7 @@ def test_update_status_reads_progress_while_the_updater_holds_its_lock(tmp_path,
     """
     import fcntl
     _remote, _wheels, revision = local_install_source
-    home, family = _prepared(local_install_source, setup="started")
+    home, family = _prepared(tmp_path, local_install_source, setup="started")
     record = _record(home, revision, "first_team", phase="commit" if phase == "migrate" else phase,
                      job_dispatch={"state": "entered", "attempt": 1}, job_clock={"pending_at": 1, "entered_at": 2},
                      consumers={"a.service": {"stop": "done", "restore": "done"}, "b.service": {"stop": "done"}})
@@ -1961,7 +1962,7 @@ def test_update_status_after_a_system_python_update_reports_it_and_every_action_
     """Step 10: the system Python replaced after preparation. Linux admits it by trust, not bytes,
     so update-status reports the same interpreter and no root card is asked for again."""
     _remote, _wheels, revision = local_install_source
-    home, family = _prepared(local_install_source, setup="started")
+    home, family = _prepared(tmp_path, local_install_source, setup="started")
     _record_older_python(family)
     receipt = (family / "install/preparation.json").read_bytes()
     result, answer, _children = invoke_update(tmp_path, home, "update-status", update_frame())
@@ -2001,7 +2002,7 @@ def test_update_status_refuses_an_untrusted_linux_interpreter_before_reading(tmp
     assert UPDATE_DRIVER.count(UNTRUSTED_DRIVER_STUBS) == 1
     source = UPDATE_DRIVER.replace(UNTRUSTED_DRIVER_STUBS, "").replace(
         "pwd.getpwuid=", WATCHED_ADMISSION + "pwd.getpwuid=", 1)
-    home, family = _prepared(local_install_source, setup="started")
+    home, family = _prepared(tmp_path, local_install_source, setup="started")
     before = snapshot(home)
     result, answer, children = invoke_update(tmp_path, home, "update-status", update_frame(), source=source)
     assert (tmp_path / "admission-refusal").read_text() == "prerequisite_unusable"
@@ -2019,7 +2020,7 @@ def _record_shape(home, revision):
 
 def test_update_dispatches_and_exits(tmp_path, local_install_source):
     _remote, _wheels, revision = local_install_source
-    home, family = _prepared(local_install_source, setup="started")
+    home, family = _prepared(tmp_path, local_install_source, setup="started")
     later, _git = _commit(family / "install/src", "HEAD")
     record = {**_record_shape(home, revision), "target": later}
     receipt = (family / "install/preparation.json").read_bytes()
@@ -2062,7 +2063,7 @@ def _rewrite(home, record, **changes):
 def test_update_refuses_by_name(tmp_path, local_install_source, case):
     _remote, _wheels, revision = local_install_source
     setup = {"not_started": "in_use", "untouched": "untouched"}.get(case, "started")
-    home, family = _prepared(local_install_source, setup=setup)
+    home, family = _prepared(tmp_path, local_install_source, setup=setup)
     later, git = _commit(family / "install/src", "HEAD")
     shown, exit_code = revision, 4
     if case == "stale":
@@ -2108,7 +2109,7 @@ def test_update_refuses_by_name(tmp_path, local_install_source, case):
 @pytest.mark.parametrize("case", ["start", "failed_update", "health_errors", "dispatched_team", "dispatched_addition"])
 def test_update_continue_serves_what_is_unfinished(tmp_path, local_install_source, case):
     _remote, _wheels, revision = local_install_source
-    home, family = _prepared(local_install_source, setup="started")
+    home, family = _prepared(tmp_path, local_install_source, setup="started")
     finished = {"job_dispatch": {"state": "finished", "attempt": 1}}
     record = {"start": lambda: _record(home, revision, "start"),
               "failed_update": lambda: _record(home, revision, phase="environment", **finished),
@@ -2131,7 +2132,7 @@ def test_update_continue_serves_what_is_unfinished(tmp_path, local_install_sourc
                                   "raced_team", "raced_record", "updater_failed", "old_updater"])
 def test_update_continue_refuses_by_name(tmp_path, local_install_source, case):
     _remote, _wheels, revision = local_install_source
-    home, family = _prepared(local_install_source, setup="started")
+    home, family = _prepared(tmp_path, local_install_source, setup="started")
     path = family / "data/state/update.json"
     request, updater, exit_code, expected = REQUEST_ID, {"continue": [6, ""]}, 4, None
     if case == "done":
@@ -2246,7 +2247,7 @@ raise SystemExit(m.update_main("update"))
 
 
 def test_update_status_reading_a_corrupt_record_answers_unavailable(tmp_path, local_install_source):
-    home, family = _prepared(local_install_source, setup="started")
+    home, family = _prepared(tmp_path, local_install_source, setup="started")
     path = family / "data/state/update.json"
     path.write_text("{not json"); path.chmod(0o600)
     before = snapshot(home)
