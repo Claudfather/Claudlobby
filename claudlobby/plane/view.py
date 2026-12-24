@@ -59,7 +59,8 @@ from ..task_state import TASK_EMITTER, TaskStateError, read_tasks
 from ..report_payload import decode_report_body
 from ..message_payload import MESSAGE_EMITTER
 from ..task_queries import TaskQueryError, task_board_candidates, task_board_candidate_pages
-from ..task_questions import answer_fields, waiting_questions
+from ..task_questions import waiting_questions
+from .question_reads import room_answers, task_questions, waiting_answer_fields
 from ..task_permissions import (
     EMITTER as PERMISSION_EMITTER, WAITING_SCAN, asks_for_open_work, list_task_permissions, list_waiting_permissions)
 from ..task_recheck import digest_message_id
@@ -692,6 +693,21 @@ def _mark_held(channel: dict, held: frozenset[str]) -> dict:
     return channel
 
 
+def _with_answers(conn, channel: dict, fleet, root) -> dict:
+    """One team's room also has what persons answered there: an answer is a record of its own, not only a message."""
+    fleet = _fleet_scope(conn, fleet)
+    if fleet is None:
+        return channel
+    uid = conn.execute("SELECT uid FROM identity_registry WHERE kind='fleet' AND alias=?", (fleet,)).fetchone()
+    try:
+        host_uid = source_host_uid(root)
+    except SourceUnavailable:  # without this computer's own id nothing can be proven
+        uid = None
+    if uid is None:
+        return {**channel, "answers": [], "answers_window": {"limit": 0, "truncated": False, "unread": True}}
+    return {**channel, **room_answers(conn, root=root, host_uid=host_uid, fleet=fleet, fleet_uid=uid[0])}
+
+
 def _fetch_channel(conn: sqlite3.Connection, names: dict, limit: int,
                    fleet: str | None = None, *, report_task: str | None = None) -> dict:
     cols = ("ingest_seq, msg_id, occurred_at, sender_alias,"
@@ -1102,6 +1118,11 @@ def _fetch_task_detail(conn, task_id, fleet, names=None, *, root):
     data = {"task": result, "payload_limit_bytes": _TASK_DETAIL_BYTES}
     if len(json.dumps(data, ensure_ascii=False).encode("utf-8")) > _TASK_DETAIL_BYTES:
         raise TaskDetailError("unavailable", "Task detail exceeds this view's size limit; use claudlobby task show for the canonical record.")
+    result.update(task_questions(conn, task_id, root=root, host_uid=task.host_uid, fleet=fleet,
+                                 fleet_uid=task.fleet_uid))
+    while result["questions"] and len(json.dumps(data, ensure_ascii=False).encode("utf-8")) > _TASK_DETAIL_BYTES:
+        result["questions"].pop(0)
+        result["questions_window"]["truncated"] = True
     reports = _fetch_channel(conn, names or {}, _TASK_DETAIL_REPORTS + 1, fleet, report_task=task_id)
     result["report_threads"] = [t for t in reports["threads"] if t["work_item_id"] == task_id]
     result["reports_window"] = {"limit": _TASK_DETAIL_REPORTS,
@@ -1424,11 +1445,9 @@ def _fetch_waiting(conn: sqlite3.Connection, fleet: str | None = None, *, root: 
     names = dict(conn.execute(
         "SELECT uid, alias FROM identity_registry WHERE uid IN (SELECT value FROM json_each(?))",
         (json.dumps([item["asked_by_uid"] for item in rows]),)).fetchall())
-    asked = {item["event_id"]: item.pop("unread") for item in rows if item["kind"] == "question"}
-    answering = answer_fields(conn, asked, {name for name, unproven in asked.items() if unproven}, root=root)
     for item in rows:
         item["asked_by_alias"] = names.get(item["asked_by_uid"])
-        item.update(answering.get(item.get("event_id"), {}))
+    waiting_answer_fields(conn, root, rows)
     return {"waiting": rows, "more": more, "unread": unread, "limit": _WAITING_LIMIT}
 
 
@@ -2380,7 +2399,8 @@ def create_app(
         names = _channel_names(root)
         held = frozenset(held_message_ids(root))
         return JSONResponse(
-            envelope(lambda c: _mark_held(_fetch_channel(c, names, limit, fleet), held), snapshot=True))
+            envelope(lambda c: _with_answers(c, _mark_held(_fetch_channel(c, names, limit, fleet), held), fleet, root),
+                     snapshot=True))
 
     @app.get("/api/tasks")
     def tasks(fleet: str | None = None, cursor: str | None = None):
