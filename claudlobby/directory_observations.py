@@ -281,7 +281,7 @@ def observe_bots(directory: PublishedDirectory, deadline: float | None = None) -
             beat = beats.get(bot.lower())
             items.append({
                 "host": "local", "fleet": fleet.name, "bot_id": bot,
-                "display_name": fleet.bots[bot].name,
+                "display_name": fleet.bots[bot].display_name or fleet.bots[bot].name,
                 "role": "manager" if bot == fleet.manager else "worker",
                 "session": session, "activity": "unknown" if activity == "sampling" else activity,
                 "last_heartbeat": beat[0].isoformat() if beat else None,
