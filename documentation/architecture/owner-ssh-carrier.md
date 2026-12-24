@@ -379,7 +379,7 @@ is `invalid_request` (exit 2). Each answer is one line of at most 8192 bytes:
 
 | Action | Operation | Request keys | Answer |
 |---|---|---|---|
-| `update-status` | `host-update-status-v1` | `compare_revision` (optional), `ingress_node_key` (optional), `system_leaf_sha256` (optional, with `ingress_node_key`), `browser_status_version` (optional), `expected_update` (optional, with version 2) | `state` (`absent` or `recorded`), `recorded_revision`, `installed_revision`, `receipt_is_ancestor`, `binding_sha256`, `setup` (`untouched`, `in_use` or `started`), `interpreter` (`same` or `changed`), `update` (or `browser_status` when requested), `relation` (`same`, `ahead` or `other`) when asked, `system` (`settled`, `optional` or `unsettled`) when asked, and `ingress` (`exact`, `differs` or `unknown`) when asked |
+| `update-status` | `host-update-status-v1` | `compare_revision` (optional), `ingress_node_key` (optional), `system_leaf_sha256` (optional, with `ingress_node_key`), `browser_status_version` (optional), `expected_update` (optional, with version 2), `detail_version` (optional) | `state` (`absent` or `recorded`), `recorded_revision`, `installed_revision`, `receipt_is_ancestor`, `binding_sha256`, `setup` (`untouched`, `in_use` or `started`), `interpreter` (`same` or `changed`), `update` (or `browser_status` when requested), `relation` (`same`, `ahead` or `other`) when asked, `system` (`settled`, `optional` or `unsettled`) when asked, and `ingress` (`exact`, `differs` or `unknown`) when asked |
 | `update` | `host-update-v1` | `expected_installed_revision`, `target_revision` | `state` `updating`, `request_id`, `target` |
 | `update-continue` | `host-update-continue-v1` | `request_id` | `state` `updating`, `request_id`, `target` |
 
@@ -596,6 +596,61 @@ Python keeps its byte pin, and a runtime replaced since preparation is refused
 `identity_changed`. `update-status` answers either refusal as `unavailable`
 (exit 6). So in practice the answer is `same` or a refusal;
 `interpreter: changed` is only a defensive fallback.
+
+### Asking for the details
+
+Without `detail_version`, `update-status` answers `unavailable` for every
+installation it cannot use. Setup sends `"detail_version":1` (never beside
+`browser_status_version`) to learn what stands there and what comes next. The
+answers above stay as they are and gain `fault` and `left_off`, and three more
+states answer with exit 0. In those, every key of a finished installation is
+null.
+
+- `incomplete`: an install was cut off. `recorded_revision` is its version, and `relation`
+  compares it with `compare_revision`; both are null when it stopped before it noted one. It
+  has passed the checks `prepare` makes of what is there. Next, with `same` or null, `prepare`
+  goes on; with `other` it refuses this version.
+- `busy`: an install or another setup step is at work. Look again.
+- `blocked`: what is there cannot be used, or an install that was cut off cannot go on.
+  `fault` says why.
+
+`fault` is one of:
+
+- `identity_changed`: a part of the install is missing or not as setup left it.
+- `source_mismatch`: the copy of Claudlobby's source is missing or changed.
+- `source_locked`: Git left a lock or a part-written file in that copy. It is at work, or
+  was cut off. If it is still there on a later look, somebody has to look at it.
+- `unknown_content`: something is in setup's folder that setup did not put there, cannot
+  read, or finds with other permissions.
+- `home_folders`: the account's home, `.local` or `.local/share` is a link, belongs to
+  somebody else, or can be written by others.
+- `account_changed`: the account is not the one the client named, or not an ordinary one.
+- `unsupported_platform`, `prerequisite_missing`, `prerequisite_unusable`: the system, or
+  its Git or Python.
+
+`left_off` is `true` when a start or an update was written down, was never
+handed to the updater, and nobody is handing it over now: the updater's lock is
+free, and a second read still finds it so. `update-continue` with its
+`request_id` goes on with it. It is `false` in every other case (a team
+preparation too, which only its own Launch hands over) and null where nothing
+is installed or the lock cannot be read.
+
+With `ingress_node_key` the answer also has `ingress_in_way`: what the root
+card would refuse to replace when `ingress` is `differs`.
+
+- `older_address`: this account's own route, only under another name of this computer.
+- `another_account`: the route of a Claudlobby in another account.
+- `another_program`: anything else on port 443, or a Tailscale Serve that somebody runs
+  by hand, on any port.
+- `funnel`: the address is open to the internet.
+- `tailscale`: Tailscale isn't running, is too old, gives no certificates, or this is
+  another node than the one named.
+
+It is null when nothing is in the way or it cannot be told. A `busy` or
+`blocked` answer has none of `system`, `ingress` and `ingress_in_way`. A read
+that fails or runs out of time, a foreign `claudlobby` on the PATH and the shell's own refusals
+answer as they do without the key. `detail_version` grants nothing, and the
+actions check everything again themselves.
 
 ### Tailscale releases
 
