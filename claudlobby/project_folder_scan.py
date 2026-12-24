@@ -1,4 +1,4 @@
-"""Read one folder a person wants to give a team; the helper process of ``project_folder``.
+"""Read one folder a person wants to give a team, and copy it when asked; the helper process of ``project_folder``.
 
 Standard library only: ``project_folder`` runs this file by its path, in a process it can stop, because opening a
 folder can block for as long as a computer waits for somebody to answer its question about it.
@@ -11,6 +11,7 @@ monitor, aliases, includes and saved addresses therefore never apply.
 from __future__ import annotations
 
 import errno
+import hashlib
 import json
 import os
 import re
@@ -159,8 +160,8 @@ class Git:
         with open(f"{self.dir}/config", "a", encoding="utf-8") as config:
             config.write("[core]\n" + "".join(f"\t{key} = {value}\n" for key, value in settings))
 
-    def _done(self, args, env, cwd) -> bytes:
-        done = subprocess.run([self.program, *args], env=env, cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True)
+    def _done(self, args, env, cwd, given: bytes | None = None) -> bytes:
+        done = subprocess.run([self.program, *args], env=env, cwd=cwd, input=given or b"", capture_output=True)
         self._heard(done.stderr, done.returncode)
         return done.stdout
 
@@ -177,8 +178,8 @@ class Git:
         if failed:
             raise Refused("git_unreadable")
 
-    def run(self, *args) -> bytes:
-        return self._done(args, self.env, self.root)
+    def run(self, *args, given: bytes | None = None, **env) -> bytes:
+        return self._done(args, {**self.env, **env}, self.root, given)
 
     def settings(self, path: str, home: str | None = None) -> dict[str, str]:
         """What a git settings file says, read as text. Only for the person's own file, with their *home*, are its
@@ -543,7 +544,7 @@ def _git_folder(git: Git, root: str, home: str, history: bool) -> dict:
         maybe, size = [*maybe, *old_maybe], size + past
     return {"kind": "git", "branch": shown(branch), "commit": commit, "history": history, "files": len(kept),
             "bytes": size, "behind": behind + [(name, "key") for name in keys], "maybe": set(maybe),
-            "nowhere": _links(root, kept)}
+            "nowhere": _links(root, kept), "kept": kept}
 
 
 def _plain_folder(git: Git, root: str) -> dict:
@@ -568,7 +569,81 @@ def _plain_folder(git: Git, root: str) -> dict:
         raise Refused("empty")
     _same_names(kept)
     return {"kind": "folder", "files": len(kept), "bytes": _measure(root, kept), "behind": list(behind.items()),
-            "maybe": set(maybe), "nowhere": _links(root, kept)}
+            "maybe": set(maybe), "nowhere": _links(root, kept), "kept": kept}
+
+
+def _seen(root: str, kept) -> str:
+    """The files' names, sizes, modes and times in one word: the same word means that nobody touched them."""
+    said = hashlib.sha256()
+    for name in sorted(kept):
+        info = os.lstat(f"{root}/{name}")
+        said.update(os.fsencode(name) + f"\0{info.st_size} {info.st_mode} {info.st_mtime_ns}\0".encode())
+    return said.hexdigest()
+
+
+def _commit_of_files(git: Git, root: str, kept, title: str) -> str:
+    """One commit of a folder without git: each file's own bytes, whatever its `.gitattributes` asks for."""
+    rows, plain = [], []
+    for name in kept:
+        info = os.lstat(f"{root}/{name}")
+        if stat.S_ISLNK(info.st_mode):
+            content = git.run("hash-object", "-w", "--stdin", given=os.fsencode(os.readlink(f"{root}/{name}")))
+            rows.append(("120000", content.decode().strip(), name))
+        elif "\n" in name:  # the list below holds one name on a line
+            with open(f"{root}/{name}", "rb") as file:
+                rows.append((_mode(info), git.run("hash-object", "-w", "--stdin", given=file.read()).decode().strip(), name))
+        else:
+            plain.append((_mode(info), name))
+    listed = b"".join(os.fsencode(f"{root}/{name}") + b"\n" for _, name in plain)
+    contents = git.run("hash-object", "-w", "--no-filters", "--stdin-paths", given=listed).decode().split()
+    rows += [(mode, content, name) for (mode, name), content in zip(plain, contents, strict=True)]
+    return _commit_of_rows(git, rows, title)
+
+
+_BY = {f"GIT_{who}_{what}": value for who in ("AUTHOR", "COMMITTER")
+       for what, value in (("NAME", "Claudlobby"), ("EMAIL", "claudlobby@project.invalid"))}
+
+
+def _mode(info) -> str:
+    return "100755" if info.st_mode & stat.S_IXUSR else "100644"
+
+
+def _commit_of_rows(git: Git, rows, title: str) -> str:
+    index = f"{git.dir}/given"
+    git.run("update-index", "-z", "--index-info", GIT_INDEX_FILE=index, given=b"".join(
+        f"{mode} {content}\t".encode() + os.fsencode(name) + b"\0" for mode, content, name in rows))
+    tree = git.run("write-tree", GIT_INDEX_FILE=index).decode().strip()
+    return git.run("commit-tree", tree, "-m", title, **_BY).decode().strip()
+
+
+def _copy(git: Git, root: str, found: dict, into: str, title: str) -> str:
+    """Put what was found in the new bare repository *into*, and answer its commit. It gets no ref here."""
+    if found["kind"] == "folder":
+        commit = _commit_of_files(git, root, found["kept"], title)
+    elif found["history"]:
+        commit = found["commit"]
+    else:
+        kept = set(found["kept"])
+        rows = [(*facts.split(" ")[::2], name) for facts, name in
+                (row.split("\t", 1) for row in git.names("ls-tree", "-r", "-z", "--full-tree", found["commit"])) if name in kept]
+        commit = _commit_of_rows(git, rows, title)
+    object_format = "sha256" if len(commit) == 64 else "sha1"
+    git._done(["init", "-q", "--bare", "--template=", "--initial-branch=main", f"--object-format={object_format}", into],
+              git.plain, "/")
+    pack = f"{git.dir}/given.pack"
+    with open(pack, "wb") as file:
+        done = subprocess.run([git.program, "pack-objects", "--revs", "--stdout", "-q"], env=git.env, cwd="/",
+                              input=commit.encode() + b"\n", stdout=file, stderr=subprocess.DEVNULL)
+    if done.returncode:
+        raise Refused("git_unreadable")
+    env = {**git.plain, "GIT_DIR": into}
+    with open(pack, "rb") as file:
+        done = subprocess.run([git.program, "index-pack", "--stdin"], env=env, cwd="/", stdin=file,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if done.returncode:
+        raise Refused("git_unreadable")
+    git._done(["rev-list", "--objects", "--quiet", commit], env, "/")  # everything it needs came along
+    return commit
 
 
 def scan(asked: dict, opened) -> dict:
@@ -587,8 +662,9 @@ def scan(asked: dict, opened) -> dict:
         folder = os.path.realpath(folder)
         if within(root, folder) or within(folder, root):
             raise Refused("taken", team=shown(team))
+    git = Git(asked["scratch"], root)
     if os.path.lexists(f"{root}/.git"):
-        found = _git_folder(Git(asked["scratch"], root), root, home, asked["history"])
+        found = _git_folder(git, root, home, asked["history"])
     else:
         above = os.path.dirname(root)
         while folded(above) != folded(home):
@@ -596,11 +672,22 @@ def scan(asked: dict, opened) -> dict:
                 # Its name only when the person gave it themself, not when a link led here.
                 raise Refused("inside_git", [os.path.basename(above)] if within(asked["path"], above) else [])
             above = os.path.dirname(above)
-        found = _plain_folder(Git(asked["scratch"], root), root)
+        found = _plain_folder(git, root)
     if found["bytes"] > MAX_BYTES:
         raise Refused("too_large")
     behind = sorted(found.pop("behind"), key=lambda row: (row[1] != "key", row))
     maybe, nowhere = sorted(found.pop("maybe")), found.pop("nowhere")
+    # What a yes was given to: the same files, with the same list of what stays behind.
+    seen = _seen(root, found["kept"]) if found["kind"] == "folder" else found["commit"]
+    whole = json.dumps([root, seen, found.get("branch"), found.get("history"), behind, maybe, nowhere])
+    found["fingerprint"] = hashlib.sha256(whole.encode()).hexdigest()
+    if asked.get("into"):
+        if asked["expect"] != found["fingerprint"]:
+            raise Refused("not_the_same")
+        found["copied"] = _copy(git, root, found, asked["into"], asked["title"])
+        if found["kind"] == "folder" and _seen(root, found["kept"]) != seen:
+            raise Refused("moving")
+    del found["kept"]
     return {**found, "stays_behind": [{"name": shown(name), "why": why} for name, why in behind[:LISTED]],
             "stays_behind_count": len(behind), "maybe_keys": [shown(name) for name in maybe[:LISTED]],
             "maybe_keys_count": len(maybe), "broken_links": [shown(name) for name in nowhere[:LISTED]],

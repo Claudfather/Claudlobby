@@ -167,6 +167,13 @@ def create_local_project(path: Path, name: str) -> None:
         raise
 
 
+def adopt_copy(path: Path, commit: str, message: str) -> None:
+    """Make a bare repository that holds *commit* and no ref a shared one: guarded, with `main` at that commit."""
+    path.chmod(0o700)
+    _guard(path)
+    _git(path, "update-ref", "--create-reflog", "-m", message, _MAIN, commit, "", identity=_STARTER)
+
+
 def _guard(path: Path) -> None:
     """Set the repository's guards and its hook refusing pushes to `main` (idempotent)."""
     from .composer import _write_atomic

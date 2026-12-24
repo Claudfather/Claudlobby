@@ -16,48 +16,8 @@ import pytest
 
 from claudlobby import project_folder as pf
 from claudlobby import project_folder_scan as scan
-
-ENV = {**{key: value for key, value in os.environ.items() if not key.startswith("GIT_")},
-       "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": "A", "GIT_AUTHOR_EMAIL": "a.invalid",
-       "GIT_COMMITTER_NAME": "A", "GIT_COMMITTER_EMAIL": "a.invalid"}
-
-
-def _git(folder, *args):
-    subprocess.run(["git", *args], cwd=folder, env=ENV, check=True, capture_output=True)
-
-
-def _files(folder, files):
-    for name, text in files.items():
-        path = folder / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(text.encode())
-
-
-@pytest.fixture
-def home(tmp_path, monkeypatch):
-    home = tmp_path / "home"
-    home.mkdir()
-    monkeypatch.setenv("HOME", str(home))
-    return home
-
-
-@pytest.fixture
-def plain(home):
-    _files(home / "shop", {"index.html": "<h1>Shop</h1>", "src/app.js": "go()"})
-    return home / "shop"
-
-
-@pytest.fixture
-def repo(plain):
-    _git(plain, "init", "-q", "-b", "main")
-    _commit(plain)
-    return plain
-
-
-def _commit(folder, message="Work"):
-    _git(folder, "add", "-A")
-    _git(folder, "commit", "-q", "-m", message)
-
+from tests.fixtures.project_folders import (  # noqa: F401  (home, plain and repo are fixtures)
+    ENV, commit as _commit, files as _files, git as _git, home, picture as _picture, plain, repo)
 
 def _refused(folder, **kwargs):
     with pytest.raises(pf.FolderRefused) as refused:
@@ -68,11 +28,6 @@ def _refused(folder, **kwargs):
 
 def _behind(found):
     return {row["name"]: row["why"] for row in found["stays_behind"]}
-
-
-def _picture(folder):
-    return {path: (path.lstat().st_mtime_ns, path.lstat().st_ctime_ns, path.lstat().st_size)
-            for path in [folder, *folder.rglob("*")]}
 
 
 # --- What a folder is -----------------------------------------------------------------------------
