@@ -409,6 +409,13 @@ class OwnerAccess:
         return grant
 
     @staticmethod
+    def _own_revisions(conn: sqlite3.Connection) -> set[int]:
+        """Every pairing of the current owner, this one and earlier ones; none without a current owner."""
+        return {row[0] for row in conn.execute(
+            "SELECT mine.revision FROM grants mine JOIN (SELECT * FROM grants ORDER BY revision DESC LIMIT 1) now "
+            "ON now.active = 1 AND mine.active = 1 AND mine.namespace = now.namespace AND mine.subject = now.subject")}
+
+    @staticmethod
     def _has_grants(conn: sqlite3.Connection, action: str) -> bool:
         table, _ = _ACTION_GRANTS[action]
         return conn.execute(

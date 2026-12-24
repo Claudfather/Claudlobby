@@ -812,25 +812,28 @@ class LinkStore:
             raise AccessUnavailable()
         return link_approval(rows[0]["snapshot"])
 
-    def write(self, scope, *, replaces=False):
+    def standing(self):
+        """The connection the run's cards are about to be shown under, for ``write``."""
+        with self.access._connection() as conn:
+            return self.connected.standing(conn)
+
+    def write(self, scope, *, under, replaces=False):
         """Record one link approval for ``scope`` (``approved_scope``'s answer) and return it.
 
+        ``under``: ``standing`` from before the first card was shown; another connection since refuses.
         ``replaces``: the card told the person that the saved sign-in is replaced.
 
         Called only by the computer run with the link intent, after the person's yes. One write
         transaction; its checks run in this order, and a refusal writes nothing. It never touches a
         setup_grant or setup_provider row.
         """
-        from .owner_connected import OwnerConnected
         from .owner_setup import managed_setup
         from .owner_source import STARTED, start_state
         if not scope_shape(scope):
             raise AccessDenied("setup_denied")
         with self.access._connection(write=True) as conn:
-            owner = self.access._grant(conn)  # L1: the owner's access grant
-            if owner is None:
+            if self.connected.standing(conn) != under:  # L1, L2: the owner and the active binding, unchanged
                 raise AccessDenied("setup_denied")
-            binding = self.access.workspace()._active_binding(conn, owner.principal)  # L2: the active binding
             package = managed_setup(self.access.root)  # L3: the installation and the active revision
             if team_retained(self.access, conn):  # L4: today's guide set this computer up
                 raise AccessDenied("use_full_guide")
@@ -848,7 +851,7 @@ class LinkStore:
             # It is left as it is; nothing to refuse.
             ProviderSignin.initialize(conn)
             now = self.access._now()
-            approval = LinkApproval(str(uuid4()), OwnerConnected._snapshot(binding), str(package.installation.directory),
+            approval = LinkApproval(str(uuid4()), under[1], str(package.installation.directory),
                                     package.source_revision, scope, now, now + LINK_UNUSED_SECONDS, now + LINK_SECONDS,
                                     replaces)
             snapshot = link_snapshot(approval)
