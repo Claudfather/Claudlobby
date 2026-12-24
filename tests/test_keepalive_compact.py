@@ -947,13 +947,13 @@ def test_the_guards_package_modules_load_under_the_hosts_system_python():
     its annotations, so none is evaluated at import (a run on macOS with
     transcript_usage.py lacking this read every tick as a failed guard)."""
     import ast
-    for rel in ("claudlobby/transcript_usage.py", "claudlobby/compact_request.py",
+    for rel in ("claudlobby/transcript_usage.py", "claudlobby/compact_request.py", "claudlobby/turn_marks.py",
                 "claudlobby/_runtime_scripts/compact-guard.py"):
         tree = ast.parse((REPO / rel).read_text(encoding="utf-8"))
         futures = [n for n in tree.body if isinstance(n, ast.ImportFrom) and n.module == "__future__"]
         assert any(a.name == "annotations" for n in futures for a in n.names), rel
     src = (LIB / "compact-guard.py").read_text(encoding="utf-8")
-    assert set(re.findall(r'_package_module\("([a-z_]+)"\)', src)) == {"compact_request", "transcript_usage"}
+    assert set(re.findall(r'_package_module\("([a-z_]+)"\)', src)) == {"compact_request", "transcript_usage", "turn_marks"}
 
 
 # --- the whole-screen test on every captured frame --------------------------------
