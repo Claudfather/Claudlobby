@@ -45,6 +45,7 @@ PROMISES = {
         "never admit or complete a task, and record a blocker when you are stuck",
         "Never edit, commit, push or merge.",
         "verdict starts with `APPROVE draft` or `CHANGES draft`",
+        "An assignment reaches you as one line, without its line breaks.",
         "is not permission to do it",
         "never sign in or connect anything yourself",
         "say in plain words what you can't see",

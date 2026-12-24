@@ -65,7 +65,8 @@ doesn't belong in the project stays on its branch, unmerged.
 
 Text meant for people outside the team goes to a reviewer first, whether it is
 in a report or a file. If it has no commit, put the whole text in the review
-handoff; the verdict then says `draft` in place of the commit. Then show the
+handoff, 16,000 bytes at most with your own words; the verdict then says `draft`
+in place of the commit. Then show the
 owner the full text, never only a branch name. If no tool of yours can send it
 once they approve, say so: the approved text is the result, and the owner sends
 it.

@@ -20,6 +20,8 @@ fleet:
     channels: []
     # Nothing is connected. The rules tell each bot to say what it can't see.
     mcp: []
+    # The bots don't use the connections of the person's own Claude account.
+    account_connectors: false
     remote_control: false
     permission_mode: auto
     dangerously_skip_permissions: false

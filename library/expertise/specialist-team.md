@@ -52,6 +52,11 @@ then the whole answer or draft, up to 4,000 bytes; the shorter summary length in
 branch. Say in your report whether the file belongs in the project or is only
 there to be read.
 
+An assignment reaches you as one line, without its line breaks. To read it as it
+was written, take `data.delivery.message_id` from
+`claudlobby --json assignment show ASSIGNMENT_ID` and run
+`claudlobby --json message show MESSAGE_ID`.
+
 A reviewer may get a draft that is only text in its assignment, with no commit.
 Then its verdict starts with `APPROVE draft` or `CHANGES draft`, followed by the
 draft's first words. Never invent a commit.
