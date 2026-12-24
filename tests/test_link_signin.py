@@ -112,13 +112,15 @@ class Run:
 
 @pytest.fixture
 def computer(link_signin, monkeypatch, tmp_path):  # noqa: F811
-    """The computer of ``link_signin`` whose Claude waits, once it has the code, for ``answer()``."""
+    """The computer of ``link_signin`` whose Claude waits, once it has the code, for ``answer()``, or until
+    the run that started it is gone, so no test leaves one behind."""
     link, typed, answer = link_signin, tmp_path / "typed", tmp_path / "answer"
     text = link.program.read_text()
     mark = "sys.stdout.write('\\x1b[2K"
     assert text.count(mark) == 1
-    link.program.write_text(text.replace(mark, f"import time\nopen({str(typed)!r},'w').close()\n"
-                                               f"while not os.path.exists({str(answer)!r}):time.sleep(.01)\n" + mark))
+    link.program.write_text(text.replace(mark, f"import time\nrun=os.getppid()\nopen({str(typed)!r},'w').close()\n"
+                                               f"while not os.path.exists({str(answer)!r}):\n"
+                                               f"    if os.getppid()!=run:sys.exit(4)\n    time.sleep(.01)\n" + mark))
     monkeypatch.setattr(provider_signin, "SUPPORTED", {hashlib.sha256(link.program.read_bytes()).hexdigest(): "2.1.325"})
     link.scope = provider_signin.approved_scope(link.program, link.access.root, link.scope["account_directory"])
     link.answer, link.runs = answer.touch, []
