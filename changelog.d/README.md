@@ -33,8 +33,11 @@ of `bin/changelog.py`, so a PR that edits the script is still judged by the old 
 
 It reads what the PR's **Files changed** shows: the changes from where the PR's
 head meets the live tip of its base branch, not the base the PR was opened against,
-so a stacked PR is not charged with a PR its base has merged since. A PR whose head
-collects other PRs, merged with GitHub's merge commit (`Merge pull request #N from
+so a stacked PR is not charged with a PR its base has merged since. If the base has
+already merged this exact head with a merge commit, the check uses the base tip
+just before that merge.
+
+A PR whose head collects other PRs, merged with GitHub's merge commit (`Merge pull request #N from
 <owner>/<branch>`), may carry each one's fragment, named after that PR's own head
 branch, when that merge commit added it. Such a PR still needs an entry in its own
 fragment, or a `Changelog: none — <why>` line, even when its other fragments came
