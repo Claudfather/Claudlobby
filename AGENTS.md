@@ -280,7 +280,7 @@ Any change to **what a brand-new user is told to run** — `README.md`, `documen
 Files in `runtime/bots/<name>/` are composed by the Git updater. Hand-edits are overwritten when the updater publishes generated output. To change a bot's config:
 
 1. Edit `fleet.yaml` (fleet-level config) or `library/<category>/` (content)
-2. Review and validate authored changes in an independent canary, then operator `host update apply`, with FULL_COMMIT for a change in this repository. Inspect `host update status`; continue interruptions with the original request. `config diff` checks published drift, not unapplied source.
+2. Review and validate authored changes in an independent canary, then operator `host update apply FULL_COMMIT`. Inspect `host update status`; continue interruptions with the original request. `config diff` checks published drift, not unapplied source.
 3. If the bot drifted during a session (`claudlobby config diff --bot <name>` shows changed files), review the changes and edit their authored source in `library/`
 
 ### Every PR body: a Harness section and a Rollout check
