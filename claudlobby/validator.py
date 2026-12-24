@@ -1860,17 +1860,19 @@ def _validate_fleet(fleet: FleetConfig, report: ValidationReport) -> None:
         return
 
     try:
-        installed = json.loads(installed_path.read_text())
-    except (json.JSONDecodeError, OSError) as exc:
+        installed = json.loads(installed_path.read_text())["plugins"]
+        # The question a bot's start asks (_plugin_user_entry): an entry for one directory is no install.
+        missing = [plugin for plugin in fleet.plugins.required
+                   if not any(entry["scope"] == "user" for entry in installed.get(plugin, []))]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         report.warn(
             "plugin-state-unknown",
-            f"could not read {installed_path}: {exc} — plugin state unknown"
+            f"could not read {installed_path}: {exc!r} — plugin state unknown"
         )
         return
 
-    installed_plugins = installed.get("plugins", {})
     for plugin in fleet.plugins.required:
-        if plugin not in installed_plugins:
+        if plugin in missing:
             # Say when it resolves itself. Declared-but-absent is the NORMAL
             # state before a bot has ever started: start-bot.sh installs declared
             # plugins at launch. Without that context the warning reads as a
@@ -1878,9 +1880,9 @@ def _validate_fleet(fleet: FleetConfig, report: ValidationReport) -> None:
             # no manual setup needed", and sends users to install by hand.
             report.warn(
                 "plugin-uninstalled",
-                f"plugin '{plugin}' declared in fleet.yaml but not installed yet — "
+                f"plugin '{plugin}' declared in fleet.yaml but not installed at user scope yet — "
                 "bots install declared plugins at startup, so this usually clears "
-                "on first start; to install now, run "
+                "on the next start; to install now, run "
                 f"'claude plugin install {plugin}'"
             )
 
