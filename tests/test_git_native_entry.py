@@ -447,6 +447,26 @@ exec 9<"$CLAUDLOBBY_ROOT/state/runtime-use.lock"
         pass
 
 
+@pytest.mark.parametrize("phase, restore, back, operation, held", [
+    ("done", "files", False, "keepalive", True), ("done", "pending", False, "keepalive", True),
+    # The updater's own start of the bot arrives here while the record still says that its restore is pending.
+    ("restore", "pending", False, "start-bot", False), ("done", "files", False, "start-bot", False),
+    ("done", "pending", True, "keepalive", False), ("done", "done", False, "keepalive", False)])
+def test_the_watchdog_alone_leaves_a_bot_whose_service_is_not_back(native_shell, phase, restore, back, operation, held):
+    installation, directory, _, start = native_shell
+    row = {"intent": {"bot_binding": [str(directory), "example.worker", "/tmp/private"]}, "restore": restore,
+           "service_back": back}
+    (installation.data_root / "state/update.json").write_text(json.dumps({
+        "schema": 1, "phase": phase, "maintenance": False, "consumers": {"example.worker.service": row}}))
+    process = start(operation)
+    _, errors = process.communicate("finish\n", timeout=10)
+    assert process.returncode == (75 if held else 0), errors
+    assert (installation.data_root / "acquired").exists() is not held
+    assert ("has not put this bot's service back" in errors) is held and "Traceback" not in errors
+    with native_start_fence(installation):
+        pass
+
+
 def test_actual_shell_explicit_unlock_releases_inherited_child_descriptor(native_shell):
     installation, _, _, start = native_shell
     body = '''set -euo pipefail
@@ -456,7 +476,9 @@ native_admission start-bot
 "$_NATIVE_ADMISSION_PYTHON" -I -B -c 'import os,pathlib,sys,time
 os.fstat(9)
 root=pathlib.Path(sys.argv[1]); part=root/"child.part"; part.write_text(str(os.getpid())); part.rename(root/"child")
-while not (root/"finish-child").exists(): time.sleep(.01)
+# Nobody waits for this child: it also ends without its folder, or after two minutes.
+until=time.monotonic()+120
+while root.exists() and not (root/"finish-child").exists() and time.monotonic()<until: time.sleep(.01)
 ' "$CLAUDLOBBY_ROOT" >/dev/null 2>&1 &
 printf '%s\\n' "$_NATIVE_ADMISSION_PYTHON" > "$CLAUDLOBBY_ROOT/acquired.part"
 mv "$CLAUDLOBBY_ROOT/acquired.part" "$CLAUDLOBBY_ROOT/acquired"

@@ -34,6 +34,8 @@
 #
 # Context supplied by stateful callers:
 #   CLAUDLOBBY_ROOT — explicit mutable host data root (never the package dir)
+# Set by a script before it sources this file, and not exported:
+#   LIB_COMMON_NO_SCRATCH — 1: the script uses no temporary file (see "Safe temp files")
 # Variables set on source:
 #   _OS          — "Linux" or "Darwin"
 #   _HOMEBREW    — Homebrew prefix (macOS only; empty on Linux)
@@ -759,13 +761,19 @@ job_observation() {
 # nothing connecting that failure back to this one -- #1682's actual defect
 # was that the template bug was silent at the SOURCE, and by the time it
 # surfaced elsewhere, nothing named the helper that had actually failed.
-if ! _LC_TMPDIR=$(mktemp -d 2>/dev/null) && ! _LC_TMPDIR=$(mktemp -d -t 'lib-common.XXXXXXXXXX'); then
+#
+# A script that sets LIB_COMMON_NO_SCRATCH=1 gets no directory, so it also starts
+# when there is no room for one: disk-monitor.sh and tg-post.sh carry the alert
+# about a full disk.
+if [ "${LIB_COMMON_NO_SCRATCH:-}" = 1 ]; then
+    _LC_TMPDIR=""
+elif ! _LC_TMPDIR=$(mktemp -d 2>/dev/null) && ! _LC_TMPDIR=$(mktemp -d -t 'lib-common.XXXXXXXXXX'); then
     echo "lib-common.sh: cannot create a scratch directory for _LC_TMPDIR -- safe_mktemp cannot work, and any later failure in this script is a symptom of THIS one, not its own cause" >&2
     exit 1
 fi
 
 _lc_cleanup() {
-    rm -rf "$_LC_TMPDIR" 2>/dev/null || true
+    [ -z "$_LC_TMPDIR" ] || rm -rf "$_LC_TMPDIR" 2>/dev/null || true
 }
 
 # Source lib-common.sh before setting your own EXIT trap — this overwrites
@@ -774,6 +782,10 @@ _lc_cleanup() {
 trap '_lc_cleanup' EXIT
 
 safe_mktemp() {
+    if [ -z "$_LC_TMPDIR" ]; then
+        echo "safe_mktemp: no scratch directory, because this script sets LIB_COMMON_NO_SCRATCH" >&2
+        return 1
+    fi
     mktemp "$_LC_TMPDIR/tmp.XXXXXXXXXX"
 }
 
@@ -3212,7 +3224,14 @@ _PANE_SEND_ENTER_TRIES_DEFAULT=4
 # instead of the literal text, so no text probe can see an unsubmitted large
 # payload. Matching the placeholder is what lets a stuck dispatch — the failure
 # this helper exists for — be detected at all.
-_PANE_PASTE_COLLAPSE_MARKER='[Pasted text'
+#
+# Claude Code writes "[Pasted text #N]", or "[Pasted text #N +M lines]" when the
+# block has line breaks ("+1 line" for one). The box wraps it as it wraps words,
+# so its readers drop every blank first and one drawn over two rows reads as one
+# on a single row (#3309). The marker is its start; the pattern is the whole of
+# it, M as group 2, with bracket expressions because awk -v eats backslashes.
+_PANE_PASTE_COLLAPSE_MARKER='[Pastedtext'
+_PANE_PASTE_CHIP_RE='[[]Pastedtext#[0-9]+([+]([0-9]+)lines?)?[]]'
 # RETIRED (#1082). This was a fixed-length prefix meant to dodge the input box's
 # wrapping — "a probe beyond this straddles a wrap point and cannot match any
 # single rendered line". The reasoning was right and the remedy could not work:
@@ -3383,9 +3402,7 @@ _pane_trace_candidate() {
         fi
         return 0
     fi
-    if printf '%s\n' "$region" | grep -qF -e "$_PANE_PASTE_COLLAPSE_MARKER"; then
-        printf 'held'; return 0
-    fi
+    if _pane_shows_paste "$region"; then printf 'held'; return 0; fi
     [ -n "$payload" ] || { printf 'no-payload'; return 0; }
     floor=$_PANE_MIN_VISIBLE_MATCH
     [ "${#payload}" -lt "$floor" ] && floor=${#payload}
@@ -3547,9 +3564,6 @@ pane_await_input_box() {
 # The collapse marker counts: a payload past the paste threshold renders as
 # [Pasted text #N] and its literal text appears nowhere, so matching on text alone
 # would read a landed paste as a vanished one.
-#
-# One grep, two literals — the alternative runs both patterns on every clear pane,
-# which is the common case.
 # _PANE_MIN_VISIBLE_MATCH — floor on how much rendered text may vouch for a
 # payload. REVERSED containment needs one, and it is load-bearing rather than
 # tidy: the empty string is a substring of every payload, so an EMPTY box would
@@ -3595,6 +3609,18 @@ _pane_strip_chrome() {
     printf '%s' "$s"
 }
 
+# _pane_shows_paste <text>
+# Returns 0 when <text> shows a paste placeholder, on one row or wrapped over
+# two. The awk reads all of its input, so it cannot close the pipe on a long
+# capture and have pipefail turn a match into a miss (#2428). Text without a
+# "[", such as the empty box a submit leaves, pays no fork.
+_pane_shows_paste() {
+    case "$1" in *'['*) ;; *) return 1 ;; esac
+    printf '%s\n' "$1" | LC_ALL=C awk -v marker="$_PANE_PASTE_COLLAPSE_MARKER" '
+        { gsub(/[ \t\r]/, ""); gsub("\302\240", ""); text = text $0 }
+        END { exit (index(text, marker) ? 0 : 1) }'
+}
+
 pane_shows_payload() {
     # REVERSED CONTAINMENT (#1082). The old test asked "is the whole probe
     # visible on some single line" — and `grep -F` matches within ONE line while
@@ -3618,23 +3644,23 @@ pane_shows_payload() {
     # payload but not of its first N characters.
     local pane="$1" payload="$2" floor line stripped
     # Collapsed paste — the box shows a placeholder INSTEAD of any payload text,
-    # so no containment test of either direction can see it. Checked first, as
-    # a bash pattern (#2428): piped into grep -q, which exits at the marker,
-    # the pane lines still to be written met a closed pipe, and pipefail read
-    # the marker as absent, so a held paste passed for submitted.
-    [[ $pane == *"$_PANE_PASTE_COLLAPSE_MARKER"* ]] && return 0
+    # so no containment test of either direction can see it. Checked first.
+    _pane_shows_paste "$pane" && return 0
     [ -n "$payload" ] || return 1
     floor=$_PANE_MIN_VISIBLE_MATCH
     [ "${#payload}" -lt "$floor" ] && floor=${#payload}
-    while IFS= read -r line; do
+    # The lines are split off in the shell. A here-document can need a file (see
+    # first_bot_with_conf_any_fleet), and with no room for one a payload still in
+    # the box read as submitted, so no retry Enter was pressed.
+    while [ -n "$pane" ]; do
+        line=${pane%%$'\n'*}
+        pane=${pane:$((${#line} + 1))}
         stripped=$(_pane_strip_chrome "$line")
         [ "${#stripped}" -ge "$floor" ] || continue
         # Quoted inside the pattern so glob metacharacters in the rendering are
         # literal, not wildcards.
         case "$payload" in *"$stripped"*) return 0 ;; esac
-    done <<EOF
-$pane
-EOF
+    done
     return 1
 }
 
@@ -3666,14 +3692,14 @@ pane_shows_payload_end() {
     printf '%s\n' "$1" | _PANE_PROBE="$2" LC_ALL=C awk \
         -v floor="$_PANE_MIN_VISIBLE_MATCH" -v marker="$_PANE_PASTE_COLLAPSE_MARKER" '
         function squeeze(s) { gsub(/[ \t\r\n]/, "", s); gsub("\302\240", "", s); return s }
-        index($0, marker) { pasted = 1 }
         { box = box $0 }
         END {
-            if (pasted) exit 0
+            b = squeeze(box)
+            if (index(b, marker)) exit 0
             p = squeeze(ENVIRON["_PANE_PROBE"]); n = length(p)
             if (n == 0) exit 1
             k = (n < floor) ? n : floor
-            exit (index(squeeze(box), substr(p, n - k + 1)) ? 0 : 1)
+            exit (index(b, substr(p, n - k + 1)) ? 0 : 1)
         }'
 }
 
@@ -3690,12 +3716,22 @@ pane_shows_payload_end() {
 #
 # It answers only for a capture with NO prompt-glyph line (a capture with one is
 # pane_input_region's), and only at the box's bottom edge: the payload's last
-# characters must END the text above the first rule, where
-# pane_shows_payload_end accepts them anywhere in the region. That anchor stands
-# in for the glyph. Text that merely contains the payload's end, such as a
+# characters, or its paste placeholder, must END the text above the first rule,
+# where pane_shows_payload_end accepts them anywhere in the region. That anchor
+# stands in for the glyph. Text that merely contains the payload's end, such as a
 # transcript above a dialog's rule, has other lines between that end and the
 # rule. The tail and the blanks are pane_shows_payload_end's. A box under a
 # "↑ N more" border is read from that border down (_pane_box_end).
+#
+# The placeholder counts because Claude Code folds the last chunks of a long
+# message into one while the box shows the chunks before it as text; without it
+# the Enter was withheld and the message stayed in the box (#3309). Fewer than
+# _PANE_MIN_VISIBLE_MATCH last characters drawn after it are the end too. It
+# names no message, so in every stretch of text before a placeholder the last
+# _PANE_MIN_VISIBLE_MATCH bytes must be in this payload: a box that ends in
+# another message's text and placeholder does not show this one's end. A box
+# that shows placeholders and no text counts. The bound is
+# pane_shows_payload_end's: later chunks that are still unread are not seen.
 pane_box_end_shows_payload() {
     [ -n "$2" ] || return 1
     _pane_box_end "$1" "$2"
@@ -3715,7 +3751,8 @@ pane_box_end_held() {
 # _pane_box_end <pane_text> <payload>
 # The two predicates above in one awk pass, under LC_ALL=C: the glyph (U+276F)
 # and the rule (U+2500, alone on its line, as _held_box_squeezed reads it) are
-# matched as bytes. An empty <payload> asks only whether the box holds text.
+# matched as bytes. An empty <payload> asks only whether the box holds text, a
+# placeholder included.
 # A "↑ N more" border (_HELD_MARK_RE) starts the box afresh: a glyph-like line
 # above it is transcript and one inside it is a row of the box's text, so
 # neither counts, and a pure rule above it is not the box's. A prompt line at
@@ -3724,7 +3761,7 @@ pane_box_end_held() {
 _pane_box_end() {
     printf '%s\n' "$1" | _PANE_PROBE="$2" LC_ALL=C awk \
         -v re="$_PANE_INPUT_GLYPH_RE" -v mark="$_HELD_MARK_RE" \
-        -v floor="$_PANE_MIN_VISIBLE_MATCH" '
+        -v chip="$_PANE_PASTE_CHIP_RE" -v floor="$_PANE_MIN_VISIBLE_MATCH" '
         function squeeze(s) { gsub(/[ \t\r\n]/, "", s); gsub("\302\240", "", s); return s }
         $0 ~ mark { mk = 1; glyph = 0; rule = 0; box = ""; next }
         mk && /^(\342\235\257|>)/ { mk = 0; glyph = 1 }
@@ -3739,7 +3776,13 @@ _pane_box_end() {
             p = squeeze(ENVIRON["_PANE_PROBE"]); n = length(p)
             if (n == 0) exit 0
             k = (n < floor) ? n : floor
-            exit (m >= k && substr(b, m - k + 1) == substr(p, n - k + 1)) ? 0 : 1
+            if (m >= k && substr(b, m - k + 1) == substr(p, n - k + 1)) exit 0
+            while (match(b, chip)) {
+                seen = 1; t = substr(b, 1, RSTART - 1); b = substr(b, RSTART + RLENGTH)
+                if (length(t) > floor) t = substr(t, length(t) - floor + 1)
+                if (t != "" && !index(p, t)) exit 1
+            }
+            exit ((seen && b == substr(p, n - length(b) + 1)) ? 0 : 1)
         }'
 }
 
@@ -3761,7 +3804,9 @@ _pane_box_end() {
 _pane_leave_mode() {
     local socket="$1" target="$2" look mode attached
     look=$(bot_tmux "$socket" display-message -p -t "$target" '#{pane_in_mode} #{session_attached}' 2>/dev/null) || return 1
-    read -r mode attached <<< "$look"
+    # Split in the shell. A here-string can need a file (see first_bot_with_conf_any_fleet),
+    # and with no room for one the payload was typed and its Enter not pressed.
+    mode=${look%% *} attached=${look#* }
     case "$mode" in 0) return 0 ;; ''|*[!0-9]*) return 1 ;; esac
     case "$attached" in ''|*[!0-9]*) return 1 ;; esac
     if [ "$attached" -gt 0 ]; then
@@ -4310,11 +4355,12 @@ pane_is_idle() {
     if [ -n "${KEEPALIVE_IDLE_PATTERNS:-}" ]; then
         _idle_pattern="$_idle_pattern|$KEEPALIVE_IDLE_PATTERNS"
     fi
-    # A here-string, never a pipe into grep (#2428, #2863). grep -q exits at its
-    # first match; the pane lines still to be written then met a closed pipe, and
-    # under pipefail that failure read the match as a miss: an idle screen read
-    # as not idle.
-    grep -qE "$_idle_pattern" <<<"$text"
+    # Never a pipe into grep (#2428, #2863). grep -q exits at its first match; the
+    # pane lines still to be written then met a closed pipe, and under pipefail
+    # that failure read the match as a miss: an idle screen read as not idle. A
+    # process substitution's status is never asked. Not a here-string either: it
+    # can need a file (see first_bot_with_conf_any_fleet).
+    grep -qE "$_idle_pattern" < <(printf '%s\n' "$text" 2>/dev/null)
 }
 
 # Base busy-detection regex — single source of truth for keepalive.sh
@@ -4356,12 +4402,10 @@ pane_is_busy() {
     if [ -n "${KEEPALIVE_BUSY_PATTERNS:-}" ]; then
         _busy_pattern="$_busy_pattern|$KEEPALIVE_BUSY_PATTERNS"
     fi
-    # Here-strings, never a pipe into grep (#2428). grep -q exits at its first
-    # match; the pane lines still to be written then met a closed pipe, and
-    # under pipefail that failure read the match as a miss: a running turn
-    # read as not busy.
-    grep -qE "$_busy_pattern" <<<"$text" && return 0
-    LC_ALL=C grep -qE "$_BUSY_ACTIVITY_LINE_RE" <<<"$text"
+    # The text comes as in pane_is_idle, and for the same reasons. Behind a pipe
+    # into grep (#2428) a running turn read as not busy.
+    grep -qE "$_busy_pattern" < <(printf '%s\n' "$text" 2>/dev/null) && return 0
+    LC_ALL=C grep -qE "$_BUSY_ACTIVITY_LINE_RE" < <(printf '%s\n' "$text" 2>/dev/null)
 }
 
 # The awk of pane_capture: takes the codes of an attributes capture out, and puts
@@ -4427,8 +4471,10 @@ END {
 pane_capture() {
     local socket="$1" target="$2" frame
     shift 2
+    # awk reads from a pipe, not a here-string, which can need a file (see
+    # first_bot_with_conf_any_fleet). It reads to the end, so no pipe closes early.
     if frame=$(bot_tmux "$socket" capture-pane -t "$target" -p -e "$@") &&
-        frame=$(LC_ALL=C awk -v glyph="$_PANE_INPUT_GLYPH_RE" "$_PANE_MARK_HINT_AWK" <<<"$frame"); then
+        frame=$(printf '%s\n' "$frame" | LC_ALL=C awk -v glyph="$_PANE_INPUT_GLYPH_RE" "$_PANE_MARK_HINT_AWK"); then
         printf '%s\n' "$frame"
     else
         bot_tmux "$socket" capture-pane -t "$target" -p "$@"
@@ -4647,9 +4693,7 @@ held_delivery_match() {
     box=$(_held_box_squeezed "$region")
     if [ -n "$marked" ]; then
         case "$region" in *'↓ '[0-9]*' more'*) printf not-shown; return 1 ;; esac
-        # The chip test reads the squeezed box, and comes before the end test:
-        # the TUI can wrap a chip between "[Pasted" and "text", and
-        # pane_shows_payload_end finds a chip only on one line.
+        # Before the end test, which lets a chip through.
         case "$box" in *'[Pastedtext#'*) printf chips; return 1 ;; esac
     fi
     trailer="⟦plane:${msg_id}⟧"
@@ -4667,7 +4711,7 @@ held_delivery_match() {
     fi
     case "$box" in
         *'[Pastedtext#'*)
-            rest=$(printf '%s' "$box" | LC_ALL=C sed -nE 's/^\[Pastedtext#[0-9]+(\+([0-9]+)lines)?\]$/=\2/p')
+            rest=$(printf '%s' "$box" | LC_ALL=C sed -nE "s/^$_PANE_PASTE_CHIP_RE\$/=\\2/p")
             case "$rest" in
                 '') printf chips; return 1 ;;
                 =1|=2) ;;
@@ -5587,10 +5631,12 @@ bot_in_fleet() {
     # a caller that WRITES, RESTARTS or DELETES behind this predicate, read the
     # door note above declared_bots_strict and use the loud door instead.
     [ -z "$2" ] && return 0
-    # A here-string, never a pipe into grep (#2428). grep -q exits at its first
-    # match; the roster lines still to be written then met a closed pipe, and
-    # under pipefail that failure read a declared bot as undeclared.
-    grep -qx "$1" <<<"$2"
+    # Matched in the shell, never by a pipe into grep (#2428). grep -q exits at its
+    # first match; the roster lines still to be written then met a closed pipe, and
+    # under pipefail that failure read a declared bot as undeclared. Nor by a
+    # here-string, which can need a file (see first_bot_with_conf_any_fleet).
+    case $'\n'"$2"$'\n' in *$'\n'"$1"$'\n'*) return 0 ;; esac
+    return 1
 }
 
 # declared_bots_strict [--bad-out FILE]
@@ -7319,19 +7365,22 @@ host_fleet_bots_dirs() {
     done
 }
 
+# This lookup and the ones below find who gets an alert, so none of them needs a
+# file: before bash 5.1 (macOS ships 3.2) a here-document is a temporary file, and
+# a full disk has no room for it. One that can stop early reads its whole list
+# first, so the writer never meets a closed pipe.
 first_bot_with_conf_any_fleet() {
-    local bots_dir="$1" key="$2" d
+    local bots_dir="$1" key="$2" d dirs=()
     if first_bot_with_conf "$bots_dir" "$key"; then
         return 0
     fi
-    while IFS= read -r d; do
+    while IFS= read -r d; do dirs+=("$d"); done < <(host_fleet_bots_dirs)
+    for d in ${dirs[@]+"${dirs[@]}"}; do
         [ "$d" = "$bots_dir" ] && continue
         if first_bot_with_conf "$d" "$key"; then
             return 0
         fi
-    done <<EOF
-$(host_fleet_bots_dirs)
-EOF
+    done
     return 1
 }
 
@@ -7352,9 +7401,7 @@ bot_dir_for_id() {
     while IFS= read -r d; do
         [ -d "$d/$bot_id" ] || continue
         hit="$d/$bot_id"; n=$((n + 1))
-    done <<EOF
-$(host_fleet_bots_dirs)
-EOF
+    done < <(host_fleet_bots_dirs)
     [ "$n" -eq 1 ] || return 1
     printf '%s' "$hit"
 }
@@ -7468,15 +7515,11 @@ _bot_dirs_by_name() {
 # The bot dir of <bots_dir> that is the fleet manager (bot_is_manager), the first
 # by name should a hand edit make two; prints nothing when none is.
 fleet_manager_dir() {
-    local d
+    local d mgr=""
     while IFS= read -r d; do
-        if [ -n "$d" ] && bot_is_manager "$d"; then
-            printf '%s' "$d"
-            break
-        fi
-    done <<EOF
-$(_bot_dirs_by_name "${1:-}")
-EOF
+        if [ -z "$mgr" ] && bot_is_manager "$d"; then mgr="$d"; fi
+    done < <(_bot_dirs_by_name "${1:-}")
+    printf '%s' "$mgr"
 }
 
 # alert_sender_order <bots_dir> [manager_dir]
@@ -7525,14 +7568,14 @@ _alert_sender_unfit() {
 # manager does not send. Call it in the caller's shell, never in a command
 # substitution, so both reach the caller.
 _bot_with_own_chat() {
-    local bots_dir="$1" chat="$2" declared="${3:-}" d why first="" mgr="" mgr_why=""
+    local bots_dir="$1" chat="$2" declared="${3:-}" d why first="" mgr="" mgr_why="" order=()
     _alert_sender=""
     _alert_manager_why=""
     if [ -d "$bots_dir" ]; then
         [ -n "$declared" ] || declared=$(parse_fleet_bots "${bots_dir%/runtime/bots}/fleet.yaml")
         mgr=$(fleet_manager_dir "$bots_dir")
-        while IFS= read -r d; do
-            [ -n "$d" ] || continue
+        while IFS= read -r d; do order+=("$d"); done < <(alert_sender_order "$bots_dir" "$mgr")
+        for d in ${order[@]+"${order[@]}"}; do
             why=$(_alert_sender_unfit "$d" "$chat" "$declared")
             [ "$d" != "$mgr" ] || mgr_why="$why"
             [ -z "$why" ] || continue
@@ -7541,9 +7584,7 @@ _bot_with_own_chat() {
                 _alert_sender="$d"
                 break
             fi
-        done <<EOF
-$(alert_sender_order "$bots_dir" "$mgr")
-EOF
+        done
         [ -n "$_alert_sender" ] || _alert_sender="$first"
     fi
     if [ -z "$mgr" ]; then

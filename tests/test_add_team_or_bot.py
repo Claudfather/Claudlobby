@@ -16,6 +16,7 @@ import yaml
 from claudlobby import activation_identity, bot_add, git_update as updater
 from claudlobby.active_config import read_current_config
 from claudlobby.git_update import read_update
+from tests.prepared_computer import put_back, saved_copies_unchanged  # noqa: F401
 from tests.test_update_addition import _computer, _start, _team
 
 DESIGNER = {"name": "designer", "expertise": ["local-project"], "model": "sonnet",
@@ -27,8 +28,12 @@ def _config(case):
 
 
 def _in_use(tmp_path, monkeypatch):
-    """A computer whose first team, web-app, is running."""
-    case = _computer(tmp_path, monkeypatch)
+    """A computer whose first team, web-app, is running, put back from a copy. It is not in `tmp_path`."""
+    return put_back("in use", _first_team_started, monkeypatch)
+
+
+def _first_team_started(folder, monkeypatch):
+    case = _computer(folder, monkeypatch)
     _start(case)
     assert case.run_job()["phase"] == "done"
     assert set(_config(case)["fleets"]) == {"web-app"}

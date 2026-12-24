@@ -477,7 +477,13 @@ def test_overlapping_chunked_sends_to_one_pane(shared):
 
         def runner(command, *, env, **kwargs):
             if env["PLANE_MSG_ID"] == MSG:
-                env["PANE_SEND_CHUNK_SETTLE_S"] = "0.5"
+                if shared:
+                    env["PANE_SEND_CHUNK_SETTLE_S"] = "0.5"
+                else:
+                    # This one-shot hook holds A after its first chunk until
+                    # B has checked the input box.
+                    native("set-hook", "-g", "after-send-keys",
+                           "set-hook -gu after-send-keys ; wait-for b-finished")
             else:
                 # Launch B once the box shows A's first chunk, before its last.
                 assert "A0300" not in wait_for("A0001")
@@ -488,8 +494,12 @@ def test_overlapping_chunked_sends_to_one_pane(shared):
         with ThreadPoolExecutor(max_workers=1) as pool:
             first = pool.submit(transport.send, package, destination, message_id=MSG,
                                 body=a, timeout=30, runner=runner)
-            second = transport.send(package, destination, message_id=other,
-                                    body=b, timeout=30, runner=runner)
+            try:
+                second = transport.send(package, destination, message_id=other,
+                                        body=b, timeout=30, runner=runner)
+            finally:
+                if not shared:
+                    native("wait-for", "-S", "b-finished")
         assert first.result().status == "submitted", first.result()
         expected = f"{a} ⟦plane:{MSG}⟧\n".encode()
         if shared:
@@ -636,6 +646,20 @@ def test_an_enter_not_pressed_stays_unknown_and_names_what_the_pane_did(destinat
     result = transport.send(source_package(), destination, message_id=MSG, body="new", runner=runner)
     assert (result.status, result.wire_sha256, result.native_returncode) == ("unknown", HASH, 3)
     assert named in result.reason and result.reason.endswith("Enter not pressed")
+
+
+def test_an_enter_withheld_on_an_unshown_text_says_where_the_text_is(destination):
+    # The helper's own line, session name and all, as pane_send_verified prints it.
+    said = "never showed the typed payload, so the Enter was withheld and nothing was submitted; "
+    assert said in (source_package().native / "lib-common.sh").read_text(encoding="utf-8")
+    line = f"pane_send: worker {said}the text may still arrive in its box, unsubmitted\n".encode()
+    def runner(command, **kwargs):
+        return subprocess.CompletedProcess(command, 3,
+            f"transport-v1\tinvoked\ntransport-v1\tresult\t3\t{HASH}\t42\n".encode(), line)
+    result = transport.send(source_package(), destination, message_id=MSG, body="new", runner=runner)
+    assert (result.status, result.wire_sha256, result.native_returncode) == ("unknown", HASH, 3)
+    assert result.reason == ("the end of the text was never seen in the recipient's input box, so Enter was "
+                             "not pressed; the text may sit there unsent")
 
 
 def test_the_enter_not_pressed_line_needs_rc_3_and_an_unclassified_rc_3_is_unchanged(destination):

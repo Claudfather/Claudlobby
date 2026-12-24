@@ -23,8 +23,9 @@ from .activation_identity import (read_registry_identity_bindings, identity_bind
 from .config_install import prepare_publication, apply_publication, verify_authored_publication
 from .config_plan import ConfigInputChanged, read_rendered
 from .config_units import UnitDriftError
-from .git_update import (MissionConflict, UpdateError, _git, _head, _sync, added_bot, changed_words, record_progress_wait,
-                         assert_conversion_retired, record_coverage, replaced_record, unconsented_candidate, undivided)
+from .git_update import (MissionConflict, UpdateError, _git, _head, _sync, added_bot, changed_words, failed_words,
+                         record_progress_wait, assert_conversion_retired, record_coverage, replaced_record,
+                         this_run, unconsented_candidate, undivided)
 from .installation import install_launcher, install_updater
 from .plane.db import db_file, connect_ro
 from .runtime_versions import SQL_SCHEMA_VERSION
@@ -33,7 +34,7 @@ from .update_services import (
     bots_that_went_down,
     freeze_service_intent, bind_native_parking, consumer_scope, validate_candidate_consumers,
     quiesce_consumer, mark_session_gone, observe_quiet, restore_consumer, native_state_matches,
-    STARTED_SINCE,
+    NoTelegramToken, service_is_back, STARTED_SINCE,
 )
 
 
@@ -247,6 +248,9 @@ def prepare_operation(store, rendered, adapter, install_directory, interpreter, 
             return _operation(store)
     elif initialize and existing is not None:
         raise UpdateError("initialization refuses prior update recovery evidence")
+    # Finalized before and stopped short of its next phase: what is asked of the `.env` levels was
+    # asked then, and no later change of a switch refuses what was approved (#3401).
+    approved = existing is not None and existing["phase"] == "prepare" and existing.get("finalized", True)
     try:
         rendered.check_inputs()
     except ConfigInputChanged as exc:
@@ -268,8 +272,9 @@ def prepare_operation(store, rendered, adapter, install_directory, interpreter, 
             current = read_current_config(store.root, installation=store.installation)
             added = _added_fleets(existing, rendered, current, adapter.package)
             require_registered(rendered, current["identities"], package=adapter.package, added=added_bot(existing))
-        preflight_registry_scan(context_from_plan(rendered, fleet, package=adapter.package)
-                                for fleet in added)
+        preflight_registry_scan((context_from_plan(rendered, fleet, package=adapter.package)
+                                 for fleet in added), approved=approved,
+                                adding=None if initialize else "bot" if added_bot(existing) else "team")
         identities = None
     elif baseline is not None:
         current = None
@@ -299,13 +304,15 @@ def prepare_operation(store, rendered, adapter, install_directory, interpreter, 
         raise UpdateError("native install directory differs from committed placement")
     candidate = snapshot_from_plan(rendered, store.installation, rendered.revision,
                                    identities=identities, supervision=placement)
-    if existing and (existing.get("mission_edit") or {}).get("kind") == "projects":
+    # The check of a reviewed edit renders again from the levels as they are, so it is asked before approval too.
+    edit = existing.get("mission_edit") if existing and not approved else None
+    if edit and edit.get("kind") == "projects":
         from .projects_edit import check_candidate
-        check_candidate(current, candidate, rendered, existing["mission_edit"], package=adapter.package,
+        check_candidate(current, candidate, rendered, edit, package=adapter.package,
                         candidate_source=existing.get("candidate_source"))
-    elif existing and existing.get("mission_edit"):
+    elif edit:
         from .mission_edit import check_candidate
-        check_candidate(current, candidate, rendered, existing["mission_edit"])
+        check_candidate(current, candidate, rendered, edit)
     validate_candidate_consumers(current, candidate, platform.system(), baseline=baseline)
     if not addition and current is not None and current["identities"] != candidate["identities"]:
         raise UpdateError("identity changes require an explicit configuration scope")
@@ -480,8 +487,8 @@ def _mark_restarting(record):
 
 
 def _resume_restarted(store, record, package):
-    """After every bot is back: clear the markers (so nothing is held again), deliver what was
-    held once, in order, and tell each lead in one plain line."""
+    """After every bot was tried: clear the markers (so nothing is held again), deliver what was
+    held once, in order, and tell each lead in one plain line, which names the team's bots that are not back."""
     from contextlib import suppress
     from .planned_restart import clear_marker, deliver_held, lead_notice, restart_reason
     for bot_dir in _restarting(record):
@@ -495,7 +502,7 @@ def _resume_restarted(store, record, package):
     for fleet, context in sorted(_fleets(store.root, record, package).items()):
         outcome = report.get(fleet, {"delivered": [], "undelivered": []})
         notice = lead_notice(len(outcome["delivered"]), len(outcome["undelivered"]),
-                             reason=restart_reason(record))
+                             reason=restart_reason(record), down=" ".join(failed_words(record, team=fleet)))
         try:
             _notify_lead(context, package, notice, record["request_id"])
         except Exception as exc:
@@ -880,6 +887,22 @@ def _asked_to_stop(store, key, package):
     store.save(record)
 
 
+def _restore_errors(record):
+    return {key: item["restore_error"] for key, item in record["consumers"].items() if "restore_error" in item}
+
+
+def _save_tried(store, record, key):
+    """Save what became of one unit, and that this run has tried it, which the stage's watch and the schedules go by.
+
+    In an update that is done, the list of what is down is saved with it. A `continue` that is cut off then leaves a
+    list that is true, and one that is cut off after it brought the last unit back leaves a finished update (#2737).
+    """
+    record["consumers"][key]["tried"] = this_run(record)
+    if record.get("phase") == "done":
+        record["health_errors"] = _restore_errors(record)
+    store.save(record)
+
+
 def _restore_one(store, key, adapter, current, progress):
     try:
         # A bot this update left paused stays a health error until it runs
@@ -888,19 +911,22 @@ def _restore_one(store, key, adapter, current, progress):
             restore_consumer(store, key, adapter, current)
         now, proof = store.load()["consumers"][key], progress.get("checkpoint")
         # Of a bot left down this update resumed no session; one started since may have a new one.
-        resumed = not now.get("stop_asked") or (
-            proof is not None and proof.get("kind") != "native-session-v1" and now.get("outcome") != STARTED_SINCE)
+        resumed = now.get("outcome") != STARTED_SINCE and (not now.get("stop_asked") or (
+            proof is not None and proof.get("kind") != "native-session-v1"))
         if proof is not None and resumed:
             from .bot_operations import retire_planned_checkpoint
             retire_planned_checkpoint(Path(progress["intent"]["bot_binding"][0]), proof)
     except (OSError, ValueError, RuntimeError) as exc:
         latest = store.load()
-        latest["consumers"][key]["restore_error"] = str(exc)
-        store.save(latest)
+        # What a person is told is made from these two, and never from the error's text (git_update.failed_words).
+        latest["consumers"][key].update(restore_error=str(exc), no_token=isinstance(exc, NoTelegramToken),
+                                        service_back=service_is_back(adapter, latest["consumers"][key]))
+        _save_tried(store, latest, key)
     else:
         latest = store.load()
-        latest["consumers"][key].pop("restore_error", None)
-        store.save(latest)
+        for said in ("restore_error", "no_token", "service_back"):
+            latest["consumers"][key].pop(said, None)
+        _save_tried(store, latest, key)
 
 
 def restore_operation(store, adapter):
@@ -923,8 +949,7 @@ def restore_operation(store, adapter):
             _asked_to_stop(store, key, getattr(adapter, "package", None))
             _restore_one(store, key, adapter, current, progress)
     record = store.load()
-    record["health_errors"] = {key: item["restore_error"] for key, item in record["consumers"].items()
-                               if "restore_error" in item}
+    record["health_errors"] = _restore_errors(record)
     if not record.get("restarted_notified"):
         # Once per update, before "done", so a crash here repeats only this step.
         _resume_restarted(store, record, getattr(adapter, "package", None))

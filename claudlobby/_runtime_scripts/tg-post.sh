@@ -14,6 +14,7 @@ set -euo pipefail
 
 LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PLANE_EMIT_CLASS=background   # nothing reads its plane record's result: its socket deadline (#1693, claudlobby/_runtime_scripts/plane-emit.sh)
+LIB_COMMON_NO_SCRATCH=1   # it has to post from a full disk too, so it uses no temporary file
 # shellcheck source=lib-common.sh
 . "$LIB_DIR/lib-common.sh"
 install_error_trap ""
@@ -52,9 +53,6 @@ if [ -z "$TOKEN" ]; then
   echo "tg-post: no TELEGRAM_BOT_TOKEN in $STATE_DIR/.env" >&2
   exit 1
 fi
-
-URL_CFG=$(safe_mktemp)
-printf 'url = "https://api.telegram.org/bot%s/sendMessage"\n' "$TOKEN" > "$URL_CFG"
 
 # Plain text — no parse_mode. Telegram parses Markdown/MarkdownV2 entities only
 # when asked; forcing a mode makes the API reject any message with unbalanced
@@ -98,9 +96,11 @@ if [ "$PLANE_ARMED" = "1" ]; then
     | plane_emit_events tg-post || true
 fi
 
-# Finish below the alert adapter's eight-second channel deadline so the EXIT
-# cleanup can remove the token-bearing config even when Telegram stalls.
-RESP="$(curl -s --max-time 6 -X POST --config "$URL_CFG" \
+# Finish below the alert adapter's eight-second channel deadline, even when
+# Telegram stalls. The address holds the token, so curl reads it from a pipe: it
+# is on no command line and in no file.
+RESP="$(curl -s --max-time 6 -X POST \
+  --config <(printf 'url = "https://api.telegram.org/bot%s/sendMessage"\n' "$TOKEN") \
   -d "chat_id=${CHAT_ID}" \
   --data-urlencode "text=${MSG}" \
   -d "disable_web_page_preview=true")" || RESP=""

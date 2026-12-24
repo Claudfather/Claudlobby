@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import replace
 from textwrap import dedent
 
 import pytest
 
+from claudlobby.known_values import KNOWN_EFFORTS
 from claudlobby.newbot import (
     NewBotInputs,
     _yaml_list,
@@ -407,6 +409,38 @@ def test_interactive_collect_offers_the_inherited_remote_control(
         assert "remote_control:" not in stanza
     else:
         assert line in stanza
+
+
+def test_interactive_collect_starts_a_new_bot_at_xhigh(tmp_path, monkeypatch):
+    """A blank answer to the effort question gives xhigh, and the question
+    names every level a person can choose."""
+    root = tmp_path / "repo"
+    (root / "library" / "expertise").mkdir(parents=True)
+    (root / "library" / "expertise" / "base-engineering.md").write_text("base")
+    paths = Paths(root=root, package=replace(source_package(), library=root / "library"))
+    answers, prompts = iter(_wizard_answers("")), []
+
+    def answer(prompt):
+        prompts.append(prompt)
+        return next(answers)
+
+    monkeypatch.setattr("builtins.input", answer)
+    result = interactive_collect(paths)
+    assert result.effort == "xhigh"
+    assert "      effort: xhigh" in render_stanza(result)
+    question = next(p for p in prompts if p.startswith("Effort"))
+    offered = question.split("(", 1)[1].split(")", 1)[0].split("/")
+    assert set(offered) == KNOWN_EFFORTS
+
+
+def test_bot_create_help_names_the_effort_levels(capsys):
+    from claudlobby.__main__ import main
+
+    with pytest.raises(SystemExit):
+        main(["bot", "create", "--help"])
+    text = " ".join(capsys.readouterr().out.split())
+    offered = re.search(r"--effort EFFORT ([a-z]+(?: / [a-z]+)*)", text).group(1)
+    assert set(offered.split(" / ")) == KNOWN_EFFORTS
 
 
 def test_interactive_collect_retains_pasted_voice_without_writing(tmp_path, monkeypatch):

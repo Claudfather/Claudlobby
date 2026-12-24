@@ -17,6 +17,7 @@ import time
 import pytest
 
 from tests.conftest import TG_STUB, _scrubbed_env, _write_exec, read_fleet_events
+from tests.test_message_transport import _private_recipient
 from tests.test_plane_events_door import _serving
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -274,6 +275,39 @@ class TestDataSweep:
         assert not (bots / "b" / "data" / "old.bak").exists()
         _one_script_error(root, "data-sweep.sh", "could not read b/data")
 
+    def test_old_files_are_purged_when_a_list_of_them_does_not_fit_on_the_disk(
+            self, tmp_path, three_bots, *, scratch_plane_env):
+        """As on a full disk: `find` can write one block to a file. A pipe takes everything."""
+        root, bots, _ = three_bots
+        for n in range(40):
+            old = bots / "b" / "data" / f"{n:060}.bak"
+            old.write_text("stale\n")
+            os.utime(old, (0, 0))
+        bindir = tmp_path / "bin"
+        bindir.mkdir()
+        _write_exec(bindir / "find", "#!/bin/bash\ntrap '' XFSZ\nulimit -f 1\n"
+                                     f'exec {shutil.which("find")} "$@"\n')
+        r = _run("data-sweep.sh", ["--purge", "f7"], root, tmp_path,
+                 {"PATH": f"{bindir}:{os.environ['PATH']}"},
+                 scratch_plane_env=scratch_plane_env, serve=True)
+        assert not list(bots.rglob("*.bak")), r.stdout + r.stderr
+        assert (bots / "b" / "data" / "notes.md").exists()
+        assert "    purged 42 ephemeral files older than 30 days\n" in r.stdout
+        assert r.returncode == 0, r.stdout + r.stderr
+        _one_script_error(root, "data-sweep.sh", None)
+
+    def test_a_log_that_cannot_be_written_does_not_end_the_sweep(
+            self, tmp_path, three_bots, *, scratch_plane_env):
+        """A folder has the log's name, so no line gets into the log, as on a full disk."""
+        root, bots, _ = three_bots
+        log = root / "state" / "logs" / "data-sweep.log"
+        log.mkdir(parents=True)
+        r = _run("data-sweep.sh", ["--purge", "f7"], root, tmp_path,
+                 scratch_plane_env=scratch_plane_env, serve=True)
+        assert not list(bots.rglob("*.bak")), r.stdout + r.stderr
+        assert r.returncode == 1, r.stdout + r.stderr
+        _one_script_error(root, "data-sweep.sh", f"could not write {log}")
+
     def test_a_failed_delete_that_leaves_no_file_behind_still_fails_the_job(
             self, tmp_path, three_bots, *, scratch_plane_env):
         root, _, _ = three_bots
@@ -328,6 +362,67 @@ class TestDiskMonitor:
         cap = _captured(tmp_path)
         assert "FLEET ALERT [disk_high]" in cap
         assert "disk usage" in cap
+
+    @pytest.mark.parametrize("in_the_way", ["disk-monitor.log", "logs"])
+    def test_the_alert_goes_out_when_the_log_cannot_be_written(self, tmp_path, in_the_way, *, scratch_plane_env):
+        """As on a full disk, no line gets into the log: a folder has its name, or a file has its folder's."""
+        root = _signal_root(tmp_path)
+        log = root / "state" / "logs" / "disk-monitor.log"
+        if in_the_way == "logs":
+            log.parent.parent.mkdir()
+            log.parent.touch()
+        else:
+            log.mkdir(parents=True)
+        r = _run("disk-monitor.sh", ["--threshold", "1"], root, tmp_path,
+                 scratch_plane_env=scratch_plane_env, serve=True)
+        assert "FLEET ALERT [disk_high]" in _captured(tmp_path), r.stdout + r.stderr
+        assert r.returncode == 1, r.stdout + r.stderr
+        _one_script_error(root, "disk-monitor.sh", f"could not write {log}")
+
+    def test_the_alert_reaches_telegram_with_no_free_disk_space(self, tmp_path, *, scratch_plane_env):
+        """No temporary folder can be made and no byte gets into a file; the real tg-post.sh sends.
+
+        BASH_COMPAT=5.0: a here-document is a temporary file, as in the bash 3.2 that macOS ships.
+        """
+        root = _signal_root(tmp_path, bots_at="local/eng/runtime/bots")
+        _native_fixture(tmp_path, "tg-post.sh")
+        channel = tmp_path / "channel"
+        channel.mkdir()
+        (channel / ".env").write_text("TELEGRAM_BOT_TOKEN=8888888:AAAAAAAAAAAAAAAAAAAA\n")
+        with (root / "local/eng/runtime/bots/tbot/bot.conf").open("a") as conf:
+            conf.write(f'export TELEGRAM_STATE_DIR="{channel}"\n')
+        bindir = tmp_path / "bin"
+        bindir.mkdir()
+        _write_exec(bindir / "mktemp", "#!/bin/bash\nexit 1\n")
+        _write_exec(bindir / "curl", '#!/bin/bash\nulimit -S -f unlimited\nprintf "%s\\n" "$@" >> "$TG_CAPTURE"\n'
+                                     "echo '{\"ok\":true}'\n")
+        full = tmp_path / "full-disk"          # bash reads it before the script
+        full.write_text("trap '' XFSZ\nulimit -S -f 0\n")
+        r = _run("disk-monitor.sh", ["--threshold", "1"], root, tmp_path,
+                 {"PATH": f"{bindir}:{os.environ['PATH']}", "BASH_ENV": str(full), "BASH_COMPAT": "5.0"},
+                 scratch_plane_env=scratch_plane_env)
+        assert "text=FLEET ALERT [disk_high]" in _captured(tmp_path), r.stdout + r.stderr
+        assert r.returncode == 1, r.stdout + r.stderr          # its log got no line
+
+    def test_the_alert_is_sent_in_the_managers_pane_with_no_free_disk_space(self, tmp_path, *, scratch_plane_env):
+        """A real tmux pane: the alert's line is typed and sent, and the input box is empty afterwards.
+
+        BASH_COMPAT=5.0: a here-string is a temporary file, as in the bash 3.2 that macOS ships.
+        """
+        root = _signal_root(tmp_path, bots_at="local/eng/runtime/bots")
+        full = tmp_path / "full-disk"          # bash reads it before the script
+        full.write_text("trap '' XFSZ\nulimit -S -f 0\n")
+        with _private_recipient("-disk-") as (native, _, log, manager, _):
+            with (root / "local/eng/runtime/bots/tbot/bot.conf").open("a") as conf:
+                conf.write(f'export MANAGER_TMUX="{manager.session}"\nexport MANAGER_TMUX_SOCKET="{manager.socket}"\n')
+            r = _run("disk-monitor.sh", ["--threshold", "1"], root, tmp_path,
+                     {"BASH_ENV": str(full), "BASH_COMPAT": "5.0", "TMUX_TMPDIR": str(manager.tmux_tmpdir)},
+                     scratch_plane_env=scratch_plane_env)
+            box = native("capture-pane", "-t", manager.session, "-p").stdout
+            sent = log.read_text() if log.exists() else ""
+        assert re.fullmatch(r"\[FLEET-ALERT\] disk_high: disk usage at \d+% on / .*\n", sent), r.stderr + box
+        assert box.split()[-1] == ">", box          # nothing stands after the prompt sign
+        assert r.returncode == 1, r.stdout + r.stderr          # its log got no line
 
     def test_ok_usage_is_silent(self, tmp_path, *, scratch_plane_env):
         root = _signal_root(tmp_path)

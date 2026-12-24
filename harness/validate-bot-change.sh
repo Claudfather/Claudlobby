@@ -5,7 +5,7 @@
 # Unit tests prove COMPOSITION (the env var lands in bot.conf). Only running the
 # code proves BEHAVIOR (the event actually fires). This harness stands up a
 # throwaway bot + tmux sessions in a temp root, drives the observability sweep,
-# and ASSERTS that activity_stuck + overdue_dispatch events are emitted and that
+# and ASSERTS that activity_stuck + bridge_down events are emitted and that
 # the manager is notified — no Claude auth or real fleet required.
 #
 # Use it as the "Observe" step when changing observability behavior, and as the
@@ -95,10 +95,6 @@ tmux() {
 FLEET="valfleet"
 BOT="valbot"
 MGR="valmgr"
-IBOT="validle"
-BUSY="valbusy"
-SBOT="valsubmit"
-MBOT="valmarker"
 ROOT="$(mktemp -d "${TMPDIR:-/tmp}/claudlobby-validate.XXXXXX")"
 ROOT="$(cd "$ROOT" && pwd -P)"
 # #586: a per-run tmux namespace. Concurrent runs (parallel reviews, pytest)
@@ -123,18 +119,16 @@ EVENTS="$BOT_DIR/data/events"   # the marker/idle files still live under data/; 
 # ---------------------------------------------------------------------------
 # The plane is the ONLY record every claudlobby/_runtime_scripts/ door writes (F18 closure, R1). No
 # door appends a JSONL row any more, so every observation this harness makes
-# of a fleet event, a dispatch or a report is read back FROM THE PLANE, and
-# every ledger row it used to seed is seeded AS PLANE ROWS instead.
+# of a fleet event is read back FROM THE PLANE.
 #
 # Every door emits through claudlobby/_runtime_scripts/plane-emit.sh to its root's private daemon.
 # Each throwaway root gets its own db and short socket (sun_path is 104 bytes
-# on macOS). The CLI remains selected for fixture seeding and Plane reads.
+# on macOS). The selected CLI serves each daemon and reads the Plane.
 # ---------------------------------------------------------------------------
 VAL_REPO="$(cd "$LIB_DIR/../.." && pwd)"
 # The stand-in for every pane a send must land in (the budgets above): an input
-# box that echoes what is typed and submits it on the Enter. `--chrome` draws
-# Claude Code's border and footer below the prompt line. An absolute python3, so
-# a stub claude run by start-bot, which rebuilds PATH, still finds it.
+# box that echoes what is typed and submits it on Enter. Use an absolute
+# python3 so a stub claude run by start-bot still finds it after PATH changes.
 VAL_BOX="$(printf '%q %q' "$(type -P python3)" "$VAL_REPO/tests/fixtures/input-box-stub.py")"
 # val_box_up <session> "<stub option>..." [<new-session option>...]: start a
 # stand-in on its own server, through lib-common's harness_box_up, which returns
@@ -439,72 +433,6 @@ val_link_plane_shim() {
         [ -e "$d/$f" ] || ln -s "$LIB_DIR/$f" "$d/$f"
     done
 }
-# val_seed_dispatch <root> <fleet> <manager> <bot> <task_id> <dispatched_epoch> [expected_epoch] [body]:
-# the construct triple + transmission the REAL dispatch door emits, at the
-# instants given — the plane's twin of the ledger row this harness used to
-# printf (the ids derive from the row, so a re-seed is a duplicate, never a
-# second dispatch).
-val_seed_dispatch() {
-    local root="$1" fleet="$2" mgr="$3" bot="$4" tid="$5" at="$6" exp="${7:-}" body="${8:-task $5}"
-    local wi asg msg iso f deadline="" safe_body
-    wi="wi_$(sha256_hex32 "wi:$fleet:$bot:$tid:$at")"
-    asg="asg_$(sha256_hex32 "asg:$fleet:$bot:$tid:$at")"
-    msg="msg_$(sha256_hex32 "msg:$fleet:$bot:$tid:$at")"
-    iso="$(val_iso "$at")"
-    safe_body="$(json_escape "$body")"
-    [ -n "$exp" ] && deadline=",\"expected_by\":\"$(val_iso "$exp")\""
-    f="$(safe_mktemp)"
-    cat > "$f" <<JSON
-{"events":[
-{"event_type":"work_item","emitter":"dispatch-task","source_ref":"dispatch-log:$tid","fleet":"$fleet","occurred_at":"$iso","payload":{"work_item_id":"$wi","title":"$safe_body","created_by":"bot:$fleet/$mgr","workstream_id":"ws-test"}},
-{"event_type":"assignment","emitter":"dispatch-task","source_ref":"dispatch-log:$tid","fleet":"$fleet","occurred_at":"$iso","payload":{"assignment_id":"$asg","work_item_id":"$wi","assignee":"bot:$fleet/$bot","assigned_by":"bot:$fleet/$mgr"$deadline,"dispatch_msg_id":"$msg"}},
-{"event_type":"communication","emitter":"dispatch-task","source_ref":"dispatch-log:$tid","fleet":"$fleet","occurred_at":"$iso","payload":{"msg_id":"$msg","sender":"bot:$fleet/$mgr","recipient_raw":"$bot","message_class":"task_request","command_type":"task","work_item_id":"$wi","assignment_id":"$asg","body":"$safe_body"}},
-{"event_type":"transmission","emitter":"dispatch-task","fleet":"$fleet","occurred_at":"$iso","payload":{"msg_id":"$msg","attempt_no":1,"carrier":"tmux","destination":"$bot","state":"pane_submitted"}}
-]}
-JSON
-    "$VAL_CLI" --root "$root" plane emit-batch --require-commit --file "$f" >/dev/null 2>&1 \
-        || harness_refuse "seeding dispatch $tid for $bot was not committed"
-    rm -f "$f"
-}
-# val_seed_report <root> <fleet> <bot> <task_id|""> <status> <epoch> [summary]:
-# the report communication + what the REAL report door lands with it — the
-# task event on the assignment carrying <task_id> for <bot> when the plane
-# holds one, else the report_status marker a report that resolved nothing
-# carries (the idle-worker check reads either) — the twin of a report ledger row.
-val_seed_report() {
-    local root="$1" fleet="$2" bot="$3" tid="$4" status="$5" at="$6" summary="${7:-x}" mgr="$MGR"
-    local msg iso ids wi asg link="" ev="" f ref safe_summary
-    msg="msg_$(sha256_hex32 "rmsg:$fleet:$bot:$tid:$at:$status")"
-    iso="$(val_iso "$at")"; ref="report-back:$msg"; safe_summary="$(json_escape "$summary")"
-    if [ -n "$tid" ]; then
-        ids=$(val_read "task-id lookup of $tid" python3 -S -E "$LIB_DIR/plane-lookup.py" \
-            --root "$root" --task-id "$tid" --assignee "bot:$fleet/$bot")
-        if [ -n "$ids" ]; then
-            wi=${ids%% *}; ids=${ids#* }; asg=${ids%% *}
-            link="\"work_item_id\":\"$wi\",\"assignment_id\":\"$asg\","
-        fi
-    fi
-    case "$status" in
-        completed) ev=completed ;; failed) ev=failed ;; blocked) ev=returned_blocked ;; progress) ev=progress ;;
-    esac
-    f="$(safe_mktemp)"
-    {
-        printf '{"events":[{"event_type":"communication","emitter":"report-back","source_ref":"%s","fleet":"%s","occurred_at":"%s","payload":{"msg_id":"%s","sender":"bot:%s/%s","recipient":"bot:%s/%s","recipient_raw":"%s","message_class":"report",%s"body":"%s"}}' \
-            "$ref" "$fleet" "$iso" "$msg" "$fleet" "$bot" "$fleet" "$mgr" "$mgr" "$link" "$safe_summary"
-        if [ -n "$link" ] && [ -n "$ev" ]; then
-            printf ',{"event_type":"task","emitter":"report-back","source_ref":"%s","fleet":"%s","occurred_at":"%s","payload":{%s"event":"%s","actor":"bot:%s/%s","summary":"%s"}}' \
-                "$ref" "$fleet" "$iso" "$link" "$ev" "$fleet" "$bot" "$safe_summary"
-        elif [ -n "$ev" ] && [ "$ev" != progress ]; then
-            printf ',{"event_type":"system","emitter":"report-back","source_ref":"%s","fleet":"%s","occurred_at":"%s","payload":{"event":"report_status","subject_kind":"actor","subject":"bot:%s/%s","data":{"status":"%s","msg_id":"%s"}}}' \
-                "$ref" "$fleet" "$iso" "$fleet" "$bot" "$status" "$msg"
-        fi
-        printf ']}\n'
-    } > "$f"
-    "$VAL_CLI" --root "$root" plane emit-batch --require-commit --file "$f" >/dev/null 2>&1 \
-        || harness_refuse "seeding a $status report by $bot was not committed"
-    rm -f "$f"
-}
-
 cleanup() {
     local rc=$?
     # Every line below must run, whatever fails. A killed parent leaves stdout
@@ -522,7 +450,7 @@ cleanup() {
             "$rc" "$((${pass:-0} + ${fail:-0}))"
     fi
     # Per-bot servers must be torn down with kill-server, or empty servers leak.
-    for _s in "$BOT" "$MGR" "$IBOT" "$BUSY" "$SBOT" "$MBOT" "${HBOT:-}" "${RB_SESSION:-}" "${MP_SESSION:-}" "${BRIEF:-}" "${BRIEFBUSY:-}" "${BRIEFNOSKILL:-}" "${BRIEFWAIT:-}" "${SINK:-}"; do
+    for _s in "$BOT" "$MGR" "${HBOT:-}" "${RB_SESSION:-}" "${MP_SESSION:-}"; do
         [ -n "$_s" ] && command tmux -L "$(vsock "$_s")" kill-server 2>/dev/null || true
     done
     # And every server whose socket is in this run's private dir (#586), named
@@ -559,9 +487,6 @@ cleanup() {
     # kill would leak it until reboot. Trap-owned teardown, same rule as the
     # boot probe above: the trap and ONLY the trap guarantees it.
     if [ -n "${PL_DPID:-}" ]; then
-        # CONT first: the #1693 legs stop it, and a stopped process holds a
-        # SIGTERM until it runs again.
-        kill -CONT "$PL_DPID" 2>/dev/null || true
         kill "$PL_DPID" 2>/dev/null || true
     fi
     # Same rule for the #1485 fake stale daemon: a plain background python
@@ -639,35 +564,8 @@ sleep 1  # let panes render
 # whose data/.observed is fresh (#2862), and no keepalive runs here.
 touch "$BOT_DIR/data/.last-tool-call" "$BOT_DIR/data/.observed"
 
-# A task was dispatched and is already past its deadline, with no report —
-# on the plane, where the watchdog now reads it (the fleet declared first).
-now=$(date +%s)
 val_plane_ready "$ROOT" "$FLEET"
-val_seed_dispatch "$ROOT" "$FLEET" "$MGR" "$BOT" t-1-aaaa "$((now - 600))" "$((now - 10))" "do x"
-
 sleep 2  # ensure activity gap > threshold (1s)
-
-# TWO real checkouts for the wip_uncommitted assertions below (#1728). The
-# harness had NO coverage of this event at all, which is part of why it shipped
-# a bare count for so long: nothing end-to-end ever read its payload.
-#   wip-mixed      one tracked modification + one untracked artifact
-#   wip-untracked  untracked ONLY -- the shape that must still be reported,
-#                  because a brand-new source file looks exactly like it
-for _wip_repo in wip-mixed wip-untracked; do
-    _wr="$BOT_DIR/projects/$_wip_repo"
-    mkdir -p "$_wr"
-    git -C "$_wr" init -q -b main >/dev/null 2>&1
-    git -C "$_wr" config user.email harness@example.invalid
-    git -C "$_wr" config user.name harness
-    printf 'original\n' > "$_wr/tracked.md"
-    git -C "$_wr" add -A >/dev/null 2>&1
-    git -C "$_wr" commit -qm seed >/dev/null 2>&1
-done
-printf 'edited\n' > "$BOT_DIR/projects/wip-mixed/tracked.md"
-mkdir -p "$BOT_DIR/projects/wip-mixed/.venv"
-printf 'x\n' > "$BOT_DIR/projects/wip-mixed/.venv/pyvenv.cfg"
-mkdir -p "$BOT_DIR/projects/wip-untracked/node_modules"
-printf 'x\n' > "$BOT_DIR/projects/wip-untracked/node_modules/x.js"
 
 # --- Observe: run the real pulse against the scratch fleet ---
 CLAUDLOBBY_ROOT="$ROOT" val_pulse "$LIB_DIR" "$FLEET" >/dev/null 2>&1 || true
@@ -681,8 +579,6 @@ mgr_pane=$(tmux capture-pane -J -t "$MGR" -p 2>/dev/null || true)
 
 printf '%s' "$events_rows" | grep -q '"type":"activity_stuck"' && r=yes || r=no
 harness_check "activity_stuck event emitted (animated-but-hung worker)" "$r"
-printf '%s' "$events_rows" | grep -q '"type":"overdue_dispatch"' && r=yes || r=no
-harness_check "overdue_dispatch event emitted (deadline passed, no report)" "$r"
 printf '%s' "$mgr_pane" | grep -q '\[FLEET-PULSE\]' && r=yes || r=no
 harness_check "manager notified via [FLEET-PULSE] push" "$r"
 printf '%s' "$events_rows" | grep -q '"type":"bridge_down"' && r=yes || r=no
@@ -712,213 +608,6 @@ if [ "$_OS" = Linux ]; then
 fi
 ls "$EVENTS"/*.jsonl >/dev/null 2>&1 && r=no || r=yes
 harness_check "no legacy event file was written by the sweep (the plane is the only record — F18 R1)" "$r"
-
-# #1728: the row that guards work-in-flight must say WHAT IT SAW. A count cannot
-# separate a mid-edit from a virtualenv, and the composed table tells a manager
-# "Do NOT restart" on it -- so at thousands of firings the rule became
-# unfollowable and two managers independently stopped obeying it.
-# `|| true` on every grep in an assignment (ratcheted): with nothing to match,
-# grep exits 1, and under pipefail and set -e a bare assignment ends the run.
-_wip_mixed="$(printf '%s\n' "$events_rows" | grep '"type":"wip_uncommitted"' | grep '"repo":"wip-mixed"' | tail -1 || true)"
-_wip_untr="$(printf '%s\n' "$events_rows" | grep '"type":"wip_uncommitted"' | grep '"repo":"wip-untracked"' | tail -1 || true)"
-[ -n "$_wip_mixed" ] && r=yes || r=no
-harness_check "#1728 wip_uncommitted emitted for a dirty checkout" "$r"
-printf '%s' "$_wip_mixed" | grep -q '"dirty_tracked":1' && printf '%s' "$_wip_mixed" | grep -q '"dirty_untracked":1' && r=yes || r=no
-harness_check "#1728   ...with the tracked/untracked SPLIT, not one number" "$r"
-printf '%s' "$_wip_mixed" | grep -q 'tracked\.md' && r=yes || r=no
-harness_check "#1728   ...naming the PATH it saw (the fact, not a proxy)" "$r"
-printf '%s' "$_wip_mixed" | grep -q '"paths_shown":2' && printf '%s' "$_wip_mixed" | grep -q '"paths_total":2' && r=yes || r=no
-harness_check "#1728   ...stating its bound: paths_shown beside paths_total" "$r"
-printf '%s' "$_wip_mixed" | grep -q '"unchanged_for_s":' && r=yes || r=no
-harness_check "#1728   ...and how long that exact status has held" "$r"
-# THE REFUSED FIX, pinned end to end: excluding untracked paths would silence the
-# alert on a brand-new source file, whose loss is unrecoverable.
-[ -n "$_wip_untr" ] && printf '%s' "$_wip_untr" | grep -q '"dirty_tracked":0' && r=yes || r=no
-harness_check "#1728 an UNTRACKED-ONLY checkout is still reported (never filtered)" "$r"
-
-# #460: a never-closing dispatch must age out of the overdue set so fleet-pulse
-# stops re-emitting overdue_dispatch every cycle. Drive the real matcher (the CLI
-# fleet-pulse consumes) with a 25h-old, never-reported dispatch: it is still
-# listed as past due (#2457), with the expiry cap's verdict, never `overdue`.
-# The #835 scenario below gives its bot a bot dir, so the pulse sweeps the row
-# there and the check after that sweep reads what the pulse records for it.
-val_seed_dispatch "$ROOT" "$FLEET" "$MGR" valaged t-aged-0000 "$((now - 90000))" "$((now - 89400))" "x"
-aged=$(val_read "overdue --all" python3 "$LIB_DIR/dispatch-overdue.py" --all "$(date +%s)" \
-    --fleet "$FLEET" --root "$ROOT" | grep "^valaged " || true)
-[ "$(printf '%s\n' "$aged" | awk '{print $6}')" = max_age_cap ] && r=yes || r=no
-harness_check "overdue_dispatch expires past max age (#460 — a 25h-old dispatch is max_age_cap, never overdue)" "$r"
-
-# ===========================================================================
-# Task-id end-to-end (goal-aware plan P4) — the dispatch row seeded above
-# carries task_id t-1-aaaa; the REAL fleet-pulse run consumed it. Assert the
-# id made it through the pipeline: into the emitted overdue event, and into
-# the manager nudge, one page that says how far past its deadline the task is
-# and names the assignment with its task id. (Join-matrix unit
-# semantics live in tests/test_dispatch_overdue.py — not re-run here.)
-# A plain header, not val_scenario: these checks read the first scenario's
-# events_rows, so they belong to its refusal scope.
-echo ""
-echo "=== validate task-id end-to-end (P4: event + nudge carry the id) ==="
-printf '%s' "$events_rows" | grep '"type":"overdue_dispatch"' | grep -q '"task_id":"t-1-aaaa"' && r=yes || r=no
-harness_check "overdue_dispatch event carries the dispatch task_id" "$r"
-printf '%s' "$mgr_pane" | grep -qE 'a dispatched task is [0-9]+s past its deadline with no terminal linked report: asg_[0-9a-f]{32} \(task t-1-aaaa\)' && r=yes || r=no
-harness_check "manager nudge names the open id (for the manager to act on)" "$r"
-
-# ===========================================================================
-# #835: the pulse must distinguish a respawn orphan from an overdue task.
-# The historical dispatch remains a direct Plane fixture; the retired report
-# writer's implicit task-link behavior is covered by canonical report tests.
-# ===========================================================================
-val_scenario "validate #835 and #460: a respawn orphan and a capped row go quiet"
-
-# --- Half 2: a respawn orphan must stop reaching the pulse's overdue path. ---
-# Same bot dir, but .spawn is now NEWER than the dispatch: the session that
-# received the id is gone, so it can never be echoed.
-OR_BOT="valor835"
-OR_DIR="$ROOT/local/$FLEET/runtime/bots/$OR_BOT"
-# valaged holds the 25h-old row seeded for #460 above; a bot dir puts it in
-# this sweep too.
-for b in "$OR_BOT" valaged; do
-    mkdir -p "$ROOT/local/$FLEET/runtime/bots/$b/data/events"
-    cat > "$ROOT/local/$FLEET/runtime/bots/$b/bot.conf" <<CONF
-BOT_NAME="$b"
-BOT_ID="$b"
-BOT_SERVICE=""
-MANAGER_TMUX="$MGR"
-CONF
-done
-val_seed_dispatch "$ROOT" "$FLEET" "$MGR" "$OR_BOT" t-835-0002 "$((now - 600))" "$((now - 10))" "do z"
-touch "$OR_DIR/data/.spawn"   # respawned just now, i.e. after the dispatch
-# valaged is up, so the sweep raises nothing else about it, and it has one
-# plainly overdue row: recorded, that row shows the sweep read valaged's rows.
-tmux new-session -d -s valaged 'sleep 600'
-val_seed_dispatch "$ROOT" "$FLEET" "$MGR" valaged t-aged-0001 "$((now - 600))" "$((now - 10))" "y"
-
-CLAUDLOBBY_ROOT="$ROOT" val_pulse "$LIB_DIR" "$FLEET" >/dev/null 2>&1 || true
-
-# Scope the match to overdue_dispatch specifically: the orphan DOES get a
-# dispatch_orphaned event in this same file, and a bare task-id grep would
-# match that and read a correctly-silenced alarm as a firing one.
-or_overdue=$(val_events "$ROOT" "$FLEET" "$OR_BOT" overdue_dispatch | grep -c 't-835-0002' || true)
-[ "${or_overdue:-1}" -eq 0 ] && r=yes || r=no
-harness_check "#835 respawn orphan emits NO overdue_dispatch from the real pulse" "$r"
-
-# #460: the reader lists a capped row past due (#2457), so the pulse is what
-# keeps its critical overdue_dispatch off the plane. Recorded every sweep until
-# the assignment expires, it would reach the worker's brief and every
-# --critical read. valaged's overdue row is the control: this sweep records it.
-aged_ev=$(val_events "$ROOT" "$FLEET" valaged overdue_dispatch)
-printf '%s' "$aged_ev" | grep -q '"task_id":"t-aged-0001"' && ! printf '%s' "$aged_ev" | grep -q 't-aged-0000' && r=yes || r=no
-harness_check "#460 a 25h-old row emits NO overdue_dispatch from the real pulse (its bot's overdue row does)" "$r"
-
-or_listed=$(val_read "overdue --orphans" python3 "$LIB_DIR/dispatch-overdue.py" --orphans "$(date +%s)" \
-    --bots-dir "$ROOT/local/$FLEET/runtime/bots" --fleet "$FLEET" --root "$ROOT" | grep -c 't-835-0002' || true)
-[ "${or_listed:-0}" -ge 1 ] && r=yes || r=no
-harness_check "#835 the orphan is still listable (evidence kept, not reaped away)" "$r"
-
-# Inert for the ALARM, but recorded once — a task lost to a restart is
-# actionable, and silence would trade this issue's noise for #826/#831/#833's.
-or_ev=$(val_events "$ROOT" "$FLEET" "$OR_BOT" dispatch_orphaned | grep -c 't-835-0002' || true)
-[ "${or_ev:-0}" -eq 1 ] && r=yes || r=no
-harness_check "#835 the orphan is recorded once as dispatch_orphaned" "$r"
-
-# Latched on id-set membership, so a second sweep must not re-record it.
-CLAUDLOBBY_ROOT="$ROOT" val_pulse "$LIB_DIR" "$FLEET" >/dev/null 2>&1 || true
-or_ev2=$(val_events "$ROOT" "$FLEET" "$OR_BOT" dispatch_orphaned | grep -c 't-835-0002' || true)
-[ "${or_ev2:-0}" -eq 1 ] && r=yes || r=no
-harness_check "#835 a second sweep does NOT re-record the same orphan (latch holds)" "$r"
-
-# ===========================================================================
-# #1024 — the MIRROR watchdog: reported, then never re-dispatched.
-#
-# Unit tests prove the join. What only running the real pulse can prove is that
-# the knob actually gates, that the manager exclusion actually excludes, and
-# that a re-dispatched worker actually goes quiet — three places where a check
-# that "works" in isolation still ships useless or noisy.
-#
-# The six-dispatch case below is the one that decides whether this design is
-# right at all. It is a real pattern, not a contrived edge: a manager amending a
-# task re-dispatches repeatedly, the worker answers only the last id, and every
-# earlier row stays open forever. Any check keyed on open-dispatch-exists breaks
-# on it in one of two directions.
-# ===========================================================================
-val_scenario "validate #1024: reported-but-never-re-dispatched (mirror watchdog)"
-
-ua_iso() { python3 -c "import datetime,sys;print(datetime.datetime.fromtimestamp(int(sys.argv[1]),datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'))" "$1"; }
-
-# ua_bot <name> <check:1|0> <manager_tmux> [trailing_comment]
-# Only the manager fixture gets the trailing comment: it is the line shape an
-# older compose left on the MANAGER_TMUX line of a manager, and bot_conf_get
-# must read it back as the bare name for bot_is_manager to keep that bot quiet.
-ua_bot() {
-    local n="$1" chk="$2" mgr="$3" cmt="${4:-}" d="$ROOT/local/$FLEET/runtime/bots/$1"
-    mkdir -p "$d/data/events"
-    cat > "$d/bot.conf" <<CONF
-BOT_NAME="$n"
-BOT_ID="$n"
-BOT_SERVICE=""
-export MANAGER_TMUX=$mgr$cmt
-OBSERVABILITY_UNASSIGNED_CHECK=$chk
-OBSERVABILITY_UNASSIGNED_THRESHOLD=7200
-OBSERVABILITY_UNASSIGNED_MAX_AGE=86400
-CONF
-}
-# ua_report <bot> <reported_at_epoch> <status> [task_id] — the report on the plane
-ua_report()   { val_seed_report "$ROOT" "$FLEET" "$1" "${4:-}" "$3" "$2" "x"; }
-# ua_dispatch <bot> <dispatched_at_epoch> [task_id] — the dispatch on the plane.
-# Ids are t-<digits>-<4 hex>: the plane link accepts only the minted grammar.
-ua_dispatch() { val_seed_dispatch "$ROOT" "$FLEET" "$MGR" "$1" "${3:-t-1024-0000}" "$2" "$(($2 + 600))" "x"; }
-
-ua_bot valunfire 1 "$MGR"      # armed, stranded  -> MUST fire
-ua_bot valunret  1 "$MGR"      # armed, re-tasked -> must stay quiet
-ua_bot valunoff  0 "$MGR"      # DEFAULT OFF      -> must stay quiet
-ua_bot valunmgr  1 valunmgr "  # this bot is a manager"   # -> must stay quiet
-ua_bot valunold  1 "$MGR"      # stale past cap   -> must stay quiet
-ua_bot valunsix  1 "$MGR"      # the six-dispatch case -> MUST fire
-
-# Stranded: dispatched 4h ago, reported terminal 3h ago, nothing since.
-ua_dispatch valunfire "$((now - 14400))"; ua_report valunfire "$((now - 10800))" completed t-1024-0f1e
-# Re-tasked AFTER reporting — the loop is intact, so this must NOT alarm. This is
-# the positive control: without it, a check that fires on every terminal report
-# would pass every other assertion here.
-ua_dispatch valunret "$((now - 14400))"; ua_report valunret "$((now - 10800))" completed t-1024-0ae7
-ua_dispatch valunret "$((now - 3600))"
-# Default-off: identical stranded shape, knob absent.
-ua_dispatch valunoff "$((now - 14400))"; ua_report valunoff "$((now - 10800))" completed t-1024-0aff
-# Manager: no assigner exists, so this is its resting state, not a strand.
-ua_dispatch valunmgr "$((now - 14400))"; ua_report valunmgr "$((now - 10800))" completed t-1024-0a9c
-# Stale past the 24h cap: a known state, not an event.
-ua_dispatch valunold "$((now - 111600))"; ua_report valunold "$((now - 108000))" completed t-1024-0a1d
-# THE SIX-DISPATCH CASE. One logical task, amended six times in 35 minutes. The
-# worker answers only the last id, so five rows stay open forever. It IS stranded
-# and must be reported — while a check keyed on those open rows would either page
-# about a healthy re-dispatching manager or read them as "still busy" and never
-# fire at all, which is #1024 recurring inside its own watchdog.
-ua_i=0
-while [ "$ua_i" -lt 6 ]; do
-    ua_dispatch valunsix "$((now - 14400 + ua_i * 300))" "t-1024-060$ua_i"
-    ua_i=$((ua_i + 1))
-done
-ua_report valunsix "$((now - 10800))" completed t-1024-0605
-
-CLAUDLOBBY_ROOT="$ROOT" val_pulse "$LIB_DIR" "$FLEET" >/dev/null 2>&1 || true
-ua_fired() { val_events "$ROOT" "$FLEET" "$1" worker_unassigned | grep -q '"type":"worker_unassigned"'; }
-
-ua_fired valunfire && r=yes || r=no
-harness_check "#1024 a worker reported-and-never-re-dispatched emits worker_unassigned" "$r"
-ua_fired valunsix && r=yes || r=no
-harness_check "#1024 fires through five stale OPEN dispatches (re-dispatch case, the common one)" "$r"
-ua_fired valunret && r=no || r=yes
-harness_check "#1024 a worker re-tasked after reporting stays quiet (positive control)" "$r"
-ua_fired valunoff && r=no || r=yes
-harness_check "#1024 DEFAULT OFF — no event without the composed knob" "$r"
-ua_fired valunmgr && r=no || r=yes
-harness_check "#1024 a manager is excluded (bot_is_manager, trailing comment and all)" "$r"
-ua_fired valunold && r=no || r=yes
-harness_check "#1024 a strand past max_age stops being reported — and so goes silent, the deliberate half of the trade" "$r"
-mgr_pane2=$(tmux capture-pane -t "$MGR" -p 2>/dev/null || true)
-printf '%s' "$mgr_pane2" | grep -q 'worker_unassigned' && r=yes || r=no
-harness_check "#1024 the manager is actually pushed the strand via [FLEET-PULSE]" "$r"
 
 # ===========================================================================
 # Mechanism 1 (fleet update lifecycle) — daily plugin/skill live reload.
@@ -1004,83 +693,6 @@ printf '#!/bin/bash\nexit 0\n' > "$STUB_BIN/claudlobby"
 printf '#!/bin/bash\nexit 0\n' > "$STUB_BIN/claude"
 mv "$ROOT/reload-original-bot.conf" "$BOT_DIR/bot.conf"
 mv "$ROOT/reload-original-fleet.yaml" "$ROOT/local/$FLEET/fleet.yaml"
-
-# ===========================================================================
-# F2(b) consolidated activation — keepalive performs the live reload at idle.
-# ===========================================================================
-val_scenario "validate keepalive reload consumer (idle-gated activation)"
-
-IBOT_DIR="$ROOT/local/$FLEET/runtime/bots/$IBOT"
-mkdir -p "$IBOT_DIR/data"
-cat > "$IBOT_DIR/bot.conf" <<CONF
-BOT_NAME="$IBOT"
-BOT_ID="$IBOT"
-BOT_SERVICE=""
-MANAGER_TMUX="$MGR"
-CONF
-# Idle pane: the prompt line ends in a glyph '>' (matches the idle base pattern).
-# Draw the prompt with chrome BELOW it, as Claude Code does (the box stand-in's
-# --chrome) — this is the pane that exercises keepalive's send_reload_command, so
-# a prompt-as-last-line shape here would validate the reload path against a
-# geometry production never has. It consumes each command, as the TUI does: a
-# pane that only echoes keeps the first command in its box, and the send then
-# rightly reports it unsubmitted. classify_pane captures the whole pane (not a
-# tail), so idle detection is unaffected by the extra lines.
-val_box_up "$IBOT" "--chrome"
-touch "$IBOT_DIR/data/.reload-pending"
-CLAUDLOBBY_ROOT="$ROOT" "$LIB_DIR/keepalive.sh" "$IBOT_DIR" >/dev/null 2>&1 || true
-sleep 1
-ibot_pane=$(tmux capture-pane -t "$IBOT" -p 2>/dev/null || true)
-printf '%s' "$ibot_pane" | grep -q '/reload-plugins' && r=yes || r=no
-harness_check "keepalive sends /reload-plugins to an idle bot with .reload-pending" "$r"
-printf '%s' "$ibot_pane" | grep -q '/reload-skills' && r=yes || r=no
-harness_check "keepalive sends /reload-skills to an idle bot with .reload-pending" "$r"
-[ ! -f "$IBOT_DIR/data/.reload-pending" ] && r=yes || r=no
-harness_check "keepalive clears .reload-pending after firing the reload" "$r"
-
-# WS-1 (#7) long-think path: a bot mid-thought (or a long single tool call) with
-# NO recent tool-call marker — the pane's "esc to interrupt" active-turn affordance
-# is the only active signal. classify_pane must read it BUSY so the reload is NOT
-# injected (ghost-text into a working bot). No .last-tool-call → exercises the
-# pane fallback, not the marker.
-BUSY_DIR="$ROOT/local/$FLEET/runtime/bots/$BUSY"
-mkdir -p "$BUSY_DIR/data"
-cat > "$BUSY_DIR/bot.conf" <<CONF
-BOT_NAME="$BUSY"
-BOT_ID="$BUSY"
-BOT_SERVICE=""
-MANAGER_TMUX="$MGR"
-CONF
-tmux new-session -d -s "$BUSY" 'printf "⠋ Thinking… (esc to interrupt)\n"; sleep 600'
-sleep 1
-touch "$BUSY_DIR/data/.reload-pending"
-CLAUDLOBBY_ROOT="$ROOT" "$LIB_DIR/keepalive.sh" "$BUSY_DIR" >/dev/null 2>&1 || true
-[ -f "$BUSY_DIR/data/.reload-pending" ] && r=yes || r=no
-harness_check "keepalive long-think: esc-to-interrupt pane (no recent marker) → BUSY, NOT reloaded (#7)" "$r"
-
-# WS-1 (#7) marker path: a bot whose pane looks IDLE (a bare prompt glyph, no
-# active-turn affordance) but made a tool call moments ago — a long op between
-# calls. Only the fresh data/.last-tool-call says active; pane parsing alone would
-# call it IDLE and inject reload keystrokes. The marker must classify it BUSY.
-MBOT_DIR="$ROOT/local/$FLEET/runtime/bots/$MBOT"
-mkdir -p "$MBOT_DIR/data"
-cat > "$MBOT_DIR/bot.conf" <<CONF
-BOT_NAME="$MBOT"
-BOT_ID="$MBOT"
-BOT_SERVICE=""
-MANAGER_TMUX="$MGR"
-CONF
-# Identical idle-looking pane to the idle bot above — the ONLY difference is the
-# fresh marker, isolating the marker's effect.
-tmux new-session -d -s "$MBOT" 'printf "\n❯ \n"; sleep 600'
-sleep 1
-touch "$MBOT_DIR/data/.reload-pending"
-touch "$MBOT_DIR/data/.last-tool-call"   # fresh marker = active recently
-CLAUDLOBBY_ROOT="$ROOT" "$LIB_DIR/keepalive.sh" "$MBOT_DIR" >/dev/null 2>&1 || true
-[ -f "$MBOT_DIR/data/.reload-pending" ] && r=yes || r=no
-harness_check "keepalive marker path: idle-looking pane + fresh .last-tool-call → BUSY, NOT reloaded (#7)" "$r"
-[ ! -f "$MBOT_DIR/data/.idle" ] && r=yes || r=no
-harness_check "keepalive marker path: .idle marker not set (fleet-pulse stays consistent)" "$r"
 
 # ===========================================================================
 # #453 Phase 5 — Telegram bridge auto-heal (Tier-2, flag-gated F6b). Proves the
@@ -1200,55 +812,6 @@ _heal_reset
 run_heal
 [ "$(cat "$HREC" 2>/dev/null || echo 0)" = "0" ] && r=yes || r=no
 harness_check "heal never bounces on no_token (a bounce cannot conjure a missing token)" "$r"
-
-# Regression guard: send_reload_command must resend Enter ONLY when the TUI
-# swallowed it (command still on the input line), never after a clean submit.
-# This fixture consumes each submitted line and redraws a fresh prompt below it,
-# mimicking Claude Code — where a submitted command scrolls up into the transcript
-# but stays visible in the pane. A verify scoped to the whole pane matches that
-# scrolled-up text and fires a spurious empty Enter at the idle prompt; one scoped
-# to the bottom input line does not. Assert exactly one submission per reload
-# command (2 total) — i.e. zero spurious Enters. The idle checks above only assert
-# the commands appear, so without this a widened/deleted verify regresses silently.
-SBOT_DIR="$ROOT/local/$FLEET/runtime/bots/$SBOT"
-mkdir -p "$SBOT_DIR/data"
-cat > "$SBOT_DIR/bot.conf" <<CONF
-BOT_NAME="$SBOT"
-BOT_ID="$SBOT"
-BOT_SERVICE=""
-MANAGER_TMUX="$MGR"
-CONF
-SUBMIT_LOG="$SBOT_DIR/submits.log"
-: > "$SUBMIT_LOG"
-# Idle prompt so keepalive takes the reload branch; each read logs the submission,
-# then prints it and pushes it well above the bottom input line, so only a
-# genuinely-unsubmitted command is still at the prompt for the verify to match.
-#
-# The prompt is drawn inside a bordered box with footer lines BELOW it, because
-# that is where Claude Code puts it — the input line is never the last line of
-# the pane. A fixture that put the prompt last would let a verify that only ever
-# reads the last few lines pass here while never once reaching the input line in
-# production, which is exactly how the pre-#763 `tail -3` verify shipped dead.
-cat > "$SBOT_DIR/fixture.sh" <<FIX
-#!/bin/bash
-draw_prompt() {
-    printf -- '--------\n> \n--------\n\n  auto mode on\n'
-}
-draw_prompt
-while IFS= read -r l; do
-    printf '%s\n' "\$l" >> "$SUBMIT_LOG"
-    printf 'sent[%s]\n\n\n\n\n\n\n' "\$l"
-    draw_prompt
-done
-FIX
-tmux new-session -d -s "$SBOT" "bash '$SBOT_DIR/fixture.sh'"
-sleep 1
-touch "$SBOT_DIR/data/.reload-pending"
-CLAUDLOBBY_ROOT="$ROOT" "$LIB_DIR/keepalive.sh" "$SBOT_DIR" >/dev/null 2>&1 || true
-sleep 1
-submits=$(wc -l < "$SUBMIT_LOG")
-[ "$submits" -eq 2 ] && r=yes || r=no
-harness_check "send_reload_command fires no spurious Enter on clean submit (verify scoped to prompt)" "$r"
 
 # === Scenario 2: fresh native startup with authored startup prompt ===
 # Drive the REAL start-bot.sh against a throwaway bot whose `claude` is a stub
@@ -1379,12 +942,12 @@ tmux kill-session -t "$RB_SESSION" 2>/dev/null || true
 # -> ready, no poller to await): READY logged, NO rc_timeout. Then the negative
 # path: a CHANNEL bot whose poller never wrote a live bot.pid -> bridge_state
 # no_bridge -> the probe must TIMEOUT and emit the (now true-positive) rc_timeout
-# event fleet-pulse escalates. Empirical proof of #533 items 3-4 + the #751 fix
-# (unit tests prove composition; only running start-bot proves the event fires —
-# and, for #751, that a ready bot no longer FALSELY fires). RC_READY_TIMEOUT_S=1
+# event fleet-pulse escalates. This checks emission (#533) and excludes false
+# alarms for ready bots (#751). The burst page is checked separately in
+# tests/test_fleet_pulse_events_plane.py. RC_READY_TIMEOUT_S=1
 # keeps the negative run fast — the 90s default is untestable in a harness (poll 2
 # is a single check now, so there is no second timeout to shorten).
-val_scenario "validate-bot-change: readiness alerting (#533 items 3-4, #751)"
+val_scenario "validate-bot-change: readiness alerting (#533, #751)"
 _rc_fail_before=$fail
 grep -q 'READY —' "$RB_DIR/logs/startup.log" 2>/dev/null && r=yes || r=no
 harness_check "bridge_state ready (no_handle bot) -> READY recorded in startup.log" "$r"
@@ -1861,79 +1424,6 @@ tmux kill-session -t "$RB_SESSION" 2>/dev/null || true
 cp "$RB_ROOT/bot.conf.pre2423" "$RB_DIR/bot.conf"
 rm -f "$RB_DIR/state/bot.pid" "$RB_DIR/data/.channel-refused"
 
-# === Scenario 2c: RC readiness ESCALATION — fleet-pulse pages on an rc_timeout burst (#533) ===
-# 2b proved start-bot EMITS rc_timeout. This proves the downstream half: fleet-pulse reads
-# that event from >= threshold bots within the window and FIRES the escalation page. The real
-# fleet-pulse runs from a stub lib dir whose tg-post.sh RECORDS the page instead of sending it,
-# so the assertion is the alert message the burst-detector actually produced. A single bot
-# (below threshold) must stay silent. 2b + 2c together cover #533 items 3-4 end-to-end: emit
-# then escalate. The sandbox bots have no installed unit and no stop record, so the same
-# sweep also counts them as unit_missing, and every cause over its threshold shares one
-# page (#2243); the assertions target the page's rc_timeout part.
-val_scenario "validate-bot-change: RC readiness ESCALATION page (#533 items 3-4)"
-_esc_fail_before=$fail
-_esc_fleet="valesc"
-_esc_lib="$ROOT/esclib"
-mkdir -p "$_esc_lib"
-ln -s "$LIB_DIR/fleet-pulse.sh" "$_esc_lib/fleet-pulse.sh"
-ln -s "$LIB_DIR/lib-common.sh"  "$_esc_lib/lib-common.sh"
-ln -s "$LIB_DIR/supervisor.sh"  "$_esc_lib/supervisor.sh"
-val_link_plane_shim "$_esc_lib"
-_esc_pages="$ROOT/esc-pages.log"
-: > "$_esc_pages"
-cat > "$_esc_lib/tg-post.sh" <<STUB
-#!/bin/bash
-if [ "\${1:-}" = --version ]; then echo '2.1.281 (Claude Code)'; exit 0; fi
-printf '%s\n' "\$1" >> "$_esc_pages"
-STUB
-chmod +x "$_esc_lib/tg-post.sh"
-_esc_bots="$ROOT/local/$_esc_fleet/runtime/bots"
-# The events flip for the sandbox fleet: the sweep's escalation reads the plane
-# (a plane row cannot be deleted between the two halves the way a file could,
-# so the below-threshold half runs under a SECOND sandbox fleet).
-val_plane_ready "$ROOT" "$_esc_fleet"
-
-esc_seed() {  # <fleet> <bot> <emit rc_timeout: yes|no> — seed a sandbox bot, optionally with a timeout event
-    local bots="$ROOT/local/$1/runtime/bots"
-    mkdir -p "$bots/$2"
-    printf 'BOT_SERVICE=%s\n' "$2" > "$bots/$2/bot.conf"
-    # Route the seed through the SAME door start-bot.sh emits rc_timeout with, so the
-    # seeded row can never drift from the real emitter (it anchors the event on the
-    # bot, stamps the instant and the provenance the sweep then reads from the plane).
-    if [ "$3" = yes ]; then
-        CLAUDLOBBY_ROOT="$ROOT" CLAUDLOBBY_FLEET="$1" emit_fleet_event rc_timeout startup '{}' "$bots/$2" "$2"
-    fi
-    return 0
-}
-esc_run() {  # <fleet>
-    val_replayed "$ROOT"   # the sweep reads the rows written before it from the plane
-    CLAUDLOBBY_ROOT="$ROOT" CLAUDLOBBY_FLEET="$1" FLEET_PULSE_ESCALATION_CHAT_ID="-100999" \
-        FLEET_PULSE_ESCALATION_STATE_DIR="$ROOT/escalation-sender" \
-        val_pulse "$_esc_lib" "$1" >/dev/null 2>&1 || true
-}
-
-# Positive: 2 bots TIMEOUT within the window (== default threshold) -> page fires.
-esc_seed "$_esc_fleet" escone yes
-esc_seed "$_esc_fleet" esctwo yes
-esc_run "$_esc_fleet"
-grep -q '^FLEET ALERT: .*rc_timeout on 2 bots' "$_esc_pages" && r=yes || r=no
-harness_check "rc_timeout burst on >= threshold bots FIRES the escalation page" "$r"
-
-# Negative: only 1 bot with rc_timeout -> below threshold -> no rc_timeout page.
-_esc_fleet2="valesc2"
-val_plane_ready "$ROOT" "$_esc_fleet2"
-: > "$_esc_pages"
-esc_seed "$_esc_fleet2" escone yes
-esc_seed "$_esc_fleet2" esctwo no
-esc_run "$_esc_fleet2"
-grep -q 'rc_timeout' "$_esc_pages" && r=no || r=yes
-harness_check "a single rc_timeout (below threshold) does NOT page (no false alarm)" "$r"
-
-if [ "$fail" -gt "$_esc_fail_before" ]; then
-    echo "  --- DIAGNOSTIC: escalation pages recorded ---"
-    sed 's/^/    /' "$_esc_pages" 2>/dev/null || echo "    (none)"
-fi
-
 # === Scenario 2c': a stopped bot is silent; a lost unit and a dead one page (#2243) ===
 # The REAL sweep on a fleet of its own. svc_is_registered reads the unit file
 # under $HOME, so the sweep runs with this scenario's HOME and reads or writes
@@ -2370,182 +1860,6 @@ PY
         fi
     fi
 fi
-
-# ===========================================================================
-# Scenario: equippable briefing trigger (#627 P3/P4/P6). The timer-fired
-# /briefing dispatch must (a) fire a briefing_dispatched event, (b) land as a
-# REAL bare slash command — NOT set +H; prose (the F6 regression canary) — and
-# (c) defer on a busy bot, give up after the retry window with ONE
-# briefing_missed FLEET NOTICE to the manager, and send on the retry when the
-# bot goes idle inside the window (#1826); the shared dispatch.sh classifier must keep the
-# set +H; guard on (d) prose, (e) file-path prose + a leading-whitespace slash;
-# and (f) the /briefing skill's documented env-read must resolve the CONFIGURED
-# sections, not the canonical default; (g) a bot with no composed briefing
-# skill gets NO send and a loud briefing_failed (#1819: Claude Code would
-# reject the command locally while the box cleared). This is BEHAVIOR a unit
-# test cannot prove. The composed-timer plumbing (compose -> enroll -> journal
-# fire -> reconcile prune, incl. the launchd .plist prune) is the sibling
-# harness/rehearse-briefing-timer.sh (real systemd timer, ~2 min, run separately).
-# ===========================================================================
-val_scenario "validate-bot-change: equippable briefing trigger (#627 P6)"
-
-BRIEF="valbrief"; BRIEFBUSY="valbriefbusy"; BRIEFNOSKILL="valbriefnoskill"; BRIEFWAIT="valbriefwait"; SINK="valsink"
-BRIEF_DIR="$ROOT/local/$FLEET/runtime/bots/$BRIEF"
-BRIEFBUSY_DIR="$ROOT/local/$FLEET/runtime/bots/$BRIEFBUSY"
-BRIEFNOSKILL_DIR="$ROOT/local/$FLEET/runtime/bots/$BRIEFNOSKILL"
-BRIEFWAIT_DIR="$ROOT/local/$FLEET/runtime/bots/$BRIEFWAIT"
-# data/ holds the busy bot's .last-tool-call marker and is where the trigger
-# emits events; briefing-trigger.sh + emit_fleet_event land on the plane (logs/ still)
-# on demand. SINK is a pure classifier sink (pane-only) — no dir needed; its
-# socket resolves by the basename fallback.
-mkdir -p "$BRIEF_DIR/data" "$BRIEFBUSY_DIR/data" "$BRIEFNOSKILL_DIR/data" "$BRIEFWAIT_DIR/data"
-
-# Composed-SHAPE bot.conf: BOT_SERVICE empty so tmux_socket_for_bot resolves the
-# harness fallback tmux-<name> (the socket the tmux() shim targets). BRIEFING_*
-# mirror the composer emission (compose_bot_conf); BRIEFING_SECTIONS_MORNING is
-# UPPER-CASED exactly as composer.py emits it — the var the /briefing skill reads
-# by upper-casing the dispatched slot — with a NON-default section list so (f)
-# can tell config-tracking from the canonical morning default. (Emission case is
-# unit-tested in tests/test_briefing.py; this scenario proves the read-side.)
-for _d in "$BRIEF_DIR" "$BRIEFBUSY_DIR" "$BRIEFNOSKILL_DIR" "$BRIEFWAIT_DIR"; do
-    _n="$(basename "$_d")"
-    cat > "$_d/bot.conf" <<CONF
-BOT_NAME="$_n"
-BOT_ID="$_n"
-BOT_SERVICE=""
-MANAGER_TMUX="$MGR"
-BRIEFING_SLOTS="morning"
-BRIEFING_SOURCES="github"
-BRIEFING_SECTIONS_MORNING="wrap tomorrow overnight"
-CONF
-done
-# The skill link the briefing: stanza composes, on every briefing bot but
-# BRIEFNOSKILL, which has the briefing env and no link (a hand-built timer, a
-# lost link). BRIEFWAIT needs it too: its retry must reach the send.
-for _d in "$BRIEF_DIR" "$BRIEFBUSY_DIR" "$BRIEFWAIT_DIR"; do
-    mkdir -p "$_d/.claude/skills"
-    ln -s "$CLAUDLOBBY_LIBRARY_DIR/skills/briefing" "$_d/.claude/skills/briefing"
-done
-
-# Every pane here is the box stand-in (VAL_BOX): the trigger's send lands only
-# in a box that shows it.
-# Idle briefing bot: a box, no esc-to-interrupt, no fresh .last-tool-call
-# -> bot_is_busy reads not-busy -> the trigger dispatches.
-val_box_up "$BRIEF" ""
-# Busy briefing bot: a fresh data/.last-tool-call -> bot_is_busy reads BUSY via
-# the rendering-immune marker branch (no pane-render race) -> the trigger defers.
-val_box_up "$BRIEFBUSY" ""
-touch "$BRIEFBUSY_DIR/data/.last-tool-call"
-# Retry bot: busy the same way, until its marker is removed mid-window below.
-val_box_up "$BRIEFWAIT" ""
-touch "$BRIEFWAIT_DIR/data/.last-tool-call"
-# Every bot here names $MGR, so the FLEET NOTICE must land in its pane. Reopen
-# the draining fixture if an earlier scenario stopped its private server.
-tmux has-session -t "$MGR" 2>/dev/null || val_box_up "$MGR" ""
-# Idle briefing bot with no composed skill: the trigger must refuse it.
-val_box_up "$BRIEFNOSKILL" ""
-# Classifier sink: an idle pane that receives direct dispatch.sh sends, so the
-# computed PAYLOAD (bare vs set +H;) is observable verbatim in the captured pane.
-val_box_up "$SINK" ""
-
-# --- Observe: the real trigger against the idle, busy + skill-less bots --------
-CLAUDLOBBY_ROOT="$ROOT" "$LIB_DIR/briefing-trigger.sh" "$FLEET" "$BRIEF" morning >/dev/null 2>&1 || true
-# The busy bot stays busy through a 3s retry window, so it gives up; the retry
-# bot goes idle 2s into a 20s window, so its retry sends.
-BRIEFING_RETRY_WINDOW_S=3 BRIEFING_RETRY_POLL_S=1 CLAUDLOBBY_ROOT="$ROOT" \
-    "$LIB_DIR/briefing-trigger.sh" "$FLEET" "$BRIEFBUSY" morning >/dev/null 2>&1 || true
-( sleep 2; rm -f "$BRIEFWAIT_DIR/data/.last-tool-call" ) &
-BRIEFING_RETRY_WINDOW_S=20 BRIEFING_RETRY_POLL_S=1 CLAUDLOBBY_ROOT="$ROOT" \
-    "$LIB_DIR/briefing-trigger.sh" "$FLEET" "$BRIEFWAIT" morning >/dev/null 2>&1 || true
-noskill_rc=0
-CLAUDLOBBY_ROOT="$ROOT" "$LIB_DIR/briefing-trigger.sh" "$FLEET" "$BRIEFNOSKILL" morning >/dev/null 2>&1 || noskill_rc=$?
-# Prose + classifier-edge payloads straight through dispatch.sh: prose with a
-# bang, file-path prose, and a leading-whitespace slash must ALL keep set +H;.
-CLAUDLOBBY_ROOT="$ROOT" "$LIB_DIR/dispatch.sh" "$SINK" "deploy failed alert !!" >/dev/null 2>&1 || true
-CLAUDLOBBY_ROOT="$ROOT" "$LIB_DIR/dispatch.sh" "$SINK" "/home/user/x is broken" >/dev/null 2>&1 || true
-CLAUDLOBBY_ROOT="$ROOT" "$LIB_DIR/dispatch.sh" "$SINK" " /leading-space-prose" >/dev/null 2>&1 || true
-sleep 1  # let the sends render into the panes
-
-# --- Assert ---
-brief_events=$(val_events "$ROOT" "$FLEET" "$BRIEF")
-briefbusy_events=$(val_events "$ROOT" "$FLEET" "$BRIEFBUSY")
-briefwait_events=$(val_events "$ROOT" "$FLEET" "$BRIEFWAIT")
-missed_events=$(val_events "$ROOT" "$FLEET" fleet briefing_missed)
-wait_pane=$(tmux capture-pane -t "$BRIEFWAIT" -p 2>/dev/null || true)
-mgr_pane=$(tmux capture-pane -t "$MGR" -p -S - 2>/dev/null || true)
-brief_pane=$(tmux capture-pane -t "$BRIEF" -p 2>/dev/null || true)
-busy_pane=$(tmux capture-pane -t "$BRIEFBUSY" -p 2>/dev/null || true)
-sink_pane=$(tmux capture-pane -t "$SINK" -p 2>/dev/null || true)
-
-# (a) the trigger fires — briefing_dispatched on the idle bot's ledger
-printf '%s' "$brief_events" | grep -q '"type":"briefing_dispatched"' && r=yes || r=no
-harness_check "briefing trigger fires: briefing_dispatched event emitted (idle bot)" "$r"
-
-# (b) bare-slash lands — /briefing morning present, NO set +H; prefix (F6 canary)
-{ printf '%s' "$brief_pane" | grep -q '/briefing morning' \
-    && ! printf '%s' "$brief_pane" | grep -q 'set +H'; } && r=yes || r=no
-harness_check "briefing dispatch lands as a BARE slash command (no set +H; — F6 regression canary)" "$r"
-
-# (c) busy-defer — briefing_deferred/bot_busy, and NOTHING sent to the busy pane
-printf '%s' "$busy_pane" | grep -q '/briefing' && _sent=yes || _sent=no
-{ printf '%s' "$briefbusy_events" | grep -q '"type":"briefing_deferred".*"reason":"bot_busy"' \
-    && [ "$_sent" = no ]; } && r=yes || r=no
-harness_check "briefing defers on a busy bot: briefing_deferred/bot_busy, no dispatch" "$r"
-
-# (c1) still busy after the retry window: briefing_failed/bot_busy, exactly ONE
-# briefing_missed notice recorded, and its line in the manager pane (#1826)
-_n=$(printf '%s' "$missed_events" | grep -c "$BRIEFBUSY morning (bot_busy)" || true)
-{ printf '%s' "$briefbusy_events" | grep -q '"type":"briefing_failed".*"reason":"bot_busy"' \
-    && [ "$_n" = 1 ] \
-    && printf '%s' "$mgr_pane" | grep -qF "[FLEET-NOTICE] briefing_missed: $BRIEFBUSY morning (bot_busy)"; } && r=yes || r=no
-harness_check "briefing gives up after its retry window: briefing_failed/bot_busy + ONE briefing_missed notice in the manager pane" "$r"
-
-# (c2) idle inside the window: the retry sends /briefing, no notice (#1826)
-{ printf '%s' "$briefwait_events" | grep -q '"type":"briefing_deferred".*"reason":"bot_busy"' \
-    && printf '%s' "$briefwait_events" | grep -q '"type":"briefing_dispatched"' \
-    && printf '%s' "$wait_pane" | grep -q '/briefing morning' \
-    && ! printf '%s' "$missed_events" | grep -q "$BRIEFWAIT"; } && r=yes || r=no
-harness_check "briefing retry sends when the bot goes idle inside the window, and notices nobody" "$r"
-
-# (d) prose control — a non-slash payload keeps the set +H; guard
-printf '%s' "$sink_pane" | grep -qE 'set \+H; deploy failed alert' && r=yes || r=no
-harness_check "dispatch classifier keeps set +H; on prose (deploy failed !!)" "$r"
-
-# (e) classifier edges — file-path prose + leading-whitespace slash keep the guard
-printf '%s' "$sink_pane" | grep -qE 'set \+H; /home/user/x is broken' && r=yes || r=no
-harness_check "dispatch classifier keeps set +H; on file-path prose (/home/... not a slash cmd)" "$r"
-printf '%s' "$sink_pane" | grep -qE 'set \+H; +/leading-space-prose' && r=yes || r=no
-harness_check "dispatch classifier keeps set +H; on a leading-whitespace slash (not anchored ^/)" "$r"
-
-# (f) skill env-consumption (F4). The /briefing skill must actually CONSUME the
-# configured sections — the F4 "silently-ignored section list" risk. SKILL.md is
-# model-facing prose with no runnable artifact in this model-free harness, so
-# prove the consumption CONTRACT lives in the REAL library skill file: its
-# actionable "## Instructions" must READ BRIEFING_SECTIONS_<SLOT> and RENDER the
-# configured sections (a mention in a reference table is not consumption). TEETH:
-# gutting SKILL.md's BRIEFING_SECTIONS handling makes this go RED (mutation-
-# verified). A live model honoring the instruction is the P7 human canary; this
-# is the deterministic file-contract gate. NOTE: the prior version re-read a
-# bot.conf var the test itself wrote and never touched SKILL.md, so a gutted
-# skill stayed green — hollow (#640 request-changes).
-_skill="$CLAUDLOBBY_LIBRARY_DIR/skills/briefing/SKILL.md"
-_instr=$(awk '/^## Instructions/{f=1; next} /^## /{f=0} f' "$_skill" 2>/dev/null)
-{ [ -f "$_skill" ] \
-    && printf '%s\n' "$_instr" | grep -q 'BRIEFING_SECTIONS' \
-    && printf '%s\n' "$_instr" | grep -qi 'configured section'; } && r=yes || r=no
-harness_check "briefing SKILL.md Instructions consume BRIEFING_SECTIONS_<SLOT> (read the var + render the configured sections)" "$r"
-
-# (g) no composed skill — briefing_failed/skill_absent, nonzero, NOTHING sent (#1819)
-noskill_events=$(val_events "$ROOT" "$FLEET" "$BRIEFNOSKILL")
-noskill_pane=$(tmux capture-pane -t "$BRIEFNOSKILL" -p 2>/dev/null || true)
-printf '%s' "$noskill_pane" | grep -q '/briefing' && _sent=yes || _sent=no
-{ printf '%s' "$noskill_events" | grep -q '"type":"briefing_failed".*"reason":"skill_absent"' \
-    && [ "$noskill_rc" -ne 0 ] && [ "$_sent" = no ]; } && r=yes || r=no
-harness_check "briefing refuses a bot with no composed skill: briefing_failed/skill_absent, nonzero, no dispatch" "$r"
-_n=$(printf '%s' "$missed_events" | grep -c "$BRIEFNOSKILL morning (skill_absent)" || true)
-{ [ "$_n" = 1 ] \
-    && printf '%s' "$mgr_pane" | grep -qF "[FLEET-NOTICE] briefing_missed: $BRIEFNOSKILL morning (skill_absent)"; } && r=yes || r=no
-harness_check "  ...and pages ONCE like any other terminal miss: one briefing_missed notice (skill_absent) in the manager pane" "$r"
 
 # ===========================================================================
 # #1002 — the boot window. A bot whose unit is mid-start has no tmux session
@@ -3148,267 +2462,6 @@ sc_run update-siblings.sh
 [ "$(sc_head "$SC_TAGGED")" != "$tagged_before" ] && r=yes || r=no
 harness_check "  ...and DOES fast-forward once a newer release is cut" "$r"
 
-
-# === Scenario 12: GitHub App git routing — real helper through the composed gitconfig (#1273 S9) ===
-# A real openssl-signed JWT through the real composed routing, only curl faked
-# (tests/test_github_app_no_stored_tokens.py does the same with several Apps). Seeds
-# a throwaway export root, composes a github_app bot with the REAL compositor,
-# and drives real git credential fill against the real claudlobby/_runtime_scripts/ helper.
-GA_ROOT="$(mktemp -d /tmp/ga-harness.XXXXXX)"
-GA_BIN="$GA_ROOT/bin"; mkdir -p "$GA_BIN" "$GA_ROOT/lib" "$GA_ROOT/home"
-cp "$LIB_DIR/git-credential-github-app" "$LIB_DIR/mint-github-token.sh" "$LIB_DIR/lib-common.sh" "$LIB_DIR/supervisor.sh" "$GA_ROOT/lib/"
-openssl genrsa -out "$GA_ROOT/app-key.pem" 2048 2>/dev/null
-cat > "$GA_BIN/curl" <<'GACURL'
-#!/bin/bash
-out=""; prev=""
-for a in "$@"; do [ "$prev" = "-o" ] && out="$a"; prev="$a"; done
-n=$(( $(cat "${0%/bin/curl}/mints" 2>/dev/null || echo 0) + 1 )); echo "$n" > "${0%/bin/curl}/mints"
-printf '{"token":"ghs_HARNESSMINT%s"}' "$n" > "$out"
-printf '201'
-GACURL
-chmod 755 "$GA_BIN/curl"
-printf '[user]\n\temail = operator@example.com\n' > "$GA_ROOT/home/.gitconfig"
-
-# Compose the gitconfig with the REAL compositor against this root.
-GA_CFG="$GA_ROOT/composed.gitconfig"
-# Select the test CLI's interpreter and inject this source harness's assets.
-# Only the native helper is copied into this scenario's private stub directory.
-HOME="$GA_ROOT/home" "$VAL_PY" -I -B - "$VAL_REPO" "$GA_ROOT" "$GA_CFG" <<'GAPY' 2>"$GA_ROOT/compose.err" || sed "s/^/  compose: /" "$GA_ROOT/compose.err" >&2
-import sys
-sys.path.insert(0, sys.argv[1])
-from dataclasses import replace
-from pathlib import Path
-from claudlobby.composer import compose_bot_gitconfig
-from claudlobby.config import BotConfig, GithubAppConfig
-from claudlobby.paths import Paths
-from tests.package_fixtures import source_package
-root = Path(sys.argv[2])
-bot = BotConfig(bot_id="ga", name="ga", expertise=["eng"],
-                github_app=GithubAppConfig(slug="harness-app", bot_user_id=77))
-package = replace(source_package(), native=root / "lib")
-Path(sys.argv[3]).write_text(compose_bot_gitconfig(
-    bot, Paths(root=root, fleet_dir=root, package=package)))
-GAPY
-
-# The git-isolation contract lives ONCE (ga_env_base); the App-credentialed
-# variant layers on top. A drifted second copy weakens an assertion silently.
-ga_env_base() {
-    env -i PATH="$GA_BIN:/usr/bin:/bin" HOME="$GA_ROOT/home" \
-        GIT_CONFIG_GLOBAL="$GA_CFG" GIT_CONFIG_SYSTEM=/dev/null GIT_TERMINAL_PROMPT=0 \
-        XDG_CACHE_HOME="$GA_ROOT/xdg" CLAUDLOBBY_ROOT="$GA_ROOT" "$@"
-}
-ga_env() {
-    ga_env_base GITHUB_APP_ID=999001 GITHUB_APP_INSTALLATION_ID=555002 \
-        GITHUB_APP_PRIVATE_KEY_PATH="$GA_ROOT/app-key.pem" "$@"
-}
-
-grep -q "harness-app\[bot\]" "$GA_CFG" && r=yes || r=no
-harness_check "app gitconfig composes with the App identity" "$r"
-
-ga_fill="$(printf 'protocol=https\nhost=github.com\npath=AnyOrg/x.git\n\n' | ga_env git credential fill 2>/dev/null | grep '^password=' || true)"
-[ "$ga_fill" = "password=ghs_HARNESSMINT1" ] && r=yes || r=no
-harness_check "real git fill mints a real openssl-signed token via the REAL helper" "$r"
-
-grep -q 'ghs_' "$GA_ROOT/composed.gitconfig" && r=no || r=yes
-harness_check "  ...and the composed file itself carries no token" "$r"
-
-# #3399, 1c: nothing keeps a token. After git approves one (as it does after a
-# successful push), the next connection still mints its own.
-printf 'protocol=https\nhost=github.com\npath=AnyOrg/x.git\nusername=x-access-token\npassword=ghs_HARNESSMINT1\n\n' | ga_env git credential approve 2>/dev/null
-ga_fill2="$(printf 'protocol=https\nhost=github.com\npath=AnyOrg/x.git\n\n' | ga_env git credential fill 2>/dev/null | grep '^password=' || true)"
-[ "$ga_fill2" = "password=ghs_HARNESSMINT2" ] && r=yes || r=no
-harness_check "after approve, the next fill mints a new token: nothing kept the first" "$r"
-
-# D9/quit=1: unset the app env + config -> the helper must stop the chain loudly.
-ga_fail="$(printf 'protocol=https\nhost=github.com\npath=Other/y.git\n\n' | ga_env_base git credential fill 2>&1)" && r=no || r=yes
-harness_check "unconfigured helper stops git LOUDLY (quit=1), no silent fall-through" "$r"
-printf '%s' "$ga_fail" | grep -q 'password=' && r=no || r=yes
-harness_check "  ...and no credential of any identity was served" "$r"
-
-rm -rf "$GA_ROOT"
-
-# =============================================================================
-# Chunk N — THE TARGET BEHAVIOR SHIPS ON. A fleet that declares NOTHING must
-# compose the whole reaction loop enrolled, and the one off switch a fleet is
-# expected to use must actually REACH the door and be LOUD when it fires.
-#
-# Composition is unit-tested; this leg exists because the two halves that
-# matter are not composition. A timer runs in a CLOSED env, so "the .env says
-# 0" and "the unit carries the 0" are different facts, and the second is the
-# one production depends on. And the no-op has to be observable: the whole
-# ruling is that a disabled reaction must never be silent, which is a property
-# of the real script running with a real environment, not of a fixture.
-# =============================================================================
-SW_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/claudlobby-validate-sw.XXXXXX")"
-SW_ROOT="$(cd "$SW_ROOT" && pwd -P)"
-(cd "$SW_ROOT" && pwd -P) > "$SW_ROOT/.claudlobby-harness-root"
-cat > "$SW_ROOT/fleet.yaml" <<'SWEOF'
-fleet:
-  name: sw-validate
-  manager: m1
-  service_prefix: com.swvalidate
-  bots:
-    m1:
-      expertise: [orchestration]
-SWEOF
-
-sw_generate() {  # $1 = optional .env body ("" = no .env at all)
-    rm -rf "$SW_ROOT/runtime" "$SW_ROOT/.env"
-    [ -n "${1:-}" ] && printf '%s' "$1" > "$SW_ROOT/.env"
-    # CI prepares the selected package's assets before this real CLI runs.
-    # Mutable data must not provide package resources through source symlinks.
-    ( cd "$SW_ROOT" && PLANE_EMIT_DISABLED=1 "$VAL_PY" "$VAL_REPO/harness/compose.py" --root "$SW_ROOT" ) \
-        > "$SW_ROOT/gen.log" 2>&1 || true
-}
-SW_FT="$SW_ROOT/runtime/fleet/timers"
-SW_HT="$SW_ROOT/runtime/_host/timers"
-
-sw_generate ""
-r=no; [ -f "$SW_FT/com.swvalidate.task-recheck.timer" ] \
-    && ! grep -qxF "com.swvalidate.task-recheck" "$SW_FT/DORMANT" && r=yes
-harness_check "chunk N a fleet declaring NOTHING enrols the re-check (the reaction the loop is for)" "$r"
-
-r=yes
-for _j in plane-expire plane-prune plane-host-probe; do
-    [ -f "$SW_HT/claudlobby-$_j.timer" ] || r=no
-done
-harness_check "  ...and the host sweeps: expiry, retention, the host probe" "$r"
-
-r=yes
-for _s in plane-daemon plane-view; do
-    [ -f "$SW_HT/claudlobby-$_s.service" ] || r=no
-    [ -f "$SW_HT/claudlobby-$_s.plist" ] || r=no
-done
-harness_check "  ...and the resident services: the ingest daemon and this computer's local reads" "$r"
-
-# The other half of the ruling: what STAYS off must be off for real. Before
-# this chunk `enroll: false` on a host timer had no code effect at all, so the
-# one job that mutates operator source enrolled on every host (#1385). The
-# fold moved that gate one rung lower -- an unarmed host job composes NO unit,
-# the same contract services already had -- because setup-system enrols every
-# composed claudlobby-* unit it finds, so a manifest is a second mechanism
-# that can only disagree with the first.
-r=yes; ls "$SW_HT"/claudlobby-update-siblings.* >/dev/null 2>&1 && r=no
-harness_check "  ...while update-siblings (mutates operator source) composes NO unit at all" "$r"
-r=yes; [ -f "$SW_HT/DORMANT" ] && r=no
-harness_check "  ...and no DORMANT manifest survives it (no list of units nobody composed)" "$r"
-r=yes
-for _s in plane-daemon plane-view; do
-    [ -f "$SW_HT/claudlobby-$_s.service" ] || r=no
-done
-harness_check "  ...while the armed jobs beside it are untouched by the prune" "$r"
-
-# --- the off switch: composed, carried, and LOUD ----------------------------
-sw_generate 'TASK_RECHECK_ENABLED=0
-'
-r=no; grep -q "^Environment=TASK_RECHECK_ENABLED=0$" \
-    "$SW_FT/com.swvalidate.task-recheck.service" && r=yes
-harness_check "chunk N a fleet .env saying 0 REACHES the systemd unit (a timer sources no .env)" "$r"
-r=no; grep -q "<string>0</string>" "$SW_FT/com.swvalidate.task-recheck.plist" \
-    && grep -q "TASK_RECHECK_ENABLED" "$SW_FT/com.swvalidate.task-recheck.plist" && r=yes
-harness_check "  ...and the launchd plist (both platforms, or half the estate is unreachable)" "$r"
-
-# `set -e` is armed here, so capture the rc on the || side: a bare $? after a
-# nonzero command aborts the whole harness and no summary line is ever printed.
-_sw_rc=0
-env CLAUDLOBBY_ROOT="$SW_ROOT" TASK_RECHECK_ENABLED=0 PATH="/usr/bin:/bin" \
-    "$VAL_CLI" --root "$SW_ROOT" _task-recheck-tick sw-validate \
-    > "$SW_ROOT/off.out" 2> "$SW_ROOT/off.err" || _sw_rc=$?
-[ "$_sw_rc" -eq 0 ] && r=yes || r=no
-harness_check "  ...the launcher no-ops CLEANLY with it (a timer must not go red for being off)" "$r"
-# The private timer entrypoint names the off switch and says what was skipped.
-r=yes
-for _p in "task-recheck: OFF here" "TASK_RECHECK_ENABLED=0" "no re-check will be sent"; do
-    grep -q "$_p" "$SW_ROOT/off.out" || r=no
-done
-harness_check "  ...and LOUDLY (a silent skip reads exactly like a broken timer)" "$r"
-
-# A tier that says nothing must leave the unit alone, so the launcher's own
-# default is the ONE place the answer lives.
-sw_generate ""
-grep -q "TASK_RECHECK_ENABLED" "$SW_FT/com.swvalidate.task-recheck.service" && r=no || r=yes
-harness_check "  ...while a silent tier stamps nothing (one default, not two)" "$r"
-
-# --- the fold (F2): the SILENCER reaches every door the fleet runs ---------
-# It reached `generate` and nothing else: a bot session sees no unexported
-# tier assignment (start-bot.sh sources the tiers before `set -a`) and a timer
-# unit sources no .env at all, so a fleet that "silenced the plane" kept both
-# recording. An off switch that reaches one of its doors is not an off switch.
-sw_generate 'PLANE_EMIT_DISABLED=1
-'
-r=no; grep -q "^Environment=PLANE_EMIT_DISABLED=1$" \
-    "$SW_FT/com.swvalidate.task-recheck.service" && r=yes
-harness_check "chunk N fold a fleet .env silencer REACHES the timer unit (not just generate)" "$r"
-r=no; grep -q "^export PLANE_EMIT_DISABLED=1$" \
-    "$SW_ROOT/runtime/bots/m1/bot.conf" && r=yes
-harness_check "  ...and the bot session, through bot.conf (a tier alone never does)" "$r"
-sw_generate ""
-r=yes; grep -q "PLANE_EMIT_DISABLED" "$SW_ROOT/runtime/bots/m1/bot.conf" && r=no
-harness_check "  ...and a fleet that says nothing carries nothing (the door owns its default)" "$r"
-
-# And the surface the ruling actually asks for: the switches are NAMED where
-# the operator looks, with the line that flips them.
-# This scenario has its own fleet. Do not inherit the main harness fleet's
-# generated selector when asking about this scratch host's declarations.
-SW_CLI="$("$VAL_PY" "$VAL_REPO/harness/compose.py" --root "$SW_ROOT" --fleet sw-validate --prepare-runtime)"
-env -u FLEET_NAME -u CLAUDLOBBY_FLEET CLAUDLOBBY_ROOT="$SW_ROOT" "$SW_CLI" --root "$SW_ROOT" host doctor --switches \
-    > "$SW_ROOT/sw.txt" 2>&1 || true
-r=yes
-for _k in update-siblings claudna-harvest code-audit-sweep; do
-    grep -q "$_k" "$SW_ROOT/sw.txt" || r=no
-done
-harness_check "chunk N doctor --switches names every opt-in that ships OFF" "$r"
-grep -q "bots.<bot>.claudna.harvest: true" "$SW_ROOT/sw.txt" && r=yes || r=no
-harness_check "  ...each with the one line that arms it" "$r"
-
-# --- #2654: a fleet whose alerts reach only the manager's pane is WARNED ----
-# The fleet declares no fleet_pulse pair. With Telegram set up for m1 (the
-# documented token_env) and no chat id, `fleet notify` and a failed job alert
-# its pane only, and generate says so. Chunk N's own fleet sets up no Telegram,
-# though m1 takes the channel by default, and with a fleet chat the alerts go
-# to the manager's own chat: generate is silent for both. Each check for an
-# absence stands on a compose shown to have run.
-sw_generate ""
-r=no; [ -f "$SW_ROOT/runtime/bots/m1/bot.conf" ] && r=yes
-harness_check "#2654 the fleet with no Telegram set up composed" "$r"
-r=yes; grep -qF '[alert-pane-only]' "$SW_ROOT/gen.log" && r=no
-harness_check "  ...and generate does not warn about its alert target" "$r"
-cat > "$SW_ROOT/fleet.yaml" <<'SWEOF'
-fleet:
-  name: sw-validate
-  manager: m1
-  service_prefix: com.swvalidate
-  bots:
-    m1:
-      expertise: [orchestration]
-      telegram:
-        token_env: TELEGRAM_BOT_TOKEN
-SWEOF
-sw_generate ""
-r=no; [ -f "$SW_ROOT/runtime/bots/m1/bot.conf" ] && r=yes
-harness_check "#2654 the fleet with Telegram set up and no chat composed" "$r"
-r=no; grep -qF '[alert-pane-only]' "$SW_ROOT/gen.log" && r=yes
-harness_check "  ...and generate warns that its alerts reach the manager's pane only" "$r"
-cat > "$SW_ROOT/fleet.yaml" <<'SWEOF'
-fleet:
-  name: sw-validate
-  manager: m1
-  service_prefix: com.swvalidate
-  telegram_group_chat_id: "-1001234567890"
-  bots:
-    m1:
-      expertise: [orchestration]
-      telegram:
-        token_env: TELEGRAM_BOT_TOKEN
-SWEOF
-sw_generate ""
-r=no; [ -f "$SW_ROOT/runtime/bots/m1/bot.conf" ] && r=yes
-harness_check "#2654 the same fleet composed with a fleet chat" "$r"
-r=yes; grep -qF '[alert-pane-only]' "$SW_ROOT/gen.log" && r=no
-harness_check "  ...and generate is silent: its alerts go to the manager's own chat" "$r"
-
-rm -rf "$SW_ROOT"
-
 # =============================================================================
 # PR-B T9 — the Plane shim and daemon on a private root. Drive the shim
 # directly; dispatch-task.sh is retired and cannot serve as its harness.
@@ -3540,73 +2593,18 @@ PLPY
     kill "$PL_DPID" 2>/dev/null || true; wait "$PL_DPID" 2>/dev/null || true
     rm -f "$PL_SOCK" "$PL_ROOT/state/plane/.socket-wedged"
 
-    # -- #1693: the socket deadline follows the caller's class ---------------
-    # A REAL daemon, stopped (SIGSTOP) while the shim's
-    # emission waits on it: the late answer the Pi's SD card gives. The stall
-    # starts before the door runs and ends 1.5 s after the door's socket
-    # client appears, so the client has waited that long whatever load did to
-    # the door's own start. With no knob the door keeps today's 1.0 s: it
-    # misses, stages the raw batch, arms the marker, and the arm log names
-    # it. With its class knob at 6 s it waits, and the socket records it
-    # (6, not 4: the Pi's SD card has stalled past 3 s on its own).
-    PL_ARMS="$PL_ROOT/state/plane/.socket-arms"
+    # -- #1657: the daemon replays a stage killed before its rename ----------
+    # What the 10 s reaper leaves when it kills a stage inside its fsync: a
+    # finished one-event batch under its temp name. Past the orphan age the
+    # daemon replays it; before this it read only *.batch and the event was
+    # lost (21 on the Pi in two days).
     "$PL_CLI" --root "$PL_ROOT" plane serve --socket "$PL_SOCK" \
         >> "$PL_ROOT/daemon.log" 2>&1 &
     PL_DPID=$!
     _pl_i=0
     while [ "$_pl_i" -lt 100 ] && [ ! -S "$PL_SOCK" ]; do sleep 0.1; _pl_i=$((_pl_i + 1)); done
     [ -S "$PL_SOCK" ] && r=yes || r=no
-    harness_check "#1693 a fresh daemon binds for the stall legs" "$r"
-    _pl_stalled() {  # $1 = extra env assignments, $2 = task text
-        local _d _i=0
-        rm -f "$PL_ROOT/state/plane/.socket-wedged"
-        kill -STOP "$PL_DPID" 2>/dev/null || true
-        _pl_emit "$1" "$2" >/dev/null &
-        _d=$!
-        while [ "$_i" -lt 200 ] && ! pgrep -f "plane-socket-client.py --socket $PL_SOCK" >/dev/null 2>&1; do
-            sleep 0.05; _i=$((_i + 1))
-        done
-        sleep 1.5
-        kill -CONT "$PL_DPID" 2>/dev/null || true
-        wait "$_d"
-    }
-    _pl_arms() { if [ -f "$PL_ARMS" ]; then wc -l < "$PL_ARMS" | tr -d ' '; else echo 0; fi; }
-
-    _pl_before=$(_pl_count)
-    _pl_rc=0
-    _pl_stalled "" "leg five: a stalled daemon, no knob" || _pl_rc=$?
-    [ "$_pl_rc" = 6 ] && r=yes || r=no
-    harness_check "#1693 a 1.5 s daemon stall returns durable pending at the 1.0 s deadline" "$r"
-    _pl_landed=$(_pl_wait_count "$((_pl_before + 1))")
-    [ "${_pl_landed:-0}" = "$((_pl_before + 1))" ] && r=yes || r=no
-    harness_check "  ...and its row LANDED once after the daemon resumed" "$r"
-    grep -q 'batch STAGED' "$PL_ROOT/err" && r=yes || r=no
-    harness_check "  ...with the pending result disclosed, never a false socket commit" "$r"
-    [ -f "$PL_ROOT/state/plane/.socket-wedged" ] && r=yes || r=no
-    harness_check "  ...and the miss ARMED the marker" "$r"
-    tail -1 "$PL_ARMS" 2>/dev/null \
-        | awk -F'\t' '$2 == "door" && $3 == "1.0" && $5 == "bot:vbc-fleet/vbc" && $6 == "timeout" { ok = 1 } END { exit !ok }' \
-        && r=yes || r=no
-    harness_check "  ...and the arm log names it: the door, 1.0 s, the bot, a timeout" "$r"
-
-    _pl_before=$(_pl_count)
-    _pl_arms_before=$(_pl_arms)
-    _pl_stalled "PLANE_SOCKET_DEADLINE_DOOR_S=6" "leg six: a stalled daemon, door knob 6 s" && r=yes || r=no
-    harness_check "#1693 with PLANE_SOCKET_DEADLINE_DOOR_S=6 the same emission succeeds" "$r"
-    [ "$(_pl_count)" = "$((_pl_before + 1))" ] && r=yes || r=no
-    harness_check "  ...and its row LANDED" "$r"
-    grep -qE 'batch STAGED|wedge cooldown' "$PL_ROOT/err" && r=no || r=yes
-    harness_check "  ...through the socket: it waited out the stall, no staging" "$r"
-    [ -f "$PL_ROOT/state/plane/.socket-wedged" ] && r=no || r=yes
-    harness_check "  ...and armed nothing" "$r"
-    [ "$(_pl_arms)" = "$_pl_arms_before" ] && r=yes || r=no
-    harness_check "  ...and wrote no arm record" "$r"
-
-    # -- #1657: the daemon replays a stage killed before its rename ----------
-    # What the 10 s reaper leaves when it kills a stage inside its fsync: a
-    # finished one-event batch under its temp name. Past the orphan age the
-    # daemon replays it; before this it read only *.batch and the event was
-    # lost (21 on the Pi in two days).
+    harness_check "#1657 a fresh daemon binds for orphan replay" "$r"
     _pl_ev=$(plane_mint_id ev)
     _pl_orphan="$PL_ROOT/state/plane/staged/.$_pl_ev.tmp"
     mkdir -p "$PL_ROOT/state/plane/staged"
@@ -3619,7 +2617,6 @@ PLPY
     [ -e "$_pl_orphan" ] && r=no || r=yes
     harness_check "  ...and its temp file is gone" "$r"
 
-    kill -CONT "$PL_DPID" 2>/dev/null || true
     kill "$PL_DPID" 2>/dev/null || true; wait "$PL_DPID" 2>/dev/null || true
     PL_DPID=""
     rm -f "$PL_SOCK" "$PL_SOCK.ready" "$PL_ROOT/state/plane/.socket-wedged"

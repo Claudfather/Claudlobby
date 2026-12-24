@@ -14,7 +14,7 @@ from ..command_result import CommandFailure
 from ..plane.owner_consent import TrustedWorkspacePresenter
 
 
-def _drop_typed_ahead(terminal):
+def drop_typed_ahead(terminal):
     """An answer typed or pasted before its question was on screen answers nothing."""
     import termios
 
@@ -30,7 +30,7 @@ def _drop_typed_ahead(terminal):
 
 def approve(terminal, word):
     try:
-        _drop_typed_ahead(terminal)
+        drop_typed_ahead(terminal)
         terminal.write(f"Type {word} to continue: ")
         terminal.flush()
         # The whole line, so that the end of a long one is never the next answer.

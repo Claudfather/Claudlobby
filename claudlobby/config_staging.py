@@ -4,20 +4,25 @@ The Git candidate renders its own code/resources with final runtime paths.
 Callers supply the host's exact fleet Paths, including external declarations;
 the updater reconciles that coverage with native consumers. Source authoring,
 enrollment and registry receipts remain with their canonical owners.
+
+A render reads the `.env` levels for its on/off switches alone. It records what
+those resolved to and never the files, so a key can be saved or removed at any
+moment of an update (#3401).
 """
 
 from __future__ import annotations
 
 from dataclasses import replace
 import json
+import os
 from pathlib import Path
 import tempfile
 
-from . import claudron_compat
+from . import claudron_compat, dotenv, env_tiers
 from . import composer as compose
 from .active_config import read_current_config
 from .config import decode_fleet_snapshot, host_override_path, host_unit_name
-from .config_plan import ConfigInputChanged, ConfigPlanBuilder, PlanError, RenderedConfiguration
+from .config_plan import ConfigInputChanged, ConfigPlanBuilder, LevelUnopened, PlanError, RenderedConfiguration
 from .config_units import job_units, unit_family
 from .context import Context
 from .paths import Paths, _iter_fleet_dirs
@@ -66,9 +71,67 @@ def _inputs(builder: ConfigPlanBuilder, paths: Paths) -> None:
     for path in (paths.fleet_yaml, paths.projects_yaml, paths.overlay_library,
                  paths.legacy_overlay_voices, paths.overlay_templates):
         builder.input(path)
-    for tier in paths.env_tiers():
-        if tier.path is not None:
-            builder.input(tier.path)
+
+
+def _tiers(paths, fleet=None, bots=()):
+    """One scope's `.env` levels as the runtime lists them, once every file a bot reads as it starts opens.
+
+    ``bots``: the folders of the team's bots, whose own level sets no switch of a render and stops a start
+    as the others do. A file that cannot be opened raises LevelUnopened. The render and the comparison both
+    ask here, so a file that makes the one start over always stops the other.
+    """
+    tiers = env_tiers.read_tiers(paths, fleet_name=fleet)
+    for path in [tier.path for tier in tiers if tier.exists] + [Path(bot) / ".env" for bot in bots]:
+        try:
+            if os.path.isfile(path):
+                path.open("rb").close()
+        except FileNotFoundError:
+            pass  # gone since it was listed: it sets nothing
+        except OSError as exc:
+            raise LevelUnopened(path, exc.strerror) from exc
+    return tiers
+
+
+def _levels(tiers, scope):
+    """What those levels say for the switches of ``scope``, and nothing else they hold. One that is not
+    text is left out with a warning, as at every other compose."""
+    found = env_tiers.cascade(tiers)
+    return {name: found[name] for name in compose.ENV_SWITCHES[scope] if name in found}
+
+
+def changed_switches(rendered, package):
+    """Each switch whose `.env` levels say something else now than when ``rendered`` was made.
+
+    ``package`` is the one that rendered it; a render that was never kept is compared as well. A row holds
+    the team (None for the computer), the switch, what it was and is now ("0", "1" or None for neither),
+    and the file that sets it now, if one does.
+    A render from before the switches were recorded has none to compare. Raises LevelUnopened, before any
+    other error, for a file that no bot could start with, and when a level is not text.
+    """
+    recorded = rendered.effects.get("switches")
+    if recorded is None:
+        return []
+    root = package.installation.data_root
+    teams, rows = {}, []
+    for name, manifest in sorted(rendered.effects["fleet_manifests"].items(), key=lambda item: item[1]):
+        directory = Path(manifest).parent
+        teams[name] = Paths(root, package=package, fleet_dir=None if directory == root else directory)
+    scopes = {None: _tiers(next(iter(teams.values()), Paths(root, package=package)))}
+    for name, paths in teams.items():
+        scopes[name] = _tiers(paths, name, [folders[0] for bot, folders in rendered.effects["bot_paths"].items()
+                                            if bot.startswith(name + "/")])
+    for tiers in scopes.values():
+        for tier in tiers:
+            if tier.exists:
+                dotenv.read(tier.path)  # one that is not text says so, never that it sets nothing
+    for team, tiers in scopes.items():
+        levels = _levels(tiers, "host" if team is None else "fleet")
+        before = recorded["host"] if team is None else recorded["fleets"][team]
+        now = compose._switch_env(levels, levels)
+        rows += [{"team": team, "switch": name, "was": before.get(name), "now": now.get(name),
+                  "file": str(levels[name].path) if name in levels else None}
+                 for name in sorted({*before, *now}) if before.get(name) != now.get(name)]
+    return rows
 
 
 def _access(builder, bot, fleet) -> Path | None:
@@ -217,6 +280,7 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
     contexts = []
     guard_manifests = []
     source_digests = {}
+    levels = {}
     migration_reader = claudron_compat.vault_migration_reader()
     for paths in sorted(fleet_paths, key=lambda item: str(item.fleet_yaml)):
         _inputs(builder, paths)
@@ -240,12 +304,10 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
         context = Context(paths, fleet, defaults)
         for source in compose.manifest_inputs(context.fleet, paths).values():
             builder.input(source)
-        for bot_id in context.fleet.bots:
-            for tier in paths.env_tiers(bot_id):
-                if tier.path is not None:
-                    builder.input(tier.path)
-            bot = context.fleet.bots[bot_id]
+        for bot in context.fleet.bots.values():
             builder.input(compose.account_settings_path(bot, context.fleet, paths))
+        # Before the checks, which read these files too and would refuse in other words.
+        levels[fleet.name] = _levels(_tiers(paths, fleet.name, map(paths.bot_runtime, fleet.bots)), "fleet")
         report = validate(context.fleet, paths, migration_reader=migration_reader)
         if report.has_errors:
             raise PlanError("invalid fleet configuration: " + "; ".join(map(str, report.errors)))
@@ -261,6 +323,9 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
     if len(set(names)) != len(names) or len(set(prefixes)) != len(prefixes):
         raise PlanError("fleet names and service prefixes must be unique on the selected host")
     builder.fleets = tuple(sorted(names))
+    # The computer's own through its first team's levels, as its units always were.
+    levels[None] = _levels(_tiers(contexts[0].paths if contexts else Paths(root, package=package)), "host")
+    switches = {scope: compose._switch_env(found, found) for scope, found in levels.items()}
     builder.effects = {
         "fleet_manifests": {c.fleet.name: str(c.paths.fleet_yaml) for c in contexts},
         "fleet_sources": {c.fleet.name: {
@@ -276,6 +341,9 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
         "reload_supervision": True,
         "coverage": "declared fleets; activation must reconcile enrolled consumers",
         "units": [],
+        # What the units and bot.conf files below were rendered from. Never an input: an update
+        # renders again for a change before its approval, and publishes what was approved after it.
+        "switches": {"host": switches.pop(None), "fleets": switches},
     }
     committed_trees = {}
     if edited_path is not None:
@@ -289,19 +357,18 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
         scratch = Path(temporary)
         for index, context in enumerate(contexts):
             fleet, paths = context.fleet, context.paths
-            cascade = compose._bot_conf_cascade(paths, fleet, None)
             manifest_sha256 = source_digests[fleet.name]["fleet.yaml"]
             bases = (managers_before, managers_total + workers_before)
             for bot in fleet.bots.values():
                 delay = compose.bot_boot_delay_s(bot, fleet, paths, bases=bases)
-                _bot(builder, context, bot, delay, cascade, log,
+                _bot(builder, context, bot, delay, levels[fleet.name], log,
                      manifest_sha256=manifest_sha256, committed_trees=committed_trees)
             managers_before += len(fleet.manager_bots())
             workers_before += len(fleet.bots) - len(fleet.manager_bots())
             try:
                 timers = compose.compose_fleet_timers(
                     fleet, paths, context.merged_defaults, output_dir=scratch / str(index),
-                    require_complete=True)
+                    require_complete=True, cascade=levels[fleet.name])
             except compose.FleetTimerCompositionError as exc:
                 raise PlanError(f"cannot stage {fleet.name} fleet timers: {exc}") from exc
             paths.assert_writable(paths.runtime_fleet / "timers")
@@ -316,7 +383,7 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
         host = scratch / "host"
         # Host resources take no team; a computer with no team renders them alone.
         paths = contexts[0].paths if contexts else Paths(root, package=package)
-        timers = compose.compose_host_timers(paths, output_dir=host)
+        timers = compose.compose_host_timers(paths, output_dir=host, cascade=levels[None])
         paths.assert_writable(root / "runtime/_host/timers")
         _stage_timers(builder, timers, root / "runtime/_host/timers", committed_trees,
                       scope="host", resident_phases={host_unit_name(name): phase
