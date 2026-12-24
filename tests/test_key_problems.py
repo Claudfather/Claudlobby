@@ -9,6 +9,7 @@ replaced by recorders: what is sent, and to whom, is the contract.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from functools import partial
 import sqlite3
@@ -190,15 +191,44 @@ def test_a_problem_no_bot_uses_any_more_is_closed_once_and_its_bots_are_told(run
         assert kp.open_problems(conn, FLEET) == []
 
 
-@pytest.mark.parametrize("result, told", [("missing", ["writer"]), ("no_answer", ["worker", "writer"])])
-def test_a_bot_whose_next_value_fails_too_is_not_told_to_take_up_the_work(run, result, told):
-    """Its key was removed at one level, and what it has from another one works no better."""
+@pytest.mark.parametrize("result", ["missing", "no_answer"])
+def test_a_bot_whose_next_value_does_not_work_either_is_not_told_to_take_up_the_work(run, result):
+    """Its key was removed at one level, and what it has from another one works no better, or got no answer yet."""
     run(check(row(result="rejected"), row(bot="writer", result="rejected")), at())
     run.delivered.clear()
     run(check(row(level="" if result == "missing" else "host", result=result), row(bot="writer", level="bot")), at(hours=1))
     ended = [bot for bot, text in run.delivered if "Take up the work" in text]
-    assert ended == told and ("worker" in [bot for bot, text in run.delivered if "Pause" in text]) == (result == "missing")
-    assert run.events()[-1] == "key_problem_recovered"  # the manager is told of both
+    assert ended == ["writer"] and ("worker" in [bot for bot, text in run.delivered if "Pause" in text]) == (result == "missing")
+    assert run.events()[-1] == ("key_problem_recovered" if result == "missing" else "key_problem_reminded")
+    # Once it works, that bot is told, and only once.
+    for hour in (2, 3):
+        run(check(row(level="host"), row(bot="writer", level="bot")), at(hours=hour))
+    assert [bot for bot, text in run.delivered if "Take up the work" in text] == ["writer", "worker"]
+    assert run.events()[-1] == "key_problem_recovered"
+
+
+def test_a_bot_with_neither_key_of_a_pair_is_not_told_to_take_up_the_work(run):
+    """Its answer is under the other one, and the problem of this one ends since no level has it any more."""
+    run(check(row(key="KEY_FILE", result="rejected")), at())
+    run.delivered.clear()
+    run(replace(check(row(key="KEY_ITSELF", level="", result="missing")), neither={("worker", "KEY_FILE"): "KEY_ITSELF"}),
+        at(hours=1))
+    assert "key_problem_recovered" in run.events() and not any("Take up the work" in text for _bot, text in run.delivered)
+
+
+def test_a_bot_that_had_a_keys_problem_at_two_levels_is_told_once_to_take_up_the_work(run):
+    run(check(row(result="rejected"), row(bot="writer", result="rejected")), at())
+    run(check(row(level="bot", result="rejected"), row(bot="writer", result="rejected")), at(hours=1))
+    run(check(row(level="bot"), row(bot="writer")), at(hours=2))
+    assert run.events()[-2:] == ["key_problem_recovered"] * 2
+    assert sorted(bot for bot, text in run.delivered if "Take up the work" in text) == ["worker", "writer"]
+
+
+def test_a_bot_that_left_for_a_working_key_is_told_when_the_problem_ends_in_the_same_run(run):
+    run(check(row(result="rejected"), row(bot="writer", result="rejected")), at())
+    run(check(row(level="bot"), row(bot="writer")), at(hours=1))
+    assert run.events() == ["key_problem_opened", "key_problem_recovered"]
+    assert sorted(bot for bot, text in run.delivered if "Take up the work" in text) == ["worker", "writer"]
 
 
 def test_a_bot_that_gets_a_working_key_elsewhere_leaves_the_problem_to_the_others(run):

@@ -25,8 +25,9 @@ from typing import Any, NamedTuple
 from . import dotenv, env_tiers, key_problems
 from .command_result import CommandFailure
 from .config import TELEGRAM_PLUGIN_TOKEN_VAR
-from .connector_changes import (_FINDABLE, ANOTHER, NONE, OLD, SETTINGS, UNSEEN, KeyChange, Reading, _bare, _names_a_key,
-                                _own_line, _stops_at, bots_using, channels, lines_giving, own_lines, read_for, stopped_shell)
+from .connector_changes import (_TELEGRAMS, ANOTHER, NONE, OLD, UNSEEN, KeyChange, Reading, _bare, _names_a_key, _own_line,
+                                _stops_at, bots_using, channels, gets_the_plugins, lines_giving, own_lines, read_for,
+                                stopped_shell)
 from .credentials import unset
 from .key_checks import _ALIKE, plan_fleet
 from .key_listing import _CLAUDES, CHANNEL, Source, _source, _used_for, in_words
@@ -58,6 +59,8 @@ class KeyRemoval(KeyChange):
     left: Left = field(default=None, repr=False)
     #: What that was when it was tested, and shown before the yes.
     tested: Left = field(default=None, repr=False)
+    #: The Telegram bots that get a token of their own by the plugin's name, which this is, each with its own name for it.
+    own_token: dict[str, str] = field(default_factory=dict)
     #: Why what the bots get instead is not what was tested any more, or None.
     moved: str | None = None
 
@@ -150,8 +153,8 @@ class KeyRemoval(KeyChange):
             except Exception as exc:  # noqa: BLE001 - what cannot be read again never hides the change
                 self.moved = f"what the bots get instead could not be read again ({type(exc).__name__})"
             else:
-                same = now._replace(plan=None, keeps=None) == self.tested._replace(plan=None, keeps=None)
-                self.moved = None if same else "what the bots get instead has changed since it was tested"
+                self.moved = (None if (now.gets, now.asks) == (self.tested.gets, self.tested.asks) else
+                              "what the bots get instead has changed since it was tested")
                 self.left = now
         super().look()
 
@@ -181,14 +184,19 @@ def begin_remove(*, root: Path, fleet: str | None, name: str, bot: str | None = 
                  f"in with its account. To take it away, delete its line in {level.path} yourself")
     dotenv.remove_key(level.path, name, check_only=True)
     lines, channel = dotenv.lines_for(level.path, name), channels(plan.targets, name)
-    # start-bot.sh gives a channel its plugin's variable as the levels have it where the bot's own is empty.
-    given = {target.bot for target in plan.targets if target.bot in channel and unset(declared[target.bot][1].get(target.key))}
+    given = gets_the_plugins(declared, plan.targets, name)
     users = [one for one in sorted(declared) if bot in (None, one) and (name in reading.uses[one] or one in given)]
-    used = bool(users)
+    used, own_token, a_token = bool(users), {}, any(map(_TELEGRAMS.fullmatch, map(_given, lines)))
     if not used:
         if not lines:
             bots_using(plan, name, "removed", bot=bot)  # which refuses it
-        users = [bot] if bot else sorted(declared)  # each has the value, whatever reads that
+        telegram = [target for target in plan.targets if target.service == "telegram"]
+        if a_token:  # which a channel may run with
+            channel = frozenset(target.bot for target in telegram)
+        # Each has the value, whatever reads that. But start-bot.sh gives a channel its own token by the plugin's name.
+        own_token = {target.bot: target.key for target in telegram if name == TELEGRAM_PLUGIN_TOKEN_VAR
+                     and bot in (None, target.bot)}
+        users = [one for one in ([bot] if bot else sorted(declared)) if one not in own_token]
         for one in users:
             reads[one].add(name)
     left = _left(reading, name, users)
@@ -196,11 +204,11 @@ def begin_remove(*, root: Path, fleet: str | None, name: str, bot: str | None = 
                   | ({"Telegram"} if used and one in channel else set()) for one in users}
     change = KeyRemoval(
         context, name, level.path, tuple(one for one in users if one not in left.keeps), **own_lines(left.keeps), reads=reads,
-        level=level.tier, bot=bot, hides=(), also=reading.also, beside=reading.beside, channel=channel,
+        level=level.tier, bot=bot, hides=(), also=reading.also, provider=plan.session, channel=channel,
         shared=tuple(tier.path for tier in reading.wider if bot), replaces=False, what="key", old=set(), lines=lines,
-        needed_for=needed_for, left=left, tested=left)
+        needed_for=needed_for, left=left, tested=left, own_token=own_token)
     needs = [need for needs, _values in declared.values() for need in needs if need.name == name]
-    if not (_names_a_key(name, needs) if used else _looks_like_a_key(name, change.values)):
+    if not (_names_a_key(name, needs) if used else a_token or _A_KEYS_NAME.search(name)):
         change.what = "value"
     for line, value in zip(lines, change.values):
         if value and _ALIKE.fullmatch(line.partition("=")[2]):
@@ -221,8 +229,6 @@ def _left(reading: Reading, name: str, users, bots=None) -> Left:
         needs, values = declared[one]
         found, line = values.get(name), _own_line(context, one, name, values.get(name), level.tier)
         own = line and found and found._replace(assignments=found.assignments[-1:])  # as that place alone gives it
-        if line and line[0] == SETTINGS:
-            own = None  # Claude puts that over what the levels give
         if line and (line[0] != "bot" or (_applies([*there, found], name)[1] is None if bots is None else one not in bots)):
             keeps[one], given = line, own
         else:  # its own line, if any, is one that its shell may not reach, so it may have this level's value now
@@ -289,8 +295,3 @@ def _given(line: str) -> str:
 
 #: A name that says that it holds a key. Without a bot that declares it, nothing else does.
 _A_KEYS_NAME = re.compile(r"(?:KEY|TOKEN|SECRET|PASSWORD|(?:^|_)(?:PASS|PAT))S?(?:_?\d+)?$")
-
-
-def _looks_like_a_key(name: str, values: list[str]) -> bool:
-    """Whether what no bot declares may be a key. A short value is in other places by chance."""
-    return bool(_A_KEYS_NAME.search(name)) and all(len(value) >= _FINDABLE for value in values if value)

@@ -936,9 +936,15 @@ def _telegram_chat(session: _Session, token: str, chat: str) -> Answer:
 
 
 def _gh_sign_in(session: _Session) -> Answer:
-    """``gh auth token``, tested as a personal token. A signed-out ``gh``
-    is ``missing``; a sign-in a scheduled job cannot read, such as one in a
-    locked Mac keychain, is ``unknown`` and says so."""
+    """``_gh_token``, tested as a personal token."""
+    token = _gh_token(session)
+    return token if isinstance(token, Answer) else _github_token(session, token)
+
+
+def _gh_token(session: _Session) -> str | Answer:
+    """What ``gh auth token`` prints. A signed-out ``gh`` is ``missing``; a
+    sign-in a scheduled job cannot read, such as one in a locked Mac
+    keychain, is ``unknown`` and says so."""
     try:
         proc = subprocess.run([session.gh, "auth", "token", "--hostname", "github.com"],
                               capture_output=True, text=True, timeout=TIMEOUT_S, check=False,
@@ -947,7 +953,7 @@ def _gh_sign_in(session: _Session) -> Answer:
         return Answer("unknown", f"gh could not be run ({type(exc).__name__})")
     token = proc.stdout.strip()
     if proc.returncode == 0 and token:
-        return _github_token(session, token)
+        return token
     said = proc.stderr.lower()
     if "not logged" in said or "no oauth token" in said or "gh auth login" in said:
         return Answer("missing", "gh is signed out on this computer; `gh auth login` signs it in")

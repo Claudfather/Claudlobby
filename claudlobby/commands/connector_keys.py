@@ -14,7 +14,6 @@ from contextlib import contextmanager, suppress
 from dataclasses import asdict
 import io
 import os
-import re
 import select
 import signal
 import sys
@@ -23,8 +22,6 @@ import termios
 from ..command_result import CommandFailure, CommandOutput
 
 
-#: What an option looks like, and a private key's text does not.
-_OPTION = re.compile(r"--[a-z]")
 #: What ends a program at once unless it says otherwise. The person's terminal would then stay as it was left.
 _ENDS = (signal.SIGHUP, signal.SIGQUIT, signal.SIGTERM)
 
@@ -210,7 +207,7 @@ def _to_restart(change) -> tuple[list[str], list[str], list[str]]:
     are not running."""
     from ..connector_changes import STOPPED
 
-    late = [bot for bot in change.users if change.late(bot)]
+    late = [bot for bot in sorted((*change.users, *change.holders)) if change.late(bot)]
     return ([bot for bot in late if bot not in change.stopping], [bot for bot in late if bot in change.stopping],
             [bot for bot in change.bots if change.saw(bot).has == STOPPED])
 
@@ -258,9 +255,11 @@ def _summary(change, value: str, groups) -> list[str]:
     return [*lines, ""]
 
 
-def _wanted(terminal, bots: list[str]) -> list[str]:
+def _wanted(terminal, change, bots: list[str]) -> list[str]:
     """The bots a person says yes to, asked again until the answer names only bots offered."""
-    terminal.say(f"A restart stops what {_names(bots)} {_s(bots, 'is', 'are')} doing. "
+    terminal.say(*(f"{bot} has the old {change.name} in its session{change.unused(bot)}." for bot in bots
+                   if bot not in change.users))
+    terminal.say(f"A restart stops what {_names(bots)} of {change.fleet} {_s(bots, 'is', 'are')} doing. "
                  f"{_s(bots, 'It then goes', 'Each then goes')} on in the same conversation.")
     if len(bots) == 1:
         prompt = f"Restart {bots[0]} now? Type yes, or press Enter to leave it running: "
@@ -283,6 +282,8 @@ def _stands(change, bot: str) -> str:
     from ..env_tiers import IN_FLEET_YAML
 
     what, has, own, blank = change.what, change.saw(bot).has, change.own.get(bot), change.blank.get(bot)
+    if bot not in change.users:
+        return _stands_by(change, bot)
     saved = change.action == "set"
     gets = f"the value of its own in {own}" if own else f"no {what}" if blank else change.gives(bot)
     line = f"  {bot} {'was restarted and ' if change.is_back(bot) else ''}" + {
@@ -315,6 +316,23 @@ def _stands(change, bot: str) -> str:
     return line
 
 
+def _stands_by(change, bot: str) -> str:
+    """How another bot was seen, which has the old key in its session, or had it until its restart."""
+    from ..connector_changes import UNSEEN
+
+    seen = change.saw(bot)
+    has = ("has the old key in its session" if seen.old_in else
+           "could not be looked at, so what it runs with is not known" if seen.has == UNSEEN else
+           "no longer has the old key in its session")
+    line = (f"  {bot} was restarted and {has}." if change.is_back(bot) else
+            f"  {bot} {has}{change.unused(bot)}. " + (
+                "It goes at the stop that is under way." if bot in change.stopping else
+                f"Only a restart takes it out: {change.restart_command(bot)}"))
+    if failed := change.restarted.get(bot):
+        line += f"\n    Its restart reported: {failed.rstrip('.')}."
+    return line
+
+
 def _after(change) -> tuple[list[str], list[dict]]:
     """How each bot stands now, and whether anything here still needs the old key."""
     from ..connector_changes import UNSEEN
@@ -323,26 +341,25 @@ def _after(change) -> tuple[list[str], list[dict]]:
     first = (f"{change.name} already had this value for {whose}, in {change.path}, so nothing was saved." if change.kept
              else f"{change.name} is saved for {whose}, in {change.path}." if change.action == "set"
              else f"{change.name} is removed for {whose}, from {change.path}.")
-    lines, rows, keep, unused = [first, *change.gaps], [], change.keep, change.unused_in
-    not_seen = change.unused_not_seen
+    lines, rows, keep = [first, *change.gaps], [], change.keep
     for bot in change.users:
         has = change.saw(bot).has
         lines.append(_stands(change, bot))
         rows.append({"bot": bot, "reads": "own_value" if bot in change.own else "no_key" if bot in change.blank
                      else change.reads_from(bot),
-                     "runs_with": has, "may_use_the_old_one": has == UNSEEN or change.uses_old(bot),
+                     "runs_with": has, "may_use_the_old_one": has == UNSEEN or bool(change.saw(bot).old_in),
                      "stopping": bot in change.stopping, "restarted": change.is_back(bot),
                      "problem": change.restarted.get(bot)})
+    lines += [_stands_by(change, bot) for bot in sorted({*change.holders, *change.restarted} - {*change.users})]
     if keep:
-        lines.append("Keep the old key valid at its provider:" + (
+        lines.append(f"Keep the old {change.name} valid at its provider:" + (
             f" {keep[0]}." if len(keep) == 1 else "".join(f"\n  - {why}." for why in keep)))
     elif keep is not None:
-        lines.append("No bot that uses it still runs with the old key, and no file they start from has it. You can delete it at "
-                     "its provider, unless something else uses it." + (
-                         f" {_names(unused)} still {_s(unused, 'has', 'have')} it too, until {_s(unused, 'its', 'their')} next "
-                         f"start, though nothing {_s(unused, 'it declares', 'they declare')} uses it." if unused else "")
-                     + (f" What {_names(not_seen)} {_s(not_seen, 'runs', 'run')} with could not be seen." if not_seen
-                        else ""))
+        lines.append(f"The old {change.name} was found nowhere any more: in no running bot of this installation, in no file that "
+                     "its bots start from, and in none that a variable in those names or a line of theirs reads" + (
+                         ". It was not looked for in:" + "".join(f"\n  - {one}." for one in change.skipped)
+                         + "\nIf it is in none of that and" if change.skipped else ". If")
+                     + " nothing else uses it, you can delete it at its provider.")
     return lines, rows
 
 
@@ -364,6 +381,9 @@ def reading(unknown: str):
         raise CommandFailure("invalid_argument", "invalid fleet or root selector") from exc
     except (DeclarationsUnreadable, ResolverUnavailable) as exc:
         raise CommandFailure("unavailable", f"{unknown}: {exc}") from exc
+    except OSError as exc:
+        raise CommandFailure("unavailable", f"{unknown}: {exc.filename or 'a file'} could not be read "
+                                            f"({exc.strerror or type(exc).__name__})") from exc
     except (ActivationError, PlanError, ReleaseError, OperationContextError) as exc:
         raise CommandFailure("conflict", "the selected fleet cannot be verified", hint=str(exc)) from exc
 
@@ -381,7 +401,7 @@ def at_a_terminal(args, begin, go, *, again: str, why: str) -> CommandOutput:
     """Begin a change of the key ``args`` names, with the person who runs this, and ``go`` on with it at their terminal.
     ``why`` is said to who typed more than a name, and ``again`` to who stops it halfway."""
     if args.extra or "=" in args.name:
-        option = "`--fleet` goes before `connector`. " if any(_OPTION.match(one) for one in args.extra) else ""
+        option = "`--fleet` goes before `connector`. " if any(one.startswith("--fleet") for one in args.extra) else ""
         raise CommandFailure(
             "invalid_argument", f"{args.public_command.replace('.', ' ')} takes one key's name, and only --bot and --json after "
                                 "it; nothing was changed", hint=option + why[:1].upper() * bool(option) + why[bool(option):])
@@ -459,10 +479,9 @@ def finish(terminal, change, data: dict, done: str, write) -> CommandOutput:
             if not (change.changed_at or change.kept):
                 raise
             data[done] = not change.kept
-            change.seen, change.written, change.unreadable = {}, [], []  # a look that was not finished has seen nothing
+            change.saw_nothing()  # a look that was not finished
         lines, data["bots"] = _after(change)
-        data["keep_the_old_one"], data["unused_old_one_in"] = change.keep, change.unused_in
-        data["unused_not_seen"] = change.unused_not_seen
+        data["keep_the_old_one"], data["not_looked_in"] = change.keep, change.skipped
     data["gaps"] = change.gaps
     return CommandOutput(data, lines=tuple(lines))
 
@@ -479,8 +498,8 @@ def _restart(terminal, change) -> None:
     """Restart the bots a person says yes to."""
     change.look()
     # `bot restart` is refused for a stopping bot, and the stop is somebody's wish.
-    offered = [bot for bot in change.users if change.late(bot) and bot not in change.stopping]
-    wanted = _wanted(terminal, offered) if offered else []
+    offered = _to_restart(change)[0]
+    wanted = _wanted(terminal, change, offered) if offered else []
     if wanted:
         change.look()  # an answer can take minutes, and a bot can start or be stopped in them
     for bot in wanted:

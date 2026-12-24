@@ -222,6 +222,7 @@ def decide(groups: list[Group], record: Record, now: datetime, fleet: str, *,
     failing = {(bot, g.key) for g in groups for bot in g.affected}
     failing |= {(bot, key) for (bot, key), other in (neither or {}).items() if (bot, other) in failing}
     works = {(bot, g.key) for g in groups if g.state == "works" for bot in g.bots}
+    unsure = {(bot, g.key) for g in groups if g.state == "unverified" for bot in g.bots}
 
     def told(data: dict) -> tuple[str, ...]:
         return tuple(b for b in data.get("bots") or () if isinstance(b, str))
@@ -279,7 +280,8 @@ def decide(groups: list[Group], record: Record, now: datetime, fleet: str, *,
     for identity, problem in sorted(record.problems.items()):
         if not problem.open or identity in checked:
             continue
-        if may_end(problem.data) and not may_be_used(problem.data):
+        waits = any((bot, problem.data.get("key")) in unsure for bot in told(problem.data))  # for an answer on what it has now
+        if may_end(problem.data) and not may_be_used(problem.data) and not waits:
             # No bot uses the key at this level any more: it was removed, or
             # moved to another level, which is a problem identity of its own.
             # Its problem ends here, or it would read as open for good.

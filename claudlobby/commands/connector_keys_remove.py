@@ -65,14 +65,14 @@ def _several(label: str, texts: list[str]) -> list[str]:
 
 
 def _own(change) -> list[str]:
-    return [*(f"  Unchanged  {bot} keeps a value of its own, in {path}" for bot, path in change.own.items()),
+    return [*(f"  Unchanged  {bot} gets its own token by this name too, from {key}" for bot, key in change.own_token.items()),
+            *(f"  Unchanged  {bot} keeps a value of its own, in {path}" for bot, path in change.own.items()),
             *(f"  No key     {bot}: an empty line in {path} gives it none, whatever is removed here"
               for bot, path in change.blank.items())]
 
 
 def _summary(change, groups) -> list[str]:
     """What there is to say yes to, what it takes away first."""
-    from ..connector_changes import OLD
     from ..credentials import shown_ending
     from ..key_listing import in_words
 
@@ -90,7 +90,7 @@ def _summary(change, groups) -> list[str]:
         lines.append(f"  Message    {_names(['the manager', 'the alert chat', *told])} are told of this key problem, unless "
                      "they were before")
     running, stopping, stopped = _to_restart(change)
-    keeps = [bot for bot in running if change.saw(bot).has == OLD]
+    keeps = [bot for bot in running if change.saw(bot).old_in]
     if keeps:
         lines.append(f"  Restart    {_names(keeps)} {_s(keeps, 'keeps', 'keep')} the old {change.what} until "
                      f"{_s(keeps, 'it restarts', 'they restart')}, which is offered next")

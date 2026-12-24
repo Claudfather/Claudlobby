@@ -1165,8 +1165,9 @@ class TestAsTheShellReadsIt:
         """To a shell it is a command with that name, so it neither gives the name a value nor any other one."""
         telegram(fake, {TG: "acme_manager_bot"})
         estate.add("manager", telegram=True, token_env="MANAGER_TG")
-        estate.sourced("manager", f"MANAGER_TG='{TG}'\nOTHER = MANAGER_TG\n")
-        assert one(estate.check(), "MANAGER_TG").result == "works"
+        for text, result in ((f"MANAGER_TG='{TG}'\nOTHER = MANAGER_TG\n", "works"), ("OTHER = MANAGER_TG\n", "missing")):
+            estate.sourced("manager", text)
+            assert one(estate.check(), "MANAGER_TG").result == result
 
     def test_a_token_env_token_without_export_is_tested(self, estate, fake):
         """The session's own shell reads the variable token_env names."""

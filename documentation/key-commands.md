@@ -134,22 +134,36 @@ to restart the bots that still have the old one, and restart only those you name
   commands name the bots of other teams that a change reaches. They offer no restart for those: `connector keys list` of
   that team says what each has then.
 - **A key that no bot declares.** Its connector may be gone already, so `remove` takes the name all the same. What reads it
-  is not known, so every bot counts as one that uses it. When its name does not say that it is a key, as `LINEAR_API_KEY`
-  or `GITHUB_PAT` do, nothing is said of deleting it at a provider.
+  is not known, so every bot counts as one that uses it. When neither its name says that it is a key, as `LINEAR_API_KEY` or
+  `GITHUB_PAT` do, nor its form, as a Telegram token's does, nothing is said of deleting it at a provider.
 - **What it leaves to you.** A `.env` that is a link, and a line that sets more than this one name, are refused with the
   reason. So are Claude's own sign-in variables: `connector keys list` says which bots use one, and you delete its line
   yourself. A value in fleet.yaml, a Claude settings file or a Telegram channel's folder stays, and the command says which
   bots keep it.
-- **When the old key can go.** A running bot keeps the old key until it restarts. The command says that you can delete it at
-  its provider only when no bot that uses it still has it, in any team of this installation, no file they start from has it,
-  and what they have instead works. A bot that uses it and is stopped or could not be seen is named, and so is one that was
-  restarted and does not have what it was to get. Then the old key has to stay valid. The same holds for what it could not
-  look at: a file that `NAME_PATH` names, a team or a tool whose keys cannot be read, or what the bots get instead when that
-  changed after it was tested. After a removal that leaves the bots with nothing, there is no other key that has to work.
+- **When the old key can go.** Whatever still has the old key is a reason to keep it valid at its provider, also where nothing
+  declares a use of it. So afterwards both commands look for it, under any name, in:
+  - every running bot of every team of this installation. One that could not be seen counts as one that has it, and so does a
+    stopped one that uses the key. A bot of this team that has the key and declares no use of it is offered a restart too;
+  - every file that those bots start from: each `.env`, `bot.conf` and `.mcp.json`, Claude's settings and account files, the
+    files under `secret_files:`, and the folders of the Telegram channels and of the bot that sends the alerts;
+  - each file that a variable in one of those names by its whole path, and each that a `.` or `source` line there reads. Of a
+    folder that is the `.env` in it;
+  - this computer's GitHub sign-in (`gh`), when the old key looks like a GitHub token.
 
-With `--json`, `remove` has `level`, `bot`, `file` and `removed` in `data`, and in `instead[]` for each `bot` the `level` it
-gets a value from (null when that cannot be told), whether that is `set` (null when it cannot be told, with the `problem`),
-and the key it has `in_its_place`. No field has any part of a value.
+  For each place that has it, the command names the place, what to do there, and to keep the old key. It says the same when
+  what the bots have instead is not known to work, or changed after it was tested. When it finds the key nowhere, it says where
+  it looked, names what it could not look in, and says that you can delete the key at its provider if nothing else uses it.
+  It only reads: it runs no line of a file, so a line whose text does not tell which file it reads is one of those that it
+  names.
+- **Where it does not look.** In other programs and other computers, in a file that a program's arguments name or that such a
+  named file names in turn, in a change of fleet.yaml that is not applied yet, and inside an encoded text, such as base64. If
+  the key is in use there, replace it there before you delete it.
+
+With `--json`, both have `keep_the_old_one`: the reasons to keep the old key, an empty list when it was found nowhere, or null
+when no other key was there. `not_looked_in` names what could not be looked in. `remove` also has `level`, `bot`, `file` and
+`removed` in `data`, and in `instead[]` for each `bot` the `level` it gets a value from (null when that cannot be told), whether
+that is `set` (null when it cannot be told, with the `problem`), and the key it has `in_its_place`. No field has any part of a
+value.
 
 `connector keys list` reads only: it asks no provider and changes nothing. It has one block per key and place, by name.
 Two bots for which it differs have a block each. It says:
