@@ -48,7 +48,8 @@ from claudlobby.report_payload import ReportPayload
 from claudlobby.stdio_json import wire as frame_bytes
 from claudlobby.stop_record import write_stop
 from claudlobby.task_queries import list_task_escalations
-from tests import (test_host_install as host, test_owner_computer_run as link_run,
+from claudlobby.update_job import update_job_label
+from tests import (test_host_install as host, test_linux_system_preinstall as root_steps, test_owner_computer_run as link_run,
                    test_plane_owner_connected_actions_http as actions_door,
                    test_plane_owner_connected_http as reads_door, test_plane_owner_setup_http as setup_door,
                    test_projects_read as projects_read, test_team_answer as answer_run,
@@ -1081,6 +1082,54 @@ def link(tmp_path, monkeypatch):  # noqa: F811
 
 
 @pytest.fixture
+def first_setup(owner_clock, tmp_path, monkeypatch):
+    """The computer guide on a computer nobody has set up yet, from its first card to its last."""
+    samples, website = Samples(), guide._WORKSPACE_ORIGINS
+    computer = link_run.Computer(tmp_path, monkeypatch)
+    case, home = computer.case, tmp_path / "home"
+    # The user's own unit folder, which a new computer doesn't have yet.
+    units = case.directory = case.native.directory = computer.profile.units = home / ".config/systemd/user"
+    case.scope["directory"] = str(units)
+    samples.say(update_job_label(case.installation), update_job_label(SimpleNamespace(directory=INSTALLED)))
+    samples.say(case.installation.directory, INSTALLED)
+    samples.say(case.root.resolve(), DATA)
+    samples.say(case.settings, str(computer.profile.policy))
+    samples.say(home, "/home/claudlobby")
+    for stand_in, real in zip(guide._WORKSPACE_ORIGINS, website):
+        samples.say(stand_in, real)
+
+    def run(name, **ending):
+        ran(samples, "computer", name, {}, lambda: computer.channel, lambda: computer.run(**ending).data)
+
+    run("said-no-to-the-start", decline={"start_workspace"})
+    run("only-the-start-is-left")
+    return samples
+
+
+@pytest.fixture
+def root(tmp_path, monkeypatch):
+    """The root step on a new Ubuntu computer: what it says it will do, before anybody says yes."""
+    samples = Samples()
+    with monkeypatch.context() as patched:  # its stand-ins for root's files go before the samples are read
+        module = root_steps.payload()
+        computer = root_steps.Computer(module, patched, tmp_path)
+        patched.setattr(module.time, "time", lambda: float(NOW))
+
+        def plan(case, kind):
+            request = {"schema_version": 1, "request_id": str(uuid4()), "artifact_sha256": computer.sha, "kind": kind,
+                       "selection": {"account": "claudlobby", "uid": 1002, "node_key": root_steps.NODE_KEY}}
+            samples.add("setup/root", case, request=request,
+                        answer=module.execute("inspect", request, computer.source, computer.daemon))
+
+        plan("read-the-package-lists-again", "index-refresh")
+        plan("prepare-the-system", "system")
+        computer.add_team(1002)
+        plan("prepare-the-system-again", "system")
+        plan("open-the-private-address", "ingress")
+    return samples
+
+
+@pytest.fixture
 def project(owner_clock, running, profile, tmp_path, monkeypatch):  # noqa: F811
     samples = Samples()
     samples.say(tmp_path.resolve() / "home", "/home/claudlobby")
@@ -1206,8 +1255,8 @@ def updates(local_install_source, tmp_path):  # noqa: F811
     return samples
 
 
-WORLDS = ("reads", "actions", "setup", "projects", "signin", "replacement", "team", "link", "project", "answers", "question_answers",
-          "updates")
+WORLDS = ("reads", "actions", "setup", "projects", "signin", "replacement", "team", "link", "first_setup", "root", "project", "answers",
+          "question_answers", "updates")
 
 
 @pytest.mark.parametrize("world", WORLDS)

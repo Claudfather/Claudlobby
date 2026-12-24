@@ -1,0 +1,206 @@
+{
+  "door": "The website's setup run: the computer guide with no `link_claude`, team, answer or project",
+  "about": "The questions a new Linux computer asks before it starts, in order, as `action` and `scope`. The messages around them are in `every-frame-of-a-yes` in runs/answer; here a stand-in for the page took the cards and answered, and gave the two codes between them. A card is asked only when its step isn't done yet, so a later run can ask fewer.",
+  "command_line": "None.",
+  "guesses": {},
+  "cases": {
+    "said-no-to-the-start": {
+      "about": "A computer nobody has set up yet: all six cards, and a no to the last one. What the first five did stays; nothing is started.",
+      "world": "first_setup",
+      "request": {},
+      "cards": [
+        {
+          "action": "prepare_directories",
+          "scope": {
+            "directories": [
+              "/home/claudlobby/claudfather-projects",
+              "/home/claudlobby/.local/share/claudlobby-browser/provider-profile",
+              "/home/claudlobby/.local/share/claudlobby-browser/host-policy",
+              "/home/claudlobby/.local/share/claudlobby-browser/provider-bin",
+              "/home/claudlobby/.config",
+              "/home/claudlobby/.config/systemd",
+              "/home/claudlobby/.config/systemd/user"
+            ],
+            "empty_private_environment": "/home/claudlobby/.local/share/claudlobby-browser/data/.env",
+            "provider_directory": "/home/claudlobby/.local/share/claudlobby-browser/provider-bin",
+            "effects": [
+              "create only these fixed owned directories and empty private environment; no downloads or root setup"
+            ]
+          }
+        },
+        {
+          "action": "initialize_owner",
+          "scope": {
+            "installation": "/home/claudlobby/.local/share/claudlobby-browser/install",
+            "data_root": "/home/claudlobby/.local/share/claudlobby-browser/data",
+            "source_revision": "0000000000000000000000000000000000000001",
+            "effects": [
+              "create host identity and owner authority; no activation, reads or fleet actions"
+            ]
+          }
+        },
+        {
+          "action": "pair_owner",
+          "scope": {
+            "principal": {
+              "namespace": "tailscale:controlplane.tailscale.com",
+              "subject": "1001"
+            },
+            "host_uid": "host_00000000000000000000000000000001",
+            "expires_at": 1800000300.0,
+            "effects": [
+              "private reads across this host's fleets; no messages or setup grant"
+            ]
+          }
+        },
+        {
+          "action": "initialize_link_storage",
+          "scope": {
+            "owner": {
+              "host_uid": "host_00000000000000000000000000000001",
+              "principal": {
+                "namespace": "tailscale:controlplane.tailscale.com",
+                "subject": "1001"
+              },
+              "revision": 1,
+              "active": true
+            },
+            "storages": [
+              "workspace",
+              "connected"
+            ],
+            "effects": [
+              "prepare workspace storage; no binding or grant",
+              "prepare connected storage; no session or grant"
+            ]
+          }
+        },
+        {
+          "action": "bind_workspace",
+          "scope": {
+            "principal": {
+              "namespace": "tailscale:controlplane.tailscale.com",
+              "subject": "1001"
+            },
+            "host_uid": "host_00000000000000000000000000000001",
+            "workspace_id": "00000000-0000-4000-8000-000000000001",
+            "app_user_id": "00000000-0000-4000-8000-000000000002",
+            "issuer": "https://claudfather.ai",
+            "operational_origin": "https://plane.claudfather.ai",
+            "expires_at": 1800000120.0,
+            "previous_state": "absent"
+          }
+        },
+        {
+          "action": "start_workspace",
+          "scope": {
+            "principal": {
+              "namespace": "tailscale:controlplane.tailscale.com",
+              "subject": "1001"
+            },
+            "host_uid": "host_00000000000000000000000000000001",
+            "workspace_id": "00000000-0000-4000-8000-000000000001",
+            "app_user_id": "00000000-0000-4000-8000-000000000002",
+            "issuer": "https://claudfather.ai",
+            "operational_origin": "https://plane.claudfather.ai",
+            "effects": [
+              "start Claudlobby on this computer for owner 1001 (tailscale:controlplane.tailscale.com), workspace 00000000-0000-4000-8000-000000000001 and website user 00000000-0000-4000-8000-000000000002; no team or messages"
+            ],
+            "database": "/home/claudlobby/.local/share/claudlobby-browser/data/state/plane/plane.db",
+            "native_directory": "/home/claudlobby/.config/systemd/user",
+            "native_directory_created": false,
+            "services": [
+              "claudlobby-plane-daemon",
+              "claudlobby-plane-owner",
+              "claudlobby-plane-view"
+            ],
+            "jobs": [
+              "claudlobby-claude-update",
+              "claudlobby-disk-monitor",
+              "claudlobby-fleet-memory-check",
+              "claudlobby-host-health-check",
+              "claudlobby-notify-behind",
+              "claudlobby-orphan-browser-reaper",
+              "claudlobby-plane-expire",
+              "claudlobby-plane-host-probe",
+              "claudlobby-plane-prune"
+            ],
+            "updater_job": "/home/claudlobby/.config/systemd/user/com.claudlobby.update.18ce37b5906eb72b.service",
+            "installation_files": [
+              "/home/claudlobby/.local/share/claudlobby-browser/install/bin/claudlobby",
+              "/home/claudlobby/.local/share/claudlobby-browser/install/bin/claudlobby-update",
+              "/home/claudlobby/.local/share/claudlobby-browser/install/bin/com.claudlobby.update.18ce37b5906eb72b.service"
+            ],
+            "settings": {
+              "path": "/home/claudlobby/.local/share/claudlobby-browser/host-policy/system.yaml",
+              "sha256": "0000000000000000000000000000000000000000000000000000000000000001"
+            }
+          }
+        }
+      ],
+      "refused": {
+        "code": "declined",
+        "data": {}
+      }
+    },
+    "only-the-start-is-left": {
+      "about": "The same computer again: only the last card, and a yes. `computer_starting` means that the start was handed over, not that it is done.",
+      "world": "first_setup",
+      "request": {},
+      "cards": [
+        {
+          "action": "start_workspace",
+          "scope": {
+            "principal": {
+              "namespace": "tailscale:controlplane.tailscale.com",
+              "subject": "1001"
+            },
+            "host_uid": "host_00000000000000000000000000000001",
+            "workspace_id": "00000000-0000-4000-8000-000000000001",
+            "app_user_id": "00000000-0000-4000-8000-000000000002",
+            "issuer": "https://claudfather.ai",
+            "operational_origin": "https://plane.claudfather.ai",
+            "effects": [
+              "start Claudlobby on this computer for owner 1001 (tailscale:controlplane.tailscale.com), workspace 00000000-0000-4000-8000-000000000001 and website user 00000000-0000-4000-8000-000000000002; no team or messages"
+            ],
+            "database": "/home/claudlobby/.local/share/claudlobby-browser/data/state/plane/plane.db",
+            "native_directory": "/home/claudlobby/.config/systemd/user",
+            "native_directory_created": false,
+            "services": [
+              "claudlobby-plane-daemon",
+              "claudlobby-plane-owner",
+              "claudlobby-plane-view"
+            ],
+            "jobs": [
+              "claudlobby-claude-update",
+              "claudlobby-disk-monitor",
+              "claudlobby-fleet-memory-check",
+              "claudlobby-host-health-check",
+              "claudlobby-notify-behind",
+              "claudlobby-orphan-browser-reaper",
+              "claudlobby-plane-expire",
+              "claudlobby-plane-host-probe",
+              "claudlobby-plane-prune"
+            ],
+            "updater_job": "/home/claudlobby/.config/systemd/user/com.claudlobby.update.18ce37b5906eb72b.service",
+            "installation_files": [
+              "/home/claudlobby/.local/share/claudlobby-browser/install/bin/claudlobby",
+              "/home/claudlobby/.local/share/claudlobby-browser/install/bin/claudlobby-update",
+              "/home/claudlobby/.local/share/claudlobby-browser/install/bin/com.claudlobby.update.18ce37b5906eb72b.service"
+            ],
+            "settings": {
+              "path": "/home/claudlobby/.local/share/claudlobby-browser/host-policy/system.yaml",
+              "sha256": "0000000000000000000000000000000000000000000000000000000000000001"
+            }
+          }
+        }
+      ],
+      "answer": {
+        "state": "computer_starting",
+        "request_id": "00000000-0000-4000-8000-000000000003",
+        "config_fingerprint": "0000000000000000000000000000000000000000000000000000000000000002",
+        "target": "0000000000000000000000000000000000000001"
+      }
+    }
+  }
+}
