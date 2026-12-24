@@ -54,7 +54,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from tests import ci_shards, main_runs
+from tests import ci_shards, linux_choice, main_runs
 
 REPO = Path(__file__).resolve().parent.parent
 WORKFLOWS = REPO / ".github" / "workflows"
@@ -74,9 +74,11 @@ DOCUMENTS = ("test.yml", "documents")  # in place of the Linux shards, for a cha
 MACOS_CHANGES = ("macos-changes.yml", "macos")  # one job: chosen tests, and no harness
 REQUIRED = (PYTEST, HARNESS, HARNESS_MACOS, UBUNTU_SHARDS, MACOS_SHARDS, VAULT, MACOS_CHANGES, ONE_PROCESS, DOCUMENTS)
 
+# A pull request's Linux check and its shards have a name of their own: they may leave slow tests out.
+UBUNTU_NAME = "${{ github.event_name == 'pull_request' && 'pull request tests' || 'supported' }} (ubuntu-latest, py3.10)"
 # Each sharded lane's gate: its job id, and the check name the merge gate reads.
 GATES = {
-    UBUNTU_SHARDS: ("supported-ubuntu", "supported (ubuntu-latest, py3.10)"),
+    UBUNTU_SHARDS: ("supported-ubuntu", UBUNTU_NAME),
     MACOS_SHARDS: ("supported-macos", "supported (macos-latest, py3.11)"),
     HARNESS: ("harness", "harness"),
     PYTEST: ("pytest", "pytest"),
@@ -321,6 +323,15 @@ def test_a_quarantine_naming_no_tracking_issue_is_refused_in_the_required_lane(
         assert f"test_probe.py::test_{name}" in out, (name, out)
 
 
+@pytest.mark.parametrize("mark,rc", [("every_push", 4), ('every_push(reason=" ")', 4), ('every_push("text")', 4),
+                                     ('every_push(reason="it guards who may approve")', 0)])
+def test_a_test_that_runs_on_every_push_says_why(tmp_path, mark, rc):
+    source = f"import pytest\n\n\n@pytest.mark.{mark}\ndef test_slow():\n    pass\n"
+    proc, _ = _collect(_probe_dir(tmp_path, source), _expression(PYTEST))
+    out = proc.stdout + proc.stderr
+    assert proc.returncode == rc and ("must say why" in out) is (rc != 0), out
+
+
 def test_a_quarantine_naming_its_issue_is_accepted(tmp_path):
     source = "import pytest\n\n\n@pytest.mark.quarantine(issue=1947)\ndef test_flaky():\n    pass\n"
     proc, selected = _collect(_probe_dir(tmp_path, source), _expression(QUARANTINE))
@@ -388,7 +399,7 @@ def test_the_lane_markers_are_registered(pytestconfig):
         line.split(":")[0].split("(")[0].strip()
         for line in pytestconfig.getini("markers")
     }
-    assert {"vault", "harness", "quarantine"} <= names, names
+    assert {"vault", "harness", "quarantine", "every_push"} <= names, names
 
 
 # --- the shards and their gates (#1945) ---------------------------------------------------------
@@ -541,10 +552,30 @@ def test_a_skipped_macos_gate_does_not_carry_the_gates_check_name():
     assert gate["strategy"] == {"matrix": {MACOS_GATE_NAME_KEY: [check_name]}}
     # The check name is nowhere else on the job that a skipped run could show.
     assert check_name not in gate["name"]
-    # The Linux gate never skips, so its name is the check name outright.
+    # The Linux gate never skips, so its name needs no matrix.
     linux_id, linux_name = GATES[UBUNTU_SHARDS]
     assert _workflow("test.yml")["jobs"][linux_id]["name"] == linux_name
 
+
+def test_a_pull_request_may_leave_slow_tests_out_and_main_never_does():
+    """`choose` runs on a pull request alone, so its outputs are empty anywhere else, and then every
+    shard, every test and the whole suite's check are there."""
+    job, gate = _job(UBUNTU_SHARDS), _workflow("test.yml")["jobs"][GATES[UBUNTU_SHARDS][0]]
+    assert job["name"] == f"{UBUNTU_NAME} shard ${{{{ matrix.group }}}}"
+    assert job["strategy"]["matrix"]["group"] == "${{ fromJSON(needs.choose.outputs.groups || '[1, 2, 3, 4, 5, 6]') }}"
+    assert job["env"]["TEST_SPLITS"] == "${{ needs.choose.outputs.machines || '6' }}"
+    assert job["env"]["LEAVE_OUT"] == "${{ needs.choose.outputs.everything == 'false' && '-p tests.linux_choice' || '' }}"
+    assert job["env"]["SLOW_TESTS_OF"] == "${{ needs.choose.outputs.slow }}"
+    listing, run = _run_argvs(_shard_step(UBUNTU_SHARDS)["run"])
+    assert "$LEAVE_OUT" in listing and "$LEAVE_OUT" in run
+    assert all("LEAVE_OUT" not in str(_job(lane)) for lane in (*REQUIRED, QUARANTINE) if lane != UBUNTU_SHARDS)
+    checks = {step["if"]: step["run"] for step in gate["steps"] if "shards shards" in step.get("run", "") or "check --lane" in step.get("run", "")}
+    assert set(checks) == {"github.event_name != 'pull_request'",
+                           "github.event_name == 'pull_request' && needs.choose.outputs.suite != 'false'"}
+    assert "--lane 'supported (ubuntu-latest, py3.10)'" in checks["github.event_name != 'pull_request'"]
+    # Times of a part of the suite must not look like a new .test_durations.
+    kept = [step["if"] for step in gate["steps"] if "durations" in str(step.get("run", "")) + str(step.get("with", ""))]
+    assert kept == ["needs.choose.outputs.everything != 'false'"] * 2
 
 def test_marking_a_draft_ready_repeats_no_linux_job():
     """The draft's last push already ran them; macos-changes.yml, which does start then, runs the
@@ -704,7 +735,10 @@ def test_each_shard_job_runs_every_group_once(lane):
     splits = int(doc["env"][splits_env])
     assert job["strategy"]["fail-fast"] is False and set(job["strategy"]) == {"fail-fast", "matrix"}
     assert set(job["strategy"]["matrix"]) == {"group"}
-    assert job["strategy"]["matrix"]["group"] == list(range(1, splits + 1))
+    group = job["strategy"]["matrix"]["group"]
+    if lane == UBUNTU_SHARDS:  # a pull request may need fewer
+        group = json.loads(re.search(r"\|\| '(.+)'\)", group)[1])
+    assert group == list(range(1, splits + 1))
     assert job["env"]["TEST_GROUP"] == "${{ matrix.group }}"
     # The first step refuses a matrix that does not match the lane's shard count.
     check = job["steps"][0]["run"]
@@ -910,7 +944,7 @@ def test_each_gate_checks_its_own_shards_against_its_own_ceiling(lane):
     runs = " ".join(s.get("run", "") for s in jobs[gate_id]["steps"])
     check = shlex.split(runs.replace("\\\n", " "))
     assert check[check.index("tests/ci_shards.py") + 1] == "check"
-    assert check[check.index("--lane") + 1] == check_name
+    assert check[check.index("--lane") + 1] == ("supported (ubuntu-latest, py3.10)" if lane == UBUNTU_SHARDS else check_name)
     assert check[check.index("--splits") + 1] == f"${SPLITS_ENV[lane]}"
 
 
@@ -921,7 +955,11 @@ def test_a_linux_gate_leaves_a_step_out_only_when_the_choice_says_so():
         steps = jobs[GATES[lane][0]]["steps"]
         said = f"needs.choose.outputs.{part} == 'false'"
         whole = [step for step in steps if step.get("if") != said]
-        assert {step.get("if") for step in whole} <= {None, said.replace("==", "!=")}
+        shards_ran = said.replace("==", "!=")
+        assert {step.get("if") for step in whole} <= {None, shards_ran, *((
+            # The whole suite's check and times, or a pull request's check.
+            "github.event_name != 'pull_request'", f"github.event_name == 'pull_request' && {shards_ran}",
+            "needs.choose.outputs.everything != 'false'") if lane == UBUNTU_SHARDS else ())}
         assert any("ci_shards.py check" in step.get("run", "") for step in whole)
         instead = [step["run"] for step in steps if step.get("if") == said and "run" in step]
         assert len(instead) == 1 and ("linux_choice.py check documents" in instead[0]) is (lane == UBUNTU_SHARDS)
@@ -930,4 +968,6 @@ def test_a_linux_gate_leaves_a_step_out_only_when_the_choice_says_so():
 
 
 def test_every_skip_ceiling_belongs_to_a_gate():
-    assert set(ci_shards.SKIP_CEILINGS) == {name for _, name in GATES.values()}
+    assert set(ci_shards.SKIP_CEILINGS) == {name for _, name in GATES.values() if name != UBUNTU_NAME} | {
+        "supported (ubuntu-latest, py3.10)", linux_choice.SUITE_LANE}
+    assert UBUNTU_NAME.endswith(linux_choice.SUITE_LANE.removeprefix("pull request tests"))
