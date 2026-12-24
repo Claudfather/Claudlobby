@@ -2,7 +2,9 @@
 
 ``plan_team`` only reads: it refuses what the start would refuse, and answers with what the person is
 asked to approve and a ``review`` that binds it. ``start_team`` plans again, compares the review and hands
-the same bytes to ``git_update.start_addition``, which owns the record, the file and the updater's job.
+the same bytes to ``git_update.start_addition``, which owns the record, the file and the updater's job, and
+does all of it under the computer's update lock (``state/update.lock``): of two starts at once, one is refused
+before it writes anything.
 
 Refusals carry one fixed ``code`` (``TeamAddRefused``): ``team_file``, ``name_taken``, ``prefix_taken``,
 ``folder_taken``, ``unpublished_changes``, ``recording_off``, ``busy``, ``bot_waiting``, ``bot_signed_out``
@@ -15,6 +17,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import time
 
 import yaml
@@ -32,6 +35,10 @@ from .stop_request import StopRequest, on_record
 
 #: A team's name is also its folder, its units' names and the updater's record.
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
+#: `bot create` leaves this copy beside the file it changes. Nothing reads it.
+BACKUP = "fleet.yaml.bak"
+#: All that a new team's folder may already hold, and as what. The team uses it, but for the backup, from its first start.
+MAY_HOLD = {".env": stat.S_ISREG, "library": stat.S_ISDIR, "projects.yaml": stat.S_ISREG, BACKUP: stat.S_ISREG}
 #: As lib-common.sh's _HELD_FRESH_S: an older limit marker means the limit is no longer on the screen.
 LIMIT_FRESH_S = 300
 
@@ -45,12 +52,13 @@ class TeamAddRefused(ValueError):
         self.code, self.names, self.files = code, tuple(names), tuple(files)
 
 
-def _parsed(path, content):
+def _parsed(path, content, projects=None):
     """The team as its own bytes declare it. A parser's message can quote the file, so none is repeated."""
     try:
-        team, _ = load_fleet_snapshot(path, content, None)
+        team, _ = load_fleet_snapshot(path, content, projects)
     except (ValueError, TypeError, KeyError, AttributeError, yaml.YAMLError) as exc:
-        raise TeamAddRefused("team_file", "The team file is not a valid team.") from exc
+        raise TeamAddRefused("team_file", "The team file is not a valid team." if projects is None else
+                             "The team file and its projects.yaml are not a valid team.") from exc
     if not NAME.fullmatch(team.name) or not team.bots or team.manager not in team.bots:
         raise TeamAddRefused("team_file", "The team file needs a plain name, its bots and a lead who is one of them.")
     return team
@@ -105,15 +113,52 @@ def _restarts(snapshot):
     return kinds
 
 
+def _contents(path):
+    """A file, or a folder with all that is in it, by its bytes and modes. Nothing in it may be a link, which could
+    lead to what nobody read."""
+    mode = path.lstat().st_mode
+    if stat.S_ISDIR(mode):
+        return [stat.S_IMODE(mode), {item.name: _contents(item) for item in sorted(path.iterdir())}]
+    if not stat.S_ISREG(mode):
+        raise TeamAddRefused("folder_taken", f"{path} is a link or another special file. Put the file itself there.")
+    return [stat.S_IMODE(mode), _digest(path.read_bytes())]
+
+
+def _own(folder):
+    """What ``folder`` holds for the team to use: {its name: what the review binds of it}. That is the contents, but
+    for the ``.env`` its file number, size and time of change, so that no digest of a key is ever made."""
+    found = {}
+    for name, right_kind in MAY_HOLD.items():
+        path = folder / name
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            continue
+        if not right_kind(info.st_mode):
+            raise TeamAddRefused("folder_taken", f"{path} is not a plain {'folder' if name == 'library' else 'file'}.")
+        if name != BACKUP:
+            found[name] = [info.st_ino, info.st_size, info.st_ctime_ns] if name == ".env" else _contents(path)
+    return found
+
+
 def _destination(root, name, committed):
-    """The new team's file, in a place nothing uses."""
+    """The new team's file, in a place nothing uses. Its folder may be there already, with only what the team's
+    author puts into it: an earlier team's ``runtime`` would hand over its bots' memory, handoffs and stops."""
     folder = root / "local" / name
     if name in committed:
         raise TeamAddRefused("name_taken", f"This computer already has a team named {name}.", [name])
     if (root / "local").is_symlink():
         raise TeamAddRefused("folder_taken", f"{root / 'local'} is a link; a team can't be added through it.", [name])
     if os.path.lexists(folder):
-        raise TeamAddRefused("folder_taken", f"{folder} already exists.", [name])
+        if folder.is_symlink() or not folder.is_dir():
+            raise TeamAddRefused("folder_taken", f"{folder} already exists, and is not a plain folder.", [name])
+        taken = sorted({item.name for item in folder.iterdir()} - MAY_HOLD.keys())
+        if "fleet.yaml" in taken:
+            raise TeamAddRefused("folder_taken", f"{folder / 'fleet.yaml'} already exists. Move that file out of "
+                                 f"{root / 'local'}, then plan the team from there.", [name])
+        if taken:
+            raise TeamAddRefused("folder_taken", f"{folder} already has {', '.join(taken[:5])}. Move that away, or "
+                                 "choose another name.", [name])
     return folder / "fleet.yaml"
 
 
@@ -181,8 +226,13 @@ def _review(package, content, *, live=True):
     root = package.installation.data_root
     current = _at_rest(package)
     name = _declared_name(content)
-    path = _destination(root, name, current["fleets"])
-    team = _parsed(path, content)
+    try:
+        path = _destination(root, name, current["fleets"])
+        own = _own(path.parent)
+        projects = (path.parent / "projects.yaml").read_bytes() if "projects.yaml" in own else None
+    except OSError as exc:
+        raise TeamAddRefused("folder_taken", f"{exc.filename} can't be read.", [name]) from exc
+    team = _parsed(path, content, projects)
     for other, item in current["fleets"].items():
         if _parsed(Path(item["manifest"]), item["fleet"].encode()).service_prefix == team.service_prefix:
             raise TeamAddRefused("prefix_taken", f"The team {other} already uses this team's service prefix.", [other])
@@ -195,19 +245,19 @@ def _review(package, content, *, live=True):
         raise TeamAddRefused("team_file", "The team file is not valid: " + "; ".join(map(str, report.errors)))
     _recording_on(paths, team, "team")
     settings = _ready(package, current, live=live)
-    plan = {"team": name, "lead": team.manager, "mission": team.mission, "path": str(path),
+    plan = {"team": name, "lead": team.manager, "mission": team.mission, "path": str(path), "uses": list(own),
             "bots": [{"name": bot, "expertise": list(item.expertise), "voice": item.voice, "model": item.model}
                      for bot, item in sorted(team.bots.items())],
             **_restarts(current)}
     # Who restarts is bound: once a bot is asked to stop after the plan, or started again, it isn't what was read.
     # A stop that was already asked for and comes through in between changes nothing in that.
-    bound = {"file": _digest(content), "path": str(path), "config": current["fingerprint"],
+    bound = {"file": _digest(content), "path": str(path), "uses": own, "config": current["fingerprint"],
              "revision": package.source_revision, "settings": settings, "restart": plan["restart"]}
     return {**plan, "review": _digest(json.dumps(bound, sort_keys=True).encode())}, bound
 
 
 def _plan_changed():
-    return TeamAddRefused("plan_changed", "This computer or the team file changed since the plan. Plan it again.")
+    return TeamAddRefused("plan_changed", "This computer or one of the team's files changed since the plan. Plan it again.")
 
 
 def _saved(package, scope):
@@ -231,10 +281,19 @@ def start_team(package, content, review):
     plan, bound = _review(package, content, live=False)
     if plan["review"] != review:
         raise _plan_changed()
+
+    def still_what_was_read():
+        # The render has read the folder by now, some time after the review did.
+        try:
+            now = _own(Path(bound["path"]).parent)
+        except (TeamAddRefused, OSError):
+            now = None
+        if now != bound["uses"]:
+            raise AdditionLapsed("the team's folder changed since the plan; nothing was started")
     try:
         dispatched = start_addition(package.installation, files={bound["path"]: content},
                                     previous_config=bound["config"], settings=bound["settings"],
-                                    package=package)
+                                    package=package, checked=still_what_was_read)
     except ChangesNotLive as exc:
         raise _not_live(exc) from exc
     except AdditionLapsed as exc:
