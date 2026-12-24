@@ -318,6 +318,22 @@ def test_reconcile_keeps_enrollment_and_private_session_distinct(tmp_path, monke
     one = fleet.reconcile_fleet(root=tmp_path, fleet="example", bot="worker-a", adapter=Native())
     assert [(row.bot, row.state) for row in one.bots] == [("worker-a", "unsupervised_down")]
 
+    from claudlobby import context
+    from claudlobby.commands import fleet_runtime
+    sessions = iter(("ready", "absent", "ready"))
+    expected_bots = iter(("worker-a", "worker-b", "manager"))
+    read = fleet.reconcile_fleet
+    monkeypatch.setattr(fleet, "reconcile_fleet", lambda **kw: read(**kw, adapter=Native()))
+    monkeypatch.setattr(context, "resolve_paths", lambda **kw: SimpleNamespace(root=tmp_path))
+    result = fleet_runtime.dispatch(SimpleNamespace(public_command="fleet.reconcile", seed=False,
+                                                   root=tmp_path, fleet="example"))
+    import shlex
+    command = result.data["bots"][0]["repair"]
+    assert shlex.split(command) == ["claudlobby", "--root", str(tmp_path), "--fleet", "example",
+                                    "bot", "start", "worker-a", "--adopt"]
+    assert command in result.lines[0]
+    assert all("repair" not in row for row in result.data["bots"][1:])
+
 
 def test_reconcile_reads_a_cleanly_stopped_session_absent_only_by_the_quiet_proof(tmp_path, monkeypatch):
     """#2227: tmux leaves its socket file after a clean exit and bot stop keeps it,

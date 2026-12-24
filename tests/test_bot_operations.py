@@ -1604,6 +1604,50 @@ def test_live_restart_refuses_unconfirmed_native_identity(cold, monkeypatch, cap
     assert "svc_activation_handoff" not in worker.native.calls
 
 
+def test_only_adopt_checkpoints_the_exact_orphan_and_resumes_it(cold, monkeypatch, capsys):
+    from claudlobby.standalone.supervision_inventory import Adapter
+
+    worker = _worker_cli(cold, monkeypatch, capsys)
+    native, call = worker.native, worker.call
+    directory = worker.root / "runtime/bots/worker"
+    original = native_session.read(directory)
+    call("bot", "start", "worker", "--adopt", expected=4)  # still enrolled
+    (worker.host.directory / native.target).unlink()
+    worker.host.states[native.target] = "not-found not-found inactive"
+
+    def quiet(*args, socket_path, **kwargs):
+        if socket_path is not None and native.session == "ready":
+            raise RuntimeEvidenceError("quiescence", native.target, "server is live")
+
+    def tmux(argv, *, env, **kwargs):
+        assert env["TMUX_TMPDIR"] == str(worker.private_tmpdir)
+        assert argv[1:3] == ["-L", "com.example.worker"]
+        proof = native_session.read(directory)
+        assert proof["session_id"] == original["session_id"] and proof["checkpoint"]
+        if argv[3] == "list-sessions":
+            return subprocess.CompletedProcess(argv, 0, listed, "")
+        assert argv[3:] == ["kill-server"]
+        native.actions.append("stop-private")
+        native.session = "absent"
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(bot_operations, "assert_quiescent", quiet)
+    native.stop_private_server = Adapter(native.package, runner=tmux).stop_private_server
+    call("bot", "start", "worker", expected=6)
+    native.session = "unknown"
+    call("bot", "start", "worker", "--adopt", expected=4)
+    native.session = "ready"
+    listed = "neighbour\n"
+    refused = call("bot", "start", "worker", "--adopt", expected=6)
+    assert refused["data"]["native_outcome"] == "unattempted" and native.actions == []
+    listed = "worker\n"
+    result = call("bot", "start", "worker", "--adopt")["data"]
+    assert result["handoff"] == "native_session" and result["state"] == "running"
+    assert native.actions == ["stop-private", "start"]
+    current = native_session.read(directory)
+    assert current["session_id"] == original["session_id"] and current["process"] != original["process"]
+
+
 def test_planned_restart_waits_for_native_idle_and_resumes_exact_session(cold, monkeypatch, capsys):
     worker = _worker_cli(cold, monkeypatch, capsys)
     bot_dir = worker.root / "runtime/bots/worker"
