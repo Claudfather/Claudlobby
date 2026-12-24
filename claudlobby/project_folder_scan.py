@@ -30,14 +30,16 @@ CACHES = ("node_modules", ".venv", "__pycache__", ".pytest_cache", ".DS_Store")
 _KEY_FOLDERS = (".ssh", ".gnupg", ".kube", ".env")
 #: How a file that surely holds keys is named, and one that may. Compared in lower case, without spaces around.
 _KEYS = re.compile(r"(?!.*\.(pub|go|py|js|ts|rb|rs|java|c|h|cpp|cs|php|swift|kt|sh|md|html)$)"
-                   r"id_(rsa|dsa|ecdsa|ed25519)([._-].*)?"
+                   r"id_(rsa|dsa|ecdsa|ed25519)([^a-z].*)?"
                    r"|credentials(\.json)?|\.netrc|_netrc|\.pgpass|\.pypirc|\.git-credentials|\.htpasswd|\.dev\.vars"
-                   r"|service[-_]?account.*key.*\.json|.*firebase-adminsdk.*\.json|client_secret.*\.json|authkey_.*\.p8"
+                   r"|service[-_]?account(?!s).*\.json|.*firebase-adminsdk.*\.json|client_secret.*\.json|authkey_.*\.p8"
                    r"|.+\.(p12|pfx|jks|keystore|ppk)", re.DOTALL)
 _MAYBE = re.compile(r"service[-_]?account.*\.json|.+\.(pem|key|p8|tfvars|tfstate|tfstate\.backup)|\.npmrc"
                     r"|secrets?\.(json|ya?ml|toml|ini|env)", re.DOTALL)
-_ENV = re.compile(r"\.env|\.env[._~-].*|.+\.env", re.DOTALL)
-#: Words in an `.env` file's name that say it only shows what belongs in one.
+_ENV = re.compile(r"\.env([^a-z].*)?|.+\.env", re.DOTALL)
+#: A file in a folder called `credentials` that could be one, not source code.
+_DATA = re.compile(r".+\.(json|ya?ml|txt|ini|toml)", re.DOTALL)
+#: Last words in an `.env` file's name that say it only shows what belongs in one.
 _SHOWS = {"example", "sample", "template", "dist", "defaults", "test", "schema"}
 _BUSY = ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG", "rebase-merge", "rebase-apply")
 _CORE = {"autocrlf": ("true", "false", "input"), "eol": ("lf", "crlf", "native"), "filemode": ("true", "false"),
@@ -90,13 +92,18 @@ def key_kind(path: str) -> str | None:
     last = parts[-1]
     if any(part in _KEY_FOLDERS for part in parts):
         return "key"
-    if ".aws" in parts:
-        return "key" if last in (".aws", "credentials", "config") else "maybe"
     if _ENV.fullmatch(last):
-        return "maybe" if _SHOWS.intersection(re.split(r"[._~-]", last)) else "key"
+        words = [word for word in re.split(r"[^a-z]+", last) if word not in ("", "env", "copy")]
+        return "maybe" if words and words[-1] in _SHOWS else "key"
     if _KEYS.fullmatch(last):
         return "key"
-    return "maybe" if _MAYBE.fullmatch(last) or last.startswith(".env") else None
+    if ".aws" in parts:
+        inside = parts[parts.index(".aws") + 1:]
+        signs_in = not inside or inside[0] in ("sso", "cli", "config") or last.startswith("credentials")
+        return "key" if signs_in else "maybe"
+    if _MAYBE.fullmatch(last) or last.startswith(".env") or "credentials" in parts[:-1] and _DATA.fullmatch(last):
+        return "maybe"
+    return None
 
 
 def key_part(path: str) -> str:
@@ -160,7 +167,9 @@ class Git:
     @staticmethod
     def _heard(complaints: bytes, failed) -> None:
         """git goes on without what it couldn't read, and says so only here."""
-        ends = {line.rpartition(b": ")[2].strip() for line in complaints.splitlines()}
+        # A folder that git may not open has been seen already: `_walk` names it, or refuses.
+        ends = {line.rpartition(b": ")[2].strip() for line in complaints.splitlines()
+                if failed or not line.startswith(b"warning: could not open directory")}
         if b"Operation not permitted" in ends:
             raise Refused("blocked")
         if b"Permission denied" in ends:
@@ -171,9 +180,12 @@ class Git:
     def run(self, *args) -> bytes:
         return self._done(args, self.env, self.root)
 
-    def settings(self, path: str, includes: str = "--no-includes") -> dict[str, str]:
-        """What a git settings file says, read as text. Never follow the includes of a folder's own file."""
-        rows = self._done(["config", "--file", path, includes, "-z", "--list"], self.plain, "/")
+    def settings(self, path: str, home: str | None = None) -> dict[str, str]:
+        """What a git settings file says, read as text. Only for the person's own file, with their *home*, are its
+        includes followed; never for a folder's."""
+        env = {**self.plain, "HOME": home} if home else self.plain
+        includes = "--includes" if home else "--no-includes"
+        rows = self._done(["config", "--file", path, includes, "-z", "--list"], env, "/")
         pairs = (row.partition("\n") for row in os.fsdecode(rows).split("\0") if row)
         return {key.lower(): value.lower() if equals else "true" for key, equals, value in pairs}
 
@@ -300,7 +312,7 @@ def _borrow(git: Git, git_dir: str, home: str) -> int:
     for path in (f"{home}/.gitconfig", f"{home}/.config/git/config"):
         if os.path.isfile(path):
             try:
-                own = git.settings(path, "--includes")
+                own = git.settings(path, home)
             except Refused:
                 continue
             for key in ("core.autocrlf", "core.eol"):
@@ -447,7 +459,7 @@ def _staged(git: Git, git_dir: str, saved: dict[str, str]) -> None:
         raise Refused("changed", changed)
 
 
-def _walk(root: str) -> dict[str, str]:
+def _walk(root: str, skip=()) -> dict[str, str]:
     """Everything in *root* that is no folder with something in it, and what it is. Before git reads anything there."""
     found, waiting = {}, [""]
     while waiting:
@@ -465,7 +477,7 @@ def _walk(root: str) -> dict[str, str]:
                 if folder:
                     found[name] = "inner"
             elif entry.is_dir(follow_symlinks=False):
-                if entry.name not in CACHES:
+                if entry.name not in skip:
                     waiting.append(f"{name}/")
             elif entry.is_file(follow_symlinks=False) or entry.is_symlink():
                 found[name] = "skipped"
@@ -478,14 +490,14 @@ def _walk(root: str) -> dict[str, str]:
     return found
 
 
-def _untold(there: dict[str, str], told) -> dict[str, str]:
+def _untold(there: dict[str, str], told, refused=("blocked", "unreadable")) -> dict[str, str]:
     """What is *there* and that git said nothing about: empty folders, pipes, what is left of another git project."""
     told = {folded(name.rstrip("/")) for name in told}
     left = {}
     for name, why in there.items():
         parts = folded(name.rstrip("/")).split("/")
         if not any("/".join(parts[:end]) in told for end in range(1, len(parts) + 1)):
-            if why in ("blocked", "unreadable"):
+            if why in refused:
                 raise Refused(why)
             left[name] = why
     return left
@@ -520,7 +532,7 @@ def _git_folder(git: Git, root: str, home: str, history: bool) -> dict:
     if changed:
         raise Refused("changed", changed)
 
-    behind.extend(_untold(there, [*saved, *(name for name, _ in behind)]).items())
+    behind.extend(_untold(there, [*saved, *(name for name, _ in behind)], refused=("blocked",)).items())
     kept, keys, maybe = _split(saved)
     if history:
         earlier = {name.lstrip("\n") for name in git.names(
@@ -538,7 +550,7 @@ def _plain_folder(git: Git, root: str) -> dict:
     if all(os.path.lexists(f"{root}/{name}") for name in ("HEAD", "objects", "refs")):
         raise Refused("git_unsupported")
     git.start()
-    there = _walk(root)
+    there = _walk(root, CACHES)
     # Excluded on the command line, which no `!node_modules` of the folder's own `.gitignore` can take back.
     skip = [f"--exclude={name}" for name in CACHES]
     kept, keys, maybe = _split(_counted(git.names("ls-files", "-z", "--others", "--exclude-standard", *skip)))

@@ -8,7 +8,8 @@ from ..command_result import CommandFailure, CommandOutput
 _CODES = {"not_found": "not_found", "blocked": "unavailable", "no_answer": "timeout", "no_git": "unavailable"}
 _WHY = {"key": "key file", "not_in_git": "git doesn't know it", "ignored": "left out by .gitignore", "cache": "cache",
         "empty": "empty folder", "special": "not an ordinary file",
-        "inner": "part of another git project", "skipped": "git passes over it"}
+        "inner": "part of another git project", "skipped": "git passes over it",
+        "unreadable": "your account can't read it"}
 _ALLOW = ("If this computer asks whether your terminal may read the folder, allow it. On a Mac you can also allow it in "
           "System Settings, Privacy & Security, Files and Folders.")
 

@@ -358,7 +358,7 @@ def test_the_persons_own_line_ending_setting_counts(repo, home):
     _commit(repo)
     _files(repo, {"win.txt": "one\r\n"})
     assert _refused(repo)["reason"] == "changed"
-    _files(home, {".gitconfig": "[include]\n\tpath = more\n", "more": "[core]\n\tautocrlf = input\n"})
+    _files(home, {".gitconfig": "[include]\n\tpath = ~/.gitmore\n", ".gitmore": "[core]\n\tautocrlf = input\n"})
     assert pf.look(str(repo))["files"] == 3
 
 
@@ -395,17 +395,25 @@ def test_what_git_passes_over_in_a_git_folder_is_named_too(repo):
     _files(repo, {"src/.git/notes": "x", "new/a.txt": "a"})
     assert _behind(pf.look(str(repo))) == {"pipe": "special", "nothing/": "empty", "src/.git": "inner",
                                            "new/": "not_in_git"}
+    _files(repo, {"node_modules/m/i.js": "x", "node_modules/m/.git/x": "x"})
+    _git(repo, "add", "node_modules/m/i.js")
+    _git(repo, "commit", "-q", "-m", "Cache")
+    assert _behind(pf.look(str(repo)))["node_modules/m/.git"] == "inner"
     os.mkfifo(repo / "new/.gitignore")
     assert _refused(repo)["reason"] == "git_unsupported"
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads everything")
-def test_a_part_that_stays_behind_anyway_may_be_unreadable(plain):
+@pytest.mark.parametrize("git", (False, True))
+def test_a_part_that_stays_behind_anyway_may_be_unreadable(plain, git):
     _files(plain, {".gitignore": "database\n"})
+    if git:
+        _git(plain, "init", "-q", "-b", "main")
+        _commit(plain)
     (plain / "database").mkdir()
     (plain / "database").chmod(0)
     try:
-        assert _behind(pf.look(str(plain))) == {"database/": "ignored"}
+        assert _behind(pf.look(str(plain))) == {"database/": "unreadable" if git else "ignored"}
     finally:
         (plain / "database").chmod(0o700)
 
@@ -497,11 +505,16 @@ def test_two_names_a_mac_takes_for_one():
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads everything")
-def test_a_part_the_account_cannot_read_is_never_left_out_silently(plain, repo):
+def test_a_part_the_account_cannot_read_is_never_left_out_silently(plain):
     (plain / "closed").mkdir()
     (plain / "closed").chmod(0)
     try:
         assert _refused(plain)["reason"] == "unreadable"
+        _git(plain, "init", "-q", "-b", "main")
+        _git(plain, "add", "index.html", "src")
+        _git(plain, "commit", "-q", "-m", "Work")
+        # Nothing in it is saved in git, so nothing of it would come along.
+        assert _behind(pf.look(str(plain))) == {"closed/": "unreadable"}
     finally:
         (plain / "closed").chmod(0o700)
 
@@ -516,11 +529,15 @@ def test_names_are_shown_safely_and_at_most_three(plain):
 def test_key_names():
     for name in (".env", ".ENV.local", "prod.env", "a/id_ed25519", "credentials.json", ".aws/config", ".aws/", "x.p12",
                  "serviceAccountKey.json", "shop-firebase-adminsdk-x1.json", "id_ed25519_github", "id_rsa.old", "AuthKey_X.p8",
-                 ".dev.vars", ".env_prod", ".env~", ".env ", "x\ny.env", ".ssh/known_hosts"):
+                 ".dev.vars", ".env_prod", ".env~", ".env ", "x\ny.env", ".ssh/known_hosts",
+                 "id_rsa copy", "id_rsa 2", "id_rsa2", "id_rsa(1)", "service-account.json", "service_account_prod.json",
+                 ".env.test.local", "test-prod.env", ".env copy", ".env2", ".aws/id_rsa", ".aws/credentials.bak",
+                 ".aws/sso/cache/a.json", ".aws/cli/cache/a.json"):
         assert scan.key_kind(name) == "key", name
     for name in (".env.example", ".env.production.example", ".env.local.sample", "example.env", "config/sample.env",
                  ".env.schema", ".env.test", "ca.pem", "terraform.tfstate.backup", ".npmrc", "secrets.yml", ".envrc",
-                 "docs/service-accounts.json", ".aws/task-definition.json"):
+                 "docs/service-accounts.json", ".aws/task-definition.json",
+                 "credentials/prod.json", ".env.example copy"):
         assert scan.key_kind(name) == "maybe", name
     for name in ("environment.ts", "env.js", "id_rsa.pub", "id_ed25519_github.pub", "id_rsa_test.go", "keys.py",
                  "src/credentials.py", "src/credentials/index.ts"):
