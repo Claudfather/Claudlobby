@@ -55,7 +55,7 @@ class MessageQueryError(ValueError):
     exit_code = 2
     retryable = False
 
-    def __init__(self, message: str = "", *, hint: PrefixHint | None = None):
+    def __init__(self, message: str = "", *, hint: str | PrefixHint | None = None):
         super().__init__(message)
         self.hint = hint
 
@@ -355,7 +355,10 @@ def _identity(conn, uid, alias):
 
 def _visible_parties(conn, ctx, row, message_id):
     """The scope and identity checks shared by point and list reads."""
-    missing = MessageNotFoundError(f"message not found: {message_id}")
+    # One answer whether the ID names no message or one between two others.
+    missing = MessageNotFoundError(f"no message this caller may read has the ID {message_id}",
+                                   hint="a message can be read by its sender and its recipient only; "
+                                        "ask one of them")
     if row is None or row["host_uid"] != ctx.host_uid:
         raise missing
     bot_caller = ctx.caller.alias.startswith("bot:")
