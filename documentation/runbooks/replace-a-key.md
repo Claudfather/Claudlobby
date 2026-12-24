@@ -216,7 +216,9 @@ away by hand:
 
 Before the question, `remove` says what each bot needs the key for and what it gets instead. That can be the key of
 another place, which it tests, or nothing, and then it says what stops working. It changes the file only on your `yes`,
-offers the restarts, and ends as in [step 5](#5-read-whether-the-old-key-can-go).
+offers the restarts, and ends as in [step 5](#5-read-whether-the-old-key-can-go). For a key that is a file it takes only the
+path away, and says nothing of the file or its key: delete that key at its provider, and then the file, only when no bot, no
+file and no other program uses it any more.
 
 Do the bots get no other key, and still have the service in fleet.yaml? Then the hourly check reports the key as missing.
 Take the service out there too, and run `claudlobby host update apply`. That also takes the newest tested version of

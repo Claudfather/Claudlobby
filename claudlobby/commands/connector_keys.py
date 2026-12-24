@@ -262,7 +262,7 @@ def _stands(change, bot: str) -> str:
     line = f"  {bot} {'was restarted and ' if change.is_back(bot) else ''}" + {
         NEW: f"runs with {change.gives(bot)}", OLD: f"runs with the old {what}",
         OWN: f"gets {gets}, which wins over what its session has" if change.source.get(bot) == SETTINGS else f"runs with {gets}",
-        ANOTHER: f"runs with another {what}", NONE: change.without(bot),
+        ANOTHER: f"runs with {change.another}", NONE: change.without(bot),
         STOPPED: f"is not running, and when it starts it reads {gets}",
         UNSEEN: "could not be looked at, so what it runs with is not known"}[has]
     again = f": {change.restart_command(bot)}"
@@ -360,8 +360,8 @@ def _how_it_stands(change) -> tuple[list[str], list[dict]]:
     elif keep is not None:
         # What the look did, and no more: another place can have the key, and only a person knows of that.
         lines += [f"The old {change.name} was not found. This looked at the variables of every running bot in the teams of this "
-                  "installation and, for the key as plain text outside a comment" + (
-                      " and for the path of its old file" if change.files else "") + ", at:",
+                  "installation, at the files that those name and, for the key as plain text outside a comment" + (
+                      " and for the path of its old file" if change.files.names else "") + ", at:",
                   "  - the files that their bots start from: each .env, their bot.conf and .mcp.json, Claude's settings and account "
                   "files, secret files and Telegram folders; and this account's settings for a GitHub App.",
                   *([f"  - the files that it found named there: {', '.join(map(str, change.looked_in))}."] if change.looked_in else []),

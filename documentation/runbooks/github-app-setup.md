@@ -258,9 +258,9 @@ leak). GitHub supports **overlapping keys**, so there is no downtime:
 2. Copy it to the host and run `claudlobby --fleet FLEET connector keys set GITHUB_APP_PRIVATE_KEY_PATH
    --file NEW.pem`. It tests the key with GitHub, saves a copy for the bots on your `yes`, and offers
    the restarts. Do this for each fleet that uses the App.
-3. Re-run `claudlobby host github-app setup` as in Step 3 of this page, with the copy's path from the
-   last lines as `--private-key`, so that the setup config file names the new key too.
-4. **Delete the OLD key** in App settings once every reason to keep it in those last lines is done
+3. Re-run `claudlobby host github-app setup` as in Step 3 of this page, with the path of the copy, which
+   the command names once it is saved, as `--private-key`: so the setup config file names the new key too.
+4. **Delete the OLD key** in App settings once every reason to keep it in the command's last lines is done
    ([how to read them](replace-a-key.md#5-read-whether-the-old-key-can-go)). Then delete the old files.
 
 To revoke access entirely, uninstall the App from the org (immediate) or delete the App.

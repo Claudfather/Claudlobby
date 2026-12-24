@@ -141,7 +141,8 @@ def _write_config(destination: Path, content: bytes, *, replace: bool, prefix: s
     metadata, then reads the temp file back. Any error up to and including the rename or
     link leaves the destination as it was and removes the temp file, and so does whatever
     ``last_check`` raises: a replacement calls it right before the rename. A folder fsync that
-    fails after it logs a warning because the destination already names the new file.
+    fails after it logs a warning because the destination already names the new file. One that is
+    interrupted takes a file that was not there before away again.
     """
     fd, name = tempfile.mkstemp(prefix=prefix, dir=destination.parent)
     temporary = Path(name)
@@ -168,6 +169,10 @@ def _write_config(destination: Path, content: bytes, *, replace: bool, prefix: s
             _sync_parent(destination)
         except OSError as exc:
             _log.warning("%s: written, but its folder could not be synced: %s", destination.name, exc.strerror)
+        except BaseException:
+            if not replace:
+                destination.unlink(missing_ok=True)
+            raise
     finally:
         temporary.unlink(missing_ok=True)
 
@@ -572,6 +577,11 @@ KEY_FILES = "state/keys"
 _FOLDER = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 
 
+def key_file_copy(name: str) -> str:
+    """What the file of a key is called while it is written, up to a random end: a save that is killed can leave it there."""
+    return f".tmp-{name}-"
+
+
 def set_key_file(root: Path, fleet: str, name: str, content: bytes, *, bot: str | None = None) -> Path:
     """Save a key that is a file, for the fleet or for one ``bot``, and return its path.
 
@@ -597,5 +607,5 @@ def set_key_file(root: Path, fleet: str, name: str, content: bytes, *, bot: str 
     for at in count(1):
         path = folder.joinpath(*owners, f"{name}.{now}" + f"-{at}" * (at > 1))
         with suppress(CommandFailure):  # something has that name, by a save in the same second or a clock set back
-            _write_config(path, content, replace=False, prefix=".tmp-")
+            _write_config(path, content, replace=False, prefix=key_file_copy(name))
             return path

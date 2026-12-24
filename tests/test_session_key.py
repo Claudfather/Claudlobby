@@ -403,12 +403,12 @@ def test_what_claude_remembers_or_denies_is_no_file_that_it_gives(tmp_path, name
 
 
 @pytest.mark.parametrize("mode, size, is_one", [(0o700, 2 * 1024 * 1024, True), (0o600, 2 * 1024 * 1024, False), (0o100, 100, False)])
-def test_a_large_program_is_told_from_what_could_have_a_key(tmp_path, mode, size, is_one):
+def test_a_large_program_or_a_device_is_told_from_what_could_have_a_key(tmp_path, mode, size, is_one):
     path = tmp_path / "a program"
     path.write_bytes(b"0" * size)
     path.chmod(mode)
-    assert connector_changes._is_a_large_program(path) == is_one
-    assert not any(map(connector_changes._is_a_large_program, (tmp_path, tmp_path / "none")))
+    assert connector_changes._holds_no_key(path) == is_one and connector_changes._holds_no_key(Path("/dev/tty"))
+    assert not any(map(connector_changes._holds_no_key, (tmp_path, tmp_path / "none")))
 
 
 @pytest.mark.parametrize("text, told", [
@@ -476,7 +476,8 @@ def test_a_private_key_is_known_by_what_is_between_its_marks(tmp_path, kept, hel
     path = tmp_path / "a-key"
     path.write_text(f"hushword\n{forms[kept]}\n")
     assert written_in([path], {forms[held]}, True) == ([(path, 2)], [])
-    assert written_in([path], {forms[held].replace("TUFERS", "QU5PVEhFUi")}, True) == ([], [])
+    # Openssl cannot open these, so another one may be the same key in another form, and it is not said that it is none.
+    assert written_in([path], {forms[held].replace("TUFERS", "QU5PVEhFUi")}, True) == ([], [path])
     path.write_text(f"{other}\n{forms[kept]}\n")
     assert written_in([path], {forms[held]}, True) == ([(path, 5)], [])
     # A session has it in the one form while the file that gave it has the other.

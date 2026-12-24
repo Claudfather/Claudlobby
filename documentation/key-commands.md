@@ -178,29 +178,34 @@ to restart the bots that still have the old one, and restart only those you name
     stopped one that uses the key. A bot of this team that has the key and declares no use of it is offered a restart too;
   - every file that those bots start from: each `.env`, `bot.conf` and `.mcp.json`, Claude's settings and account files, the
     files under `secret_files:`, and the folders of the Telegram channels and of the bot that sends the alerts;
-  - the files that it finds named in those by a whole path, such as a private key's file, one that a `.` line reads, or one
-    that a connector's program is given. Of a folder that is the `.env` in it. Large programs, claudlobby's own files and what
-    a settings file denies are left out;
+  - the files that it finds named by a whole path in those and in the variables of the running bots, such as a private key's
+    file, one that a `.` line reads, or one that a connector's program is given. Of a folder that is the `.env` in it. Large
+    programs, claudlobby's own files and what a settings file denies are left out;
   - this account's settings for a GitHub App, which `host github-app setup` writes;
   - this computer's GitHub sign-in (`gh`), when the old key looks like a GitHub token.
 
-  For a key that is a file, they look for the old file's path in all of these, and for what is in it. That goes for the file
-  that the bots had until now, and for each older copy of the same key. A bot that has the path of one counts as having its key,
-  also when that file was changed or deleted since: its program may have read it before, and only a restart ends that. When
-  the new file has the same key in it as the one before, `set` says that instead.
+  A private key is known in whatever form it is saved, unless it has a passphrase: a file with such a one may have the key, and
+  the command says so.
+
+  For a key that is a file, `set` looks for the old file in all of these too, by whatever path or link that is named there, and
+  for the key in it. That goes for the file that the bots had until now, and for each older copy of the same key. A bot that
+  has one of them counts as having its key, also when that file was changed or deleted since: its program may have read it
+  before, and only a restart ends that. When the new file has the same key in it as the one before, `set` says that. `remove`
+  takes only the path away, and says nothing of the file or its key.
 
   For each place that has it, the command names the place, what to do there, and to keep the old key. It says the same when
   what the bots have instead is not known to work, or changed after it was tested. A bot that a file may give the old key at
   each start is named with that file, which has to change first. When it does not find the key, it says where it looked, with
-  each named file that it found and looked in, names what it could not look at, and says that you can delete the key at its
-  provider if nothing else uses it. So a file that is not in that list was not looked in. It only reads: it runs no line of a
+  each file that it found named in another one and looked in, names what it could not look at, and says that you can delete the
+  key at its provider if nothing else uses it. So a file that is not in that list, and that no variable of a running bot
+  names, was not looked in. It only reads: it runs no line of a
   file, and a line of a `.env` whose text does not tell which file it reads is one of the places that it could not look at. Of
   a file in a folder that is closed to this account it names the folder, and nothing else of the text.
 - **Where it does not look.** In other programs and other computers, and in the files where a program keeps a sign-in of its
-  own, such as `~/.netrc`; in what a shell reads by itself, such as `~/.zshenv`; in what a named file names in turn; in a
-  change of fleet.yaml that is not applied yet; and inside an encoded text, such as base64 or UTF-16. It also cannot see what a settings
-  file gave a connector before that file was changed, until its bot restarts. If the key is in use in such a place, replace it
-  there before you delete it.
+  own, such as `~/.netrc`; in what a shell reads by itself, such as `~/.zshenv`; in the files that a named file names in turn;
+  in a change of fleet.yaml that is not applied yet; and inside an encoded text, such as base64 or UTF-16. It also cannot see
+  what a settings file gave a connector before that file was changed, until its bot restarts. If the key is in use in such a
+  place, replace it there before you delete it.
 
 With `--json`, both put these in `data`, also when you change nothing or the save fails. After Ctrl-C it can be empty. No
 field has any part of a value.
@@ -215,7 +220,7 @@ field has any part of a value.
 | `keys[].test[]`, `untested` | What the provider answered for this key and for each one tested with it, or why it could not be tested |
 | `keys[].bots[]` | How each bot that uses the key stands at the end: what it `reads` when it starts, what it `runs_with`, whether it `may_use_the_old_one`, whether it is `stopping` and was `restarted`, and the `problem` its restart reported |
 | `keys[].keep_the_old_one` | The reasons to keep the old key, an empty list when it was not found, or null when there was no other key or it was not looked for |
-| `keys[].older_files[]` | The older files of a key that is a file, as far as they are still there |
+| `keys[].older_files[]` | The older files of a key that is a file, as far as they are still there. For `remove` it is always empty |
 | `keys[].not_looked_in`, `gaps` | What could not be looked in, and what was not recorded or not sent |
 
 `connector keys list` reads only: it asks no provider and changes nothing. It has one block per key and place, by name.
