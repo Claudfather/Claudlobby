@@ -142,4 +142,5 @@ def test_every_prepare_call_holds_its_task_lock_through_the_write():
     # Every verb that calls it today is among them, so a reader that finds nothing fails here.
     assert held["task_operations.py"] >= {"admit", "assign", "accept", "_assignment_report", "withdraw", "move",
                                           "escalate", "reschedule", "nudge", "feedback", "reassign"}
+    assert held["task_questions.py"] >= {"_record"}
     assert held["task_permissions.py"] >= {"request_permission", "decide_permission"}

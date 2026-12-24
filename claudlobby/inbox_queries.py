@@ -11,7 +11,9 @@ import binascii
 from dataclasses import asdict, dataclass
 import json
 
-from .task_queries import list_task_escalations, list_tasks
+from .task_queries import list_tasks
+from .task_questions import answer_fields, waiting_questions
+from .task_state import read_tasks
 
 
 class InboxCursorError(ValueError):
@@ -76,7 +78,7 @@ def _encode(scope: dict, prior_seq: int | None, prior_ack_seq: int | None, *,
     return token
 
 
-def project_inbox(conn, readers, *, fleet: str, fleet_uid: str,
+def project_inbox(conn, readers, *, root, fleet: str, fleet_uid: str,
                   viewer_uids: list[str], scope: dict, limit: int,
                   cursor: str | None) -> InboxPage:
     """Page open fleet work and one viewer's unacked reports under one snapshot.
@@ -110,8 +112,9 @@ def project_inbox(conn, readers, *, fleet: str, fleet_uid: str,
         reports_done = len(rows) <= limit
         report_after = None if reports_done else (reports[-1]["_seq"], reports[-1]["plane_msg_id"])
 
-    recorded = tuple(asdict(row) for row in list_task_escalations(
-        conn, fleet_uid=fleet_uid).items)
+    asked, unread = waiting_questions(conn, read_tasks(conn, fleet_uid=fleet_uid), root=root)
+    answering = answer_fields(conn, [row.event_id for row in asked], unread, root=root)
+    recorded = tuple({**asdict(row), **answering[row.event_id]} for row in asked)
     next_cursor = None
     if not work_done or not reports_done:
         next_cursor = _encode(scope, prior_seq, prior_ack_seq, work_done=work_done,

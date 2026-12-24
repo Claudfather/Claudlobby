@@ -529,6 +529,17 @@ def test_a_min_gap_that_is_not_a_number_is_a_usage_refusal_at_rc_2(tmp_path, *, 
     assert _dispatched(tmp_path) == ""
 
 
+@pytest.mark.parametrize("value,fires", [("0120", False), ("090", True)])
+def test_a_leading_zero_in_the_min_gap_is_read_in_base_10(tmp_path, value, fires, *, scratch_plane_env):
+    """A last beat 100 s old is inside a 120 s gap and past a 90 s one."""
+    rc, _out, err = _run(tmp_path, bots=[{"dir": "mgr", "fleet": "f"}], extra_args=["--min-gap-s", value],
+                         env_extra={"STUB_PLANE_LAST_BEAT_AGO_S": "100"}, scratch_plane_env=scratch_plane_env)
+    assert rc == 0, err
+    assert _dispatched(tmp_path) == ("mgr\t/checkin" if fires else "")
+    if fires:  # the recorded gap is a JSON number, so it carries no leading zero either
+        assert [e["data"]["min_gap_s"] for e in _events(tmp_path)] == [90]
+
+
 def test_an_unreachable_plane_does_not_fire(tmp_path, *, scratch_plane_env):
     rc, _out, err = _run(
         tmp_path,
@@ -1464,13 +1475,22 @@ def test_a_second_held_beat_in_the_same_window_logs_but_adds_no_row(tmp_path, *,
     assert "SKIP f/mgr -- held by a usage limit until" in _beat_log_tail(tmp_path)
 
 
-@pytest.mark.parametrize("env", [
-    {"STUB_PLANE_SKIPPED": '{"bot":"mgr","type":"checkin_skipped","data":{"bot":"mgr","reason":"unchanged"}}\n'},
-    {"STUB_PLANE_SKIPPED_RC": "3"},
-], ids=["another-reason", "unreadable-window"])
-def test_only_a_usage_limit_row_in_the_window_stands_for_a_held_beat(tmp_path, env, *, scratch_plane_env):
+def test_only_a_usage_limit_row_in_the_window_stands_for_a_held_beat(tmp_path, *, scratch_plane_env):
     _limit(tmp_path, int(time.time()) + 3600)
-    assert _limit_beat(tmp_path, scratch_plane_env, **env) == ""
+    row = '{"bot":"mgr","type":"checkin_skipped","data":{"bot":"mgr","reason":"unchanged"}}\n'
+    assert _limit_beat(tmp_path, scratch_plane_env, STUB_PLANE_SKIPPED=row) == ""
+    assert _held(tmp_path) == [("checkin_skipped", "usage_limit", "mgr")]
+
+
+def test_a_held_beat_while_the_plane_cannot_be_read_writes_its_log_line_only(tmp_path, *, scratch_plane_env):
+    _limit(tmp_path, int(time.time()) + 3600)
+    for _tick in range(2):
+        assert _limit_beat(tmp_path, scratch_plane_env, STUB_PLANE_RC="3", STUB_PLANE_SKIPPED_RC="3") == ""
+    assert _events(tmp_path) == []
+    lines = [line for line in _log(tmp_path).splitlines() if "held by a usage limit until" in line]
+    assert len(lines) == 2, _log(tmp_path)
+    # Readable again, with no row of this hold in the window: the row is recorded then.
+    assert _limit_beat(tmp_path, scratch_plane_env) == ""
     assert _held(tmp_path) == [("checkin_skipped", "usage_limit", "mgr")]
 
 
@@ -1479,12 +1499,26 @@ def test_only_a_usage_limit_row_in_the_window_stands_for_a_held_beat(tmp_path, e
     (3600, 200, ""),
     (-400, 0, "KEEPALIVE_LIMIT_RESUME_GRACE_S=600\n"),
     (60 - MARGIN_S, 0, "KEEPALIVE_LIMIT_RESUME_GRACE_S=soon\n"),
-], ids=["inside-the-margin", "stamped-within-300s", "a-longer-grace", "a-grace-that-is-no-number"])
+    (-160, 0, "KEEPALIVE_LIMIT_RESUME_GRACE_S=0120\n"),  # 20 s left at 120; octal 80 ended it 20 s ago
+    (-110, 0, "KEEPALIVE_LIMIT_RESUME_GRACE_S=090\n"),  # 40 s left at 90; octal could not read it
+], ids=["inside-the-margin", "stamped-within-300s", "a-longer-grace", "a-grace-that-is-no-number",
+        "a-grace-of-0120", "a-grace-of-090"])
 def test_the_hold_lasts_as_long_as_keepalive_counts_it(
         tmp_path, reset_in_s, stamped_ago_s, conf, *, scratch_plane_env):
     _limit(tmp_path, int(time.time()) + reset_in_s, stamped_ago_s=stamped_ago_s)
     assert _limit_beat(tmp_path, scratch_plane_env, conf=conf) == ""
     assert _held(tmp_path) == [("checkin_skipped", "usage_limit", "mgr")]
+
+
+@pytest.mark.parametrize("value,sends", [("0120", False), ("090", True)])
+def test_a_leading_zero_in_the_max_quiet_is_read_in_base_10(tmp_path, value, sends, *, scratch_plane_env):
+    """A held manager whose last beat is 100 s old is past a 90 s ceiling and within a 120 s one."""
+    _limit(tmp_path, int(time.time()) + 3600)
+    rc, _out, err = _run(tmp_path, bots=[{"dir": "mgr", "fleet": "f"}],
+                         extra_args=["--min-gap-s", "0", "--max-quiet-s", value],
+                         env_extra={"STUB_PLANE_LAST_BEAT_AGO_S": "100"}, scratch_plane_env=scratch_plane_env)
+    assert rc == 0, err
+    assert _dispatched(tmp_path) == ("mgr\t/checkin" if sends else "")
 
 
 @pytest.mark.parametrize("reset_in_s,stamped_ago_s,conf", [

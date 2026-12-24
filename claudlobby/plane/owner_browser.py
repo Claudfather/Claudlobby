@@ -25,7 +25,7 @@ PrincipalVerifier = Callable[[Scope], Awaitable[PrincipalRef]]
 # The setup commands ask this address whether the service is up (host_owner_setup._ready), and a
 # command and a running service may be of different versions: it keeps answering 200 with no session.
 _ALIVE_PATH = "/owner"
-_ALIVE_LINE = b"This computer's private Claudlobby service is running.\n"
+ALIVE_LINE = b"This computer's private Claudlobby service is running.\n"
 _ALIVE_HEADERS = {
     "Cache-Control": "no-store",
     "Referrer-Policy": "no-referrer",
@@ -44,9 +44,9 @@ def _alive_response(scope: Scope) -> Response:
         response = _response({"state": "denied"}, 405)
         response.headers["Allow"] = "GET, HEAD"
         return response
-    response = Response(_ALIVE_LINE if scope["method"] == "GET" else b"",
+    response = Response(ALIVE_LINE if scope["method"] == "GET" else b"",
                         media_type="text/plain", headers=_ALIVE_HEADERS)
-    response.headers["Content-Length"] = str(len(_ALIVE_LINE))
+    response.headers["Content-Length"] = str(len(ALIVE_LINE))
     return response
 
 

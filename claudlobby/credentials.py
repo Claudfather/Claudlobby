@@ -287,8 +287,9 @@ def declared_and_resolved(fleet, paths, *, resolve=None) -> dict[str, tuple[list
 
 def shown_ending(value: str) -> str:
     """What a person's own terminal shows of a key, and nothing else may: its last
-    four characters, or "set" for a value under 12, of which four say too much."""
-    return f"ending in {value[-4:]}" if len(value) >= 12 else "set"
+    four characters, or "set" for a value under 12, of which four say too much, and for
+    a private key, which ends as every other one does."""
+    return f"ending in {value[-4:]}" if len(value) >= 12 and not value.endswith("----") else "set"
 
 
 def unset(res) -> str | None:

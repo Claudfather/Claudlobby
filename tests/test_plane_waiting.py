@@ -89,7 +89,9 @@ def test_both_kinds_of_every_team_come_in_one_list_oldest_first(team, read):
     assert question == {
         "kind": "question", **fleet, "task_id": hours.task_id, "task_title": "List the hours",
         "asked_at": question["asked_at"], "asked_by_uid": worker.uid, "asked_by_alias": worker.alias,
-        "event_id": question["event_id"], "question": "Is the shop open on Sundays?"}
+        "event_id": question["event_id"], "question_id": question["event_id"], "cannot_answer": None,
+        "asker_uid": worker.uid, "asker_alias": worker.alias,
+        "question": "Is the shop open on Sundays?"}
     assert raised.task_id == hours.task_id and question["event_id"].startswith("ev")
     assert request == {
         "kind": "merge", **fleet, "task_id": prices.task_id, "task_title": "Add the prices",

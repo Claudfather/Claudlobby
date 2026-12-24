@@ -2050,6 +2050,53 @@ def test_ordinary_update_preserves_existing_job_absence_with_enroll_true(tmp_pat
     assert Path(row["generated"]["path"]).exists()
 
 
+@pytest.mark.parametrize("before_conversion", [False, True], ids=["update", "conversion"])
+@pytest.mark.parametrize("misses", [1, None], ids=["then_complete", "never_complete"])
+def test_an_update_reads_again_while_another_programs_job_cannot_be_asked(tmp_path, monkeypatch, misses,
+                                                                          before_conversion):
+    """One of a Mac's own short-lived jobs refuses a whole read: it is read again, a few times within a few
+    seconds; then the update refuses and says to try again."""
+    from claudlobby.supervision_inventory import UnobservableLoadedJobs
+    from tests.settle_clock import settle_clock
+    waits, reads = settle_clock(monkeypatch), []
+    monkeypatch.setattr(services.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(services, "current_git_declarations", lambda *a: ())
+    monkeypatch.setattr(services, "_catalog", lambda *_: ("Darwin", "gui/501", (), (), {}))
+
+    def complete():
+        reads.append(1)
+        if misses is None or len(reads) <= misses:
+            raise UnobservableLoadedJobs("incomplete enrollment inventory: com.fixture.helper.plist: "
+                                         "loaded ownership remained unobservable")
+        return SimpleNamespace(payload=lambda: {"units": []})
+    monkeypatch.setattr(services, "collect_enrollment", lambda *_a, **_k: SimpleNamespace(require_complete=complete))
+    baseline = SimpleNamespace(root=tmp_path, declarations=(), release=None, placements=(), manager="Darwin",
+                               domain="gui/501", install_directory=tmp_path)
+    adapter = SimpleNamespace(read=lambda *_: "")
+
+    def freeze():
+        return (services.freeze_service_intent(None, adapter, tmp_path, baseline=baseline) if before_conversion
+                else services.freeze_service_intent({"data_root": str(tmp_path)}, adapter, tmp_path))
+    asked = []
+    adapter.batch_launchd, adapter.one_pass = False, lambda catalog: asked.append(catalog)
+    if misses is None:
+        with pytest.raises(services.UpdateError) as refused:
+            freeze()
+        assert str(refused.value).startswith("4 checks met a job that is listed") and "try again" in str(refused.value)
+        assert "com.fixture.helper.plist" in str(refused.value) and waits == [1.0, 2.0, 2.0]
+    else:
+        assert freeze() == [] and len(reads) == 2 and waits == [1.0]
+        # Each read of the current jobs asks in groups, on a catalog of its own; the caller's adapter stays as it is.
+        assert len(asked) == (0 if before_conversion else 2) and adapter.batch_launchd is False
+
+
+def test_an_update_says_so_when_the_service_manager_gives_no_answer():
+    def read():
+        raise subprocess.TimeoutExpired("launchctl", 30)
+    with pytest.raises(services.UpdateError, match="gave no answer within 30 seconds; .* try again"):
+        services.read_whole_inventory(read)
+
+
 @pytest.mark.parametrize("changes", [1, None], ids=["settles", "never_settles"])
 def test_the_prepare_inventory_is_read_again_while_only_the_catalog_moves(tmp_path, monkeypatch, changes):
     """The prepare stage's inventory of the current units meets the same moving catalog as the update's

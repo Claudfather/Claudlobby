@@ -8,7 +8,7 @@ from starlette.responses import JSONResponse, Response
 
 from ..phase_timing import collecting, describe, phase
 from ..operation_context import OperationContextError, OperationContextUnavailableError
-from .owner_access import AccessDenied, AccessPending, AccessUnavailable, VerifiedReader
+from .owner_access import AccessDenied, AccessPending, AccessUnavailable, SaidRefusal, VerifiedReader
 from .owner_action_authorization import ConnectedActionAuthorization
 from .owner_actions import ActionNotStarted, OwnerActions
 from .owner_connected_http import _token
@@ -20,10 +20,14 @@ PREFIX = "/api/owner/connected/actions/"
 # them as runs the person confirms one at a time.
 _NOT_CARRIED = frozenset({"mission-read", "mission-preview", "mission-recompose", "mission-status"})
 _OPERATIONS = frozenset({"context", "prepare", "send", "receipt"}) | _NOT_CARRIED
-_KINDS = ("message", "nudge", "feedback")
+_KINDS = ("message", "nudge", "feedback", "answer")
 
 
 _CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")
+
+
+def _said(exc):
+    return {"code": exc.code} if isinstance(exc, SaidRefusal) else {}
 
 
 def _log_refusal(operation, status, exc):
@@ -111,7 +115,7 @@ class ConnectedActionsHTTP(WorkspaceBootstrapHTTP):
             body, status = await self._perform_action(scope, receive, operation, progress)
         except ActionNotStarted as exc:
             status = 503 if isinstance(exc.refusal, (AccessUnavailable, OperationContextUnavailableError)) else 403
-            body = {"state": "unavailable" if status == 503 else "denied", "effect": "not_started"}
+            body = {"state": "unavailable" if status == 503 else "denied", "effect": "not_started", **_said(exc.refusal)}
             _log_refusal(operation, status, exc)
         except AccessPending:
             # Only a message context may say "not yet"; any other operation refuses as before.
@@ -119,7 +123,7 @@ class ConnectedActionsHTTP(WorkspaceBootstrapHTTP):
                 else (403, {"state": "denied"})
         except (AccessDenied, OperationContextError, InvalidRequest) as exc:
             status = 503 if isinstance(exc, OperationContextUnavailableError) else 403
-            body = {"state": "unavailable" if status == 503 else "denied"}
+            body = {"state": "unavailable" if status == 503 else "denied", **_said(exc)}
             _log_refusal(operation, status, exc)
         except (Exception, asyncio.CancelledError) as exc:
             # Cancellation is owned by this job's timer/shutdown. _blocking has

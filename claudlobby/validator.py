@@ -1885,9 +1885,9 @@ def _validate_fleet(fleet: FleetConfig, report: ValidationReport) -> None:
             )
 
 
-#: Where the public-write guard finds itself, its Python and this computer's files.
+#: Where the public-write guard finds its Python and this computer's files.
 _PUBLIC_WRITE_GUARD_NEEDS = frozenset(
-    {"BASH_ENV", "CLAUDLOBBY_NATIVE_DIR", "CLAUDLOBBY_ROOT", "HOME", "PYTHONHOME", "PYTHONPATH"})
+    {"BASH_ENV", "CLAUDLOBBY_ROOT", "HOME", "PYTHONHOME", "PYTHONPATH"})
 
 
 def _validate_reserved_env(fleet: FleetConfig, report: ValidationReport) -> None:
