@@ -12,7 +12,7 @@ import tempfile
 from ..command_result import CommandFailure, CommandOutput
 from ..dotenv import _sync_parent, _write_config  # noqa: F401  (kept importable here)
 from ..setup_observations import RUNTIME_EXECUTABLES
-from ._setup_parsers import PROJECT_TEAMS, TEMPLATES
+from ._setup_parsers import PROJECT_TEAMS, READY_MADE_TEAMS, TEMPLATES
 
 
 def _root(args, *, create: bool = False) -> Path:
@@ -165,7 +165,7 @@ def _template_config(template: str, fleet: str, repository: str | None, goal: st
     Here both folders must exist and be owned; every other argument is checked by ``_template_content``."""
     if template == "local-project" and repository is None:
         project_directory = str(_local_project(project_directory))
-    if template in ("local-project", *PROJECT_TEAMS) and repository is None and account_directory is not None:
+    if template in ("local-project", *READY_MADE_TEAMS) and repository is None and account_directory is not None:
         account_directory = str(_account_directory(account_directory))
     return _template_content(template, fleet, repository, goal, project_directory=project_directory,
                              account_directory=account_directory, project_new=project_new)
@@ -224,11 +224,13 @@ def _template_content(template: str, fleet: str, repository: str | None, goal: s
         if repository is not None:
             raise CommandFailure("invalid_argument", "local-project does not accept --repository")
         project = _local_project(project_directory, present=False)
-    elif template in PROJECT_TEAMS:
+    elif template in READY_MADE_TEAMS:
         if repository is not None or project_directory is not None:
             raise CommandFailure("invalid_argument",
                                  f"{template} does not accept --repository or --project-directory")
-        project = _local_project(str(_new_project_path(project_new)), present=False)
+        project = None
+        if template in PROJECT_TEAMS:
+            project = _local_project(str(_new_project_path(project_new)), present=False)
     elif project_directory is not None:
         raise CommandFailure("invalid_argument", "revenue-web-app does not accept --project-directory")
     elif account_directory is not None:
@@ -248,7 +250,7 @@ def _template_content(template: str, fleet: str, repository: str | None, goal: s
         body = document["fleet"]
         body["name"] = fleet
         body["service_prefix"] = f"com.claudlobby.{fleet}"
-        if template in PROJECT_TEAMS:
+        if template in READY_MADE_TEAMS:
             if not goalless:
                 body["mission"] = goal
         else:
@@ -258,8 +260,9 @@ def _template_content(template: str, fleet: str, repository: str | None, goal: s
         if template == "revenue-web-app":
             scope = ScopeConfig(org=parts[0], repos=[repository])
             body["defaults"]["scope"] = {"org": scope.org, "repos": scope.repos}
-        elif template in PROJECT_TEAMS:
-            body["defaults"]["projects"] = [{"name": project_new, "origin": {"local": str(project)}, "merge": "ask"}]
+        elif template in READY_MADE_TEAMS:
+            if project is not None:
+                body["defaults"]["projects"] = [{"name": project_new, "origin": {"local": str(project)}, "merge": "ask"}]
             # The GitHub sign-in on this computer stays the owner's. Edit covers Write.
             gh_config = f"/{Path.home().resolve()}/.config/gh/**"
             body["defaults"]["tool_permissions"]["deny"] += [f"Read({gh_config})", f"Edit({gh_config})"]

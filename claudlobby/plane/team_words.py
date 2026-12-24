@@ -17,6 +17,7 @@ template gains a part with no line here: the starter template changed; update
 #: Each role's title and what it is for, by bot id: the first line whose rules all hold (see CAN below).
 ROLES = {
     "lead": ("Lead", (("Takes your requests, plans the work, hands it out and reports back to you.", ()),)),
+    "chief-of-staff": ("Chief of staff", (("Plans your day, sorts what you paste and drafts what you need to write.", ()),)),
     "engineer": ("Engineer", (
         ("Does the work in your project: changes files, installs what's needed, runs the tests.",
          (("told", "install the dependencies the project declares"), ("told", "run its tests and build"))),
@@ -57,6 +58,7 @@ PARTS = {
     ("expertise", "job-content"): ("Drafts posts and email campaigns in your shop's voice.", "knows"),
     ("expertise", "job-site-copy"): ("Writes your product pages from facts you gave, and never guesses one.", "knows"),
     ("expertise", "job-ads"): ("Plans ad tests and reads the results you give it. It never spends anything.", "knows"),
+    ("expertise", "chief-of-staff"): ("Plans your day, sorts what you paste and drafts what you need to write. You send it.", "knows"),
     ("expertise", "local-project"): ("Knows how to work inside one project folder on this computer.", "knows"),
     ("skills", "dispatch"): ("Hands work to the other bots, and follows it up.", "can"),
     ("skills", "fleet-status"): ("Checks how each bot on the team is doing.", None),

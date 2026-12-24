@@ -95,3 +95,4 @@ missions/*.md
 !/examples/teams/data-platform/fleet.yaml
 !/examples/teams/platform-upkeep/fleet.yaml
 !/examples/teams/online-store/fleet.yaml
+!/examples/teams/chief-of-staff/fleet.yaml

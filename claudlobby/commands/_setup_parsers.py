@@ -7,7 +7,11 @@ from ..command_result import execute
 #: The ready-made teams that work on one new git project: ``--project-new`` names it.
 PROJECT_TEAMS = ("project-team", "product-engineering", "data-platform", "platform-upkeep",
                  "online-store")
-TEMPLATES = ("revenue-web-app", "local-project", *PROJECT_TEAMS)
+#: The ready-made teams that work without a project, on what their owner gives them.
+TEAMS_WITHOUT_PROJECT = ("chief-of-staff",)
+#: Every ready-made team, with or without a project.
+READY_MADE_TEAMS = PROJECT_TEAMS + TEAMS_WITHOUT_PROJECT
+TEMPLATES = ("revenue-web-app", "local-project", *READY_MADE_TEAMS)
 
 
 def _dispatch(args):
