@@ -17,6 +17,7 @@ import pytest
 
 from tests.conftest import TG_STUB, _scrubbed_env, _write_exec, read_fleet_events
 from tests.fixtures.current_runtime import current_runtime  # noqa: F401
+from tests.test_git_update import OTHER_SOURCES, OWN_SOURCES
 from tests.test_maintenance_jobs import _native_fixture
 from tests.test_plane_events_door import _serving
 
@@ -322,6 +323,7 @@ class TestASiblingCheckout:
     top-level resolution and the notice are the real code."""
 
     def _sibling(self, h, tmp_path, monkeypatch, *, behind):
+        """A checkout in `tmp_path` that is installed as editable, in the organization of the root."""
         forge = "https://github.com/testorg"
         # The org is read from each checkout's raw origin URL (repo_remote_org), so both
         # remotes carry a forge-shaped URL and insteadOf keeps the fetch local.
@@ -355,6 +357,19 @@ class TestASiblingCheckout:
         assert "FLEET NOTICE [source_behind]:" in msg and "sibling on " in msg, msg
         assert (f"is 2 commit(s) behind origin/main — apply with: git -C {os.path.realpath(sibling)} "
                 "pull --ff-only") in msg, msg
+
+    def test_a_checkout_outside_the_tests_folder_is_never_looked_at(
+            self, tmp_path, tmp_path_factory, monkeypatch, *, scratch_plane_env):
+        """The guard on these tests themselves (`_ONLY_INSIDE`): the script would fetch in a real Claudlobby checkout
+        and send a notice about it, as it did on GitHub's Macs (#3831)."""
+        h = Harness(tmp_path, behind=0, scratch_plane_env=scratch_plane_env)
+        outside = self._sibling(h, tmp_path_factory.mktemp("outside"), monkeypatch, behind=2)
+        before = _git(outside, "rev-parse", "origin/main")
+        r = h.run()
+        assert r.returncode == 0, r.stderr
+        assert h.messages() == [] and "[sibling]" not in h.log(), h.log()
+        assert _git(outside, "rev-parse", "origin/main") == before, "it was fetched"
+        assert not os.path.exists(os.path.join(outside, ".git", "FETCH_HEAD"))
 
 
 class TestTgPostStateDirResolution:
@@ -824,6 +839,86 @@ class TestCountsFromTheRunningRevision:
         assert r.returncode == 0, r.stderr
         assert h.captured() == []
         assert "IN SYNC with origin/main and release v" in h.log()
+
+
+class TestCountsToTheNewestTestedVersion:
+    """A root whose origin is Claudlobby's own repository is behind the newest version that passed every test, not
+    behind main. The notice names that version in full: it can be taken whatever ref the installation is from."""
+
+    def _host(self, tmp_path, scratch_plane_env, *, tested, behind=3, address=OWN_SOURCES[0]):
+        h = Harness(tmp_path, behind=behind, scratch_plane_env=scratch_plane_env)
+        self.name(h, tested)
+        _git(h.root, "config", "remote.origin.url", address)
+        _git(h.root, "config", f"url.{h.origin}.insteadOf", address)
+        return h
+
+    @staticmethod
+    def name(h, content):
+        if content is None:
+            return
+        _git(h.origin, "checkout", "--quiet", "--orphan", "naming")
+        _git(h.origin, "rm", "-rfq", ".")
+        with open(os.path.join(h.origin, "version"), "w") as f:
+            f.write(content(h) if callable(content) else content)
+        _git(h.origin, "add", "version")
+        _git(h.origin, "commit", "-qm", "named")
+        _git(h.origin, "branch", "-f", "tested")
+        _git(h.origin, "checkout", "--quiet", "main")
+        _git(h.origin, "branch", "-D", "naming")
+
+    def test_it_counts_to_that_version_and_names_it_in_full(self, tmp_path, *, scratch_plane_env):
+        h = self._host(tmp_path, scratch_plane_env, tested=lambda h: h.origin_rev("main~1") + "\n")
+        r = h.run()
+        assert r.returncode == 0, r.stderr
+        (msg,) = h.messages()
+        passed = h.origin_rev("main~1")
+        assert f"is 2 commit(s) behind {passed[:8]}, the newest version that passed every test" in msg, msg
+        assert f"claudlobby --root {os.path.realpath(h.root)} host update apply {passed}, then host update status" in msg, msg
+        assert h.origin_rev("main") not in msg
+
+    @pytest.mark.parametrize("tested", [
+        None, "", lambda h: h.head(), lambda h: h.origin_rev("main")[:12], lambda h: "f" * 40,
+        lambda h: f"{h.origin_rev('main')}\n{h.head()}\n", lambda h: h.origin_rev("main") + "\n\n", "x" * 500_000],
+        ids=["no-branch", "empty", "the-running-one", "short", "unknown", "two", "two-line-ends", "long"])
+    def test_it_is_quiet_when_nothing_newer_has_passed(self, tested, tmp_path, *, scratch_plane_env):
+        h = self._host(tmp_path, scratch_plane_env, tested=tested)
+        r = h.run()
+        assert r.returncode == 0, r.stderr
+        assert h.captured() == []
+        assert "NOTHING NEWER HAS PASSED EVERY TEST — 3 commit(s) on origin/main have not" in h.log(), h.log()
+        # And no script error: the daily job would log one each day. Asked of the lookup alone, under the trap that
+        # the script sets, because another helper's own error is in the full run's events.
+        done = subprocess.run(["bash", "-c", "set -Eeuo pipefail\ntrap 'echo ERROR >&2' ERR\n" + self._lookup() +
+                               '\nown_source "$1"\nfound=$(newest_tested "$1" "$2" main)\necho "[$found]"',
+                               "-", h.root, h.head()], capture_output=True, text=True)
+        assert (done.returncode, done.stdout, done.stderr) == (0, "[]\n", "")
+
+    @staticmethod
+    def _lookup():
+        with open(SCRIPT) as f:
+            source = f.read()
+        return source[source.index("own_source() {"):source.index("# update_hint <repo> <ref>")]
+
+    def test_the_update_clears_the_notice(self, tmp_path, *, scratch_plane_env):
+        h = self._host(tmp_path, scratch_plane_env, tested=lambda h: h.origin_rev("main~1") + "\n")
+        marker = os.path.join(h.root, "state", "currency", "root.source_behind")
+        assert h.run().returncode == 0
+        assert os.path.exists(marker), "precondition: notified"
+        h.runs(h.origin_rev("main~1"))
+        assert h.run().returncode == 0
+        assert not os.path.exists(marker) and len(h.captured()) == 1
+
+    def test_the_script_knows_the_same_sources_as_the_updater(self, tmp_path):
+        """One rule in two languages: `_OWN_SOURCE` in git_update.py and `own_source` here."""
+        body = self._lookup()
+        _git(tmp_path, "init", "--quiet")
+        known = []
+        for url in (*OWN_SOURCES, *OTHER_SOURCES):
+            _git(tmp_path, "config", "remote.origin.url", url)
+            done = subprocess.run(["bash", "-c", f"set -euo pipefail\n{body}\nif own_source \"$1\"; then echo own; fi",
+                                   "-", str(tmp_path)], capture_output=True, text=True, check=True)
+            known += [url] if done.stdout == "own\n" else []
+        assert known == OWN_SOURCES
 
 
 class TestTheGitRuntimeRead:

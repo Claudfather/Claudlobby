@@ -11,8 +11,9 @@ from fastapi.testclient import TestClient
 from claudlobby.plane.owner_access import AccessDenied, AccessUnavailable, OwnerAccess, PrincipalRef
 from claudlobby.plane.owner_browser import create_owner_browser_app
 from claudlobby.plane.owner_source import bind_source
+from claudlobby.plane.owner_workspace import link_code
 from claudlobby.plane.owner_workspace_http import WorkspaceBootstrapConfig
-from tests.connected_session import answered_unread
+from tests.connected_session import NEXT_OWNER, answered_unread
 from tests.deadline_clock import bounded, move_clock, status
 from tests.test_plane_two_fleets import _Sampler, _seed
 from tests.test_plane_workspace_assertion import profile
@@ -163,6 +164,38 @@ def test_an_identity_that_changes_while_the_link_is_asked_about_gets_no_answer(h
     with TestClient(app, base_url=HOST) as client:
         answer = post(client, "link", {"subject": profile[3]["sub"], "workspace_id": profile[3]["workspace_id"]})
     assert seen == [OWNER] and (answer.status_code, answer.json()) == (403, {"state": "denied"})
+
+
+def test_the_next_owner_asks_beside_a_link_that_stands_and_nobody_else_does(http):
+    app, store, identity, _, profile = http
+    subject, workspace_id = profile[3]["sub"], profile[3]["workspace_id"]
+    replacement = store.replacement()
+    with TestClient(app, base_url=HOST) as client:
+        def link():
+            c = post(client, "challenge")
+            return c.status_code, c.status_code == 202 and post(client, "stage", {
+                "nonce": c.json()["nonce"], "assertion": token(http, c.json())}).status_code
+        def state():
+            answer = post(client, "link", {"subject": subject, "workspace_id": workspace_id})
+            return answer.status_code, answer.json()["state"]
+        assert link() == (202, 202)
+        def waiting():
+            with sqlite3.connect(store.path) as conn:
+                (digest, proposal), = conn.execute("SELECT digest,proposal FROM workspace_challenges").fetchall()
+            return store.workspace().inspect_code(link_code(digest, json.loads(proposal)["jti"]))
+        store.workspace().confirm(expected_proposal=waiting())
+        assert state() == (200, "linked") and link()[0] == 403
+        identity[0] = NEXT_OWNER
+        assert state() == (403, "denied") and link()[0] == 403
+        opened = replacement.open(NEXT_OWNER, issuer=ISSUER, operational_origin=PLANE, expected=replacement.connection())
+        assert state() == (200, "not_linked") and link() == (202, 202)
+        for other in (OWNER, PrincipalRef(OWNER.namespace, "1003")):
+            identity[0] = other
+            assert state() == (403, "denied") and link()[0] == 403
+        replacement.replace(opened, expected_proposal=waiting())
+        assert state() == (403, "denied")
+        identity[0] = NEXT_OWNER
+        assert state() == (200, "linked")
 
 
 def test_methods_preserved(http):

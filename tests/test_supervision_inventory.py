@@ -385,6 +385,15 @@ def observed_print(target, source, installed, *, active=True, calendar=False):
     return text[:start] + "\tenvironment = {\n" + "".join(f"\t\t{key} => {value}\n" for key, value in env.items()) + "\t}\n" + text[end:]
 
 
+def _launchd_batch(command, reader, **kwargs):
+    domain, *labels = command[6:]
+    replies = [reader([*command[:5], "svc_inventory_properties", domain + "/" + label], **kwargs)
+               for label in labels]
+    return subprocess.CompletedProcess(command, 0,
+        "".join(f"{item.stdout}\0{item.returncode}\0" for item in replies),
+        "".join(item.stderr + "\0" for item in replies))
+
+
 class Observations:
     def __init__(self, tmp_path):
         self.root = tmp_path / "data"
@@ -462,6 +471,8 @@ class Observations:
         assert command[:2] == ["/bin/bash", "-c"]
         assert command[4] == str(self.package.native)
         function, args = command[5], command[6:]
+        if function == "svc_inventory_launchd_batch":
+            return _launchd_batch(command, self.runner, **kwargs)
         self.calls.append((function, args))
         assert function in {"svc_inventory_catalog", "svc_inventory_properties", "svc_inventory_disabled",
                             "svc_bot_unit_owned_by", "svc_activation_quiet"}

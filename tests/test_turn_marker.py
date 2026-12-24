@@ -27,6 +27,8 @@ MARKERS = {"UserPromptSubmit": ".turn-input", "Stop": ".turn-ended", "StopFailur
 # What each event leaves in an empty data/: a prompt also opens the turn flag.
 LEAVES = {"UserPromptSubmit": [".turn-input", ".turn-open"], "Stop": [".turn-ended"],
           "StopFailure": [".turn-ended"]}
+# The one line each writes: after a StopFailure also the error _extra's payload names (#3126).
+LINES = {"UserPromptSubmit": "UserPromptSubmit\n", "Stop": "Stop\n", "StopFailure": "StopFailure server_error\n"}
 # The event key as a prompt might quote it; JSON escapes its quotes in transit.
 QUOTED = '"hook_event_name":"Stop"'
 # Exit 0 with empty stdout and stderr, on every path: a UserPromptSubmit hook's
@@ -92,7 +94,7 @@ def bot(tmp_path):
 def test_each_event_stamps_its_own_marker(bot, event):
     assert _run(str(bot), _payload(event, **_extra(event))) == CLEAN
     assert _names(bot / "data") == LEAVES[event]
-    assert (bot / "data" / MARKERS[event]).read_text() == event + "\n"
+    assert (bot / "data" / MARKERS[event]).read_text() == LINES[event]
 
 
 @pytest.mark.parametrize("event", ["Stop", "StopFailure"])
@@ -101,7 +103,7 @@ def test_a_turn_end_removes_the_turn_flag_after_stamping_its_end(bot, event):
     (data / ".turn-open").touch()
     assert _run(str(bot), _payload(event, **_extra(event))) == CLEAN
     assert _names(data) == [".turn-ended"]
-    assert (data / ".turn-ended").read_text() == event + "\n"
+    assert (data / ".turn-ended").read_text() == LINES[event]
 
 
 def test_the_flag_follows_each_turn(bot):
