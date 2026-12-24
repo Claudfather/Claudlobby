@@ -1,4 +1,5 @@
-### Fixed — task titles read as plain text in `task list` and `task show`
+### Fixed — what people and bots wrote reads as plain text in `task list` and `task show`
 
-`claudlobby task list` and `claudlobby task show` print a task's title on one line, with control characters written out, as
-`claudlobby fleet inbox` does already. `--json` does not change.
+`claudlobby task list` and `claudlobby task show` print control characters written out, as `claudlobby fleet inbox` does
+already: in a task's title, in the result that `task list --since` shows, and in the pull request addresses that `task show`
+lists. Each stays on one line. `--json` does not change.

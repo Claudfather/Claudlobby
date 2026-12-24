@@ -131,7 +131,7 @@ def _read(args) -> CommandOutput:
                         "since": args.since, "items": list(page.items), "next_cursor": page.next_cursor,
                         "unread": list(page.unread)}
                 lines = tuple("\t".join((item["finished_at"], item["task_id"], visible(item["task_title"]),
-                                         " ".join((item["summary"] or f"(result {item['summary_state']})").split())))
+                                         visible(" ".join((item["summary"] or f"(result {item['summary_state']})").split()))))
                               for item in page.items)
                 if page.unread:
                     lines += ("Some of this team's tasks could not be read, so more may have ended than are listed.",)
@@ -172,7 +172,7 @@ def _read(args) -> CommandOutput:
             # Release the local read snapshot before waiting for remote PRs.
             outcomes = fetch_pr_outcomes(pr_urls)
             data["pull_requests"] = outcomes
-            lines += tuple(f"{pr['url']}\t{_PR_STATE_LABELS.get(pr['state'], pr['state'])}"
+            lines += tuple(f"{visible(pr['url'])}\t{_PR_STATE_LABELS.get(pr['state'], pr['state'])}"
                            for pr in outcomes)
         selected.check(destination.paths.root, package=destination.paths.package,
                        message="active task selection changed during read")
