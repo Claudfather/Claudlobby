@@ -100,7 +100,7 @@ send where the person allowed it, and it is over 12 hours after its sign-in.
 - **Everything else answers 403,** setup and Claude's sign-in included. A door added later is
   closed to such a session until it is opened to one by name.
 - **Its end:** renewal keeps the kind and stops 15 minutes before the 12 hours are over, so the
-  last token ends with them. The answers to issue, status and renew carry `"session":"lent"`.
+  last token ends with them, by the computer's clock. The answers to issue, status and renew carry `"session":"lent"`.
 - **Stored** in the same table, under `lent:` and the token's digest. An older version finds no
   session there and refuses.
 
