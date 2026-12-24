@@ -84,7 +84,15 @@ export CLAUDLOBBY_ROOT="$ROOT"
 LOG="${MANAGER_CHECKIN_LOG:-$ROOT/logs/manager-checkin.log}"
 setup_log_dir "$LOG"
 TS="$(ts_iso)"
-SINCE="$(epoch_to_iso_utc "$(( $(date +%s) - MIN_GAP_S ))")"
+# THE GAP RUNS FROM TICK TO TICK (#2341). A beat's checkin_triggered row is
+# written after its send, so it is a little younger than its tick, and the
+# timer's ticks stand whole beats of 900 s apart. Counted from the row, the tick
+# that should end a 2700 s gap always fell short of it by the time of the send,
+# and the beat came every 60 minutes, not every 45. So a gap of a beat or more is
+# read 120 s short, many times what a send takes.
+GAP_READ_S=$MIN_GAP_S
+[ "$MIN_GAP_S" -lt 900 ] || GAP_READ_S=$((MIN_GAP_S - 120))
+SINCE="$(epoch_to_iso_utc "$(( $(date +%s) - GAP_READ_S ))")"
 
 ck_skip() {   # <bot_dir> <bot_id> <reason> <log note>
     echo "$TS SKIP $FLEET/$2 -- $4" >> "$LOG"

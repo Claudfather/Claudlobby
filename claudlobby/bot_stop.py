@@ -212,8 +212,9 @@ def _try(scope: _Scope, request: StopRequest) -> BotLifecycleResult:
         raise
     except BotLifecycleError as exc:
         if exc.busy:
-            raise StopPending(f"another command is changing a bot on this computer; {scope.bot}'s stop is "
-                              "recorded and comes after it",
+            holder = str(exc).partition(": ")[2]  # when it is the lock, its refusal names who holds it (#2228)
+            raise StopPending(f"another command is changing a bot on this computer{f' ({holder})' if holder else ''}; "
+                              f"{scope.bot}'s stop is recorded and comes after it",
                               busy=True, skip_reason="other_command") from exc
         raise
     except StopRequestError as exc:
