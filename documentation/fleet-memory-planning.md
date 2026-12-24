@@ -94,7 +94,9 @@ The script:
    raises a FLEET ALERT via the shared signal path (fleet event + manager tmux
    nudge + Telegram) — no per-script env needed; delivery works fleet-less.
 4. Writes a fleet-wide summary line (fleet RSS, available RAM/%, reserve floor) to `state/logs/fleet-memory-check.log` under the data root, followed by a per-bot RSS breakdown — one line per bot directory, walked via that bot's tmux session process tree. Not a single line: the alert/OK verdict line is appended after.
-5. Exits 0 unconditionally — monitoring must not abort the timer chain.
+5. Exits 0, with or without an alert — monitoring must not abort the timer chain.
+   A log that cannot be written stops neither the check nor the alert: at the
+   end the script exits 1.
 
 ## What the 80% Threshold Means
 
