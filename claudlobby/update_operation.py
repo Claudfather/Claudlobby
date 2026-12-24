@@ -939,8 +939,10 @@ def restore_operation(store, adapter):
         return record
     def order(key):
         row = record["consumers"][key]["intent"]
+        if row.get("switch") == "off":  # once all that runs is back, and a timer before the service it starts
+            return 5, not key.endswith(".timer"), key
         return (4 if _schedule(row) else 3 if row["bot_binding"] else 0 if _recorder(row)
-                else 1 if _owner(row) else 2, key)
+                else 1 if _owner(row) else 2, False, key)
     for key in sorted(record["consumers"], key=order):
         progress = store.load()["consumers"][key]
         if progress.get("restore") == "done" and not progress.get("restore_error"):

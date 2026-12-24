@@ -1416,6 +1416,8 @@ def _point():
 
 
 def _active_schedule(key, intent):
+    if intent.get("switch") == "off":
+        return False  # the restore ends it, so no schedule waits for its return
     saved = intent.get("restore_native") or ""
     if key.endswith(".timer") or intent["manager"] == "Darwin" and intent["scheduled"]:
         return saved.endswith(" active") if intent["manager"] == "Linux" else " loaded " in saved
@@ -2020,7 +2022,10 @@ def prepare_application_operation(store, *, install_directory, interpreter):
     record["native_install_directory"] = str(_plain(Path(install_directory)))
     record["host_interpreter"] = str(_plain(Path(interpreter)))
     store.save(record)
-    return _application_stage(store, "prepare")
+    record = _application_stage(store, "prepare")
+    if said := switched_words(record):  # before anything stops
+        _say(f"update: {said}")
+    return record
 
 
 def _prepare_quiet_support(store):
@@ -3660,6 +3665,7 @@ _WHY_DOWN = {
                "the update found them paused, and nobody has started or stopped them since"),
     "session": ("it is not confirmed that it went on with its earlier session",
                 "it is not confirmed that they went on with their earlier sessions"),
+    "switch": ("the update could not finish turning it off", "the update could not finish turning them off"),
     "unknown": ("the reason is in claudlobby host update status --full",) * 2,
 }
 
@@ -3668,13 +3674,55 @@ def _is_timer(key, intent):
     return key.endswith(".timer") or intent.get("manager") == "Darwin" and bool(intent.get("scheduled"))
 
 
+def _job_name(key, intent):
+    """What a person calls the service or timed job of this unit."""
+    declaration = intent.get("declaration") or {}
+    # A team's unit is named PREFIX.JOB and the computer's own PREFIX-JOB, where the prefix can hold hyphens too.
+    name = Path(str(declaration.get("source") or key)).stem.rpartition(".")[2]
+    plain = next((job for job in _PLAIN_NAMES
+                  if name == job or not declaration.get("fleet") and name.endswith("-" + job)), None)
+    timed = _is_timer(key, intent) or bool(intent.get("scheduled"))
+    return (f"{_PLAIN_NAMES[plain]} ({plain})" if plain else
+            f"the {'timed job' if timed else 'service'} {name.removeprefix('claudlobby-')}")
+
+
+def switched_words(record):
+    """Which of the teams' jobs this update turns off or on because the team's file says so, and which it leaves
+    paused, in sentences; "" for none. A job that could not be turned on or off is in `failed_words` instead."""
+    jobs = {}
+    for key, item in ((record or {}).get("consumers") or {}).items():
+        intent = item.get("intent") or {}
+        if intent.get("switch"):
+            job = f"{_job_name(key, intent)} of team {intent['declaration']['fleet']}"
+            jobs.setdefault((intent["switch"], job), []).append((key, item))
+    said, over = [], (record or {}).get("phase") == "done"
+    for (switch, job), units in sorted(jobs.items()):
+        done = all(_unit_done(item, "restore") for _, item in units)
+        kept_off = [key for key, item in units if item["intent"].get("enabled") is False]
+        if switch == "paused":
+            said.append(f"The team's file now turns on {job}, but it is paused on this computer and stays paused. To have "
+                        "it run, end the pause, then turn it off and on again in the team's file, with an update after each.")
+        elif switch == "on" and kept_off:
+            said.append(f"The team's file now turns on {job}, but this Mac keeps it off. To let it run from the next "
+                        f"login: launchctl enable {kept_off[0]}.")
+        elif over and not done:
+            continue
+        elif switch == "on":
+            said.append(f"This update {'turned' if done else 'turns'} on {job}.")
+        else:
+            said.append(f"This update {'turned' if done else 'turns'} off {job}: it is off in the team's settings. "
+                        f"To {'have it on again' if done else 'keep it on'}, set enroll: true for it in the team's file.")
+    return " ".join(said)
+
+
 def _down_unit(key, item):
     """One unit the restore could not bring back: (kind, team, what it does not do, the unit's word, why), its name."""
     intent = item.get("intent") or {}
     declaration, state = intent.get("declaration") or {}, item.get("restore")
     timer, team, bot = _is_timer(key, intent), declaration.get("fleet"), intent.get("bot_binding")
+    ending = intent.get("switch") == "off"
     back = item.get("service_back")  # None: not known
-    why = ("unknown" if not intent or state == "done" and not bot
+    why = ("switch" if ending else "unknown" if not intent or state == "done" and not bot
            else "paused" if intent.get("preserved_mask") else "session" if state == "done"
            else "token" if item.get("no_token") else "files" if state != "pending"
            else "unknown" if back is None else "load" if not back else "ready" if bot else "run")
@@ -3683,13 +3731,9 @@ def _down_unit(key, item):
         does = ("paused" if why == "paused" else "back" if why == "session" else
                 "start" if intent.get("disposition") == "running" and not item.get("stop_asked") else "stopped")
         return ("bot", team, does, unit, why), declaration.get("bot") or Path(bot[0]).name
-    # A team's unit is named PREFIX.JOB and the computer's own PREFIX-JOB, where the prefix can hold hyphens too.
-    name = Path(str(declaration.get("source") or key)).stem.rpartition(".")[2]
-    plain = next((job for job in _PLAIN_NAMES if name == job or not team and name.endswith("-" + job)), None)
     timed = timer or bool(intent.get("scheduled"))
-    name = (f"{_PLAIN_NAMES[plain]} ({plain})" if plain else
-            f"the {'timed job' if timed else 'service'} {name.removeprefix('claudlobby-')}")
-    return ("job" if timed else "service", team, "off" if timed else "start", unit, why), name
+    does = "on" if ending else "off" if timed else "start"
+    return ("job" if timed else "service", team, does, unit, why), _job_name(key, intent)
 
 
 def failed_words(record, *, team=None):
@@ -3712,6 +3756,7 @@ def failed_words(record, *, team=None):
         else:
             who = who[0].upper() + who[1:] + (f" of team {fleet}" if fleet else " of this computer")
         verb = {"start": "could not start:", "off": f"{'are' if many else 'is'} off:",
+                "on": f"{'are' if many else 'is'} not fully off:",
                 "back": f"{'are' if many else 'is'} back, but",
                 "paused": f"{'are' if many else 'is'} still paused:",
                 "stopped": f"{'stay' if many else 'stays'} stopped, but"}[does]
@@ -5192,7 +5237,10 @@ def _status(installation, action):
     closing = closing_update(UpdateStore(installation), record)
     view = {**status_view(record, action=action, written_at=written_at, closing=closing), **_status_now(installation, record)}
     # A closed update publishes nothing any more, and its render may be gone in part.
-    return view if closing is not None else {**view, **_switches_now(installation, record, view)}
+    if closing is not None:
+        return view
+    jobs = {"jobs": {"message": said}} if (said := switched_words(record)) else {}
+    return {**view, **jobs, **_switches_now(installation, record, view)}
 
 
 def _switches_now(installation, record, view):

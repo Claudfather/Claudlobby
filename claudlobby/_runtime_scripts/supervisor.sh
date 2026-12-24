@@ -940,6 +940,31 @@ svc_activation_clear_runtime_mask() {
     [ "$SVC_ACT_FILE_STATE $SVC_ACT_LOAD" = "$SVC_ACT_OLD_FILE $SVC_ACT_OLD_LOAD" ]
 }
 
+# svc_activation_retire FILE TARGET: end the pause of a unit whose definition the
+# caller has removed for good, and prove that nothing is left of it. On Linux it
+# removes only this user's exact runtime mask for TARGET; a restart may have
+# taken that already. It never starts or stops anything.
+svc_activation_retire() {
+    local file="$1" target="$2" link
+    [ ! -e "$file" ] && [ ! -L "$file" ] || { _svc_activation_unknown "$target still has a definition"; return 3; }
+    case "$_OS" in
+        Linux)
+            _svc_activation_linux_target "$file" "$target" || return 3
+            link="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/systemd/user/$target"
+            if [ -e "$link" ] || [ -L "$link" ]; then
+                _svc_activation_runtime_mask "$link" "$target" || { _svc_activation_unknown "$target runtime node is not a mask"; return 3; }
+                systemctl --user unmask --runtime "$target" || return $?
+            fi
+            systemctl --user daemon-reload || return $?
+            ;;
+    esac
+    _svc_activation_read "$file" "$target" || return 3
+    case "$_OS:$SVC_ACT_LOAD:$SVC_ACT_ACTIVE" in
+        Linux:not-found:inactive|Darwin:unloaded:inactive) return 0 ;;
+    esac
+    _svc_activation_unknown "$target is still there"
+}
+
 # The names a Linux activation read asks the manager about; anything else
 # refuses before any manager call.
 _svc_activation_linux_target() {

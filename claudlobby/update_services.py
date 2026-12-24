@@ -183,6 +183,37 @@ def _check(snapshot):
         raise UpdateError(f"native definition changed: {snapshot['path']}")
 
 
+def _follow_switches(rows, current, candidate, adapter, directory, staged, paired, manager):
+    """Mark each team job whose switch in the team's file this update carries out: `switch` on its rows.
+
+    "off" goes by what the file says now, and takes in a job somebody paused. "on" goes by the change from off to on,
+    so a job removed by hand stays removed; it becomes a row of the kind that a new job has. "paused" is a change to
+    on that a pause on this computer holds back. A job is a service and its timer on Linux: they are decided together.
+    """
+    before, now = ({unit["source"]: unit["enroll"] for unit in snapshot["units"] if unit["platform"] == manager}
+                   for snapshot in (current, candidate))
+    jobs = {}
+    for index, row in enumerate(rows):
+        declaration = row["declaration"]
+        if (row.get("kind") != "added" and declaration["scope"] == "fleet" and not declaration.get("bot")
+                and not is_unit_template(row["target"])):
+            jobs.setdefault(Path(declaration["source"]).with_suffix(""), []).append(index)
+    for units in jobs.values():
+        sources = [rows[index]["declaration"]["source"] for index in units]
+        if not any(now[source] for source in sources):
+            for index in units:
+                if rows[index]["installed"] or rows[index].get("preserved_mask"):
+                    rows[index]["switch"] = "off"
+        elif not any(before[source] for source in sources):
+            paused = [index for index in units if rows[index].get("preserved_mask")]
+            for index in paused:
+                rows[index]["switch"] = "paused"
+            for index, source in zip(units, sources):
+                if not paused and not rows[index]["installed"]:
+                    rows[index] = {**_freeze_added(candidate, adapter, directory, *staged[source], paired),
+                                   "switch": "on"}
+
+
 def freeze_service_intent(current_snapshot, adapter, install_directory, *, candidate_snapshot=None, rendered=None, baseline=None):
     """Freeze complete current declarations and actual native disposition."""
     install_directory = Path(install_directory)
@@ -320,6 +351,9 @@ def freeze_service_intent(current_snapshot, adapter, install_directory, *, candi
         for declaration, item, content in staged:
             if str(declaration.source) not in old_sources:
                 rows.append(_freeze_added(candidate_snapshot, adapter, install_directory, declaration, item, content, paired))
+        if current_snapshot is not None:
+            _follow_switches(rows, current_snapshot, candidate_snapshot, adapter, install_directory,
+                             {str(entry[0].source): entry for entry in staged}, paired, manager)
         if baseline is not None:
             originals = {row["declaration"]["source"]: row for row in rows if row["bot_binding"]}
             for declaration, item, content in staged:
@@ -439,7 +473,7 @@ def retire_native_parking(store, record):
         return
     for target, progress in record.get("consumers", {}).items():
         if (progress.get("park") != "done" or progress.get("restore") != "done"
-                or not progress.get("publication_complete")):
+                or not (progress.get("publication_complete") or progress["intent"].get("switch") == "off")):
             continue
         row = progress["intent"]
         if row.get("parking_request") != record["request_id"] or row["target"] != target:
@@ -805,7 +839,7 @@ def _assert_after_services(record, row):
     """
     run = this_run(record)
     for key, other in record["consumers"].items():
-        if other.get("restore") == "done" or key.endswith(".timer") or (
+        if other.get("restore") == "done" or key.endswith(".timer") or other["intent"].get("switch") == "off" or (
                 other["intent"]["manager"] == "Darwin" and other["intent"]["scheduled"]):
             continue
         if other.get("tried") != run:
@@ -837,8 +871,45 @@ def _started_since(store, record, progress, row, adapter, installed, observed):
     return True
 
 
+def _turn_off(store, record, progress, row, adapter):
+    """End a job that the team's file switches off. Its definition goes first, then what enables it, and the pause of
+    this update last, so a restart in between finds nothing to start. Each step may already be done."""
+    paused = row.get("preserved_mask")
+    installed = Path(paused["installed_path"] if paused else _file(row))
+    if progress.get("restore") is None:
+        progress["restore"] = "files"
+        store.save(record)
+    if os.path.lexists(installed):
+        saved = None if paused else row["installed"][0]
+        if (saved is None or installed.is_symlink() != (saved["link"] is not None)
+                or (os.readlink(installed) != saved["link"] if saved["link"] is not None
+                    else installed.read_bytes() != _content(saved))):
+            raise UpdateError("the definition of a job to turn off changed")
+        installed.unlink()
+        _sync(installed.parent)
+    if row["manager"] == "Linux":
+        ours = {str(installed), *(saved["resolved"] for saved in row["installed"])}
+        # The link dangles by now, and glob() alone skips a link that does.
+        links = [folder / installed.name for folder in sorted(installed.parent.glob("*.wants"))]
+        for link in filter(os.path.lexists, links):
+            if not link.is_symlink() or os.path.normpath(link.parent / os.readlink(link)) not in ours:
+                raise UpdateError("the enablement link of a job to turn off is foreign")
+            link.unlink()
+            _sync(link.parent)
+    elif _native(adapter, row, "svc_inventory_state", installed, row["target"]).split()[1] == "loaded":
+        # A restart since the stop loaded it again.
+        _native(adapter, row, "svc_activation_pause", installed, row["target"], row["restore_native"],
+                str(os.getpid()), timeout=120)
+    _native(adapter, row, "svc_activation_retire", installed, row["target"])
+    progress.update(restore="done", outcome="turned off")
+    store.save(record)
+    return progress
+
+
 def restore_consumer(store, key, adapter, current_snapshot):
     record, progress, row = _row(store, key)
+    if row.get("switch") == "off":
+        return progress if progress.get("restore") == "done" else _turn_off(store, record, progress, row, adapter)
     asked, retry = progress.get("stop_asked"), progress.get("restore") in ("files", "pending")
     # Until the unit is back on Linux, a missing file means that this update parked it.
     back = retry and row["disposition"] == "running" and (
@@ -1247,6 +1318,13 @@ def _freeze_added(snapshot, adapter, directory, declaration, item, content, pair
     return row
 
 
+def _forget_last_run(timer):
+    """Drop what systemd keeps of a persistent timer's last run. Without it, a timer turned on starts counting now;
+    with it, a time that passed while the job was off would run at once."""
+    data = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
+    (data / "systemd/timers" / f"stamp-{timer}").unlink(missing_ok=True)
+
+
 def _restore_added(store, record, progress, row, adapter, snapshot):
     source, installed = Path(row["declaration"]["source"]), Path(row["destination"])
     candidates = current_git_declarations(snapshot, row["manager"])
@@ -1316,6 +1394,8 @@ def _restore_added(store, record, progress, row, adapter, snapshot):
             if _started_since(store, record, progress, row, adapter, installed, observed):
                 return progress
             _prepare_bot_readiness(store, record, progress, row, adapter, snapshot["data_root"])
+        if row.get("switch") == "on" and source.suffix == ".timer":
+            _forget_last_run(source.name)
         _start_pending(store, record, progress)
         if row["manager"] == "Darwin" and row["enabled"]:
             _native(adapter, row, "svc_activation_resume", installed, row["target"], "unchanged loaded inactive",

@@ -1,0 +1,277 @@
+"""A team's timed job follows its switch in the team's file: off stops it, on starts it (Linux and Mac).
+
+The updater, its records and the unit files are real; the user manager is a stand-in. That a job removed by hand stays
+removed is in tests/test_update_services.py.
+"""
+import base64
+from copy import deepcopy
+import hashlib
+import os
+from pathlib import Path
+import plistlib
+from types import SimpleNamespace
+
+import pytest
+import yaml
+
+from claudlobby import git_update as updater, update_services as services
+from tests.test_update_connectors import Computer
+from tests.test_update_services import NATIVE, Store, UnitStates, _runtime_bash, intent
+
+SHIPS_ON, SHIPS_OFF = "connector-copies", "weekly-worker-restart"
+GONE = "not-found not-found inactive"
+
+
+@pytest.fixture
+def computer(tmp_path, monkeypatch):
+    return Computer(tmp_path, monkeypatch, alpha=["good"])
+
+
+def _switch(computer, job, on):
+    manifest = computer.root / "local/alpha/fleet.yaml"
+    team = yaml.safe_load(manifest.read_text())
+    team["fleet"]["defaults"] = {"jobs": {job: {"enroll": on}}}
+    manifest.write_text(yaml.safe_dump(team, sort_keys=False))
+
+
+def _units(computer, job):
+    """What the user manager says of the job's timer and service, and every file or link that names them."""
+    folder, name = computer.case.directory, f"com.alpha.{job}"
+    states = {unit: computer.case.native.state(folder / unit, unit) for unit in (f"{name}.timer", f"{name}.service")}
+    return list(states.values()), sorted(str(path.relative_to(folder)) for path in folder.rglob(f"{name}.*"))
+
+
+def _runs(computer, job):
+    states, files = _units(computer, job)
+    return states[0] == "enabled loaded active" and files == [
+        f"com.alpha.{job}.service", f"com.alpha.{job}.timer", f"timers.target.wants/com.alpha.{job}.timer"]
+
+
+def _said(computer):
+    return updater.switched_words(updater.read_update(computer.case.installation))
+
+
+def test_a_job_switched_off_is_gone_and_one_switched_on_runs(computer, capsys, monkeypatch):
+    stamp = Path(os.environ["HOME"], f".local/share/systemd/timers/stamp-com.alpha.{SHIPS_ON}.timer")
+    monkeypatch.delenv("XDG_DATA_HOME", raising=False)
+    assert _runs(computer, SHIPS_ON)
+    _switch(computer, SHIPS_ON, False)
+    capsys.readouterr()
+    computer.update()
+    turns_off = ("This update turns off the timed job connector-copies of team alpha: it is off in the team's settings. "
+                 "To keep it on, set enroll: true for it in the team's file.")
+    assert f"update: {turns_off}" in capsys.readouterr().err and _runs(computer, SHIPS_ON)
+    done = computer.case.run_job()
+    assert done["phase"] == "done" and done["health_errors"] == {}
+    assert _units(computer, SHIPS_ON) == ([GONE, GONE], [])
+    assert _said(computer) == turns_off.replace("turns off", "turned off").replace("keep it on", "have it on again")
+    assert updater._status(computer.case.installation, "status")["jobs"] == {"message": _said(computer)}
+    # The next update has nothing to do for it, and leaves it off.
+    computer.update("One more")
+    assert computer.case.run_job()["phase"] == "done"
+    assert _units(computer, SHIPS_ON) == ([GONE, GONE], []) and _said(computer) == ""
+    # On again: it counts from now, so what systemd kept of its last run must not make it run at once.
+    stamp.parent.mkdir(parents=True)
+    stamp.touch()
+    _switch(computer, SHIPS_ON, True)
+    computer.update("On again")
+    assert _said(computer) == "This update turns on the timed job connector-copies of team alpha."
+    done = computer.case.run_job()
+    assert done["phase"] == "done" and done["health_errors"] == {}
+    assert _runs(computer, SHIPS_ON) and not stamp.exists()
+    assert _said(computer) == "This update turned on the timed job connector-copies of team alpha."
+
+
+def test_a_job_that_ships_off_and_is_switched_on_runs_after_the_update(computer):
+    assert _units(computer, SHIPS_OFF) == ([GONE, GONE], [])
+    _switch(computer, SHIPS_OFF, True)
+    computer.update()
+    done = computer.case.run_job()
+    assert done["phase"] == "done" and done["health_errors"] == {} and _runs(computer, SHIPS_OFF)
+
+
+class _Cut(BaseException):
+    """The computer stops here."""
+
+
+def test_a_restart_in_the_middle_of_turning_a_job_off_does_not_bring_it_back(computer):
+    """Cut off with nothing left but the pause of its timer, then again with nothing left but that of its service."""
+    _switch(computer, SHIPS_ON, False)
+    computer.update()
+    native, call = computer.case.native, computer.case.native.call
+    for kind in ("timer", "service"):
+        def cut(function, *args, **options):
+            if function == "svc_activation_retire" and args[1].endswith(kind):
+                raise _Cut
+            return call(function, *args, **options)
+        native.call = cut
+        with pytest.raises(_Cut):
+            computer.case.run_job()
+        # The restart takes every runtime mask. Only what is on disk could start the job now.
+        native.states = {unit: state for unit, state in native.states.items() if "masked" not in state}
+        assert _units(computer, SHIPS_ON) == ([GONE, GONE], [])
+    native.call = call
+    done = computer.case.run_job()
+    assert done["phase"] == "done" and done["health_errors"] == {}
+    assert _units(computer, SHIPS_ON) == ([GONE, GONE], [])
+
+
+def test_a_job_that_cannot_be_turned_off_is_named_and_everything_else_is_back(computer):
+    _switch(computer, SHIPS_ON, False)
+    computer.update()
+    native, call = computer.case.native, computer.case.native.call
+
+    def refuse(function, *args, **options):
+        if function == "svc_activation_retire":
+            return SimpleNamespace(returncode=3, stdout="", stderr="")
+        return call(function, *args, **options)
+    native.call = refuse
+    done = computer.case.run_job()
+    job = [f"com.alpha.{SHIPS_ON}.{kind}" for kind in ("service", "timer")]
+    assert done["phase"] == "done" and sorted(done["health_errors"]) == job
+    assert all(item["restore"] == "done" for key, item in done["consumers"].items() if key not in job)
+    assert updater.unhealthy_words(done) == (
+        "The timed job connector-copies of team alpha is not fully off: the update could not finish turning it off. "
+        "Everything else is back, with the other checks and alerts. "
+        "Put that right, then run: claudlobby host update continue")
+    assert _said(computer) == ""
+    native.call = call
+    updater.apply_or_continue(computer.case.installation)
+    done = computer.case.run_job()
+    assert done["health_errors"] == {} and _units(computer, SHIPS_ON) == ([GONE, GONE], [])
+
+
+def _row(tmp_path, name, *, manager="Linux", state=GONE, **fields):
+    folder = tmp_path / name
+    folder.mkdir()
+    row = intent(folder)
+    installed = folder / name
+    Path(row["installed"][0]["path"]).rename(installed)
+    row["installed"][0].update(path=str(installed), resolved=str(installed))
+    row.update(target=f"gui/501/{installed.stem}" if manager == "Darwin" else name, manager=manager, scheduled=True,
+               saved_native=state, restore_native=state)
+    row["declaration"].update(source=str(tmp_path / "generated" / name), scope="fleet", fleet="alpha", bot=None)
+    row.update(fields)
+    return row
+
+
+def test_a_paused_job_that_is_switched_off_leaves_nothing_to_come_back(tmp_path):
+    name, masked = "com.alpha.job.timer", "masked-runtime masked inactive"
+    row = _row(tmp_path, name, state=masked)
+    installed = Path(row["installed"][0]["path"])
+    installed.unlink()
+    wants = installed.parent / "timers.target.wants"
+    wants.mkdir()
+    (wants / name).symlink_to(installed)
+    row.update(installed=[], preserved_mask={"installed_path": str(installed)})
+    unit = {"platform": "Linux", "source": row["declaration"]["source"]}
+    rows = [row]
+    services._follow_switches(rows, {"units": [{**unit, "enroll": True}]}, {"units": [{**unit, "enroll": False}]},
+                              None, installed.parent, {}, set(), "Linux")
+    assert rows[0]["switch"] == "off"
+    store, native = Store(tmp_path, rows[0]), UnitStates({name: masked})
+    assert services.restore_consumer(store, name, native, {})["outcome"] == "turned off"
+    assert not os.path.lexists(wants / name)
+    assert [function for function, _ in native.calls] == ["svc_activation_retire"]
+
+
+@pytest.mark.parametrize("paused", [True, False])
+def test_a_switch_moves_a_whole_job_or_nothing(tmp_path, monkeypatch, paused):
+    """Turned on while half of it is paused, no half of a job starts."""
+    timer, service = (_row(tmp_path, f"com.alpha.job.{kind}", installed=[]) for kind in ("timer", "service"))
+    if paused:
+        timer["preserved_mask"] = {"installed_path": "of its pause"}
+    rows = [timer, service]
+    units = [{"platform": "Linux", "source": row["declaration"]["source"]} for row in rows]
+    monkeypatch.setattr(services, "_freeze_added", lambda *args: {"kind": "added", "source": args[3]})
+    before, now = ({"units": [{**unit, "enroll": on} for unit in units]} for on in (False, True))
+    staged = {unit["source"]: (unit["source"], None, None) for unit in units}
+    services._follow_switches(rows, before, now, None, tmp_path, staged, set(), "Linux")
+    assert [(row.get("kind"), row.get("switch")) for row in rows] == (
+        [(None, "paused"), (None, None)] if paused else [("added", "on")] * 2)
+
+
+@pytest.mark.parametrize("restarted", [True, False])
+def test_a_mac_unloads_and_removes_a_job_switched_off(tmp_path, restarted):
+    row = _row(tmp_path, "com.alpha.job.plist", manager="Darwin", state="unchanged loaded inactive", switch="off")
+    installed, target = Path(row["installed"][0]["path"]), row["target"]
+    native = UnitStates({target: "unchanged loaded inactive" if restarted else "unchanged unloaded inactive"})
+    store = Store(tmp_path, row)
+    assert services.restore_consumer(store, target, native, {})["restore"] == "done"
+    assert not installed.exists()
+    changes = [function for function, _ in native.calls if function != "svc_inventory_state"]
+    assert changes == ["svc_activation_pause"] * restarted + ["svc_activation_retire"]
+
+
+@pytest.mark.parametrize("disabled", [True, False])
+def test_a_mac_loads_a_job_switched_on_unless_the_mac_keeps_it_off(tmp_path, monkeypatch, disabled):
+    generated, folder, target = tmp_path / "generated", tmp_path / "agents", "gui/501/com.alpha.job"
+    generated.mkdir()
+    folder.mkdir()
+    source = generated / "com.alpha.job.plist"
+    content = plistlib.dumps({"Label": "com.alpha.job", "ProgramArguments": ["/bin/true"], "StartInterval": 60})
+    source.write_bytes(content)
+    row = _row(tmp_path, source.name, manager="Darwin", installed=[], state="unchanged unloaded inactive")
+    declaration = SimpleNamespace(source=source, working_directory=tmp_path, environment=())
+    unit = {"platform": "Darwin", "source": str(source), "phase": "producers", "scope": "fleet", "fleet": "alpha",
+            "bot": None, "service": None, "working_directory": str(tmp_path), "mode": source.stat().st_mode & 0o777,
+            "sha256": hashlib.sha256(content).hexdigest()}
+
+    class Mac(UnitStates):
+        def read(self, function, *args):
+            return {"svc_inventory_catalog": f"manager\tDarwin\ndomain\tgui/501\ndirectory\t{folder}\nPID\tStatus\tLabel\n",
+                    "svc_inventory_disabled": '\tdisabled services = {\n\t\t"com.alpha.job" => '
+                                              f"{'disabled' if disabled else 'enabled'}\n\t}}\n"}[function]
+    native = Mac({target: "unchanged unloaded inactive"})
+    monkeypatch.setattr(services, "observe_added_absence", lambda *_: {"absent": True})
+    monkeypatch.setattr(services, "current_git_declarations", lambda *_: [declaration])
+    monkeypatch.setattr(services, "collect_enrollment", lambda *a, **k: SimpleNamespace(require_complete=lambda: None))
+    after = {"supervision": {"manager": "Darwin", "domain": "gui/501", "directory": str(folder)},
+             "units": [{**unit, "enroll": True}]}
+    rows = [row]
+    services._follow_switches(rows, {"units": [{**unit, "enroll": False}]}, after, native, folder,
+                              {str(source): (declaration, after["units"][0], content)}, set(), "Darwin")
+    store = Store(tmp_path, rows[0])
+    services.restore_consumer(store, target, native, {"data_root": str(tmp_path)})
+    assert (folder / source.name).read_bytes() == content
+    assert native.states[target] == f"unchanged {'unloaded' if disabled else 'loaded'} inactive"
+    assert updater.switched_words({**store.record, "phase": "done"}) == (
+        "The team's file now turns on the timed job job of team alpha, but this Mac keeps it off. To let it run from "
+        f"the next login: launchctl enable {target}." if disabled else
+        "This update turned on the timed job job of team alpha.")
+
+
+@pytest.mark.parametrize("manager, node, rc", [
+    ("Linux", "mask", 0), ("Linux", "none", 0), ("Linux", "foreign", 3), ("Linux", "file", 3),
+    ("Darwin", "none", 0), ("Darwin", "loaded", 3)])
+def test_the_end_of_a_pause_takes_only_this_units_own_mask(tmp_path, manager, node, rc):
+    name = "job.timer" if manager == "Linux" else "job.plist"
+    target, file, runtime, trace = "job.timer" if manager == "Linux" else "gui/501/job", tmp_path / name, tmp_path / "run", tmp_path / "calls"
+    link = runtime / "systemd/user" / name
+    link.parent.mkdir(parents=True)
+    trace.touch()
+    if node in ("mask", "foreign"):
+        link.symlink_to("/dev/null" if node == "mask" else "/elsewhere")
+    if node == "file":
+        file.touch()
+    done = _runtime_bash(r'''
+. "$1/supervisor.sh"
+_OS="$2"; target="$4"; node="$5"; trace="$6"; export XDG_RUNTIME_DIR="$7"
+systemctl() {
+    printf '%s\n' "$*" >> "$trace"
+    case "$2" in
+        unmask) rm "$XDG_RUNTIME_DIR/systemd/user/$target" ;;
+        show) printf 'Id=%s\nLoadState=not-found\nActiveState=inactive\nSubState=dead\nUnitFileState=\nFragmentPath=\n' "$target" ;;
+    esac
+}
+launchctl() {
+    case "$1" in
+        manageruid) echo 501 ;; managername) echo Aqua ;;
+        list) printf 'PID Status Label\n'; [ "$node" != loaded ] || printf -- '- 0 job\n' ;;
+    esac
+}
+svc_activation_retire "$3" "$target"
+''', NATIVE, manager, file, target, node, trace, runtime)
+    assert done.returncode == rc, done.stderr
+    assert ("unmask" in trace.read_text()) == (node == "mask")
+    assert os.path.lexists(link) == (node == "foreign")
