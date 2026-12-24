@@ -35,12 +35,14 @@ when all are taken, a new one replaces the oldest, and one waiting for the local
 confirmation goes last.
 
 A page and the terminal name a request by eight digits. Both work them out from
-the request's digest, so nothing more is stored: the first 64 bits of SHA-256 over
-`claudlobby workspace link code v1`, a newline and the digest in lowercase hex,
-modulo 10^8, with leading zeros. `tests/fixtures/workspace_link_codes.json` holds
-examples, and the website keeps a copy. The digits choose a request and approve
-nothing, so they are typed in the open. A code that no waiting request has, that
-two have, or whose request has no verified statement or has run out, is refused.
+the request's digest and the id (`jti`) of the website's signed statement for it, so
+nothing more is stored: the first 64 bits of SHA-256 over
+`claudlobby workspace link code v2`, a newline, the digest in lowercase hex, a newline
+and the id, modulo 10^8, with leading zeros. A request nobody signed for has none.
+`tests/fixtures/workspace_link_codes.json` holds examples, and the website keeps a
+copy. The digits choose a request and approve nothing, so they are typed in the open.
+A code that no waiting request has, that two have, or whose request has run out, is
+refused.
 
 `confirm-workspace` takes three codes at most, and never shows one that is
 waiting. If a request runs out while its details are read, that was one of the
