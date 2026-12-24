@@ -4634,6 +4634,28 @@ _pane_utf8_locale() {
     return 1
 }
 
+# pane_at_rest <pane_text>
+# Returns 0 when the bot waits at an empty input box, with or without a
+# suggestion in it. fleet-pulse asks this of pane_capture's frame, where a
+# suggestion reads Try "...", whatever its words are.
+# pane_compact_ready says yes to a bare prompt only, since /compact is typed
+# nowhere else. When no_prompt is all it has against a screen, it has ruled out a
+# running turn, a menu and typed text, and a box that holds a suggestion is at
+# rest too. Two hints are no suggestion, because something is still owed: queued
+# messages, and a message to send again after an API error.
+pane_at_rest() {
+    local why region
+    why=$(pane_compact_ready "$1") && return 0
+    [ "$why" = no_prompt ] || return 1
+    region=$(pane_input_region "$1")
+    case "${region%%$'\n'*}" in
+        *'Press up to edit queued messages'*|*'Resend your message to try again'*|\
+            *'Send a message to try again'*) return 1 ;;
+        *'Try "'*'"'*) return 0 ;;
+    esac
+    return 1
+}
+
 # _held_box_region <pane_text>
 # The input box as held_delivery_match reads it: from the last line whose
 # prompt glyph sits at column 0 to the end of the capture. Claude Code indents

@@ -1451,7 +1451,8 @@ case "$state" in
     IDLE)
         echo "$(ts_iso) IDLE — at prompt${_ul_note}" >> "$LOG"
         rm -f "$UNKNOWN_COUNTER"
-        # Touch idle marker — fleet-pulse reads this instead of parsing panes
+        # Touch idle marker — fleet-pulse reads this; its pane_stuck alone looks
+        # for an empty prompt on the screen as well
         touch "$BOT_DIR/data/.idle"
         rm -f "$BOT_DIR/data/.limit" "$BOT_DIR/data/.unknown"
         # F2(b) consolidated reload activation: if reload-fleet.sh marked a live

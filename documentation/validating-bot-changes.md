@@ -192,17 +192,17 @@ to be marked. Run `canary tick ID`, waiting two seconds first only for
 held and stalled workers so the simulated Reads age past their one-second
 activity window. Only the idle manager should receive both reload commands.
 The turn and tool workers must stay BUSY on an interrupt hint alone or
-a recent Read at an empty prompt, respectively. The corresponding public
-scenario is `test_pane_stuck_spares_busy_worker`. To check the pending
+a recent Read over a line that is no prompt, respectively. The
+corresponding public scenario is `test_pane_stuck_spares_busy_worker`. To check the pending
 and idle markers directly, run `test_busy_tick_keeps_reload_pending` in
 `tests/test_plane_keepalive_door.py`.
 
 For the tool case, pulse again after the BUSY tick while the Read is
 still recent. Expect no worker `pane_stuck`. Wait just over two seconds
 and set `KEEPALIVE_ACTIVE_WINDOW_S=1` for the next pulse alone. Expect
-none again, and no new input in the worker's `canary-input.log`: the Read
-no longer counts, and the empty prompt alone shows that the worker is not
-stuck, with no idle marker (#3502).
+one worker `pane_stuck` from `pulse` and no new input in the worker's
+`canary-input.log`: the Read no longer counts, and the pane shows neither
+a turn nor a prompt.
 
 For a held or stalled worker, wait another second after the tick.
 Then `fleet pulse` should report `input_held` or
