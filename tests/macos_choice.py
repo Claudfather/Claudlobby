@@ -70,11 +70,13 @@ MAC_ONLY = {
 }
 
 # SWITCH_TEST takes minutes, so it runs only for a change to a file it uses. It starts SWITCH_SCRIPT,
-# which calls the service manager through SWITCH_SHELL. UNUSED holds modules it imports and does not
-# need: the first lists every command, and the script has only its error type; with the second,
-# composer.py writes the owner's service, and the script writes a timer.
+# which calls the service manager through SWITCH_SHELL. SWITCH_JOB runs it on a Mac. UNUSED holds modules
+# that are no reason to: the first lists every command, and the script loads it for its error type
+# alone, whose loss Linux shows too. With the second, composer.py writes the owner's service, and the
+# script writes a timer.
 SWITCH_SCRIPT = "harness/job-switch-canary.py"
 SWITCH_SHELL = "claudlobby/_runtime_scripts/supervisor.sh"
+SWITCH_JOB = ".github/workflows/macos-changes.yml"
 UNUSED = {"claudlobby/command_result.py", "claudlobby/plane/owner_service.py"}
 
 
@@ -230,7 +232,10 @@ def _shared_names(_repo):
 
 
 def _imports(path, inside):
-    """The files of the package that a Python file imports as it loads, or also `inside` its functions."""
+    """Where the package's modules are that a Python file imports as it loads, or also `inside` its
+    functions. A change may have deleted one, and that counts, so no place is checked."""
+    if not (REPO / path).is_file():
+        return set()
     tree, found = ast.parse(_text(path)), set()
     todo = list(tree.body)
     while todo:
@@ -243,9 +248,8 @@ def _imports(path, inside):
             found.update([module, *(f"{module}.{alias.name}" for alias in node.names)])
         elif inside or not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             todo.extend(ast.iter_child_nodes(node))
-    files = {f"{name.replace('.', '/')}{end}" for name in found if name.split(".")[0] == "claudlobby"
-             for end in (".py", "/__init__.py")}
-    return {file for file in files if (REPO / file).is_file()}
+    return {f"{name.replace('.', '/')}{end}" for name in found if name.split(".")[0] == "claudlobby"
+            for end in (".py", "/__init__.py")}
 
 
 def _reached(start, step):
@@ -259,22 +263,21 @@ def _reached(start, step):
 
 
 def _scripts_named(path):
-    """The runtime scripts that a shell script names by path, outside its comments."""
-    if not path.endswith(".sh"):
+    """The scripts beside it that a shell script names by path, outside its comments, deleted ones too."""
+    if not path.endswith(".sh") or not (REPO / path).is_file():
         return set()
     code = "\n".join(line for line in _text(path).splitlines() if not line.lstrip().startswith("#"))
-    folder = Path(path).parent
-    return {str(folder / name) for name in re.findall(r"(?<=/)[\w.-]+\.(?:sh|py)\b", code) if (REPO / folder / name).is_file()}
+    return {str(Path(path).with_name(name)) for name in re.findall(r"(?<=/)[\w.-]+\.(?:sh|py)\b", code)}
 
 
 @functools.cache
 def switch_test_uses():
-    """The files SWITCH_TEST depends on: its own, the script it starts, the modules this imports, what
-    those import anywhere, all that these load with them, and the shell scripts."""
+    """The files SWITCH_TEST depends on: its own, its job's, the script it starts, the modules this
+    imports, what those import anywhere, all that these load with them, and the shell scripts."""
     direct = _imports(SWITCH_SCRIPT, inside=True)
     second = set().union(*(_imports(path, inside=True) for path in direct))
     modules = _reached(direct | second, lambda path: _imports(path, inside=False))
-    return {SWITCH_TEST.split("::")[0], SWITCH_SCRIPT, *modules, *_reached({SWITCH_SHELL}, _scripts_named)} - UNUSED
+    return {SWITCH_TEST.split("::")[0], SWITCH_JOB, SWITCH_SCRIPT, *modules, *_reached({SWITCH_SHELL}, _scripts_named)} - UNUSED
 
 
 def candidates(paths, rule):

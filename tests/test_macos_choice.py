@@ -186,7 +186,8 @@ SWITCH = macos_choice.SWITCH_TEST
     "claudlobby/update_services.py", "claudlobby/supervision_inventory.py", "claudlobby/composer.py",
     "claudlobby/stop_record.py", "claudlobby/config_plan.py",  # by way of another module
     "claudlobby/_runtime_scripts/supervisor.sh", "claudlobby/_runtime_scripts/lib-common.sh",
-    "claudlobby/_runtime_scripts/supervisor-caller.py", macos_choice.SWITCH_SCRIPT, "tests/test_macos_supervision.py",
+    "claudlobby/_runtime_scripts/supervisor-caller.py", macos_choice.SWITCH_SCRIPT, macos_choice.SWITCH_JOB,
+    "tests/test_macos_supervision.py",
 ])
 def test_the_long_switch_test_runs_for_what_it_uses(path):
     choice = macos_choice.choose([path, "claudlobby/env_writer.py"])
@@ -208,22 +209,42 @@ def test_the_long_switch_test_is_left_out_of_other_changes(path):
     assert f"Left to the nightly, because this change touches no file it uses: {SWITCH}" in macos_choice.described(choice)
 
 
-def test_the_switch_script_has_one_way_to_the_service_manager():
-    """macos_choice.py follows the shell scripts from here, so another start would go unseen."""
+def test_a_deleted_file_that_the_switch_test_used_still_counts(tmp_path, monkeypatch):
+    """Whoever names it may have been forgotten, and then the test must show it."""
+    for name, text in {macos_choice.SWITCH_SCRIPT: "from claudlobby import gone, there\n",
+                       "claudlobby/there.py": "def a():\n    from .lost import b\n",
+                       macos_choice.SWITCH_SHELL: '"$DIR/lost.py"\n# "$DIR/remark.py"\n'}.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(text)
+    monkeypatch.setattr(macos_choice, "REPO", tmp_path)
+    uses = macos_choice.switch_test_uses.__wrapped__()
+    assert {"claudlobby/gone.py", "claudlobby/there.py", "claudlobby/lost.py", "claudlobby/_runtime_scripts/lost.py"} <= uses
+    assert "claudlobby/_runtime_scripts/remark.py" not in uses
+
+
+def test_what_the_switch_script_loads_and_starts_is_known():
+    """The modules as Python loads them, and each runtime script the service code starts by itself."""
+    load = ("import runpy, sys; runpy.run_path(sys.argv[1], run_name='loaded')\n"
+            "print(*(m.__file__ for n, m in sys.modules.items() if n.split('.')[0] == 'claudlobby'), sep='\\n')")
+    done = subprocess.run([sys.executable, "-c", load, str(REPO / macos_choice.SWITCH_SCRIPT)],
+                          capture_output=True, text=True, check=True)
+    known = macos_choice.switch_test_uses() | macos_choice.UNUSED
+    loaded = {str(Path(line).resolve().relative_to(REPO)) for line in done.stdout.split()}
+    assert "claudlobby/update_services.py" in loaded and loaded <= known, loaded - known
     source = (REPO / "claudlobby/supervision_inventory.py").read_text()
-    assert source.count('$_SUPERVISOR_LIB_DIR/') == source.count('. "$_SUPERVISOR_LIB_DIR/supervisor.sh"') > 0
-    shell = (REPO / macos_choice.SWITCH_SHELL).read_text()
-    named = {f"claudlobby/_runtime_scripts/{name}" for name in re.findall(r"\$_SUPERVISOR_LIB_DIR/([\w.-]+)", shell)}
-    assert named and named <= macos_choice.switch_test_uses()
+    started = set(re.findall(r'(?:native / "|\$_SUPERVISOR_LIB_DIR/)([\w.-]+)', source))
+    assert "supervisor.sh" in started and {f"claudlobby/_runtime_scripts/{name}" for name in started} <= known
 
 
 def test_a_test_left_out_of_a_whole_file_is_not_run(tmp_path):
     """As the macOS job gives the list to pytest."""
     (tmp_path / "test_x.py").write_text("def test_a(): pass\ndef test_b(): pass\n")
-    (tmp_path / "suite.txt").write_text("test_x.py\n--deselect=test_x.py::test_b\n")
+    (tmp_path / "test_y.py").write_text("def test_c(): pass\n")
+    (tmp_path / "suite.txt").write_text("test_x.py\n--deselect=test_x.py::test_b\ntest_y.py::test_c\n")
     done = subprocess.run([sys.executable, "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider", "@suite.txt"],
                           cwd=tmp_path, env=constructed_env(HOME=str(tmp_path)), capture_output=True, text=True)
-    assert "test_x.py::test_a" in done.stdout and "test_x.py::test_b" not in done.stdout, done.stdout + done.stderr
+    assert "test_x.py::test_a" in done.stdout and "test_y.py::test_c" in done.stdout, done.stdout + done.stderr
+    assert "test_x.py::test_b" not in done.stdout
 
 
 def test_a_file_never_timed_counts_as_so_many_average_tests(monkeypatch, tmp_path):

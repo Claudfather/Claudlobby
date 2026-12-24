@@ -166,7 +166,7 @@ test when its cause is clear and small. Otherwise quarantine it: it leaves the r
 (the shards, both platforms' harness, `pytest`, conformance's `vault-tests`) but still runs on every
 PR and push to main, in a check nothing should require. Collection refuses a quarantine that
 names no tracking issue. Never `--deselect` or `-k` a test out of a workflow: a node id that
-stops matching deselects nothing and says so nowhere. The suite still runs everything locally,
+stops matching deselects nothing and says so nowhere. `tests/macos_choice.py` does so for one test, whose name a test checks. The suite still runs everything locally,
 and `pytest -m "not quarantine and not harness"` mirrors the required lanes. A quarantined test
 that shows up in your before/after name diff is a known flake, so rerun it on both arms before
 attributing it.
@@ -189,7 +189,7 @@ When `choose` fails, everything runs.
 the shortest first within each step, until they are full:
 
 1. the tests that only a Mac can run (`MAC_ONLY`, which holds their times on a Mac). The one that turns a team's job on and
-   off takes almost five minutes, so it runs only when the PR changes a file it uses, and the log says which or that it was left out;
+   off takes almost five minutes, so it runs only when the PR changes a file it uses. The log names that file, or says that the test was left out;
 2. the test files the PR changes; of one that does not fit, the tests whose own code changed;
 3. the test files that belong to a changed file by name: for `config.py`, `test_config.py` and then `test_config_*.py`;
 4. the test files that use a changed file: they import it or give its file name. Only for a file in
