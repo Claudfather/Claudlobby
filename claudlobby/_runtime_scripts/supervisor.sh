@@ -1697,7 +1697,10 @@ EOF
             case "$manager" in Aqua) domain="gui/$uid" ;; Background) domain="user/$uid" ;; *) return 3 ;; esac
             printf 'domain\t%s\n' "$domain"
             printf 'directory\t%s\n' "$HOME/Library/LaunchAgents" /Library/LaunchAgents /System/Library/LaunchAgents
-            launchctl list || return 3
+            # Its reader takes a carriage return for a line end, which would make one job two.
+            output=$(launchctl list) || return 3
+            case "$output" in *$'\r'*) return 3 ;; esac
+            printf '%s\n' "$output"
             ;;
         *) return 3 ;;
     esac

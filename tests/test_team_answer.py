@@ -744,7 +744,8 @@ def test_a_not_yet_needs_only_the_name_when_the_task_cannot_be_read(team, monkey
 
 
 def _real_access(tmp_path, monkeypatch, starts):
-    """An access whose database holds ``starts`` (fleet, state, messages, created_at) as team_starts rows."""
+    """An access whose database holds ``starts`` (fleet, state, messages, created_at) as team_starts rows,
+    all of its one owner's."""
     import json as jsonlib, sqlite3
     from claudlobby.plane import team_start
     db = tmp_path / "access.db"
@@ -753,7 +754,7 @@ def _real_access(tmp_path, monkeypatch, starts):
         for number, (fleet, state, messages, created) in enumerate(starts):
             conn.execute("INSERT INTO team_starts VALUES(?,?,?,?,?)",
                          (f"r{number}", f"p{number}", created, "dispatched",
-                          jsonlib.dumps({"fleet": fleet, **({"messages": messages} if messages else {})})))
+                          jsonlib.dumps({"fleet": fleet, "owner_revision": 1, **({"messages": messages} if messages else {})})))
 
     @contextmanager
     def connection(write=False):
@@ -764,7 +765,7 @@ def _real_access(tmp_path, monkeypatch, starts):
         finally:
             conn.close()
     monkeypatch.setattr(team_start, "_committed", lambda root, installation, unread=frozenset(): {"alpha", "beta"})
-    return SimpleNamespace(root=tmp_path, path=db, _connection=connection)
+    return SimpleNamespace(root=tmp_path, path=db, _connection=connection, _own_revisions=lambda conn: {1})
 
 
 def test_the_team_name_is_the_newest_finished_start_of_each_committed_team(tmp_path, monkeypatch):

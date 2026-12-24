@@ -91,3 +91,29 @@ jobs:
           PASSED: ${{ needs.tests.outputs.passed }}
           RESULT: ${{ needs.tests.result }}
         run: python3 tests/release_runs.py result
+
+  # The only job of this repository that may write to it. It writes one file on the branch
+  # `tested` and nothing else. It gets nothing from the tests and runs main's own code only.
+  tested:
+    name: Name the newest version that passed
+    needs: [result]
+    if: always() && needs.result.result == 'success'
+    # One at a time. Each reads every status anew, so the last one is right.
+    concurrency:
+      group: release-tests-tested
+      queue: max
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+      statuses: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: main
+          fetch-depth: 0 # Main's whole history, and the branch `tested`.
+          filter: blob:none
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tests/release_runs.py tested

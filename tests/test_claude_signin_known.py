@@ -11,6 +11,7 @@ from claudlobby.claude_signin import computer_signed_out
 from claudlobby.plane import owner_setup
 from claudlobby.plane.provider_signin import environment_linked, saved_signin
 from claudlobby.plane.sampler import discover_bot_dirs
+from tests.connected_session import approve_signin
 from tests.test_plane_owner_setup import (  # noqa: F401  (fixtures, and the helpers they come with)
     _signin_ended, _signin_until, link_signin, setup_authority, team_setup)
 from tests.test_replace_claude_signin import CODE, replacing  # noqa: F401
@@ -187,7 +188,7 @@ def test_a_replacement_is_offered_only_when_the_run_would_take_it(link_signin, m
         assert offered() == "left out", record
     update.unlink()
     assert offered() is True
-    approval = link.engine.signin.link.write(link.scope, replaces=True)
+    approval = approve_signin(link.engine.signin.link, link.scope, replaces=True)
     attempt = str(uuid4())
     link.engine.signin_begin(link.reader, approval.generation, attempt)
     _signin_until(link.engine, approval, link.reader, attempt, "waiting")
@@ -211,9 +212,9 @@ def test_a_replacing_sign_in_is_found_again_while_the_old_one_is_saved(replacing
 
     def provider():
         return link.engine.state(link.reader)["provider"]
-    link.engine.signin.link.write(link.scope)
+    approve_signin(link.engine.signin.link, link.scope)
     assert provider()["state"] == "linked" and "signin" not in provider(), "an ordinary approval: linked wins"
-    approval = link.engine.signin.link.write(link.scope, replaces=True)
+    approval = approve_signin(link.engine.signin.link, link.scope, replaces=True)
     part = provider()
     assert (part["state"], part["signin"]["phase"], part["signin"]["generation"]) == ("linked", "approved", approval.generation)
     attempt = str(uuid4())
