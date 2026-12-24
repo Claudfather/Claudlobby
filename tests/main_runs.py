@@ -3,8 +3,13 @@ Also start the nightly, which adds macOS (tests/release_runs.py).
 
 `.github/workflows/main-tests.yml` runs this at every merge, at the end of every Linux
 run and every three hours. Each time it reads the state from GitHub anew, so the next
-look makes good one that failed. That can be three hours later, so a look tries again
+look makes good one that failed. That can be hours later, so a look tries again
 when GitHub answers with an error. Looks run one at a time.
+
+A run starts at the earliest APART after the one before it. A look that finds a commit without a
+run before then waits, and starts one for what is main's newest commit by that time: no other look might
+follow a burst's last merge. Meanwhile it reads the state anew every PART, because the looks behind it
+wait too. A run started by hand waits for nothing, and the hour counts from it, as from a re-run.
 
 A Linux run is a run of test.yml that was started by hand or by this file on main. A
 finished one counts whatever its result, also `cancelled`, which is what GitHub calls a
@@ -22,6 +27,7 @@ workflow's own schedule hours late: 6 to 11 hours in December 2026.
 
 from __future__ import annotations
 
+import contextlib
 from datetime import datetime, timedelta, timezone
 import json
 import os
@@ -37,6 +43,8 @@ NIGHT_STARTS = 3  # UTC: 10 pm in New York, 11 pm in summer
 # further back than this without a green run stays yellow. Main had 126 merges on its busiest day so far.
 COMMITS = 200
 ATTEMPTS = 4
+APART = timedelta(hours=1)  # a run costs more than two machine hours, whatever it tests
+PART = timedelta(minutes=5)
 
 
 def _finished(run):
@@ -51,6 +59,12 @@ def due(commits, runs):
     them for 30 days: from 23 January 2027 on, nothing here needs to know them."""
     return (all(map(_finished, runs))
             and commits[0] not in {run["head_sha"] for run in runs if run["event"] != "push"})
+
+
+def next_start(runs):
+    """When the next run may start."""
+    return max((datetime.fromisoformat(run["run_started_at"].replace("Z", "+00:00")) + APART for run in runs),
+               default=datetime.min.replace(tzinfo=timezone.utc))
 
 
 def wanted(commits, before, runs):
@@ -131,6 +145,16 @@ def _nightly(hub, commit):
             return
 
 
+def _after_a_wait(hub, moment):
+    """Main and its runs at this moment, or a PART from now if that is earlier. While GitHub does not
+    answer it goes on waiting: no other look might follow."""
+    while True:
+        hub.wait_until(min(moment, hub.now() + PART))
+        with contextlib.suppress(subprocess.CalledProcessError):
+            return hub.commits(), _runs(hub)
+        moment = hub.now() + PART
+
+
 def look(hub, after=None):
     """Wait for the run that is ending, start a run and the nightly if they are due, then write
     the statuses: a status that cannot be written must not keep a run from starting, nor a
@@ -142,6 +166,12 @@ def look(hub, after=None):
             hub.wait()
             now = hub.run(after)
     commits, runs = hub.commits(), _runs(hub)
+    while due(commits, runs) and hub.now() < next_start(runs):
+        # A run's result and the nightly don't wait for the hour. What fails here is tried again.
+        for part in (lambda: _nightly(hub, commits[0]), lambda: _write(hub, commits, runs)):
+            with contextlib.suppress(subprocess.CalledProcessError):
+                part()
+        commits, runs = _after_a_wait(hub, next_start(runs))
     if due(commits, runs):
         runs = _start(hub, runs)
     try:
@@ -178,6 +208,10 @@ class GitHub:
 
     def wait(self):
         time.sleep(5)
+
+    def wait_until(self, moment):
+        print(f"Waiting until {moment:%H:%M} UTC: a Linux run starts at the earliest an hour after the one before it.", flush=True)
+        time.sleep(max(0, (moment - self.now()).total_seconds()))
 
     def run(self, run_id):
         return self._api(f"repos/{self.repo}/actions/runs/{run_id}")

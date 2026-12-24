@@ -266,11 +266,15 @@ limit, it ends `cancelled` and the issue says that it did not finish.
 
 **Main's Linux runs take turns.** A merge starts no run itself. `main-tests.yml` looks at every
 merge, at the end of every Linux run and every three hours, and starts `test.yml` for main's newest
-commit when no such run is going and that commit has had none (`tests/main_runs.py`). So nothing is
-started only to be cancelled, and a run tests every merge since the last one. It runs Linux 3.10 and the
+commit when no such run is going and that commit has had none (`tests/main_runs.py`), at most one an hour, counted
+from start to start. When the hour is not up yet, the look waits for it, so the last merge of a burst gets its run too.
+So nothing is started only to be cancelled, and a run tests every merge since the last one. It runs Linux 3.10 and the
 Linux harness. It leaves out Linux 3.11 (`pytest`) and macOS on purpose, and its last job, `Every part's result`, turns
 the run red when any other part is missing. Its event is
 `workflow_dispatch`: `gh run list --workflow tests --branch main --event workflow_dispatch`.
+
+A fault that shows only after a merge can take up to an hour and a half to turn up. When main is red and a fix is in, don't
+wait for the hour: `gh workflow run test.yml --ref main` starts a run at once, or right after the one that is going.
 
 Each commit on main carries the status `linux tests on main` (`full tests on main` until 2026-12-23, when the runs still
 had macOS). Green: a green Linux run contains the
