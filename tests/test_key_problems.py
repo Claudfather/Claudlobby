@@ -191,20 +191,37 @@ def test_a_problem_no_bot_uses_any_more_is_closed_once_and_its_bots_are_told(run
         assert kp.open_problems(conn, FLEET) == []
 
 
-@pytest.mark.parametrize("result", ["missing", "no_answer"])
-def test_a_bot_whose_next_value_does_not_work_either_is_not_told_to_take_up_the_work(run, result):
-    """Its key was removed at one level, and what it has from another one works no better, or got no answer yet."""
+def test_a_bot_whose_next_value_does_not_work_either_is_not_told_to_take_up_the_work(run):
+    """Its key was removed at one level, and it has none from another one."""
     run(check(row(result="rejected"), row(bot="writer", result="rejected")), at())
     run.delivered.clear()
-    run(check(row(level="" if result == "missing" else "host", result=result), row(bot="writer", level="bot")), at(hours=1))
-    ended = [bot for bot, text in run.delivered if "Take up the work" in text]
-    assert ended == ["writer"] and ("worker" in [bot for bot, text in run.delivered if "Pause" in text]) == (result == "missing")
-    assert run.events()[-1] == ("key_problem_recovered" if result == "missing" else "key_problem_reminded")
+    run(check(row(level="", result="missing"), row(bot="writer", level="bot")), at(hours=1))
+    assert [bot for bot, text in run.delivered if "Take up the work" in text] == ["writer"]
+    assert "worker" in [bot for bot, text in run.delivered if "Pause" in text] and run.events()[-1] == "key_problem_recovered"
     # Once it works, that bot is told, and only once.
     for hour in (2, 3):
         run(check(row(level="host"), row(bot="writer", level="bot")), at(hours=hour))
     assert [bot for bot, text in run.delivered if "Take up the work" in text] == ["writer", "worker"]
     assert run.events()[-1] == "key_problem_recovered"
+
+
+@pytest.mark.parametrize("stays", [False, True])
+def test_a_bot_whose_next_value_got_no_answer_is_told_that_it_is_not_known_to_work(run, stays):
+    """The problem ends all the same, and does not stay open for good where no answer ever comes. ``stays`` is whether
+    another bot still has the key at the level that had the problem, where it works again."""
+    run(check(row(result="rejected"), row(bot="writer", result="rejected")), at())
+    run.delivered.clear()
+    after = check(row(level="host", result="no_answer"), row(bot="writer", level="fleet" if stays else "bot"))
+    for hour in (1, 2):
+        run(after, at(hours=hour))
+    told = dict(run.delivered)
+    assert len(run.delivered) == 2 and told.keys() == {"worker", "writer"} and run.events()[-1] == "key_problem_recovered"
+    now = "works again" if stays else "is no longer used at that level"
+    assert told["worker"].endswith(f" {now}. The one that you have instead could not be tested, so it is not known to work. "
+                                   "Take up the work you paused, and say so if it still fails.")
+    assert told["writer"].endswith(f" {now}. Take up the work you paused for it.")
+    with ro(run.root) as conn:
+        assert kp.open_problems(conn, FLEET) == []
 
 
 def test_a_bot_with_neither_key_of_a_pair_is_not_told_to_take_up_the_work(run):

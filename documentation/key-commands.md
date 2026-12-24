@@ -146,20 +146,23 @@ to restart the bots that still have the old one, and restart only those you name
     stopped one that uses the key. A bot of this team that has the key and declares no use of it is offered a restart too;
   - every file that those bots start from: each `.env`, `bot.conf` and `.mcp.json`, Claude's settings and account files, the
     files under `secret_files:`, and the folders of the Telegram channels and of the bot that sends the alerts;
-  - each file that a variable in one of those names by its whole path, and each that a `.` or `source` line there reads. Of a
-    folder that is the `.env` in it;
+  - each file that one of those gives a bot, or reads, by its whole path, however that is written: a private key's file, one
+    that a `.` line reads, what a connector's program is given. Of a folder that is the `.env` in it. A large program is left
+    out;
   - this computer's GitHub sign-in (`gh`), when the old key looks like a GitHub token.
 
   For each place that has it, the command names the place, what to do there, and to keep the old key. It says the same when
-  what the bots have instead is not known to work, or changed after it was tested. When it finds the key nowhere, it says where
-  it looked, names what it could not look in, and says that you can delete the key at its provider if nothing else uses it.
-  It only reads: it runs no line of a file, so a line whose text does not tell which file it reads is one of those that it
-  names.
-- **Where it does not look.** In other programs and other computers, in a file that a program's arguments name or that such a
-  named file names in turn, in a change of fleet.yaml that is not applied yet, and inside an encoded text, such as base64. If
-  the key is in use there, replace it there before you delete it.
+  what the bots have instead is not known to work, or changed after it was tested. A bot that a file may give the old key at
+  each start is named with that file, which has to change first. When it does not find the key, it says where it looked, names
+  what it could not look at, and says that you can delete the key at its provider if nothing else uses it. It only reads: it
+  runs no line of a file, so a line whose text does not tell which file it reads is one of those that it names.
+- **Where it does not look.** In other programs and other computers, and in the files where a program keeps a sign-in of its
+  own, such as `~/.netrc`; in what a shell reads by itself, such as `~/.zshenv`; in what a named file names in turn; in a
+  change of fleet.yaml that is not applied yet; and inside an encoded text, such as base64. It also cannot see what a settings
+  file gave a connector before that file was changed, until its bot restarts. If the key is in use in such a place, replace it
+  there before you delete it.
 
-With `--json`, both have `keep_the_old_one`: the reasons to keep the old key, an empty list when it was found nowhere, or null
+With `--json`, both have `keep_the_old_one`: the reasons to keep the old key, an empty list when it was not found, or null
 when no other key was there. `not_looked_in` names what could not be looked in. `remove` also has `level`, `bot`, `file` and
 `removed` in `data`, and in `instead[]` for each `bot` the `level` it gets a value from (null when that cannot be told), whether
 that is `set` (null when it cannot be told, with the `problem`), and the key it has `in_its_place`. No field has any part of a

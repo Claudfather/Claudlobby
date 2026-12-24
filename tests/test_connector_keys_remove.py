@@ -100,7 +100,7 @@ def test_a_bots_own_key_goes_and_it_gets_the_teams(crew, own, remove, fake):  # 
 """ in summary and f"{KEY}, for writer alone\n" in summary and "tester" not in summary
     assert [seen.headers["authorization"] for seen in fake.seen] == [OLD_KEY]  # what it gets, and not what goes
     assert out.startswith(f"{KEY} is removed for writer alone, from {own}.\n  writer was restarted and runs with the key of the "
-                          "team.\nThe old LINEAR_API_KEY was found nowhere any more: ") and CAN_GO in out
+                          "team.\nThe old LINEAR_API_KEY was not found. This looked at ") and CAN_GO in out
     assert _events(crew, "key_changed") == [
         ("key_changed", {"key": KEY, "level": "bot", "bot": "writer", "action": "removed", "by": "terminal"})]
 
@@ -503,14 +503,16 @@ def test_another_teams_telegram_bot_that_gets_the_shared_token_is_named(crew, at
     assert "dan of others runs with it, as TELEGRAM_BOT_TOKEN, until it restarts" in out and CAN_GO not in out
 
 
-def test_each_line_that_goes_had_an_old_key(crew, remove):  # noqa: F811
-    crew.level.write_text(f"{KEY}=lin-made-up-first-line\n{LINE}")
+@pytest.mark.parametrize("lines, can_go", [((f"{KEY}=lin\\-made-up-one",), True),
+                                           ((f"{KEY}=lin\\-made-up-one", f"{KEY}=lin\\-made-up-two"), False)])
+def test_a_bot_settles_one_line_that_only_a_shell_reads_and_not_two(crew, remove, lines, can_go):  # noqa: F811
+    """It was seen with what the last one gives, and nothing tells what the other one gave."""
+    crew.shell = SHELLS[0]
+    crew.level.write_text("\n".join(lines) + "\n")
     for name in crew.needs:
         crew.started(name)
-    crew.another_team("dan")
-    crew.started("dan", team="others", THIRD="lin-made-up-first-line")
     out = remove("yes", "yes")[1]
-    assert out.splitlines()[-1].startswith(f"Keep the old {KEY} valid at its provider: dan of others runs with it, as THIRD, ")
+    assert (CAN_GO in out) == can_go and (f"what it was cannot be told from {crew.level}" in out) == (not can_go)
 
 
 @pytest.mark.parametrize("shell", SHELLS)

@@ -43,9 +43,14 @@ from tests.plane_fixtures import plane_root, ro
 
 REPO = Path(__file__).resolve().parents[1]
 CAN_GO = "you can delete it at its provider"
-NOWHERE = (f"The old {KEY} was found nowhere any more: in no running bot of this installation, in no file that its bots start from, "
-           "and in none that a variable in those names or a line of theirs reads. If nothing else uses it, you can delete it at its "
-           "provider.")
+NOWHERE = (f"The old {KEY} was not found. This looked at the variables of every running bot of this installation and, for the key as "
+           "plain text outside a comment, at the files that its bots start from: each .env and bot.conf, the settings of Claude and of "
+           "its connectors, secret files and Telegram folders, and every file that one of those gives a bot or reads by its whole path, "
+           "a large program aside. If nothing else uses it, you can delete it at its provider.")
+
+#: What it says of a bot that a file still gives the old key, so that a restart alone takes none out.
+AGAIN = (", and a file named below may give it that at each start: change that one first, then restart it: claudlobby --fleet crew "
+         "bot restart {}.")
 
 
 @pytest.fixture
@@ -293,9 +298,8 @@ def test_a_bot_with_its_own_value_is_named_and_not_restarted_or_tested(crew, set
     assert {seen.headers["authorization"] for seen in fake.seen} == {NEW_KEY}
     # Its own value is the one being replaced, so the old key is still in use, and that file has it.
     assert _line(out, "tester") == f"  tester runs with the old key, which is the value of its own in {own}."
-    assert out.endswith(f"Keep the old {KEY} valid at its provider:\n  - tester runs with it, and a file named below "
-                        f"would give it that again.\n  - {own} has it, in line 1, so "
-                        "replace or delete it there first.\n")
+    assert out.endswith(f"Keep the old {KEY} valid at its provider:\n  - tester runs with it{AGAIN.format('tester')}\n"
+                        f"  - {own} has it, in line 1, so replace or delete it there first.\n")
 
 
 def test_a_bot_that_began_before_its_own_line_has_the_old_key_and_is_offered_a_restart(crew, set_key):
@@ -341,8 +345,8 @@ def test_a_key_for_one_bot_is_saved_in_its_own_file_and_hides_the_teams(crew, se
                                     f"Keep the old {KEY} valid at its provider:"]
     # Nothing asks a person to take the team's line away: the other bot lives on it.
     assert f"\n  - {crew.level} has it, in line 3, and other bots read it there, so give them another one first." in out
-    assert "  - tester runs with it, and a file named below would give it that again.\n" in out
-    assert "  - lead runs with it, though it declares no use of it, and a file named below would give it that again.\n" in out
+    assert f"  - tester runs with it{AGAIN.format('tester')}\n" in out
+    assert f"  - lead runs with it, though it declares no use of it{AGAIN.format('lead')}\n" in out
     assert "delete it" not in out
     assert [seen.headers["authorization"] for seen in fake.seen] == [NEW_KEY]
     assert _events(crew, "key_changed") == [
@@ -463,7 +467,7 @@ def test_a_bot_that_declares_no_use_of_the_key_and_was_not_seen_keeps_it(crew, s
 BOTH = pytest.mark.parametrize("verb, typed", [("set", (NEW_KEY,)), ("remove", ())])
 #: What it says of a file that another one names, and of a line that does not tell which.
 NAMES = "  - {} has it too, and a file that the bots start from names that one, so give it another one first."
-NOT_TOLD = "It was not looked for in:\n  - what {} names or reads, since its text does not tell which file that is.\n"
+NOT_TOLD = "It could not look at:\n  - what {} names or reads, since its text does not tell which file that is.\n"
 
 
 @BOTH
@@ -538,7 +542,12 @@ def test_the_file_that_a_start_file_names_is_looked_in_and_nothing_else_of_it_is
     for name in ("lead", "tester", "writer"):
         crew.started(name)
     out, shown = at_a_terminal(verb, *typed, "yes", "yes")[1:]
-    assert out.splitlines()[-1] == (f"Keep the old {KEY} valid at its provider:{NAMES[3:].format(path)}" if holds else NOWHERE)
+    if holds and where == "this team":  # and that bot has the old key, which its start file may read there
+        assert out.endswith(f"\n  - lead runs with it, though it declares no use of it{AGAIN.format('lead')}\n{NAMES.format(path)}\n")
+        assert crew.restarts == ["tester", "writer"]
+    else:
+        assert out.splitlines()[-1] == (f"Keep the old {KEY} valid at its provider:{NAMES[3:].format(path)}" if holds else NOWHERE)
+        assert crew.restarts == ["lead", "tester", "writer"]
     assert "hushword" not in out + shown and "HUSHNAME" not in out + shown and "HUSHKEY" not in out + shown
 
 
@@ -580,6 +589,107 @@ def test_what_stands_in_the_place_of_a_file_neither_hangs_nor_stops_it(crew, at_
 
 
 @BOTH
+def test_a_named_file_in_a_closed_folder_is_said_not_to_be_looked_at_and_a_large_program_is_none(crew, at_a_terminal, verb, typed):
+    folder, program = crew.home / "closed", crew.home / "a-program"
+    folder.mkdir()
+    program.touch(0o700)
+    os.truncate(program, 2 * 1024 * 1024)
+    (crew.paths.bot_runtime("lead") / ".mcp.json").write_text(json.dumps({"mcpServers": {"bank": {
+        "command": str(program), "env": {"key": str(folder / "a-key")}}}}))
+    folder.chmod(0)
+    try:
+        out = at_a_terminal(verb, *typed, "yes", "yes")[1]
+    finally:
+        folder.chmod(0o700)
+    said = f"  - {folder / 'a-key'}, which is too large, no plain file, or not this account's to read.\nIf it is in none of that and "
+    assert f"a large program aside. It could not look at:\n{said}" in out or os.geteuid() == 0
+
+
+@BOTH
+def test_a_private_key_is_known_in_a_session_whose_file_had_it_in_one_line(crew, at_a_terminal, verb, typed):
+    pem = "-----BEGIN PRIVATE KEY-----\nTUFERS1VUC1PTkU=\n-----END PRIVATE KEY-----"
+    line = pem.replace("\n", "\\n")
+    crew.level.write_text(f"{KEY}='{line}'\n")
+    for name in crew.needs:
+        crew.started(name)
+    crew.another_team("dan")
+    crew.started("dan", team="others", THIRD=pem)
+    out, shown = at_a_terminal(verb, *typed, "yes", "yes")[1:]
+    assert out.splitlines()[-1].startswith(f"Keep the old {KEY} valid at its provider: dan of others runs with it, as THIRD, until")
+    assert "ending in ----" not in shown  # which says nothing of it
+
+
+@BOTH
+def test_a_short_key_is_said_not_to_be_looked_for_inside_another_text(crew, at_a_terminal, verb, typed):
+    crew.level.write_text(f"{KEY}=ab12cd\nOTHER=grab12cdef\n")
+    for name in crew.needs:
+        crew.started(name)
+    assert ("aside. It could not look at:\n  - a longer text with it inside, since it is too short to tell that from chance.\n"
+            "If it is in none of that and nothing else uses it, ") in at_a_terminal(verb, *typed, "yes", "yes")[1]
+
+
+TOKEN = "12345678:made-up-telegram-token"
+CHANNEL = "  - what the Telegram channel of {} read in its own folder when it started.\n"
+
+
+@BOTH
+def test_what_the_channel_of_another_teams_bot_read_at_its_start_is_said_not_to_be_known(crew, at_a_terminal, verb, typed):
+    """Its folder can have another token by now, or none, and its session has none that tells."""
+    crew.level.write_text(f"{KEY}={TOKEN}\n")
+    for name in crew.needs:
+        crew.started(name)
+    crew.another_team("dan", telegram=True, handle="dan")
+    for has, said in ((TOKEN[:-1] + "x", False), ("", True)):
+        crew.started("dan", team="others", TELEGRAM_BOT_TOKEN=has)
+        out = at_a_terminal(verb, *typed, "yes", "yes")[1]
+        assert (CHANNEL.format("dan of others") in out) == said and (out.splitlines()[-1] == NOWHERE) == (not said)
+        crew.level.write_text(f"{KEY}={TOKEN}\n")
+        for name in crew.needs:
+            crew.started(name)
+    crew.down("dan", "others")  # and one that does not run reads its folder when it starts
+    assert at_a_terminal(verb, *typed, "yes", "yes")[1].splitlines()[-1] == NOWHERE
+
+
+@pytest.mark.parametrize("token, said", [(TOKEN, True), (OLD_KEY, False)])
+def test_so_is_what_the_channel_of_a_bot_of_this_team_read(crew, at_a_terminal, token, said):
+    crew.fleet.bots["lead"] = bot("lead", telegram=True, handle="lead")
+    crew.level.write_text(key_line(KEY, NEW_KEY) + "\n")
+    (crew.paths.bot_runtime("writer") / ".env").write_text(f"{KEY}={token}\n")
+    for name in crew.needs:
+        crew.started(name)
+    out = at_a_terminal("remove", "yes", "yes", words=(KEY, "--bot", "writer"))[1]
+    assert crew.restarts == ["writer"] and (CHANNEL.format("lead") in out) == said and CAN_GO in out
+
+
+@BOTH
+@pytest.mark.parametrize("line", ["declare -x {}={}", "if true; then export {}={}; fi", ". {2}"])
+def test_a_key_of_a_bots_own_in_a_form_that_only_a_shell_reads_is_not_the_old_one(  # noqa: PLR0913
+        crew, at_a_terminal, tmp_path, verb, typed, line):
+    """Nobody is to delete it, or to stop that bot for it. What it runs with is not what was saved here."""
+    crew.shell, live, more = "bash", "lin-made-up-live-key", tmp_path / "live.env"
+    more.write_text(f"{KEY}={live}\n")
+    own = crew.paths.bot_runtime("tester") / ".env"
+    own.write_text(line.format(KEY, live, more) + "\n")
+    crew.started("tester")
+    out, shown = at_a_terminal(verb, *typed, "yes", "yes")[1:]
+    assert f"{own} has it" not in out and f"{more} has it" not in out and "tester runs with it" not in out and live not in out + shown
+    assert CAN_GO not in out and "runs with another key" in _line(out, "tester")
+
+
+@BOTH
+def test_each_line_that_goes_had_an_old_key(crew, at_a_terminal, verb, typed):
+    """A bot can have started before the last one was written."""
+    crew.level.write_text(f"{KEY}=lin-made-up-first-line\n{key_line(KEY, OLD_KEY)}\n")
+    for name in crew.needs:
+        crew.started(name)
+    crew.another_team("dan")
+    crew.started("dan", team="others", THIRD="lin-made-up-first-line")
+    out = at_a_terminal(verb, *typed, "yes", "yes")[1]
+    assert crew.level.read_text().count(KEY) == (verb == "set")
+    assert out.splitlines()[-1].startswith(f"Keep the old {KEY} valid at its provider: dan of others runs with it, as THIRD, ")
+
+
+@BOTH
 def test_a_bot_that_restarted_by_itself_with_another_key_keeps_the_old_one(crew, at_a_terminal, verb, typed):
     """It began while the question stood open, and what it got then is not what was tested."""
     own = crew.paths.bot_runtime("tester") / ".env"
@@ -601,7 +711,8 @@ def test_no_restart_is_offered_for_an_old_key_that_a_file_gives_a_bot_again(crew
     path.write_text((path.read_text() if path.exists() else "") + f"SECOND={OLD_KEY}\n")
     crew.started("lead")
     out, shown = set_key(NEW_KEY, "yes", "yes")[1:]
-    assert crew.restarts == ["tester", "writer"] and "lead" not in shown.partition("Save it?")[2] and "restart lead" not in out
+    assert crew.restarts == ["tester", "writer"] and "lead" not in shown.partition("Save it?")[2]
+    assert f"{AGAIN.format('lead')}\n" in out and "Only a restart takes it out" not in out
     assert f"  - {path} has it, in line {len(path.read_text().splitlines())}, so replace or delete it there first." in out
 
 
@@ -676,7 +787,7 @@ def test_a_telegram_token_in_the_channels_own_folder_is_the_old_key(crew, set_ke
     assert out.splitlines()[-1].startswith({
         "stays": f"Keep the old WRITER_TG valid at its provider: {path} has it, in line 1, so replace or delete it there",
         "cannot be read": f"Keep the old WRITER_TG valid at its provider: what it was cannot be told from {path}",
-        "is gone": "The old WRITER_TG was found nowhere any more: "}[folders_file])
+        "is gone": "The old WRITER_TG was not found. This looked at "}[folders_file])
 
 
 def test_a_telegram_bot_that_runs_on_with_its_channel_folders_token_keeps_that_valid(crew, set_key, fake):  # noqa: F811
@@ -734,7 +845,7 @@ def test_a_connectors_own_value_is_found_in_the_file_that_gives_it(crew, set_key
     path.write_text(json.dumps({"env": {"SECOND": OLD_KEY}}, indent=2))
     out = set_key(NEW_KEY, "yes", "yes")[1]
     last = out.splitlines()[-1]
-    assert "- lead runs with it, though it declares no use of it, and a file named below would give it that again.\n" in out
+    assert f"- lead runs with it, though it declares no use of it{AGAIN.format('lead')}\n" in out
     assert last.startswith(f"  - {path} has it, in line 3,")
     assert last.endswith("so replace or delete it there first, and restart the bots that start from it.") == (
         name != ".mcp.json")

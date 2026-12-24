@@ -214,7 +214,7 @@ def begin_remove(*, root: Path, fleet: str | None, name: str, bot: str | None = 
         if value and _ALIKE.fullmatch(line.partition("=")[2]):
             change.old.add(value)
         elif value:
-            change.unclear = level.path, _bare(value)
+            change.unclear = level.path, None if change.unclear else _bare(value)  # with two of them, no bot settles both
     return change
 
 

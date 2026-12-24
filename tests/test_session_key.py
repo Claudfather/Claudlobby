@@ -268,7 +268,7 @@ def test_what_stands_in_the_place_of_a_file_hangs_and_stops_nothing(tmp_path, pa
     path(odd)
     last.write_text(f"{KEY}={OLD_KEY}\n")
     assert written_in([odd, last], {OLD_KEY}, True) == ([(last, 1)], [odd])
-    assert named_in([odd], [("made up", {"KEY_PATH": str(last)})]) == ([last], [])
+    assert named_in([odd], [("made up", {"KEY_PATH": str(last)})]) == ({last: set()}, [])
     assert connector_changes._settings_env(odd) == {}
 
 
@@ -287,40 +287,126 @@ def test_a_large_file_is_looked_in_without_a_wait(tmp_path):
         path = tmp_path / ".env"
         path.write_text(f"A={text}\n{KEY}={OLD_KEY}\n")
         began = time.monotonic()
-        assert written_in([path], {"another-key-0001"}, True) == ([], []) and named_in([path])[0] == []
+        assert written_in([path], {"another-key-0001"}, True) == ([], []) and named_in([path])[0] == {}
         assert time.monotonic() - began < 20
 
 
 @pytest.mark.parametrize("line", [
-    "KEY_PATH={}", "export KEY_PATH='{}'", 'ANYTHING="{}"  # its comment', ". {}", "  source '{}'", '[ -r {0} ] && . "{0}"',
-    "if [ -r x ]; then . {}; fi", "set -a; . {}; set +a"])
+    "KEY_PATH={}", "export KEY_PATH='{}'", 'ANYTHING="{}"  # its comment', "KEY_PATH={}  # its comment", "A={}; export A",
+    "export A=1 KEY_PATH={}", "if true; then export KEY_PATH={}; fi", '[ "$A" = 1 ] && export KEY_PATH={}', ': "${{KEY_PATH:={}}}"',
+    "KEY_PATH=/none:{}", "HELPER='print-key --from {}'", "print-key --from={}",
+    ". {}", "  source '{}'", '[ -r {0} ] && . "{0}"', "[ -s {0} ] && \\. {0}", "if [ -r x ]; then . {}; fi", "if . {}; then A=1; fi",
+    "builtin source {}", "set -a; . {}; set +a", "read -r A < {}; export A", 'while IFS= read -r one; do export "$one"; done < {}'])
 def test_a_file_that_a_start_file_names_is_looked_in_too(tmp_path, monkeypatch, line):
+    """However the line is written, a whole path in it is one that a bot can read."""
     monkeypatch.setenv("HOME", str(tmp_path))
     path, key, folder = tmp_path / ".env", tmp_path / "a-key", tmp_path / "a-folder"
     key.touch()
     folder.mkdir()
     for form in (str(key), "~/a-key", "$HOME/a-key", "${HOME}/a-key"):
         path.write_text(f"A=1\n{line.format(form)}\n")
-        assert named_in([path]) == ([key], [])
-        assert named_in([path, key]) == ([], [])  # which is looked in already
+        assert named_in([path]) == ({key: {path}}, [])
+        assert named_in([path, key]) == ({}, [])  # which is looked in already
         path.write_text(f"# {line.format(form)}\n")
-        assert named_in([path]) == ([], [])
+        assert named_in([path]) == ({}, [])
+    path.write_text(line.format(f"file://{key}"))
+    assert named_in([path])[0] == {key: {path}}
     # Of a folder it is the file of variables in there.
     path.write_text(f"{line.format(folder)}\n")
-    assert named_in([path]) == ([], [])
+    assert named_in([path]) == ({}, [])
     (folder / ".env").touch()
-    assert named_in([path]) == ([folder / ".env"], [])
+    assert named_in([path]) == ({folder / ".env": {path}}, [])
     path.with_name("settings.json").write_text(json.dumps({"env": {"KEY_PATH": str(key)}}))
-    assert named_in([tmp_path / "settings.json"], [("made up", {"OTHER": str(folder)})]) == ([key, folder / ".env"], [])
+    assert named_in([tmp_path / "settings.json"], [("made up", {"OTHER": str(folder)})]) == (
+        {key: {tmp_path / "settings.json"}, folder / ".env": set()}, [])
+
+
+@pytest.mark.parametrize("line", ["KEY_PATH='{}/My Keys/a key'", "KEY_PATH={}/'My Keys/a key'", "KEY_PATH={}/My\\ Keys/a\\ key",
+                                  ". '{}/My Keys/a key'", '. "{}/My Keys"/a\\ key', ". {}/My\\ Keys/a\\ key"])
+def test_a_named_file_can_have_spaces_in_its_path(tmp_path, line):
+    path, key = tmp_path / ".env", tmp_path / "My Keys/a key"
+    key.parent.mkdir()
+    key.touch()
+    path.write_text(f"{line.format(tmp_path)}\n")
+    assert named_in([path]) == ({key: {path}}, [])
+    assert named_in([], [("made up", {"A": str(key)})]) == ({key: set()}, [])
+
+
+def test_what_this_program_writes_in_bot_conf_is_no_line_that_does_not_tell(tmp_path):
+    """Its paths have variables of its own in them, and each of those files is one that a bot starts from."""
+    (tmp_path / "bot.conf").write_text('BOT_DIR=$CLAUDLOBBY_ROOT/a-bot\nexport KEY_PATH="$HOME_OF_IT/a-key"\n')
+    assert named_in([tmp_path / "bot.conf"]) == ({}, [])
+
+
+@pytest.mark.parametrize("place, settings", [
+    (".mcp.json", {"mcpServers": {"bank": {"command": "bank", "env": {"key_file": "{}"}}}}),
+    (".mcp.json", {"mcpServers": {"bank": {"command": "{}"}}}),
+    (".mcp.json", {"mcpServers": {"bank": {"command": "bank", "args": ["--key", "{}"]}}}),
+    (".mcp.json", {"mcpServers": {"bank": {"command": "bank", "args": ["--key={}"]}}}),
+    (".claude.json", {"projects": {"/a/folder": {"mcpServers": {"bank": {"env": {"KEY_PATH": "{}"}}}}}}),
+    (".config.json", {"apiKeyHelper": "print-key --from {}"}), ("settings.json", {"apiKeyHelper": "print-key --from {}"}),
+    ("settings.json", {"env": {"lower_case": "{}"}}), ("managed-settings.json", {"permissions": {"allow": ["Read({})"]}}),
+    ("settings.local.json", {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "sh -c 'tell --key {}'"}]}]}}),
+    ("bot.conf", 'export KEY_PATH="{}"')])
+def test_a_file_that_a_setting_names_is_looked_in_too(tmp_path, place, settings):
+    path, key = tmp_path / place, tmp_path / "a-key"
+    key.touch()
+    path.write_text((settings if isinstance(settings, str) else json.dumps(settings)).replace("{}", str(key)))
+    assert named_in([path]) == ({key: {path}}, [])
+
+
+def test_what_claude_remembers_of_an_account_is_no_file_that_it_gives(tmp_path):
+    """Such as the folders that a person worked in, of which there are many."""
+    path, key = tmp_path / ".claude.json", tmp_path / "a-key"
+    key.touch()
+    path.write_text(json.dumps({"projects": {str(key): {"history": [str(key)]}}}))
+    assert named_in([path]) == ({}, [])
+
+
+@pytest.mark.parametrize("mode, size, is_one", [(0o700, 2 * 1024 * 1024, True), (0o600, 2 * 1024 * 1024, False), (0o100, 100, False)])
+def test_a_large_program_is_told_from_what_could_have_a_key(tmp_path, mode, size, is_one):
+    path = tmp_path / "a program"
+    path.write_bytes(b"0" * size)
+    path.chmod(mode)
+    assert connector_changes._is_a_large_program(path) == is_one
+    assert not any(map(connector_changes._is_a_large_program, (tmp_path, tmp_path / "none")))
+
+
+@pytest.mark.parametrize("text, told", [
+    ("", True), ('{"env": "x"}', True), ('{"env": {"ABOUT": "an open source tool, `made` $(here)"}}', True),
+    ('{"mcpServers": {"bank": {"command": "sh", "args": ["-c", ". secrets.env"]}}}', False),
+    ('{"apiKeyHelper": "cat $(find . -name key)"}', False), ('{"mcpServers": {"bank": {"env": {"KEY_PATH": "keys/a"}}}}', False),
+    ("{// mine\n}", False), ("[" * 100_000, False), ('{"a":' * 900 + "1" + "}" * 900, True)])
+def test_a_setting_that_does_not_tell_its_file_is_said_and_no_other(tmp_path, text, told):
+    """Nor is one that cannot be read as JSON, which Claude may read all the same."""
+    path = tmp_path / "settings.json"
+    path.write_text(text)
+    assert named_in([path]) == ({}, [] if told else [
+        f"what a variable or a command in {path} names or reads, since its text does not tell which file that is"])
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="nothing is closed to root")
+def test_a_named_file_in_a_closed_folder_is_not_taken_for_none(tmp_path):
+    folder, path = tmp_path / "closed", tmp_path / ".env"
+    folder.mkdir()
+    path.write_text(f"KEY_PATH={folder}/a-key\n")
+    folder.chmod(0)
+    try:
+        named = named_in([path])[0]
+        assert named == {folder / "a-key": {path}} and written_in(named, {OLD_KEY}, True) == ([], [folder / "a-key"])
+    finally:
+        folder.chmod(0o700)
 
 
 @pytest.mark.parametrize("line", [
     ". secrets.env", "source ./secrets.env", '. "$HERE/secrets.env"', ". $(touch {0}; echo {0})", "A=$(touch {0})", "A=`touch {0}`",
-    'eval "touch {0}"', ". <(touch {0})", "KEY_PATH=keys/a-key", 'KEY_PATH="$HERE/a-key"', "A=${{HERE}}/a-key"])
+    'eval "touch {0}"', ". <(touch {0})", "KEY_PATH=keys/a-key", 'KEY_PATH="$HERE/a-key"', "A=${{HERE}}/a-key",
+    "export A=1 KEY_PATH=keys/a-key", "KEY_CREDENTIALS=~someone/a-key", "read -r A < secrets.env", "if . secrets.env; then A=1; fi",
+    'A=/none:"$HERE/a-key"'])
 def test_a_line_that_does_not_tell_which_file_it_reads_is_named_and_not_run(tmp_path, line):
     path, ran = tmp_path / ".env", tmp_path / "ran"
     path.write_text(f"A=1\n{line.format(ran)}\n")
-    assert named_in([path]) == ([], [f"what line 2 of {path} names or reads, since its text does not tell which file that is"])
+    assert named_in([path]) == ({}, [f"what line 2 of {path} names or reads, since its text does not tell which file that is"])
     assert not ran.exists()
 
 
@@ -328,25 +414,47 @@ def test_a_line_that_does_not_tell_which_file_it_reads_is_named_and_not_run(tmp_
                                   "A='.  x'", "A=1.2 ", "KEY_PATH=/none"])
 def test_a_line_that_names_no_file_is_not_said_to(tmp_path, text):
     (tmp_path / ".env").write_text(f"{text}\n")
-    assert named_in([tmp_path / ".env"]) == ([], [])
+    assert named_in([tmp_path / ".env"]) == ({}, [])
 
 
 def test_what_is_not_told_of_a_variable_elsewhere_names_the_place(tmp_path):
     path, says = tmp_path / ".mcp.json", "what {} names or reads, since its text does not tell which file that is"
     path.write_text(json.dumps({"env": {"KEY_PATH": "${HERE}/a-key", "OTHER_PATH": "${OTHER_PATH}"}}))
     assert named_in([path], [("the env: of ada in fleet.yaml", {"A_FILE": "keys/x", "PORT": 1})]) == (
-        [], [says.format(f"a variable in {path}"), says.format("the env: of ada in fleet.yaml")])
+        {}, [says.format(f"a variable or a command in {path}"), says.format("the env: of ada in fleet.yaml")])
 
 
-@pytest.mark.parametrize("kept, held", [("as it is", "in one line"), ("in one line", "as it is"), ("as it is", "as it is")])
-def test_a_private_key_is_known_by_what_is_between_its_marks(tmp_path, kept, held):
-    """A file has it with its line breaks, and a variable often in one line."""
-    pem = "-----BEGIN PRIVATE KEY-----\nTUFERS1VUC1PTkU=\nTUFERS1VUC1UV08=\n-----END PRIVATE KEY-----"
-    forms = {"as it is": pem, "in one line": pem.replace("\n", "\\n")}
+@pytest.mark.parametrize("kept", ["as it is", "in one line", "in JSON"])
+@pytest.mark.parametrize("held", ["as it is", "in one line"])
+@pytest.mark.parametrize("kind", ["", "RSA "])
+def test_a_private_key_is_known_by_what_is_between_its_marks(tmp_path, kept, held, kind):
+    """A file has it with its line breaks, and a variable often in one line. A file can have another one before it."""
+    pem = f"-----BEGIN {kind}PRIVATE KEY-----\nTUFERS1VUC1PTkU=\nTUFERS1VUC1UV08=\n-----END {kind}PRIVATE KEY-----"
+    other = pem.replace("TUFERS", "QU5PVEhFUi")
+    forms = {"as it is": pem, "in one line": pem.replace("\n", "\\n"), "in JSON": json.dumps({"private_key": pem})}
     path = tmp_path / "a-key"
     path.write_text(f"hushword\n{forms[kept]}\n")
-    assert written_in([path], {forms[held]}, True) == ([(path, 1)], [])
+    assert written_in([path], {forms[held]}, True) == ([(path, 2)], [])
     assert written_in([path], {forms[held].replace("TUFERS", "QU5PVEhFUi")}, True) == ([], [])
+    path.write_text(f"{other}\n{forms[kept]}\n")
+    assert written_in([path], {forms[held]}, True) == ([(path, 5)], [])
+    # A session has it in the one form while the file that gave it has the other.
+    seen = what_it_has({"A": "1", "SECOND": forms[kept], "THIRD": other}, KEY, NEW_KEY, {forms[held]}, True)
+    assert seen == Seen(NONE, ("SECOND",))
+
+
+def test_a_key_of_many_lines_is_found_as_it_is(tmp_path):
+    path = tmp_path / "a-key"
+    path.write_text("hushword\nmade-up-first-line\nmade-up-second-line\n")
+    assert written_in([path], {"made-up-first-line\nmade-up-second-line"}, True) == ([(path, 2)], [])
+    assert written_in([path], {"made-up-first-line\nmade-up-other-line"}, True) == ([], [])
+
+
+@pytest.mark.parametrize("line, found", [("{}", True), ("A={}", True), ("  {}  ", True), ("# {}", False), ("#A={}", False)])
+def test_a_key_that_begins_as_a_comment_does_is_found(tmp_path, line, found):
+    path = tmp_path / "a-key"
+    path.write_text(line.format("#made-up-old-key") + "\n")
+    assert written_in([path], {"#made-up-old-key"}, True)[0] == [(path, 1)] * found
 
 
 def test_every_file_a_bot_starts_from_is_looked_in(tmp_path, monkeypatch):
@@ -362,10 +470,12 @@ def test_every_file_a_bot_starts_from_is_looked_in(tmp_path, monkeypatch):
     fleet = FleetConfig(name="crew", manager="ada", service_prefix="t", bots={"ada": ada},
                         accounts={"work": str(tmp_path / "work")},
                         fleet_pulse=SimpleNamespace(escalation_state_dir="~/alerts"))
+    (tmp_path / "computer/managed-settings.d").mkdir(parents=True)
+    (tmp_path / "computer/managed-settings.d/10-ours.json").touch()
     assert {str(path.relative_to(tmp_path)) for path in start_files([SimpleNamespace(paths=paths, fleet=fleet)])} == {
         "home/.env", "root/.env", "crew/.env", "ada/.env", "ada/bot.conf", "ada/.mcp.json", "ada/.claude/settings.json",
         "ada/.claude/settings.local.json", "work/settings.json", "work/.claude.json", "work/.config.json",
-        "computer/managed-settings.json", "home/.claude/channels/telegram-ada_bot/.env", "crew/secrets/bank", "home/alerts/.env"}
+        "computer/managed-settings.json", "computer/managed-mcp.json", "computer/managed-settings.d/10-ours.json", "home/.claude/channels/telegram-ada_bot/.env", "crew/secrets/bank", "home/alerts/.env"}
 
 
 @pytest.mark.parametrize("name, declared, is_key", [
@@ -472,7 +582,7 @@ AT_ADA = dict(bots=("ben",), own={"ada": str(ADAS_FILE)}, own_values={"ada": "ma
     (dict(written=[(FLEET_FILE, 1)], shared=(FLEET_FILE,)), [
         f"{FLEET_FILE} has it, in line 1, and other bots read it there, so give them another one first"]),
     (dict(unreadable=[ADAS_FILE]), [f"{ADAS_FILE} could not be read, and may have it"]),
-    (dict(named=[ADAS_FILE]), [f"{ADAS_FILE} has it too, and a file that the bots start from names that one, so give it another "
+    (dict(named={ADAS_FILE: {FLEET_FILE}}), [f"{ADAS_FILE} has it too, and a file that the bots start from names that one, so give it another "
                                "one first"]),
     (dict(signed_in=True), ["this computer's GitHub sign-in is the same token, so sign `gh` in with another one first"]),
     # Which one it was is not known.

@@ -137,6 +137,8 @@ class Notice:
     left: tuple[str, ...] = ()
     #: How often a bot joined or left it.
     changes: int = 0
+    #: Those of ``bots`` that have another key now, which got no answer.
+    unsure: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -260,10 +262,11 @@ def decide(groups: list[Group], record: Record, now: datetime, fleet: str, *,
                                       f"Key problem, {', '.join(said)}: {body}", joined, left,
                                       _changes(problem.data) + bool(joined or left)))
         elif g.state == "works" and open_ and may_end(problem.data):
+            elsewhere = tuple(b for b in told(problem.data) if b not in g.bots and (b, g.key) in works | unsure)
             notices.append(Notice(RECOVERED, g, problem.since, problem.reminders,
                                   f"Key problem ended: {g.named} works again. "
-                                  f"It was open since {_when(problem.since)}.",
-                                  (*g.bots, *(b for b in told(problem.data) if b not in g.bots and (b, g.key) in works))))
+                                  f"It was open since {_when(problem.since)}.", (*g.bots, *elsewhere),
+                                  unsure=tuple(b for b in elsewhere if (b, g.key) not in works)))
         elif g.state == "unverified":
             since = record.last_definite.get(g.problem)
             episode = record.unverified.get(g.problem)
@@ -280,8 +283,7 @@ def decide(groups: list[Group], record: Record, now: datetime, fleet: str, *,
     for identity, problem in sorted(record.problems.items()):
         if not problem.open or identity in checked:
             continue
-        waits = any((bot, problem.data.get("key")) in unsure for bot in told(problem.data))  # for an answer on what it has now
-        if may_end(problem.data) and not may_be_used(problem.data) and not waits:
+        if may_end(problem.data) and not may_be_used(problem.data):
             # No bot uses the key at this level any more: it was removed, or
             # moved to another level, which is a problem identity of its own.
             # Its problem ends here, or it would read as open for good.
@@ -291,7 +293,8 @@ def decide(groups: list[Group], record: Record, now: datetime, fleet: str, *,
             notices.append(Notice(RECOVERED, gone, problem.since, problem.reminders,
                                   f"Key problem closed: {gone.named} is no longer "
                                   f"used by any bot at that level. It was open since "
-                                  f"{_when(problem.since)}.", paused))
+                                  f"{_when(problem.since)}.", paused,
+                                  unsure=tuple(b for b in paused if (b, gone.key) in unsure - works)))
         elif left := tuple(b for b in told(problem.data) if (b, problem.data.get("key")) in works):
             # The run did not ask about it, as when one bot gets a key of its own.
             at_fault = problem.data.get("at_fault")
@@ -648,17 +651,20 @@ def report(context, check: FleetCheck, *, now: datetime | None = None,
                 if (bot, notice.group.key) in went_on:
                     continue  # it had the key's problem at two levels, and one end of it is enough
                 went_on.add((bot, notice.group.key))
-            sent.append(deliver(context, bot, _bot_text(notice, left)))
+            sent.append(deliver(context, bot, _bot_text(notice, bot, left)))
     return Report(tuple(groups), tuple(notices), unusable, tuple(s for s in sent if s), unrecorded)
 
 
-def _bot_text(notice: Notice, left: bool = False) -> str:
+def _bot_text(notice: Notice, bot: str, left: bool = False) -> str:
     g = notice.group
     if left:
         return (f"[key problem ended] {g.named} still does not work, but you have another one now, which does. "
                 "Take up the work you paused for it.")
     if notice.event == RECOVERED:
         now = "is no longer used at that level" if g.state == "gone" else "works again"
+        if bot in notice.unsure:
+            return (f"[key problem ended] {g.named} {now}. The one that you have instead could not be tested, so it is not known "
+                    "to work. Take up the work you paused, and say so if it still fails.")
         return f"[key problem ended] {g.named} {now}. Take up the work you paused for it."
     return (f"[key problem] {g.named} does not work: {g.detail}. "
             "Pause the work that needs it; you will be told when it works again.")

@@ -17,15 +17,15 @@ The Plane records a removal too, and which bot a key was for, never any part of 
 After you replace a key, the command says whether anything still has the old one. It now looks at every running bot, also at one
 that declares no use of the key, and offers to restart such a bot of your team too. It also looks in the files that the bots'
 files name, such as a private key's, in the folder of the bot that sends the alerts, and at this computer's GitHub sign-in. For
-each place that has the old key it says where that is, and to keep the key valid at its provider. When it finds the key nowhere,
-it says where it looked and what it could not look in, and that you can delete the key at its provider if nothing else uses it.
+each place that has the old key it says where that is, and to keep the key valid at its provider. When it does not find the key,
+it says where it looked and what it could not look at, and that you can delete the key at its provider if nothing else uses it.
 Before, it looked at the bots that use the key and the files they start from, and then said that you can delete it.
 
 ### Changed — a problem with a bot's own key names the command (#3401)
 
 The message about a key that a bot has for itself now names `connector keys set NAME --bot BOT`, where it said to edit the
-file. When a key is removed at one level, a bot whose next value for it fails too, or got no answer yet, is no longer told to
-take up its work. It is told once that value works.
+file. When a key is removed at one level, a bot whose next value for it fails too is no longer told to take up its work. One
+whose next value got no answer is told that it is not known to work.
 
 ### Changed — a bot that joins or leaves a key's open problem is told (#3401)
 

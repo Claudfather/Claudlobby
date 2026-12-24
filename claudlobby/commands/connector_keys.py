@@ -355,10 +355,12 @@ def _after(change) -> tuple[list[str], list[dict]]:
         lines.append(f"Keep the old {change.name} valid at its provider:" + (
             f" {keep[0]}." if len(keep) == 1 else "".join(f"\n  - {why}." for why in keep)))
     elif keep is not None:
-        lines.append(f"The old {change.name} was found nowhere any more: in no running bot of this installation, in no file that "
-                     "its bots start from, and in none that a variable in those names or a line of theirs reads" + (
-                         ". It was not looked for in:" + "".join(f"\n  - {one}." for one in change.skipped)
-                         + "\nIf it is in none of that and" if change.skipped else ". If")
+        lines.append(f"The old {change.name} was not found. This looked at the variables of every running bot of this installation "
+                     "and, for the key as plain text outside a comment, at the files that its bots start from: each .env and "
+                     "bot.conf, the settings of Claude and of its connectors, secret files and Telegram folders, and every file that "
+                     "one of those gives a bot or reads by its whole path, a large program aside." + (
+                         " It could not look at:" + "".join(f"\n  - {one}." for one in change.skipped)
+                         + "\nIf it is in none of that and" if change.skipped else " If")
                      + " nothing else uses it, you can delete it at its provider.")
     return lines, rows
 
