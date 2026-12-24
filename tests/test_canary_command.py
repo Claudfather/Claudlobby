@@ -353,12 +353,11 @@ def test_interrupted_recorder_enrollment(private, manager, state, refusal):
                 return UnitState("disabled", "loaded", "activating")
             return UnitState(*state.split())
 
-        def read(self, verb, *args):
-            calls.append(verb)
-            if verb == "svc_job_stop_exact":
-                assert args == (source, file, target, "0")
-                return "effect-attempted\nstopped\n"
-            raise AssertionError(verb)
+        def stop_job(self, *args):
+            from claudlobby.standalone.supervisor import JobStopResult
+            calls.append("stop_job")
+            assert args == (source, file, target, 0)
+            return JobStopResult(True, 0)
 
         def reload_manager(self):
             from claudlobby.standalone.supervisor import ManagerReload
@@ -378,11 +377,11 @@ def test_interrupted_recorder_enrollment(private, manager, state, refusal):
         if refusal:
             with pytest.raises((RuntimeError, BlockingIOError)):
                 canary._stop_recorder(private, Manager(), native, file, target, endpoint)
-            assert file.is_file() and "svc_job_stop_exact" not in calls
+            assert file.is_file() and "stop_job" not in calls
         else:
             canary._stop_recorder(private, Manager(), native, file, target, endpoint)
             assert not file.exists()
-            assert calls.count("svc_job_stop_exact") == int("unloaded" not in state)
+            assert calls.count("stop_job") == int("unloaded" not in state)
             assert calls.count("svc_job_reload") == int(manager == "Linux")
 
 
@@ -518,7 +517,7 @@ esac
         assert file.read_text() == "expected"
         return
     # The reloaded unit has an unsupported child policy. Retain it.
-    with pytest.raises(canary.InventoryError, match="svc_job_stop_exact"):
+    with pytest.raises(canary.InventoryError, match="child policy"):
         canary._stop_recorder(private, adapter, native, file, target, endpoint)
     assert (private.base / "calls").read_text() == "reload\n"
     assert file.read_text() == "expected"

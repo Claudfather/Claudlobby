@@ -18,14 +18,14 @@ def definition(source: Path, unit: UnitRef, *, install=False) -> bool:
     if (not source.is_absolute() or not file.is_absolute() or source.name != file.name
             or not file.parent.is_dir() or file.parent.is_symlink()
             or not source.is_file() or source.is_symlink() or file.is_symlink()):
-        raise SupervisorRefused("invalid bot definition or installed placement")
+        raise SupervisorRefused("invalid unit definition or installed placement")
     if install and not file.exists():
         with source.open("rb") as src, file.open("xb") as dest:
             shutil.copyfileobj(src, dest)
         shutil.copystat(source, file)
         return True
     if not file.is_file() or source.read_bytes() != file.read_bytes():
-        raise SupervisorRefused("installed bot definition differs from source")
+        raise SupervisorRefused("installed unit definition differs from source")
     return False
 
 

@@ -12,7 +12,7 @@ import time
 from .supervision_inventory import InventoryError, _SYSTEMD_NAME, _key_values, _show_blocks, runtime_mask, runtime_unit_directory
 from .supervisor_lifecycle import Lifecycle, PrivateServer, definition
 from .supervisor import (
-    ActivationResult, Caller, Catalog, ExecStart, FailedUnits, JobEffect, ManagerReload, PropertyRead,
+    ActivationResult, Caller, Catalog, ExecStart, FailedUnits, JobEffect, JobStopResult, JobWitness, ManagerReload, PropertyRead,
     Quiet, ServiceStatus, StartCause, SupervisorRefused, UnitObservation, UnitRef, UnitState, caller_results,
 )
 
@@ -250,6 +250,26 @@ class Systemd(Lifecycle):
             action = ["enable", "--now"]
         command = ["systemctl", "--user", *action, target]
         return ActivationResult(True, self.read.noted_start(command, note, self._boot_id))
+
+    def job_witness(self, unit: UnitRef) -> JobWitness:
+        observed = self._observe(unit)
+        if observed.state.load != "loaded" or not unit.target.endswith((".service", ".timer")):
+            raise SupervisorRefused("expected a loaded service or timer")
+        if unit.target.endswith(".service"):
+            policy = {"KillMode": "control-group", "KillSignal": "15", "SendSIGKILL": "yes"}
+            output = self.read(["systemctl", "--user", "show", "--property=" + ",".join(policy), unit.target])
+            if _key_values(output.rstrip("\n").split("\n")) != policy:
+                raise SupervisorRefused("unsupported systemd job child policy")
+        return JobWitness(int(observed.main_pid or "0"), observed.group)
+
+    def stop_job(self, source: Path, unit: UnitRef, expected_pid: int) -> JobStopResult:
+        definition(source, unit)
+        if self.job_witness(unit).pid != expected_pid:
+            raise SupervisorRefused("job PID changed before stop")
+        if self.callers(str(os.getpid()), (unit,)) != (Caller.EXTERNAL,):
+            raise SupervisorRefused("job stop requires an external caller")
+        result = self.read.run(["systemctl", "--user", "disable", "--now", unit.target])
+        return JobStopResult(True, result.returncode, result.stdout, result.stderr)
 
     def _external(self, unit, caller):
         observed = self._observe(unit)

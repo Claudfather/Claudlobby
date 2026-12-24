@@ -75,7 +75,6 @@ class Adapter:
         "svc_activation_bot_ready", "svc_activation_handoff", "svc_bot_native_session",
         "svc_bot_session_observe",
         "svc_bot_control_exact", "svc_stop_look",
-        "svc_job_witness", "svc_job_stop_exact",
     })
 
     def __init__(self, package: PackageResources | None = None, *, runner=None,
@@ -218,6 +217,17 @@ class Adapter:
     def _supervisor(self, operation, **options):
         from .supervisor import select
         return select(self._reader(operation, **options))
+
+    def job_witness(self, file: str | Path, target: str):
+        from .supervisor import UnitRef
+        return self._supervisor("job witness").job_witness(UnitRef(str(file), target))
+
+    def stop_job(self, source, file, target, expected_pid: int, *, timeout=30):
+        from .supervisor import SupervisorRefused, UnitRef
+        if type(expected_pid) is not int or expected_pid < 0:
+            raise SupervisorRefused("invalid expected job PID")
+        return self._supervisor("job stop", timeout=timeout).stop_job(
+            Path(source), UnitRef(str(file), target), expected_pid)
 
     def reload_manager(self):
         return self._supervisor("manager reload", timeout=30).reload_manager()

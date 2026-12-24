@@ -45,6 +45,7 @@ def record_shell(root, manager, state, verb="svc_inventory_failed", *args):
     run = subprocess.run(["/bin/bash", "-c", '_OS=$1; . "$2" || exit 99; shift 2; "$@"',
                           "baseline", manager, str(SHELL), verb, *args], text=True, capture_output=True,
                          env={"PATH": str(root), "LC_ALL": "C", "HOME": "/fixture",
+                              "CLAUDLOBBY_NATIVE_PYTHON": sys.executable,
                               "XDG_RUNTIME_DIR": str(root / "run")}, timeout=30)
     assert json.loads((root / "state.json").read_text()) == state
     record = {"status": run.returncode, "stdout": run.stdout, "argv": trace(root)}
@@ -600,3 +601,74 @@ if __name__ == "__main__":
             root.mkdir()
             records[case] = record_shell(root, *updater_observation(root, case))
         EXEC_RECORD.write_text(json.dumps(records, indent=2) + "\n")
+
+
+@pytest.mark.parametrize("manager,case", [
+    ("Linux", "service"), ("Linux", "timer"), ("Linux", "abandoned"), ("Linux", "pid-changed"),
+    ("Darwin", "idle"), ("Darwin", "pid-changed"), ("Darwin", "unknown-after-bootout"),
+])
+def test_exact_job_stop(tmp_path, monkeypatch, manager, case):
+    from tests.test_supervision_inventory import observed_print
+
+    (tmp_path / "cmp").symlink_to(shutil.which("cmp"))
+    if manager == "Linux":
+        target = "worker.timer" if case == "timer" else SERVICE[1]
+        file = tmp_path / target
+        shown = SHOWN.replace(SERVICE[0], str(file)).replace(SERVICE[1], target)
+        mode = "process" if case == "abandoned" else "control-group"
+        state = {"show": shown.replace("=active", "=inactive").replace("MainPID=42", "MainPID=0"),
+                 "child_policy": f"KillMode={mode}\nKillSignal=15\nSendSIGKILL=yes\n", "disable": ""}
+    else:
+        file, target = tmp_path / "worker.plist", JOB[1]
+        spec = {"Label": "worker", "ProgramArguments": ["/bin/true"],
+                "WorkingDirectory": str(tmp_path), "EnvironmentVariables": {}}
+        printed = observed_print(target, spec, file, active=False)
+        header = "PID Status Label\n"
+        state = {**GUI, "list": header + "- 0 worker\n", "bootout": "",
+                 "print": printed.replace("properties = <redacted>", "properties = inferred program"),
+                 "after_bootout": "unknown\n" if case == "unknown-after-bootout" else header}
+    source = tmp_path / "generated" / file.name
+    source.parent.mkdir()
+    source.write_text("owned")
+    file.write_bytes(source.read_bytes())
+    expected = 600 if case == "pid-changed" else 0
+    before = record_shell(tmp_path, manager, state, "svc_job_witness", str(file), target)
+    stop = record_shell(tmp_path, manager, state, "svc_job_stop_exact", str(source), str(file), target, str(expected))
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setattr(sys, "platform", manager.lower())
+    adapter = Adapter(tmp_path)
+    setup_manager(tmp_path, state)
+    if case == "abandoned":
+        assert before["status"] == 3
+        with pytest.raises(SupervisorRefused):
+            adapter.job_witness(file, target)
+    else:
+        assert before["status"] == 0 and before["stdout"] == "pid\t0\ngroup\t\n"
+        assert adapter.job_witness(file, target) == (0, "")
+    assert trace(tmp_path) == before["argv"]
+    setup_manager(tmp_path, state)
+    source.write_text("foreign")
+    with pytest.raises(SupervisorRefused):
+        adapter.stop_job(source, file, target, expected)
+    assert trace(tmp_path) == []
+    source.write_text("owned")
+    if manager == "Linux" and case == "pid-changed":
+        # The shell ignored the expected PID on Linux. Keep the captured process
+        # binding on both platforms so a stale observation cannot stop a successor.
+        assert stop["status"] == 0 and stop["stdout"] == "effect-attempted\nstopped\n"
+        assert stop["argv"][-1] == ["systemctl", "--user", "disable", "--now", target]
+        with pytest.raises(SupervisorRefused, match="PID changed"):
+            adapter.stop_job(source, file, target, expected)
+        assert trace(tmp_path) == before["argv"] and file.read_bytes() == source.read_bytes()
+        return
+    if case in {"abandoned", "pid-changed"}:
+        assert stop["status"] == 3 and not stop["stdout"]
+        with pytest.raises(SupervisorRefused):
+            adapter.stop_job(source, file, target, expected)
+    else:
+        result = adapter.stop_job(source, file, target, expected)
+        assert result.returncode == stop["status"] and result.attempted
+        assert result.confirmed == (case != "unknown-after-bootout")
+        assert stop["stdout"] == "effect-attempted\n" + ("stopped\n" if result.confirmed else "")
+    assert trace(tmp_path) == stop["argv"]
+    assert file.read_bytes() == source.read_bytes()

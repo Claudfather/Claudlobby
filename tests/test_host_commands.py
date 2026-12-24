@@ -568,11 +568,11 @@ def _owner_stop_family(tmp_path, monkeypatch, *, manager="Linux", state="ready",
              if state == "ready" else {})
     monkeypatch.setattr(jobs, "_process_table", lambda: table.copy())
     monkeypatch.setattr(jobs, "_await_group_quiet", jobs._group_quiet)
-    native.read_original = native.read
-    native.read = lambda function, *args: ("pid\t900\ngroup\t/owned-owner\n" if state == "ready"
-        else "pid\t0\ngroup\t\n") if function == "svc_job_witness" else native.read_original(function, *args)
+    if state == "ready":
+        from claudlobby.standalone.supervisor import JobWitness
+        native.witness = JobWitness(900, "/owned-owner")
     def stopped(function, args):
-        if function != "svc_job_stop_exact":
+        if function != "stop_job":
             return
         if problem != "held-listener":
             leases.close()
@@ -612,7 +612,7 @@ def test_public_owner_stop_binds_native_unit_and_releases_listener(
         assert member["owner_endpoint_state"] == ("refused" if state.startswith("stale") else "absent")
         assert not (directory / ("private-plane-owner.plist" if manager == "Darwin" else "private-plane-owner.service")).exists()
         assert all(path.read_bytes() == content for path, content in foreign.items())
-        assert len([c for c in calls if c[0] == "svc_job_stop_exact"]) == 1
+        assert len([c for c in calls if c[0] == "stop_job"]) == 1
         if state == "never-bound":
             assert not sock.parent.exists(), "stop must not create a listener directory or lease"
         else:
@@ -647,7 +647,7 @@ def test_owner_stop_retains_definition_on_unknown_post_effect_quiet(tmp_path, mo
         assert caught.value.attempted
         assert caught.value.data["members"][0]["outcome"] == "unknown"
         assert (directory / "private-plane-owner.plist").exists()
-        assert len([c for c in calls if c[0] == "svc_job_stop_exact"]) == 1
+        assert len([c for c in calls if c[0] == "stop_job"]) == 1
     finally:
         leases.close()
 

@@ -10,6 +10,8 @@ with (root / "trace").open("a") as trace:
     print(json.dumps(argv), file=trace)
 state = json.loads((root / "state.json").read_text())
 operation = argv[{"systemctl": 2, "launchctl": 1, "busctl": -1}[argv[0]]]
+if operation == "show" and argv[3] == "--property=KillMode,KillSignal,SendSIGKILL":
+    operation = "child_policy"
 if state.get("fail") == operation:
     sys.exit(1)
 if operation in ("show", "list"):

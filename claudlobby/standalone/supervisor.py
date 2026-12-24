@@ -34,6 +34,24 @@ class ManagerReload:
         return self.attempted and self.returncode == 0 and self.silent
 
 
+class JobWitness(NamedTuple):
+    pid: int
+    group: str
+
+
+@dataclass(frozen=True)
+class JobStopResult:
+    """Manager response only. The job owner must still prove quiet and removal."""
+    attempted: bool
+    returncode: int
+    stdout: str = ""
+    stderr: str = ""
+
+    @property
+    def confirmed(self) -> bool:
+        return self.attempted and not self.returncode and not self.stdout
+
+
 @dataclass(frozen=True)
 class JobEffect:
     """A reset can have been attempted without invoking the job."""
@@ -198,6 +216,8 @@ class Supervisor(Protocol):
     def activation_start(self, unit: UnitRef, note: StartCause) -> ActivationResult: ...
     def activation_resume(self, unit: UnitRef, saved: UnitState, note: StartCause) -> ActivationResult: ...
     def reload_manager(self) -> ManagerReload: ...
+    def job_witness(self, unit: UnitRef) -> JobWitness: ...
+    def stop_job(self, source: Path, unit: UnitRef, expected_pid: int) -> JobStopResult: ...
     def run_host_job(self, unit: UnitRef) -> JobEffect: ...
     def run_update_job(self, unit: UnitRef) -> JobEffect: ...
     def enroll_update_job(self, unit: UnitRef) -> JobEffect: ...

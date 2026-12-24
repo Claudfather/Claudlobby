@@ -534,7 +534,7 @@ def test_native_timer_recovers_lost_start_reply_and_runs_next_schedule(update, t
         # checks the fragment and compares the exact source before stopping.
         for unit in reversed(created):
             source, installed = tmp_path / unit, directory / unit
-            assert adapter.read("svc_job_stop_exact", source, installed, unit, "0").endswith("stopped\n")
+            assert adapter.stop_job(source, installed, unit, 0).confirmed
             assert installed.resolve() == installed and installed.read_text() == definitions[unit]
             installed.unlink()
         for path, expected in {**holds, mark: ""}.items():

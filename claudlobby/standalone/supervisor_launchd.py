@@ -6,15 +6,43 @@ import re
 import shutil
 import time
 
-from .supervision_inventory import InventoryError, _darwin_disabled, _launchd_header, _launchd_row
+from .supervision_inventory import InventoryError, _darwin_disabled, _darwin_print, _launchd_header, _launchd_row
 from .supervisor_lifecycle import Lifecycle, PrivateServer, definition
 from .supervisor import (
-    ActivationResult, Caller, Catalog, FailedUnits, JobEffect, ManagerReload, PropertyRead,
+    ActivationResult, Caller, Catalog, FailedUnits, JobEffect, JobStopResult, JobWitness, ManagerReload, PropertyRead,
     Quiet, ServiceStatus, StartCause, SupervisorRefused, UnitObservation, UnitRef, UnitState, caller_results,
 )
 
 
 _SHARED_DIRECTORIES = ("/Library/LaunchAgents", "/System/Library/LaunchAgents")
+
+
+def darwin_native_children_owned(text: str, target: str) -> bool:
+    """Accept only positively observed native properties, never plist inference.
+
+    False GUI captures and a true system-domain capture establish the token
+    grammar. Unknown flags/structure remain unsupported; this is not a generic
+    detached-process detector or proof of native teardown.
+    """
+    observed = _darwin_print(text, target)
+    if observed["UnknownFields"] != "[]" or observed["Type"] != "LaunchAgent":
+        return False
+    lines = [line[len("\tproperties = "):] for line in text.splitlines()
+             if line.startswith("\tproperties = ")]
+    if len(lines) != 1:
+        return False
+    tokens = lines[0].split(" | ")
+    if (not tokens or len(tokens) != len(set(tokens))
+            or "abandon process group" in tokens):
+        return False
+    # The hosted Mac reported both extra properties on all seven private
+    # recorders. Accept that complete capture only for a user recorder.
+    # Neither flag is generally allowed on other jobs or in other combinations.
+    if lines[0] == "keepalive | runatload | inferred program | system service | tle system":
+        return re.fullmatch(r"(gui|user)/[0-9]+/[a-zA-Z0-9_.-]+-plane-daemon", target) is not None
+    # KeepAlive restarts a resident; it does not abandon its native children.
+    return bool(set(tokens) <= {"keepalive", "runatload", "inferred program"}
+                and "inferred program" in tokens)
 
 
 def as_user(uid: int, argv: list[str]) -> list[str]:
@@ -88,19 +116,37 @@ class Launchd(Lifecycle):
         command = ["launchctl", "kickstart", "-k", unit.target]
         return ActivationResult(True, self.read.noted_start(command, note, self._boot_id))
 
-    def _bootout(self, unit):
+    def job_witness(self, unit: UnitRef) -> JobWitness:
+        state, selected, _ = self._observe(unit)
+        if state.load != "loaded":
+            raise SupervisorRefused("job is not loaded")
+        if not darwin_native_children_owned(self.read(["launchctl", "print", unit.target]), unit.target):
+            raise SupervisorRefused("unsupported launchd job child policy")
+        return JobWitness(0 if selected == "-" else int(selected), "")
+
+    def stop_job(self, source: Path, unit: UnitRef, expected_pid: int) -> JobStopResult:
+        definition(source, unit)
+        if self.job_witness(unit).pid != expected_pid:
+            raise SupervisorRefused("job PID changed before stop")
+        if expected_pid and self.callers(str(os.getpid()), (unit,)) != (Caller.EXTERNAL,):
+            raise SupervisorRefused("job stop requires an external caller")
+        return self._bootout(unit)
+
+    def _bootout(self, unit) -> JobStopResult:
         printed = self.read.run(["launchctl", "print", unit.target])
         timeout = re.search(r"(?m)^[ \t]*exit timeout = ([1-9][0-9]{0,2})$", printed.stdout)
         remaining = (int(timeout[1]) + 1) * 10 if not printed.returncode and timeout else 20
         result = self.read.run(["launchctl", "bootout", unit.target])
-        if result.returncode:
-            return result.returncode
-        while self.state(unit)[1:] != ("unloaded", "inactive"):
-            if not remaining:
-                raise SupervisorRefused("job did not unload after bootout")
-            remaining -= 1
-            time.sleep(0.1)
-        return 0
+        if not result.returncode:
+            try:
+                while self.state(unit)[1:] != ("unloaded", "inactive"):
+                    if not remaining:
+                        raise SupervisorRefused("job did not unload after bootout")
+                    remaining -= 1
+                    time.sleep(0.1)
+            except InventoryError as exc:
+                return JobStopResult(True, 3, result.stdout, str(exc))
+        return JobStopResult(True, result.returncode, result.stdout, result.stderr)
 
     def _external(self, unit, caller, *, removing=False):
         state, selected, pids = self._observe(unit)
@@ -121,7 +167,7 @@ class Launchd(Lifecycle):
             raise SupervisorRefused("cannot stop caller's own job")
         if state.load == "loaded":
             try:
-                if rc := self._bootout(unit):
+                if rc := self._bootout(unit).returncode:
                     return ActivationResult(True, rc)
                 definition(source, unit)
             except SupervisorRefused:
@@ -139,7 +185,7 @@ class Launchd(Lifecycle):
             return ActivationResult(False, 1)
         attempted = state.load == "loaded"
         try:
-            if attempted and (rc := self._bootout(unit)):
+            if attempted and (rc := self._bootout(unit).returncode):
                 return ActivationResult(True, rc)
             if server:
                 result = server.stop(self.read, retired=True)

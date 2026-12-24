@@ -338,7 +338,7 @@ def _stop_recorder(canary, adapter, native, file, target, endpoint):
         if unloaded:
             if adapter.unit_state(file, target) != state:
                 raise CanaryError("recorder changed during rollback")
-        elif adapter.read("svc_job_stop_exact", source, file, target, "0") != "effect-attempted\nstopped\n":
+        elif not adapter.stop_job(source, file, target, 0).confirmed:
             raise CanaryError("recorder stop is unconfirmed")
         assert_quiescent(adapter, installed_file=file, target=target, socket_path=endpoint)
         _owner_lock_node(lock, fd, identity)
