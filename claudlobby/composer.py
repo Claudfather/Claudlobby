@@ -633,10 +633,9 @@ def _startup_prompt_line(prompt: str) -> str:
     """The bot.conf line that gives a bot its start prompt, word for word.
 
     The prompt is typed into the session as one line, so line breaks and other control characters become a space.
-    Double quotes, with the four characters the shell acts on inside them escaped: ``selfstart-snapshot.sh`` reads
-    the line back without running it.
+    Escaped for double quotes; ``selfstart-snapshot.sh`` undoes that when it reads the line back.
     """
-    text = re.sub(r"\s*[\x00-\x1f\x7f]\s*", " ", prompt).strip()
+    text = re.sub(r"\s*[\x00-\x1f\x7f-\x9f\u2028\u2029]\s*", " ", prompt).strip()
     return 'STARTUP_PROMPT="' + re.sub(r'([\\"$`])', r"\\\1", text) + '"'
 
 

@@ -3976,8 +3976,8 @@ class TestDefaultStartupPromptIgnition:
         assert line != 'STARTUP_PROMPT="Welcome back. Read your CLAUDE.md. Idle and await Telegram messages."'
 
     def test_a_start_prompt_reaches_the_session_as_it_was_written(self, tmp_path):
-        written = 'Costs $5, not $HOME; run `date` or $(date), say "hi" \\ it\'s caf\u00e9 \u2014 now!\\n'
-        bot = self._bot(startup_prompt=written + " \n\tThen wait.\n")
+        written = 'Costs $5, not $HOME; press ` or $( and say "hi" \\ it\'s caf\u00e9 \u2014 now!\\n'
+        bot = self._bot(startup_prompt=written + " \n\tThen\u2028wait.\n")
         conf = tmp_path / "bot.conf"
         conf.write_text(compose_bot_conf(bot, self._fleet(bot), self._paths(tmp_path)))
         # Sourced, as a start does; and read back without running it, as the check after a restart does.

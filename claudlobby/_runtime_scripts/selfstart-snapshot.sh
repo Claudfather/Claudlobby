@@ -815,7 +815,7 @@ EOF
     # WHOLE injection landed rather than merely something startup-shaped. A bot
     # with no composed prompt cannot have that asserted, so it is disclosed
     # below rather than silently credited with a clean boot.
-    # The composer escapes the characters a shell acts on in double quotes; the session holds the plain text.
+    # Undo the composer's escaping: the session holds the plain text.
     startup_prompt="$(bot_conf_get "$botdir" STARTUP_PROMPT "" | sed 's/\\\([\\"$`]\)/\1/g')"
     [ -n "$startup_prompt" ] || printf '%s\n' "$bot" >> "$TMP/noprompt"
     start_line="$(boot_start_class "$tdir" "$BOOT_CMP" "$startup_prompt")"
