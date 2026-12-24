@@ -36,6 +36,7 @@ _ACTION_LABELS = {
     "message": ("ordinary messages", "ordinary-message", "ALLOW", "REVOKE-MESSAGES"),
     "nudge": ("task nudges", "task-nudge", "ALLOW-NUDGES", "REVOKE-NUDGES"),
     "feedback": ("task feedback", "task-feedback", "ALLOW-FEEDBACK", "REVOKE-FEEDBACK"),
+    "answer": ("answers to questions", "answer", "ALLOW-ANSWERS", "REVOKE-ANSWERS"),
     "mission": ("mission edits", "mission-edit", "ALLOW-MISSION", "REVOKE-MISSION"),
     "permission": ("permission decisions", "permission-decision", "ALLOW-PERMISSIONS", "REVOKE-PERMISSIONS"),
 }
@@ -333,7 +334,8 @@ def _allow_actions(args, paths, store, terminal, *, consent=None):
     _say(terminal, "Approve only these capabilities for this actor and fleet:\n")
     descriptions = {"messages": "ordinary messages to this fleet",
                     "nudges": "selected-task nudges that ask this fleet's manager to act",
-                    "feedback": "task-linked comments to this fleet's configured lead"}
+                    "feedback": "task-linked comments to this fleet's configured lead",
+                    "answers": "answers to questions this fleet's bots ask"}
     for capability in args.capabilities:
         _say(terminal, f"- {capability}: {descriptions[capability]}\n")
     _say(terminal, "These capabilities may be used only through this owner's explicitly bound connected workspace.\n"
@@ -345,7 +347,7 @@ def _allow_actions(args, paths, store, terminal, *, consent=None):
     with mutation_admission(paths.root, identity=RuntimeIdentity.current(),
                             expected_release=preview.get("release")) as release:
         ctx = _approved_action_context(args, paths, store, preview, release)
-        actions = tuple({"messages": "message", "nudges": "nudge", "feedback": "feedback"}[capability]
+        actions = tuple({"messages": "message", "nudges": "nudge", "feedback": "feedback", "answers": "answer"}[capability]
                         for capability in args.capabilities)
         grants = store.allow_actions(actions=actions, expected_owner=preview["owner"], fleet_uid=ctx.fleet_uid,
                                     actor_uid=ctx.caller.uid, actor_alias=ctx.caller.alias)
@@ -360,7 +362,7 @@ def _allow_action(args, paths, store, terminal, action):
     preview = _prepare_action_approval(args, paths, store, terminal)
     _describe_action(terminal, preview)
     terminal.write(("This capability may be used only through this owner's explicitly bound connected workspace.\n"
-                    if action in ("message", "nudge", "feedback") else
+                    if action in ("message", "nudge", "feedback", "answer") else
                     "The owner service carries no request that uses this capability.\n")
                    + "Workspace approval alone grants no fleet action.\n")
     if action == "message":
@@ -374,6 +376,10 @@ def _allow_action(args, paths, store, terminal, action):
         terminal.write("Allow task-linked comments as this actor to this fleet's configured lead.\n"
                        "Comments may concern open or completed work.\n"
                        "This grants no ordinary messages, nudges, task state changes or permission decisions.\n")
+    elif action == "answer":
+        terminal.write("Allow answers to questions that this fleet's bots ask, only as this actor.\n"
+                       "A bot takes an answer as this person's own words, and as a yes to what it asked.\n"
+                       "This grants no ordinary messages, nudges, comments or permission decisions.\n")
     elif action == "mission":
         terminal.write("Allow this actor to edit the team mission and any member mission through the host updater.\n"
                        "Recomposition can pause and restore enrolled bots across this host.\n")
@@ -389,7 +395,7 @@ def _allow_action(args, paths, store, terminal, action):
                             expected_release=preview.get("release")) as release:
         ctx = _approved_action_context(args, paths, store, preview, release)
         allow = {"message": store.allow_messages, "nudge": store.allow_nudges,
-                 "feedback": store.allow_feedback, "permission": store.allow_permissions, "mission": store.allow_mission}[action]
+                 "feedback": store.allow_feedback, "answer": store.allow_answers, "permission": store.allow_permissions, "mission": store.allow_mission}[action]
         grant = allow(expected_owner=preview["owner"], fleet_uid=ctx.fleet_uid,
                       actor_uid=ctx.caller.uid, actor_alias=ctx.caller.alias)
     return CommandOutput({"state": "allowed", "grant": asdict(grant)},
@@ -402,20 +408,43 @@ def _revoke_action(args, store, terminal, action):
         "message": (store.current_message_grant, store.revoke_messages),
         "nudge": (store.current_nudge_grant, store.revoke_nudges),
         "feedback": (store.current_feedback_grant, store.revoke_feedback),
+        "answer": (store.current_answer_grant, store.revoke_answers),
         "permission": (store.current_permission_grant, store.revoke_permissions),
         "mission": (store.current_mission_grant, store.revoke_mission),
     }[action]
     grant = current(expected_owner=owner, fleet_uid=args.fleet_uid)
+    answers = _answers_with(store, owner, args.fleet_uid) if action == "message" else None
     _describe(terminal, owner)
     _describe_binding(terminal, grant.fleet_uid, grant.actor_alias, grant.actor_uid)
     _, label, _, revoke_word = _ACTION_LABELS[action]
-    terminal.write(f"Revoke only this retained {label} grant. Owner read access remains.\n")
+    if answers is None:
+        terminal.write(f"Revoke only this retained {label} grant. Owner read access remains.\n")
+    else:
+        if answers.actor_uid != grant.actor_uid:
+            _describe_binding(terminal, answers.fleet_uid, answers.actor_alias, answers.actor_uid)
+        terminal.write("Revoke both retained grants for this fleet:\n"
+                       "ordinary messages, and answers to its bots' questions.\n"
+                       "Owner read access remains.\n")
+    if answers is not None or action == "answer":
+        terminal.write("An answer that still waits for its bot is not sent after that.\n")
     _approve(terminal, revoke_word)
     if current(expected_owner=owner, fleet_uid=args.fleet_uid) != grant:
         raise CommandFailure("conflict", f"displayed {action} grant changed; inspect and retry")
-    revoke(expected_owner=owner, fleet_uid=grant.fleet_uid, expected_grant=grant)
+    revoke(expected_owner=owner, fleet_uid=grant.fleet_uid, expected_grant=grant,
+           **({"expected_answers": answers} if action == "message" else {}))
     return CommandOutput({"state": "revoked", "fleet_uid": grant.fleet_uid},
-                         lines=(f"Owner {label} grant revoked. Read access remains.",))
+                         lines=(f"Owner {label} grant revoked. Read access remains." if answers is None else
+                                "Owner ordinary-message and answer grants revoked. Read access remains.",))
+
+
+def _answers_with(store, owner, fleet_uid):
+    """The permission to answer that ends together with the one for messages, or None."""
+    try:
+        return store.current_answer_grant(expected_owner=owner, fleet_uid=fleet_uid)
+    except AccessDenied as exc:
+        if exc.code != ACTION_DENIALS["answer"]:
+            raise
+        return None
 
 
 @contextmanager
@@ -436,7 +465,8 @@ def _grant_errors(action):
     except ActivationError as exc:
         raise CommandFailure("conflict", "active configuration is unavailable; verify the selected installation") from exc
     except AccessDenied as exc:
-        for capability in (("message", "nudge", "feedback") if action == "actions" else (action,)):
+        for capability in (("message", "nudge", "feedback", "answer") if action == "actions" else
+                           ("message", "answer") if action == "message" else (action,)):
             if exc.code == f"invalid_{capability}_binding":
                 raise CommandFailure("invalid_argument", f"{capability} grants require canonical fleet and human actor bindings") from exc
             if exc.code == ACTION_DENIALS[capability]:
@@ -801,6 +831,8 @@ def dispatch(args):
                 lines.append("Nudge grant: " + json.dumps(asdict(nudge), ensure_ascii=True))
             for feedback in feedbacks:
                 lines.append("Feedback grant: " + json.dumps(asdict(feedback), ensure_ascii=True))
+            for answer in status.answer_grants:
+                lines.append("Answer grant: " + json.dumps(asdict(answer), ensure_ascii=True))
             for grant_row in status.mission_grants:
                 lines.append("Mission grant: " + json.dumps(asdict(grant_row), ensure_ascii=True))
             for permission in status.permission_grants:
@@ -809,6 +841,7 @@ def dispatch(args):
                                   "message_grants": [asdict(message) for message in messages],
                                   "nudge_grants": [asdict(nudge) for nudge in nudges],
                                   "feedback_grants": [asdict(feedback) for feedback in feedbacks],
+                                  "answer_grants": [asdict(answer) for answer in status.answer_grants],
                                   "permission_grants": [asdict(p) for p in status.permission_grants],
                                   "mission_grants": [asdict(g) for g in status.mission_grants]},
                                  lines=tuple(lines))
@@ -839,9 +872,11 @@ def dispatch(args):
                 with _grant_errors("actions"):
                     return _allow_actions(args, paths, store, terminal)
             if args.owner_action in {"allow-messages", "revoke-messages", "allow-nudges", "revoke-nudges",
-                                     "allow-feedback", "revoke-feedback", "allow-permissions", "revoke-permissions",
+                                     "allow-feedback", "revoke-feedback", "allow-answers", "revoke-answers",
+                                     "allow-permissions", "revoke-permissions",
                                      "allow-mission", "revoke-mission"}:
-                action = {"messages": "message", "nudges": "nudge", "feedback": "feedback", "permissions": "permission", "mission": "mission"}[
+                action = {"messages": "message", "nudges": "nudge", "feedback": "feedback", "answers": "answer",
+                          "permissions": "permission", "mission": "mission"}[
                     args.owner_action.split("-", 1)[1]]
                 with _grant_errors(action):
                     if args.owner_action.startswith("allow-"):
