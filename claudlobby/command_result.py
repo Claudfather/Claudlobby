@@ -78,7 +78,8 @@ _PUBLIC.update({("host", "backup", action): f"host.backup.{action}"
 _PUBLIC.update({("host", "owner", action): f"host.owner.{action}"
                 for action in ("status", "connect", "disconnect", "initialize", "confirm", "revoke", "serve", "bind-source",
                                "allow-messages", "revoke-messages", "allow-nudges", "revoke-nudges",
-                               "allow-feedback", "revoke-feedback", "allow-permissions", "revoke-permissions", "allow-mission", "revoke-mission")})
+                               "allow-feedback", "revoke-feedback", "allow-answers", "revoke-answers",
+                               "allow-permissions", "revoke-permissions", "allow-mission", "revoke-mission")})
 _PUBLIC.update({("plane", action): f"plane.{action}" for action in
                 ("doctor", "emit", "emit-batch", "expire", "status", "spool", "prune", "registry")})
 _PUBLIC.update({("config", "mission", action): f"config.mission.{action}"
