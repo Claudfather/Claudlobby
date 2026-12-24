@@ -43,7 +43,8 @@ def record_shell(root, manager, state, verb="svc_inventory_failed", *args):
     setup_manager(root, state)
     run = subprocess.run(["/bin/bash", "-c", '_OS=$1; . "$2" || exit 99; shift 2; "$@"',
                           "baseline", manager, str(SHELL), verb, *args], text=True, capture_output=True,
-                         env={"PATH": str(root), "LC_ALL": "C", "HOME": "/fixture"}, timeout=30)
+                         env={"PATH": str(root), "LC_ALL": "C", "HOME": "/fixture",
+                              "XDG_RUNTIME_DIR": str(root / "run")}, timeout=30)
     assert json.loads((root / "state.json").read_text()) == state
     record = {"status": run.returncode, "stdout": run.stdout, "argv": trace(root)}
     if verb in {"svc_inventory_properties", "svc_inventory_launchd_batch"}:
@@ -422,6 +423,54 @@ def _compare_job(root, monkeypatch, manager, operation, active, fail):
         assert result.outcome == (None if fail else expected["stdout"].splitlines()[-1])
     assert trace(root) == expected["argv"]
     assert file.read_text() == "owned fixture"
+
+
+@pytest.mark.parametrize("manager,initial,saved", [
+    ("Linux", "masked", None), ("Linux", "hidden", None), ("Linux", "active", None),
+    ("Linux", "inactive", "enabled loaded active"), ("Linux", "inactive", "enabled loaded inactive"),
+    ("Linux", "masked", "masked-runtime masked inactive"), ("Linux", "masked", "masked masked active"),
+    ("Darwin", "unloaded", None), ("Darwin", "inactive", None), ("Darwin", "active", None),
+    ("Darwin", "unloaded", "unchanged loaded active"), ("Darwin", "unloaded", "unchanged unloaded inactive"),
+])
+def test_activation(tmp_path, monkeypatch, manager, initial, saved):
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path / "run"))
+    if manager == "Linux":
+        target = "worker.service"
+        file = tmp_path / target
+        active = SHOWN.replace(SERVICE[0], str(file))
+        inactive = active.replace("=active", "=inactive").replace("MainPID=42", "MainPID=0")
+        masked = inactive.replace("loaded", "masked").replace("enabled", "masked-runtime").replace(str(file), "/dev/null")
+        state = {"show": {"active": active, "masked": masked}.get(initial, inactive),
+                 "daemon-reload": "", "unmask": "", "after_unmask": inactive, "start": "", "after_start": active}
+        if initial == "hidden":
+            link = tmp_path / "run/systemd/user" / target
+            link.parent.mkdir(parents=True)
+            link.symlink_to("/dev/null")
+    else:
+        file, target = tmp_path / "worker.plist", JOB[1]
+        header = "PID Status Label\n"
+        listing = {"active": GUI["list"], "inactive": header + "- 0 worker\n", "unloaded": header}
+        state = {**GUI, "list": listing[initial], "kickstart": "", "bootstrap": "", "after_bootstrap": GUI["list"]}
+    file.touch()
+    adapter = Adapter(tmp_path)
+    verb, run = (("svc_activation_start", adapter.activation_start) if saved is None
+                 else ("svc_activation_resume", adapter.activation_resume))
+    args = (str(file), target) if saved is None else (str(file), target, saved)
+    expected = record_shell(tmp_path, manager, state, verb, *args)
+    setup_manager(tmp_path, state)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setattr(sys, "platform", manager.lower())
+    try:
+        result = run(*args)
+    except SupervisorRefused:
+        assert expected["status"] == 3
+        attempted = False
+    else:
+        assert result.returncode == expected["status"]
+        attempted = result.attempted
+    assert trace(tmp_path) == expected["argv"]
+    assert attempted == any(arg in ("daemon-reload", "unmask", "start", "bootstrap", "kickstart")
+                            for call in expected["argv"] for arg in call)
 
 
 if __name__ == "__main__":

@@ -138,14 +138,14 @@ def test_added_timer_restore_observes_its_real_service_binding(tmp_path, monkeyp
     elif fault == "wrong-trigger":
         obs.properties[timer.name]["Triggers"] = "foreign.service"
 
-    def runner(command, **kwargs):
-        if command[5] == "svc_activation_start":
-            obs.calls.append((command[5], command[6:]))
-            return subprocess.CompletedProcess(command, 0, "enabled loaded active", "")
-        return obs.runner(command, **kwargs)
+    from claudlobby.standalone.supervisor import ActivationResult, ManagerReload
 
-    from claudlobby.standalone.supervisor import ManagerReload
-    adapter = obs.adapter(runner)
+    def start(*args, timeout):
+        obs.calls.append(("svc_activation_start", args))
+        return ActivationResult(True, 0)
+
+    adapter = obs.adapter()
+    adapter.activation_start = start
     adapter.reload_manager = lambda: ManagerReload(True, 0, True)
     adapter.unit_state = lambda *_: UnitState("enabled", "loaded", "active")
     if fault:

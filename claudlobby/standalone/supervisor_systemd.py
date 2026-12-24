@@ -8,8 +8,11 @@ from typing import NamedTuple
 import re
 import time
 
-from .supervision_inventory import InventoryError, _SYSTEMD_NAME, _key_values, _show_blocks, runtime_mask
-from .supervisor import Caller, caller_results, Catalog, ExecStart, FailedUnits, JobEffect, ManagerReload, PropertyRead, Quiet, Read, ServiceStatus, SupervisorRefused, UnitObservation, UnitRef, UnitState
+from .supervision_inventory import InventoryError, _SYSTEMD_NAME, _key_values, _show_blocks, runtime_mask, runtime_unit_directory
+from .supervisor import (
+    ActivationResult, Caller, Catalog, ExecStart, FailedUnits, JobEffect, ManagerReload, PropertyRead,
+    Quiet, Read, ServiceStatus, StartCause, SupervisorRefused, UnitObservation, UnitRef, UnitState, caller_results,
+)
 
 
 _UNIT = ("Id", "LoadState", "ActiveState", "SubState", "UnitFileState", "FragmentPath")
@@ -68,6 +71,72 @@ class Systemd:
         except (FileNotFoundError, PermissionError) as exc:
             raise SupervisorRefused("systemctl unavailable for reload") from exc
         return ManagerReload(attempted=True, returncode=result.returncode, silent=not result.stdout)
+
+    @staticmethod
+    def _boot_id() -> str:
+        return Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+
+    def _start(self, unit: UnitRef, note: StartCause) -> ActivationResult:
+        status = self.read.noted_start(["systemctl", "--user", "start", unit.target], note, self._boot_id)
+        return ActivationResult(True, status)
+
+    def activation_start(self, unit: UnitRef, note: StartCause) -> ActivationResult:
+        self._validate(unit)
+        if not unit.target.endswith((".service", ".timer")):
+            raise SupervisorRefused("invalid candidate unit kind")
+        reload = self.reload_manager()
+        if reload.returncode:
+            return ActivationResult(True, reload.returncode)
+        try:
+            state = self.state(unit)
+            if state.active != "inactive":
+                return ActivationResult(True, 3)
+            if state.load == "masked":
+                if state.file_state != "masked-runtime":
+                    return ActivationResult(True, 3)
+                unmask = self.read.run(["systemctl", "--user", "unmask", "--runtime", unit.target])
+                if unmask.returncode:
+                    return ActivationResult(True, unmask.returncode)
+                reload = self.reload_manager()
+                if reload.returncode:
+                    return ActivationResult(True, reload.returncode)
+            # An installed file can hide a surviving runtime mask from show.
+            if os.path.lexists(runtime_unit_directory() / unit.target):
+                return ActivationResult(True, 3)
+            state = self.state(unit)
+        except SupervisorRefused:
+            return ActivationResult(True, 3)
+        if state.load != "loaded" or state.active != "inactive":
+            return ActivationResult(True, 3)
+        return self._start(unit, note)
+
+    def activation_resume(self, unit: UnitRef, saved: UnitState, note: StartCause) -> ActivationResult:
+        masked = saved.file_state in ("masked", "masked-runtime")
+        if masked:
+            if saved.load != "masked" or saved.active != "inactive":
+                raise SupervisorRefused("invalid saved mask")
+        elif saved.load != "loaded" or saved.file_state not in ("enabled", "enabled-runtime", "disabled", "static"):
+            raise SupervisorRefused("invalid saved systemd state")
+        self.state(unit)
+        if not masked:
+            unmask = self.read.run(["systemctl", "--user", "unmask", "--runtime", unit.target])
+            if unmask.returncode:
+                return ActivationResult(True, unmask.returncode)
+        try:
+            if self.state(unit)[:2] != saved[:2]:
+                raise SupervisorRefused("restored systemd file state differs")
+            if saved.active == "active":
+                start = self._start(unit, note)
+                if start.returncode:
+                    return start
+            final = self.state(unit)
+            if final.load != saved.load or final.active != saved.active:
+                raise SupervisorRefused("restored systemd service state differs")
+        except SupervisorRefused:
+            if masked:
+                raise
+            return ActivationResult(True, 3)
+        return ActivationResult(not masked, 0)
 
     def run_host_job(self, unit: UnitRef) -> JobEffect:
         if not unit.target.endswith(".service"):

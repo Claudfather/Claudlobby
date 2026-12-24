@@ -36,6 +36,10 @@ class CatalogChanged(InventoryError):
     """
 
 
+def runtime_unit_directory() -> Path:
+    return Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}") / "systemd/user"
+
+
 def runtime_mask(path: str | Path, name: str) -> bool:
     """This user's exact `mask --runtime` link for NAME, to /dev/null.
 
@@ -43,7 +47,7 @@ def runtime_mask(path: str | Path, name: str) -> bool:
     the native reader: exact runtime path, link and directory owned by the
     caller, link target /dev/null. Never an arbitrary foreign link.
     """
-    runtime = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}") / "systemd/user"
+    runtime = runtime_unit_directory()
     node = Path(path)
     try:
         owners = {node.lstat().st_uid, node.parent.lstat().st_uid}
@@ -67,9 +71,8 @@ class Adapter:
     """
 
     _FUNCTIONS = frozenset({
-        "svc_activation_pause", "svc_activation_resume",
+        "svc_activation_pause",
         "svc_activation_clear_runtime_mask",
-        "svc_activation_start",
         "svc_activation_bot_fence",
         "svc_activation_bot_ready", "svc_activation_handoff", "svc_bot_native_session",
         "svc_activation_stop_private_server",
@@ -295,6 +298,21 @@ class Adapter:
     def update_job_exec(self, file: str | Path, target: str):
         from .supervisor import UnitRef
         return self._supervisor("updater ExecStart").update_job_exec(UnitRef(str(file), target))
+
+    def activation_start(self, file: str | Path, target: str, bot_dir="", cause="", *, timeout=30):
+        from .supervisor import StartCause, SupervisorRefused, UnitRef
+        if not Path(file).is_file():
+            raise SupervisorRefused("missing candidate unit")
+        return self._supervisor("activation start", timeout=timeout).activation_start(
+            UnitRef(str(file), target), StartCause(bot_dir, cause))
+
+    def activation_resume(self, file: str | Path, target: str, saved: str, bot_dir="", cause="", *, timeout=30):
+        from .supervisor import StartCause, SupervisorRefused, UnitRef, UnitState
+        parts = saved.split()
+        if not Path(file).is_file() or len(parts) != 3 or parts[2] not in ("active", "inactive"):
+            raise SupervisorRefused("missing installed unit or invalid saved state")
+        return self._supervisor("activation resume", timeout=timeout).activation_resume(
+            UnitRef(str(file), target), UnitState(*parts), StartCause(bot_dir, cause))
 
     def activation_snapshot(self, file: str | Path, target: str):
         """Only an installed definition with a restorable file state can be journaled."""

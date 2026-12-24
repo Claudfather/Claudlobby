@@ -5,6 +5,8 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum, IntEnum
+from pathlib import Path
+import re
 import subprocess
 import sys
 from typing import Literal, NamedTuple, Protocol
@@ -40,6 +42,40 @@ class JobEffect:
     def started(cls, result: subprocess.CompletedProcess, *, silent: bool = True) -> JobEffect:
         confirmed = silent and not result.returncode and not result.stdout
         return cls(attempted=True, outcome="run-requested" if confirmed else None, invoked=True)
+
+
+@dataclass(frozen=True)
+class ActivationResult:
+    """A successful manager call does not establish application readiness."""
+    attempted: bool
+    returncode: int
+
+
+class StartCause(NamedTuple):
+    directory: str
+    cause: str
+
+    def record(self, boot_id: Callable[[], str]) -> Path | None:
+        """Leave the single-use note consumed by start-bot.sh on this boot."""
+        if not self.directory or not self.cause:
+            return None
+        path = Path(self.directory) / "data/.start-cause"
+        if not re.fullmatch("[a-z]+", self.cause):
+            print(f"start cause not recorded: {self.cause} is not one lowercase word", file=sys.stderr)
+            return path
+        try:
+            boot = boot_id()
+        except (OSError, UnicodeError, subprocess.SubprocessError, SupervisorRefused):
+            boot = ""
+        if not re.fullmatch("[a-fA-F0-9-]+", boot):
+            print(f"start cause {self.cause} not recorded: no boot ID", file=sys.stderr)
+            return path
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(f"{self.cause} {boot}\n")
+        except OSError:
+            print(f"start cause {self.cause} not recorded in {path}", file=sys.stderr)
+        return path
 
 
 @dataclass(frozen=True)
@@ -149,6 +185,8 @@ def caller_results(read: Read, caller: str, checks: list[Caller | tuple[str, str
 
 
 class Supervisor(Protocol):
+    def activation_start(self, unit: UnitRef, note: StartCause) -> ActivationResult: ...
+    def activation_resume(self, unit: UnitRef, saved: UnitState, note: StartCause) -> ActivationResult: ...
     def reload_manager(self) -> ManagerReload: ...
     def run_host_job(self, unit: UnitRef) -> JobEffect: ...
     def run_update_job(self, unit: UnitRef) -> JobEffect: ...
@@ -168,11 +206,28 @@ class Supervisor(Protocol):
 
 
 class Read:
-    """Keep native status and both streams for a property read."""
+    """Bound native commands and retain both streams for property reads."""
 
     def __init__(self, run: Callable[[list[str]], subprocess.CompletedProcess], operation: str):
         self.run = run
         self.operation = operation
+
+    def noted_start(self, argv: list[str], note: StartCause, boot_id: Callable[[], str]) -> int:
+        path = note.record(boot_id)
+        status = None
+        try:
+            status = self.run(argv).returncode
+        except OSError:
+            # The command could not be started. A timeout leaves delivery uncertain.
+            status = 1
+            raise
+        finally:
+            if path and status:
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError:
+                    print(f"start cause note left in {path} after a failed start", file=sys.stderr)
+        return status
 
     def __call__(self, argv: list[str]) -> str:
         result = self.run(argv)

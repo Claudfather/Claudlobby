@@ -29,6 +29,7 @@ import pytest
 
 from claudlobby import update_services as services
 from claudlobby.git_update import UpdateError
+from tests.package_fixtures import RecordedQuiet
 from tests.test_git_update import update  # noqa: F401 — isolated managed checkout and dependency lock
 
 TIMER, SERVICE = "example.timer", "example.service"
@@ -57,7 +58,7 @@ class Store:
         self.record = deepcopy(value)
 
 
-class Manager:
+class Manager(RecordedQuiet):
     """A user manager, as far as one restored timer and its service go."""
 
     def __init__(self, runtime, *, due):
@@ -484,18 +485,17 @@ def test_native_timer_recovers_lost_start_reply_and_runs_next_schedule(update, t
         intent = _timer_intent(tmp_path, monkeypatch, tmp_path / timer, directory / timer, desired)
         consumers = _timer_consumers(intent)
         starts = []
-        call = adapter.call
+        resume = adapter.activation_resume
 
-        def lose_reply(function, *args, **kwargs):
-            if function in ("svc_activation_resume", "svc_activation_start"):
-                assert not starts and args == (directory / timer, timer, desired)
-                starts.append(function)
-                result = call(function, *args, **kwargs)
-                assert result.returncode == 0, result.stderr
-                raise TimeoutError("lost reply after successful native start")
-            return call(function, *args, **kwargs)
+        def lose_reply(*args, **kwargs):
+            assert not starts and args == (directory / timer, timer, desired)
+            starts.append("svc_activation_resume")
+            result = resume(*args, **kwargs)
+            assert result.attempted and result.returncode == 0
+            raise TimeoutError("lost reply after successful native start")
 
-        monkeypatch.setattr(adapter, "call", lose_reply)
+        monkeypatch.setattr(adapter, "activation_resume", lose_reply)
+        monkeypatch.setattr(adapter, "activation_start", lambda *a, **kw: pytest.fail("replayed timer start"))
         with git_update.UpdateStore(installation) as store:
             record = prepare(store, target, consumers=consumers)
             request = record["request_id"]

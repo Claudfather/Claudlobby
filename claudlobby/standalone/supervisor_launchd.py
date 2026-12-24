@@ -3,9 +3,13 @@
 import os
 from pathlib import Path
 import re
+import shutil
 
 from .supervision_inventory import InventoryError, _darwin_disabled, _launchd_header, _launchd_row
-from .supervisor import Caller, caller_results, Catalog, FailedUnits, JobEffect, ManagerReload, PropertyRead, Quiet, Read, ServiceStatus, SupervisorRefused, UnitObservation, UnitRef, UnitState
+from .supervisor import (
+    ActivationResult, Caller, Catalog, FailedUnits, JobEffect, ManagerReload, PropertyRead,
+    Quiet, Read, ServiceStatus, StartCause, SupervisorRefused, UnitObservation, UnitRef, UnitState, caller_results,
+)
 
 
 _SHARED_DIRECTORIES = ("/Library/LaunchAgents", "/System/Library/LaunchAgents")
@@ -22,6 +26,43 @@ class Launchd:
 
     def reload_manager(self) -> ManagerReload:
         raise SupervisorRefused("reload is Linux-only")
+
+    def _boot_id(self) -> str:
+        binary = os.environ.get("SYSCTL_BIN") or shutil.which("sysctl") or "/usr/sbin/sysctl"
+        return self.read([binary, "-n", "kern.bootsessionuuid"]).rstrip("\n")
+
+    def _bootstrap(self, unit: UnitRef, note: StartCause) -> ActivationResult:
+        command = ["launchctl", "bootstrap", unit.target.rsplit("/", 1)[0], unit.file]
+        return ActivationResult(True, self.read.noted_start(command, note, self._boot_id))
+
+    def activation_start(self, unit: UnitRef, note: StartCause) -> ActivationResult:
+        state = self.state(unit)
+        if state.active != "inactive":
+            raise SupervisorRefused("candidate job is not inactive")
+        if state.load == "unloaded":
+            return self._bootstrap(unit, note)
+        command = ["launchctl", "kickstart", unit.target]
+        return ActivationResult(True, self.read.noted_start(command, note, self._boot_id))
+
+    def activation_resume(self, unit: UnitRef, saved: UnitState, note: StartCause) -> ActivationResult:
+        if (saved.file_state != "unchanged" or saved.load not in ("loaded", "unloaded")
+                or saved.load == "unloaded" and saved.active != "inactive"):
+            raise SupervisorRefused("invalid saved launchd state")
+        state = self.state(unit)
+        bootstrap = saved.load == "loaded" and state.load == "unloaded"
+        if bootstrap:
+            result = self._bootstrap(unit, note)
+            if result.returncode:
+                return result
+        # RunAtLoad can start a restored job. Readiness belongs to the update owner.
+        try:
+            if self.state(unit).load != saved.load:
+                raise SupervisorRefused("restored launchd registration differs")
+        except SupervisorRefused:
+            if not bootstrap:
+                raise
+            return ActivationResult(True, 3)
+        return ActivationResult(bootstrap, 0)
 
     def _updater_state(self, unit: UnitRef) -> UnitState:
         domain, _, label = unit.target.rpartition("/")
