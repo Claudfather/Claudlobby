@@ -1,0 +1,142 @@
+"""Four reads that start at their own rows, however long the record is.
+
+SQLite has no figures about the record, so it picks an index by the shape of a
+statement alone. Each of these reads has an index that leads to its own rows,
+and was given one that leads through far more. Each case reads a short and a
+long record: the same answer, in the same number of SQLite steps.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+from uuid import uuid4
+
+import pytest
+
+from claudlobby import task_recheck
+from claudlobby.plane.emit_api import emit_batch
+from tests.plane_fixtures import F, _stdlib_readers, plane_root, ro
+from tests.test_task_operations import estate  # noqa: F401
+from tests.test_task_questions import asked  # noqa: F401
+
+PR = _stdlib_readers()
+NOW = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
+# The two statements behind `fleet uptime` that went through every sample and every system event.
+EVERY_SAMPLE = (
+    "SELECT m.occurred_at, m.metric, m.value FROM metric_samples m"
+    " JOIN identity_registry i ON i.uid = m.subject_uid"
+    " WHERE lower(i.alias) = lower(?) AND m.metric IN ('bot.heartbeat', 'bot.session_up')"
+    " AND m.occurred_at >= ? ORDER BY m.occurred_at, m.ingest_seq")
+EVERY_RESTART = (
+    "SELECT e.occurred_at FROM events e WHERE e.kind = 'system' AND e.event = 'keepalive_restart'"
+    " AND e.source_ref LIKE 'fleet-events:%' AND lower(e.subject_alias) = lower(?) AND e.occurred_at >= ?")
+
+
+def _ago(minutes: float) -> str:
+    return (NOW - timedelta(minutes=minutes)).isoformat()
+
+
+def _record(root, raws) -> None:
+    assert {r.status for r in emit_batch(root, list(raws), require_commit=True)} == {"committed"}
+
+
+def _counted(conn, read):
+    """What *read* gives, and how many steps SQLite took for it."""
+    steps: list[None] = []
+    conn.set_progress_handler(lambda: steps.append(None), 1)
+    try:
+        return read(), len(steps)
+    finally:
+        conn.set_progress_handler(None, 0)
+
+
+def _sample(fleet, bot, minutes, metric="bot.heartbeat", value=None):
+    return {"event_type": "metric_sample", "emitter": "keepalive", "fleet": fleet, "occurred_at": _ago(minutes),
+            "payload": {"subject_kind": "bot_instance", "subject": f"bot:{fleet}/{bot}", "metric": metric,
+                        "value": {"state": "IDLE"} if value is None else value}}
+
+
+def _event(name, fleet, bot, minutes):
+    return {"event_type": "system", "emitter": "keepalive", "fleet": fleet, "occurred_at": _ago(minutes),
+            "source_ref": f"fleet-events:sha:{uuid4().hex}",
+            "payload": {"event": name, "subject_kind": "actor", "subject": f"bot:{fleet}/{bot}",
+                        "data": {"source": "keepalive", "legacy_ts": _ago(minutes), "data": {}}}}
+
+
+def _message(minutes, source_ref, **payload):
+    return {"event_type": "communication", "emitter": "claudlobby.tasks.v1", "fleet": F, "occurred_at": _ago(minutes),
+            "source_ref": source_ref,
+            "payload": {"msg_id": f"msg_{uuid4().hex}", "sender": f"bot:{F}/mgr", "recipient": f"bot:{F}/w1",
+                        "body": "t", **payload}}
+
+
+def _uptime_scene(tmp_path):
+    """Two bots of fleet f and one of fleet g, with samples and restarts in the last hour and from two days before."""
+    root = plane_root(tmp_path, initialize=True)
+    _record(root, [
+        _sample(F, "w1", 50), _sample(F, "w1", 40, "bot.session_up", False), _sample(F, "w1", 3000),
+        _sample(F, "w2", 45), _sample("g", "w1", 44),
+        _event("keepalive_restart", F, "w1", 39), _event("keepalive_restart", F, "w1", 3000),
+        _event("keepalive_restart", F, "w2", 38), _event("keepalive_restart", "g", "w1", 37)])
+    return root
+
+
+@pytest.mark.parametrize("since", ["window", "all"])
+def test_a_bots_uptime_has_the_rows_of_the_reads_of_everything(tmp_path, since):
+    args = (f"bot:{F}/W1", _ago(60) if since == "window" else "")  # the alias in another case, as the reader takes it
+    with ro(_uptime_scene(tmp_path)) as conn:
+        for new, old, more in ((PR.HEARTBEAT_ENTRIES_SQL, EVERY_SAMPLE, ()), (PR.RESTART_EVENTS_SQL, EVERY_RESTART, (F,))):
+            rows = sorted(tuple(row) for row in conn.execute(new, args + more))
+            assert rows and rows == sorted(tuple(row) for row in conn.execute(old, args))
+
+
+def test_a_bots_uptime_is_read_from_its_own_samples_and_its_fleets_window(tmp_path):
+    root = _uptime_scene(tmp_path)
+
+    def read():
+        with ro(root) as conn:
+            return _counted(conn, lambda: PR.keepalive_entries(conn, F, "W1", _ago(60)))
+
+    found, short = read()
+    assert found == [(_ago(50), "IDLE"), (_ago(40), "DOWN"), (_ago(39), "RESTART")]
+    # Other bots' samples, another fleet's events in the window, and this fleet's from before it.
+    _record(root, [raw for n in range(100) for raw in (
+        _sample(F, "w2", n), _sample("g", "w1", n), _event("tool_call", "g", "w1", n / 2),
+        _event("tool_call", F, "w2", 3000 + n))])
+    assert read() == (found, short)
+
+
+def test_the_newest_recheck_of_a_task_is_read_from_the_tasks_own_messages(tmp_path):
+    root = plane_root(tmp_path, initialize=True)
+    first, second, other = ("wi_" + digit * 32 for digit in "123")
+
+    def recheck(task, minutes):
+        return _message(minutes, f"task-recheck:{task}:-:{uuid4()}", message_class="task_request",
+                        command_type="query", work_item_id=task)
+
+    _record(root, [recheck(first, 50), recheck(first, 40), recheck(second, 45), recheck(other, 30),
+                   _message(20, "test:1", message_class="chat")])
+
+    def read():
+        with ro(root) as conn:
+            fleet_uid = PR.fleet_uid(conn, F)
+            tasks = [SimpleNamespace(task_id=task) for task in (first, second)]
+            return _counted(conn, lambda: task_recheck._latest_asks(conn, fleet_uid, tasks))
+
+    found, short = read()
+    assert {key: at for key, (_ref, at) in found.items()} == {(first, None): _ago(40), (second, None): _ago(45)}
+    _record(root, [_message(n, f"test:{n + 2}", message_class="chat") for n in range(200)])
+    assert read() == (found, short)
+
+
+def test_a_question_is_read_by_its_own_id(asked):  # noqa: F811
+    found, short = _counted(asked.conn, asked.read)
+    assert found.question == "Open on Sundays?"
+    _record(asked.lead.root, [
+        {"event_type": "task", "emitter": "report-back", "fleet": "example", "occurred_at": _ago(n),
+         "source_ref": f"report-back:msg_{uuid4().hex}",
+         "payload": {"work_item_id": "wi_" + "9" * 32, "assignment_id": "asg_" + "9" * 32, "event": "progress",
+                     "actor": "bot:example/other"}}
+        for n in range(200)])
+    assert _counted(asked.conn, asked.read) == (found, short)

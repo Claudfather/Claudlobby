@@ -953,16 +953,22 @@ def task_texts(conn: sqlite3.Connection, fleet: str, bot: str) -> dict[str, str]
 # dead-session fact (`bot.session_up` = false → DOWN, which counts as no
 # uptime like the log's gap), and the RESTART transitions the tick lands as
 # `keepalive_restart` fleet events. The alias is matched case-insensitively
-# (the tick's BOT_NAME vs the directory name uptime keys on).
+# (the tick's BOT_NAME vs the directory name uptime keys on). SQLite has no
+# figures about the record, and by itself it went through every sample and every
+# system event. So the samples start at the bot (CROSS JOIN keeps the order the
+# tables are written in), and the restarts at the fleet's events since the
+# window's start: a tick lands them under the fleet that its subject names.
 HEARTBEAT_ENTRIES_SQL = (
-    "SELECT m.occurred_at, m.metric, m.value FROM metric_samples m"
-    " JOIN identity_registry i ON i.uid = m.subject_uid"
+    "SELECT m.occurred_at, m.metric, m.value FROM identity_registry i"
+    " CROSS JOIN metric_samples m ON m.subject_uid = i.uid"
     " WHERE lower(i.alias) = lower(?) AND m.metric IN ('bot.heartbeat', 'bot.session_up')"
     " AND m.occurred_at >= ? ORDER BY m.occurred_at, m.ingest_seq"
 )
 RESTART_EVENTS_SQL = (
-    "SELECT e.occurred_at FROM events e WHERE e.kind = 'system' AND e.event = 'keepalive_restart'"
+    "SELECT e.occurred_at FROM events e INDEXED BY idx_events_fleet_system"
+    " WHERE e.kind = 'system' AND e.event = 'keepalive_restart'"
     " AND e.source_ref LIKE 'fleet-events:%' AND lower(e.subject_alias) = lower(?) AND e.occurred_at >= ?"
+    " AND e.fleet_uid IN (SELECT uid FROM identity_registry WHERE kind = 'fleet' AND lower(alias) = lower(?))"
 )
 
 
@@ -983,7 +989,7 @@ def keepalive_entries(conn: sqlite3.Connection, fleet: str, bot: str,
             except ValueError:
                 state = "UNKNOWN"
         out.append((at, state))
-    for (at,) in conn.execute(RESTART_EVENTS_SQL, (alias, since)):
+    for (at,) in conn.execute(RESTART_EVENTS_SQL, (alias, since, fleet)):
         out.append((at, "RESTART"))
     out.sort()
     return out
