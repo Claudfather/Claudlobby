@@ -486,6 +486,18 @@ which `plane registry --show TEAM` shows too. Null means that the team itself ha
 was not updated leaves the field out: both are "not known", and nobody leads by a guess. It is a bare name, like
 `reports_to`. Compare it with the name in the bot's `alias`, never with `short`, which is `team/name` in a read of several teams.
 
+The name a person gave a team or a bot is `display_name`: a team's in `fleets`, `overview` and `org`, a bot's in `inventory`
+and in the `crew` of `overview`. It is text to show, never an address: ask for a team or a bot by its `alias`. Null means that
+no name is on record, and a computer that was not updated leaves the field out; then show the `alias`'s own name. Two teams or
+two bots may share one.
+
+`crew` lists the bots each team has on record now, for a screen that has only `overview` open. `bot` in it is a bare name, and
+the bot's alias is `bot:TEAM/BOT`. `bots` also counts bots that were removed and those known only by a message, so don't
+compare the two; an empty `crew` means that none is on record.
+
+`made_from`, in `crew` and in `inventory`, is the offered bot that a person chose this one as: a mark to draw a face by, null
+without one. Read no rule, permission or job from it, and treat an unknown one like none.
+
 `reports_to` is only what the bot's own file says, and a file need not say it: it is null for the manager and for a bot that
 was given no line. So the manager answers to the person unless its `reports_to` names somebody, and any other bot without one
 answers to the manager, although `org` lists it among the `roots`.

@@ -143,6 +143,22 @@ def test_reject_incompatible_or_unrelated_rows(channel, capsys, monkeypatch, cha
     assert refused.value.error.code == "release_mismatch"
 
 
+@pytest.mark.parametrize("name, taken", [({}, True), ({"display_name": None}, True), ({"display_name": "Büro 🏢"}, True),
+                                         ({"display_name": "Büro\x1b[2J"}, False), ({"display_name": 7}, False)])
+def test_a_team_list_may_carry_the_name_people_see(channel, capsys, monkeypatch, name, taken):
+    """A computer from before the field leaves it out."""
+    _add(capsys)
+    monkeypatch.setattr(adapter, "_invoke", lambda *_: {**_inventory(), "items": [
+        {"host": "local", "fleet": "support", "manager": "lead", "bot_count": 2, **name}]})
+    if taken:
+        row, = remote.remote_operation("mini", "fleet.list", {"fleet": None})["items"]
+        assert row.get("display_name") == name.get("display_name")
+    else:
+        with pytest.raises(CommandFailure) as refused:
+            remote.remote_operation("mini", "fleet.list", {"fleet": None})
+        assert refused.value.error.code == "release_mismatch"
+
+
 @pytest.mark.parametrize("change", [{"version": 2}, {"operation": "bot.restart"}, {"root": "/elsewhere"},
                                     {"params": {"host": "another"}}, {"expected": IDENTITY},
                                     {"operation": "fleet.list", "params": {"fleet": "team"}}])
