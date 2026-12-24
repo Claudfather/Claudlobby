@@ -59,12 +59,12 @@ def test_a_job_switched_off_is_gone_and_one_switched_on_runs(computer, capsys, m
     capsys.readouterr()
     computer.update()
     turns_off = ("This update turns off the timed job connector-copies of team alpha: it is off in the team's settings. "
-                 "To keep it on, set enroll: true for it in the team's file.")
+                 "To have it on, set enroll: true for it in the team's file.")
     assert f"update: {turns_off}" in capsys.readouterr().err and _runs(computer, SHIPS_ON)
     done = computer.case.run_job()
     assert done["phase"] == "done" and done["health_errors"] == {}
     assert _units(computer, SHIPS_ON) == ([GONE, GONE], [])
-    assert _said(computer) == turns_off.replace("turns off", "turned off").replace("keep it on", "have it on again")
+    assert _said(computer) == turns_off.replace("turns off", "turned off")
     assert updater._status(computer.case.installation, "status")["jobs"] == {"message": _said(computer)}
     # The next update has nothing to do for it, and leaves it off.
     computer.update("One more")
@@ -191,6 +191,24 @@ def test_a_switch_moves_a_whole_job_or_nothing(tmp_path, monkeypatch, paused):
         [(None, "paused"), (None, None)] if paused else [("added", "on")] * 2)
 
 
+def test_a_switch_to_on_says_what_on_this_computer_holds_the_job_back(tmp_path):
+    row = _row(tmp_path, "com.alpha.job.timer", state="disabled loaded inactive")
+    unit = {"platform": "Linux", "source": row["declaration"]["source"]}
+    before, now = ({"units": [{**unit, "enroll": on}]} for on in (False, True))
+    folder = Path(row["installed"][0]["path"]).parent
+    services._follow_switches([row], before, now, None, folder, {}, set(), "Linux")
+    assert updater.switched_words(Store(tmp_path, row).record) == (
+        "The team's file now turns on the timed job job of team alpha, but it is switched off on this computer and "
+        "stays off. To have it run: systemctl --user enable --now com.alpha.job.timer.")
+    # Its files were deleted by hand, and the link that enabled it was not: said before anything stops.
+    link = folder / "timers.target.wants/com.alpha.job.timer"
+    link.parent.mkdir()
+    link.symlink_to(folder / "com.alpha.job.timer")
+    row["installed"] = []
+    with pytest.raises(services.UpdateError, match=f"Remove {link}, then run claudlobby host update apply"):
+        services._follow_switches([row], before, now, None, folder, {}, set(), "Linux")
+
+
 @pytest.mark.parametrize("restarted", [True, False])
 def test_a_mac_unloads_and_removes_a_job_switched_off(tmp_path, restarted):
     row = _row(tmp_path, "com.alpha.job.plist", manager="Darwin", state="unchanged loaded inactive", switch="off")
@@ -236,13 +254,14 @@ def test_a_mac_loads_a_job_switched_on_unless_the_mac_keeps_it_off(tmp_path, mon
     assert (folder / source.name).read_bytes() == content
     assert native.states[target] == f"unchanged {'unloaded' if disabled else 'loaded'} inactive"
     assert updater.switched_words({**store.record, "phase": "done"}) == (
-        "The team's file now turns on the timed job job of team alpha, but this Mac keeps it off. To let it run from "
-        f"the next login: launchctl enable {target}." if disabled else
+        "The team's file now turns on the timed job job of team alpha, but it is switched off on this "
+        f"computer and stays off. To have it run from the next login: launchctl enable {target}." if disabled else
         "This update turned on the timed job job of team alpha.")
 
 
 @pytest.mark.parametrize("manager, node, rc", [
     ("Linux", "mask", 0), ("Linux", "none", 0), ("Linux", "foreign", 3), ("Linux", "file", 3),
+    ("Linux", "failed", 0), ("Linux", "running", 3),
     ("Darwin", "loaded", 3)])
 def test_the_end_of_a_pause_takes_only_this_units_own_mask(tmp_path, manager, node, rc):
     name = "job.timer" if manager == "Linux" else "job.plist"
@@ -260,8 +279,13 @@ _OS="$2"; target="$4"; node="$5"; trace="$6"; export XDG_RUNTIME_DIR="$7"
 systemctl() {
     printf '%s\n' "$*" >> "$trace"
     case "$2" in
+        reset-failed) node=none ;;
         unmask) rm "$XDG_RUNTIME_DIR/systemd/user/$target" ;;
-        show) printf 'Id=%s\nLoadState=not-found\nActiveState=inactive\nSubState=dead\nUnitFileState=\nFragmentPath=\n' "$target" ;;
+        show)
+            local active=inactive group=
+            case "$node" in failed) active=failed ;; running) active=failed; group=/left ;; esac
+            printf 'Id=%s\nLoadState=not-found\nActiveState=%s\nSubState=dead\nUnitFileState=\nFragmentPath=\nControlGroup=%s\n' \
+                "$target" "$active" "$group" ;;
     esac
 }
 launchctl() {

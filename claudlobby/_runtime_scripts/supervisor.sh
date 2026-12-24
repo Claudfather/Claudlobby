@@ -943,7 +943,8 @@ svc_activation_clear_runtime_mask() {
 # svc_activation_retire FILE TARGET: end the pause of a unit whose definition the
 # caller has removed for good, and prove that nothing is left of it. On Linux it
 # removes only this user's exact runtime mask for TARGET; a restart may have
-# taken that already. It never starts or stops anything.
+# taken that already. It also clears what systemd keeps of a last run that failed,
+# once no process is left. It never starts or stops anything.
 svc_activation_retire() {
     local file="$1" target="$2" link
     [ ! -e "$file" ] && [ ! -L "$file" ] || { _svc_activation_unknown "$target still has a definition"; return 3; }
@@ -956,6 +957,11 @@ svc_activation_retire() {
                 systemctl --user unmask --runtime "$target" || return $?
             fi
             systemctl --user daemon-reload || return $?
+            _svc_activation_read "$file" "$target" || return 3
+            # systemd keeps a failed unit after its file is gone until this command clears it.
+            if [ "$SVC_ACT_LOAD:$SVC_ACT_ACTIVE:${SVC_ACT_MAIN_PID:-0}:${SVC_ACT_CONTROL_PID:-0}:$SVC_ACT_GROUP" = not-found:failed:0:0: ]; then
+                systemctl --user reset-failed "$target" || return $?
+            fi
             ;;
     esac
     _svc_activation_read "$file" "$target" || return 3

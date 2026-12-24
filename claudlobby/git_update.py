@@ -3688,7 +3688,7 @@ def _job_name(key, intent):
 
 def switched_words(record):
     """Which of the teams' jobs this update turns off or on because the team's file says so, and which it leaves
-    paused, in sentences; "" for none. A job that could not be turned on or off is in `failed_words` instead."""
+    off, in sentences; "" for none. A job that could not be turned on or off is in `failed_words` instead."""
     jobs = {}
     for key, item in ((record or {}).get("consumers") or {}).items():
         intent = item.get("intent") or {}
@@ -3698,20 +3698,21 @@ def switched_words(record):
     said, over = [], (record or {}).get("phase") == "done"
     for (switch, job), units in sorted(jobs.items()):
         done = all(_unit_done(item, "restore") for _, item in units)
-        kept_off = [key for key, item in units if item["intent"].get("enabled") is False]
+        held = [key for key, item in units if switch == "held" or item["intent"].get("enabled") is False]
         if switch == "paused":
             said.append(f"The team's file now turns on {job}, but it is paused on this computer and stays paused. To have "
-                        "it run, end the pause, then turn it off and on again in the team's file, with an update after each.")
-        elif switch == "on" and kept_off:
-            said.append(f"The team's file now turns on {job}, but this Mac keeps it off. To let it run from the next "
-                        f"login: launchctl enable {kept_off[0]}.")
+                        "it run, turn it off in the team's file, update, then turn it on and update again.")
+        elif held:
+            way = (f"To have it run: systemctl --user enable --now {held[0]}." if held[0].endswith(".timer") else
+                   f"To have it run from the next login: launchctl enable {held[0]}.")
+            said.append(f"The team's file now turns on {job}, but it is switched off on this computer and stays off. "
+                        f"{way}")
         elif over and not done:
             continue
-        elif switch == "on":
-            said.append(f"This update {'turned' if done else 'turns'} on {job}.")
         else:
-            said.append(f"This update {'turned' if done else 'turns'} off {job}: it is off in the team's settings. "
-                        f"To {'have it on again' if done else 'keep it on'}, set enroll: true for it in the team's file.")
+            said.append(f"This update {'turned' if done else 'turns'} {switch} {job}"
+                        + (": it is off in the team's settings. To have it on, set enroll: true for it in the team's file."
+                           if switch == "off" else "."))
     return " ".join(said)
 
 

@@ -183,12 +183,19 @@ def _check(snapshot):
         raise UpdateError(f"native definition changed: {snapshot['path']}")
 
 
+def _enabling_links(installed):
+    """Every link that has systemd start this unit by its name. It can dangle, and glob() alone skips a link that does."""
+    return [link for folder in sorted(installed.parent.glob("*.wants"))
+            if os.path.lexists(link := folder / installed.name)]
+
+
 def _follow_switches(rows, current, candidate, adapter, directory, staged, paired, manager):
     """Mark each team job whose switch in the team's file this update carries out: `switch` on its rows.
 
     "off" goes by what the file says now, and takes in a job somebody paused. "on" goes by the change from off to on,
-    so a job removed by hand stays removed; it becomes a row of the kind that a new job has. "paused" is a change to
-    on that a pause on this computer holds back. A job is a service and its timer on Linux: they are decided together.
+    so a job removed by hand stays removed; it becomes a row of the kind that a new job has. "paused" and "held" are a
+    change to on that this computer holds back: by a pause, or because the job is there and its schedule is off. A job is a
+    service and its timer on Linux: they are decided together.
     """
     before, now = ({unit["source"]: unit["enroll"] for unit in snapshot["units"] if unit["platform"] == manager}
                    for snapshot in (current, candidate))
@@ -211,7 +218,15 @@ def _follow_switches(rows, current, candidate, adapter, directory, staged, paire
                 rows[index]["switch"] = "paused"
         else:
             for index, source in zip(units, sources):
-                if not rows[index]["installed"]:
+                row, installed = rows[index], directory / Path(source).name
+                if row["installed"]:
+                    if (row["saved_native"] != "enabled loaded active" if installed.suffix == ".timer"
+                            else manager == "Darwin" and " unloaded " in row["saved_native"]):
+                        row["switch"] = "held"
+                elif links := _enabling_links(installed):
+                    raise UpdateError(f"{installed.stem} is turned on in the team's file, but a link from its earlier "
+                                      f"install is still there. Remove {links[0]}, then run claudlobby host update apply")
+                else:
                     rows[index] = {**_freeze_added(candidate, adapter, directory, *staged[source], paired),
                                    "switch": "on"}
 
@@ -484,9 +499,13 @@ def retire_native_parking(store, record):
         if record["scope"].get(target) != digest:
             continue
         saved = row["installed"][0]
-        if saved["link"] is not None:
-            continue  # Restore returned the symlink to its native directory.
         parked = directory / digest
+        if saved["link"] is not None:
+            # Restore returned the symlink to its native directory, unless the job was turned off.
+            if row.get("switch") == "off" and parked.is_symlink() and os.readlink(parked) == saved["link"]:
+                parked.unlink()
+                _sync(directory)
+            continue
         try:
             info = parked.lstat()
         except FileNotFoundError:
@@ -890,13 +909,10 @@ def _turn_off(store, record, progress, row, adapter):
         installed.unlink()
         _sync(installed.parent)
     if row["manager"] == "Linux":
-        ours = {str(installed), *(saved["resolved"] for saved in row["installed"])}
-        # The link dangles by now, and glob() alone skips a link that does.
-        links = [folder / installed.name for folder in sorted(installed.parent.glob("*.wants"))]
-        for link in filter(os.path.lexists, links):
-            if not link.is_symlink() or os.path.normpath(link.parent / os.readlink(link)) not in ours:
-                raise UpdateError("the enablement link of a job to turn off is foreign")
-            link.unlink()
+        for link in _enabling_links(installed):
+            if not link.is_symlink():
+                raise UpdateError("what enables a job to turn off is not a link")
+            link.unlink()  # wherever it points, it only names this unit
             _sync(link.parent)
     elif _native(adapter, row, "svc_inventory_state", installed, row["target"]).split()[1] == "loaded":
         # A restart since the stop loaded it again.
