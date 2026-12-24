@@ -60,6 +60,7 @@ from .known_values import (
 )
 from .mcp_resolve import required_vars as _mcp_required_vars
 from .paths import Paths, _iter_fleet_dirs, detect_vault
+from .reference_hints import APPLY_SETTINGS
 
 _CADENCE_RE = re.compile(r"^\d+[mhd]$")
 _ORG_REPO_RE = re.compile(r"^[\w.-]+/[\w.-]+$")
@@ -2438,7 +2439,7 @@ def _validate_timers(fleet: FleetConfig, report: ValidationReport) -> None:
             "operator sends /checkin by hand. Arm it with `defaults: { "
             "jobs: { manager-checkin: { enroll: true } } }` in fleet.yaml, "
             "then ask the operator to apply it with "
-            "`claudlobby --root <data-root> host update apply FULL_COMMIT_SHA`."
+            f"`{APPLY_SETTINGS}`."
         )
 
 

@@ -28,11 +28,13 @@ from tests.package_fixtures import source_package
 from tests.test_config_staging import staging_case  # noqa: F401
 from claudlobby.paths import Paths
 from claudlobby.plane.contracts import (
+    BotPayload,
     ContractViolation,
     FleetPayload,
     validate_request,
 )
 from claudlobby.plane.emit_api import emit_batch
+from claudlobby.plane.inventory import crews
 from claudlobby.plane.registry_read import shown_fleet_names
 from claudlobby.plane.registry_emit import bot_payload, fleet_payload, run_generate_scan
 
@@ -555,12 +557,34 @@ def test_a_shown_name_is_recorded_only_when_set(tmp_path, *, scratch_plane_env):
     payload = fleet_payload(paths, fleet, "v1")
     assert payload["display_name"] == "Büro 🏢"
     FleetPayload.model_validate(payload)
-    assert bot_payload(paths, fleet, fleet.bots["lead"], "v1")["display_name"] == "Zoë"
+    assert "made_from" not in bot_payload(paths, fleet, fleet.bots["lead"], "v1")
+    fleet.bots["lead"].made_from = "cast.kay"
+    payload = bot_payload(paths, fleet, fleet.bots["lead"], "v1")
+    assert (payload["display_name"], payload["made_from"]) == ("Zoë", "cast.kay")
+    BotPayload.model_validate(payload)
     _scan(root, scratch_plane_env=scratch_plane_env)
     assert shown_fleet_names(_db(root)) == {"test-fleet": "Büro 🏢"}
     manifest.write_text(manifest.read_text().replace("  display_name: Büro 🏢\n", ""))
     _scan(root, scratch_plane_env=scratch_plane_env)
     assert shown_fleet_names(_db(root)) == {"test-fleet": None}
+
+
+def test_a_crew_is_the_bots_on_record_now(tmp_path, *, scratch_plane_env):
+    root = _fleet_root(tmp_path)
+    manifest = root / "fleet.yaml"
+    whole = manifest.read_text()
+
+    def crew(text):
+        manifest.write_text(text)
+        _scan(root, scratch_plane_env=scratch_plane_env)
+        return [(it["bot"], it["display_name"], it["made_from"]) for it in crews(_db(root))["test-fleet"]]
+
+    named = whole.replace("    worker-1:\n", "    worker-1:\n      display_name: Zoë\n      made_from: cast.ivo\n")
+    assert crew(named) == [("lead", None, None), ("worker-1", "Zoë", "cast.ivo")]
+    gone = whole.split("    worker-1:\n")[0].replace("workers: [worker-1]", "workers: []")
+    assert crew(gone) == [("lead", None, None)]
+    assert crew(named.replace("ivo", "jo").replace("      display_name: Zoë\n", "")) == [
+        ("lead", None, None), ("worker-1", None, "cast.jo")]
 
 
 def test_scan_completed_names_scope_and_counts(tmp_path, *, scratch_plane_env):

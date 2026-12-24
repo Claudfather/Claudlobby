@@ -115,6 +115,15 @@ def _managers(entities) -> dict[str, str]:
     return {fleet: bot for fleet, bot in named.items() if isinstance(bot, str) and bot}
 
 
+def crews(conn) -> dict[str, list[dict]]:
+    """Fleet alias -> its bots on record, by name: what a person calls each, and what it was made from."""
+    found: dict[str, list[dict]] = {}
+    for alias, payload in _rr.current_of(conn, "bot").items():
+        found.setdefault(fleet_of(alias), []).append({
+            "bot": _short(alias), "display_name": payload.get("display_name"), "made_from": payload.get("made_from")})
+    return found
+
+
 def _bot_row(ent: dict, managers: dict[str, str]) -> dict:
     p = ent.get("payload") or {}
     eq = _equipment_of(p)
@@ -124,6 +133,7 @@ def _bot_row(ent: dict, managers: dict[str, str]) -> dict:
         "alias": ent["entity_alias"],
         "short": _short(ent["entity_alias"]),
         "display_name": p.get("display_name"),
+        "made_from": p.get("made_from"),
         "model": p.get("model"),
         "account": p.get("account"),
         "mission": org.get("mission"),

@@ -438,6 +438,8 @@ def bot_payload(paths, fleet, bot, vault_rev: str | None) -> dict:
     # daemon accepts, and absence reads as claude.
     agent_cli = {"agent_cli": bot.agent_cli} if bot.agent_cli != "claude" else {}
     payload.update(agent_cli)
+    if bot.made_from:  # only when set, for the same reason
+        payload["made_from"] = bot.made_from
     # declared = the declaration's stable projection (equipment + org +
     # posture + model), independent of composed artifacts. The agent CLI is a
     # declaration fact, hashed only when present, so a claude bot's hash is

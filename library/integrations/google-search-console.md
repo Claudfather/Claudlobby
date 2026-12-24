@@ -90,8 +90,8 @@ Never set `GSC_ALLOW_DESTRUCTIVE=true`, and never add a write tool to a bot's
   call takes a `site_url` argument (`https://example.com/` for a URL-prefix property,
   or `sc-domain:example.com` for a domain property). The SA only sees properties it
   was added to, which is the natural guardrail on which sites a bot can read.
-- **Rotate** by replacing the key file at `GSC_SA_KEY_PATH` (path unchanged) and
-  restarting the bot; revoke the old key in GCP IAM.
+- **Rotate** with `claudlobby --fleet TEAM connector keys set GSC_SA_KEY_PATH --file NEW.json`,
+  which offers the restarts. Delete the old key in GCP IAM when its last lines say so.
 
 ## Setup walkthrough (full, generalized)
 
@@ -154,7 +154,7 @@ Never set `GSC_ALLOW_DESTRUCTIVE=true`, and never add a write tool to a bot's
    ```
    To reuse the GA4 service account, this is the *same* path as `GA4_SA_KEY_PATH`.
 6. **Attach the MCP** — add `google-search-console` to a bot's `mcp:` list, then
-   the operator applies the reviewed change with `claudlobby host update apply FULL_COMMIT`
+   the operator applies the reviewed change with `claudlobby host update apply`
    (see *Equipping a bot*). Run `claudlobby host cache warm` once, so first bot use
    isn't a cold download.
 7. **Verify the connection.** On first live use, run `list_properties` to confirm the
@@ -311,7 +311,7 @@ GA4 SA by pointing at the same key file):
 GSC_SA_KEY_PATH=/abs/path/to/local/<fleet>/.secrets/<name>.json
 ```
 
-Then the operator applies the reviewed change with `claudlobby host update apply FULL_COMMIT`
+Then the operator applies the reviewed change with `claudlobby host update apply`
 from a shell outside any bot session. The 15 read-only tools compose in as auto-allowed
 `mcp__google-search-console__*` reads (the five write tools stay prompt-gated, so
 nothing mutating runs unattended). `claudlobby host doctor` flags the `.env` var if

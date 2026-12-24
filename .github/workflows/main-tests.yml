@@ -4,7 +4,8 @@ name: start main's tests
 # because GitHub keeps one run waiting behind the one going and cancels it when the
 # next merge comes: 115 of 126 runs ended that way in a day (2026-12-23). Instead
 # this workflow looks, at every merge and whenever a Linux run ends, and starts a run
-# for the newest commit only if none is going and that commit has had none. It also
+# for the newest commit only if none is going and that commit has had none, at most one an hour.
+# When the hour is not up yet, the look waits for it, so that the last merge of a burst gets its run. It also
 # writes the commit status "linux tests on main". The first look of a night starts the
 # nightly, which adds macOS. All of it is tests/main_runs.py.
 #
@@ -35,7 +36,8 @@ jobs:
     name: Start what is due on main
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # Up to an hour of it is the wait for the next start, and more when somebody starts a run by hand meanwhile.
+    timeout-minutes: 140
     permissions:
       actions: write
       contents: read
