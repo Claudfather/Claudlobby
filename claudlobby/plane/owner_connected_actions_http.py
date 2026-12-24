@@ -21,6 +21,8 @@ PREFIX = "/api/owner/connected/actions/"
 _NOT_CARRIED = frozenset({"mission-read", "mission-preview", "mission-recompose", "mission-status"})
 _OPERATIONS = frozenset({"context", "prepare", "send", "receipt"}) | _NOT_CARRIED
 _KINDS = ("message", "nudge", "feedback", "answer")
+#: Open to a session for a connection over the website's page, for the kinds in ``LENT_ACTIONS``.
+_LENT_OPERATIONS = frozenset({"context", "send", "receipt"})
 
 
 _CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")
@@ -56,11 +58,12 @@ class ConnectedActionsHTTP(WorkspaceBootstrapHTTP):
                 or _header(scope, b"cookie") is not None or scope.get("query_string")):
             raise AccessDenied("connected_session_denied")
 
-    async def _admit(self, scope):
+    async def _admit(self, scope, operation):
         token = _token(scope)  # Reject malformed/missing bearer before native lookup.
         principal = await self._principal(scope, _DEADLINE.get())
         host = await self._blocking(self._source)
-        await self._blocking(self.actions.authorization.authorize_read, token, principal, host_uid=host)
+        await self._blocking(self.actions.authorization.authorize_read, token, principal, host_uid=host,
+                             lent=operation in _LENT_OPERATIONS)
         return VerifiedReader(principal, token)
 
     async def _perform_action(self, scope, receive, operation, progress):
@@ -82,7 +85,7 @@ class ConnectedActionsHTTP(WorkspaceBootstrapHTTP):
                 or (_header(scope, b"content-type") or "").split(";", 1)[0].lower() != "application/json"):
             raise AccessDenied("connected_session_denied")
         with phase("admit"):
-            reader = await self._admit(scope)
+            reader = await self._admit(scope, operation)
         payload = await asyncio.wait_for(_json(receive, 32768), 5)
         if type(payload) is dict and payload.get("kind", "message") not in _KINDS:
             raise AccessDenied("connected_permission_not_carried")
@@ -93,7 +96,7 @@ class ConnectedActionsHTTP(WorkspaceBootstrapHTTP):
         # This closing check is part of the owned job and original deadline.
         # A changed native principal, workspace, source or grant hides the result.
         with phase("closing admit"):
-            current = await self._admit(scope)
+            current = await self._admit(scope, operation)
             if current.principal != reader.principal:
                 raise AccessDenied("connected_session_denied")
             await self._blocking(self.actions.admit_response, operation, current, result)
