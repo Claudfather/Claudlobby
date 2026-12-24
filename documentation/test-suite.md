@@ -293,7 +293,7 @@ runner at a time (pytest-xdist: `-n 4` on Linux, `-n 3` on macOS, with a short `
 xdist's nested worker directories push Unix socket paths past macOS's 104-byte limit). In release
 runs the Linux 3.11 suite runs the same way, in six jobs, `pytest shard 1` to `shard 6`, behind a gate named
 `pytest`. Besides these, only a PR's macOS job passes `-n`, so local runs stay serial. pytest-split
-hands each shard a share by the recorded times in `.test_durations`. Each shard first lists the
+hands each shard a share by the recorded times in `.test_durations`, on macOS with those of the single tests in `MAC_ONLY` added. Each shard first lists the
 whole suite it collected, in the step and environment it runs it in. The platform's gate job
 carries its check name, `supported (ubuntu-latest, py3.10)` or `supported (macos-latest,
 py3.11)`, and passes only when every shard passed, every shard listed the same suite, the shards'

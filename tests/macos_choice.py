@@ -19,8 +19,9 @@ runs here: none has a recorded time, and the canary's take 50 minutes.
     python3 tests/macos_choice.py choose          the job `choose`: what to run
     python3 tests/macos_choice.py lists           the macOS job: the choice as pytest reads it
     python3 tests/macos_choice.py check RESULTS   the gate: every chosen test ran
+    python3 tests/macos_choice.py times OUT       the whole suite's macOS shards: the times to share it by
 
-Standard library only: all three run with the runner's own python3.
+Standard library only: all four run with the runner's own python3.
 """
 
 from __future__ import annotations
@@ -56,7 +57,15 @@ SWITCH_TEST = "tests/test_macos_supervision.py::test_native_launchd_follows_the_
 # The tests that no Linux job runs, each with its seconds on GitHub's Mac (the nightly and 3850's job of
 # 2026-12-24): .test_durations holds only what Linux timed. A new one goes here too, with its time.
 MAC_ONLY = {
+    "tests/test_connector_keys.py::test_a_bot_is_told_as_its_own_shell_read_the_files[zsh]": 0.3,
+    "tests/test_connector_keys.py::test_an_old_key_written_in_a_form_that_only_a_shell_reads_is_known_from_the_bots"
+    "[LINEAR_API_KEY=$OTHER_KEY-OTHER_KEY-zsh]": 0.7,
+    "tests/test_connector_keys.py::test_an_old_key_written_in_a_form_that_only_a_shell_reads_is_known_from_the_bots"
+    "[LINEAR_API_KEY=lin-made-'up-old'-key-0001-None-zsh]": 0.6,
+    "tests/test_connector_keys.py::test_an_old_key_written_in_a_form_that_only_a_shell_reads_is_known_from_the_bots"
+    r"[LINEAR_API_KEY=lin\\-made-up-old-key-0001-None-zsh]": 0.6,
     "tests/test_darwin_runtime_entry.py": 2.3,
+    "tests/test_env_writer.py::test_a_line_that_stops_the_shell_leaves_a_key_below_it_to_a_less_specific_level[zsh]": 0.4,
     "tests/test_env_writer.py::test_a_saved_key_reaches_a_bot_through_every_level[zsh]": 0.3,
     "tests/test_env_writer.py::test_only_the_keys_own_rows_change[zsh]": 0.1,
     "tests/test_heavy_slot_render.py::test_refused_where_there_is_no_systemd": 0.1,
@@ -454,6 +463,13 @@ def check(choice, results, base):
     return lines
 
 
+def mac_times():
+    """The recorded times, with a Mac's own for the tests that no Linux job times. In .test_durations itself they
+    would count in Linux's shards too, which list some of these tests and skip them."""
+    times = json.loads((REPO / ".test_durations").read_text(encoding="utf-8"))
+    return times | {test: taken for test, taken in MAC_ONLY.items() if "::" in test}
+
+
 def main(argv):
     try:
         if argv == ["choose"]:
@@ -464,6 +480,8 @@ def main(argv):
         elif argv == ["lists"]:
             choice = json.loads(os.environ["CHOICE"])
             Path("suite.txt").write_text("\n".join(selected(choice)) + "\n", encoding="utf-8")
+        elif len(argv) == 2 and argv[0] == "times":
+            Path(argv[1]).write_text(json.dumps(mac_times()), encoding="utf-8")
         elif len(argv) == 2 and argv[0] == "check":
             choice = json.loads(os.environ["CHOICE"])
             print("\n".join(described(choice) + check(choice, Path(argv[1]), "HEAD^1")))
