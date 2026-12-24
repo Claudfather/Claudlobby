@@ -1004,13 +1004,14 @@ class UpdateStore:
             _write(_plain(history / (current["request_id"] + ".json")), json.dumps(mission_outcome(current)).encode())
         # Compact separators: lib-common.sh's bot_planned_restart matches "request_id":"…" and "phase":"done".
         content = json.dumps(record, sort_keys=True, separators=(",", ":")).encode()
+        kept = self._kept(content, record)
         _write(self.state / "update.json", content)
-        self._written = self._kept(content, record)
+        self._written = kept
 
     def _kept(self, content, record):
         """What the next save needs of these bytes: the rest of the record as a read of the file would give it, or
         None when that read would refuse it."""
-        rest = json.dumps({key: value for key, value in record.items() if key not in _LARGE})
+        rest = json.dumps({key: value for key, value in record.items() if key not in _LARGE}, sort_keys=True)
         try:
             return content, _validate(self.installation, json.loads(rest, object_pairs_hook=_unique_update_fields))
         except (ValueError, UpdateError):

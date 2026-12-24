@@ -92,34 +92,58 @@ def test_a_save_does_not_parse_what_the_same_lock_wrote_last(update, monkeypatch
     assert len(parsed) == 3 and read_update(installation) == record
 
 
-@pytest.mark.parametrize("key,value", [
-    ("before", "f" * 40), ("target", "f" * 40), ("request_id", "00000000-0000-4000-8000-000000000009"),
-    ("config_fingerprint", "f" * 64), ("scope", {"other.service": SHA}), ("finalized", False),
-    ("dependencies", "before"), ("dependencies", "target"), ("settled_before", True), ("conversion_scope", None),
-    ("initialization_scope", None), ("addition_scope", None), ("initialize", True)])
+_ENTERED = {"request_id": "x", "attempt": 2, "entry_seq": 2, "phase": "prepare"}
+
+
 @pytest.mark.parametrize("known", [True, False], ids=["own-bytes", "fresh"])
-def test_every_save_refuses_a_changed_frozen_field(update, monkeypatch, key, value, known):
+@pytest.mark.parametrize("saved,change,why", [
+    *(({}, {key: value}, "frozen") for key, value in (
+        ("before", "f" * 40), ("target", "f" * 40), ("request_id", "00000000-0000-4000-8000-000000000009"),
+        ("config_fingerprint", "f" * 64), ("scope", {"other.service": SHA}), ("finalized", False),
+        ("dependencies", {"path": "requirements-runtime.lock", "before": "f" * 64, "target": SHA}))),
+    # Given later, or taken away again.
+    *((saved, change, "frozen") for key in ("mission_edit", "settled_before", "conversion_scope", "initialization_scope",
+                                            "addition_scope")
+      for saved, change in (({}, {key: {"kind": "projects"}}), ({key: {"kind": "projects"}}, {key: None}))),
+    ({"initialize": False}, {"initialize": True}, "frozen"),
+    ({"finalized": False}, {"finalized": True, "phase": "quiesce"}, "only finalize during preparation"),
+    ({"phase": "done", "health_errors": {"x": "y"}}, {"phase": "prepare"}, "must be reconciled"),
+    ({"runner_progress": _ENTERED}, {"runner_progress": {**_ENTERED, "attempt": 1}}, "runner entry changed"),
+    ({"runner_progress": _ENTERED}, {"runner_progress": {**_ENTERED, "phase": "git"}}, "runner phase changed"),
+])
+def test_every_save_refuses_what_must_not_change(update, monkeypatch, saved, change, why, known):
     """With the bytes of its own last save it refuses in the same words as after a read of the whole file."""
     from claudlobby import git_update as updater
     installation, _, target, _ = update
+    monkeypatch.setattr(updater, "_validate", lambda _, record: record)  # only what `save` compares is asked here
     with UpdateStore(installation) as store:
         record = prepare(store, target)
-        monkeypatch.setattr(updater, "_validate", lambda _, record: record)  # only what `save` compares is asked here
-        record["initialize"] = False
+        (store.state / "update.json").unlink()
+        record.update(saved)
         store.save(record)
         kept = (store.state / "update.json").read_bytes()
-        changed = deepcopy(record)
-        if key == "dependencies":
-            changed[key][value] = "f" * 64
-        elif value is None:
-            changed[key] = {"changed": True}
-        else:
-            changed[key] = value
+        assert store._written[0] == kept
         if not known:
             store._written = None
-        with pytest.raises(UpdateError, match="^(frozen .* changed|update consent .*)$"):
-            store.save(changed)
+        with pytest.raises(UpdateError, match=why):
+            store.save({**deepcopy(record), **deepcopy(change)})
         assert (store.state / "update.json").read_bytes() == kept
+
+
+def test_a_record_changed_while_it_is_written_does_not_change_what_is_known(update, monkeypatch):
+    from claudlobby import git_update as updater
+    installation, _, target, _ = update
+    with UpdateStore(installation) as store:
+        record, write = prepare(store, target), updater._write
+
+        def changing(*args, **options):
+            write(*args, **options)
+            record["config_fingerprint"] = "f" * 64
+        with monkeypatch.context() as patch:
+            patch.setattr(updater, "_write", changing)
+            store.save(record)
+        with pytest.raises(UpdateError, match="frozen update consent changed"):
+            store.save(record)
 
 
 def test_a_save_sees_what_somebody_else_wrote_since_its_last_one(update, monkeypatch):
@@ -190,6 +214,7 @@ def test_a_record_that_a_read_would_refuse_is_never_taken_as_known(update):
         record = prepare(store, target)
         assert store._written is not None
         assert store._kept(b"{}", {**record, "schema": 2}) is None
+        assert store._kept(b"{}", {**record, "quiet": {"\ud83d\ude00": 1, "\U0001f600": 2}}) is None  # one key twice
         listed = store._kept(b"{}", {**record, "settled": (1, 2)})[1]
         assert listed["settled"] == [1, 2] and not {"candidate_config", "consumers", "publication"} & set(listed)
 
