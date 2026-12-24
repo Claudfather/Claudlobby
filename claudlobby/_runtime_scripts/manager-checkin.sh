@@ -7,7 +7,7 @@
 #   not to wake is not a failure. rc 2 is the ONE refusal: a malformed call.
 #
 # ARMING is enrollment, not a flag: `defaults.jobs.manager-checkin.enroll: true`
-# in fleet.yaml, then host update apply FULL_COMMIT_SHA. The PER-BOT gate is the
+# in fleet.yaml, then claudlobby host update apply. The PER-BOT gate is the
 # composed `checkin` skill (a copy, its SKILL.md translated for the bot's
 # agent CLI, #3312) -- that excludes a worker and an
 # opted-out manager outright (bot_is_manager is false for the worker; the

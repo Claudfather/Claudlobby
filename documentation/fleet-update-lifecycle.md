@@ -16,7 +16,7 @@ Binary updates take effect on the next session start. Framework and authored con
 Use the stable installation CLI (`INSTALL/bin/claudlobby`) and the explicit, separate data root; [Getting started](getting-started.md) defines `CLI`, `INSTALL` and `DATA`. There is one managed installation per host (`INSTALL/src` and `INSTALL/env`), so a framework change moves that installation, never a per-release copy. Edit reviewed authored configuration/library inputs, then run:
 
 ```bash
-"$CLI" --root "$DATA" host update apply FULL_COMMIT --json
+"$CLI" --root "$DATA" host update apply --json
 "$CLI" --root "$DATA" host update status --json
 "$CLI" --root "$DATA" config diff CONFIG_FINGERPRINT --json
 "$CLI" --root "$DATA" host update continue --json
@@ -24,7 +24,7 @@ Use the stable installation CLI (`INSTALL/bin/claudlobby`) and the explicit, sep
 
 `apply` is an effectful operator command that prepares and dispatches the update; it is not a preview-only command. Inspect its retained operation and exact pending render fingerprint. First-fleet setup has the explicit `fleet setup --plan-only` preparation gate described in [Getting started](getting-started.md). After interruption, continue the original operation rather than request another target or resend unknown work.
 
-**Without a commit**, `host update apply` takes the newest version of Claudlobby that passed every test, Linux and macOS, and names it. It never takes one that only waits for its tests. When you already have that version or a newer one, or no newer one is known to have passed, it keeps your version, says why and still takes in edited settings. Running bots stop and start again, as with every update. The version must be one of the main-line commits of the ref the installation was prepared with. A full commit is your own choice and is taken as before. For a source other than `github.com/Claudfather/Claudlobby`, such as a fork or a local folder, there are no test results: it takes the newest version there and says that it was not checked. An address through an SSH alias of your own counts as another source. The name comes from the file `version` on the branch `tested` (see [release runs](test-suite.md)).
+**Without a commit**, `host update apply` takes the newest version of Claudlobby that passed every test, Linux and macOS, and names it. It never takes one that only waits for its tests. When you already have that version or a newer one, or no newer one is known to have passed, it keeps your version, says why and still takes in edited settings. Running bots stop and start again, as with every update. The version must be one of the main-line commits of the ref the installation was prepared with. A full commit (`host update apply FULL_COMMIT`) is your own choice and is taken as it is. For a source other than `github.com/Claudfather/Claudlobby`, such as a fork or a local folder, there are no test results: it takes the newest version there and says that it was not checked. Where such an installation was prepared with a fixed tag or commit and runs a later one by now, name the commit that it runs, also when you only edited a setting. An address through an SSH alias of your own counts as another source. The name comes from the file `version` on the branch `tested` (see [release runs](test-suite.md)).
 
 **Once, on a computer set up with a version from before #3699:** with the team running, run this right before the `host update apply` that brings #3699 in. INSTALLATION is `update.installation` in `host update status`.
 

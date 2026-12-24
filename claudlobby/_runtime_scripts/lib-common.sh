@@ -6468,6 +6468,8 @@ _unit_start_facts() {
     # "not starting" for every unit in every state. Name-keyed parsing cannot
     # drift that way, and an absent property simply leaves its var empty — the
     # fifth -p (NRestarts, #1769) was added under exactly that protection.
+    # `trap - ERR`: a user manager that cannot be asked leaves them all empty, and
+    # that is an answer here, not a script_error at every start.
     while IFS='=' read -r _k _v; do
         case "$_k" in
         ActiveState) _USF_ACTIVE=$_v ;;
@@ -6477,7 +6479,7 @@ _unit_start_facts() {
         NRestarts) _USF_NRESTARTS=$_v ;;
         esac
     done <<EOF
-$(systemctl --user show -p ActiveState -p SubState \
+$(trap - ERR; systemctl --user show -p ActiveState -p SubState \
     -p InactiveExitTimestampMonotonic -p ExecMainStartTimestampMonotonic \
     -p NRestarts "$1" 2>/dev/null | tr -d '\r')
 EOF
@@ -7241,8 +7243,9 @@ _emit_fleet_signal() {
         # Capture stderr rather than discarding it: tg-post distinguishes no-token
         # (1), no-chat (2) and API-rejected (3), and the body is where a rejected
         # send explains itself. A >/dev/null 2>&1 here threw away the whole
-        # diagnosis of an alert that never arrived.
-        _tg_err=$(TELEGRAM_GROUP_CHAT_ID="$chat_id" TELEGRAM_STATE_DIR="${state_dir:-}" \
+        # diagnosis of an alert that never arrived. `trap - ERR`: a send that fails
+        # is recorded below, and bash 3.2 would fire the inherited trap in here too.
+        _tg_err=$(trap - ERR; TELEGRAM_GROUP_CHAT_ID="$chat_id" TELEGRAM_STATE_DIR="${state_dir:-}" \
             TELEGRAM_BOT_TOKEN="$_alert_token" \
             "${_LIB_COMMON_DIR}/tg-post.sh" "$tg_prefix [$event_type]: $reason" 2>&1) || _tg_rc=$?
     else

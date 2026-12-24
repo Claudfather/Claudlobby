@@ -30,7 +30,7 @@ FILES = (GUARDRAIL, CANARY, *INTEGRATIONS, ADD_BOT)
 # neither `config plan` nor `host activate`, and no plan or release to name.
 RETIRED = re.compile(r"\bconfig plan\b|\bhost activate\b|PLAN_ID|<plan-id>|RELEASE_ID|--release\b|\bsealed\b")
 
-EQUIPPING = ("Then the operator applies the reviewed change with `claudlobby host update apply FULL_COMMIT` "
+EQUIPPING = ("Then the operator applies the reviewed change with `claudlobby host update apply` "
              "from a shell outside any bot session.")
 
 # Each rule the files carried, as it reads now.
@@ -38,7 +38,7 @@ GUARDS = {
     GUARDRAIL: (
         "use your `projects/` checkout — never branch or commit from the active data root at `{{CLAUDLOBBY_ROOT}}`",
         "Give a reviewed config change to the operator, who applies it with "
-        "`claudlobby --root <data-root> host update apply FULL_COMMIT` from their own shell outside a generated bot session.",
+        "`claudlobby host update apply` from their own shell outside a generated bot session.",
     ),
     CANARY: (
         "**Hard gate.** Mandatory for every runtime change, before merge.",
@@ -115,7 +115,7 @@ def test_a_bot_composing_the_guardrail_and_the_protocol_is_told_the_update(fleet
     md = compose_claude_md(fleet.bots["lead"], fleet,
                            Paths(root=fleet_dir, fleet_dir=fleet_dir, package=source_package()))
     assert "### Canary Rollout" in md and "### Claudlobby dev work uses projects/ checkout" in md
-    assert "host update apply FULL_COMMIT` from their own shell outside a generated bot session." in md
+    assert "`claudlobby host update apply` from their own shell outside a generated bot session." in md
     assert "with `host update continue` from an external shell" in md
     assert "config plan --release" not in md
     assert "host activate <plan-id>" not in md and "host activate PLAN_ID --install-directory" not in md
