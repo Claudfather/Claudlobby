@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -63,12 +64,26 @@ def _host(tmp_path, *, scratch_plane_env):
 
 def _fire(root, env):
     driver = (
-        f'. "{REPO}/claudlobby/_runtime_scripts/lib-common.sh"; '
+        f'. "{REPO}/claudlobby/_runtime_scripts/lib-common.sh"; install_error_trap ""; '
         f'emit_failure_alert "{root}/runtime/bots" probe_alert "a probe"'
     )
     return subprocess.run(
         ["bash", "-c", driver], env=env, capture_output=True, text=True, timeout=300
     )
+
+
+def test_a_page_of_the_watchdog_that_telegram_refuses_is_no_script_error(tmp_path):
+    """fleet-pulse.sh sends two pages itself. Its own lines, under its error trap, with a sender that fails."""
+    scripts = REPO / "claudlobby/_runtime_scripts"
+    _write_exec(tmp_path / "tg-post.sh", "#!/bin/bash\necho refused >&2\nexit 3\n")
+    sends = re.findall(r"_esc_err=\$\(.*?\|\| _esc_rc=\$\?", (scripts / "fleet-pulse.sh").read_text(), re.S)
+    assert len(sends) == 2
+    for send in sends:
+        driver = (f'. "{scripts}/lib-common.sh"; emit_script_error() {{ echo "script_error $*" >&2; }}; install_error_trap ""\n'
+                  f'LIB_DIR="{tmp_path}" _ESCALATION_CHAT_ID=-1 _msg=page _esc_rc=0\n{send}\necho "$_esc_rc $_esc_err"')
+        r = subprocess.run(["bash", "-c", driver], capture_output=True, text=True, timeout=60,
+                           env=constructed_env(HOME=tmp_path))
+        assert (r.stdout, r.stderr) == ("3 refused\n", ""), send
 
 
 def test_the_rejection_leads_the_recorded_detail(tmp_path, *, scratch_plane_env):
@@ -80,6 +95,7 @@ def test_the_rejection_leads_the_recorded_detail(tmp_path, *, scratch_plane_env)
     rows = [json.loads(line) for line in read_fleet_events(root).splitlines()]
     failed = [row for row in rows if row["type"] == "alert_delivery_failed"]
     assert len(failed) == 1, rows
+    assert "script_error" not in [row["type"] for row in rows], rows  # a send that fails is no fault of the script
     data = failed[0]["data"]
     detail = data["detail"]
     assert data["exit"] == 3, data

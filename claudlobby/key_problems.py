@@ -48,6 +48,7 @@ from .config import TELEGRAM_PLUGIN_TOKEN_VAR
 from .env_tiers import IN_FLEET_YAML, YAML_FILE
 from .key_checks import ALERT_CHAT, DEFINITE, SIGN_IN, TOOL_FILE, FleetCheck, KeyResult
 from .plane.ids import derive_uid
+from .reference_hints import APPLY_SETTINGS
 
 OPENED = "key_problem_opened"
 REMINDED = "key_problem_reminded"
@@ -194,7 +195,7 @@ def _fix(group: Group, fleet: str) -> str:
     if group.level in IN_FLEET_YAML:
         file = f"replace the file that {group.where} names for {key}, or " if group.level == YAML_FILE else ""
         return (f"{file}{'correct' if group.at_fault or file else 'set'} {key} under {group.where}, which a person applies "
-                f"with `claudlobby host update apply`, then {again}")
+                f"with `{APPLY_SETTINGS}`, then {again}")
     # Another value at fault may stand at another level than the bot's own, where a new one would only hide it.
     alone = group.bots[0] if group.level == "bot" and not group.at_fault and group.bots else ""
     if group.level in ("host", "root", "bot") and not alone or key == TELEGRAM_PLUGIN_TOKEN_VAR:

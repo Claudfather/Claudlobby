@@ -239,7 +239,7 @@ Set the fleet `.env` var (gitignored — the real value lives only there):
 GA4_SA_KEY_PATH=/abs/path/to/local/<fleet>/.secrets/<name>.json
 ```
 
-Then the operator applies the reviewed change with `claudlobby host update apply FULL_COMMIT`
+Then the operator applies the reviewed change with `claudlobby host update apply`
 from a shell outside any bot session. The 10 read-only tools compose in as auto-allowed
 `mcp__google-analytics__*` reads; the server's write tools do not exist without
 `--allow-write`, which the fragment never passes. `claudlobby host doctor` flags

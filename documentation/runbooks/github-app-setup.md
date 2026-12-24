@@ -130,7 +130,7 @@ revoked key vs clock skew) with a key-fingerprint recipe.
 3. **MCP** — the App-token GitHub server: add `github-app` to a bot's `mcp:` list
    (`mcp: [github-app]`). See [`../../library/integrations/github-app.md`](../../library/integrations/github-app.md).
 
-4. Apply the reviewed commit with `host update apply FULL_COMMIT` from an operator shell, using the stable installation CLI, and inspect it with `host update status` ([Managed Git delivery](../fleet-update-lifecycle.md#managed-git-delivery)). The composed `.gitconfig`,
+4. Apply the change with `claudlobby host update apply` from an operator shell, using the stable installation CLI, and inspect it with `host update status` ([Managed Git delivery](../fleet-update-lifecycle.md#managed-git-delivery)). The composed `.gitconfig`,
    `bot.conf`, and the `tools/gh` wrapper reach a running bot only at its next restart.
 
 ## Choosing the identity: App, operator, or both

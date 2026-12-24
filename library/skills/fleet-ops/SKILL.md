@@ -140,7 +140,7 @@ not proof that a running session has reloaded it.
 Source authoring with `bot create`
 or `library create` requires the operator or an explicitly equipped author;
 the operator applies the reviewed configuration separately with
-`host update apply FULL_COMMIT`. A team that already runs gets a new
+`claudlobby host update apply`. A team that already runs gets a new
 bot only through the operator's `bot add`.
 
 Use this guide for task, assignment, message, and request reads; the admitted
