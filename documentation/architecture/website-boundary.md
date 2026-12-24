@@ -85,11 +85,11 @@ describes the account and document handoff side.
 
 `start_workspace` is the computer run's last card. Its scope names who the start is for, from the computer's own
 records and under the keys the earlier cards use: `principal` and `host_uid` as `pair_owner` has them, and
-`workspace_id`, `app_user_id`, `issuer` and `operational_origin` as `bind_workspace` has them. `effects` has one line
-that names the owner, the workspace and the website user. The other keys list what the start installs. A yes counts for
-the owner and the link on the card only: when either changes before the yes, nothing starts and the run ends with
-`conflict`. Once the computer is paired and linked, the next run asks again, with the names as they are then. A computer on an
-older version leaves these seven keys out.
+`workspace_id`, `app_user_id`, `issuer` and `operational_origin` as `bind_workspace` has them (that card names the
+owner under the same two keys). `effects` has one line that names the owner, the workspace and the website user. The
+other keys list what the start installs. A yes counts for the owner and the link on the card only: when either changes
+before the yes, nothing starts and the run ends with `conflict`. Once the computer is paired and linked, the next run
+asks again, with the names as they are then. A computer on an older version leaves these seven keys out.
 
 ### The computer run's link intent
 

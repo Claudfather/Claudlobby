@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from contextlib import closing, contextmanager
 from dataclasses import replace
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -48,7 +49,8 @@ from claudlobby.report_payload import ReportPayload
 from claudlobby.stdio_json import wire as frame_bytes
 from claudlobby.stop_record import write_stop
 from claudlobby.task_queries import list_task_escalations
-from tests import (test_host_install as host, test_owner_computer_run as link_run,
+from claudlobby.update_job import update_job_label
+from tests import (test_host_install as host, test_linux_system_preinstall as root_steps, test_owner_computer_run as link_run,
                    test_plane_owner_connected_actions_http as actions_door,
                    test_plane_owner_connected_http as reads_door, test_plane_owner_setup_http as setup_door,
                    test_projects_read as projects_read, test_team_answer as answer_run,
@@ -111,7 +113,7 @@ class Team:
         self.fleet = FleetConfig(name, name, "lead", display_name="Büro am Markt", mission="Build and look after the shop's website.", bots={
             "lead": BotConfig("lead", "lead", ["project-team"], mission="Plan the work and check it.",
                               manages=["engineer", "reviewer"], model="opus"),
-            "engineer": BotConfig("engineer", "engineer", ["project-team"], display_name="Zoë", mission="Write the code.",
+            "engineer": BotConfig("engineer", "engineer", ["project-team"], display_name="Zoë", made_from="cast.ivo", mission="Write the code.",
                                   reports_to="lead", model="sonnet"),
             "reviewer": BotConfig("reviewer", "reviewer", ["project-team"], mission="Check every change.",
                                   reports_to="lead", model="sonnet")},
@@ -1081,6 +1083,89 @@ def link(tmp_path, monkeypatch):  # noqa: F811
 
 
 @pytest.fixture
+def first_setup(owner_clock, tmp_path, monkeypatch):
+    """The computer guide on a computer nobody has set up yet, from its first card to its last."""
+    samples, website = Samples(), guide._WORKSPACE_ORIGINS
+    computer = link_run.Computer(tmp_path, monkeypatch)
+    case, home = computer.case, tmp_path / "home"
+    # The user's own unit folder, which a new computer doesn't have yet.
+    units = case.directory = case.native.directory = computer.profile.units = home / ".config/systemd/user"
+    case.scope["directory"] = str(units)
+    samples.say(update_job_label(case.installation), update_job_label(SimpleNamespace(directory=INSTALLED)))
+    samples.say(case.installation.directory, INSTALLED)
+    samples.say(case.root.resolve(), DATA)
+    samples.say(case.settings, str(computer.profile.policy))
+    samples.say(home, "/home/claudlobby")
+    samples.say(guide.LINUX_TAILSCALE, "/usr/bin/tailscale")
+    for stand_in, real in zip(guide._WORKSPACE_ORIGINS, website):
+        samples.say(stand_in, real)
+
+    def run(name, **ending):
+        ran(samples, "computer", name, {}, lambda: computer.channel, lambda: computer.run(**ending).data)
+
+    run("said-no-to-the-start", decline={"start_workspace"})
+    run("only-the-start-is-left")
+    written, asked = case.settings.read_text(), computer.channel.scopes[0]["settings"]
+    assert hashlib.sha256(written.encode()).hexdigest() == asked["sha256"]
+    samples.texts("runs/computer", "only-the-start-is-left", {asked["path"]: written})
+    return samples
+
+
+@pytest.fixture
+def root(tmp_path, monkeypatch):
+    """The root step on a new Ubuntu computer: what it says it will do, before anybody says yes."""
+    samples = Samples()
+    with monkeypatch.context() as patched:  # its stand-ins for root's files go before the samples are read
+        module = root_steps.payload()
+        computer = root_steps.Computer(module, patched, tmp_path)
+        patched.setattr(module.time, "time", lambda: float(NOW))
+
+        def plan(case, kind):
+            request = {"schema_version": 1, "request_id": str(uuid4()), "artifact_sha256": computer.sha, "kind": kind,
+                       "selection": {"account": "claudlobby", "uid": 1002, "node_key": root_steps.NODE_KEY}}
+            answer = module.execute("inspect", request, computer.source, computer.daemon)
+            samples.add("setup/root", case, request=request, answer=answer)
+            return answer["proposal"]
+
+        native, installed = module.native, root_steps.INSTALLED.replace("ii  gh 2.45.0-1ubuntu0.3 amd64\n", "")
+        jq, gh = root_steps.SIMULATED, "Inst gh (2.45.0-1ubuntu0.3 Ubuntu:24.04/noble [amd64])\n"
+        offered = True
+
+        def apt(argv, effect=False):
+            """The packages of this computer, and whether Ubuntu's lists have gh."""
+            if argv[0] == "/usr/bin/dpkg-query":
+                return installed
+            if argv[:2] == ["/usr/bin/apt-cache", "policy"]:
+                return "gh:\n  Installed: (none)\n  Candidate: (none)\n"
+            if "--simulate" not in argv:
+                return native(argv, effect)
+            names = argv[argv.index("--") + 1:]
+            if "gh" in names and not offered:
+                raise module.Refusal("native_inspection_failed")
+            return (jq if "jq" in names else "") + (gh if "gh" in names else "")
+
+        patched.setattr(module, "native", apt)
+        plan("read-the-package-lists-again", "index-refresh")
+        plan("prepare-the-system", "system")
+        offered = False
+        plan("prepare-the-system-without-gh", "system")
+        offered = True
+        computer.add_team(1002)
+        plan("prepare-the-system-after-the-packages-failed", "system")
+        installed = root_steps.INSTALLED + "ii  jq 1.7.1-3build1 amd64\nii  libjq1 1.7.1-3build1 amd64\n"
+        manager = module.manager_plan
+        patched.setattr(module, "manager_plan", lambda selected: {**manager(selected), "linger": True})
+        patched.setattr(module, "relay_state", lambda *_: "present")
+        relay = plan("prepare-the-system-again", "system")["relay"]
+        units = module.relay_units(1002, "claudlobby", "/home/claudlobby")
+        assert relay["units"] == {name: hashlib.sha256(text.encode()).hexdigest() for name, text in units.items()}
+        samples.texts("setup/root", "prepare-the-system-again", units)
+        computer.daemon.serve = plan("open-the-private-address", "ingress")["after"]
+        plan("open-the-private-address-again", "ingress")
+    return samples
+
+
+@pytest.fixture
 def project(owner_clock, running, profile, tmp_path, monkeypatch):  # noqa: F811
     samples = Samples()
     samples.say(tmp_path.resolve() / "home", "/home/claudlobby")
@@ -1206,8 +1291,8 @@ def updates(local_install_source, tmp_path):  # noqa: F811
     return samples
 
 
-WORLDS = ("reads", "actions", "setup", "projects", "signin", "replacement", "team", "link", "project", "answers", "question_answers",
-          "updates")
+WORLDS = ("reads", "actions", "setup", "projects", "signin", "replacement", "team", "link", "first_setup", "root", "project", "answers",
+          "question_answers", "updates")
 
 
 @pytest.mark.parametrize("world", WORLDS)

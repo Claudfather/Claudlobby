@@ -90,8 +90,8 @@ Never set `GSC_ALLOW_DESTRUCTIVE=true`, and never add a write tool to a bot's
   call takes a `site_url` argument (`https://example.com/` for a URL-prefix property,
   or `sc-domain:example.com` for a domain property). The SA only sees properties it
   was added to, which is the natural guardrail on which sites a bot can read.
-- **Rotate** by replacing the key file at `GSC_SA_KEY_PATH` (path unchanged) and
-  restarting the bot; revoke the old key in GCP IAM.
+- **Rotate** with `claudlobby --fleet TEAM connector keys set GSC_SA_KEY_PATH --file NEW.json`,
+  which offers the restarts. Delete the old key in GCP IAM when its last lines say so.
 
 ## Setup walkthrough (full, generalized)
 
