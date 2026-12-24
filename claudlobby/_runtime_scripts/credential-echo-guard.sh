@@ -16,7 +16,7 @@
 # (`env -u NEON_API_KEY ...`) and repeats nothing from the command, which may
 # itself carry a value. The decision half is credential-echo-decide.py.
 #
-# FAILS OPEN, LOUDLY. Missing jq or python3, an unparseable payload, or a
+# FAILS OPEN, LOUDLY. A missing python3, an unparseable payload, or a
 # decider that cannot answer allows the call and leaves a breadcrumb: refusing
 # every Bash call fleet-wide is a worse outage than the hazard this guards.
 set -uo pipefail
@@ -53,15 +53,18 @@ case "$payload" in
 *) _allow ;;
 esac
 
-_bail() { # <reason> — fail open, but leave a breadcrumb
+_record() { # <message> — leave a breadcrumb
     # lib-common is sourced in a subshell: an `exit` inside it ends the subshell,
     # not this hook.
     (
         # shellcheck source=lib-common.sh
         . "$LIB_DIR/lib-common.sh" &&
-            emit_script_error "" "credential-echo-guard.sh" 1 \
-                "$1 — credential-echo guard INACTIVE"
+            emit_script_error "" "credential-echo-guard.sh" 1 "$1"
     ) >/dev/null 2>&1 || true
+}
+
+_bail() { # <reason> — fail open, but leave a breadcrumb
+    _record "$1 — credential-echo guard INACTIVE"
     _allow
 }
 
@@ -75,7 +78,7 @@ _event() { # <event> <data_json> — count a refusal or an unparsed command
 }
 
 _deny() { # <reason> — print the refusal; the caller then records it and exits
-    _feed "$1" jq -Rsc \
+    _feed "$1" "${JQ[@]}" -Rsc \
         '{hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:rtrimstr("\n")}}'
 }
 
@@ -84,18 +87,23 @@ _feed() { # <text> <command...> — the command reads the text through a pipe; i
     return "${PIPESTATUS[1]}"
 }
 
-command -v jq >/dev/null 2>&1 || _bail "jq not available"
 PY_BIN="$(command -v python3 || true)"
 [ -n "$PY_BIN" ] || _bail "python3 not available"
+# Without jq, python3 reads the request and writes the answer: slower, the same bytes.
+JQ=(jq)
+command -v jq >/dev/null 2>&1 || {
+    _record "jq not available — python3 does its work, so the credential-echo guard still works, only slower; install jq"
+    JQ=("$PY_BIN" "$LIB_DIR/guard-json.py")
+}
 DECIDER="$LIB_DIR/credential-echo-decide.py"
 [ -r "$DECIDER" ] || _bail "credential-echo-decide.py missing"
 
-tool="$(_feed "$payload" jq -r '.tool_name // empty' 2>/dev/null)" || _bail "unparseable hook payload"
+tool="$(_feed "$payload" "${JQ[@]}" -r '.tool_name // empty' 2>/dev/null)" || _bail "unparseable hook payload"
 case "$tool" in
 Bash) ;;
 *) _allow ;;
 esac
-cmd="$(_feed "$payload" jq -r '.tool_input.command // empty' 2>/dev/null)" || _bail "unparseable hook payload"
+cmd="$(_feed "$payload" "${JQ[@]}" -r '.tool_input.command // empty' 2>/dev/null)" || _bail "unparseable hook payload"
 [ -n "$cmd" ] || _allow
 
 verdict="$(_feed "$cmd" "$PY_BIN" "$DECIDER" 2>/dev/null)" || _bail "decider failed"
@@ -112,14 +120,14 @@ allow) _allow ;;
 unparsed)
     # Allowed, and COUNTED: a command the decider cannot read cannot be
     # judged, and bash itself refuses the same unbalanced input.
-    _event credential_echo_unparsed "$(jq -nc --arg detail "$row" '{detail: $detail}' 2>/dev/null || echo '{}')"
+    _event credential_echo_unparsed "$("${JQ[@]}" -nc --arg detail "$row" '{detail: $detail}' 2>/dev/null || echo '{}')"
     _allow
     ;;
 deny)
     [ -n "$reason" ] || _bail "decider returned no reason"
     _deny "$reason" || _bail "answer not built"
     # The record names the row and the CLI, never the command: it can carry a value.
-    _event credential_echo_refused "$(jq -nc --arg row "$row" --arg cli "$cli" '{row: $row, cli: $cli}' 2>/dev/null || echo '{}')"
+    _event credential_echo_refused "$("${JQ[@]}" -nc --arg row "$row" --arg cli "$cli" '{row: $row, cli: $cli}' 2>/dev/null || echo '{}')"
     exit 0
     ;;
 esac
