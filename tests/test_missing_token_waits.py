@@ -293,7 +293,7 @@ def test_the_person_is_told_the_token_is_missing_and_what_to_do(cold, monkeypatc
         f"in {worker.root / 'runtime/bots/worker/.env'}, give the token to the variable that "
         "telegram.token_env names for worker in fleet.yaml, in place of its empty line if there is one "
         "(with no token_env there, choose a name for it, and once the token is in place add it to fleet.yaml "
-        "and use host update apply); then run bot stop worker --now and bot start worker")
+        "and run claudlobby host update apply); then run bot stop worker --now and bot start worker")
     assert failed["data"]["native_outcome"] == "unknown" and failed["data"]["target"] == worker.native.target
 
 
