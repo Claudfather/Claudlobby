@@ -930,6 +930,30 @@ is_shared_project_origin() {
     [ "$(git --git-dir="$real" rev-parse --is-bare-repository 2>/dev/null)" = true ]
 }
 
+# leave_out_of_commits <copy>
+# For a new copy of a project without a top-level .gitignore: name packages and
+# caches in the copy's own ignore list (.git/info/exclude, never part of the
+# project), so "add everything" does not commit them. A name the project has
+# files under, on its default branch, is not listed. Neither is `.env`, `dist`
+# or `build`: git overwrites an ignored file without a word, and those can be
+# real work. A list that is a link belongs to somebody else and is left alone.
+# Always returns 0.
+leave_out_of_commits() {
+    local copy="$1" list="$1/.git/info/exclude" name tracked
+    if [ -e "$copy/.gitignore" ] || [ -L "$copy/.gitignore" ] || [ -L "$copy/.git/info" ] || [ -L "$list" ]; then
+        return 0
+    fi
+    mkdir -p "$copy/.git/info" || return 0
+    # The list a git template brings may end without a line break.
+    printf '\n' >>"$list" || return 0
+    for name in node_modules .venv __pycache__ .pytest_cache .DS_Store; do
+        # Not known whether the project has it: not listed, so nothing of the project is hidden.
+        tracked="$(git -C "$copy" ls-files -- ":(glob,icase)**/$name" ":(glob,icase)**/$name/**" || echo unknown)"
+        [ -n "$tracked" ] || printf '%s\n' "$name" >>"$list"
+    done
+    return 0
+}
+
 # clone_project_copies <bot_dir>
 # Each declared git project (CLAUDLOBBY_PROJECTS from bot.conf: space-separated
 # name=origin pairs) gets this bot's own copy at projects/<name>. A missing copy
@@ -942,7 +966,8 @@ is_shared_project_origin() {
 # link or not a clone (not_a_clone), that clones another repository
 # (origin_differs), or that could not be cloned (clone_failed) records
 # project_clone_failed, so the bot's brief shows the copy missing; the bot still
-# starts. Always returns 0.
+# starts. A new copy may get an ignore list of its own (leave_out_of_commits).
+# Always returns 0.
 clone_project_copies() {
     local bot_dir="$1" entry name origin copy staging reason current
     [ -n "${CLAUDLOBBY_PROJECTS:-}" ] || return 0
@@ -962,6 +987,7 @@ clone_project_copies() {
             reason="not_a_shared_repository"
         elif ! { rm -rf -- "$staging" \
                 && GIT_TERMINAL_PROMPT=0 git clone --quiet -- "$origin" "$staging" >>"$bot_dir/logs/startup.log" 2>&1 \
+                && leave_out_of_commits "$staging" 2>>"$bot_dir/logs/startup.log" \
                 && mv -- "$staging" "$copy"; }; then
             rm -rf -- "$staging" 2>/dev/null || true
             reason="clone_failed"

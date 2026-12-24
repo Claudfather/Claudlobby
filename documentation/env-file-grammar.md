@@ -28,8 +28,9 @@ A refusal names the rule and never the value.
 
 ## How a key is saved
 
-`set_key` and `remove_key` in `claudlobby/dotenv.py` change only the lines that set that name, and
-every other byte of the file stays. The first such line becomes the new one, in its place, and the
+`set_key`, `set_keys` and `remove_key` in `claudlobby/dotenv.py` change only the lines that set that
+name, or those names, and every other byte of the file stays. `set_keys` saves all of its names in one
+step, or none. The first such line becomes the new one, in its place, and the
 others go. A name that is not there yet goes on the last line.
 
 A line that sets the name is one row: the name, `=`, and one value. It may have `export` before it,

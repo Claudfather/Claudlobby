@@ -58,6 +58,9 @@
 #                 an empty list can be the provider's own delay.
 #   check.choices the fields of each item in that list to pass on, so nobody
 #                 is asked for a value the provider can list.
+#   check.settles {NAME: field}, or {NAME: {region: value}}: the other values
+#                 that choosing one of those items gives. `connector keys set`
+#                 saves them with the key, where a bot has none.
 #   check.rejected, check.lacks_permission
 #                 HTTP statuses that mean the key is not valid, or valid but
 #                 unable to do what the bot needs. Defaults [401] and [403];
@@ -371,6 +374,9 @@ posthog:
       wrong_value: {404: POSTHOG_PROJECT_ID}
       reaches: {project: results}
       choices: [id, name]
+      settles:
+        POSTHOG_PROJECT_ID: id
+        POSTHOG_HOST: {US: mcp.posthog.com, EU: mcp-eu.posthog.com}
       needs: read the projects the bot's questions are about
 
 printify:

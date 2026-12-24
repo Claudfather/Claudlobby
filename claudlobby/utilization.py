@@ -122,7 +122,8 @@ def _find_state_transition(
     Walks backward from the end of entries. If the last entry matches
     ``target_state``, keeps walking back while entries match. Returns
     the timestamp of the first entry in the contiguous run, or None if
-    the last entry doesn't match ``target_state``.
+    the last entry doesn't match ``target_state``. A gap longer than the
+    cap above ends the run: nobody saw what the bot did in it.
     """
     if not entries:
         return None
@@ -130,10 +131,10 @@ def _find_state_transition(
         return None
 
     transition_ts = entries[-1][0]
-    for i in range(len(entries) - 2, -1, -1):
-        if entries[i][1] != target_state:
+    for ts, state in reversed(entries[:-1]):
+        if state != target_state or (transition_ts - ts).total_seconds() > _MAX_INTERVAL_SECS:
             break
-        transition_ts = entries[i][0]
+        transition_ts = ts
     return transition_ts
 
 

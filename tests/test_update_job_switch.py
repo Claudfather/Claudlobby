@@ -90,6 +90,56 @@ def test_a_job_that_ships_off_and_is_switched_on_runs_after_the_update(computer)
     assert done["phase"] == "done" and done["health_errors"] == {} and _runs(computer, SHIPS_OFF)
 
 
+def _own(computer, sweep=None, slots=None):
+    """Give team alpha this `sweep:`, and its lead these briefing slots. None takes either out of the file."""
+    manifest = computer.root / "local/alpha/fleet.yaml"
+    fleet = yaml.safe_load(manifest.read_text())
+    for holder, name, value in ((fleet["fleet"], "sweep", sweep),
+                                (fleet["fleet"]["bots"]["lead"], "briefing", slots and {"slots": slots})):
+        holder.pop(name, None)
+        if value is not None:
+            holder[name] = value
+    manifest.write_text(yaml.safe_dump(fleet, sort_keys=False))
+
+
+SWEEP, BRIEFING = "code-audit-sweep", "briefing-lead-evening"
+EVENING = {"morning": "*-*-* 08:30:00", "evening": "*-*-* 18:30:00"}
+
+
+def test_the_sweep_and_a_briefing_slot_that_the_teams_file_turns_off_are_gone(computer):
+    on = {"owner_bot": "lead", "repos": ["o/a"]}
+    _own(computer, on, EVENING)
+    computer.update("On")
+    done = computer.case.run_job()
+    assert done["health_errors"] == {} and _runs(computer, SWEEP) and _runs(computer, BRIEFING)
+    assert "This update turned on the timed job code-audit-sweep of team alpha." in _said(computer)
+    _own(computer, {**on, "enabled": False}, {"morning": EVENING["morning"]})
+    computer.update("Off")
+    done = computer.case.run_job()
+    assert done["phase"] == "done" and done["health_errors"] == {}
+    assert _units(computer, SWEEP) == _units(computer, BRIEFING) == ([GONE, GONE], [])
+    assert _runs(computer, "briefing-lead-morning") and _runs(computer, SHIPS_ON)
+    assert _said(computer) == (
+        "This update turned off the timed job briefing-lead-evening of team alpha: it is off in the team's settings. "
+        "To have it on, add its slot to the bot's briefing in the team's file and update again. "
+        "This update turned off the timed job code-audit-sweep of team alpha: it is off in the team's settings. "
+        "To have it on, turn on sweep in the team's file and update again.")
+    _own(computer, on)  # and the bot's last briefing slot goes
+    link = computer.case.directory / f"timers.target.wants/com.alpha.{SWEEP}.timer"
+    link.symlink_to(computer.case.directory / f"com.alpha.{SWEEP}.timer")  # of an install removed by hand
+    with pytest.raises(updater.UpdateError, match=f"Remove {link}, run systemctl --user daemon-reload"):
+        computer.update("On again")
+    link.unlink()
+    updater.apply_or_continue(computer.case.installation)
+    assert computer.case.run_job()["health_errors"] == {} and _runs(computer, SWEEP)
+    assert _units(computer, "briefing-lead-morning") == ([GONE, GONE], [])
+    # What the update says goes by the same field as for the other jobs, a job that the computer keeps off included.
+    record = updater.read_update(computer.case.installation)
+    record["consumers"][f"com.alpha.{SWEEP}.timer"]["intent"]["enabled"] = False
+    assert (f"Once the update is done, to have it run: systemctl --user enable --now com.alpha.{SWEEP}.timer."
+            in updater.switched_words(record))
+
+
 class _Cut(BaseException):
     """The computer stops here."""
 
@@ -156,7 +206,8 @@ def _row(tmp_path, name, *, manager="Linux", state=GONE, **fields):
     return row
 
 
-def test_a_paused_job_that_is_switched_off_leaves_nothing_to_come_back(tmp_path):
+@pytest.mark.parametrize("generated", [True, False], ids=["enroll", "sweep"])
+def test_a_paused_job_that_is_switched_off_leaves_nothing_to_come_back(tmp_path, generated):
     name, masked = "com.alpha.job.timer", "masked-runtime masked inactive"
     row = _row(tmp_path, name, state=masked)
     installed = Path(row["installed"][0]["path"])
@@ -167,7 +218,7 @@ def test_a_paused_job_that_is_switched_off_leaves_nothing_to_come_back(tmp_path)
     row.update(installed=[], preserved_mask={"installed_path": str(installed)})
     unit = {"platform": "Linux", "source": row["declaration"]["source"]}
     rows = [row]
-    services._follow_switches(rows, {"units": [{**unit, "enroll": True}]}, {"units": [{**unit, "enroll": False}]},
+    services._follow_switches(rows, {"units": [{**unit, "enroll": True}]}, {"units": [{**unit, "enroll": False}] * generated},
                               None, installed.parent, {}, set(), "Linux")
     assert rows[0]["switch"] == "off"
     store, native = Store(tmp_path, rows[0]), UnitStates({name: masked})

@@ -106,7 +106,16 @@ def _equipment_of(payload: dict) -> dict:
     return eq if isinstance(eq, dict) else {}
 
 
-def _bot_row(ent: dict) -> dict:
+def _managers(entities) -> dict[str, str]:
+    """Fleet alias -> the bot its fleet.yaml names as ``manager``, which is who
+    leads it. A bot's own ``reports_to`` is optional and can't tell: it is null
+    for the manager and for a bot whose file says nothing."""
+    named = {e["entity_alias"]: (e.get("payload") or {}).get("manager")
+             for e in entities if e["entity_type"] == "fleet"}
+    return {fleet: bot for fleet, bot in named.items() if isinstance(bot, str) and bot}
+
+
+def _bot_row(ent: dict, managers: dict[str, str]) -> dict:
     p = ent.get("payload") or {}
     eq = _equipment_of(p)
     org = p.get("org") if isinstance(p.get("org"), dict) else {}
@@ -118,6 +127,7 @@ def _bot_row(ent: dict) -> dict:
         "account": p.get("account"),
         "mission": org.get("mission"),
         "reports_to": org.get("reports_to"),
+        "manager": managers.get(fleet_of(ent["entity_alias"])),
         "manages": org.get("manages") or [],
         "group": org.get("group"),
         "permissions_mode": posture.get("permissions_mode"),
@@ -129,12 +139,12 @@ def _bot_row(ent: dict) -> dict:
 
 def fleet_inventory(conn, fleet: str | None = None) -> dict:
     """What is active on a fleet (or every fleet when ``fleet`` is None)."""
-    bots = _rr.current_entities(conn, entity_type="bot", fleet=fleet)
-    projects = _rr.current_entities(conn, entity_type="project", fleet=fleet)
-    items = _rr.current_entities(conn, entity_type="library_item",
-                                 fleet=fleet)
+    entities = _rr.current_entities(conn, fleet=fleet)
+    bots, projects, items = ([e for e in entities if e["entity_type"] == kind]
+                             for kind in ("bot", "project", "library_item"))
+    managers = _managers(entities)
 
-    bot_rows = [_bot_row(b) for b in bots]
+    bot_rows = [_bot_row(b, managers) for b in bots]
     # A short name that two fleets both use is qualified as fleet/name in
     # every label (`qualified_labels`, the one definition), so an all-fleets
     # read never shows two indistinguishable cards or attributes one bot's
@@ -207,8 +217,9 @@ def fleet_inventory(conn, fleet: str | None = None) -> dict:
 def bot_equipment(conn, alias: str) -> dict | None:
     """One bot's composition + its change history. None when the bot has
     no current keyframe (absent ≠ empty: the caller renders panel-state)."""
-    current = [e for e in _rr.current_entities(conn, entity_type="bot")
-               if e["entity_alias"] == alias]
+    entities = _rr.current_entities(conn)
+    current = [e for e in entities
+               if e["entity_type"] == "bot" and e["entity_alias"] == alias]
     if not current:
         return None
     ent = current[0]
@@ -249,6 +260,7 @@ def bot_equipment(conn, alias: str) -> dict | None:
         "equipment": {k: eq.get(k) for k in EQUIPMENT_KEYS if k in eq},
         "posture": p.get("posture") or {},
         "org": p.get("org") or {},
+        "manager": _managers(entities).get(fleet_of(alias)),
         "schedule": p.get("schedule") or {},
         "composed_hashes": p.get("composed_hashes") or {},
         "vault_rev": p.get("vault_rev"),
