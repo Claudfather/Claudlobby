@@ -37,7 +37,7 @@ from .stop_request import StopRequest, on_record
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
 #: What a new team's folder may already hold, and as what. The team uses it from its first start.
 OWN = {".env": stat.S_ISREG, "library": stat.S_ISDIR, "projects.yaml": stat.S_ISREG}
-#: Plain files that may be there too, and that no bot reads: the copy `bot create` leaves, the lock that
+#: Plain files that may be there too, and that set nothing: the copy `bot create` leaves, the lock that
 #: ``dotenv.edit`` leaves, and the Finder's, which comes and changes when somebody looks into the folder.
 FINDER = ".DS_Store"
 PASSED_OVER = ("fleet.yaml.bak", ".env.lock", FINDER)
@@ -165,8 +165,9 @@ def _destination(root, name, committed):
     """The new team's file, in a place nothing uses. Its folder may be there already (``_own``)."""
     folder = root / "local" / name
     for other, item in committed.items():
+        theirs = Path(item["manifest"]).parent
         # On a disk that takes Web-App for web-app, another spelling is that team's own folder.
-        if other == name or folder.is_dir() and folder.samefile(Path(item["manifest"]).parent):
+        if other == name or folder.is_dir() and theirs.is_dir() and folder.samefile(theirs):
             raise TeamAddRefused("name_taken", f"This computer already has a team named {other}.")
     if (root / "local").is_symlink():
         raise TeamAddRefused("folder_taken", f"{root / 'local'} is a link; a team can't be added through it.")

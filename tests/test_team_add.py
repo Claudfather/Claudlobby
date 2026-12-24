@@ -287,25 +287,31 @@ def test_what_the_review_binds_follows_every_change_in_the_folder(tmp_path, chan
     assert team_add._own(folder) != before
 
 
-@pytest.mark.parametrize("edited,when", [("library/expertise/site-care.md", "while it is prepared"),
-                                         (".env", "while it is prepared"), (".env", "before the start"),
-                                         ("runtime/bots/engineer/memory/MEMORY.md", "while it is prepared")])
+@pytest.mark.parametrize("edited,when", [(".env", "before the start"), (".env", "after the render"),
+                                         # Nothing else would refuse these: the render takes them as they are by then.
+                                         ("library/expertise/site-care.md", "before the render"),
+                                         ("runtime/bots/engineer/memory/MEMORY.md", "before the render")])
 def test_a_folder_that_changed_since_the_plan_starts_nothing(tmp_path, monkeypatch, edited, when):
     case = _in_use(tmp_path, monkeypatch)
     folder, content = _bring(case.root / "local/docs-site"), _with_site_care(case)
     review, before, held = plan_team(_package(case), content)["review"], _state(case), _held(folder)
     real = updater.prepare_candidate_render
 
-    def edit(*args, **kwargs):
-        done = real(*args, **kwargs) if args else None
+    def edit():
         (folder / edited).parent.mkdir(parents=True, exist_ok=True)
         with (folder / edited).open("a") as file:
             file.write("# one more line\n")
+
+    def rendered(*args, **kwargs):
+        if when == "before the render":
+            edit()
+        done = real(*args, **kwargs)
+        if when == "after the render":
+            edit()
         return done
     if when == "before the start":
         edit()
-    else:
-        monkeypatch.setattr(updater, "prepare_candidate_render", edit)
+    monkeypatch.setattr(updater, "prepare_candidate_render", rendered)
     _refused("plan_changed", start_team, _package(case), content, review)
     assert (folder / edited).read_text().endswith("# one more line\n")
     assert _config(case) == before[0] and not (folder / "fleet.yaml").exists() and _state(case)[2:] == before[2:]
@@ -334,6 +340,13 @@ def test_another_spelling_of_a_running_team_is_that_team(tmp_path, monkeypatch):
         (case.root / "local/Web-App").mkdir()
     refusal = _refused("name_taken", plan_team, _package(case), _file(case, name="Web-App"))
     assert str(refusal) == "This computer already has a team named web-app."
+
+
+def test_a_running_team_without_its_folder_is_still_named_as_the_cause(tmp_path, monkeypatch):
+    case = _in_use(tmp_path, monkeypatch)
+    _bring(case.root / "local/docs-site")
+    (case.root / "local/web-app").rename(tmp_path / "moved")
+    assert _refused("unpublished_changes", plan_team, _package(case), _file(case)).names == ("web-app",)
 
 
 def test_a_start_that_fails_or_is_cleared_takes_back_only_its_own_file(tmp_path, monkeypatch):
