@@ -366,6 +366,24 @@ print(json.dumps(found))
 """
 
 
+def test_the_service_s_storage_is_made_without_letting_anybody_ask(tmp_path):
+    ensure_host_uid(tmp_path / "state")
+    access = OwnerAccess.initialize(tmp_path)
+    empty = access.replacement().connection()
+    access.replacement().prepare(expected=empty)
+    access.replacement().prepare(expected=empty)  # a second time finds it there
+    assert access.workspace().status() and access.replacement().connection() == empty
+    with pytest.raises(AccessDenied):
+        ask(access, OWNER, **NEW)
+
+
+def test_making_the_storage_keeps_a_connection_and_refuses_a_changed_one(used):
+    store, before = used.access.replacement(), used.access.replacement().connection()
+    store.prepare(expected=before)
+    assert store.connection() == before and reads(used.access, used.reader) == used.owner
+    with pytest.raises(AccessDenied, match="connection_changed"):
+        store.prepare(expected=replace(before, binding=None))
+
 @pytest.mark.parametrize("what,afterwards", [("replace", (False, True)), ("end", (False, False))])
 def test_a_kill_at_any_moment_leaves_the_old_connection_or_the_new_one(used, tmp_path_factory, what, afterwards):
     access = used.access

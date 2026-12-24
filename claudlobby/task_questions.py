@@ -60,6 +60,7 @@ class Question:
     question: str | None
     state: str  # waiting | answered | withdrawn | task_ended | passed
     end: QuestionEnd | None = None
+    task_open: bool = True
 
 
 @dataclass(frozen=True)
@@ -192,7 +193,7 @@ def read_question(conn, question_id, *, root, host_uid, fleet_uid) -> Question:
     except (ValueError, AttributeError):
         words = None
     return Question(question_id, task_id, row["occurred_at"], _asker(conn, root, row),
-                    words if isinstance(words, str) else None, state, end)
+                    words if isinstance(words, str) else None, state, end, task.open)
 
 
 def answer_words(text) -> str:

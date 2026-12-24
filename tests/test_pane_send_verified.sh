@@ -638,6 +638,14 @@ r=$(PANE_SEND_ENTER_TRIES=2 run_send_rc "$typed" "$HINT" "$shown")
 assert_eq "PANE_SEND_ENTER_TRIES=2: two Enters, then no submit" "3 3" "$r"
 r=$(PANE_SEND_ENTER_TRIES=junk run_send_rc "$typed" "$HINT" "$shown")
 assert_eq "a malformed PANE_SEND_ENTER_TRIES falls back to four Enters" "5 3" "$r"
+# The verify window is read in base 10: the second Enter gets a whole window too.
+# Short windows, as each tick is a capture and this suite has 120 s in all.
+for t in 012 09; do
+    r=$(sleep() { :; }; PANE_SEND_ENTER_TRIES=2 PANE_SEND_VERIFY_TICKS=$t run_send_rc "$typed" "$HINT" "$shown") || true
+    assert_eq "PANE_SEND_VERIFY_TICKS=$t: two Enters, then no submit" "3 3" "$r"
+    r=$(awk '/^send:Enter$/ { n++; next } n == 2 && /^capture:/ { c++ } END { print c + 0 }' "$ORDER_LOG")
+    assert_eq "PANE_SEND_VERIFY_TICKS=$t: a whole window after the second Enter" "$((10#$t))" "$r"
+done
 
 # (h) A receiver mid-turn: the Enter queues the message. Live frames (claude
 # 2.1.285, a turn held open by a local stand-in API): the box holding a tracked
@@ -1045,6 +1053,11 @@ export PANE_SEND_CHUNK_BYTES=notanumber
 r=$(run_send "$payload2500" "${BIG_SENT[@]}")
 assert_eq "a malformed cap falls back to the default (7 chunks at 400)" "7" "$(chunk_count)"
 unset PANE_SEND_CHUNK_BYTES
+
+# The cap is read in base 10: 090 is 90 bytes, so 200 bytes go as 90, 89 and 21.
+r=$(PANE_SEND_CHUNK_BYTES=090 run_send "${payload2500:0:200}" "${BIG_SENT[@]}") || true
+assert_eq "PANE_SEND_CHUNK_BYTES=090: three chunks and one Enter" "4" "$r"
+assert_eq "PANE_SEND_CHUNK_BYTES=090: the first chunk is 90 bytes" "90" "$(chunk_bytes "$CHUNK_DIR/001" 2>/dev/null)"
 
 # A malformed SETTLE must not be able to strand a bot either, and this one is
 # sharper than the cap: `sleep` rejects its argument with a non-zero status, and

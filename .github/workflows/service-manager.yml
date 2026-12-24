@@ -15,6 +15,8 @@ on:
       - harness/job-switch-canary.py
       - claudlobby/update_services.py
       - claudlobby/_runtime_scripts/supervisor.sh
+      - harness/owner-relay-canary.py
+      - claudlobby/owner_address.py
 
 permissions:
   contents: read
@@ -33,6 +35,7 @@ jobs:
       matrix:
         script:
           - harness/job-switch-canary.py
+          - harness/owner-relay-canary.py
     steps:
       - uses: actions/checkout@v4
         with:

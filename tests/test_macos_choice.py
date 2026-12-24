@@ -28,7 +28,7 @@ def test_an_ordinary_change_runs_its_own_tests_and_the_mac_only_ones():
     assert {*choice["changed"], *choice["named"]} <= set(tests)
     # The rest of the tests only a Mac runs: none of a file that runs whole, nor the long one.
     assert set(macos_choice.MAC_ONLY) - set(tests) == {macos_choice.SWITCH_TEST} | {
-        test for test in macos_choice.MAC_ONLY if test.startswith("tests/test_env_writer.py::")}
+        test for test in macos_choice.MAC_ONLY if test.split("::")[0] in tests and "::" in test}
     assert not {test for test in macos_choice.MAC_ONLY if "[" in test} & set(macos_choice.selected(
         {**choice, "changed": [], "parts": sorted({test.split("[")[0] for test in macos_choice.MAC_ONLY})}))
 
@@ -245,6 +245,26 @@ def test_a_test_left_out_of_a_whole_file_is_not_run(tmp_path):
                           cwd=tmp_path, env=constructed_env(HOME=str(tmp_path)), capture_output=True, text=True)
     assert "test_x.py::test_a" in done.stdout and "test_y.py::test_c" in done.stdout, done.stdout + done.stderr
     assert "test_x.py::test_b" not in done.stdout
+
+
+def test_the_tests_that_exist_only_where_zsh_does_are_on_the_list(tmp_path):
+    """Linux has no zsh, so such a case is never listed there, not even as skipped, and nothing else would
+    notice it. It is found in files that ask `which` for "zsh". A test that Linux lists and skips asks for a
+    higher ceiling in tests/ci_shards.py, which names the list."""
+    (tmp_path / "pretend.py").write_text(
+        "import os, shutil\nreal = shutil.which\n"
+        "shutil.which = lambda name, *a, **k: (os.environ['ZSH'] or None) if name == 'zsh' else real(name, *a, **k)\n")
+    files = [name for name in macos_choice._git("ls-files", "tests/test_*.py").decode().splitlines()
+             if re.search(r'"zsh"', text := (REPO / name).read_text(encoding="utf-8")) and "which(" in text]
+    listed = []
+    for zsh in ("/bin/zsh", ""):
+        done = subprocess.run([sys.executable, "-m", "pytest", "--collect-only", "-q", "-p", "pretend", "-p", "no:cacheprovider", *files],
+                              cwd=REPO, capture_output=True, text=True,
+                              env=constructed_env(HOME=str(tmp_path), PYTHONPATH=str(tmp_path), ZSH=zsh))
+        assert done.returncode == 0, done.stdout + done.stderr
+        listed.append({line for line in done.stdout.splitlines() if "::" in line})
+    alone = listed[0] - listed[1]
+    assert alone and alone <= set(macos_choice.MAC_ONLY), alone - set(macos_choice.MAC_ONLY)
 
 
 def test_a_file_never_timed_counts_as_so_many_average_tests(monkeypatch, tmp_path):
@@ -584,6 +604,28 @@ def test_the_results_go_into_a_folder_of_their_own():
     (download,) = [step for step in JOBS["changed-tests"]["steps"] if "download-artifact" in step.get("uses", "")]
     assert JOBS["changed-tests"]["steps"][-1]["run"] == (
         f"python3 tests/macos_choice.py check {download['with']['path']}/macos-results")
+
+
+def test_the_whole_suites_macos_shards_count_a_macs_own_times(tmp_path):
+    done = _command("times", tmp_path / "times.json", HOME=str(tmp_path))
+    assert done.returncode == 0, done.stderr
+    times = json.loads((tmp_path / "times.json").read_text())
+    recorded = json.loads((REPO / ".test_durations").read_text())
+    alone = {test: taken for test, taken in macos_choice.MAC_ONLY.items() if "::" in test}
+    assert times == {**recorded, **alone} and times[SWITCH] == 285  # Linux recorded its skip
+    steps = yaml.safe_load((REPO / ".github/workflows/test.yml").read_text())["jobs"]["supported-macos-shard"]["steps"]
+    runs = [step.get("run", "") for step in steps]
+    made, = [n for n, run in enumerate(runs) if "tests/macos_choice.py times mac-durations.json" in run]
+    used, = [n for n, run in enumerate(runs) if "--durations-path mac-durations.json" in run]
+    assert made < used
+    # A release run takes this workflow from main and the tests from its commit, which may not know `times`.
+    script = tmp_path / ".venv/bin/python"
+    script.parent.mkdir(parents=True)
+    script.write_text("#!/bin/sh\nexit 1\n")
+    script.chmod(0o755)
+    (tmp_path / ".test_durations").write_text("{}\n")
+    subprocess.run(["bash", "-e", "-c", runs[made]], cwd=tmp_path, env=constructed_env(), check=True)
+    assert (tmp_path / "mac-durations.json").read_text() == "{}\n"
 
 
 @pytest.mark.parametrize("rc,limit", [(0, False), (1, False), (124, True), (137, True)])
