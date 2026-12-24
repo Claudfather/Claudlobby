@@ -35,6 +35,64 @@ def _call(capsys, root, *argv, expected=0):
     return result
 
 
+def test_finished_since_a_moment_lists_the_newest_end_first_with_its_words(active, capsys):
+    root, host = active
+    from claudlobby.activation_identity import read_current_identity_bindings
+    bindings = read_current_identity_bindings(root, "example", package=host.package)
+    worker, fleet_uid = bindings["bots"]["worker"], bindings["fleet_uid"]
+    with sqlite3.connect(db_file(root)) as conn:
+        for name, day in (("old", 1), ("first", 11), ("second", 12)):
+            _task(conn, f"wi_{name}", fleet_uid=fleet_uid)
+            _assignment(conn, f"asg_{name}", f"wi_{name}", fleet_uid=fleet_uid)
+            _event(conn, f"wi_{name}", f"asg_{name}", "completed", fleet_uid=fleet_uid, actor_uid=worker,
+                   detail=json.dumps({"summary": f"The {name}\none."}))
+            conn.execute("UPDATE assignments SET assignee_uid=? WHERE work_item_id=?",
+                         (worker, f"wi_{name}"))
+            conn.execute("UPDATE events SET occurred_at=? WHERE work_item_id=?", (f"2026-09-{day:02}T08:00:00+00:00", f"wi_{name}"))
+    listing = ("task", "list", "--state", "completed", "--since", "2026-09-11T00:00:00+02:00")
+    data = _call(capsys, root, *listing)["data"]
+    assert [(row["task_id"], row["summary"], row["finished_by_uid"]) for row in data["items"]] == [
+        ("wi_second", "The second\none.", worker), ("wi_first", "The first\none.", worker)]
+    assert (data["next_cursor"], data["unread"]) == (None, [])
+    assert len(_call(capsys, root, *listing, "--bot", "worker")["data"]["items"]) == 2
+    assert _call(capsys, root, *listing, "--bot", bindings["manager"])["data"]["items"] == []
+    page = _call(capsys, root, *listing, "--limit", "1")["data"]
+    rest = _call(capsys, root, *listing, "--limit", "1", "--cursor", page["next_cursor"])["data"]
+    assert [row["task_id"] for row in rest["items"]] == ["wi_first"] and rest["next_cursor"] is None
+    assert main(["--root", str(root), *listing]) == 0
+    assert capsys.readouterr().out.splitlines()[0].endswith("\tKeep my title\tThe second one.")
+    for refused in (("--state", "completed", "--since", "2026-09-11"), ("--since", "2026-09-11T00:00:00Z"),
+                    ("--state", "completed", "--since", "2026-09-11T00:00:00Z", "--limit", "51")):
+        error = _call(capsys, root, "task", "list", *refused, expected=2)["error"]
+        assert error["code"] == "invalid_argument" and any(word in error["message"] for word in ("zone", "states", "50"))
+
+
+@pytest.mark.parametrize("command, also, recorded", [
+    (("list", "--state", "all"), "", ()),
+    (("list", "--state", "completed", "--since", "2026-09-11T00:00:00Z"), "\tAll\\u001b[2J done. Twice.\n", ("summary",)),
+    (("show", "wi_odd"), "\nhttps://example.invalid/\\u001b[2J1\tunknown\n", ("pr_url",))])
+def test_what_people_and_bots_wrote_is_shown_with_its_control_characters_written_out(active, capsys, command, also, recorded):
+    root, host = active
+    from claudlobby.activation_identity import read_current_identity_bindings
+    bindings = read_current_identity_bindings(root, "example", package=host.package)
+    worker, fleet_uid = bindings["bots"]["worker"], bindings["fleet_uid"]
+    wrote = {"summary": "All\x1b[2J done.\nTwice.", "pr_url": "https://example.invalid/\x1b[2J1"}
+    title = "Paint\x1b[2J\nthe \u202edoor"
+    with sqlite3.connect(db_file(root)) as conn:
+        _task(conn, "wi_odd", fleet_uid=fleet_uid)
+        _assignment(conn, "asg_odd", "wi_odd", fleet_uid=fleet_uid)
+        _event(conn, "wi_odd", "asg_odd", "completed", fleet_uid=fleet_uid, actor_uid=worker,
+               detail=json.dumps(wrote))
+        conn.execute("UPDATE assignments SET assignee_uid=?", (worker,))
+        conn.execute("UPDATE work_items SET title=?", (title,))
+        conn.execute("UPDATE events SET occurred_at='2026-09-12T08:00:00+00:00', source_ref='report:odd'")
+    assert main(["--root", str(root), "task", *command]) == 0
+    plain = capsys.readouterr().out
+    assert "\tPaint\\u001b[2J\\nthe \\u202edoor" in plain and also in plain and "\x1b" not in plain
+    data = json.dumps(_call(capsys, root, "task", *command)["data"])
+    assert all(json.dumps(text) in data for text in (title, *(wrote[key] for key in recorded)))
+
+
 def test_list_show_assignment_and_scoped_reference_hints_are_read_only(active, capsys):
     root, host = active
     from claudlobby.activation_identity import read_current_identity_bindings

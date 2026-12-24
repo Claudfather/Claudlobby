@@ -5,7 +5,9 @@ the change, its test, a summary, the owner's yes, then the save. Nothing here
 prints or asks. Each step returns what there is to show, and the door shows it
 and brings the answers back:
 
-    change = begin_set(root=, fleet=, name=)   what the save would touch; it
+    change = begin_set(root=, fleet=, name=, bot=)
+                                               what the save would touch, for the
+                                               whole fleet or for one bot; it
                                                refuses what could not be saved
     change.test(value)                         the provider's answer, unsaved
     change.already(value)                      whether it is what the file holds:
@@ -14,6 +16,8 @@ and brings the answers back:
     change.record()                            what is recorded and told about it
     change.look()                              what each running bot has, now
     change.restart(bot)                        one bot, on a yes for that bot
+
+``key_removal`` takes a key away in the same order, on the same class.
 
 The bots are those of the applied configuration, as the hourly key check reads
 them. What a running bot has of the key is looked at in its session
@@ -33,11 +37,13 @@ from contextlib import redirect_stderr
 import copy
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+import errno
 import io
 import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 from time import monotonic
 from typing import Any, NamedTuple
@@ -46,8 +52,8 @@ from urllib.parse import unquote
 from . import dotenv, env_tiers, key_problems, session_environment, stop_request
 from .command_result import CommandFailure
 from .config import TELEGRAM_PLUGIN_TOKEN_VAR, telegram_channel_rel, telegram_handle
-from .credentials import DeclarationsUnreadable, declared_and_resolved
-from .key_checks import _ALIKE, CHANNEL_TOKEN_FILE, FleetCheck, channel_token, plan_fleet
+from .credentials import DeclarationsUnreadable, declared_and_resolved, unset
+from .key_checks import _ALIKE, CHANNEL_TOKEN_FILE, Answer, FleetCheck, _gh_token, _may_set, channel_token, plan_fleet
 from .operation_context import resolve_operation_scope
 from .paths import managed_settings_path
 
@@ -62,17 +68,40 @@ SETTINGS = "settings"
 OF_A_BOT = ("bot", *env_tiers.IN_FLEET_YAML, SETTINGS)
 #: The files of Claude's own that can give a connector a value. A connector has it from its start on, as its bot does.
 _CLAUDES = ("settings.json", "settings.local.json", "managed-settings.json", ".claude.json", ".config.json")
+#: Those with what Claude remembers of an account too, such as the folders a person worked in, which gives a bot nothing.
+_OF_THE_ACCOUNT = (".claude.json", ".config.json")
 #: A session that does not answer in this time was not seen. It is there for one that hangs.
 _LOOK_S = 60.0
 #: A key shorter than this, as in ``credentials.shown_ending``, can be in another text by chance.
 _FINDABLE = 12
 #: The value on a line that gives one name a value, in a level file, ``bot.conf`` or a JSON file, without its quotes.
-#: What stands before it may be part of a key, so it has no use here.
-_VALUE = re.compile(r"\s*(?:export\s+)?[A-Za-z_]\w*\s*[=:]\s*(.*?)[,;]?(?:\s+#.*)?\s*")
-#: A text in quotes in a JSON file.
-_STRING = re.compile(r'"((?:[^"\\]|\\.)*)"')
+#: What stands before it may be part of a key, so it has no use here. A comment behind it goes in ``_lines_with``.
+_VALUE = re.compile(r"\s*(?:export\s+)?[A-Za-z_]\w*\s*[=:](.*)")
+#: A text in quotes in a JSON file. No pattern here has a repeat in a repeat that can take the same text in two ways: on a
+#: long line with a quote left open that would not end.
+_STRING = re.compile(r'\\.|"([^"\\]*(?:\\.[^"\\]*)*)"')
 #: Linux gives a program no longer NAME=VALUE than this, its end included (MAX_ARG_STRLEN).
 _LONGEST = 128 * 1024
+#: And opens no file by a longer path (PATH_MAX), nor does macOS.
+_LONGEST_PATH = 4096
+#: What stands between two rows of five hyphens before a private key's text.
+_PRIVATE = re.compile(r"BEGIN [A-Z ]{0,40}PRIVATE KEY")
+#: A whole path in a text, up to what a shell or a setting takes apart.
+_PATHS = re.compile(r"""(?<![\w./~}\\])(?:~|\$HOME|\$\{HOME\})?/[^\s;&|()<>"'=:,\[\]{}?*$`\\]*""")
+#: What a shell takes a line apart in: what ends a word, a part in quotes, what a backslash keeps, and the rest.
+_PIECES = re.compile(r"""([\s;&|()<>]+)|'([^']*)'|"([^"\\]*(?:\\.[^"\\]*)*)"|\\(.)|([^\s;&|()<>'"\\]+|.)""", re.S)
+#: What a shell runs, which can read any file.
+_RUNS = re.compile(r"[$<]\((?!\()|`|\beval\b")
+#: What it reads itself: behind a ``.`` or a ``source`` where a command can begin, and behind ``<``.
+_READS = re.compile(r"""(?:(?:^|[;&|({!`\n]|\s['"])[ \t]*|\b(?:then|do|else|elif|if|while|until|builtin|command)\s+)\\?(?:\.|source)\s+"""
+                    r"""([^\s;&|)]+)|(?<!<)<(?![<(&])\s*([^\s;&|)]+)""")
+#: No file of variables or of Claude's is longer, and no file that a variable names and that holds a key.
+_A_START_FILE, _A_NAMED_FILE = 16 * 1024 * 1024, 1024 * 1024
+#: What Claude and `gh` sign in with when a session has it, whatever its bot declares.
+_SIGN_INS = frozenset({"ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"})
+#: What GitHub's tokens look like, and what Telegram's do.
+_GITHUBS = re.compile(r"(?:gh[a-z]|github_pat)_\w+|[0-9a-f]{40}")
+_TELEGRAMS = re.compile(r"\d+:[\w-]{20,}")
 
 
 def why_again(name: str, value: str) -> str | None:
@@ -93,6 +122,8 @@ def why_again(name: str, value: str) -> str | None:
 def _names_a_key(name: str, declared) -> bool:
     """Whether ``name`` holds a key, which its provider can delete. ``secret`` alone says that nobody signs in
     without it, and that is so for an app's number, a user's name and a key file's path too."""
+    if name == TELEGRAM_PLUGIN_TOKEN_VAR:  # which a plain Telegram bot declares nowhere
+        return True
     return bool(declared) and all(need.secret for need in declared) and not name.endswith(("_PATH", "_ID", "_USER"))
 
 
@@ -106,7 +137,19 @@ def _has_one(keys, text: str, is_key: bool) -> bool:
     that is long enough not to be there by chance, or is the password in an address."""
     forms = {_bare(text), _bare(unquote(text))}
     return any(key == form or is_key and (len(key) >= _FINDABLE and key in form or f":{key}@" in form)
-               for key in filter(None, map(_bare, keys)) for form in forms)
+               for key in filter(None, map(_bare, keys)) for form in forms) or (
+        is_key and not _private_keys(text).keys().isdisjoint(one for key in keys for one in _private_keys(key)))
+
+
+def _private_keys(text: str) -> dict[str, int]:
+    """What each private key in ``text`` has between its marks, and the line that it begins in. Its line breaks are left out,
+    which differ between a file and a variable."""
+    found, parts, line = {}, text.split("-----"), 1
+    for mark, inside in zip(parts, parts[1:]):
+        line += mark.count("\n")
+        if _PRIVATE.fullmatch(mark) and (key := re.sub(r"\\[nr]|\\|\s", "", inside)):
+            found.setdefault(key, line)
+    return found
 
 
 @dataclass(frozen=True)
@@ -130,68 +173,229 @@ def what_it_has(variables: dict[str, str], name: str, value: str, old, is_key: b
 
 def _lines_with(old, text: str, is_key: bool) -> list[int]:
     """The numbers of the lines of ``text`` that have an old key and are no comment. A shell reads a line that ends
-    in a backslash and the next as one, so when no line has it, each of those is looked at with what follows it."""
-    lines = text.split("\n")
+    in a backslash and the next as one, so when no line has it, those are looked at as one."""
+    keys, private = list(filter(None, map(_bare, old))), is_key and any(map(_private_keys, old))
+
+    def there(text: str) -> bool:  # first, since a file can be large and what follows is slow
+        forms = _bare(text), _bare(unquote(text))
+        return any(key in form for key in keys for form in forms) or private and _PRIVATE.search(text) is not None
+
+    if not there(text):
+        return []
 
     def has(line: str) -> bool:
-        if line.lstrip().startswith("#"):
+        if line.lstrip().startswith("#") and _bare(line.strip()) not in keys or not there(line):
             return False
         value = _VALUE.fullmatch(_bare(line))
-        parts = [line.strip(), *_STRING.findall(line), *(value.groups() if value else ())]
+        value = [re.split(r"\s#", value[1], maxsplit=1)[0].strip().rstrip(",;")] if value else []
+        parts = [line.strip(), *filter(None, _STRING.findall(line)), *value]
         return any(_has_one(old, one, is_key) for one in parts)
 
-    found = [at for at, line in enumerate(lines, 1) if has(line)]
-    for at in range(len(lines) - 1, 0, -1) if not found else ():
-        end = at
-        while end < len(lines) and lines[end - 1].endswith("\\"):
-            end += 1
-        if end > at and has("\n".join(lines[at - 1:end])):
-            return [at]
+    found = [at for at, line in enumerate(text.split("\n"), 1) if has(line)]
+    if not found:
+        found = [at for at, line in _lines(text) if has(line)]
+    if not found and is_key:  # one that goes over many lines itself
+        found = [form.count("\n", 0, form.find(key)) + 1 for form in (_bare(text),) for key in keys if "\n" in key and key in form]
     return found
 
 
-def written_in(files, old, is_key: bool) -> tuple[list[tuple[Path, int]], list[Path]]:
+def _text(path: Path, longest: int = _A_START_FILE) -> str:
+    """The text of a plain file, also behind a link, as a shell takes it. What else stands there, such as a pipe, raises
+    ``OSError`` and is not waited for."""
+    def fits(found: os.stat_result) -> None:
+        if not stat.S_ISREG(found.st_mode):
+            raise OSError(errno.EINVAL, "it is no plain file")
+        if found.st_size > longest:
+            raise OSError(errno.EFBIG, "it is too large")
+
+    fits(os.stat(path))  # first, since a device can do something when it is opened
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC), "rb") as stream:
+        fits(os.fstat(stream.fileno()))
+        return stream.read(longest).decode(errors="replace")
+
+
+def written_in(files, old, is_key: bool, longest: int = _A_START_FILE) -> tuple[list[tuple[Path, int]], list[Path]]:
     """Where an old key stands as text in ``files``, outside a comment: each file with the number of the line, and
     nothing of its text, which may be part of a key. And the files that could not be read."""
     found, unreadable = [], []
     for path in files:
         try:
-            text = path.read_text(errors="replace")
-        except (FileNotFoundError, NotADirectoryError):
+            text = _text(path, longest)
+        except OSError as exc:
+            if not isinstance(exc, (FileNotFoundError, NotADirectoryError)) or _leads_nowhere(path):
+                unreadable.append(path)
             continue
-        except OSError:
-            unreadable.append(path)
-            continue
-        found += [(path, at) for at in _lines_with(old, text, is_key)]
+        lines = _lines_with(old, text, is_key)
+        if not lines and is_key:  # a private key goes over many lines
+            theirs = {one for key in old for one in _private_keys(key)}
+            lines = [at for one, at in _private_keys(text).items() if one in theirs]
+        found += [(path, at) for at in lines]
     return found, unreadable
 
 
-def why_keep(name: str, fleet: str, reads, seen: dict[tuple[str, str], Seen], written, unreadable,
-             channel=frozenset()) -> list[str]:
-    """Why an old key has to stay valid, as one phrase each: every bot that has it or may have it and uses it, by the
-    names in ``reads`` for the bots of this ``fleet``, and every file that would give it to a bot. What another
-    fleet's bot uses is not known here, so whatever name that has it under counts. A Telegram bot in ``channel`` that
-    has no token in its session runs with the one its channel's folder had when it started."""
-    why, users = [], {bot for bot, names in reads.items() if name in names}
-    for (team, bot), one in sorted({**{(fleet, bot): Seen(UNSEEN) for bot in users}, **seen}.items()):
-        ours, uses = team == fleet, team == fleet and bot in users
-        who = bot if ours else f"{bot} of {team}"
-        if has := [held for held in one.old_in if not ours or held in reads.get(bot, ())]:
-            why.append(f"{who} runs with it" + ("" if ours and has == [name] else f", as {' and '.join(has)}"))
-        elif one.has == UNSEEN and (uses or not ours):
-            why.append(f"what {who} runs with could not be seen")
-        elif one.has == STOPPED and uses:
-            why.append(f"{who} is not running, so what it gets has not been seen")
-        elif one.has == NONE and ours and bot in channel:
-            why.append(f"what {who}'s Telegram channel runs with is not in its session, and it read its token when it "
-                       "started")
-    for path in dict.fromkeys(path for path, _at in written):
-        at = [str(at) for one, at in written if one == path]
-        made = path.name in ("bot.conf", ".mcp.json")
-        why.append(f"{path} has it, in {'line' if len(at) == 1 else 'lines'} {', '.join(at)}, so replace or delete it " + (
-            "first in the fleet's own files, which that one is made from" if made else
-            "there first, and restart the bots that start from it" if path.name in _CLAUDES else "there first"))
-    return [*why, *(f"{path} could not be read, and may have it" for path in unreadable)]
+def _is_a_large_program(path: Path) -> bool:
+    """Whether it is too large to be looked in as a program, and so no file that somebody keeps a key in."""
+    try:
+        found = os.stat(path)
+    except OSError:
+        return False
+    return stat.S_ISREG(found.st_mode) and bool(found.st_mode & 0o111) and found.st_size > _A_NAMED_FILE
+
+
+def named_in(files, given=()) -> tuple[dict[Path, set[Path]], list[str]]:
+    """The files that are found named in one of ``files`` by a whole path, as a private key's file is, each with those that
+    name it. Of a folder it is the ``.env`` in there. And, in words, each place that names or reads a file which its text does
+    not tell, or which is in a closed folder: nothing is run to find that out, and nothing is said of a text but what is there
+    by that name. ``given`` has variables from elsewhere, by the place that they are in."""
+    named, untold, known = {}, [], {os.path.realpath(path) for path in files}
+
+    def look(where: str, texts, by: Path | None = None, tell: bool = True) -> None:
+        for name, text in texts:
+            for path in _paths(text):
+                path = path / CHANNEL_TOKEN_FILE if os.path.isdir(path) else path
+                there = _there(path)
+                if there is None or path == Path(os.devnull) or os.path.realpath(path) in known:
+                    continue
+                if there == path:
+                    named.setdefault(path, set()).update({by} - {None})
+                else:
+                    untold.append(f"the file that {where} names in {there}, which this account cannot look into")
+            if tell and (_not_told(name, text) if name else _reads_untold(text)):
+                untold.append(f"what {where} names or reads, since its text does not tell which file that is")
+
+    for path in files:
+        try:
+            text = _text(path)
+        except OSError:
+            continue  # ``written_in`` says so
+        if path.suffix == ".json":
+            if text.strip():
+                look(f"a variable or a command in {path}", _given_in(_json(text), path.name not in _OF_THE_ACCOUNT), path)
+            continue
+        for at, line in _lines(text):
+            # No shell reads a secret file, and what this program itself writes in ``bot.conf`` has its own variables in it.
+            look(f"line {at} of {path}", [("", line)], path, path.name == CHANNEL_TOKEN_FILE)
+    for where, variables in given:
+        look(where, [(name, str(value)) for name, value in variables.items()])
+    return named, list(dict.fromkeys(untold))
+
+
+def _lines(text: str):
+    """The lines that are no comment, as a shell takes them, each with the number that it begins with: one that ends in a
+    backslash goes on."""
+    begins, parts = 0, []
+    for at, line in enumerate(text.split("\n"), 1):
+        if parts or not line.lstrip().startswith("#"):
+            begins = begins if parts else at
+            parts.append(line)
+            if not line.endswith("\\"):
+                yield begins, "".join([*(one[:-1] for one in parts[:-1]), line])
+                parts = []
+    if parts:
+        yield begins, "".join(one[:-1] for one in parts)
+
+
+def _paths(text: str) -> list[Path]:
+    """The whole paths in ``text``, whatever stands around them, as far as that can be told: each up to what a shell or a
+    setting takes apart, and, since one can have spaces, up to the end of its word and of the text too."""
+    found = [one[0] for one in _PATHS.finditer(text)]
+    found += [word[begins.start():] for word in (text, *_words(text)) if (begins := _PATHS.search(word))]
+    return [path for one in dict.fromkeys(found) if (path := _whole(one.rstrip("}")))]
+
+
+def _words(text: str):
+    """The words of a shell's line, without their quotes."""
+    word = []
+    for piece in _PIECES.finditer(text):
+        if piece[1]:
+            yield "".join(word)
+            word = []
+        else:
+            word.append(piece[piece.lastindex])
+    yield "".join(word)
+
+
+def _reads_untold(line: str) -> bool:
+    """Whether a shell's line reads a file, or puts one in a variable, which its text does not tell."""
+    return bool(_RUNS.search(re.sub("'[^']*'", "", line))) or any(
+        _whole((one[1] or one[2]).strip("\"'")) is None for one in _READS.finditer(line)) or any(
+        _not_told(name, value) for name, sign, value in (word.partition("=") for word in _words(line))
+        if sign and re.fullmatch(r"[A-Za-z_]\w*", name))
+
+
+def _json(text: str):
+    try:
+        return json.loads(text)
+    except (ValueError, RecursionError):
+        return None
+
+
+def _given_in(settings, everything: bool):
+    """Each text in a JSON file of Claude's that gives a bot something, with its name when it is a variable. When not
+    ``everything`` does, that is what an ``env`` has, all of a connector, and a setting that is one text, such as a command
+    that prints a key. Of what is no JSON, which Claude may read all the same, nothing is told: that is a command without an
+    end here."""
+    if not isinstance(settings, (dict, list)):
+        yield "", "$("
+        return
+    left = [(settings, True)]
+    while left:  # and no function in itself, since a file can go deeper than those can
+        values, gives = left.pop()
+        for name, value in values.items() if isinstance(values, dict) else (("", one) for one in values):
+            if name.startswith("deny") and isinstance(value, list):  # what a bot may not use
+                continue
+            if isinstance(value, str) and gives:
+                yield "", value
+            elif name == "env" and isinstance(value, dict):
+                yield from ((one, text) for one, text in value.items() if isinstance(text, str))
+            elif isinstance(value, (dict, list)):
+                left.append((value, everything or name == "mcpServers" or gives and values is not settings))
+
+
+def _whole(text: str) -> Path | None:
+    """The path that ``text`` is, when it is a whole one and nothing in it is a shell's to fill in."""
+    text = re.sub(r"^(?:~|\$HOME|\$\{HOME\})(?=/)", lambda _: str(Path.home()), text)
+    if not text.startswith("/") or len(text) > _LONGEST_PATH or re.search(r"[$`*?\n\0\ud800-\udfff]", text):
+        return None  # the last are halves of characters, which JSON can have and no file's name
+    return Path(text)
+
+
+def _not_told(name: str, value: str) -> bool:
+    """Whether the variable names a file, but not by its whole path. The value of another variable stands elsewhere."""
+    value = re.sub(r"\$HOME\b|\$\{HOME\}", lambda _: str(Path.home()), value)
+    value = re.sub(r"\$\{\w+:?[-=]([^${}]*)\}", r"\1", value)  # what it is where that other one has none
+    untold = [part for part in value.split(":") if _whole(part) is None and not re.fullmatch(r"\$\w+|\$\{\w+\}|", part)]
+    return bool(untold) and _whole(value) is None and (name.endswith(("_PATH", "_FILE", "KEYFILE", "_CREDENTIALS")) or any(
+        re.match(r"\$.*/|/(?!/)", part) for part in untold))
+
+
+def _leads_nowhere(path: Path) -> bool:
+    """Whether it is, or is behind, a link to what is not there now, such as a folder on a disk that is away."""
+    return any(os.path.islink(one) and not os.path.exists(one) for one in (path, *path.parents))
+
+
+def _there(path: Path) -> Path | None:
+    """``path`` when it is there, None when it is not, and when this account cannot tell, the last folder on the way that is:
+    the rest may be no name of a file, but anything that stands behind one in a text, a key too."""
+    try:
+        os.lstat(path)
+        return path
+    except OSError as exc:
+        if isinstance(exc, (FileNotFoundError, NotADirectoryError)) and not _leads_nowhere(path) or (
+                exc.errno == errno.ENAMETOOLONG):
+            return None
+    return next(filter(os.path.lexists, path.parents), None)
+
+
+class Reader(NamedTuple):
+    """One who gets a value from a file that every team of the installation reads, but is of another team."""
+
+    #: "dan of others", or "the team others" where its bots' keys are not known.
+    who: str
+    #: The team and the bot, or None then.
+    at: tuple[str, str] | None = None
+    #: What the bot needs it for, or why that is not known.
+    why: str = ""
 
 
 def _channel_file(bot) -> Path:
@@ -222,28 +426,35 @@ def _account_files(bot, fleet, paths) -> list[Path]:
 def _settings_env(path: Path) -> dict:
     """The variables that a Claude settings file gives, or none when Claude cannot read them there either."""
     try:
-        given = json.loads(path.read_text(encoding="utf-8"))["env"]
-    except (OSError, ValueError, LookupError, TypeError):
+        given = _json(_text(path))["env"]
+    except (OSError, LookupError, TypeError):
         return {}
     return given if isinstance(given, dict) else {}
 
 
 def start_files(contexts) -> list[Path]:
     """Every file the bots of these teams start from that can hold a key: the ``.env`` levels, ``bot.conf``, the
-    files that `secret_files:` hands to a bot, the folder of a Telegram channel, and the files of Claude's that can
-    give a connector a variable."""
-    found = {Path.home() / ".env": None}
+    files that `secret_files:` hands to a bot, the folder of a Telegram channel, that of the one who sends the alerts, and
+    the files of Claude's that can give a connector a variable."""
+    found = {}
     for context in contexts:
-        paths, fleet = context.paths, context.fleet
-        found |= dict.fromkeys((paths.root / ".env", paths.fleet_config_dir / ".env"))
-        for name, bot in fleet.bots.items():
-            folder = paths.bot_runtime(name)
-            found |= dict.fromkeys((folder / ".env", folder / "bot.conf", folder / ".mcp.json",
-                                    *_settings_files(bot, fleet, paths), *_account_files(bot, fleet, paths),
-                                    *(paths.fleet_config_dir / one for one in bot.secret_files.values())))
-            if telegram_handle(bot) is not None:
-                found[_channel_file(bot)] = None
+        pulse = context.fleet.fleet_pulse
+        found |= dict.fromkeys(path for bot in context.fleet.bots for path in _files_of(context, bot))
+        if pulse is not None and pulse.escalation_state_dir:
+            found[Path(pulse.escalation_state_dir).expanduser() / CHANNEL_TOKEN_FILE] = None
     return list(found)
+
+
+def _files_of(context, name: str) -> list[Path]:
+    """Those of them that one bot starts from."""
+    paths, fleet, bot, folder = context.paths, context.fleet, context.fleet.bots[name], context.paths.bot_runtime(name)
+    managed = managed_settings_path()
+    return [Path.home() / ".env", paths.root / ".env", paths.fleet_config_dir / ".env", folder / ".env", folder / "bot.conf",
+            folder / ".mcp.json", *_settings_files(bot, fleet, paths), *_account_files(bot, fleet, paths),
+            *([managed.with_name("managed-mcp.json"), *sorted(managed.with_name("managed-settings.d").glob("*.json"))]
+              if managed else []),
+            *(paths.fleet_config_dir / one for one in bot.secret_files.values()),
+            *([_channel_file(bot)] if telegram_handle(bot) is not None else [])]
 
 
 def _shell_stops_at(path: Path, name: str) -> int | None:
@@ -269,6 +480,13 @@ def _shell_stops_at(path: Path, name: str) -> int | None:
     return int(found[1]) if found and int(found[1]) < upto else 0
 
 
+def _stops_at(path: Path, name: str) -> int | None:
+    try:
+        return _shell_stops_at(path, name)
+    except (OSError, CommandFailure):  # a line that sets it in another way, so ``_bot_value`` says what is not known
+        return None
+
+
 class Look:
     """One look at the running bots: what each one's Claude was started with, held in memory only and only while the
     look lasts, since each bot's other keys are in it too. Every bot of this installation, or those of one fleet.
@@ -291,7 +509,7 @@ class Look:
 
 @dataclass
 class KeyChange:
-    """One key at the fleet level: what saving it touches, and then what came of it."""
+    """One key at the fleet's level, or at one bot's: what saving it touches, and then what came of it."""
 
     context: Any = field(repr=False)
     name: str
@@ -315,13 +533,21 @@ class KeyChange:
     own_values: dict[str, str] = field(default_factory=dict, repr=False)
     #: Which place each bot of ``own`` and ``blank`` has its line in: "bot", `env_tiers.IN_FLEET_YAML` or ``SETTINGS``.
     source: dict[str, str] = field(default_factory=dict)
-    #: The Telegram bots that got no token by this name, so their channel reads the one in its own folder.
+    #: The Telegram bots whose token this is. With none in its session, a channel reads the one in its own folder.
     channel: frozenset[str] = frozenset()
     #: The names of the keys each bot of this fleet uses, by what it declares.
     reads: dict[str, set[str]] = field(default_factory=dict)
     #: A file whose old value cannot be told from its text, and what it looks like. A bot seen with that settles it.
     unclear: tuple[Path, str | None] | None = field(default=None, repr=False)
     level: str = "fleet"
+    #: The bot whose own level it is, or None for the fleet's.
+    bot: str | None = None
+    #: Those of other teams that get the key from this level's file too (``read_for``).
+    also: tuple[Reader, ...] = ()
+    #: The plan's session, to ask for this computer's GitHub sign-in with.
+    provider: Any = field(default=None, repr=False)
+    #: For one bot's level: the files of the less specific ones, which other bots read too.
+    shared: tuple[Path, ...] = ()
     #: The value to save, once there is one.
     value: str = field(default="", repr=False)
     #: What the last ``look`` saw, by fleet and bot: every bot of this installation, other teams' too.
@@ -331,6 +557,14 @@ class KeyChange:
     #: Where it found an old key as text, each file with the number of the line, and the files it could not read.
     written: list[tuple[Path, int]] = field(default_factory=list)
     unreadable: list[Path] = field(default_factory=list)
+    #: The files besides those that a file of the bots names, and that have an old key too, each with those that do.
+    named: dict[Path, set[Path]] = field(default_factory=dict)
+    #: The files that it found named in those of the bots, and looked in too.
+    looked_in: list[Path] = field(default_factory=list)
+    #: Whether this computer's GitHub sign-in is an old key.
+    signed_in: bool = False
+    #: What it could not look in, as one phrase each.
+    skipped: list[str] = field(default_factory=list)
     check: FleetCheck | None = field(default=None, repr=False)
     #: Why the test could not run, when it could not.
     untested: str | None = None
@@ -370,9 +604,18 @@ class KeyChange:
         return self.what == "key"
 
     @property
+    def given(self) -> set[str]:
+        """What the bots have instead of an old value once they start again."""
+        return {self.value}
+
+    def due(self, bot: str | None) -> str:
+        """The one of ``given`` that ``bot`` gets, of this fleet, or None for another's."""
+        return self.value
+
+    @property
     def others(self) -> set[str]:
-        """The old values that are not the new one."""
-        return self.old - {self.value}
+        """The old values that are none of those."""
+        return self.old - self.given
 
     @property
     def keep(self) -> list[str] | None:
@@ -382,27 +625,98 @@ class KeyChange:
         if not self.is_key or not (self.others or unclear or self.old and not self.kept):
             return None
         if not unclear and (not self.others or any(
-                _has_one((one,), self.value, True) or _has_one((self.value,), one, True) for one in self.others)):
-            return ["this one looks like the same key"]
-        why = why_keep(self.name, self.fleet, self.reads, self.seen, self.written, self.unreadable, self.channel)
+                _has_one((one,), new, True) or _has_one((new,), one, True) for one in self.others for new in self.given)):
+            return [f"{self.this} looks like the same key"]
+        why = [*self._held(), *self._written()]
         if unclear and unclear not in self.unreadable:
             why.append(f"what it was cannot be told from {unclear}")
-        return why if self.works else [*why, "this one is not known to work"]
+        return [*why, *self.unproven]
+
+    def _held(self) -> list[str]:
+        """Who has an old key, or may have it: each bot of this installation, whatever it declares, since any program of
+        its session can use what is in there."""
+        why = []
+        for (team, bot), one in sorted({**{(self.fleet, bot): Seen(UNSEEN) for bot in self.reads}, **self.seen}.items()):
+            ours = team == self.fleet
+            who = bot if ours else f"{bot} of {team}"
+            if one.old_in:
+                names = "" if ours and one.old_in == (self.name,) else f", as {' and '.join(one.old_in)}"
+                why.append(f"{who} runs with it{names}" + (self.unused(bot) if ours else "") + (
+                    f", until it restarts: {restart_command(team, bot)}" if not ours else "" if self.late(bot) else
+                    ", and a file named below may give it that at each start: change that one first, then restart it: "
+                    + self.restart_command(bot) if self._gives_again(bot) else
+                    f", until it restarts: {self.restart_command(bot)}"))
+            elif one.has == UNSEEN:
+                why.append(f"what {who} runs with could not be seen, so restart it: {restart_command(team, bot)}")
+            elif one.has == STOPPED and (ours and bot in self.users or any(reader.at == (team, bot) for reader in self.also)):
+                why.append(f"{who} is not running, so what it gets has not been seen: `claudlobby --fleet {team} connector keys "
+                           "list` says that once it runs")
+            elif ours and self._channel_unseen(bot):
+                why.append(f"what {who}'s Telegram channel runs with is not in its session, and it read its token when it "
+                           f"started, so restart it: {restart_command(team, bot)}")
+        why += [f"whether {reader.who} uses it is not known: {reader.why}" for reader in self.also if reader.at is None]
+        if not self.seen:
+            why.append("whether a bot of another team runs with it is not known: no running bot could be looked at")
+        return why + ["this computer's GitHub sign-in is the same token, so sign `gh` in with another one first"] * self.signed_in
+
+    def unused(self, bot: str) -> str:
+        """What to add when nothing that ``bot``, one of this fleet's, declares uses the old key that it has."""
+        uses = {*self.saw(bot).old_in} & (self.reads.get(bot, set()) | _SIGN_INS)
+        return "" if uses else ", though it declares no use of it"
+
+    def _gives_again(self, bot: str) -> bool:
+        """Whether a file that ``bot`` starts from still has an old key, or names one that has, so that a restart may take
+        none out. Until the change is made, the file that it is for is no such one."""
+        has = {path for path, _at in self.written if self.changed_at or self.kept or path != self.path}.union(
+            *self.named.values())
+        return bool(has) and not has.isdisjoint(_files_of(self.context, bot))
+
+    def _channel_unseen(self, bot: str) -> bool:
+        """Whether its Telegram channel runs with the token that its folder had when it started, whatever is there now."""
+        return bot in self.channel and self.saw(bot).has == NONE and not self.is_back(bot)
+
+    def _written(self) -> list[str]:
+        """Which files would give an old key to a bot, or may."""
+        why = []
+        for path in dict.fromkeys(path for path, _at in self.written):
+            at = [str(at) for one, at in self.written if one == path]
+            made = path.name in ("bot.conf", ".mcp.json")
+            why.append(f"{path} has it, in {'line' if len(at) == 1 else 'lines'} {', '.join(at)}, " + (
+                "and other bots read it there, so give them another one first" if path in self.shared else
+                "so replace or delete it first in the fleet's own files, which that one is made from" if made else
+                "so replace or delete it there first, and restart the bots that start from it" if path.name in _CLAUDES else
+                "so replace or delete it there first"))
+        return [*why, *(f"{path} has it too, and a file that the bots start from names that one, so give it another one first"
+                        for path in self.named),
+                *(f"{path} could not be read, and may have it" for path in self.unreadable)]
+
+    #: What the bots have instead of an old key, as `keep` calls it.
+    this = "this one"
 
     @property
-    def unused_in(self) -> list[str]:
-        """The bots of this fleet seen with an old key only under names that they do not use, by what they declare."""
-        return [bot for (team, bot), one in sorted(self.seen.items())
-                if team == self.fleet and one.old_in and self.is_key and not self.uses_old(bot)]
+    def unproven(self) -> list[str]:
+        """Why that itself leaves an old key wanted, as `keep` says it."""
+        missing = [bot for bot in self.bots if self.saw(bot).has in (NONE, ANOTHER) and self.late(bot)
+                   and self.reads_from(bot) != "no_key" and not self._channel_unseen(bot)]
+        return [f"{self.this} is not known to work"] * (not self.works) + [
+            f"{bot} has not been seen with {self.this}" for bot in missing]
+
+    def gives(self, bot: str) -> str:
+        """What ``bot`` gets when it starts, in words. One of ``bots``, or one that was seen with that already."""
+        return f"the new {self.what}"
+
+    def without(self, bot: str) -> str:
+        """That ``bot`` runs with no value for the name, in words."""
+        return f"runs without {self.name}"
+
+    def reads_from(self, bot: str) -> str:
+        """Where it gets that from: a level, or "no_key"."""
+        return self.level
 
     @property
-    def unused_not_seen(self) -> list[str]:
-        """The bots of this fleet that do not use the key, by what they declare, and could not be looked at."""
-        return [bot for bot in sorted(self.reads)
-                if self.is_key and bot not in self.users and self.saw(bot).has == UNSEEN]
-
-    def uses_old(self, bot: str) -> bool:
-        return not self.reads.get(bot, set()).isdisjoint(self.saw(bot).old_in)
+    def holders(self) -> list[str]:
+        """The other bots of this fleet that have an old key in their session, which a restart takes out."""
+        return [bot for bot in sorted(self.reads) if bot not in self.users and self.late(bot)]
 
     def test(self, value: str) -> list[key_problems.Group]:
         """Ask the provider about ``value`` as the bots would use it, before it is saved.
@@ -418,10 +732,13 @@ class KeyChange:
                 values = copy.copy(values)
                 values[self.name] = env_tiers.Resolution(self.name, value, self.level, None)
             proposed[bot] = needs, values
+        return self._ask(lambda: plan_fleet(self.context.paths, self.context.fleet, declared=proposed))
+
+    def _ask(self, plan) -> list[key_problems.Group]:
+        """Run the tests that this key is part of in what ``plan`` returns, for the bots that read it from here."""
         try:
-            plan = plan_fleet(self.context.paths, self.context.fleet, declared=proposed)
-            self.check, self.untested = plan.only(self.name, self.bots).run(), None
-        except Exception as exc:  # noqa: BLE001 - a test that breaks never stops the save
+            self.check, self.untested = plan().only(self.name, self.bots).run(), None
+        except Exception as exc:  # noqa: BLE001 - a test that breaks never stops the change
             self.check, self.untested = None, f"the test could not run ({type(exc).__name__})"
         self.look()
         return key_problems.group_results(self.check.results) if self.check else []
@@ -435,22 +752,71 @@ class KeyChange:
         between the two is seen as a bot that is not running, never as one that runs on.
         """
         paths, seen = self.context.paths, {}
-        self.stopping = frozenset(bot for bot in self.users if _is_stopping(paths.root, paths.bot_runtime(bot)))
+        self.stopping = frozenset(bot for bot in {*self.users, *self.reads}
+                                  if _is_stopping(paths.root, paths.bot_runtime(bot)))
         look = Look(paths.root)
         if self.changed_at is None:
-            # A bot with a value of its own says nothing of the one that is saved here.
-            self.old |= {(look.had.get((self.fleet, bot)) or {}).get(self.name, "") for bot in (*self.bots, *self.blank)} - {""}
+            # A bot with a value of its own, or that may have one, says nothing of the one that is saved here.
+            self.old |= {(look.had.get((self.fleet, bot)) or {}).get(self.name, "") for bot in (*self.bots, *self.blank)
+                         if not self._own_unseen(bot)} - {""}
         old = self.others
-        self.written, self.unreadable = written_in(start_files(look.contexts or (self.context,)), old, self.is_key)
+        contexts = look.contexts or (self.context,)
+        files = start_files(contexts)
+        self.written, self.unreadable = written_in(files, old, self.is_key)
+        if self.is_key:
+            self._look_beyond(files, [(f"the {env_tiers.place('env', name, context.paths.fleet_yaml)}", bot.env)
+                                      for context in contexts for name, bot in context.fleet.bots.items()], old)
         for who, missed in look.missed().items():
             bot = who[1] if who[0] == self.fleet else None
-            one = Seen(missed) if missed else what_it_has(look.had[who], self.name, self.value, old, self.is_key,
+            one = Seen(missed) if missed else what_it_has(look.had[who], self.name, self.due(bot), old, self.is_key,
                                                           self.own_values.get(bot))
             if not missed and self.source.get(bot) == SETTINGS and one.has != OLD:
                 # Claude puts that file's value over the session's, which so does not show what a connector gets.
                 one = Seen(OWN if bot in self.own else NONE, one.old_in)
             seen[who] = one
         self.seen = seen
+        if self.is_key and any(map(_TELEGRAMS.fullmatch, old)):
+            for team in contexts:
+                for bot in team.fleet.bots:
+                    who, ours = (team.fleet.name, bot), team.fleet.name == self.fleet
+                    if telegram_handle(team.fleet.bots[bot]) is not None and who in seen and (
+                            seen[who].has not in (UNSEEN, STOPPED)) and not look.had[who].get(TELEGRAM_PLUGIN_TOKEN_VAR) and not (
+                            ours and (bot in self.channel or self.is_back(bot))):
+                        self.skipped.append(f"what the Telegram channel of {bot if ours else f'{bot} of {who[0]}'} read in its own "
+                                            "folder when it started")
+
+    def _own_unseen(self, bot: str) -> bool:
+        """Whether a line in the ``.env`` of ``bot`` may set the name in a form that only a shell reads, for a change of
+        another file."""
+        path = self.context.paths.bot_runtime(bot) / ".env"
+        try:
+            return path != self.path and any(_may_set(line, self.name) for line in _text(path).split("\n"))
+        except OSError:
+            return False
+
+    def saw_nothing(self) -> None:
+        self.seen, self.written, self.unreadable, self.named = {}, [], [], {}
+        self.looked_in, self.skipped, self.signed_in = [], [], False
+
+    def _look_beyond(self, files, given, old) -> None:
+        """See whether an old key is in a file that the start files name, or signs this computer in to GitHub. Only that is
+        said of either, and what could not be looked in."""
+        named, self.skipped = named_in(files, given)
+        if (program := self.context.paths.package.installation) is not None:  # whose own files are no place for a key
+            named = {path: by for path, by in named.items() if not path.is_relative_to(program.directory)}
+        found, unreadable = written_in(named, old, True, _A_NAMED_FILE)
+        self.looked_in = [path for path in named if path not in unreadable]
+        self.named = {path: named[path] for path, _at in found}
+        self.skipped += [f"{path}, which is too large or could not be read" for path in unreadable
+                         if not _is_a_large_program(path)]
+        if any(len(_bare(one)) < _FINDABLE for one in old):
+            self.skipped.append("a longer text with it inside, since it is too short to tell that from chance")
+        self.signed_in = False
+        if self.provider is not None and self.provider.gh and any(_GITHUBS.fullmatch(one) for one in old):
+            token = _gh_token(self.provider)
+            self.signed_in = token in old if isinstance(token, str) else False
+            if isinstance(token, Answer) and token.result != "missing":
+                self.skipped.append("this computer's GitHub sign-in, which could not be read")
 
     def saw(self, bot: str) -> Seen:
         """What the last look saw of ``bot``, one of this fleet's."""
@@ -459,6 +825,8 @@ class KeyChange:
     def late(self, bot: str) -> bool:
         """Whether a restart gives ``bot`` something it was not seen with, as far as that can be told."""
         has = self.saw(bot).has
+        if bot not in self.users:
+            return self.is_key and bool(self.saw(bot).old_in) and not self._gives_again(bot)
         if bot in self.own:
             own = self.own_values.get(bot)
             return has == NONE or has in (OLD, ANOTHER) and own is not None and not _has_one(self.others, own, self.is_key)
@@ -467,32 +835,42 @@ class KeyChange:
     @property
     def works(self) -> bool:
         """The provider took the new value, for every bot that reads it from here."""
-        groups = key_problems.group_results(self.check.results) if self.check else []
+        groups = key_problems.group_results(self._answered()) if self.check else []
         return bool(groups) and all(group.state == "works" for group in groups)
+
+    def _answered(self) -> list:
+        """The results of ``check`` that are about what the bots have instead of an old key."""
+        return list(self.check.results)
 
     def save(self, value: str) -> None:
         """Save ``value``. A failure raises ``CommandFailure``, with the file as it was."""
+        self._write(lambda: dotenv.set_key(self.path, self.name, value), lambda: self._holds(value), "saved")
+
+    def _write(self, write, is_done, done: str) -> None:
         def now() -> float:
             return datetime.now(timezone.utc).timestamp()
 
         try:
-            dotenv.set_key(self.path, self.name, value)
+            write()
             self.changed_at = now()
         except OSError as exc:
-            raise CommandFailure("unavailable", f"the key was not saved ({exc.strerror or type(exc).__name__}); "
+            raise CommandFailure("unavailable", f"the key was not {done} ({exc.strerror or type(exc).__name__}); "
                                                 f"{self.path} is as it was") from exc
         except KeyboardInterrupt:
-            if not self._holds(value):
+            if not is_done():
                 raise
-            # It came after the new file was in place: the key is saved, so the rest goes on.
+            # It came after the new file was in place: that much is done, so the rest goes on.
             self.changed_at = now()
 
     def record(self) -> None:
-        """Record the save, and the answer to its test. Never raises: the key is saved whatever
+        """Record the change, and the answer to its test. Never raises: the file is changed whatever
         happens here, and what did not is in ``gaps``."""
-        self._record("set")
+        self._record(self.action)
         if self.check is not None and self.check.results:
             self._report()
+
+    #: What was done, as its record has it.
+    action = "set"
 
     def _record(self, action: str) -> None:
         """The ``key_changed`` event: which key, where, what and through what. Never the value, its
@@ -504,9 +882,10 @@ class KeyChange:
         try:
             raw = fleet_event_request(
                 "key_changed", fleet=self.fleet, subject_kind="fleet", subject=self.fleet, source=SOURCE,
-                occurred_at=at, data={"key": self.name, "level": self.level, "action": action, "by": "terminal"})
+                occurred_at=at, data={"key": self.name, "level": self.level, **({"bot": self.bot} if self.bot else {}),
+                                      "action": action, "by": "terminal"})
             status = emit_batch(self.context.paths.root, [raw])[0].status
-        except Exception as exc:  # noqa: BLE001 - the key is saved whatever the Plane does
+        except Exception as exc:  # noqa: BLE001 - the file is changed whatever the Plane does
             self.gaps.append(f"The change itself was not recorded ({type(exc).__name__}).")
         else:
             if status == "spooled":
@@ -515,9 +894,8 @@ class KeyChange:
     def _report(self) -> None:
         """Record the test's answer. That ends the key's open problem and tells its bots."""
         def deliver(context, bot: str, text: str) -> str:
-            if self.works:
-                text += " If your session began before the key was saved, it gets the new one when it next starts."
-            return key_problems._deliver(context, bot, text)
+            return key_problems._deliver(context, bot, text + (
+                self.told_when_it_works if self.works and self.due(bot) else ""))
 
         again = f"Once the Plane is back, `claudlobby --fleet {self.fleet} host credentials check` records it."
         try:
@@ -529,6 +907,9 @@ class KeyChange:
             self.gaps.append(f"The test's answer was not recorded: {why}. {again}")
         if missed := unreached(report.sent, self.context.fleet.manager):
             self.gaps.append(f"The message about this key did not reach {', '.join(missed)}.")
+
+    #: What a bot that is told that the key works gets to know besides, since it may run with the one before.
+    told_when_it_works = " If your session began before the key was saved, it gets the new one when it next starts."
 
     def is_back(self, bot: str) -> bool:
         return self.restarted.get(bot, "never asked for") is None
@@ -605,15 +986,20 @@ def _processes(sessions: dict) -> dict:
 
 def _told(found: env_tiers.Resolution) -> str | None:
     """The value of a level's line without a comment behind it, when its form is one that every shell reads alike."""
-    alike = _ALIKE.fullmatch(dotenv.written(found.path).get(found.name, "").partition("=")[2])
+    return _plainly(dotenv.written(found.path).get(found.name, ""))
+
+
+def _plainly(line: str) -> str | None:
+    """What ``line`` gives its name, or None when shells may read it in more than one way."""
+    alike = _ALIKE.fullmatch(line.partition("=")[2])
     return next((one for one in alike.groups() if one is not None), None) if alike else None
 
 
-def _own_line(context, bot: str, name: str, found) -> tuple[str, str, str | None] | None:
-    """The line of its own that ``bot`` has for ``name``: which place it is in, that place in words, and its value,
-    None when that cannot be told. ``found`` is what the bot resolves it to."""
+def _own_line(context, bot: str, name: str, found, level: str) -> tuple[str, str, str | None] | None:
+    """The line of its own that ``bot`` has for ``name`` and that wins over ``level``: which place it is in, that place
+    in words, and its value, None when that cannot be told. ``found`` is what the bot resolves it to."""
     line = next(iter(lines_giving(context, bot, name, found)), None)
-    if line is None or line.level not in OF_A_BOT:
+    if line is None or line.level not in OF_A_BOT or line.level == level:
         return None
     if line.level == SETTINGS:
         return SETTINGS, str(line.file), in_settings(context, bot, name)[1]
@@ -660,77 +1046,174 @@ def in_settings(context, bot: str, name: str) -> tuple[Path, str] | None:
     return next(iter(_in_settings(context, bot, name)), None)
 
 
-def bots_using(plan, name: str, done: str, besides=()) -> list[str]:
-    """The bots that use ``name``, by a ``FleetPlan``. A name that none uses is refused, without being repeated since
-    it may be a value typed in the wrong place; ``done`` is what so was not done. The refusal names the keys that they
-    do use, with those of ``besides``."""
-    reads = plan.reads
-    if users := [bot for bot in sorted(reads) if name in reads[bot]]:
+def bots_using(plan, name: str, done: str, besides=(), bot: str | None = None, reads=None) -> list[str]:
+    """The bots that use ``name``, by a ``FleetPlan`` or by ``reads`` from one, or ``bot`` alone. A name that none uses is
+    refused, without being repeated since it may be a value typed in the wrong place; ``done`` is what so was not done.
+    The refusal names the keys that they do use, with those of ``besides``."""
+    reads = {one: names for one, names in (plan.reads if reads is None else reads).items() if bot in (None, one)}
+    if users := [one for one in sorted(reads) if name in reads[one]]:
         return users
-    known = sorted({need.name for needs in plan.needs.values() for need in needs}.union(besides))
-    unread = sorted({tool for needs in plan.needs.values() for tool in getattr(needs, "unread", {})})
+    needs = [plan.needs[one] for one in reads]
+    known = sorted({need.name for one in needs for need in one}.union(besides))
+    unread = sorted({tool for one in needs for tool in getattr(one, "unread", {})})
+    who, theirs = (f"{bot} reads no", "it reads") if bot else (f"no bot of {plan.fleet.name} reads a", "its bots read")
     raise CommandFailure(
-        "not_found", f"no bot of {plan.fleet.name} reads a key by that name, so nothing was {done}",
-        hint=(f"its bots read {', '.join(known) or 'no key'}. A connector just added to fleet.yaml counts "
+        "not_found", f"{who} key by that name, so nothing was {done}",
+        hint=(f"{theirs} {', '.join(known) or 'no key'}. A connector just added to fleet.yaml counts "
               "once that is applied with claudlobby host update apply")
         + (f". Which keys these tools read cannot be told: {', '.join(unread)}" if unread else ""))
 
 
-def begin_set(*, root: Path, fleet: str | None, name: str) -> KeyChange:
-    """What saving ``name`` for the whole fleet would touch. Changes nothing.
+def refuse_another_teams_bot(config, bot: str | None) -> None:
+    """Refuse a ``bot`` that the fleet does not have, without repeating what was typed."""
+    if bot is not None and bot not in config.bots:
+        raise CommandFailure("not_found", f"{config.name} has no bot by that name",
+                             hint=f"its bots are {', '.join(sorted(config.bots))}")
 
-    Refuses, before anybody is asked for a value, a name no bot reads, without repeating it since it
-    may be a value typed in the wrong place, and a level file that could not take the key, or whose
-    shell would stop before it.
-    """
+
+class Reading(NamedTuple):
+    """What a change of one key is worked out from, read once."""
+
+    context: Any
+    #: `declared_and_resolved`, with every tool readable.
+    declared: dict
+    plan: Any
+    #: The level that is changed, and the less specific ones, the least specific first.
+    level: env_tiers.EnvTier
+    wider: list[env_tiers.EnvTier]
+    #: The names of the keys each bot uses.
+    uses: dict[str, set[str]]
+    #: The same, with the name that a Telegram bot's channel has its token under.
+    reads: dict[str, set[str]]
+    #: Those of other teams that get ``name`` from the same file.
+    also: tuple[Reader, ...]
+
+
+def read_for(*, root: Path, fleet: str | None, name: str, bot: str | None) -> Reading:
+    """Read what a change of ``name`` for the whole fleet, or for ``bot`` alone, is worked out from.
+
+    Refuses a name that no key can have, a bot that is not the fleet's, and a tool that cannot be read: then which
+    bots use the key is not known."""
     context, _origin = resolve_operation_scope(root=root, fleet=fleet)
     paths, config = context.paths, context.fleet
     refusal = dotenv.name_refusal(name)
     if refusal is not None:
         raise CommandFailure("invalid_argument", refusal)
+    refuse_another_teams_bot(config, bot)
     declared = declared_and_resolved(config, paths)
-    for bot, (needs, _values) in declared.items():
+    for one, (needs, _values) in declared.items():
         for why in getattr(needs, "unread", {}).values():
-            raise DeclarationsUnreadable(bot, ValueError(why))
+            raise DeclarationsUnreadable(one, ValueError(why))
     plan = plan_fleet(paths, config, declared=declared)
-    targets, reads, users = plan.targets, plan.reads, bots_using(plan, name, "changed")
-    for target in targets:
-        if target.service == "telegram":  # its token goes to the channel by that name, which is none to save it under
-            reads[target.bot].add(TELEGRAM_PLUGIN_TOKEN_VAR)
-    tiers = {tier.tier: tier for tier in env_tiers.read_tiers(paths, fleet_name=config.name)}
-    level = tiers["fleet"]
-    if level.path is None:
+    uses, reads = plan.reads, plan.reads
+    for target in plan.targets:
+        if target.service == "telegram":  # one with no name of its own for its token declares none
+            uses[target.bot].add(target.key)
+            reads[target.bot] |= {target.key, TELEGRAM_PLUGIN_TOKEN_VAR}  # which start-bot.sh gives every channel
+    tiers = env_tiers.read_tiers(paths, bot_name=bot, fleet_name=config.name)
+    at = next(at for at, tier in enumerate(tiers) if tier.tier == ("fleet" if bot is None else "bot"))
+    if tiers[at].path is None:
         raise CommandFailure("conflict", f"{config.name} has no folder of its own to save a key in")
-    values = {bot: declared[bot][1].get(name) for bot in users}
-    at_bot = {bot: line for bot, found in values.items() if (line := _own_line(context, bot, name, found))}
-    bots = tuple(bot for bot in users if bot not in at_bot)
+    # A fleet in the installation's own folder has one file for two levels, and the other teams read it as the second.
+    wider = [tier for tier in tiers[:at] if tier.path != tiers[at].path]
+    also = tuple(_other_teams(context, name, tiers[at].path)) if len(wider) < at else ()
+    return Reading(context, declared, plan, tiers[at], wider, uses, reads, also)
+
+
+def _other_teams(context, name: str, path: Path) -> list[Reader]:
+    """The bots of the installation's other teams that get ``name`` from ``path``, and those for which that is not
+    known."""
+    from .key_listing import _used_for
+
+    contexts, found = _sessions(context.paths.root)[0], []
+    if not contexts:
+        return [Reader("another team", why="the teams could not be looked up")]
+    for team in contexts:
+        paths, fleet = team.paths, team.fleet
+        if fleet.name == context.fleet.name:
+            continue
+        try:
+            declared = declared_and_resolved(fleet, paths)
+            plan = plan_fleet(paths, fleet, declared=declared)
+        except (DeclarationsUnreadable, env_tiers.ResolverUnavailable):
+            found.append(Reader(f"the team {fleet.name}", why="its keys cannot be read"))
+            continue
+        for bot, (needs, values) in declared.items():
+            if not any(line.file == path for line in lines_giving(team, bot, name, values.get(name))[:1]):
+                continue
+            who, targets = f"{bot} of {fleet.name}", [target for target in plan.targets if target.bot == bot]
+            if uses := _used_for(name, needs, targets) | ({"Telegram"} if bot in gets_the_plugins(declared, targets, name)
+                                                          else set()):
+                found.append(Reader(who, (fleet.name, bot), " and ".join(sorted(uses))))
+            elif unread := getattr(needs, "unread", None):
+                found.append(Reader(who, why=f"which keys its tool {min(unread)} reads cannot be told"))
+    return found
+
+
+def begin_set(*, root: Path, fleet: str | None, name: str, bot: str | None = None) -> KeyChange:
+    """What saving ``name`` for the whole fleet, or for ``bot`` alone, would touch. Changes nothing.
+
+    Refuses, before anybody is asked for a value, a name no bot reads, without repeating it since it
+    may be a value typed in the wrong place, and a level file that could not take the key, or whose
+    shell would stop before it.
+    """
+    context, declared, plan, level, wider, uses, reads, also = read_for(root=root, fleet=fleet, name=name, bot=bot)
+    config, targets, users = context.fleet, plan.targets, bots_using(plan, name, "changed", bot=bot, reads=uses)
+    values = {one: declared[one][1].get(name) for one in users}
+    at_bot = {one: line for one, found in values.items() if (line := _own_line(context, one, name, found, level.tier))}
+    bots = tuple(one for one in users if one not in at_bot)
     needs = [need for needs, _values in declared.values() for need in needs if need.name == name]
     # A Telegram bot whose own variable is unset runs with the token in its channel's folder.
     tokens = {target.bot: channel_token(config.bots[target.bot]) for target in targets
-              if target.key == name and target.service == "telegram" and not getattr(values[target.bot], "value", "")}
-    at = {tier: found for tier in ("host", "root", "fleet") if (found := env_tiers.cascade([tiers[tier]]).get(name))}
-    fleets, before = at.pop("fleet", None), list(at.values())
-    was = fleets or (before[-1] if before else None)
+              if target.bot in values and target.key == name and target.service == "telegram"
+              and not getattr(values[target.bot], "value", "")}
+    at = {tier.tier: found for tier in (*wider, level) if (found := env_tiers.cascade([tier]).get(name))}
+    here, before = at.pop(level.tier, None), list(at.values())
+    was = here or (before[-1] if before else None)
     was = None if was is None or was.empty else was
     old, unclear = {was and _told(was), *tokens.values()} - {"", None}, None
     if was and _told(was) is None:
         unclear = was.path, _bare(was.value)
-    for bot, token in tokens.items():
+    # Each line goes, and a bot can have started before the last one was written. No bot settles what an earlier one gave.
+    lines = [_plainly(line) for line in dotenv.lines_for(level.path, name)]
+    old |= {*lines} - {"", None}
+    if None in lines[:-1]:
+        unclear = level.path, None
+    for one, token in tokens.items():
         if token is None:
-            unclear = _channel_file(config.bots[bot]), None
+            unclear = _channel_file(config.bots[one]), None
     dotenv.set_key(level.path, name, "x", check_only=True)
     stops = _shell_stops_at(level.path, name)
     if stops is not None and at:  # an empty line hides nothing, but a shell takes it like any other
-        raise _unread(level.path, name, stops, "root" if "root" in at else "host")
+        raise _unread(level.path, name, stops, list(at)[-1])
     return KeyChange(
-        context, name, level.path, bots, own={bot: place for bot, (_, place, value) in at_bot.items() if value != ""},
-        blank={bot: place for bot, (_, place, value) in at_bot.items() if value == ""},
-        own_values={bot: value for bot, (_, _, value) in at_bot.items() if value},
-        source={bot: source for bot, (source, _, _) in at_bot.items()}, channel=frozenset(tokens), reads=reads, old=old,
-        unclear=unclear,
+        context, name, level.path, bots, **own_lines(at_bot), channel=channels(targets, name), reads=reads, old=old,
+        unclear=unclear, level=level.tier, bot=bot, also=also, provider=plan.session,
+        shared=tuple(tier.path for tier in wider if bot),
         hides=tuple(tier for tier, found in at.items() if not found.empty),
-        replaces=bool(fleets and not fleets.empty), what="key" if _names_a_key(name, needs) else "value",
+        replaces=bool(here and not here.empty), what="key" if _names_a_key(name, needs) else "value",
         _declared=declared)
+
+
+def channels(targets, name: str) -> frozenset[str]:
+    """The Telegram bots whose token ``name`` is, by their own name for it or by the one that every channel reads."""
+    return frozenset(target.bot for target in targets if target.service == "telegram"
+                     and name in (target.key, TELEGRAM_PLUGIN_TOKEN_VAR))
+
+
+def gets_the_plugins(declared: dict, targets, name: str) -> set[str]:
+    """The Telegram bots with an empty variable of their own, when ``name`` is the plugin's: start-bot.sh gives a channel
+    that one, as the levels have it, where the bot's own has no value."""
+    return {target.bot for target in targets if target.service == "telegram" and name == TELEGRAM_PLUGIN_TOKEN_VAR
+            and unset(declared[target.bot][1].get(target.key))}
+
+
+def own_lines(at_bot: dict[str, tuple[str, str, str | None]]) -> dict[str, dict[str, str]]:
+    """The fields of a ``KeyChange`` that say what lines of their own its bots have, by ``_own_line`` for each."""
+    return dict(own={one: place for one, (_, place, value) in at_bot.items() if value != ""},
+                blank={one: place for one, (_, place, value) in at_bot.items() if value == ""},
+                own_values={one: value for one, (_, _, value) in at_bot.items() if value},
+                source={one: source for one, (source, _, _) in at_bot.items()})
 
 
 def _unread(path: Path, name: str, stops: int, other: str) -> CommandFailure:

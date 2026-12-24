@@ -8,6 +8,7 @@ from ..activation_state import ActivationError
 from ..caller_markers import ANY_FLEET_SETTING, carries
 from ..command_result import CommandFailure, CommandOutput
 from ..application_permissions import decide_and_notify_permission, inspect_permission_notification
+from ..plain_words import visible
 
 
 def _scope(path):
@@ -67,8 +68,8 @@ def dispatch(args):
             selection.check(root, package=selected.paths.package,
                             message="host selection changed during permission read")
             lines = [
-                f"{row['permission_id']}\t{row['kind']}\t{row['asked_by']}\t{row['task_id']}\t{row['task_title']}"
-                f"\t{row['target']}" + ("" if row["open"] else "\tits work has ended or moved on: it can only be declined")
+                f"{row['permission_id']}\t{row['kind']}\t{row['asked_by']}\t{row['task_id']}\t{visible(row['task_title'])}"
+                f"\t{visible(row['target'])}" + ("" if row["open"] else "\tits work has ended or moved on: it can only be declined")
                 for row in rows]
             if unread:
                 lines.append("Some requests could not be read, so more may be waiting than are listed.")

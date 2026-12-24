@@ -59,11 +59,12 @@ import xml.etree.ElementTree as ET
 #
 # A new test that skips on Linux because it needs a Mac also goes into
 # MAC_ONLY in tests/macos_choice.py: no pull request runs it otherwise.
-_LINUX_SKIPS = 34
+_LINUX_SKIPS = 35
 SKIP_CEILINGS = {
-    # 34: 17, +16 Darwin-only BSD-stat/Bash-3.2 cases (8 + 3 + 4 + 1), and +1
+    # 35: 17, +16 Darwin-only BSD-stat/Bash-3.2 cases (8 + 3 + 4 + 1), and +1
     # from #2977: the zsh case in tests/test_telegram_token_env_name.py needs zsh,
-    # which the Ubuntu runner image does not install; the macOS lane runs it.
+    # which the Ubuntu runner image does not install; the macOS lane runs it. +1: the switch of a
+    # team's job on a real launchd (tests/test_macos_supervision.py); Linux has its own workflow for it.
     "supported (ubuntu-latest, py3.10)": _LINUX_SKIPS,
     "pytest": _LINUX_SKIPS,  # Linux 3.11, in release runs only
     # 145 from #2930: three tests in tests/test_stand_in_fixtures.py read a
@@ -88,7 +89,9 @@ SKIP_CEILINGS = {
     # Mac's Python has from 3.13, and the sign-in they test runs on Linux only.
     # 209 from #3728: twelve cases in tests/test_bridge_state.py read a live
     # bridge's owner from /proc; its token half has a test that runs on macOS too.
-    "supported (macos-latest, py3.11)": 209,
+    # 211 from #3829: two cases in tests/test_fleet_pulse_stopped.py, a file that
+    # drives the systemd branch and so runs on Linux only.
+    "supported (macos-latest, py3.11)": 211,
     # The heavy-slot render case that needs a sandboxed Chromium, which the Ubuntu
     # runner image does not allow.
     "harness": 1,

@@ -201,12 +201,8 @@ _PROBES = ("", "x", "plain words, 12.\n")
 
 
 def terms_path() -> Path:
-    env = os.environ.get("PUBLIC_WRITE_GUARD_TERMS")
-    return Path(env) if env else Path(os.path.expanduser(DEFAULT_LIST))
-
-
-def _list_label() -> str:
-    return os.environ.get("PUBLIC_WRITE_GUARD_TERMS") or DEFAULT_LIST
+    """The computer's own list. No setting names another file."""
+    return Path(os.path.expanduser(DEFAULT_LIST))
 
 
 def load_terms(path: Path) -> tuple[re.Pattern | None, str]:
@@ -1209,9 +1205,6 @@ def _bash_writes(command: str, cwd: str) -> list[Write]:
 
 
 def _cache_path() -> Path:
-    env = os.environ.get("PUBLIC_WRITE_GUARD_CACHE")
-    if env:
-        return Path(env)
     root = os.environ.get("CLAUDLOBBY_ROOT") or ""
     base = Path(root) / "state" if os.path.isabs(root) else Path.home() / ".cache" / "claudlobby"
     return base / "public-write-guard" / "visibility.json"
@@ -1350,13 +1343,13 @@ def decide(payload: dict) -> str | None:
     if state == "absent":
         _emit(
             "public_write_guard_unarmed",
-            {"where": writes[0].where, "list": _list_label()},
+            {"where": writes[0].where, "list": DEFAULT_LIST},
         )
         return None
     if rx is None:
         _emit("public_write_refused", {"where": writes[0].where, "why": "list"})
         return _deny(
-            f"the host's term list ({_list_label()}) is broken "
+            f"the host's term list ({DEFAULT_LIST}) is broken "
             f"({state[len('broken: ') :]}); fix the list, then retry"
         )
     for w in writes:
@@ -1383,7 +1376,7 @@ def decide(payload: dict) -> str | None:
         found = sum(n for _, n in hits)
         if hits:
             what = (
-                f"{found} match(es) for the host's term list ({_list_label()}) in "
+                f"{found} match(es) for the host's term list ({DEFAULT_LIST}) in "
                 + ", ".join(dict.fromkeys(label for label, _ in hits))
             )
             fix = "Remove the listed text, or write it somewhere private."
@@ -1427,14 +1420,14 @@ def check() -> int:
     refusals."""
     rx, state = load_terms(terms_path())
     if rx is None:
-        print(f"{_list_label()}: {state}")
+        print(f"{DEFAULT_LIST}: {state}")
     else:
         n = sum(
             1
             for ln in terms_path().read_text(encoding="utf-8-sig").splitlines()
             if ln.strip() and not ln.strip().startswith("#")
         )
-        print(f"{_list_label()}: ok, {n} pattern(s)")
+        print(f"{DEFAULT_LIST}: ok, {n} pattern(s)")
     off = _off_switch()
     if off is None:
         print("no CLAUDLOBBY_ROOT data directory, so no off switch to read")
@@ -1467,7 +1460,7 @@ def count(files: list[str]) -> int:
     switch does not change a count."""
     rx, state = load_terms(terms_path())
     if rx is None:
-        print(f"{_list_label()}: {state}", file=sys.stderr)
+        print(f"{DEFAULT_LIST}: {state}", file=sys.stderr)
         return 2
     hit = False
     for place, name in enumerate(files or [None], 1):

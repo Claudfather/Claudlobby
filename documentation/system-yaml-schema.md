@@ -173,7 +173,7 @@ leftover flag without anyone maintaining a list.
 | `plane-prune` | **on** | host job | host/root .env | PLANE_PRUNE_ENABLED=0 in the host or root .env |
 | `plane-recording` | **on** | door | fleet .env | PLANE_EMIT_DISABLED=1 in the fleet-tier .env — the ruled harness exemption; silences EVERY door at once |
 | `plane-view` | **on** | host service | system.yaml enroll | host.jobs.plane-view.enroll: false in this host's override, ~/.config/claudlobby/system.yaml; removing an existing native consumer is currently refused by Git update |
-| `registry-scan` | **on** | composition | fleet .env | none — first-fleet initialization refuses PLANE_EMIT_ENABLED=0 in the fleet-tier .env; ordinary updates reuse existing registry identities |
+| `registry-scan` | **on** | composition | fleet .env | none — first-fleet initialization refuses PLANE_EMIT_ENABLED=0 in the fleet-tier .env; an ordinary update with it leaves the recorded rows as they are |
 | `session-export` | **on** | fleet job | fleet .env | SESSION_EXPORT_ENABLED=0 in the fleet-tier .env |
 | `spindown-receipt` | **on** | door | fleet.yaml env: → bot.conf | SPINDOWN_RECEIPT_ENABLED=0 in fleet.yaml bots.NAME.env: (then host update apply FULL_COMMIT_SHA; the bot reads it at its next start — a .env tier does NOT reach a session) |
 | `task-recheck` | **on** | fleet job | fleet .env | TASK_RECHECK_ENABLED=0 in the fleet-tier .env |
@@ -398,7 +398,7 @@ preserved. Currently ships:
 | `PostToolUse` (Telegram reply) | `claudlobby/_runtime_scripts/plane-telegram-out.sh` | records the reply |
 | `UserPromptSubmit` | `claudlobby/_runtime_scripts/plane-telegram-in.sh`, `plane-dispatch-in.sh`, `turn-marker.sh` | records what arrived and when |
 | `Stop` | `claudlobby/_runtime_scripts/plane-rc-relay-out.sh`, `usage-limit-hook.sh`, `turn-marker.sh` | records a relayed answer and the turn's end; clears an earlier usage-limit or signed-out record once newer input has arrived |
-| `StopFailure` | `claudlobby/_runtime_scripts/usage-limit-hook.sh`, `turn-marker.sh` | records a usage-limit stop or a refused Claude sign-in, and the turn's end |
+| `StopFailure` | `claudlobby/_runtime_scripts/usage-limit-hook.sh`, `turn-marker.sh` | records a usage-limit stop, a refused Claude sign-in or another error by its name, and the turn's end |
 
 A fleet disables the whole category, the three guard hooks included, with `system_defaults: { hooks: false }`
 in its own `fleet.yaml`, or overrides/extends individual events by declaring

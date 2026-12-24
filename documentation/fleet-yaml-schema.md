@@ -28,6 +28,7 @@ fleet:
     effort: low | medium | high | xhigh | max
     agent_cli: claude | codex            # agent CLI (default: claude; codex refused until #2149)
     account: default
+    account_connectors: true | false    # false: no bot uses the connections of its Claude account (default: unset)
     prompt_suggestions: true | false    # CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION (default: false)
     disable_nonessential_traffic: true | false  # RC-safe headless trim set (default: true)
     spinner_tips_enabled: true | false  # settings.local spinnerTipsEnabled (default: false)
@@ -127,6 +128,7 @@ fleet:
       skill_overrides: {<skill>: "<state>"}  # OPTIONAL — settings.local skillOverrides, merged per skill (default: {auto-mode-setup: "off"})
       auto_compact_window: auto | <tokens>  # OPTIONAL — settings.local autocompact window, 100000 to 1000000 (default: 700000)
       remote_control: true | false        # OPTIONAL — run with --remote-control (default: true for the fleet manager, false for every other bot)
+      account_connectors: true | false    # OPTIONAL — false: the bot doesn't use the connections of its Claude account (default: unset, Claude Code decides)
       prompt_suggestions: true | false    # OPTIONAL — autocomplete suggestions (default: false)
       channels: [<list>]                  # OPTIONAL — channel plugins (default: [plugin:telegram@...])
       extra_flags: [<string>, ...]        # OPTIONAL — additional Claude CLI flags
@@ -282,7 +284,7 @@ Opt a fleet **out** of an on-by-default job the same way, with `enroll: false`.
 | `worker-unassigned` | **off** — pages the manager about the assignment loop and has no rate guard beyond the debounce | door | fleet.yaml env: → bot.conf | OBSERVABILITY_UNASSIGNED_CHECK=1 in fleet.yaml bots.NAME.env: (then host update apply FULL_COMMIT_SHA; the bot reads it at its next start — a .env tier does NOT reach a session) |
 | `pane-send-chunking` | **on** | door | fleet.yaml env: → bot.conf | PANE_SEND_CHUNK_BYTES=0 in fleet.yaml bots.NAME.env: (then host update apply FULL_COMMIT_SHA; the bot reads it at its next start — a .env tier does NOT reach a session) |
 | `plane-recording` | **on** | door | fleet .env | PLANE_EMIT_DISABLED=1 in the fleet-tier .env — the ruled harness exemption; silences EVERY door at once |
-| `registry-scan` | **on** | composition | fleet .env | none — first-fleet initialization refuses PLANE_EMIT_ENABLED=0 in the fleet-tier .env; ordinary updates reuse existing registry identities |
+| `registry-scan` | **on** | composition | fleet .env | none — first-fleet initialization refuses PLANE_EMIT_ENABLED=0 in the fleet-tier .env; an ordinary update with it leaves the recorded rows as they are |
 | `session-export` | **on** | fleet job | fleet .env | SESSION_EXPORT_ENABLED=0 in the fleet-tier .env |
 | `spindown-receipt` | **on** | door | fleet.yaml env: → bot.conf | SPINDOWN_RECEIPT_ENABLED=0 in fleet.yaml bots.NAME.env: (then host update apply FULL_COMMIT_SHA; the bot reads it at its next start — a .env tier does NOT reach a session) |
 | `task-recheck` | **on** | fleet job | fleet .env | TASK_RECHECK_ENABLED=0 in the fleet-tier .env |
@@ -1120,6 +1122,14 @@ Boolean. Controls whether the bot runs with `--remote-control`, Claude Code's Re
 
 Two behaviours change with it. While Remote Control is up, Claude Code arms neither its own automatic continue nor its usage-limit menu at a usage limit; without it, both arm, and the menu's options can come in any order, usage credits first included. keepalive chooses "Stop and wait for limit to reset" only by that label (`keepalive.sh`, #996), and no framework send types into a pane while a menu holds it (`pane_is_menu` in `lib-common.sh`). And a plain-text answer to a Telegram message reaches Telegram through Remote Control's relay (`plane-rc-relay-out.sh`), so a bot without it answers through the channel's reply tool only.
 
+### `bots.<name>.account_connectors` / `fleet.defaults.account_connectors`
+
+Boolean. `false` means the bot doesn't use the connections, such as Gmail or Google Calendar, that a person added to the claude.ai account the bot runs on: the bot's generated settings then hold Claude Code's `disableClaudeAiConnectors: true`. Set it under `fleet.defaults` so a bot that joins later gets it too; a bot's own value wins. The ready-made teams ship with `false`. Unset, or `true`, writes nothing, so Claude Code decides as it does today.
+
+`true` does not turn connections on: Claude Code obeys a `disableClaudeAiConnectors: true` from any settings file, so if the person's own settings have it, they stay off for the bot as well.
+
+`gmail` and `google-calendar` in `library/integrations/` need these connections. `config validate` refuses a bot that lists one while its value is `false`. The skills `emails`, `calendar` and `network` name the same tools; a bot that has one of them is not refused, so give it another way to that data. Connections the team file sets up itself (`mcp:`) are not affected.
+
 ### `bots.<name>.prompt_suggestions`
 
 Boolean (default `false`). Controls `CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION` env var. When true, Claude Code shows autocomplete prompt suggestions. Headless bots don't need them — only enable for interactive use. Can be set in `defaults:`.
@@ -1191,7 +1201,7 @@ All sub-fields except `skill`, `cadence`, and `target_repo` are optional with se
 
 ### `bots.<name>.startup_prompt`
 
-Jinja2-templated string sent to the bot on startup. Available placeholders: `{{ bot_id }}` (the fleet.yaml key — what `claudlobby brief --bot` takes; `bot_name` is a display name and may differ), `{{ bot_name }}`, `{{ fleet_name }}`, `{{ telegram_group_chat_id }}`, `{{ telegram_handle }}`. Written to `bot.conf` as `STARTUP_PROMPT`.
+Jinja2-templated string sent to the bot on startup. Available placeholders: `{{ bot_id }}` (the fleet.yaml key — what `claudlobby brief --bot` takes; `bot_name` is a display name and may differ), `{{ bot_name }}`, `{{ fleet_name }}`, `{{ telegram_group_chat_id }}`, `{{ telegram_handle }}`. Apart from template marks (`{{ }}`, `{% %}`, `{# #}`), it is sent exactly as written. It is sent as one line, so a line break becomes a space. Written to `bot.conf` as `STARTUP_PROMPT`.
 
 **Omit this field and a bot composes a read-then-act default instead of an idle instruction** (#1633): read `CLAUDE.md`, invoke `/fleet-ops`, confirm identity with `claudlobby --json context show`, then read `claudlobby --json brief` (or the brief already injected at session start when `brief.on_start` is armed). Act on open rows, report blockers, then idle and await messages. A refused read must be reported rather than bypassed by guessing context from environment variables. Set `startup_prompt` under `bots.<name>` only when a bot needs custom coaching; `fleet.defaults.startup_prompt` is not a supported field.
 
@@ -1308,6 +1318,7 @@ rung reports the state of a checkout claudlobby does not own.
 - **Hard fail** — bot's `expertise:` list is empty or references missing files
 - **Hard fail** — `fleet.yaml` itself is invalid YAML or missing required keys
 - **Hard fail** — a bot's `agent_cli:` is not `claude` (`execution adapter not shipped`, until #2149)
+- **Hard fail** — a bot lists an integration that needs its Claude account's connections, such as `gmail`, while its `account_connectors` is `false`
 - **Hard fail** — a leftover `runtime:` key (bot or `defaults:`) whose value is not the bot's `agent_cli` (warn, `retired-key`, when it matches)
 - **Warn** — bot references a `skill` / `mcp` / `guardrail` / `protocol` / `resource` / `lesson` / `post_action` that doesn't exist (skipped during generate)
 - **Warn** — MCP fragment references an env var (`${FOO}`) that's not set in the current environment

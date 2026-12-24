@@ -81,7 +81,7 @@ authentication.
 ## Canonical reads and loss
 
 The read prefix maps once onto the SAME canonical view instance and sampler:
-summary,overview,fleets,channel,tasks,exact tasks/wi_ID,waiting,identities,inventory,org,
+summary,overview,fleets,channel,tasks,exact tasks/wi_ID,waiting,finished,identities,inventory,org,
 utilization,equipment,search,grid,presence,trust,stream. No action, root, asset or
 arbitrary added route is exposed. Canonical query/window/ownership/source
 snapshot contracts remain authoritative, including detail beyond the board cap.
@@ -166,10 +166,10 @@ The host doesn't learn of a website sign-out or a removed computer by itself. A 
 it still admits can renew within its 30 days during an outage of the website while
 the local binding stands, so the client must end it when it sees the change.
 
-**What a connection may send.** Messages, with a message grant the person has approved
-on that computer (`action-context`, `action-send`, `action-receipt`). Over the SSH
-carrier only messages are carried; the HTTPS connection also carries nudges and task
-feedback when the person has approved them. Instruction edits and permission answers
+**What a connection may send.** Messages, and answers to bots' questions, each with a grant
+of its own that the person has approved on that computer (`action-context`, `action-send`,
+`action-receipt`). Over the SSH carrier only these two are carried; the HTTPS connection also
+carries nudges and task feedback when the person has approved them. Instruction edits and permission answers
 are refused on these connections even with a grant. Both stay on the computer's
 own command line; a permission can also be answered through a computer run the
 person confirms ([front-end contract](front-end-contract.md)).
@@ -222,8 +222,9 @@ up, one not started, a Mac, or one whose team tables cannot be read). It depends
 on no approval and no attempt, so it reads the same for a computer read after
 read; a view that finds no `link` key is talking to an older core. Every other
 byte of the answer is as it was before the key existed. `provider.signin` is
-present only while the computer holds a link approval (below) that has not
-lapsed unused and Claude is not linked; once linked it is left out, unless the
+present only while the computer holds a link approval (below) that was made
+under its active connection and has not
+lapsed unused, and Claude is not linked; once linked it is left out, unless the
 approval replaces the saved sign-in (its record says `replaces`). It is
 `{"generation","phase":"approved"|"waiting"|"ended","attempt_id","state","reason","code_sent","retryable","unconfirmed"}`:
 `approved` before the approval's first attempt (the attempt fields `null`,
@@ -341,7 +342,7 @@ never a `setup_grant` row: any team row makes the computer read as set up to the
 computer run, and a core without this record reads only the three team tables,
 so to it the computer still has no team setup. The snapshot holds exactly
 `generation` (a UUID string the writer makes), `binding_snapshot` (the active
-workspace binding, read inside the write), `installation` and `source_revision`
+workspace binding, read before the card and unchanged inside the write), `installation` and `source_revision`
 (the active ones), `provider_signin` (the sign-in scope, as a team approval
 carries it), `created_at`, `unused_until` (`created_at` + 900) and `expires_at`
 (`created_at` + 1500). A row with any other key set, a non-UUID generation,
@@ -352,9 +353,9 @@ begin's own transaction, so a refused begin spends nothing, and nothing in the
 record changes, so every later admission of the same approval still matches.
 
 **The writer** runs in one write transaction and writes nothing when it refuses.
-In order: the owner's grant (`setup_denied`) and the active binding
-(`workspace_binding_required`, or `workspace_native_owner_required` when the
-owner is not a native one; both final for the run, a new run starts again); the
+In order: the owner's grant and the active binding, which must be the ones that
+stood when the card was shown (`setup_denied`, final for the run: a new run shows
+a fresh card); the
 installation and active revision (`setup_source_changed`); a retained team
 approval or Launch, by the computer run's own test (`use_full_guide`);
 `start_state` is `started` or `team_added` (`not_started`); the sign-in lease is free

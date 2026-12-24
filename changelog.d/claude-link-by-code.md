@@ -2,7 +2,7 @@
 
 `claudlobby host owner confirm-workspace` asked for a 43-character code at a hidden prompt.
 It now asks for the eight digits the website shows, which both sides work out from the
-request. The digits only choose a request: the terminal still shows what it is for and asks
+signed request. The digits only choose a request: the terminal still shows what it is for and asks
 before it approves. It takes three codes at most, for one mistyped or run out, and a
 computer that already has a link says so first. Guided setup is unchanged.
 

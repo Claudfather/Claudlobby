@@ -278,11 +278,12 @@ class TestTheDecisionIsRecordedAsData:
 
     Read back from the plane the real door writes, under a throwaway root. The
     detail carries a double quote, so a JSON string built by hand breaks here
-    where jq's does not.
+    where jq's does not. A long detail comes back with its first 2,000 characters.
     """
 
+    @pytest.mark.parametrize("more", ["", TEXT], ids=["short", "long"])
     def test_the_source_is_the_script_and_the_detail_is_data(
-        self, tree, tmp_path, scratch_plane_env
+        self, tree, tmp_path, scratch_plane_env, more
     ):
         vault, _ = tree
         root = tmp_path / "root"
@@ -299,8 +300,13 @@ class TestTheDecisionIsRecordedAsData:
         cmd = "git '--some\"flag' checkout main"
         verdict, detail = D.decide(cmd, vault, vault)
         assert (verdict, '"' in detail) == ("deny", True), detail
+        guard = GUARD
+        if more:  # a stand-in decider gives the long detail; the door beside it is still the real one
+            detail += more
+            guard = _beside_a_quick_decider(tmp_path, GUARD, "vault-git-decide.py", f"deny\t{detail}")
+            (tmp_path / "lib-common.sh").write_text(f'. "{GUARD.parent}/lib-common.sh"\n')
         with _serving(root, scratch_plane_env) as socket:
-            p = subprocess.run(["bash", str(GUARD)],
+            p = subprocess.run(["bash", str(guard)],
                                env={**env, "PLANE_SOCKET": str(socket)},
                                capture_output=True, text=True, timeout=300,
                                input=json.dumps({"tool_name": "Bash", "cwd": vault,
@@ -310,7 +316,7 @@ class TestTheDecisionIsRecordedAsData:
         denied = [r for r in rows if r["type"] == "vault_guard_denied"]
         assert len(denied) == 1, (rows, p.stderr)
         assert denied[0]["source"] == "vault-git-guard", denied[0]
-        assert denied[0]["data"] == {"detail": detail}, denied[0]
+        assert denied[0]["data"] == {"detail": detail[:2000]}, denied[0]
 
 
 # --- the decision rule, unit level ------------------------------------------

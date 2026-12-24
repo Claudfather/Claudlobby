@@ -13,6 +13,9 @@ import json
 from ..command_result import CommandFailure
 from ..plane.owner_consent import TrustedWorkspacePresenter
 
+# Said for every approval at the terminal, whether it is about the owner, a team or a task.
+CANCELLED = "that word was not typed, so this was cancelled"
+
 
 def drop_typed_ahead(terminal):
     """An answer typed or pasted before its question was on screen answers nothing."""
@@ -42,7 +45,7 @@ def approve(terminal, word):
             "conflict", "owner confirmation did not complete; inspect owner status"
         ) from exc
     if answer != word:
-        raise CommandFailure("conflict", "owner change cancelled")
+        raise CommandFailure("conflict", CANCELLED)
 
 
 class TerminalWorkspacePresenter(TrustedWorkspacePresenter):

@@ -36,11 +36,12 @@ FILTERS = {
     ".tool_input.command // empty": lambda value, _: _field(value, "tool_input", "command"),
     'if .tool_name == "Bash" then .tool_input.command // empty else empty end': lambda value, _: (
         _field(value, "tool_input", "command") if _field(value, "tool_name") == "Bash" else None),
-    '{hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:rtrimstr("\\n")}}':
-        lambda value, _: _answer(permissionDecision="deny", permissionDecisionReason=value.removesuffix("\n")),
+    '{hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:($r|rtrimstr("\\n"))}}':
+        lambda _, args: _answer(permissionDecision="deny", permissionDecisionReason=args["r"].removesuffix("\n")),
     '{hookSpecificOutput:{hookEventName:"PreToolUse",updatedInput:.}}': lambda value, _: _answer(updatedInput=value),
     ".tool_input": lambda value, _: value.get("tool_input"),
     ".": lambda value, _: value,
+    '{detail: ($detail|rtrimstr("\\n")|.[:2000])}': lambda _, args: {"detail": args["detail"].removesuffix("\n")[:2000]},
     "{detail: $detail}": lambda _, args: {"detail": args["detail"]},
     '{kinds: ($k | split(","))}': lambda _, args: {"kinds": args["k"].split(",") if args["k"] else []},
     "{row: $row, cli: $cli}": lambda _, args: {"row": args["row"], "cli": args["cli"]},
@@ -51,12 +52,13 @@ def main(argv: list[str]) -> int:
     flags, args, rest = argv[0][1:] if argv[0].startswith("-") else "", {}, list(argv)
     if flags:
         rest.pop(0)
-    while rest[0] == "--arg":
-        args[rest[1]] = rest[2]
+    while rest[0] in ("--arg", "--rawfile"):
+        # The guards name standard input as the only file.
+        args[rest[1]] = rest[2] if rest[0] == "--arg" else sys.stdin.buffer.read().decode("utf-8", "replace")
         del rest[:3]
     [name] = rest
     text = "" if "n" in flags else sys.stdin.buffer.read().decode("utf-8-sig", "replace")
-    result = FILTERS[name](None if "n" in flags else text if "R" in flags else json.loads(text), args)
+    result = FILTERS[name](None if "n" in flags else json.loads(text), args)
     if result is None and name != ".tool_input":
         return 0
     if "r" in flags and isinstance(result, str):

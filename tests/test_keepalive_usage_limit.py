@@ -322,6 +322,20 @@ def test_no_keys_before_the_reset(rig):
     assert r.keys() == [] and not r.data(".limit-resumed").exists()
 
 
+@pytest.mark.parametrize("value,grace", [("0120", 120), ("090", 90)])
+def test_a_leading_zero_in_the_resume_grace_is_read_in_base_10(rig, value, grace):
+    r = rig()
+    conf = r.bot / "bot.conf"
+    conf.write_text(conf.read_text().replace("GRACE_S=0\n", f"GRACE_S={value}\n"))
+    hit, reset = _future_reset()
+    r.show(_frame("held", reset))
+    r.hook_record(hit)
+    r.tick()
+    due = int(r.data(".limit").read_text().split()[1]) + 60 + grace
+    stamp = datetime.datetime.fromtimestamp(due, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    assert f"resume due {stamp}" in r.log()
+
+
 def test_resume_off_sends_no_keys_after_the_reset(rig):
     r = rig(armed=False)
     hit, reset = _past_reset()

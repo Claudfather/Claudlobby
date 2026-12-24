@@ -188,6 +188,7 @@ def _authorize_conversion(store, package):
     from .update_conversion import read_sealed_baseline
     from .update_operation import conversion_baseline
     from .supervision_inventory import Adapter, collect_enrollment, is_unit_template, _catalog
+    from .update_services import read_whole_inventory
     require_operator_context()
     record = store.load()
     baseline = (conversion_baseline(store, package) if record is not None and record.get('conversion_scope')
@@ -196,9 +197,9 @@ def _authorize_conversion(store, package):
     manager, domain, _, _, _ = _catalog(adapter.read("svc_inventory_catalog"))
     if (manager, domain) != (baseline.manager, baseline.domain):
         raise UpdateError("sealed conversion requires its original native manager domain")
-    inventory = collect_enrollment(store.root, baseline.declarations, adapter=adapter,
-                                   historical_release=baseline.release,
-                                   **({"historical_parked": baseline.parked} if getattr(baseline, "parked", None) else {})).require_complete()
+    inventory = read_whole_inventory(lambda: collect_enrollment(
+        store.root, baseline.declarations, adapter=adapter, historical_release=baseline.release,
+        **({"historical_parked": baseline.parked} if getattr(baseline, "parked", None) else {})).require_complete())
     checked = 0
     for unit in inventory.units:
         parked = next((row for row in getattr(baseline, "parked", {}).values() if row["target"] == unit.target), None)
@@ -243,6 +244,26 @@ def _authorize_current(store, installation, package, *, mission_owner=False):
     if placement is None:
         raise UpdateError("current configuration has no committed native placement")
     return {"directory": placement["directory"], "revision": snapshot["revision"]}
+
+
+def _authorize(store, installation, package, record, proposed, args):
+    """The authorization this request needs. The updater shows one line of a refusal, cut to a length,
+    so what to do next comes first in it and the reason after."""
+    from .command_result import CommandFailure
+    if record is not None:
+        _check_initialization_intent(record, proposed)
+    pending = _pending(record)
+    scope = proposed if proposed is not None else (record.get('initialization_scope') if pending else None)
+    try:
+        if args.convert_sealed or pending and record.get('conversion_scope') is not None:
+            return _authorize_conversion(store, package)
+        if scope is not None:
+            return _authorize_initialization(store, scope, package)
+        return _authorize_current(store, installation, package, mission_owner=args.mission_owner)
+    except CommandFailure as refused:
+        hint = refused.error.hint
+        raise UpdateError(f"{hint}; {refused.error.message}" if isinstance(hint, str)
+                          else refused.error.message) from refused
 
 
 def _render_paths(store, record, package):
@@ -414,17 +435,7 @@ def main(argv=None):
         from .resources import get_resources
         if args.stage == "authorize":
             package = get_resources(limit=None, installation=installation)
-            if record is not None:
-                _check_initialization_intent(record, proposed)
-            pending = _pending(record)
-            scope = proposed if proposed is not None else (record.get('initialization_scope') if pending else None)
-            if args.convert_sealed or pending and record.get('conversion_scope') is not None:
-                print(json.dumps(_authorize_conversion(store, package)))
-                return 0
-            if scope is not None:
-                print(json.dumps(_authorize_initialization(store, scope, package)))
-                return 0
-            print(json.dumps(_authorize_current(store, installation, package, mission_owner=args.mission_owner)))
+            print(json.dumps(_authorize(store, installation, package, record, proposed, args)))
             return 0
         if args.stage == "retire-render" and record["phase"] == "prepare":
             _retire_unconsented_render(store)

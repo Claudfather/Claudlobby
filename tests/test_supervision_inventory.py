@@ -321,6 +321,43 @@ def test_transient_foreign_names_need_fresh_absence_or_bounded_new_identity(tmp_
                            runner=runner).require_complete()
 
 
+@pytest.mark.parametrize("listed_first", [True, False], ids=["listed", "appears"])
+@pytest.mark.parametrize("misses", [1, None], ids=["then_gone", "never_answers"])
+def test_a_job_that_is_listed_but_gone_when_asked_is_read_again(tmp_path, monkeypatch, listed_first, misses):
+    """As one of Apple's short-lived helpers is: launchd lists it, and finds no such service when asked. Only a
+    later complete read passes; a job that stays like that is refused, after a bounded wait."""
+    from claudlobby.supervision_inventory import UnobservableLoadedJobs, read_observed
+    from tests.settle_clock import settle_clock
+    waits, whole, lists = settle_clock(monkeypatch), [], []
+    obs = Observations(tmp_path)
+    obs.manager = "Darwin"
+    obs.add("com.fixture.owned.plist", scope="bot")
+    obs.launchd["com.fixture.helper.plist"] = "asked for below"
+
+    def runner(command, **kwargs):
+        function, target = command[5], command[6] if len(command) > 6 else ""
+        if function == "svc_inventory_catalog":
+            lists.append(1)
+            if misses is not None and len(whole) > misses or not listed_first and len(lists) == 1:
+                rows = [row for row in obs.catalog().splitlines() if "com.fixture.helper" not in row]
+                return subprocess.CompletedProcess(command, 0, "\n".join(rows) + "\n", "")
+        if function == "svc_inventory_properties" and target.endswith("com.fixture.helper"):
+            return subprocess.CompletedProcess(command, 113, "", 'Could not find service "com.fixture.helper"')
+        return obs.runner(command, **kwargs)
+
+    def read():
+        whole.append(1)
+        lists.clear()
+        return collect_enrollment(obs.root, tuple(obs.declarations), package=obs.package,
+                                  runner=runner).require_complete()
+    if misses is None:
+        with pytest.raises(UnobservableLoadedJobs, match="com.fixture.helper.plist: .*unobservable"):
+            read_observed(read)
+        assert len(whole) == 4 and waits == [1.0, 2.0, 2.0]
+    else:
+        assert read_observed(read).issues == () and len(whole) == 2 and waits == [1.0]
+
+
 def test_managed_launchd_allows_only_observed_semaphore_diagnostic(tmp_path):
     obs = Observations(tmp_path)
     obs.manager = "Darwin"
@@ -383,6 +420,15 @@ def observed_print(target, source, installed, *, active=True, calendar=False):
     end = text.index("\t}\n", start) + len("\t}\n")
     env = {**source["EnvironmentVariables"], "OSLogRateLimit": "64", "XPC_SERVICE_NAME": source["Label"]}
     return text[:start] + "\tenvironment = {\n" + "".join(f"\t\t{key} => {value}\n" for key, value in env.items()) + "\t}\n" + text[end:]
+
+
+def _launchd_batch(command, reader, **kwargs):
+    domain, *labels = command[6:]
+    replies = [reader([*command[:5], "svc_inventory_properties", domain + "/" + label], **kwargs)
+               for label in labels]
+    return subprocess.CompletedProcess(command, 0,
+        "".join(f"{item.stdout}\0{item.returncode}\0" for item in replies),
+        "".join(item.stderr + "\0" for item in replies))
 
 
 class Observations:
@@ -462,6 +508,8 @@ class Observations:
         assert command[:2] == ["/bin/bash", "-c"]
         assert command[4] == str(self.package.native)
         function, args = command[5], command[6:]
+        if function == "svc_inventory_launchd_batch":
+            return _launchd_batch(command, self.runner, **kwargs)
         self.calls.append((function, args))
         assert function in {"svc_inventory_catalog", "svc_inventory_properties", "svc_inventory_disabled",
                             "svc_bot_unit_owned_by", "svc_activation_quiet"}

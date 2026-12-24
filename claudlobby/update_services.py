@@ -6,6 +6,7 @@ configuration. Pending native effects are observed on retry, never resent.
 from __future__ import annotations
 
 import base64
+from copy import copy
 import hashlib
 import json
 import os
@@ -13,12 +14,13 @@ from pathlib import Path
 import platform
 import shlex
 import stat
+import subprocess
 import tempfile
 
 from .config_units import current_git_declarations, staged_git_declarations
 from .git_update import UpdateError, _sync, healthy_done, record_coverage, this_run
 from .supervision_inventory import (
-    FileSnapshot, collect_enrollment, is_unit_template, read_settled, validate_darwin_unit,
+    FileSnapshot, UnobservableLoadedJobs, collect_enrollment, is_unit_template, read_observed, validate_darwin_unit,
     _environment, _darwin_source, _catalog, _wanted_by, _enablement,
 )
 from .supervision_runtime import (_call, assert_quiescent, assert_native_absent, unit_start_budget,
@@ -183,6 +185,84 @@ def _check(snapshot):
         raise UpdateError(f"native definition changed: {snapshot['path']}")
 
 
+def _enabling_links(installed):
+    """Every link that has systemd start this unit by its name. It can dangle, and glob() alone skips a link that does."""
+    return [link for folder in sorted(installed.parent.glob("*.wants"))
+            if os.path.lexists(link := folder / installed.name)]
+
+
+def _follow_switches(rows, current, candidate, adapter, directory, staged, paired, manager):
+    """Mark each team job whose switch in the team's file this update carries out: `switch` on its rows.
+
+    "off" goes by what the file says now, and takes in a job somebody paused. "on" goes by the change from off to on,
+    so a job removed by hand stays removed; it becomes a row of the kind that a new job has. "paused" and "held" are a
+    change to on that this computer holds back: by a pause, or because the job is there and its schedule is off. A job is a
+    service and its timer on Linux: they are decided together.
+    """
+    before, now = ({unit["source"]: unit["enroll"] for unit in snapshot["units"] if unit["platform"] == manager}
+                   for snapshot in (current, candidate))
+    jobs = {}
+    for index, row in enumerate(rows):
+        declaration = row["declaration"]
+        if (row.get("kind") != "added" and declaration["scope"] == "fleet" and not declaration.get("bot")
+                and not is_unit_template(row["target"])):
+            jobs.setdefault(Path(declaration["source"]).with_suffix(""), []).append(index)
+    for units in jobs.values():
+        sources = [rows[index]["declaration"]["source"] for index in units]
+        if not any(now[source] for source in sources):
+            for index in units:
+                if rows[index]["installed"] or rows[index].get("preserved_mask"):
+                    rows[index]["switch"] = "off"
+        elif any(before[source] for source in sources):
+            continue
+        elif paused := [index for index in units if rows[index].get("preserved_mask")]:
+            for index in paused:
+                rows[index]["switch"] = "paused"
+        else:
+            for index, source in zip(units, sources):
+                row, installed = rows[index], directory / Path(source).name
+                if row["installed"]:
+                    if (row["saved_native"] != "enabled loaded active" if installed.suffix == ".timer"
+                            else manager == "Darwin" and " unloaded " in row["saved_native"]):
+                        row["switch"] = "held"
+                elif links := _enabling_links(installed):
+                    raise UpdateError(f"{installed.stem} is turned on in the team's file, but a link from its earlier "
+                                      f"install is still there. Remove {links[0]}, run systemctl --user daemon-reload, "
+                                      "then run claudlobby host update continue")
+                else:
+                    rows[index] = {**_freeze_added(candidate, adapter, directory, *staged[source], paired),
+                                   "switch": "on"}
+
+
+def read_whole_inventory(read):
+    """``read()``, a whole inventory of this computer's units, read again as the operator check is
+    (``read_observed``). A refusal that stands because a loaded job could not be asked says so plainly."""
+    reads = 0
+
+    def counted():
+        nonlocal reads
+        reads += 1
+        return read()
+    try:
+        return read_observed(counted)
+    except UnobservableLoadedJobs as exc:
+        raise UpdateError(f"{reads} checks met a job that is listed, but could not be asked whose it is. On a Mac "
+                          f"this can last while Spotlight indexes: try again in a moment. {exc}") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise UpdateError(f"this computer's service manager gave no answer within {exc.timeout:g} seconds; "
+                          "the computer may be very busy: try again in a moment") from exc
+
+
+def _in_groups(adapter):
+    """*adapter* for one whole read. A Mac's jobs are asked about in groups, as the operator check does: under a
+    second for hundreds of jobs, where one by one takes ten and more of them come and go meanwhile."""
+    if platform.system() != "Darwin" or not hasattr(adapter, "one_pass"):
+        return adapter
+    adapter = copy(adapter)
+    adapter.batch_launchd = True
+    return adapter.one_pass(adapter.read("svc_inventory_catalog"))
+
+
 def freeze_service_intent(current_snapshot, adapter, install_directory, *, candidate_snapshot=None, rendered=None, baseline=None):
     """Freeze complete current declarations and actual native disposition."""
     install_directory = Path(install_directory)
@@ -195,9 +275,9 @@ def freeze_service_intent(current_snapshot, adapter, install_directory, *, candi
         observed_manager, observed_domain, _, _, _ = _catalog(adapter.read("svc_inventory_catalog"))
         if (observed_manager, observed_domain) != (baseline.manager, baseline.domain):
             raise UpdateError("sealed conversion requires its original native manager domain")
-        inventory = collect_enrollment(baseline.root, baseline.declarations, adapter=adapter,
-                                       historical_release=baseline.release,
-                                       **({"historical_parked": baseline.parked} if getattr(baseline, "parked", None) else {})).require_complete()
+        inventory = read_whole_inventory(lambda: collect_enrollment(
+            baseline.root, baseline.declarations, adapter=adapter, historical_release=baseline.release,
+            **({"historical_parked": baseline.parked} if getattr(baseline, "parked", None) else {})).require_complete())
         rows = inventory.payload()['units']
         expected = {str(item.source): next((entry["target"] for entry in baseline.placements
                     if entry["source"] == str(item.source)),
@@ -212,9 +292,8 @@ def freeze_service_intent(current_snapshot, adapter, install_directory, *, candi
         rows = []
     else:
         declarations = current_git_declarations(current_snapshot, manager)
-        # Read again while only the unit catalog moves under the read, as the operator gate is.
-        inventory = read_settled(lambda: collect_enrollment(Path(current_snapshot["data_root"]), declarations,
-                                                            adapter=adapter).require_complete())
+        inventory = read_whole_inventory(lambda: collect_enrollment(
+            Path(current_snapshot["data_root"]), declarations, adapter=_in_groups(adapter)).require_complete())
         rows = inventory.payload()["units"]
     scheduled = {row["declaration"]["service"] for row in rows
                  if row["target"].endswith(".timer")}
@@ -320,6 +399,9 @@ def freeze_service_intent(current_snapshot, adapter, install_directory, *, candi
         for declaration, item, content in staged:
             if str(declaration.source) not in old_sources:
                 rows.append(_freeze_added(candidate_snapshot, adapter, install_directory, declaration, item, content, paired))
+        if current_snapshot is not None:
+            _follow_switches(rows, current_snapshot, candidate_snapshot, adapter, install_directory,
+                             {str(entry[0].source): entry for entry in staged}, paired, manager)
         if baseline is not None:
             originals = {row["declaration"]["source"]: row for row in rows if row["bot_binding"]}
             for declaration, item, content in staged:
@@ -439,7 +521,7 @@ def retire_native_parking(store, record):
         return
     for target, progress in record.get("consumers", {}).items():
         if (progress.get("park") != "done" or progress.get("restore") != "done"
-                or not progress.get("publication_complete")):
+                or not (progress.get("publication_complete") or progress["intent"].get("switch") == "off")):
             continue
         row = progress["intent"]
         if row.get("parking_request") != record["request_id"] or row["target"] != target:
@@ -448,9 +530,13 @@ def retire_native_parking(store, record):
         if record["scope"].get(target) != digest:
             continue
         saved = row["installed"][0]
-        if saved["link"] is not None:
-            continue  # Restore returned the symlink to its native directory.
         parked = directory / digest
+        if saved["link"] is not None:
+            # Restore returned the symlink to its native directory, unless the job was turned off.
+            if row.get("switch") == "off" and parked.is_symlink() and os.readlink(parked) == saved["link"]:
+                parked.unlink()
+                _sync(directory)
+            continue
         try:
             info = parked.lstat()
         except FileNotFoundError:
@@ -805,7 +891,7 @@ def _assert_after_services(record, row):
     """
     run = this_run(record)
     for key, other in record["consumers"].items():
-        if other.get("restore") == "done" or key.endswith(".timer") or (
+        if other.get("restore") == "done" or key.endswith(".timer") or other["intent"].get("switch") == "off" or (
                 other["intent"]["manager"] == "Darwin" and other["intent"]["scheduled"]):
             continue
         if other.get("tried") != run:
@@ -837,8 +923,48 @@ def _started_since(store, record, progress, row, adapter, installed, observed):
     return True
 
 
+def _turn_off(store, record, progress, row, adapter):
+    """End a job that the team's file switches off. Its definition goes first, then what enables it, and the pause of
+    this update last, so a restart in between finds nothing to start. Each step may already be done.
+
+    `restore` is "files" until nothing on disk can start the job, and "pending" from then on: `failed_words` goes by it.
+    """
+    paused = row.get("preserved_mask")
+    installed = Path(paused["installed_path"] if paused else _file(row))
+    if progress.get("restore") != "files":
+        progress["restore"] = "files"
+        store.save(record)
+    if os.path.lexists(installed):
+        saved = None if paused else row["installed"][0]
+        if (saved is None or installed.is_symlink() != (saved["link"] is not None)
+                or (os.readlink(installed) != saved["link"] if saved["link"] is not None
+                    else installed.read_bytes() != _content(saved))):
+            raise UpdateError("the definition of a job to turn off changed")
+        installed.unlink()
+        _sync(installed.parent)
+    if row["manager"] == "Linux":
+        for link in _enabling_links(installed):
+            if not link.is_symlink():
+                raise UpdateError("what enables a job to turn off is not a link")
+            link.unlink()  # wherever it points, it only names this unit
+            _sync(link.parent)
+    progress["restore"] = "pending"
+    store.save(record)
+    if row["manager"] == "Darwin" and _native(
+            adapter, row, "svc_inventory_state", installed, row["target"]).split()[1] == "loaded":
+        # A restart since the stop loaded it again.
+        _native(adapter, row, "svc_activation_pause", installed, row["target"], row["restore_native"],
+                str(os.getpid()), timeout=120)
+    _native(adapter, row, "svc_activation_retire", installed, row["target"])
+    progress.update(restore="done", outcome="turned off")
+    store.save(record)
+    return progress
+
+
 def restore_consumer(store, key, adapter, current_snapshot):
     record, progress, row = _row(store, key)
+    if row.get("switch") == "off":
+        return progress if progress.get("restore") == "done" else _turn_off(store, record, progress, row, adapter)
     asked, retry = progress.get("stop_asked"), progress.get("restore") in ("files", "pending")
     # Until the unit is back on Linux, a missing file means that this update parked it.
     back = retry and row["disposition"] == "running" and (
@@ -1247,6 +1373,13 @@ def _freeze_added(snapshot, adapter, directory, declaration, item, content, pair
     return row
 
 
+def _forget_last_run(timer):
+    """Drop what systemd keeps of a persistent timer's last run. Without it, a timer turned on starts counting now;
+    with it, a time that passed while the job was off would run at once."""
+    data = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
+    (data / "systemd/timers" / f"stamp-{timer}").unlink(missing_ok=True)
+
+
 def _restore_added(store, record, progress, row, adapter, snapshot):
     source, installed = Path(row["declaration"]["source"]), Path(row["destination"])
     candidates = current_git_declarations(snapshot, row["manager"])
@@ -1316,6 +1449,8 @@ def _restore_added(store, record, progress, row, adapter, snapshot):
             if _started_since(store, record, progress, row, adapter, installed, observed):
                 return progress
             _prepare_bot_readiness(store, record, progress, row, adapter, snapshot["data_root"])
+        if row.get("switch") == "on" and source.suffix == ".timer":
+            _forget_last_run(source.name)
         _start_pending(store, record, progress)
         if row["manager"] == "Darwin" and row["enabled"]:
             _native(adapter, row, "svc_activation_resume", installed, row["target"], "unchanged loaded inactive",

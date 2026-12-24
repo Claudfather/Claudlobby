@@ -764,7 +764,8 @@ job_observation() {
 #
 # A script that sets LIB_COMMON_NO_SCRATCH=1 gets no directory, so it also starts
 # when there is no room for one: disk-monitor.sh and tg-post.sh carry the alert
-# about a full disk.
+# about a full disk, data-sweep.sh frees space on it, and fleet-memory-check.sh
+# has an alert of its own to send.
 if [ "${LIB_COMMON_NO_SCRATCH:-}" = 1 ]; then
     _LC_TMPDIR=""
 elif ! _LC_TMPDIR=$(mktemp -d 2>/dev/null) && ! _LC_TMPDIR=$(mktemp -d -t 'lib-common.XXXXXXXXXX'); then
@@ -1126,8 +1127,9 @@ plane_emit_loss() {
 # Only rewrites when something would actually be dropped, so the common call
 # costs one awk and no write.
 plane_emit_loss_rotate() {
-    local f="$1" cutoff tmp
-    cutoff=$(( $(date +%s 2>/dev/null || printf 0) - ${PLANE_LOSS_WINDOW_S:-86400} ))
+    local f="$1" cutoff tmp window="${PLANE_LOSS_WINDOW_S:-86400}"
+    case "$window" in ''|*[!0-9]*) window=86400 ;; esac
+    cutoff=$(( $(date +%s 2>/dev/null || printf 0) - 10#$window ))
     [ "$cutoff" -gt 0 ] || return 0
     awk -F'\t' -v c="$cutoff" '$1 < c { n++ } END { exit(n ? 0 : 1) }' "$f" 2>/dev/null || return 0
     tmp="$f.$$"
@@ -2721,8 +2723,11 @@ emit_fleet_event() {
     printf -v _detail '{"source":"%s","legacy_ts":"%s","data":%s}' "$_src" "$ts" "$data_json"
     printf -v _batch '{"events":[{"event_type":"system","emitter":"%s","source_ref":"fleet-events:sha:%s","fleet":"%s","occurred_at":"%s","payload":{"event":"%s","subject_kind":"%s","subject":"%s","data":%s}}]}' \
         "$_src" "$_key" "$_fleet" "$_utc" "$event_type" "$_kind" "$(json_escape "$_subj")" "$_detail"
+    local _bound="${FLEET_EVENT_EMIT_TIMEOUT_S:-10}"
+    case "$_bound" in ''|*[!0-9]*) _bound=10 ;; esac
+    _bound=$((10#$_bound))
     # stderr passes through: a failed or reaped emission is DISCLOSED, that is the contract
-    plane_emit_bounded emit_fleet_event "${FLEET_EVENT_EMIT_TIMEOUT_S:-10}" "$_batch"
+    plane_emit_bounded emit_fleet_event "$_bound" "$_batch"
     FLEET_EVENT_RC="$PLANE_EMIT_LAST_RC"
     PLANE_EMIT_LAST_RC="$_outer_rc"
     return 0
@@ -3134,6 +3139,7 @@ _pane_send_payload() {
     # this runs inside startup and watchdog paths, and a typo in an env file
     # must not be able to strand a bot.
     case "$max" in ''|*[!0-9]*) max=$_PANE_SEND_CHUNK_BYTES_DEFAULT ;; esac
+    max=$((10#$max))
     if [ "$max" -le 0 ]; then
         # The pre-#1493 shape, including the absent -l. The probe's control arm
         # has to exercise the primitive as production ran it; a control that
@@ -4235,6 +4241,8 @@ _pane_send_verified_locked() {
     fi
     local tick=0 pane repair=1
     local ticks="${PANE_SEND_VERIFY_TICKS:-$_PANE_SEND_VERIFY_TICKS_DEFAULT}"
+    case "$ticks" in ''|*[!0-9]*) ticks=$_PANE_SEND_VERIFY_TICKS_DEFAULT ;; esac
+    ticks=$((10#$ticks))
     # A zero budget means "do not verify", not "skip straight to the blind
     # resend": it turns off every automatic repair, the retry Enters below and
     # the pre-draw resend in the wait alike. Without this the knob would invert,
@@ -4881,9 +4889,9 @@ marker_age_within() {
     [ "$(( now_epoch - m_epoch ))" -le "$max_age" ]
 }
 
-# keepalive re-stamps data/.held and data/.limit on every tick (one a minute)
-# that still sees that state, so a marker older than five ticks means it stopped
-# seeing it (#2070, #2854).
+# keepalive re-stamps data/.held, data/.limit and data/.unknown on every tick
+# (one a minute) that still sees that state, so a marker older than five ticks
+# means it stopped seeing it (#2070, #2854).
 _HELD_FRESH_S=300
 
 # bot_is_usage_limited <bot_dir> -- rc 0 while a usage limit holds this bot, with
@@ -4903,6 +4911,7 @@ bot_is_usage_limited() {
     case "$reset" in ''|*[!0-9]*) return 1 ;; esac
     grace=$(bot_conf_get "$1" KEEPALIVE_LIMIT_RESUME_GRACE_S 120)
     case "$grace" in ''|*[!0-9]*) grace=120 ;; esac
+    grace=$((10#$grace))
     USAGE_LIMIT_UNTIL=$(( reset + 60 + grace ))
     [ "$(date +%s)" -lt "$USAGE_LIMIT_UNTIL" ]
 }

@@ -68,6 +68,10 @@ class AccessDenied(ValueError):
         super().__init__(code)
 
 
+class SaidRefusal(AccessDenied):
+    """A refusal whose code the admitted person may be told, since it says what they can do about it."""
+
+
 class AccessUnavailable(RuntimeError):
     """Missing, incompatible or unreadable authority is never permission."""
 
@@ -162,6 +166,11 @@ class OwnerFeedbackGrant(FleetActionGrant):
 
 
 @dataclass(frozen=True)
+class OwnerAnswerGrant(FleetActionGrant):
+    """Answers to the questions that bots ask a person."""
+
+
+@dataclass(frozen=True)
 class OwnerPermissionGrant(FleetActionGrant):
     """Task permission decisions."""
 
@@ -177,11 +186,13 @@ class OwnerMissionGrant(FleetActionGrant):
 _ACTION_GRANTS = {"message": ("message_grants", OwnerMessageGrant),
                   "nudge": ("nudge_grants", OwnerNudgeGrant),
                   "feedback": ("feedback_grants", OwnerFeedbackGrant),
+                  "answer": ("answer_grants", OwnerAnswerGrant),
                   "permission": ("permission_grants", OwnerPermissionGrant),
                   "mission": ("mission_grants", OwnerMissionGrant)}
+ACTION_TABLES = tuple(table for table, _ in _ACTION_GRANTS.values())
 ACTION_DENIALS = {"message": "messages_not_allowed", "nudge": "nudges_not_allowed",
-                  "feedback": "feedback_not_allowed", "permission": "permissions_not_allowed",
-                  "mission": "mission_not_allowed"}
+                  "feedback": "feedback_not_allowed", "answer": "answers_not_allowed",
+                  "permission": "permissions_not_allowed", "mission": "mission_not_allowed"}
 
 
 @dataclass(frozen=True)
@@ -192,6 +203,7 @@ class OwnerLocalStatus:
     feedback_grants: tuple[OwnerFeedbackGrant, ...]
     permission_grants: tuple[OwnerPermissionGrant, ...]
     mission_grants: tuple[OwnerMissionGrant, ...] = ()
+    answer_grants: tuple[OwnerAnswerGrant, ...] = ()
 
 
 def _digest(token: str) -> str:
@@ -216,7 +228,7 @@ class OwnerAccess:
     """Explicit, host-scoped state, separate from the append-only Plane ledger.
 
     Pairing names the one owner. Each action needs its own explicit local grant
-    under that pairing; a message grant confers no nudge, comment, permission or
+    under that pairing; a message grant confers no nudge, comment, answer, permission or
     mission authority. ``connected()`` admits a session and its grants on every
     request; never cache its result. This class performs no delivery. The optional
     ``workspace()`` door binds local workspace metadata but issues no session.
@@ -300,11 +312,19 @@ class OwnerAccess:
             conn.row_factory = sqlite3.Row
             if write:
                 conn.execute("PRAGMA foreign_keys = ON")
-                conn.execute("PRAGMA synchronous = FULL")
+                # Unlike FULL, EXTRA also syncs the folder once the rollback journal is gone, so a restart
+                # right after a revoke or a replacement was reported doesn't undo it.
+                conn.execute("PRAGMA synchronous = EXTRA")
             else:
                 conn.execute("PRAGMA query_only = ON")
             conn.execute("BEGIN IMMEDIATE" if write else "BEGIN")
-            metadata = conn.execute("SELECT * FROM metadata").fetchall()
+            try:
+                metadata = conn.execute("SELECT * FROM metadata").fetchall()
+            except sqlite3.OperationalError as exc:
+                if "readonly" not in str(exc):  # its error code has a name only from Python 3.11
+                    raise
+                self._undo_cut_off_write()
+                metadata = conn.execute("SELECT * FROM metadata").fetchall()
             if (len(metadata) != 1 or metadata[0]["version"] != 1
                     or metadata[0]["host_uid"] != host_uid):
                 raise AccessUnavailable("owner authority version or installation mismatch")
@@ -318,6 +338,15 @@ class OwnerAccess:
         finally:
             if conn is not None:
                 conn.close()  # uncommitted changes roll back, including policy refusals
+
+    def _undo_cut_off_write(self) -> None:
+        """A kill or a power loss during a write leaves half of it in the file and the way back beside it.
+        SQLite goes back at the next open that may write, so without this every read would refuse until then."""
+        conn = sqlite3.connect(f"{self.path.as_uri()}?mode=rw", uri=True, isolation_level=None, timeout=5)
+        try:
+            conn.execute("SELECT 1 FROM metadata").fetchone()
+        finally:
+            conn.close()
 
     def prepare_first_fleet(self) -> None:
         """Explicit local preparation only, after sealed-release/fresh-host checks."""
@@ -378,6 +407,11 @@ class OwnerAccess:
         from .owner_connected import OwnerConnected
         return OwnerConnected(self)
 
+    def replacement(self):
+        """Replace or end the whole connection in one write; nothing is open until a local command opens it."""
+        from .owner_replacement import OwnerReplacement
+        return OwnerReplacement(self)
+
     def _now(self) -> float:
         value = self._clock()
         if not math.isfinite(value):
@@ -407,6 +441,13 @@ class OwnerAccess:
                 or not grant.active or grant != expected_owner):
             raise AccessDenied("grant_changed")
         return grant
+
+    @staticmethod
+    def _own_revisions(conn: sqlite3.Connection) -> set[int]:
+        """Every pairing of the current owner, this one and earlier ones; none without a current owner."""
+        return {row[0] for row in conn.execute(
+            "SELECT mine.revision FROM grants mine JOIN (SELECT * FROM grants ORDER BY revision DESC LIMIT 1) now "
+            "ON now.active = 1 AND mine.active = 1 AND mine.namespace = now.namespace AND mine.subject = now.subject")}
 
     @staticmethod
     def _has_grants(conn: sqlite3.Connection, action: str) -> bool:
@@ -546,7 +587,7 @@ class OwnerAccess:
                     "WHERE owner_revision = ? ORDER BY fleet_uid", (owner.revision,)).fetchall()
                 return tuple(self._action_grant(conn, owner, row["fleet_uid"], action) for row in fleets)
             return OwnerLocalStatus(owner, retained("message"), retained("nudge"), retained("feedback"),
-                                    retained("permission"), retained("mission"))
+                                    retained("permission"), retained("mission"), retained("answer"))
 
     def local_status(self) -> tuple[OwnerGrant | None, tuple[OwnerMessageGrant, ...]]:
         """Compatibility read of pairing and its retained ordinary-message grants."""
@@ -574,12 +615,18 @@ class OwnerAccess:
                           grant.revision if grant else 0, now, expires))
             return PairingChallenge(token, principal, expires)
 
+    def _add_grant(self, conn, revision, principal, *, active):
+        conn.execute("INSERT INTO grants VALUES (?, ?, ?, ?, ?)",
+                     (revision, principal.namespace, principal.subject, int(active), self._now()))
+
     def confirm_pairing(self, token: str, *, expected_principal: PrincipalRef) -> OwnerGrant:
         """Local approval of the exact displayed challenge AND principal.
 
         A remote caller must never be able to invoke this method. It does
         not itself prove local console presence or distinguish same-UID bots.
+        Every request from before it ends, also one for a link and one let in by a replacement.
         """
+        from .owner_replacement import REQUESTS, clear
         digest = _digest(token)
         with self._connection(write=True) as conn:
             now = self._now()
@@ -590,9 +637,8 @@ class OwnerAccess:
                     or row["revision"] != revision or (grant is not None and grant.active)
                     or PrincipalRef(row["namespace"], row["subject"]) != expected_principal):
                 raise AccessDenied("pairing_unavailable")
-            conn.execute("INSERT INTO grants VALUES (?, ?, ?, 1, ?)",
-                         (revision + 1, expected_principal.namespace, expected_principal.subject, now))
-            conn.execute("DELETE FROM challenges")
+            self._add_grant(conn, revision + 1, expected_principal, active=True)
+            clear(conn, REQUESTS)
             return self._owner(conn, expected_principal)
 
     def inspect_pairing(self, token: str) -> PairingChallenge:
@@ -624,7 +670,7 @@ class OwnerAccess:
         Matching retained grants keep their generations, including requests
         already prepared against them. Permission decisions use their own door.
         """
-        if (not actions or any(action not in ("message", "nudge", "feedback") for action in actions)
+        if (not actions or any(action not in ("message", "nudge", "feedback", "answer") for action in actions)
                 or len(set(actions)) != len(actions)):
             raise AccessDenied("invalid_actions_binding")
         with self._connection(write=True) as conn:
@@ -662,16 +708,21 @@ class OwnerAccess:
             return self._action_grant(conn, owner, fleet_uid, action)
 
     def _revoke_action(self, action, expected_owner, fleet_uid, expected_grant):
+        with self._connection(write=True) as conn:
+            self._revoke_action_in(conn, action, expected_owner, fleet_uid, expected_grant)
+
+    def _revoke_action_in(self, conn, action, expected_owner, fleet_uid, expected_grant):
+        """Shared canonical grant remover, gives how many ended; the caller owns the transaction."""
         fleet_uid = _canonical_uid(fleet_uid, "fleet", action=action)
         table, _ = _ACTION_GRANTS[action]
-        with self._connection(write=True) as conn:
-            owner = self._expected_owner(conn, expected_owner)
-            if expected_grant is not None and self._action_grant(conn, owner, fleet_uid, action) != expected_grant:
-                raise AccessDenied(f"{action}_binding_changed")
-            if self._has_grants(conn, action):
-                self._prepare_grants(conn, action)
-                conn.execute(f"DELETE FROM {table} WHERE owner_revision = ? AND fleet_uid = ?",
-                             (owner.revision, fleet_uid))
+        owner = self._expected_owner(conn, expected_owner)
+        if expected_grant is not None and self._action_grant(conn, owner, fleet_uid, action) != expected_grant:
+            raise AccessDenied(f"{action}_binding_changed")
+        if self._has_grants(conn, action):
+            self._prepare_grants(conn, action)
+            return conn.execute(f"DELETE FROM {table} WHERE owner_revision = ? AND fleet_uid = ?",
+                                (owner.revision, fleet_uid)).rowcount
+        return 0
 
     def allow_messages(self, *, expected_owner: OwnerGrant, fleet_uid: str,
                        actor_uid: str, actor_alias: str) -> OwnerMessageGrant:
@@ -684,9 +735,18 @@ class OwnerAccess:
         return self._current_action("message", expected_owner, fleet_uid)
 
     def revoke_messages(self, *, expected_owner: OwnerGrant, fleet_uid: str,
-                        expected_grant: OwnerMessageGrant | None = None) -> None:
-        """Locally remove a grant; an exact preview fences replacement."""
-        self._revoke_action("message", expected_owner, fleet_uid, expected_grant)
+                        expected_grant: OwnerMessageGrant | None = None,
+                        expected_answers: OwnerAnswerGrant | None = None) -> None:
+        """Locally end writing to a team, and answering its questions with it: one yes gives both.
+
+        Both end in one write or neither does. With ``expected_grant``, what was shown must still stand:
+        that grant, and ``expected_answers`` or no permission to answer.
+        """
+        with self._connection(write=True) as conn:
+            self._revoke_action_in(conn, "message", expected_owner, fleet_uid, expected_grant)
+            ended = self._revoke_action_in(conn, "answer", expected_owner, fleet_uid, expected_answers)
+            if ended and expected_grant is not None and expected_answers is None:
+                raise AccessDenied("answer_binding_changed")
 
     def allow_nudges(self, *, expected_owner: OwnerGrant, fleet_uid: str,
                      actor_uid: str, actor_alias: str) -> OwnerNudgeGrant:
@@ -722,6 +782,20 @@ class OwnerAccess:
         """Revoke only feedback; the exact generation fences replacements."""
         self._revoke_action("feedback", expected_owner, fleet_uid, expected_grant)
 
+    def allow_answers(self, *, expected_owner: OwnerGrant, fleet_uid: str,
+                      actor_uid: str, actor_alias: str) -> OwnerAnswerGrant:
+        """Local approval of answers to bots' questions; a permission for messages never includes it."""
+        return self._allow_action("answer", expected_owner, fleet_uid, actor_uid, actor_alias)
+
+    def current_answer_grant(self, *, expected_owner: OwnerGrant, fleet_uid: str) -> OwnerAnswerGrant:
+        """Local read of the permission to answer questions, without repair."""
+        return self._current_action("answer", expected_owner, fleet_uid)
+
+    def revoke_answers(self, *, expected_owner: OwnerGrant, fleet_uid: str,
+                       expected_grant: OwnerAnswerGrant | None = None) -> None:
+        """End only the permission to answer; the exact generation fences a replacement."""
+        self._revoke_action("answer", expected_owner, fleet_uid, expected_grant)
+
     def allow_mission(self, *, expected_owner, fleet_uid, actor_uid, actor_alias):
         return self._allow_action("mission", expected_owner, fleet_uid, actor_uid, actor_alias)
 
@@ -752,9 +826,7 @@ class OwnerAccess:
             grant = self._grant(conn)
             if grant is None or not grant.active or grant.revision != expected_revision:
                 raise AccessDenied("grant_changed")
-            conn.execute("INSERT INTO grants VALUES (?, ?, ?, 0, ?)",
-                         (grant.revision + 1, grant.principal.namespace,
-                          grant.principal.subject, self._now()))
+            self._add_grant(conn, grant.revision + 1, grant.principal, active=False)
             conn.execute("DELETE FROM sessions")
             conn.execute("DELETE FROM challenges")
             return self._grant(conn)

@@ -40,7 +40,7 @@ Once it has been stopped `fleet_pulse.stopped_remind_days` days (default 3, `0` 
 
 ## Active Notifications (push)
 
-Reading events at decision points is the default, but silent stalls — the reason `activity_stuck` exists — are exactly the case where a manager *can't* rely on remembering to poll. So `fleet-pulse.sh` also **pushes** a one-line note into your tmux session for the findings that need you (`crash_loop`, `session_missing`, `service_down`, `unit_missing`, `bridge_down`, `input_held`, `usage_limit_held`, `activity_stuck`, `pane_unknown`, `overdue_dispatch`, `browser_outside_render` once per browser, `bot_subreaper_missing` unless the bot's `OBSERVABILITY_SUBREAPER_PUSH=0` turns it off, and `worker_unassigned` where `OBSERVABILITY_UNASSIGNED_CHECK=1` arms it), debounced to once per episode:
+Reading events at decision points is the default, but silent stalls — the reason `activity_stuck` exists — are exactly the case where a manager *can't* rely on remembering to poll. So `fleet-pulse.sh` also **pushes** a one-line note into your tmux session for the findings that need you (`crash_loop`, `session_missing`, `service_down`, `unit_missing`, `bridge_down`, `input_held`, `usage_limit_held`, `activity_stuck`, `pane_unknown`, `overdue_dispatch`, `turn_failed` once per failed turn, `browser_outside_render` once per browser, `bot_subreaper_missing` unless the bot's `OBSERVABILITY_SUBREAPER_PUSH=0` turns it off, and `worker_unassigned` where `OBSERVABILITY_UNASSIGNED_CHECK=1` arms it), debounced to once per episode:
 
 ```
 [FLEET-PULSE] <bot> activity_stuck — no tool calls for 11400s while not idle (likely hung mid-task)
@@ -77,7 +77,7 @@ The per-type loop: (That loop is over **type strings**, never bot paths — the 
 | `work_resume_failed` | keepalive, as a FLEET ALERT, once per turn a restart cut off or Claude refused for its sign-in: the one recovery prompt was not submitted, and nothing retries; the reason names the bot | the fleet, read as bot `fleet` |
 | `signin_restart_failed` | keepalive, as a FLEET ALERT, once per saved sign-in: a new Claude sign-in is saved for a bot Claude had signed out, and the restart that would use it failed. Nothing retries: restart the bot the reason names | the fleet, read as bot `fleet` |
 | `project_clone_failed` | `start-bot.sh`, once per start, for each declared project whose copy it could not make | the bot |
-| `key_problem_opened`, `key_problem_reminded` | the hourly key check, once when a key a bot needs fails, then at 1, 3 and 7 days and weekly while it does | the fleet, read as bot `fleet` |
+| `key_problem_opened`, `key_problem_reminded` | the hourly key check, once when a key a bot needs fails, then at 1, 3 and 7 days and weekly while it does, and when a bot joins or leaves the problem | the fleet, read as bot `fleet` |
 | `rolling_restart_stalled` | a FLEET ALERT from `rolling-restart.sh` when a roll halts | the fleet of the shell that ran it, else the host: not the fleet it was rolling (#2112) |
 | `disk_high`, `memory_high`, `memory_thrash`, `memory_thrash_unarmed`, `undervoltage`, `storage_stall`, `host_health`, `binary_update_failed`, `binary_unrunnable`, `vault_sync_failed` | a FLEET ALERT from a host job, which runs with no fleet | the host, as is any FLEET ALERT raised with no fleet in scope; no fleet's `event list` reads it |
 | `host_update_stopped` | the managed updater's job, once for each run that ended unfinished or refused, left something down or was killed (#3529) | the host; no fleet's `event list` reads it |

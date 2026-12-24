@@ -78,8 +78,9 @@ _event() { # <event> <data_json> — count a refusal or an unparsed command
 }
 
 _deny() { # <reason> — print the refusal; the caller then records it and exits
-    _feed "$1" "${JQ[@]}" -Rsc \
-        '{hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:rtrimstr("\n")}}'
+    # --rawfile and not -Rs, which can split a character between two of its blocks.
+    _feed "$1" "${JQ[@]}" -nc --rawfile r /dev/stdin \
+        '{hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:($r|rtrimstr("\n"))}}'
 }
 
 _feed() { # <text> <command...> — the command reads the text through a pipe; its own status counts

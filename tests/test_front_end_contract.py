@@ -9,7 +9,7 @@ their answers. ``test_the_samples_are_what_the_handlers_answer`` compares them w
 """
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import replace
 import json
 import os
@@ -23,7 +23,8 @@ from uuid import uuid4
 from fastapi.testclient import TestClient
 import pytest
 
-from claudlobby import application_messages, git_projects, message_operations, stop_request, task_operations as tasks
+from claudlobby import answers_to_send, application_messages, application_questions, git_projects, message_operations, message_transport
+from claudlobby import stop_request, task_operations as tasks, task_questions
 from claudlobby import task_permissions as permissions
 from claudlobby.checkin_contract import DELTA_COUNTS
 from claudlobby.checkin_operations import validate_content
@@ -32,11 +33,11 @@ from claudlobby.commands.owner_setup_consent import StdioGuideConsent
 from claudlobby.commands.owner_stdio import OwnerStdio, StdioRefused
 from claudlobby.config import BotConfig, FleetConfig, ProjectConfig, SystemDefaultsConfig
 from claudlobby.context import Context
-from claudlobby.message_transport import TransportOutcome
+from claudlobby.message_transport import SESSION_ABSENT, TransportOutcome
 from claudlobby.paths import Paths
-from claudlobby.plane import (owner_source, provider_signin, registry_emit, starter_team, team_answer, team_projects,
+from claudlobby.plane import (owner_answers, owner_source, provider_signin, registry_emit, starter_team, team_answer, team_projects,
                               view)
-from claudlobby.plane.db import connect, db_file
+from claudlobby.plane.db import connect, connect_ro, db_file
 from claudlobby.plane.emit_api import emit_batch
 from claudlobby.plane.identity import resolve, resolve_party
 from claudlobby.plane.ids import ensure_host_uid, mint, mint_msg_id
@@ -46,11 +47,13 @@ from claudlobby.plane.owner_source import bind_source
 from claudlobby.report_payload import ReportPayload
 from claudlobby.stdio_json import wire as frame_bytes
 from claudlobby.stop_record import write_stop
+from claudlobby.task_queries import list_task_escalations
 from tests import (test_host_install as host, test_owner_computer_run as link_run,
                    test_plane_owner_connected_actions_http as actions_door,
                    test_plane_owner_connected_http as reads_door, test_plane_owner_setup_http as setup_door,
                    test_projects_read as projects_read, test_team_answer as answer_run,
                    test_team_projects as project_run, test_team_run as team_run, test_team_start as team_start)
+from tests.connected_session import approve_signin
 from tests.front_end_contract import (NOW, WRITE, Moment, Samples, difference, ids, load, numbered, paths, sample_files,
                                       taken, write)
 from tests.package_fixtures import source_package
@@ -68,6 +71,8 @@ from tests.test_task_operations import estate  # noqa: F401
 from tests.test_team_projects import running  # noqa: F401
 
 READS, ACTIONS, SETUP = reads_door.PREFIX + "read/", actions_door.PREFIX, setup_door.PREFIX
+#: Midnight in Berlin before the samples' own moment; a plus sign has to be written as %2B in an address.
+TODAY = "finished?since=2027-01-15T00:00:00%2B01:00"
 FLEET, PERSON, BOTS = "web-app", "human:sam", ("lead", "engineer", "reviewer")
 DATA = "/home/claudlobby/.local/share/claudlobby-browser/data"
 INSTALLED = "/home/claudlobby/.local/share/claudlobby-browser/install"
@@ -91,19 +96,19 @@ def owner_clock(monkeypatch):
 class Team:
     """The web-app team's records on one computer, written by the operations the bots run."""
 
-    def __init__(self, root, moment):
-        self.root, self.moment, self.ids = root, moment, {}
+    def __init__(self, root, moment, name=FLEET):
+        self.root, self.moment, self.ids, self.name = root, moment, {}, name
         moment.ago(days=3)
         initialize_plane(root)
         host = ensure_host_uid(root / "state")
         self.conn = connect(db_file(root), synchronous="FULL")
-        fleet_uid = resolve(self.conn, "fleet", FLEET, now=moment.iso())
+        fleet_uid = resolve(self.conn, "fleet", name, now=moment.iso())
         actors = {}
         for bot in BOTS:
             moment.at += 1
-            alias = f"bot:{FLEET}/{bot}"
+            alias = f"bot:{name}/{bot}"
             actors[bot] = tasks.TaskActor(resolve_party(self.conn, alias, now=moment.iso(), fleet_uid=fleet_uid), alias)
-        self.fleet = FleetConfig(FLEET, FLEET, "lead", mission="Build and look after the shop's website.", bots={
+        self.fleet = FleetConfig(name, name, "lead", mission="Build and look after the shop's website.", bots={
             "lead": BotConfig("lead", "lead", ["project-team"], mission="Plan the work and check it.",
                               manages=["engineer", "reviewer"], model="opus"),
             "engineer": BotConfig("engineer", "engineer", ["project-team"], mission="Write the code.",
@@ -117,7 +122,7 @@ class Team:
         self.bot = {bot: replace(lead, caller=actors[bot]) for bot in BOTS}
 
     def emit(self, kind, source=None, **payload):
-        (done,) = emit_batch(self.root, [{"event_type": kind, "emitter": "sample", "fleet": FLEET,
+        (done,) = emit_batch(self.root, [{"event_type": kind, "emitter": "sample", "fleet": self.name,
                                           "occurred_at": self.moment.iso(), "payload": payload,
                                           **({"source_ref": source} if source else {})}])
         assert done.status in ("committed", "duplicate"), done  # duplicate: a scan that found this part unchanged
@@ -304,7 +309,7 @@ def reads(tmp_path, profile, monkeypatch, moment):  # noqa: F811
     initialize_plane(new)
     ensure_host_uid(new / "state")
     with connected(new, profile, []) as read:
-        ask(read, "no-team-yet", "summary", "overview", "fleets", "channel", "tasks", "waiting", "identities", "inventory", "org",
+        ask(read, "no-team-yet", "summary", "overview", "fleets", "channel", "tasks", "waiting", TODAY, "identities", "inventory", "org",
             "utilization", "search?q=form", "grid", "presence", "trust", "stream?once=1")
 
     recorder = tmp_path / "recorder"  # from here on the computer's recorder is running
@@ -341,7 +346,64 @@ def reads(tmp_path, profile, monkeypatch, moment):  # noqa: F811
 
         samples.http("reads/tasks", "the-first-of-two-pages", first, "GET " + READS + "tasks" + here, short)
         ask(read, "the-second-page", f"tasks{here}&cursor={after}")
+        ask(read, "nothing-finished-yet", TODAY)
+        for number, task in enumerate(made[:51]):
+            moment.ago(minutes=60 - number)
+            given = team.act(tasks.assign, "lead", task, bot_id="engineer")
+            team.act(tasks.complete, "engineer", given.assignment_id, ReportPayload("completed", summary=f"Task {number + 1} is done."))
+        moment.at = NOW
+        first = read(TODAY)
+        after = first.json()["data"]["next_cursor"]
+        samples.say(after, "the-next-cursor-of-the-page-before")
+
+        def ends(answer):
+            rows = answer["data"]["finished"]
+            assert [row["task_title"] for row in rows] == [f"Task {number}" for number in range(51, 1, -1)]
+            del rows[1:-1]
+            return "The 48 tasks between these two are left out of data.finished."
+
+        samples.http("reads/finished", "the-first-of-two-pages", first, "GET " + READS + TODAY, ends)
+        ask(read, "the-second-page", f"{TODAY}&cursor={after}")
     team.conn.close()
+
+    done = computer("done")
+    team, shop = Team(done, moment), Team(done, moment, "shop")
+    (done / "state/plane/capture.json").write_text(json.dumps({FLEET: "full", "shop": "metadata"}))
+
+    def finish(team, title, summary, step=tasks.complete, **links):
+        given = team.task(title, title, "engineer")
+        report = {"summary": summary} if step is tasks.complete else {"reason": summary}
+        team.act(step, "engineer", given.assignment_id,
+                 ReportPayload("completed" if step is tasks.complete else "failed", **report, **links))
+
+    moment.ago(hours=9, minutes=30)  # half past eleven in Berlin, the evening before
+    finish(team, "Write the welcome page", "The welcome page is written.")
+    moment.ago(hours=6)
+    checked = team.task("prices", "Add the prices page", "reviewer")
+    team.act(tasks.progress, "reviewer", checked.assignment_id,
+             ReportPayload("progress", summary=f"APPROVE {'b' * 40}\nThe page is right and its test passes."))
+    moment.ago(hours=5)
+    given = team.act(tasks.reassign, "lead", checked.task_id, bot_id="engineer", reason="Checked. Please put it in.")
+    pull = "https://github.com/example/first-project/pull/7"
+    team.act(tasks.complete, "engineer", given.assignment_id, ReportPayload(
+        "completed", summary="The prices page is in, with all twelve prices.", pr_url=pull, pr_role="authored",
+        artifacts=("https://shop.example.test/prices",), issues=("https://github.com/example/first-project/issues/3",)))
+    moment.ago(hours=4)
+    finish(shop, "Count the stock", "Forty-one boxes.")
+    moment.ago(hours=3)
+    finish(team, "Compare three ways to take orders", "I compared three ways to take orders. " * 12)
+    moment.ago(hours=2)
+    finish(team, "Publish the site to the test address", "The test address refused the upload: no permission.", tasks.fail)
+    moment.at = NOW
+    with connected(done, profile, PANES) as read:
+        ask(read, "since-midnight", TODAY)
+        ask(read, "one-team", TODAY + "&fleet=shop")
+        ask(read, "what-failed", TODAY + "&state=failed")
+        ask(read, "a-time-without-a-zone", "finished?since=2027-01-15T00:00:00")
+        emit_batch(done, [{"event_type": "system", "emitter": tasks.TASK_EMITTER, "fleet": "shop", "payload": {
+            "event": "task_moved", "subject_kind": "fleet", "subject": "shop", "data": {"task_id": "not a move"}}}])
+        ask(read, "a-team-it-cannot-read-in-full", TODAY)
+    team.conn.close(), shop.conn.close()
 
     busy = computer("busy")
     team = Team(busy, moment)
@@ -511,6 +573,113 @@ def actions(connected_actions, monkeypatch):  # noqa: F811
             ask(kind, "delivered-receipt", "receipt", ready)
         other = {**row["target"], "task_id": "wi_" + "f" * 32}
         ask(kind, "no-such-task", "prepare", {**fresh(row), "target": other, "body": words})
+    return samples
+
+
+# --- a person's answer to a bot's question ----------------------------------------------------------------
+
+@pytest.fixture
+def question_answers(connected_actions, moment, monkeypatch):  # noqa: F811
+    samples, door = Samples(), connected_actions
+    for real, shown in (("example", FLEET), ("manager", "lead"), ("worker", "engineer")):
+        samples.name(real, shown)
+    root, ctx = door.adapter.root, door.ctx
+    samples.say(root.resolve(), DATA)
+    samples.say("fleet=example", "fleet=" + FLEET)
+    lead = replace(ctx, caller=ctx.bots["manager"], caller_fleet_uid=ctx.fleet_uid)
+    team = dict(expected_owner=door.owner, fleet_uid=ctx.fleet_uid)
+
+    def ask(case, operation, body):
+        answer = actions_door.post(door, operation, body)
+        samples.http("actions/answer", case, answer, {"post": ACTIONS + operation, "body": body})
+        return answer.json()
+
+    def read(name, case, suffix):
+        answer = door.client.get(READS + suffix, headers={
+            "Origin": actions_door.ORIGIN, "Authorization": "Bearer " + door[8]})
+        samples.http("reads/" + name, case, answer, "GET " + READS + suffix)
+
+    def question(words, title="Write the opening times page"):
+        """A new task with one question on it, and the press that answers it."""
+        moment.at += 60
+        task = tasks.admit(lead, str(uuid4()), title=title).task_id
+        done = tasks.escalate(lead, str(uuid4()), task, question=words)
+        with closing(connect_ro(db_file(root))) as conn:
+            asked = [item.event_id for item in list_task_escalations(conn, fleet_uid=ctx.fleet_uid).items
+                     if item.task_id == done.task_id]
+        return {"request_id": str(uuid4()), "kind": "answer", "scope": told["scope"], "submitted_at": moment.iso(),
+                "target": {"recipient": lead.caller.uid, "task_id": task, "question_id": asked[-1]}}
+
+    room, yes = {"room": "example", "kind": "answer"}, {"body": "Yes, until noon."}
+    actions_door.allow(door, "message")
+    ask("not-allowed", "context", room)
+    actions_door.allow(door, "answer")
+    told = ask("may-answer", "context", room)
+    with monkeypatch.context() as wire:
+        actions_door.receiver(wire)
+        first = question("Is the shop open on Sundays?")
+        ask("answered", "send", {**first, **yes})
+        ask("answered-receipt", "receipt", first)
+        ask("pressed-again", "send", {**first, **yes})
+        answers_to_send.note(root, "example", first["target"]["question_id"], "manager")
+        for case, word in (("an-update-holds-it", "held"), ("nobody-can-say-whether-it-arrived", "unknown")):
+            with monkeypatch.context() as staged:
+                staged.setattr(application_questions, "answer_reached", lambda *_, _word=word, **__: (_word, lead.caller.uid))
+                ask(case, "receipt", first)
+        answers_to_send.forget(root, "example", first["target"]["question_id"])
+        ask("the-same-press-with-other-words", "send", {**first, "body": "No."})
+        ask("already-answered", "send", {**first, "request_id": str(uuid4()), "body": "No."})
+        gone = question("Which photo goes on top?")
+        ask("too-long", "send", {**gone, "body": "a" * 4001})
+        with monkeypatch.context() as held:
+            def busy(*_, **__):
+                raise task_questions.TaskBusyError("being changed")
+            held.setattr(task_questions, "answer_question", busy)
+            ask("busy", "send", {**gone, **yes})
+        with monkeypatch.context() as broken:
+            def lost(*_, **__):
+                raise OSError("the disk went away")
+            broken.setattr(task_questions, "answer_question", lost)
+            ask("unknown", "send", {**gone, **yes})
+        with monkeypatch.context() as unproven:
+            unproven.setattr(task_questions, "_asker", lambda *_: None)
+            ask("not-proven", "send", {**gone, **yes})
+        task_questions.withdraw_question(lead, str(uuid4()), gone["target"]["question_id"])
+        ask("taken-back", "send", {**gone, **yes})
+        ask("no-such-question", "send", {**gone, "target": {**gone["target"], "question_id": "ev_" + "f" * 32}, **yes})
+    with monkeypatch.context() as wire:
+        kept = message_operations.send_message
+        wire.setattr(message_operations, "send_message", lambda *args, **more: kept(
+            *args, **more, transport=lambda *_, **__: TransportOutcome("failed", reason=SESSION_ABSENT),
+            clear=lambda *_, **__: None))
+        wire.setattr(message_operations, "read_recipient_box", lambda *_, **__: None)
+        wire.setattr(message_transport, "place_for_a_message", lambda *_, **__: "unknown")
+        waits = question("Shall the page show the holidays?")
+        ask("saved-and-the-bot-is-stopped", "send", {**waits, **yes})
+        wire.setattr(message_transport, "place_for_a_message", lambda *_, **__: "menu")
+        ask("saved-and-the-bot-shows-a-menu", "receipt", waits)
+        read("channel", "what-a-person-answered", "channel?fleet=example")
+        read("task", "an-answer-that-waits", f"tasks/{waits['target']['task_id']}?fleet=example")
+        ended = question("Shall the page have a map?")
+        actions_door.post(door, "send", {**ended, **yes})
+        tasks.withdraw(lead, str(uuid4()), ended["target"]["task_id"], reason="Not needed after all.")
+        ask("the-task-ended-first", "receipt", ended)
+        stuck = question("Shall the page show the staff?")
+        actions_door.post(door, "send", {**stuck, **yes})
+        answers_to_send.note(root, "example", stuck["target"]["question_id"], answers_to_send.STUCK)
+        ask("it-can-not-be-sent-any-more", "receipt", stuck)
+        door.access.revoke_answers(**team)
+        ask("no-longer-allowed", "send", {**waits, **yes})
+        actions_door.allow(door, "answer")
+        told = actions_door.post(door, "context", room).json()  # its own words are in "may-answer"
+        ask("saved-and-the-permission-was-removed", "receipt", {**waits, "scope": told["scope"]})
+    (root / "state/plane/capture.json").write_text(json.dumps({"*": "metadata"}))
+    with monkeypatch.context() as stopped:
+        for module in (application_questions, owner_answers):
+            stopped.setattr(module, "runs", lambda *_: False)
+        private = question("Which price do we show?")
+        ask("start-the-team-first", "send", {**private, **yes})
+        read("waiting", "a-team-that-keeps-no-words-is-stopped", "waiting?fleet=example")
     return samples
 
 
@@ -714,7 +883,7 @@ def replacement(replacing, profile, monkeypatch):  # noqa: F811
     monkeypatch.setenv("HOME", str(link.access.root.parent / "a-home"))
     # An approval names the home it was given for.
     link.scope = provider_signin.approved_scope(link.program, link.access.root, link.scope["account_directory"])
-    link.approval = link.engine.signin.link.write(link.scope, replaces=True)
+    link.approval = approve_signin(link.engine.signin.link, link.scope, replaces=True)
     (lead / "data").mkdir(parents=True)
     (lead / "bot.conf").write_text("BOT_SERVICE=com.example.lead\n")
     (lead / "data/.signed-out").write_text(f"{NOW - 3600}\n")
@@ -747,10 +916,10 @@ def replacement(replacing, profile, monkeypatch):  # noqa: F811
         second = begin("the-second-tab-once-the-first-has-ended")
         ends(second, "claude-refused-the-new-one", '{"type":"result","is_error":true,"api_error_status":401}')
         ask("replacement", "state-with-the-old-one-kept", "state")
-        approval = engine.signin.link.write(link.scope, replaces=True)
+        approval = approve_signin(engine.signin.link, link.scope, replaces=True)
         ends(begin("begun-after-another-yes"), "claude-did-not-answer",
              '{"type":"result","is_error":true,"api_error_status":529}')
-        approval = engine.signin.link.write(link.scope, replaces=True)
+        approval = approve_signin(engine.signin.link, link.scope, replaces=True)
         ends(begin("begun-a-third-time"), "connected", '{"type":"result","is_error":false}')
         ask("replacement", "state-once-replaced", "state")
     return samples
@@ -1037,7 +1206,8 @@ def updates(local_install_source, tmp_path):  # noqa: F811
     return samples
 
 
-WORLDS = ("reads", "actions", "setup", "projects", "signin", "replacement", "team", "link", "project", "answers", "updates")
+WORLDS = ("reads", "actions", "setup", "projects", "signin", "replacement", "team", "link", "project", "answers", "question_answers",
+          "updates")
 
 
 @pytest.mark.parametrize("world", WORLDS)

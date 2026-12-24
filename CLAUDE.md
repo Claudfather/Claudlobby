@@ -289,7 +289,7 @@ CI's `rollout-check / Rollout check` fails a PR whose body has no `## Harness` o
 
 ### Before every push
 
-Merge `origin/main` in, commit, then run `python3 bin/test-local.py --push`, unsandboxed: in under two minutes it finds most of what GitHub would refuse. A branch that sits on another unmerged branch adds `--base <that branch>`, and its PR opens with the same base. Nothing merges before its own Linux run has passed.
+Merge `origin/main` in, commit, then run `python3 bin/test-local.py --push`, unsandboxed: in under two minutes it finds most of what GitHub would refuse, and on a slow computer `--limit SECONDS` gives its tests longer. A branch that sits on another unmerged branch adds `--base <that branch>`, and its PR opens with the same base. Nothing merges before its own Linux run has passed.
 
 A throwaway or measuring branch opens no PR, and its workflow always ends green: `continue-on-error: true` on the job, the result in `$GITHUB_STEP_SUMMARY`.
 

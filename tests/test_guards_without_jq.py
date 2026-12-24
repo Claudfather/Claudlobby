@@ -68,6 +68,7 @@ def _answers(desk, guard, request):
 
 @pytest.mark.parametrize("guard, request_, printed, recorded", [
     ("vault-git", {**_bash("git rebase main # " + TEXT), "cwd": "the vault"}, DENIED, "event vault_guard_denied"),
+    ("vault-git", {**_bash(f"git --{'é' * 3_000} checkout main"), "cwd": "the vault"}, DENIED, "event vault_guard_denied"),
     ("vault-git", {**_bash("git status"), "cwd": "the vault"}, "", ""),
     ("vault-git", _bash('cd "$SOMEWHERE" && git rebase main'), "", "event vault_guard_unresolved"),
     ("signal", _bash(f"echo {shlex.quote(TEXT)}; pkill worker"), DENIED, 'event signal_guard_refused {"kinds":['),

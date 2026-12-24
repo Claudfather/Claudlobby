@@ -363,8 +363,61 @@ def _require_fast_forward(installation, before, target):
         raise UpdateError("target is not a fast-forward of the managed checkout")
 
 
+# Claudlobby's own repository, and none that only ends like it. notify-behind.sh has the same rule.
+_OWN_SOURCE = re.compile(r"(?:https?://(?:[^/@\s]*@)?(?:www\.)?github\.com(?::(?:80|443))?/"
+                         r"|ssh://(?:[^/@\s]*@)?(?:github\.com(?::22)?|ssh\.github\.com:443)/"
+                         r"|(?:[^/@:\s]+@)?github\.com:/?)Claudfather/Claudlobby(?:\.git)?/?", re.IGNORECASE | re.ASCII)
+_FETCH = ("-c", "http.lowSpeedLimit=1", "-c", "http.lowSpeedTime=60",
+          "fetch", "--no-tags", "--no-recurse-submodules", "--")
+
+
+def _named_tested(installation, remote):
+    """The version that Claudlobby's release runs last named as passed (the file `version` on its branch
+    `tested`), "" when it names none, or None when it could not be read. `_newest_tested` checks what it names."""
+    if _git(installation, *_FETCH, remote, "refs/heads/tested", check=False).returncode:
+        return None
+    size = _git(installation, "cat-file", "-s", "FETCH_HEAD:version", check=False)
+    if size.returncode or size.stdout.strip() not in {b"40", b"41"}:
+        return ""
+    named = _git(installation, "cat-file", "blob", "FETCH_HEAD:version", check=False)
+    text = named.stdout.decode("ascii", "replace").removesuffix("\n")
+    return text if not named.returncode and _COMMIT.fullmatch(text) else ""
+
+
+def _newest_tested(installation, before, ref, tip, named):
+    """The version an update without a commit takes, said on the terminal: the named one when it is newer than
+    ``before`` and one of the prepared ref's own commits (its first parents; a commit that a merge brought in was
+    never tested). Otherwise ``before``: the update then takes in the edited settings only."""
+    def contains(older, newer):
+        return not _git(installation, "merge-base", "--is-ancestor", older, newer, check=False).returncode
+
+    newer = _git(installation, "rev-list", "--first-parent", f"{before}..{tip}").stdout.decode().split()
+    if named in newer and contains(before, named):
+        date = _git(installation, "log", "-1", "--format=%cs", named).stdout.decode().strip()
+        waiting = newer.index(named)
+        _say(f"Taking {named} of {date}, the newest version that passed every test."
+             + (f" {waiting} newer {'one has' if waiting == 1 else 'ones have'} not passed yet." if waiting else ""))
+        return named
+    if named == before:
+        why = "You already have the newest version that passed every test."
+    elif named is None:
+        why = "Which version passed every test could not be read from the source."
+    elif not named:
+        why = "No newer version is known to have passed every test."
+    elif contains(named, before):
+        why = "Your version is newer than the last one that passed every test."
+    else:
+        why = (f"The version named as tested, {named}, is not on the main line of {ref}, which this installation was "
+               "prepared with.")
+    _say(f"{why} This update keeps your version, {before}, and takes in edited settings.")
+    return before
+
+
 def _fetch_prepared_target(installation, target):
-    """Resolve only the preparation's trusted source, before freezing a new update."""
+    """Resolve only the preparation's trusted source, before freezing a new update.
+
+    Without ``target``, Claudlobby's own repository gives the newest version that passed every test, never one that
+    did not. Another source has no such result, so its newest version is taken and the terminal says so."""
     before = _head(installation)
     receipt = prepared_source(installation)
     remote, ref = receipt["remote"], receipt["ref"]
@@ -373,13 +426,20 @@ def _fetch_prepared_target(installation, target):
             or _digest(_lock_bytes(installation, receipt["revision"], "requirements-runtime.lock")) != receipt["lock_sha256"]):
         raise UpdateError("prepared source history or original dependency lock differs")
     # No limit in all: Git itself ends an HTTP transfer in which nothing has moved for a minute.
-    _git(installation, "-c", "http.lowSpeedLimit=1", "-c", "http.lowSpeedTime=60",
-         "fetch", "--no-tags", "--no-recurse-submodules", "--", remote, target or ref)
+    # The named version first, so that the ref fetched after it has it.
+    own = target is None and _OWN_SOURCE.fullmatch(remote) is not None
+    named = _named_tested(installation, remote) if own else None
+    _git(installation, *_FETCH, remote, target or ref)
     resolved = _git(installation, "rev-parse", "--verify", "FETCH_HEAD^{commit}").stdout.decode().strip()
     if not _COMMIT.fullmatch(resolved) or (target is not None and resolved != target):
         raise UpdateError("trusted remote did not resolve the exact full update commit")
     if _head(installation) != before:
         raise UpdateError("managed checkout changed while fetching; no update was prepared")
+    if own:
+        return _newest_tested(installation, before, ref, resolved, named)
+    if target is None:
+        _say(f"Taking {resolved}, the newest version of this source. The source has no test results, so this version "
+             "was not checked.")
     return resolved
 
 
@@ -1356,6 +1416,8 @@ def _point():
 
 
 def _active_schedule(key, intent):
+    if intent.get("switch") == "off":
+        return False  # the restore ends it, so no schedule waits for its return
     saved = intent.get("restore_native") or ""
     if key.endswith(".timer") or intent["manager"] == "Darwin" and intent["scheduled"]:
         return saved.endswith(" active") if intent["manager"] == "Linux" else " loaded " in saved
@@ -1960,7 +2022,10 @@ def prepare_application_operation(store, *, install_directory, interpreter):
     record["native_install_directory"] = str(_plain(Path(install_directory)))
     record["host_interpreter"] = str(_plain(Path(interpreter)))
     store.save(record)
-    return _application_stage(store, "prepare")
+    record = _application_stage(store, "prepare")
+    if said := switched_words(record):  # before anything stops
+        _say(f"update: {said}")
+    return record
 
 
 def _prepare_quiet_support(store):
@@ -2468,6 +2533,8 @@ def _finish(store):
     status says that it is still there, why, and what removes it (#3529)."""
     if left := unhealthy_words(store.load()):
         _say(f"claudlobby update: {left}")
+    if said := _not_recorded(store.load()):
+        _say(f"claudlobby update: {said}")
     try:
         _drop_replaced(store)
         return cleanup_candidate(store)
@@ -2491,6 +2558,17 @@ def _candidate_kept(record):
             + (f": {reason}. The next update refuses for the same reason until the folder is gone. To remove it with all "
                f"that is in it: git -C {shlex.quote(record['installation'] + '/src')} worktree remove --force "
                f"{shlex.quote(source)}" if reason else ". The next update removes it first."))
+
+
+def _not_recorded(record):
+    """What status says of a finished update when a team's change could not go into the plane registry, or None."""
+    failed = {fleet: said for fleet, said in sorted((record.get("registry_scans") or {}).items())
+              if said not in ("recorded", "switched off")}
+    if not failed or not healthy_done(record):
+        return None
+    return ("The update is done and its bots are back, but `claudlobby plane registry` was not brought up to date for "
+            f"{', '.join(failed)}: {'; '.join(dict.fromkeys(failed.values()))}. What it shows there is from before the "
+            "update; the bots run as updated. The next update tries again.")
 
 
 def _remove_candidate_checkout(store, record):
@@ -3058,7 +3136,9 @@ def _prepare_update_locked(store, *, target=None, initialization=None, prepare_o
             if from_prepared_remote:
                 target, from_prepared_remote = _fetch_prepared_target(installation, target), False
             _require_fast_forward(installation, _head(installation), target)
-        record = close_untouched_update(store)
+        stopped, record = record["target"], close_untouched_update(store)
+        if applies and target != stopped:
+            _say(f"The stopped update to {stopped} is closed.")
         _require_expected_request(record, expected_request_id, store.state)
     pending = _pending(record)
     if record is not None and proposed is not None:
@@ -3598,6 +3678,9 @@ _WHY_DOWN = {
                "the update found them paused, and nobody has started or stopped them since"),
     "session": ("it is not confirmed that it went on with its earlier session",
                 "it is not confirmed that they went on with their earlier sessions"),
+    "again": ("turning it off failed (its file {0}, or the link that turns it on, is not the one that the "
+              "update knows)",) * 2,
+    "held": ("turning it off failed (its files are gone, but the system still holds {0})",) * 2,
     "unknown": ("the reason is in claudlobby host update status --full",) * 2,
 }
 
@@ -3606,35 +3689,81 @@ def _is_timer(key, intent):
     return key.endswith(".timer") or intent.get("manager") == "Darwin" and bool(intent.get("scheduled"))
 
 
+def _job_name(key, intent):
+    """What a person calls the service or timed job of this unit."""
+    declaration = intent.get("declaration") or {}
+    # A team's unit is named PREFIX.JOB and the computer's own PREFIX-JOB, where the prefix can hold hyphens too.
+    name = Path(str(declaration.get("source") or key)).stem.rpartition(".")[2]
+    plain = next((job for job in _PLAIN_NAMES
+                  if name == job or not declaration.get("fleet") and name.endswith("-" + job)), None)
+    timed = _is_timer(key, intent) or bool(intent.get("scheduled"))
+    return (f"{_PLAIN_NAMES[plain]} ({plain})" if plain else
+            f"the {'timed job' if timed else 'service'} {name.removeprefix('claudlobby-')}")
+
+
+def switched_words(record):
+    """Which of the teams' jobs this update turns off or on because the team's file says so, and which it leaves
+    off, in sentences; "" for none. A job that could not be turned on or off is in `failed_words` instead."""
+    jobs = {}
+    for key, item in ((record or {}).get("consumers") or {}).items():
+        intent = item.get("intent") or {}
+        if intent.get("switch"):
+            job = f"{_job_name(key, intent)} of team {intent['declaration']['fleet']}"
+            jobs.setdefault((intent["switch"], job), []).append((key, item))
+    said, over = [], (record or {}).get("phase") == "done"
+    for (switch, job), units in sorted(jobs.items()):
+        done = all(_unit_done(item, "restore") for _, item in units)
+        held = [key for key, item in units if switch == "held" or item["intent"].get("enabled") is False]
+        if switch == "paused":
+            said.append(f"The team's file now turns on {job}, but it is paused on this computer and stays paused. To have "
+                        "it run, turn it off in the team's file, update, then turn it on and update again.")
+        elif held:
+            way = (f": systemctl --user enable --now {held[0]}." if held[0].endswith(".timer") else
+                   f" from the next login: launchctl enable {held[0]}.")
+            said.append(f"The team's file now turns on {job}, but it is switched off on this computer, and the update "
+                        f"leaves it that way. Once the update is done, to have it run{way}")
+        elif over and not done:
+            continue
+        else:
+            said.append(f"This update {'turned' if done else 'turns'} {switch} {job}"
+                        + (": it is off in the team's settings. To have it on, set enroll: true for it in the team's file "
+                           "and update again."
+                           if switch == "off" else "."))
+    return " ".join(said)
+
+
 def _down_unit(key, item):
     """One unit the restore could not bring back: (kind, team, what it does not do, the unit's word, why), its name."""
     intent = item.get("intent") or {}
     declaration, state = intent.get("declaration") or {}, item.get("restore")
     timer, team, bot = _is_timer(key, intent), declaration.get("fleet"), intent.get("bot_binding")
+    timed, unit = timer or bool(intent.get("scheduled")), "timer" if timer else "service"
+    if intent.get("switch") == "off":  # `_turn_off` ends with "pending"
+        how = "held" if state == "pending" else "again"
+        return ("job" if timed else "service", team, how, key.rpartition("/")[2], how), _job_name(key, intent)
     back = item.get("service_back")  # None: not known
     why = ("unknown" if not intent or state == "done" and not bot
            else "paused" if intent.get("preserved_mask") else "session" if state == "done"
            else "token" if item.get("no_token") else "files" if state != "pending"
            else "unknown" if back is None else "load" if not back else "ready" if bot else "run")
-    unit = "timer" if timer else "service"
     if bot:
         does = ("paused" if why == "paused" else "back" if why == "session" else
                 "start" if intent.get("disposition") == "running" and not item.get("stop_asked") else "stopped")
         return ("bot", team, does, unit, why), declaration.get("bot") or Path(bot[0]).name
-    # A team's unit is named PREFIX.JOB and the computer's own PREFIX-JOB, where the prefix can hold hyphens too.
-    name = Path(str(declaration.get("source") or key)).stem.rpartition(".")[2]
-    plain = next((job for job in _PLAIN_NAMES if name == job or not team and name.endswith("-" + job)), None)
-    timed = timer or bool(intent.get("scheduled"))
-    name = (f"{_PLAIN_NAMES[plain]} ({plain})" if plain else
-            f"the {'timed job' if timed else 'service'} {name.removeprefix('claudlobby-')}")
-    return ("job" if timed else "service", team, "off" if timed else "start", unit, why), name
+    does = "off" if timed else "start"
+    return ("job" if timed else "service", team, does, unit, why), _job_name(key, intent)
 
 
 def failed_words(record, *, team=None):
     """What an update could not bring back, in sentences that name each one (#2737): bots first, then services, then
     timed jobs. With `team`, that team's bots alone."""
     consumers, groups, named = record.get("consumers") or {}, {}, set()
-    for key in sorted(record.get("health_errors") or {}):
+
+    def files_gone(key):
+        item = consumers.get(key) or {}
+        return (item.get("intent") or {}).get("switch") == "off" and item.get("restore") == "pending"
+    # Of a job's two units, the one whose files are still there says what is wrong with the job.
+    for key in sorted(record.get("health_errors") or {}, key=lambda key: (files_gone(key), key)):
         group, name = _down_unit(key, consumers.get(key) or {})
         # On Linux a timed job is a service and its timer: both can fail, and it is one job.
         if (group[:2], name) not in named and (team is None or group[:2] == ("bot", team)):
@@ -3650,6 +3779,7 @@ def failed_words(record, *, team=None):
         else:
             who = who[0].upper() + who[1:] + (f" of team {fleet}" if fleet else " of this computer")
         verb = {"start": "could not start:", "off": f"{'are' if many else 'is'} off:",
+                "again": "may start again:", "held": "may still run until this computer restarts:",
                 "back": f"{'are' if many else 'is'} back, but",
                 "paused": f"{'are' if many else 'is'} still paused:",
                 "stopped": f"{'stay' if many else 'stays'} stopped, but"}[does]
@@ -4240,7 +4370,7 @@ _LEGACY_FIELDS = frozenset("""
     addition_scope initialization initialize candidate_source candidate_python candidate_render candidate_config
     candidate_cleaned previous_config sql_schema consumers publication render_retirement host_interpreter
     native_install_directory updater_job quiet_support notice_support job_support job_dispatch job_clock job_outcome
-    stage_error runtime_wait runtime_waits config_committed health_errors restarted_notified connectors
+    stage_error runtime_wait runtime_waits config_committed health_errors restarted_notified connectors registry_scans
 """.split())
 
 
@@ -4265,7 +4395,7 @@ def status_view(record, *, action="status", written_at=None, closing=None):
     """
     if record is None:
         return {"read_only": True, "update": None}
-    kept = _candidate_kept(record) if record.get("job_outcome") else None
+    finished = " ".join(filter(None, (_candidate_kept(record), _not_recorded(record)))) if record.get("job_outcome") else ""
     stopped = _closing_view(closing) if closing is not None else stopped_view(record)
     record = _legacy_record(record)
     update = {"phase": record["phase"], "target": record["target"]}
@@ -4295,8 +4425,8 @@ def status_view(record, *, action="status", written_at=None, closing=None):
     elif team_preparation(record) and record["phase"] == "quiesce" and record.get("job_dispatch") is None:
         view["prepared"] = {"message": BOT_PREPARED if added_bot(record) else TEAM_PREPARED,
                             "next": "claudlobby host update continue"}
-    if kept:
-        view["finished"] = {"message": kept}
+    if finished:
+        view["finished"] = {"message": finished}
     view["read_only"] = True
     return view
 
@@ -5130,7 +5260,10 @@ def _status(installation, action):
     closing = closing_update(UpdateStore(installation), record)
     view = {**status_view(record, action=action, written_at=written_at, closing=closing), **_status_now(installation, record)}
     # A closed update publishes nothing any more, and its render may be gone in part.
-    return view if closing is not None else {**view, **_switches_now(installation, record, view)}
+    if closing is not None:
+        return view
+    jobs = {"jobs": {"message": said}} if (said := switched_words(record)) else {}
+    return {**view, **jobs, **_switches_now(installation, record, view)}
 
 
 def _switches_now(installation, record, view):
