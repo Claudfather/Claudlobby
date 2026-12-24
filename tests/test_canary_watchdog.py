@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from claudlobby.standalone.supervisor import UnitState
 from claudlobby import canary
 from claudlobby.canary_agent import (
     MANAGER_CONTROLS, DRAFT_TEXT, WORKER_EXIT, WORKER_IDLE, _manager_control,
@@ -64,11 +65,10 @@ def test_unproved_server_never_reaches_stop(fixture, monkeypatch, scratch_plane_
     fixture.mark("a" * 64)
 
     class Reader:
-        def read(self, verb, path, target):
-            assert verb == "svc_inventory_state"
+        def unit_state(self, path, target):
             if bad == "unloaded" and target == "target":
-                return "unchanged unloaded inactive"
-            return "unchanged loaded active"
+                return UnitState("unchanged", "unloaded", "inactive")
+            return UnitState("unchanged", "loaded", "active")
 
     def read(bot):
         worker = bot.name == "worker"

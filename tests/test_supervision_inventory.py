@@ -11,6 +11,7 @@ import sys
 
 import pytest
 
+from claudlobby.standalone.supervisor import UnitState
 from claudlobby import supervision_inventory as inventory
 from claudlobby.supervision_inventory import (
     Adapter, InventoryError, UnitDeclaration, _darwin_disabled, _darwin_source, collect_enrollment,
@@ -66,9 +67,10 @@ def test_the_parking_recheck_binds_a_waiting_job_only_for_an_explicit_restore(tm
     installed = obs.add("com.fixture.worker.plist", scope="bot")
     content = installed.read_bytes()
     source = plistlib.loads(content)
-    reads = {"svc_inventory_state": "unchanged loaded inactive\n", "svc_inventory_disabled": obs.disabled,
+    reads = {"svc_inventory_disabled": obs.disabled,
              "svc_inventory_properties": _spawn_scheduled("gui/501/com.fixture.worker", source, installed)}
-    native = type("Native", (), {"read": lambda self, function, *args: reads[function]})()
+    native = type("Native", (), {"read": lambda self, function, *args: reads[function],
+                                  "unit_state": lambda *_: UnitState("unchanged", "loaded", "inactive")})()
     binding = dict(source=content, installed_path=str(installed), working_directory=source["WorkingDirectory"],
                    environment=source["EnvironmentVariables"],
                    original={"DisabledOverride": "unset", "EnabledState": "enabled", "LoadState": "loaded"})
@@ -139,12 +141,13 @@ def test_added_timer_restore_observes_its_real_service_binding(tmp_path, monkeyp
         obs.properties[timer.name]["Triggers"] = "foreign.service"
 
     def runner(command, **kwargs):
-        if command[5] in {"svc_activation_reload", "svc_activation_start", "svc_inventory_state"}:
+        if command[5] in {"svc_activation_reload", "svc_activation_start"}:
             obs.calls.append((command[5], command[6:]))
             return subprocess.CompletedProcess(command, 0, "enabled loaded active", "")
         return obs.runner(command, **kwargs)
 
     adapter = Adapter(obs.package, runner=runner)
+    adapter.unit_state = lambda *_: UnitState("enabled", "loaded", "active")
     if fault:
         with pytest.raises(InventoryError):
             services._restore_added(store, record, progress, row, adapter, {"data_root": str(obs.root)})
@@ -1284,7 +1287,7 @@ launchctl() {{
         "manageruid", "managername", "manageruid", "managername", "manageruid", "managername"]
 
 
-def _git_inventory_with_independent_updater(tmp_path, manager, *, job_domain=None):
+def _git_inventory_with_independent_updater(tmp_path, manager, monkeypatch, *, job_domain=None):
     """Existing native capture grammar plus the fixed job owner's definition."""
     import os
     from claudlobby.standalone.installation import Installation, write_installation
@@ -1319,19 +1322,25 @@ def _git_inventory_with_independent_updater(tmp_path, manager, *, job_domain=Non
         obs.launchd[job.installed.name] = observed_print(job.target,
             {**plistlib.loads(job.content), "EnvironmentVariables": {}}, job.installed, active=False)
         obs.launchd_active[job.installed.name] = False
+    from claudlobby.standalone.supervisor_systemd import Systemd
+    from claudlobby.standalone.supervisor_launchd import Launchd
+    monkeypatch.setattr("claudlobby.standalone.supervisor.select", Systemd if manager == "Linux" else Launchd)
     native_argv = [executable, [executable, "_run"], False, 0, 0, 0, 0, 0, 0, 0]
     def runner(command, **kwargs):
+        if command[0] == "systemctl":
+            assert manager == "Linux" and command[-1] == job.target
+            return subprocess.CompletedProcess(command, 0,
+                f"Id={job.target}\nLoadState=loaded\nActiveState=inactive\nSubState=dead\n"
+                f"UnitFileState=static\nFragmentPath={job.installed}\nControlGroup=\nMainPID=0\nControlPID=0\n", "")
+        if command[0] == "launchctl":
+            assert manager == "Darwin"
+            return subprocess.CompletedProcess(command, 0, {"manageruid": domain.split("/")[1],
+                "managername": "Aqua", "list": f"PID\tStatus\tLabel\n-\t0\t{job.target.split('/')[-1]}\n"}[command[1]], "")
         function, args = command[5], command[6:]
         if function == "svc_inventory_catalog":
             return subprocess.CompletedProcess(command, 0, obs.catalog().replace("gui/501", domain), "")
         if function == "svc_inventory_disabled":
             return subprocess.CompletedProcess(command, 0, obs.disabled, "")
-        if function == "svc_inventory_state":
-            assert args == [str(job.installed), job.target]
-            if manager == "Darwin" and job.target.rsplit("/", 1)[0] != domain:
-                return subprocess.CompletedProcess(command, 3, "", "")
-            return subprocess.CompletedProcess(command, 0,
-                "static loaded inactive\n" if manager == "Linux" else "unchanged loaded inactive\n", "")
         if function == "svc_update_job_exec":
             assert manager == "Linux" and args == [str(job.installed), job.target]
             return subprocess.CompletedProcess(command, 0,
@@ -1349,8 +1358,8 @@ def _git_inventory_with_independent_updater(tmp_path, manager, *, job_domain=Non
 
 
 @pytest.mark.parametrize("manager", ["Linux", "Darwin"])
-def test_exact_independent_updater_is_foreign_never_a_fleet_consumer(tmp_path, manager):
-    obs, job, _, runner = _git_inventory_with_independent_updater(tmp_path, manager)
+def test_exact_independent_updater_is_foreign_never_a_fleet_consumer(tmp_path, monkeypatch, manager):
+    obs, job, _, runner = _git_inventory_with_independent_updater(tmp_path, manager, monkeypatch)
     result = collect_enrollment(obs.root, tuple(obs.declarations), package=obs.package,
                                 runner=runner).require_complete()
     assert str(job.installed) in result.foreign
@@ -1360,8 +1369,8 @@ def test_exact_independent_updater_is_foreign_never_a_fleet_consumer(tmp_path, m
 
 @pytest.mark.parametrize("manager", ["Linux", "Darwin"])
 @pytest.mark.parametrize("defect", ["installed", "source", "native_argv"])
-def test_independent_updater_mismatch_remains_an_issue(tmp_path, manager, defect):
-    obs, job, native_argv, runner = _git_inventory_with_independent_updater(tmp_path, manager)
+def test_independent_updater_mismatch_remains_an_issue(tmp_path, monkeypatch, manager, defect):
+    obs, job, native_argv, runner = _git_inventory_with_independent_updater(tmp_path, manager, monkeypatch)
     if defect == "installed":
         job.installed.write_bytes(job.content + b"\nchanged")
     elif defect == "source":
@@ -1377,17 +1386,17 @@ def test_independent_updater_mismatch_remains_an_issue(tmp_path, manager, defect
     assert job.target not in {unit.target for unit in result.units}
 
 
-def test_gui_inventory_verifies_exact_user_domain_updater_without_quieting_it(tmp_path):
+def test_gui_inventory_verifies_exact_user_domain_updater_without_quieting_it(tmp_path, monkeypatch):
     import os
     obs, job, _, runner = _git_inventory_with_independent_updater(
-        tmp_path, "Darwin", job_domain=f"user/{os.getuid()}")
+        tmp_path, "Darwin", monkeypatch, job_domain=f"user/{os.getuid()}")
     result = collect_enrollment(obs.root, tuple(obs.declarations), package=obs.package,
                                 runner=runner).require_complete()
     assert str(job.installed) in result.foreign
     assert job.target not in {unit.target for unit in result.units}
     assert len(result.units) == 1
     from claudlobby.standalone.update_job import observe_update_job
-    with pytest.raises(InventoryError, match="svc_inventory_state failed"):
+    with pytest.raises(InventoryError, match="launchd domain differs"):
         observe_update_job(obs.package.installation, Adapter(obs.package, runner=runner),
                            obs.installed, native_target=job.target)
 

@@ -39,10 +39,10 @@ def trace(root):
     return [json.loads(line) for line in (root / "trace").read_text().splitlines()]
 
 
-def record_shell(root, manager, state):
+def record_shell(root, manager, state, verb="svc_inventory_failed", *args):
     setup_manager(root, state)
-    run = subprocess.run(["/bin/bash", "-c", '_OS=$1; . "$2" || exit 99; svc_inventory_failed',
-                          "baseline", manager, str(SHELL)], text=True, capture_output=True,
+    run = subprocess.run(["/bin/bash", "-c", '_OS=$1; . "$2" || exit 99; shift 2; "$@"',
+                          "baseline", manager, str(SHELL), verb, *args], text=True, capture_output=True,
                          env={"PATH": str(root), "LC_ALL": "C"}, timeout=30)
     assert json.loads((root / "state.json").read_text()) == state
     return {"status": run.returncode, "stdout": run.stdout, "argv": trace(root)}
@@ -78,7 +78,59 @@ def test_failed_unit_read(tmp_path, monkeypatch, case):
     assert json.loads((tmp_path / "state.json").read_text()) == state
 
 
+STATE_RECORD = FIXTURE / "unit-state.json"
+SERVICE = ("/fixture/worker.service", "worker.service")
+JOB = ("/fixture/worker.plist", "gui/501/worker")
+SHOWN = ("Id=worker.service\nLoadState=loaded\nActiveState=active\nSubState=running\n"
+         "UnitFileState=enabled\nFragmentPath=/fixture/worker.service\nControlGroup=\nMainPID=42\nControlPID=0\n")
+GUI = {"manageruid": "501\n", "managername": "Aqua\n", "list": "PID\tStatus\tLabel\n42\t0\tworker\n"}
+STATE_CASES = {
+    "active": ("Linux", {"show": SHOWN}, SERVICE),
+    "masked": ("Linux", {"show": SHOWN.replace("loaded", "masked").replace("enabled", "masked-runtime")
+                          .replace(SERVICE[0], "/dev/null").replace("=active", "=inactive")}, SERVICE),
+    "absent": ("Linux", {"show": SHOWN.replace("loaded", "not-found").replace(SERVICE[0], "")
+                          .replace("=active", "=inactive")}, SERVICE),
+    "foreign": ("Linux", {"show": SHOWN.replace("/fixture", "/foreign")}, SERVICE),
+    "duplicate-id": ("Linux", {"show": SHOWN + "Id=worker.service\n"}, SERVICE),
+    "invalid-pid": ("Linux", {"show": SHOWN.replace("42", "unknown")}, SERVICE),
+    "unknown-state": ("Linux", {"show": SHOWN.replace("=active", "=reloading")}, SERVICE),
+    "unavailable": ("Linux", {"fail": "show"}, SERVICE),
+    "wrong-path": ("Linux", {}, ("worker.service", SERVICE[1])),
+    "running": ("Darwin", GUI, JOB),
+    "waiting": ("Darwin", {**GUI, "list": "PID Status Label\n- -9 worker\n"}, JOB),
+    "unloaded": ("Darwin", {**GUI, "list": "PID Status Label\n"}, JOB),
+    "other-domain": ("Darwin", {**GUI, "managername": "Background"}, JOB),
+    "duplicate": ("Darwin", {**GUI, "list": GUI["list"] + "- 0 worker\n"}, JOB),
+    "truncated": ("Darwin", {**GUI, "list": GUI["list"] + "2 0\n"}, JOB),
+    "invalid-row": ("Darwin", {**GUI, "list": GUI["list"] + "1 0 other\n"}, JOB),
+    "list-refused": ("Darwin", {**GUI, "fail": "list"}, JOB),
+    "unsupported": ("SunOS", {}, JOB),
+}
+
+
+@pytest.mark.parametrize("case", STATE_CASES)
+def test_unit_state(tmp_path, monkeypatch, case):
+    manager, state, unit = STATE_CASES[case]
+    expected = json.loads(STATE_RECORD.read_text())[case]
+    assert record_shell(tmp_path, manager, state, "svc_inventory_state", *unit) == expected
+    setup_manager(tmp_path, state)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setattr(sys, "platform", manager.lower())
+    adapter = Adapter(package=tmp_path)
+    if expected["status"] == 3:
+        with pytest.raises(SupervisorRefused):
+            adapter.unit_state(*unit)
+    else:
+        assert expected["status"] == 0
+        assert str(adapter.unit_state(*unit)) + "\n" == expected["stdout"]
+    assert trace(tmp_path) == expected["argv"]
+    assert json.loads((tmp_path / "state.json").read_text()) == state
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as directory:
         records = {case: record_shell(Path(directory), *args) for case, args in CASES.items()}
         RECORD.write_text(json.dumps(records, indent=2) + "\n")
+        states = {case: record_shell(Path(directory), manager, state, "svc_inventory_state", *unit)
+                  for case, (manager, state, unit) in STATE_CASES.items()}
+        STATE_RECORD.write_text(json.dumps(states, indent=2) + "\n")

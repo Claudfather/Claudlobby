@@ -1405,10 +1405,18 @@ def _started(root: Path, fleet: str, bot: str, bot_dir: Path, by: str, request_i
                              request_id=request_id, changed=changed), kept
 
 
+def _unit_state(adapter, installed, target, effect_attempted):
+    try:
+        return adapter.unit_state(installed, target)
+    except (InventoryError, OSError, subprocess.SubprocessError) as exc:
+        raise BotLifecycleError("bot native state is unavailable",
+                                effect_attempted=effect_attempted, unavailable=True) from exc
+
+
 def _confirm_stopped(adapter, installed, target, socket_path, *, effect_attempted=False,
                      settle_s=0):
-    state = _native(adapter, "svc_inventory_state", installed, target)
-    if state not in {"not-found not-found inactive", "unchanged unloaded inactive"}:
+    state = _unit_state(adapter, installed, target, effect_attempted)
+    if state not in {("not-found", "not-found", "inactive"), ("unchanged", "unloaded", "inactive")}:
         raise BotLifecycleError("bot de-enrollment is not established",
                                 effect_attempted=effect_attempted)
     try:
@@ -1419,7 +1427,7 @@ def _confirm_stopped(adapter, installed, target, socket_path, *, effect_attempte
         # still in its cgroup: that session is still exiting. Any other refusal, or a
         # count that cannot be read, keeps the answer below (its reason is #2259's).
         processes = (remaining_processes(adapter, installed, target)
-                     if state == "not-found not-found inactive" else None)
+                     if state.load == "not-found" else None)
         if processes:
             raise SessionStillExiting(processes, settle_s=settle_s,
                                       effect_attempted=effect_attempted) from exc
@@ -1429,10 +1437,10 @@ def _confirm_stopped(adapter, installed, target, socket_path, *, effect_attempte
 
 def _confirm_running(adapter, installed, target, manager, *, session_ready=False,
                      effect_attempted=False):
-    state = _native(adapter, "svc_inventory_state", installed, target)
-    if (state != ("unchanged loaded active" if manager == "Darwin" else "enabled loaded active")
-            and not (manager == "Darwin" and state == "unchanged loaded inactive"
-                     and session_ready)):
+    state = _unit_state(adapter, installed, target, effect_attempted)
+    expected = "unchanged" if manager == "Darwin" else "enabled"
+    if (state != (expected, "loaded", "active")
+            and not (manager == "Darwin" and state == ("unchanged", "loaded", "inactive") and session_ready)):
         raise BotLifecycleError("bot native enrollment is not active",
                                 effect_attempted=effect_attempted)
 

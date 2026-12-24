@@ -18,6 +18,7 @@ import tempfile
 
 from . import UpdateError
 from .installation import _sync_directory, read_installation, unit_systemd_command
+from .supervisor import UnitState
 from .supervision_inventory import (
     _catalog, _properties, _darwin_print, _darwin_binding, _darwin_disabled,
 )
@@ -186,26 +187,24 @@ def _observe(job, installation, adapter, *, observed_properties=None, after_laun
             raise UpdateError("absent updater native binding is unknown")
         return "unloaded"
     if observed_properties is None:
-        state = adapter.read("svc_inventory_state", job.installed, job.target).strip().split()
+        state = adapter.unit_state(job.installed, job.target)
     else:
         # Inventory may positively observe a same-UID launchd job outside the
         # caller's control domain. This proves only its exact loaded binding;
         # control callers still require the native state/control-domain check.
         if job.manager != "Darwin":
             raise UpdateError("print observation requires launchd")
-        state = ["unchanged", "loaded", observed_properties["ActiveState"]]
-    if len(state) != 3:
-        raise UpdateError("updater native state is unknown")
+        state = UnitState("unchanged", "loaded", observed_properties["ActiveState"])
     if job.manager == "Linux":
         if (props["Id"] != job.target or props["LoadState"] != "loaded"
                 or props["FragmentPath"] != str(job.installed) or props["DropInPaths"]
                 or props["NeedDaemonReload"] != "no" or props["Triggers"] or props["TriggeredBy"]
                 or props["WorkingDirectory"] != str(installation.directory) or props["Environment"]
-                or state[1] != "loaded"):
+                or state.load != "loaded"):
             raise UpdateError("updater effective native definition differs")
         # start --no-block can advance between the two systemd reads.
-        moved = props["ActiveState"] != state[2]
-        if moved and not (after_launch and (props["ActiveState"], state[2]) in {
+        moved = props["ActiveState"] != state.active
+        if moved and not (after_launch and (props["ActiveState"], state.active) in {
             ("inactive", "activating"), ("inactive", "active"), ("activating", "active"),
         }):
             raise UpdateError("updater native state changed during observation")
@@ -214,22 +213,22 @@ def _observe(job, installation, adapter, *, observed_properties=None, after_laun
         if moved:
             # Recheck the same binding once. Require agreement and no regression.
             settled = _observe(job, installation, adapter)
-            if settled == "running" or (settled == "starting" and state[2] == "activating"):
+            if settled == "running" or (settled == "starting" and state.active == "activating"):
                 return settled
             raise UpdateError("updater native state regressed after launch")
     else:
         disabled = _darwin_disabled(adapter.read("svc_inventory_disabled", job.target.rsplit("/", 1)[0]))
         props = observed_properties if observed_properties is not None else (
-            _darwin_print(adapter.read("svc_inventory_properties", job.target), job.target) if state[1] == "loaded" else {})
+            _darwin_print(adapter.read("svc_inventory_properties", job.target), job.target) if state.load == "loaded" else {})
         bound = _darwin_binding(job.installed.name, job.content, str(job.installed),
-            str(installation.directory), {}, props, state[1] == "loaded", disabled)
-        if bound["EnabledState"] != "enabled" or bound["ActiveState"] != state[2]:
+            str(installation.directory), {}, props, state.load == "loaded", disabled)
+        if bound["EnabledState"] != "enabled" or bound["ActiveState"] != state.active:
             raise UpdateError("updater launchd state or disabling differs")
-    if state[1] == "unloaded" and state[2] == "inactive":
+    if state.load == "unloaded" and state.active == "inactive":
         return "unloaded"
-    if state[1] != "loaded" or state[2] not in {"active", "activating", "inactive", "failed"}:
+    if state.load != "loaded" or state.active not in {"active", "activating", "inactive", "failed"}:
         raise UpdateError("updater native state is unknown")
-    return {"active": "running", "activating": "starting", "inactive": "inactive", "failed": "failed"}[state[2]]
+    return {"active": "running", "activating": "starting", "inactive": "inactive", "failed": "failed"}[state.active]
 
 
 def observe_update_job(installation, adapter, install_directory, *, native_target=None):

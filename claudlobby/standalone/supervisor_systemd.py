@@ -1,12 +1,51 @@
 """Direct reads of the systemd user manager."""
 
-from .supervision_inventory import _SYSTEMD_NAME, _show_blocks
-from .supervisor import FailedUnits, Read, SupervisorRefused, UnitObservation
+import os
+import re
+
+from .supervision_inventory import InventoryError, _SYSTEMD_NAME, _key_values, _show_blocks, runtime_mask
+from .supervisor import FailedUnits, Read, SupervisorRefused, UnitObservation, UnitRef, UnitState
+
+
+_UNIT = ("Id", "LoadState", "ActiveState", "SubState", "UnitFileState", "FragmentPath")
+_SERVICE = ("ControlGroup", "MainPID", "ControlPID")
 
 
 class Systemd:
     def __init__(self, read: Read):
         self.read = read
+
+    def state(self, unit: UnitRef) -> UnitState:
+        file, target = unit
+        if (not os.path.isabs(file) or os.path.basename(file) != target
+                or not re.fullmatch(r"[a-zA-Z0-9_.@-]*\.(service|timer|socket|path)", target)):
+            raise SupervisorRefused("invalid systemd unit or installed path")
+        output = self.read(["systemctl", "--user", "show", "--property=" + ",".join(_UNIT + _SERVICE), target])
+        try:
+            props = _key_values(output.rstrip("\n").split("\n"))
+        except InventoryError as exc:
+            raise SupervisorRefused(str(exc)) from exc
+        if not props.keys() >= set(_UNIT) or props.keys() - set(_UNIT + _SERVICE) or props["Id"] != target:
+            raise SupervisorRefused("incomplete or mismatched systemd unit state")
+        if target.endswith(".service") and ("ControlGroup" not in props or any(
+                not re.fullmatch("[0-9]+", props.get(key, "")) for key in ("MainPID", "ControlPID"))):
+            raise SupervisorRefused("missing or invalid systemd process identity")
+        load, fragment = props["LoadState"], props["FragmentPath"]
+        active, file_state = props["ActiveState"], props["UnitFileState"]
+        if load == "loaded":
+            if fragment != file:
+                raise SupervisorRefused("systemd fragment differs from installed path")
+        elif load == "masked":
+            if fragment != "/dev/null" and not runtime_mask(fragment, target):
+                raise SupervisorRefused("unverified systemd runtime mask")
+        elif load == "not-found" and not os.path.exists(file):
+            file_state = "not-found"
+        else:
+            raise SupervisorRefused("unverified systemd load state")
+        if (not re.fullmatch(r"[a-zA-Z0-9_-]+", props["SubState"])
+                or active not in ("active", "inactive", "failed", "activating", "deactivating")):
+            raise SupervisorRefused(f"unknown systemd state for {target}")
+        return UnitState(file_state, load, active)
 
     def failed_units(self) -> FailedUnits:
         listing = self.read(["systemctl", "--user", "list-units", "--all", "--no-legend", "--no-pager",

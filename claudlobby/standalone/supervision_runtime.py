@@ -19,6 +19,8 @@ import subprocess
 from time import monotonic
 from typing import TYPE_CHECKING
 
+from .supervision_inventory import InventoryError
+
 if TYPE_CHECKING:
     from .supervision_inventory import Adapter
 
@@ -51,6 +53,14 @@ def _call(adapter, function, target, *args, timeout=30):
     if result.returncode:
         raise RuntimeEvidenceError(function, target, f"native refusal ({result.returncode})")
     return result.stdout.strip()
+
+
+def observe_unit_state(adapter: Adapter, file: Path | str, target: str):
+    """Report state read failures through the same evidence boundary as other native reads."""
+    try:
+        return adapter.unit_state(file, target)
+    except (InventoryError, OSError, subprocess.SubprocessError) as exc:
+        raise RuntimeEvidenceError("svc_inventory_state", target, "native state unverified") from exc
 
 
 def unit_start_budget(file: Path, content: bytes) -> int:
@@ -181,7 +191,7 @@ def assert_native_absent(adapter, *, manager: str, domain: str, target: str, ins
             raise RuntimeEvidenceError("absence", target, "added native template has loaded instances")
         observed = "template absent"
     else:
-        observed = _call(adapter, "svc_inventory_state", target, file, target)
+        observed = str(observe_unit_state(adapter, file, target))
         expected = "not-found not-found inactive" if manager == "Linux" else "unchanged unloaded inactive"
         if observed != expected:
             raise RuntimeEvidenceError("absence", target, "added native target absence is unproved")

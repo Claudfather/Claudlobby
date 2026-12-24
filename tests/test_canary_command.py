@@ -10,6 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from claudlobby.standalone.supervisor import UnitState
 from claudlobby import canary
 from claudlobby.command_result import CommandFailure
 from tests.conftest import constructed_env
@@ -346,10 +347,13 @@ def test_interrupted_recorder_enrollment(private, manager, state, refusal):
     calls = []
 
     class Manager:
+        def unit_state(self, path, unit):
+            if state == "unknown":
+                return UnitState("disabled", "loaded", "activating")
+            return UnitState(*state.split())
+
         def read(self, verb, *args):
             calls.append(verb)
-            if verb == "svc_inventory_state":
-                return state
             if verb == "svc_job_stop_exact":
                 assert args == (source, file, target, "0")
                 return "effect-attempted\nstopped\n"
@@ -497,9 +501,11 @@ esac
     monkeypatch.setenv("OBSERVATION", observation)
     monkeypatch.setenv("TEST_BASE", str(private.base))
     monkeypatch.setenv("PATH", str(private.base) + ":/usr/bin:/bin")
+    from claudlobby.standalone.supervisor_systemd import Systemd
+    monkeypatch.setattr("claudlobby.standalone.supervisor.select", Systemd)
     adapter = canary.Adapter()
     with pytest.raises(canary.InventoryError):
-        adapter.read("svc_inventory_state", file, target)
+        adapter.unit_state(file, target)
     if observation != "missing":
         with pytest.raises(canary.InventoryError):
             canary._stop_recorder(private, adapter, native, file, target, endpoint)
@@ -672,9 +678,8 @@ def test_recorder_rechecks_only_pre_effect_inventory(private, monkeypatch, case)
     calls = []
 
     class Manager:
-        def read(self, verb, *args):
-            assert verb == "svc_inventory_state"
-            return "unchanged loaded active"
+        def unit_state(self, path, unit):
+            return UnitState("unchanged", "loaded", "active")
 
     def request(args, **kw):
         assert args[-5:] == ["host", "supervision", "stop", "--host-job", "plane-daemon"]

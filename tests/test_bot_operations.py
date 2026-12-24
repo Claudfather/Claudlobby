@@ -20,6 +20,7 @@ import time
 
 import pytest
 
+from claudlobby.standalone.supervisor import UnitState
 from claudlobby import bot_operations, context, active_config, handoff_file, native_session, stop_request
 from claudlobby.__main__ import main
 from claudlobby.standalone.supervision_runtime import RuntimeEvidenceError
@@ -668,9 +669,7 @@ def _worker_cli(cold, monkeypatch, capsys, *, exec_start_pre=None):
                 value+="".join(f"installed\t{path.name}\n" for path in sorted(host.directory.iterdir()))
                 value+="".join(f"loaded\t{name}\n" for name in sorted(host.states))
                 return subprocess.CompletedProcess([function],0,value,"")
-            if function == "svc_inventory_state":
-                value = host.states.get(args[1], "not-found not-found inactive")
-            elif function == "svc_bot_session_observe":
+            if function == "svc_bot_session_observe":
                 value = self.session
             elif function == "svc_bot_native_session":
                 value = f"{self.native_pid}\t1700000000\t{'idle' if self.native_idle else 'unready'}"
@@ -730,6 +729,10 @@ def _worker_cli(cold, monkeypatch, capsys, *, exec_start_pre=None):
                                                self.control_rc if function == "svc_bot_control_exact" else 0,
                                                value + "\n",
                                                self.handoff_stderr if function == "svc_activation_handoff" else "")
+
+        def unit_state(self, file, target):
+            self.calls.append("svc_inventory_state")
+            return UnitState(*host.states.get(target, "not-found not-found inactive").split())
 
         def read(self, function, *args):
             return self.call(function, *args).stdout

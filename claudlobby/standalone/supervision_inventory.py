@@ -35,6 +35,23 @@ class CatalogChanged(InventoryError):
     """
 
 
+def runtime_mask(path: str | Path, name: str) -> bool:
+    """This user's exact `mask --runtime` link for NAME, to /dev/null.
+
+    systemd reports such a mask's own link as FragmentPath. The same rule as
+    the native reader: exact runtime path, link and directory owned by the
+    caller, link target /dev/null. Never an arbitrary foreign link.
+    """
+    runtime = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}") / "systemd/user"
+    node = Path(path)
+    try:
+        owners = {node.lstat().st_uid, node.parent.lstat().st_uid}
+        target = os.readlink(node)
+    except OSError:
+        return False
+    return runtime.is_absolute() and node == runtime / name and owners == {os.getuid()} and target == "/dev/null"
+
+
 def private_socket_path(tmpdir: str, label: str) -> Path:
     return Path(tmpdir) / f"tmux-{os.getuid()}" / label
 
@@ -49,7 +66,7 @@ class Adapter:
     """
 
     _FUNCTIONS = frozenset({
-        "svc_inventory_catalog", "svc_inventory_properties", "svc_inventory_disabled", "svc_inventory_state", "svc_bot_unit_owned_by",
+        "svc_inventory_catalog", "svc_inventory_properties", "svc_inventory_disabled", "svc_bot_unit_owned_by",
         "svc_inventory_launchd_batch",
         "svc_activation_snapshot", "svc_activation_assert_external", "svc_activation_assert_external_each",
         "svc_activation_pause", "svc_activation_resume", "svc_activation_reload",
@@ -66,7 +83,8 @@ class Adapter:
     })
 
     def __init__(self, package: PackageResources | None = None, *, runner=None,
-                 _selected_gui_uid: int | None = None, batch_launchd: bool = False, remaining=None):
+                 _selected_gui_uid: int | None = None, batch_launchd: bool = False, remaining=None,
+                 read_timeout: float | None = 30):
         self.package = package if package is not None else get_resources()
         self._runner = runner if runner is not None else self._run
         if _selected_gui_uid is not None and _selected_gui_uid != os.getuid():
@@ -74,18 +92,20 @@ class Adapter:
         self._selected_gui_uid = _selected_gui_uid
         self.batch_launchd = batch_launchd
         self.remaining = remaining
+        self.read_timeout = read_timeout
 
     def in_selected_gui(self, target: str):
         """Run the same native owner in this UID's reviewed GUI bootstrap."""
         if (not isinstance(target, str)
                 or not re.fullmatch(rf"gui/{os.getuid()}/[A-Za-z0-9_.-]+", target)):
             raise InventoryError("selected GUI target is not owned by this user")
-        return Adapter(self.package, runner=self._runner, _selected_gui_uid=os.getuid(), remaining=self.remaining)
+        return Adapter(self.package, runner=self._runner, _selected_gui_uid=os.getuid(),
+                       remaining=self.remaining, read_timeout=self.read_timeout)
 
     def runner(self, command, *, timeout, **kwargs):
         """Keep the inspection bound even for callers using the runner directly."""
         if self.remaining is not None:
-            timeout = min(timeout, self.remaining())
+            timeout = self.remaining() if timeout is None else min(timeout, self.remaining())
         return self._runner(command, timeout=timeout, **kwargs)
 
     @staticmethod
@@ -177,24 +197,31 @@ class Adapter:
             raise InventoryError(f"{function} failed ({result.returncode}): {result.stderr.strip()}")
         return result.stdout
 
-    def failed_units(self):
+    def _supervisor(self, operation):
         """Share one read deadline, selected GUI, environment and process-group cleanup."""
         from .supervisor import SupervisorRefused, select
-        deadline = time.monotonic() + 30
+        deadline = None if self.read_timeout is None else time.monotonic() + self.read_timeout
 
         def read(argv):
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise SupervisorRefused("failed-unit observation timed out")
+            remaining = None if deadline is None else deadline - time.monotonic()
+            if remaining is not None and remaining <= 0:
+                raise SupervisorRefused(f"{operation} timed out")
             try:
                 result = self._invoke(argv, remaining)
             except (OSError, subprocess.TimeoutExpired) as exc:
-                raise SupervisorRefused(f"failed-unit observation unavailable: {exc}") from exc
+                raise SupervisorRefused(f"{operation} unavailable: {exc}") from exc
             if result.returncode:
-                raise SupervisorRefused(f"failed-unit observation failed: {result.stderr.strip()}")
+                raise SupervisorRefused(f"{operation} failed: {result.stderr.strip()}")
             return result.stdout
 
-        return select(read).failed_units()
+        return select(read)
+
+    def failed_units(self):
+        return self._supervisor("failed-unit observation").failed_units()
+
+    def unit_state(self, file: str | Path, target: str):
+        from .supervisor import UnitRef
+        return self._supervisor("unit state").state(UnitRef(str(file), target))
 
     def one_pass(self, catalog: str) -> OnePassAdapter:
         """This adapter for one whole read that has just read ``catalog`` (the operator gate's)."""

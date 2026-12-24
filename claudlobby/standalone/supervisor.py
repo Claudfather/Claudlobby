@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 import sys
-from typing import Literal, Protocol
+from typing import Literal, NamedTuple, Protocol
 
 from .supervision_inventory import InventoryError
 
@@ -27,7 +27,23 @@ class FailedUnits:
     units: tuple[UnitObservation, ...]
 
 
+class UnitRef(NamedTuple):
+    file: str
+    target: str
+
+
+class UnitState(NamedTuple):
+    file_state: str
+    load: str
+    active: str
+
+    def __str__(self) -> str:
+        """The existing update journal and activation receipt format."""
+        return " ".join(self)
+
+
 class Supervisor(Protocol):
+    def state(self, unit: UnitRef) -> UnitState: ...
     def failed_units(self) -> FailedUnits: ...
 
 

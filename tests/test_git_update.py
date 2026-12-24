@@ -970,6 +970,27 @@ def test_runner_reobserves_quiet_after_git_effect_before_environment_resume(upda
         assert store.load()["phase"] == "git"
 
 
+def _retained_systemd(monkeypatch, installation, *, masked=False):
+    """Supply only the state read in the independent Linux quiet observer."""
+    from tests.conftest import _write_exec
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setenv("PATH", str(installation.bin) + os.pathsep + os.environ["PATH"])
+    _write_exec(installation.bin / "systemctl", f"""#!/bin/sh
+set -eu
+[ "$2" = show ] && [ "$4" = example.service ] || exit 3
+{"" if masked else "sleep 1.5"}
+echo "Id=example.service
+LoadState={'masked' if masked else 'not-found'}
+ActiveState=inactive
+SubState=dead
+UnitFileState={'masked-runtime' if masked else ''}
+FragmentPath={'/dev/null' if masked else ''}
+ControlGroup=
+MainPID=0
+ControlPID=0"
+""")
+
+
 @pytest.mark.parametrize("occupied", [False, True])
 def test_independent_quiet_rechecks_added_consumer_absence(update, monkeypatch, occupied):
     """Uninstalled additions must still be absent after an interrupted cutover."""
@@ -982,9 +1003,9 @@ def test_independent_quiet_rechecks_added_consumer_absence(update, monkeypatch, 
     catalog = "manager\tLinux\ndirectory\t" + str(units)
     (package / "_runtime_scripts/supervisor.sh").write_text(
         "svc_inventory_catalog() { printf '%s\\n' " + shlex.quote(catalog) + "; }\n"
-        f"svc_inventory_state() {{ sleep {0 if occupied else 1.5}; printf 'not-found not-found inactive\\n'; }}\n"
         "svc_activation_quiet() { return 99; }\n")
     target = commit("Retained read-only absence observer")
+    _retained_systemd(monkeypatch, installation)
     with UpdateStore(installation) as store:
         record = prepare(store, target, consumers={"example.service": {"intent": {
             "kind": "added", "installed": [], "bot_binding": None,
@@ -2144,7 +2165,8 @@ def test_quiet_support_never_waits_for_an_alert_door_the_previous_release_lacks(
         store.save(record)
         updater._prepare_quiet_support(store)
         record = store.load()
-        assert set(record["quiet_support"]) == {"supervisor.sh", "standalone/supervision_runtime.py"}
+        assert set(record["quiet_support"]) == {"supervisor.sh", "standalone"}
+        assert "supervisor_systemd.py" in record["quiet_support"]["standalone"]
         assert "notice_support" not in record
         assert updater._notice_door(store, record) == (installation.native, None)
 
@@ -3509,10 +3531,20 @@ def _fixture_native_runner(installation):
     fixture_native = (
         "svc_inventory_catalog() { printf '%s' " + shlex.quote(catalog) + "; }\n"
         "svc_inventory_properties() { printf '%s' " + shlex.quote(properties) + "; }\n"
-        "svc_inventory_state() { printf 'static loaded active\\n'; }\n"
         "svc_update_job_exec() { printf '%s' " + shlex.quote(typed) + "; }\n"
         "svc_activation_assert_external() { return 1; }\n")
     (installation.native / "supervisor.sh").write_text(fixture_native)
+    # The copied runner starts in its own interpreter, even on a Mac. Freeze
+    # its Linux job state beside the other fixture observations.
+    with (installation.source / "claudlobby/standalone/supervisor.py").open("a") as fixture:
+        fixture.write("""
+class FixtureManager:
+    def state(self, unit):
+        return UnitState("static", "loaded", "active")
+
+def select(read):
+    return FixtureManager()
+""")
     return directory
 
 
@@ -4925,7 +4957,7 @@ def test_retained_job_uses_only_its_frozen_same_uid_gui_domain_without_applicati
 
 
 @pytest.mark.parametrize("defect", [None, "removed_mask", "new_definition", "live_socket"])
-def test_independent_quiet_rechecks_preserved_mask_before_cutover(update, defect):
+def test_independent_quiet_rechecks_preserved_mask_before_cutover(update, defect, monkeypatch):
     """Retained checks cannot skip a quiet mask because installed definitions are absent."""
     import hashlib
     import os
@@ -4936,9 +4968,9 @@ def test_independent_quiet_rechecks_preserved_mask_before_cutover(update, defect
     installation, _, _, commit = update
     package = installation.source / "claudlobby"
     (package / "_runtime_scripts/supervisor.sh").write_text(
-        "svc_inventory_state() { printf 'masked-runtime masked inactive\\n'; }\n"
         "svc_activation_quiet() { printf 'inactive\\tno-cgroup-witness\\n'; }\n")
     target = commit("Retained masked quiet observer")
+    _retained_systemd(monkeypatch, installation, masked=True)
     installed = installation.data_root / "example.service"
     mask = installation.data_root / "runtime-mask" / "example.service"
     mask.parent.mkdir()

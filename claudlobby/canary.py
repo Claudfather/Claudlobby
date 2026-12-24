@@ -287,7 +287,7 @@ def _stop_recorder(canary, adapter, native, file, target, endpoint):
         if original[1].content != saved[1].content:
             raise CanaryError("recorder definition differs from publication")
         try:
-            state = adapter.read("svc_inventory_state", file, target).strip()
+            state = adapter.unit_state(file, target)
         except InventoryError:
             # Linux can have the committed file but still report not-found
             # after a crash between copy and daemon-reload. Refresh once.
@@ -305,8 +305,8 @@ def _stop_recorder(canary, adapter, native, file, target, endpoint):
                 raise
             _check_node(file, saved)
             _check_node(source, original)
-            state = adapter.read("svc_inventory_state", file, target).strip()
-        if state.endswith(" loaded active"):
+            state = adapter.unit_state(file, target)
+        if state.load == "loaded" and state.active == "active":
             for delay in (1, 2, None):
                 _check_node(file, saved)
                 _check_node(source, original)
@@ -317,8 +317,8 @@ def _stop_recorder(canary, adapter, native, file, target, endpoint):
                     if native.manager != "Darwin" or delay is None or not exc.transient_recorder_inventory():
                         raise
                     time.sleep(delay)
-        unloaded = native.manager == "Darwin" and state == "unchanged unloaded inactive"
-        if not unloaded and not state.endswith((" loaded inactive", " loaded failed")):
+        unloaded = native.manager == "Darwin" and state == ("unchanged", "unloaded", "inactive")
+        if not unloaded and (state.load != "loaded" or state.active not in ("inactive", "failed")):
             raise CanaryError("recorder native state is unknown")
         # Hold the same lock as the daemon through native stop and removal.
         lock = lock_path(endpoint)
@@ -334,7 +334,7 @@ def _stop_recorder(canary, adapter, native, file, target, endpoint):
         _check_node(file, saved)
         _check_node(source, original)
         if unloaded:
-            if adapter.read("svc_inventory_state", file, target).strip() != state:
+            if adapter.unit_state(file, target) != state:
                 raise CanaryError("recorder changed during rollback")
         elif adapter.read("svc_job_stop_exact", source, file, target, "0") != "effect-attempted\nstopped\n":
             raise CanaryError("recorder stop is unconfirmed")
@@ -653,8 +653,8 @@ def _server(canary, adapter, row, *, require_current=False):
     from . import native_session
 
     bot, file, target, endpoint = row
-    if not file.is_file() or not adapter.read("svc_inventory_state", file, target).strip().endswith(
-            (" loaded active", " loaded inactive")):
+    state = adapter.unit_state(file, target) if file.is_file() else None
+    if state is None or state.load != "loaded" or state.active not in ("active", "inactive"):
         raise CanaryError("canary bot is not enrolled")
     parent = endpoint.parent.lstat()
     if not stat.S_ISDIR(parent.st_mode) or parent.st_uid != os.getuid() or parent.st_mode & 0o022:

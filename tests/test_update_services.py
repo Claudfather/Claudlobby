@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from claudlobby.standalone.supervisor import UnitState
 from claudlobby import update_services as services
 from claudlobby.git_update import UpdateError
 
@@ -38,6 +39,13 @@ class Native:
         self.fail_pause = False
         self.fail_resume = False
         self.session = "absent"
+
+    def unit_state(self, file, target):
+        from claudlobby.supervision_inventory import InventoryError
+        result = self.call("svc_inventory_state", file, target)
+        if result.returncode or len(result.stdout.split()) != 3:
+            raise InventoryError("unit state unavailable")
+        return UnitState(*result.stdout.split())
 
     def call(self, function, *args, timeout=30):
         self.calls.append((function, args))
@@ -1089,9 +1097,9 @@ def _absence_witnesses(directories, state, *, manager="Linux", domain=""):
                        *(f"directory\t{item}\n" for item in directories)])
 
     def call(function, *_args, **_kwargs):
-        stdout = catalog if function == "svc_inventory_catalog" else state
-        return SimpleNamespace(returncode=0, stdout=stdout, stderr="")
-    return SimpleNamespace(call=call)
+        assert function == "svc_inventory_catalog"
+        return SimpleNamespace(returncode=0, stdout=catalog, stderr="")
+    return SimpleNamespace(call=call, unit_state=lambda *_: UnitState(*state.split()))
 
 
 @pytest.mark.parametrize("manager,domain,target,name,state", [

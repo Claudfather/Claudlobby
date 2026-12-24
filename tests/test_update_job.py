@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from claudlobby.standalone.supervisor import UnitState
 from claudlobby.standalone import update_job as jobs
 from claudlobby.git_update import UpdateError
 from tests.test_package_resources import _source_installation
@@ -23,6 +24,9 @@ class Native:
         self.foreign_override = False
         self.fail = False
 
+    def unit_state(self, file, target):
+        return UnitState("static", "loaded", self.active)
+
     def read(self, function, *args):
         if self.fail:
             raise UpdateError("native observation unavailable")
@@ -32,8 +36,6 @@ class Native:
             executable = str(self.installation.bin / "claudlobby-update")
             return json.dumps({"type": "a(sasbttttuii)", "data": [[executable, [executable, "_run"],
                               False, 0, 0, 0, 0, 0, 0, 0]]})
-        if function == "svc_inventory_state":
-            return f"static loaded {self.active}"
         if function == "svc_inventory_properties":
             target = args[0]
             values = {"Id": target, "LoadState": "loaded" if self.loaded else "not-found",
@@ -178,9 +180,7 @@ def test_forward_movement_before_start_never_licenses_a_launch(fixture, monkeypa
     installation, directory, native = fixture
     jobs.prepare_update_job(installation, native, directory)
     record = {"phase": "quiesce", "request_id": "original"}
-    read = native.read
-    monkeypatch.setattr(native, "read", lambda fn, *args: (
-        "static loaded active" if fn == "svc_inventory_state" else read(fn, *args)))
+    monkeypatch.setattr(native, "unit_state", lambda *_: UnitState("static", "loaded", "active"))
     with pytest.raises(UpdateError):
         jobs.run_update_job(installation, native, directory, record=record)
     assert native.calls == ["svc_update_job_enroll_exact"]

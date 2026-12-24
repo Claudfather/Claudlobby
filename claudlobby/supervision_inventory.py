@@ -32,7 +32,7 @@ import time
 from .standalone.resources import PackageResources
 
 from .standalone.supervision_inventory import (
-    Adapter, CatalogChanged, InventoryError, _LAUNCHD_WORKERS, _LISTED, _NAME, _SUFFIXES,
+    Adapter, runtime_mask, CatalogChanged, InventoryError, _LAUNCHD_WORKERS, _LISTED, _NAME, _SUFFIXES,
     _SYSTEMD_NAME, _catalog, _darwin_binding, _darwin_disabled, _darwin_print, _darwin_source,
     _launchd_change, _launchd_missing, _linux_consumer, _properties, _show_blocks, _some_names,
     _user_job,
@@ -522,23 +522,6 @@ def _native_working_directory(value: str, *, systemd=False) -> Path | None:
     return path.resolve()
 
 
-def runtime_mask(path: str | Path, name: str) -> bool:
-    """This user's exact `mask --runtime` link for NAME, to /dev/null.
-
-    systemd reports such a mask's own link as FragmentPath. The same rule as
-    the native reader: exact runtime path, link and directory owned by the
-    caller, link target /dev/null. Never an arbitrary foreign link.
-    """
-    runtime = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}") / "systemd/user"
-    node = Path(path)
-    try:
-        owners = {node.lstat().st_uid, node.parent.lstat().st_uid}
-        target = os.readlink(node)
-    except OSError:
-        return False
-    return runtime.is_absolute() and node == runtime / name and owners == {os.getuid()} and target == "/dev/null"
-
-
 def _darwin_foreign_print(text: str, target: str, anchors: set[str], owners: set[Path],
                           kinds: dict[str, str] | None = None) -> dict[str, str]:
     """Accept only sufficient foreign identity when a desktop job has extra grammar.
@@ -632,15 +615,15 @@ def validate_darwin_unit(adapter, target: str, *, source: bytes, installed_path:
     The source may be parked, so read native state through the shared adapter;
     never infer that a failed print means unloaded. This performs no mutation.
     """
-    state = adapter.read("svc_inventory_state", installed_path, target).split()
-    if len(state) != 3 or state[0] != "unchanged" or state[1] not in ("loaded", "unloaded") or state[2] not in ("active", "inactive"):
+    state = adapter.unit_state(installed_path, target)
+    if state.file_state != "unchanged" or state.load not in ("loaded", "unloaded") or state.active not in ("active", "inactive"):
         raise InventoryError("unknown launchd activation state")
     disabled = _darwin_disabled(adapter.read("svc_inventory_disabled", target.rsplit("/", 1)[0]))
-    props = _darwin_print(adapter.read("svc_inventory_properties", target), target) if state[1] == "loaded" else {}
+    props = _darwin_print(adapter.read("svc_inventory_properties", target), target) if state.load == "loaded" else {}
     props = _darwin_binding(target.rsplit("/", 1)[1] + ".plist", source, installed_path,
-                            working_directory, environment, props, state[1] == "loaded", disabled)
-    pending_binding = restore_pending and props["ActiveState"] == "activating" and state[2] == "inactive"
-    if ((props["ActiveState"] != state[2] and not pending_binding)
+                            working_directory, environment, props, state.load == "loaded", disabled)
+    pending_binding = restore_pending and props["ActiveState"] == "activating" and state.active == "inactive"
+    if ((props["ActiveState"] != state.active and not pending_binding)
             or any(props[key] != original.get(key) for key in ("DisabledOverride", "EnabledState"))
             or (require_original_load and props["LoadState"] != original.get("LoadState"))):
         raise InventoryError("launchd disabling, binding or load state changed")

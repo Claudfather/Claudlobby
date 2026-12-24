@@ -27,6 +27,7 @@ from unittest.mock import patch
 
 import yaml
 
+from claudlobby.standalone.supervisor import UnitState
 from claudlobby import (
     git_update as updater,
     update_entry,
@@ -112,6 +113,9 @@ class Native:
         assert function == "svc_inventory_catalog", function
         return f"manager\tLinux\ndirectory\t{self.directory}\n"
 
+    def unit_state(self, installed, target):
+        return UnitState(*self.state(installed, target).split())
+
     def state(self, installed, target):
         if target in self.states:
             return self.states[target]
@@ -136,7 +140,7 @@ class Native:
             if os.path.lexists(args[0]):
                 return SimpleNamespace(returncode=3, stdout="", stderr="still has a definition")
             self.states.pop(args[1], None)
-        elif function in {"svc_inventory_state", "svc_activation_snapshot"}:
+        elif function == "svc_activation_snapshot":
             output = self.state(args[0], args[1])
         elif function == "svc_activation_quiet":
             output = (
