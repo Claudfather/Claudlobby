@@ -66,6 +66,8 @@ SKIP_CEILINGS = {
     # which the Ubuntu runner image does not install; the macOS lane runs it. +1: the switch of a
     # team's job on a real launchd (tests/test_macos_supervision.py); Linux has its own workflow for it.
     "supported (ubuntu-latest, py3.10)": _LINUX_SKIPS,
+    # Without most slow tests (tests/linux_choice.py). A skipped test takes no time, so these skips are all there.
+    "pull request tests (ubuntu-latest, py3.10)": _LINUX_SKIPS,
     "pytest": _LINUX_SKIPS,  # Linux 3.11, in release runs only
     # 145 from #2930: three tests in tests/test_stand_in_fixtures.py read a
     # running stand-in's Linux /proc name, and macOS keeps copies. 146 from

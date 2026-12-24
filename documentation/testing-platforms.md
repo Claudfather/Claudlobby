@@ -1,8 +1,9 @@
 # Supported-platform testing
 
 The default suite runs on three GitHub-hosted platforms: Ubuntu with Python
-3.10 (the declared Python minimum) on every pull request, in main's Linux runs and in release runs, as
-`supported (ubuntu-latest, py3.10)`, where a change to documents alone runs only [their tests](test-suite.md); macOS with Python 3.11 on PRs with the
+3.10 (the declared Python minimum) in main's Linux runs and in release runs, as
+`supported (ubuntu-latest, py3.10)`, and in part on every pull request, as `pull request tests (ubuntu-latest, py3.10)`
+([what that leaves out](test-suite.md)); macOS with Python 3.11 on PRs with the
 `macos-on-draft` label and in release runs, of which the nightly is one,
 as `supported (macos-latest, py3.11)`; and Ubuntu with
 Python 3.11 as `pytest`, in release runs only. Any other ready PR runs only
@@ -56,7 +57,8 @@ merge policy. At implementation start, `Protect Main` required one approving
 review and no status checks; enforcement of these three names is pending
 operator approval. On a pull request `pytest` is skipped (it runs on
 main), and each `supported` name is a gate job over its platform's shards: a
-rule that requires a check names the gate, never a shard. When the macOS
+rule that requires a check names the gate, never a shard. A pull request's Linux gate is `pull request tests
+(ubuntu-latest, py3.10)`: no `supported (ubuntu-latest, py3.10)` is reported there, so a rule cannot require that name. When the macOS
 lane skips, or its run is cancelled before the shards finish, its gate appears under `matrix.macos-ci-not-selected`. A required check
 reads a skipped job as met: a skipped result under the gate's own name would say that the
 whole suite passed on macOS. The gate of a PR's own macOS job works the same way and shows as
