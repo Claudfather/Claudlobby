@@ -174,6 +174,29 @@ class Systemd(Lifecycle):
     def _manage(self, *args) -> int:
         return self.read.run(["systemctl", "--user", *args]).returncode
 
+    def activation_retire(self, unit: UnitRef) -> ActivationResult:
+        self._validate(unit)
+        link = runtime_unit_directory() / unit.target
+        if os.path.lexists(link):
+            if not runtime_mask(link, unit.target):
+                raise SupervisorRefused("runtime node is not this user's mask")
+            if rc := self._manage("unmask", "--runtime", unit.target):
+                return ActivationResult(True, rc)
+        if rc := self._manage("daemon-reload"):
+            return ActivationResult(True, rc)
+        try:
+            current = self._observe(unit)
+            # systemd can retain a failed job after its file disappears.
+            # No reset while the job still has a process or a cgroup.
+            if (current.state[1:] == ("not-found", "failed") and not current.group
+                    and (current.main_pid or "0") == (current.control_pid or "0") == "0"):
+                if rc := self._manage("reset-failed", unit.target):
+                    return ActivationResult(True, rc)
+            gone = self.state(unit)[1:] == ("not-found", "inactive")
+        except SupervisorRefused:
+            return ActivationResult(True, 3)
+        return ActivationResult(True, 0 if gone else 3)
+
     def bot_enroll(self, source: Path, unit: UnitRef, note: StartCause) -> ActivationResult:
         self._validate(unit)
         target = unit.target

@@ -941,7 +941,7 @@ def _record_changed_teams(store, record, current):
     work. So every service was tried before this step, and a scan that fails doesn't fail the update: `registry_scans`
     on the record says why. (A new bot does need its row: `_initialize_identities` records it before it starts.)
     """
-    from .resources import get_resources
+    from .standalone.resources import get_resources
 
     def note(fleet, said):
         record.setdefault("registry_scans", {})[fleet] = said

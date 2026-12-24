@@ -54,7 +54,7 @@ def unit_socket(unit):
 def enrolled(snapshot, platform):
     """The settings and the socket that the committed configuration starts the owner service with, or None while it is off."""
     from ..config_units import current_git_declarations
-    from ..installation import parse_git_unit_argv
+    from ..standalone.installation import parse_git_unit_argv
 
     admissions = {item["source"]: item["admission"] for item in snapshot["units"] if item["enroll"]}
     for declaration in current_git_declarations(snapshot, platform):

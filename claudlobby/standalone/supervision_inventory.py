@@ -76,7 +76,6 @@ class Adapter:
         "svc_bot_session_observe",
         "svc_bot_control_exact", "svc_stop_look",
         "svc_job_witness", "svc_job_stop_exact",
-        "svc_activation_retire",
     })
 
     def __init__(self, package: PackageResources | None = None, *, runner=None,
@@ -331,6 +330,13 @@ class Adapter:
             raise SupervisorRefused("invalid pause capability")
         return self._supervisor("activation pause", timeout=timeout).activation_pause(
             UnitRef(str(file), target), self._saved(saved), caller, owner, server)
+
+    def activation_retire(self, file: str | Path, target: str, *, timeout=30):
+        """End an update pause after the definition and its enablement have been removed."""
+        from .supervisor import SupervisorRefused, UnitRef
+        if os.path.lexists(file):
+            raise SupervisorRefused("job still has a definition")
+        return self._supervisor("job retirement", timeout=timeout).activation_retire(UnitRef(str(file), target))
 
     def activation_start(self, file: str | Path, target: str, bot_dir="", cause="", *, timeout=30):
         from .supervisor import StartCause, SupervisorRefused, UnitRef

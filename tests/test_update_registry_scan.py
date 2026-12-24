@@ -17,10 +17,11 @@ import signal
 
 import pytest
 
-from claudlobby import activation_identity, git_update as updater, resources, update_operation
+from claudlobby import activation_identity, git_update as updater, update_operation
+from claudlobby.standalone import resources
 from claudlobby.commands.plane_registry import _verify
 from claudlobby.config_plan import ConfigPlanBuilder
-from claudlobby.installation import Installation
+from claudlobby.standalone.installation import Installation
 from claudlobby.paths import Paths
 from claudlobby.plane import emit_api
 from claudlobby.plane.db import connect_ro, db_file

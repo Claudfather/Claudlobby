@@ -323,7 +323,7 @@ def test_a_browser_set_up_mac_s_stage_finds_npm_on_the_daily_job_s_path(tmp_path
 
     monkeypatch.setattr(updater, "_application_stage", stage)
     monkeypatch.setattr(updater, "_STAGE_IMPORT", _stage(before=(
-        "import os, platform\nfrom claudlobby import installation\n"
+        "import os, platform\nfrom claudlobby.standalone import installation\n"
         f"assert os.environ['PATH'] == {managed['PATH']!r}\n"
         "platform.system = lambda: 'Darwin'\n"
         f"installation.managed_browser_environment = lambda _installation: {managed!r}\n")))

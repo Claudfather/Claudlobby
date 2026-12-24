@@ -68,6 +68,12 @@ class Launchd(Lifecycle):
             return ActivationResult(True, 3)
         return ActivationResult(bootstrap, 0)
 
+    def activation_retire(self, unit: UnitRef) -> ActivationResult:
+        # A job loaded again since the pause must go back through the owner.
+        if self.state(unit)[1:] != ("unloaded", "inactive"):
+            raise SupervisorRefused("job is still registered")
+        return ActivationResult(False, 0)
+
     def bot_enroll(self, source: Path, unit: UnitRef, note: StartCause) -> ActivationResult:
         label = self._label(unit)
         installed = definition(source, unit, install=True)

@@ -47,6 +47,10 @@ class RecordedQuiet:
             return owner_status(Path(file), data, str(directory))
         return Ownership(self.call("svc_bot_unit_owned_by", file, directory).returncode)
 
+    def activation_retire(self, *args, timeout=30):
+        from claudlobby.standalone.supervisor import ActivationResult
+        return ActivationResult(True, self.call("svc_activation_retire", *args, timeout=timeout).returncode)
+
     def activation_pause(self, *args, timeout=30):
         from claudlobby.standalone.supervisor import ActivationResult
         return ActivationResult(True, self.call("svc_activation_pause", *args, timeout=timeout).returncode)

@@ -1010,7 +1010,8 @@ def _turn_off(store, record, progress, row, adapter):
         # A restart since the stop loaded it again.
         _activation_effect("svc_activation_pause", row["target"], adapter.activation_pause, installed,
                            row["target"], row["restore_native"], str(os.getpid()), timeout=120)
-    _native(adapter, row, "svc_activation_retire", installed, row["target"])
+    _activation_effect("svc_activation_retire", row["target"], adapter.activation_retire,
+                       installed, row["target"], timeout=30)
     progress.update(restore="done", outcome="turned off")
     store.save(record)
     return progress
