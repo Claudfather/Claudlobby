@@ -221,13 +221,14 @@ _FIRST_USE = "recipient waits at one of Claude's first-use screens (see its bot 
 
 
 @pytest.mark.parametrize("screen, reason", [("usage-limit-menu", _MENU), ("credits-first", _MENU),
-                                            ("first-use-text-style", _FIRST_USE), ("first-use-security-notes", _FIRST_USE)])
+                                            ("first-use-text-style", _FIRST_USE), ("first-use-security-notes", _FIRST_USE),
+                                            ("first-use-trust-folder", _FIRST_USE)])
 def test_real_native_types_nothing_into_a_menu(screen, reason):
     """#2325: a worker without Remote Control shows Claude Code's usage-limit
     menu at a limit, and a menu reads typed keys as choices. The body carries a
     digit and the wire a line feed, so the native send refuses before typing:
     not one byte reaches the menu, whichever option is listed first. The screens
-    that Claude opens with on first use read an Enter the same way."""
+    that Claude can open with read an Enter the same way."""
     tmux = shutil.which("tmux")
     assert tmux, "native transport requires tmux"
     fixtures = Path(__file__).resolve().parent / "fixtures"

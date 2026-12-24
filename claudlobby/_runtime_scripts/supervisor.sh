@@ -661,8 +661,8 @@ svc_bot_session_observe() (
 )
 
 # svc_bot_first_use <bot_dir> <tmpdir>
-# bot_first_use's line for a bot that runs, nothing for a window that shows neither
-# screen. claudlobby/first_use.py asks, and only of a launch whose session has not
+# bot_first_use's line for a bot that runs, nothing for a window that shows none of
+# the screens. claudlobby/first_use.py asks, and only of a launch whose session has not
 # reported its start.
 svc_bot_first_use() (
     case "$1:$2" in /*:/*) ;; *) return 3 ;; esac

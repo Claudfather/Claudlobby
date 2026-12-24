@@ -1,8 +1,8 @@
-"""Claude's first-use screens: a start that meets one says so at once, and what gets a person past it.
+"""Claude's first-use screens: a start that meets one says so at once, and what gets the bot past it.
 
-Claude Code opens with the text style and then its security notes until a person has opened it once on the account.
-In a bot's window nobody presses the Enter they wait for. The first of the two samples is what a real window showed.
-The second is put together from sentences of that screen.
+Claude Code opens with the text style and then its security notes until a person has opened it once on the account, and
+with a question about the folder when it finds no entry that trusts it. In a bot's window nobody presses the key they
+wait for. The three samples are what real windows showed, with a made-up folder.
 """
 
 from __future__ import annotations
@@ -24,8 +24,8 @@ from tests.test_telegram_token_env_name import GOOD_NAME, LIB_COMMON
 from tests.test_update_services import StartingBotNative, Store, added_intent, declarations, intent
 
 SAMPLES = Path(__file__).parent / "fixtures/pane-states"
-STYLE, NOTES = ((SAMPLES / f"first-use-{name}.txt").read_text() for name in first_use.SCREENS)
-SCREENS = [("text-style", STYLE), ("security-notes", NOTES)]
+STYLE, NOTES, TRUST = ((SAMPLES / f"first-use-{name}.txt").read_text() for name in first_use.SCREENS)
+SCREENS = [("text-style", STYLE), ("security-notes", NOTES), ("trust-folder", TRUST)]
 RULE = "─" * 60
 BOX = f"\n{RULE}\n❯ \n{RULE}\n  ⏵⏵ bypass permissions on\n"
 TALK = "● Done.\n" + BOX
@@ -76,7 +76,7 @@ def naps(tmp_path):
 
 
 def seen_by(tmp_path, bot, *windows):
-    """What each window reads as, "" for neither screen."""
+    """What each window reads as, "" for none of the screens."""
     for i, window in enumerate(windows):
         (tmp_path / f"w{i}").write_text(window)
     r = shell(tmp_path, bot, f'for i in $(seq 0 {len(windows) - 1}); do pane_first_use "$(cat "{tmp_path}/w$i")" || echo; done')
@@ -86,13 +86,19 @@ def seen_by(tmp_path, bot, *windows):
 def test_only_the_screens_themselves_are_taken_for_them(tmp_path, bot):
     assert seen_by(tmp_path, bot, STYLE, NOTES, NOTES.replace("notes:", "notes"), NOTES.rstrip("\n") + "\n\n\n") == [
         "text-style", "security-notes", "security-notes", "security-notes"]
+    # The question has a rule above it, and in a narrow window its folder takes several lines.
+    narrow = TRUST.replace(" /home/USER/bots/worker", " │ /home/USER/a-long-folder/\n │ bots/worker")
+    assert seen_by(tmp_path, bot, TRUST, narrow, TRUST + "\n\n") == ["trust-folder"] * 3
     # Somebody talks about them, in a window that has its input box, or none of it on this page.
-    others = [f"● It shows:\n\n{STYLE}{BOX}", f"● It shows:\n\n{NOTES}{BOX}", f"{STYLE}\n{RULE}\n Do you trust this folder?\n",
+    others = [f"● It shows:\n\n{STYLE}{BOX}", f"● It shows:\n\n{NOTES}{BOX}", f"● It shows:\n\n{TRUST}{BOX}",
+              f"{STYLE}\n{RULE}\n Do you trust this folder?\n", f"● It asked:\n{TRUST}\n ✻ Reading… (3s)\n",
+              "● It asks: Trust this folder?\n enter to confirm · esc to cancel\n",
               " Security notes:\n\n ● Read them, then\n Press Enter to continue\n ✻ Reading… (3s)\n",
               "● I would Choose the text style that looks best with your terminal\n To change this later, run /theme\n",
               # a panel of Claude's in place of its input box, as /model draws one
               f"● It shows:\n\n{STYLE}\n{'▔' * 80}\n  Select model\n  ❯ 1. Default\n",
-              f"● It shows:\n\n{NOTES}\n{'▔' * 80}\n  Select model\n Press Enter to continue\n"]
+              f"● It shows:\n\n{NOTES}\n{'▔' * 80}\n  Select model\n Press Enter to continue\n",
+              f"● It shows:\n\n{TRUST}\n{'▔' * 80}\n  Select model\n enter to confirm · esc to cancel\n"]
     others += [path.read_text() for path in sorted(SAMPLES.glob("*.txt")) if not path.name.startswith("first-use")]
     assert seen_by(tmp_path, bot, *others) == [""] * len(others)
 
@@ -122,8 +128,8 @@ def test_the_window_of_a_bot_that_is_ready_is_not_looked_at(tmp_path, bot):
 
 @pytest.mark.parametrize("folder, command", [("", "claude"), ("/a/b c", r"CLAUDE_CONFIG_DIR=/a/b\ c claude")])
 @pytest.mark.parametrize("screen, window", SCREENS)
-def test_the_start_up_log_says_what_a_person_does_and_records_no_script_error(tmp_path, bot, screen, window, folder,
-                                                                             command):
+def test_the_start_up_log_says_what_to_do_and_records_no_script_error(tmp_path, bot, screen, window, folder,
+                                                                         command):
     """start-bot.sh's own lines after its launch, and the start-up prompt, under its error trap: macOS's bash runs that
     inside a substitution too."""
     show(tmp_path, window)
@@ -141,9 +147,10 @@ def test_the_start_up_log_says_what_a_person_does_and_records_no_script_error(tm
     timeout, miss, end = r.stdout.splitlines()
     assert timeout.startswith("rc_timeout ") and json.loads(timeout.split(" ", 1)[1])["last_state"] == "first_use"
     assert miss == 'send_miss {"session":"b1","reason":"recipient-first-use"}' and end == "rc 0"
-    note = (f"{SEEN} at Claude's first-use screen ({first_use.SCREENS[screen]}), and only a person gets past it: "
-            f"open {command} once in a terminal on this computer, {first_use.DO}, "
-            "then run claudlobby --fleet acme bot start b1")
+    start = "run claudlobby --fleet acme bot start b1"
+    note = (f"{SEEN} at Claude's first-use screen ({first_use.SCREENS[screen]}), and does not get past it by itself: "
+            + (f"{start}, which enters its folder as trusted again" if screen == "trust-folder" else
+               f"open {command} once in a terminal on this computer, {first_use.DO}, then {start}"))
     log = [line.split(" ", 1)[1] for line in (bot / "logs/startup.log").read_text().splitlines()]
     assert log == [note, f"STARTUP — NOT SENT: {note}"]
     typed = (tmp_path / "home/tmux").read_text()
@@ -151,7 +158,7 @@ def test_the_start_up_log_says_what_a_person_does_and_records_no_script_error(tm
     assert not (tmp_path / "home/errors").exists()
 
 
-def test_a_window_at_neither_screen_is_logged_as_before(tmp_path, bot):
+def test_a_window_at_no_such_screen_is_logged_as_before(tmp_path, bot):
     """The screen went away between the start's two looks, and a menu refuses the prompt."""
     text = LIB_COMMON.with_name("start-bot.sh").read_text()
     start = text.index('if [ "$_bstate" = "not_mine" ]')
@@ -243,10 +250,19 @@ def test_the_command_to_run_then_names_the_team():
     assert seen.then_start("ada", None) == f"{seen.way_on}; then run claudlobby bot start ada"
 
 
+def test_the_question_about_the_folder_takes_a_new_start_and_no_person():
+    """Every start enters the bot's folder as trusted, and somebody's own Claude would ask about its own folder."""
+    seen = FirstUse("trust-folder", "/a/b c")
+    assert str(seen) == """waits at Claude's first-use screen (the question "Trust this folder?")""" and seen.way_on == ""
+    assert seen.then_start("ada", "acme") == (
+        "run claudlobby --fleet acme bot start ada, which enters its folder as trusted again")
+
+
 def test_the_updaters_words_are_the_same():
     """git_update.py runs on its own too, so it holds them itself."""
     assert {name: git_update._WHY_DOWN[name][0].format("claude") for name in first_use.SCREENS} == {
-        name: f"its window {seen}. O{seen.way_on[1:]}" for name in first_use.SCREENS for seen in [FirstUse(name)]}
+        name: f"its window {seen}" + (f". O{seen.way_on[1:]}" if seen.way_on else "")
+        for name in first_use.SCREENS for seen in [FirstUse(name)]}
 
 
 def launched(bot_dir, tmp_path):
@@ -290,8 +306,8 @@ def test_the_person_is_told_which_screen_and_what_to_do(cold, monkeypatch, capsy
     worker.native.readiness = "first-use\tsecurity-notes\t/a/b c"
     failed = worker.call("bot", action, "worker", expected=6)
     assert failed["error"]["code"] == "unavailable"
-    assert failed["error"]["message"] == ("worker waits at Claude's first-use screen (the security notes), and only a "
-                                          "person gets past it")
+    assert failed["error"]["message"] == ("worker waits at Claude's first-use screen (the security notes), and does not "
+                                          "get past it by itself")
     assert failed["error"]["hint"] == ("open CLAUDE_CONFIG_DIR='/a/b c' claude once in a terminal on this computer, keep "
                                        "the text style and press Enter past the security notes; then run claudlobby bot "
                                        "start worker")
@@ -300,7 +316,7 @@ def test_the_person_is_told_which_screen_and_what_to_do(cold, monkeypatch, capsy
 
 @pytest.mark.parametrize("session", ["ready", "unknown"])
 def test_bot_start_replaces_a_bot_that_waits_there(cold, monkeypatch, capsys, session):  # noqa: F811
-    """A person has opened Claude since, which that bot's process never learns. One that shows neither screen is
+    """A person has opened Claude since, which that bot's process never learns. One that shows none of the screens is
     treated as before: its session is on its way, or nobody can tell."""
     worker = _worker_cli(cold, monkeypatch, capsys)
     call, bot_dir, window = worker.native.call, worker.root / "runtime/bots/worker", ["first-use\ttext-style\t\n"]
@@ -322,11 +338,13 @@ def test_bot_start_replaces_a_bot_that_waits_there(cold, monkeypatch, capsys, se
     assert worker.native.actions == ["start"]
 
 
-@pytest.mark.parametrize("been_past", [False, True])
-@pytest.mark.parametrize("added", [False, True])
-def test_continue_starts_the_bot_again_that_an_update_left_there(tmp_path, monkeypatch, added, been_past):
+@pytest.mark.parametrize("added, been_past, fails", [
+    (False, False, None), (False, True, None), (True, False, None), (True, True, None),
+    (False, True, "svc_activation_bot_fence"), (True, True, "svc_bot_enroll_exact")])
+def test_continue_starts_the_bot_again_that_an_update_left_there(tmp_path, monkeypatch, added, been_past, fails):
     """Once for each run, and only while its window still waits there. The first start's log lines answer nothing for
-    the second, though the old window is still up when its start returns."""
+    the second, though the old window is still up when its start returns. A start that `fails` is made again by the next
+    run, and until then the bot is still said to wait at the screen."""
     row = added_intent(tmp_path, monkeypatch)[0] if added else intent(tmp_path)
     row.update(bot_binding=[str(tmp_path), "b1", str(tmp_path)], disposition="running")
     if added:
@@ -339,9 +357,13 @@ def test_continue_starts_the_bot_again_that_an_update_left_there(tmp_path, monke
     launched(tmp_path, tmp_path)
     screen = "first-use\ttext-style\t/a/b c"
     shown, starts, logged = [screen], [screen], set()  # the window, what the starts to come will show, fences with lines
+    failing = [None]
 
     class Waiting(StartingBotNative):
         def call(self, function, *args, timeout=30):
+            if function == failing[0]:
+                failing[0] = None
+                return subprocess.CompletedProcess([], 4, "", "not now")
             if function == "svc_activation_bot_ready":
                 fence = args[3]
                 if fence not in logged and starts:
@@ -374,6 +396,12 @@ def test_continue_starts_the_bot_again_that_an_update_left_there(tmp_path, monke
     assert (kept["restore"], kept["no_token"], kept["first_use"]) == (
         "pending", False, {"screen": "text-style", "own_account": True})
     assert "/a/b c" not in json.dumps(kept) and restarts() == []
+    if fails:
+        failing[0] = fails
+        kept = one_run()
+        assert (kept["restore"], kept["first_use"]) == ("pending", {"screen": "text-style", "own_account": True})
+        assert kept["restore_error"] == ("bot waits at Claude's first-use screen (the text style); starting it again "
+                                         f"failed: {fails} {key}: native refusal (4)")
     kept = one_run()
     source, installed = row["declaration"]["source"], row.get("destination") or str(tmp_path / "example.service")
     assert [tuple(map(str, args)) for args in restarts()] == [(source, installed, key, str(tmp_path), "update")]
@@ -394,4 +422,8 @@ def test_the_update_says_which_screen_and_what_to_do(own_account, claude):
     said = (f"ada and bea (team acme) could not start: their windows wait at Claude's first-use screen (the security "
             f"notes). Open {claude} once in a terminal on this computer, {first_use.DO}.")
     assert git_update.failed_words(record) == [said]
+    asked = finished(bot("ada", first_use={"screen": "trust-folder", "own_account": own_account}))
+    assert git_update.failed_words(asked) == [
+        """ada (team acme) could not start: its window waits at Claude's first-use screen (the question "Trust this """
+        'folder?").']
     assert git_update.unhealthy_words(record).startswith(said) and git_update.unhealthy_words(record).endswith(RETRY)

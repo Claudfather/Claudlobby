@@ -466,11 +466,12 @@ class NoTelegramToken(UpdateError):
 
 
 class WaitsAtFirstUse(UpdateError):
-    """The bot's window waits at one of Claude's first-use screens, which only a person gets past (first_use.py)."""
+    """The bot's window waits at one of Claude's first-use screens, which it does not get past by itself (first_use.py)."""
 
-    def __init__(self, seen):
+    def __init__(self, seen, failed=None):
         self.seen = seen
-        super().__init__(f"bot {seen}; its original start remains pending")
+        super().__init__(f"bot {seen}; " + (f"starting it again failed: {failed}" if failed
+                                            else "its original start remains pending"))
 
 
 def service_is_back(adapter, progress):
@@ -496,12 +497,16 @@ def service_is_back(adapter, progress):
 def _start_past_first_use(store, record, progress, row, adapter, root, source, installed):
     """Start a bot again that the last try found at one of Claude's first-use screens, if it still waits there. Its
     process never learns that a person has been past them since, and no work of its own is lost with it. The start gets
-    a fence of its own: behind the first one stand the lines of the start that it replaces."""
-    if progress.get("first_use") and first_use.waiting(adapter, row["bot_binding"][0]):
+    a fence of its own: behind the first one stand the lines of the start that it replaces. When it fails, the bot still
+    counts as waiting there, so the next try starts it again."""
+    if progress.get("first_use") and (seen := first_use.waiting(adapter, row["bot_binding"][0])):
         progress["readiness"] = None
-        _prepare_bot_readiness(store, record, progress, row, adapter, root)
-        _native(adapter, row, "svc_bot_enroll_exact", source, installed, row["target"], *_start_cause(row, True),
-                timeout=unit_start_budget(source, source.read_bytes()))
+        try:
+            _prepare_bot_readiness(store, record, progress, row, adapter, root)
+            _native(adapter, row, "svc_bot_enroll_exact", source, installed, row["target"], *_start_cause(row, True),
+                    timeout=unit_start_budget(source, source.read_bytes()))
+        except (OSError, ValueError, RuntimeError) as exc:
+            raise WaitsAtFirstUse(seen, exc) from exc
 
 
 def _wait_bot_readiness(progress, row, adapter, root, installed):

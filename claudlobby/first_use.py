@@ -1,8 +1,10 @@
-"""Claude's first-use screens: what Claude Code shows until a person has opened it once on the account.
+"""Claude's first-use screens: what Claude Code shows before its first prompt, waiting for a key that nobody presses.
 
-`claude auth login` signs in without them, so a bot's window can be the first to show them. It then waits for an
-Enter that nobody presses, and its session never starts. lib-common.sh's `pane_first_use` knows the two screens, and a
-start answers with the line of its `bot_first_use`. This module reads that line, and has the words for a person.
+Two of them show until a person has opened Claude once on the account: `claude auth login` signs in without them, so a
+bot's window can be the first to show them. The third asks whether to trust the bot's folder. A start enters that answer
+before it launches Claude, so it only shows when the entry went missing in between. lib-common.sh's `pane_first_use`
+knows the three, and a start answers with the line of its `bot_first_use`. This module reads that line, and has the
+words for a person.
 """
 from __future__ import annotations
 
@@ -11,7 +13,8 @@ from pathlib import Path
 import shlex
 import subprocess
 
-SCREENS = {"text-style": "the text style", "security-notes": "the security notes"}
+SCREENS = {"text-style": "the text style", "security-notes": "the security notes",
+           "trust-folder": 'the question "Trust this folder?"'}
 DO = "keep the text style and press Enter past the security notes"
 
 
@@ -31,11 +34,13 @@ class FirstUse:
 
     @property
     def way_on(self) -> str:
-        return f"open {self.command} once in a terminal on this computer, {DO}"
+        """What a person does before the bot is started again, or "" when that start is all it takes."""
+        return "" if self.screen == "trust-folder" else f"open {self.command} once in a terminal on this computer, {DO}"
 
     def then_start(self, bot: str, fleet: str | None) -> str:
         """The same, and the command that starts the bot again after it."""
-        return f"{self.way_on}; then run claudlobby {f'--fleet {fleet} ' if fleet else ''}bot start {bot}"
+        start = f"run claudlobby {f'--fleet {fleet} ' if fleet else ''}bot start {bot}"
+        return f"{self.way_on}; then {start}" if self.way_on else f"{start}, which enters its folder as trusted again"
 
 
 def answered(line: str) -> FirstUse | None:

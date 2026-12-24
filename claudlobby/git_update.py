@@ -3701,6 +3701,8 @@ _WHY_DOWN = {
                      "keep the text style and press Enter past the security notes"
                      for waits in ("its window waits", "their windows wait"))
        for screen, name in {"text-style": "the text style", "security-notes": "the security notes"}.items()},
+    "trust-folder": tuple(f"{waits} at Claude's first-use screen (the question \"Trust this folder?\")"
+                          for waits in ("its window waits", "their windows wait")),
     "paused": ("the update found it paused, and nobody has started or stopped it since",
                "the update found them paused, and nobody has started or stopped them since"),
     "session": ("it is not confirmed that it went on with its earlier session",

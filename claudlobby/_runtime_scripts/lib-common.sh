@@ -2104,8 +2104,8 @@ bridge_fence_write() {
 #                                                       could not be read keeps
 #                                                       the whole wait
 #   the tmux pair is given, and the window waits at  -> first_use: return 1 at
-#   one of Claude's first-use screens                  once, as only a person
-#   (pane_first_use)                                   gets past it
+#   one of Claude's first-use screens                  once, as it does not get
+#   (pane_first_use)                                   past one by itself
 #   the tmux pair is given and the session is gone  -> "crashed": return 2,
 #                                                       at once, ahead of the
 #                                                       poll
@@ -4235,7 +4235,7 @@ _pane_send_verified_locked() {
             return 4
         fi
     fi
-    # Before the two below: the first of these screens reads as held text, the second as neither.
+    # Before the two below: the text style reads as held text, the security notes as neither.
     if pane_first_use "$before" >/dev/null; then
         emit_fleet_event send_miss dispatch \
             "$(printf '{"session":"%s","reason":"recipient-first-use"}' \
@@ -4608,15 +4608,16 @@ _pane_region_is_menu() {
 }
 
 # pane_first_use <pane_text>
-# Prints text-style or security-notes, and returns 0, when the window shows one of
-# the two screens that Claude Code opens with until a person has opened it once
-# on the account: the text style, then "Security notes". `claude auth login`
-# signs in without either, so a bot's window can be the first to show them, and
-# nobody presses the Enter there that they wait for.
+# Prints text-style, security-notes or trust-folder, and returns 0, when the
+# window shows one of the screens that Claude Code can open with, waiting for a key
+# that nobody presses there. The first two show until a person has opened Claude
+# once on the account: `claude auth login` signs in without either. The third asks
+# whether to trust the bot's folder. A start enters that answer beforehand, so it
+# shows only when the entry went missing before Claude read it.
 #
 # A conversation can hold the same words, and /theme has the same heading, so
 # they count only as Claude draws them: the heading alone on its line, that of
-# the text style with its own next line and the notes with their own last line,
+# the text style with its own next line, the other two with their own last line,
 # and no rule below, as the input box (a run of U+2500) and Claude's panels (a run
 # of U+2594) have one. Asked of windows that almost never show either, so a
 # builtin answers first. Byte-safe: the locale changes nothing.
@@ -4624,6 +4625,7 @@ pane_first_use() {
     case "$1" in
         *'Choose the text style that looks best with your terminal'*) ;;
         *'Security notes'*'Press Enter to continue'*) ;;
+        *'Trust this folder?'*'enter to confirm'*) ;;
         *) return 1 ;;
     esac
     printf '%s\n' "$1" | LC_ALL=C awk '
@@ -4631,11 +4633,13 @@ pane_first_use() {
         heading && line == "To change this later, run /theme" { screen = "text-style" }
         { heading = (line == "Choose the text style that looks best with your terminal") }
         line == "Security notes:" || line == "Security notes" { screen = "security-notes" }
+        line == "Trust this folder?" { screen = "trust-folder" }
         index(line, "\342\224\200\342\224\200\342\224\200") { screen = "" }
         index(line, "\342\226\224\342\226\224\342\226\224") { screen = "" }
         line != "" { last = line }
         END {
             if (screen == "security-notes" && index(last, "Press Enter to continue") != 1) screen = ""
+            if (screen == "trust-folder" && index(last, "enter to confirm") != 1) screen = ""
             if (screen == "") exit 1
             print screen
         }'
@@ -4663,20 +4667,22 @@ bot_first_use() {
 }
 
 # first_use_note <socket> <session>
-# What start-bot's log says of such a window: which screen, what a person does, and
+# What start-bot's log says of such a window: which screen, what to do, and
 # what to run then. Runs in the bot's own environment, so CLAUDE_CONFIG_DIR is the
 # account folder it gave Claude. claudlobby/first_use.py has the words for a command.
 first_use_note() {
-    local name open=claude
+    local name open=claude start="run claudlobby ${FLEET_NAME:+--fleet $FLEET_NAME }bot start ${BOT_ID:-$2}"
     case "$(window_first_use "$1" "$2")" in
         text-style) name='the text style' ;;
         security-notes) name='the security notes' ;;
+        trust-folder) name='the question "Trust this folder?"' ;;
         *) return 1 ;;
     esac
+    printf "FIRST_USE — its window waits at Claude's first-use screen (%s), and does not get past it by itself: " "$name"
+    [ "${name#the question}" = "$name" ] || { printf '%s, which enters its folder as trusted again\n' "$start"; return 0; }
     [ -z "${CLAUDE_CONFIG_DIR:-}" ] || open=$(printf 'CLAUDE_CONFIG_DIR=%q claude' "$CLAUDE_CONFIG_DIR")
-    printf "FIRST_USE — its window waits at Claude's first-use screen (%s), and only a person gets past it: " "$name"
     printf 'open %s once in a terminal on this computer, keep the text style and press Enter past the security notes, ' "$open"
-    printf 'then run claudlobby %sbot start %s\n' "${FLEET_NAME:+--fleet $FLEET_NAME }" "${BOT_ID:-$2}"
+    printf 'then %s\n' "$start"
 }
 
 # pane_compact_ready <pane_text>

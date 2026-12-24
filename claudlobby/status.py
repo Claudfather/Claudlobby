@@ -995,7 +995,7 @@ def format_bot_detail(bs: BotStatus) -> str:
     if bs.state == "signed_out":
         lines.append(f"  Claude:     signed out since {bs.signed_out_since or 'unknown'}; it needs a new sign-in")
     if bs.first_use:
-        lines.append(f"  Claude:     {bs.first_use}, and only a person gets past it:")
+        lines.append(f"  Claude:     {bs.first_use}, and does not get past it by itself:")
         lines.append(f"              {bs.first_use_do}")
     lines.append(f"  Service:    {_service_display(bs)} ({bs.service_sub})")
     lines.append(f"  Tmux:       {_tmux_display(bs)}")
@@ -1079,7 +1079,7 @@ def format_json(statuses: list[BotStatus], fleet_name: str,
                 "stopping_nobody_looks": stop and bs.stopping_nobody_looks,
                 # null unless state is "signed_out"
                 "signed_out_since": bs.signed_out_since,
-                # null unless state is "first_use": the screen, and what a person does
+                # null unless state is "first_use": the screen, and what to do
                 "first_use": bs.first_use and {"screen": bs.first_use.screen, "do": bs.first_use_do},
             }
         )

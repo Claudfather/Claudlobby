@@ -1027,7 +1027,8 @@ class TestRecordedStop:
         alice, row = self._alice(mock_fleet, mock_paths, sessions={"alice"})
         assert (row["state"], row["first_use"]) == ("first_use", {"screen": "security-notes", "do": do})
         assert "1 at Claude's first-use screens (bot status BOT says what to do)" in format_table([alice], "test-fleet")
-        assert ("  Claude:     waits at Claude's first-use screen (the security notes), and only a person gets past it:\n"
+        assert ("  Claude:     waits at Claude's first-use screen (the security notes), and does not get past it by "
+                "itself:\n"
                 f"              {do}\n") in format_bot_detail(alice)
         alice, row = self._alice(mock_fleet, mock_paths)  # its window is gone
         assert row["first_use"] is None and row["state"] != "first_use"

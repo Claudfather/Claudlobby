@@ -108,7 +108,7 @@ class TelegramTokenMissing(BotLifecycleError):
 
 
 class BotWaitsAtFirstUse(BotLifecycleError):
-    """A bot was started, and its window waits at one of Claude's first-use screens: only a person gets past it.
+    """A bot was started, and its window waits at one of Claude's first-use screens, which it does not get past by itself.
 
     ``seen`` is first_use.py's answer. The bot stays where it is, and the next start replaces it."""
 

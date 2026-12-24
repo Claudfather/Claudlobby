@@ -274,7 +274,7 @@ def _dispatch(args) -> CommandOutput:
                       f"bot stop {args.bot_id} --now and bot start {args.bot_id}")) from exc
         if isinstance(exc, BotWaitsAtFirstUse):
             data.update(native_outcome="unknown", release_id=exc.release_id, target=exc.target)
-            raise CommandFailure("unavailable", f"{exc}, and only a person gets past it", data=data,
+            raise CommandFailure("unavailable", f"{exc}, and does not get past it by itself", data=data,
                                  release_id=exc.release_id,
                                  hint=exc.seen.then_start(args.bot_id, args.fleet)) from exc
         if exc.effect_attempted:
