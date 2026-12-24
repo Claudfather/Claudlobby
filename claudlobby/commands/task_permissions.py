@@ -22,15 +22,15 @@ def _scope(path):
 
 
 def _task(conn, permission, fleet_uid):
-    """The title of a request's task, and whether it is still what was asked for; ``None`` for a task that
-    can't be read."""
+    """The title of a request's task, and whether it is still what was asked for; both None when the task can't
+    be read."""
     from ..task_permissions import asks_for_open_work
     from ..task_queries import TaskQueryError, show_task
     from ..task_state import TaskStateError
     try:
         task = show_task(conn, permission.task_id, fleet_uid=fleet_uid).require_resolved()
     except (TaskQueryError, TaskStateError):
-        return None, False
+        return None, None
     return task.title, asks_for_open_work(task, permission)
 
 
@@ -49,7 +49,7 @@ def dispatch(args):
                                      runtime_release_id, runtime_provenance)
     from .message_write import _bound_release
     from ..task_operations import TaskRecordingError
-    from ..task_permissions import read_permission, request_permission, require_permission
+    from ..task_permissions import _text, read_permission, request_permission, require_permission
     from ..task_queries import TaskQueryError
     from ..task_state import TaskStateError
     from .host_owner import _approve, _terminal
@@ -68,6 +68,9 @@ def dispatch(args):
         if asked:
             args.request_id = str(uuid4()) if args.request_id is None else args.request_id
             args.reason = person.REASON if args.reason is None else args.reason
+            if visible(args.reason) != args.reason:
+                raise CommandFailure("invalid_argument", "--reason must be one line of plain text")
+            _text(args.reason, "reason", 2048)  # before anything is shown and asked
         if verb not in {"show", "check", "list"}:
             canonical_request_id(args.request_id)
         scope = _scope(args.scope_file) if verb in {"request", "check"} else None
@@ -132,9 +135,11 @@ def dispatch(args):
             if is_decision:
                 # No identity registration or activation lock while the human
                 # considers a decision. Re-admit the same runtime after approval.
+                asked_at = None
                 with _terminal(root) as terminal:
                     if args.permission_id is None:
-                        args.permission_id = person.choose(terminal, verb, selected.fleet.name, *waiting())
+                        row = person.choose(terminal, verb, selected.fleet.name, *waiting())
+                        args.permission_id, asked_at = row["permission_id"], row["asked_at"]
                     with mutation_admission(root, identity=RuntimeIdentity.current()) as release:
                         expected = release_id = runtime_release_id(release)
                         preview_stamp = runtime_read_stamp(root, package=selected.paths.package)
@@ -146,15 +151,18 @@ def dispatch(args):
                             require_current_schema(conn)
                             preview = read_permission(conn, args.permission_id, root=root,
                                 host_uid=bindings["host_uid"], fleet_uid=bindings["fleet_uid"])
-                            title, still_open = _task(conn, preview, bindings["fleet_uid"]) if asked else (None, False)
+                            title, still_open = _task(conn, preview, bindings["fleet_uid"]) if asked else (None, None)
                         if asked and args.scope_sha256 is None:
                             args.scope_sha256 = preview.scope.digest  # of the very record that is shown
                         if preview.scope.digest != args.scope_sha256:
                             raise CommandFailure("conflict", "selected scope differs from the permission request")
                     if asked:
-                        person.confirm(terminal, verb, selected.fleet.name, preview, title, still_open)
-                        person.say_how_to_repeat(terminal, verb, selected.fleet.name, preview,
-                                                 reason=args.reason, request_id=args.request_id)
+                        person.confirm(terminal, verb, selected.fleet.name, preview, title=title,
+                                       still_open=still_open, asked_at=asked_at)
+                        # An installed command finds its own root; another one was told which.
+                        person.say_how_to_repeat(terminal, verb, selected.fleet.name, preview, reason=args.reason,
+                                                 request_id=args.request_id,
+                                                 root=None if selected.paths.package.installation else root)
                     else:
                         terminal.write(json.dumps(preview.as_dict(), ensure_ascii=True, indent=2) + "\n")
                         _approve(terminal, verb.upper())

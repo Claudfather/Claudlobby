@@ -31,7 +31,8 @@ def _dispatch(args):
 
 def _decide(args):
     """``approve`` and ``decline``: at a terminal a person may leave out what the terminal can show and ask.
-    Anywhere else, and with ``--json``, every value is needed, as for any other command."""
+    Anywhere else, and with ``--json``, every value is needed, as for any other command. ``_terminal`` looks for
+    a terminal again; here it comes first, so that the answer is the usage error it always was."""
     if (None in (args.permission_id, args.scope_sha256, args.reason, args.request_id)
             and (args.json or not sys.stdin.isatty())):
         def refuse():

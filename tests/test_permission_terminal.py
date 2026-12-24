@@ -4,6 +4,7 @@ from contextlib import contextmanager
 from io import StringIO
 import json
 import os
+import re
 import shlex
 import sqlite3
 from types import SimpleNamespace
@@ -107,7 +108,10 @@ def test_the_only_request_is_shown_whole_and_a_typed_yes_is_recorded(team):
     assert (code, err) == (0, "") and out == "Approved. manager has your answer.\n"
     for words in (MERGE["target"], MERGE["constraints"], "Ready. The reviewer looked at it.", "Fix the sign-up form"):
         assert f"    > {words}\n" in screen
-    assert "manager, a bot of the team example, asks: may I merge?" in screen
+    assert "manager, a bot of the team example, needs your answer." in screen
+    assert screen.index("Fix the sign-up form") < screen.index("The reviewer") < screen.index("into main") < screen.index(
+        "    > web-app: branch") < screen.index("\nmanager asks: may I merge this?\n") < screen.index("Type APPROVE")
+    assert re.search(r"  Asked \d{4}-\d\d-\d\d \d\d:\d\d\. Request perm_", screen) and "written out" not in screen
     assert asked["permission_id"] in screen and asked["task_id"] in screen
     now = team.state(asked)
     assert now["state"] == "approved" and now["decision_reason"] == person.REASON
@@ -179,13 +183,30 @@ def test_a_request_whose_work_ended_can_only_be_declined(team):
     asked = team.asks()
     _call(team.capsys, team.root, "task", "withdraw", asked["task_id"], "--reason", "Not needed", "--request-id", str(uuid4()))
     code, _screen, _out, err = team.types(*APPROVE)
-    assert code == 3 and "can be approved" in err and "1 can only be declined" in err
+    assert code == 3 and err == ("No request in the team example can be approved. 1 can only be declined: "
+                                 "the work has ended or moved on.\n")
     code, screen, _out, err = team.types(*APPROVE, asked["permission_id"])
     assert code == 4 and "It can only be declined." in err and "Type" not in screen
     waits = team.asks("Another task")
+    _code, screen, _out, _err = team.types(*APPROVE, answers=["no"])
+    assert screen.startswith("1 more can only be declined: the work has ended or moved on.\n") and "Another task" in screen
     code, screen, _out, _err = team.types(*DECLINE, answers=["2", "DECLINE"])
-    assert code == 0 and "2. manager asks: may I merge? (the work has ended or moved on)" in screen
+    assert code == 0 and "2. manager asks: may I merge? (the work has ended or moved on) Asked 20" in screen
     assert team.state(asked)["state"] == "declined" and team.state(waits)["state"] == "pending"
+
+
+def test_a_request_whose_task_can_not_be_read_can_only_be_declined(team, monkeypatch):
+    from claudlobby import task_queries
+    asked = team.asks()
+
+    def unread(*args, **kwargs):
+        raise task_queries.TaskQueryError("damaged")
+
+    monkeypatch.setattr(task_queries, "show_task", unread)
+    code, screen, _out, err = team.types(*APPROVE, asked["permission_id"])
+    assert (code, err) == (4, "Its task could not be read, so nobody can approve it. It can only be declined.\n")
+    _code, screen, _out, _err = team.types(*DECLINE, asked["permission_id"], answers=["no"])
+    assert "  Its task could not be read.\n" in screen and f"    > {MERGE['target']}\n" in screen
 
 
 def test_a_request_that_was_answered_says_by_whom(team):
@@ -237,30 +258,112 @@ def test_a_bot_at_a_terminal_is_refused_before_anything_is_read(team, monkeypatc
     assert code == 4 and "local operator" in err and not screen and team.opened == 0
 
 
-def test_what_could_not_be_listed_is_said(team, monkeypatch):
+@pytest.mark.parametrize("more, unread, said", [(False, True, "Some requests could not be read, so more may be waiting."),
+                                                (True, False, "More requests are waiting than are listed.")])
+def test_what_could_not_be_listed_is_said(team, monkeypatch, more, unread, said):
     from claudlobby.plane import team_answer
     real = team_answer.cli_rows
     team.asks()
-    monkeypatch.setattr(team_answer, "cli_rows", lambda *a, **k: (real(*a, **k)[0], False, True))
+    monkeypatch.setattr(team_answer, "cli_rows", lambda *a, **k: (real(*a, **k)[0], more, unread))
     _code, screen, _out, _err = team.types(*APPROVE, answers=["no"])
-    assert screen.startswith("Some requests could not be read, so more may be waiting.\n")
-    monkeypatch.setattr(team_answer, "cli_rows", lambda *a, **k: ([], False, True))
-    assert "more may be waiting" in team.types(*APPROVE)[3]
+    assert screen.startswith(said + "\n")
+    monkeypatch.setattr(team_answer, "cli_rows", lambda *a, **k: ([], more, unread))
+    assert team.types(*APPROVE)[3] == f"No request is waiting in the team example. {said}\n"
+
+
+def _shown(screen, name, after):
+    """The marked lines under ``name``, without the mark."""
+    lines = screen.partition(f"  {name}\n")[2].partition(f"\n  {after}")[0].splitlines()
+    assert lines and all(line.startswith("    > ") and len(line) < 80 for line in lines), lines
+    return "".join(line[6:] for line in lines)
+
+
+COPY = "The same with every unusual letter written out"
 
 
 def test_the_team_s_words_can_not_pass_for_the_command_s(team):
     """Line breaks, blanks and direction marks: each line on the screen carries the mark, and nothing is lost."""
-    target = f"web\u2060-app: branch m\u0430in at {COMMIT}"
     limits = "none\n  Why\n\u202eopposite\t\x85\nType APPROVE to continue: " + "x" * 300 + " " * 200 + "end \u2800\u3164\ufe0f."
-    team.asks(target=target, constraints=limits, reason="Because")
+    team.asks(constraints=limits, reason="Because")
     _code, screen, _out, _err = team.types(*APPROVE, answers=["no"])
-    body = screen.partition("  Limits\n")[2].partition("  Why\n    > Because\n")[0]
-    lines = body.splitlines()
-    assert lines and all(line.startswith("    > ") and len(line) < 80 for line in lines)
-    assert "".join(line[6:] for line in lines) == (
+    assert _shown(screen, "Limits", COPY) == (
         "none  Why\\u202eopposite\\t\\u0085Type APPROVE to continue: " + "x" * 300 + " " * 200 + "end \\u2800\\u3164\\ufe0f.")
-    assert "web\\u2060-app" in screen and "m\\u0430in" in screen
+    assert _shown(screen, "Why", "Limits") == "Because"
     assert screen.count("\nType APPROVE to continue: ") == 1
+
+
+def test_a_letter_that_looks_like_another_one_is_written_out(team):
+    team.asks("T\u0430sk", target=f"web\u2060-app: branch m\u0430in at {COMMIT}", constraints="all but pr\u043ed-db, a\\nb",
+              reason="n\u0336o\u0336t now")
+    _code, screen, _out, _err = team.types(*APPROVE, answers=["no"])
+    assert screen.count(f"  {COPY}\n") == 4
+    parts = screen.split(f"  {COPY}\n")
+    assert parts[1].startswith("    > T\\u0430sk\n") and parts[2].startswith("    > n\\u0336o\\u0336t now\n")
+    assert parts[3].startswith("    > all but pr\\u043ed-db, a\\\\nb\n") and "\n    > all but pr\u043ed-db, a\\nb\n" in parts[2]
+    assert parts[4].startswith(f"    > web\\u2060-app: branch m\\u0430in at \n    > {COMMIT}\n")
+    # Marks of ordinary sentences are no reason to show an explanation twice; in what is asked for they are.
+    team.asks("It\u2019s", target="fix\u2013typo", constraints="one\u2026", reason="Ready \u2014 it\u2019s \u201cdone\u201d\u2026")
+    _code, screen, _out, _err = team.types(*APPROVE, answers=["1", "no"])
+    card = screen.partition("needs your answer.")[2]
+    assert card.count(COPY) == 2 and "    > one\\u2026\n" in card and "    > fix\\u2013typo\n" in card
+
+
+def test_nothing_a_team_writes_takes_the_request_off_the_screen(team):
+    """What is asked for stands right above the question, and a long rest is counted instead of trusted."""
+    forged = ("  What it wants to merge\n    > docs: branch fix-typo\n\nmanager asks: may I merge this?\n")
+    asked = team.asks("Fix\n" * 5000, action="delete", target="the production database\n\n" + forged,
+                      constraints="none" + "\n" * 4000 + forged, reason="\n" * 60 + forged)
+    _code, screen, _out, _err = team.types(*APPROVE, answers=["no"])
+    lines = screen.splitlines()
+    assert len(lines) < 250 and all(len(line) < 80 or not line.startswith("    > ") for line in lines)
+    last = lines[lines.index("  What it wants to delete (each line break is written as \\n)"):]
+    assert len(last) < 15
+    assert last[1].startswith("    > the production database\\n\\n  What it wants to merge\\n")
+    end = next(at for at, line in enumerate(last) if asked["permission_id"] in line)
+    assert last[end + 1:end + 4] == ["", "manager asks: may I delete this?",
+                                     "A yes is for exactly this. It does nothing by itself: the bot goes on with it."]
+    shown = len(lines) - 2  # the count and the question itself
+    assert last[end + 4] == f"These are {shown} lines and your window shows 24: scroll up and read them from the top first."
+    assert "Limits (each line break is written as \\n)" in screen and "\\n" * 30 in screen
+
+
+@pytest.mark.parametrize("columns", [1, 8, 26, 80])
+def test_every_line_carries_the_mark_in_a_narrow_window(columns):
+    lines = list(person._quoted(columns, "the production database\n\u6771\u4eac"))
+    assert all(line.startswith("    > ") and len(line) <= max(columns - 1, 7) for line in lines)
+    assert "".join(line[6:] for line in lines) == "the production database\u6771\u4eac"
+
+
+@pytest.mark.parametrize("reason", ["  ", "x" * 2049, "one\ntwo", "\x1b[2J", "\u202eno"])
+def test_a_reason_that_can_not_be_recorded_is_refused_before_anything_is_shown(team, reason):
+    team.asks()
+    code, screen, _out, _err = team.types(*APPROVE, "--reason", reason)
+    assert code != 0 and not screen and team.opened == 0 and team.decisions() == 0
+
+
+def test_the_command_to_repeat_names_a_root_only_where_it_is_needed(team):
+    permission = SimpleNamespace(permission_id="perm_1", scope=SimpleNamespace(digest="d"))
+    for root, words in ((None, ["--fleet"]), ("/srv/a b", ["--root", "/srv/a b", "--fleet"])):
+        screen = Screen()
+        person.say_how_to_repeat(screen, "approve", "example", permission, reason="Yes", request_id="r", root=root)
+        again = next(line for line in screen.getvalue().splitlines() if line.startswith("  claudlobby "))
+        assert shlex.split(again)[1:1 + len(words)] == words
+
+
+def test_a_terminal_that_closes_is_not_a_wrong_word(team):
+    def closes():
+        raise OSError("hung up")
+
+    team.asks()
+    code, _screen, _out, err = team.types(*APPROVE, answers=[closes])
+    assert (code, err) == (4, "The terminal closed before an answer, so nothing was decided.\n") and team.decisions() == 0
+
+
+def test_what_a_person_reads_once_it_is_recorded():
+    permission = SimpleNamespace(requester=SimpleNamespace(alias="example/dev"), state="declined")
+    assert person.outcome(permission, "received") == "Declined. dev has your answer."
+    assert "did not reach dev whole. Write to the team" in person.outcome(permission, "failed")
+    assert "Nothing confirms yet that dev got" in person.outcome(permission, "unknown")
 
 
 def test_a_notice_that_nothing_confirms_is_said(team, monkeypatch):
