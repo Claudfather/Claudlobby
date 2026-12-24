@@ -1054,6 +1054,21 @@ class TestComposeBotConfExportedVars:
             assert len(report.errors) == 1, report.errors
             assert f"{block} key 'CLAUDNA_STATE_DIR' is reserved" in report.errors[0]
 
+    @pytest.mark.parametrize("guarded,refused", [
+        (True, ["CLAUDLOBBY_ROOT", "HOME", "PUBLIC_WRITE_GUARD_TERMS"]), (False, ["PUBLIC_WRITE_GUARD_TERMS"])])
+    def test_a_teams_file_cannot_move_the_public_write_guards_list(self, guarded, refused):
+        from claudlobby.validator import ValidationReport, _validate_reserved_env
+
+        for block in ("env", "secret_files"):
+            keys = {"PUBLIC_WRITE_GUARD_TERMS": "x", "HOME": "x", "CLAUDLOBBY_ROOT": "x", "OTHER": "y"}
+            bot = BotConfig(bot_id="w", name="w", expertise=["eng"], public_write_guard=guarded, **{block: keys})
+            fleet = FleetConfig(manager="w", bots={"w": bot}, name="test-fleet", service_prefix="com.test",
+                                telegram_group_chat_id="-100999")
+            report = ValidationReport()
+            _validate_reserved_env(fleet, report)
+            assert sorted(e.split("'")[3] for e in report.errors) == refused
+            assert all(f"{block} key" in e and "Remove the key" in e for e in report.errors)
+
 
 class TestComposeBotConfServicePrefix:
     """compose_bot_conf derives BOT_SERVICE and SERVICE_PREFIX from fleet config."""

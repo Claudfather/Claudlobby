@@ -1883,8 +1883,10 @@ def _validate_reserved_env(fleet: FleetConfig, report: ValidationReport) -> None
 
     Both blocks are emitted after everything else in bot.conf, so the same key
     there silently wins at source time (last assignment wins). Reserved, hard
-    error: the composer's invariants (``COMPOSED_INVARIANT_ENV``) always, and the
-    projects tier map's namespace when projects.yaml composes one.
+    error: the composer's invariants (``COMPOSED_INVARIANT_ENV``) and the public-write
+    guard's own names always, the two names that say where that guard finds this
+    computer's files for a bot that has the guard, and the projects tier map's
+    namespace when projects.yaml composes one.
     """
     from .composer import COMPOSED_INVARIANT_ENV  # local: composer imports config, not us
 
@@ -1892,7 +1894,15 @@ def _validate_reserved_env(fleet: FleetConfig, report: ValidationReport) -> None
     for bot_name, bot in fleet.bots.items():
         for block, keys in (("env", bot.env), ("secret_files", bot.secret_files)):
             for key in keys:
-                if key in COMPOSED_INVARIANT_ENV:
+                if key.startswith("PUBLIC_WRITE_GUARD_") or (
+                    bot.public_write_guard and key in ("HOME", "CLAUDLOBBY_ROOT")
+                ):
+                    report.errors.append(
+                        f"bot '{bot_name}': {block} key '{key}' can't be set in a team's file. The list of "
+                        "words to keep out of public places, and what the public-write guard remembers, "
+                        "belong to this computer. Remove the key"
+                    )
+                elif key in COMPOSED_INVARIANT_ENV:
                     report.errors.append(
                         f"bot '{bot_name}': {block} key '{key}' is reserved — bot.conf "
                         "composes it for every bot, and this entry would override it"
