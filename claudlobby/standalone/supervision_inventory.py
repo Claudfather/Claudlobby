@@ -66,8 +66,7 @@ class Adapter:
     """
 
     _FUNCTIONS = frozenset({
-        "svc_inventory_properties", "svc_bot_unit_owned_by",
-        "svc_inventory_launchd_batch",
+        "svc_bot_unit_owned_by",
         "svc_activation_snapshot", "svc_activation_assert_external", "svc_activation_assert_external_each",
         "svc_activation_pause", "svc_activation_resume", "svc_activation_reload",
         "svc_activation_clear_runtime_mask",
@@ -197,31 +196,30 @@ class Adapter:
             raise InventoryError(f"{function} failed ({result.returncode}): {result.stderr.strip()}")
         return result.stdout
 
-    def _supervisor(self, operation, *, raw=False):
+    def _supervisor(self, operation, *, raw=False, timeout=None):
         """Share one read deadline, selected GUI, environment and process-group cleanup."""
-        from .supervisor import SupervisorRefused, select
-        deadline = None if self.read_timeout is None else time.monotonic() + self.read_timeout
+        from .supervisor import Read, SupervisorRefused, select
+        budget = self.read_timeout if timeout is None else timeout
+        deadline = None if budget is None else time.monotonic() + budget
 
-        def read(argv):
+        def run(argv):
             remaining = None if deadline is None else deadline - time.monotonic()
-            if remaining is not None and remaining <= 0:
-                raise SupervisorRefused(f"{operation} timed out")
             try:
-                result = self._invoke(argv, remaining, text=not raw)
+                if remaining is not None and remaining <= 0:
+                    raise subprocess.TimeoutExpired(argv, budget)
+                return self._invoke(argv, remaining, text=not raw)
             except (OSError, subprocess.TimeoutExpired) as exc:
-                if raw:
+                if raw or timeout is not None:
                     raise
                 raise SupervisorRefused(f"{operation} unavailable: {exc}") from exc
-            if result.returncode:
-                raise SupervisorRefused(f"{operation} failed: {result.stderr.strip()}")
-            if isinstance(result.stdout, bytes):
-                try:
-                    return result.stdout.decode()
-                except UnicodeDecodeError as exc:
-                    raise SupervisorRefused(f"{operation} returned invalid text") from exc
-            return result.stdout
 
-        return select(read)
+        return select(Read(run, operation))
+
+    def properties(self, *names: str, timeout=30):
+        return self._supervisor("properties", timeout=timeout).properties(names)
+
+    def launchd_batch(self, domain: str, *labels: str):
+        return self._supervisor("launchd property batch", timeout=30).launchd_batch(domain, labels)
 
     def catalog(self, *names: str) -> str:
         # A universal-newline conversion could turn a carriage return into a second job.
@@ -257,7 +255,7 @@ class OnePassAdapter:
 
     - ``catalog``, which the reader has just read, answers the next catalog read once:
       the inventory opens on it, and its closing catalog read is still fresh.
-    - ``prefetch_properties`` asks one ``svc_inventory_properties`` about many units.
+    - ``prefetch_properties`` asks one ``properties`` about many units.
       Each block whose ``Id`` is its unit answers that unit's next property read, once;
       any other unit, or a batch that fails or does not answer one block per unit, is
       read alone, as before.
@@ -295,16 +293,18 @@ class OnePassAdapter:
             return catalog
         return self._adapter.catalog(*names)
 
-    def read(self, function, *args) -> str:
-        if function == "svc_inventory_properties" and len(args) == 1 and args[0] in self._properties:
-            return self._properties.pop(args[0])
-        return self._adapter.read(function, *args)
+    def properties(self, *names, timeout=30):
+        from .supervisor import PropertyRead
+        if len(names) == 1:
+            if names[0] in self._properties:
+                return PropertyRead(0, self._properties.pop(names[0]), "")
+            if names[0] in self._launchd:
+                return self._launchd.pop(names[0])
+        return self._adapter.properties(*names, timeout=timeout)
 
     def call(self, function, *args, **kwargs):
         if function == "svc_activation_assert_external_each" and self._launchd_domain:
             return self._launchd_callers(*args, **kwargs)
-        if function == "svc_inventory_properties" and len(args) == 1 and args[0] in self._launchd:
-            return self._launchd.pop(args[0])
         if function == "svc_bot_unit_owned_by" and not kwargs and len(args) == 2 and all(str(arg) for arg in args):
             main = self._owner_reader()
             if main is not None:
@@ -380,14 +380,10 @@ class OnePassAdapter:
         from concurrent.futures import ThreadPoolExecutor
 
         def query(selected, group):
-            response = self._adapter.call("svc_inventory_launchd_batch", selected, *group)
-            fields, errors = response.stdout.split("\0"), response.stderr.split("\0")
-            if (response.returncode or len(fields) != 2 * len(group) + 1 or fields[-1]
-                    or len(errors) != len(group) + 1 or errors[-1]
-                    or any(not re.fullmatch(r"[0-9]{1,3}", code) for code in fields[1::2])):
+            results = self._adapter.launchd_batch(selected, *group)
+            if results.keys() != {selected + "/" + name for name in group}:
                 raise InventoryError("incomplete launchd property batch")
-            return {selected + "/" + name: subprocess.CompletedProcess(name, int(code), output, error)
-                    for name, output, code, error in zip(group, fields[::2], fields[1::2], errors)}
+            return results
 
         def read(group):
             # Only a proved GUI miss for a foreign job can enter the user domain.
@@ -413,7 +409,7 @@ class OnePassAdapter:
         if len(names) < 2:
             return
         try:
-            result = self._adapter.call("svc_inventory_properties", *names)
+            result = self._adapter.properties(*names)
         except (OSError, subprocess.SubprocessError, InventoryError):
             return
         if result.returncode:
@@ -542,7 +538,7 @@ def _key_values(lines) -> dict[str, str]:
     return result
 
 
-#: The properties ``svc_inventory_properties`` shows of every unit, and those it shows of a service.
+#: The properties ``properties`` shows of every unit, and those it shows of a service.
 _SHOWN_PROPERTIES = frozenset({"Id", "LoadState", "ActiveState", "UnitFileState", "FragmentPath",
                                "DropInPaths", "NeedDaemonReload", "Triggers", "TriggeredBy"})
 _SHOWN_SERVICE_PROPERTIES = frozenset({"WorkingDirectory", "Environment", "ExecStart"})

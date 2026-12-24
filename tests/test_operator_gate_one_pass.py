@@ -23,6 +23,7 @@ from claudlobby import supervision_inventory as inventory
 from claudlobby.command_result import CommandFailure
 from claudlobby.commands.operator_context import require_operator_context
 from claudlobby.supervision_inventory import Adapter, collect_enrollment
+from claudlobby.standalone.supervisor import PropertyRead
 from tests.package_fixtures import source_package
 from tests.settle_clock import settle_clock
 from tests.test_supervision_inventory import (
@@ -235,7 +236,7 @@ def test_forecast_rejects_movement_seen_only_by_the_independent_updater(tmp_path
     assert moved != opening
 
     def runner(command, **kwargs):
-        if command[0] == "/bin/bash" and command[5] == "svc_inventory_launchd_batch":
+        if command[0] == "fixture" and command[5] == "svc_inventory_launchd_batch":
             return _launchd_batch(command, fixture, **kwargs)
         return fixture(command, **kwargs)
 
@@ -277,8 +278,8 @@ def test_one_pass_answers_each_unit_property_read_once_and_then_asks_again(tmp_p
     assert adapter.catalog() == "opening catalog"
     assert adapter.catalog() == obs.catalog()  # the closing read is fresh
     obs.properties["owner.service"]["ActiveState"] = "inactive"
-    assert "ActiveState=active\n" in adapter.read("svc_inventory_properties", "owner.service")
-    assert "ActiveState=inactive\n" in adapter.read("svc_inventory_properties", "owner.service")
+    assert "ActiveState=active\n" in adapter.properties("owner.service").require()
+    assert "ActiveState=inactive\n" in adapter.properties("owner.service").require()
     assert obs.spawns == ["svc_inventory_properties", "svc_inventory_catalog", "svc_inventory_properties"]
 
 
@@ -299,8 +300,8 @@ def test_a_batch_block_that_is_no_whole_unit_read_leaves_that_unit_to_be_read_al
         return obs.runner(command, **kwargs)
     adapter = obs.adapter(runner).one_pass("catalog")
     adapter.prefetch_properties(["owner.service", "alpha.watch.service"])
-    assert adapter.read("svc_inventory_properties", "owner.service") == whole
-    assert adapter.read("svc_inventory_properties", "alpha.watch.service") == "".join(
+    assert adapter.properties("owner.service").require() == whole
+    assert adapter.properties("alpha.watch.service").require() == "".join(
         f"{key}={value}\n" for key, value in obs.properties["alpha.watch.service"].items())
     assert obs.spawns == ["batch", "svc_inventory_properties"]  # the second unit was read alone
 
@@ -482,7 +483,7 @@ def test_incomplete_later_launchd_batch_refuses_the_entire_enrollment(tmp_path):
 
     def runner(command, **kwargs):
         if command[5] == "svc_inventory_launchd_batch" and "owner" in command[7:]:
-            return subprocess.CompletedProcess(command, 0, "truncated", "")
+            return {}
         return original(command, **kwargs)
 
     obs.runner = runner
@@ -493,41 +494,40 @@ def test_incomplete_later_launchd_batch_refuses_the_entire_enrollment(tmp_path):
 def test_user_job_lookup_can_finish_before_a_slow_unrelated_gui_batch():
     user_read = threading.Event()
 
-    def runner(command, **kwargs):
-        assert command[5] == "svc_inventory_launchd_batch"
-        domain, label = command[6:]
+    def query(domain, label):
         if label == "slow":
             assert domain == "gui/501" and user_read.wait(2)
         elif domain == "gui/501":
-            return subprocess.CompletedProcess(command, 0, "\0" "113\0", "Could not find service\0")
+            return {domain + "/" + label: PropertyRead(113, "", "Could not find service")}
         else:
             assert (domain, label) == ("user/501", "helper")
             user_read.set()
-        return subprocess.CompletedProcess(command, 0, label + "\0" "0\0", "\0")
+        return {domain + "/" + label: PropertyRead(0, label, "")}
 
-    gate = Adapter(source_package(), runner=runner, batch_launchd=True).one_pass("")
+    adapter = Adapter(source_package(), batch_launchd=True)
+    adapter.launchd_batch = query
+    gate = adapter.one_pass("")
     gate.prefetch_launchd("gui/501", ["slow.plist", "helper.plist"], set())
-    assert gate.call("svc_inventory_properties", "gui/501/slow").stdout == "slow"
-    assert inventory._launchd_missing(gate.call("svc_inventory_properties", "gui/501/helper"))
-    assert gate.call("svc_inventory_properties", "user/501/helper").stdout == "helper"
+    assert gate.properties("gui/501/slow").stdout == "slow"
+    assert inventory._launchd_missing(gate.properties("gui/501/helper"))
+    assert gate.properties("user/501/helper").stdout == "helper"
     assert not gate._launchd
 
 
 def test_forecast_consumes_launchd_batches_before_the_next_window():
-    def runner(command, **kwargs):
-        assert command[5] == "svc_inventory_launchd_batch"
-        labels = command[7:]
+    def query(domain, *labels):
         assert 1 <= len(labels) <= 96
-        return subprocess.CompletedProcess(command, 0, "".join(f"{label}\0" "0\0" for label in labels),
-                                           "\0" * len(labels))
+        return {domain + "/" + label: PropertyRead(0, label, "") for label in labels}
 
-    gate = Adapter(source_package(), runner=runner, batch_launchd=True).one_pass("")
+    adapter = Adapter(source_package(), batch_launchd=True)
+    adapter.launchd_batch = query
+    gate = adapter.one_pass("")
     jobs = {f"job{i}.plist" for i in range(800)}
     seen = set()
     for name in inventory._launchd_jobs(gate, "gui/501", jobs, set()):
         assert 1 <= len(gate._launchd) <= 768
         label = name.removesuffix(".plist")
-        assert gate.call("svc_inventory_properties", "gui/501/" + label).stdout == label
+        assert gate.properties("gui/501/" + label).stdout == label
         seen.add(name)
     assert seen == jobs and not gate._launchd
 
@@ -551,30 +551,28 @@ def test_launchd_forecast_reads_each_label_once_in_the_proved_domain(tmp_path, m
         [f"launchctl print gui/501/{label}" for label in labels] + ["launchctl print user/501/helper"])
     assert before.count("launchctl manageruid") < len(labels)
     for label in labels:
-        result = gate.call("svc_inventory_properties", "gui/501/" + label)
+        result = gate.properties("gui/501/" + label)
         if label in ("owned", "helper", "denied"):
             assert result.returncode == 113
             assert inventory._launchd_missing(result) == (label != "denied")
         else:
             assert result.returncode == 0 and result.stdout == "gui/501/" + label + "\n"
-    assert gate.call("svc_inventory_properties", "user/501/helper").stdout == "user/501/helper\n"
+    assert gate.properties("user/501/helper").stdout == "user/501/helper\n"
     assert (units / "calls").read_text().splitlines() == before
-    gate.call("svc_inventory_properties", "gui/501/owned")
+    gate.properties("gui/501/owned")
     assert (units / "calls").read_text().count("launchctl print gui/501/owned\n") == 2
-    assert adapter.call("svc_inventory_launchd_batch", "gui/999", "owned").returncode == 3
-    assert adapter.call("svc_inventory_launchd_batch", "gui/501", "bad/name").returncode == 3
+    with pytest.raises(inventory.InventoryError):
+        adapter.launchd_batch("gui/999", "owned")
+    with pytest.raises(inventory.InventoryError):
+        adapter.launchd_batch("gui/501", "bad/name")
 
 
-@pytest.mark.parametrize("status,output,error", [
-    (3, "", ""), (0, "truncated", "\0"), (0, "job\0x\0", "\0"),
-    (0, "job\0" "0\0", ""), (0, "job\0" "0\0extra", "\0")])
-def test_partial_launchd_batch_does_not_satisfy_a_gate(tmp_path, status, output, error):
-    def runner(command, **options):
-        return subprocess.CompletedProcess(command, status, output, error)
-
-    gate = Adapter(source_package(), runner=runner, batch_launchd=True).one_pass("")
+@pytest.mark.parametrize("target", [None, "user/501/one", "gui/501/other"])
+def test_partial_launchd_batch_does_not_satisfy_a_gate(target):
+    adapter = Adapter(source_package(), batch_launchd=True)
+    adapter.launchd_batch = lambda *_: {} if target is None else {target: PropertyRead(0, "job", "")}
     with pytest.raises(inventory.InventoryError, match="incomplete launchd"):
-        gate.prefetch_launchd("gui/501", {"one.plist"}, set())
+        adapter.one_pass("").prefetch_launchd("gui/501", {"one.plist"}, set())
 
 
 def test_each_launchd_job_gets_the_status_svc_activation_assert_external_gives_it(tmp_path, monkeypatch):

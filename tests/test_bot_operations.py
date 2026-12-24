@@ -730,6 +730,10 @@ def _worker_cli(cold, monkeypatch, capsys, *, exec_start_pre=None):
                                                value + "\n",
                                                self.handoff_stderr if function == "svc_activation_handoff" else "")
 
+        def properties(self, *names, timeout=30):
+            from claudlobby.standalone.supervisor import PropertyRead
+            return PropertyRead.from_process(self.call("svc_inventory_properties", *names, timeout=timeout))
+
         def catalog(self):
             return self.read("svc_inventory_catalog")
 

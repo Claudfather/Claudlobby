@@ -27,6 +27,10 @@ class Native:
     def catalog(self):
         return self.read("svc_inventory_catalog")
 
+    def properties(self, *names, timeout=30):
+        from claudlobby.standalone.supervisor import PropertyRead
+        return PropertyRead(0, self.read("svc_inventory_properties", *names), "")
+
     def disabled(self, domain):
         from claudlobby.standalone.supervision_inventory import _darwin_disabled
         return _darwin_disabled(self.read("svc_inventory_disabled", domain))

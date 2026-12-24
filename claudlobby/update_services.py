@@ -1192,8 +1192,19 @@ def _held_start(row, key, desired):
             "mark": runtime / "claudlobby-update-held-start" / service}
 
 
+def _timer_properties(adapter, row, *names, timeout=30):
+    from .standalone.supervisor import SupervisorRefused
+    try:
+        result = adapter.properties(*names, timeout=timeout)
+    except (OSError, subprocess.SubprocessError, SupervisorRefused) as exc:
+        raise RuntimeEvidenceError("svc_inventory_properties", row["target"], "native observation failed or timed out") from exc
+    if result.returncode:
+        raise RuntimeEvidenceError("svc_inventory_properties", row["target"], f"native refusal ({result.returncode})")
+    return result.stdout.strip()
+
+
 def _drop_ins(adapter, row, unit):
-    props = _hold_properties(unit, _native(adapter, row, "svc_inventory_properties", unit))
+    props = _hold_properties(unit, _timer_properties(adapter, row, unit))
     return props["DropInPaths"].split()
 
 
@@ -1210,7 +1221,7 @@ def _released_drop_ins(adapter, row, service, observe_timer):
     if observe_timer:
         timer = row["target"]
         try:
-            blocks = _native(adapter, row, "svc_inventory_properties", service, timer, timeout=1).split("\n\n")
+            blocks = _timer_properties(adapter, row, service, timer, timeout=1).split("\n\n")
             if len(blocks) == 2:
                 job = _hold_properties(service, blocks[0])
                 schedule = _hold_properties(timer, blocks[1])

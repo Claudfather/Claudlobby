@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+import subprocess
 import sys
 from typing import Literal, NamedTuple, Protocol
 
@@ -66,14 +67,48 @@ class UnitState(NamedTuple):
         return " ".join(self)
 
 
+class PropertyRead(NamedTuple):
+    """A launchd miss needs both status 113 and its specific diagnostic."""
+    returncode: int
+    stdout: str
+    stderr: str
+
+    @classmethod
+    def from_process(cls, result):
+        return cls(result.returncode, result.stdout, result.stderr)
+
+    def require(self) -> str:
+        if self.returncode:
+            raise SupervisorRefused(f"svc_inventory_properties failed ({self.returncode}): {self.stderr.strip()}")
+        return self.stdout
+
+
 class Supervisor(Protocol):
+    def properties(self, names: tuple[str, ...]) -> PropertyRead: ...
+    def launchd_batch(self, domain: str, labels: tuple[str, ...]) -> dict[str, PropertyRead]: ...
     def disabled(self, domain: str) -> dict[str, str]: ...
     def catalog(self, names: tuple[str, ...]) -> Catalog: ...
     def state(self, unit: UnitRef) -> UnitState: ...
     def failed_units(self) -> FailedUnits: ...
 
 
-Read = Callable[[list[str]], str]
+class Read:
+    """Keep native status and both streams for a property read."""
+
+    def __init__(self, run: Callable[[list[str]], subprocess.CompletedProcess], operation: str):
+        self.run = run
+        self.operation = operation
+
+    def __call__(self, argv: list[str]) -> str:
+        result = self.run(argv)
+        if result.returncode:
+            raise SupervisorRefused(f"{self.operation} failed: {result.stderr.strip()}")
+        if isinstance(result.stdout, bytes):
+            try:
+                return result.stdout.decode()
+            except UnicodeDecodeError as exc:
+                raise SupervisorRefused(f"{self.operation} returned invalid text") from exc
+        return result.stdout
 
 
 def select(read: Read) -> Supervisor:

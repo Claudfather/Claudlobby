@@ -180,7 +180,7 @@ def _check_linux_exec(text, executable):
 def _observe(job, installation, adapter, *, observed_properties=None, after_launch=False):
     _check_file(job.source, job.content)
     _check_file(job.installed, job.content)
-    props = _properties(adapter.read("svc_inventory_properties", job.target)) if job.manager == "Linux" else None
+    props = _properties(adapter.properties(job.target).require()) if job.manager == "Linux" else None
     if props is not None and props["LoadState"] == "not-found":
         if (props["Id"] != job.target or props["ActiveState"] != "inactive" or props["FragmentPath"]
                 or props["DropInPaths"] or props["WorkingDirectory"] or props["Environment"] or props["ExecStart"]):
@@ -219,7 +219,7 @@ def _observe(job, installation, adapter, *, observed_properties=None, after_laun
     else:
         disabled = adapter.disabled(job.target.rsplit("/", 1)[0])
         props = observed_properties if observed_properties is not None else (
-            _darwin_print(adapter.read("svc_inventory_properties", job.target), job.target) if state.load == "loaded" else {})
+            _darwin_print(adapter.properties(job.target).require(), job.target) if state.load == "loaded" else {})
         bound = _darwin_binding(job.installed.name, job.content, str(job.installed),
             str(installation.directory), {}, props, state.load == "loaded", disabled)
         if bound["EnabledState"] != "enabled" or bound["ActiveState"] != state.active:

@@ -37,11 +37,14 @@ def published(current_runtime, monkeypatch):
     # and a session that remained alive after de-enrollment.
     def run(command, *, timeout, **kwargs):
         assert 0 < timeout <= directory.LOCAL_SECONDS
-        if command[0] == "systemctl":
+        if command[0] == "systemctl" and command[3].startswith("--property=Id,"):
+            function, args = "svc_inventory_properties", command[4:]
+        elif command[0] == "systemctl":
             operation = command[2]
             native.calls.append((operation, command[6:] if operation == "list-unit-files" else command[7:]))
             return subprocess.CompletedProcess(command, 0, str(host.directory).encode() if operation == "show" else b"", b"")
-        function, *args = command[5:]
+        else:
+            function, *args = command[5:]
         native.calls.append((function, args))
         if function == "svc_inventory_properties":
             out = "\n".join(f"Id={name}\nLoadState=not-found\nActiveState=inactive\n"
@@ -573,7 +576,7 @@ def test_bad_properties_batch_is_retried_individually(published, monkeypatch, fa
     run = Adapter._run
 
     def mixed(command, **kwargs):
-        if command[0] != "systemctl" and command[5] == "svc_inventory_properties" and len(command) == 8:
+        if command[0] == "systemctl" and command[3].startswith("--property=Id,") and len(command) == 6:
             if failure == "timeout":
                 assert kwargs["timeout"] <= 1.0
                 raise subprocess.TimeoutExpired(command, kwargs["timeout"])

@@ -479,6 +479,10 @@ class _GitStoppedNative:
         self.package, self.directory, self.calls = case.adapter.package, case.directory, []
         self.foreign = False
 
+    def properties(self, *names, timeout=30):
+        from claudlobby.standalone.supervisor import PropertyRead
+        return PropertyRead(0, self.read("svc_inventory_properties", *names), "")
+
     def catalog(self):
         return self.read("svc_inventory_catalog")
 

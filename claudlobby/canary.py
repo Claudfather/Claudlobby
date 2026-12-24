@@ -293,7 +293,7 @@ def _stop_recorder(canary, adapter, native, file, target, endpoint):
             # after a crash between copy and daemon-reload. Refresh once.
             if native.manager != "Linux":
                 raise
-            props = _properties(adapter.read("svc_inventory_properties", target))
+            props = _properties(adapter.properties(target).require())
             if (props["Id"] != target or props["LoadState"] != "not-found"
                     or props["ActiveState"] != "inactive" or props["NeedDaemonReload"] not in ("yes", "no")
                     or any(props[k] for k in ("UnitFileState", "FragmentPath", "WorkingDirectory",

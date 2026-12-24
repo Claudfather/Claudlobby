@@ -109,6 +109,10 @@ class Native:
         self.states = {}
         self.calls = []
 
+    def properties(self, *names, timeout=30):
+        from claudlobby.standalone.supervisor import PropertyRead
+        return PropertyRead.from_process(self.call("svc_inventory_properties", *names, timeout=timeout))
+
     def catalog(self):
         return f"manager\tLinux\ndirectory\t{self.directory}\n"
 

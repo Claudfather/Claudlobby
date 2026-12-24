@@ -4,7 +4,7 @@ import os
 import re
 
 from .supervision_inventory import InventoryError, _SYSTEMD_NAME, _key_values, _show_blocks, runtime_mask
-from .supervisor import Catalog, FailedUnits, Read, SupervisorRefused, UnitObservation, UnitRef, UnitState
+from .supervisor import Catalog, FailedUnits, PropertyRead, Read, SupervisorRefused, UnitObservation, UnitRef, UnitState
 
 
 _UNIT = ("Id", "LoadState", "ActiveState", "SubState", "UnitFileState", "FragmentPath")
@@ -14,6 +14,17 @@ _SERVICE = ("ControlGroup", "MainPID", "ControlPID")
 class Systemd:
     def __init__(self, read: Read):
         self.read = read
+
+    def properties(self, names: tuple[str, ...]) -> PropertyRead:
+        if not names or any(name.startswith("-") or not _SYSTEMD_NAME.fullmatch(name) for name in names):
+            raise SupervisorRefused("invalid systemd property target")
+        fields = ("Id,LoadState,ActiveState,UnitFileState,FragmentPath,WorkingDirectory,Environment,"
+                  "ExecStart,DropInPaths,NeedDaemonReload,Triggers,TriggeredBy")
+        argv = ["systemctl", "--user", "show", "--property=" + fields, *names]
+        return PropertyRead.from_process(self.read.run(argv))
+
+    def launchd_batch(self, domain: str, labels: tuple[str, ...]) -> dict[str, PropertyRead]:
+        raise SupervisorRefused("launchd properties require a launchd domain")
 
     def disabled(self, domain: str) -> dict[str, str]:
         raise SupervisorRefused("disabled overrides require a launchd domain")

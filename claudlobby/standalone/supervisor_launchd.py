@@ -4,7 +4,7 @@ import os
 import re
 
 from .supervision_inventory import InventoryError, _darwin_disabled, _launchd_header, _launchd_row
-from .supervisor import Catalog, FailedUnits, Read, SupervisorRefused, UnitObservation, UnitRef, UnitState
+from .supervisor import Catalog, FailedUnits, PropertyRead, Read, SupervisorRefused, UnitObservation, UnitRef, UnitState
 
 
 _SHARED_DIRECTORIES = ("/Library/LaunchAgents", "/System/Library/LaunchAgents")
@@ -35,6 +35,24 @@ class Launchd:
         manager, uid = self._domain().split("/")
         if manager != "gui" or domain != f"user/{uid}":
             raise SupervisorRefused("launchd domain differs from target")
+
+    def properties(self, names: tuple[str, ...]) -> PropertyRead:
+        if len(names) != 1:
+            raise SupervisorRefused("expected one launchd job")
+        domain, _, label = names[0].rpartition("/")
+        return self.launchd_batch(domain, (label,))[names[0]]
+
+    def launchd_batch(self, domain: str, labels: tuple[str, ...]) -> dict[str, PropertyRead]:
+        if not 1 <= len(labels) <= 96:
+            raise SupervisorRefused("invalid launchd batch size")
+        self._require_read_domain(domain)
+        jobs = {}
+        for label in labels:
+            if not re.fullmatch(r"[a-zA-Z0-9_.@:-]+", label):
+                raise SupervisorRefused("invalid launchd label")
+            target = f"{domain}/{label}"
+            jobs[target] = PropertyRead.from_process(self.read.run(["launchctl", "print", target]))
+        return jobs
 
     def disabled(self, domain: str) -> dict[str, str]:
         self._require_read_domain(domain)

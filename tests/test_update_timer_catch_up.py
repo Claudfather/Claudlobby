@@ -97,6 +97,10 @@ class Manager:
                 return  # skipped: the job does not run
         self.runs.append(SERVICE)
 
+    def properties(self, *names, timeout=30):
+        from claudlobby.standalone.supervisor import PropertyRead
+        return PropertyRead.from_process(self.call("svc_inventory_properties", *names, timeout=timeout))
+
     def call(self, function, *args, timeout=30):
         self.calls.append(function)
         output = ""

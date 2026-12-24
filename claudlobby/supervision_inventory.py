@@ -267,7 +267,7 @@ def remaining_processes(adapter, installed_file: Path, target: str) -> int | Non
     return int(count)
 
 
-# svc_inventory_launchd_batch accepts at most 96 labels per invocation.
+# The launchd reader accepts at most 96 labels per invocation.
 _LAUNCHD_BATCH_SIZE = 96
 @dataclass(frozen=True)
 class UnitDeclaration:
@@ -619,7 +619,7 @@ def validate_darwin_unit(adapter, target: str, *, source: bytes, installed_path:
     if state.file_state != "unchanged" or state.load not in ("loaded", "unloaded") or state.active not in ("active", "inactive"):
         raise InventoryError("unknown launchd activation state")
     disabled = adapter.disabled(target.rsplit("/", 1)[0])
-    props = _darwin_print(adapter.read("svc_inventory_properties", target), target) if state.load == "loaded" else {}
+    props = _darwin_print(adapter.properties(target).require(), target) if state.load == "loaded" else {}
     props = _darwin_binding(target.rsplit("/", 1)[1] + ".plist", source, installed_path,
                             working_directory, environment, props, state.load == "loaded", disabled)
     pending_binding = restore_pending and props["ActiveState"] == "activating" and state.active == "inactive"
@@ -868,7 +868,7 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
                 or native_target is not None and job.target != native_target):
             raise InventoryError("independent updater native placement differs")
         if manager == "Darwin" and observed_properties is None:
-            observed_properties = _darwin_print(adapter.read("svc_inventory_properties", job.target), job.target)
+            observed_properties = _darwin_print(adapter.properties(job.target).require(), job.target)
         _observe(job, installation, adapter, observed_properties=observed_properties)
         independent_targets[name] = job.target
         return True
@@ -886,7 +886,7 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
             prefetch(shown)  # one native call answers each unit's read below
         for name in shown:
             try:
-                props = _properties(adapter.read("svc_inventory_properties", name),
+                props = _properties(adapter.properties(name).require(),
                                     foreign=name not in expected, parked=name in parked_by_name)
                 if (props["Id"] != name and
                         (name in expected or not _SYSTEMD_NAME.fullmatch(props["Id"]))):
@@ -900,13 +900,13 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
 
         def observe_darwin(name):
             target = domain + "/" + name.removesuffix(".plist")
-            observed = adapter.call("svc_inventory_properties", target)
+            observed = adapter.properties(target)
             if _user_job(domain, name, expected, observed):
                 # Aqua's list includes same-UID user jobs. A missing service
                 # can also vanish between list and print; only a fresh list
                 # may prove that, never the failed print by itself.
                 target = target.replace("gui/", "user/", 1)
-                observed = adapter.call("svc_inventory_properties", target)
+                observed = adapter.properties(target)
             if _launchd_missing(observed) and name not in expected:
                 return None
             if observed.returncode:

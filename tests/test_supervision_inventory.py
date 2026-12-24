@@ -11,7 +11,7 @@ import sys
 
 import pytest
 
-from claudlobby.standalone.supervisor import UnitState
+from claudlobby.standalone.supervisor import PropertyRead, UnitState
 from claudlobby import supervision_inventory as inventory
 from claudlobby.supervision_inventory import (
     Adapter, InventoryError, UnitDeclaration, _darwin_disabled, _darwin_source, collect_enrollment,
@@ -67,8 +67,8 @@ def test_the_parking_recheck_binds_a_waiting_job_only_for_an_explicit_restore(tm
     installed = obs.add("com.fixture.worker.plist", scope="bot")
     content = installed.read_bytes()
     source = plistlib.loads(content)
-    reads = {"svc_inventory_properties": _spawn_scheduled("gui/501/com.fixture.worker", source, installed)}
-    native = type("Native", (), {"read": lambda self, function, *args: reads[function],
+    observed = _spawn_scheduled("gui/501/com.fixture.worker", source, installed)
+    native = type("Native", (), {"properties": lambda *_: PropertyRead(0, observed, ""),
                                   "disabled": lambda *_: _darwin_disabled(obs.disabled),
                                   "unit_state": lambda *_: UnitState("unchanged", "loaded", "inactive")})()
     binding = dict(source=content, installed_path=str(installed), working_directory=source["WorkingDirectory"],
@@ -420,18 +420,24 @@ def observed_print(target, source, installed, *, active=True, calendar=False):
 
 def _launchd_batch(command, reader, **kwargs):
     domain, *labels = command[6:]
-    replies = [reader([*command[:5], "svc_inventory_properties", domain + "/" + label], **kwargs)
-               for label in labels]
-    return subprocess.CompletedProcess(command, 0,
-        "".join(f"{item.stdout}\0{item.returncode}\0" for item in replies),
-        "".join(item.stderr + "\0" for item in replies))
+    return {target: PropertyRead.from_process(reader([*command[:5], "svc_inventory_properties", target], **kwargs))
+            for target in (domain + "/" + label for label in labels)}
 
 
 class RecordedAdapter(Adapter):
     """Feed the in-memory enrollment observations through their existing call log."""
 
+    def _query(self, function, *args, timeout=30):
+        return self._invoke(["fixture", "read", "", "", str(self.package.native), function, *args], timeout)
+
+    def properties(self, *names, timeout=30):
+        return PropertyRead.from_process(self._query("svc_inventory_properties", *names, timeout=timeout))
+
+    def launchd_batch(self, domain, *labels):
+        return self._query("svc_inventory_launchd_batch", domain, *labels)
+
     def _observation(self, function, *args):
-        result = self._invoke(["fixture", "read", "", "", str(self.package.native), function, *args], 30)
+        result = self._query(function, *args)
         if result.returncode:
             raise InventoryError(f"{function} failed ({result.returncode}): {result.stderr.strip()}")
         return result.stdout
@@ -1207,24 +1213,18 @@ def test_linux_catalog_change_of_search_paths_names_no_path(tmp_path):
         collect_enrollment(obs.root, tuple(obs.declarations), adapter=obs.adapter(runner)).require_complete()
 
 
-def test_linux_native_properties_accepts_only_complete_systemd_escapes():
-    prologue = '''
-uname() { printf 'Linux\n'; }
-systemctl() {
-    [ "$2" = show ] || return 99
-    printf 'Id=%s\n' "$4"
-}
-'''
+def test_linux_native_properties_accepts_only_complete_systemd_escapes(monkeypatch):
+    from claudlobby.standalone.supervisor_systemd import Systemd
+    monkeypatch.setattr("claudlobby.standalone.supervisor.select", Systemd)
 
     def recording(command, **kwargs):
-        command[2] = prologue + command[2]
-        return subprocess.run(command, **kwargs)
+        assert command[:3] == ["systemctl", "--user", "show"]
+        return subprocess.CompletedProcess(command, 0, f"Id={command[4]}\n", "")
 
     adapter = Adapter(source_package(), runner=recording)
-    assert adapter.read("svc_inventory_properties", r"desktop-foo\x2dbar.service") == (
-        "Id=desktop-foo\\x2dbar.service\n")
-    with pytest.raises(InventoryError, match="failed"):
-        adapter.read("svc_inventory_properties", r"desktop-foo\x2gbar.service")
+    assert adapter.properties(r"desktop-foo\x2dbar.service").require() == "Id=desktop-foo\\x2dbar.service\n"
+    with pytest.raises(InventoryError, match="invalid systemd"):
+        adapter.properties(r"desktop-foo\x2gbar.service")
 
 
 def test_selected_adapter_queries_only_same_uid_launchd_domains(tmp_path, monkeypatch):
@@ -1240,7 +1240,6 @@ launchctl() {{
     case "$1" in
         manageruid) printf '501\\n' ;;
         managername) printf 'Aqua\\n' ;;
-        print) printf '%s' "$OBSERVED_PRINT" ;;
         *) return 99 ;;
     esac
 }}
@@ -1250,17 +1249,17 @@ launchctl() {{
         if command[0] == "launchctl":
             with trace.open("a") as stream:
                 print(*command[1:], file=stream)
-            output = {"manageruid": "501", "managername": "Aqua", "print-disabled": disabled}
+            output = {"manageruid": "501", "managername": "Aqua", "print-disabled": disabled, "print": captured}
             return subprocess.CompletedProcess(command, 0, output[command[1]], "")
         command[2] = prologue + command[2]
-        kwargs["env"].update(OBSERVED_PRINT=captured)
         return subprocess.run(command, **kwargs)
 
     adapter = Adapter(source_package(), runner=recording)
-    assert adapter.read("svc_inventory_properties", "gui/501/com.fixture.observed") == captured
+    assert adapter.properties("gui/501/com.fixture.observed").require() == captured
     assert adapter.disabled("gui/501") == _darwin_disabled(disabled)
-    assert adapter.read("svc_inventory_properties", "user/501/com.fixture.observed") == captured
-    assert adapter.call("svc_inventory_properties", "user/502/com.fixture.observed").returncode == 3
+    assert adapter.properties("user/501/com.fixture.observed").require() == captured
+    with pytest.raises(InventoryError):
+        adapter.properties("user/502/com.fixture.observed")
     assert adapter.disabled("user/501") == _darwin_disabled(disabled)
     with pytest.raises(InventoryError):
         adapter.disabled("user/502")

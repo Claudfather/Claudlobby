@@ -9,7 +9,7 @@ import tempfile
 import pytest
 
 from claudlobby.standalone.supervision_inventory import Adapter, _darwin_disabled
-from claudlobby.standalone.supervisor import SupervisorRefused, UnitObservation
+from claudlobby.standalone.supervisor import PropertyRead, SupervisorRefused, UnitObservation
 
 FIXTURE = Path(__file__).parent / "fixtures/fake_supervisor"
 RECORD = FIXTURE / "failed.json"
@@ -45,7 +45,10 @@ def record_shell(root, manager, state, verb="svc_inventory_failed", *args):
                           "baseline", manager, str(SHELL), verb, *args], text=True, capture_output=True,
                          env={"PATH": str(root), "LC_ALL": "C", "HOME": "/fixture"}, timeout=30)
     assert json.loads((root / "state.json").read_text()) == state
-    return {"status": run.returncode, "stdout": run.stdout, "argv": trace(root)}
+    record = {"status": run.returncode, "stdout": run.stdout, "argv": trace(root)}
+    if verb in {"svc_inventory_properties", "svc_inventory_launchd_batch"}:
+        record["stderr"] = run.stderr
+    return record
 
 
 @pytest.mark.parametrize("case", CASES)
@@ -151,7 +154,22 @@ DISABLED_CASES = {
     "unavailable": ("Darwin", {**OVERRIDES, "fail": "print-disabled"}, ("gui/501",)),
     "linux": ("Linux", {}, ("user/501",)),
 }
-INVENTORY = {"catalog": CATALOG_CASES, "disabled": DISABLED_CASES}
+PRINT = {**GUI, "print": "gui/501/worker = {\n}\n"}
+INVENTORY = {
+    "catalog": CATALOG_CASES, "disabled": DISABLED_CASES,
+    "properties": {
+        "systemd": ("Linux", {"show": SHOWN}, ("worker.service",)),
+        "group": ("Linux", {"show": SHOWN + "\nId=b.timer\n"}, ("worker.service", "b.timer")),
+        "option": ("Linux", {}, ("--help",)),
+        "gui": ("Darwin", PRINT, ("gui/501/worker",)),
+        "other-user": ("Darwin", PRINT, ("user/502/worker",)),
+        "failed": ("Darwin", {**PRINT, "fail": "print"}, ("gui/501/worker",)),
+    },
+    "launchd_batch": {
+        "success": ("Darwin", PRINT, ("gui/501", "worker", "helper")),
+        "failed": ("Darwin", {**PRINT, "fail": "print"}, ("user/501", "worker", "helper")),
+    },
+}
 
 
 @pytest.mark.parametrize("verb,case", [(verb, case) for verb, cases in INVENTORY.items() for case in cases])
@@ -165,7 +183,16 @@ def test_inventory(tmp_path, monkeypatch, verb, case):
     monkeypatch.setattr(sys, "platform", manager.lower())
     adapter = Adapter(package=tmp_path)
     read = getattr(adapter, verb)
-    if expected["status"]:
+    if verb == "properties" and expected["status"] != 3:
+        assert read(*args) == PropertyRead(expected["status"], expected["stdout"], expected["stderr"])
+    elif verb == "launchd_batch":
+        assert expected["status"] == 0
+        fields = expected["stdout"].split("\0")
+        errors = expected["stderr"].split("\0")
+        domain, *labels = args
+        assert read(*args) == {f"{domain}/{label}": PropertyRead(int(fields[i*2+1]), fields[i*2], errors[i])
+                               for i, label in enumerate(labels)}
+    elif expected["status"]:
         with pytest.raises(SupervisorRefused):
             read(*args)
     else:

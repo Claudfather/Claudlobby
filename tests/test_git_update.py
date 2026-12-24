@@ -3528,7 +3528,6 @@ def _fixture_native_runner(installation):
     typed = json.dumps({"type": "a(sasbttttuii)", "data": [[str(installation.bin / "claudlobby-update"),
         [str(installation.bin / "claudlobby-update"), "_run"], False, 0, 0, 0, 0, 0, 0, 0]]})
     fixture_native = (
-        "svc_inventory_properties() { printf '%s' " + shlex.quote(properties) + "; }\n"
         "svc_update_job_exec() { printf '%s' " + shlex.quote(typed) + "; }\n"
         "svc_activation_assert_external() { return 1; }\n")
     (installation.native / "supervisor.sh").write_text(fixture_native)
@@ -3537,6 +3536,10 @@ def _fixture_native_runner(installation):
     with (installation.source / "claudlobby/standalone/supervisor.py").open("a") as fixture:
         fixture.write(f"""
 class FixtureManager:
+    def properties(self, names):
+        assert names == ({target!r},)
+        return PropertyRead(0, {properties!r}, "")
+
     def catalog(self, names):
         return Catalog("Linux", ({str(directory)!r},))
 

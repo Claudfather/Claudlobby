@@ -329,14 +329,13 @@ def test_a_changed_mac_gets_no_answer_about_the_caller(mac, monkeypatch, change)
 
 def test_a_mac_that_never_holds_still_is_named_with_what_moved_and_what_to_do(mac, monkeypatch):
     """Every read sees another job come, so the refusal at the end of the caller's time says which and to try again."""
-    real, count = Adapter.call, iter(range(100, 200))
+    real, count = Adapter.launchd_batch, iter(range(100, 200))
 
-    def call(self, function, *args, **options):
-        if function == "svc_inventory_launchd_batch":
-            label = f"com.example.app{next(count)}"
-            mac.jobs(**{label.replace(".", "__"): "670"})
-        return real(self, function, *args, **options)
-    monkeypatch.setattr(Adapter, "call", call)
+    def batch(self, domain, *labels):
+        label = f"com.example.app{next(count)}"
+        mac.jobs(**{label.replace(".", "__"): "670"})
+        return real(self, domain, *labels)
+    monkeypatch.setattr(Adapter, "launchd_batch", batch)
     monkeypatch.setattr(inventory, "_LAUNCHD_WORKERS", 1)
     said, waits, _ = mac.gate(monkeypatch, Adapter, settle_s=5)
     assert said[0] == "unavailable" and waits == [1.0, 2.0, 2.0]
@@ -344,12 +343,12 @@ def test_a_mac_that_never_holds_still_is_named_with_what_moved_and_what_to_do(ma
     assert mac.hint == "services or apps kept starting or stopping during the check (4 reads): run the command again"
 
 
-@pytest.mark.parametrize("function", ["manageruid", "svc_inventory_launchd_batch", "supervisor_caller.py"])
+@pytest.mark.parametrize("function", ["manageruid", "print", "supervisor_caller.py"])
 def test_a_call_that_runs_into_its_limit_is_a_refusal(mac, monkeypatch, function):
     real = Adapter._run
 
     def run(command, **options):
-        if any(function in str(part) for part in command[1:6]):
+        if any(function == str(part).rsplit("/", 1)[-1] for part in command[1:6]):
             raise subprocess.TimeoutExpired(command, options["timeout"])
         return real(command, **options)
     monkeypatch.setattr(Adapter, "_run", staticmethod(run))
