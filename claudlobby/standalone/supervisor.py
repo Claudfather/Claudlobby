@@ -93,7 +93,15 @@ class Quiet(Enum):
         return self.value
 
 
+class ExecStart(NamedTuple):
+    """One systemd command with its original argument boundaries."""
+    executable: str
+    argv: tuple[str, ...]
+    ignore_failure: bool
+
+
 class Supervisor(Protocol):
+    def update_job_exec(self, unit: UnitRef) -> ExecStart: ...
     def quiet(self, unit: UnitRef, known_group: str, settle_s: int) -> Quiet: ...
     def properties(self, names: tuple[str, ...]) -> PropertyRead: ...
     def launchd_batch(self, domain: str, labels: tuple[str, ...]) -> dict[str, PropertyRead]: ...

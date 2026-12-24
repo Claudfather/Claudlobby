@@ -8,7 +8,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from claudlobby.standalone.supervisor import UnitState
+from claudlobby.standalone.supervisor import ExecStart, UnitState
+from claudlobby.standalone.supervisor_systemd import parse_update_exec
 from claudlobby.standalone import update_job as jobs
 from claudlobby.git_update import UpdateError
 from tests.test_package_resources import _source_installation
@@ -35,6 +36,11 @@ class Native:
         from claudlobby.standalone.supervision_inventory import _darwin_disabled
         return _darwin_disabled(self.read("svc_inventory_disabled", domain))
 
+    def update_job_exec(self, file, target):
+        assert file == self.directory / target
+        executable = str(self.installation.bin / "claudlobby-update")
+        return ExecStart(executable, (executable, "_run"), False)
+
     def unit_state(self, file, target):
         return UnitState("static", "loaded", self.active)
 
@@ -43,10 +49,6 @@ class Native:
             raise UpdateError("native observation unavailable")
         if function == "svc_inventory_catalog":
             return f"manager\tLinux\ndirectory\t{self.directory}\n"
-        if function == "svc_update_job_exec":
-            executable = str(self.installation.bin / "claudlobby-update")
-            return json.dumps({"type": "a(sasbttttuii)", "data": [[executable, [executable, "_run"],
-                              False, 0, 0, 0, 0, 0, 0, 0]]})
         if function == "svc_inventory_properties":
             target = args[0]
             values = {"Id": target, "LoadState": "loaded" if self.loaded else "not-found",
@@ -274,7 +276,6 @@ def test_runner_membership_uses_native_ancestry_and_refuses_external(fixture, mo
 def test_effective_native_exec_refuses_wrong_or_ambiguous_argv(fixture, monkeypatch, defect):
     installation, directory, native = fixture
     jobs.prepare_update_job(installation, native, directory)
-    read = native.read
     executable = str(installation.bin / "claudlobby-update")
     command = [executable, [executable, "_run"], False, 0, 0, 0, 0, 0, 0, 0]
     payload = {"type": "a(sasbttttuii)", "data": [command]}
@@ -292,10 +293,10 @@ def test_effective_native_exec_refuses_wrong_or_ambiguous_argv(fixture, monkeypa
     elif defect == "type":
         payload["type"] = "s"
     text = "not JSON" if defect == "malformed" else json.dumps(payload)
-    monkeypatch.setattr(native, "read", lambda function, *args:
-        text if function == "svc_update_job_exec" else read(function, *args))
+    monkeypatch.setattr(native, "update_job_exec", lambda *_: parse_update_exec(text))
     with pytest.raises(UpdateError, match="argv differs"):
-        jobs.observe_update_job(installation, native, directory)
+        jobs.run_update_job(installation, native, directory,
+                            record={"phase": "quiesce", "finalized": True, "request_id": "original"})
     assert native.calls == ["svc_update_job_enroll_exact"]
 
 
@@ -303,7 +304,7 @@ def test_typed_exec_preserves_spaces_and_quotes_in_executable():
     executable = Path('/installation with spaces/and "quotes"/bin/claudlobby-update')
     value = str(executable)
     payload = {"type": "a(sasbttttuii)", "data": [[value, [value, "_run"], False, 0, 0, 0, 0, 0, 0, 0]]}
-    jobs._check_linux_exec(json.dumps(payload), executable)
+    assert parse_update_exec(json.dumps(payload)) == ExecStart(value, (value, "_run"), False)
 
 
 def test_exact_retained_launchd_target_selects_its_same_uid_domain(fixture, monkeypatch):

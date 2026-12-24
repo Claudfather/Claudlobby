@@ -76,6 +76,9 @@ class Launchd:
             raise SupervisorRefused("launchd job remains active")
         return Quiet.NO_GROUP
 
+    def update_job_exec(self, unit: UnitRef):
+        raise SupervisorRefused("ExecStart requires a systemd user service")
+
     def stopped_members(self, unit: UnitRef) -> int:
         raise SupervisorRefused("launchd has no cgroup witness")
 

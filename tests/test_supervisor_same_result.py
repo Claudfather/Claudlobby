@@ -9,7 +9,7 @@ import tempfile
 import pytest
 
 from claudlobby.standalone.supervision_inventory import Adapter, _darwin_disabled
-from claudlobby.standalone.supervisor import PropertyRead, SupervisorRefused, UnitObservation
+from claudlobby.standalone.supervisor import ExecStart, PropertyRead, SupervisorRefused, UnitObservation
 
 FIXTURE = Path(__file__).parent / "fixtures/fake_supervisor"
 RECORD = FIXTURE / "failed.json"
@@ -27,7 +27,7 @@ CASES = {
 
 
 def setup_manager(root, state):
-    for name in ("systemctl", "launchctl"):
+    for name in ("systemctl", "launchctl", "busctl"):
         command = root / name
         command.write_text(f"#!{sys.executable}\n" + (FIXTURE / "manager.py").read_text())
         command.chmod(0o700)
@@ -279,6 +279,47 @@ def test_inventory(tmp_path, monkeypatch, verb, case):
     assert json.loads((tmp_path / "state.json").read_text()) == state
 
 
+EXEC_RECORD = FIXTURE / "update-exec.json"
+UPDATER = "com.claudlobby.update.0123456789abcdef.service"
+EXECUTABLE = "/fixture/with spaces/claudlobby-update"
+EXEC_STATE = {"ExecStart": json.dumps({"type": "a(sasbttttuii)", "data": [
+    [EXECUTABLE, [EXECUTABLE, "_run"], False, 0, 0, 0, 0, 0, 0, 0]]}) + "\n"}
+EXEC_CASES = ("loaded", "unavailable", "not-updater", "redirected", "launchd")
+
+
+def updater_observation(root, case):
+    manager = "Darwin" if case == "launchd" else "Linux"
+    target = "worker.service" if case == "not-updater" else UPDATER
+    file = root / target
+    if case == "redirected":
+        (root / "other").touch()
+        file.symlink_to(root / "other")
+    else:
+        file.touch()
+    state = {**EXEC_STATE, "fail": "ExecStart"} if case == "unavailable" else EXEC_STATE
+    return manager, state, "svc_update_job_exec", str(file), target
+
+
+@pytest.mark.parametrize("case", EXEC_CASES)
+def test_updater_exec(tmp_path, monkeypatch, case):
+    expected = json.loads(EXEC_RECORD.read_text())[case]
+    observation = updater_observation(tmp_path, case)
+    assert record_shell(tmp_path, *observation) == expected
+    manager, state, _, file, target = observation
+    setup_manager(tmp_path, state)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setattr(sys, "platform", manager.lower())
+    adapter = Adapter(tmp_path)
+    if expected["status"]:
+        with pytest.raises(SupervisorRefused):
+            adapter.update_job_exec(file, target)
+    else:
+        assert expected["stdout"] == EXEC_STATE["ExecStart"]
+        assert adapter.update_job_exec(file, target) == ExecStart(EXECUTABLE, (EXECUTABLE, "_run"), False)
+    assert trace(tmp_path) == expected["argv"]
+    assert json.loads((tmp_path / "state.json").read_text()) == state
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as directory:
         records = {case: record_shell(Path(directory), *args) for case, args in CASES.items()}
@@ -294,3 +335,10 @@ if __name__ == "__main__":
             records = {case: record_shell(Path(directory), manager, state, f"svc_activation_{verb}", *unit)
                        for case, (manager, state, unit) in STOPPED_CASES.items()}
             (FIXTURE / f"{verb}.json").write_text(json.dumps(records, indent=2) + "\n")
+
+        records = {}
+        for case in EXEC_CASES:
+            root = Path(directory) / case
+            root.mkdir()
+            records[case] = record_shell(root, *updater_observation(root, case))
+        EXEC_RECORD.write_text(json.dumps(records, indent=2) + "\n")

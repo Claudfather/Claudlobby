@@ -1,13 +1,15 @@
 """Direct reads of the systemd user manager."""
 
+import json
 import os
+import stat
 from pathlib import Path
 from typing import NamedTuple
 import re
 import time
 
 from .supervision_inventory import InventoryError, _SYSTEMD_NAME, _key_values, _show_blocks, runtime_mask
-from .supervisor import Catalog, FailedUnits, PropertyRead, Quiet, Read, SupervisorRefused, UnitObservation, UnitRef, UnitState
+from .supervisor import Catalog, ExecStart, FailedUnits, PropertyRead, Quiet, Read, SupervisorRefused, UnitObservation, UnitRef, UnitState
 
 
 _UNIT = ("Id", "LoadState", "ActiveState", "SubState", "UnitFileState", "FragmentPath")
@@ -89,6 +91,24 @@ class Systemd:
 
         return Catalog("Linux", directories, listing("list-unit-files"), listing("list-units", "--all"))
 
+    def update_job_exec(self, unit: UnitRef) -> ExecStart:
+        file, target = unit
+        if (not os.path.isabs(file) or os.path.basename(file) != target
+                or not re.fullmatch(r"com\.claudlobby\.update\.[0-9a-f]{16}\.service", target)):
+            raise SupervisorRefused("invalid updater service or installed path")
+        try:
+            mode = os.lstat(file).st_mode
+        except OSError as exc:
+            raise SupervisorRefused("updater service file is unavailable") from exc
+        if not stat.S_ISREG(mode):
+            raise SupervisorRefused("expected a regular updater service file")
+        path = "/org/freedesktop/systemd1/unit/" + target.replace(".", "_2e")
+        return parse_update_exec(self.read([
+            "busctl", "--user", "--json=short", "--auto-start=no",
+            "--allow-interactive-authorization=no", "--timeout=20", "get-property",
+            "org.freedesktop.systemd1", path, "org.freedesktop.systemd1.Service", "ExecStart",
+        ]))
+
     def quiet(self, unit: UnitRef, known_group: str, settle_s: int) -> Quiet:
         deadline = time.monotonic() + settle_s
         group = known_group
@@ -160,6 +180,41 @@ class Systemd:
             return FailedUnits("Linux", ())
         return parse_failed_units(self.read(["systemctl", "--user", "show",
             "--property=Id,ActiveState,SubState,Result,ExecMainStatus", "--", *names]))
+
+
+def parse_update_exec(text: str) -> ExecStart:
+    """Validate typed ExecStart, preserving actual argument boundaries.
+
+    systemctl show joins argv with spaces, so that projection cannot establish
+    exact argv. busctl get-property JSON preserves the D-Bus a(sasbttttuii)
+    structure: systemd v252 src/busctl/busctl.c get_property and
+    json_transform_variant. See official busctl(1), --json/get-property.
+    This is a schema floor, not a claim of native acceptance on either host.
+    """
+    def object_pairs(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("duplicate native JSON field")
+            result[key] = value
+        return result
+    try:
+        payload = json.loads(text, object_pairs_hook=object_pairs)
+        if (type(payload) is not dict or set(payload) != {"type", "data"}
+                or payload["type"] != "a(sasbttttuii)" or type(payload["data"]) is not list
+                or len(payload["data"]) != 1):
+            raise ValueError()
+        command = payload["data"][0]
+        if (type(command) is not list or len(command) != 10
+                or type(command[0]) is not str or type(command[1]) is not list
+                or not all(type(arg) is str for arg in command[1]) or type(command[2]) is not bool
+                or any(type(value) is not int or not 0 <= value < 2**64 for value in command[3:7])
+                or type(command[7]) is not int or not 0 <= command[7] < 2**32
+                or any(type(value) is not int or not -(2**31) <= value < 2**31 for value in command[8:])):
+            raise ValueError()
+        return ExecStart(command[0], tuple(command[1]), command[2])
+    except (ValueError, TypeError, KeyError) as exc:
+        raise SupervisorRefused("unverified systemd ExecStart structure") from exc
 
 
 def parse_failed_units(text: str) -> FailedUnits:

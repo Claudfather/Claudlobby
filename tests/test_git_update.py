@@ -3545,7 +3545,6 @@ def _fixture_native_runner(installation):
 
     Returns the native directory. No live native manager is called."""
     import hashlib
-    import shlex
     root = Path(__file__).resolve().parents[1] / "claudlobby"
     directory = installation.data_root / "native"
     directory.mkdir()
@@ -3556,17 +3555,18 @@ def _fixture_native_runner(installation):
         "Triggers": "", "TriggeredBy": "", "WorkingDirectory": str(installation.directory),
         "Environment": "", "ExecStart": "fixture D-Bus command; exact argv is typed separately"}
     properties = "\n".join(f"{key}={value}" for key, value in values.items())
-    typed = json.dumps({"type": "a(sasbttttuii)", "data": [[str(installation.bin / "claudlobby-update"),
-        [str(installation.bin / "claudlobby-update"), "_run"], False, 0, 0, 0, 0, 0, 0, 0]]})
-    fixture_native = (
-        "svc_update_job_exec() { printf '%s' " + shlex.quote(typed) + "; }\n"
-        "svc_activation_assert_external() { return 1; }\n")
+    executable = str(installation.bin / "claudlobby-update")
+    fixture_native = "svc_activation_assert_external() { return 1; }\n"
     (installation.native / "supervisor.sh").write_text(fixture_native)
     # The copied runner starts in its own interpreter, even on a Mac. Freeze
     # its Linux job state beside the other fixture observations.
     with (installation.source / "claudlobby/standalone/supervisor.py").open("a") as fixture:
         fixture.write(f"""
 class FixtureManager:
+    def update_job_exec(self, unit):
+        assert unit == UnitRef({str(directory / target)!r}, {target!r})
+        return ExecStart({executable!r}, ({executable!r}, "_run"), False)
+
     def properties(self, names):
         assert names == ({target!r},)
         return PropertyRead(0, {properties!r}, "")

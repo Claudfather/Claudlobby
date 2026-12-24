@@ -10,7 +10,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 import base64
 import hashlib
-import json
 import os
 from pathlib import Path
 import plistlib
@@ -18,7 +17,7 @@ import tempfile
 
 from . import UpdateError
 from .installation import _sync_directory, read_installation, unit_systemd_command
-from .supervisor import UnitState
+from .supervisor import ExecStart, SupervisorRefused, UnitState
 from .supervision_inventory import (
     _catalog, _properties, _darwin_print, _darwin_binding,
 )
@@ -143,40 +142,6 @@ def _publish_missing(path, content):
         temporary.unlink(missing_ok=True)
 
 
-def _check_linux_exec(text, executable):
-    """Validate typed ExecStart, preserving actual argument boundaries.
-
-    systemctl show joins argv with spaces, so that projection cannot establish
-    exact argv. busctl get-property JSON preserves the D-Bus a(sasbttttuii)
-    structure: systemd v252 src/busctl/busctl.c get_property and
-    json_transform_variant. See official busctl(1), --json/get-property.
-    This is a schema floor, not a claim of native acceptance on either host.
-    """
-    def object_pairs(pairs):
-        result = {}
-        for key, value in pairs:
-            if key in result:
-                raise ValueError("duplicate native JSON field")
-            result[key] = value
-        return result
-    try:
-        payload = json.loads(text, object_pairs_hook=object_pairs)
-        if (type(payload) is not dict or set(payload) != {"type", "data"}
-                or payload["type"] != "a(sasbttttuii)" or type(payload["data"]) is not list
-                or len(payload["data"]) != 1):
-            raise ValueError()
-        command = payload["data"][0]
-        if (type(command) is not list or len(command) != 10
-                or command[0] != str(executable) or command[1] != [str(executable), "_run"]
-                or command[2] is not False
-                or any(type(value) is not int or not 0 <= value < 2**64 for value in command[3:7])
-                or type(command[7]) is not int or not 0 <= command[7] < 2**32
-                or any(type(value) is not int or not -(2**31) <= value < 2**31 for value in command[8:])):
-            raise ValueError()
-    except (ValueError, TypeError, KeyError) as exc:
-        raise UpdateError("updater effective executable or argv differs or is unverified") from exc
-
-
 def _observe(job, installation, adapter, *, observed_properties=None, after_launch=False):
     _check_file(job.source, job.content)
     _check_file(job.installed, job.content)
@@ -208,8 +173,13 @@ def _observe(job, installation, adapter, *, observed_properties=None, after_laun
             ("inactive", "activating"), ("inactive", "active"), ("activating", "active"),
         }):
             raise UpdateError("updater native state changed during observation")
-        _check_linux_exec(adapter.read("svc_update_job_exec", job.installed, job.target),
-                          installation.bin / "claudlobby-update")
+        executable = str(installation.bin / "claudlobby-update")
+        try:
+            command = adapter.update_job_exec(job.installed, job.target)
+        except SupervisorRefused as exc:
+            raise UpdateError("updater effective executable or argv differs or is unverified") from exc
+        if command != ExecStart(executable, (executable, "_run"), False):
+            raise UpdateError("updater effective executable or argv differs or is unverified")
         if moved:
             # Recheck the same binding once. Require agreement and no regression.
             settled = _observe(job, installation, adapter)

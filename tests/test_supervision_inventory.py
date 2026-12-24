@@ -1328,6 +1328,10 @@ def _git_inventory_with_independent_updater(tmp_path, manager, monkeypatch, *, j
     monkeypatch.setattr("claudlobby.standalone.supervisor.select", Systemd if manager == "Linux" else Launchd)
     native_argv = [executable, [executable, "_run"], False, 0, 0, 0, 0, 0, 0, 0]
     def runner(command, **kwargs):
+        if command[0] == "busctl":
+            assert manager == "Linux" and command[-3].endswith("/" + job.target.replace(".", "_2e"))
+            return subprocess.CompletedProcess(command, 0,
+                json.dumps({"type": "a(sasbttttuii)", "data": [native_argv]}), "")
         if command[0] == "systemctl":
             assert manager == "Linux" and command[-1] == job.target
             return subprocess.CompletedProcess(command, 0,
@@ -1342,10 +1346,6 @@ def _git_inventory_with_independent_updater(tmp_path, manager, monkeypatch, *, j
             return subprocess.CompletedProcess(command, 0, obs.catalog().replace("gui/501", domain), "")
         if function == "svc_inventory_disabled":
             return subprocess.CompletedProcess(command, 0, obs.disabled, "")
-        if function == "svc_update_job_exec":
-            assert manager == "Linux" and args == [str(job.installed), job.target]
-            return subprocess.CompletedProcess(command, 0,
-                json.dumps({"type": "a(sasbttttuii)", "data": [native_argv]}), "")
         if function == "svc_inventory_properties" and manager == "Darwin":
             name = args[0].split("/")[-1] + ".plist"
             observed_domain = domain

@@ -77,7 +77,7 @@ class Adapter:
         "svc_bot_enroll_exact", "svc_bot_disenroll_exact", "svc_bot_session_observe",
         "svc_bot_control_exact", "svc_stop_look", "svc_activation_retire",
         "svc_host_job_run_exact", "svc_job_witness", "svc_job_stop_exact", "svc_job_reload",
-        "svc_update_job_enroll_exact", "svc_update_job_run_exact", "svc_update_job_exec",
+        "svc_update_job_enroll_exact", "svc_update_job_run_exact",
     })
 
     def __init__(self, package: PackageResources | None = None, *, runner=None,
@@ -243,6 +243,10 @@ class Adapter:
     def stopped_members(self, file: str | Path, target: str) -> int:
         from .supervisor import UnitRef
         return self._supervisor("stopped unit processes").stopped_members(UnitRef(str(file), target))
+
+    def update_job_exec(self, file: str | Path, target: str):
+        from .supervisor import UnitRef
+        return self._supervisor("updater ExecStart").update_job_exec(UnitRef(str(file), target))
 
     def unit_state(self, file: str | Path, target: str):
         from .supervisor import UnitRef
