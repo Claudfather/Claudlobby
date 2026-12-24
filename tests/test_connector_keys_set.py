@@ -587,6 +587,7 @@ def test_a_value_that_a_line_may_set_is_not_chosen_again(crew, set_posthog, post
 @pytest.mark.parametrize("line", [
     ". F", "[ -f F ] && . F", "if [ -f F ]; then . F; fi", "{ . F; }", "for x in F; do . $x; done", "false || source F",
     'eval "$(cat F)"', "export $(cat F)", 'while read -r l; do export "$l"; done < F', "A=1; if true; then . F; fi",
+    "\\. F", "if . F; then :; fi", "case x in x) . F;; esac", "command . F",
     f': "${{{PROJECT}:=8}}"; export {PROJECT}', f"read {PROJECT} < N; export {PROJECT}",
     f"printf -v {PROJECT} 8; export {PROJECT}", f"declare -x {PROJECT}=8"])
 def test_a_line_that_sets_a_value_in_any_form_is_seen(tmp_path, line):
@@ -601,7 +602,8 @@ def test_a_line_that_sets_a_value_in_any_form_is_seen(tmp_path, line):
 
 @pytest.mark.parametrize("line", [
     "umask 077", "ulimit -n 4096", "unset FOO", "PATH=$PATH:~/bin", "if [ -d ~/bin ]; then PATH=~/bin:$PATH; fi", "cd ~", "TUlJRQ",
-    "export A=1 B=2", "export A=$(cat F)", f"# . {PROJECT}", f"URL=https://example.com/${PROJECT}", f"{PROJECT}=", f"MY_{PROJECT}=8"])
+    "export A=1 B=2", "export A=$(cat F)", f"# . {PROJECT}", f"URL=https://example.com/${PROJECT}", f"{PROJECT}=", f"MY_{PROJECT}=8",
+    "NOTE='what to do. then go'", 'NOTE="please do source it"', "export FOO=1  # what to do. Then . ask"])
 def test_a_line_that_does_not_is_not(line):
     assert not _may_set_at_all(line, PROJECT)
 

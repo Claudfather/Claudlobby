@@ -1045,14 +1045,16 @@ def _may_set(line: str, name: str) -> bool:
 
 
 #: Where a shell reads in a file, or runs or exports what something gives it, also behind a word such as ``then``.
-_READS_IN = re.compile(r"""(?:^|[;&|({!]|\b(?:then|do|else)\b)[ \t]*(?:(?:\.|source|eval)[ \t]+\S"""
-                       r"""|(?:export|declare|typeset)[ \t]+(?:-\S*[ \t]+)*["']?[$`])""")
+_READS_IN = re.compile(r"""(?:^|[;&|(){!]|\b(?:if|elif|while|until|then|do|else|command|builtin)\b)[ \t]*"""
+                       r"""(?:(?:\\?\.|source|eval)[ \t]+\S|(?:export|declare|typeset)[ \t]+(?:-\S*[ \t]+)*["']?[$`])""")
+#: One value and perhaps a comment, whatever words those have in them.
+_ONE_VALUE = re.compile(r"[ \t]*(?:export +)?[A-Za-z_][A-Za-z0-9_]*=" + _ALIKE.pattern)
 
 
 def _may_set_at_all(line: str, name: str) -> bool:
     """``_may_set``, or a line that reads in values in any other way, or that is no plain one and has ``name`` in it, as
     ``read`` has. For who would save a value because there is none: a needless "perhaps" costs less there than a lost value."""
-    return _may_set(line, name) or not line.lstrip().startswith("#") and bool(
+    return _may_set(line, name) or not line.lstrip().startswith("#") and not _ONE_VALUE.fullmatch(line) and bool(
         _READS_IN.search(line) or not _PLAIN.fullmatch(line) and re.search(rf"\b{name}\b", line))
 
 
