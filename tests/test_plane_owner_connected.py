@@ -32,11 +32,27 @@ def admit(store, token, binding, principal=OWNER):
 
 
 def lent_session(store, clock):
-    return store.issue(replace(evidence(store, clock), lent=True), OWNER)
+    return store.issue(replace(evidence(store, clock, store.begin(OWNER, lent=True)), lent=True), OWNER)
 
 
 def renew(store, token, binding):
     return store.renew(token, OWNER, host_uid=binding.owner.host_uid, operational_origin=ORIGIN)
+
+
+@pytest.mark.parametrize("asked", [True, False])
+def test_a_session_is_always_of_the_kind_that_was_asked_for(connected, asked):
+    store, access, _, binding, clock = connected
+    challenge = store.begin(OWNER, lent=asked)
+    with sqlite3.connect(access.path) as conn:
+        kept = conn.execute("SELECT digest FROM connected_challenges").fetchall()
+    assert kept == [("lent:" * asked + _digest(challenge.expected.nonce),)]
+    said = evidence(store, clock, challenge)
+    with pytest.raises(AccessDenied, match="connected_session_denied"):
+        store.issue(replace(said, lent=not asked), OWNER)
+    session = store.issue(replace(said, lent=asked), OWNER)  # the refusal used nothing up
+    assert session.admission.lent is asked
+    with pytest.raises(AccessDenied):
+        store.expected(challenge.expected.nonce, OWNER)  # each challenge opens one session
 
 
 def test_a_lent_session_is_refused_wherever_nobody_said_it_may(connected):
@@ -449,12 +465,12 @@ def test_real_private_terminal_initialization_and_refusal(local):
 def test_a_new_ask_replaces_the_oldest_one_and_no_session(connected):
     store, _, _, binding, clock = connected
     session = store.issue(evidence(store, clock), OWNER)
-    asks = [store.begin(OWNER) for _ in range(33)]
+    asks = [store.begin(OWNER, lent=bool(number % 2)) for number in range(33)]  # both kinds share the room
     with pytest.raises(AccessDenied):
         store.expected(asks[0].expected.nonce, OWNER)
     for ask in asks[1:]:
         assert store.expected(ask.expected.nonce, OWNER) == ask.expected
-    store.issue(evidence(store, clock, asks[1]), OWNER)
+    store.issue(evidence(store, clock, asks[2]), OWNER)
     admit(store, session.token, binding)
 
 
