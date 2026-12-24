@@ -161,6 +161,15 @@ assert_eq "a tall box showing the payload's end above its rule classifies held" 
     "$(_pane_trace_candidate "$(cat "$TMPD/tall.txt")" "line one"$'\n'"line two of a tall payload"$'\n'"TALL2669 END")"
 assert_eq "...and one showing another payload's end does not" "no-region" \
     "$(_pane_trace_candidate "$(cat "$TMPD/tall.txt")" "some other payload")"
+# A paste placeholder broken over two rows, and one that ends a tall box (#3309).
+printf '%s\n' "> line one[Pasted" "  text #1 +1 line]" > "$TMPD/fold-wrapped.txt"
+printf '%s\n' "  line two of a tall payload[Pasted text #1 +1 line]" "$(printf '\342\224\200%.0s' 1 2 3 4 5 6 7 8)" "  footer" > "$TMPD/fold-tall.txt"
+for f in fold-wrapped.txt fold-tall.txt; do
+    pane=$(cat "$TMPD/$f"); payload="line one"$'\n'"line two of a tall payload"$'\n'"TALL2669 END"
+    if pane_holds_unsubmitted "$pane" "$payload"; then real=held; else real=not-held; fi
+    assert_eq "$f: held, for the trace and for the predicate" "held held" \
+        "$(_pane_trace_candidate "$pane" "$payload") $real"
+done
 
 echo
 echo "TOTAL=$TOTAL PASS=$PASS FAIL=$FAIL"

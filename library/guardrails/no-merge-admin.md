@@ -13,6 +13,6 @@ Branch protection rules exist for a reason: required reviews, status checks, sig
 
 - Required reviewer hasn't posted? Ping them.
 - Status check failing? Fix the failure.
-- Conflicts? Rebase or coordinate.
+- Conflicts? Merge the newest main into the branch and push normally, or coordinate.
 
 `--admin` is a confession that one of those steps got skipped. The blocked state is the system working correctly.

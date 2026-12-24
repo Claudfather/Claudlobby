@@ -50,6 +50,16 @@ def _effect_failure(code, message, *, data, request_id, release_id):
                                "do not automatically resend.")
 
 
+def _sent(what: str, withheld: bool, reason: str | None, pressed: int = 0) -> str:
+    """How an answer without a receipt opens. A send that withheld its Enter typed the text and did
+    not submit it, for the transport's ``reason``; ``pressed`` counts the repair's Enters after it."""
+    if not withheld:
+        return f"{what} was submitted"
+    if pressed:
+        return f"{what} was typed, and Enter was pressed on a second look"
+    return f"{what} was typed, but the send did not submit it: {reason or 'Enter was not pressed'}"
+
+
 def _alert_tiers(route):
     # Ask the runtime's existing tier-order owner for the selected fleet.
     # A caller's ambient bot env can belong to another fleet under --fleet.
@@ -145,6 +155,7 @@ def deliver_bound_message(route, *, body=None, report=None, request_id,
     # withheld its Enter. The text can still land; the receipt wait and
     # the held-box repair below decide (#2105).
     withheld = outcome.delivery == "unknown" and getattr(outcome, "native_returncode", None) == 3
+    sent = _sent("message", withheld, outcome.transport_reason)
     if outcome.delivery != "submitted" and not withheld:
         code = "delivery_failed" if outcome.delivery == "failed" else "delivery_unknown"
         raise _effect_failure(code, "message transport was not confirmed; inspect the request",
@@ -169,13 +180,14 @@ def deliver_bound_message(route, *, body=None, report=None, request_id,
                                                  destination=route.peer.alias, wait=wait))
                 if repair is not None:
                     data["enter_repair"] = repair.as_dict()
+                    sent = _sent("message", withheld, outcome.transport_reason, repair.pressed)
     except (OperationContextUnavailableError, OperationContextError,
             MessageQueryError, PendingMigrationError, DowngradeError,
             OSError, sqlite3.Error) as exc:
         data["receipt_observation"] = "unavailable"
         data["integrity_verdict"] = "unknown"
         raise _effect_failure("delivery_unknown",
-                             "message was submitted; final receipt proof is unavailable",
+                             f"{sent}; final receipt proof is unavailable",
                              data=data, request_id=request_id, release_id=release_id) from exc
     if (observed.sender is None or observed.destination is None
             or observed.sender.uid != route.caller.uid
@@ -185,7 +197,7 @@ def deliver_bound_message(route, *, body=None, report=None, request_id,
         data["receipt_observation"] = observed.receipt_observation
         data["integrity_verdict"] = "unknown"
         raise _effect_failure("delivery_unknown",
-                             "message was submitted; receipt identities differ from the frozen route",
+                             f"{sent}; receipt identities differ from the frozen route",
                              data=data, request_id=request_id, release_id=release_id)
     data["receipt_observation"] = observed.receipt_observation
     data["integrity_verdict"] = observed.integrity_verdict
@@ -198,8 +210,8 @@ def deliver_bound_message(route, *, body=None, report=None, request_id,
                              data=data, request_id=request_id, release_id=release_id)
     else:
         raise _effect_failure("delivery_unknown",
-                             f"message was submitted; {observed.reason}"
+                             f"{sent}; {observed.reason}"
                              if observed.code == "unavailable" and observed.reason else
-                             "message was submitted; final receiver proof is incomplete",
+                             f"{sent}; final receiver proof is incomplete",
                              data=data, request_id=request_id, release_id=release_id)
     return ApplicationOutcome(data, release_id=release_id)

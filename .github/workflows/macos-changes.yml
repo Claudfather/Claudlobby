@@ -1,7 +1,7 @@
 name: macos-changes
 
-# The one macOS job of a ready pull request: the tests of what it changes, and those only
-# a Mac can run (tests/macos_choice.py). The nightly and release runs hold the whole suite on macOS, and
+# The one macOS job of a ready pull request, of about ten minutes at most: the tests that belong to
+# what it changes, and those only a Mac can run (tests/macos_choice.py). The nightly and release runs hold the whole suite on macOS, and
 # so does test.yml for a pull request with the macos-on-draft label. Apart from
 # test.yml, so that marking a draft ready repeats none of its Linux jobs.
 on:
@@ -35,7 +35,6 @@ jobs:
       checks: read
     outputs:
       run: ${{ steps.earlier.outputs.run || steps.choice.outputs.run }}
-      harness: ${{ steps.choice.outputs.harness }}
       choice: ${{ steps.choice.outputs.choice }}
     steps:
       - name: Look for a green result this commit already has
@@ -77,8 +76,8 @@ jobs:
     needs: [choose]
     if: needs.choose.outputs.run == 'true'
     runs-on: macos-latest
-    # Each step below stops its own tests and says why. This is for what hangs outside them.
-    timeout-minutes: 180
+    # The tests are stopped after 15, and the log says so. This is for what hangs outside them.
+    timeout-minutes: 45
     env:
       PYTHONHASHSEED: "0"
     steps:
@@ -117,7 +116,7 @@ jobs:
       - name: Run the chosen tests
         env:
           CLAUDLOBBY_CI_NATIVE_SMOKE: '1'
-          STOP_AFTER: ${{ fromJSON(needs.choose.outputs.choice).stop_after }}
+          STOP_AFTER: "15" # STOP_MINUTES in tests/macos_choice.py
         run: |
           out="macos-results/suite/part-shard-1"; mkdir -p "$out"
           test_scratch="$(mktemp -d)"
@@ -138,37 +137,6 @@ jobs:
               .venv/bin/python -m pytest -v -n 3 --maxschedchunk=1 --basetemp "$(mktemp -d /tmp/pt.XXXX)" \
               --maxfail=20 --junitxml="$out/pytest-results.xml" \
               -m "not quarantine and not harness" @suite.txt 2>&1 | tee "$out/pytest.log"
-            result=${PIPESTATUS[0]}
-            case "$result" in 124 | 137)
-              echo "::error::Stopped at the limit of $STOP_AFTER minutes. That is not a failed test. The macos-on-draft label runs the whole suite instead, on more computers." ;;
-            esac
-          else
-            cat "$out/collection.txt"
-          fi
-          printf '%s\n' "$result" > "$out/pytest.rc"
-          exit "$result"
-      - name: Run the harness tests of the changed files
-        if: ${{ !cancelled() && needs.choose.outputs.harness == 'true' }}
-        env:
-          STOP_AFTER: "75" # The canary's took 50 on 2026-12-23, and the others under 4 each.
-        run: |
-          out="macos-results/harness/part-shard-1"; mkdir -p "$out"
-          test_scratch="$(mktemp -d)"
-          mkdir -p "$test_scratch"/{home,tmp,config,cache,state,data}
-          export HOME="$test_scratch/home" TMPDIR="$test_scratch/tmp" \
-            XDG_CONFIG_HOME="$test_scratch/config" XDG_CACHE_HOME="$test_scratch/cache" \
-            XDG_STATE_HOME="$test_scratch/state" XDG_DATA_HOME="$test_scratch/data" \
-            PLANE_EMIT_DISABLED=1
-          set +e
-          .venv/bin/python -m pytest --collect-only --verbosity=-1 \
-            -m "harness and not quarantine" @harness.txt > "$out/collection.txt" 2>&1 \
-            && .venv/bin/python tests/ci_shards.py ids "$out/collection.txt" "$out/collected.txt"
-          result=$?
-          if [ "$result" -eq 0 ]; then
-            # One at a time, as everywhere: the canaries share the computer's service manager.
-            gtimeout --signal=INT --kill-after=60 "${STOP_AFTER}m" \
-              .venv/bin/python -m pytest -v --junitxml="$out/pytest-results.xml" \
-              -m "harness and not quarantine" @harness.txt 2>&1 | tee "$out/pytest.log"
             result=${PIPESTATUS[0]}
             case "$result" in 124 | 137)
               echo "::error::Stopped at the limit of $STOP_AFTER minutes. That is not a failed test. The macos-on-draft label runs the whole suite instead, on more computers." ;;

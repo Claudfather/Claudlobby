@@ -71,7 +71,7 @@ VAULT = ("conformance.yml", "vault-tests")
 QUARANTINE = ("quarantine.yml", "quarantine")
 ONE_PROCESS = ("one-process.yml", "pytest")
 DOCUMENTS = ("test.yml", "documents")  # in place of the Linux shards, for a change to documents alone
-MACOS_CHANGES = ("macos-changes.yml", "macos")  # one job: chosen tests, then a changed harness
+MACOS_CHANGES = ("macos-changes.yml", "macos")  # one job: chosen tests, and no harness
 REQUIRED = (PYTEST, HARNESS, HARNESS_MACOS, UBUNTU_SHARDS, MACOS_SHARDS, VAULT, MACOS_CHANGES, ONE_PROCESS, DOCUMENTS)
 
 # Each sharded lane's gate: its job id, and the check name the merge gate reads.
@@ -276,12 +276,11 @@ def test_every_other_job_that_runs_pytest_leaves_quarantine_out(tmp_path):
 
 
 def test_the_macos_job_of_a_change_selects_as_the_whole_macos_lane():
-    """The chosen tests as its shards run them, and a changed harness as its harness job does."""
-    argvs = _pytest_argvs(MACOS_CHANGES)
-    assert [(argv[argv.index("-m") + 1], argv[argv.index("-m") + 2]) for argv in argvs] == [
-        *[(_expression(MACOS_SHARDS), "@suite.txt")] * 2, *[(_expression(HARNESS_MACOS), "@harness.txt")] * 2]
-    for listing, run in (argvs[:2], argvs[2:]):
-        assert listing[:2] == ["--collect-only", "--verbosity=-1"] and "--collect-only" not in run
+    """The chosen tests as its shards run them, and no harness test."""
+    listing, run = _pytest_argvs(MACOS_CHANGES)
+    assert [(argv[argv.index("-m") + 1], argv[argv.index("-m") + 2]) for argv in (listing, run)] == [
+        (_expression(MACOS_SHARDS), "@suite.txt")] * 2
+    assert listing[:2] == ["--collect-only", "--verbosity=-1"] and "--collect-only" not in run
 
 
 def test_the_job_of_a_change_to_documents_selects_as_the_linux_shards():
@@ -649,14 +648,14 @@ def test_the_end_of_a_linux_run_looks_for_the_next_one():
 
 def test_no_job_with_a_right_to_start_runs_or_write_statuses_serves_a_pull_request():
     """Only these jobs in the workflows of main's runs hold either right. `tests` passes one on
-    to `next` (test_release_runs.py)."""
+    to `next`, and `tested` only reads (test_release_runs.py)."""
     workflows = ("test.yml", "main-tests.yml", "release-tests.yml")
     holders = {
         (name, job) for name in workflows for job, spec in _workflow(name)["jobs"].items()
         if {"actions", "statuses"} & set(spec.get("permissions", {}))
     }
     assert holders == {("test.yml", "next"), ("main-tests.yml", "look"),
-                       *(("release-tests.yml", job) for job in ("check", "tests", "result"))}
+                       *(("release-tests.yml", job) for job in ("check", "tests", "result", "tested"))}
     assert [_workflow(name)["permissions"] for name in workflows] == [{"contents": "read"}, {}, {}]
     assert all("pull_request" not in _workflow(name)[True] for name in workflows[1:])
 
@@ -823,8 +822,7 @@ def test_only_the_full_suite_lanes_run_tests_in_parallel_under_a_short_base():
     runs four in a release run and one process at night, the only run of the whole suite in
     one process. Every other job is serial: the harness's canaries share one service
     manager."""
-    changes, changed_harness = _pytest_argvs(MACOS_CHANGES)[1::2]
-    for run, workers in ((_pytest_argvs(MACOS_SHARDS)[1], "3"), (_pytest_argvs(UBUNTU_SHARDS)[1], "4"), (changes, "3"),
+    for run, workers in ((_pytest_argvs(MACOS_SHARDS)[1], "3"), (_pytest_argvs(UBUNTU_SHARDS)[1], "4"), (_pytest_argvs(MACOS_CHANGES)[1], "3"),
                          (_pytest_argvs(DOCUMENTS)[1], "4")):
         assert run[run.index("-n") + 1] == workers, run
         assert "/tmp/pt." in run[run.index("--basetemp") + 1], run
@@ -839,8 +837,8 @@ def test_only_the_full_suite_lanes_run_tests_in_parallel_under_a_short_base():
     addopts = [line for line in CONFIG.read_text().splitlines() if line.startswith("addopts")]
     assert not any(" -n" in line for line in addopts), addopts  # local runs stay serial
     parallel = {MACOS_SHARDS, UBUNTU_SHARDS, PYTEST, MACOS_CHANGES, DOCUMENTS}
-    for lane in (set(_jobs_running_pytest()) - parallel) | {MACOS_CHANGES}:
-        for argv in [changed_harness] if lane == MACOS_CHANGES else _pytest_argvs(lane):
+    for lane in set(_jobs_running_pytest()) - parallel:
+        for argv in _pytest_argvs(lane):
             assert not any(arg.startswith(("-n", "--numprocesses")) for arg in argv), (lane, argv)
     for lane, gate in ((MACOS_SHARDS, "supported-macos"), (UBUNTU_SHARDS, "supported-ubuntu")):
         runs = " ".join(s.get("run", "") for s in _workflow("test.yml")["jobs"][gate]["steps"])
