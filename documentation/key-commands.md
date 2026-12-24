@@ -137,10 +137,14 @@ to restart the bots that still have the old one, and restart only those you name
 - **Several keys at once.** `set` takes several names, such as a client's ID and its secret. It asks for each value, tests
   them as the bots would have them together, says for each what a yes does, and asks once. All of them are saved in one step,
   or none, and each bot is offered one restart. A name that you give no value for, with Enter, stays as it is. The end says for
-  each name what came of it, also when the save fails.
+  each name what came of it, also when the save fails. When a line for one of the names changes while a question is open,
+  nothing is saved.
 - **Values that a key needs.** When a key cannot be tested without another value and its bots have none, `set` asks for that
   one too. Some providers list what a key reaches, as PostHog does its projects. When that settles values that the bots have
-  nowhere, `set` takes the only one, or asks you to choose, and the question before the save has them too.
+  nowhere, `set` takes the only one, or asks you to choose. The summary before the question has them too, with the bots that
+  get them. It takes none that would also reach a bot for which this key was not found to go with it, such as one with a key
+  of its own, and none that a line of a `.env` may set already in a form that it cannot read. It then says why, and
+  `--bot BOT` sets the value for one bot alone.
 - **For one bot.** A bot's own value wins over the team's, this installation's and this computer's. `set` says which of
   them it will hide, for that bot alone. `remove --bot BOT` gives the bot the nearest of them back.
 - **What a removal does.** Before the question, `remove` says what each bot needs the key for, which level and file it goes
@@ -185,12 +189,13 @@ to restart the bots that still have the old one, and restart only those you name
   file gave a connector before that file was changed, until its bot restarts. If the key is in use in such a place, replace it
   there before you delete it.
 
-With `--json`, both put these in `data`, also when you change nothing or the save fails. No field has any part of a value.
+With `--json`, both put these in `data`, also when you change nothing or the save fails. After Ctrl-C it can be empty. No
+field has any part of a value.
 
 | Field | What it has |
 | --- | --- |
-| `level`, `bot`, `file` | `fleet` or `bot`, the bot's name or null, and the `.env` |
-| `left_out[]` | The names that `set` was given no value for |
+| `fleet`, `level`, `bot`, `file` | The team's name, `fleet` or `bot`, the bot's name or null, and the `.env` |
+| `left_out[]` | The names that `set` was given no value for, or took none for |
 | `keys[].key`; `saved`, or for `remove` `removed` | The key's name, and whether this command changed it |
 | `keys[].already_saved` | Only of `set`: whether the file had this value already, so that nothing was written |
 | `keys[].instead[]` | Only of `remove`: for each `bot` the `level` it gets a value from (null when that cannot be told), whether that is `set` (null when it cannot be told, with the `problem`), and the key it has `in_its_place` |

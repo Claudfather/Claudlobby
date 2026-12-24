@@ -8,7 +8,7 @@ the contract. Every key is made up.
 
 from __future__ import annotations
 
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager, nullcontext, suppress
 from dataclasses import replace
 from functools import partial
 import io
@@ -1651,6 +1651,16 @@ def test_ctrl_c_ends_it_where_a_value_is_typed_too(person):
     assert termios.tcgetattr(person.mine) == person.before
 
 
+@pytest.mark.parametrize("ends", [False, True])
+def test_ctrl_c_at_a_question_is_enter_unless_that_would_go_on(person, monkeypatch, ends):
+    def interrupted() -> str:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(person.terminal._stream, "readline", interrupted)
+    with pytest.raises(KeyboardInterrupt) if ends else nullcontext():
+        assert person.terminal.ask("Which one? ", ends=ends) == ""
+
+
 @pytest.mark.parametrize("script, code", [
     ([("not shown as you type: ", NEW_KEY), ("to change nothing: ", "")], 0),
     ([("not shown as you type: ", b"made-up\x03")], 4),
@@ -1683,7 +1693,7 @@ def _in_a_terminal(folder: Path, base: str, name: str, script: list[tuple], open
         opened.append(mine)
     command = [sys.executable, "-m", "tests.fixtures.key_crew", str(folder), base, "connector", "keys", verb, name, *words]
     if shell:
-        then = ('trap : INT QUIT; before=$(stty -g <&1); "$@"; code=$?; [ "$before" = "$(stty -g <&1)" ] && echo "the terminal is '
+        then = ('trap : INT QUIT; before=$(stty -g <&2); "$@"; code=$?; [ "$before" = "$(stty -g <&2)" ] && echo "the terminal is '
                 f'as it was"; {shell}; exit $code')
         command = ["bash", "-c", then, "_", *command]
     child = subprocess.Popen(

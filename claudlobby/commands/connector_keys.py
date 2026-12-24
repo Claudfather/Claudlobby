@@ -90,9 +90,9 @@ class Terminal:
             for one, before in self._ends.items():
                 signal.signal(one, before or signal.SIG_DFL)
 
-    def ask(self, prompt: str) -> str:
-        """One answer; "" for Enter alone, Ctrl-C or a terminal that is gone. What was typed or pasted
-        before the question was on screen answers nothing."""
+    def ask(self, prompt: str, *, ends: bool = False) -> str:
+        """One answer; "" for Enter alone, Ctrl-C or a terminal that is gone. With ``ends``, where Enter goes on, Ctrl-C ends the
+        command instead. What was typed or pasted before the question was on screen answers nothing."""
         from .owner_terminal_consent import drop_typed_ahead
 
         try:
@@ -103,6 +103,8 @@ class Terminal:
             return self._stream.readline().strip()
         except KeyboardInterrupt:
             self.say("")
+            if ends:
+                raise
             return ""
         except OSError:
             return ""
@@ -308,11 +310,21 @@ def _after(changes) -> tuple[list[str], dict[str, list[dict]]]:
     """What came of each key, then for each one how its bots stand now and whether anything here still needs the old one.
     And, by key, what is known of each of those bots, for ``_data``."""
     first, then, rows = [_outcome(one) for one in changes.keys], [], {}
-    first += [f"{name} stays as it was, since nothing was given for it." for name in changes.left]
+    first += _left(changes)
     for one in changes.keys:
         lines, rows[one.name] = _how_it_stands(one)
         then += ["", f"{one.name}:", *lines] if len(changes.keys) > 1 else lines
     return [*first, *then], rows
+
+
+def _left(changes) -> list[str]:
+    return [f"{name} stays as it was, since {why}." for name, why in changes.left.items()]
+
+
+def _not_done(changes, done: str) -> tuple[str, ...]:
+    """How each name stands when the write failed, which is one step for all of them."""
+    lines = [_outcome(one) if one.kept else f"{one.name} was not {done}." for one in changes.keys] + _left(changes)
+    return tuple(lines) if len(lines) > 1 else ()
 
 
 def _outcome(change) -> str:
@@ -415,7 +427,7 @@ def _data(changes, done: str, bots: dict[str, list[dict]] | None = None, more: C
     how the bots of each one stand, once that was looked at at the end, and ``more`` gives what only one command has."""
     fields = ("key", "level", "state", "result", "detail", "at_fault", "bots")
     return {
-        "fleet": changes.fleet, "level": changes.level, "bot": changes.bot, "file": str(changes.path), "left_out": changes.left,
+        "fleet": changes.fleet, "level": changes.level, "bot": changes.bot, "file": str(changes.path), "left_out": [*changes.left],
         "keys": [{"key": one.name, done: one.changed_at is not None, **more(one),
                   "test": [{name: asdict(group)[name] for name in fields} for group in one.answers], "untested": one.untested,
                   "bots": (bots or {}).get(one.name, []), "keep_the_old_one": None if bots is None else one.keep,
@@ -431,9 +443,8 @@ def finish(terminal, changes, done: str, write: Callable, data: Callable) -> Com
             if not changes.kept:
                 try:
                     write()
-                except CommandFailure as exc:  # one step for all of them, so none is left open
-                    exc.data = data()
-                    exc.partial_lines = tuple(f"{one.name} was not {done}." for one in changes.keys) * (len(changes.keys) > 1)
+                except CommandFailure as exc:
+                    exc.data, exc.partial_lines = data(), _not_done(changes, done)
                     raise
                 with suppress(KeyboardInterrupt):
                     terminal.say(f"{done.capitalize()}.")

@@ -54,8 +54,6 @@ class Left(NamedTuple):
 class KeyRemoval(KeyChange):
     """One key that is taken away from a fleet's level, or from one bot's."""
 
-    #: The lines that go, as the file has them. A yes is for these and no others.
-    lines: list[str] = field(default_factory=list, repr=False)
     #: What each user needs the key for, by what it declares.
     needed_for: dict[str, set[str]] = field(default_factory=dict)
     left: Left = field(default=None, repr=False)
@@ -164,12 +162,7 @@ class KeyRemoval(KeyChange):
 
     def remove(self) -> None:
         """Take the lines away, for ``KeyChanges.write``."""
-        def the_same() -> None:
-            if dotenv.lines_for(self.path, self.name) != self.lines:
-                raise CommandFailure("conflict", f"conflict: what {self.path} has for {self.name} changed after you were "
-                                                 "asked; nothing was removed", hint="run the command again")
-
-        dotenv.remove_key(self.path, self.name, last_check=the_same)
+        dotenv.remove_key(self.path, self.name, last_check=lambda: self.same_lines("removed"))
 
 
 def begin_remove(*, root: Path, fleet: str | None, name: str, bot: str | None = None) -> KeyChanges:

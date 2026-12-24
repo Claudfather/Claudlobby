@@ -571,7 +571,7 @@ def _http_check(session: _Session, row: Row, values: dict[str, str]) -> Answer:
         if not isinstance(doc, dict) or doc.get("data") is None:
             return Answer("no_answer", f"HTTP {reply.status} from {host} with no data")
     if check.get("reaches"):
-        return _reached(check, reply, host)
+        return _reached(session, check, reply, host)
     return Answer("works", f"{host}: {check['means']}" if check.get("means")
                   else f"HTTP {reply.status} from {host}")
 
@@ -648,7 +648,7 @@ def _judge(session: _Session, check: dict, reply: _Reply, page: dict | None,
                            said=said)
 
 
-def _reached(check: dict, reply: _Reply, host: str) -> Answer:
+def _reached(session: _Session, check: dict, reply: _Reply, host: str) -> Answer:
     """What an accepted key reaches. A key that reaches nothing cannot do what
     the bot needs, as a GitHub token that reaches no repository cannot."""
     (what, path), = check["reaches"].items()
@@ -663,17 +663,20 @@ def _reached(check: dict, reply: _Reply, host: str) -> Answer:
         # ``empty``: where an empty list can be the provider's own lag, it says nothing.
         return Answer(check.get("empty") or "lacks_permission", f"{host} accepts the key, but it reaches no {what}")
     return Answer("works", f"HTTP {reply.status} from {host}", choices=tuple(
-        _choice(check, item) for item in items if fields and isinstance(item, dict)))
+        _choice(session, check, item) for item in items if fields and isinstance(item, dict)))
 
 
-def _choice(check: dict, item: dict) -> dict:
+def _choice(session: _Session, check: dict, item: dict) -> dict:
     """One of the things a key reaches: the fields that the row passes on, the region it was found in, and what
-    choosing it settles, each other value by its name."""
+    choosing it settles, each other value by its name. A value that the row's ``shape`` does not know settles nothing."""
     found = {name: item.get(name) for name in check["choices"]} | (
         {"region": check["region"]} if check.get("region") else {})
     settles = {name: what.get(found.get("region")) if isinstance(what, dict) else found.get(what)
                for name, what in (check.get("settles") or {}).items()}
-    return {**found, "settles": {name: str(value) for name, value in settles.items() if value not in (None, "")}}
+    shape = check.get("shape") or {}
+    return {**{name: value if value is None or isinstance(value, int) else session.scrub(value) for name, value in found.items()},
+            "settles": {name: str(value) for name, value in settles.items()
+                        if value not in (None, "") and re.fullmatch(shape.get(name, ".*"), str(value))}}
 
 
 def _each_region(session: _Session, row: Row, asks: dict[str, str], values: dict[str, str]) -> Answer:

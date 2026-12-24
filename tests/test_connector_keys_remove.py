@@ -109,7 +109,7 @@ def test_a_bots_own_key_goes_and_it_gets_the_teams(crew, own, remove, fake):  # 
 def test_anything_but_yes_changes_nothing(crew, own, remove, answer):  # noqa: F811
     before, samples = own.read_bytes(), _samples(crew)
     status, out, _shown = remove(answer, words=WRITERS)
-    assert status == (4 if isinstance(answer, KeyboardInterrupt) else 0) and "othing was changed" in out
+    assert status == 0 and "othing was changed" in out
     assert _untouched(crew, (own, before)) and _samples(crew) == samples and crew.told == []
 
 

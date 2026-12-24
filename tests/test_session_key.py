@@ -662,7 +662,7 @@ def test_an_old_key_can_go_only_when_nothing_here_has_it_or_may_have_it(fields, 
     (Seen(UNSEEN), {"cleo": None}, False, "was restarted and could not be looked at, so what it runs with is not known."),
 ])
 def test_a_bot_that_declares_no_use_of_the_key_is_told_of_the_old_one_all_the_same(seen, restarted, late, says):
-    change = _change(seen=_with(*CLEO, has=seen.has, old_in=seen.old_in), restarted=restarted)
+    change = _change(seen=_with(*CLEO, has=seen.has, old_in=seen.old_in), restarted=restarted, had_it={"cleo"})
     assert (change.late("cleo"), change.holders) == (late, ["cleo"] if late else [])
     assert f"\n  cleo {says}\n" in "\n".join(connector_keys._after(KeyChanges([change]))[0])
 

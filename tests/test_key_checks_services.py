@@ -429,6 +429,13 @@ def test_an_address_that_is_empty_is_not_named():
 # ----------------------------------------------------------------------
 
 
+def test_what_is_saved_from_a_providers_answer_has_a_form_that_the_row_gives():
+    for service, rows in kc.load_table().items():
+        for row in rows.values():
+            taken = {name for name, field in (row.check.get("settles") or {}).items() if isinstance(field, str)}
+            assert taken <= {*(row.check.get("shape") or {})}, f"{service}.{row.short}"
+
+
 class TestPostHog:
     CASE = BY_KEY["POSTHOG_API_KEY"]
     REFUSED = (401, {"code": "invalid_personal_api_key", "detail": "Invalid personal API key."})

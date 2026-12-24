@@ -57,7 +57,8 @@ from . import dotenv, env_tiers, key_problems, session_environment, stop_request
 from .command_result import CommandFailure
 from .config import TELEGRAM_PLUGIN_TOKEN_VAR, telegram_channel_rel, telegram_handle
 from .credentials import DeclarationsUnreadable, declared_and_resolved, unset
-from .key_checks import _ALIKE, CHANNEL_TOKEN_FILE, Answer, FleetCheck, _gh_token, _may_set, ask, channel_token, plan_fleet
+from .key_checks import (_ALIKE, CHANNEL_TOKEN_FILE, Answer, FleetCheck, _gh_token, _may_set, _none, ask, channel_token,
+                         plan_fleet)
 from .operation_context import resolve_operation_scope
 from .paths import managed_settings_path
 
@@ -74,8 +75,8 @@ OF_A_BOT = ("bot", *env_tiers.IN_FLEET_YAML, SETTINGS)
 _CLAUDES = ("settings.json", "settings.local.json", "managed-settings.json", ".claude.json", ".config.json")
 #: Those with what Claude remembers of an account too, such as the folders a person worked in, which gives a bot nothing.
 _OF_THE_ACCOUNT = (".claude.json", ".config.json")
-#: No more than this of a provider's own words is shown.
-_WORDS = 100
+#: No more than this of a provider's own name for something is shown, so that what stands behind it stays on its line.
+_NAME = 40
 #: A session that does not answer in this time was not seen. It is there for one that hangs.
 _LOOK_S = 60.0
 #: A key shorter than this, as in ``credentials.shown_ending``, can be in another text by chance.
@@ -554,6 +555,8 @@ class KeyChange:
     provider: Any = field(default=None, repr=False)
     #: For one bot's level: the files of the less specific ones, which other bots read too.
     shared: tuple[Path, ...] = ()
+    #: The file's lines for the name, as they were read. A yes is for these and no others.
+    lines: list[str] = field(default_factory=list, repr=False)
     #: The value to save, once there is one (``take``).
     value: str = field(default="", repr=False)
     #: The provider's own words for that, when it is one that a key was found to reach (``KeyChanges.choices``).
@@ -607,6 +610,13 @@ class KeyChange:
         """Make ``value`` the one to save. When the file has it already, there is nothing to save or record for this one
         (``kept``), and the keys before it are what the bots are seen with."""
         self.value, self.kept = value, self._holds(value)
+
+    def same_lines(self, done: str) -> None:
+        """Refuse, right before the write, a file with other lines for the name by now."""
+        if dotenv.lines_for(self.path, self.name) != self.lines:
+            self.kept = False
+            raise CommandFailure("conflict", f"conflict: what {self.path} has for {self.name} changed after you were asked; "
+                                             f"nothing was {done}", hint="run the command again")
 
     @property
     def is_key(self) -> bool:
@@ -832,15 +842,12 @@ class KeyChange:
         """The results of ``check`` that are about what the bots have instead of an old key."""
         return list(self.check.results)
 
-    def record(self, told: set) -> None:
-        """Record the change, and the answer to its test. Never raises: the file is changed whatever
-        happens here, and what did not is in ``gaps``. ``told`` has the bot and key of each result that is
-        recorded already, since one test can be about several of the keys that change."""
+    def record(self, answers: tuple) -> None:
+        """Record the change, and ``answers``, what the tests said that is told with this one. Never raises: the file is
+        changed whatever happens here, and what did not is in ``gaps``."""
         self._record(self.action)
-        results = tuple(one for one in (self.check.results if self.check else ()) if (one.bot, one.key) not in told)
-        if results:
-            told.update((one.bot, one.key) for one in results)
-            self._report(replace(self.check, results=results))
+        if answers:
+            self._report(replace(self.check, results=answers))
 
     #: What was done, as its record has it.
     action = "set"
@@ -898,8 +905,8 @@ class KeyChanges:
     def __init__(self, keys: list[KeyChange], reading: Reading | None = None):
         first, self.keys = keys[0], keys
         self.context, self.fleet, self.bot, self.level, self.path = first.context, first.fleet, first.bot, first.level, first.path
-        #: The names that nothing was given for, so that they stay as they are.
-        self.left: list[str] = []
+        #: The names that stay as they are, each with why.
+        self.left: dict[str, str] = {}
         self.restarted = first.restarted
         self._reading = reading
         for one in keys:
@@ -908,7 +915,7 @@ class KeyChanges:
     def drop(self, change: KeyChange) -> None:
         """Leave the key of ``change`` as it is, whether it is one of these or was offered besides."""
         self.keys = [one for one in self.keys if one is not change]
-        self.left.append(change.name)
+        self.left[change.name] = "nothing was given for it"
 
     def add(self, change: KeyChange, value: str, chosen: str = "") -> None:
         """Save ``value`` too, for a change from ``lacks`` or ``choices``."""
@@ -977,30 +984,52 @@ class KeyChanges:
 
     def choices(self) -> list[Choice]:
         """What the last test found that a key reaches, where that settles a value that its bots have nowhere: what is so
-        whichever one is chosen, as a choice with one option, and what depends on it. Nothing for a key whose bots are not all
-        given the same to choose from."""
+        whichever one is chosen, as a choice with one option, and what depends on it. A value that would reach a bot that it
+        was not found for, or that may be set already, is not offered, and ``left`` says why."""
         found = []
         for one in self.keys:
-            lists, changes = [], {}
-            for result in one.check.results if one.check else ():
-                if result.key != one.name or result.bot not in one.bots:
-                    continue
-                values = self._reading.declared[result.bot][1]
-                names = {name for choice in result.choices for name in choice["settles"] if unset(values.get(name))}
-                changes |= {name: change for name in names if (change := self._also(name, {result.bot}))}
-                if names & {*changes}:
-                    lists.append(result.choices)
-            choices = lists[0] if lists and all(each == lists[0] for each in lists) else ()
+            reaches = {result.bot: result.choices for result in (one.check.results if one.check else ())
+                       if result.key == one.name and result.bot in one.bots}
+            changes, choices = {}, ()
+            for bot, theirs in reaches.items():
+                for name in sorted({name for choice in theirs for name in choice["settles"]} - {*changes}):
+                    if change := self._offer(one, name, bot, reaches):
+                        changes[name], choices = change, max(choices, theirs, key=len)
             the_same = {name for name in changes if len({choice["settles"].get(name) for choice in choices}) == 1}
             for names in (the_same, {*changes} - the_same):
                 options: dict[tuple, list[dict]] = {}  # by what each settles
                 for choice in choices:
-                    values = {name: value for name, value in choice["settles"].items() if name in names and not why_again(name, value)}
+                    values = {name: value for name, value in choice["settles"].items() if name in names}
                     if values:
                         options.setdefault(tuple(sorted(values.items())), []).append(choice)
                 if options:
                     found.append(Choice(one.name, changes, [(_in_words(alike), dict(values)) for values, alike in options.items()]))
         return found
+
+    def _offer(self, key: KeyChange, name: str, bot: str, reaches: dict[str, tuple]) -> KeyChange | None:
+        """The change of ``name``, which ``bot`` has no value for, to one of those that ``key`` was found to reach, or None.
+        Every bot that would get the value has to have none, and to have been found to reach the same with that key."""
+        if name in self.left or not unset(self._reading.declared[bot][1].get(name)):
+            return None
+        change = self._also(name, {bot})
+        for each in dict.fromkeys((bot, *(change.bots if change else ()))):
+            has = _none(self._reading.plan.session, self._reading.declared[each][1], name)
+            if has.result != "missing":
+                self.left[name] = has.detail
+                return None
+        if change is None:
+            return None
+
+        def settles(bot: str) -> set:
+            return {choice["settles"].get(name) for choice in reaches.get(bot, ())}
+
+        most, with_it = max(map(settles, reaches), key=len), {reader.who for reader in key.also if reader.at}
+        others = [each for each in change.bots if settles(each) != most] + [
+            reader.who if reader.at else f"perhaps {reader.who}" for reader in change.also if reader.who not in with_it]
+        if others:
+            self.left[name] = (f"it would reach {', '.join(others)} too, and this {key.name} was not found to go with it there. "
+                               "To set it for one bot alone, name that bot with --bot")
+        return None if others else change
 
     def look(self) -> None:
         """See what each running bot of this installation has, which of this fleet's are being stopped, and where
@@ -1026,7 +1055,12 @@ class KeyChanges:
     def save(self) -> None:
         """Save every new value in one step. A failure raises ``CommandFailure``, with the file as it was."""
         new = [one for one in self.keys if not one.kept]
-        self.write(lambda: dotenv.set_keys(self.path, {one.name: one.value for one in new}),
+
+        def the_same() -> None:
+            for one in self.keys:
+                one.same_lines("saved")
+
+        self.write(lambda: dotenv.set_keys(self.path, {one.name: one.value for one in new}, last_check=the_same),
                    lambda: all(one._holds(one.value) for one in new), "saved")
 
     def write(self, write, is_done, done: str) -> None:
@@ -1040,7 +1074,7 @@ class KeyChanges:
             write()
             now()
         except OSError as exc:
-            what = "the key was not" if len(self.keys) == 1 else "none of the keys was"
+            what = "the key was not" if sum(not one.kept for one in self.keys) == 1 else "none of the keys was"
             raise CommandFailure("unavailable", f"{what} {done} ({exc.strerror or type(exc).__name__}); "
                                                 f"{self.path} is as it was") from exc
         except KeyboardInterrupt:
@@ -1050,14 +1084,21 @@ class KeyChanges:
             now()
 
     def record(self) -> None:
-        """Record each change and the answers to the tests (``KeyChange.record``)."""
-        told: set = set()
-        for one in self.keys:
-            if not one.kept:
-                try:
-                    one.record(told)
-                except KeyboardInterrupt:
-                    one.gaps.append("Recording it was interrupted from this terminal, so its record may be missing.")
+        """Record each change and the answers to the tests (``KeyChange.record``). One test can be about several of the
+        keys, and each of them asked for its own bots. A key's problem ends only when all of its bots have an answer, so
+        those go together: to the change of the key that they are about, or else to the first that asked."""
+        saved = [one for one in self.keys if not one.kept]
+        answers, teller = {}, {}
+        for one in saved:
+            for answer in one.check.results if one.check else ():
+                answers[answer.bot, answer.key] = answer
+                teller.setdefault(answer.part_of or answer.key, one)
+        teller |= {one.name: one for one in saved}
+        for one in saved:
+            try:
+                one.record(tuple(answer for answer in answers.values() if teller[answer.part_of or answer.key] is one))
+            except KeyboardInterrupt:
+                one.gaps.append("Recording it was interrupted from this terminal, so its record may be missing.")
 
     @property
     def stopping(self) -> frozenset[str]:
@@ -1094,13 +1135,16 @@ class Choice(NamedTuple):
 
 def _in_words(choices: list[dict]) -> str:
     """What one of a provider's choices is, or what several have in common, on one line with its name first. The words are the
-    provider's, so nothing in them may move a terminal's cursor, and they are cut to a line."""
-    fields = {name: value for name, value in choices[0].items() if name != "settles" and value not in (None, "")
+    provider's, so nothing in them may move a terminal's cursor, or push what stands behind them off the line."""
+    def said(value) -> str:
+        text = " ".join("".join(one if one.isprintable() else " " for one in str(value)).split())
+        return text if len(text) <= _NAME else text[:_NAME] + "..."
+
+    fields = {name: said(value) for name, value in choices[0].items() if name != "settles" and value is not None
               and all(other.get(name) == value for other in choices)}
-    named = fields.pop("name", None)
-    rest = ", ".join(f"{name} {value}" for name, value in fields.items())
-    words = "".join(one if one.isprintable() else " " for one in (f"{named} ({rest})" if named and rest else str(named or rest)))
-    return words if len(words) <= _WORDS else words[:_WORDS] + "..."
+    named = fields.pop("name", "")
+    rest = ", ".join(f"{name} {words}" for name, words in fields.items() if words)
+    return f"{named} ({rest})" if named and rest else named or rest
 
 
 def restart_command(fleet: str, bot: str) -> str:
@@ -1301,8 +1345,8 @@ def read_for(*, root: Path, fleet: str | None, names: list[str], bot: str | None
 
 
 def _other_teams(context, name: str, path: Path) -> list[Reader]:
-    """The bots of the installation's other teams that get ``name`` from ``path``, and those for which that is not
-    known."""
+    """The bots of the installation's other teams that get ``name`` from ``path``, the installation's own file, or will once
+    it is saved there, and those for which that is not known."""
     from .key_listing import _used_for
 
     contexts, found = _sessions(context.paths.root)[0], []
@@ -1319,7 +1363,8 @@ def _other_teams(context, name: str, path: Path) -> list[Reader]:
             found.append(Reader(f"the team {fleet.name}", why="its keys cannot be read"))
             continue
         for bot, (needs, values) in declared.items():
-            if not any(line.file == path for line in lines_giving(team, bot, name, values.get(name))[:1]):
+            line = next(iter(lines_giving(team, bot, name, values.get(name))), None)
+            if line is not None and line.file != path and line.level != "host":  # one that wins over that file's
                 continue
             who, targets = f"{bot} of {fleet.name}", [target for target in plan.targets if target.bot == bot]
             if uses := _used_for(name, needs, targets) | ({"Telegram"} if bot in gets_the_plugins(declared, targets, name)
@@ -1337,10 +1382,9 @@ def begin_set(*, root: Path, fleet: str | None, names: list[str], bot: str | Non
     may be a value typed in the wrong place, and a level file that could not take a key, or whose
     shell would stop before it. One that is refused refuses them all.
     """
-    names = list(dict.fromkeys(names))
     reading = read_for(root=root, fleet=fleet, names=names, bot=bot)
-    return KeyChanges([_set_change(reading, name, "that name" if len(names) == 1 else f"the name in place {at}")
-                       for at, name in enumerate(names, 1)], reading)
+    return KeyChanges([_set_change(reading, name, "that name" if len(names) == 1 else f"the name in place {names.index(name) + 1}")
+                       for name in dict.fromkeys(names)], reading)
 
 
 def _set_change(reading: Reading, name: str, by: str = "that name") -> KeyChange:
@@ -1363,9 +1407,10 @@ def _set_change(reading: Reading, name: str, by: str = "that name") -> KeyChange
     if was and _told(was) is None:
         unclear = was.path, _bare(was.value)
     # Each line goes, and a bot can have started before the last one was written. No bot settles what an earlier one gave.
-    lines = [_plainly(line) for line in dotenv.lines_for(level.path, name)]
-    old |= {*lines} - {"", None}
-    if None in lines[:-1]:
+    lines = dotenv.lines_for(level.path, name)
+    gave = [_plainly(line) for line in lines]
+    old |= {*gave} - {"", None}
+    if None in gave[:-1]:
         unclear = level.path, None
     for one, token in tokens.items():
         if token is None:
@@ -1377,7 +1422,7 @@ def _set_change(reading: Reading, name: str, by: str = "that name") -> KeyChange
     return KeyChange(
         context, name, level.path, bots, **own_lines(at_bot), channel=channels(targets, name), reads=reads, old=old,
         unclear=unclear, level=level.tier, bot=bot, also=reading.also(name), provider=plan.session,
-        shared=tuple(tier.path for tier in wider if bot),
+        shared=tuple(tier.path for tier in wider if bot), lines=lines,
         hides=tuple(tier for tier, found in at.items() if not found.empty),
         replaces=bool(here and not here.empty), what="key" if _names_a_key(name, needs) else "value")
 

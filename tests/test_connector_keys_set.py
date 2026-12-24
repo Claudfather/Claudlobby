@@ -13,6 +13,8 @@ import os
 import re
 import subprocess
 import sys
+from threading import Thread
+import time
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -20,15 +22,18 @@ import pytest
 
 from claudlobby import dotenv
 from claudlobby.connector_changes import KEY_TYPED, begin_set
+from claudlobby.credentials import Declared
 from claudlobby.dotenv import key_line, read
 from tests.fixtures.fake_provider import decl, fake  # noqa: F401 - a fixture
 from tests.fixtures.key_crew import BEFORE, FLEET, KEY, NEW_KEY, OLD_KEY
 from tests.test_connector_keys import (  # noqa: F401 - fixtures
-    CAN_GO, _events, _in_a_terminal, _line, _samples, at_a_terminal, crew, set_key)
+    CAN_GO, _events, _in_a_terminal, _line, _problem, _samples, at_a_terminal, crew, set_key)
+from tests.test_connector_keys_remove import _in_the_installations_own_folder
 
 TOKEN, NEW_TOKEN = "made-up-token-1234", "made-up-token-5678"
 PAIR = ("TOKEN", "PROJECT")
 POSTHOG, PH_KEY = "POSTHOG_API_KEY", "phx-made-up-key-9w8v"
+HOST, PROJECT = "POSTHOG_HOST", "POSTHOG_PROJECT_ID"
 
 
 @pytest.fixture
@@ -146,20 +151,66 @@ def test_a_value_that_is_there_already_is_told_apart_from_one_that_is_saved(pair
         "Those are the values already saved there, so there is nothing to save.")
 
 
-def test_a_save_that_fails_says_so_of_each_name(pair, set_key, monkeypatch):
-    before, replace = pair.level.read_bytes(), os.replace
+@pytest.fixture
+def full(monkeypatch):
+    """A disk that takes no `.env` any more."""
+    replace = os.replace
 
-    def full(source, target, **more):
+    def fails(source, target, **more):
         if str(target).endswith(".env"):
             raise OSError(28, "No space left on device")
         return replace(source, target, **more)
 
-    monkeypatch.setattr(os, "replace", full)
+    monkeypatch.setattr(os, "replace", fails)
+
+
+def test_a_save_that_fails_says_so_of_each_name(pair, set_key, full):
+    before = pair.level.read_bytes()
     status, out, shown = set_key(NEW_TOKEN, "2", "yes", words=PAIR)
     assert status == 6 and pair.level.read_bytes() == before and "Saved." not in shown and pair.restarts == []
     assert "TOKEN was not saved.\nPROJECT was not saved.\n" in out and "none of the keys was saved (No space left" in out
     result = json.loads(set_key(NEW_TOKEN, "2", "yes", words=PAIR, as_json=True)[1])
     assert not result["ok"] and [(one["key"], one["saved"]) for one in result["data"]["keys"]] == [("TOKEN", False), ("PROJECT", False)]
+
+
+def test_it_says_so_too_of_a_name_that_there_was_nothing_to_save_for(pair, set_key, full):
+    pair.level.write_text(f"{key_line('TOKEN', TOKEN)}\nPROJECT=1\n{BEFORE}")
+    status, out, _shown = set_key(TOKEN, "", NEW_KEY, "yes", words=(*PAIR, KEY))
+    assert status == 6 and "the key was not saved (No space left" in out
+    assert (f"TOKEN already had this value for crew, in {pair.level}, so nothing was saved.\n{KEY} was not saved.\n"
+            "PROJECT stays as it was, since nothing was given for it.\n") in out
+    out = set_key("", NEW_KEY, "yes", words=("PROJECT", KEY))[1]
+    assert f"{KEY} was not saved.\nPROJECT stays as it was, since nothing was given for it.\n" in out
+    assert "was not saved.\n" not in set_key(NEW_KEY, "yes")[1]  # with one name, the reason says it all
+
+
+@pytest.mark.parametrize("given, saved_now", [((TOKEN, NEW_KEY), "TOKEN"), ((NEW_TOKEN, NEW_KEY), KEY)])
+def test_a_line_that_changes_before_the_yes_is_not_overwritten(pair, set_key, given, saved_now):
+    """Also one that needed no change: the yes was for what the file had."""
+    pair.level.write_text(f"{key_line('TOKEN', TOKEN)}\nPROJECT=1\n{BEFORE}")
+
+    def answer() -> str:
+        text = pair.level.read_text()
+        pair.level.write_text(text.replace(read(pair.level)[saved_now], "made-up-meanwhile"))
+        return "yes"
+
+    status, out, shown = set_key(*given, answer, words=("TOKEN", KEY))
+    assert status == 4 and f"what {pair.level} has for {saved_now} changed after you were asked; nothing was saved" in out
+    assert "Saved." not in shown and read(pair.level)[saved_now] == "made-up-meanwhile"
+    assert f"TOKEN was not saved.\n{KEY} was not saved.\n" in out and _events(pair, "key_changed") == []
+
+
+@pytest.mark.parametrize("names", [PAIR, PAIR[::-1]])
+@pytest.mark.parametrize("token, event", [(NEW_TOKEN, "key_problem_recovered"), ("made-up-refused-0000", "key_problem_opened")])
+def test_what_a_test_says_of_a_key_goes_to_all_its_bots_at_once(pair, set_key, names, token, event):
+    """``tester`` has a project of its own, so only a part of the answers is for the project that is saved."""
+    pair.needs["tester"] = pair.needs["writer"]
+    (pair.paths.bot_runtime("tester") / ".env").write_text("PROJECT=2\n")
+    if token == NEW_TOKEN:
+        _problem(pair, "TOKEN")
+    status, _out, _shown = set_key(*({"TOKEN": token, "PROJECT": "2"}[name] for name in names), "yes", "", words=names)
+    assert status == 0 and len(_events(pair, event)) == 1
+    assert sorted(name for name, _text in pair.told) == [event, "tester", "writer"]
 
 
 def test_ctrl_c_while_the_second_one_is_typed_saves_neither(pair, set_key):
@@ -176,7 +227,8 @@ def test_a_refused_key_is_told_apart_from_one_that_works(pair, set_key):
     assert len({(name, text) for name, text in pair.told}) == len(pair.told)  # one test of two of them is told once
 
 
-@pytest.mark.parametrize("words", [(KEY, "AKIA0MADEUPKEY00"), (KEY, "TOKEN", "--bot", "writer", "AKIA0MADEUPKEY00")])
+@pytest.mark.parametrize("words", [
+    (KEY, "AKIA0MADEUPKEY00"), (KEY, "TOKEN", "--bot", "writer", "AKIA0MADEUPKEY00"), (KEY, KEY, "AKIA0MADEUPKEY00")])
 def test_a_value_typed_as_a_second_name_is_refused_before_anything_is_asked(pair, set_key, words):
     status, out, shown = set_key(words=words)
     assert status == 3 and f"by the name in place {len([one for one in words if one.isupper()])}, so nothing was changed" in out
@@ -238,6 +290,26 @@ def test_an_empty_text_is_refused(crew, given, text):  # noqa: F811
     """As from a password manager that is locked. An empty line would take the key away from its bots."""
     status, out, _shown = given(text)
     assert status == 2 and "has no value in it; nothing was changed" in out and crew.level.read_text() == BEFORE
+
+
+def test_a_pipe_is_read_to_its_end(crew, set_key, monkeypatch):  # noqa: F811
+    """Also one that a program before it left to give what is there so far."""
+    ours, theirs = os.pipe()
+    os.set_blocking(ours, False)
+
+    def slowly() -> None:
+        with open(theirs, "wb", buffering=0) as pipe:
+            for part in (NEW_KEY[:5], NEW_KEY[5:] + "\n"):
+                time.sleep(0.3)
+                pipe.write(part.encode())
+
+    writer = Thread(target=slowly)
+    with open(ours) as stdin:
+        monkeypatch.setattr(sys, "stdin", stdin)
+        writer.start()
+        status, _out, _shown = set_key("yes", "", words=(KEY, "--stdin"))
+        writer.join()
+    assert status == 0 and read(crew.level)[KEY] == NEW_KEY
 
 
 def test_bytes_that_are_no_text_are_refused(crew, given):  # noqa: F811
@@ -407,8 +479,10 @@ def test_the_one_project_and_the_region_of_a_key_are_saved_with_it(crew, set_pos
     assert status == 0 and read(crew.level) == {
         "A": "1", POSTHOG: PH_KEY, "POSTHOG_HOST": "mcp-eu.posthog.com", "POSTHOG_PROJECT_ID": "7"}
     before = shown[:shown.index("Save them?")]
-    assert "  Key        POSTHOG_PROJECT_ID, 7: Example (id 7, region EU)\n" in before
-    assert "  Key        POSTHOG_HOST, mcp-eu.posthog.com: Example (id 7, region EU)\n" in before and "Type its number" not in shown
+    for what in (f"{PROJECT}, 7", f"{HOST}, mcp-eu.posthog.com"):  # what is saved that nobody typed, and who gets it
+        assert (f"  Key        {what}: Example (id 7, region EU)\n  Saved in   {crew.level}\n  Used by    writer\n"
+                "  Test       ") in before
+    assert "Type its number" not in shown and "Now " not in before
     # What is saved is what was tested: the key with that project.
     assert "/eu.posthog.com/api/projects/7/" in [seen.path for seen in fake.seen]
     assert out.count(" is saved for crew") == 3
@@ -418,7 +492,7 @@ def test_a_person_says_which_of_several_projects_it_is(crew, set_posthog, postho
     posthog((7, "Example"), (8, "Other"), region="us")
     status, _out, shown = set_posthog("3", "Other", "0", "2", "yes", "")
     assert status == 0 and read(crew.level)["POSTHOG_PROJECT_ID"] == "8" and read(crew.level)["POSTHOG_HOST"] == "mcp.posthog.com"
-    assert f"""{POSTHOG} reaches 2, and POSTHOG_PROJECT_ID says which one the bots use:
+    assert f"""{POSTHOG} reaches each of these, and POSTHOG_PROJECT_ID says which one the bots use:
     1  Example (id 7, region US)
     2  Other (id 8, region US)
 """ in shown
@@ -432,6 +506,79 @@ def test_no_project_need_be_chosen(crew, set_posthog, posthog):  # noqa: F811
     assert status == 0 and "or press Enter to leave POSTHOG_PROJECT_ID without a value: " in shown
     assert read(crew.level) == {"A": "1", POSTHOG: PH_KEY, "POSTHOG_HOST": "mcp-eu.posthog.com"}
     assert "POSTHOG_PROJECT_ID stays as it was, since nothing was given for it." in out
+
+
+def test_ctrl_c_at_the_choice_ends_the_command(crew, set_posthog, posthog):  # noqa: F811
+    posthog((7, "Example"), (8, "Other"))
+    status, out, shown = set_posthog(KeyboardInterrupt())
+    assert status == 4 and out == "interrupted; nothing was changed\n" and "Save " not in shown
+    assert crew.level.read_text() == "A=1\n"
+
+
+NOT_THERE = (f"since it would reach {{}} too, and this {POSTHOG} was not found to go with it there. To set it for one bot alone, "
+             "name that bot with --bot")
+
+
+def test_a_value_is_not_taken_when_a_bot_with_another_key_would_get_it_too(crew, set_key, set_posthog, posthog):  # noqa: F811
+    crew.needs["tester"] = crew.needs["writer"]
+    (crew.paths.bot_runtime("tester") / ".env").write_text(f"{POSTHOG}=phx-made-up-of-tester\n")
+    crew.started("tester")
+    posthog((7, "Example"))
+    status, out, shown = set_posthog("yes", "")
+    assert status == 0 and read(crew.level) == {"A": "1", POSTHOG: PH_KEY} and "Save it?" in shown
+    for name in (HOST, PROJECT):
+        assert f"{name} stays as it is, {NOT_THERE.format('tester')}\n" in shown
+        assert f"{name} stays as it was, {NOT_THERE.format('tester')}.\n" in out
+    # For the one bot, it is.
+    status, _out, _shown = set_key(PH_KEY, "yes", "", words=(POSTHOG, "--bot", "writer"))
+    assert status == 0 and read(crew.paths.bot_runtime("writer") / ".env") == {
+        POSTHOG: PH_KEY, HOST: "mcp-eu.posthog.com", PROJECT: "7"}
+
+
+@pytest.mark.parametrize("theirs, who", [
+    ("has its own key", "dan of others"), ("reads the key there too", None), ("has this computer's key", None),
+    ("does not use it", None), ("cannot be told", "perhaps dan of others")])
+def test_nor_when_a_bot_of_another_team_would(crew, set_posthog, posthog, theirs, who):  # noqa: F811
+    """The file of a team in the installation's own folder is read by all of them."""
+    _in_the_installations_own_folder(crew)
+    (level := crew.root / ".env").write_text("A=1\n")
+    crew.another_team("dan")
+    crew.needs["dan"] = Declared([] if theirs in ("does not use it", "cannot be told") else crew.needs["writer"])
+    if theirs == "has this computer's key":  # which the installation's wins over, once that has one
+        (crew.home / ".env").write_text(f"{POSTHOG}=phx-made-up-of-all\n")
+    if theirs == "cannot be told":
+        crew.needs["dan"].unread = {"bank": "made up"}
+    if theirs == "has its own key":
+        (crew.contexts[1].paths.fleet_config_dir / ".env").write_text(f"{POSTHOG}=phx-made-up-of-dan\n")
+    crew.started("dan", team="others")
+    posthog((7, "Example"))
+    status, _out, shown = set_posthog("yes", "")
+    assert status == 0 and (PROJECT in read(level)) == (HOST in read(level)) == (who is None)
+    assert shown.count(NOT_THERE.format(who)) == 2 * bool(who)
+    also = "  Used by    writer\n  Also       dan of others, for posthog: every team of this installation reads this file"
+    # Before the key is typed, though the file has none yet, and for each value that goes with it.
+    assert shown.count(also) == 3 * (theirs in ("reads the key there too", "has this computer's key"))
+
+
+@pytest.mark.parametrize("line", [f"A=1; {PROJECT}=8", f"export A=1 {PROJECT}=8", f"true && export {PROJECT}=8"])
+@pytest.mark.parametrize("whose", ["the team", "writer"])
+def test_a_value_that_a_line_may_set_is_not_chosen_again(crew, set_posthog, posthog, line, whose):  # noqa: F811
+    path = crew.level if whose == "the team" else crew.paths.bot_runtime(whose) / ".env"
+    path.write_text(f"{line}\n")
+    posthog((7, "Example"))
+    status, out, shown = set_posthog("yes", "")
+    why = f"since a line in {path} may set {PROJECT} in a form this check cannot read"
+    assert status == 0 and f"{PROJECT} stays as it is, {why}\n" in shown and f"{PROJECT} stays as it was, {why}.\n" in out
+    assert f"{PROJECT}='7'" not in crew.level.read_text() and path.read_text().startswith(line) and "Test       not known" not in shown
+    assert (HOST in read(crew.level)) == (not line.startswith("true"))  # such a line may set any name
+
+
+def test_a_bot_that_runs_with_another_value_is_named_beside_the_chosen_one(crew, set_posthog, posthog):  # noqa: F811
+    crew.started("writer", **{PROJECT: "8"})
+    posthog((7, "Example"))
+    _status, _out, shown = set_posthog("")
+    assert shown.count("  Now        writer runs with another value, which none of its files gives\n") == 1
+    assert "  Used by    writer\n  Now  " in shown[shown.index(f"{PROJECT}, 7"):]
 
 
 def test_a_value_that_the_bots_have_is_not_chosen_again(crew, set_posthog, posthog):  # noqa: F811
@@ -456,16 +603,18 @@ def test_a_bot_with_its_own_project_takes_the_choice_from_nobody(crew, posthog):
 
 
 @pytest.mark.parametrize("name, shown_as", [
-    ("Ex\x1b[2Jample\r\nSave it? yes\x9b\u202e", "Ex [2Jample  Save it? yes   (id 7, region EU)"),
-    ("n" * 5000, "n" * 100 + "..."), (None, "id 7, region EU"), (["a", 1], "['a', 1] (id 7, region EU)")])
-def test_a_providers_words_move_nothing_on_the_terminal(crew, set_posthog, posthog, name, shown_as):  # noqa: F811
+    ("Ex\x1b[2Jample\r\nSave it? yes\x9b\u202e", "Ex [2Jample Save it? yes (id 7, region EU)"),
+    ("Other (id 8, region US)" + " " * 60 + "2  Real one", "Other (id 8, region US) 2 Real one (id 7, region EU)"),
+    ("n" * 5000, "n" * 40 + "... (id 7, region EU)"), (None, "id 7, region EU"), ("\x1b", "id 7, region EU"),
+    (["a", 1], "['a', 1] (id 7, region EU)"), (f"ours, {PH_KEY}", "ours, [key] (id 7, region EU)")])
+def test_a_providers_words_move_nothing_on_the_terminal_and_say_no_key(crew, set_posthog, posthog, name, shown_as):  # noqa: F811
     posthog((7, name))
     status, out, shown = set_posthog("")
-    assert status == 0 and f"POSTHOG_PROJECT_ID, 7: {shown_as}\n" in shown and "\x1b" not in shown + out
+    assert status == 0 and f"POSTHOG_PROJECT_ID, 7: {shown_as}\n" in shown and "\x1b" not in shown + out and PH_KEY not in shown + out
 
 
-@pytest.mark.parametrize("at", ["7'", "7\n8", " 7", "\u0667", {"a": 1}, None])
-def test_a_providers_value_that_no_line_can_hold_is_not_offered(crew, set_posthog, posthog, at):  # noqa: F811
+@pytest.mark.parametrize("at", ["7'", "7\n8", " 7", "\u0667", {"a": 1}, None, "7      Saved in   /nowhere", "x7"])
+def test_a_providers_value_that_is_none_of_its_kind_is_not_offered(crew, set_posthog, posthog, at):  # noqa: F811
     posthog((at, "Example"))
     status, _out, shown = set_posthog("yes", "")
     assert status == 0 and "POSTHOG_PROJECT_ID" not in shown

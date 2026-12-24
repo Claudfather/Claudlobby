@@ -11,7 +11,16 @@ nothing of it is shown. The questions are still asked at your terminal. After a 
 the file still has the key.
 
 A value that a key's test needs, and that the bots have nowhere, is asked for in the same go. For a PostHog key it takes
-the project and the address from PostHog's own list, and lets you choose when there are several.
+the project and the address from PostHog's own list, and lets you choose when there are several. It takes none that would
+also reach a bot with another key, and none that a bot may have already, and says so.
+
+### Changed — small differences of `connector keys set` with one name (#3401)
+
+- A value that cannot be saved, such as one with a single quote, is asked for again. It ended the command before.
+- Ctrl-C while you type the value ends the command with exit code 4, as it does elsewhere. The code was 0 before.
+- In a team in the installation's own folder, a key that its file does not have yet now names the bots of other teams that
+  will get it too, as it did for a key that the file has.
+- When the line for the key changes while a question is open, nothing is saved, and the command says so.
 
 ### Changed — `connector keys set` and `remove` list what happened by key with `--json` (#3401)
 

@@ -7,8 +7,10 @@ file instead. It is never an argument: a shell keeps those in its history, and t
 
 from __future__ import annotations
 
+from contextlib import suppress
 from dataclasses import replace
 from functools import partial
+import os
 from pathlib import Path
 import sys
 
@@ -43,6 +45,8 @@ def _from_stdin(terminal, name: str) -> str:
         raise CommandFailure("invalid_argument", "standard input is this terminal, which would show the value; nothing was changed",
                              hint="leave --stdin out to type it without showing it, or pipe it in from a command")
     terminal.say("  Reading the value from standard input...")
+    with suppress(OSError):  # the program behind a pipe can have set it to give what is there so far, and no more
+        os.set_blocking(sys.stdin.fileno(), True)
     try:
         text = sys.stdin.buffer.read(_LONGEST).decode(errors="replace")
     except OSError as exc:
@@ -161,9 +165,9 @@ def _choose(terminal, changes) -> bool:
 
 
 def _chosen(terminal, key: str, names: list[str], options) -> tuple[str, dict[str, str]]:
-    terminal.say(f"{key} reaches {len(options)}, and {_names(names)} {_s(names, 'says', 'say')} which one the bots use:",
+    terminal.say(f"{key} reaches each of these, and {_names(names)} {_s(names, 'says', 'say')} which one the bots use:",
                  *(f"  {at:>3}  {words}" for at, (words, _values) in enumerate(options, 1)))
-    while answer := terminal.ask(f"Type its number, or press Enter to leave {_names(names)} without a value: "):
+    while answer := terminal.ask(f"Type its number, or press Enter to leave {_names(names)} without a value: ", ends=True):
         if answer in map(str, range(1, len(options) + 1)):
             return options[int(answer) - 1]
         terminal.say(f"That is no number from 1 to {len(options)}.")
@@ -174,10 +178,10 @@ def _summary(changes) -> list[str]:
     """What there is to say yes to: what is saved for each key, or, when the file has it all already, only the restarts."""
     what = "key" if any(one.is_key for one in changes.keys) else "value"
     lines = [line for one in changes.keys for line in ("", *_one_key(one))]
-    lines += ["", *_several("Left", [f"{name} stays as it is, since nothing was given for it" for name in changes.left])] * bool(
+    lines += ["", *_several("Left", [f"{name} stays as it is, since {why}" for name, why in changes.left.items()])] * bool(
         changes.left)
     running, stopping, stopped = _to_restart(changes)
-    if len(changes.keys) > 1 and (running or stopping or stopped):
+    if (len(changes.keys) > 1 or changes.left) and (running or stopping or stopped):
         lines.append("")
     if running and changes.kept:
         lines.append(f"  Restart    {_names(running)} {_s(running, 'was', 'were')} not seen to run with "
@@ -194,6 +198,7 @@ def _summary(changes) -> list[str]:
 
 
 def _one_key(change) -> list[str]:
+    from ..connector_changes import OLD
     from ..credentials import shown_ending
     from ..key_listing import in_words
 
@@ -201,8 +206,12 @@ def _one_key(change) -> list[str]:
     value = f"{change.value}: {change.chosen}" if change.chosen else shown_ending(change.value)
     lines = [f"  Key        {change.name}, {value}",
              f"  Saved in   {change.path}" + (", which has this value already" if change.kept else
-                                              ", in place of the value there" if change.replaces else ""),
-             *_answers(change)]
+                                              ", in place of the value there" if change.replaces else "")]
+    if change.chosen:  # so nobody was told yet who gets it
+        lines += _before(change)[1:]
+        if other := [bot for bot in change.bots if change.saw(bot).has == OLD]:
+            lines.append(f"  Now        {_names(other)} {_s(other, 'runs', 'run')} with another value, which none of its files gives")
+    lines += _answers(change)
     if change.hides and (change.bots or not change.bot):
         lines.append(f"  Hides      the {_s(change.hides, 'value', 'values')} of {_names(map(in_words, change.hides))}, for "
                      f"{change.bot or 'this team'} alone")
