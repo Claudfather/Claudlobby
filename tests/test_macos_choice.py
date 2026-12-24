@@ -192,7 +192,7 @@ SWITCH = macos_choice.SWITCH_TEST
 def test_the_long_switch_test_runs_for_what_it_uses(path):
     choice = macos_choice.choose([path, "claudlobby/env_writer.py"])
     tests = macos_choice.selected(choice)
-    assert SWITCH in tests or SWITCH.split("::")[0] in tests
+    assert tests[0] in (SWITCH, SWITCH.split("::")[0])  # the longest starts first
     assert f"--deselect={SWITCH}" not in tests
     assert f"{SWITCH} runs, because it uses {path}" in macos_choice.described(choice)
 
@@ -612,7 +612,7 @@ def test_the_whole_suites_macos_shards_count_a_macs_own_times(tmp_path):
     times = json.loads((tmp_path / "times.json").read_text())
     recorded = json.loads((REPO / ".test_durations").read_text())
     alone = {test: taken for test, taken in macos_choice.MAC_ONLY.items() if "::" in test}
-    assert times == {**recorded, **alone} and times[SWITCH] == 285  # Linux recorded its skip
+    assert times == {**recorded, **alone} and times[SWITCH] == 182  # Linux recorded its skip
     steps = yaml.safe_load((REPO / ".github/workflows/test.yml").read_text())["jobs"]["supported-macos-shard"]["steps"]
     runs = [step.get("run", "") for step in steps]
     made, = [n for n, run in enumerate(runs) if "tests/macos_choice.py times mac-durations.json" in run]

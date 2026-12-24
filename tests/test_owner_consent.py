@@ -99,6 +99,7 @@ def effects(access):
         status.message_grants,
         status.nudge_grants,
         status.feedback_grants,
+        status.answer_grants,
         status.permission_grants,
     )
     return rows
@@ -140,7 +141,7 @@ def test_preview_returns_retained_proposal_and_writes_nothing(local):
         "owners": [(1, 1)],
         "sessions": 0,
         "pending": 1,
-        "action_grants": ((), (), (), ()),
+        "action_grants": ((), (), (), (), ()),
     }
     # Previewing consumed nothing: the same code still previews.
     assert (
@@ -273,7 +274,7 @@ def test_synthetic_presenter_binds_the_exact_previewed_proposal(local):
         "owners": [(1, 1)],
         "sessions": 0,
         "pending": 0,
-        "action_grants": ((), (), (), ()),
+        "action_grants": ((), (), (), (), ()),
     }
 
 
@@ -409,7 +410,7 @@ def test_change_while_presented_refuses_in_the_storage_transaction(local, change
     assert after["bindings"] == (
         [(1, owner.revision, WORKSPACE, 1)] if competing else []
     )
-    assert after["sessions"] == 0 and after["action_grants"] == ((), (), (), ())
+    assert after["sessions"] == 0 and after["action_grants"] == ((), (), (), (), ())
     if competing:
         assert access.workspace().status() == ("active", competing[0])
 
@@ -548,7 +549,7 @@ def test_console_binds_through_the_shared_consent_with_unchanged_text(
         "owners": [(1, 1)],
         "sessions": 0,
         "pending": 0,
-        "action_grants": ((), (), (), ()),
+        "action_grants": ((), (), (), (), ()),
     }
 
 
