@@ -3665,7 +3665,9 @@ _WHY_DOWN = {
                "the update found them paused, and nobody has started or stopped them since"),
     "session": ("it is not confirmed that it went on with its earlier session",
                 "it is not confirmed that they went on with their earlier sessions"),
-    "switch": ("the update could not finish turning it off", "the update could not finish turning them off"),
+    "again": ("turning it off failed (its file {0}, or the link that turns it on, is not the one that the "
+              "update knows)",) * 2,
+    "held": ("turning it off failed (its files are gone, but the system still holds {0})",) * 2,
     "unknown": ("the reason is in claudlobby host update status --full",) * 2,
 }
 
@@ -3711,7 +3713,8 @@ def switched_words(record):
             continue
         else:
             said.append(f"This update {'turned' if done else 'turns'} {switch} {job}"
-                        + (": it is off in the team's settings. To have it on, set enroll: true for it in the team's file."
+                        + (": it is off in the team's settings. To have it on, set enroll: true for it in the team's file "
+                           "and update again."
                            if switch == "off" else "."))
     return " ".join(said)
 
@@ -3721,19 +3724,20 @@ def _down_unit(key, item):
     intent = item.get("intent") or {}
     declaration, state = intent.get("declaration") or {}, item.get("restore")
     timer, team, bot = _is_timer(key, intent), declaration.get("fleet"), intent.get("bot_binding")
-    ending = intent.get("switch") == "off"
+    timed, unit = timer or bool(intent.get("scheduled")), "timer" if timer else "service"
+    if intent.get("switch") == "off":  # `_turn_off` ends with "pending"
+        how = "held" if state == "pending" else "again"
+        return ("job" if timed else "service", team, how, key.rpartition("/")[2], how), _job_name(key, intent)
     back = item.get("service_back")  # None: not known
-    why = ("switch" if ending else "unknown" if not intent or state == "done" and not bot
+    why = ("unknown" if not intent or state == "done" and not bot
            else "paused" if intent.get("preserved_mask") else "session" if state == "done"
            else "token" if item.get("no_token") else "files" if state != "pending"
            else "unknown" if back is None else "load" if not back else "ready" if bot else "run")
-    unit = "timer" if timer else "service"
     if bot:
         does = ("paused" if why == "paused" else "back" if why == "session" else
                 "start" if intent.get("disposition") == "running" and not item.get("stop_asked") else "stopped")
         return ("bot", team, does, unit, why), declaration.get("bot") or Path(bot[0]).name
-    timed = timer or bool(intent.get("scheduled"))
-    does = "on" if ending else "off" if timed else "start"
+    does = "off" if timed else "start"
     return ("job" if timed else "service", team, does, unit, why), _job_name(key, intent)
 
 
@@ -3757,7 +3761,7 @@ def failed_words(record, *, team=None):
         else:
             who = who[0].upper() + who[1:] + (f" of team {fleet}" if fleet else " of this computer")
         verb = {"start": "could not start:", "off": f"{'are' if many else 'is'} off:",
-                "on": f"{'are' if many else 'is'} not fully off:",
+                "again": "may start again:", "held": "may still run until this computer restarts:",
                 "back": f"{'are' if many else 'is'} back, but",
                 "paused": f"{'are' if many else 'is'} still paused:",
                 "stopped": f"{'stay' if many else 'stays'} stopped, but"}[does]

@@ -895,10 +895,13 @@ def _started_since(store, record, progress, row, adapter, installed, observed):
 
 def _turn_off(store, record, progress, row, adapter):
     """End a job that the team's file switches off. Its definition goes first, then what enables it, and the pause of
-    this update last, so a restart in between finds nothing to start. Each step may already be done."""
+    this update last, so a restart in between finds nothing to start. Each step may already be done.
+
+    `restore` is "files" until nothing on disk can start the job, and "pending" from then on: `failed_words` goes by it.
+    """
     paused = row.get("preserved_mask")
     installed = Path(paused["installed_path"] if paused else _file(row))
-    if progress.get("restore") is None:
+    if progress.get("restore") != "files":
         progress["restore"] = "files"
         store.save(record)
     if os.path.lexists(installed):
@@ -915,7 +918,10 @@ def _turn_off(store, record, progress, row, adapter):
                 raise UpdateError("what enables a job to turn off is not a link")
             link.unlink()  # wherever it points, it only names this unit
             _sync(link.parent)
-    elif _native(adapter, row, "svc_inventory_state", installed, row["target"]).split()[1] == "loaded":
+    progress["restore"] = "pending"
+    store.save(record)
+    if row["manager"] == "Darwin" and _native(
+            adapter, row, "svc_inventory_state", installed, row["target"]).split()[1] == "loaded":
         # A restart since the stop loaded it again.
         _native(adapter, row, "svc_activation_pause", installed, row["target"], row["restore_native"],
                 str(os.getpid()), timeout=120)

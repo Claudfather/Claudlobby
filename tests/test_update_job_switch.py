@@ -59,7 +59,7 @@ def test_a_job_switched_off_is_gone_and_one_switched_on_runs(computer, capsys, m
     capsys.readouterr()
     computer.update()
     turns_off = ("This update turns off the timed job connector-copies of team alpha: it is off in the team's settings. "
-                 "To have it on, set enroll: true for it in the team's file.")
+                 "To have it on, set enroll: true for it in the team's file and update again.")
     assert f"update: {turns_off}" in capsys.readouterr().err and _runs(computer, SHIPS_ON)
     done = computer.case.run_job()
     assert done["phase"] == "done" and done["health_errors"] == {}
@@ -131,7 +131,8 @@ def test_a_job_that_cannot_be_turned_off_is_named_and_everything_else_is_back(co
     assert done["phase"] == "done" and sorted(done["health_errors"]) == job
     assert all(item["restore"] == "done" for key, item in done["consumers"].items() if key not in job)
     assert updater.unhealthy_words(done) == (
-        "The timed job connector-copies of team alpha is not fully off: the update could not finish turning it off. "
+        "The timed job connector-copies of team alpha may still run until this computer restarts: turning it off "
+        f"failed (its files are gone, but the system still holds {job[0]}). "
         "Everything else is back, with the other checks and alerts. "
         "Put that right, then run: claudlobby host update continue")
     assert _said(computer) == ""
@@ -220,6 +221,19 @@ def test_a_mac_unloads_and_removes_a_job_switched_off(tmp_path, restarted):
     assert not installed.exists()
     changes = [function for function, _ in native.calls if function != "svc_inventory_state"]
     assert changes == ["svc_activation_pause"] * restarted + ["svc_activation_retire"]
+
+
+def test_a_job_whose_file_changed_meanwhile_keeps_it_and_the_update_says_that_it_may_start_again(tmp_path):
+    row = _row(tmp_path, "com.alpha.job.timer", switch="off")
+    installed = Path(row["installed"][0]["path"])
+    installed.write_text("somebody's own")
+    store = Store(tmp_path, row)
+    with pytest.raises(services.UpdateError, match="changed"):
+        services.restore_consumer(store, row["target"], UnitStates({}), {})
+    assert installed.read_text() == "somebody's own"
+    assert updater.failed_words({**store.record, "health_errors": {row["target"]: "it changed"}}) == [
+        "The timed job job of team alpha may start again: turning it off failed (its file com.alpha.job.timer, or the "
+        "link that turns it on, is not the one that the update knows)."]
 
 
 @pytest.mark.parametrize("disabled", [True, False])
