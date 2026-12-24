@@ -718,7 +718,7 @@ bots:
   | a remote that is not github.com, or a repository with no remote | out of scope, allowed |
 
 - **Its ceiling.** It reads the shell as people write it. `eval`, a shell function, an alias, and a script file that runs `git` or `gh` are not followed, and an annotated tag's own message is not read. Three writes publish content that is not a word of the command, and are not read: `gh pr create --fill` (its title and body come from commits already pushed), `gh repo create --source --push` (the local history), and the asset files of `gh release create` and `upload`. It keeps accidents out of public repositories; it is not a boundary against a caller trying to get past it.
-- **What a team's file can't set.** The list and what the guard remembers belong to this computer, so no bot's `env:` or `secret_files:` can set a key that starts with `PUBLIC_WRITE_GUARD_`. A bot that has the guard also can't set `HOME`, `CLAUDLOBBY_ROOT`, `PYTHONHOME`, `PYTHONPATH` or `BASH_ENV`. `config validate` names the bot and the key; remove the key.
+- **What a team's file can't set.** The list and what the guard remembers belong to this computer, so no bot's `env:` or `secret_files:` can set a key that starts with `PUBLIC_WRITE_GUARD_`. A bot that has the guard also can't set `HOME`, `PYTHONHOME`, `PYTHONPATH` or `BASH_ENV`. `config validate` names the bot and the key; remove the key.
 - **The off switch**, host-wide and instant: `touch $CLAUDLOBBY_ROOT/state/public-write-guard/disabled`. It passes every call and records nothing, so `--check` names it.
 
 To arm one canary bot, write the host's list and check it with `python3 "$CLAUDLOBBY_NATIVE_DIR/public-write-guard.py" --check`, the installation's copy that a bot session exports (it prints `ok` and the pattern count, never a term, and says so when the off switch is set). Then set the key in the manifest of an independent native canary (its own installation, data root and labels) and apply the reviewed commit there with `host update apply FULL_COMMIT` ([Managed Git delivery](fleet-update-lifecycle.md#managed-git-delivery)). An update is whole-installation; do not use a production manifest to simulate a one-bot canary. Hooks are read on demand once delivered, so the publication boundary is the gate. To widen it, set `defaults.public_write_guard: true`; a bot's own `false` still opts that bot out.
@@ -1020,8 +1020,8 @@ bots:
 Composes into `bot.conf` as `export GOOGLE_SERVICE_ACCOUNT_JSON="$FLEET_ROOT/secrets/kev-service-account.json"`
 — the path is derived and migration-safe, but the *file itself* (like any fleet secret) belongs in
 `local/<fleet>/` and is never committed. Fleet-then-bot merged, bot winning, same shape as `env:`.
-Some names can't be set here or in `env:`: `CLAUDNA_STATE_DIR` and `CLAUDLOBBY_NATIVE_DIR`, names that start
-with `PUBLIC_WRITE_GUARD_`, for a team with projects names that start with `PROJECT_TIER_` or `PROJECT_REPOS_`,
+Some names can't be set here or in `env:`: `CLAUDLOBBY_ROOT`, `CLAUDLOBBY_NATIVE_DIR` and `CLAUDNA_STATE_DIR`,
+names that start with `PUBLIC_WRITE_GUARD_` or `GH_MENTION_`, for a team with projects names that start with `PROJECT_TIER_` or `PROJECT_REPOS_`,
 and for a bot that has the public-write guard
 [those that it needs](#botsnamepublic_write_guard--fleetdefaultspublic_write_guard).
 
@@ -1127,7 +1127,7 @@ String enum, `claude` (default) or `codex`. The agent CLI the bot runs under; co
 
 Boolean. Controls whether the bot runs with `--remote-control`, Claude Code's Remote Control session. Unset, it follows the bot's role: `true` for the fleet's manager (`fleet.manager`) and `false` for every other bot. An explicit value on the bot, or in `defaults:`, wins in either direction, so a worker opts in with `remote_control: true` and a fleet that wants it nowhere sets `defaults: {remote_control: false}`. `config explain bot.remote_control --bot <bot>` reports an unset value as `source: role_default`, decided by `fleet.manager`.
 
-Two behaviours change with it. While Remote Control is up, Claude Code arms neither its own automatic continue nor its usage-limit menu at a usage limit; without it, both arm, and the menu's options can come in any order, usage credits first included. keepalive chooses "Stop and wait for limit to reset" only by that label (`keepalive.sh`, #996), and no framework send types into a pane while a menu holds it (`pane_is_menu` in `lib-common.sh`). And a plain-text answer to a Telegram message reaches Telegram through Remote Control's relay (`plane-rc-relay-out.sh`), so a bot without it answers through the channel's reply tool only.
+Two behaviours change with it. While Remote Control is up, Claude Code arms neither its own automatic continue nor its usage-limit menu at a usage limit; without it, both arm, and the menu's options can come in any order, usage credits first included. keepalive chooses "Stop and wait for limit to reset", or "Wait for limit to reset", only by that exact label (`keepalive.sh`, #996), and no framework send types into a pane while a menu holds it (`pane_is_menu` in `lib-common.sh`). And a plain-text answer to a Telegram message reaches Telegram through Remote Control's relay (`plane-rc-relay-out.sh`), so a bot without it answers through the channel's reply tool only.
 
 ### `bots.<name>.account_connectors` / `fleet.defaults.account_connectors`
 

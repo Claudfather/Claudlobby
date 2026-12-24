@@ -286,8 +286,9 @@ ROSTER_SQL = "SELECT alias, uid, kind FROM identity_registry WHERE alias LIKE ?"
 # bot has three uids, and for the marker half at two: `+e.kind` keeps the task
 # half off it, and INDEXED BY keeps the marker half on idx_events_subject. No
 # index holds the event name, so the task half still reads every event the bot
-# acted and the marker half every system event about the bot; `past_due_rows`
-# reads this only for a row that needs it. Params: (*uids, at, *uids, at).
+# acted and the marker half every system event about the bot. The brief shows
+# the time it finds; `past_due_rows` needs only the grace, and asks
+# RECENT_PROGRESS_SQL. Params: (*uids, at, *uids, at).
 LAST_PROGRESS_SQL = (
     "SELECT MAX(t) FROM ("
     "SELECT e.occurred_at AS t FROM events e WHERE +e.kind = 'task' AND e.event = 'progress'"
@@ -296,6 +297,20 @@ LAST_PROGRESS_SQL = (
     " SELECT e.occurred_at FROM events e INDEXED BY idx_events_subject"
     " WHERE e.kind = 'system' AND e.event = 'report_status'"
     " AND e.subject_uid IN (%s) AND json_extract(e.detail, '$.status') = 'progress' AND e.occurred_at <= ?)"
+)
+# The same two halves inside one window, all that the grace asks about. The
+# task half seeks it in the bot's own events, the marker half in the
+# system events of its fleet, under which its report landed: `+e.subject_uid`
+# keeps it off idx_events_subject, which stands in landing order and not by
+# instant. Params: (*uids, since, at, fleet_uid, since, at, *uids).
+RECENT_PROGRESS_SQL = (
+    "SELECT MAX(t) FROM ("
+    "SELECT e.occurred_at AS t FROM events e WHERE +e.kind = 'task' AND e.event = 'progress'"
+    " AND e.actor_uid IN (%s) AND e.occurred_at BETWEEN ? AND ?"
+    " UNION ALL"
+    " SELECT e.occurred_at FROM events e WHERE e.kind = 'system' AND e.fleet_uid = ?"
+    " AND e.occurred_at BETWEEN ? AND ? AND e.event = 'report_status' AND +e.subject_uid IN (%s)"
+    " AND json_extract(e.detail, '$.status') = 'progress')"
 )
 DISPATCH = "dispatch-log:"
 IDLESS = DISPATCH + "sha:"
@@ -475,6 +490,22 @@ def last_progress_epoch(conn: sqlite3.Connection, uids: list[str], now: int) -> 
     return _epoch(row[0]) if row and row[0] else None
 
 
+def recent_progress_epoch(conn: sqlite3.Connection, fleet: str, uids: list[str], now: int,
+                          within: int) -> Optional[int]:
+    """``last_progress_epoch`` when it is at most *within* seconds old, else None, read from that
+    window alone. Every report is stamped in UTC, so the window's ends compare as text."""
+    if not uids:
+        return None
+    since = datetime.fromtimestamp(now - within, timezone.utc).isoformat()
+    at = datetime.fromtimestamp(now, timezone.utc).replace(microsecond=999999).isoformat()
+    marks = ",".join("?" * len(uids))
+    # no identity: the fleet itself recorded nothing yet, so no marker either
+    own = conn.execute(FLEET_UID_SQL, (fleet,)).fetchone() or (None,)
+    row = conn.execute(RECENT_PROGRESS_SQL % (marks, marks),
+                       (*uids, since, at, own[0], since, at, *uids)).fetchone()
+    return _epoch(row[0]) if row and row[0] else None
+
+
 def deadline_status(now: int, dispatched_at: int, expected_by: Optional[int],
                     last_progress: Optional[int], max_age: int, progress_grace: int,
                     deadline_set_at: Optional[int] = None) -> str:
@@ -517,10 +548,11 @@ def past_due_rows(conn: sqlite3.Connection, fleet: str, bot: str, *, now: int, m
     # The progress decides only the grace, which `deadline_status` reaches
     # after the deadline and the cap: a row it calls anything but overdue
     # without the progress gets the same verdict with it. So the progress is
-    # read for the first row it could defer, and never for a bot with none (#2549).
+    # read for the first row it could defer, and never for a bot with none
+    # (#2549), and no further back than the grace reaches.
     @functools.cache
     def progress() -> Optional[int]:
-        return last_progress_epoch(conn, uids, now)
+        return recent_progress_epoch(conn, fleet, uids, now, progress_grace)
 
     out: list[tuple[int, int, int, Optional[str], str, str]] = []
     for occurred_at, source_ref, asg, expected_by, set_at in open_assignments(conn, fleet, bot, at, entry=entry):
@@ -1401,7 +1433,7 @@ def _newest_task_sql(ignore: tuple) -> str:
 MENU_NEWEST_SQL = _newest_task_sql(NEWEST_TASK_IGNORED)     # the nudge's window
 MENU_ANSWER_SQL = _newest_task_sql(ESCALATION_IGNORED)      # the escalation's
 # Last progress ON THIS ROW. Deliberately not the bot's own newest progress
-# (`LAST_PROGRESS_SQL`, which the watchdog's grace uses): that one spans every
+# (`RECENT_PROGRESS_SQL`, which the watchdog's grace uses): that one spans every
 # uid of the bot and answers "is this worker alive", and borrowing it here would
 # report movement on a row nobody has touched — the menu's whole question.
 MENU_PROGRESS_SQL = (

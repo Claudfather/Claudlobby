@@ -197,13 +197,14 @@ def test_a_key_change_looks_for_the_key_in_the_sessions_of_an_installation(sessi
     begins("worker", **{LINEAR: OLD_KEY})
     begins("manager", OTHER=OLD_KEY)
     (root / ".env").write_text(f"{LINEAR}={OLD_KEY}\n")
-    change = begin_set(root=root, fleet="example", name=LINEAR)
-    change.value = NEW_KEY
-    change.look()
+    changes = begin_set(root=root, fleet="example", names=[LINEAR])
+    (change,) = changes.keys
+    change.take(NEW_KEY)
+    changes.look()
     assert (change.saw("worker").has, change.saw("worker").old_in, change.late("worker")) == (OLD, (LINEAR,), True)
     assert change.saw("manager").old_in == ("OTHER",)  # a bot that does not use it is looked at too
     begins("worker", **{LINEAR: NEW_KEY})
-    change.look()
+    changes.look()
     assert (change.saw("worker").has, change.late("worker")) == (NEW, False)
 
 

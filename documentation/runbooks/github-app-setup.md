@@ -249,6 +249,8 @@ instead: `gh` in its session already runs as the App.
 
 ## Rotation and revocation
 
+This is for the App's private key. For any other key, see [Replace a key](replace-a-key.md).
+
 The App private key never expires, so rotate it deliberately (annually, or after any suspected
 leak). GitHub supports **overlapping keys**, so there is no downtime:
 

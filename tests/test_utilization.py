@@ -26,8 +26,6 @@ from claudlobby.utilization import (
     format_utilization_summary,
 )
 
-REPO = Path(__file__).resolve().parent.parent
-
 
 def _make_entries(
     states: list[str],
@@ -161,6 +159,14 @@ class TestFindStateTransition:
         ts = _find_state_transition(entries, "IDLE")
         assert ts == entries[0][0]
 
+    def test_a_gap_over_the_cap_ends_the_run(self):
+        """Two runs with nothing seen between them were one, and its age read as a stall (#2496)."""
+        start = datetime(2026, 6, 9, 12, 0, 0, tzinfo=timezone.utc)
+        entries = [(start + timedelta(seconds=s), "BUSY") for s in (0, 60, 9000, 9600)]  # the last two: 600 s, the cap
+        assert _find_state_transition(entries, "BUSY") == entries[2][0]
+        util = compute_bot_utilization("b1", entries, now=entries[-1][0])
+        assert (util.busy_age_secs, util.stall) == (600, False)
+
 
 # ── compute_bot_utilization ──────────────────────────────────────────────────
 
@@ -220,7 +226,6 @@ class TestComputeBotUtilization:
 class TestComputeFleetUtilization:
     def _paths(self, tmp_path):
         (tmp_path / "library").mkdir(exist_ok=True)
-        (tmp_path / "lib").exists() or (tmp_path / "lib").symlink_to(REPO / "claudlobby/_runtime_scripts")
         from tests.package_fixtures import source_package
         from claudlobby.paths import Paths
         return Paths(root=tmp_path, package=source_package())

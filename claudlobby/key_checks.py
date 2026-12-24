@@ -127,7 +127,7 @@ class Answer:
     result: str
     detail: str
     at_fault: str | None = None
-    #: What the key reaches, where the row asks for it (``choices``), so nobody
+    #: What the key reaches, where the row asks for it (``_choice``), so nobody
     #: is asked for a value the provider can list. Passed on, never stored.
     choices: tuple[dict, ...] = ()
 
@@ -571,7 +571,7 @@ def _http_check(session: _Session, row: Row, values: dict[str, str]) -> Answer:
         if not isinstance(doc, dict) or doc.get("data") is None:
             return Answer("no_answer", f"HTTP {reply.status} from {host} with no data")
     if check.get("reaches"):
-        return _reached(check, reply, host)
+        return _reached(session, check, reply, host)
     return Answer("works", f"{host}: {check['means']}" if check.get("means")
                   else f"HTTP {reply.status} from {host}")
 
@@ -648,7 +648,7 @@ def _judge(session: _Session, check: dict, reply: _Reply, page: dict | None,
                            said=said)
 
 
-def _reached(check: dict, reply: _Reply, host: str) -> Answer:
+def _reached(session: _Session, check: dict, reply: _Reply, host: str) -> Answer:
     """What an accepted key reaches. A key that reaches nothing cannot do what
     the bot needs, as a GitHub token that reaches no repository cannot."""
     (what, path), = check["reaches"].items()
@@ -663,7 +663,20 @@ def _reached(check: dict, reply: _Reply, host: str) -> Answer:
         # ``empty``: where an empty list can be the provider's own lag, it says nothing.
         return Answer(check.get("empty") or "lacks_permission", f"{host} accepts the key, but it reaches no {what}")
     return Answer("works", f"HTTP {reply.status} from {host}", choices=tuple(
-        {name: item.get(name) for name in fields} for item in items if fields and isinstance(item, dict)))
+        _choice(session, check, item) for item in items if fields and isinstance(item, dict)))
+
+
+def _choice(session: _Session, check: dict, item: dict) -> dict:
+    """One of the things a key reaches: the fields that the row passes on, the region it was found in, and what
+    choosing it settles, each other value by its name. A value that the row's ``shape`` does not know settles nothing."""
+    found = {name: item.get(name) for name in check["choices"]} | (
+        {"region": check["region"]} if check.get("region") else {})
+    settles = {name: what.get(found.get("region")) if isinstance(what, dict) else found.get(what)
+               for name, what in (check.get("settles") or {}).items()}
+    shape = check.get("shape") or {}
+    return {**{name: value if value is None or isinstance(value, int) else session.scrub(value) for name, value in found.items()},
+            "settles": {name: str(value) for name, value in settles.items()
+                        if value not in (None, "") and re.fullmatch(shape.get(name, ".*"), str(value))}}
 
 
 def _each_region(session: _Session, row: Row, asks: dict[str, str], values: dict[str, str]) -> Answer:
@@ -672,10 +685,9 @@ def _each_region(session: _Session, row: Row, asks: dict[str, str], values: dict
     it is ``rejected`` only when every region refuses it."""
     answers = []
     for region, request in asks.items():
-        answer = _http_check(session, replace(row, check={**row.check, "request": request}), values)
+        answer = _http_check(session, replace(row, check={**row.check, "request": request, "region": region}), values)
         if answer.result == "works":
-            return replace(answer, detail=f"{answer.detail}, the {region} region",
-                           choices=tuple({**choice, "region": region} for choice in answer.choices))
+            return replace(answer, detail=f"{answer.detail}, the {region} region")
         answers.append(answer)
     result = next(r for r in ("lacks_permission", "no_answer", "unknown", "rejected")
                   if any(a.result == r for a in answers))
@@ -1032,6 +1044,20 @@ def _may_set(line: str, name: str) -> bool:
     return bool(re.search(rf"(?:^|[;&|])[ \t]*(?:\.|source)[ \t]+\S|(?<![\w$]){name}=", line))
 
 
+#: Where a shell reads in a file, or runs or exports what something gives it, also behind a word such as ``then``.
+_READS_IN = re.compile(r"""(?:^|[;&|(){!]|\b(?:if|elif|while|until|then|do|else|command|builtin)\b)[ \t]*"""
+                       r"""(?:(?:\\?\.|source|eval)[ \t]+\S|(?:export|declare|typeset)[ \t]+(?:-\S*[ \t]+)*["']?[$`])""")
+#: One value and perhaps a comment, whatever words those have in them.
+_ONE_VALUE = re.compile(r"[ \t]*(?:export +)?[A-Za-z_][A-Za-z0-9_]*=" + _ALIKE.pattern)
+
+
+def _may_set_at_all(line: str, name: str) -> bool:
+    """``_may_set``, or a line that reads in values in any other way, or that is no plain one and has ``name`` in it, as
+    ``read`` has. For who would save a value because there is none: a needless "perhaps" costs less there than a lost value."""
+    return _may_set(line, name) or not line.lstrip().startswith("#") and not _ONE_VALUE.fullmatch(line) and bool(
+        _READS_IN.search(line) or not _PLAIN.fullmatch(line) and re.search(rf"\b{name}\b", line))
+
+
 def _set_unseen(session: _Session, values: dict, name: str, may_set: Callable[[str, str], bool]) -> Answer | None:
     """``unknown`` when a level file cannot be read, or a line in one may set
     ``name`` where ``dotenv.read`` does not see it."""
@@ -1375,6 +1401,25 @@ def _alert_route(session: _Session, fleet, telegram: dict[str, tuple[str, Answer
     return AlertRoute(chat, sender, tiers, _telegram_chat(session, token, chat), source)
 
 
+def ask(targets) -> None:
+    """Send each distinct request of ``targets`` once, at the same time, and keep the answer in each of them that it
+    is for. So the cuts of one plan (``FleetPlan.only``) can be asked together and then run one by one."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    waiting = [target for target in targets if target.pending]
+
+    def run(target: _Target) -> Answer:
+        try:
+            return target.run()
+        except Exception as exc:  # noqa: BLE001 - one broken check never stops the rest
+            return Answer("unknown", f"the check failed ({type(exc).__name__})")
+    jobs = {target.signature: target for target in waiting}
+    with ThreadPoolExecutor(max_workers=_WORKERS) as pool:
+        answers = dict(zip(jobs, pool.map(run, jobs.values())))
+    for target in waiting:
+        target.answer = answers[target.signature]
+
+
 @dataclass
 class FleetPlan:
     """Every request one key check will make, planned and not yet sent.
@@ -1450,36 +1495,21 @@ class FleetPlan:
     def run(self) -> FleetCheck:
         """Send each distinct request once, then test the alert chat, whose row
         is the manager's."""
-        from concurrent.futures import ThreadPoolExecutor
-
         session, fleet, targets = self.session, self.fleet, self.targets
-        answers: dict[tuple, Answer] = {}
-        jobs = {t.signature: t.run for t in targets if t.pending}
-
-        def run(item):
-            signature, job = item
-            try:
-                return signature, job()
-            except Exception as exc:  # noqa: BLE001 - one broken check never stops the rest
-                return signature, Answer("unknown", f"the check failed ({type(exc).__name__})")
-        with ThreadPoolExecutor(max_workers=_WORKERS) as pool:
-            answers.update(pool.map(run, jobs.items()))
-
+        ask(targets)
         by_key = {(t.bot, t.key): t for t in targets}
         results = []
         for target in targets:
-            answer = target.answer or answers.get(target.signature)
-            if target.part_of is not None and target.answer is None:
-                main = by_key[(target.bot, target.part_of)]
-                answer = main.answer or answers.get(main.signature)
+            answer = target.answer
+            if target.part_of is not None and answer is None:
+                answer = by_key[(target.bot, target.part_of)].answer
                 if answer is not None and answer.at_fault not in (None, target.key):
                     answer = Answer(answer.result, answer.detail)  # the fault is another value's
             answer = answer or Answer("unknown", "the check gave no answer")
             results.append(KeyResult(target.bot, target.key, target.service, target.level,
                                      answer.result, answer.detail, answer.at_fault,
                                      target.checked, target.part_of, answer.choices))
-        telegram = {bot: (token, t.answer or answers.get(t.signature))
-                    for bot, (token, t) in self.telegram.items()}
+        telegram = {bot: (token, t.answer) for bot, (token, t) in self.telegram.items()}
         route = (_alert_route(session, fleet, telegram, self.manager_values) if self.whole
                  else AlertRoute("", None, _manager_tiers(self.manager_values)))
         if route is not None and route.answer is not None:
