@@ -3263,6 +3263,7 @@ def compose_settings_local(
         "Bash(claudlobby task permission approve*)", "Bash(claudlobby * task permission approve*)",
         "Bash(claudlobby task permission decline*)", "Bash(claudlobby * task permission decline*)",
         "Bash(claudlobby task permission revoke*)", "Bash(claudlobby * task permission revoke*)",
+        "Bash(claudlobby task question answer*)", "Bash(claudlobby * task question answer*)",
     ))
 
     # Workers may not raise their own privileges; the fleet manager may.
