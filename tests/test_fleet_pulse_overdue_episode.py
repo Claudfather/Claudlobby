@@ -234,6 +234,24 @@ def test_a_row_inside_the_grace_at_its_deadline_pages_once_the_grace_lapses(flee
     assert len(got) == 1 and asg in got[0], log.read_text()
 
 
+def test_the_page_and_its_row_name_the_assignment_and_the_task(fleet, scratch_plane_env):
+    """#2115. An assignment made with `task assign` carries no legacy task id: the row read `-` and
+    the page named no task. Both now name the task by its own ID. The worker restarted after the
+    dispatch, and that keeps such a row on the overdue list, where it pages: only a legacy
+    dispatch is split off as orphaned."""
+    log = fleet.start_manager()
+    wi, asg = fleet.assign("1", "w1", due_ago=600)
+    (fleet.bots / "w1" / "data" / ".spawn").touch()
+    assert [line[-3:] for line in fleet.matcher("--all")] == [[asg, "overdue", wi]]
+    with _serving(fleet.root, scratch_plane_env) as socket:
+        fleet.sweep(**scratch_plane_env(fleet.root, socket=socket))
+        [(bot, row)] = _events(fleet.root, "overdue_dispatch")
+    assert bot == f"bot:{F}/w1"
+    assert (row["data"]["assignment_id"], row["data"]["task_id"]) == (asg, wi)
+    [page] = pages(log)
+    assert f"with no terminal linked report: {asg} (task {wi})." in page, page
+
+
 def test_a_row_past_the_expiry_cap_never_pages(fleet, scratch_plane_env):
     """An assignment dispatched 25 hours ago is past the expiry cap (#460) the
     first time the sweep sees it, as every such row is at rollout: past due,

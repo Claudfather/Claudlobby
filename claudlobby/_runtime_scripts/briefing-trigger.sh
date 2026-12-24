@@ -9,10 +9,11 @@
 #
 # Delivers "/briefing <slot>" to the bot's OWN session through the slash-aware
 # dispatch.sh (P2/#629): the slash reaches the pane as its first characters so
-# Claude Code fires the skill, instead of the old set +H; degraded prose. A busy
-# or absent bot defers the slot (briefing_deferred) and gets a bounded retry,
-# sent at its first idle check — briefings are time-sensitive, so a bounded wait
-# beats a queue. A slot that is missed sends ONE FLEET NOTICE.
+# Claude Code fires the skill, instead of the old set +H; degraded prose. A bot
+# that is busy or absent, or whose input box holds text or shows a menu, defers
+# the slot (briefing_deferred) and gets a bounded retry, sent at its first idle
+# check — briefings are time-sensitive, so a bounded wait beats a queue. A slot
+# that is missed sends ONE FLEET NOTICE.
 set -euo pipefail
 
 LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -67,11 +68,19 @@ fi
 SOCKET="$(tmux_socket_for_bot "$BOT_DIR" 2>/dev/null || true)"
 
 # Why the bot cannot take the slash right now, in REASON; empty when it can.
-# Never inject into an active turn (bot_is_busy, lib-common SSOT).
+# Never inject into an active turn (bot_is_busy, lib-common SSOT). The send types
+# nothing into a box that holds text, nor into a menu, so such a slot waits for
+# the box to clear like any other (#3606): asked with the send's own readers, on
+# the same capture. A pane that cannot be read is no reason here, as in the send.
 not_ready() {
+    local pane
     REASON=""
     if ! check_tmux_session "$BOT" "$SOCKET"; then REASON=session_absent
     elif bot_is_busy "$SOCKET" "$BOT" "$BOT_DIR"; then REASON=bot_busy
+    elif pane=$(pane_capture "$SOCKET" "$BOT" 2>/dev/null); then
+        if pane_is_held "$pane" || pane_box_end_held "$pane"; then REASON=input_held
+        elif pane_is_menu "$pane"; then REASON=menu_open
+        fi
     fi
 }
 
