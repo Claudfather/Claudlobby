@@ -66,6 +66,11 @@ A reviewer may get a draft that is only text in its assignment, with no commit.
 Then its verdict starts with `APPROVE draft` or `CHANGES draft`, followed by the
 draft's first words. Never invent a commit.
 
+`CHANGES` is for something that has to be different before it goes out: it is
+wrong, unsafe, untested, or not what was asked. A remark that changes nothing for
+the person who uses the result, such as a word count in a note or the wording of
+a comment, goes in your report next to an `APPROVE`.
+
 ### What you can and can't reach
 
 Your tools, and the files in your copy of the project, are all you can reach.

@@ -45,6 +45,8 @@ PROMISES = {
         "never admit or complete a task, and record a blocker when you are stuck",
         "Never edit, commit, push or merge.",
         "verdict starts with `APPROVE draft` or `CHANGES draft`",
+        "A remark that changes nothing for the person who uses the result",
+        "goes in your report next to an `APPROVE`",
         "Before you answer from the project, run `git fetch origin` and read the files as they are on `origin/main`",
         "Fetching doesn't change the files you see: export that commit as the reviewer does, and read it there.",
         "An assignment reaches you as one line, without its line breaks.",
@@ -65,7 +67,7 @@ PROMISES = {
     ],
     "job-evidence-reviewer": [
         "Never repeat another bot's result as your own.",
-        "If one is wrong, your verdict is `CHANGES`.",
+        "If one is wrong, your verdict is `CHANGES`, unless it changes nothing for the person who uses the result",
     ],
     "specialist-team-lead": [
         "Never give an adviser work that changes the project.",
@@ -74,7 +76,11 @@ PROMISES = {
         "Put what the engineer reported in the review handoff, its claims and test results included.",
         "needs an approving verdict on its exact commit from a bot whose role is `reviewer` and that did none of the work",
         "Text meant for people outside the team goes to a reviewer first",
-        "Then show the owner the full text",
+        "Show the owner a text as finished only once its verdict is `APPROVE`.",
+        "say that the verdict is `CHANGES`, or that there is none yet",
+        "Always show the full text, never only a branch name.",
+        "another bot can't open it by its id",
+        "put its words in the handoff",
         "never offer more than that",
     ],
 }
