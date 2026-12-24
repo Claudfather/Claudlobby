@@ -32,6 +32,12 @@ class MessagePayloadError(ValueError):
     """An ordinary message cannot be encoded without frozen, valid inputs."""
 
 
+def _within_cap(raw: bytes) -> None:
+    cap = cap_for("communication", "body")
+    if len(raw) > cap:
+        raise MessagePayloadError(f"message body is over the limit of {cap} bytes; shorten it or send it in parts")
+
+
 @dataclass(frozen=True)
 class MessageBody:
     """One input rule for --text and UTF-8 --file, preserving authored bytes."""
@@ -41,15 +47,15 @@ class MessageBody:
     authored_sha256: str = field(init=False)
 
     def __post_init__(self):
-        if not isinstance(self.text, str) or not self.text.strip() or "\0" in self.text:
-            raise MessagePayloadError("message body must be nonempty text without null bytes")
+        if not isinstance(self.text, str) or not self.text.strip():
+            raise MessagePayloadError("message body is empty")
+        if "\0" in self.text:
+            raise MessagePayloadError("message body holds a null byte")
         try:
             raw = self.text.encode("utf-8")
         except UnicodeError as exc:
             raise MessagePayloadError("message body must be valid UTF-8") from exc
-        cap = cap_for("communication", "body")
-        if len(raw) > cap:
-            raise MessagePayloadError(f"communication.body exceeds {cap} bytes")
+        _within_cap(raw)
         if not cap_body(self.text).body.strip():
             raise MessagePayloadError("message body has no capturable text")
         object.__setattr__(self, "byte_count", len(raw))
@@ -58,6 +64,7 @@ class MessageBody:
     @classmethod
     def from_input(cls, value: str | bytes) -> MessageBody:
         if isinstance(value, bytes):
+            _within_cap(value)  # before decoding: a long file is read one byte past the limit, maybe into a character
             try:
                 value = value.decode("utf-8")
             except UnicodeError as exc:

@@ -548,22 +548,9 @@ def past_due_rows(conn: sqlite3.Connection, fleet: str, bot: str, *, now: int, m
 # second actor; the roster collapses them, so must the reads — the adversarial
 # lens found a report under the second uid vanishing from the idle check).
 _NEWEST_REPORT_SQL = (
-    "SELECT c.occurred_at, c.msg_id FROM communications c"
+    "SELECT c.occurred_at, c.source_ref, c.sender_uid, c.assignment_id, c.ingest_seq FROM communications c"
     " WHERE c.message_class = 'report' AND c.sender_uid IN (%s) AND (? IS NULL OR c.occurred_at <= ?)"
     " ORDER BY c.occurred_at DESC, c.ingest_seq DESC LIMIT 1"
-)
-_REPORT_TASK_EVENT_SQL = (
-    "SELECT e.event, a.source_ref FROM events e"
-    " LEFT JOIN assignments a ON a.assignment_id = e.assignment_id"
-    " WHERE e.kind = 'task' AND e.source_ref = ? AND e.actor_uid IN (%s)"
-    " ORDER BY e.ingest_seq DESC LIMIT 1"
-)
-# a report that resolved nothing carries its status as a report_status system
-# event on the bot, under the same report-back:<msg> ref (chunk 7a)
-_REPORT_STATUS_SQL = (
-    "SELECT json_extract(e.detail, '$.status') FROM events e"
-    " WHERE e.kind = 'system' AND e.event = 'report_status' AND e.source_ref = ? AND e.subject_uid IN (%s)"
-    " ORDER BY e.ingest_seq DESC LIMIT 1"
 )
 LEGACY_TO_EVENT = {"completed": "completed", "failed": "failed", "blocked": "returned_blocked"}
 REPORT_STATUS_EVENTS = ("completed", "failed", "returned_blocked", "progress")
@@ -662,6 +649,22 @@ def parse_report_body(body: Optional[str]) -> dict:
     return out
 
 
+def _report_companion(conn: sqlite3.Connection, ref: Optional[str], sender_uid: str,
+                      assignment_id: Optional[str], seq: int) -> tuple[Optional[tuple], dict]:
+    """The fact a report's door landed right after it: its task event (None when
+    the report resolved nothing and left a marker), and that fact's detail."""
+    if assignment_id:
+        ev = conn.execute(_REPORT_STATUS_EVENT_SQL, (ref, sender_uid, assignment_id)).fetchone()
+    elif (ref or "").startswith("report:"):
+        ev = None                                  # an unlinked report's door landed a marker instead
+    else:
+        ev = conn.execute(_LEGACY_REPORT_STATUS_EVENT_SQL, (ref, sender_uid)).fetchone()
+    if ev is not None:
+        return ev, _report_detail(ev[1])
+    marker = conn.execute(_REPORT_MARKER_SQL, (ref, sender_uid, seq)).fetchone()
+    return None, _report_detail(marker[0]) if marker else {}
+
+
 def report_rows(conn: sqlite3.Connection, fleet: str, *, since: Optional[str] = None,
                 bot: Optional[str] = None, status: Optional[str] = None,
                 since_seq: Optional[int] = None) -> list[dict]:
@@ -714,16 +717,10 @@ def report_rows(conn: sqlite3.Connection, fleet: str, *, since: Optional[str] = 
                     "_body_stripped": not body,
                     # the plane's ordering authority (§4) — what an ack points at
                     "_seq": seq})
-        if assignment_id:
-            ev = conn.execute(_REPORT_STATUS_EVENT_SQL, (ref, sender_uid, assignment_id)).fetchone()
-        elif (ref or "").startswith("report:"):
-            ev = None                                  # an unlinked report's door landed a marker instead
-        else:
-            ev = conn.execute(_LEGACY_REPORT_STATUS_EVENT_SQL, (ref, sender_uid)).fetchone()
+        ev, data = _report_companion(conn, ref, sender_uid, assignment_id, seq)
         if ev is not None:
-            event, detail, dispatch_ref = ev
+            event, _, dispatch_ref = ev
             row["status"] = "blocked" if event == "blocked_waiting" else LEGACY_STATUS.get(event, event)
-            data = _report_detail(detail)
             # Content is never recovered from a companion when capture withheld
             # the report. Metadata remains independently readable in that case.
             if privacy == "full" and (data.get("summary") or data.get("reason")):
@@ -732,12 +729,9 @@ def report_rows(conn: sqlite3.Connection, fleet: str, *, since: Optional[str] = 
                 work_id if not (dispatch_ref or "").startswith("dispatch-log:") else "") or ""
             row["task_event"] = event
             row["_source"] = "task_event"
-        else:
-            marker = conn.execute(_REPORT_MARKER_SQL, (ref, sender_uid, seq)).fetchone()
-            data = _report_detail(marker[0]) if marker else {}
-            if data.get("status"):
-                row["status"] = data["status"]
-                row["_source"] = "marker" if not parsed else "body"
+        elif data.get("status"):
+            row["status"] = data["status"]
+            row["_source"] = "marker" if not parsed else "body"
         for field in ("pr_url", "pr_role", "progress"):
             if data.get(field) is not None and data[field] != "":
                 row[field] = str(data[field])
@@ -1179,12 +1173,8 @@ def unassigned_rows(conn: sqlite3.Connection, fleet: str, *, now: int, idle_thre
         rts = _epoch(rep[0])
         if rts is None:
             continue
-        ref = f"report-back:{rep[1]}"
-        ev = conn.execute(_REPORT_TASK_EVENT_SQL % marks, (ref, *uids)).fetchone()
-        status = ev[0] if ev else None
-        if status is None:
-            marker = conn.execute(_REPORT_STATUS_SQL % marks, (ref, *uids)).fetchone()
-            status = LEGACY_TO_EVENT.get(marker[0]) if marker and marker[0] else None
+        ev, data = _report_companion(conn, *rep[1:])
+        status = ev[0] if ev else LEGACY_TO_EVENT.get(data.get("status"))
         if status not in ("completed", "failed", "returned_blocked"):
             continue                                   # the newest report is not terminal (progress, or a bare note)
         asg = conn.execute(NEWEST_ASSIGNMENT_SQL % marks, (*uids, at, at)).fetchone()
@@ -1194,7 +1184,7 @@ def unassigned_rows(conn: sqlite3.Connection, fleet: str, *, now: int, idle_thre
         idle = now - rts
         if idle < 0 or idle < idle_threshold:
             continue
-        out[bot] = (rts, idle, (_task_id(ev[1]) if ev else None) or "-", LEGACY_STATUS.get(status, status))
+        out[bot] = (rts, idle, (_task_id(ev[2]) if ev else None) or "-", LEGACY_STATUS.get(status, status))
     return out
 
 
