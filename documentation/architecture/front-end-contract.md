@@ -31,6 +31,7 @@ owns every screen and needs only what is here.
 - `answer` is the whole body the handler sent. For a body that isn't JSON, `text` holds it and `type` says what it is.
 - `cut` says what was left out of a long answer, after the test checked it. Nothing else is shortened.
 - `by_hand` marks a case no handler can give, such as a computer that is off, and says why.
+- `texts` holds the words of a file that a hash in the case is of, because a hash is only counted (see below).
 - A run has `cards` (the questions the computer put to the person) and then `answer` or `refused`. An update has `exit`, its command's exit code.
 - The clock in the examples says 2027-01-15 08:00 UTC. Sam, the web-app team and its work are invented.
 
@@ -49,7 +50,9 @@ a real computer does. In `no-answer-after-it-started` the test breaks the answer
 runs a stand-in for the page takes the cards and answers them; only `every-frame-of-a-yes` goes through the real
 channel, and there the test sends the last line. An update's `expected_uid` is always shown as 1000. Whether the
 computer's recorder runs is staged too, and `setup/requests` reads its waiting approvals from a second test computer.
-In the setup cases that can't be read, the test damages the computer's real file.
+In the setup cases that can't be read, the test damages the computer's real file. In `runs/computer` the short-lived
+listener that hands out the two codes is a stand-in. In `setup/root` the whole computer is one: its accounts, packages,
+services and Tailscale are invented, and only the step that looks at them is real.
 
 ## The cases every screen needs
 
@@ -410,6 +413,14 @@ connection. These are the six in the website's `lib/workspace-runs.ts`. It runs 
 - **An update or a check** has a screen of its own on the website's page. `what-the-page-shows` in `runs/update` lists its states. After an update starts, the page looks again after 2, 4, 8 and 16 seconds, then every 5, and stops looking by itself after 10 minutes.
 - **On the command line:** `host update status`, `host update apply` and `host update continue` match `check` and `update`, `fleet setup` starts a team, and `task permission approve` or `decline` answers an approval (`task permission show` gives what they need). No command matches `link` or `project`.
 
+## Before a computer has started
+
+The first setup is older than any session, so none of the doors above is open yet. The person says yes to a plan or a
+card, and every field of it says what the yes is for. Two files have them all:
+
+- `setup/root`: the plans of the system step, which runs as root. Ubuntu's package lists, the packages with the bots' account and its services, and the private Tailscale address.
+- `runs/computer`: the cards of the computer guide after it, in order: `prepare_directories`, `initialize_owner`, `pair_owner`, `initialize_link_storage`, `bind_workspace` and `start_workspace`. One that is done isn't asked again.
+
 ## Guesses
 
 Most fields are records: somebody did something and it was written down. The ones below are worked out,
@@ -485,6 +496,18 @@ Who leads a team is `manager`, on each bot in `inventory` and once in `equipment
 which `plane registry --show TEAM` shows too. Null means that the team itself has no record that says so, and a computer that
 was not updated leaves the field out: both are "not known", and nobody leads by a guess. It is a bare name, like
 `reports_to`. Compare it with the name in the bot's `alias`, never with `short`, which is `team/name` in a read of several teams.
+
+The name a person gave a team or a bot is `display_name`: a team's in `fleets`, `overview` and `org`, a bot's in `inventory`
+and in the `crew` of `overview`. It is text to show, never an address: ask for a team or a bot by its `alias`. Null means that
+no name is on record, and a computer that was not updated leaves the field out; then show the `alias`'s own name. Two teams or
+two bots may share one.
+
+`crew` lists the bots each team has on record now, for a screen that has only `overview` open. `bot` in it is a bare name, and
+the bot's alias is `bot:TEAM/BOT`. `bots` also counts bots that were removed and those known only by a message, so don't
+compare the two; an empty `crew` means that none is on record.
+
+`made_from`, in `crew` and in `inventory`, is the offered bot that a person chose this one as: a mark to draw a face by, null
+without one. Read no rule, permission or job from it, and treat an unknown one like none.
 
 `reports_to` is only what the bot's own file says, and a file need not say it: it is null for the manager and for a bot that
 was given no line. So the manager answers to the person unless its `reports_to` names somebody, and any other bot without one

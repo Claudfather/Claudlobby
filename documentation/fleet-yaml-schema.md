@@ -6,7 +6,8 @@
 
 ```yaml
 fleet:
-  name: <fleet-name>                    # human-readable identifier
+  name: <fleet-name>                    # the team's id: letters, digits, - and _
+  display_name: <text>                  # OPTIONAL — the name people see, in any script
   manager: <bot-id>                     # REQUIRED — exactly one bot declared below
   service_prefix: <reverse-domain>      # e.g. "com.example.claudlobby" — used for service unit names
   telegram_group_chat_id: "<chat-id>"   # default group; bots can override per-bot
@@ -71,7 +72,9 @@ fleet:
 
   bots:                                 # REQUIRED — one entry per bot
     <bot-name>:
-      name: <display-name>              # OPTIONAL — defaults to dict key
+      name: <bot-name>                  # OPTIONAL — defaults to dict key; letters, digits, - and _
+      display_name: <text>              # OPTIONAL — the name people see, in any script
+      made_from: <mark>                 # OPTIONAL — which offered bot it was chosen as, e.g. cast.kay; only for its face
       expertise: [<list>]               # REQUIRED — area(s) of expertise from library/expertise/
       role: <string>                    # OPTIONAL — what it does; signs its GitHub posts
       voice: voices/<file>.md           # OPTIONAL — personality overlay from library/voices/
@@ -145,6 +148,23 @@ fleet:
 Cosmetic + service-unit naming + default Telegram chat. Bots may override `chat_id` per-bot.
 
 The fleet chat is also where fleet timers' alerts go. It is stamped into their units, and the runtime sends **as a bot in it** (#1771): a declared channel bot whose own chat IS the fleet chat (a bot that overrides `chat_id` is not in it). Of those, the fleet manager sends when its channel state dir holds the `.env` its token is read from; otherwise the first other one by name that holds one does, and the job's log names it and says why the manager did not (#3127). `claudlobby config validate` warns (`alert-sender`) when the configuration leaves the manager out, and doctor's `fleet-yaml` rung names that warning. A declared `fleet_pulse` pair moves only fleet-pulse's alerts and those of `fleet notify` and a failed message write (see the `fleet_pulse` block), so it does not quiet that warning for the other timers. When no bot is in the fleet chat, those alerts are **refused** and `claudlobby config validate` warns — a chat paired with a token that cannot reach it is what silenced one fleet's alerts for two months.
+
+### `fleet.display_name` / `bots.<name>.display_name`
+
+The name a person gave the team or the bot, such as `display_name: Zoë`: one line in any script, at most 60
+characters for a team and 40 for a bot. A hidden character is refused, but for the joiners that emoji and some
+scripts need. It is only shown: by `fleet show` and `bot show`, in the `--json` answers of `fleet list` and
+`bot list`, and in the [screens' reads](architecture/front-end-contract.md). Commands and folders keep using
+the team's `name` and the bot's key under `bots`; the bot signs, and is told who it is, by its own `name`.
+Without a shown name, `fleet list`, `fleet show` and `bot show` give null, and `bot list` gives the bot's
+`name`.
+
+### `bots.<name>.made_from`
+
+Which offered bot a person chose this one as, such as `made_from: cast.kay`: 1 to 40 lowercase letters, digits, dots or
+hyphens, the first a letter. A screen uses it to keep the bot's face. It is never where a rule, a permission or a job comes
+from: those are what the file itself says. `bot show --json` and the [screens' reads](architecture/front-end-contract.md)
+give it back. Any mark of that form is taken; nothing checks that such a bot is offered.
 
 ### `fleet.external_hosts`
 
@@ -1208,7 +1228,7 @@ All sub-fields except `skill`, `cadence`, and `target_repo` are optional with se
 
 ### `bots.<name>.startup_prompt`
 
-Jinja2-templated string sent to the bot on startup. Available placeholders: `{{ bot_id }}` (the fleet.yaml key — what `claudlobby brief --bot` takes; `bot_name` is a display name and may differ), `{{ bot_name }}`, `{{ fleet_name }}`, `{{ telegram_group_chat_id }}`, `{{ telegram_handle }}`. Apart from template marks (`{{ }}`, `{% %}`, `{# #}`), it is sent exactly as written. It is sent as one line, so a line break becomes a space. Written to `bot.conf` as `STARTUP_PROMPT`.
+Jinja2-templated string sent to the bot on startup. Available placeholders: `{{ bot_id }}` (the fleet.yaml key — what `claudlobby brief --bot` takes; `bot_name` is its `name` and may differ), `{{ bot_name }}`, `{{ fleet_name }}`, `{{ telegram_group_chat_id }}`, `{{ telegram_handle }}`. Apart from template marks (`{{ }}`, `{% %}`, `{# #}`), it is sent exactly as written. It is sent as one line, so a line break becomes a space. Written to `bot.conf` as `STARTUP_PROMPT`.
 
 **Omit this field and a bot composes a read-then-act default instead of an idle instruction** (#1633): read `CLAUDE.md`, invoke `/fleet-ops`, confirm identity with `claudlobby --json context show`, then read `claudlobby --json brief` (or the brief already injected at session start when `brief.on_start` is armed). Act on open rows, report blockers, then idle and await messages. A refused read must be reported rather than bypassed by guessing context from environment variables. Set `startup_prompt` under `bots.<name>` only when a bot needs custom coaching; `fleet.defaults.startup_prompt` is not a supported field.
 

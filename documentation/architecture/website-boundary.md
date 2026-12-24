@@ -81,6 +81,16 @@ source contract, including the saved-reference `transport` field, is in
 The reciprocal [website and host contract](https://github.com/Claudfather/claudfather.ai/blob/main/documentation/architecture/host-contract.md)
 describes the account and document handoff side.
 
+### The computer run's start card
+
+`start_workspace` is the computer run's last card. Its scope names who the start is for, from the computer's own
+records and under the keys the earlier cards use: `principal` and `host_uid` as `pair_owner` has them, and
+`workspace_id`, `app_user_id`, `issuer` and `operational_origin` as `bind_workspace` has them (that card names the
+owner under the same two keys). `effects` has one line that names the owner, the workspace and the website user. The
+other keys list what the start installs. A yes counts for the owner and the link on the card only: when either changes
+before the yes, nothing starts and the run ends with `conflict`. Once the computer is paired and linked, the next run
+asks again, with the names as they are then. A computer on an older version leaves these seven keys out.
+
 ### The computer run's link intent
 
 The computer run (`owner-guide-computer-v1`, prelude word `computer`) can be
