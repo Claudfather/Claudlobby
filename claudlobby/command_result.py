@@ -268,6 +268,13 @@ class ResultArgumentParser(argparse.ArgumentParser):
         finally:
             _invocation.reset(reset)
 
+    def parse_known_args(self, args=None, namespace=None):
+        """A command with an ``extra`` gets what is left over in that, and refuses it with a reason of its own."""
+        given, rest = super().parse_known_args(args, namespace)
+        if rest and isinstance(getattr(given, "extra", None), list):
+            given.extra, rest = [*given.extra, *rest], []
+        return given, rest
+
     def error(self, message):
         command, json_output = _invocation.get()
         if command is None:

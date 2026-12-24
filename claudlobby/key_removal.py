@@ -18,16 +18,16 @@ from __future__ import annotations
 
 import copy
 from dataclasses import dataclass, field
-from functools import cache
 from pathlib import Path
 from typing import Any
 
 from . import dotenv, env_tiers, key_problems
 from .command_result import CommandFailure
+from .config import TELEGRAM_PLUGIN_TOKEN_VAR
 from .connector_changes import (_FINDABLE, ANOTHER, NONE, OLD, UNSEEN, KeyChange, _bare, _names_a_key, _own_line,
-                                bots_using, own_lines, read_for)
+                                _stops_at, bots_using, own_lines, read_for, stopped_shell)
 from .key_checks import _ALIKE, plan_fleet
-from .key_listing import _CLAUDES, CHANNEL, Source, _source, _stops_at, _used_for, in_words
+from .key_listing import _CLAUDES, CHANNEL, Source, _source, _used_for, in_words
 
 
 @dataclass
@@ -38,12 +38,14 @@ class KeyRemoval(KeyChange):
     lines: list[str] = field(default_factory=list, repr=False)
     #: What each of ``bots`` has once they are gone.
     then: dict[str, Source] = field(default_factory=dict)
-    #: What each of ``users`` needs the key for.
+    #: What each of ``users`` needs the key for, by what it declares.
     needed_for: dict[str, set[str]] = field(default_factory=dict)
     #: The other key that a bot has in the place of this one, which is enough for it.
     enough: dict[str, str] = field(default_factory=dict)
-    #: What the less specific levels give the name, an `env_tiers.Resolution`, or None.
-    rest: Any = field(default=None, repr=False)
+    #: The bots whose service can do without a value of this name.
+    spared: frozenset[str] = frozenset()
+    #: What the less specific levels give the name, an `env_tiers.Resolution` or None, and why that is not known, or None.
+    rest: tuple[Any, str | None] = field(default=(None, None), repr=False)
     _plan: Any = field(default=None, repr=False)
 
     action = "removed"
@@ -53,7 +55,7 @@ class KeyRemoval(KeyChange):
     @property
     def values(self) -> list[str]:
         """What the lines give the name, the one that a bot gets last."""
-        return [dotenv.parse(f"{self.name}={line.partition('=')[2]}").get(self.name, "") for line in self.lines]
+        return [_given(line) for line in self.lines]
 
     @property
     def there(self) -> bool:
@@ -70,13 +72,24 @@ class KeyRemoval(KeyChange):
         return super().unproven if self.gets_another else []
 
     @property
-    def new_one(self) -> str:
-        return next((self.gives(bot) for bot, source in self.then.items() if self.value and source.value == self.value),
-                    f"no {self.what}")
+    def works(self) -> bool:
+        return super().works and all(source.sure or source.set is False for source in self.then.values())
+
+    def _answered(self) -> list:
+        """A bot that has nothing instead says nothing of what another one has."""
+        return [one for one in self.check.results if one.bot in self.enough or one.bot not in self.then
+                or self.then[one.bot].set is not False]
+
+    @property
+    def given(self) -> set[str]:
+        return {source.value for source in self.then.values()} - {""}
+
+    def due(self, bot: str | None) -> str:
+        return self.then[bot].value if bot in self.then else ""
 
     def gives(self, bot: str) -> str:
-        source = self.then[bot]
-        if source.set is False:
+        source = self.then.get(bot)
+        if source is None or source.set is False:
             return f"no {self.what}"
         return (f"the {self.what} of {in_words(source.level, source.owner, source.file)}" if source.level else
                 f"whatever else sets {self.name}")
@@ -87,7 +100,8 @@ class KeyRemoval(KeyChange):
     def without(self, bot: str) -> str:
         """That it runs with no value, in words. What its Telegram channel reads in its own folder is in no session."""
         reads = bot in self.then and self.then[bot].level == CHANNEL and self.then[bot].set
-        return super().without(bot) + (f", so its Telegram channel reads the {self.what} in its own folder" if reads else "")
+        return super().without(bot) + (f", so its Telegram channel reads the {self.what} in its own folder" if reads else
+                                       f", and has {self.enough[bot]} in its place" if bot in self.enough else "")
 
     def late(self, bot: str) -> bool:
         if bot not in self.then:
@@ -117,7 +131,7 @@ def begin_remove(*, root: Path, fleet: str | None, name: str, bot: str | None = 
     Refuses what Claude signs in with, a file whose lines for the name cannot be taken out whole, and, without repeating
     it, a name that neither a bot uses nor the file has. One that only the file has can go: whatever used it may be gone
     already."""
-    context, declared, plan, level, wider, reads = read_for(root=root, fleet=fleet, name=name, bot=bot)
+    context, declared, plan, level, wider, reads, also = read_for(root=root, fleet=fleet, name=name, bot=bot)
     config = context.fleet
     if name in _CLAUDES:
         raise CommandFailure(
@@ -126,45 +140,92 @@ def begin_remove(*, root: Path, fleet: str | None, name: str, bot: str | None = 
                  f"with its account. To take it away, delete its line in {level.path} yourself")
     dotenv.remove_key(level.path, name, check_only=True)
     lines, uses = dotenv.lines_for(level.path, name), plan.reads
+    for target in plan.targets:  # a Telegram bot with no name of its own for its token declares none
+        uses[target.bot].add(target.key)
     users = [one for one in sorted(uses) if name in uses[one] and bot in (None, one)]
+    used = bool(users)
     if not (users or lines):
         bots_using(plan, name, "removed", bot=bot)  # which refuses it
-    at_bot = {one: line for one in users
-              if (line := _own_line(context, one, name, declared[one][1].get(name), level.tier))}
-    bots = tuple(one for one in users if one not in at_bot)
+    if bot and not users:  # it has the value, whatever reads that
+        users = [bot]
+        reads[bot].add(name)
 
-    rest, proposed = env_tiers.cascade(wider).get(name), {}
+    there = [found for tier in (*wider, level) if (found := env_tiers.cascade([tier]).get(name))]
+    left = [one for one in there if one.path != level.path]
+    at_bot, unread, proposed, unclear = {}, {}, {}, {}
+    for one in users:
+        found = declared[one][1].get(name)
+        line = _own_line(context, one, name, found, level.tier)
+        if line and line[0] == "bot" and _applies([*there, found], name)[1]:  # so it may have this level's value now
+            unread[one] = found._replace(assignments=found.assignments[-1:])  # as its file alone gives it
+        elif line:
+            at_bot[one] = line
+    bots = tuple(one for one in users if one not in at_bot)
     for one, (needs, values) in declared.items():
         if one in bots:
             values = copy.copy(values)
             values.pop(name, None)
-            if rest is not None:
-                values[name] = rest
+            found, unclear[one] = _applies([*left, *([unread[one]] if one in unread else [])], name)
+            if found is not None:
+                values[name] = found
         proposed[one] = needs, values
     planned = plan_fleet(context.paths, config, declared=proposed)
-    stops_at, needed_for, then = cache(_stops_at), {}, {}
+    planned.targets = [target for target in planned.targets if not unclear.get(target.bot)]  # it is not known what to test
+    token = name == TELEGRAM_PLUGIN_TOKEN_VAR
+    for target in planned.targets if token else ():
+        if target.service == "telegram" and target.key != name:  # its channel's own token, by the name the bot declares
+            target.reads = (*target.reads, name)
+    needed_for, then = {}, {}
     for one in users:
-        theirs = [target for target in planned.targets if target.bot == one]
-        needed_for[one] = _used_for(name, declared[one][0], theirs)
+        needed_for[one] = _used_for(name, declared[one][0], [target for target in plan.targets if target.bot == one])
         if one in bots:
-            then[one] = _source(context, planned, one, name, proposed[one][1], stops_at,
-                                next((target for target in theirs if target.key == name), None))
+            if unclear[one]:
+                then[one] = Source("", unclear=unclear[one])
+                continue
+            test = next((target for target in planned.targets if target.bot == one and (
+                target.key == name or token and target.service == "telegram")), None)
+            then[one] = _source(context, planned, one, name, proposed[one][1], _stops_at, test)
 
     change = KeyRemoval(
-        context, name, level.path, bots, **own_lines(at_bot), reads=reads, level=level.tier, bot=bot, hides=(),
-        replaces=False, what="key", old=set(), lines=lines, then=then, needed_for=needed_for, rest=rest, _plan=planned,
+        context, name, level.path, bots, **own_lines(at_bot), reads=reads, level=level.tier, bot=bot, hides=(), also=also,
+        shared=tuple(tier.path for tier in wider if bot), replaces=False, what="key", old=set(), lines=lines, then=then,
+        needed_for=needed_for, rest=_applies(left, name), _plan=planned,
+        spared=frozenset(target.bot for target in planned.targets if target.bot in bots and name in target.optional),
         enough={one: other for (one, key), other in planned.instead.items() if key == name and one in bots})
     needs = [need for needs, _values in declared.values() for need in needs if need.name == name]
-    if not (_names_a_key(name, needs) if users else _looks_like_a_key(name, change.values)):
+    if not (_names_a_key(name, needs) if used else _looks_like_a_key(name, change.values)):
         change.what = "value"
     for line, value in zip(lines, change.values):
-        alike = _ALIKE.fullmatch(line.partition("=")[2])
-        if alike:
-            change.old |= {one for one in alike.groups() if one}
+        if value and _ALIKE.fullmatch(line.partition("=")[2]):
+            change.old.add(value)
         elif value:
             change.unclear = level.path, _bare(value)
-    change.value = next((one.value for one in then.values() if one.value), "")
     return change
+
+
+def _applies(lines: list, name: str) -> tuple[Any, str | None]:
+    """The one of ``lines`` that gives a bot its value, the least specific first and each an `env_tiers.Resolution`, and
+    why that is not known, or None. The shell of its session reads those files in turn, so it is the last one. But bash
+    ends at some lines that zsh reads past, and then it is the last one that bash gets to. Where it gets to none, what
+    start-bot.sh has read stands, which is the last one again."""
+    if not lines:
+        return None, None
+    last = lines[-1]
+    bash = next((one for one in reversed(lines) if _stops_at(one.path, name) is None), last)
+    if bash.value == last.value:
+        return last, None
+
+    def gives(one) -> str:
+        return f"what {one.path} has" if one.value else "nothing"
+
+    return last, (f"{stopped_shell(last.path, name, _stops_at(last.path, name))[0]}, if that is bash. It gets {gives(bash)} "
+                  f"then, and {gives(last)} otherwise")
+
+
+def _given(line: str) -> str:
+    """What ``line`` gives its name: what a shell and this program both read, or else what this program does."""
+    alike = _ALIKE.fullmatch(line.partition("=")[2])
+    return next((one for one in alike.groups() if one), "") if alike else next(iter(dotenv.parse(line).values()), "")
 
 
 def _looks_like_a_key(name: str, values: list[str]) -> bool:

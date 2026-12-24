@@ -193,7 +193,13 @@ def _before(change) -> list[str]:
         lines.append(f"  Used by    {_names(change.bots)}")
     else:
         lines.append("  Used by    no bot from here: each one that reads it has a line of its own for it")
-    return lines
+    return [*lines, *_also(change)]
+
+
+def _also(change) -> list[str]:
+    """The bots of other teams that a change of this file reaches."""
+    return [f"  Also       {_names(change.also)}: every team of this installation reads this file, so this reaches them too"
+            ] if change.also else []
 
 
 def _to_restart(change) -> tuple[list[str], list[str], list[str]]:
@@ -224,7 +230,7 @@ def _summary(change, value: str, groups) -> list[str]:
     lines = ["", f"  Key        {change.name}, {shown_ending(value)}",
              f"  Saved in   {change.path}" + (", in place of the value there" if change.replaces and not change.kept else ""),
              *_answers(change, groups)]
-    if change.hides:
+    if change.hides and (change.bots or not change.bot):
         lines.append(f"  Hides      the {_s(change.hides, 'value', 'values')} of {_names(map(in_words, change.hides))}, for "
                      f"{change.bot or 'this team'} alone")
     running, stopping, stopped = _to_restart(change)
@@ -274,7 +280,7 @@ def _stands(change, bot: str) -> str:
     saved = change.action == "set"
     gets = f"the value of its own in {own}" if own else f"no {what}" if blank else change.gives(bot)
     line = f"  {bot} {'was restarted and ' if change.is_back(bot) else ''}" + {
-        NEW: f"runs with {change.new_one}", OLD: f"runs with the old {what}",
+        NEW: f"runs with {change.gives(bot)}", OLD: f"runs with the old {what}",
         OWN: f"gets {gets}, which wins over what its session has" if change.source.get(bot) == SETTINGS else f"runs with {gets}",
         ANOTHER: f"runs with another {what}", NONE: change.without(bot),
         STOPPED: f"is not running, and when it starts it reads {gets}",
@@ -444,7 +450,8 @@ def finish(terminal, change, data: dict, done: str, write) -> CommandOutput:
         except KeyboardInterrupt:
             if not (change.changed_at or change.kept):
                 raise
-            data[done], change.seen = not change.kept, {}  # a look that was not finished has seen nothing
+            data[done] = not change.kept
+            change.seen, change.written, change.unreadable = {}, [], []  # a look that was not finished has seen nothing
         lines, data["bots"] = _after(change)
         data["keep_the_old_one"], data["unused_old_one_in"] = change.keep, change.unused_in
         data["unused_not_seen"] = change.unused_not_seen

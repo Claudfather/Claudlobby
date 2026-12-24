@@ -200,6 +200,26 @@ def test_a_bot_whose_next_value_fails_too_is_not_told_to_take_up_the_work(run, r
     assert run.events()[-1] == "key_problem_recovered"  # the manager is told of both
 
 
+def test_a_bot_that_an_open_problem_reaches_later_is_told_once(run):
+    """It moved to that key, or is new. The bots that have the problem already are not told again, and no reminder is
+    used up. A run that asked about one bot alone keeps the others on record."""
+    run(check(row(result="rejected")), at())
+    run.delivered.clear()
+    run(check(row(bot="writer", result="rejected"), whole=False), at(hours=1))
+    run(check(row(result="rejected"), row(bot="writer", result="rejected"), row(bot="tester", result="rejected")), at(hours=2))
+    run(check(row(result="rejected"), row(bot="writer", result="rejected"), row(bot="tester", result="rejected")), at(hours=3))
+    assert [bot for bot, text in run.delivered if "Pause" in text] == ["writer", "tester"] == [bot for bot, _ in run.delivered]
+    assert run.events() == ["key_problem_opened", "key_problem_reminded", "key_problem_reminded"]
+    assert run.sent[1][1].startswith("Key problem, now for writer too: ") and "Bots: worker, writer." in run.sent[1][1]
+    with ro(run.root) as conn:
+        assert [(p["bots"], p["reminders"]) for p in kp.open_problems(conn, FLEET)] == [(["tester", "worker", "writer"], 0)]
+    run(check(row(result="rejected"), row(bot="writer", result="rejected"), row(bot="tester", result="rejected")), at(days=1))
+    assert run.sent[-1][1].startswith("Key problem, still open after 1 day: ")
+    run.delivered.clear()
+    run(check(row(), row(bot="writer"), row(bot="tester")), at(days=1, hours=1))
+    assert [bot for bot, text in run.delivered if "Take up" in text] == ["tester", "worker", "writer"]
+
+
 def test_a_closed_problem_is_not_told_to_a_bot_the_fleet_no_longer_has(run):
     run(check(row(bot="gone-bot", result="rejected")), at())
     run(check(), at(hours=1))

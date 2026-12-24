@@ -336,8 +336,9 @@ def test_a_key_for_one_bot_is_saved_in_its_own_file_and_hides_the_teams(crew, se
     assert crew.restarts == ["writer"] and "tester" not in shown
     assert out.splitlines()[:2] == [f"{KEY} is saved for writer alone, in {own}.",
                                     "  writer was restarted and runs with the new key."]
-    assert f"\n  - {crew.level} has it, in line 3, so replace or delete it there first." in out and CAN_GO not in out
-    assert "  - tester runs with it.\n" in out
+    # Nothing asks a person to take the team's line away: the other bot lives on it.
+    assert f"\n  - {crew.level} has it, in line 3, and other bots read it there, so give them another one first." in out
+    assert "  - tester runs with it.\n" in out and "delete it" not in out and CAN_GO not in out
     assert [seen.headers["authorization"] for seen in fake.seen] == [NEW_KEY]
     assert _events(crew, "key_changed") == [
         ("key_changed", {"key": KEY, "level": "bot", "bot": "writer", "action": "set", "by": "terminal"})]
@@ -360,7 +361,7 @@ def test_the_key_of_one_bot_is_replaced_and_no_other_one_is_let_go(crew, set_key
 def test_a_bot_that_has_the_key_from_fleet_yaml_gets_none_from_its_own_file(crew, set_key, fake):  # noqa: F811
     crew.fleet.bots["writer"].env[KEY] = "lin-made-up-third-key"
     status, out, shown = set_key(NEW_KEY, "", words=(KEY, "--bot", "writer"))
-    assert status == 0 and "Used by    no bot from here" in shown and fake.seen == []
+    assert status == 0 and "Used by    no bot from here" in shown and "Hides" not in shown and fake.seen == []
     assert "Unchanged  writer keeps a value of its own, in the env: of writer in" in shown
 
 

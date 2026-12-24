@@ -331,7 +331,8 @@ AT_ADA = dict(bots=("ben",), own={"ada": str(ADAS_FILE)}, own_values={"ada": "ma
     (dict(seen=_with(*OTHERS, has=NONE, old_in=("THIRD",))), ["dan of others runs with it, as THIRD"]),
     (dict(seen=_with(*ADA, has=UNSEEN)), ["what ada runs with could not be seen"]),
     (dict(seen=_with(*OTHERS, has=UNSEEN)), ["what dan of others runs with could not be seen"]),
-    (dict(seen={}), ["what ada runs with could not be seen", "what ben runs with could not be seen"]),
+    (dict(seen={}), ["what ada runs with could not be seen", "what ben runs with could not be seen",
+                     "whether a bot of another team runs with it is not known: no running bot could be looked at"]),
     (dict(seen=_with(*ADA, has=STOPPED)), ["ada is not running, so what it gets has not been seen"]),
     (dict(seen=_with(*ADA, has=STOPPED), **AT_ADA), ["ada is not running, so what it gets has not been seen"]),
     # A bot that does not use it, or not by that name, is no reason, and its files are searched all the same.
@@ -360,6 +361,8 @@ AT_ADA = dict(bots=("ben",), own={"ada": str(ADAS_FILE)}, own_values={"ada": "ma
     (dict(written=[(ADAS_FILE.with_name("bot.conf"), 7)]), [
         f"{ADAS_FILE.with_name('bot.conf')} has it, in line 7, so replace or delete it first in the fleet's own files, which "
         "that one is made from"]),
+    (dict(written=[(FLEET_FILE, 1)], shared=(FLEET_FILE,)), [
+        f"{FLEET_FILE} has it, in line 1, and other bots read it there, so give them another one first"]),
     (dict(unreadable=[ADAS_FILE]), [f"{ADAS_FILE} could not be read, and may have it"]),
     # Which one it was is not known.
     (dict(old=set(), unclear=(FLEET_FILE, "$OTHER")), [f"what it was cannot be told from {FLEET_FILE}"]),
@@ -374,6 +377,9 @@ AT_ADA = dict(bots=("ben",), own={"ada": str(ADAS_FILE)}, own_values={"ada": "ma
     (dict(result="rejected"), ["this one is not known to work"]),
     (dict(result="no_answer"), ["this one is not known to work"]),
     (dict(check=None), ["this one is not known to work"]),
+    (dict(seen=_with(*ADA, has=NONE), restarted={"ada": None}), ["ada was restarted and was not seen with this one"]),
+    (dict(seen=_with(*ADA, has=ANOTHER), restarted={"ada": None}), ["ada was restarted and was not seen with this one"]),
+    (dict(seen=_with(*ADA, has=NONE), restarted={"ada": "the restart failed"}), []),  # and has no old one all the same
     (dict(result="rejected", seen=_with(*ADA, has=OLD, old_in=(KEY,))), ["ada runs with it", "this one is not known to work"]),
 ])
 def test_an_old_key_can_go_only_when_nothing_here_has_it_or_may_have_it(fields, says):

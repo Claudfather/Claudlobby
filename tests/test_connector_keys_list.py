@@ -25,7 +25,7 @@ from claudlobby.credentials import DeclarationsUnreadable, Declared
 from claudlobby.doctor import DoctorReport, check_credentials
 from claudlobby.key_checks import SIGN_IN, FleetCheck, FleetPlan, KeyResult
 from tests.fixtures.fake_provider import decl, fake  # noqa: F401 - a fixture
-from tests.fixtures.key_crew import BEFORE, FLEET, KEY, NEW_KEY, OLD_KEY, like
+from tests.fixtures.key_crew import BEFORE, FLEET, KEY, NEW_KEY, OLD_KEY, like, tells_length
 from tests.test_connector_keys import _events, _problem, _samples, at_a_terminal, crew, set_key  # noqa: F401
 
 AT = datetime(2026, 12, 23, 9, 17, tzinfo=timezone.utc)
@@ -118,7 +118,7 @@ def test_no_part_of_a_key_leaves_a_persons_terminal(crew, keys, monkeypatch, how
         monkeypatch.setenv("BOT_ID", "writer")
     status, out = keys("list", *(["--json"] if how == "json" else []), person=how != "pipe")
     assert status == 0 and KEY in out
-    assert NEW_KEY[-4:] not in out and OLD_KEY[-4:] not in out and str(len(NEW_KEY)) not in out
+    assert NEW_KEY[-4:] not in out and OLD_KEY[-4:] not in out and not tells_length(out, NEW_KEY)
     if how != "json":
         assert "  Value      set\n" in out
 
@@ -641,6 +641,18 @@ def test_a_bot_that_runs_without_a_token_by_design_misses_none(crew, listed):  #
     assert "LEAD_TG" not in _tested(listed)
     crew.level.write_text("LEAD_TG=made-up-token-7q9z\n")  # and one that is there is listed
     assert _tested(listed)["LEAD_TG"] == "not_checked"
+
+
+def test_a_telegram_bot_whose_own_name_has_no_token_is_listed_with_the_plugins(crew, listed):  # noqa: F811
+    lead = crew.fleet.bots["lead"]
+    lead.channels, lead.telegram = ["telegram"], TelegramConfig(handle="lead_bot", token_env="LEAD_TG")
+    crew.needs["lead"] = [decl("LEAD_TG", "telegram/lead")]
+    crew.level.write_text("TELEGRAM_BOT_TOKEN=made-up-token-7q9z\n")
+    crew.started("lead")
+    rows = {row["key"]: row for row in listed()["keys"] if row["key"] in ("LEAD_TG", "TELEGRAM_BOT_TOKEN")}
+    assert [(rows[key]["set"], rows[key]["level"], rows[key]["used_for"], rows[key]["bots"][0]["instead"])
+            for key in ("LEAD_TG", "TELEGRAM_BOT_TOKEN")] == [
+        (False, "", ["Telegram"], "TELEGRAM_BOT_TOKEN"), (True, "fleet", ["Telegram"], None)]
 
 
 @pytest.mark.parametrize("declared", [True, False])

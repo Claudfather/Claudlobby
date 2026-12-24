@@ -208,10 +208,11 @@ def _when(at: datetime) -> str:
 
 
 def decide(groups: list[Group], record: Record, now: datetime, fleet: str, *,
-           whole: bool = True) -> list[Notice]:
+           whole: bool = True, neither: dict[tuple[str, str], str] | None = None) -> list[Notice]:
     """What to record and say this run. Pure: the record in, the notices out.
     A run that is not ``whole`` ends a problem only when it has an answer about
-    that key for every bot the problem names."""
+    that key for every bot the problem names. ``neither`` is ``FleetCheck``'s:
+    a bot with neither key of a pair has its answer under the other one."""
     answered = {(bot, g.key) for g in groups for bot in g.bots}
     unread = {bot for g in groups if g.level == TOOL_FILE for bot in g.bots}
 
@@ -228,15 +229,20 @@ def decide(groups: list[Group], record: Record, now: datetime, fleet: str, *,
         problem = record.problems.get(g.problem)
         open_ = problem is not None and problem.open
         if g.state == "failing":
-            bots = g.affected
-            body = f"{g.named}: {g.detail}. Bots: {_names(bots)}. To fix: {_fix(g, fleet)}."
+            before = tuple(b for b in problem.data.get("bots") or () if isinstance(b, str)) if open_ else ()
+            joined = tuple(b for b in g.affected if b not in before)
+            if not whole:  # a bot that it did not ask about still has the problem
+                g = replace(g, affected=tuple(sorted({*before, *joined})))
+            body = f"{g.named}: {g.detail}. Bots: {_names(g.affected)}. To fix: {_fix(g, fleet)}."
             if not open_:
-                notices.append(Notice(OPENED, g, now, 0, f"Key problem since {_when(now)}: {body}", bots))
-            else:
-                days = (now - problem.since).days
-                if days >= reminder_due(problem.reminders):
-                    notices.append(Notice(REMINDED, g, problem.since, problem.reminders + 1,
-                                          f"Key problem, still open after {_days(days)}: {body}"))
+                notices.append(Notice(OPENED, g, now, 0, f"Key problem since {_when(now)}: {body}", joined))
+                continue
+            days = (now - problem.since).days
+            due = days >= reminder_due(problem.reminders)
+            if joined or due:
+                said = [f"now for {_names(joined)} too"] * bool(joined) + [f"still open after {_days(days)}"] * due
+                notices.append(Notice(REMINDED, g, problem.since, problem.reminders + due,
+                                      f"Key problem, {', '.join(said)}: {body}", joined))
         elif g.state == "works" and open_ and may_end(problem.data):
             notices.append(Notice(RECOVERED, g, problem.since, problem.reminders,
                                   f"Key problem ended: {g.named} works again. "
@@ -254,6 +260,7 @@ def decide(groups: list[Group], record: Record, now: datetime, fleet: str, *,
                                       f"{g.named}. "
                                       f"{g.detail}. No answer is no evidence the key is dead."))
     checked, failing = {g.problem for g in groups}, {(bot, g.key) for g in groups for bot in g.affected}
+    failing |= {(bot, key) for (bot, key), other in (neither or {}).items() if (bot, other) in failing}
     for identity, problem in sorted(record.problems.items()):
         if problem.open and identity not in checked and may_end(problem.data) and not may_be_used(problem.data):
             # No bot uses the key at this level any more: it was removed, or
@@ -505,7 +512,7 @@ def _event_data(notice: Notice, fleet: str) -> dict:
     g = notice.group
     return {"problem": g.problem, "key": g.key, "label": g.label, "level": g.level,
             "where": g.where, "service": g.service, "result": g.result, "at_fault": g.at_fault,
-            "detail": g.detail, "fix": _fix(g, fleet), "bots": list(notice.bots or g.affected or g.bots),
+            "detail": g.detail, "fix": _fix(g, fleet), "bots": list(g.affected or notice.bots or g.bots),
             "since": notice.since.astimezone(timezone.utc).isoformat(),
             "reminders": notice.reminders}
 
@@ -521,6 +528,8 @@ def events(fleet: str, notices: list[Notice], now: datetime, *, refused: bool = 
     for notice in notices:
         data = _event_data(notice, fleet)
         key = f"{fleet}:{notice.event}:{data['problem']}:{data['since']}:{data['reminders']}"
+        if notice.event == REMINDED and notice.bots:  # one that a bot joined is no other reminder by its number
+            key += f":{','.join(notice.bots)}"
         common = dict(fleet=fleet, subject_kind="fleet", subject=fleet, source=SOURCE, data=data,
                       occurred_at=at, legacy_ts=at, event_id=derive_uid("ev", key), key=key)
         if notice.event == OPENED:
@@ -579,7 +588,7 @@ def report(context, check: FleetCheck, *, now: datetime | None = None,
     except RecordUnusable as exc:
         unusable = str(exc)
     else:
-        notices = decide(groups, record, now, fleet, whole=check.whole)
+        notices = decide(groups, record, now, fleet, whole=check.whole, neither=check.neither)
         if notices:
             refused = bool(check.route and check.route.refused)
             try:
@@ -596,11 +605,10 @@ def report(context, check: FleetCheck, *, now: datetime | None = None,
         sent.append(notify(context, check, UNUSABLE, text))
     for notice in notices:
         sent.append(notify(context, check, notice.event, notice.text))
-        if notice.event in (OPENED, RECOVERED):
-            for bot in notice.bots:
-                # A bot no longer in the fleet has no session to tell.
-                if bot != context.fleet.manager and bot in context.fleet.bots:
-                    sent.append(deliver(context, bot, _bot_text(notice)))
+        for bot in notice.bots:
+            # A bot no longer in the fleet has no session to tell.
+            if bot != context.fleet.manager and bot in context.fleet.bots:
+                sent.append(deliver(context, bot, _bot_text(notice)))
     return Report(tuple(groups), tuple(notices), unusable, tuple(s for s in sent if s), unrecorded)
 
 

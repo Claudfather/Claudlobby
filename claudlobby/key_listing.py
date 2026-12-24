@@ -21,9 +21,8 @@ import shlex
 from .claude_signin import refused_session, signed_out
 from .command_result import CommandFailure
 from .config import TELEGRAM_PLUGIN_TOKEN_VAR
-from .connector_changes import (ANOTHER, NEW, NONE, SETTINGS, UNSEEN, Line, Look, _channel_file, _is_stopping,
-                                _shell_stops_at, in_settings, lines_giving, refuse_another_teams_bot, restart_command,
-                                what_it_has)
+from .connector_changes import (ANOTHER, NEW, NONE, SETTINGS, UNSEEN, Line, Look, _channel_file, _is_stopping, _stops_at,
+                                in_settings, lines_giving, refuse_another_teams_bot, restart_command, what_it_has)
 from .credentials import declared_and_resolved, unset
 from .env_tiers import IN_FLEET_YAML, place
 from .key_checks import (SIGN_IN, TOOL_FILE, Answer, _bot_value, channel_token, plan_fleet, runs_without_token,
@@ -242,13 +241,6 @@ def _order(row: Row):
 def _other_of(neither, bot: str, name: str) -> str | None:
     """The other key of a pair of which ``bot`` has neither, whichever of the two ``name`` is."""
     return next((b if name == a else a for (who, a), b in neither.items() if who == bot and name in (a, b)), None)
-
-
-def _stops_at(path: Path, name: str) -> int | None:
-    try:
-        return _shell_stops_at(path, name)
-    except (OSError, CommandFailure):  # a line that sets it in another way, so ``_bot_value`` says what is not known
-        return None
 
 
 def _source(context, plan, bot: str, name: str, values, stops_at, target=None) -> Source:

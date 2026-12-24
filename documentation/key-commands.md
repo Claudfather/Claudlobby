@@ -123,22 +123,28 @@ to restart the bots that still have the old one, and restart only those you name
 - **For one bot.** A bot's own value wins over the team's, this installation's and this computer's. `set` says which of
   them it will hide, for that bot alone. `remove --bot BOT` gives the bot the nearest of them back.
 - **What a removal does.** Before the question, `remove` says what each bot needs the key for, which level and file it goes
-  from, and what each bot gets instead: the value of another level, which is tested first, or nothing, and then what stops
-  working. A key that a connector needs can be removed all the same. Only the lines for that name go, at that level. When
-  that level has no value, the command says so and what the bots have now, and changes nothing. An empty line that hides
-  another level's value can be removed too.
+  from, what each bot gets instead, and who is told when that does not work. What a bot gets is the value of another level,
+  which is tested first, or nothing, and then what stops working. A key that a connector needs can be removed all the same.
+  Only the lines for that name go, at that level. When that level has no value, the command says so and what the bots have
+  now, and changes nothing. An empty line that hides another level's value can be removed too.
+- **What it cannot tell.** Some lines, such as an unquoted `OTHER=your(token)`, stop one shell from reading the rest of the
+  file and not another. Where that decides what a bot gets, `remove` names the line and both possibilities, and nothing is
+  tested. The old key then has to stay valid until each bot was seen without it and what it has instead is known to work.
+- **A team in the installation's own folder.** Its `.env` is also the installation's, which every other team reads. Both
+  commands name the bots of other teams that a change reaches.
 - **What it leaves to you.** A `.env` that is a link, and a line that sets more than this one name, are refused with the
   reason. So are Claude's own sign-in variables: `connector keys list` says which bots use one, and you delete its line
   yourself. A value in fleet.yaml, a Claude settings file or a Telegram channel's folder stays, and the command says which
   bots keep it.
 - **When the old key can go.** A running bot keeps the old key until it restarts. The command says that you can delete it at
-  its provider only when no bot that uses it still has it, in any team of this computer, no file they start from has it, and
-  what they have instead works. A bot that uses it and is stopped or could not be seen is named, and then the old key has
-  to stay valid. After a removal that leaves the bots with nothing, there is no other key that has to work.
+  its provider only when no bot that uses it still has it, in any team of this installation, no file they start from has it,
+  and what they have instead works. A bot that uses it and is stopped or could not be seen is named, and so is one that was
+  restarted and does not have what it was to get. Then the old key has to stay valid. After a removal that leaves the bots
+  with nothing, there is no other key that has to work.
 
 With `--json`, `remove` has `level`, `bot`, `file` and `removed` in `data`, and in `instead[]` for each `bot` the `level` it
-gets a value from, whether that is `set` (null when it cannot be told, with the `problem`), and the key it has
-`in_its_place`. No field has any part of a value.
+gets a value from (null when that cannot be told), whether that is `set` (null when it cannot be told, with the `problem`),
+and the key it has `in_its_place`. No field has any part of a value.
 
 `connector keys list` reads only: it asks no provider and changes nothing. It has one block per key and place, by name.
 Two bots for which it differs have a block each. It says:

@@ -627,6 +627,15 @@ class TestTelegramTokens:
         answer = one(estate.check(), "TELEGRAM_BOT_TOKEN")
         assert (answer.result, answer.level) == ("works", "channel")
 
+    @pytest.mark.parametrize("own", [{}, {"MANAGER_TG": ("", "bot")}])
+    def test_with_none_of_its_own_name_the_plugins_variable_is_checked(self, estate, fake, own):
+        """start-bot.sh leaves that as the levels give it, and the channel's own .env comes after it."""
+        telegram(fake, {TG: "manager_bot"})
+        estate.add("manager", decl("MANAGER_TG", "telegram/manager"), telegram=True, token_env="MANAGER_TG",
+                   levels={"TELEGRAM_BOT_TOKEN": (TG, "host"), **own})
+        estate.channel("manager", TG + "-of-the-channel")
+        assert [(r.key, r.result, r.level) for r in estate.check().results] == [("TELEGRAM_BOT_TOKEN", "works", "host")]
+
     def test_no_token_anywhere_is_missing(self, estate):
         estate.add("manager", telegram=True)
         answer = one(estate.check(), "TELEGRAM_BOT_TOKEN")
@@ -1159,6 +1168,13 @@ class TestAsTheShellReadsIt:
         telegram(fake, {TG: "acme_manager_bot"})
         estate.add("manager", telegram=True, handle="acme_manager_bot", token_env="MANAGER_TG")
         estate.sourced("manager", f"export MANAGER_TG='{TG}'\n")
+        assert one(estate.check(), "MANAGER_TG").result == "works"
+
+    def test_a_line_with_a_space_before_its_sign_sets_nothing_else(self, estate, fake):
+        """To a shell it is a command with that name, so it neither gives the name a value nor any other one."""
+        telegram(fake, {TG: "acme_manager_bot"})
+        estate.add("manager", telegram=True, token_env="MANAGER_TG")
+        estate.sourced("manager", f"MANAGER_TG='{TG}'\nOTHER = MANAGER_TG\n")
         assert one(estate.check(), "MANAGER_TG").result == "works"
 
     def test_a_token_env_token_without_export_is_tested(self, estate, fake):

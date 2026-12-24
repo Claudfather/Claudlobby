@@ -117,6 +117,9 @@ def table(fake: Fake) -> dict:
     rows["linear"] = {"API_KEY": kc.Row("linear", "API_KEY", True, {
         "kind": "http", "request": f"GET {fake.base}/linear/viewer",
         "send": {"Authorization": "${API_KEY}"}})}
+    rows["regional"] = {"REGIONAL_KEY": kc.Row("regional", "REGIONAL_KEY", False, {
+        "kind": "http", "request": f"GET {fake.base}/linear/viewer",
+        "send": {"Authorization": "${REGIONAL_KEY}", "Region": "${REGIONAL_PLACE:-eu}"}})}
     return rows
 
 

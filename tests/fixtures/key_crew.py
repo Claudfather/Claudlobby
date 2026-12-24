@@ -17,6 +17,7 @@ from itertools import count
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import time
@@ -48,6 +49,11 @@ def like(target: str, fake):
 
     stands_in.__signature__ = takes  # for another one that is made like this
     return stands_in
+
+
+def tells_length(text: str, value: str) -> bool:
+    """Whether ``text`` has the length of ``value``, other than by chance in a path or an address."""
+    return str(len(value)) in re.sub(r"/\S+|\d+(?:\.\d+){3}(?::\d+)?", "", text)
 
 
 class Crew:
@@ -115,13 +121,13 @@ class Crew:
         folder, bot = context.paths.bot_runtime(name), context.fleet.bots[name]
         files = [path for path in (self.home / ".env", self.root / ".env", context.paths.fleet_config_dir / ".env",
                                    folder / ".env", folder / "bot.conf") if path.is_file()]
-        if self.shell:
+        gave = {one: text for path in files for one, text in read(path).items()}
+        if self.shell:  # which gets that from start-bot.sh, and then reads the files itself
             script = "".join(f". '{path}'\n" for path in files)
             out = subprocess.run([self.shell, "-c", f"set -a\n{script}env -0"], capture_output=True, text=True, check=True,
-                                 stdin=subprocess.DEVNULL, env={"PATH": os.environ["PATH"], "HOME": str(self.home)}).stdout
+                                 stdin=subprocess.DEVNULL,
+                                 env={**gave, "PATH": os.environ["PATH"], "HOME": str(self.home)}).stdout
             gave = dict(one.split("=", 1) for one in out.split("\0") if one)
-        else:
-            gave = {one: text for path in files for one, text in read(path).items()}
         if bot.telegram.token_env and gave.get(bot.telegram.token_env):
             gave["TELEGRAM_BOT_TOKEN"] = gave[bot.telegram.token_env]
         self.sessions[team, name], self.process[team, name] = "ready", next(self._next)
