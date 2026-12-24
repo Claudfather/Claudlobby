@@ -12,6 +12,7 @@ from claudlobby.plane.queries import ASSIGNMENT_DELIVERY_MSG_SQL
 from claudlobby import task_queries
 from claudlobby.task_queries import (
     AmbiguousTaskReferenceError,
+    AssignmentView,
     InvalidTaskCursorError,
     TaskNotFoundError,
     TaskQueryError,
@@ -21,6 +22,7 @@ from claudlobby.task_queries import (
     show_assignment,
     show_task,
 )
+from claudlobby.task_state import read_tasks
 from tests.test_task_state import _assignment, _event, _insert, _task
 
 
@@ -135,6 +137,72 @@ def test_ambiguous_reference_keeps_closed_candidates_and_bounds_hints(conn):
         show_assignment(conn, "wi_retry", fleet_uid="fleet_a")
     assert {(r.task_id, r.assignment_id) for r in raised.value.hint.candidates} == {
         ("wi_retry", None), ("wi_retry", "asg_retry")}
+
+
+def test_one_task_reads_alone_as_it_does_with_its_fleet(conn):
+    """Every way a task's state can hang on other rows, among them other tasks' rows."""
+    for tid in ("wi_plain", "wi_double", "wi_ended", "wi_cross", "wi_unscoped", "wi_events", "wi_expired",
+                "wi_closed", "wi_names_expired", "wi_names_closed", "wi_closes", "wi_gone", "wi_closes_gone"):
+        _task(conn, tid)
+    for aid, tid in (("asg_plain", "wi_plain"), ("asg_double_1", "wi_double"), ("asg_double_2", "wi_double"),
+                     ("asg_ended", "wi_ended"), ("asg_expired", "wi_expired"), ("asg_closed", "wi_closed")):
+        _assignment(conn, aid, tid)
+    _task(conn, "wi_future", emitter="claudlobby.tasks.v2")
+    _assignment(conn, "asg_cross", "wi_cross", fleet_uid="fleet_b")
+    _assignment(conn, "asg_unscoped", "wi_unscoped", fleet_uid=None)
+    _event(conn, "wi_plain", "asg_plain", "accepted")
+    _event(conn, "wi_ended", None, "completed")
+    _event(conn, "wi_events", None, "accepted")
+    _event(conn, "wi_events", None, "nudged", fleet_uid="fleet_b")
+    _event(conn, "wi_events", None, "nudged", fleet_uid=None)
+    # One old display ID on three tasks, one of them closed.
+    for name in ("live", "peer", "over"):
+        _task(conn, f"wi_{name}", emitter="dispatch-task", source_ref="dispatch-log:shared")
+        _assignment(conn, f"asg_{name}", f"wi_{name}", emitter="dispatch-task", source_ref="dispatch-log:shared")
+    _event(conn, "wi_over", "asg_over", "returned_blocked", emitter="report-back")
+    # The sweep's expiry leaves its task open, so the event that names this assignment still blocks.
+    _event(conn, "wi_expired", "asg_expired", "expired", emitter="report-back")
+    _event(conn, "wi_names_expired", "asg_expired", "progress")
+    # A third task's event closed the assignment that the second one names.
+    _event(conn, "wi_closed", None, "completed")
+    _event(conn, "wi_names_closed", "asg_closed", "progress")
+    _event(conn, "wi_closes", "asg_closed", "failed", emitter="report-back")
+    # The same for an assignment that is not on record at all.
+    _event(conn, "wi_gone", "asg_gone", "progress")
+    _event(conn, "wi_closes_gone", "asg_gone", "failed", emitter="report-back")
+
+    fleet = read_tasks(conn, fleet_uid="fleet_a")
+    assert {issue.code for task in fleet.tasks for issue in task.issues} == {
+        "unknown_task_producer", "cross_fleet_assignment", "unscoped_assignment", "cross_fleet_task_event",
+        "unscoped_task_event", "unlinked_assignment_event", "multiple_current_assignments",
+        "current_assignment_on_terminal_task", "legacy_display_closure_disagreement",
+        "ambiguous_active_display_id", "mismatched_task_event", "dangling_task_event"}
+    for task in fleet.tasks:
+        assert show_task(conn, task.task_id, fleet_uid="fleet_a") == task
+        for assignment in task.assignments:
+            if assignment.fleet_uid == "fleet_a":
+                view = show_assignment(conn, assignment.assignment_id, fleet_uid="fleet_a")
+                assert view == AssignmentView(assignment, task)
+
+
+def test_a_full_id_costs_the_same_however_many_tasks_the_fleet_has(conn):
+    """A command that changes a task shows it more than once, and each time read every task of the fleet."""
+    def costs():
+        for query, reference in ((show_task, "wi_0"), (show_assignment, "asg_0")):
+            steps: list[None] = []
+            conn.set_progress_handler(lambda: steps.append(None), 1)
+            query(conn, reference, fleet_uid="fleet_a")
+            conn.set_progress_handler(None, 0)
+            yield len(steps)
+
+    taken = []
+    for more in (range(2), range(2, 60)):
+        for n in more:
+            _task(conn, f"wi_{n}")
+            _assignment(conn, f"asg_{n}", f"wi_{n}")
+            _event(conn, f"wi_{n}", f"asg_{n}", "accepted")
+        taken.append(tuple(costs()))
+    assert taken[0] == taken[1] and all(taken[0])
 
 
 def test_escalations_follow_current_work_and_expose_broken_history(conn):
