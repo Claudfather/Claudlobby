@@ -47,7 +47,7 @@ PARTS = {
     ("expertise", "job-analyst"): ("Answers questions about your data, and says how sure it is.", "knows"),
     ("expertise", "job-pipelines"): ("Builds the steps that bring data in, and never drops rows silently.", "knows"),
     ("expertise", "job-model-reviewer"): ("Checks whether the numbers in a change are right.", "knows"),
-    ("expertise", "job-warehouse-reviewer"): ("Estimates what a change reads and costs, and looks for locks.", "knows"),
+    ("expertise", "job-warehouse-reviewer"): ("Estimates what a change reads and costs, and whether it would block other people's work.", "knows"),
     ("expertise", "job-record-keeper"): ("Keeps the project's notes true, and changes nothing else.", "knows"),
     ("expertise", "job-lookout"): ("Sorts the problems it is shown and reports them. It never repairs them.", "knows"),
     ("expertise", "local-project"): ("Knows how to work inside one project folder on this computer.", "knows"),
