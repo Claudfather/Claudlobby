@@ -60,7 +60,7 @@ _PUBLIC = {("brief",): "brief", ("host", "releases"): "host.releases", ("host", 
 _PUBLIC.update({(domain, verb): f"{domain}.{verb}" for domain, verbs in (
     ("canary", ("up", "down", "list", "servers", "crash", "clear", "tick")),
     ("context", ("show",)), ("bot", ("list", "show", "capabilities", "status", "session", "logs", "usage", "start", "stop", "restart", "handoff", "interrupt", "compact", "move", "add", "create", "remove")),
-    ("fleet", ("list", "show", "status", "logs", "uptime", "utilization", "inbox", "usage", "start", "stop", "restart", "reconcile", "reload", "pulse", "notify", "move")), ("project", ("list", "show", "merge")),
+    ("fleet", ("list", "show", "status", "logs", "uptime", "utilization", "inbox", "usage", "start", "stop", "restart", "reconcile", "reload", "pulse", "notify", "move")), ("project", ("list", "show", "merge", "look")),
     ("task", ("list", "show", "reviews", "admit", "assign", "withdraw", "reassign", "escalate", "nudge", "move", "feedback")),
     ("assignment", ("show", "deliver", "reschedule", "accept", "progress", "block", "return", "complete", "fail")),
     ("message", ("show", "receipt", "wait", "send", "reply")),

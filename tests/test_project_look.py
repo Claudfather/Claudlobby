@@ -555,7 +555,10 @@ def test_a_folder_the_computer_guards_is_told_at_once_with_the_one_command(plain
     answer = _refused(plain, helper=["/bin/sh", "-c", "sleep 30 & sleep 30"], open_seconds=0.3)
     assert time.monotonic() - began < 5
     assert (answer["reason"], answer["command"]) == ("blocked", "claudlobby project look ~/shop")
-    assert answer["message"].endswith(answer["command"])
+    assert answer["message"] == f"{pf.SENTENCES['silent']} At the computer, open a terminal and run: {answer['command']}"
+    said = '{"refused": {"reason": "blocked", "names": [], "count": 0}}'
+    answer = _refused(plain, helper=["/bin/echo", said])
+    assert answer["reason"] == "blocked" and answer["message"].startswith(pf.SENTENCES["blocked"])
 
 
 def test_a_look_that_never_ends_is_stopped_with_everything_it_started(plain, tmp_path):
@@ -624,6 +627,18 @@ def test_the_command_knows_the_folders_teams_work_in(home, command, capsys):
     (home / "theirs").mkdir()
     code, out, _ = _run(capsys, "~/theirs", "--json")
     assert (code, json.loads(out)["data"]["reason"]) == (4, "taken")
+
+
+def test_a_mistyped_option_answers_in_json_too(capsys):
+    from claudlobby.command_result import ResultArgumentParser
+    from claudlobby.commands._project_parsers import register_project_look
+
+    parser = ResultArgumentParser()
+    register_project_look(parser.add_subparsers(dest="domain").add_parser("project").add_subparsers())
+    with pytest.raises(SystemExit) as stopped:
+        parser.parse_args(["project", "look", "shop", "--bot", "x", "--json", "--nope"])
+    answer = json.loads(capsys.readouterr().out)
+    assert (stopped.value.code, answer["command"], answer["error"]["code"]) == (2, "project.look", "invalid_argument")
 
 
 def test_only_a_person_may_look(repo, command, capsys, monkeypatch):

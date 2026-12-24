@@ -81,7 +81,7 @@ def dispatch(args):
     except project_folder.FolderRefused as refused:
         # Somebody at this computer's terminal already ran the command a refusal would name.
         here = refused.reason == "blocked" and sys.stdin.isatty()
-        message = project_folder.SENTENCES["blocked"] + " " + _ALLOW if here else str(refused)
+        message = refused.sentence + " " + _ALLOW if here else str(refused)
         raise CommandFailure(_CODES.get(refused.reason, "conflict"), message,
                              data={**refused.answer, "message": message}) from None
     found["teams_checked"] = checked

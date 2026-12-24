@@ -38,6 +38,7 @@ SENTENCES = {
     "settings": "This folder holds settings or keys for this computer. Choose another one.",
     "leads_away": "This is a link to a place no folder can be given from. Choose another one.",
     "blocked": "This computer didn't let Claudlobby read that folder.",
+    "silent": "This computer didn't answer when Claudlobby asked to read that folder.",
     "unreadable": "Your account can't read everything in this folder.",
     "no_answer": "Looking at this folder took too long. Choose a smaller one, or try again.",
     "moving": "Files in this folder changed while we looked. Try again.",
@@ -72,12 +73,15 @@ SENTENCES = {
 class FolderRefused(Exception):
     """A folder that can't be given. ``answer`` is all that may leave the computer."""
 
-    def __init__(self, reason: str, *, names=(), count: int = 0, team: str | None = None, command: str | None = None):
+    def __init__(self, reason: str, *, names=(), count: int = 0, team: str | None = None, command: str | None = None,
+                 silent: bool = False):
         if reason not in SENTENCES:  # a reason this version doesn't know says nothing more
             reason, names, count = "git_unreadable", (), 0
         listed = ", ".join(names) + (f" and {count - len(names)} more" if count > len(names) else "")
-        self.reason, message = reason, SENTENCES[reason].format(
+        # The reason stays the same: what to do about it is.
+        self.reason, self.sentence = reason, SENTENCES["silent" if silent else reason].format(
             names=listed, team=team, of=f": {listed}" if listed else "")
+        message = self.sentence
         self.answer = {"state": "refused", "reason": reason, "names": list(names)}
         if reason == "key_in_git":
             self.answer["choice"] = "without_history"
@@ -138,7 +142,7 @@ def _ask(command: list[str], asked: dict, open_seconds: float, look_seconds: flo
             while len(text) <= _ANSWER_LIMIT:
                 left = began + (look_seconds if opened else open_seconds) - time.monotonic()
                 if left <= 0 or not waiting.select(left):
-                    raise _refusal("no_answer" if opened else "blocked", asked)
+                    raise _refusal("no_answer", asked) if opened else _refusal("blocked", asked, silent=True)
                 if not (block := os.read(child.stdout.fileno(), 65536)):
                     break
                 text += block
