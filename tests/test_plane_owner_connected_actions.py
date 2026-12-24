@@ -40,7 +40,7 @@ def test_connected_session_and_grant_share_one_connection(connected, monkeypatch
     token=store.issue(evidence(store,clock),OWNER).token
     grant=access.allow_messages(expected_owner=binding.owner,fleet_uid=FLEET,actor_uid=ACTOR,actor_alias="human:operator")
     observed=[];admit=store._admit;lookup=access._action_grant
-    def record_admit(conn,*args):observed.append(conn);return admit(conn,*args)
+    def record_admit(conn,*args,**kwargs):observed.append(conn);return admit(conn,*args,**kwargs)
     def record_grant(conn,*args):assert conn is observed[0];return lookup(conn,*args)
     monkeypatch.setattr(store,"_admit",record_admit);monkeypatch.setattr(access,"_action_grant",record_grant)
     assert store.authorize_action("message",token,OWNER,host_uid=binding.owner.host_uid,fleet_uid=FLEET,operational_origin=ORIGIN)[1] == grant

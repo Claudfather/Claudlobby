@@ -13,10 +13,11 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
-from claudlobby import git_update as updater, team_add
+from claudlobby import git_update as updater, resources, team_add
 from claudlobby.command_result import CommandFailure
 from claudlobby.commands import operator_context
 from claudlobby.commands.fleet_add import fleet_add
+from claudlobby.commands.releases import _config_current_drift
 from claudlobby.team_add import TeamAddRefused, plan_team, start_team
 from tests.prepared_computer import saved_copies_unchanged  # noqa: F401
 from tests.test_add_team_or_bot import _bots, _config, _in_use, _second, _state
@@ -44,7 +45,6 @@ def _refused(code, call, *args):
 
 def _command(case, tmp_path, monkeypatch, start=None, content=None):
     """The command as a person types it."""
-    from claudlobby import resources
     source = tmp_path / "new-team.yaml"
     source.write_bytes(content if content is not None else _file(case))
     monkeypatch.setattr(resources, "get_resources", lambda **_: _package(case))
@@ -536,6 +536,22 @@ def test_only_what_waits_counts_as_not_live(tmp_path, monkeypatch):
         files["note/run.sh"] = {"sha256": "0" * 64, "mode": 0o644}
     with pytest.raises(ChangesNotLive):
         require_live(package, published(changed_mode))
+
+
+def test_the_file_the_finder_leaves_in_a_teams_own_skill_holds_no_other_team_up(tmp_path, monkeypatch):
+    case = _in_use(tmp_path, monkeypatch)
+    package, left = _package(case), case.root / "local/web-app/library/skills/fleet-ops/.DS_Store"
+    # A skill of the team's own that is live: the same bytes as the published one.
+    shutil.copytree(package.library / "skills/fleet-ops", left.parent)
+    plan_team(package, _file(case))
+    left.write_text("a window")
+    plan_team(package, _file(case))
+    monkeypatch.setattr(resources, "get_resources", lambda **_: package)
+    drift = _config_current_drift(SimpleNamespace(root=str(case.root), fleet=None, bot=None, seed=False))
+    assert drift.lines == ("Committed generated outputs are unchanged.",)
+    left.unlink()
+    left.symlink_to("SKILL.md")
+    _refused("unpublished_changes", plan_team, package, _file(case))
 
 
 def test_a_refusal_keeps_its_reason(tmp_path, monkeypatch):

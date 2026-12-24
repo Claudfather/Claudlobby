@@ -568,8 +568,9 @@ def quiesce_operation(store, adapter):
     if not any(item.get("stop") for item in record["consumers"].values()):
         changed = note_changed_input(store, adapter)
         if changed is not None:
-            words = changed_words(store.load())
-            raise UpdateError(words) from changed if words else changed
+            if words := changed_words(store.load()):
+                raise UpdateError(words) from changed
+            raise changed
     managers = {fleet: context.fleet.manager
                 for fleet, context in _fleets(store.root, record, getattr(adapter, "package", None)).items()}
     # Every running bot is told before any stops: a send that finds a

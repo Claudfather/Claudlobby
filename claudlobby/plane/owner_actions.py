@@ -112,7 +112,7 @@ class OwnerActions:
         host = inspect_source(self.root)
         # Session admission precedes configuration/registry access.
         access = self.authorization
-        access.authorize_read(reader.token, reader.principal, host_uid=host)
+        access.authorize_read(reader.token, reader.principal, host_uid=host, lent=True)
         bindings = read_current_identity_bindings(self.root, room, package=self.package)
         grant = access.authorize_message(reader.token, reader.principal,
             host_uid=host, fleet_uid=bindings["fleet_uid"])
