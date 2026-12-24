@@ -204,12 +204,14 @@ def _follow_switches(rows, current, candidate, adapter, directory, staged, paire
             for index in units:
                 if rows[index]["installed"] or rows[index].get("preserved_mask"):
                     rows[index]["switch"] = "off"
-        elif not any(before[source] for source in sources):
-            paused = [index for index in units if rows[index].get("preserved_mask")]
+        elif any(before[source] for source in sources):
+            continue
+        elif paused := [index for index in units if rows[index].get("preserved_mask")]:
             for index in paused:
                 rows[index]["switch"] = "paused"
+        else:
             for index, source in zip(units, sources):
-                if not paused and not rows[index]["installed"]:
+                if not rows[index]["installed"]:
                     rows[index] = {**_freeze_added(candidate, adapter, directory, *staged[source], paired),
                                    "switch": "on"}
 

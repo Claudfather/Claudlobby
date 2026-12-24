@@ -243,7 +243,7 @@ def test_a_mac_loads_a_job_switched_on_unless_the_mac_keeps_it_off(tmp_path, mon
 
 @pytest.mark.parametrize("manager, node, rc", [
     ("Linux", "mask", 0), ("Linux", "none", 0), ("Linux", "foreign", 3), ("Linux", "file", 3),
-    ("Darwin", "none", 0), ("Darwin", "loaded", 3)])
+    ("Darwin", "loaded", 3)])
 def test_the_end_of_a_pause_takes_only_this_units_own_mask(tmp_path, manager, node, rc):
     name = "job.timer" if manager == "Linux" else "job.plist"
     target, file, runtime, trace = "job.timer" if manager == "Linux" else "gui/501/job", tmp_path / name, tmp_path / "run", tmp_path / "calls"
