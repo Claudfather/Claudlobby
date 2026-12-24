@@ -246,7 +246,9 @@ def _refused(refused: dict) -> list[str]:
 
 
 def _fails(row) -> bool:
-    """Whether a bot goes without this key, or its last test failed."""
+    """Whether a bot needs this key and it is not set, or its last test failed."""
+    if row.source.skipped:  # the bots have the value behind an empty line that no shell reaches
+        return False
     return any(not user.instead for user in row.users) if row.source.set is False else bool(
         row.test and row.test.state == "failing")
 
@@ -301,7 +303,7 @@ def list_keys(args) -> CommandOutput:
     for signed in listing.sign_ins:
         lines += _sign_in(listing, signed, by_bot)
     if any(map(_fails, listing.rows)):
-        lines += ["", f"A key that is missing or refused, step by step: {STEPS}"]
+        lines += ["", f"A key that is missing or does not work, step by step: {STEPS}"]
     return CommandOutput(_json(listing), lines=tuple(lines))
 
 
