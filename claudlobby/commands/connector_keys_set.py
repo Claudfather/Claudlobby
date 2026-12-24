@@ -226,8 +226,8 @@ def _one_key(change) -> list[str]:
     if change.copies_to:
         lines.append(f"  Copied to  {change.copies_to}, for your user only. The bots read that copy, not the file you gave")
     if change.shut_out:
-        lines.append(f"  Not for    the shell of {_names(change.shut_out)}: with isolation and the sandbox on, what it starts, such "
-                     "as git, cannot open that copy. If it has to, leave --file out and type the path of a file elsewhere")
+        lines.append(f"  Not for    the shell of {_names(change.shut_out)}: with isolation and the sandbox on, what it starts, "
+                     "such as git, cannot open that copy. If it has to, leave --file out and type the path of a file elsewhere")
     if change.chosen:  # so nobody was told yet who gets it
         lines += _before(change)[1:]
         if other := [bot for bot in change.bots if change.saw(bot).has == OLD]:
