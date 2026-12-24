@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import subprocess
 import time
@@ -24,6 +25,21 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LIB = os.path.join(REPO_ROOT, "claudlobby", "_runtime_scripts")
 
 
+# notify-behind.sh and update-siblings.sh look at, fetch and pull every checkout of the root's organization that a
+# Python on PATH has installed as editable. On a computer with a real Claudlobby checkout that would be the real one.
+# So a copy of lib-common.sh for a test keeps the script's own search and drops what lies outside the test's folder.
+_ONLY_INSIDE = """
+eval "_every$(declare -f _editable_project_locations)"
+_editable_project_locations() {
+    local found real
+    _every_editable_project_locations | while IFS= read -r found; do
+        real=$(cd "$found" 2>/dev/null && pwd -P || true)
+        case "$real/" in %s/*) printf '%%s\\n' "$found" ;; esac
+    done
+}
+"""
+
+
 def _native_fixture(tmp_path, *scripts):
     """Real private native peers with one owned Telegram transport stub."""
     native = tmp_path / "native"
@@ -36,6 +52,9 @@ def _native_fixture(tmp_path, *scripts):
                 (native / name).symlink_to(Path(LIB) / name)
         else:
             shutil.copy2(Path(LIB) / name, native / name)
+        if name == "lib-common.sh":
+            with (native / name).open("a") as copy:
+                copy.write(_ONLY_INSIDE % shlex.quote(os.path.realpath(tmp_path)))
     if not (native / "tg-post.sh").exists():
         _write_exec(native / "tg-post.sh", TG_STUB)
     return native

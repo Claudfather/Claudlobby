@@ -323,6 +323,7 @@ class TestASiblingCheckout:
     top-level resolution and the notice are the real code."""
 
     def _sibling(self, h, tmp_path, monkeypatch, *, behind):
+        """A checkout in `tmp_path` that is installed as editable, in the organization of the root."""
         forge = "https://github.com/testorg"
         # The org is read from each checkout's raw origin URL (repo_remote_org), so both
         # remotes carry a forge-shaped URL and insteadOf keeps the fetch local.
@@ -356,6 +357,19 @@ class TestASiblingCheckout:
         assert "FLEET NOTICE [source_behind]:" in msg and "sibling on " in msg, msg
         assert (f"is 2 commit(s) behind origin/main — apply with: git -C {os.path.realpath(sibling)} "
                 "pull --ff-only") in msg, msg
+
+    def test_a_checkout_outside_the_tests_folder_is_never_looked_at(
+            self, tmp_path, tmp_path_factory, monkeypatch, *, scratch_plane_env):
+        """The guard on these tests themselves (`_ONLY_INSIDE`): the script would fetch in a real Claudlobby checkout
+        and send a notice about it, as it did on GitHub's Macs (#3831)."""
+        h = Harness(tmp_path, behind=0, scratch_plane_env=scratch_plane_env)
+        outside = self._sibling(h, tmp_path_factory.mktemp("outside"), monkeypatch, behind=2)
+        before = _git(outside, "rev-parse", "origin/main")
+        r = h.run()
+        assert r.returncode == 0, r.stderr
+        assert h.messages() == [] and "[sibling]" not in h.log(), h.log()
+        assert _git(outside, "rev-parse", "origin/main") == before, "it was fetched"
+        assert not os.path.exists(os.path.join(outside, ".git", "FETCH_HEAD"))
 
 
 class TestTgPostStateDirResolution:
