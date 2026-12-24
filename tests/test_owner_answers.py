@@ -2,24 +2,30 @@
 from contextlib import closing
 from dataclasses import replace
 import json
+import sqlite3
 from threading import Event, Thread
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
 
-from claudlobby import application_questions, message_operations, message_transport, task_operations as tasks, task_questions
+from claudlobby import (application_questions, message_operations, message_transport, operation_context,
+                        task_operations as tasks, task_questions)
+from claudlobby.__main__ import main
 from claudlobby.message_transport import SESSION_ABSENT, TransportOutcome
-from claudlobby.plane import owner_answers
+from claudlobby.plane import owner_answers, question_reads
 from claudlobby.plane.db import connect_ro, db_file
 from claudlobby.plane.emit_api import emit_batch
 from claudlobby.plane.owner_source import bind_source
 from claudlobby.task_queries import list_task_escalations
 from tests.connected_session import owner_service, post_action, renew
 from tests.fixtures.current_runtime import current_runtime as cold, tmp_path  # noqa: F401
+from tests.test_message_write_cli import _generated
 from tests.test_plane_owner_messages import gateway, native_receiver  # noqa: F401
 from tests.test_task_read_cli import active  # noqa: F401
 
 NO = {"state": "denied"}
+PERSON = "human:paired-owner"
 
 
 class Site:
@@ -71,6 +77,11 @@ class Site:
         answer = self.client.get("/api/owner/connected/read/" + path)
         assert answer.status_code == 200, answer.text
         return answer.json()["data"]
+
+    def names(self, path="channel?fleet=example"):
+        """Who sent each message of a room, and the question it says it answers."""
+        return sorted(((message["sender_alias"], message["answers_question"])
+                       for thread in self.read(path)["threads"] for message in thread["messages"]), key=str)
 
     def answers(self):
         with closing(connect_ro(db_file(self.root))) as conn:
@@ -250,12 +261,81 @@ def test_a_team_that_keeps_no_words_is_answered_only_while_its_bot_runs(site):
 
 
 def test_the_room_reads_answers_through_the_index_of_the_person_who_gave_them(site):
-    from claudlobby.plane.question_reads import _ANSWERS_SQL, _TASK_SQL
     with closing(connect_ro(db_file(site.root))) as conn:
-        for sql in (_ANSWERS_SQL, _TASK_SQL):
+        for sql in (question_reads._ANSWERS_SQL, question_reads._TASK_SQL, question_reads._SENT_SQL,
+                    question_reads._REQUESTS_SQL):
             plan = " ".join(row[3] for row in conn.execute("EXPLAIN QUERY PLAN " + sql, dict(
-                emitter="e", fleet="f", task="t", limit=1)))
-            assert "SCAN e" not in plan and "SCAN events" not in plan, plan
+                emitter="e", fleet="f", task="t", limit=1, host="h", ids="[]", persons="[]")))
+            assert not [table for table in ("e", "events", "communications") if f"SCAN {table}" in plan], plan
+
+
+def _message(site, installation, body, request_id, *, to, bot=None):
+    """A message sent at the computer: by the person, or by ``bot`` from its own session."""
+    with site.patch.context() as patch:
+        if bot:
+            _generated(patch, site.root, installation, bot=bot)
+        else:
+            patch.setattr(operation_context, "_local_operator_alias", lambda: PERSON)
+        assert main(["--root", str(site.root), "--json", "message", "send", "--to", to, "--text", body,
+                     "--request-id", request_id]) == 0
+
+
+@pytest.mark.parametrize("team", ["keeps words", "keeps no words", "first try failed"])
+def test_the_message_that_carries_an_answer_names_its_question(site, active, team):  # noqa: F811
+    if team == "keeps no words":
+        (site.root / "state/plane").mkdir(parents=True, exist_ok=True)
+        (site.root / "state/plane/capture.json").write_text(json.dumps({"*": "metadata"}))
+        for module in (application_questions, owner_answers):
+            site.patch.setattr(module, "runs", lambda *a: True)
+    _message(site, active[1].installation, "Good morning", str(uuid4()), to="worker")
+    site.allow()
+    if team == "first try failed":
+        site.down()
+    site.send(site.press())
+    assert site.names() == site.names("channel") == [(PERSON, site.id), (PERSON, None)]
+
+
+def test_a_message_that_only_looks_like_an_answers_names_no_question(site, active):  # noqa: F811
+    """A request ID is text that anybody can choose, a bot too, and proves nothing."""
+    press = site.allow().press()
+    body = application_questions.answer_message(
+        SimpleNamespace(question_id=site.id, task_id=site.task.task_id), press["body"]).text
+    chosen = application_questions._message_request(press["request_id"])
+    _message(site, active[1].installation, body, chosen, to="manager", bot="worker")
+    assert site.send(press)["status"] == "answered" and site.answers() == 1
+    assert site.names() == site.names("channel") == [("bot:example/worker", None)]
+    with closing(connect_ro(db_file(site.root))) as conn:
+        ids = [row[0] for row in conn.execute("SELECT msg_id FROM communications")]
+        assert ids and question_reads.answered_by(conn, ids, root=site.root, host_uid=site.ctx.host_uid) == {}
+
+    site.id = site.ask("Blue?")
+    press = site.press()
+    _message(site, active[1].installation, "Good morning", application_questions._message_request(press["request_id"]),
+             to="worker")
+    site.send(press)
+    assert site.answers() == 2 and site.names() == [("bot:example/worker", None), (PERSON, None)]
+
+
+@pytest.mark.parametrize("trouble", ["receipt gone", "receipt damaged", "answer's receipt gone", "answer damaged",
+                                     "another team's", "read fails"])
+def test_what_is_not_proven_names_no_question_and_the_room_still_opens(site, trouble):
+    press = site.allow().press()
+    site.send(press)
+    assert site.names() == [(PERSON, site.id)]
+    requests, real = site.root / "state/requests" / site.ctx.fleet_uid, question_reads._rows
+    sent = requests / (application_questions._message_request(press["request_id"]) + ".json")
+    if trouble == "receipt gone": sent.unlink()
+    if trouble == "receipt damaged": sent.write_text("{")
+    if trouble == "answer's receipt gone": (requests / (press["request_id"] + ".json")).unlink()
+    if trouble == "answer damaged":
+        with closing(sqlite3.connect(db_file(site.root))) as conn, conn:
+            conn.execute("UPDATE events SET detail='{' WHERE emitter=?", (task_questions.EMITTER,))
+    if trouble == "another team's":
+        site.patch.setattr(question_reads, "_rows", lambda conn, sql, given: [
+            {**row, "fleet_uid": "another"} if sql == question_reads._REQUESTS_SQL else row for row in real(conn, sql, given)])
+    if trouble == "read fails":
+        site.patch.setattr(question_reads, "_rows", lambda *a: 1 / 0)
+    assert site.names() == site.names("channel") == [(PERSON, None)]
 
 
 @pytest.mark.parametrize("name", ("BOT_ID", "CLAUDLOBBY_ROOT"))

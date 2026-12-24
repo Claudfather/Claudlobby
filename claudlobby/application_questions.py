@@ -78,6 +78,30 @@ def answer_reached(conn, root, fleet_uid, end, *, held=None):
     return told, sent.recipient_uid
 
 
+def carries_answer(conn, root, message, request_id, question_id, task_id, end) -> bool:
+    """Whether ``message``, a row of ``communications``, is the one that took this proven answer to its bot: by the
+    receipt of the person's own send, the record that receipt made, and the words where the team keeps them."""
+    from types import SimpleNamespace
+
+    from .request_facts import reconcile_facts
+    from .request_queries import _read_receipt
+    from .request_receipts import semantic_digest
+
+    if request_id != _message_request(end.request_id) or message["sender_uid"] != end.by.uid:
+        return False
+    intent = _read_receipt(root, message["fleet_uid"], request_id).intent
+    facts = intent.stages[0].facts
+    if ((intent.operation, intent.host_uid, intent.caller_uid, intent.message_id)
+            != ("message.send", message["host_uid"], end.by.uid, message["msg_id"])
+            or [fact.event_id for fact in facts] != [message["event_id"]]):
+        return False
+    if not end.withheld:
+        body = answer_message(SimpleNamespace(question_id=question_id, task_id=task_id), end.text)
+        if intent.semantic_sha256 != semantic_digest({"body": body.text.encode("utf-8"), "kind": "chat"}):
+            return False
+    return reconcile_facts(conn, facts).status == "committed"
+
+
 def _refuse_other_words(ctx, answer_request_id, body):
     """A private team's record can't say that a repeated request has other words than the first; its message can."""
     from .request_queries import RequestQueryError, read_request

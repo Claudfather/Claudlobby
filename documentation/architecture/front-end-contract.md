@@ -139,8 +139,12 @@ second read; asked for the whole computer, it leaves the field out. An `answer` 
 - `text` is null with `withheld: true` when the team keeps no words.
 - `questions_window` and `answers_window` go with them. `truncated` means there are older ones. `unread` means that one of
   them can't be read, so an empty list does not prove that there is none.
-- The message that carries an answer to its bot is in `threads` as well, and begins with "Answer to question" and the
-  `question_id`. Show the answer or the message, not both.
+- The message that carries an answer to its bot is in `threads` as well. `answers_question` on a message in `channel` is
+  then the `question_id`, for one team and for the whole computer. Show such a message as part of the answer, never as
+  something the person wrote besides, and take how far it got from the `answer` and not from the message: a first try that
+  failed may still go out by itself. For the whole computer there is no `answers`; `tasks/ID` has the `answer`.
+- `answers_question` is null on every other message, and when the records don't prove it or can't be read. Then show the
+  message as it is. A computer that was not updated leaves the field out.
 - After a restored backup an answered question can wait again. Never say that nobody has answered it.
 
 **`finished` is the list for "done today".** The browser sends the moment the day began where the person is, as
