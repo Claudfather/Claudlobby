@@ -215,11 +215,9 @@ def test_cases(n): pass
 def test_untimed(): pass
 @pytest.mark.every_push(reason="a guard")
 def test_guard(): pass
-@pytest.mark.pin("a list", steps="here")
-def test_pinned(): pass
 @pytest.mark.quarantine(issue=1)
 def test_flaky(): pass
-"""
+""" + '@pytest.mark.pin("a list", steps="here")\ndef test_pinned(): pass\n'  # bin/test-local.py reads a line that begins with it
 
 
 def _shard(tmp_path, *args, slow_of=""):

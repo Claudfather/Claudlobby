@@ -34,6 +34,7 @@ from .claudron_compat import (
 from .config import FleetConfig, declared_project_source, derived_project_sources
 from .context import native_environment
 from .paths import Paths, tmux_socket_for_bot, vault_api_available
+from .reference_hints import APPLY_SETTINGS
 from .validator import validate, warning_summary
 
 log = logging.getLogger(__name__)
@@ -1288,13 +1289,13 @@ def check_manifest_provenance(
     prov = read_manifest_provenance(paths)
     if prov is None:
         report.add("manifest-provenance", "warn",
-                   "composed by a claudlobby without provenance — apply the configuration with `claudlobby --root <data-root> host update apply FULL_COMMIT_SHA` to record its source")
+                   f"composed by a claudlobby without provenance — apply the configuration with `{APPLY_SETTINGS}` to record its source")
         return
     if prov.get("schema") != MANIFEST_PROVENANCE_SCHEMA:
         report.add("manifest-provenance", "warn",
                    f"provenance schema {prov.get('schema')!r} is not the "
                    f"{MANIFEST_PROVENANCE_SCHEMA} this build reads — not "
-                   "interpreting it; apply the configuration with `claudlobby --root <data-root> host update apply FULL_COMMIT_SHA` to record it again")
+                   f"interpreting it; apply the configuration with `{APPLY_SETTINGS}` to record it again")
         return
 
     changed = changed_manifest_inputs(fleet, paths, prov)
@@ -1306,7 +1307,7 @@ def check_manifest_provenance(
                    f"manifest changed since the running fleet was composed "
                    f"({', '.join(changed)}; composed {prov.get('composed_at')})"
                    + (f"; {how}" if how else "") +
-                   " — apply it with `claudlobby --root <data-root> host update apply FULL_COMMIT_SHA`; a bot reads bot.conf and CLAUDE.md at session start, so a running bot takes the change at its next restart")
+                   f" — apply it with `{APPLY_SETTINGS}`; a bot reads bot.conf and CLAUDE.md at session start, so a running bot takes the change at its next restart")
         return
 
     # Compose-time conditions are reported even when nothing has changed since:
