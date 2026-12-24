@@ -434,6 +434,8 @@ def other_device(monkeypatch, inode):
     for name in ("stat", "lstat", "fstat"):
         real = getattr(os, name)
         monkeypatch.setattr(os, name, lambda *a, _real=real, **k: altered(_real(*a, **k)))
+    # Python 3.10's Path keeps the os.stat it was imported with, so it would not see the line above.
+    monkeypatch.setattr(Path, "stat", lambda self, *, follow_symlinks=True: os.stat(self, follow_symlinks=follow_symlinks))
     scandir = os.scandir
     class Entry:
         def __init__(self, entry): self.entry = entry
