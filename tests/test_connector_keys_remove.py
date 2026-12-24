@@ -357,6 +357,7 @@ def test_a_line_of_its_own_that_a_bots_shell_may_not_reach_keeps_nothing(  # noq
             f"tester gets nothing, so linear stops working for it\n             writer gets nothing (the line for it in {own} "
             "is empty), so linear stops working for it\n") in shown
     assert (CAN_GO in out) == (not computers)
+    assert not any("it gets this one" in text for name, text in crew.told if name == "tester")  # which gets none
     if own_value and not computers:
         assert f"  writer {'was restarted and ' if shell == 'bash' else ''}runs with the key of writer itself.\n" in out
 
