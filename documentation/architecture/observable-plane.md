@@ -692,7 +692,7 @@ program keeps refusing.
 | `claudlobby workstream` mutations | workstream construct and verb events | committed recording required; inspect an uncertain request before retrying |
 | `claudlobby/_runtime_scripts/briefing-trigger.sh` | briefing communications | `PLANE_EMIT_DISABLED=1` |
 | `claudlobby plane expire` (host timer) | a terminal `expired` on assignments overdue past the horizon — a Lane-B fact through normal ingest | `PLANE_EXPIRE_ENABLED` |
-| `claudlobby task withdraw` / `task escalate` | Fleet-owned acts on a canonical work item: a withdrawal records a terminal `cancelled` task event, and an escalation records a non-terminal question that remains visible while the work is open. Both accept queued work and use a durable request UUID; historical dispatch display and assignment IDs are not aliases. The granted bot forms use `claudlobby --json task ...`. | No action is claimed if the Plane write fails; a replay with the same request UUID returns the prior result. |
+| `claudlobby task withdraw` / `task escalate` | Fleet-owned acts on a canonical work item: a withdrawal records a terminal `cancelled` task event, and an escalation records a non-terminal question that stays until it is answered or taken back, or the work ends. Both accept queued work and use a durable request UUID; historical dispatch display and assignment IDs are not aliases. The granted bot forms use `claudlobby --json task ...`. | No action is claimed if the Plane write fails; a replay with the same request UUID returns the prior result. |
 | `claudlobby task nudge` | non-terminal `nudged` on canonical open work, including queued intake, plus a linked request from the actual caller to the selected fleet's implicit manager; both commit before shared native notification. `--by` is provenance. Request replay never resends | Recording or request persistence unavailable: refuses before notification; a later transport failure leaves the committed fact intact |
 | `claudlobby task recheck` (fleet timer invokes the selected CLI) | One digest to the current implicit fleet manager for up to eight overdue or ageing canonical open tasks, including queued work. The actual caller records one ask per named task before transport; only the primary digest message has a transmission and receiver proof. A request UUID freezes the selection, and a no-op sweep records a system fact so replay cannot acquire new work. | `TASK_RECHECK_ENABLED=0` skips the timer tick loudly; recording failure prevents the send. |
 
@@ -787,7 +787,7 @@ bookkeeping surface to reconcile.
    the current assignment (`reassigned`) and routes its successor.
 3. **The manager can ask you a question about a task** — `claudlobby --json task
    escalate TASK_ID --question "…" --request-id UUID` — and the work STAYS OPEN while you decide, and is EXEMPT from the
-   re-check timer below (item 5): it is the human's to answer, not the
+   re-check timer below until something else is recorded on the task (item 5): it is the human's to answer, not the
    manager's to be nagged about (the M-B fold's F5). Queued work can be escalated too. Each recorded raise is paged
    to the fleet's Telegram chat exactly ONCE, by fleet-pulse, as
    `NEEDS YOU (<fleet>): task <id> escalated by <manager>: <question>`, keyed
@@ -795,9 +795,13 @@ bookkeeping surface to reconcile.
    — the fold's F1: `state/pulse/` is host-global, one root composing several
    fleets, so a single shared marker directory let one fleet's forget-loop
    erase another's markers and re-page its whole backlog). The page is keyed
-   by the raise, not by a clock: it goes quiet when a later task act clears the raise
-   (progress, a report, a withdrawal, a reassignment) and speaks again if the
-   manager raises the row afresh. A nudge does not clear it.
+   by the raise, not by a clock. The question waits until you answer it, the
+   manager takes it back (`task question withdraw`) or the task ends: progress, a
+   report, a reassignment or a nudge does not clear it. So a task can have several,
+   at most 10; a card shows the one that has waited longest. A question from
+   before this rule still goes quiet at the next task act. The page does not know
+   about answers: if it could not be sent earlier, it can still come after the
+   question was answered or taken back, while the task is open.
 4. **You can poke open work** — `claudlobby --json task nudge TASK_ID
    --reason "why" --request-id UUID` records the nudge and asks the selected
    fleet's manager to revisit it. From Telegram, ask the manager to run it
@@ -808,9 +812,11 @@ bookkeeping surface to reconcile.
    carries the row's full identity), assignment and worker (or queued,
    unassigned) and any deadline — and is asked to read each with `task show`
    and record a decision or progress. A person's assignment is due only on its
-   own deadline, never on age (#2011). An escalated row is
-   never named (item 3); an "N escalated and waiting on the human" footer gives the
-   count where a digest is already going out for other reasons. A row already
+   own deadline, never on age (#2011). A row that waits for your answer is not
+   named (item 3), unless something was recorded on the task after the question: then
+   the message says that the question is still open, so that the manager takes it
+   back if it has the answer. An "N escalated and waiting on the human" footer
+   counts the others where a digest is already going out. A row already
    named inside the repeat window (24h) is skipped, and that skip is a PLANE
    READ: the ask itself is recorded per row, stamped
    `source_ref = task-recheck:<task_id>:<current_assignment_id|queued>:<request_id>`,

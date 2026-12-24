@@ -386,6 +386,10 @@ class TaskEvent(_Strict):
     # together with it rather than leaking prose past the policy.
     reason: Optional[str] = None
     question: Optional[str] = None
+    #: On an `escalated` row only: this question waits until a person answers it, somebody takes it back or the
+    #: task ends, whatever else happens on the task. Absent on a question from before the field existed, which
+    #: waits only while it is the task's newest word.
+    stays: Optional[Literal[True]] = None
     by: Optional[str] = None
 
     # `by` is METADATA (it survives a metadata capture, or a card would say

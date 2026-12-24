@@ -20,7 +20,7 @@ from claudlobby.plane.emit_api import emit_batch
 from claudlobby.plane.identity import resolve_party
 from claudlobby.report_payload import ReportPayload
 from claudlobby.task_queries import TaskQueryError, list_task_escalations
-from claudlobby.task_recheck import select
+from claudlobby.task_recheck import digest, select
 from claudlobby.task_state import read_tasks
 from tests.fixtures.current_runtime import current_runtime as cold, tmp_path  # noqa: F401
 from tests.package_fixtures import source_package
@@ -105,16 +105,105 @@ def test_the_lead_takes_back_a_question_of_its_team(asked):
     assert asked.withdraw(asked.lead).question.end.by == asked.lead.caller and asked.waits() == (False, False)
 
 
-@pytest.mark.parametrize("change, state", [("progress", "passed"), ("end", "task_ended")])
-def test_a_question_the_team_left_behind_needs_no_answer(asked, change, state):
-    if change == "progress":
-        tasks.progress(asked.worker, str(uuid4()), asked.task.assignment_id,
-                       ReportPayload("progress", summary="Asked the shop."), route=_manager_route(asked.worker))
-    else:
-        tasks.withdraw(asked.lead, str(uuid4()), asked.task.task_id, reason="Not needed.")
-    assert asked.read().state == state
+def _progress(asked):
+    tasks.progress(asked.worker, str(uuid4()), asked.task.assignment_id,
+                   ReportPayload("progress", summary="Asked the shop."), route=_manager_route(asked.worker))
+
+
+@contextmanager
+def _before_questions_stayed(monkeypatch):
+    """Rows as a version wrote them that knew no ``stays``."""
+    raw = tasks._raw
+
+    def older(ctx, request_id, family, payload, *args, **kwargs):
+        return raw(ctx, request_id, family, {k: v for k, v in payload.items() if k != "stays"}, *args, **kwargs)
+    with monkeypatch.context() as patch:
+        patch.setattr(tasks, "_raw", older)
+        yield
+
+
+def test_a_question_waits_while_the_team_works_on_and_until_its_task_ends(asked):
+    _progress(asked)
+    tasks.reassign(asked.lead, str(uuid4()), asked.task.task_id, bot_id="other", reason="It has time.")
+    assert asked.waits() == (True, False) and asked.read().state == "waiting"
+    tasks.withdraw(asked.lead, str(uuid4()), asked.task.task_id, reason="Not needed.")
+    assert asked.waits() == (False, False) and asked.read().state == "task_ended"
     with pytest.raises(questions.QuestionClosedError):
         asked.answer()
+
+
+def test_a_question_from_before_the_mark_keeps_its_rule(estate, monkeypatch):  # noqa: F811
+    with _before_questions_stayed(monkeypatch):
+        answered, passed = Asked(*estate), Asked(*estate)
+    assert answered.answer().question.state == "answered"
+    _progress(passed)
+    assert passed.read().state == "passed"
+    with pytest.raises(questions.QuestionClosedError, match="moved on"):
+        passed.answer()
+
+
+def test_a_request_from_before_the_mark_is_finished_as_it_was(asked, monkeypatch):
+    request_id = str(uuid4())
+
+    def ask():
+        return tasks.escalate(asked.worker, request_id, asked.task.task_id, question="And on Mondays?")
+
+    with _before_questions_stayed(monkeypatch), monkeypatch.context() as patch:
+        patch.setattr(tasks, "_commit", lambda *_a, **_k: (_ for _ in ()).throw(OSError("stopped")))
+        with pytest.raises(OSError):
+            ask()
+    assert not ask().replayed and ask().replayed
+    detail, = asked.conn.execute("SELECT detail FROM events WHERE event='escalated' AND source_ref=?",
+                                 ("request:" + request_id,)).fetchone()
+    assert "stays" not in json.loads(detail)
+    _progress(asked)
+    assert asked.waits() == (True, False), "only the question that stays"
+
+
+def test_the_mark_outlives_a_teams_privacy_setting(estate):  # noqa: F811
+    (estate[0].root / "state/plane/capture.json").write_text(json.dumps({"*": "metadata"}))
+    asked = Asked(*estate)
+    _progress(asked)
+    assert asked.read().question is None and asked.waits() == (True, False)
+
+
+def test_ten_questions_wait_side_by_side_oldest_first_and_the_next_is_refused(asked):
+    pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+    from claudlobby.plane import view
+
+    def ask(number):
+        tasks.escalate(asked.worker, str(uuid4()), asked.task.task_id, question=f"Question {number}?")
+    for number in range(2, 11):
+        ask(number)
+    with pytest.raises(tasks.TaskConflictError, match=f"already has 10 questions .* the oldest is {asked.id}"):
+        ask(11)
+    client = TestClient(view.create_app(asked.lead.root, package=source_package()))
+    words = ["Open on Sundays?", *(f"Question {number}?" for number in range(2, 11))]
+
+    def shown():
+        return (client.get("/api/tasks").json()["data"]["tasks"][0]["attention_question"],
+                client.get(f"/api/tasks/{asked.task.task_id}?fleet=example").json()["data"]["task"]["attention_question"],
+                [row["question"] for row in client.get("/api/waiting").json()["data"]["waiting"]])
+    assert shown() == (words[0], words[0], words)
+    asked.withdraw(asked.worker)
+    assert shown() == (words[1], words[1], words[1:])
+    ask(11)
+    assert shown()[2] == [*words[1:], "Question 11?"]
+
+
+def test_the_tasks_page_keeps_a_waiting_question_among_the_newest(asked, monkeypatch):
+    from claudlobby.plane import question_reads
+    monkeypatch.setattr(question_reads, "SHOWN", 2)
+    first = asked.id
+    for number in range(3):
+        tasks.escalate(asked.worker, str(uuid4()), asked.task.task_id, question=f"Question {number}?")
+        asked.id = list_task_escalations(asked.conn, fleet_uid=asked.lead.fleet_uid).items[-1].event_id
+        asked.withdraw(asked.worker)
+    found = question_reads.task_questions(asked.conn, asked.task.task_id, root=asked.lead.root, fleet="example",
+                                          host_uid=asked.lead.host_uid, fleet_uid=asked.lead.fleet_uid, waiting=[first])
+    assert [(row["question_id"], row["state"]) for row in found["questions"]] == [
+        (first, "waiting"), (asked.id, "withdrawn")] and found["questions_window"]["truncated"]
 
 
 @pytest.mark.parametrize("event", ["question_answered", "question_withdrawn"])
@@ -252,6 +341,25 @@ def test_the_recheck_leaves_a_waiting_question_alone_and_returns_after_the_answe
     assert (chosen().waiting, chosen().rows) == (1, ())
     asked.answer()
     assert chosen().waiting == 0 and [task.task_id for task in chosen().rows] == [asked.task.task_id]
+
+
+def test_the_recheck_names_an_open_question_only_when_the_team_went_on(asked):
+    from datetime import datetime, timedelta, timezone
+
+    def told():
+        chosen = select(asked.conn, root=asked.lead.root, fleet_uid=asked.lead.fleet_uid,
+                        now=datetime.now(timezone.utc) + timedelta(days=30))
+        return chosen.waiting, chosen.rows and digest(chosen, fleet="example", manager="lead", max_age_h=48, by="timer")
+
+    def ask():
+        tasks.escalate(asked.worker, str(uuid4()), asked.task.task_id, question="And on Mondays?")
+    _progress(asked)
+    waiting, text = told()
+    assert waiting == 0 and f"; question {asked.id} is still open: take it back if you have the answer)" in text
+    ask()
+    assert told() == (1, ()), "it asked again, so it waits for a person"
+    _progress(asked)
+    assert f"; question {asked.id} and 1 more are still open: take back those you have the answer to)" in told()[1]
 
 
 def test_an_answered_question_leaves_the_card_the_board_and_the_list(asked):

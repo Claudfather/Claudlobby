@@ -221,7 +221,26 @@ manager moves its deadline on the same assignment, recording only:
 The manager records a request for human guidance, including before assignment,
 with `task escalate TASK_ID --question "The decision needed" --request-id UUID`.
 Escalation leaves the task open; recording it does not prove a human was
-notified. The manager records a nudge on an open task, such as one an operator
+notified. The question then waits until a person answers it, it is taken back or
+the task ends, whatever else is recorded on the task. At most 10 questions wait on
+one task, and `task escalate` refuses the next: take one back, or put what you want
+to ask into one question.
+
+```bash
+claudlobby --json task question show QUESTION_ID
+claudlobby --json task question withdraw QUESTION_ID --request-id UUID
+```
+
+`fleet inbox` lists each waiting question with its `question_id`. `show` gives its
+`state`: `waiting`, `answered` with the `answer` and who gave it in `ended_by`,
+`withdrawn`, `task_ended`, or `passed` for an older question whose task moved on.
+`answer_withheld` means that the team keeps no words, so only the message has them.
+Take a question back when the answer reached you another way or you no longer need
+it: nothing else closes it while its task is open. An answer that says yes to a
+merge, deploy, spend or delete is still not that permission: request it with
+`task permission request`.
+
+The manager records a nudge on an open task, such as one an operator
 asks for, with
 `claudlobby --json task nudge TASK_ID --reason "Why this needs attention" --request-id UUID`;
 `--by ACTOR` records whose request it was. The task fact and manager request

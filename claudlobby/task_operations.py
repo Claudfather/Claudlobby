@@ -840,9 +840,15 @@ def _require_whole_row(data):
             " control characters as six bytes, so shorten the reason or drop its control characters")
 
 
+#: Questions that may wait for a person on one task at a time.
+MAX_WAITING_QUESTIONS = 10
+
+
 def escalate(ctx: TaskOperationContext, request_id: str, task_id: str, *, question: str,
              by: str | None = None) -> TaskOperationResult:
-    """Ask for human guidance on open fleet work without changing its state."""
+    """Ask for human guidance on open fleet work without changing its state. The question waits until a person
+    answers it, the bot or the lead takes it back, or the task ends."""
+    from .task_questions import waiting_questions  # it is built on this module
     _own_fleet(ctx)
     _reason(question, field="question")
     by_alias = _provenance_alias(ctx, by)
@@ -860,13 +866,28 @@ def escalate(ctx: TaskOperationContext, request_id: str, task_id: str, *, questi
                 aid = task.current_assignment.assignment_id if task.current_assignment else None
                 if previous and previous.intent.assignment_id != aid:
                     raise TaskConflictError("escalation's original assignment changed")
+                waiting, _unread = waiting_questions(
+                    conn, read_tasks(conn, fleet_uid=ctx.fleet_uid, task_ids=(task.task_id,)), root=ctx.root)
+                if len(waiting) >= MAX_WAITING_QUESTIONS:
+                    raise TaskConflictError(
+                        f"this task already has {len(waiting)} questions waiting for an answer, and"
+                        f" {MAX_WAITING_QUESTIONS} is the most. Take one back that you no longer need, the oldest is"
+                        f" {waiting[0].event_id}, or put what you want to ask into one question")
                 provenance = _provenance(ctx, conn, by)
                 _identities(ctx, conn, (ctx.caller, provenance))
-                raw = _raw(ctx, request_id, "task", dict(work_item_id=task_id,
-                           assignment_id=aid, event="escalated", actor=provenance.alias,
-                           by=provenance.alias, question=question), previous)
-                receipt = _prepare(store, ctx, "task.escalate", semantic, (raw,), task_id, aid,
-                                   actors=(provenance,))
+
+                def prepared(**mark):
+                    raw = _raw(ctx, request_id, "task", dict(work_item_id=task_id,
+                               assignment_id=aid, event="escalated", actor=provenance.alias,
+                               by=provenance.alias, question=question, **mark), previous)
+                    return raw, _prepare(store, ctx, "task.escalate", semantic, (raw,), task_id, aid,
+                                         actors=(provenance,))
+                try:
+                    raw, receipt = prepared(stays=True)
+                except ReceiptConflict:
+                    if previous is None:
+                        raise
+                    raw, receipt = prepared()  # prepared before questions stayed: the same request is the same row
                 return _commit(store, ctx, conn, receipt, (raw,), check)
 
 

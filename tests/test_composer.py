@@ -433,6 +433,8 @@ def _expected_default_fleet_ops_allow() -> list[str]:
         "Bash(claudlobby --json task reassign *)",
         "Bash(claudlobby --json assignment reschedule *)",
         "Bash(claudlobby --json task escalate *)",
+        "Bash(claudlobby --json task question show *)",
+        "Bash(claudlobby --json task question withdraw *)",
         "Bash(claudlobby --json task nudge *)",
         "Bash(claudlobby --json task move *)",
         "Bash(claudlobby --json workstream open *)",
