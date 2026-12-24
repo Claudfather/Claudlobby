@@ -7,17 +7,20 @@ from tests.plane_setup import initialize_plane
 from pathlib import Path
 
 import json
+import os
 import subprocess
 from datetime import datetime, timezone, timedelta
 from unittest.mock import patch
 
 import pytest
 
+from claudlobby.standalone.supervision_inventory import Adapter
+from claudlobby.standalone.supervisor_launchd import Launchd
+from claudlobby.standalone.supervisor_systemd import Systemd
 from claudlobby.status import (
     _SVC_UNDETERMINED,
     BotStatus,
-    _check_launchd_service,
-    _check_systemd_service,
+    _check_service,
     _health_indicator,
     _service_display,
     _heartbeat_display,
@@ -316,43 +319,30 @@ _SVC_CASES = {
 class TestServiceCheckSentinel:
     """The check functions must distinguish a real absence from no answer."""
 
-    @pytest.mark.parametrize(
-        "check,args",
-        [
-            (_check_systemd_service, ("bot", "svc")),
-            (_check_launchd_service, ("bot", "svc")),
-        ],
-        ids=["systemd", "launchd"],
-    )
-    @pytest.mark.parametrize(
-        "exc",
-        [subprocess.TimeoutExpired(cmd="x", timeout=5), FileNotFoundError()],
-        ids=["timeout", "no-binary"],
-    )
-    def test_no_answer_is_undetermined(self, check, args, exc):
-        with patch("claudlobby.status.subprocess.run", side_effect=exc):
-            assert check(*args) == (False, _SVC_UNDETERMINED)
+    @pytest.mark.parametrize("manager", [Systemd, Launchd])
+    @pytest.mark.parametrize("exc", [subprocess.TimeoutExpired(cmd="x", timeout=5), FileNotFoundError()])
+    def test_no_answer_is_undetermined(self, mock_paths, manager, exc):
+        with patch("claudlobby.standalone.supervisor.select", manager), patch.object(Adapter, "_run", side_effect=exc):
+            assert _check_service(Adapter(mock_paths.package), "svc") == (False, _SVC_UNDETERMINED)
 
-    def test_systemd_nonzero_is_still_not_found(self):
-        """A real absence keeps its own answer — this is the existing precedent."""
-        with patch("claudlobby.status.subprocess.run") as run:
-            run.return_value.returncode = 1
-            run.return_value.stdout = ""
-            assert _check_systemd_service("bot", "svc") == (False, "not-found")
+    @pytest.mark.parametrize("manager,rc,expected", [
+        (Systemd, 1, (False, "not-found")), (Launchd, 113, (False, "not-found")),
+        (Systemd, 0, (False, "unknown")), (Launchd, 0, (True, "running")),
+    ])
+    def test_manager_answer_is_distinct_from_unavailable(self, mock_paths, manager, rc, expected):
+        def run(argv, *, timeout, **kwargs):
+            assert 0 < timeout <= 5
+            if manager is Systemd:
+                assert argv == ["systemctl", "--user", "show", "svc.service",
+                                "--property=ActiveState,SubState", "--no-pager"]
+            else:
+                assert argv == ["launchctl", "print", f"gui/{os.getuid()}/svc"]
+            return subprocess.CompletedProcess(argv, rc, "ActiveState=failed\nSubState=unknown\n", "")
 
-    def test_undetermined_is_not_the_string_systemd_can_report(self):
-        """systemd reports a literal SubState of 'unknown' on calls that SUCCEED.
-
-        If the sentinel were that same string, a successful check would render
-        as "we could not tell" — the inverse of this bug.
-        """
+        with patch("claudlobby.standalone.supervisor.select", manager):
+            assert _check_service(Adapter(mock_paths.package, runner=run), "svc") == expected
         assert _SVC_UNDETERMINED != "unknown"
-        with patch("claudlobby.status.subprocess.run") as run:
-            run.return_value.returncode = 0
-            run.return_value.stdout = "ActiveState=failed\nSubState=unknown\n"
-            active, sub = _check_systemd_service("bot", "svc")
-        assert (active, sub) == (False, "unknown")
-        assert _service_display(_svc(sub)) == "down"  # a real answer, rendered red
+        assert _service_display(_svc("unknown")) == "down"
 
     def test_never_asked_defaults_to_undetermined(self):
         """collect_fleet_status runs no check on a non-Linux host with no label."""
@@ -529,7 +519,7 @@ class TestCollectFleetStatus:
         with (
             patch("claudlobby.status._check_tmux_sessions", return_value={"alice"}),
             patch(
-                "claudlobby.status._check_systemd_service",
+                "claudlobby.status._check_service",
                 return_value=(True, "exited"),
             ),
         ):
@@ -577,6 +567,8 @@ class TestCollectFleetStatus:
             return real_run(argv, *a, **kw)
         with (
             patch("claudlobby.status.subprocess.run", _run),
+            patch.object(Adapter, "_run", staticmethod(_run)),
+            patch("claudlobby.standalone.supervisor.select", Systemd),
             patch("claudlobby.status.platform.system", return_value="Linux"),
             patch("claudlobby.status._newest_heartbeat_rows", _spy),
         ):
@@ -602,7 +594,7 @@ class TestCollectFleetStatus:
         _land_heartbeats(mock_paths.root, "test-fleet", "alice", ["BUSY", "BUSY", "BUSY"])
         with (
             patch("claudlobby.status._check_tmux_sessions", return_value={"alice"}),
-            patch("claudlobby.status._check_systemd_service", return_value=(True, "exited")),
+            patch("claudlobby.status._check_service", return_value=(True, "exited")),
         ):
             results = collect_fleet_status(mock_fleet, mock_paths)
         alice = next(bs for bs in results if bs.name == "alice")
@@ -624,7 +616,7 @@ class TestCollectFleetStatus:
             '{"bots":{"alice":{"status":"idle","current_task":"stale task"}}}')
         with (
             patch("claudlobby.status._check_tmux_sessions", return_value={"alice"}),
-            patch("claudlobby.status._check_systemd_service", return_value=(True, "exited")),
+            patch("claudlobby.status._check_service", return_value=(True, "exited")),
         ):
             results = collect_fleet_status(mock_fleet, mock_paths)
         alice = next(bs for bs in results if bs.name == "alice")
@@ -642,7 +634,7 @@ class TestCollectFleetStatus:
             '{"bots":{"alice":{"status":"working","current_task":"stale task"}}}')
         with (
             patch("claudlobby.status._check_tmux_sessions", return_value={"alice"}),
-            patch("claudlobby.status._check_systemd_service", return_value=(True, "exited")),
+            patch("claudlobby.status._check_service", return_value=(True, "exited")),
         ):
             results = collect_fleet_status(mock_fleet, mock_paths)
         alice = next(bs for bs in results if bs.name == "alice")
@@ -667,7 +659,7 @@ class TestCollectFleetStatus:
                 title="Canonical work", created_by_uid=alice_uid)
         with (
             patch("claudlobby.status._check_tmux_sessions", return_value={"alice"}),
-            patch("claudlobby.status._check_systemd_service", return_value=(True, "exited")),
+            patch("claudlobby.status._check_service", return_value=(True, "exited")),
         ):
             queued = next(bs for bs in collect_fleet_status(mock_fleet, mock_paths)
                           if bs.name == "alice")
@@ -681,7 +673,7 @@ class TestCollectFleetStatus:
                 assignment_id="asg_canonical", event="blocked_waiting")
         with (
             patch("claudlobby.status._check_tmux_sessions", return_value={"alice"}),
-            patch("claudlobby.status._check_systemd_service", return_value=(True, "exited")),
+            patch("claudlobby.status._check_service", return_value=(True, "exited")),
         ):
             busy = next(bs for bs in collect_fleet_status(mock_fleet, mock_paths)
                         if bs.name == "alice")
@@ -692,7 +684,7 @@ class TestCollectFleetStatus:
         _land_heartbeats(mock_paths.root, "test-fleet", "alice", ["IDLE", "IDLE"])
         with (
             patch("claudlobby.status._check_tmux_sessions", return_value={"alice"}),
-            patch("claudlobby.status._check_systemd_service", return_value=(True, "exited")),
+            patch("claudlobby.status._check_service", return_value=(True, "exited")),
         ):
             idle = next(bs for bs in collect_fleet_status(mock_fleet, mock_paths)
                         if bs.name == "alice")
@@ -702,7 +694,7 @@ class TestCollectFleetStatus:
                 assignment_id="asg_canonical", event="returned_blocked")
         with (
             patch("claudlobby.status._check_tmux_sessions", return_value={"alice"}),
-            patch("claudlobby.status._check_systemd_service", return_value=(True, "exited")),
+            patch("claudlobby.status._check_service", return_value=(True, "exited")),
         ):
             returned = next(bs for bs in collect_fleet_status(mock_fleet, mock_paths)
                             if bs.name == "alice")
@@ -717,7 +709,7 @@ class TestCollectFleetStatus:
                 assignment_id="asg_done", event="completed")
         with (
             patch("claudlobby.status._check_tmux_sessions", return_value={"alice"}),
-            patch("claudlobby.status._check_systemd_service", return_value=(True, "exited")),
+            patch("claudlobby.status._check_service", return_value=(True, "exited")),
         ):
             done = next(bs for bs in collect_fleet_status(mock_fleet, mock_paths)
                         if bs.name == "alice")
@@ -728,7 +720,7 @@ class TestCollectFleetStatus:
         conn.close()
         with (
             patch("claudlobby.status._check_tmux_sessions", return_value={"alice"}),
-            patch("claudlobby.status._check_systemd_service", return_value=(True, "exited")),
+            patch("claudlobby.status._check_service", return_value=(True, "exited")),
         ):
             unresolved = next(bs for bs in collect_fleet_status(mock_fleet, mock_paths)
                               if bs.name == "alice")
@@ -744,7 +736,7 @@ class TestCollectFleetStatus:
             '{"bots":{"alice":{"status":"working","current_task":"stale task"}}}')
         with (
             patch("claudlobby.status._check_tmux_sessions", return_value={"alice"}),
-            patch("claudlobby.status._check_systemd_service", return_value=(True, "exited")),
+            patch("claudlobby.status._check_service", return_value=(True, "exited")),
         ):
             results = collect_fleet_status(mock_fleet, mock_paths)
         alice = next(bs for bs in results if bs.name == "alice")
@@ -774,7 +766,8 @@ class TestCollectFleetStatus:
         with (
             patch("claudlobby.status.platform.system", return_value="Linux"),
             patch("claudlobby.status._check_tmux_sessions", return_value=set()),
-            patch("claudlobby.status.subprocess.run", side_effect=fake_run),
+            patch.object(Adapter, "_run", staticmethod(fake_run)),
+            patch("claudlobby.standalone.supervisor.select", Systemd),
         ):
             results = collect_fleet_status(mock_fleet, mock_paths)
 
@@ -817,7 +810,7 @@ class TestCollectFleetStatus:
 
         with (
             patch("claudlobby.status._check_tmux_sessions", return_value=set()),
-            patch("claudlobby.status._check_systemd_service", return_value=(False, "dead")),
+            patch("claudlobby.status._check_service", return_value=(False, "dead")),
         ):
             alex = next(bs for bs in collect_fleet_status(fleet, mock_paths)
                         if bs.name == "Alex")
@@ -874,7 +867,7 @@ class TestCollectFleetStatus:
 
         with (
             patch("claudlobby.status._check_tmux_sessions", return_value=set()),
-            patch("claudlobby.status._check_systemd_service", return_value=(False, "dead")),
+            patch("claudlobby.status._check_service", return_value=(False, "dead")),
         ):
             alex = next(bs for bs in collect_fleet_status(fleet, paths)
                         if bs.name == "alex")
@@ -914,7 +907,7 @@ class TestRecordedStop:
         with (
             patch("claudlobby.status.platform.system", return_value="Linux"),
             patch("claudlobby.status._check_tmux_sessions", return_value=set(sessions)),
-            patch("claudlobby.status._check_systemd_service", return_value=(False, "dead")),
+            patch("claudlobby.status._check_service", return_value=(False, "dead")),
         ):
             results = collect_fleet_status(mock_fleet, mock_paths)
         rows = json.loads(format_json(results, "test-fleet"))["bots"]
@@ -1037,7 +1030,7 @@ class TestContextInStatus:
                                   "cache_read_input_tokens": 503079, "output_tokens": 9}}}])
         with (
             patch("claudlobby.status._check_tmux_sessions", return_value=set()),
-            patch("claudlobby.status._check_systemd_service", return_value=(True, "exited")),
+            patch("claudlobby.status._check_service", return_value=(True, "exited")),
         ):
             results = collect_fleet_status(mock_fleet, mock_paths)
         alice = next(bs for bs in results if bs.name == "alice")
@@ -1069,7 +1062,7 @@ class TestContextInStatus:
     def _collect(mock_fleet, mock_paths):
         with (
             patch("claudlobby.status._check_tmux_sessions", return_value=set()),
-            patch("claudlobby.status._check_systemd_service", return_value=(True, "exited")),
+            patch("claudlobby.status._check_service", return_value=(True, "exited")),
         ):
             results = collect_fleet_status(mock_fleet, mock_paths)
         return {bs.name: bs for bs in results}, results

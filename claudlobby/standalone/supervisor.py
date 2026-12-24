@@ -59,6 +59,12 @@ class UnitRef(NamedTuple):
     target: str
 
 
+class ServiceStatus(NamedTuple):
+    """Display-only legacy probe. A loaded job does not establish ownership."""
+    active: bool
+    substate: str
+
+
 class UnitState(NamedTuple):
     file_state: str
     load: str
@@ -118,6 +124,8 @@ def caller_results(read: Read, caller: str, checks: list[Caller | tuple[str, str
 
 
 class Supervisor(Protocol):
+    def service_status(self, label: str) -> ServiceStatus: ...
+    def service_enrolled(self, label: str) -> bool: ...
     def callers(self, caller: str, units: tuple[UnitRef, ...]) -> tuple[Caller, ...]: ...
     def update_job_exec(self, unit: UnitRef) -> ExecStart: ...
     def quiet(self, unit: UnitRef, known_group: str, settle_s: int) -> Quiet: ...

@@ -521,8 +521,9 @@ def check_services(fleet: FleetConfig, paths: Paths, report: DoctorReport) -> No
             report.add("services", "pass", f"{len(bots)} bot(s) observed enrolled and running; process source revision unobserved")
         return
 
-    is_linux = platform.system() == "Linux"
-    is_mac = platform.system() == "Darwin"
+    from .standalone.supervision_inventory import Adapter
+    adapter = Adapter(paths.package)
+    supported = platform.system() in ("Linux", "Darwin")
     down = []
     not_enrolled = []
     misconfigured = []
@@ -556,22 +557,10 @@ def check_services(fleet: FleetConfig, paths: Paths, report: DoctorReport) -> No
         except (subprocess.TimeoutExpired, FileNotFoundError):
             pass
 
-        # Check service enrollment
-        enrolled = False
-        if is_linux:
-            try:
-                result = subprocess.run(
-                    ["systemctl", "--user", "is-enabled", service_name],
-                    capture_output=True,
-                    text=True,
-                    timeout=5,
-                )
-                enrolled = result.returncode == 0
-            except (subprocess.TimeoutExpired, FileNotFoundError):
-                pass
-        elif is_mac:
-            plist = Path.home() / "Library" / "LaunchAgents" / f"{service_name}.plist"
-            enrolled = plist.is_file()
+        try:
+            enrolled = supported and adapter.service_enrolled(service_name)
+        except (subprocess.TimeoutExpired, FileNotFoundError):
+            enrolled = False
 
         if not enrolled:
             not_enrolled.append(bot_id)

@@ -184,7 +184,8 @@ class Adapter:
         if tmux_tmpdir is not None:
             env["TMUX_TMPDIR"] = tmux_tmpdir
         if self._selected_gui_uid is not None:
-            argv = ["/bin/launchctl", "asuser", str(self._selected_gui_uid), *argv]
+            from .supervisor_launchd import as_user
+            argv = as_user(self._selected_gui_uid, argv)
         return self.runner(argv,
                            capture_output=True, text=text, timeout=timeout, env=env)
 
@@ -218,6 +219,12 @@ class Adapter:
     def _supervisor(self, operation, **options):
         from .supervisor import select
         return select(self._reader(operation, **options))
+
+    def service_status(self, label: str):
+        return self._supervisor("service status", timeout=5).service_status(label)
+
+    def service_enrolled(self, label: str) -> bool:
+        return self._supervisor("service enrollment", timeout=5).service_enrolled(label)
 
     def unit_owner(self, file: str | Path, directory: str | Path, *, data: bytes | None = None) -> Ownership:
         """Read the installed unit or use the inventory's already bounded bytes."""

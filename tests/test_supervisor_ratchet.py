@@ -73,6 +73,7 @@ and higher in a working tree that has been run from.
 
 from __future__ import annotations
 
+import ast
 import json
 import re
 from pathlib import Path
@@ -209,6 +210,29 @@ def test_allowlist_has_no_zero_count_entries():
         f"{ALLOWLIST_PATH.name} carries a non-positive count for: {zeroed} "
         f"-- remove the entry instead of leaving it at 0"
     )
+
+
+def test_python_supervisor_commands_stay_in_their_platform_adapter():
+    """Fence executable names in argv and direct shell commands, ignoring operator help text."""
+    package = REPO_DIR / "claudlobby"
+    owners = {"systemctl": "standalone/supervisor_systemd.py", "launchctl": "standalone/supervisor_launchd.py"}
+    unexpected = []
+    for path in package.rglob("*.py"):
+        relative = path.relative_to(package).as_posix()
+        if relative == "preinstall/linux_system_payload.py":
+            continue  # The fixed root bundle has its own checks below.
+        tree = ast.parse(path.read_bytes(), filename=str(path))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                command = node.value
+            elif isinstance(node, ast.Call) and node.args and isinstance(node.args[0], ast.Constant):
+                command = str(node.args[0].value).partition(" ")[0]
+            else:
+                continue
+            executable = command.rsplit("/", 1)[-1]
+            if executable in owners and relative != owners[executable]:
+                unexpected.append(f"{relative}:{node.lineno} uses {executable}")
+    assert not unexpected, unexpected
 
 
 def test_preinstall_native_calls_have_one_fixed_root_exception():

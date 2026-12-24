@@ -9,7 +9,7 @@ import re
 import time
 
 from .supervision_inventory import InventoryError, _SYSTEMD_NAME, _key_values, _show_blocks, runtime_mask
-from .supervisor import Caller, caller_results, Catalog, ExecStart, FailedUnits, PropertyRead, Quiet, Read, SupervisorRefused, UnitObservation, UnitRef, UnitState
+from .supervisor import Caller, caller_results, Catalog, ExecStart, FailedUnits, PropertyRead, Quiet, Read, ServiceStatus, SupervisorRefused, UnitObservation, UnitRef, UnitState
 
 
 _UNIT = ("Id", "LoadState", "ActiveState", "SubState", "UnitFileState", "FragmentPath")
@@ -61,6 +61,21 @@ class _Observation(NamedTuple):
 class Systemd:
     def __init__(self, read: Read):
         self.read = read
+
+    def service_status(self, label: str) -> ServiceStatus:
+        result = self.read.run(["systemctl", "--user", "show", label + ".service",
+                                "--property=ActiveState,SubState", "--no-pager"])
+        if result.returncode:
+            return ServiceStatus(False, "not-found")
+        values = {}
+        for line in result.stdout.splitlines():
+            key, separator, value = line.partition("=")
+            if separator:
+                values[key.strip()] = value.strip()
+        return ServiceStatus(values.get("ActiveState") == "active", values.get("SubState", "unknown"))
+
+    def service_enrolled(self, label: str) -> bool:
+        return self.read.run(["systemctl", "--user", "is-enabled", label]).returncode == 0
 
     def properties(self, names: tuple[str, ...]) -> PropertyRead:
         if not names or any(name.startswith("-") or not _SYSTEMD_NAME.fullmatch(name) for name in names):

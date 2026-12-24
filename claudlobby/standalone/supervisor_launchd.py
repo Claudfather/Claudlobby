@@ -1,18 +1,32 @@
 """Direct reads of the selected launchd domain."""
 
 import os
+from pathlib import Path
 import re
 
 from .supervision_inventory import InventoryError, _darwin_disabled, _launchd_header, _launchd_row
-from .supervisor import Caller, caller_results, Catalog, FailedUnits, PropertyRead, Quiet, Read, SupervisorRefused, UnitObservation, UnitRef, UnitState
+from .supervisor import Caller, caller_results, Catalog, FailedUnits, PropertyRead, Quiet, Read, ServiceStatus, SupervisorRefused, UnitObservation, UnitRef, UnitState
 
 
 _SHARED_DIRECTORIES = ("/Library/LaunchAgents", "/System/Library/LaunchAgents")
 
 
+def as_user(uid: int, argv: list[str]) -> list[str]:
+    """Use the adapter's already verified same-user GUI bootstrap."""
+    return ["/bin/launchctl", "asuser", str(uid), *argv]
+
+
 class Launchd:
     def __init__(self, read: Read):
         self.read = read
+
+    def service_status(self, label: str) -> ServiceStatus:
+        # The legacy dashboard asks whether the GUI job is loaded, even if its launcher exited.
+        result = self.read.run(["launchctl", "print", f"gui/{os.getuid()}/{label}"])
+        return ServiceStatus(False, "not-found") if result.returncode else ServiceStatus(True, "running")
+
+    def service_enrolled(self, label: str) -> bool:
+        return (Path.home() / "Library" / "LaunchAgents" / f"{label}.plist").is_file()
 
     def _domain(self) -> str:
         uid = self.read(["launchctl", "manageruid"]).rstrip("\n")

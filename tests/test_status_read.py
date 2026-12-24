@@ -221,8 +221,7 @@ def test_git_status_and_doctor_use_committed_fleet_not_authored_or_historical_se
     (root / "fleet.yaml").write_text("not valid fleet YAML: [\n")
     monkeypatch.setattr(orientation, "_context", lambda *args: pytest.fail("authored status context used"))
     monkeypatch.setattr(status, "_check_tmux_sessions", lambda *args: {"worker"})
-    monkeypatch.setattr(status, "_check_systemd_service", lambda *args: pytest.fail("legacy native target used"))
-    monkeypatch.setattr(status, "_check_launchd_service", lambda *args: pytest.fail("guessed launchd domain used"))
+    monkeypatch.setattr(status, "_check_service", lambda *args: pytest.fail("legacy native target used"))
     monkeypatch.setattr(status, "_live_context", lambda *args: None)
     # Native availability is an external fact, independent of whether status
     # resolves the committed fleet. Do not let the runner's user manager decide it.

@@ -365,6 +365,39 @@ class TestCheckMcpConfigs:
 
 
 class TestCheckServices:
+    @pytest.mark.parametrize("platform_name", ["Linux", "Darwin"])
+    @pytest.mark.parametrize("enrolled,live,expected", [(True, True, "pass"), (True, False, "fail"), (False, True, "warn")])
+    def test_service_enrollment_and_live_session(self, doctor_fleet, monkeypatch, platform_name, enrolled, live, expected):
+        from claudlobby.standalone.supervision_inventory import Adapter
+        from claudlobby.standalone.supervisor_systemd import Systemd
+        from claudlobby.standalone.supervisor_launchd import Launchd
+
+        root, fleet, paths = doctor_fleet
+        name = f"{fleet.service_prefix}.worker"
+        monkeypatch.delenv("FLEET_NAME", raising=False)
+        monkeypatch.setenv("HOME", str(root))
+        monkeypatch.setattr("platform.system", lambda: platform_name)
+        monkeypatch.setattr("claudlobby.standalone.supervisor.select", Systemd if platform_name == "Linux" else Launchd)
+        if platform_name == "Darwin" and enrolled:
+            folder = root / "Library/LaunchAgents"
+            folder.mkdir(parents=True)
+            (folder / f"{name}.plist").touch()
+
+        def run(argv, *, timeout, **kwargs):
+            assert 0 < timeout <= 5
+            if argv[0] == "tmux":
+                return subprocess.CompletedProcess(argv, int(not live))
+            assert platform_name == "Linux" and argv == ["systemctl", "--user", "is-enabled", name]
+            return subprocess.CompletedProcess(argv, int(not enrolled))
+
+        monkeypatch.setattr(Adapter, "_run", staticmethod(run))
+        monkeypatch.setattr(subprocess, "run", run)
+        report = DoctorReport()
+        check_services(fleet, paths, report)
+        assert report.checks[0].status == expected
+        if expected != "pass":
+            assert "worker" in report.checks[0].detail
+
     def test_warn_when_not_enrolled(self, doctor_fleet, monkeypatch):
         _, fleet, paths = doctor_fleet
         # CLI context (no FLEET_NAME): the resolver returns "" and the check
