@@ -357,8 +357,8 @@ def _visible_parties(conn, ctx, row, message_id):
     """The scope and identity checks shared by point and list reads."""
     # One answer whether the ID names no message or one between two others.
     missing = MessageNotFoundError(f"no message this caller may read has the ID {message_id}",
-                                   hint="a message can be read by its sender and its recipient only; "
-                                        "ask one of them")
+                                   hint="a bot reads the messages it sent or received, so ask one of the two; "
+                                        "an operator reads those of the fleet selected with --fleet")
     if row is None or row["host_uid"] != ctx.host_uid:
         raise missing
     bot_caller = ctx.caller.alias.startswith("bot:")

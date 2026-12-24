@@ -135,8 +135,8 @@ def test_a_message_the_caller_may_not_read_is_not_called_missing(estate, read):
         with pytest.raises(q.MessageNotFoundError) as refused:
             read(stranger, message_id)
         assert str(refused.value) == f"no message this caller may read has the ID {message_id}"
-        assert refused.value.hint == ("a message can be read by its sender and its recipient only; "
-                                      "ask one of them")
+        assert refused.value.hint == ("a bot reads the messages it sent or received, so ask one of the two; "
+                                      "an operator reads those of the fleet selected with --fleet")
         assert refused.value.code == "not_found"
 
 
