@@ -221,7 +221,7 @@ def _load(path: str | None) -> set[str]:
 def lists() -> tuple[set[str], set[str], str]:
     """(the bot names, the allowlist, the file of bot names when it can't be read or ""):
     this computer's own two files, which an update composes from all its teams."""
-    host = os.path.join(os.environ.get("CLAUDLOBBY_ROOT", ""), "runtime", "_host")
+    host = os.path.join("/", os.environ.get("CLAUDLOBBY_ROOT", ""), "runtime", "_host")
     bots = os.path.join(host, "bot-handles")
     return _load(bots), _load(os.path.join(host, "mention-allowlist")), "" if os.access(bots, os.R_OK) else bots
 

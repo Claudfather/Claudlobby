@@ -1885,9 +1885,9 @@ def _validate_fleet(fleet: FleetConfig, report: ValidationReport) -> None:
             )
 
 
-#: Where the public-write guard finds its Python and this computer's files.
+#: Where the public-write guard finds its Python and this computer's list.
 _PUBLIC_WRITE_GUARD_NEEDS = frozenset(
-    {"BASH_ENV", "CLAUDLOBBY_ROOT", "HOME", "PYTHONHOME", "PYTHONPATH"})
+    {"BASH_ENV", "HOME", "PYTHONHOME", "PYTHONPATH"})
 
 
 def _validate_reserved_env(fleet: FleetConfig, report: ValidationReport) -> None:
@@ -1896,9 +1896,9 @@ def _validate_reserved_env(fleet: FleetConfig, report: ValidationReport) -> None
     Both blocks are emitted after everything else in bot.conf, so the same key
     there silently wins at source time (last assignment wins). Reserved, hard
     error: the composer's invariants (``COMPOSED_INVARIANT_ENV``), the public-write
-    guard's own names and the mention rule's (``GH_MENTION_``) always, what that guard needs (``_PUBLIC_WRITE_GUARD_NEEDS``)
-    for a bot that has it, and the projects tier map's namespace when projects.yaml
-    composes one.
+    guard's own names and the mention rule's (``GH_MENTION_``) always, what that
+    guard needs (``_PUBLIC_WRITE_GUARD_NEEDS``) for a bot that has it, and the
+    projects tier map's namespace when projects.yaml composes one.
     """
     from .composer import COMPOSED_INVARIANT_ENV  # local: composer imports config, not us
 

@@ -716,7 +716,7 @@ GITCONFIG_FILENAME = ".gitconfig"
 CLAUDNA_STATE_SUBDIR = "data/claudna"
 # Env names compose_bot_conf exports for every bot as invariants. bot.env/secret_files
 # are emitted after them, so the validator reserves these names (_validate_reserved_env).
-COMPOSED_INVARIANT_ENV = frozenset({"CLAUDNA_STATE_DIR", "CLAUDLOBBY_NATIVE_DIR"})
+COMPOSED_INVARIANT_ENV = frozenset({"CLAUDLOBBY_ROOT", "CLAUDNA_STATE_DIR", "CLAUDLOBBY_NATIVE_DIR"})
 # Sibling of the composed .gitconfig holding ONLY the App [user] block, pulled
 # in by a per-org `includeIf hasconfig:remote.*.url` from the main file when an
 # App declares `orgs:` + an identity (#1300). Kept separate because includeIf

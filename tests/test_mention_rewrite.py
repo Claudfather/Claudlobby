@@ -309,7 +309,8 @@ def test_as_a_program_it_rewrites_a_tool_input_read_on_stdin(tmp_path):
     host = tmp_path / "runtime" / "_host"
     host.mkdir(parents=True)
     (host / "bot-handles").write_text("\n".join(sorted(BOTS)) + "\n")
-    given = {"owner": "o", "body": f"{AT}vera and {AT}someone"}
+    (host / "mention-allowlist").write_text("vera\nsomeone\n")
+    given = {"owner": "o", "body": f"{AT}vera, {AT}someone and {AT}another"}
     out = subprocess.run([sys.executable, str(_SRC)], env=constructed_env(CLAUDLOBBY_ROOT=str(tmp_path)),
                          input=json.dumps(given), capture_output=True, text=True, timeout=30)
-    assert out.returncode == 0 and json.loads(out.stdout) == {"owner": "o", "body": "`vera` and `someone`"}
+    assert out.returncode == 0 and json.loads(out.stdout) == {"owner": "o", "body": f"`vera`, {AT}someone and `another`"}
