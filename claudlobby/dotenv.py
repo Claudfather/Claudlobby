@@ -6,6 +6,7 @@ files, not the full POSIX env-var grammar. Helpers:
   - read(path)               → parse to dict, strips `export ` prefix and quotes
   - written(path)            → each name's last line as the file holds it
   - set_key, remove_key      → change one key's lines and no other byte
+  - lines_for(path, name)    → the lines that remove_key takes out
   - edit(path, change)       → what set_key, remove_key and a render's empty
                                lines go through: one lock, one private atomic
                                write
@@ -300,16 +301,17 @@ def set_key(path: Path, name: str, value: str, *, check_only: bool = False,
          waiting=waiting)
 
 
-def remove_key(path: Path, name: str, *, check_only: bool = False,
-               waiting: Callable[[str], None] | None = None) -> None:
-    """Remove every assignment of ``name``, and no other byte of the file.
+def remove_key(path: Path, name: str, *, check_only: bool = False, last_check: Callable[[], None] | None = None,
+               waiting: Callable[[str], None] | None = None) -> bool:
+    """Remove every assignment of ``name``, and no other byte of the file. Returns whether there was one.
 
     A name that is not there, or a missing file, is nothing to do. A reserved name can be removed:
-    its line may be what stops a bot. ``check_only`` and ``waiting`` are ``set_key``'s.
+    its line may be what stops a bot. ``check_only``, ``last_check`` and ``waiting`` are ``set_key``'s.
     """
     if not _NAME.fullmatch(name):
         raise CommandFailure("invalid_argument", name_refusal(name))
-    edit(path, lambda before: _with_line(before, name, "", path), check_only=check_only, waiting=waiting)
+    return edit(path, lambda before: _with_line(before, name, "", path), check_only=check_only, last_check=last_check,
+                waiting=waiting)
 
 
 def edit(path: Path, change: Callable[[bytes], bytes], *, check_only: bool = False,
@@ -451,13 +453,26 @@ def _statements(text: str) -> Iterator[tuple[int, str, list[str], str]]:
 
 
 #: After ``NAME=``: one value without a bare space, ``;``, ``|``, backtick or ``$(``, then perhaps ``;`` and a comment.
-#: In ``NAME= OTHER=x`` the space ends an empty value, and ``NAME=(`` begins a list of them.
-_ONE_VALUE = r"""(?!\s*\(|\s+\w+\+?=)\s*(?:'[^']*'|"(?:\\.|[^"\\])*"|\\.|(?!\$\()[^\s;|`'"\\])*\s*;?\s*(?:#.*)?\n?"""
+#: In ``NAME= OTHER=x`` the space ends an empty value, and ``NAME=(`` begins a list of them. No two parts here can take the
+#: same text, or a long line would take very long: so a row's first ``#`` outside quotes is where the last part begins.
+_ONE_VALUE = (r"""(?!\s*\(|\s+\w+\+?=)\s*(?:(?:'[^']*'|"(?:\\.|[^"\\])*"|\\.|(?!\$\()[^\s;|`'"\\#])+\s*)?"""
+              r"""(?:;\s*)?(?:#.*)?\n?""")
 #: A word that sets a name.
 _SETS = re.compile(r"([A-Za-z_]\w*)(?:\[[^]]*\])?\+?=")
 #: The words that open and close a block, wherever they stand.
 _OPENS = re.compile(r"case|for|if|select|until|while|(?:\S*\(\))?\{")
 _CLOSES = frozenset({"done", "esac", "fi", "}"})
+
+
+def _begins(name: str) -> re.Pattern[str]:
+    """What a line for ``name`` begins with, as any reader takes it."""
+    return re.compile(rf"\s*(?:export\s+)?{name}\s*=")
+
+
+def lines_for(path: Path, name: str) -> list[str]:
+    """The lines of ``path`` for ``name``, without their ends: those that ``remove_key`` takes out when it refuses none."""
+    begins = _begins(name)
+    return [line for line in _present(path).decode("utf-8", "surrogateescape").split("\n") if begins.match(line)]
 
 
 def _with_line(before: bytes, name: str, line: str, path: Path) -> bytes:
@@ -487,9 +502,9 @@ def _with_line(before: bytes, name: str, line: str, path: Path) -> bytes:
         return refusal(row, what + above, f"make it one, with quotes around a value that has spaces, or take {name} out "
                                           "of it, or delete the line")
 
-    begins = re.compile(rf"\s*(?:export\s+)?{name}\s*=")
+    begins = _begins(name)
     whole = re.compile(begins.pattern + _ONE_VALUE)
-    address = re.compile(begins.pattern + r"[^\s&'\"]*\?(?!\S*&&)[^&]*&")
+    address = re.compile(begins.pattern + r"[^\s&'\"?]*\?(?!\S*&&)[^&]*&")
     sets = re.compile(rf"(?:^|\$\{{){name}(?:\[[^]]*\])?[:+]?=")
     after_list = re.compile(rf"\){name}(?:\[[^]]*\])?\+?=")  # zsh reads two names in `OTHER=(a)KEY=b`
     holds = re.compile(rf"(?<!\w){name}(?!\w)")
@@ -502,7 +517,7 @@ def _with_line(before: bytes, name: str, line: str, path: Path) -> bytes:
         others = [] if several else [found for found in map(_SETS.match, words) if found and found[1] != name]
         if address.match(text):  # there `&b=2` is one more part of the value
             others = [found for found in others if _NAME.fullmatch(found[1])]
-        if whole.fullmatch(text) and not several and not others:
+        if not several and not others and whole.fullmatch(text):
             within = within or (row if blocks else 0)
             if not placed:
                 after.append(line)

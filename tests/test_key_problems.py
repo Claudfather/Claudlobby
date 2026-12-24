@@ -9,7 +9,9 @@ replaced by recorders: what is sent, and to whom, is the contract.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+from functools import partial
 import sqlite3
 from types import SimpleNamespace
 
@@ -189,6 +191,114 @@ def test_a_problem_no_bot_uses_any_more_is_closed_once_and_its_bots_are_told(run
         assert kp.open_problems(conn, FLEET) == []
 
 
+def test_a_bot_whose_next_value_does_not_work_either_is_not_told_to_take_up_the_work(run):
+    """Its key was removed at one level, and it has none from another one."""
+    run(check(row(result="rejected"), row(bot="writer", result="rejected")), at())
+    run.delivered.clear()
+    run(check(row(level="", result="missing"), row(bot="writer", level="bot")), at(hours=1))
+    assert [bot for bot, text in run.delivered if "Take up the work" in text] == ["writer"]
+    assert "worker" in [bot for bot, text in run.delivered if "Pause" in text] and run.events()[-1] == "key_problem_recovered"
+    # Once it works, that bot is told, and only once.
+    for hour in (2, 3):
+        run(check(row(level="host"), row(bot="writer", level="bot")), at(hours=hour))
+    assert [bot for bot, text in run.delivered if "Take up the work" in text] == ["writer", "worker"]
+    assert run.events()[-1] == "key_problem_recovered"
+
+
+@pytest.mark.parametrize("next_one", [dict(result="no_answer"), dict(result="unknown", checked=False)])
+@pytest.mark.parametrize("stays", [False, True])
+def test_a_bot_whose_next_value_got_no_answer_is_told_that_it_is_not_known_to_work(run, stays, next_one):
+    """The problem ends all the same, and does not stay open for good where no answer ever comes. ``stays`` is whether
+    another bot still has the key at the level that had the problem, where it works again."""
+    run(check(row(result="rejected"), row(bot="writer", result="rejected")), at())
+    run.delivered.clear()
+    after = check(row(level="host", **next_one), row(bot="writer", level="fleet" if stays else "bot"))
+    for hour in (1, 2):
+        run(after, at(hours=hour))
+    told = dict(run.delivered)
+    assert len(run.delivered) == 2 and told.keys() == {"worker", "writer"} and run.events()[-1] == "key_problem_recovered"
+    now = "works again" if stays else "is no longer used at that level"
+    assert told["worker"].endswith(f" {now}. The one that you have instead could not be tested, so it is not known to work. "
+                                   "Take up the work you paused, and say so if it still fails.")
+    assert told["writer"].endswith(f" {now}. Take up the work you paused for it.")
+    with ro(run.root) as conn:
+        assert kp.open_problems(conn, FLEET) == []
+
+
+def test_a_bot_with_neither_key_of_a_pair_is_not_told_to_take_up_the_work(run):
+    """Its answer is under the other one, and the problem of this one ends since no level has it any more."""
+    run(check(row(key="KEY_FILE", result="rejected")), at())
+    run.delivered.clear()
+    run(replace(check(row(key="KEY_ITSELF", level="", result="missing")), neither={("worker", "KEY_FILE"): "KEY_ITSELF"}),
+        at(hours=1))
+    assert "key_problem_recovered" in run.events() and not any("Take up the work" in text for _bot, text in run.delivered)
+
+
+def test_a_bot_that_had_a_keys_problem_at_two_levels_is_told_once_to_take_up_the_work(run):
+    run(check(row(result="rejected"), row(bot="writer", result="rejected")), at())
+    run(check(row(level="bot", result="rejected"), row(bot="writer", result="rejected")), at(hours=1))
+    run(check(row(level="bot"), row(bot="writer")), at(hours=2))
+    assert run.events()[-2:] == ["key_problem_recovered"] * 2
+    assert sorted(bot for bot, text in run.delivered if "Take up the work" in text) == ["worker", "writer"]
+
+
+def test_a_bot_that_left_for_a_working_key_is_told_when_the_problem_ends_in_the_same_run(run):
+    run(check(row(result="rejected"), row(bot="writer", result="rejected")), at())
+    run(check(row(level="bot"), row(bot="writer")), at(hours=1))
+    assert run.events() == ["key_problem_opened", "key_problem_recovered"]
+    assert sorted(bot for bot, text in run.delivered if "Take up the work" in text) == ["worker", "writer"]
+
+
+def test_a_bot_that_gets_a_working_key_elsewhere_leaves_the_problem_to_the_others(run):
+    """It is told once, by a run that asked about it alone or about all. No answer, or one that fails too, is no such key."""
+    dead, own = row(result="rejected"), partial(row, bot="writer", level="bot")
+    run(check(dead, row(bot="writer", result="rejected"), row(bot="tester", result="rejected")), at())
+    run.delivered.clear()
+    run(check(dead, own(result="no_answer"), row(bot="tester", result="rejected")), at(hours=1))
+    assert run.delivered == [] and run.events() == ["key_problem_opened"]
+    run(check(own(), whole=False), at(hours=2))
+    for hour in (3, 4):
+        run(check(dead, own(), row(bot="tester", level="bot")), at(hours=hour))
+    assert [bot for bot, text in run.delivered if "Take up the work" in text] == ["writer", "tester"]
+    assert run.events() == ["key_problem_opened", "key_problem_reminded", "key_problem_reminded"]
+    assert run.sent[1][1].startswith("Key problem, no longer for writer: ") and "Bots: tester, worker." in run.sent[1][1]
+    # It comes back, leaves as another one joins, and comes back again: each is one message, and one record.
+    writers, testers = row(bot="writer", result="rejected"), row(bot="tester", result="rejected")
+    for hour, rows in enumerate([(writers,), (own(), testers), (writers, row(bot="tester", level="bot")), (writers,)], 5):
+        run(check(dead, *rows), at(hours=hour))
+    assert len(run.sent) == 6
+    with ro(run.root) as conn:
+        assert [p["bots"] for p in kp.open_problems(conn, FLEET)] == [["worker", "writer"]]
+        assert conn.execute("SELECT count(*) FROM events WHERE event = 'key_problem_reminded'").fetchone()[0] == 5
+    # What fails for it now is its own key, so the end of the other problem is none for it. That of its own is, once.
+    run.delivered.clear()
+    run(check(dead, own(result="rejected")), at(hours=10))
+    run(check(row(), own(result="rejected")), at(hours=11))
+    assert [bot for bot, text in run.delivered if "Take up the work" in text] == ["worker"]
+    run(check(row(), own()), at(hours=12))
+    assert [bot for bot, text in run.delivered if "Take up the work" in text] == ["worker", "writer"]
+
+
+def test_a_bot_that_an_open_problem_reaches_later_is_told_once(run):
+    """It moved to that key, or is new. The bots that have the problem already are not told again, and no reminder is
+    used up. A run that asked about one bot alone keeps the others on record."""
+    run(check(row(result="rejected")), at())
+    run.delivered.clear()
+    run(check(row(bot="writer", result="rejected"), whole=False), at(hours=1))
+    run(check(row(result="rejected"), row(bot="writer", result="rejected"), row(bot="tester", result="rejected")), at(hours=2))
+    run(check(row(result="rejected"), row(bot="writer", result="rejected"), row(bot="tester", result="rejected")), at(hours=3))
+    assert [bot for bot, text in run.delivered if "Pause" in text] == ["writer", "tester"] == [bot for bot, _ in run.delivered]
+    assert run.events() == ["key_problem_opened", "key_problem_reminded", "key_problem_reminded"]
+    assert run.sent[1][1].startswith("Key problem, now for writer too: ") and "Bots: worker, writer." in run.sent[1][1]
+    with ro(run.root) as conn:
+        assert [(p["bots"], p["reminders"]) for p in kp.open_problems(conn, FLEET)] == [(["tester", "worker", "writer"], 0)]
+    run(check(row(result="rejected"), row(bot="writer", result="rejected"), row(bot="tester", result="rejected")), at(days=1))
+    assert run.sent[-1][1].startswith("Key problem, still open after 1 day: ")
+    run.delivered.clear()
+    run(check(row(), row(bot="writer"), row(bot="tester")), at(days=1, hours=1))
+    assert [bot for bot, text in run.delivered if "Take up" in text] == ["tester", "worker", "writer"]
+
+
 def test_a_closed_problem_is_not_told_to_a_bot_the_fleet_no_longer_has(run):
     run(check(row(bot="gone-bot", result="rejected")), at())
     run(check(), at(hours=1))
@@ -314,14 +424,21 @@ def test_another_value_at_fault_opens_a_problem_naming_it(run):
 
 
 @pytest.mark.parametrize("level, where", [
-    ("host", "host"), ("root", "root"), ("bot", "bot worker"), ("fleet", None), ("", None)])
+    ("host", "host"), ("root", "root"), ("bot", None), ("fleet", None), ("", None)])
 def test_the_fix_names_the_level_the_key_is_kept_at(run, level, where):
     """The command saves for one fleet, so it cannot mend a key that others read from a wider level."""
     run(check(row(level=level, result="missing" if level == "" else "rejected")), at())
     text = run.sent[0][1]
     if where:
         assert f"set LINEAR_API_KEY in the {where} .env" in text and "host credentials check`" in text
-    assert ("a person runs `claudlobby --fleet f connector keys set LINEAR_API_KEY`" in text) == (where is None)
+    command = "connector keys set LINEAR_API_KEY" + " --bot worker" * (level == "bot")
+    assert (f"a person runs `claudlobby --fleet f {command}`" in text) == (where is None)
+
+
+def test_another_value_at_fault_beside_a_bots_own_key_is_not_set_for_that_bot(run):
+    """It may be the whole team's, which a new one for the bot would only hide."""
+    run(check(row(level="bot", result="works", at_fault="LINEAR_TEAM")), at())
+    assert "To fix: correct LINEAR_TEAM in the bot worker .env" in run.sent[0][1]
 
 
 @pytest.mark.parametrize("level, at_fault, fix", [
@@ -346,7 +463,7 @@ def test_the_fix_of_a_telegram_token_names_the_place_it_is_read_from(run):
     # The channel's folder is read for TELEGRAM_BOT_TOKEN alone, and after a token with a name of its own.
     assert "connector keys set WRITER_TG`" in said["WRITER_TG"]
     assert "set TELEGRAM_BOT_TOKEN in the channel .env" in said["TELEGRAM_BOT_TOKEN"]
-    assert "set LEAD_TG in the bot lead .env" in said["LEAD_TG"]
+    assert "connector keys set LEAD_TG --bot lead`" in said["LEAD_TG"]
 
 
 def test_every_answer_is_a_sample_with_names_and_never_a_value(run):
