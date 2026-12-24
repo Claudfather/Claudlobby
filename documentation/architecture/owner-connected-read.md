@@ -347,7 +347,10 @@ workspace binding, read before the card and unchanged inside the write), `instal
 carries it), `created_at`, `unused_until` (`created_at` + 900) and `expires_at`
 (`created_at` + 1500). A row with any other key set, a non-UUID generation,
 other offsets, a time that is not a finite number or a scope of another shape
-does not read, and every door refuses it as unavailable. The approval is
+does not read (two keys are there only when true: `replaces`, for a new sign-in in
+place of the saved one, and `over_run`, for
+[a sign-in over the run itself](website-boundary.md#a-sign-in-over-the-run-itself),
+which every door here refuses), and every door refuses it as unavailable. The approval is
 **spent** once an attempt row has its generation: that row is inserted in
 begin's own transaction, so a refused begin spends nothing, and nothing in the
 record changes, so every later admission of the same approval still matches.

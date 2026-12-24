@@ -125,7 +125,7 @@ fleet:
 
   bots:
     lead:
-      name: Lead                              # optional display name (defaults to dict key)
+      name: Lead                              # optional: letters, digits, - and _ (defaults to dict key)
       expertise: [orchestration]              # area(s) of expertise from library/expertise/
       mission: "Coordinate the engineering team end-to-end. Dispatch work, monitor reports, surface blockers to the human within 5 minutes."
       manages: [eng-1, reviewer-1]            # bot_ids this bot manages (generates Org Structure section)

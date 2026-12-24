@@ -51,8 +51,8 @@ including Google's Agent Development Kit, and about 210 MB of memory at start ag
   to the JSON key, a fleet-tier `.env` var. Keep it **outside git** (e.g.
   `local/<fleet>/.secrets/<name>.json`, `chmod 600`). **Never commit the key or print
   its contents.**
-- **Rotate** by replacing the key file at `GA4_SA_KEY_PATH` (path unchanged) and
-  restarting the bot; revoke the old key in GCP IAM.
+- **Rotate** with `claudlobby --fleet TEAM connector keys set GA4_SA_KEY_PATH --file NEW.json`,
+  which offers the restarts. Delete the old key in GCP IAM when its last lines say so.
 - **Coming from the old server:** `GA4_PROPERTY_ID` no longer does anything; delete it
   from the fleet `.env`. Before the update, check the service account's grants in
   GA4 Admin → Property Access Management, and remove any property its bots should
@@ -239,7 +239,7 @@ Set the fleet `.env` var (gitignored — the real value lives only there):
 GA4_SA_KEY_PATH=/abs/path/to/local/<fleet>/.secrets/<name>.json
 ```
 
-Then the operator applies the reviewed change with `claudlobby host update apply FULL_COMMIT`
+Then the operator applies the reviewed change with `claudlobby host update apply`
 from a shell outside any bot session. The 10 read-only tools compose in as auto-allowed
 `mcp__google-analytics__*` reads; the server's write tools do not exist without
 `--allow-write`, which the fragment never passes. `claudlobby host doctor` flags
