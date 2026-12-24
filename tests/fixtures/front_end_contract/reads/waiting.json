@@ -1,6 +1,6 @@
 {
   "door": "GET /api/owner/connected/read/waiting?fleet=NAME",
-  "about": "What waits for a person's answer, oldest first, 100 at most: the approvals and the questions of one team, or with no `fleet` those of every team on the computer. `unread` names the teams that could not be read in full. It only shows: an approval is answered with an answer run, and its conditions, reason and review are on that run's card.",
+  "about": "What waits for a person's answer, oldest first, 100 at most: the approvals and the questions of one team, or with no `fleet` those of every team on the computer. `unread` names the teams that could not be read in full. It only shows: a question is answered with the `answer` action, and an approval with an answer run, whose card has its conditions, reason and review.",
   "command_line": "`claudlobby task permission list` for the approvals and `claudlobby inbox` for the questions, for one team at a time.",
   "guesses": {
     "answer.data.waiting": "All that waits only when `unread` is empty and `more` is false."
@@ -52,7 +52,11 @@
               "asked_by_uid": "actor_00000000000000000000000000000007",
               "event_id": "ev_00000000000000000000000000000035",
               "question": "Is the shop open on Sundays?",
-              "asked_by_alias": "bot:web-app/lead"
+              "asked_by_alias": "bot:web-app/lead",
+              "question_id": "ev_00000000000000000000000000000035",
+              "asker_uid": "actor_00000000000000000000000000000007",
+              "asker_alias": "bot:web-app/lead",
+              "cannot_answer": null
             },
             {
               "kind": "merge",
@@ -100,13 +104,55 @@
               "asked_by_uid": "actor_00000000000000000000000000000007",
               "event_id": "ev_00000000000000000000000000000035",
               "question": "Is the shop open on Sundays?",
-              "asked_by_alias": "bot:web-app/lead"
+              "asked_by_alias": "bot:web-app/lead",
+              "question_id": "ev_00000000000000000000000000000035",
+              "asker_uid": "actor_00000000000000000000000000000007",
+              "asker_alias": "bot:web-app/lead",
+              "cannot_answer": null
             }
           ],
           "more": false,
           "unread": [
             "web-app"
           ],
+          "limit": 100
+        }
+      }
+    },
+    "a-team-that-keeps-no-words-is-stopped": {
+      "about": "A team that keeps its words private, whose bot is not running: `question` is null, and nobody can answer until the team is started.",
+      "world": "question_answers",
+      "request": "GET /api/owner/connected/read/waiting?fleet=web-app",
+      "status": 200,
+      "answer": {
+        "state": "ok",
+        "provenance": {
+          "db": "/home/claudlobby/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "checked_at": "2027-01-15T08:06:00.123456+00:00",
+          "last_ingest_seq": 39,
+          "last_ingest_at": "2027-01-15T08:06:00.123456+00:00"
+        },
+        "data": {
+          "waiting": [
+            {
+              "kind": "question",
+              "fleet": "web-app",
+              "fleet_uid": "fleet_00000000000000000000000000000014",
+              "task_id": "wi_00000000000000000000000000000010",
+              "task_title": "Write the opening times page",
+              "asked_at": "2027-01-15T08:06:00.123456+00:00",
+              "asked_by_uid": "actor_00000000000000000000000000000003",
+              "event_id": "ev_00000000000000000000000000000011",
+              "question": null,
+              "asked_by_alias": "bot:web-app/lead",
+              "question_id": "ev_00000000000000000000000000000011",
+              "asker_uid": "actor_00000000000000000000000000000003",
+              "asker_alias": "bot:web-app/lead",
+              "cannot_answer": "start_team_first"
+            }
+          ],
+          "more": false,
+          "unread": [],
           "limit": 100
         }
       }

@@ -41,6 +41,24 @@ def _body(value):
         raise AccessDenied("invalid_action_body") from exc
 
 
+def request_fields(action, payload, *, target):
+    """The fields of a version-1 operation that its answer repeats, after a check of their shape."""
+    fields = {"request_id", "kind", "scope", "target", "submitted_at"}
+    _exact(payload, fields | ({"body"} if action == "send" else set()))
+    _exact(payload["scope"], {"workspace", "host", "fleet", "viewer"})
+    _exact(payload["target"], target)
+    for value in (*payload["scope"].values(), payload["target"]["recipient"]):
+        _text(value)
+    try:
+        if not isinstance(payload["request_id"], str) or str(UUID(payload["request_id"])) != payload["request_id"]:
+            raise ValueError
+        _text(payload["submitted_at"])
+        datetime.fromisoformat(payload["submitted_at"].replace("Z", "+00:00"))
+    except (ValueError, TypeError, AttributeError) as exc:
+        raise AccessDenied("invalid_action_body") from exc
+    return fields
+
+
 def _opaque(value):
     return hashlib.sha256(json.dumps(value, ensure_ascii=False,
         separators=(",", ":")).encode()).hexdigest()
@@ -64,7 +82,9 @@ class OwnerActions:
         from .owner_nudge_actions import OwnerNudgeActions
         from .owner_feedback_actions import OwnerFeedbackActions
         self.nudges = OwnerNudgeActions(self.root, package=self.package, authorization=self.authorization)
+        from .owner_answers import OwnerAnswers
         self.feedback = OwnerFeedbackActions(self.root, package=self.package, authorization=self.authorization)
+        self.answers = OwnerAnswers(self.root, package=self.package, authorization=self.authorization)
 
     def dispatch(self, operation, reader, payload):
         if operation == "context":
@@ -78,6 +98,8 @@ class OwnerActions:
             return self.nudges
         if kind == "feedback":
             return self.feedback
+        if kind == "answer":
+            return self.answers
         raise AccessDenied("unsupported_owner_action")
 
     def _context(self, reader: VerifiedReader, room: str):
@@ -114,8 +136,9 @@ class OwnerActions:
                 grant.actor_uid, grant.actor_alias, binding])}
         return {"version": 1, "room": room, "scope": scope, "simulation": False,
                 "recipients": recipients, "actions": ["message"],
-                # Display identity, admitted above with the exact message grant.
-                "viewer_actor_uid": grant.actor_uid}, grant, binding
+                # Display identity, admitted above with the exact message grant: the id, and the name
+                # this team's messages, tasks and check-ins carry for the same person.
+                "viewer_actor_uid": grant.actor_uid, "viewer_alias": grant.actor_alias}, grant, binding
 
     def context(self, reader, payload):
         if type(payload) is dict and "kind" in payload:
@@ -149,9 +172,13 @@ class OwnerActions:
     def prepare(self, reader, payload):
         if type(payload) is not dict:
             raise AccessDenied("invalid_action_body")
+        if payload.get("kind") == "answer":  # like a message, it is sent without a preparation
+            raise AccessDenied("unsupported_owner_action")
         return self._task_action(payload.get("kind")).prepare(reader, payload)
 
     def admit_response(self, action, reader, result):
+        if result.get("kind") == "answer" or result.get("actions") == ["answer"]:
+            return self.answers.admit_response(action, reader, result)
         if result.get("version") == 2:
             # Context has one declared capability; operations retain its kind.
             if action == "context":
@@ -172,20 +199,7 @@ class OwnerActions:
             raise AccessDenied("message_binding_changed")
 
     def _prepare_operation(self, action, reader, payload):
-        fields = {"request_id", "kind", "scope", "target", "submitted_at"}
-        _exact(payload, fields | ({"body"} if action == "send" else set()))
-        _exact(payload["scope"], {"workspace", "host", "fleet", "viewer"})
-        _exact(payload["target"], {"recipient", "task_id"})
-        for value in payload["scope"].values():
-            _text(value)
-        _text(payload["target"]["recipient"])
-        try:
-            if not isinstance(payload["request_id"], str) or str(UUID(payload["request_id"])) != payload["request_id"]:
-                raise ValueError
-            _text(payload["submitted_at"])
-            datetime.fromisoformat(payload["submitted_at"].replace("Z", "+00:00"))
-        except (ValueError, TypeError, AttributeError) as exc:
-            raise AccessDenied("invalid_action_body") from exc
+        fields = request_fields(action, payload, target={"recipient", "task_id"})
         if payload["kind"] != "message" or payload["target"]["task_id"] is not None:
             raise AccessDenied("unsupported_owner_action")
         if action == "send":
@@ -208,7 +222,7 @@ class OwnerActions:
         return fields, context, grant, adapter, options, provenance
 
     def operation(self, action, reader, payload):
-        if type(payload) is dict and payload.get("kind") in ("nudge", "feedback"):
+        if type(payload) is dict and payload.get("kind") in ("nudge", "feedback", "answer"):
             return self._task_action(payload["kind"]).operation(action, reader, payload)
         try:
             with phase("checks"):

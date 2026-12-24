@@ -76,6 +76,8 @@ esac
 case "$MAX_QUIET_S" in ''|*[!0-9]*)
     printf 'manager-checkin: --max-quiet-s takes whole seconds, got: %s\n' "$MAX_QUIET_S" >&2; exit 2 ;;
 esac
+# Both guards let a leading zero through, and $(( )) reads one as octal.
+MIN_GAP_S=$((10#$MIN_GAP_S)) MAX_QUIET_S=$((10#$MAX_QUIET_S))
 
 ROOT="${CLAUDLOBBY_ROOT:-$(cd "$LIB_DIR/.." && pwd)}"
 export CLAUDLOBBY_ROOT="$ROOT"
@@ -224,23 +226,26 @@ ck_unchanged() {
 }
 
 # ck_skipped_in_gap <bot_id> <reason> -- rc 0 when the window already holds a
-# checkin_skipped row with this reason. A skip that can repeat for hours records
-# its row at most once a gap: one row a window says the beat is alive and why it
-# is quiet, where a row every tick would say it 96 times a day. A window read
-# that fails records the row.
+# checkin_skipped row with this reason, 1 when it holds none, 2 when the read
+# failed. A skip that can repeat for hours records its row at most once a gap:
+# one row a window says the beat is alive and why it is quiet, where a row every
+# tick would say it 96 times a day. A failed read is the caller's to decide.
 ck_skipped_in_gap() {
-    ck_rows "$1" checkin_skipped "$SINCE" && grep -qF "\"reason\":\"$2\"" "$HITS"
+    ck_rows "$1" checkin_skipped "$SINCE" || return 2
+    grep -qF "\"reason\":\"$2\"" "$HITS"
 }
 
 # ck_skip_limited <bot_dir> <bot_id> -- a beat a usage limit holds: the log line
-# every tick, its row once a gap.
+# every tick, its row once a gap. A tick that cannot read the rows writes its log
+# line only: it cannot know the gap has its row, and a hold lasts hours.
 ck_skip_limited() {
-    local note
+    local note rc=0
     note="held by a usage limit until $(epoch_to_iso_utc "$USAGE_LIMIT_UNTIL"), not firing"
-    if ck_skipped_in_gap "$2" usage_limit; then
-        echo "$TS SKIP $FLEET/$2 -- $note" >> "$LOG"
-    else
+    ck_skipped_in_gap "$2" usage_limit || rc=$?
+    if [ "$rc" = 1 ]; then
         ck_skip "$1" "$2" usage_limit "$note"
+    else
+        echo "$TS SKIP $FLEET/$2 -- $note" >> "$LOG"
     fi
 }
 

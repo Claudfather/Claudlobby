@@ -6,6 +6,7 @@ configuration. Pending native effects are observed on retry, never resent.
 from __future__ import annotations
 
 import base64
+from copy import copy
 import hashlib
 import json
 import os
@@ -13,12 +14,13 @@ from pathlib import Path
 import platform
 import shlex
 import stat
+import subprocess
 import tempfile
 
 from .config_units import current_git_declarations, staged_git_declarations
 from .git_update import UpdateError, _sync, healthy_done, record_coverage, this_run
 from .supervision_inventory import (
-    FileSnapshot, collect_enrollment, is_unit_template, read_settled, validate_darwin_unit,
+    FileSnapshot, UnobservableLoadedJobs, collect_enrollment, is_unit_template, read_observed, validate_darwin_unit,
     _environment, _darwin_source, _catalog, _wanted_by, _enablement,
 )
 from .supervision_runtime import (_call, assert_quiescent, assert_native_absent, unit_start_budget,
@@ -232,6 +234,35 @@ def _follow_switches(rows, current, candidate, adapter, directory, staged, paire
                                    "switch": "on"}
 
 
+def read_whole_inventory(read):
+    """``read()``, a whole inventory of this computer's units, read again as the operator check is
+    (``read_observed``). A refusal that stands because a loaded job could not be asked says so plainly."""
+    reads = 0
+
+    def counted():
+        nonlocal reads
+        reads += 1
+        return read()
+    try:
+        return read_observed(counted)
+    except UnobservableLoadedJobs as exc:
+        raise UpdateError(f"{reads} checks met a job that is listed, but could not be asked whose it is. On a Mac "
+                          f"this can last while Spotlight indexes: try again in a moment. {exc}") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise UpdateError(f"this computer's service manager gave no answer within {exc.timeout:g} seconds; "
+                          "the computer may be very busy: try again in a moment") from exc
+
+
+def _in_groups(adapter):
+    """*adapter* for one whole read. A Mac's jobs are asked about in groups, as the operator check does: under a
+    second for hundreds of jobs, where one by one takes ten and more of them come and go meanwhile."""
+    if platform.system() != "Darwin" or not hasattr(adapter, "one_pass"):
+        return adapter
+    adapter = copy(adapter)
+    adapter.batch_launchd = True
+    return adapter.one_pass(adapter.read("svc_inventory_catalog"))
+
+
 def freeze_service_intent(current_snapshot, adapter, install_directory, *, candidate_snapshot=None, rendered=None, baseline=None):
     """Freeze complete current declarations and actual native disposition."""
     install_directory = Path(install_directory)
@@ -244,9 +275,9 @@ def freeze_service_intent(current_snapshot, adapter, install_directory, *, candi
         observed_manager, observed_domain, _, _, _ = _catalog(adapter.read("svc_inventory_catalog"))
         if (observed_manager, observed_domain) != (baseline.manager, baseline.domain):
             raise UpdateError("sealed conversion requires its original native manager domain")
-        inventory = collect_enrollment(baseline.root, baseline.declarations, adapter=adapter,
-                                       historical_release=baseline.release,
-                                       **({"historical_parked": baseline.parked} if getattr(baseline, "parked", None) else {})).require_complete()
+        inventory = read_whole_inventory(lambda: collect_enrollment(
+            baseline.root, baseline.declarations, adapter=adapter, historical_release=baseline.release,
+            **({"historical_parked": baseline.parked} if getattr(baseline, "parked", None) else {})).require_complete())
         rows = inventory.payload()['units']
         expected = {str(item.source): next((entry["target"] for entry in baseline.placements
                     if entry["source"] == str(item.source)),
@@ -261,9 +292,8 @@ def freeze_service_intent(current_snapshot, adapter, install_directory, *, candi
         rows = []
     else:
         declarations = current_git_declarations(current_snapshot, manager)
-        # Read again while only the unit catalog moves under the read, as the operator gate is.
-        inventory = read_settled(lambda: collect_enrollment(Path(current_snapshot["data_root"]), declarations,
-                                                            adapter=adapter).require_complete())
+        inventory = read_whole_inventory(lambda: collect_enrollment(
+            Path(current_snapshot["data_root"]), declarations, adapter=_in_groups(adapter)).require_complete())
         rows = inventory.payload()["units"]
     scheduled = {row["declaration"]["service"] for row in rows
                  if row["target"].endswith(".timer")}

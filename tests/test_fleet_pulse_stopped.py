@@ -392,6 +392,18 @@ def test_the_reminder_is_off_at_zero_days(tmp_path, *, scratch_plane_env):
     assert f.markers("old") == [], f.markers("old")
 
 
+@pytest.mark.parametrize("days, reminded", [("0120", False), ("090", True)])
+def test_a_leading_zero_in_the_reminder_days_is_read_in_base_10(
+    tmp_path, days, reminded, *, scratch_plane_env
+):
+    f = Fleet(tmp_path)
+    f.bot("old", record=100 * 86400)
+    f.bot("z", service=False)  # judged after "old": its row shows the sweep got there
+    f.sweep(scratch_plane_env, FLEET_PULSE_STOPPED_REMIND_DAYS=days)
+    assert f.rows("z", "session_missing", at_least=1), "the sweep stopped before z"
+    assert f.markers("old") == (["stopped_reminded"] if reminded else []), f.markers("old")
+
+
 # --- F7 (b): every cause over its threshold in one sweep is one message ----------------------
 
 

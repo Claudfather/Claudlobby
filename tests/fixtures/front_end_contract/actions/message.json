@@ -54,7 +54,8 @@
         "actions": [
           "message"
         ],
-        "viewer_actor_uid": "actor_00000000000000000000000000000004"
+        "viewer_actor_uid": "actor_00000000000000000000000000000004",
+        "viewer_alias": "human:paired-owner"
       }
     },
     "delivered": {

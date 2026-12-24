@@ -49,6 +49,9 @@ class ConnectedActionAuthorization:
     def authorize_feedback(self, token, principal, **target):
         return self._action("feedback", token, principal, **target)
 
+    def authorize_answer(self, token, principal, **target):
+        return self._action("answer", token, principal, **target)
+
     def scope_binding(self, reader, host_uid):
         """One fresh binding snapshot for both hashes in this context."""
         admission = self.access.connected().authorize(reader.token, reader.principal,

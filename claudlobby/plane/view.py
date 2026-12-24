@@ -58,7 +58,9 @@ from ..resources import PackageResources
 from ..task_state import TASK_EMITTER, TaskStateError, read_tasks
 from ..report_payload import decode_report_body
 from ..message_payload import MESSAGE_EMITTER
-from ..task_queries import TaskQueryError, task_board_candidates, task_board_candidate_pages, task_escalations_from_snapshot
+from ..task_queries import TaskQueryError, task_board_candidates, task_board_candidate_pages
+from ..task_questions import waiting_questions
+from .question_reads import room_answers, task_questions, waiting_answer_fields
 from ..task_permissions import (
     EMITTER as PERMISSION_EMITTER, WAITING_SCAN, asks_for_open_work, list_task_permissions, list_waiting_permissions)
 from ..task_recheck import digest_message_id
@@ -691,6 +693,21 @@ def _mark_held(channel: dict, held: frozenset[str]) -> dict:
     return channel
 
 
+def _with_answers(conn, channel: dict, fleet, root) -> dict:
+    """One team's room also has what persons answered there: an answer is a record of its own, not only a message."""
+    fleet = _fleet_scope(conn, fleet)
+    if fleet is None:
+        return channel
+    uid = conn.execute("SELECT uid FROM identity_registry WHERE kind='fleet' AND alias=?", (fleet,)).fetchone()
+    try:
+        host_uid = source_host_uid(root)
+    except SourceUnavailable:  # without this computer's own id nothing can be proven
+        uid = None
+    if uid is None:
+        return {**channel, "answers": [], "answers_window": {"limit": 0, "truncated": False, "unread": True}}
+    return {**channel, **room_answers(conn, root=root, host_uid=host_uid, fleet=fleet, fleet_uid=uid[0])}
+
+
 def _fetch_channel(conn: sqlite3.Connection, names: dict, limit: int,
                    fleet: str | None = None, *, report_task: str | None = None) -> dict:
     cols = ("ingest_seq, msg_id, occurred_at, sender_alias,"
@@ -987,10 +1004,10 @@ def _task_attention_reasons(arm, escalation):
         if name != "escalated" and arm and arm[name]]
 
 
-def _detail_attention(conn, snapshot, task):
+def _detail_attention(conn, snapshot, task, *, root):
     # Full canonical reduction precedes presentation caps: an unanswered raise
     # survives later ignored nudges even when its event is outside the display.
-    escalation = next((item for item in task_escalations_from_snapshot(snapshot).items
+    escalation = next((item for item in waiting_questions(conn, snapshot, root=root)[0]
                        if item.task_id == task.task_id), None)
     arm = None
     if task.open and task.current_assignment and not task.blockers:
@@ -1089,7 +1106,7 @@ def _fetch_task_detail(conn, task_id, fleet, names=None, *, root):
         assignments_window=_detail_window(task.assignments, _TASK_DETAIL_ASSIGNMENTS),
         issues_window=_detail_window(task.issues, _TASK_DETAIL_ISSUES),
         display_ids_window=_detail_window(task.display_ids, _TASK_DETAIL_ISSUES))
-    result.update(_detail_attention(conn, snapshot, task))
+    result.update(_detail_attention(conn, snapshot, task, root=root))
     _add_permission_attention(conn, root, task, result)
     message_id = None
     if task.current_assignment:
@@ -1101,6 +1118,11 @@ def _fetch_task_detail(conn, task_id, fleet, names=None, *, root):
     data = {"task": result, "payload_limit_bytes": _TASK_DETAIL_BYTES}
     if len(json.dumps(data, ensure_ascii=False).encode("utf-8")) > _TASK_DETAIL_BYTES:
         raise TaskDetailError("unavailable", "Task detail exceeds this view's size limit; use claudlobby task show for the canonical record.")
+    result.update(task_questions(conn, task_id, root=root, host_uid=task.host_uid, fleet=fleet,
+                                 fleet_uid=task.fleet_uid))
+    while result["questions"] and len(json.dumps(data, ensure_ascii=False).encode("utf-8")) > _TASK_DETAIL_BYTES:
+        result["questions"].pop(0)
+        result["questions_window"]["truncated"] = True
     reports = _fetch_channel(conn, names or {}, _TASK_DETAIL_REPORTS + 1, fleet, report_task=task_id)
     result["report_threads"] = [t for t in reports["threads"] if t["work_item_id"] == task_id]
     result["reports_window"] = {"limit": _TASK_DETAIL_REPORTS,
@@ -1170,7 +1192,7 @@ def _query_tasks(conn: sqlite3.Connection, fleet: str | None = None, *, root: Pa
         if unreadable and (fleet is not None or unreadable.keys() == fleet_names.keys()):
             raise next(iter(unreadable.values()))  # the one team asked for, or every team there is
         escalations = {item.task_id: item for snapshot in snapshots.values()
-                       for item in task_escalations_from_snapshot(snapshot).items}
+                       for item in waiting_questions(conn, snapshot, root=root)[0]}
         tasks = [task for snapshot in snapshots.values() for task in snapshot.tasks
                  if task.task_id in selected]
         by_id = {task.task_id: task for task in tasks}
@@ -1382,9 +1404,12 @@ def _team_waiting(conn: sqlite3.Connection, uid: str, alias: str, raised: set, *
             project, branch, _ = merge if merge and scope == merge_scope(*merge) else (None, None, None)
             rows.append(row(scope.action, task, asked_at, permission.requester.uid,
                             permission_id=permission.permission_id, target=scope.target, project=project, branch=branch))
-    for item in task_escalations_from_snapshot(snapshot).items:
+    asked, unread = waiting_questions(conn, snapshot, root=root)
+    missed = missed or bool(unread)
+    for item in asked:
         rows.append(row("question", snapshot.get(item.task_id), item.occurred_at, item.actor_uid,
-                        event_id=item.event_id, question=shortened(item.question, _WAITING_QUESTION)))
+                        event_id=item.event_id, unread=item.event_id in unread,
+                        question=shortened(item.question, _WAITING_QUESTION)))
     return rows, more, missed
 
 
@@ -1422,6 +1447,7 @@ def _fetch_waiting(conn: sqlite3.Connection, fleet: str | None = None, *, root: 
         (json.dumps([item["asked_by_uid"] for item in rows]),)).fetchall())
     for item in rows:
         item["asked_by_alias"] = names.get(item["asked_by_uid"])
+    waiting_answer_fields(conn, root, rows)
     return {"waiting": rows, "more": more, "unread": unread, "limit": _WAITING_LIMIT}
 
 
@@ -2373,7 +2399,8 @@ def create_app(
         names = _channel_names(root)
         held = frozenset(held_message_ids(root))
         return JSONResponse(
-            envelope(lambda c: _mark_held(_fetch_channel(c, names, limit, fleet), held), snapshot=True))
+            envelope(lambda c: _with_answers(c, _mark_held(_fetch_channel(c, names, limit, fleet), held), fleet, root),
+                     snapshot=True))
 
     @app.get("/api/tasks")
     def tasks(fleet: str | None = None, cursor: str | None = None):
