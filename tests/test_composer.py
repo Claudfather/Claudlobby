@@ -759,6 +759,19 @@ class TestComposeSettingsLocal:
         for own in ("task permission request t1", "task permission check p1", "task permission show p1"):
             assert not any(_bash_grant_matches(rule, f"claudlobby --json {own}") for rule in bash), own
 
+    @pytest.mark.parametrize("manager", ["lead", "worker"])
+    def test_no_bot_may_answer_a_persons_question_whoever_leads(self, tmp_path, manager):
+        """A question waits for the person: the lead is denied like the rest, also after the manager changes."""
+        from tests.test_checkin_library import _bash_grant_matches
+        paths = self._make_paths_with_runtime(tmp_path)
+        fleet = self._make_fleet_with_bots("lead", "worker", manager=manager)
+        for bot in fleet.bots.values():
+            deny = [rule for rule in compose_settings_local(bot, fleet, paths)["permissions"]["deny"]
+                    if rule.startswith("Bash(")]
+            for command in ("claudlobby task question answer q --text Yes",
+                            "claudlobby --json --fleet f task question answer q --text Yes"):
+                assert any(_bash_grant_matches(rule, command) for rule in deny), (bot.bot_id, command)
+
     def test_a_worker_denies_the_sudo_family_and_its_manager_does_not(self, tmp_path):
         """Every worker's settings deny each sudo-family command, bare and by
         absolute path; the fleet manager's deny none, so root goes through it."""

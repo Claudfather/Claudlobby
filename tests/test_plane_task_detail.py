@@ -315,10 +315,10 @@ def test_detail_attention_and_provenance_share_snapshot(protected, tmp_path, mon
     with sqlite3.connect(db_file(tmp_path)) as writer:
         writer.execute("PRAGMA journal_mode=WAL")
     original = view._detail_attention
-    def concurrent(conn, snapshot, task):
+    def concurrent(conn, snapshot, task, *, root):
         assert conn.in_transaction
         emit_batch(tmp_path, [task_event("progress", summary="Later answer")])
-        return original(conn, snapshot, task)
+        return original(conn, snapshot, task, root=root)
     with monkeypatch.context() as patch:
         patch.setattr(view, "_detail_attention", concurrent)
         result = c.get(URL).json()
