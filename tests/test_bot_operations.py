@@ -9,6 +9,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import socket
 import stat
@@ -203,13 +204,20 @@ def test_lifecycle_lock_contention_is_a_retryable_conflict(tmp_path, monkeypatch
     from claudlobby.commands import bot_runtime
 
     (tmp_path / "state").mkdir(exist_ok=True)
-    with bot_operations._operation_lock(tmp_path):
+    monkeypatch.setenv("FLEET_NAME", "alpha")  # a session names its team here, not on the command line
+    with bot_operations._operation_lock(tmp_path, "bot start", None, "lead"):
         with pytest.raises(bot_operations.BotLifecycleError) as busy:
-            with bot_operations._operation_lock(tmp_path):
+            with bot_operations._operation_lock(tmp_path, "bot stop", "example", "worker"):
                 pytest.fail("second lifecycle lock was granted")
     assert busy.value.busy and not busy.value.effect_attempted
-    with bot_operations._operation_lock(tmp_path):
-        pass
+    assert re.fullmatch("another bot lifecycle operation is running on this host: bot start of alpha/lead, "
+                        rf"since \S+Z, process {os.getpid()}", str(busy.value))
+    # Nobody holds it now, so its file names nobody.
+    assert (tmp_path / "state/bot-lifecycle.lock").read_bytes() == b""
+    with monkeypatch.context() as full:
+        full.setattr(bot_operations.os, "pwrite", lambda *_: (_ for _ in ()).throw(OSError(errno.ENOSPC, "no space")))
+        with bot_operations._operation_lock(tmp_path, "bot start"):  # a full disk stops no operation
+            pass
 
     monkeypatch.setattr(context, "resolve_paths", lambda **kwargs: SimpleNamespace(root=tmp_path))
     monkeypatch.setattr(bot_operations, "set_bot_running", lambda **kwargs: (_ for _ in ()).throw(busy.value))
@@ -1145,7 +1153,7 @@ def test_a_handoff_that_lands_after_the_door_timed_out_reads_saved_on_check(
     assert timed_out["data"]["reason"] == "timeout"
     assert "bot handoff worker --check" in timed_out["error"]["hint"]
     native.calls.clear()
-    with bot_operations._operation_lock(root):  # another lifecycle operation is running
+    with bot_operations._operation_lock(root, "bot start"):  # another lifecycle operation is running
         pending = call("bot", "handoff", "worker", "--check")["data"]
     assert (pending["handoff"], pending["reason"]) == ("pending", "not_written_since_request")
     # Another request is refused while it reads pending, and the refusal says how it resolves.
@@ -2245,6 +2253,16 @@ def test_a_fresh_self_restart_needs_a_recent_handoff_before_and_after_the_idle_w
                                              running=True, restart=True, fresh=True, _self_child=True)
     assert renewed.handoff == "fresh_session" and worker.native.actions == ["start"]
     assert native_session.read(bot_dir)["session_id"] != original["session_id"]
+
+
+def test_a_self_restart_refused_by_the_lock_names_its_holder(cold, monkeypatch, capsys):  # noqa: F811
+    """The child that asks for the lock answered with a bare no, and its parent spoke of a witness (#2228)."""
+    worker = _worker_cli(cold, monkeypatch, capsys)
+    with bot_operations._operation_lock(worker.root, "bot start", "alpha", "lead"):
+        with pytest.raises(bot_operations.BotLifecycleError, match="on this host: bot start of alpha/lead, since") as refused:
+            bot_operations._schedule_self_restart(root=worker.root, fleet="example", bot="worker", ceiling=None,
+                                                  bot_dir=worker.root / "runtime/bots/worker")
+    assert refused.value.busy
 
 
 def test_manager_mismatch_precedes_drifted_unit(git_bot_binding):
