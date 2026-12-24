@@ -5,7 +5,7 @@ takes three of them for an hour. So a pull request gets one short macOS job
 (.github/workflows/macos-changes.yml), and the nightly and release runs do the rest. In this
 order, until LIMIT_MINUTES are full:
 
-1. MAC_ONLY, the tests no Linux job can run,
+1. MAC_ONLY, the tests no Linux job can run; SWITCH_TEST only for a change to a file it uses,
 2. the test files the pull request changes; of one that does not fit, its changed tests,
 3. the test files that belong to a changed file by name: test_config.py, then test_config_*.py,
 4. the test files that use a changed file: they import it or give its file name. Only for a file in
@@ -19,8 +19,9 @@ runs here: none has a recorded time, and the canary's take 50 minutes.
     python3 tests/macos_choice.py choose          the job `choose`: what to run
     python3 tests/macos_choice.py lists           the macOS job: the choice as pytest reads it
     python3 tests/macos_choice.py check RESULTS   the gate: every chosen test ran
+    python3 tests/macos_choice.py times OUT       the whole suite's macOS shards: the times to share it by
 
-Standard library only: all three run with the runner's own python3.
+Standard library only: all four run with the runner's own python3.
 """
 
 from __future__ import annotations
@@ -41,7 +42,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from tests import ci_shards  # noqa: E402
 
-LIMIT_MINUTES = 6  # by the recorded times, which are Linux's: up to 10 on a Mac (2026-12-23)
+LIMIT_MINUTES = 6  # by the recorded times, which are Linux's except MAC_ONLY's: up to 10 on a Mac (2026-12-24)
 STOP_MINUTES = 15  # macos-changes.yml stops the tests then: some took longer than their recorded times
 # Why a test file runs for a changed file, in the order they go in. SPARE: it uses a file that has a
 # test file of exactly its name, so it runs only when that one does not fit.
@@ -52,20 +53,40 @@ WORKERS = 3  # one per core of GitHub's macOS runner, as macos-changes.yml start
 # A change to these alone starts no macOS job, nor does one to a text at the top of the
 # repository. The first four are rollout-check.yml's docs-paths (tests/test_macos_choice.py).
 DOCS = ("documentation/**", "README.md", "CHANGELOG.md", "changelog.d/**")
-# The tests that no Linux job runs: a new one goes here too.
-MAC_ONLY = (
-    "tests/test_darwin_runtime_entry.py",
-    "tests/test_env_writer.py::test_a_saved_key_reaches_a_bot_through_every_level[zsh]",
-    "tests/test_env_writer.py::test_only_the_keys_own_rows_change[zsh]",
-    "tests/test_heavy_slot_render.py::test_refused_where_there_is_no_systemd",
-    "tests/test_macos_supervision.py::test_launchctl_is_reachable",
-    "tests/test_macos_supervision.py::test_native_launchd_follows_the_switch_of_a_teams_job",
-    "tests/test_macos_supervision.py::test_native_launchd_scratch_lifecycle[assertion-failure]",
-    "tests/test_macos_supervision.py::test_native_launchd_scratch_lifecycle[success]",
-    "tests/test_macos_supervision.py::test_native_plutil_accepts_composed_plist",
+SWITCH_TEST = "tests/test_macos_supervision.py::test_native_launchd_follows_the_switch_of_a_teams_job"
+# The tests that no Linux job runs, each with its seconds on GitHub's Mac (the nightly and 3850's job of
+# 2026-12-24): .test_durations holds only what Linux timed. A new one goes here too, with its time.
+MAC_ONLY = {
+    "tests/test_connector_keys.py::test_a_bot_is_told_as_its_own_shell_read_the_files[zsh]": 0.3,
+    "tests/test_connector_keys.py::test_an_old_key_written_in_a_form_that_only_a_shell_reads_is_known_from_the_bots"
+    "[LINEAR_API_KEY=$OTHER_KEY-OTHER_KEY-zsh]": 0.7,
+    "tests/test_connector_keys.py::test_an_old_key_written_in_a_form_that_only_a_shell_reads_is_known_from_the_bots"
+    "[LINEAR_API_KEY=lin-made-'up-old'-key-0001-None-zsh]": 0.6,
+    "tests/test_connector_keys.py::test_an_old_key_written_in_a_form_that_only_a_shell_reads_is_known_from_the_bots"
+    r"[LINEAR_API_KEY=lin\\-made-up-old-key-0001-None-zsh]": 0.6,
+    "tests/test_darwin_runtime_entry.py": 2.3,
+    "tests/test_env_writer.py::test_a_line_that_stops_the_shell_leaves_a_key_below_it_to_a_less_specific_level[zsh]": 0.4,
+    "tests/test_env_writer.py::test_a_saved_key_reaches_a_bot_through_every_level[zsh]": 0.3,
+    "tests/test_env_writer.py::test_only_the_keys_own_rows_change[zsh]": 0.1,
+    "tests/test_heavy_slot_render.py::test_refused_where_there_is_no_systemd": 0.1,
+    "tests/test_macos_supervision.py::test_launchctl_is_reachable": 0.1,
+    SWITCH_TEST: 285,
+    "tests/test_macos_supervision.py::test_native_launchd_scratch_lifecycle[assertion-failure]": 0.3,
+    "tests/test_macos_supervision.py::test_native_launchd_scratch_lifecycle[success]": 0.2,
+    "tests/test_macos_supervision.py::test_native_plutil_accepts_composed_plist": 0.1,
     "tests/test_telegram_token_env_name.py::"
-    "test_the_session_shell_reads_no_token_through_a_name_that_is_not_a_variable_name[zsh]",
-)
+    "test_the_session_shell_reads_no_token_through_a_name_that_is_not_a_variable_name[zsh]": 0.1,
+}
+
+# SWITCH_TEST takes minutes, so it runs only for a change to a file it uses. It starts SWITCH_SCRIPT,
+# which calls the service manager through SWITCH_SHELL. SWITCH_JOB runs it on a Mac. UNUSED holds modules
+# that are no reason to: the first lists every command, and the script loads it for its error type
+# alone, whose loss Linux shows too. With the second, composer.py writes the owner's service, and the
+# script writes a timer.
+SWITCH_SCRIPT = "harness/job-switch-canary.py"
+SWITCH_SHELL = "claudlobby/_runtime_scripts/supervisor.sh"
+SWITCH_JOB = ".github/workflows/macos-changes.yml"
+UNUSED = {"claudlobby/command_result.py", "claudlobby/plane/owner_service.py"}
 
 
 class ChoiceError(Exception):
@@ -219,6 +240,55 @@ def _shared_names(_repo):
     return {name for name, count in names.items() if count > 1}
 
 
+def _imports(path, inside):
+    """Where the package's modules are that a Python file imports as it loads, or also `inside` its
+    functions. A change may have deleted one, and that counts, so no place is checked."""
+    if not (REPO / path).is_file():
+        return set()
+    tree, found = ast.parse(_text(path)), set()
+    todo = list(tree.body)
+    while todo:
+        node = todo.pop()
+        if isinstance(node, ast.Import):
+            found.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            above = path.split("/")[:-node.level] if node.level else []
+            module = ".".join([*above, *([node.module] if node.module else [])])
+            found.update([module, *(f"{module}.{alias.name}" for alias in node.names)])
+        elif inside or not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            todo.extend(ast.iter_child_nodes(node))
+    return {f"{name.replace('.', '/')}{end}" for name in found if name.split(".")[0] == "claudlobby"
+            for end in (".py", "/__init__.py")}
+
+
+def _reached(start, step):
+    """These files and all that `step` leads to from them."""
+    found, todo = set(start), list(start)
+    while todo:
+        new = step(todo.pop()) - found
+        found |= new
+        todo += new
+    return found
+
+
+def _scripts_named(path):
+    """The scripts beside it that a shell script names by path, outside its comments, deleted ones too."""
+    if not path.endswith(".sh") or not (REPO / path).is_file():
+        return set()
+    code = "\n".join(line for line in _text(path).splitlines() if not line.lstrip().startswith("#"))
+    return {str(Path(path).with_name(name)) for name in re.findall(r"(?<=/)[\w.-]+\.(?:sh|py)\b", code)}
+
+
+@functools.cache
+def switch_test_uses():
+    """The files SWITCH_TEST depends on: its own, its job's, the script it starts, the modules this
+    imports, what those import anywhere, all that these load with them, and the shell scripts."""
+    direct = _imports(SWITCH_SCRIPT, inside=True)
+    second = set().union(*(_imports(path, inside=True) for path in direct))
+    modules = _reached(direct | second, lambda path: _imports(path, inside=False))
+    return {SWITCH_TEST.split("::")[0], SWITCH_JOB, SWITCH_SCRIPT, *modules, *_reached({SWITCH_SHELL}, _scripts_named)} - UNUSED
+
+
 def candidates(paths, rule):
     """For each changed file its test files, and why each runs. A changed test file's are those that
     import helpers from it. `conftest.py` and the like get none: nearly every test uses them."""
@@ -255,8 +325,9 @@ def choose(paths, base="HEAD^1"):
         for name in mine.keys() - set(changed):
             step[name] = min(mine[name], step.get(name, SPARE))
     seconds = expected_seconds({*here, *step}, rule)
-    alone = expected_seconds({test for test in MAC_ONLY if "::" not in test}, rule)
-    left = LIMIT_MINUTES * 60 * WORKERS - sum(alone.get(test, _average_test()) for test in MAC_ONLY)
+    switch_for = sorted(switch_test_uses() & set(paths)) if SWITCH_TEST in MAC_ONLY else []
+    mac_only = [test for test in MAC_ONLY if test != SWITCH_TEST or switch_for]
+    left = LIMIT_MINUTES * 60 * WORKERS - sum(MAC_ONLY[test] for test in mac_only)
 
     def fitting(names, times):
         """(those of them that fit into what is left, those that do not)"""
@@ -282,7 +353,8 @@ def choose(paths, base="HEAD^1"):
     named, dropped = sorted(named + more), sorted(dropped + more_dropped)
     considered = {*here, *named, *dropped}
     unsaid = {path: sum(at == SPARE and name not in considered for name, at in mine.items()) for path, mine in found.items()}
-    return {"run": True, "changed": whole, "cut": cut, "parts": parts, "parts_left": parts_left, "named": named,
+    return {"run": True, "mac_only": mac_only, "switch_for": switch_for, "changed": whole,
+            "cut": cut, "parts": parts, "parts_left": parts_left, "named": named,
             "dropped": dropped, "spared": {path: count for path, count in unsaid.items() if count}, "tests": tests, "harness": [name for name in changed if has_harness_tests(name)],
             "untested": [path for path, mine in found.items() if path not in tests and not mine],
             "nothing": without_a_test() + [name for name in cut if not any(test.startswith(f"{name}::") for test in parts)],
@@ -296,6 +368,10 @@ def described(choice):
     lines = [f"macOS runs {len(choice['changed'])} changed test file(s) whole, {len(choice['parts'])} changed test(s) of longer "
              f"files, {len(choice['named'])} test file(s) of the other changed files, and the tests only a Mac can run: "
              f"{choice['minutes']} of at most {LIMIT_MINUTES} minutes by the recorded times."]
+    if choice["switch_for"]:
+        lines.append(f"{SWITCH_TEST} runs, because it uses {', '.join(choice['switch_for'])}")
+    else:
+        lines.append(f"Left to the nightly, because this change touches no file it uses: {SWITCH_TEST}")
     for said, names in (
         ("Left to the nightly, except the tests in them that changed: these changed test files, which did not fit", choice["cut"]),
         ("Left to the nightly, changed tests that did not fit", choice["parts_left"]),
@@ -315,7 +391,9 @@ def described(choice):
 def selected(choice):
     """The choice as pytest takes it, without a test that another entry holds."""
     whole = [*choice["changed"], *choice["named"], *choice["parts"]]
-    return sorted(whole) + [test for test in MAC_ONLY if not {test.split("::")[0], test.split("[")[0]} & set(whole)]
+    left_out = [f"--deselect={test}" for test in MAC_ONLY if test not in choice["mac_only"] and test.split("::")[0] in whole]
+    return sorted(whole) + left_out + [
+        test for test in choice["mac_only"] if not {test.split("::")[0], test.split("[")[0]} & set(whole)]
 
 
 def _skips_allowed(commit):
@@ -368,11 +446,11 @@ def uncounted_skips(choice, results, base):
 
 def check(choice, results, base):
     """What the macOS job ran, as lines for the log. ChoiceError or ShardError names what is missing."""
-    must = [ci_shards.junit_key(test)[1] for test in MAC_ONLY if "::" in test]
+    must = [ci_shards.junit_key(test)[1] for test in choice["mac_only"] if "::" in test]
     lines = ci_shards.check(results / "suite", "macOS tests of this change", 1, must, whole=False)
     suite = results / "suite/part-shard-1"
     collected = (suite / "collected.txt").read_text(encoding="utf-8").splitlines()
-    whole = [test for test in MAC_ONLY if "::" not in test]
+    whole = [test for test in choice["mac_only"] if "::" not in test]
     keys = {ci_shards.junit_key(node) for node in collected if node.split("::")[0] in whole}
     idle = sorted(key[1] for key, outcome, _why in ci_shards.read_report(suite / "pytest-results.xml")
                   if key in keys and outcome != "passed")
@@ -385,6 +463,13 @@ def check(choice, results, base):
     return lines
 
 
+def mac_times():
+    """The recorded times, with a Mac's own for the tests that no Linux job times. In .test_durations itself they
+    would count in Linux's shards too, which list some of these tests and skip them."""
+    times = json.loads((REPO / ".test_durations").read_text(encoding="utf-8"))
+    return times | {test: taken for test, taken in MAC_ONLY.items() if "::" in test}
+
+
 def main(argv):
     try:
         if argv == ["choose"]:
@@ -395,6 +480,8 @@ def main(argv):
         elif argv == ["lists"]:
             choice = json.loads(os.environ["CHOICE"])
             Path("suite.txt").write_text("\n".join(selected(choice)) + "\n", encoding="utf-8")
+        elif len(argv) == 2 and argv[0] == "times":
+            Path(argv[1]).write_text(json.dumps(mac_times()), encoding="utf-8")
         elif len(argv) == 2 and argv[0] == "check":
             choice = json.loads(os.environ["CHOICE"])
             print("\n".join(described(choice) + check(choice, Path(argv[1]), "HEAD^1")))

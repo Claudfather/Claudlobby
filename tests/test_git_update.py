@@ -3593,25 +3593,28 @@ def _racy(checkout):
 
 
 @pytest.mark.parametrize("worktree", [False, True], ids=["installation", "candidate"])
-def test_a_refreshed_index_leaves_git_no_file_to_read_again(update, tmp_path, worktree):
-    """#3529: refreshed in the second the files were written, the index stays racy. The updater waits it out."""
+def test_a_refreshed_index_leaves_git_no_file_to_read_again(update, monkeypatch, tmp_path, worktree):
+    """#3529: refreshed in the second the files were written, the index stays racy. The updater waits it out.
+
+    The files and the index get a second that is over, and the updater a clock that still shows it."""
+    from types import SimpleNamespace
     from claudlobby import git_update as updater
     installation, _, target, _ = update
     checkout = tmp_path / "candidate" if worktree else installation.source
     if worktree:
         _run(["git", "-C", installation.source, "worktree", "add", "--detach", checkout, target], tmp_path)
-    for _ in range(10):
-        time.sleep(1 - time.time() % 1)
-        files = sorted((checkout / "templates").iterdir())
-        for path in files:
-            path.write_bytes(path.read_bytes())
-        _run(["git", "-C", checkout, "update-index", "-q", "--refresh", "--force-write-index"], tmp_path)
-        if _written(_index(checkout)) in map(_written, files):
-            break
-    else:
-        pytest.skip("this computer cannot write and refresh a checkout within one second")
-    assert _racy(checkout)
+    second, done, git = int(time.time()) - 10, [], updater._git
+    files = _run(["git", "-C", checkout, "ls-files"], checkout).splitlines()
+    for name in files:
+        os.utime(checkout / name, (second, second), follow_symlinks=False)
+    _run(["git", "-C", checkout, "update-index", "-q", "--refresh", "--force-write-index"], tmp_path)
+    os.utime(_index(checkout), (second, second))
+    assert files and _racy(checkout) == files
+    monkeypatch.setattr(updater, "time", SimpleNamespace(**{**vars(time), "time": lambda: second + 0.25, "sleep": done.append}))
+    monkeypatch.setattr(updater, "_git", lambda *args, **options: (
+        done.append("refresh") if "update-index" in args else None, git(*args, **options))[1])
     updater._fresh_index(installation, checkout)
+    assert done == [0.75, "refresh"], "the refresh began in the index's own second"
     assert _racy(checkout) == [] and "" == _run(["git", "-C", checkout, "status", "--porcelain"], tmp_path)
 
 

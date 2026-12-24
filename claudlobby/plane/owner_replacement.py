@@ -45,6 +45,12 @@ class Connection:
     owner: OwnerGrant | None
     binding: WorkspaceBinding | None
 
+    @property
+    def works(self) -> bool:
+        """Whether the paired person's website account can ask this computer for a session."""
+        owner, link = self.owner, self.binding
+        return owner is not None and owner.active and link is not None and link.active and link.owner == owner
+
 
 @dataclass(frozen=True)
 class Replacement:
@@ -115,6 +121,17 @@ class OwnerReplacement:
         with self.access._connection() as conn:
             return _stored(self.access, conn)
 
+    def prepare(self, *, expected: Connection) -> None:
+        """What the owner service needs before it can start for a website: empty storage for links and sessions.
+        No request is let in and nothing that is stored changes."""
+        with self.access._connection(write=True) as conn:
+            self._expected(conn, expected)
+            self._prepare(conn)
+
+    def _prepare(self, conn):
+        self.access.workspace()._prepare(conn)
+        self.access.connected()._prepare(conn)
+
     def _expected(self, conn, expected):
         if type(expected) is not Connection or _stored(self.access, conn) != expected:
             raise AccessDenied("connection_changed")
@@ -128,8 +145,7 @@ class OwnerReplacement:
             raise AccessDenied("invalid_workspace_configuration")
         with self.access._connection(write=True) as conn:
             self._expected(conn, expected)
-            self.access.workspace()._prepare(conn)
-            self.access.connected()._prepare(conn)
+            self._prepare(conn)
             conn.execute(_SCHEMA)
             clear(conn, REQUESTS)
             now = self.access._now()

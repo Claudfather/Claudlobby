@@ -43,6 +43,7 @@ claudlobby library list  # available building blocks
 claudlobby bot create --interactive  # author a bot for a team that has not started yet; this does not start it
 claudlobby --fleet <TEAM> bot add --config <FILE>  # plan a bot for a running team; --start REVIEW starts it
 claudlobby fleet add --config <FILE>  # plan another team on this computer; --start REVIEW starts it
+claudlobby project look <FOLDER>  # whether a team could work on a folder you have, and what would stay behind; reads only
 
 # Disposable runtime validation (see validating-bot-changes.md)
 claudlobby --json canary up  # allocates its own root and starts two offline agents
@@ -99,6 +100,9 @@ claudlobby bot move <bot> --to <fleet> # refuses today: Git roster changes are n
 # A manager's acts on one open task (#1481), and the check-in
 claudlobby --json task withdraw TASK_ID --reason "…" --request-id UUID  # terminal withdrawal
 claudlobby --json task escalate TASK_ID --question "…" --request-id UUID  # non-terminal: ask a human
+claudlobby --fleet F task question answer QUESTION_ID --text "…" --request-id UUID  # a person's answer, at this computer's terminal; the bot that asked is told
+claudlobby --fleet F task question show QUESTION_ID  # the question and its answer; `fleet inbox` lists the IDs
+claudlobby --json task question withdraw QUESTION_ID --request-id UUID  # the bot that asked, or the lead, takes it back
 claudlobby --json task nudge TASK_ID --reason TEXT --request-id UUID  # record a nudge and notify the fleet manager
 claudlobby --json task move TASK_ID --workstream ID --reason TEXT --request-id UUID  # move open work into another open workstream
 claudlobby --fleet <F> task recheck --request-id UUID [--dry-run]  # ask the manager about due work
