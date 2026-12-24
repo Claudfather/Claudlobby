@@ -95,6 +95,7 @@ case "$MAX_AGE_HOURS" in
         exit 2
         ;;
 esac
+MAX_AGE_HOURS=$((10#$MAX_AGE_HOURS))
 MAX_AGE_SECS=$(( MAX_AGE_HOURS * 3600 ))
 
 LOG="$CLAUDLOBBY_ROOT/state/logs/orphan-browser-reaper.log"

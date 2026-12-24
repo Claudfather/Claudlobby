@@ -813,6 +813,9 @@ def dispatch(args):
                                   "mission_grants": [asdict(g) for g in status.mission_grants]},
                                  lines=tuple(lines))
         with _terminal(paths.root) as terminal:
+            if args.owner_action in {"connect", "disconnect"}:
+                from . import host_owner_connect
+                return getattr(host_owner_connect, args.owner_action)(store, terminal)
             if args.owner_action == "revoke-workspace-connector":
                 return _revoke_workspace_connector(store, terminal)
             if args.owner_action in {"allow-setup", "revoke-setup"}:

@@ -109,6 +109,12 @@ out=$(run_case "$TABLE_YOUNG")
 assert_eq "orphan younger than the threshold is NOT selected" no "$(selected "$out" 4020)"
 out=$(run_case "$TABLE_YOUNG" --max-age-hours 0)
 assert_eq "same orphan IS selected at threshold 0"            yes "$(selected "$out" 4020)"
+# A threshold with a leading zero is read in base 10.
+TABLE_100H=' 4021     1 4-04:00:00 512000 chromium'
+out=$(run_case "$TABLE_100H" --max-age-hours 0120)
+assert_eq "0120 is 120 h: a 100 h orphan is NOT selected" no "$(selected "$out" 4021)"
+out=$(run_case "$TABLE_100H" --max-age-hours 090)
+assert_eq "090 is 90 h: a 100 h orphan IS selected" yes "$(selected "$out" 4021)"
 
 # --- 4. the pattern is anchored over the basename ----------------------------
 # A substring match would reap all three of these; they are ordinary processes.
