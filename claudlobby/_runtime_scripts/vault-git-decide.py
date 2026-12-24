@@ -540,9 +540,11 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--vault", required=True)
     ap.add_argument("--cwd", default="")
-    ap.add_argument("--command", required=True)
     a = ap.parse_args()
-    verdict, detail = decide(a.command, a.vault, a.cwd or None)
+    command = os.fsdecode(sys.stdin.buffer.read())  # as typed: a text read would change line ends
+    if command.endswith("\n"):
+        command = command[:-1]  # the newline the hook adds
+    verdict, detail = decide(command, a.vault, a.cwd or None)
     print(f"{verdict}\t{detail}")
     return 0
 
