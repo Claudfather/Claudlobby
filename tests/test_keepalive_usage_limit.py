@@ -506,6 +506,23 @@ def test_the_menu_gets_one_enter_on_the_wait_label_then_the_prompt(rig):
     assert "menu confirmed, outcome submitted" in r.log()
 
 
+def test_the_spend_limit_menus_wait_option_gets_the_same_one_enter(rig):
+    """#2339: at a monthly spend limit the option is called "Wait for limit to reset"."""
+    r = rig()
+    hit, reset = _past_reset()
+    r.show(
+        _menu(reset, ["     1. Adjust monthly spend limit", "   ❯ 2. Wait for limit to reset"]),
+        on_menu_enter=_frame("menu-closed", reset),
+        on_submit=_frame("resumed", reset),
+    )
+    r.hook_record(hit)
+    r.tick()
+    keys = r.keys()
+    assert keys[0] == "KEY Enter", keys  # the menu's wait option
+    assert _typed(keys).startswith(PROMPT_START)
+    assert keys.count("KEY Enter") == 2, keys  # the option, then the prompt
+
+
 def _menu(reset: str, options: list[str]) -> str:
     lines = _frame("menu", reset).split("\n")
     start = next(i for i, l in enumerate(lines) if "1. Stop and wait" in l)
@@ -513,7 +530,8 @@ def _menu(reset: str, options: list[str]) -> str:
     return "\n".join(lines[:start] + options + lines[end:])
 
 
-def test_credits_are_never_chosen(rig):
+@pytest.mark.parametrize("wait", ["Stop and wait for limit to reset", "Wait for limit to reset"])
+def test_credits_are_never_chosen(rig, wait):
     """A server flag puts the credits options first, where the pointer starts.
     Enter there would choose credits, so no key at all."""
     r = rig()
@@ -523,7 +541,7 @@ def test_credits_are_never_chosen(rig):
             reset,
             [
                 "   ❯ 1. Switch to usage credits",
-                "     2. Stop and wait for limit to reset",
+                f"     2. {wait}",
                 "     3. Upgrade your plan",
             ],
         )
@@ -532,7 +550,8 @@ def test_credits_are_never_chosen(rig):
     r.tick()
     r.tick()
     assert r.keys() == []
-    assert 'pointer is not on "Stop and wait for limit to reset"; no keys' in r.log()
+    assert "the usage-limit menu's pointer is not on its wait option" in r.log()
+    assert "no keys" in r.log()
     assert not r.data(".limit-resumed").exists()
 
 

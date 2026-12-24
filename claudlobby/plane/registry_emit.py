@@ -267,6 +267,8 @@ def fleet_payload(paths, fleet, vault_rev: str | None) -> dict:
     return {
         "alias": fleet.name,
         "service_prefix": fleet.service_prefix,
+        # Written only when set: a daemon from before the field quarantines a key it doesn't know (#1724).
+        **({"display_name": fleet.display_name} if fleet.display_name else {}),
         "mission": fleet.mission,
         "mission_file": _mission_file(paths, fleet.mission_file),
         "manager": fleet.manager,
@@ -413,7 +415,7 @@ def bot_payload(paths, fleet, bot, vault_rev: str | None) -> dict:
     }
     payload = {
         "alias": f"bot:{fleet.name}/{bot.bot_id}",
-        "display_name": bot.name if bot.name != bot.bot_id else None,
+        "display_name": bot.display_name or (bot.name if bot.name != bot.bot_id else None),
         "account": bot.account,
         "service": f"{fleet.service_prefix}.{bot.bot_id}",
         "model": bot.model or str((fleet.defaults or {}).get("model") or ""),
