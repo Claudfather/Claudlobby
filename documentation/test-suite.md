@@ -188,7 +188,8 @@ When `choose` fails, everything runs.
 `tests/macos_choice.py`) of about ten minutes at most: six by the recorded times, which are Linux's except for the first step. In this order,
 the shortest first within each step, until they are full:
 
-1. the tests that only a Mac can run (`MAC_ONLY`, which holds their times on a Mac);
+1. the tests that only a Mac can run (`MAC_ONLY`, which holds their times on a Mac). The one that turns a team's job on and
+   off takes almost five minutes, so it runs only when the PR changes a file it uses, and the log says which or that it was left out;
 2. the test files the PR changes; of one that does not fit, the tests whose own code changed;
 3. the test files that belong to a changed file by name: for `config.py`, `test_config.py` and then `test_config_*.py`;
 4. the test files that use a changed file: they import it or give its file name. Only for a file in

@@ -26,8 +26,8 @@ def test_an_ordinary_change_runs_its_own_tests_and_the_mac_only_ones():
     assert choice["run"] and choice["changed"] == ["tests/test_env_writer.py"] and choice["harness"] == []
     tests = macos_choice.selected(choice)
     assert {*choice["changed"], *choice["named"]} <= set(tests)
-    # The rest of the tests only a Mac runs, and none of a file that runs whole.
-    assert set(macos_choice.MAC_ONLY) - set(tests) == {
+    # The rest of the tests only a Mac runs: none of a file that runs whole, nor the long one.
+    assert set(macos_choice.MAC_ONLY) - set(tests) == {macos_choice.SWITCH_TEST} | {
         test for test in macos_choice.MAC_ONLY if test.startswith("tests/test_env_writer.py::")}
     assert not {test for test in macos_choice.MAC_ONLY if "[" in test} & set(macos_choice.selected(
         {**choice, "changed": [], "parts": sorted({test.split("[")[0] for test in macos_choice.MAC_ONLY})}))
@@ -150,7 +150,7 @@ def test_the_changed_tests_of_a_file_are_those_whose_own_code_changed(tmp_path, 
 @pytest.mark.parametrize("paths", [
     ["claudlobby/git_update.py"], ["claudlobby/commands/host.py"], ["claudlobby/_runtime_scripts/lib-common.sh"],
     ["tests/conftest.py"], ["tests/test_add_team_or_bot.py", "tests/test_host_install.py", "tests/scenarios/test_canary.py"],
-    ["tests/test_macos_supervision.py"],
+    ["tests/test_macos_supervision.py"], ["tests/package_fixtures.py"],
 ])
 def test_no_change_goes_over_the_ceiling(paths):
     choice = macos_choice.choose(paths)
@@ -158,12 +158,12 @@ def test_no_change_goes_over_the_ceiling(paths):
     # Counted anew from what pytest is given: nothing runs outside the ceiling.
     tests = macos_choice.selected(choice)
     files = macos_choice.expected_seconds({test for test in tests if "::" not in test}, macos_choice._test_local())
-    for test, taken in macos_choice.MAC_ONLY.items():  # one of a file that runs whole is not listed by itself
+    for test in choice["mac_only"]:  # one of a file that runs whole is not listed by itself
         name = test.split("::")[0]
         if name in files:
-            files[name] = taken + (files[name] if "::" in test else 0)
+            files[name] = macos_choice.MAC_ONLY[test] + (files[name] if "::" in test else 0)
     parts = {test: taken for name in choice["cut"] for test, taken in macos_choice.changed_tests(name, "HEAD^1").items()}
-    alone = sum(({**parts, **macos_choice.MAC_ONLY})[test] for test in tests if "::" in test)
+    alone = sum(({**parts, **macos_choice.MAC_ONLY})[test] for test in tests if "::" in test and not test.startswith("--deselect="))
     assert (sum(files.values()) + alone) / 60 / macos_choice.WORKERS <= macos_choice.LIMIT_MINUTES + 0.1
 
 
@@ -177,6 +177,53 @@ def test_the_tests_only_a_mac_can_run_count_with_their_own_times(monkeypatch):
     monkeypatch.setattr(macos_choice, "MAC_ONLY", {"tests/test_long.py::test_mac": 14 * 60})
     choice = macos_choice.choose([own])
     assert (choice["changed"], choice["cut"]) == ([], [own])
+
+
+SWITCH = macos_choice.SWITCH_TEST
+
+
+@pytest.mark.parametrize("path", [
+    "claudlobby/update_services.py", "claudlobby/supervision_inventory.py", "claudlobby/composer.py",
+    "claudlobby/stop_record.py", "claudlobby/config_plan.py",  # by way of another module
+    "claudlobby/_runtime_scripts/supervisor.sh", "claudlobby/_runtime_scripts/lib-common.sh",
+    "claudlobby/_runtime_scripts/supervisor-caller.py", macos_choice.SWITCH_SCRIPT, "tests/test_macos_supervision.py",
+])
+def test_the_long_switch_test_runs_for_what_it_uses(path):
+    choice = macos_choice.choose([path, "claudlobby/env_writer.py"])
+    tests = macos_choice.selected(choice)
+    assert SWITCH in tests or SWITCH.split("::")[0] in tests
+    assert f"--deselect={SWITCH}" not in tests
+    assert f"{SWITCH} runs, because it uses {path}" in macos_choice.described(choice)
+
+
+@pytest.mark.parametrize("path", [
+    "claudlobby/env_writer.py", "claudlobby/plane/owner_actions.py", "tests/macos_choice.py", *sorted(macos_choice.UNUSED),
+    "tests/package_fixtures.py",  # its file runs whole for this helper, which the test itself does not use
+])
+def test_the_long_switch_test_is_left_out_of_other_changes(path):
+    choice = macos_choice.choose([path])
+    tests = macos_choice.selected(choice)
+    assert SWITCH not in tests
+    assert (SWITCH.split("::")[0] in tests) == (f"--deselect={SWITCH}" in tests) == (path == "tests/package_fixtures.py")
+    assert f"Left to the nightly, because this change touches no file it uses: {SWITCH}" in macos_choice.described(choice)
+
+
+def test_the_switch_script_has_one_way_to_the_service_manager():
+    """macos_choice.py follows the shell scripts from here, so another start would go unseen."""
+    source = (REPO / "claudlobby/supervision_inventory.py").read_text()
+    assert source.count('$_SUPERVISOR_LIB_DIR/') == source.count('. "$_SUPERVISOR_LIB_DIR/supervisor.sh"') > 0
+    shell = (REPO / macos_choice.SWITCH_SHELL).read_text()
+    named = {f"claudlobby/_runtime_scripts/{name}" for name in re.findall(r"\$_SUPERVISOR_LIB_DIR/([\w.-]+)", shell)}
+    assert named and named <= macos_choice.switch_test_uses()
+
+
+def test_a_test_left_out_of_a_whole_file_is_not_run(tmp_path):
+    """As the macOS job gives the list to pytest."""
+    (tmp_path / "test_x.py").write_text("def test_a(): pass\ndef test_b(): pass\n")
+    (tmp_path / "suite.txt").write_text("test_x.py\n--deselect=test_x.py::test_b\n")
+    done = subprocess.run([sys.executable, "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider", "@suite.txt"],
+                          cwd=tmp_path, env=constructed_env(HOME=str(tmp_path)), capture_output=True, text=True)
+    assert "test_x.py::test_a" in done.stdout and "test_x.py::test_b" not in done.stdout, done.stdout + done.stderr
 
 
 def test_a_file_never_timed_counts_as_so_many_average_tests(monkeypatch, tmp_path):
@@ -324,7 +371,8 @@ def _results(root, outcomes, rc=0, part="suite", listed=None):
 
 
 GREEN = dict.fromkeys([*ONLY, DARWIN, OWN], "passed")
-CHOICE = {"run": True, "changed": ["tests/test_own.py"], "tests": ["tests/test_own.py"], "named": [], "parts": [], "cut": [],
+CHOICE = {"run": True, "mac_only": list(macos_choice.MAC_ONLY), "switch_for": [macos_choice.SWITCH_SCRIPT],
+          "changed": ["tests/test_own.py"], "tests": ["tests/test_own.py"], "named": [], "parts": [], "cut": [],
           "parts_left": [], "dropped": [], "untested": [], "nothing": [], "spared": {}, "untimed": [], "minutes": 1, "harness": []}
 
 
@@ -332,6 +380,15 @@ def test_a_run_of_every_chosen_test_passes(tmp_path, merge):
     merge({"tests/test_own.py": "def test_own(): pass\n"})
     lines = macos_choice.check(CHOICE, _results(tmp_path, GREEN), "HEAD")
     assert not any("::notice::" in line for line in lines), lines  # the ceiling is the whole suite's
+
+
+def test_the_gate_asks_for_the_switch_test_only_when_it_was_chosen(tmp_path, merge):
+    merge({"tests/test_own.py": "def test_own(): pass\n"})
+    results = _results(tmp_path, {node: "passed" for node in GREEN if node != SWITCH})
+    without = [test for test in macos_choice.MAC_ONLY if test != SWITCH]
+    assert macos_choice.check({**CHOICE, "mac_only": without, "switch_for": []}, results, "HEAD")
+    with pytest.raises(ci_shards.ShardError, match="must run once and pass"):
+        macos_choice.check(CHOICE, results, "HEAD")
 
 
 @pytest.mark.parametrize("change,said", [
