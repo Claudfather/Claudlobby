@@ -130,6 +130,57 @@ def test_unit_state(tmp_path, monkeypatch, case):
     assert json.loads((tmp_path / "state.json").read_text()) == state
 
 
+INACTIVE = SHOWN.replace("=active", "=inactive").replace("PID=42", "PID=0")
+STOPPED_CASES = {
+    "inactive": ("Linux", {"show": INACTIVE}, SERVICE),
+    "active": ("Linux", {"show": SHOWN}, SERVICE),
+    "failed": ("Linux", {"show": INACTIVE.replace("=inactive", "=failed")}, SERVICE),
+    "witness": ("Linux", {"show": SHOWN.replace("=active", "=failed")}, SERVICE),
+    "darwin": ("Darwin", {**GUI, "list": "PID\tStatus\tLabel\n-\t0\tworker\n"}, JOB),
+    "running": ("Darwin", GUI, JOB),
+}
+
+STOPPED_READS = {"cgroup_members": "stopped_members"}
+
+
+@pytest.mark.parametrize("verb", STOPPED_READS)
+@pytest.mark.parametrize("case", STOPPED_CASES)
+def test_stopped_unit(tmp_path, monkeypatch, verb, case):
+    manager, state, unit = STOPPED_CASES[case]
+    expected = json.loads((FIXTURE / f"{verb}.json").read_text())[case]
+    assert record_shell(tmp_path, manager, state, f"svc_activation_{verb}", *unit) == expected
+    setup_manager(tmp_path, state)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setattr(sys, "platform", manager.lower())
+    read = getattr(Adapter(package=tmp_path), STOPPED_READS[verb])
+    if expected["status"] == 3:
+        with pytest.raises(SupervisorRefused):
+            read(*unit)
+    else:
+        assert expected["status"] == 0
+        assert str(read(*unit)) + "\n" == expected["stdout"]
+    assert trace(tmp_path) == expected["argv"]
+    assert json.loads((tmp_path / "state.json").read_text()) == state
+
+
+def test_stopped_service_counts_its_subtree(tmp_path, monkeypatch):
+    from claudlobby.standalone import supervisor_systemd
+    monkeypatch.setattr(supervisor_systemd, "_CGROUP_ROOT", tmp_path)
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setenv("PATH", str(tmp_path))
+    setup_manager(tmp_path, {"show": INACTIVE.replace("ControlGroup=", "ControlGroup=/worker")})
+    read = Adapter(package=tmp_path).stopped_members
+    with pytest.raises(SupervisorRefused):
+        read(*SERVICE)
+    (tmp_path / "cgroup.controllers").touch()
+    assert read(*SERVICE) == 0
+    group = tmp_path / "worker"
+    (group / "child").mkdir(parents=True)
+    (group / "cgroup.procs").write_text("12\n")
+    (group / "child/cgroup.procs").write_text("13\n14\n")
+    assert read(*SERVICE) == 3
+
+
 PATHS = {"show": "/units /other\n", "list-unit-files": "a.service enabled\nb.timer static\n",
          "list-units": "a.service loaded active\nc.service loaded failed\n"}
 CATALOG_CASES = {
@@ -212,4 +263,8 @@ if __name__ == "__main__":
         for verb, cases in INVENTORY.items():
             records = {case: record_shell(Path(directory), manager, state, f"svc_inventory_{verb}", *args)
                        for case, (manager, state, args) in cases.items()}
+            (FIXTURE / f"{verb}.json").write_text(json.dumps(records, indent=2) + "\n")
+        for verb in STOPPED_READS:
+            records = {case: record_shell(Path(directory), manager, state, f"svc_activation_{verb}", *unit)
+                       for case, (manager, state, unit) in STOPPED_CASES.items()}
             (FIXTURE / f"{verb}.json").write_text(json.dumps(records, indent=2) + "\n")

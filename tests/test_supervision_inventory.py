@@ -430,6 +430,13 @@ class RecordedAdapter(Adapter):
     def _query(self, function, *args, timeout=30):
         return self._invoke(["fixture", "read", "", "", str(self.package.native), function, *args], timeout)
 
+    def stopped_members(self, file, target):
+        result = self._query("svc_activation_cgroup_members", file, target)
+        text = result.stdout.strip()
+        if result.returncode or not text.isdecimal() or str(int(text)) != text:
+            return None
+        return int(text)
+
     def properties(self, *names, timeout=30):
         return PropertyRead.from_process(self._query("svc_inventory_properties", *names, timeout=timeout))
 

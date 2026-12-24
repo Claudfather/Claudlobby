@@ -71,6 +71,9 @@ class Launchd:
             raise SupervisorRefused("ambiguous launchd list rows")
         return Catalog("Darwin", directories, domain=domain, jobs=jobs)
 
+    def stopped_members(self, unit: UnitRef) -> int:
+        raise SupervisorRefused("launchd has no cgroup witness")
+
     def state(self, unit: UnitRef) -> UnitState:
         domain, _, label = unit.target.rpartition("/")
         if (not os.path.isabs(unit.file) or os.path.basename(unit.file) != label + ".plist"

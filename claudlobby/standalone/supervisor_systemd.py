@@ -1,6 +1,8 @@
 """Direct reads of the systemd user manager."""
 
 import os
+from pathlib import Path
+from typing import NamedTuple
 import re
 
 from .supervision_inventory import InventoryError, _SYSTEMD_NAME, _key_values, _show_blocks, runtime_mask
@@ -9,6 +11,47 @@ from .supervisor import Catalog, FailedUnits, PropertyRead, Read, SupervisorRefu
 
 _UNIT = ("Id", "LoadState", "ActiveState", "SubState", "UnitFileState", "FragmentPath")
 _SERVICE = ("ControlGroup", "MainPID", "ControlPID")
+
+
+_CGROUP_ROOT = Path("/sys/fs/cgroup")
+
+
+def _member_count(group: str) -> int:
+    """Count processes in this cgroup v2 subtree. A collected group is empty."""
+    if not group.startswith("/") or not group.strip("/") or ".." in group or "\n" in group:
+        raise SupervisorRefused("invalid cgroup path")
+    if not os.access(_CGROUP_ROOT / "cgroup.controllers", os.R_OK):
+        raise SupervisorRefused("cgroup v2 unavailable")
+    tree = _CGROUP_ROOT / group.lstrip("/")
+
+    def failed(error):
+        if not isinstance(error, FileNotFoundError):
+            raise error
+
+    count = 0
+    try:
+        for root, _, files in os.walk(tree, onerror=failed):
+            procs = Path(root) / "cgroup.procs"
+            if "cgroup.procs" not in files or procs.is_symlink():
+                if Path(root).exists():
+                    raise SupervisorRefused("unreadable cgroup membership")
+                continue
+            try:
+                with procs.open("rb") as stream:
+                    count += sum(bool(line.rstrip(b"\n")) for line in stream)
+            except FileNotFoundError:
+                if Path(root).exists():
+                    raise
+    except OSError as exc:
+        raise SupervisorRefused("cannot verify cgroup membership") from exc
+    return count
+
+
+class _Observation(NamedTuple):
+    state: UnitState
+    group: str
+    main_pid: str
+    control_pid: str
 
 
 class Systemd:
@@ -45,7 +88,16 @@ class Systemd:
 
         return Catalog("Linux", directories, listing("list-unit-files"), listing("list-units", "--all"))
 
+    def stopped_members(self, unit: UnitRef) -> int:
+        observed = self._observe(unit)
+        if observed.state.active != "inactive":
+            raise SupervisorRefused("unit is not inactive")
+        return _member_count(observed.group) if observed.group else 0
+
     def state(self, unit: UnitRef) -> UnitState:
+        return self._observe(unit).state
+
+    def _observe(self, unit: UnitRef) -> _Observation:
         file, target = unit
         if (not os.path.isabs(file) or os.path.basename(file) != target
                 or not re.fullmatch(r"[a-zA-Z0-9_.@-]*\.(service|timer|socket|path)", target)):
@@ -75,7 +127,8 @@ class Systemd:
         if (not re.fullmatch(r"[a-zA-Z0-9_-]+", props["SubState"])
                 or active not in ("active", "inactive", "failed", "activating", "deactivating")):
             raise SupervisorRefused(f"unknown systemd state for {target}")
-        return UnitState(file_state, load, active)
+        return _Observation(UnitState(file_state, load, active), props.get("ControlGroup", ""),
+                            props.get("MainPID", ""), props.get("ControlPID", ""))
 
     def failed_units(self) -> FailedUnits:
         listing = self.read(["systemctl", "--user", "list-units", "--all", "--no-legend", "--no-pager",

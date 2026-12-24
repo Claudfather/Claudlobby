@@ -730,6 +730,13 @@ def _worker_cli(cold, monkeypatch, capsys, *, exec_start_pre=None):
                                                value + "\n",
                                                self.handoff_stderr if function == "svc_activation_handoff" else "")
 
+        def stopped_members(self, file, target):
+            result = self.call("svc_activation_cgroup_members", file, target)
+            text = result.stdout.strip()
+            if result.returncode or not text.isdecimal() or str(int(text)) != text:
+                return None
+            return int(text)
+
         def properties(self, *names, timeout=30):
             from claudlobby.standalone.supervisor import PropertyRead
             return PropertyRead.from_process(self.call("svc_inventory_properties", *names, timeout=timeout))

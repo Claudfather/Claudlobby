@@ -258,13 +258,10 @@ def remaining_processes(adapter, installed_file: Path, target: str) -> int | Non
     Darwin, which has no cgroup.
     """
     try:
-        result = adapter.call("svc_activation_cgroup_members", installed_file, target)
+        count = adapter.stopped_members(installed_file, target)
     except (OSError, subprocess.SubprocessError, InventoryError):
         return None
-    count = (result.stdout or "").strip()
-    if result.returncode or not re.fullmatch(r"0|[1-9][0-9]{0,6}", count):
-        return None
-    return int(count)
+    return count if type(count) is int and 0 <= count <= 9_999_999 else None
 
 
 # The launchd reader accepts at most 96 labels per invocation.

@@ -501,19 +501,17 @@ def test_a_refusal_with_any_other_issue_is_not_temporary(tmp_path):  # noqa: F81
 
 
 @pytest.mark.parametrize("answer, expected", [
-    ((0, "3\n"), 3), ((0, "0\n"), 0), ((3, ""), None), ((0, ""), None), ((0, "3 4\n"), None),
-    ((0, "-1\n"), None), ((0, "03\n"), None), ((0, "3.5\n"), None)])
+    (3, 3), (0, 0), (-1, None), (True, None), (None, None), ("3", None), (10_000_000, None)])
 def test_the_count_is_one_plain_number_or_nothing(answer, expected):
     class Native:
-        def call(self, function, *args, timeout=30):
-            assert (function, args) == ("svc_activation_cgroup_members",
-                                        (Path("/units/x.service"), "x.service"))
-            return subprocess.CompletedProcess([function], *answer, "")
+        def stopped_members(self, file, target):
+            assert (file, target) == (Path("/units/x.service"), "x.service")
+            return answer
     assert remaining_processes(Native(), Path("/units/x.service"), "x.service") == expected
 
 
 def test_a_count_that_cannot_be_asked_is_nothing():
     class Native:
-        def call(self, function, *args, timeout=30):
-            raise subprocess.TimeoutExpired([function], timeout)
+        def stopped_members(self, file, target):
+            raise subprocess.TimeoutExpired([target], 30)
     assert remaining_processes(Native(), Path("/units/x.service"), "x.service") is None

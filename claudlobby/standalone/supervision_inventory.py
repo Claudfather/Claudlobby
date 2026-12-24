@@ -70,8 +70,8 @@ class Adapter:
         "svc_activation_snapshot", "svc_activation_assert_external", "svc_activation_assert_external_each",
         "svc_activation_pause", "svc_activation_resume", "svc_activation_reload",
         "svc_activation_clear_runtime_mask",
+        "svc_activation_start", "svc_activation_quiet",
         "svc_activation_retire",
-        "svc_activation_start", "svc_activation_quiet", "svc_activation_cgroup_members",
         "svc_activation_bot_fence",
         "svc_activation_bot_ready", "svc_activation_handoff", "svc_bot_native_session",
         "svc_activation_stop_private_server",
@@ -234,6 +234,10 @@ class Adapter:
 
     def failed_units(self):
         return self._supervisor("failed-unit observation").failed_units()
+
+    def stopped_members(self, file: str | Path, target: str) -> int:
+        from .supervisor import UnitRef
+        return self._supervisor("stopped unit processes").stopped_members(UnitRef(str(file), target))
 
     def unit_state(self, file: str | Path, target: str):
         from .supervisor import UnitRef
