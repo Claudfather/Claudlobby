@@ -27,7 +27,7 @@ from claudlobby.plane.owner_messages import OwnerMessages
 from claudlobby.request_queries import RequestNotFoundError
 from claudlobby.request_receipts import ReceiptConflict, RequestStore
 from claudlobby.recording_alerts import ChannelOutcome, RecordingAlertOutcome
-from tests.connected_session import connect, pair
+from tests.connected_session import NEXT_OWNER, ask, connect, open_for, pair
 from tests.fixtures.current_runtime import current_runtime as cold, tmp_path  # noqa: F401
 from tests.test_task_read_cli import active  # noqa: F401
 from tests.test_message_write_cli import _human
@@ -176,19 +176,26 @@ def test_generated_environment_never_overrides_owner(gateway, monkeypatch, carri
     assert calls == []
 
 
-def test_revocation_during_route_lookup_refuses_dispatch(gateway, monkeypatch):
+@pytest.mark.parametrize("what,refusal", [("grant", "messages_not_allowed"), ("connection", "owner_not_paired")])
+def test_revocation_during_route_lookup_refuses_dispatch(gateway, monkeypatch, what, refusal):
     from claudlobby.plane import owner_messages
     adapter, reader, owner, ctx, options = gateway
     original = owner_messages.resolve_message_route
+    access = adapter.access.access
+    if what == "connection":
+        opened, asked = open_for(access, NEXT_OWNER), ask(access, NEXT_OWNER)
 
     def resolve(*a, **k):
         route = original(*a, **k)
-        adapter.access.access.revoke_messages(expected_owner=owner, fleet_uid=ctx.fleet_uid)
+        if what == "grant":
+            access.revoke_messages(expected_owner=owner, fleet_uid=ctx.fleet_uid)
+        else:
+            access.replacement().replace(opened, expected_proposal=asked)
         return route
 
     monkeypatch.setattr(owner_messages, "resolve_message_route", resolve)
     calls = native_receiver(monkeypatch)
-    with pytest.raises(AccessDenied, match="messages_not_allowed"):
+    with pytest.raises(AccessDenied, match=refusal):
         adapter.send(reader, **options, text="Must not send")
     assert calls == []
 

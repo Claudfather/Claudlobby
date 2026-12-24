@@ -93,11 +93,14 @@ class OwnerConnected:
                 self.workspace._initialize(conn, expected_owner=expected_owner)
             self.workspace._schema(conn)
             self.workspace._owner(conn, expected_owner.principal)
-            names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-            if not names & {"connected_metadata", "connected_challenges", "connected_sessions"}:
-                for statement in _SCHEMA:
-                    conn.execute(statement)
-            self._schema(conn)  # partial/unsupported schema refuses, never repairs
+            self._prepare(conn)
+
+    def _prepare(self, conn):
+        names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if not names & {"connected_metadata", "connected_challenges", "connected_sessions"}:
+            for statement in _SCHEMA:
+                conn.execute(statement)
+        self._schema(conn)  # partial/unsupported schema refuses, never repairs
 
     def _context(self, conn, principal):
         self._schema(conn)

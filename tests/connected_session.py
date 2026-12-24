@@ -20,6 +20,7 @@ from claudlobby.plane.workspace_assertion import WorkspaceAttestation
 from tests.test_plane_two_fleets import _Sampler
 
 OWNER = PrincipalRef("tailscale:controlplane.tailscale.com", "1001")
+NEXT_OWNER = PrincipalRef(OWNER.namespace, "1002")
 ISSUER = "https://accounts.example.test"
 ORIGIN = "https://plane.example.test"
 HOST = "https://host.example.test"
@@ -51,15 +52,29 @@ def issue(access: OwnerAccess, principal: PrincipalRef = OWNER) -> VerifiedReade
     return VerifiedReader(principal, store.issue(attestation, principal).token)
 
 
+def ask(access: OwnerAccess, person: PrincipalRef = OWNER, *, subject=None, workspace_id=None):
+    """What a page does for a link: ask, have the website sign who asks, and hand that in."""
+    workspace = access.workspace()
+    challenge = workspace.begin(person, issuer=ISSUER, operational_origin=ORIGIN)
+    # Signed by the clock `stage` checks, after the request exists, as a real website signs:
+    # a time read before `begin` can fall a second behind the request on a real clock.
+    now = int(access._now())
+    return workspace.stage(WorkspaceAttestation(ISSUER, subject or str(uuid4()), workspace_id or str(uuid4()),
+        challenge.owner.host_uid, challenge.nonce, ORIGIN, now, now + 120, str(uuid4())), person)
+
+
+def open_for(access: OwnerAccess, person: PrincipalRef, **changed):
+    """What the terminal does before `person` may ask for a link beside the connection that stands."""
+    store = access.replacement()
+    return store.open(person, **{"issuer": ISSUER, "operational_origin": ORIGIN,
+                                 "expected": store.connection(), **changed})
+
+
 def connect(access: OwnerAccess, owner) -> Connected:
     """Link one workspace to the paired owner and open a session for it."""
     workspace = access.workspace()
     workspace.initialize(expected_owner=owner)
-    challenge = workspace.begin(owner.principal, issuer=ISSUER, operational_origin=ORIGIN)
-    now = int(access._now())
-    proposal = workspace.stage(WorkspaceAttestation(ISSUER, str(uuid4()), str(uuid4()), owner.host_uid,
-        challenge.nonce, ORIGIN, now, now + 120, str(uuid4())), owner.principal)
-    binding = workspace.confirm(expected_proposal=proposal)
+    binding = workspace.confirm(expected_proposal=ask(access, owner.principal))
     access.connected().initialize(expected_owner=owner)
     return Connected(binding, issue(access, owner.principal),
                      ConnectedActionAuthorization(access, ISSUER, ORIGIN))
