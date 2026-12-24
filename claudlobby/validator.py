@@ -1113,6 +1113,13 @@ def _validate_bots(
             report.errors.extend(
                 _inert_path_errors(bot_name, "integration", name, grants)
             )
+            if bot.account_connectors is False and any(
+                    str(grant).startswith("mcp__claude_ai_") for grant in grants):
+                report.errors.append(
+                    f"bot '{bot_name}': integration '{name}' uses a connection of the Claude account, and "
+                    "account_connectors: false turns those off. Remove the integration, or set "
+                    "account_connectors: true for this bot"
+                )
         for name, grants in iter_skill_grants(paths, effective_skills):
             _warn_grant_shapes(
                 report, bot_name, "skill", name, grants, allow_side=True
@@ -1878,13 +1885,20 @@ def _validate_fleet(fleet: FleetConfig, report: ValidationReport) -> None:
             )
 
 
+#: Where the public-write guard finds itself, its Python and this computer's files.
+_PUBLIC_WRITE_GUARD_NEEDS = frozenset(
+    {"BASH_ENV", "CLAUDLOBBY_NATIVE_DIR", "CLAUDLOBBY_ROOT", "HOME", "PYTHONHOME", "PYTHONPATH"})
+
+
 def _validate_reserved_env(fleet: FleetConfig, report: ValidationReport) -> None:
     """Refuse a bot env:/secret_files: key that would override a composed value.
 
     Both blocks are emitted after everything else in bot.conf, so the same key
     there silently wins at source time (last assignment wins). Reserved, hard
-    error: the composer's invariants (``COMPOSED_INVARIANT_ENV``) always, and the
-    projects tier map's namespace when projects.yaml composes one.
+    error: the composer's invariants (``COMPOSED_INVARIANT_ENV``) and the public-write
+    guard's own names always, what that guard needs (``_PUBLIC_WRITE_GUARD_NEEDS``)
+    for a bot that has it, and the projects tier map's namespace when projects.yaml
+    composes one.
     """
     from .composer import COMPOSED_INVARIANT_ENV  # local: composer imports config, not us
 
@@ -1892,7 +1906,17 @@ def _validate_reserved_env(fleet: FleetConfig, report: ValidationReport) -> None
     for bot_name, bot in fleet.bots.items():
         for block, keys in (("env", bot.env), ("secret_files", bot.secret_files)):
             for key in keys:
-                if key in COMPOSED_INVARIANT_ENV:
+                if key.startswith("PUBLIC_WRITE_GUARD_"):
+                    report.errors.append(
+                        f"bot '{bot_name}': {block} key '{key}' can't be set in a team's file. The list of "
+                        "words to keep out of public places belongs to this computer. Remove the key"
+                    )
+                elif bot.public_write_guard and key in _PUBLIC_WRITE_GUARD_NEEDS:
+                    report.errors.append(
+                        f"bot '{bot_name}': {block} key '{key}' can't be set for a bot that has "
+                        "public_write_guard on, because the guard needs this computer's own value. Remove the key"
+                    )
+                elif key in COMPOSED_INVARIANT_ENV:
                     report.errors.append(
                         f"bot '{bot_name}': {block} key '{key}' is reserved — bot.conf "
                         "composes it for every bot, and this entry would override it"

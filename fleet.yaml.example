@@ -326,6 +326,11 @@ fleet:
 #     # fleet manager, false for every other bot). Set true to opt a worker in.
 #     remote_control: true
 #
+#     # account_connectors — false: the bot doesn't use the connections (Gmail,
+#     # Google Calendar) of the Claude account it runs on. Unset or true leaves
+#     # that to Claude Code; true can't turn on what the account's settings turn off.
+#     account_connectors: false
+#
 #     # channels — Claude Code channel plugins for messaging (default: [plugin:telegram@claude-plugins-official])
 #     # Override to use a different channel or disable Telegram.
 #     channels:

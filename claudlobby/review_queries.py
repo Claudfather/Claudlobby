@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 
 from . import review_rules
 from .report_payload import decode_report_body
+from .task_state import TASK_EMITTER, Task, TaskEvent
 
 # A review report normally follows the GitHub event; bound both clock directions.
 DEFAULT_TOLERANCE_S = 120
@@ -480,6 +481,65 @@ def load_review_rows(conn: sqlite3.Connection) -> list[dict]:
                      "task_id": work_id or "", "assignment_id": assignment_id,
                      "artifacts": artifacts, "content": content})
     return rows
+
+
+def _reviewer_reports(task: Task, reviewer_uid: str) -> list[tuple[TaskEvent, str]]:
+    """The reviewer's own reports on work it was given in this task, oldest first, as (event, words)."""
+    owned = {a.assignment_id for a in task.assignments if a.assignee_uid == reviewer_uid}
+    events = {event.event_id: event for event in task.history}
+    for assignment in task.assignments:
+        events.update({event.event_id: event for event in assignment.history})
+    reports = []
+    for event in sorted(events.values(), key=lambda event: event.ingest_seq):
+        if event.event != "progress" or event.assignment_id not in owned:
+            continue
+        # Only the task owner's own report counts, and it always names its sender. An event with no actor
+        # comes from generic ingest, which a bot may call with any fields, so it is never a review.
+        if event.emitter != TASK_EMITTER or event.actor_uid != reviewer_uid:
+            continue
+        try:
+            summary = json.loads(event.detail or "")["summary"]
+        except (ValueError, KeyError, TypeError):
+            continue
+        if isinstance(summary, str):
+            reports.append((event, summary))
+    return reports
+
+
+#: How a reviewer's report opens when it judges a commit, which it names in full.
+_JUDGED = re.compile(r"\s*(APPROVE|CHANGES) ([0-9a-f]{40,64})(?![0-9a-f])")
+
+
+def _naming(reports: list[tuple[TaskEvent, str]], commit: str) -> tuple[TaskEvent, str, str] | None:
+    named = [report for report in reports if commit in report[1]]
+    if not named:
+        return None
+    event, summary = named[-1]
+    judged = _JUDGED.match(summary)
+    return event, summary, judged[1].lower() if judged and judged[2] == commit else "unclear"
+
+
+def reviewer_report(task: Task, reviewer_uid: str, commit: str) -> tuple[TaskEvent, str, str] | None:
+    """The reviewer's newest report that names ``commit``, as (event, words, verdict), else None.
+
+    A report counts only when its text holds the full commit id. The verdict is the first line's
+    ``APPROVE <commit>`` or ``CHANGES <commit>``, else ``unclear``.
+    """
+    return _naming(_reviewer_reports(task, reviewer_uid), commit)
+
+
+def newest_review(task: Task, reviewer_uid: str) -> dict | None:
+    """The review recorded on a task, by the rule an approval card uses, or None when there is none.
+
+    The commit is the one the reviewer judged last. Nothing records which commit a task ended with, so the
+    answer names it and never says that the finished work is what was reviewed.
+    """
+    reports = _reviewer_reports(task, reviewer_uid)
+    judged = [found[2] for _, summary in reports if (found := _JUDGED.match(summary))]
+    if not judged:
+        return None
+    event, _, verdict = _naming(reports, judged[-1])
+    return {"verdict": verdict, "at": event.occurred_at, "commit": judged[-1]}
 
 
 def plane_epoch(conn: sqlite3.Connection) -> str | None:

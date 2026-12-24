@@ -21,7 +21,8 @@ _CONNECTOR_BINDING = b"x-claudlobby-workspace-binding"
 _METHODS = {"challenge": "POST", "issue": "POST", "status": "GET", "renew": "POST", "logout": "POST"}
 _READS = {
     "summary": (), "overview": (), "fleets": (), "channel": ("fleet", "limit"),
-    "tasks": ("fleet", "cursor"), "waiting": ("fleet",), "identities": ("fleet",), "inventory": ("fleet",),
+    "tasks": ("fleet", "cursor"), "waiting": ("fleet",),
+    "finished": ("since", "state", "fleet", "cursor"), "identities": ("fleet",), "inventory": ("fleet",),
     "org": ("fleet",), "utilization": ("fleet",), "equipment": ("alias",),
     "search": ("q", "fleet", "limit"), "grid": ("fleet", "focus"),
     "presence": ("fleet",), "trust": (), "stream": ("cursor", "once"),
