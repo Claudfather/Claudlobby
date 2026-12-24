@@ -22,6 +22,35 @@ _SERVICE = ("ControlGroup", "MainPID", "ControlPID")
 
 
 _CGROUP_ROOT = Path("/sys/fs/cgroup")
+SYSTEMCTL = "/usr/bin/systemctl"
+
+
+class RelayManager:
+    """System relay only. The address owner supplies the authorized runner."""
+
+    def __init__(self, uid: int):
+        stem = f"claudlobby-owner-relay-{uid}"
+        self.units = (stem + ".socket", stem + ".service")
+
+    @staticmethod
+    def reload(root):
+        root(SYSTEMCTL, "daemon-reload")
+
+    @staticmethod
+    def show(look, name, properties):
+        return look(SYSTEMCTL, "show", name, "--property=" + properties)
+
+    def enable(self, root):
+        root(SYSTEMCTL, "--quiet", "enable", "--now", self.units[0])
+
+    def disable(self, root, *, removing=False):
+        if removing:
+            # Removal may resume after either file disappeared. The owner
+            # checks the final state of both units after reloading.
+            root(SYSTEMCTL, "--quiet", "disable", "--now", self.units[0], may_fail=True)
+            root(SYSTEMCTL, "stop", *self.units, may_fail=True)
+        else:
+            root(SYSTEMCTL, "--quiet", "disable", "--now", self.units[0])
 
 
 def _member_count(group: str) -> int:
