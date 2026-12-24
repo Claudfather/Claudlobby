@@ -352,18 +352,26 @@ case "$1" in
 esac
 """
 
-# Answers the kernel ancestry predicates from $CALLER_ANSWERS; a missing answer is unknown (3).
+# The shell and the in-process check both consume this synthetic kernel response.
 CALLER = """import json, os, sys
-answers = json.load(open(os.environ["CALLER_ANSWERS"]))
-with open(os.environ["UNITS"] + "/calls", "a") as log:
-    log.write("caller " + " ".join(sys.argv[1:]) + "\\n")
-if answers.get("broken"):
-    sys.exit(1)
-if sys.argv[1] == "each":
-    sys.stdout.write("".join(f"{answers.get(m + ' ' + t, 3)}\\n" for m, t in zip(sys.argv[3::2], sys.argv[4::2])))
-    sys.exit(0)
-sys.exit(answers.get(sys.argv[1] + " " + sys.argv[3], 3))
+def each(caller, checks, *, run=None):
+    with open(os.environ["CALLER_ANSWERS"]) as src:
+        answers = json.load(src)
+    with open(os.environ["UNITS"] + "/calls", "a") as log:
+        log.write("caller each " + " ".join([caller, *checks]) + "\\n")
+    return [answers.get(m + ' ' + t, 3) for m, t in zip(checks[::2], checks[1::2])]
+
+if __name__ == "__main__":
+    if sys.argv[1] == "each":
+        sys.stdout.write("".join(f"{rc}\\n" for rc in each(sys.argv[2], sys.argv[3:])))
+    else:
+        sys.exit(each(sys.argv[2], [sys.argv[1], sys.argv[3]])[0])
 """
+
+
+class ShellCallers(Adapter):
+    """Keep the original shell available only as a parity oracle."""
+    _FUNCTIONS = Adapter._FUNCTIONS | {"svc_activation_assert_external", "svc_activation_assert_external_each"}
 
 
 def _show(target, fragment, *, load="loaded", active="active", sub="running", state="enabled",
@@ -385,6 +393,9 @@ def _native(tmp_path, monkeypatch, system):
         shutil.copy2(NATIVE / name, native / name)
     (native.parent / "standalone").mkdir()
     (native.parent / "standalone/supervisor_caller.py").write_text(CALLER)
+    checker = {"__name__": "fixture"}
+    exec(CALLER, checker)
+    monkeypatch.setattr("claudlobby.standalone.supervisor_caller.each", checker["each"])
     tools = tmp_path / "tools"
     tools.mkdir()
     for name, text in (("systemctl", SYSTEMCTL), ("launchctl", LAUNCHCTL), ("uname", f"#!/bin/sh\necho {system}\n")):
@@ -423,14 +434,17 @@ def _linux_units(units):
 
 
 def _compare(adapter, units, pairs, caller="4242"):
+    shell = ShellCallers(adapter.package)
+    prior = shell.call("svc_activation_assert_external_each", caller, *(part for pair in pairs for part in pair))
+    assert prior.returncode == 0
+    expected = [int(rc) for rc in prior.stdout.splitlines()]
     (units / "calls").write_text("")
-    alone = [adapter.call("svc_activation_assert_external", file, target, caller).returncode for file, target in pairs]
+    alone = [adapter.caller_status(file, target, caller) for file, target in pairs]
     alone_calls = (units / "calls").read_text().splitlines()
     (units / "calls").write_text("")
-    batch = adapter.call("svc_activation_assert_external_each", caller, *(part for pair in pairs for part in pair))
+    batch = adapter.caller_statuses(caller, pairs)
     batch_calls = (units / "calls").read_text().splitlines()
-    assert batch.returncode == 0, batch.stderr
-    assert batch.stdout == "".join(f"{status}\n" for status in alone)
+    assert list(batch) == alone == expected
     return alone, alone_calls, batch_calls
 
 
@@ -444,7 +458,7 @@ def test_each_unit_gets_the_status_svc_activation_assert_external_gives_it(tmp_p
     if variant == "a-target-the-read-refuses":
         pairs.append((str(units / "other-name.service"), "j.service"))
     if variant == "no-kernel-answer":
-        answers["broken"] = True
+        answers.clear()
     if variant == "embedded-blank-line":
         # A value holding a blank line: the batch splits into one block too many.
         show = units / "d.timer.show"
@@ -454,8 +468,8 @@ def test_each_unit_gets_the_status_svc_activation_assert_external_gives_it(tmp_p
     (tmp_path / "answers.json").write_text(json.dumps(answers))
     alone, alone_calls, batch_calls = _compare(adapter, units, pairs)
     if variant == "no-kernel-answer":
-        # A failing check exits 1, which the verb reads as its answer, for every unit that asks it.
-        assert alone == [1, 1, 3, 0, 1, 3, 3, 0, 1]
+        # An unreadable process never proves membership or operator authority.
+        assert alone == [3, 3, 3, 0, 3, 3, 3, 0, 3]
     else:
         expected = [0, 1, 3, 0, 0, 3, 3, 0, 3]
         if variant == "embedded-blank-line":
@@ -602,36 +616,31 @@ def test_forecast_asks_one_fresh_launchd_list_for_all_caller_predicates(tmp_path
     for file, target in (("relative.plist", "gui/501/relative"), (pairs[0][0], "gui/501/wrong"),
                          (pairs[0][0], "user/501/com.example.a")):
         with pytest.raises(inventory.InventoryError, match="binding"):
-            gate.call("svc_activation_assert_external_each", "4242", file, target)
+            gate.caller_statuses("4242", [(file, target)])
     tool = tmp_path / "tools/launchctl"
     for changed in (LAUNCHCTL.replace("600", "601"), LAUNCHCTL.replace("com.example.other", "com.example.c")):
         tool.write_text(changed)
         with pytest.raises(inventory.CatalogChanged):
-            gate.call("svc_activation_assert_external_each", "4242", *pairs[0])
+            gate.caller_statuses("4242", pairs[:1])
     for malformed in (LAUNCHCTL.replace("600", "1"), LAUNCHCTL.replace("com.example.b", "com.example.a")):
         tool.write_text(malformed)
         with pytest.raises(inventory.InventoryError):
-            gate.call("svc_activation_assert_external_each", "4242", *pairs[0])
+            gate.caller_statuses("4242", pairs[:1])
 
 
-@pytest.mark.parametrize("code, output", [(1, ""), (2, ""), (0, "0\n"), (0, "0\n9\n")])
-def test_forecast_never_retries_bad_kernel_answers_as_successful_singles(tmp_path, monkeypatch, code, output):
+@pytest.mark.parametrize("answers", [[], [0], [0, 9], [False, 1]])
+def test_forecast_never_retries_bad_kernel_answers_as_successful_singles(tmp_path, monkeypatch, answers):
     from claudlobby.commands.operator_context import _external_statuses
 
     adapter, directory = _native(tmp_path, monkeypatch, "Darwin")
-    (adapter.package.native.parent / "standalone/supervisor_caller.py").write_text(
-        f"import sys\nif sys.argv[1] == 'each':\n    sys.stdout.write({output!r})\n    sys.exit({code})\n")
+    monkeypatch.setattr("claudlobby.standalone.supervisor_caller.each", lambda *a, **kw: answers)
     gate = Adapter(adapter.package, batch_launchd=True).one_pass(adapter.catalog())
     gate.catalog()
     units = [SimpleNamespace(installed=[SimpleNamespace(path=directory / (label + ".plist"))],
                              target="gui/501/" + label) for label in ("com.example.a", "com.example.b")]
     (directory / "calls").write_text("")
-    statuses = _external_statuses(gate, units, "4242")
-    if code == 1:
-        assert list(statuses) == [1, 1]
-    else:
-        with pytest.raises(inventory.InventoryError, match="caller evidence"):
-            list(statuses)
+    with pytest.raises(inventory.InventoryError, match="caller evidence"):
+        _external_statuses(gate, units, "4242")
     assert (directory / "calls").read_text().splitlines().count("launchctl list") == 1
 
 

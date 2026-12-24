@@ -430,6 +430,19 @@ class RecordedAdapter(Adapter):
     def _query(self, function, *args, timeout=30):
         return self._invoke(["fixture", "read", "", "", str(self.package.native), function, *args], timeout)
 
+    def caller_status(self, file, target, caller):
+        from claudlobby.standalone.supervisor import Caller
+        return Caller(self._query("svc_activation_assert_external", str(file), target, caller).returncode)
+
+    def caller_statuses(self, caller, pairs, *, timeout=30):
+        from claudlobby.standalone.supervisor import Caller
+        result = self._query("svc_activation_assert_external_each", caller,
+                             *(part for pair in pairs for part in pair), timeout=timeout)
+        if result.returncode == 127:
+            return tuple(self.caller_status(file, target, caller) for file, target in pairs)
+        result.check_returncode()
+        return tuple(Caller(int(rc)) for rc in result.stdout.splitlines())
+
     def observe_quiet(self, file, target, group, settle_s):
         from claudlobby.standalone.supervisor import Quiet
         return Quiet(self._observation("svc_activation_quiet", str(file), target, group).strip())

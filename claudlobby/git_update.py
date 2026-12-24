@@ -2754,6 +2754,13 @@ def _retained_job(store, *, deadline=None):
 
 
 
+def _retained_caller(adapter, path, target, pid):
+    """An interrupted request keeps its verified adapter, including pre-package snapshots."""
+    if hasattr(adapter, "caller_status"):
+        return adapter.caller_status(path, target, str(pid))
+    return adapter.call("svc_activation_assert_external", path, target, str(pid)).returncode
+
+
 def _authorize_retained_operator(store, adapter, *, batch=False):
     """Continue from retained native bindings when src/env are unavailable."""
     if any(key in os.environ for key in ("BOT_ID", "BOT_NAME", "BOT_DIR", "BOT_SERVICE")):
@@ -2773,14 +2780,18 @@ def _authorize_retained_operator(store, adapter, *, batch=False):
     if batch:
         # The installed observer can ask the retained supervisor about all
         # installed units in one call. Only a complete external answer passes.
-        verdict = adapter.call("svc_activation_assert_external_each", str(os.getpid()),
-                               *(part for pair in units for part in pair))
-        if verdict.returncode or verdict.stdout != "0\n" * len(units):
+        if hasattr(adapter, "caller_statuses"):
+            external = adapter.caller_statuses(str(os.getpid()), units) == (0,) * len(units)
+        else:
+            # Older retained adapters expose only the shell record.
+            verdict = adapter.call("svc_activation_assert_external_each", str(os.getpid()),
+                                   *(part for pair in units for part in pair))
+            external = verdict.returncode == 0 and verdict.stdout == "0\n" * len(units)
+        if not external:
             raise UpdateError("operator ancestry is managed or cannot be verified")
         return
     for path, target in units:
-        verdict = adapter.call("svc_activation_assert_external", path, target, str(os.getpid()), timeout=30)
-        if verdict.returncode != 0:
+        if _retained_caller(adapter, path, target, os.getpid()) != 0:
             if binding and target == binding["target"]:
                 raise UpdateError("operator ancestry belongs to the updater or cannot be verified")
             raise UpdateError("operator ancestry is managed or cannot be verified")
@@ -4578,7 +4589,7 @@ def _observe_progress(store, record):
         facts = record["runner_progress"]
         pid, birth = facts.get("pid"), facts.get("birth")
         if (not birth or type(pid) is not int or not 1 < pid < 2**31
-                or adapter.call("svc_activation_assert_external", job.installed, job.target, str(pid)).returncode != 1
+                or _retained_caller(adapter, job.installed, job.target, pid) != 1
                 or _runner_birth(pid, deadline - time.monotonic()) != birth):
             raise UpdateError("updater job no longer proves the recorded runner")
     # A pending launch may still enter. Re-observe an apparently lost runner

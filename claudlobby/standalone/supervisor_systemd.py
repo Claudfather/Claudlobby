@@ -9,7 +9,7 @@ import re
 import time
 
 from .supervision_inventory import InventoryError, _SYSTEMD_NAME, _key_values, _show_blocks, runtime_mask
-from .supervisor import Catalog, ExecStart, FailedUnits, PropertyRead, Quiet, Read, SupervisorRefused, UnitObservation, UnitRef, UnitState
+from .supervisor import Caller, caller_results, Catalog, ExecStart, FailedUnits, PropertyRead, Quiet, Read, SupervisorRefused, UnitObservation, UnitRef, UnitState
 
 
 _UNIT = ("Id", "LoadState", "ActiveState", "SubState", "UnitFileState", "FragmentPath")
@@ -52,6 +52,7 @@ def _member_count(group: str) -> int:
 
 class _Observation(NamedTuple):
     state: UnitState
+    substate: str
     group: str
     main_pid: str
     control_pid: str
@@ -139,12 +140,21 @@ class Systemd:
     def state(self, unit: UnitRef) -> UnitState:
         return self._observe(unit).state
 
-    def _observe(self, unit: UnitRef) -> _Observation:
+    @staticmethod
+    def _validate(unit: UnitRef) -> None:
         file, target = unit
         if (not os.path.isabs(file) or os.path.basename(file) != target
-                or not re.fullmatch(r"[a-zA-Z0-9_.@-]*\.(service|timer|socket|path)", target)):
+                or target.startswith("-") or not re.fullmatch(r"[a-zA-Z0-9_.@-]*\.(service|timer|socket|path)", target)):
             raise SupervisorRefused("invalid systemd unit or installed path")
-        output = self.read(["systemctl", "--user", "show", "--property=" + ",".join(_UNIT + _SERVICE), target])
+
+    def _show(self, *targets: str) -> str:
+        return self.read(["systemctl", "--user", "show", "--property=" + ",".join(_UNIT + _SERVICE), *targets])
+
+    def _observe(self, unit: UnitRef, output: str | None = None) -> _Observation:
+        self._validate(unit)
+        file, target = unit
+        if output is None:
+            output = self._show(target)
         try:
             props = _key_values(output.rstrip("\n").split("\n"))
         except InventoryError as exc:
@@ -169,8 +179,43 @@ class Systemd:
         if (not re.fullmatch(r"[a-zA-Z0-9_-]+", props["SubState"])
                 or active not in ("active", "inactive", "failed", "activating", "deactivating")):
             raise SupervisorRefused(f"unknown systemd state for {target}")
-        return _Observation(UnitState(file_state, load, active), props.get("ControlGroup", ""),
+        return _Observation(UnitState(file_state, load, active), props["SubState"], props.get("ControlGroup", ""),
                             props.get("MainPID", ""), props.get("ControlPID", ""))
+
+    def _caller_blocks(self, units):
+        # An incomplete multi-unit show cannot stand in for the individual reads.
+        if len(units) > 1:
+            try:
+                for unit in units:
+                    self._validate(unit)
+                blocks = self._show(*(unit.target for unit in units)).rstrip("\n").split("\n\n")
+                if len(blocks) == len(units) and all(re.search(r"(?m)^Id=", block) for block in blocks):
+                    return blocks
+            except SupervisorRefused:
+                pass
+        return [None] * len(units)
+
+    def callers(self, caller: str, units: tuple[UnitRef, ...]) -> tuple[Caller, ...]:
+        checks = []
+        for unit, block in zip(units, self._caller_blocks(units)):
+            try:
+                observed = self._observe(unit, block)
+            except SupervisorRefused:
+                checks.append(Caller.UNKNOWN)
+                continue
+            active = observed.state.active
+            if observed.group:
+                checks.append(("cgroup", observed.group))
+            elif not unit.target.endswith(".service"):
+                checks.append(Caller.EXTERNAL)
+            elif ((active == "failed" or (active == "activating" and observed.substate == "auto-restart"))
+                  and observed.main_pid == observed.control_pid == "0"):
+                checks.append(("unit", unit.target))
+            elif active in ("active", "activating", "deactivating"):
+                checks.append(Caller.UNKNOWN)
+            else:
+                checks.append(Caller.EXTERNAL)
+        return caller_results(self.read, caller, checks)
 
     def failed_units(self) -> FailedUnits:
         listing = self.read(["systemctl", "--user", "list-units", "--all", "--no-legend", "--no-pager",

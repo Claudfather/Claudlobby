@@ -1,7 +1,7 @@
 """On a Mac the operator gate reads launchd's jobs in groups, and lets nobody pass whom the read job by job refuses.
 
 The cases run twice over one stand-in Mac: job by job, as the adapter reads unless it is told to, and in groups. The
-real supervisor.sh, parsers and process check answer both times; only launchctl, ps, uname and the clock are stand-ins.
+real adapter, parsers and process check answer both times; only launchctl, ps, uname and the clock are stand-ins.
 """
 
 from dataclasses import replace
@@ -288,7 +288,8 @@ def test_only_a_newline_ends_a_job_and_only_a_space_or_tab_ends_a_field(mark):
 
 def ask_shell(mac, rows, pairs):
     mac.jobs(**rows)
-    answer = Adapter(mac.obs.package).call("svc_activation_assert_external_each", str(ME), *pairs)
+    from tests.test_operator_gate_one_pass import ShellCallers
+    answer = ShellCallers(mac.obs.package).call("svc_activation_assert_external_each", str(ME), *pairs)
     return [int(line) for line in answer.stdout.split()]
 
 
@@ -301,11 +302,10 @@ def ask_python(mac, rows, pairs, opening=None):
     group.catalog()
     mac.jobs(**rows)
     try:
-        answer = group.call("svc_activation_assert_external_each", str(ME), *pairs)
+        answer = group.caller_statuses(str(ME), list(zip(pairs[::2], pairs[1::2])))
     except inventory.InventoryError:
         return "refused"
-    assert answer.returncode == 0
-    return [int(line) for line in answer.stdout.split()]
+    return list(answer)
 
 
 @pytest.mark.parametrize("change", ["another session", "a list that fails", "a bot has another process", "a job came"])
@@ -321,7 +321,7 @@ def test_a_changed_mac_gets_no_answer_about_the_caller(mac, monkeypatch, change)
     else:
         mac.jobs(**({"alpha__worker0": "712"} if change.startswith("a bot") else {"com__example__new": "670"}))
     with pytest.raises(inventory.InventoryError) as refused:
-        group.call("svc_activation_assert_external_each", str(ME), *pairs)
+        group.caller_statuses(str(ME), list(zip(pairs[::2], pairs[1::2])))
     moved = {"a bot has another process": "alpha.worker0", "a job came": "appeared com.example.new"}.get(change)
     assert isinstance(refused.value, inventory.CatalogChanged) is (moved is not None)
     assert moved is None or str(refused.value).endswith(": " + moved)
@@ -343,12 +343,12 @@ def test_a_mac_that_never_holds_still_is_named_with_what_moved_and_what_to_do(ma
     assert mac.hint == "services or apps kept starting or stopping during the check (4 reads): run the command again"
 
 
-@pytest.mark.parametrize("function", ["manageruid", "print", "supervisor_caller.py"])
+@pytest.mark.parametrize("function", ["manageruid", "print", "ps"])
 def test_a_call_that_runs_into_its_limit_is_a_refusal(mac, monkeypatch, function):
     real = Adapter._run
 
     def run(command, **options):
-        if any(function == str(part).rsplit("/", 1)[-1] for part in command[1:6]):
+        if any(function == str(part).rsplit("/", 1)[-1] for part in command[:6]):
             raise subprocess.TimeoutExpired(command, options["timeout"])
         return real(command, **options)
     monkeypatch.setattr(Adapter, "_run", staticmethod(run))

@@ -64,7 +64,13 @@ class Timings:
             return "enrollment_batch" if len(frame.f_locals["group"]) > 1 else "individual"
         if module == "claudlobby.standalone.supervision_inventory":
             if type(frame.f_locals.get("self")).__name__ == "OnePassAdapter":
+                if name == "caller_statuses" and frame.f_locals["self"]._launchd_domain:
+                    return "ancestry_batch"
                 return None
+            if name == "caller_statuses":
+                return "ancestry_batch"
+            if name == "caller_status":
+                return "ancestry"
             if name == "observe_quiet":
                 return "quiet"
             if name == "catalog":

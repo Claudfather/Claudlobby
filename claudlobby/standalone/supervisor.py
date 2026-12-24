@@ -4,11 +4,12 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from enum import Enum
+from enum import Enum, IntEnum
 import subprocess
 import sys
 from typing import Literal, NamedTuple, Protocol
 
+from . import supervisor_caller
 from .supervision_inventory import InventoryError
 
 
@@ -100,7 +101,24 @@ class ExecStart(NamedTuple):
     ignore_failure: bool
 
 
+class Caller(IntEnum):
+    EXTERNAL = 0
+    MEMBER = 1
+    UNKNOWN = 3
+
+
+def caller_results(read: Read, caller: str, checks: list[Caller | tuple[str, str]]) -> tuple[Caller, ...]:
+    """Combine manager-only answers with one stable kernel observation, in request order."""
+    pending = [part for check in checks if isinstance(check, tuple) for part in check]
+    answers = supervisor_caller.each(caller, pending, run=read.run) if pending else []
+    if len(answers) * 2 != len(pending) or any(type(rc) is not int or rc not in (0, 1, 3) for rc in answers):
+        raise SupervisorRefused("incomplete caller evidence")
+    results = iter(answers)
+    return tuple(Caller(next(results)) if isinstance(check, tuple) else check for check in checks)
+
+
 class Supervisor(Protocol):
+    def callers(self, caller: str, units: tuple[UnitRef, ...]) -> tuple[Caller, ...]: ...
     def update_job_exec(self, unit: UnitRef) -> ExecStart: ...
     def quiet(self, unit: UnitRef, known_group: str, settle_s: int) -> Quiet: ...
     def properties(self, names: tuple[str, ...]) -> PropertyRead: ...

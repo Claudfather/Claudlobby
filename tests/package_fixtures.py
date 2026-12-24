@@ -41,6 +41,13 @@ def git_package(root: Path) -> PackageResources:
 class RecordedQuiet:
     """Reuse the service fixtures' recorded responses and call logs."""
 
+    def caller_status(self, file, target, caller):
+        from claudlobby.standalone.supervisor import Caller
+        return Caller(self.call("svc_activation_assert_external", file, target, caller).returncode)
+
+    def caller_statuses(self, caller, pairs, *, timeout=30):
+        return tuple(self.caller_status(file, target, caller) for file, target in pairs)
+
     def observe_quiet(self, file, target, group, settle_s):
         from claudlobby.standalone.supervisor import Quiet, SupervisorRefused
         args = (file, target, group, *((str(settle_s),) if settle_s else ()))

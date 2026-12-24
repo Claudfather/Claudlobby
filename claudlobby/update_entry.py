@@ -207,8 +207,7 @@ def _authorize_conversion(store, package):
             continue
         installed = unit.installed[0].path if unit.installed else Path(parked["snapshot"]["path"])
         checked += 1
-        if adapter.call('svc_activation_assert_external', installed,
-                        unit.target, str(os.getpid())).returncode != 0:
+        if adapter.caller_status(installed, unit.target, str(os.getpid())) != 0:
             raise UpdateError('sealed conversion requires a proven external local operator')
     if not checked:
         raise UpdateError('sealed conversion has no native ancestry evidence')

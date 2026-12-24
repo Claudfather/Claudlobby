@@ -3556,13 +3556,16 @@ def _fixture_native_runner(installation):
         "Environment": "", "ExecStart": "fixture D-Bus command; exact argv is typed separately"}
     properties = "\n".join(f"{key}={value}" for key, value in values.items())
     executable = str(installation.bin / "claudlobby-update")
-    fixture_native = "svc_activation_assert_external() { return 1; }\n"
-    (installation.native / "supervisor.sh").write_text(fixture_native)
+    (installation.native / "supervisor.sh").write_text("exit 99\n")
     # The copied runner starts in its own interpreter, even on a Mac. Freeze
     # its Linux job state beside the other fixture observations.
     with (installation.source / "claudlobby/standalone/supervisor.py").open("a") as fixture:
         fixture.write(f"""
 class FixtureManager:
+    def callers(self, caller, units):
+        assert units == (UnitRef({str(directory / target)!r}, {target!r}),)
+        return (Caller.MEMBER,)
+
     def update_job_exec(self, unit):
         assert unit == UnitRef({str(directory / target)!r}, {target!r})
         return ExecStart({executable!r}, ({executable!r}, "_run"), False)

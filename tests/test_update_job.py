@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from claudlobby.standalone.supervisor import ExecStart, UnitState
+from claudlobby.standalone.supervisor import Caller, ExecStart, UnitState
 from claudlobby.standalone.supervisor_systemd import parse_update_exec
 from claudlobby.standalone import update_job as jobs
 from claudlobby.git_update import UpdateError
@@ -40,6 +40,12 @@ class Native:
         assert file == self.directory / target
         executable = str(self.installation.bin / "claudlobby-update")
         return ExecStart(executable, (executable, "_run"), False)
+
+    def caller_status(self, file, target, caller):
+        pytest.fail("unexpected membership probe")
+
+    def caller_statuses(self, caller, pairs, *, timeout=30):
+        pytest.fail("unexpected operator probe")
 
     def unit_state(self, file, target):
         return UnitState("static", "loaded", self.active)
@@ -262,13 +268,13 @@ def test_runner_membership_uses_native_ancestry_and_refuses_external(fixture, mo
     installation, directory, native = fixture
     jobs.prepare_update_job(installation, native, directory)
     native.active = "active"
-    monkeypatch.setattr(native, "call", lambda *_args, **_kwargs: SimpleNamespace(returncode=0))
+    monkeypatch.setattr(native, "caller_status", lambda *_: Caller.EXTERNAL)
     with pytest.raises(UpdateError, match="external"):
         jobs.verify_update_job_runner(installation, native, directory)
-    monkeypatch.setattr(native, "call", lambda *_args, **_kwargs: SimpleNamespace(returncode=3))
+    monkeypatch.setattr(native, "caller_status", lambda *_: Caller.UNKNOWN)
     with pytest.raises(UpdateError, match="unknown"):
         jobs.verify_update_job_runner(installation, native, directory)
-    monkeypatch.setattr(native, "call", lambda *_args, **_kwargs: SimpleNamespace(returncode=1))
+    monkeypatch.setattr(native, "caller_status", lambda *_: Caller.MEMBER)
     assert jobs.verify_update_job_runner(installation, native, directory)["native_member"]
 
 
@@ -533,16 +539,17 @@ def test_the_runner_reobserves_its_own_definition_before_it_acts(fixture, monkey
     native.active = "active"
     native.foreign_override = True
     asked = []
-    def call(function, *_args, **_kwargs):
-        asked.append(function)
-        return SimpleNamespace(returncode=1)
-    monkeypatch.setattr(native, "call", call)
+    def membership(file, target, caller):
+        asked.append((file, target, caller))
+        return Caller.MEMBER
+    monkeypatch.setattr(native, "caller_status", membership)
     with pytest.raises(UpdateError, match="effective native definition differs"):
         jobs.verify_update_job_runner(installation, native, directory)
     assert asked == []
     native.foreign_override = False
     assert jobs.verify_update_job_runner(installation, native, directory)["native_member"]
-    assert asked == ["svc_activation_assert_external"]
+    job = jobs._definition(installation, native, directory)
+    assert asked == [(job.installed, job.target, str(os.getpid()))]
 
 
 def test_progress_uses_only_exact_read_operations_even_if_binding_moves(fixture, monkeypatch):
@@ -558,14 +565,16 @@ def test_progress_uses_only_exact_read_operations_even_if_binding_moves(fixture,
     updater._begin_progress(record, entering=True)
     store = SimpleNamespace(load=lambda: record, work=directory, installation=installation)
     native.active = "active"
-    def read_only(function, *args):
-        if function == "svc_activation_assert_external":
-            assert args == (job.installed, target, str(os.getpid()))
-            return SimpleNamespace(returncode=1)
-        assert function == "svc_activation_assert_external_each"
-        assert args[1:] == (str(job.installed), target)
-        return SimpleNamespace(returncode=0, stdout="0\n")
-    monkeypatch.setattr(native, "call", read_only)
+    def runner(file, name, pid):
+        assert (file, name, pid) == (job.installed, target, str(os.getpid()))
+        return Caller.MEMBER
+
+    def operator(pid, pairs):
+        assert pairs == [(str(job.installed), target)]
+        return (Caller.EXTERNAL,)
+
+    monkeypatch.setattr(native, "caller_status", runner)
+    monkeypatch.setattr(native, "caller_statuses", operator)
     monkeypatch.setattr(updater, "_retained_job", lambda *a, **kw: (jobs, installation, native))
     assert updater._observe_progress(store, record)["state"] == "running"
     def expired(*args, **kwargs):

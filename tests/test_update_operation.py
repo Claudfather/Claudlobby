@@ -2070,9 +2070,9 @@ def test_plan_rechecks_catalog_and_never_retries_stable_denial(tmp_path, monkeyp
             reads.append(catalog)
             return catalog
 
-        def call(self, function, *_args, **_kwargs):
-            assert function == "svc_activation_assert_external_each"
-            return SimpleNamespace(returncode=0, stdout="1\n" if case == "denied" else "0\n")
+        def caller_statuses(self, caller, pairs, *, timeout):
+            assert len(pairs) == 1
+            return (1 if case == "denied" else 0,)
 
     def inventory(*_args, **_kwargs):
         if case == "moved" or case == "denied" and len(reads) == 1:

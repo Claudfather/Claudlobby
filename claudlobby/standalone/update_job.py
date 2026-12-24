@@ -17,7 +17,7 @@ import tempfile
 
 from . import UpdateError
 from .installation import _sync_directory, read_installation, unit_systemd_command
-from .supervisor import ExecStart, SupervisorRefused, UnitState
+from .supervisor import Caller, ExecStart, SupervisorRefused, UnitState
 from .supervision_inventory import (
     _catalog, _properties, _darwin_print, _darwin_binding,
 )
@@ -272,13 +272,11 @@ def verify_update_job_runner(installation, adapter, install_directory, *, native
 
     The copied stdlib runner uses the same retained definition and canonical
     supervisor ancestry operation when mutable source/environment are absent.
-    Return code one means this exact job hosts the caller, not native failure.
+    Only positive membership in this exact job can authorize the runner.
     """
     job = _definition(installation, adapter, install_directory, native_target=native_target)
     if _observe(job, installation, adapter) not in {"running", "starting"}:
         raise UpdateError("independent updater is not running in its native job")
-    result = adapter.call("svc_activation_assert_external", job.installed, job.target,
-                          str(os.getpid()), timeout=30)
-    if result.returncode != 1:
+    if adapter.caller_status(job.installed, job.target, str(os.getpid())) is not Caller.MEMBER:
         raise UpdateError("updater caller is external to its exact native job or membership is unknown")
     return {"target": job.target, "native_member": True}

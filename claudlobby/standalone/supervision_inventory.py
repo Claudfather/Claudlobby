@@ -67,7 +67,7 @@ class Adapter:
 
     _FUNCTIONS = frozenset({
         "svc_bot_unit_owned_by",
-        "svc_activation_snapshot", "svc_activation_assert_external", "svc_activation_assert_external_each",
+        "svc_activation_snapshot",
         "svc_activation_pause", "svc_activation_resume", "svc_activation_reload",
         "svc_activation_clear_runtime_mask",
         "svc_activation_start",
@@ -195,14 +195,16 @@ class Adapter:
             raise InventoryError(f"{function} failed ({result.returncode}): {result.stderr.strip()}")
         return result.stdout
 
-    def _supervisor(self, operation, *, raw=False, timeout=None):
+    def _reader(self, operation, *, raw=False, timeout=None):
         """Share one read deadline, selected GUI, environment and process-group cleanup."""
-        from .supervisor import Read, SupervisorRefused, select
+        from .supervisor import Read, SupervisorRefused
         budget = self.read_timeout if timeout is None else timeout
         deadline = None if budget is None else time.monotonic() + budget
 
-        def run(argv):
+        def run(argv, *, limit=None):
             remaining = None if deadline is None else deadline - time.monotonic()
+            if limit is not None:
+                remaining = limit if remaining is None else min(limit, remaining)
             try:
                 if remaining is not None and remaining <= 0:
                     raise subprocess.TimeoutExpired(argv, budget)
@@ -212,7 +214,22 @@ class Adapter:
                     raise
                 raise SupervisorRefused(f"{operation} unavailable: {exc}") from exc
 
-        return select(Read(run, operation))
+        return Read(run, operation)
+
+    def _supervisor(self, operation, **options):
+        from .supervisor import select
+        return select(self._reader(operation, **options))
+
+    def caller_status(self, file, target, caller):
+        from .supervisor import UnitRef
+        return self._supervisor("caller ancestry", timeout=30).callers(caller, (UnitRef(str(file), target),))[0]
+
+    def caller_statuses(self, caller, pairs, *, timeout=30):
+        from .supervisor import UnitRef
+        if not pairs:
+            raise InventoryError("missing caller targets")
+        units = tuple(UnitRef(str(file), target) for file, target in pairs)
+        return self._supervisor("caller ancestry", timeout=timeout).callers(caller, units)
 
     def properties(self, *names: str, timeout=30):
         return self._supervisor("properties", timeout=timeout).properties(names)
@@ -274,7 +291,7 @@ class OnePassAdapter:
       read alone, as before.
     - With ``batch_launchd`` (on a Mac: the operator gate, an update's own read and its forecast),
       ``prefetch_launchd`` supplies each macOS print status and both streams once, under the
-      same deadline as individual reads, and ``_launchd_callers`` asks the ancestry questions
+      same deadline as individual reads, and ``caller_statuses`` asks the ancestry questions
       over one fresh job list. Movement of any job then refuses the read (``CatalogChanged``).
     - ``svc_bot_unit_owned_by`` runs the selected release's own ``bot-unit-owner.py`` in
       this process: the same reader the shell function runs in a child, on the same
@@ -316,8 +333,6 @@ class OnePassAdapter:
         return self._adapter.properties(*names, timeout=timeout)
 
     def call(self, function, *args, **kwargs):
-        if function == "svc_activation_assert_external_each" and self._launchd_domain:
-            return self._launchd_callers(*args, **kwargs)
         if function == "svc_bot_unit_owned_by" and not kwargs and len(args) == 2 and all(str(arg) for arg in args):
             main = self._owner_reader()
             if main is not None:
@@ -347,12 +362,15 @@ class OnePassAdapter:
                     self._owner = False
         return self._owner or None
 
-    def _launchd_callers(self, caller, *pairs, timeout=30):
+    def caller_statuses(self, caller, pairs, *, timeout=30):
         """One fresh native list for all predicates, independent of the property scan."""
+        if not self._launchd_domain:
+            return self._adapter.caller_statuses(caller, pairs, timeout=timeout)
+        from .supervisor import caller_results
         catalog = self._adapter.catalog()
         jobs = {}
         manager, domain, _, _, _ = _catalog(catalog, launchd_jobs=jobs)
-        if manager != "Darwin" or domain != self._launchd_domain or not pairs or len(pairs) % 2:
+        if manager != "Darwin" or domain != self._launchd_domain or not pairs:
             raise InventoryError("changed launchd caller domain or missing targets")
         live = []
         for pid, _ in jobs.values():
@@ -366,8 +384,8 @@ class OnePassAdapter:
         # As in _svc_activation_external_check, a missing label still needs
         # positive proof that another loaded job owns the caller chain.
         pids = " ".join(live)
-        args = [sys.executable, str(self.package.native.parent / "standalone/supervisor_caller.py"), "each", caller]
-        for file, target in zip(pairs[::2], pairs[1::2]):
+        checks = []
+        for file, target in pairs:
             selected, _, label = target.rpartition("/")
             if (selected != domain or not re.fullmatch(r"[A-Za-z0-9_.-]+", label)
                     or not str(file).startswith("/") or str(file).rsplit("/", 1)[1] != label + ".plist"):
@@ -375,16 +393,8 @@ class OnePassAdapter:
             if jobs.get(label) != self._opening_jobs.get(label):
                 raise CatalogChanged(f"declared launchd caller PID or status changed: {label}")
             pid = jobs[label][0] if label in jobs else "-"
-            args.extend(("launchd", pid + ": " + pids))
-        result = self._adapter._invoke(args, timeout)
-        # Match svc_activation_assert_external_each. Never retry an incomplete
-        # kernel answer against a different set of native jobs.
-        count = len(pairs) // 2
-        if result.returncode == 1:
-            return subprocess.CompletedProcess(args, 0, "1\n" * count, "")
-        if result.returncode or not re.fullmatch(r"[013]\n" * count, result.stdout or ""):
-            raise InventoryError("incomplete launchd caller evidence")
-        return result
+            checks.append(("launchd", pid + ": " + pids))
+        return caller_results(self._adapter._reader("caller ancestry", timeout=timeout), caller, checks)
 
     def prefetch_launchd(self, domain, loaded, expected):
         """Read every listed job once, including same-user jobs visible from Aqua."""

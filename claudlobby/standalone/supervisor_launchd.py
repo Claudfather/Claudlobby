@@ -4,7 +4,7 @@ import os
 import re
 
 from .supervision_inventory import InventoryError, _darwin_disabled, _launchd_header, _launchd_row
-from .supervisor import Catalog, FailedUnits, PropertyRead, Quiet, Read, SupervisorRefused, UnitObservation, UnitRef, UnitState
+from .supervisor import Caller, caller_results, Catalog, FailedUnits, PropertyRead, Quiet, Read, SupervisorRefused, UnitObservation, UnitRef, UnitState
 
 
 _SHARED_DIRECTORIES = ("/Library/LaunchAgents", "/System/Library/LaunchAgents")
@@ -83,6 +83,19 @@ class Launchd:
         raise SupervisorRefused("launchd has no cgroup witness")
 
     def state(self, unit: UnitRef) -> UnitState:
+        return self._observe(unit)[0]
+
+    def callers(self, caller: str, units: tuple[UnitRef, ...]) -> tuple[Caller, ...]:
+        checks = []
+        for unit in units:
+            try:
+                _, selected, pids = self._observe(unit)
+                checks.append(("launchd", selected + ": " + " ".join(pids)))
+            except SupervisorRefused:
+                checks.append(Caller.UNKNOWN)
+        return caller_results(self.read, caller, checks)
+
+    def _observe(self, unit: UnitRef) -> tuple[UnitState, str, list[str]]:
         domain, _, label = unit.target.rpartition("/")
         if (not os.path.isabs(unit.file) or os.path.basename(unit.file) != label + ".plist"
                 or not re.fullmatch(r"[a-zA-Z0-9_.-]+", label)):
@@ -92,6 +105,7 @@ class Launchd:
         lines = self.read(["launchctl", "list"]).rstrip("\n").split("\n")
         if not _launchd_header(lines[0]):
             raise SupervisorRefused("invalid launchctl list header")
+        selected, pids = "-", []
         state = UnitState("unchanged", "unloaded", "inactive")
         for line in lines[1:]:
             try:
@@ -100,11 +114,14 @@ class Launchd:
                 raise SupervisorRefused(str(exc)) from exc
             if pid != "-" and int(pid) <= 1:
                 raise SupervisorRefused("invalid launchd job PID")
+            if pid != "-":
+                pids.append(pid)
             if name == label:
                 if state.load == "loaded":
                     raise SupervisorRefused("duplicate launchd job")
+                selected = pid
                 state = UnitState("unchanged", "loaded", "inactive" if pid == "-" else "active")
-        return state
+        return state, selected, pids
 
     def failed_units(self) -> FailedUnits:
         return parse_failed_units(self.read(["launchctl", "list"]))

@@ -221,9 +221,8 @@ def admitted_action(method):
                 enrolled = inventory.units[0]
                 if enrolled.generated != frozen:
                     raise AccessDenied('generated_context_refused')
-                proof = adapter.call('svc_activation_assert_external', enrolled.installed[0].path,
-                                     enrolled.target, str(os.getpid()))
-                if proof.returncode != 1:
+                proof = adapter.caller_status(enrolled.installed[0].path, enrolled.target, str(os.getpid()))
+                if proof != 1:
                     raise AccessDenied('generated_context_refused')
                 token = _ACTION_PROCESS.set(context)
                 try:

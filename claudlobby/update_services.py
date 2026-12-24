@@ -20,7 +20,7 @@ import tempfile
 from .config_units import current_git_declarations, staged_git_declarations
 from .git_update import UpdateError, _sync, healthy_done, own_setting, record_coverage, this_run
 from .supervision_inventory import (
-    FileSnapshot, UnobservableLoadedJobs, collect_enrollment, is_unit_template, read_observed, validate_darwin_unit,
+    FileSnapshot, InventoryError, UnobservableLoadedJobs, collect_enrollment, is_unit_template, read_observed, validate_darwin_unit,
     _environment, _darwin_source, _catalog, _wanted_by, _enablement,
 )
 from .standalone.supervision_runtime import (_call, observe_unit_state, assert_quiescent, assert_native_absent, unit_start_budget,
@@ -836,7 +836,12 @@ def quiesce_consumer(store, key, adapter):
     if not is_unit_template(key) and progress.get("stop") is None and (progress.get("park") is None or row.get("legacy_parked")):
         if not row.get("legacy_parked"):
             _check(row["installed"][0])
-        _native(adapter, row, "svc_activation_assert_external", _file(row), key, str(os.getpid()))
+        try:
+            caller = adapter.caller_status(_file(row), key, str(os.getpid()))
+        except (InventoryError, OSError, subprocess.SubprocessError) as exc:
+            raise RuntimeEvidenceError("svc_activation_assert_external", key, "native observation failed or timed out") from exc
+        if caller != 0:
+            raise RuntimeEvidenceError("svc_activation_assert_external", key, f"native refusal ({caller})")
         observed = (str(observe_unit_state(adapter, _file(row), key)) if row.get("legacy_parked")
                     else _native(adapter, row, "svc_activation_snapshot", _file(row), key))
         if not native_state_matches(row, observed, stopping=True):
