@@ -111,7 +111,7 @@ def test_server_fault_excludes_private_cli_replacement_through_stop(fixture, mon
 
     def competing_restart():
         with pytest.raises(BotLifecycleError, match="another bot lifecycle operation"):
-            with _operation_lock(root):
+            with _operation_lock(root, "bot start"):
                 pytest.fail("replacement admitted")
 
     def observe(*args, require_current):
@@ -130,12 +130,12 @@ def test_server_fault_excludes_private_cli_replacement_through_stop(fixture, mon
     monkeypatch.setattr(canary, "Adapter", lambda _: Adapter())
     monkeypatch.setattr(canary, "_published", lambda *_: (None, [], {}))
     monkeypatch.setattr(canary, "_servers", observe)
-    with _operation_lock(root), pytest.raises(BotLifecycleError):
+    with _operation_lock(root, "bot start"), pytest.raises(BotLifecycleError):
         canary.exercise(fixture.id, "crash", server=True)
     assert not calls
     canary.exercise(fixture.id, "crash", server=True)
     assert calls == ["verified", "svc_activation_stop_private_server"]
-    with _operation_lock(root):
+    with _operation_lock(root, "bot start"):
         pass  # released after the single effect
 
 
