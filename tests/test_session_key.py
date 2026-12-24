@@ -479,6 +479,8 @@ def test_a_secret_file_is_followed_from_the_folder_of_its_bot(tmp_path, mode):
     folder.chmod(mode)
     try:
         assert named_in({path: [folder]}) == ({named: {path}}, [])
+        if mode == 0o700:  # What nothing there is called by is not asked for, since each word of a long text would be.
+            assert connector_changes._from(folder, "one of many words, such as conf/a-key") == [named]
     finally:
         folder.chmod(0o700)
 
@@ -520,7 +522,7 @@ def test_a_private_key_is_known_by_what_is_between_its_marks(tmp_path, kept, hel
     ("A=1\nTHEIR_KEY='TUFERS1VUC1PTkUxTUFERS1VUC1PTkUxTUFERS1VUC1UV08='\n", 2),                       # as some settings take it
     ("# mine\nkey: |\n  TUFERS1VUC1PTkUxTUFERS1VUC1PTkUx\n  TUFERS1VUC1UV08=\nB: 1\n", 3),
     ("# THEIR_KEY=TUFERS1VUC1PTkUxTUFERS1VUC1PTkUxTUFERS1VUC1UV08=\n", None), (f"# {PEM}".replace("\n", "\\n"), None),
-    ("Why does it begin with -----BEGIN PRIVATE KEY----- and not with RSA as the older ones do?\n----- | -----\n", None),
+    ("Why does it begin with -----BEGIN PRIVATE KEY----- and not with RSA as the older ones still do?\n----- | -----\n", None),
     (OTHER_PEM[:60], None),
     ("A_KEY='-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----'\n", None),
     ("> -----BEGIN PRIVATE KEY-----\n> {0}\n> {0}\n> -----END PRIVATE KEY-----\n".format("QU5PVEhF" * 8), 0)])  # as in a mail
@@ -534,13 +536,15 @@ def test_a_private_key_without_its_marks_is_found_and_marks_without_a_key_are_no
 @pytest.mark.parametrize("name, text, may_be", [
     ("old.json", "--key ./keys/old.json", True), ("old.json", "file:keys%2Fold.json", True), ("old.json", "/app/old.json", True),
     ("old.json", "{}/other/old.json", False), ("old.json", "very-old.json", False), ("old.json", "old.json.bak", False),
-    ("old.json", "--key ./keys/old.json --other {}/other/old.json", True), ("old.json", "--key=./other/old.json", False), ("my old.json", "./keys/my\\ old.json", True),
+    ("old.json", "--key ./keys/old.json --other {}/other/old.json", True), ("old.json", "--key=./other/old.json", False),
+    ("my old.json", "./keys/my\\ old.json", True),
     ("key", "a key of mine", False), ("key", "./keys/key", True), ("key", "https://example.com/v1/key", False), ("", "./keys/", False)])
 def test_a_text_with_the_name_of_an_old_file_may_mean_it(tmp_path, name, text, may_be):
     """But not in a web address or in a path to another file by that name, and a mere word has to be in a path."""
     (tmp_path / "other").mkdir()
     (tmp_path / "other/old.json").touch()
     assert KeyFiles.at(f"{tmp_path}/{name}").may_be_meant_by(text.format(tmp_path), [tmp_path]) == may_be
+    assert KeyFiles.at("/keys/my old.json").named_by("-v /keys/my\\ old.json:/app/key")  # which is certain, though it is not there
 
 
 @pytest.mark.parametrize("text", ["db?sslkey=%2Fmade-up%2Fmy%20old.json&x=1", 'ssh -i"/made-up/my old.json"'])

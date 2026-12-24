@@ -164,7 +164,10 @@ def test_a_copy_that_is_named_from_the_folder_of_the_bot_is_looked_in(crew, file
         copy = copy.rename(copy.with_name("my app.toml"))
         (folder / ".env").write_text("export APP_CONFIG='conf/my app.toml'\n")
     elif where == "fleet.yaml":
-        crew.contexts[1].fleet.bots["dan"].env["OPTIONS"] = "-v --config ./conf/app.toml"
+        crew.contexts[1].fleet.bots["dan"].env["OPTIONS"] = "-v --config conf/app.toml"
+        away = copy.parent.rename(folder / "away")
+        set_key("no", words=(NAME, "--file", str(new)))
+        away.rename(copy.parent)  # and it is found when it comes between two looks
     else:
         it = {"env": {"APP_CONFIG": "[db?sslkey=conf%2Fapp.toml]"}}
         if where == "an argument of one":
