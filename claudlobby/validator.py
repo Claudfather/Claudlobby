@@ -1878,15 +1878,20 @@ def _validate_fleet(fleet: FleetConfig, report: ValidationReport) -> None:
             )
 
 
+#: Where the public-write guard finds itself, its Python and this computer's files.
+_PUBLIC_WRITE_GUARD_NEEDS = frozenset(
+    {"BASH_ENV", "CLAUDLOBBY_NATIVE_DIR", "CLAUDLOBBY_ROOT", "HOME", "PYTHONHOME", "PYTHONPATH"})
+
+
 def _validate_reserved_env(fleet: FleetConfig, report: ValidationReport) -> None:
     """Refuse a bot env:/secret_files: key that would override a composed value.
 
     Both blocks are emitted after everything else in bot.conf, so the same key
     there silently wins at source time (last assignment wins). Reserved, hard
     error: the composer's invariants (``COMPOSED_INVARIANT_ENV``) and the public-write
-    guard's own names always, the two names that say where that guard finds this
-    computer's files for a bot that has the guard, and the projects tier map's
-    namespace when projects.yaml composes one.
+    guard's own names always, what that guard needs (``_PUBLIC_WRITE_GUARD_NEEDS``)
+    for a bot that has it, and the projects tier map's namespace when projects.yaml
+    composes one.
     """
     from .composer import COMPOSED_INVARIANT_ENV  # local: composer imports config, not us
 
@@ -1894,13 +1899,15 @@ def _validate_reserved_env(fleet: FleetConfig, report: ValidationReport) -> None
     for bot_name, bot in fleet.bots.items():
         for block, keys in (("env", bot.env), ("secret_files", bot.secret_files)):
             for key in keys:
-                if key.startswith("PUBLIC_WRITE_GUARD_") or (
-                    bot.public_write_guard and key in ("HOME", "CLAUDLOBBY_ROOT")
-                ):
+                if key.startswith("PUBLIC_WRITE_GUARD_"):
                     report.errors.append(
                         f"bot '{bot_name}': {block} key '{key}' can't be set in a team's file. The list of "
-                        "words to keep out of public places, and what the public-write guard remembers, "
-                        "belong to this computer. Remove the key"
+                        "words to keep out of public places belongs to this computer. Remove the key"
+                    )
+                elif bot.public_write_guard and key in _PUBLIC_WRITE_GUARD_NEEDS:
+                    report.errors.append(
+                        f"bot '{bot_name}': {block} key '{key}' can't be set for a bot that has "
+                        "public_write_guard on, because the guard needs this computer's own value. Remove the key"
                     )
                 elif key in COMPOSED_INVARIANT_ENV:
                     report.errors.append(
