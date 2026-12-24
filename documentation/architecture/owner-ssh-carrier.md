@@ -765,7 +765,9 @@ content list names, for each folder, every file this product writes there, inclu
 leftovers a crash can leave (`.update-*`, `.installation-*`, `.launcher-*`, `.host-uid.*.tmp`,
 `.owner-access-*`, `.env.tmp-claudlobby-*`, `owner.sock.guide-stop`, `.owner-policy-*`, `.claude-stage-*`, a sign-in attempt's folder);
 `src`, `env`, `staging` and `provider-profile` are owned trees, checked only for kinds,
-owner and device. Removal then moves `data`, `staging`, `provider-profile`,
+owner and device. Two of the files a person may write in are read as well, and somebody's own
+text in them answers `unknown_content`: `data/.env` may hold nothing but the Claude sign-in that
+setup saves, and the checkout of a finished install may have no edits and no added files. Removal then moves `data`, `staging`, `provider-profile`,
 `provider-bin`, `host-policy` and last `install` into `family/start-again`, syncs, and deletes
 with a walk that never follows a link and refuses to cross a device. Every lock is held
 through the last rename. A second press finishes an interrupted removal, or runs every check
@@ -781,8 +783,9 @@ launcher: only `start-again`, which takes that lock exclusively, does. What a pr
 for that instant, is a process that takes a lock exclusively without retrying: an owner server
 ("already has a running server") and Launch ("another update is running"). Preview and the
 sign-in lease retry 50 times at 10 ms. `start-again` creates no file: a missing `update.lock`
-is skipped, because the exclusive `runtime-use.lock` already shuts out every process that makes
-it before a Launch, and a refusal leaves the computer byte-identical.
+is skipped, and a refusal leaves the computer byte-identical. The updater command makes that file
+without the runtime lock; one that is run by hand in the middle of a removal leaves an empty
+`data/state/update.lock`, which later answers `unknown_content`.
 
 The carrier must give `start-again` a long budget of at least 130 seconds (the installer's own
 is 120); the default 20 seconds would cut a slow delete. That is safe, since a second press

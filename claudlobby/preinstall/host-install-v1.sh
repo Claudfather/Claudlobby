@@ -854,6 +854,12 @@ def lock_open(path, create, exclusive, record=False):
             fcntl.flock(descriptor, (fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH) | fcntl.LOCK_NB)
         except BlockingIOError:
             raise Refusal("preparation_in_progress", "busy", "inspect") from None
+        try:
+            actual = path.lstat()  # The name may have moved before the lock was ours.
+        except FileNotFoundError:
+            actual = None
+        if actual is None or (actual.st_dev, actual.st_ino) != (info.st_dev, info.st_ino):
+            raise Refusal("preparation_in_progress", "busy", "inspect")
         return descriptor
     except BaseException:
         os.close(descriptor)
@@ -2317,7 +2323,9 @@ START_AGAIN_REFUSALS = {"account_changed", "already_current", "identity_changed"
 # Moved into family/start-again in this order, install last: while install/ is in place the
 # computer still reads as prepared, and a run that stopped part way is finished by the next.
 START_AGAIN_ORDER = ("data", "staging", "provider-profile", "provider-bin", "host-policy", "install")
-# What each folder may hold. A name maps to "f" (a regular file), "s" (a socket), "t" (an owned
+SIGNIN_LINE = re.compile(rb"(export )?CLAUDE_CODE_OAUTH_TOKEN=.*")
+# What each folder may hold. A name maps to "f" (a regular file), "e" (the settings file, holding
+# nothing but the Claude sign-in that setup saves there), "s" (a socket), "t" (an owned
 # tree: only its kinds of entry, owner and device are checked) or another layout (a private
 # directory). A pattern is a crash leftover or a name that carries an id.
 LAYOUT = {
@@ -2326,7 +2334,7 @@ LAYOUT = {
     "bin": ({"claudlobby": "f", "claudlobby-update": "f"}, ((r"\.launcher-.+", "f"),)),
     "cache": ({"bootstrap-wheels": "wheels", "bootstrap-requirements.lock": "f"}, ((r"\.update-.+", "f"),)),
     "wheels": ({}, ((r".+\.whl", "f"),)),
-    "data": ({".env": "f", ".env.lock": "f", "state": "state"}, ((r"\.env\.tmp-claudlobby-.+", "f"),)),
+    "data": ({".env": "e", ".env.lock": "f", "state": "state"}, ((r"\.env\.tmp-claudlobby-.+", "f"),)),
     "state": ({"runtime-use.lock": "f", "update.lock": "f", "setup-preview.lock": "f", "provider-signin.lock": "f",
                "host-uid": "f", "owner": "owner", "plane": "plane", "provider-signin": "signin"},
               ((r"\.host-uid\..+\.tmp", "f"),)),
@@ -2391,8 +2399,11 @@ def _member(path, kind, device):
     shape = stat.S_IFMT(info.st_mode)
     if info.st_uid != os.geteuid() or info.st_dev != device:
         raise Refusal("unknown_content")
-    if kind == "f" or kind == "s":
-        if shape != (stat.S_IFREG if kind == "f" else stat.S_IFSOCK):
+    if kind in ("f", "e", "s"):
+        if shape != (stat.S_IFSOCK if kind == "s" else stat.S_IFREG):
+            raise Refusal("unknown_content")
+        if kind == "e" and any(line.strip() and not SIGNIN_LINE.fullmatch(line)
+                               for line in plain_file(path, 65536, mode=None).splitlines()):
             raise Refusal("unknown_content")
         return
     if shape != stat.S_IFDIR or stat.S_IMODE(info.st_mode) != 0o700:
@@ -2455,7 +2466,12 @@ def _owned_receipt(install, data, python, ref):
     # preparation that stopped before it finished (complete false) may lack or part-have both.
     try:
         state = receipt(install / "preparation.json", binding(install, data, ref, python))
-        if read_json(install / "installation.json", 4096) != {"schema": 1, "data_root": str(data)}:
+        try:
+            named = read_json(install / "installation.json", 4096)
+        except FileNotFoundError:
+            named = None
+        # Written just after the receipt: an install that was cut off there has none yet.
+        if named != {"schema": 1, "data_root": str(data)} and (named is not None or state["revision"] is not None):
             raise Refusal("identity_changed")
         try:
             head = plain_file(install / "src/.git/HEAD", 256, mode=None).decode("ascii").strip()
@@ -2597,6 +2613,13 @@ def start_again_execute(action, value, deadline):
             if state["complete"] and (base is None or not os.path.lexists(base / "state/runtime-use.lock")):
                 raise Refusal("identity_changed")
             _first_team_check(home)
+            if state["complete"]:
+                try:  # Edits in the checkout are somebody's own.
+                    source_check(install / "src", ref, Runner(deadline, holds), fixed_environment(home))
+                except Refusal as error:
+                    if error.code != "source_mismatch":
+                        raise
+                    raise Refusal("unknown_content") from None
             for name in sorted(top & components):
                 _member(family / name, COMPONENTS[name], device)
         if not write:

@@ -250,7 +250,8 @@ def _iter_fleet_dirs(local_dir: Path) -> Iterator[Path]:
 def unnamed_team_files(root: Path, named: Iterable[Path | str] = ()) -> list[Path]:
     """The team files in this computer's own data that ``named`` leaves out: every render refuses while one is there."""
     files = [directory / "fleet.yaml" for directory in _iter_fleet_dirs(root / "local")] + [root / "fleet.yaml"]
-    return sorted({path.resolve() for path in files if path.is_file()} - {Path(path).resolve() for path in named})
+    known = {Path(path).resolve() for path in named}
+    return sorted(path for path in files if path.is_file() and path.resolve() not in known)
 
 
 def waiting_team_file(root: Path, named: Iterable[Path | str] = ()) -> str | None:

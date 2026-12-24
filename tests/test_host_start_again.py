@@ -102,6 +102,7 @@ LEFTOVER_FILES = ("data/.env.tmp-claudlobby-a1b2c3d4", "data/state/owner/owner.s
 def guide(family, *, leftovers=True):
     for name in GUIDE_FILES + (LEFTOVER_FILES if leftovers else ()):
         put(family / name, b"FIXTURE")
+    put(family / "data/.env", b"\nexport CLAUDE_CODE_OAUTH_TOKEN='FIXTURE'\n")
     for folder in ("data/state/owner", "data/state/plane", "data/state/provider-signin", "host-policy",
                    "provider-bin", "provider-profile"):
         (family / folder).mkdir(parents=True, exist_ok=True)
@@ -152,6 +153,8 @@ def world(tmp_path, monkeypatch, *, system="Linux", guided=True, **kwargs):
     family = prepared(module, home, python, **kwargs)
     if guided:
         guide(family)
+    # The hand-built checkout has no commits; the real one is in the test of a real preparation.
+    monkeypatch.setattr(module, "source_check", lambda *_args, **_kwargs: None)
     outer = outside_world(home, tmp_path)
     return module, home, family, outer
 
@@ -560,6 +563,52 @@ def test_an_install_cut_off_at_the_requested_revision_is_removed(tmp_path, monke
     module, home, family, outer = world(tmp_path, monkeypatch, complete=False, guided=False, ref=NEW)
     put(family / "install/src/.git/index.lock", b"")
     removed_cleanly(module, home, family, outer)
+
+
+def test_a_checkout_that_cannot_be_looked_at_is_not_called_somebodys_own(tmp_path, monkeypatch):
+    module, home, family, outer = world(tmp_path, monkeypatch)
+    def no_git(*_args, **_kwargs):
+        raise module.unavailable()
+    monkeypatch.setattr(module, "source_check", no_git)
+    refuses_both(module, home, module.unavailable().code, state="unavailable")
+
+
+def test_an_install_cut_off_before_it_named_its_data_is_removed(tmp_path, monkeypatch):
+    module, home, family, outer = world(tmp_path, monkeypatch, complete=False, guided=False, source=False)
+    (family / "install/installation.json").unlink()
+    removed_cleanly(module, home, family, outer)
+
+
+def test_a_finished_install_that_does_not_name_its_data_refuses(tmp_path, monkeypatch):
+    module, home, family, outer = world(tmp_path, monkeypatch)
+    (family / "install/installation.json").unlink()
+    refuses_both(module, home, "identity_changed")
+
+
+@pytest.mark.parametrize("text", [b"GITHUB_PAT=mine\n", b"# mine\n", b"CLAUDE_CODE_OAUTH_TOKEN=x\nOTHER=1\n",
+                                  b"CLAUDE_CODE_OAUTH_TOKEN_2=x\n", b"\xff\n"])
+def test_settings_somebody_wrote_are_never_removed(tmp_path, monkeypatch, text):
+    module, home, family, outer = world(tmp_path, monkeypatch)
+    put(family / "data/.env", text)
+    refuses_both(module, home, "unknown_content")
+
+
+@pytest.mark.parametrize("name", ["install/preparation.lock", "data/state/runtime-use.lock"])
+def test_a_lock_whose_name_moved_while_it_was_taken_is_not_ours(tmp_path, monkeypatch, name):
+    # Another press removed everything and a new install began, between the look and the lock.
+    module, home, family, outer = world(tmp_path, monkeypatch)
+    real, path = fcntl.flock, family / name
+    inode = path.stat().st_ino
+    def flock(descriptor, how):
+        if os.fstat(descriptor).st_ino == inode and path.stat().st_ino == inode:
+            path.rename(home / "gone.lock")
+            put(path, b"")
+        return real(descriptor, how)
+    monkeypatch.setattr(module.fcntl, "flock", flock)
+    with pytest.raises(module.Refusal) as error:
+        call(module, "start-again")
+    assert error.value.code == ("preparation_in_progress" if "install" in name else "in_use")
+    assert set(os.listdir(family)) >= {"install", "data"} and "start-again" not in os.listdir(family)
 
 
 def test_installation_json_that_names_another_data_root_refuses(tmp_path, monkeypatch):
@@ -993,15 +1042,16 @@ m=types.ModuleType("isolated_operation");exec(compile(body,sys.argv[1],"exec"),m
 home=Path(sys.argv[2]);python=Path(sys.executable).resolve()
 m.account_profile=lambda uid: home
 m.independent_python=lambda: python
+if sys.argv[4:]: m.source_check=lambda *a,**k: None
 pwd.getpwuid=lambda uid: types.SimpleNamespace(pw_dir=str(home))
 raise SystemExit(m.update_main(sys.argv[3]))
 '''
 
 
-def invoke_start(tmp_path, home, verb, request):
+def invoke_start(tmp_path, home, verb, request, *, commits=True):
     driver = tmp_path / "start-driver.py"
     driver.write_text(START_DRIVER)
-    result = subprocess.run([sys._base_executable, "-I", "-B", str(driver), str(SCRIPT), str(home), verb],
+    result = subprocess.run([sys._base_executable, "-I", "-B", str(driver), str(SCRIPT), str(home), verb, *([] if commits else ["none"])],
                             input=request, env=constructed_env(PATH="/nonexistent", HOME=str(tmp_path / "untrusted-home")),
                             capture_output=True, timeout=120)
     assert result.stdout.count(b"\n") == 1 and len(result.stdout) <= 8192 and result.stderr == b"", result
@@ -1014,7 +1064,7 @@ def test_the_process_answers_one_canonical_line_with_the_exit_codes_of_the_other
     module, home, family, outer = world(tmp_path, monkeypatch)
     request = frame(source_revision=NEW, expected_uid=os.geteuid())
     operation = {"start-again-status": "host-start-again-status-v1", "start-again": "host-start-again-v1"}
-    assert invoke_start(tmp_path, home, "start-again-status", request) == (0, {
+    assert invoke_start(tmp_path, home, "start-again-status", request, commits=False) == (0, {
         "schema_version": 1, "operation": operation["start-again-status"], "state": "eligible", "next": "start_again"})
     put(family / "data/state/config.json", b"{}")
     assert invoke_start(tmp_path, home, "start-again", request) == (4, {
@@ -1030,7 +1080,7 @@ def test_the_process_answers_one_canonical_line_with_the_exit_codes_of_the_other
         "schema_version": 1, "operation": operation["start-again"], "state": "refused", "code": "already_current"})
     assert invoke_start(tmp_path, home, "start-again", b"{not a request}\n") == (2, {
         "schema_version": 1, "operation": operation["start-again"], "state": "refused", "code": "invalid_request"})
-    assert invoke_start(tmp_path, home, "start-again", request) == (0, {
+    assert invoke_start(tmp_path, home, "start-again", request, commits=False) == (0, {
         "schema_version": 1, "operation": operation["start-again"], "state": "removed", "next": "prepare"})
     assert invoke_start(tmp_path, home, "start-again", request) == (0, {
         "schema_version": 1, "operation": operation["start-again"], "state": "absent", "next": "prepare"})
@@ -1063,12 +1113,25 @@ def test_a_real_preparation_is_started_again_at_a_later_revision_and_prepared_ag
     assert prepared_first.returncode == 0, (prepared_first.stdout, prepared_first.stderr)
     family = home / FAMILY
     add_setup_state(family)
+    put(family / "data/.env", b"")
     outer = outside_world(home, tmp_path)
     # The new revision cannot be prepared over the old one.
     refused_prepare = invoke_fixture(tmp_path, home, (remote, wheels, second), "prepare")
     assert refused_prepare.returncode == 4 and json.loads(refused_prepare.stdout)["code"] in {"identity_changed", "existing_installation"}
     before = beyond(home)
     request = frame(source_revision=second, expected_uid=os.geteuid())
+    # A file somebody added to the checkout, or an edit in it, is theirs.
+    checkout = family / "install/src"
+    tracked = checkout / subprocess.check_output(["git", "-C", str(checkout), "ls-files"], text=True).splitlines()[0]
+    original = tracked.read_bytes()
+    for change, undo in ((lambda: put(checkout / "my-notes.txt", b"mine"), (checkout / "my-notes.txt").unlink),
+                         (lambda: tracked.write_bytes(original + b"mine"), lambda: tracked.write_bytes(original))):
+        change()
+        kept = snapshot(home)
+        for verb in VERBS:
+            assert invoke_start(tmp_path, home, verb, request)[1]["code"] == "unknown_content"
+        assert snapshot(home) == kept
+        undo()
     assert invoke_start(tmp_path, home, "start-again-status", request)[1]["state"] == "eligible"
     assert invoke_start(tmp_path, home, "start-again", request) == (0, {
         "schema_version": 1, "operation": "host-start-again-v1", "state": "removed", "next": "prepare"})
