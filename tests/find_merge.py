@@ -32,25 +32,32 @@ def failed_in(shard):
 def find(tests, commits, run, name):
     """What to say of each test, as soon as it is known. `commits` begins with the last green one. `run(tests, commit)`
     gives those that fail there, or None when they could not run there."""
-    left, before = list(tests), None
+    left, before, unknown = list(tests), None, False
     for commit in commits:
         failed = run(left, commit) if left else ()
         if failed is None:
+            unknown = True
             yield f"- The tests could not run on {name(commit)}, so a merge blamed below may stand for this one."
             continue
         if found := [test for test in left if test in failed]:
             left = [test for test in left if test not in failed]
-            if before is None:
+            if commit == commits[0]:
                 yield from (f"- `{test}` fails on {name(commit)} too, whose run was green: it does not always fail, or "
                             "something outside changed." for test in found)
+            elif before is None:
+                yield from (f"- `{test}` fails on {name(commit)}, and on no commit before it could it run." for test in found)
             else:
-                again, earlier = run(found, commit) or (), run(found, before) or ()
+                again, earlier = run(found, commit), run(found, before)
                 for test in found:
-                    sure = test in again and test not in earlier
-                    yield (f"- `{test}` fails since {name(commit)}" if sure else
-                           f"- `{test}` failed on {name(commit)}, but not every time: it does not always fail.")
+                    if again is None or earlier is None:
+                        yield f"- `{test}` failed on {name(commit)} first. The second look at it could not run."
+                    elif test in again and test not in earlier:
+                        yield f"- `{test}` fails since {name(commit)}"
+                    else:
+                        yield f"- `{test}` failed on {name(commit)}, but not every time: it does not always fail."
         before = commit
-    yield from (f"- `{test}` failed on none of these commits this time, so it does not always fail." for test in left)
+    yield from (f"- `{test}` failed on none of these commits this time, " + (
+        "where it could run." if unknown else "so it does not always fail.") for test in left)
 
 
 def run_on(tests, commit):

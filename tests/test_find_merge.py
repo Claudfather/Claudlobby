@@ -41,6 +41,17 @@ def test_a_test_that_fails_now_and_then_blames_no_merge():
 def test_a_commit_the_tests_could_not_run_on_is_named():
     lines, _ = _said({"a": {"m1", "m2", "m3"}, "none": {"m1"}})
     assert "could not run on M1" in lines[0] and lines[1] == "- `a` fails since M2"
+    lines, _ = _said({"a": {"m1", "m2", "m3"}, "none": {"green"}})
+    assert lines[1] == "- `a` fails on M1, and on no commit before it could it run."
+    lines, _ = _said({"a": {"m3"}, "none": {"m3"}})
+    assert lines[1] == "- `a` failed on none of these commits this time, where it could run."
+
+
+def test_a_second_look_that_could_not_run_is_no_answer():
+    for looks in ([None, set()], [{"a"}, None]):
+        answers = iter([set(), {"a"}, *looks])
+        lines = list(find_merge.find(["a"], COMMITS[:2], lambda *_: next(answers), str.upper))
+        assert lines == ["- `a` failed on M1 first. The second look at it could not run."]
 
 
 def test_the_failed_tests_of_a_shard_by_their_ids(tmp_path):
