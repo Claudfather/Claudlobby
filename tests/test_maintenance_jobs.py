@@ -121,6 +121,30 @@ def _silent_du(tmp_path):
     return {"PATH": f"{bindir}:{os.environ['PATH']}"}
 
 
+def _blocked_log(root, name, in_the_way):
+    """As on a full disk, no line gets into the log: a folder has its name, or a file has its folder's."""
+    log = root / "state" / "logs" / name
+    if in_the_way == "logs":
+        log.parent.parent.mkdir()
+        log.parent.touch()
+    else:
+        log.mkdir(parents=True)
+    return log
+
+
+def _full_disk(tmp_path):
+    """Environment in which no temporary folder can be made and no byte gets into a file.
+
+    BASH_COMPAT=5.0: a here-document is a temporary file, as in the bash 3.2 that macOS ships.
+    """
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    _write_exec(bindir / "mktemp", "#!/bin/bash\nexit 1\n")
+    limit = tmp_path / "full-disk"          # bash reads it before the script
+    limit.write_text("trap '' XFSZ\nulimit -S -f 0\n")
+    return {"PATH": f"{bindir}:{os.environ['PATH']}", "BASH_ENV": str(limit), "BASH_COMPAT": "5.0"}
+
+
 class TestDataSweep:
     # Purge is allowlist-scoped: only known-ephemeral classes may be removed.
     # Everything else under data/ is durable by default, however old —
@@ -308,6 +332,14 @@ class TestDataSweep:
         assert r.returncode == 1, r.stdout + r.stderr
         _one_script_error(root, "data-sweep.sh", f"could not write {log}")
 
+    def test_the_purge_runs_with_no_free_disk_space(self, tmp_path, three_bots, *, scratch_plane_env):
+        root, bots, _ = three_bots
+        r = _run("data-sweep.sh", ["--purge", "f7"], root, tmp_path, _full_disk(tmp_path),
+                 scratch_plane_env=scratch_plane_env)
+        assert not list(bots.rglob("*.bak")), r.stdout + r.stderr
+        assert len(list(bots.rglob("notes.md"))) == 4, r.stdout + r.stderr
+        assert r.returncode == 1, r.stdout + r.stderr          # its log got no line
+
     def test_a_failed_delete_that_leaves_no_file_behind_still_fails_the_job(
             self, tmp_path, three_bots, *, scratch_plane_env):
         root, _, _ = three_bots
@@ -365,14 +397,8 @@ class TestDiskMonitor:
 
     @pytest.mark.parametrize("in_the_way", ["disk-monitor.log", "logs"])
     def test_the_alert_goes_out_when_the_log_cannot_be_written(self, tmp_path, in_the_way, *, scratch_plane_env):
-        """As on a full disk, no line gets into the log: a folder has its name, or a file has its folder's."""
         root = _signal_root(tmp_path)
-        log = root / "state" / "logs" / "disk-monitor.log"
-        if in_the_way == "logs":
-            log.parent.parent.mkdir()
-            log.parent.touch()
-        else:
-            log.mkdir(parents=True)
+        log = _blocked_log(root, "disk-monitor.log", in_the_way)
         r = _run("disk-monitor.sh", ["--threshold", "1"], root, tmp_path,
                  scratch_plane_env=scratch_plane_env, serve=True)
         assert "FLEET ALERT [disk_high]" in _captured(tmp_path), r.stdout + r.stderr
@@ -380,10 +406,7 @@ class TestDiskMonitor:
         _one_script_error(root, "disk-monitor.sh", f"could not write {log}")
 
     def test_the_alert_reaches_telegram_with_no_free_disk_space(self, tmp_path, *, scratch_plane_env):
-        """No temporary folder can be made and no byte gets into a file; the real tg-post.sh sends.
-
-        BASH_COMPAT=5.0: a here-document is a temporary file, as in the bash 3.2 that macOS ships.
-        """
+        """The real tg-post.sh sends."""
         root = _signal_root(tmp_path, bots_at="local/eng/runtime/bots")
         _native_fixture(tmp_path, "tg-post.sh")
         channel = tmp_path / "channel"
@@ -391,16 +414,11 @@ class TestDiskMonitor:
         (channel / ".env").write_text("TELEGRAM_BOT_TOKEN=8888888:AAAAAAAAAAAAAAAAAAAA\n")
         with (root / "local/eng/runtime/bots/tbot/bot.conf").open("a") as conf:
             conf.write(f'export TELEGRAM_STATE_DIR="{channel}"\n')
-        bindir = tmp_path / "bin"
-        bindir.mkdir()
-        _write_exec(bindir / "mktemp", "#!/bin/bash\nexit 1\n")
-        _write_exec(bindir / "curl", '#!/bin/bash\nulimit -S -f unlimited\nprintf "%s\\n" "$@" >> "$TG_CAPTURE"\n'
-                                     "echo '{\"ok\":true}'\n")
-        full = tmp_path / "full-disk"          # bash reads it before the script
-        full.write_text("trap '' XFSZ\nulimit -S -f 0\n")
-        r = _run("disk-monitor.sh", ["--threshold", "1"], root, tmp_path,
-                 {"PATH": f"{bindir}:{os.environ['PATH']}", "BASH_ENV": str(full), "BASH_COMPAT": "5.0"},
-                 scratch_plane_env=scratch_plane_env)
+        env = _full_disk(tmp_path)
+        _write_exec(tmp_path / "bin" / "curl",
+                    '#!/bin/bash\nulimit -S -f unlimited\nprintf "%s\\n" "$@" >> "$TG_CAPTURE"\n'
+                    "echo '{\"ok\":true}'\n")
+        r = _run("disk-monitor.sh", ["--threshold", "1"], root, tmp_path, env, scratch_plane_env=scratch_plane_env)
         assert "text=FLEET ALERT [disk_high]" in _captured(tmp_path), r.stdout + r.stderr
         assert r.returncode == 1, r.stdout + r.stderr          # its log got no line
 
@@ -492,6 +510,42 @@ class TestFleetMemoryCheck:
         assert r.returncode == 0, r.stderr
         assert _captured(tmp_path) == ""
         assert "memory_high" not in _events(root)
+
+    def test_the_alert_goes_out_before_the_report(self, tmp_path, *, scratch_plane_env):
+        """The report asks every bot's tmux server, and that can take long while memory is short."""
+        root = _signal_root(tmp_path, bots_at="local/eng/runtime/bots")
+        log = root / "state" / "logs" / "fleet-memory-check.log"
+        _write_exec(tmp_path / "native" / "tg-post.sh",
+                    TG_STUB + f'[ ! -s "{log}" ] || echo "after the report" >> "$TG_CAPTURE"\n')
+        r = _run("fleet-memory-check.sh", ["--threshold", "1"], root, tmp_path,
+                 scratch_plane_env=scratch_plane_env, serve=True)
+        assert r.returncode == 0, r.stderr
+        assert "FLEET ALERT [memory_high]" in _captured(tmp_path)
+        assert "after the report" not in _captured(tmp_path)
+        report = log.read_text()
+        assert re.search(r"^    tbot +\d+ MB", report, re.M), report
+        assert " ALERT — available RAM " in report
+
+    @pytest.mark.parametrize("threshold, in_the_way", [
+        ("1", "fleet-memory-check.log"), ("1", "logs"), ("99", "fleet-memory-check.log")])
+    def test_a_log_that_cannot_be_written_keeps_no_alert_back_and_fails_the_job(
+            self, tmp_path, threshold, in_the_way, *, scratch_plane_env):
+        root = _signal_root(tmp_path)
+        log = _blocked_log(root, "fleet-memory-check.log", in_the_way)
+        r = _run("fleet-memory-check.sh", ["--threshold", threshold], root, tmp_path,
+                 scratch_plane_env=scratch_plane_env, serve=True)
+        assert ("FLEET ALERT [memory_high]" in _captured(tmp_path)) == (threshold == "1"), r.stdout + r.stderr
+        assert r.returncode == 1, r.stdout + r.stderr
+        _one_script_error(root, "fleet-memory-check.sh", f"could not write {log}")
+
+    def test_the_alert_goes_out_with_no_free_disk_space(self, tmp_path, *, scratch_plane_env):
+        root = _signal_root(tmp_path)
+        _write_exec(tmp_path / "native" / "tg-post.sh",          # it has to write down what it is given
+                    TG_STUB.replace("\n", "\nulimit -S -f unlimited\n", 1))
+        r = _run("fleet-memory-check.sh", ["--threshold", "1"], root, tmp_path, _full_disk(tmp_path),
+                 scratch_plane_env=scratch_plane_env)
+        assert "FLEET ALERT [memory_high]" in _captured(tmp_path), r.stdout + r.stderr
+        assert r.returncode == 1, r.stdout + r.stderr          # its log got no line
 
 
 class TestReloadFleetRefreshesOnlyPlugins:
