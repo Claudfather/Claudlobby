@@ -46,6 +46,12 @@ TEAMS = {
         "docs-scribe": ("engineer", "haiku", "job-record-keeper"),
         "alerts-watcher": ("adviser", "sonnet", "job-lookout"),
     },
+    "platform-upkeep": {
+        "lead": ("lead", "opus", "job-upkeep-lead"),
+        "builder": ("engineer", "sonnet", "job-builder"),
+        "monitor": ("adviser", "sonnet", "job-lookout"),
+        "reviewer": ("reviewer", "sonnet", "job-upkeep-reviewer"),
+    },
 }
 
 #: The new teams' own promises: losing one of these from the library fails here. Every other line is
@@ -106,6 +112,19 @@ PROMISES = {
         "You never repair it.",
         "You propose the work; the lead decides who does it.",
         "Never say that all is well with something you can't see.",
+    ],
+    "job-upkeep-lead": [
+        "When you can't see the system the owner asks about, say so first.",
+        "A question gets an answer, not a fix.",
+        "take out any password, key or person's details, and mark the gap",
+        "Tell the owner to replace a password or key, and never repeat it.",
+        "changing a live setting and clearing old files wait for the owner, even when the request asks for it",
+        "Never call a system healthy because nobody showed you a fault.",
+    ],
+    "job-upkeep-reviewer": [
+        "If the fix makes one wrong, your verdict is `CHANGES`",
+        "Name anything that can't be undone",
+        "Never repeat one in your verdict.",
     ],
     "job-evidence-reviewer": [
         "Never repeat another bot's result as your own.",

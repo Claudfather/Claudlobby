@@ -93,3 +93,4 @@ missions/*.md
 !/examples/teams/project-team/fleet.yaml
 !/examples/teams/product-engineering/fleet.yaml
 !/examples/teams/data-platform/fleet.yaml
+!/examples/teams/platform-upkeep/fleet.yaml

@@ -50,6 +50,8 @@ PARTS = {
     ("expertise", "job-warehouse-reviewer"): ("Estimates what a change reads and costs, and whether it would block other people's work.", "knows"),
     ("expertise", "job-record-keeper"): ("Keeps the project's notes true, and changes nothing else.", "knows"),
     ("expertise", "job-lookout"): ("Sorts the problems it is shown and reports them. It never repairs them.", "knows"),
+    ("expertise", "job-upkeep-lead"): ("Puts the fixes you ask for in order, and tells you what needs you.", "knows"),
+    ("expertise", "job-upkeep-reviewer"): ("Checks that each fix works and that the project's notes still match.", "knows"),
     ("expertise", "local-project"): ("Knows how to work inside one project folder on this computer.", "knows"),
     ("skills", "dispatch"): ("Hands work to the other bots, and follows it up.", "can"),
     ("skills", "fleet-status"): ("Checks how each bot on the team is doing.", None),
