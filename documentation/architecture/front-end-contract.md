@@ -455,7 +455,7 @@ The first setup is older than any session, so none of the doors above is open ye
 card, and every field of it says what the yes is for. Two files have them all:
 
 - `setup/root`: the plans of the system step, which runs as root. Ubuntu's package lists, the packages with the bots' account and its services, and the private Tailscale address.
-- `runs/computer`: the cards of the computer guide after it, in order: `prepare_directories`, `initialize_owner`, `pair_owner`, `initialize_link_storage`, `bind_workspace` and `start_workspace`. One that is done isn't asked again.
+- `runs/computer`: the cards of the computer guide after it, in order: `prepare_directories`, `initialize_owner`, `pair_owner`, `initialize_link_storage`, `bind_workspace` and `start_workspace`. One that is done isn't asked again. Two stops have codes of their own: `workspace_link_differs` (the computer keeps a link that ended, that is from an earlier pairing or that belongs to another website: nothing was replaced) and `service_silent` (it is started, and its service doesn't answer: another start is no cure).
 
 ## Guesses
 
