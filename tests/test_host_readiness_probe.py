@@ -758,14 +758,10 @@ def test_the_worst_case_stays_small_and_fast(host, tmp_path):
     assert logins == {"team": {"uid": 9999999999, "policy": longest_word}, "next_uid": 59999,
                       "prepared": [{"name": name, "uid": uid} for name, uid in longest.items()],
                       "uncertain": False}
-    # Root mode runs under dash on Ubuntu: 3 seconds. bash 3.2, /bin/sh on a
-    # Mac (where root mode never runs), splits braces more slowly, and a shared
-    # macOS runner took 6.2 seconds: 15 there, which still catches a run whose
-    # time grows with the square of the input (minutes at this size).
-    bash = subprocess.run(["/bin/sh", "-c", 'printf %s "${BASH_VERSION-}"'],
-                          capture_output=True, timeout=5).stdout
-    budget = 15 if bash else 3
-    assert elapsed < budget, f"worst case took {elapsed:.2f}s under {'bash' if bash else 'dash'}"
+    # The website, which runs the probe, stops it after 20 seconds. A run whose time grows with the
+    # square of the input takes minutes at this size, so 15 catches it. It takes a second or two
+    # under dash on Ubuntu, 3.6 on a busy runner, and 6.2 on a macOS runner, whose /bin/sh is bash 3.2.
+    assert elapsed < 15, f"the worst case took {elapsed:.2f}s"
 
 
 def leaf_module():
