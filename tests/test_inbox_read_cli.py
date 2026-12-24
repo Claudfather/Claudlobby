@@ -30,7 +30,7 @@ def test_inbox_keeps_fleet_work_and_viewer_reports_separate(active, monkeypatch,
         conn.execute("UPDATE work_items SET project_key=NULL, workstream_id=NULL "
                      "WHERE work_item_id='wi_inbox'")
         raise_id = _event(conn, "wi_inbox", None, "escalated", fleet_uid=bindings["fleet_uid"],
-                          actor_uid="actor_manager", detail='{"by":"manager","question":"Which priority?"}')
+                          actor_uid="actor_manager", detail='{"by":"manager","question":"Which\\u001b[2J priority?"}')
         _assignment(conn, "asg_orphan", "wi_missing", fleet_uid=bindings["fleet_uid"])
 
     (root / "state/plane/capture.json").write_text('{"*":"full"}')
@@ -77,7 +77,8 @@ def test_inbox_keeps_fleet_work_and_viewer_reports_separate(active, monkeypatch,
     assert first["attention"]["recorded_escalations"] == [{
         "task_id": "wi_inbox", "assignment_id": None, "event_id": raise_id,
         "actor_uid": "actor_manager", "occurred_at": "2026-09-01T00:00:00Z",
-        "by": "manager", "question": "Which priority?"}]
+        "by": "manager", "question": "Which\x1b[2J priority?",
+        "question_id": raise_id, "asker_uid": None, "asker_alias": None, "cannot_answer": "not_proven"}]
     assert first["attention"]["escalation_observation"] == (
         "currently_open_task_escalations_including_queued_work")
     assert first["attention"]["alert_window_hours"] == brief.ALERT_WINDOW_H
@@ -97,7 +98,7 @@ def test_inbox_keeps_fleet_work_and_viewer_reports_separate(active, monkeypatch,
     plain = capsys.readouterr().out
     assert "Open work on this page: 0" in plain
     assert "currently open task escalations (including queued work): 1" in plain
-    assert f"task escalation wi_inbox\tassignment=-\tevent={raise_id}\tquestion=Which priority?" in plain
+    assert f"task escalation wi_inbox\tassignment=-\tevent={raise_id}\tquestion=Which\\u001b[2J priority?" in plain and "\x1b" not in plain
     assert "Work history caveat: 1 recorded issue(s), 1 blocking" in plain
     assert "work issue dangling_assignment\ttask=wi_missing assignment=asg_orphan" in plain
 

@@ -28,6 +28,7 @@ fleet:
     model: sonnet
     channels: []
     mcp: []
+    account_connectors: false
     remote_control: false
     permission_mode: auto
     dangerously_skip_permissions: false

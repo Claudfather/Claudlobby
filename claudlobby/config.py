@@ -987,6 +987,10 @@ class BotConfig:
     # --remote-control. Unset (None) takes the role default when FleetConfig is
     # built: on for the fleet manager, off for every other bot.
     remote_control: bool | None = None
+    # False writes Claude Code's `disableClaudeAiConnectors: true` into the bot's
+    # settings: the connections of the claude.ai account it runs on are not loaded.
+    # Unset or True writes nothing, since a false there cannot turn them back on.
+    account_connectors: bool | None = None
     # Conservative default: with neither field set the composer emits
     # `--permission-mode acceptEdits` (see compose_bot_conf). dangerously_skip is
     # an explicit opt-in.
@@ -2004,15 +2008,22 @@ def _coerce_briefing(raw: dict | None) -> BriefingConfig | None:
             "briefing.slots must declare at least one slot "
             "(e.g. slots: {morning: '*-*-* 08:30:00'})"
         )
-    slots: dict[str, str] = {}
-    for name, expr in slots_raw.items():
-        name = str(name)
+    sections_raw = _shaped(
+        "briefing.sections",
+        raw.get("sections"),
+        dict,
+        "sections: {morning: [overnight]}",
+    )
+    for name in map(str, [*slots_raw, *sections_raw]):
         if not SHELL_IDENT_RE.match(name):
             raise ValueError(
                 f"briefing slot name {name!r} is not a shell identifier "
                 "([A-Za-z_][A-Za-z0-9_]*) — it becomes the BRIEFING_SECTIONS_<SLOT> "
                 "env-var suffix"
             )
+    slots: dict[str, str] = {}
+    for name, expr in slots_raw.items():
+        name = str(name)
         expr = _shaped(f"briefing.slots.{name}", expr, str, "'*-*-* 08:30:00'")
         if len(expr.split()) == 5:
             raise ValueError(
@@ -2020,12 +2031,6 @@ def _coerce_briefing(raw: dict | None) -> BriefingConfig | None:
                 "use a systemd OnCalendar expression (e.g. '*-*-* 08:30:00')"
             )
         slots[name] = expr
-    sections_raw = _shaped(
-        "briefing.sections",
-        raw.get("sections"),
-        dict,
-        "sections: {morning: [overnight]}",
-    )
     sections = {
         str(k): [
             str(s) for s in _shaped(f"briefing.sections.{k}", v, list, "[overnight]")
@@ -2437,6 +2442,7 @@ def _coerce_bot(name: str, raw: dict[str, Any], defaults: dict[str, Any]) -> Bot
             key: raw[key] for key in (*_RETIRED_BOT_KEYS, *_RETIRED_BOT_NOTES) if key in raw
         },
         remote_control=_role_bool("remote_control"),
+        account_connectors=_tristate("account_connectors"),
         dangerously_skip_permissions=_bool("dangerously_skip_permissions", False),
         permission_mode=_parse_enum(
             "permission_mode",
@@ -2913,11 +2919,14 @@ _EXPLAIN_BOT_INHERITED_SCALARS = frozenset({
     "skip_auto_permission_prompt", "skip_dangerous_mode_permission_prompt",
     "prompt_suggestions", "disable_nonessential_traffic", "spinner_tips_enabled",
     "preferred_notif_channel", "prefers_reduced_motion", "auto_compact_window",
+    "account_connectors",
 })
 _EXPLAIN_BOT_LOCAL_SCALARS = frozenset({"name", "role", "voice", "reports_to", "startup_prompt"})
 # Inherited scalars whose built-in default follows the bot's role, which
 # `fleet.manager` decides (FleetConfig.__post_init__).
 _EXPLAIN_BOT_ROLE_DEFAULTS = frozenset({"remote_control"})
+# Inherited scalars whose null means unset, so the next tier decides (_tristate).
+_EXPLAIN_BOT_NULL_INHERITS = frozenset({"account_connectors"})
 
 
 def scalar_config_origin(fleet_yaml: Path, merged_defaults: dict, field: str,
@@ -2935,6 +2944,10 @@ def scalar_config_origin(fleet_yaml: Path, merged_defaults: dict, field: str,
         return ("fleet", f"fleet.{field}") if field in raw_fleet else ("built_in", None)
     raw_bot = (raw_fleet.get("bots") or {}).get(bot) or {}
     if field in _EXPLAIN_BOT_INHERITED_SCALARS:
+        if field in _EXPLAIN_BOT_NULL_INHERITS:
+            raw_bot, merged_defaults = (
+                {key: value for key, value in tier.items() if value is not None}
+                for tier in (raw_bot, merged_defaults))
         _, source = _select_bot_scalar(raw_bot, merged_defaults, field)
         if source == "built_in" and field in _EXPLAIN_BOT_ROLE_DEFAULTS:
             return "role_default", "fleet.manager"

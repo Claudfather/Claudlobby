@@ -764,7 +764,8 @@ job_observation() {
 #
 # A script that sets LIB_COMMON_NO_SCRATCH=1 gets no directory, so it also starts
 # when there is no room for one: disk-monitor.sh and tg-post.sh carry the alert
-# about a full disk.
+# about a full disk, data-sweep.sh frees space on it, and fleet-memory-check.sh
+# has an alert of its own to send.
 if [ "${LIB_COMMON_NO_SCRATCH:-}" = 1 ]; then
     _LC_TMPDIR=""
 elif ! _LC_TMPDIR=$(mktemp -d 2>/dev/null) && ! _LC_TMPDIR=$(mktemp -d -t 'lib-common.XXXXXXXXXX'); then

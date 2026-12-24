@@ -382,7 +382,8 @@ def test_only_the_workspace_start_may_leave_the_goal_out(world):
 
 def test_todays_guide_team_file_is_byte_identical_to_before(world):
     """The nine-card typed guide's team: the local-project template over its one project folder, as it composed
-    before the first team became a git project (tests/fixtures/guide-team-golden.yaml, the home written {home})."""
+    before the first team became a git project (tests/fixtures/guide-team-golden.yaml, the home written {home}).
+    One line was added on purpose since: ``account_connectors: false``, which every shipped team file has."""
     from claudlobby.commands.owner_setup_consent import BROWSER_FAMILY, PROVIDER_PROFILE
     root, package, home = world
     source = starter.guide_team_source()
