@@ -12,14 +12,17 @@ import pytest
 from claudlobby import owner_address
 from claudlobby.command_result import CommandFailure
 from claudlobby.commands import host_owner_connect as command
+from claudlobby.installation import InstallationError
 from claudlobby.owner_address import AddressRefused, INSTALL, LOGINCTL, REMOVE, SYSTEMCTL, TAILSCALE, TIMEOUT, TRUE
 from claudlobby.plane.ids import ensure_host_uid
-from claudlobby.plane.owner_access import AccessDenied, OwnerAccess
+from claudlobby.plane.owner_access import AccessDenied, AccessUnavailable, OwnerAccess
 from claudlobby.plane.owner_replacement import Connection, OwnerReplacement
+from claudlobby.runtime_admission import ReleaseMismatch
 from tests.connected_session import ISSUER, NEXT_OWNER, ORIGIN, OWNER, ask, code_of, connect, pair
 
 NAME = "home-server.example.ts.net"
 ADDRESS = "192.0.2.7"
+NOT_TEXT = UnicodeDecodeError("utf-8", b"\xc3chris", 0, 1, "invalid continuation byte")
 
 
 class Machine:
@@ -183,6 +186,19 @@ def machine(tmp_path, monkeypatch):
             return False
     made.storage = storage
     made.now = lambda: made.store.replacement().connection()
+    # Who may write is asked only about teams that nobody may write to yet; the tests of that question empty ``may``.
+    made.may, made.people, made.refuses = {"front-desk": "sam", "store": "sam"}, {"reviewer": "other", "kim": "person"}, {}
+
+    def allow(_store, connection, team, name):
+        if connection != made.now():
+            raise AccessDenied("connection_changed")
+        if team in made.refuses:
+            raise made.refuses[team]
+        made.may[team] = name
+    for name, value in {"names": lambda _store, connection, teams: {team: made.may.get(team) for team in teams}, "allow": allow,
+                        "known": lambda _store, name: made.people.get(name)}.items():
+        monkeypatch.setattr(command.writes, name, value)
+    monkeypatch.setattr(command, "_account", lambda: "sam")
     made.digits = lambda person=OWNER, **who: lambda: code_of(ask(made.store, person, **who))
     return made
 
@@ -278,7 +294,7 @@ def test_another_person_s_connection_ends_before_anything_else(anothers):
     assert len(seen) == 7 and not any(seen), "the records were marked and six steps ran as root"
     assert anothers.now().owner.principal == OWNER
     assert "for another Tailscale account. That happens first." in " ".join(text.split())
-    assert "stays" in done.lines[1]
+    assert "stays" in done.lines[-1]
 
 
 def test_a_failed_run_never_brings_another_person_back(anothers):
@@ -757,8 +773,9 @@ def test_a_tailscale_that_others_can_change_is_never_asked(monkeypatch):
 def test_nothing_steers_the_terminal_or_the_reader(machine, monkeypatch):
     monkeypatch.setattr(command, "_tailscale", lambda: (NAME, (ADDRESS,), OWNER, "sam\x1b[2J\u202emoc@"))
     monkeypatch.setattr(command, "_service", lambda _root: ((machine.settings, machine.socket), ("front\x1b]0;desk",)))
-    _, text = connected(machine)
-    assert "sam?[2J?moc@" in text and "front?]0;desk" in text and "\x1b" not in text and "\u202e" not in text
+    done, text = connected(machine, "y", machine.digits(), "y", "y", "")
+    text += " ".join(done.lines)
+    assert "sam?[2J?moc@" in text and text.count("front?]0;desk") == 4 and "\x1b" not in text and "\u202e" not in text
 
 
 def test_a_question_nobody_answers_ends_by_itself():
@@ -782,3 +799,224 @@ def test_a_question_nobody_answers_ends_by_itself():
 
 def test_nothing_stored_is_no_connection():
     assert not Connection(None, None).works
+
+
+@pytest.fixture
+def silent(machine):
+    """This computer, where nobody may write to a team from the website yet."""
+    machine.may.clear()
+    return machine
+
+
+def asked_to_write(machine, *answers):
+    done, text = connected(machine, "y", machine.digits(), "y", *answers)
+    assert text.index("\nConnected.\n") < text.index("You can also write to your teams")
+    assert machine.now().works and done.data["state"] == "connected"
+    return " ".join(done.lines), " ".join(text.split())
+
+
+@pytest.mark.parametrize("answers, may, says", [
+    (("",), {}, "The website can only read for now. Run `claudlobby host owner connect` again if you want to write"),
+    (("n",), {}, "only read for now"),
+    (("NO",), {}, "only read for now"),
+    (("y", ""), {"front-desk": "sam", "store": "sam"}, "From the website you can write to front-desk, store as sam."),
+    (("YES", "Chris"), {"front-desk": "chris", "store": "chris"}, "front-desk, store as chris."),
+    (("store", ""), {"store": "sam"}, "you can write to store as sam."),
+    (("store, front-desk", ""), {"front-desk": "sam", "store": "sam"}, "front-desk, store as sam."),
+    (("kitchen", "store", ""), {"store": "sam"}, "store as sam."),
+    (("kitchen", "y store", "all"), {}, "That was 3 times. The website can only read"),
+    (("y", "lead", "reviewer", "sam"), {"front-desk": "sam", "store": "sam"}, "as sam."),
+    (("y", "lead", "x", "human:sam"), {}, "That was 3 times. The website can only read"),
+    (("y", "kim", "y"), {"front-desk": "kim", "store": "kim"}, "as kim."),
+    (("y", "kim", "", ""), {"front-desk": "sam", "store": "sam"}, "as sam."),
+    # A line that isn't text is a wrong answer, never the default: neither a no nor the account's own name.
+    ((NOT_TEXT, "store", ""), {"store": "sam"}, "store as sam."),
+    (("y", NOT_TEXT, "chris"), {"front-desk": "chris", "store": "chris"}, "as chris."),
+    ((command._Declined("Nobody answered."),), {}, "Nobody answered. The website can only read"),
+    ((KeyboardInterrupt(),), {}, "Stopped. The website can only read"),
+    (("y", EOFError()), {}, "Stopped. The website can only read"),
+])
+def test_who_may_write_is_asked_after_the_connection_and_no_is_the_default(silent, answers, may, says):
+    said, text = asked_to_write(silent, *answers)
+    assert silent.may == may and says in said and said.endswith("your teams are there.")
+    assert "as your own words, and as your yes when they ask you something in a message" in text
+    assert "never answers a request that waits for your approval" in text
+
+
+def test_a_computer_without_teams_has_nothing_to_ask_about(silent, monkeypatch):
+    monkeypatch.setattr(command, "_service", lambda _root: ((silent.settings, silent.socket), ()))
+    done, text = connected(silent)
+    assert "Allow it" not in text and done.lines[0].startswith("This computer has no teams yet. The website can only read")
+    assert done.lines[-1] == "Go back to the website."
+
+
+@pytest.mark.parametrize("answer", ["", "y", "store"])
+@pytest.mark.parametrize("later", [False, True])
+def test_a_connection_that_ended_during_the_question_is_never_called_connected(silent, answer, later):
+    if later:
+        asked_to_write(silent, "")
+
+    def meanwhile():
+        silent.store.replacement().end(expected=silent.now())
+        return answer
+    answers = [*(() if later else ("y", silent.digits(), "y")), meanwhile, *([""] if later or answer else [])]
+    said, _ = refused(silent, *answers)
+    assert said.startswith("This computer's connection was changed by something else meanwhile. No website can read this")
+    assert silent.may == {} and "your teams are there" not in said
+
+
+def test_a_name_that_can_t_be_used_isn_t_offered(silent, monkeypatch):
+    for account in ("root", "reviewer", "Sam_1"):
+        monkeypatch.setattr(command, "_account", lambda account=account: account)
+        terminal = Terminal("", "", "")
+        with pytest.raises(AddressRefused):
+            command._which_name(silent.store, terminal)
+        assert "[" not in terminal.text and "not a role such as lead" in terminal.text
+
+
+def test_a_team_that_refuses_stops_there_and_the_others_stay(silent):
+    silent.refuses["store"] = AddressRefused("It is being changed.")
+    said, _ = asked_to_write(silent, "y", "")
+    assert silent.may == {"front-desk": "sam"}
+    assert "write to front-desk as sam. store: It is being changed. Run `claudlobby host owner connect` again" in said
+    silent.refuses = {"store": OSError("disk")}
+    done, _ = connected(silent, "y")
+    assert done.lines == ("From the website you can write to front-desk as sam.",
+                          "store: Stopped. Run `claudlobby host owner connect` again to go on.")
+    silent.refuses = {"front-desk": KeyboardInterrupt()}
+    silent.may.clear()
+    done, _ = connected(silent, "y", "")
+    assert done.lines == ("The website can only read.",
+                          "front-desk: Stopped. Run `claudlobby host owner connect` again to go on.")
+
+
+def test_the_next_run_asks_only_about_teams_without_it_and_then_ends(silent):
+    asked_to_write(silent, "store", "chris")
+    before, silent.asked = silent.now(), 0
+    done, text = connected(silent, "y")
+    assert silent.may == {"front-desk": "chris", "store": "chris"} and "[sam]" not in text, "the name is known already"
+    assert "Allow it for all of these, as chris? [y/N" in text, "a yes covers only a name that the question said"
+    assert "Teams  front-desk\n" in text and done.lines == ("From the website you can write to front-desk, store as chris.",)
+    done, text = connected(silent, "")
+    assert "you can write to front-desk, store as chris." in text and "Allow it" not in text
+    assert (silent.now(), silent.asked) == (before, 0)
+
+
+@pytest.mark.parametrize("held", [{"front-desk": "sam", "store": "chris"}, {"front-desk": "lead"}, {"front-desk": "reviewer"}])
+def test_a_name_that_isn_t_the_same_everywhere_or_can_t_be_one_is_asked_for(silent, monkeypatch, held):
+    asked_to_write(silent, "")
+    monkeypatch.setattr(command, "_service", lambda _root: ((silent.settings, silent.socket), ("front-desk", "kitchen", "store")))
+    silent.may.update(held)
+    done, text = connected(silent, "kitchen", "robin")
+    assert "Allow it for all of these? [y/N" in text and silent.may["kitchen"] == "robin"
+    assert "kitchen as robin" in done.lines[0]
+
+
+def test_no_to_writing_still_offers_another_account(silent):
+    asked_to_write(silent, "")
+    done, text = connected(silent, "", "")
+    assert text.index("Allow it for all") < text.index("another website account") and done.lines == ("Nothing was changed.",)
+    said, _ = refused(silent, KeyboardInterrupt())
+    assert said == "Stopped. The connection that was there is unchanged." and silent.now().works
+
+
+def test_what_can_t_be_read_back_is_never_claimed(silent, monkeypatch):
+    names, reads = command.writes.names, []
+
+    def once(*args):
+        reads.append(args)
+        if len(reads) > 1:
+            raise AccessUnavailable()
+        return names(*args)
+    monkeypatch.setattr(command.writes, "names", once)
+    said, _ = asked_to_write(silent, "y", "")
+    assert "`claudlobby host owner status` shows what this person may write to" in said and "you can write to" not in said
+
+
+# The storing itself, with a real team, its records and its committed configuration.
+from claudlobby.commands import host_owner_writes as writes  # noqa: E402
+from tests.fixtures.current_runtime import current_runtime as cold, tmp_path  # noqa: E402,F401,F811
+from tests.test_host_owner import message_owner  # noqa: E402,F401
+from tests.test_releases import installed  # noqa: E402,F401
+from tests.test_task_read_cli import active  # noqa: E402,F401
+
+
+@pytest.mark.parametrize("name", ["local-owner", "sam"])
+def test_a_yes_is_stored_for_that_team_and_messages_only(message_owner, name):  # noqa: F811
+    store, _, _, ctx = message_owner
+    owner = store.replacement().connection()
+    assert writes.names(store, owner, ("example",)) == {"example": None}
+    assert writes.known(store, name) == ("person" if name == "local-owner" else None)
+    writes.allow(store, owner, "example", name)
+    assert writes.names(store, owner, ("example",)) == {"example": name} and writes.known(store, name) == "person"
+    status = store.local_action_status()
+    assert [(grant.fleet_uid, grant.actor_alias) for grant in status.message_grants] == [(ctx.fleet_uid, f"human:{name}")]
+    assert not (status.nudge_grants or status.feedback_grants or status.permission_grants or status.mission_grants)
+
+
+def test_a_bot_s_name_is_never_a_person_s(message_owner):  # noqa: F811
+    store, _, _, ctx = message_owner
+    assert ctx.bots and all(writes.known(store, name) == "other" for name in ctx.bots)
+    assert writes.refused("lead") and writes.refused("Sam") and writes.refused("") and not writes.refused("sam")
+
+
+@pytest.mark.parametrize("meanwhile", ["ended", "another person", "no website account", "another website account"])
+@pytest.mark.parametrize("step", ["names", "before the name is recorded", "right before it is stored"])
+def test_nothing_is_stored_for_a_connection_that_changed(message_owner, monkeypatch, meanwhile, step):  # noqa: F811
+    store = message_owner[0]
+    store.revoke_owner(expected_revision=message_owner[2].revision)
+    owner = pair(store)
+    connect(store, owner)
+    asked_for = store.replacement().connection()
+
+    def change():
+        if meanwhile in ("ended", "another person"):
+            store.revoke_owner(expected_revision=owner.revision)
+        else:
+            store.workspace().revoke(expected_binding=asked_for.binding, expected_owner=owner)
+        if meanwhile == "another person":
+            pair(store, NEXT_OWNER)
+        elif meanwhile == "another website account":
+            connect(store, owner)
+    if step == "names":
+        change()
+        with pytest.raises(AccessDenied, match="connection_changed"):
+            writes.names(store, asked_for, ("example",))
+    else:
+        reads = {"before the name is recorded": 1, "right before it is stored": 2}[step]
+        real, seen = writes.stands, []
+
+        def stands(*args):
+            seen.append(args)
+            if len(seen) == reads:
+                change()
+            real(*args)
+        monkeypatch.setattr(writes, "stands", stands)
+        with pytest.raises(AccessDenied, match="connection_changed"):
+            writes.allow(store, asked_for, "example", "sam")
+        assert (writes.known(store, "sam") is None) == (reads == 1)
+    assert store.local_action_status().message_grants == ()
+
+
+@pytest.mark.parametrize("trouble, says", [
+    (InstallationError("git took too long"), "This computer's setup can't be read now."),
+    (ReleaseMismatch("the release changed", "one", "two"), "This computer was updated meanwhile."),
+    (OSError("disk"), "This computer's records can't be read or written now."),
+])
+def test_what_stops_the_storing_is_said_plainly(message_owner, monkeypatch, trouble, says):  # noqa: F811
+    def refuses(*_):
+        raise trouble
+    monkeypatch.setattr("claudlobby.commands.host_owner._grant_preview", refuses)
+    with pytest.raises(AddressRefused) as stopped:
+        writes.allow(message_owner[0], message_owner[0].replacement().connection(), "example", "sam")
+    assert str(stopped.value) == says
+
+
+def test_a_name_that_changed_hands_or_a_team_that_is_gone_is_said_in_words(message_owner):  # noqa: F811
+    store = message_owner[0]
+    owner = store.replacement().connection()
+    writes.allow(store, owner, "example", "sam")
+    with pytest.raises(AddressRefused, match="^Message grant changed or already belongs to another actor"):
+        writes.allow(store, owner, "example", "kim")
+    with pytest.raises(AddressRefused):
+        writes.names(store, owner, ("kitchen",))

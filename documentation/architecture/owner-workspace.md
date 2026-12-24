@@ -153,7 +153,22 @@ writes the settings file and never stops or restarts a bot.
    It doesn't prove Tailscale's access rules, or that another device finds the way.
 6. It takes the eight digits that the person's own page shows, says which website asks and
    since when, and asks once more. That yes makes the account this computer's only
-   connection in [one write](#replacing-a-connection-in-one-write), for reading only.
+   connection in [one write](#replacing-a-connection-in-one-write), for reading only until
+   the next question is answered.
+7. With the connection in place it asks which of the teams the person may also write to, and
+   under which name the bots see them. No is the default. A yes stores, team by team, what
+   `host owner allow-messages --register-actor` stores: ordinary messages for that team,
+   that name and this connection. This one yes stands for the two typed confirmations there.
+   It gives no nudges, comments, project changes or answers to stored requests. A bot does
+   take a message as the person's own words, so also as a yes to what it asked in a message.
+
+A later run, on a computer in order, says which teams the person may write to and asks
+only about the others. The question names the name they have already, if it is one name for
+every team. This needs no password. `disconnect` ends these permissions with the
+connection, and so does connecting another account. `host owner revoke-messages` ends one
+alone; `host owner revoke-workspace` ends only the link and leaves them. The name can't be a
+role's or a bot's id, and a name that the records here already give to a person needs a yes
+of its own.
 
 The connection of the same person stays as it was until the second yes. Every end reads the
 computer again and says what is true then: whether a website can read it, and which files
