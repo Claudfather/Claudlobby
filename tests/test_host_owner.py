@@ -435,7 +435,62 @@ def test_allow_and_revoke_display_exact_binding_and_revoke_without_active_config
     assert store.current_grant() == owner
 
 
-@pytest.mark.parametrize("action", ["allow-messages", "revoke-messages", "allow-nudges", "revoke-nudges"])
+def test_answers_are_allowed_shown_and_taken_back_at_the_terminal(message_owner, monkeypatch, capsys):
+    store, _, _, ctx = message_owner
+    team = ("--target-fleet", "example", "--actor", ctx.caller.alias)
+    output = terminal(monkeypatch, iter(["ALLOW-ACTIONS\n"]))
+    assert call(store, "allow-actions", *team, "--capabilities", "answers") == 0
+    assert "- answers: answers to questions this fleet's bots ask\n" in output.getvalue()
+    status = store.local_action_status()
+    assert status.message_grants == () and [grant.actor_uid for grant in status.answer_grants] == [ctx.caller.uid]
+    capsys.readouterr()
+    assert call(store, "status", "--json") == 0
+    data = json.loads(capsys.readouterr().out)["data"]
+    assert data["message_grants"] == [] and data["answer_grants"][0]["fleet_uid"] == ctx.fleet_uid
+    assert call(store, "status") == 0 and "Answer grant: " in capsys.readouterr().out
+
+    # With both, taking back writing says both and ends both; with writing alone its words stay as they were.
+    terminal(monkeypatch, iter(["ALLOW\n"]))
+    assert allow(store) == 0
+    output = terminal(monkeypatch, iter(["no\n"]))
+    assert call(store, "revoke-messages", "--fleet-uid", ctx.fleet_uid) == 4
+    assert "Revoke both retained grants for this fleet:\nordinary messages, and answers to its bots' questions.\n" in output.getvalue()
+    assert "An answer that still waits for its bot is not sent after that.\n" in output.getvalue()
+    assert store.local_action_status().message_grants and store.local_action_status().answer_grants == status.answer_grants
+    terminal(monkeypatch, iter(["REVOKE-MESSAGES\n"]))
+    assert call(store, "revoke-messages", "--fleet-uid", ctx.fleet_uid) == 0
+    assert "Owner ordinary-message and answer grants revoked." in capsys.readouterr().out
+    after = store.local_action_status()
+    assert after.message_grants == after.answer_grants == ()
+    terminal(monkeypatch, iter(["ALLOW\n"]))
+    assert allow(store) == 0 and store.local_action_status().answer_grants == ()
+    output = terminal(monkeypatch, iter(["REVOKE-MESSAGES\n"]))
+    assert call(store, "revoke-messages", "--fleet-uid", ctx.fleet_uid) == 0
+    assert "Revoke only this retained ordinary-message grant. Owner read access remains.\n" in output.getvalue()
+
+    for allowed, asks in (("allow-answers", "ALLOW-ANSWERS\n"), ("allow-messages", "ALLOW\n")):
+        terminal(monkeypatch, iter([asks]))
+        assert call(store, allowed, *team) == 0
+    terminal(monkeypatch, iter(["REVOKE-ANSWERS\n"]))
+    assert call(store, "revoke-answers", "--fleet-uid", ctx.fleet_uid) == 0
+    alone = store.local_action_status()
+    assert alone.answer_grants == () and len(alone.message_grants) == 1
+
+
+def test_answers_allowed_while_the_person_reads_the_question_end_nothing(message_owner, monkeypatch, capsys):
+    store, _, owner, ctx = message_owner
+    binding = dict(expected_owner=owner, fleet_uid=ctx.fleet_uid, actor_uid=ctx.caller.uid, actor_alias=ctx.caller.alias)
+    store.allow_messages(**binding)
+    terminal(monkeypatch, iter([]))
+    monkeypatch.setattr(host_owner, "_approve", lambda *_: store.allow_answers(**binding))
+    assert call(store, "revoke-messages", "--fleet-uid", ctx.fleet_uid) == 4
+    assert "answer grant changed" in capsys.readouterr().err
+    status = store.local_action_status()
+    assert len(status.message_grants) == len(status.answer_grants) == 1
+
+
+@pytest.mark.parametrize("action", ["allow-messages", "revoke-messages", "allow-nudges", "revoke-nudges",
+                                    "allow-answers", "revoke-answers"])
 def test_message_grants_require_terminal_json_refusal_and_explicit_scope(message_owner, monkeypatch, action):
     store, _, _, ctx = message_owner
     extra = ["--target-fleet", "example", "--actor", "human:local-owner"] if action.startswith("allow-") else ["--fleet-uid", ctx.fleet_uid]
@@ -801,7 +856,7 @@ def test_setup_messages_uses_only_existing_messages_approval(message_owner,monke
     assert result['state']=='allowed'
     status=store.local_action_status()
     assert len(status.message_grants)==1
-    assert status.nudge_grants==status.feedback_grants==status.permission_grants==()
+    assert status.nudge_grants==status.feedback_grants==status.answer_grants==status.permission_grants==()
     assert 'choose Check again' in output.getvalue()
 
 
