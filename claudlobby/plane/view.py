@@ -95,7 +95,7 @@ from .spool import oldest_spooled_at, scan_spool
 from .ingest import now_iso as _now_iso
 from .inventory import fleet_of, qualified, qualified_labels
 from .inventory import short_alias as _short
-from .registry_read import fleet_names
+from .registry_read import shown_fleet_names
 from .presence import STALE_AFTER_S, _parse_iso, derive_presence, presence_counts
 from .sampler import PaneSampler, discover_bot_dirs
 from .queries import (
@@ -215,7 +215,7 @@ def _fetch_fleets(conn: sqlite3.Connection, actors: dict | None = None) -> dict:
     alphabetically; it is the tab a first visit opens when the viewer has
     never picked one."""
     actors = actors if actors is not None else _fleet_actors(conn)
-    names = fleet_names(conn)
+    names = shown_fleet_names(conn)
     fleets = []
     # fetched whole: each fleet runs two more queries (#1905, db.connect_ro)
     for uid, alias, first_seen, last_seen in conn.execute(_FLEET_ROWS_SQL).fetchall():

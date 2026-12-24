@@ -33,7 +33,7 @@ from claudlobby.plane.contracts import (
     validate_request,
 )
 from claudlobby.plane.emit_api import emit_batch
-from claudlobby.plane.registry_read import fleet_names
+from claudlobby.plane.registry_read import shown_fleet_names
 from claudlobby.plane.registry_emit import bot_payload, fleet_payload, run_generate_scan
 
 
@@ -557,10 +557,10 @@ def test_a_shown_name_is_recorded_only_when_set(tmp_path, *, scratch_plane_env):
     FleetPayload.model_validate(payload)
     assert bot_payload(paths, fleet, fleet.bots["lead"], "v1")["display_name"] == "Zoë"
     _scan(root, scratch_plane_env=scratch_plane_env)
-    assert fleet_names(_db(root)) == {"test-fleet": "Büro 🏢"}
+    assert shown_fleet_names(_db(root)) == {"test-fleet": "Büro 🏢"}
     manifest.write_text(manifest.read_text().replace("  display_name: Büro 🏢\n", ""))
     _scan(root, scratch_plane_env=scratch_plane_env)
-    assert fleet_names(_db(root)) == {"test-fleet": None}
+    assert shown_fleet_names(_db(root)) == {"test-fleet": None}
 
 
 def test_scan_completed_names_scope_and_counts(tmp_path, *, scratch_plane_env):

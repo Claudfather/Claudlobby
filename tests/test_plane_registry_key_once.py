@@ -110,7 +110,7 @@ def test_point_and_history_reads_compute_only_their_entitys_keys(tmp_path):
             assert run(), read
             _assert_at_most_once(calls, its_rows, read)
         calls.clear()
-        assert rr.fleet_names(conn) == {} and not calls  # every open screen asks: only fleet rows cost anything
+        assert rr.shown_fleet_names(conn) == {} and not calls  # every open screen asks: only fleet rows cost anything
 
 
 @pytest.mark.parametrize("sql, params, bound", [

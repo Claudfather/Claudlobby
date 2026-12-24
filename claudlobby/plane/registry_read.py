@@ -71,7 +71,7 @@ def current_entities(conn, *, entity_type: str | None = None,
     return rows
 
 
-def fleet_names(conn) -> dict[str, str | None]:
+def shown_fleet_names(conn) -> dict[str, str | None]:
     """Fleet alias -> the name a person gave the team, None without one. The first of two hosts' rows, as in ``org_tree``."""
     names = {}
     for row in map(_parse, _q(conn, REG_CURRENT_FLEETS_SQL)):
