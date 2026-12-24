@@ -35,7 +35,8 @@ def _body(path: str | None) -> str | None:
         with file.open("rb") as stream:
             raw = stream.read(cap + 1)
         if len(raw) > cap:
-            raise CommandFailure("invalid_argument", "task body exceeds the allowed byte limit")
+            raise CommandFailure("invalid_argument",
+                                 f"task body is over the limit of {cap} bytes; shorten it or link to the rest")
         if b"\x00" in raw:
             raise CommandFailure("invalid_argument", "task body must be text without null bytes")
         return raw.decode("utf-8")
