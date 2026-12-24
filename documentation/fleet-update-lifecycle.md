@@ -107,7 +107,7 @@ Compact `update.health_errors` carries the complete error map if its JSON fits i
 - **On goes by the change from off to on.** A job that is on in the file and that somebody removed by hand stays removed. To have it back, turn it off in the file, update, turn it on and update again.
 - **A job that this computer holds back stays off.** When the file turns on a job that is paused or switched off here, the update leaves it that way and says what to do.
 
-The first update from a version without this changes no job yet: it starts with the next one. If the file already turns off the sweep or a briefing by then, that first update is refused before it stops anything: update first, then turn it off and update again.
+The first update from a version without this changes no job yet: it starts with the next one. If the file already turns off the sweep or a briefing by then, that first update is refused before it stops anything: put the setting back, run `host update continue`, then turn it off and update again.
 
 Turn a job off with `enroll: false`, the sweep with `enabled: false`, and a briefing by taking its slot out of the file. Don't delete a job that the team's file defines itself: an update that would remove a unit is refused. (Without its entry in the team's file, a job that ships with Claudlobby goes back to its shipped setting.) For the same reason all timers at once (`system_defaults`) can't be turned off on a team that already has them, nor, on Linux, can the sweep or a briefing slot that is the team's only timed job. The computer's own jobs and services can be turned on in this computer's `system.yaml`, but not off.
 
