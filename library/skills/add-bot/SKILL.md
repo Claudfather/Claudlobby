@@ -54,11 +54,23 @@ claudlobby --root <data-root> --fleet <name> bot add --config <file>
 
 It only shows the plan: the bot's settings, and every bot on the computer that restarts. The operator starts that plan with the `--start REVIEW` it prints. When it refuses, it says why and changes nothing: fix the file and plan again.
 
-For a team that has not started yet:
+For a team that has not started yet, `bot create` prints what comes next on this computer. Give the operator all it prints.
+
+When no team has started on the computer, its commands prepare the first start and then start it:
 
 ```bash
-claudlobby --root <data-root> host update apply FULL_COMMIT
+claudlobby --root <data-root> --fleet <name> fleet setup --config <fleet.yaml> --install-directory <native-directory> --plan-only
+claudlobby --root <data-root> host update continue
 ```
+
+When the computer already runs, its commands take the team's file out of `local/` and plan the team from there. Everything else stays in the team's folder, and the plan names what the team will use of it:
+
+```bash
+mv <team-folder>/fleet.yaml <file>
+claudlobby --root <data-root> fleet add --config <file>
+```
+
+An update takes in neither: before the first start it refuses, and later it refuses a team that nobody added.
 
 The update owns composition and native enrollment; `bot create` only writes source.
 
