@@ -405,5 +405,8 @@ class StdioGuideConsent(TrustedWorkspacePresenter):
     def check_cancel(self):
         self.channel.check_cancel()
 
+    def signin_line(self, wait):
+        return self.channel.signin_line(wait)
+
     def install_provider(self, operation):
         return self.channel.install_provider(operation)
