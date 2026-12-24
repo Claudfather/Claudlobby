@@ -219,7 +219,7 @@ def test_every_line_the_guides_tell_people_to_write_is_accepted(tmp_path):
             set_key(env, name, NEW)
             assert env.read_text() == f"A=1\nexport {name}='{NEW}'\nB=2\n", line
     for example in examples:  # each line as `connector keys set` writes it, and the whole file, as somebody copies it
-        rows = re.findall(r"^(?:# )?((?:export )?([A-Z][A-Z0-9_]*)=[' ]*(.*?)[' ]*)$", example.read_text(), re.M)
+        rows = re.findall(r"^(?:#[ \t]*)?[ \t]*((?:export[ \t]+)?([A-Z][A-Z0-9_]*)=[' ]*(.*?)[' ]*)$", example.read_text(), re.M)
         assert rows and [line for line, *_ in rows] == [dotenv.key_line(name, value) for _, name, value in rows]
         env = _env(tmp_path, example.read_bytes())
         names = set(read(env)) | {"KEY"}

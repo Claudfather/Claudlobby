@@ -17,7 +17,7 @@ Use the exact approved repository and a bounded goal, replacing the example valu
 
 Review the original request ID, target revision, configuration fingerprint, team, repository, goal and native consumers. Preparation starts no agents and grants no owner/browser access. Stop before continuing until credentials, repository access and the exact native scope are approved. Starting agents can consume provider usage.
 
-GitHub MCP uses the shipped `github` fragment and its credential contract: put `GITHUB_PAT` in the team's private `.env` file, `$DATA/local/<fleet>/.env`, here `$DATA/local/example/.env`, as the line `export GITHUB_PAT='VALUE'` (create the folder if needed, and `chmod 600` the file, so it is for your user only), before the team starts, never in Git or a command argument. [GitHub](integrations.md#github) gives the token's steps and scopes. Once the team is set up, `connector keys set GITHUB_PAT` changes it ([Replace a key](runbooks/replace-a-key.md)).
+GitHub MCP uses the shipped `github` fragment and its credential contract: put `GITHUB_PAT` in the team's private `.env` file, `$DATA/local/<fleet>/.env`, here `$DATA/local/example/.env`, as the line `export GITHUB_PAT='VALUE'` (create the folder if needed, and `chmod 600` the file, so it is for your user only), before the team starts, never in Git or a command argument. [GitHub](integrations.md#github) gives the token's steps and scopes. Once the team is set up, `"$CLI" --root "$DATA" --fleet example connector keys set GITHUB_PAT` changes it ([Replace a key](runbooks/replace-a-key.md)).
 
 ```bash
 "$CLI" --root "$DATA" host update status --json
