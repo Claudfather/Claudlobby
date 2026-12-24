@@ -79,8 +79,15 @@ def _run(root, env):
         capture_output=True, text=True, env=env, timeout=120)
 
 
+def _await_startup(socket):
+    """The daemon publishes its socket before its startup writes, and answers only after them. 30 s bounds a slow
+    disk, as _ANSWER_S in test_plane_daemon.py does."""
+    assert probe_daemon(socket, 30.0)
+
+
 def _run_committed(root, env, scratch_plane_env):
     with _serving(root, scratch_plane_env) as socket:
+        _await_startup(socket)
         return _run(root, {**env, "PLANE_SOCKET": str(socket)})
 
 
@@ -268,9 +275,7 @@ def test_the_wal_size_is_recorded_once_a_plane_exists(tmp_path, *, scratch_plane
         held.commit()
         wal = Path(str(db_path(root)) + "-wal")
         with _serving(root, scratch_plane_env) as socket:
-            # Socket publication precedes startup writes; a read-only reply
-            # proves those writes finished before measuring the WAL.
-            assert probe_daemon(socket)
+            _await_startup(socket)
             before = wal.stat().st_size
             assert before > 65536
             assert _run(root, {**env, "PLANE_SOCKET": str(socket)}).returncode == 0
