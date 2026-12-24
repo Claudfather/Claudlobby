@@ -98,7 +98,7 @@ out of range becomes the nearest one allowed. The website's road to a computer i
 | `finished` | `since`, required; `state`, `completed` unless it says `failed` or `cancelled`; `fleet`, `cursor` | 50, newest first, then `next_cursor` | `task list --state completed --since TIME`, one team at a time |
 | `tasks/ID` (`wi_` and 32 hex digits) | `fleet`, one team, required, up to 240 characters | 100 assignments with 100 events each, 500 events, 100 issues, the newest 50 questions, 8 report messages; past 2 MiB the oldest questions go first, then the oldest reports, then `report_threads` and `reports_window` are missing; a task over 2 MiB without them is `unavailable` | `task show ID`; `task question show` for a question |
 | `identities` | `fleet` | 200, last seen first, no next page | none; `plane registry` comes nearest |
-| `inventory` | `fleet` | none | `plane registry --type bot`, `project` or `library_item` |
+| `inventory` | `fleet` | none | `plane registry --type bot`, `project` or `library_item`; `--show TEAM` for `manager` |
 | `equipment` | `alias`, required | one bot | `plane registry --show ALIAS`, `--history ALIAS` |
 | `org` | `fleet`; without it, the first team by name | one team | none; `fleet show` comes nearest, from the saved configuration |
 | `utilization` | `fleet` | 7 days | `fleet utilization` |
@@ -481,10 +481,14 @@ set it or the lead's setting filled it in at hand-out (24 hours unless changed);
 `workstream_id` is on record; a task gets one of its own unless it joined another or was moved there, so it seldom
 groups anything, and an old task can have none. `last_seen` in `org` is when the team's configuration was recorded, not when anybody was active.
 
-Who leads a team is `manager` on each bot in `inventory`, in `equipment` and in `org`: the bot its team's file names. Null
-means the team itself isn't on record, so nobody can tell. `reports_to` is only what the bot's own file says, and most
-files need not say it: null is the manager as well as a bot that was given no line. So the manager answers to the person unless
-its `reports_to` names somebody, and any other bot without one answers to the manager.
+Who leads a team is `manager` on each bot in `inventory`, in `equipment` and in `org`: the bot its own team's file names,
+which `plane registry --show TEAM` shows too. Null means that the team itself has no record that says so, and a computer that
+was not updated leaves the field out: both are "not known", and nobody leads by a guess. It is a bare name, like
+`reports_to`. Compare it with the name in the bot's `alias`, never with `short`, which is `team/name` in a read of several teams.
+
+`reports_to` is only what the bot's own file says, and a file need not say it: it is null for the manager and for a bot that
+was given no line. So the manager answers to the person unless its `reports_to` names somebody, and any other bot without one
+answers to the manager.
 
 ## Values a screen needs words for
 

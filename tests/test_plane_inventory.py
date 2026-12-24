@@ -145,28 +145,34 @@ def _team(manager, alias=FLEET, scan="s1"):
                                     "schema_version": "1"}}}
 
 
-def test_every_bot_says_who_its_team_names_as_manager(tmp_path):
+def test_every_bot_says_who_its_own_team_names_as_manager(tmp_path):
     """`reports_to` is optional: it is null for the manager and for a bot whose
-    file says nothing, so on its own it can't say who leads. A team without a
-    record of its own has null, never a guess."""
+    file says nothing, so on its own it can't say who leads. Two teams may both
+    have an `erlich`; each row has its own team's manager. A team whose record
+    is missing or names nobody has null, never another team's."""
     root = _root(tmp_path)
     _seed(root)
-    other = {**_bot("bot:g/gwart", skills=(), scan="t1"), "fleet": "g"}
-    emit_batch(root, [_team("erlich"), _bot(f"bot:{FLEET}/jian", skills=()),
-                      other, {**_done("t1"), "fleet": "g"}])
+
+    def of(fleet, *events):
+        return [{**event, "fleet": fleet} for event in (*events, _done(f"{fleet}1"))]
+    emit_batch(root, [
+        _team("erlich"), _bot(f"bot:{FLEET}/jian", skills=()),
+        *of("g", _team("gwart", "g", "g1"), _bot("bot:g/erlich", skills=(), scan="g1"), _bot("bot:g/gwart", skills=(), scan="g1")),
+        *of("unnamed", _team("", "unnamed", "unnamed1"), _bot("bot:unnamed/ada", skills=(), scan="unnamed1")),
+        *of("unrecorded", _bot("bot:unrecorded/ada", skills=(), scan="unrecorded1")),
+    ])
     conn = connect(db_path(root))
     try:
-        one, all_teams = fleet_inventory(conn, FLEET), fleet_inventory(conn, None)
-        alone = [bot_equipment(conn, alias)["manager"]
-                 for alias in (f"bot:{FLEET}/erlich", f"bot:{FLEET}/jian", "bot:g/gwart")]
+        one, every = fleet_inventory(conn, FLEET), fleet_inventory(conn, None)
+        alone = {bot["alias"]: bot_equipment(conn, bot["alias"])["manager"] for bot in every["bots"]}
     finally:
         conn.close()
-    said = {b["short"]: (b["reports_to"], b["manager"]) for b in one["bots"]}
-    assert said == {"dinesh": ("erlich", "erlich"), "erlich": (None, "erlich"), "jian": (None, "erlich")}
-    assert {b["alias"]: b["manager"] for b in all_teams["bots"]} == {
-        f"bot:{FLEET}/dinesh": "erlich", f"bot:{FLEET}/erlich": "erlich",
-        f"bot:{FLEET}/jian": "erlich", "bot:g/gwart": None}
-    assert alone == ["erlich", "erlich", None]
+    assert {b["short"]: (b["reports_to"], b["manager"]) for b in one["bots"]} == {
+        "dinesh": ("erlich", "erlich"), "erlich": (None, "erlich"), "jian": (None, "erlich")}
+    said = {b["alias"]: b["manager"] for b in every["bots"]}
+    assert said == alone == {
+        f"bot:{FLEET}/dinesh": "erlich", f"bot:{FLEET}/erlich": "erlich", f"bot:{FLEET}/jian": "erlich",
+        "bot:g/erlich": "gwart", "bot:g/gwart": "gwart", "bot:unnamed/ada": None, "bot:unrecorded/ada": None}
 
 
 def test_a_tombstoned_bot_leaves_the_inventory(tmp_path):
