@@ -3980,7 +3980,7 @@ class TestDefaultStartupPromptIgnition:
         bot = self._bot(startup_prompt=written + " \n\tThen\u2028wait.\n")
         conf = tmp_path / "bot.conf"
         conf.write_text(compose_bot_conf(bot, self._fleet(bot), self._paths(tmp_path)))
-        # Sourced, as a start does; and read back without running it, as the check after a restart does.
+        # Sourced, as a start does; and read back, as the check after a restart does.
         script = Path(__file__).resolve().parents[1] / "claudlobby/_runtime_scripts/selfstart-snapshot.sh"
         read = next(line for line in script.read_text().splitlines() if "bot_conf_get" in line and "STARTUP_PROMPT" in line)
         for code in ('source "$1/bot.conf"; printf %s "$STARTUP_PROMPT"',
