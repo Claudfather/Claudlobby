@@ -178,9 +178,10 @@ to restart the bots that still have the old one, and restart only those you name
     stopped one that uses the key. A bot of this team that has the key and declares no use of it is offered a restart too;
   - every file that those bots start from: each `.env`, `bot.conf` and `.mcp.json`, Claude's settings and account files, the
     files under `secret_files:`, and the folders of the Telegram channels and of the bot that sends the alerts;
-  - the files that it finds named by a whole path in those, in `env:` of fleet.yaml and in the variables of the running bots,
-    such as a private key's file, one that a `.` line reads, or one that a connector's program is given. Of a folder that is
-    the `.env` in it. Large programs, claudlobby's own files and what a settings file denies are left out;
+  - the files that it finds named in those, in `env:` of fleet.yaml and in the variables of the running bots, by a whole path
+    or one that begins in the bot's own folder. Such a file is a private key's, one that a `.` line reads, or one that a
+    connector's program is given. Of a folder that is the `.env` in it. Large programs, claudlobby's own files and what a
+    settings file denies are left out;
   - this account's settings for a GitHub App, which `host github-app setup` writes;
   - this computer's GitHub sign-in (`gh`), when the old key looks like a GitHub token.
 
@@ -200,13 +201,13 @@ to restart the bots that still have the old one, and restart only those you name
   each file that it found named in another one and looked in, names what it could not look at, and says that you can delete the
   key at its provider if nothing else uses it. So a file that is not in that list was not looked in. It only reads: it runs
   no line of a file, and a line of a `.env` whose text does not tell which file it reads is one of the places that it could
-  not look at. So is a text that has the name of the old file, but not its whole path. Of a file in a folder that is closed
-  to this account it names the folder, and nothing else of the text.
+  not look at. So is a text that has the name of the old file in a path that leads to no file from here. Of a file in a folder
+  that is closed to this account it names the folder, and nothing else of the text.
 - **Where it does not look.** In other programs and other computers, and in the files where a program keeps a sign-in of its
   own, such as `~/.netrc`; in what a shell reads by itself, such as `~/.zshenv`; in the files that a named file names in turn;
-  in a change of fleet.yaml that is not applied yet; and inside an encoded text, such as base64 or UTF-16. It also cannot see
-  what a settings file gave a connector before that file was changed, until its bot restarts. If the key is in use in such a
-  place, replace it there before you delete it.
+  in a change of fleet.yaml that is not applied yet; and inside an encoded text, such as base64, UTF-16 or a private key in a
+  web address. It also cannot see what a settings file gave a connector before that file was changed, until its bot restarts.
+  If the key is in use in such a place, replace it there before you delete it.
 
 With `--json`, both put these in `data`, also when you change nothing or the save fails. After Ctrl-C it can be empty. No
 field has any part of a value.

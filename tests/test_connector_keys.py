@@ -708,7 +708,7 @@ def test_nothing_that_stands_behind_a_path_in_a_closed_folder_is_said(  # noqa: 
 
 @BOTH
 def test_a_private_key_is_known_in_a_session_whose_file_had_it_in_one_line(crew, at_a_terminal, verb, typed):
-    pem = "-----BEGIN PRIVATE KEY-----\nTUFERS1VUC1PTkU=\n-----END PRIVATE KEY-----"
+    pem = "-----BEGIN PRIVATE KEY-----\nTUFERS1VUC1PTkUxTUFERS1VUC1PTkUxTUFERS1VUC1PTkU=\n-----END PRIVATE KEY-----"
     line = pem.replace("\n", "\\n")
     crew.level.write_text(f"{KEY}='{line}'\n")
     for name in crew.needs:
