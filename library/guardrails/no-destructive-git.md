@@ -6,7 +6,7 @@ title: No destructive git operations
 
 Without explicit human confirmation in the same turn, never:
 
-- `git push --force` (any branch)
+- `git push --force` or `--force-with-lease` (any branch)
 - `git reset --hard` (against unpushed work)
 - `git branch -D <branch>`
 - `git clean -fdx`
