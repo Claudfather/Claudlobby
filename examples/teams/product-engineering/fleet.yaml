@@ -1,0 +1,118 @@
+# Package-owned team: Product engineering. `fleet setup --template product-engineering --project-new NAME`
+# starts a new git project on this computer and declares it under defaults.projects.
+fleet:
+  name: product-engineering
+  manager: lead
+  service_prefix: com.example.product-engineering
+  # No mission here: `fleet setup --goal` writes the goal. The working rules live in
+  # library/expertise: project-team.md and specialist-team.md for every bot, their
+  # -lead files for the manager (the loader adds those), and one job-*.md per job.
+  accounts:
+    default: ~/.claude
+  # Default plugins stay off, as in project-team.
+  plugins:
+    include_defaults: false
+    additional: []
+    startup_policy: verify-existing
+  defaults:
+    account: default
+    model: sonnet
+    channels: []
+    # Nothing is connected. The rules tell each bot to say what it can't see.
+    mcp: []
+    remote_control: false
+    permission_mode: auto
+    dangerously_skip_permissions: false
+    guardrails: [task-scoped-effects, no-push-main, no-destructive-git, pii-protection, no-fabrication, confirm-before-send]
+    # Not worker-lifecycle, for the reasons in project-team.
+    protocols: [report-back, context-management]
+    # Setup fills this in: one {name, origin: {local: PATH}, merge: ask}.
+    projects: []
+    # No Bash(git *) or Bash(gh *), as in project-team: auto mode's classifier
+    # reviews each command. Setup also denies the owner's GitHub sign-in files.
+    tool_permissions:
+      allow: ["Read(./projects/**)"]
+      deny: ["Bash(gh auth *)"]
+    jobs:
+      manager-checkin: { enroll: true }
+      # The daily plugin refresh has nothing to refresh: plugins are not managed here.
+      reload-fleet: { enroll: false }
+  teams:
+    product:
+      manager: lead
+      workers: [builder, senior-engineer, data-engineer, reviewer, second-reviewer, designer, growth]
+  # A job file grants nothing, and neither does a role. What a bot may do is set in
+  # its tool_permissions; change those and its role together. Engineers may edit
+  # their own copy; reviewers and advisers have no file tool that writes, and the
+  # lead can't edit the project. If you change the manager, move that deny too, and
+  # give the old lead a role.
+  bots:
+    lead:
+      expertise: [project-team, specialist-team]
+      startup_prompt: "Read current CLAUDE.md and /fleet-ops, confirm context and read your brief once. Wait for an explicit delivered human request or canonical assignment. Do not admit work from a mission or seek work."
+      model: opus
+      manages: [builder, senior-engineer, data-engineer, reviewer, second-reviewer, designer, growth]
+      skills: [dispatch, fleet-status]
+      protocols: [inbound-acknowledgment, dispatch, fleet-observability]
+      tool_permissions:
+        deny: ["Edit(./projects/**)"]
+      mission: "Take the owner's requests, hand out the work, keep it moving, and bring back the calls that need them."
+    builder:
+      expertise: [project-team, specialist-team, job-builder]
+      role: engineer
+      startup_prompt: "Read current CLAUDE.md and /fleet-ops, confirm context and read your brief once. Wait for an explicit assignment; do not admit or seek tasks."
+      reports_to: lead
+      tool_permissions:
+        allow: ["Edit(./projects/**)"]
+      mission: "Build features and fix bugs, with the tests passing."
+    senior-engineer:
+      expertise: [project-team, specialist-team, job-senior-engineer]
+      role: engineer
+      model: opus
+      startup_prompt: "Read current CLAUDE.md and /fleet-ops, confirm context and read your brief once. Wait for an explicit assignment; do not admit or seek tasks."
+      reports_to: lead
+      tool_permissions:
+        allow: ["Edit(./projects/**)"]
+      mission: "Take the hard parts: architecture, performance and security."
+    data-engineer:
+      expertise: [project-team, specialist-team, job-data-engineer]
+      role: engineer
+      startup_prompt: "Read current CLAUDE.md and /fleet-ops, confirm context and read your brief once. Wait for an explicit assignment; do not admit or seek tasks."
+      reports_to: lead
+      tool_permissions:
+        allow: ["Edit(./projects/**)"]
+      mission: "Look after the database, its migrations and the data pipelines."
+    reviewer:
+      expertise: [project-team, specialist-team, job-reviewer]
+      role: reviewer
+      startup_prompt: "Read current CLAUDE.md and /fleet-ops, confirm context and read your brief once. Wait for an explicit assignment; do not admit or seek tasks."
+      reports_to: lead
+      tool_permissions:
+        deny: [Edit, Write, NotebookEdit]
+      mission: "Review every change and try to break it."
+    second-reviewer:
+      expertise: [project-team, specialist-team, job-evidence-reviewer]
+      role: reviewer
+      voice: voices/skeptical-auditor.md
+      startup_prompt: "Read current CLAUDE.md and /fleet-ops, confirm context and read your brief once. Wait for an explicit assignment; do not admit or seek tasks."
+      reports_to: lead
+      tool_permissions:
+        deny: [Edit, Write, NotebookEdit]
+      mission: "Run the code and check every claim."
+    designer:
+      expertise: [project-team, specialist-team, job-designer]
+      role: adviser
+      model: opus
+      startup_prompt: "Read current CLAUDE.md and /fleet-ops, confirm context and read your brief once. Wait for an explicit assignment; do not admit or seek tasks."
+      reports_to: lead
+      tool_permissions:
+        deny: [Edit, Write, NotebookEdit]
+      mission: "Look at pages and suggest better layout and flows."
+    growth:
+      expertise: [project-team, specialist-team, job-growth]
+      role: engineer
+      startup_prompt: "Read current CLAUDE.md and /fleet-ops, confirm context and read your brief once. Wait for an explicit assignment; do not admit or seek tasks."
+      reports_to: lead
+      tool_permissions:
+        allow: ["Edit(./projects/**)"]
+      mission: "Turn what ships into launches, posts and sign-ups."
