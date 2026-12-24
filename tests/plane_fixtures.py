@@ -281,6 +281,19 @@ def _report_to(root, n, at, *, to="mgr", status="completed", sender="w1"):
     return msg
 
 
+def with_messages(facts):
+    """*facts* with the message of each report_status marker ahead of it, as every report door writes the two."""
+    batch = []
+    for fact in facts:
+        if fact["payload"].get("event") == "report_status":
+            sender = fact["payload"]["subject"]
+            batch.append({**fact, "event_type": "communication", "payload": {
+                "msg_id": fact["source_ref"].partition(":")[2], "sender": sender,
+                "recipient": sender.partition("/")[0] + "/mgr", "message_class": "report", "body": "r"}})
+        batch.append(fact)
+    return batch
+
+
 def _receipt(root, msg, dest="mgr"):
     """The `received` row the receiving bot's prompt hook records for *msg*."""
     emit_batch(root, [{"event_type": "transmission", "emitter": "dispatch-in-hook", "fleet": F,
