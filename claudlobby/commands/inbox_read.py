@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 import sqlite3
 
 from ..command_result import CommandFailure, CommandOutput
+from ..plain_words import visible
 
 
 def dispatch(args) -> CommandOutput:
@@ -82,7 +83,7 @@ def dispatch(args) -> CommandOutput:
             scope = {"host_uid": bindings["host_uid"], "fleet_uid": bindings["fleet_uid"],
                      "viewer_uid": viewer_uid, **selected.cursor_scope,
                      "limit": args.limit}
-            page = project_inbox(session.conn, session.pr, fleet=destination.fleet.name,
+            page = project_inbox(session.conn, session.pr, root=destination.paths.root, fleet=destination.fleet.name,
                                  fleet_uid=bindings["fleet_uid"], viewer_uids=entry["uids"],
                                  scope=scope, limit=args.limit, cursor=args.cursor)
             from ..workstreams import blocked_waits
@@ -124,7 +125,7 @@ def dispatch(args) -> CommandOutput:
                  f"currently open task escalations (including queued work): {len(page.recorded_escalations)}; "
                  f"critical alerts in last {ALERT_WINDOW_H}h: "
                  f"{'unavailable' if alert_omitted else len(alerts)}")
-        lines += tuple(f"task {task.task_id}\t{task.state or 'unresolved'}\t{task.title}"
+        lines += tuple(f"task {task.task_id}\t{task.state or 'unresolved'}\t{visible(task.title)}"
                        for task in page.work)
         if page.issues:
             blocking = sum(issue.blocking for issue in page.issues)
@@ -140,11 +141,11 @@ def dispatch(args) -> CommandOutput:
                        for row in reports)
         lines += tuple(
             f"task escalation {row['task_id']}\tassignment={row['assignment_id'] or '-'}"
-            f"\tevent={row['event_id']}\tquestion={row['question'] or ''}"
+            f"\tevent={row['event_id']}\tquestion={visible(row['question'])}"
             for row in page.recorded_escalations)
         lines += tuple(f"workstream wait {row['id']}\ton={row['waiting_on'] or 'unknown'}"
                        f"\tage_seconds={row['age_seconds'] if row['age_seconds'] is not None else 'unknown'}"
-                       f"\tnote={row['note'] or ''}" for row in waits)
+                       f"\tnote={visible(row['note'])}" for row in waits)
         lines += tuple(f"inbox {item.field} {item.mode}: {item.reason}" for item in degraded)
         if page.next_cursor:
             lines += (f"next_cursor: {page.next_cursor}",)

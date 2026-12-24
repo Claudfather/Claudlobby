@@ -14,16 +14,6 @@ import subprocess
 from ..command_result import CommandFailure
 
 
-#: Re-reads, after the first, of a read refused only because loaded jobs could not be observed.
-UNOBSERVABLE_REREADS = 3
-#: Seconds, counted from the first such refusal, within which each of those re-reads
-#: starts; the waits before them add up to no more.
-UNOBSERVABLE_REREAD_S = 5.0
-#: The first wait before such a re-read; each wait after it is twice the one before,
-#: and every wait is cut to the time left.
-_UNOBSERVABLE_FIRST_WAIT_S = 1.0
-
-
 def require_operator_context(root: str | Path | None = None, *, settle_s: float | None = None) -> None:
     """The operator gate: refuse a caller inside generated bot context or a managed unit.
 
@@ -37,11 +27,8 @@ def require_operator_context(root: str | Path | None = None, *, settle_s: float 
 
     A whole read refused only because loaded jobs could not be observed
     (``UnobservableLoadedJobs``, which a Mac can raise while Spotlight indexes) is also
-    read again, each time as a whole new ``read_settled``: at most
-    ``UNOBSERVABLE_REREADS`` times, after waits of 1 s that double, each cut to what is
-    left of ``UNOBSERVABLE_REREAD_S`` seconds counted from the first such refusal. A
-    refusal after the last re-read, or once that time is spent, stands; it keeps its
-    message and data, and its hint names the jobs and the number of reads.
+    read again, a few times within a few seconds (``read_observed``). A refusal that stands
+    keeps its message and data, and its hint names the jobs and the number of reads.
 
     Both kinds of re-read share one budget, ``settle_s`` seconds from the gate's start
     (``None``: ``supervision_inventory.SETTLE_S``, 120 s): no re-read starts once it is
@@ -68,36 +55,22 @@ def require_operator_context(root: str | Path | None = None, *, settle_s: float 
                                f"gave no answer within {exc.timeout:g} seconds",
                 hint="the computer may be very busy: run the command again") from exc
 
-    deadline = inventory.clock() + (inventory.SETTLE_S if settle_s is None else settle_s)
-    window = None
-    wait = _UNOBSERVABLE_FIRST_WAIT_S
-    rereads = 0
-    while True:
-        try:
-            inventory.read_settled(read, settle_s=max(0.0, deadline - inventory.clock()))
-            return
-        except CommandFailure as failure:
-            unobservable = failure.__cause__
-            if not isinstance(unobservable, inventory.UnobservableLoadedJobs):
-                if inventory._moved(failure):
-                    raise CommandFailure(
-                        failure.error.code, failure.error.message, data=failure.data,
-                        hint=f"services or apps kept starting or stopping during the check ({reads} "
-                             f"{'read' if reads == 1 else 'reads'}): run the command again") from unobservable
-                raise
-            now = inventory.clock()
-            if window is None:
-                window = now + UNOBSERVABLE_REREAD_S
-            left = min(window, deadline) - now
-            if rereads >= UNOBSERVABLE_REREADS or left <= 0:
-                raise CommandFailure(
-                    "unavailable", failure.error.message, data=failure.data,
-                    hint=f"{reads} reads found only loaded jobs whose ownership could not be observed "
-                         f"({unobservable}); on a Mac this can last while Spotlight indexes: retry",
-                ) from unobservable
-        inventory.sleep(min(wait, left))
-        wait *= 2
-        rereads += 1
+    try:
+        inventory.read_observed(read, settle_s=inventory.SETTLE_S if settle_s is None else settle_s)
+    except CommandFailure as failure:
+        unobservable = inventory.unobservable_jobs(failure)
+        if unobservable is not None:
+            raise CommandFailure(
+                "unavailable", failure.error.message, data=failure.data,
+                hint=f"{reads} reads found only loaded jobs whose ownership could not be observed "
+                     f"({unobservable}); on a Mac this can last while Spotlight indexes: retry",
+            ) from unobservable
+        if inventory._moved(failure):
+            raise CommandFailure(
+                failure.error.code, failure.error.message, data=failure.data,
+                hint=f"services or apps kept starting or stopping during the check ({reads} "
+                     f"{'read' if reads == 1 else 'reads'}): run the command again") from failure.__cause__
+        raise
 
 
 def _read_operator_context(root, *, adapter=None):

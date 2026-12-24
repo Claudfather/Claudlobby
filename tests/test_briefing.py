@@ -120,15 +120,17 @@ class TestBriefingConfigCoercion:
             )
 
     @pytest.mark.parametrize("bad_slot", ["week-end", "9am", "analytics-pm", "a.b"])
-    def test_non_shell_ident_slot_rejected(self, bad_slot):
+    @pytest.mark.parametrize("block", ["slots", "sections"])
+    def test_non_shell_ident_slot_rejected(self, bad_slot, block):
         # BRIEFING_SECTIONS_<SLOT> is a shell var — a non-identifier slot would
         # break bot.conf sourcing, so it must be rejected at parse time.
+        bad = {block: {bad_slot: "*-*-* 08:30:00" if block == "slots" else ["news"]}}
         with pytest.raises(ValueError, match="slot"):
             _coerce_bot(
                 "worker",
                 {
                     "expertise": ["eng"],
-                    "briefing": {"slots": {bad_slot: "*-*-* 08:30:00"}},
+                    "briefing": {"slots": {"morning": "*-*-* 08:30:00"}, **bad},
                 },
                 {},
             )
