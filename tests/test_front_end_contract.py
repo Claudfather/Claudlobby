@@ -109,10 +109,10 @@ class Team:
             moment.at += 1
             alias = f"bot:{name}/{bot}"
             actors[bot] = tasks.TaskActor(resolve_party(self.conn, alias, now=moment.iso(), fleet_uid=fleet_uid), alias)
-        self.fleet = FleetConfig(name, name, "lead", mission="Build and look after the shop's website.", bots={
+        self.fleet = FleetConfig(name, name, "lead", display_name="Büro am Markt", mission="Build and look after the shop's website.", bots={
             "lead": BotConfig("lead", "lead", ["project-team"], mission="Plan the work and check it.",
                               manages=["engineer", "reviewer"], model="opus"),
-            "engineer": BotConfig("engineer", "engineer", ["project-team"], mission="Write the code.",
+            "engineer": BotConfig("engineer", "engineer", ["project-team"], display_name="Zoë", mission="Write the code.",
                                   reports_to="lead", model="sonnet"),
             "reviewer": BotConfig("reviewer", "reviewer", ["project-team"], mission="Check every change.",
                                   reports_to="lead", model="sonnet")},

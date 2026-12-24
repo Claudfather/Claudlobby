@@ -622,6 +622,8 @@ class FleetPayload(_Strict):
     fleet_uid: Optional[str] = None
     alias: str
     service_prefix: str
+    # Absent for a team without one, so a daemon from before this field still takes the keyframe.
+    display_name: Optional[str] = None
     mission: Optional[str] = None
     mission_file: Optional[dict] = None
     manager: object                               # str | [str] — F5 scalar
