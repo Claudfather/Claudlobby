@@ -43,11 +43,6 @@ _FLEET = """\
 def _root(tmp_path: Path, env: str | None = None) -> Path:
     root = tmp_path / "r"
     root.mkdir(parents=True, exist_ok=True)
-    # The REAL resolver, not a stub: the whole reason env_tiers shells out is
-    # that a Python copy of the cascade drifts from the runtime (#1226), and a
-    # test that stubs it certifies the copy instead of the contract.
-    if not (root / "lib").exists():
-        (root / "lib").symlink_to(REPO / "claudlobby/_runtime_scripts")
     (root / "fleet.yaml").write_text(dedent(_FLEET))
     if env is not None:
         (root / ".env").write_text(env)

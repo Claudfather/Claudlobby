@@ -120,8 +120,9 @@ def test_pi_facets_present_only_on_a_pi(tmp_path, *, scratch_plane_env):
     assert json.loads(s["host.undervoltage"]["value"]) is True   # bit0 set
 
 
-def test_no_pi_facets_are_fabricated_off_a_pi(tmp_path, *, scratch_plane_env):
-    root, env = _rig(tmp_path, pi=False, scratch_plane_env=scratch_plane_env)   # no vcgencmd on PATH
+def test_no_pi_facets_are_fabricated_off_a_pi(tmp_path, sysbin_excluding, *, scratch_plane_env):
+    root, env = _rig(tmp_path, pi=False, scratch_plane_env=scratch_plane_env)
+    env["PATH"] = f"{env['PATH'].split(':')[0]}:{sysbin_excluding('vcgencmd')}"  # a Pi has it in /usr/bin
     assert _run_committed(root, env, scratch_plane_env).returncode == 0
     s = _samples(root)
     assert "host.thermal_flags" not in s   # absent, never a fabricated 0
