@@ -180,12 +180,13 @@ def scan_registry(plan: RenderedConfiguration, *, package: PackageResources,
     return rows
 
 
-def registry_rows_behind(plan: RenderedConfiguration, fleet: str, *, package: PackageResources) -> set[str] | None:
-    """Which rows a scan of this team would bring up to date with the published plan. Reads only.
+def registry_rows_behind(plan: RenderedConfiguration, fleet: str, *,
+                         package: PackageResources) -> set[tuple[str, str]] | None:
+    """The rows, by kind and name, that a scan of this team would bring up to date with the published plan. Reads only.
 
-    "own": the rows of the team, its bots, its projects and its library overlay. "shared": the ones every
-    team's scan records too, for this computer, the vault and the shared library. Empty: the registry agrees,
-    as `plane registry --verify` compares it. None: the team's recording is switched off, in this process's
+    They are the team's own (the team, its bots, its projects, its library overlay) and those that another team's
+    scan can cover too: this computer, the shared library and the team's vault. Empty: the registry agrees, as
+    `plane registry --verify` compares it. None: the team's recording is switched off, in this process's
     environment or in the `.env` levels as the plan found them. A line changed since is the next update's (#3401).
     """
     from contextlib import closing
@@ -193,14 +194,14 @@ def registry_rows_behind(plan: RenderedConfiguration, fleet: str, *, package: Pa
     from .plane.ids import read_host_uid
     from .plane.registry_emit import assemble_entities, process_scan_refusal
     from .plane.registry_read import verify_current
-    if process_scan_refusal() or plan.effects["switches"]["fleets"][fleet].get("PLANE_EMIT_ENABLED") == "0":
+    switches = plan.effects["switches"]["fleets"][fleet]
+    if process_scan_refusal() or switches.get("PLANE_EMIT_ENABLED") == "0" or switches.get("PLANE_EMIT_DISABLED") == "1":
         return None
     context = context_from_plan(plan, fleet, package=package)
     entities, _ = assemble_entities(context.paths, context.fleet, None)  # the vault's revision isn't compared
     with closing(connect_ro(db_file(plan.data_root))) as conn:
         report = verify_current(conn, entities, fleet=fleet, host_uid=read_host_uid(plan.data_root / "state"))
-    return {"shared" if kind in ("host", "vault") or alias.startswith("shared/") else "own"
-            for kind, alias in (*report.drifted, *report.missing_from_db, *report.missing_from_estate)}
+    return {*report.drifted, *report.missing_from_db, *report.missing_from_estate}
 
 
 def read_registry_identity_bindings(plan: RenderedConfiguration, *, package: PackageResources) -> dict | None:

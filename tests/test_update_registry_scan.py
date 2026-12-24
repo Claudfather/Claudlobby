@@ -36,9 +36,12 @@ REVISION = "a" * 40
 class Computer:
     """A computer whose teams the registry holds as they are, and the last stage of an update that changes them."""
 
-    def __init__(self, folder, monkeypatch, *teams):
+    def __init__(self, folder, monkeypatch, *teams, vaults=()):
         self.root = folder / "data"
         self.models = dict.fromkeys(teams, "opus")  # each lead's
+        self.vaults = {team: folder / f"{team}-vault" for team in vaults}
+        for vault in self.vaults.values():
+            vault.mkdir()
         self.switches = {}  # by team, as an update was approved with them
         self.trace = []
         library = folder / "library"  # a small one: each scan reads all of it
@@ -69,6 +72,7 @@ class Computer:
             files[name].parent.mkdir(parents=True, exist_ok=True)
             files[name].write_text(json.dumps({"fleet": {
                 "name": name, "service_prefix": f"com.example.{name}", "manager": "lead", "system_defaults": False,
+                "defaults": {"claudron_vault_path": str(self.vaults[name])} if name in self.vaults else {},
                 "bots": {"lead": {"expertise": ["example"], "model": model}, "engineer": {"expertise": ["example"]}}}}))
         shutil.rmtree(self.root / "state/update-work/render", ignore_errors=True)  # the update before this one's
         builder = ConfigPlanBuilder(self.root, fleets=tuple(sorted(files)), effects={
@@ -155,6 +159,20 @@ def test_a_change_that_no_team_uses_is_one_scan_in_all(two_teams):
     assert done["registry_scans"] == {"docs-site": "recorded"}
 
 
+@pytest.mark.parametrize("vaults", [("docs-site", "web-app"), ("web-app",)], ids=["a-vault-each", "the-first-team-has-none"])
+def test_the_row_of_a_vault_takes_the_scan_of_a_team_that_uses_it(tmp_path, monkeypatch, vaults):
+    """A new version can change the row of every vault at once, and the library's rows with them."""
+    computer = Computer(tmp_path.resolve(), monkeypatch, "web-app", "docs-site", vaults=vaults)
+    computer.voice.write_text("another voice\n")
+    for vault in computer.vaults.values():
+        (vault / ".gitignore").write_text("runtime\n.env\n")
+    done = computer.update()
+    assert computer.agrees()
+    # A team without a vault has only the library's row behind, and the other one's scan brings that in.
+    assert computer.scans() == {team: 2 if team in vaults else 1 for team in computer.models}
+    assert done["registry_scans"] == dict.fromkeys(vaults, "recorded")
+
+
 def test_an_update_that_changes_no_row_records_none(two_teams):
     two_teams.models["web-app"] = "haiku"
     two_teams.update()
@@ -188,12 +206,36 @@ def test_a_scan_that_fails_is_reported_and_stops_nothing(two_teams, monkeypatch,
     assert two_teams.recorded_models() == ["opus", "haiku"] and two_teams.agrees()
 
 
-def test_a_team_whose_recording_is_switched_off_keeps_its_rows(two_teams):
+@pytest.mark.parametrize("model, order, behind", [("haiku", ["web-app", "docs-site"], ["web-app"]),
+                                                  ("opus", ["docs-site", "web-app"], [])],
+                         ids=["with-a-row-of-its-own", "with-shared-rows-only"])
+def test_the_next_team_brings_in_what_a_failed_first_scan_left(two_teams, monkeypatch, model, order, behind):
+    """The library's text changed for both teams. Only a team that the registry still shows as it was is named."""
+    two_teams.models["web-app"] = model
+    two_teams.voice.write_text("another voice\n")
+    real, scanned = activation_identity._registry_scan, []
+
+    def first_fails(context):
+        scanned.append(context.fleet.name)
+        if len(scanned) == 1:
+            raise activation_identity.ActivationError("the database is away")
+        return real(context)
+    with monkeypatch.context() as patch:
+        patch.setattr(activation_identity, "_registry_scan", first_fails)
+        done = two_teams.update()
+    assert scanned == order and len(two_teams.rows("shared/voices/example")) == 2
+    assert [team for team in order if done["registry_scans"][team] != "recorded"] == behind
+    message = _status(done).get("finished", {}).get("message", "")
+    assert [team for team in order if team in message] == behind
+
+
+@pytest.mark.parametrize("switch, off", [("PLANE_EMIT_ENABLED", "0"), ("PLANE_EMIT_DISABLED", "1")])
+def test_a_team_whose_recording_is_switched_off_keeps_its_rows(two_teams, switch, off):
     two_teams.models["web-app"] = "haiku"
-    (two_teams.root / ".env").write_text("PLANE_EMIT_ENABLED=0\n")
+    (two_teams.root / ".env").write_text(f"{switch}={off}\n")
     # An update goes by the switches it was approved with, so the line counts from the next one on (#3401).
     assert two_teams.update().get("registry_scans") == {"web-app": "recorded"}
-    two_teams.models["web-app"], two_teams.switches["web-app"] = "opus", {"PLANE_EMIT_ENABLED": "0"}
+    two_teams.models["web-app"], two_teams.switches["web-app"] = "opus", {switch: off}
     done = two_teams.update()
     assert updater.healthy_done(done) and "finished" not in _status(done)
     assert done["registry_scans"] == {"web-app": "switched off"}

@@ -930,8 +930,11 @@ def _restore_one(store, key, adapter, current, progress):
 
 
 def _record_changed_teams(store, record, current):
-    """The update's last step: one registry scan for each team whose own rows it left behind. When only rows
-    that every team shares are behind, one scan in all brings them in.
+    """The update's last step: registry scans for the rows that it left behind.
+
+    A scan covers its team's own rows and those that other teams have too: the computer, the library, often a vault.
+    So the team with the most rows behind goes first, and another follows only for a row that no finished scan has
+    brought in.
 
     The registry itself says what is behind, so nothing is remembered between two runs: an update that was cut
     off and goes on finds a team it recorded up to date, and any other still behind. Nobody needs these rows to
@@ -962,11 +965,17 @@ def _record_changed_teams(store, record, current):
                 behind[fleet] = rows
             elif rows is None:
                 note(fleet, "switched off")
-    # Every scan covers the shared rows too. So when only they are behind, the first team's brings them in for all.
-    for fleet in [fleet for fleet, rows in behind.items() if "own" in rows] or list(behind)[:1]:
+    brought_in, scanned = set(), []
+    for fleet in sorted(behind, key=lambda fleet: len(behind[fleet]), reverse=True):
+        if behind[fleet] <= brought_in:
+            continue
+        scanned.append(fleet)
         with kept(fleet), undivided():  # cut in two, a scan can leave a removal that nothing confirms later
             scan_registry(rendered, package=package, fleets=[fleet])
-            note(fleet, "recorded")
+            brought_in |= behind[fleet]
+            for each in scanned:  # also one whose own scan failed, once others have brought all its rows in
+                if behind[each] <= brought_in:
+                    note(each, "recorded")
 
 
 def restore_operation(store, adapter):
