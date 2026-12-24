@@ -231,6 +231,9 @@ The sign-ins of GitHub and Claude come last, with the command or the step that s
 the block says whether it was this sign-in, the one that the bot started with, or not known: then it names the file that
 was saved since. When the refused session was not seen, a `.env` that was deleted since it started goes unnoticed.
 
+When a bot goes without a key, or a key's last test failed, the last line is the address of [the page with the
+steps](runbooks/replace-a-key.md).
+
 A bot that asks sees no part of a value, and for what only a person may do it reads that a person does it.
 
 `connector keys test` is the same check as `host credentials check`, with the same record and messages. With a name it

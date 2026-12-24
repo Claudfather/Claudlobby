@@ -12,6 +12,9 @@ import sys
 from ..command_result import CommandOutput
 from .connector_keys import _names, _s, _tested, reading
 
+#: The page with the steps for a key that is missing or refused.
+STEPS = "https://github.com/Claudfather/Claudlobby/blob/main/documentation/runbooks/replace-a-key.md"
+
 
 def _line(label: str, text: str) -> str:
     return f"  {label:<9}  {text}"
@@ -242,6 +245,12 @@ def _refused(refused: dict) -> list[str]:
     return lines or ["no refusal by Claude is on record"]
 
 
+def _fails(row) -> bool:
+    """Whether a bot goes without this key, or its last test failed."""
+    return any(not user.instead for user in row.users) if row.source.set is False else bool(
+        row.test and row.test.state == "failing")
+
+
 def _json(listing) -> dict:
     def answer(test) -> dict | None:
         return test and {"state": test.state, "result": test.result or None, "detail": test.detail or None,
@@ -291,6 +300,8 @@ def list_keys(args) -> CommandOutput:
                   "Until it can be read, `connector keys` sets and removes no key of this team."]
     for signed in listing.sign_ins:
         lines += _sign_in(listing, signed, by_bot)
+    if any(map(_fails, listing.rows)):
+        lines += ["", f"A key that is missing or refused, step by step: {STEPS}"]
     return CommandOutput(_json(listing), lines=tuple(lines))
 
 
