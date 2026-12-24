@@ -184,8 +184,13 @@ needs_disposable_mac = pytest.mark.skipif(
 @needs_disposable_mac
 def test_native_launchd_follows_the_switch_of_a_teams_job():
     """harness/job-switch-canary.py: a throwaway job turned on, off and on again by the updater's own steps."""
-    done = subprocess.run([sys.executable, str(REPO / "harness/job-switch-canary.py")], capture_output=True, text=True,
-                          env={**os.environ, "HOME": pwd.getpwuid(os.getuid()).pw_dir}, timeout=600)
+    home, label = pwd.getpwuid(os.getuid()).pw_dir, "com.switch-canary.often"
+    try:
+        done = subprocess.run([sys.executable, str(REPO / "harness/job-switch-canary.py")], capture_output=True,
+                              text=True, env={**os.environ, "HOME": home}, timeout=600)
+    finally:  # the script cleans up itself, unless the time limit ended it
+        subprocess.run(["launchctl", "bootout", f"gui/{os.getuid()}/{label}"], capture_output=True)
+        Path(home, f"Library/LaunchAgents/{label}.plist").unlink(missing_ok=True)
     assert done.returncode == 0, done.stdout + done.stderr
 
 

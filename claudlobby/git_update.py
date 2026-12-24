@@ -3745,7 +3745,12 @@ def failed_words(record, *, team=None):
     """What an update could not bring back, in sentences that name each one (#2737): bots first, then services, then
     timed jobs. With `team`, that team's bots alone."""
     consumers, groups, named = record.get("consumers") or {}, {}, set()
-    for key in sorted(record.get("health_errors") or {}):
+
+    def files_gone(key):
+        item = consumers.get(key) or {}
+        return (item.get("intent") or {}).get("switch") == "off" and item.get("restore") == "pending"
+    # Of a job's two units, the one whose files are still there says what is wrong with the job.
+    for key in sorted(record.get("health_errors") or {}, key=lambda key: (files_gone(key), key)):
         group, name = _down_unit(key, consumers.get(key) or {})
         # On Linux a timed job is a service and its timer: both can fail, and it is one job.
         if (group[:2], name) not in named and (team is None or group[:2] == ("bot", team)):

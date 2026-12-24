@@ -9,7 +9,14 @@ itself is a command that writes one line. No team is installed, and no bot, Clau
     off       cut off halfway, with only its pause left. On Linux the user's service manager then starts again, as
               after a restart of the computer (this needs sudo): the job does not come back. The same update goes on,
               and no timer, service, link or file is left
-    on, off   once more, without a cut
+    on, off   once more, without a cut, and with a job whose last run failed
+
+On Linux, three things more that only a real systemd can show:
+
+    a job whose files were deleted by hand while the link that enabled it stayed: turning it on is refused with the
+    link's name, systemd lists the job until the link is gone and a daemon-reload is done, and then it can be turned on
+    a daily job with Persistent=true that is turned on again does not run at once for a time that passed
+    the same timer, started with its old stamp, does run at once: so the check before this one can fail
 
 For a machine that is thrown away afterwards, and no other: it writes to this account's own unit folder and restarts
 its service manager. It refuses anywhere but on a machine of GitHub's own. Linux runs it by hand or from a workflow,
@@ -39,7 +46,7 @@ from claudlobby.paths import Paths  # noqa: E402
 from claudlobby.resources import PackageResources  # noqa: E402
 from claudlobby.supervision_inventory import Adapter, _catalog  # noqa: E402
 
-TEAM, STEM, REVISION = "switch-canary", "com.switch-canary.tick", "a" * 40
+TEAM, REVISION = "switch-canary", "a" * 40
 LINUX = platform.system() == "Linux"
 
 
@@ -64,14 +71,18 @@ class Store:
 
 
 class Computer:
-    def __init__(self, folder):
+    """A data folder with one team and one timed job, and this account's real service manager."""
+
+    def __init__(self, folder, job, schedule, **options):
+        self.stem = f"com.{TEAM}.{job}"
         self.installation = Installation(folder / "install", folder / "data")
         source, self.root = self.installation.source, self.installation.data_root
         ignore = shutil.ignore_patterns("__pycache__")
         for part in ("claudlobby", "library", "templates"):
             shutil.copytree(REPO / part, source / part, symlinks=True, ignore=ignore)
         self.installation.bin.mkdir()
-        self.installation.cli.write_text('#!/bin/sh\necho ran >> "$CLAUDLOBBY_ROOT/runs"\n')
+        self.installation.cli.write_text('#!/bin/sh\necho ran >> "$CLAUDLOBBY_ROOT/runs"\n'
+                                              '[ ! -e "$CLAUDLOBBY_ROOT/fail" ]\n')
         self.installation.cli.chmod(0o755)
         package = PackageResources(
             library=source / "library", voices=source / "library/voices", templates=source / "templates", seeds=source,
@@ -83,9 +94,8 @@ class Computer:
         self.units.mkdir(parents=True)
         team = self.root / "local" / TEAM
         team.mkdir(parents=True)
-        _write_timer_units(self.units, STEM, "tick", {"type": "interval", "seconds": 10, "startup": 1},
-                           "$CLAUDLOBBY_NATIVE_DIR/connector-copies.sh", "oneshot", TEAM,
-                           Paths(root=self.root, fleet_dir=team, package=package))
+        _write_timer_units(self.units, self.stem, job, schedule, "$CLAUDLOBBY_NATIVE_DIR/connector-copies.sh",
+                           "oneshot", TEAM, Paths(root=self.root, fleet_dir=team, package=package), **options)
         self.directory = Path.home() / (".config/systemd/user" if LINUX else "Library/LaunchAgents")
         self.directory.mkdir(parents=True, exist_ok=True)
         manager, self.domain, folders, _, _ = _catalog(self.adapter.read("svc_inventory_catalog"))
@@ -96,7 +106,7 @@ class Computer:
     def _snapshot(self, on):
         files = {path.name: (path.read_bytes(), path.stat().st_mode & 0o777) for path in self.units.iterdir()}
         if not on:
-            files["DORMANT"] = (f"{STEM}\n".encode(), 0o644)
+            files["DORMANT"] = (f"{self.stem}\n".encode(), 0o644)
         return {"installation": str(self.installation.directory), "data_root": str(self.root), "revision": REVISION,
                 "supervision": {"manager": platform.system(), "domain": self.domain, "directory": str(self.directory)},
                 "units": job_units(files, destination=self.units, scope="fleet", fleet=TEAM)}
@@ -150,12 +160,12 @@ class Computer:
         return len(path.read_text().splitlines()) if path.exists() else 0
 
     def files(self):
-        return sorted(str(path.relative_to(self.directory)) for path in self.directory.rglob(f"{STEM}*"))
+        return sorted(str(path.relative_to(self.directory)) for path in self.directory.rglob(f"{self.stem}*"))
 
     def states(self):
-        names = [f"{STEM}.timer", f"{STEM}.service"] if LINUX else [f"{STEM}.plist"]
+        names = [f"{self.stem}.timer", f"{self.stem}.service"] if LINUX else [f"{self.stem}.plist"]
         return [self.adapter.read("svc_inventory_state", self.directory / name,
-                                  name if LINUX else f"{self.domain}/{STEM}").strip() for name in names]
+                                  name if LINUX else f"{self.domain}/{self.stem}").strip() for name in names]
 
     def assert_runs(self):
         seen, end = self.runs(), time.monotonic() + 90
@@ -164,10 +174,10 @@ class Computer:
             time.sleep(1)
         if LINUX:
             assert self.states()[0] == "enabled loaded active", self.states()
-            assert self.files() == [f"{STEM}.service", f"{STEM}.timer", f"timers.target.wants/{STEM}.timer"], self.files()
+            assert self.files() == [f"{self.stem}.service", f"{self.stem}.timer", f"timers.target.wants/{self.stem}.timer"], self.files()
         else:
             assert self.states()[0].startswith("unchanged loaded "), self.states()
-            assert self.files() == [f"{STEM}.plist"], self.files()
+            assert self.files() == [f"{self.stem}.plist"], self.files()
 
     def assert_gone(self):
         gone = ["not-found not-found inactive"] * 2 if LINUX else ["unchanged unloaded inactive"]
@@ -177,7 +187,7 @@ class Computer:
 
     def assert_quiet(self):
         seen = self.runs()
-        time.sleep(25)  # more than two of the job's turns
+        time.sleep(45)  # two of the job's turns or more: systemd may take 20 seconds for one
         assert self.runs() == seen, "a job that is off still runs"
 
 
@@ -192,25 +202,21 @@ def restart_service_manager():
         time.sleep(1)
 
 
-def main():
-    if os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted":
-        raise SystemExit("job-switch-canary: only for a machine of GitHub's own, which is thrown away afterwards")
-    computer = Computer(Path(tempfile.mkdtemp(prefix="job-switch-")).resolve())
-    try:
-        check(computer)
-    finally:
-        if not LINUX:  # other tests of this Mac still run
-            subprocess.run(["launchctl", "bootout", f"{computer.domain}/{STEM}"], capture_output=True)
-            (computer.directory / f"{STEM}.plist").unlink(missing_ok=True)
+def user(*command):
+    return subprocess.run(["systemctl", "--user", *command], check=True, capture_output=True, text=True).stdout
 
 
 def step(name):
     print(f"ok: {name}", flush=True)
 
 
-def check(computer):
-    computer.update(False, True)
+def switch(computer, on):
+    computer.update(not on, on)
     computer.finish()
+
+
+def check_switch(computer):
+    switch(computer, True)
     computer.assert_runs()
     step("turned on: installed, enabled and running")
     computer.update(True, False)
@@ -224,14 +230,89 @@ def check(computer):
     computer.finish()
     computer.assert_gone()
     step("the same update went on: nothing of the job is left")
-    computer.update(False, True)
-    computer.finish()
+    (computer.root / "fail").touch()
+    switch(computer, True)
     computer.assert_runs()
-    step("turned on again: installed, enabled and running")
-    computer.update(True, False)
-    computer.finish()
+    if LINUX:
+        end = time.monotonic() + 30
+        while not computer.states()[1].endswith(" failed"):
+            assert time.monotonic() < end, computer.states()
+            time.sleep(0.2)
+    step("turned on again: installed, enabled and running, and its run fails")
+    switch(computer, False)
     computer.assert_gone()
-    step("turned off without a cut: nothing of the job is left")
+    (computer.root / "fail").unlink()
+    step("a job whose last run failed is turned off: nothing of it is left")
+
+
+def check_leftover_link(computer):
+    timer = f"{computer.stem}.timer"
+    link = computer.directory / "timers.target.wants" / timer
+
+    def listed():
+        return timer in user("list-units", "--all", "--plain", "--no-legend", "--no-pager", timer)
+    switch(computer, True)
+    user("stop", timer)
+    for kind in ("timer", "service"):
+        (computer.directory / f"{computer.stem}.{kind}").unlink()
+    user("daemon-reload")
+    try:
+        computer.update(False, True)
+    except services.UpdateError as exc:
+        assert f"Remove {link}, run systemctl --user daemon-reload" in str(exc), exc
+    else:
+        raise AssertionError("a job with a link from its earlier install was turned on")
+    link.unlink()
+    assert listed(), "systemd forgot the job as soon as its link was gone, so the reload is not needed"
+    user("daemon-reload")
+    assert not listed(), "systemd still lists the job after the reload"
+    switch(computer, True)
+    computer.assert_runs()
+    step("a link left from an earlier install is refused by name, and removing it and a reload clear it")
+    switch(computer, False)
+    computer.assert_gone()
+
+
+def check_missed_time(computer):
+    timer = f"{computer.stem}.timer"
+    stamp = Path.home() / ".local/share/systemd/timers" / f"stamp-{timer}"
+    long_ago = time.time() - 3 * 24 * 3600
+    switch(computer, True)
+    switch(computer, False)
+    assert stamp.exists(), "systemd kept no stamp of the timer, so this check shows nothing"
+    os.utime(stamp, (long_ago, long_ago))
+    switch(computer, True)
+    computer.assert_quiet()
+    step("a daily job turned on again does not run at once for a time that passed")
+    seen = computer.runs()
+    user("stop", timer)
+    os.utime(stamp, (long_ago, long_ago))
+    user("start", timer)
+    end = time.monotonic() + 90
+    while computer.runs() == seen:
+        assert time.monotonic() < end, "the old stamp did not make the job run, so the check before shows nothing"
+        time.sleep(1)
+    step("with its old stamp it would have")
+    switch(computer, False)
+    assert computer.files() == [], computer.files()
+
+
+def main():
+    if os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted":
+        raise SystemExit("job-switch-canary: only for a machine of GitHub's own, which is thrown away afterwards")
+    folder = Path(tempfile.mkdtemp(prefix="job-switch-")).resolve()
+    computer = Computer(folder / "often", "often", {"type": "interval", "seconds": 10, "startup": 1})
+    try:
+        check_switch(computer)
+        if LINUX:
+            check_leftover_link(computer)
+            hour = (time.localtime().tm_hour + 12) % 24
+            check_missed_time(Computer(folder / "daily", "daily", {
+                "type": "calendar", "expression": f"*-*-* {hour:02}:00:00"}, persistent=True))
+    finally:
+        if not LINUX:  # other tests of this Mac still run
+            subprocess.run(["launchctl", "bootout", f"{computer.domain}/{computer.stem}"], capture_output=True)
+            (computer.directory / f"{computer.stem}.plist").unlink(missing_ok=True)
 
 
 if __name__ == "__main__":
