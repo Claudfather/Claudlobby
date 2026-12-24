@@ -45,7 +45,7 @@ def pair(access: OwnerAccess, principal: PrincipalRef = OWNER):
 def issue(access: OwnerAccess, principal: PrincipalRef = OWNER, *, lent=False) -> VerifiedReader:
     """One more session for the workspace already linked; ``lent``: for a connection over the website's page."""
     store = access.connected()
-    challenge = store.begin(principal)
+    challenge = store.begin(principal, lent=lent)
     # Signed by the clock `issue` checks, after the challenge exists, as the website signs.
     now = int(access._now())
     attestation = SessionAttestation(challenge.expected, now, now + 120, str(uuid4()), lent)

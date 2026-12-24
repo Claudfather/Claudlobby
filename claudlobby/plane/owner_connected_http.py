@@ -185,7 +185,7 @@ class ConnectedReadHTTP(WorkspaceBootstrapHTTP):
             elif payload and not (action == "challenge" and payload == _LENT):
                 raise InvalidRequest
         if action == "challenge":
-            challenge = await self._blocking(self.connected.begin, principal)
+            challenge = await self._blocking(self.connected.begin, principal, lent=payload == _LENT)
             e = challenge.expected
             self._binding_config(e)
             body = {"version": 1, "state": "awaiting_session_assertion", "nonce": e.nonce,
