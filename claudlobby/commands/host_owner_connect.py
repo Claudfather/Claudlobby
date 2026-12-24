@@ -30,6 +30,7 @@ from ..command_result import CommandFailure, CommandOutput
 from ..owner_address import AddressRefused, Relay, plain
 from ..plane.owner_access import AccessDenied, AccessUnavailable, OwnerAccess, PrincipalRef
 from ..plane.owner_replacement import Connection
+from ..reference_hints import APPLY_SETTINGS
 from . import host_owner_writes as writes
 from .owner_terminal_consent import drop_typed_ahead
 
@@ -119,7 +120,7 @@ def _service(root):
 
 def _needs_setting(line, why):
     return AddressRefused(f"{why} In this computer's settings (system.yaml), under host.jobs.plane-owner:\n{line}\n"
-                          "Then apply it with `claudlobby host update apply FULL_COMMIT` and run this again.")
+                          f"Then apply it with `{APPLY_SETTINGS}` and run this again.")
 
 
 def _tailscale():

@@ -583,7 +583,10 @@ fi
 # stretching the ceiling itself (a "90s" wait once ran five minutes this way).
 # It logs nothing and never exits — every line below and the exit on a crashed
 # session are this script's own, exactly as they were when the loop was inline.
-if _bstate="$(wait_bridge_ready_state "$BOT_DIR" "$_rc_timeout_s" "$_session_pid" "$_pretoken" "$TMUX_SESSION" "$TMUX_SOCKET")"; then
+# trap - ERR as at the launch above, here and in the two reads of the bridge below: a
+# bridge that is not there is an answer, recorded as such, and bash 3.2 would add a
+# critical script_error.
+if _bstate="$(trap - ERR; wait_bridge_ready_state "$BOT_DIR" "$_rc_timeout_s" "$_session_pid" "$_pretoken" "$TMUX_SESSION" "$TMUX_SOCKET")"; then
     _wait_rc=0
 else
     _wait_rc=$?
@@ -633,7 +636,7 @@ case "$_wait_rc" in
         # it and say so. A plain file read: no matching, no attribution, no causal
         # claim -- see mcp_auth_cache_note. Silence here is informative in its own
         # right, telling the operator this timeout is NOT that signature.
-        _auth_cache_note="$(mcp_auth_cache_note "$BOT_DIR" 2>/dev/null || true)"
+        _auth_cache_note="$(trap - ERR; mcp_auth_cache_note "$BOT_DIR" 2>/dev/null || true)"
         [ -z "$_auth_cache_note" ] || echo "$(ts_iso) $_auth_cache_note" >> "$LOG"
         # THREE states, because there are three answers and a boolean carries two.
         # A cache that could not be READ is not a cache that is CLEAR, and `false`
@@ -712,7 +715,7 @@ rm -f "${_starting:-}" 2>/dev/null || true
 # Code's decision in it (CHANNEL_DECISION_WAIT_S, #2423). The log can come after
 # the poller, and the decision follows the server's connect by a fraction of a
 # second; a session whose log never comes takes the whole wait.
-_bridge_out="$(bridge_bringup_verify "$BOT_DIR" "$(dirname "$BOT_DIR")" 0 "$_session_pid")"
+_bridge_out="$(trap - ERR; bridge_bringup_verify "$BOT_DIR" "$(dirname "$BOT_DIR")" 0 "$_session_pid")"
 # The channel verdicts carry their detail after a tab (#2423).
 IFS=$'\t' read -r _bridge_verdict _bridge_detail <<<"$_bridge_out"
 case "$_bridge_verdict" in
