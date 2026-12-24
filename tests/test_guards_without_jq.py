@@ -1,7 +1,7 @@
 """The four guards that read their request with jq answer the same without it, byte for byte.
 
-Each row runs the real hook twice, with a PATH that holds jq and one that does not. lib-common.sh is a stand-in that
-writes down what a guard records.
+Each row runs the real hook twice, with a PATH that holds jq and one that does not. The two functions of
+lib-common.sh that record are stand-ins, which write down what a guard records.
 """
 import json
 import os
@@ -30,16 +30,20 @@ def desk(tmp_path_factory):
     desk = tmp_path_factory.mktemp("desk")
     for name in ("vault-git-guard.sh", "vault-git-decide.py", "signal-guard.sh", "signal-decide.py",
                  "credential-echo-guard.sh", "credential-echo-decide.py", "gh-mention-guard.sh", "mention-rewrite.py",
-                 "guard-json.py"):
+                 "guard-json.py", "supervisor.sh"):
         shutil.copy(SCRIPTS / name, desk)
-    (desk / "lib-common.sh").write_text('emit_script_error() { printf "error %s\\n" "$4" >> "$RECORDED"; }\n'
+    (desk / "lib-common.sh").write_text((SCRIPTS / "lib-common.sh").read_text() +
+                                        'emit_script_error() { printf "error %s\\n" "$4" >> "$RECORDED"; }\n'
                                         'emit_fleet_event() { printf "event %s %s\\n" "$1" "$3" >> "$RECORDED"; }\n')
     (desk / "bots").write_text("vera\n")
     for folder in ("with-jq", "without-jq"):
         tools = desk / folder
         tools.mkdir()
-        for tool in ("cat", "dirname", "sed", "tr", *["jq"] * (folder == "with-jq")):
+        for tool in ("cat", "dirname", "rm", "sed", "tr", "uname", *["jq"] * (folder == "with-jq")):
             (tools / tool).symlink_to(shutil.which(tool))
+        # On a Mac, mktemp puts a folder in the account's own temporary folder, whatever TMPDIR says.
+        (tools / "mktemp").write_text(f'#!/bin/bash\nexec {shutil.which("mktemp")} -d "$TMPDIR/tmp.XXXXXX"\n')
+        (tools / "mktemp").chmod(0o755)
         (tools / "python3").write_text(f'#!/bin/bash\nexec "{sys.executable}" "$@"\n')
         (tools / "python3").chmod(0o755)
     return desk
@@ -50,12 +54,15 @@ def _answers(desk, guard, request):
     for folder in ("with-jq", "without-jq"):
         recorded = desk / f"recorded-{folder}"
         recorded.write_text("")
+        scratch = desk / f"scratch-{folder}"
+        scratch.mkdir(exist_ok=True)
         done = subprocess.run(
             [shutil.which("bash"), str(desk / f"{guard}-guard.sh")], capture_output=True, timeout=60,
             input=request if isinstance(request, bytes) else json.dumps(request).encode(),
-            env=constructed_env(PATH=str(desk / folder), RECORDED=str(recorded), CLAUDRON_VAULT_PATH=str(desk / "vault"),
+            env=constructed_env(PATH=str(desk / folder), RECORDED=str(recorded), TMPDIR=str(scratch),
+                                CLAUDRON_VAULT_PATH=str(desk / "vault"),
                                 GH_MENTION_HANDLES_FILE=str(desk / "bots"), GH_MENTION_ALLOWLIST_FILE=os.devnull))
-        assert done.returncode == 0
+        assert done.returncode == 0 and list(scratch.iterdir()) == []
         yield done.stdout.decode(), recorded.read_text()
 
 
@@ -80,6 +87,6 @@ def test_a_guard_answers_and_records_the_same_without_jq(desk, guard, request_, 
     assert answer_without == answer
     assert printed in answer and bool(printed) == bool(answer)
     assert recorded in noted and bool(recorded) == bool(noted)
-    # Without jq it says so too, and that it still works: last, so that the answer never waits for it.
+    # Without jq it says so too, and that the guard is not off: last, so that the answer never waits for it.
     rest, said = noted_without[:len(noted)], noted_without[len(noted):]
-    assert rest == noted and said.startswith("error jq not available") and "still works" in said
+    assert rest == noted and said.startswith("error jq not available") and "does not switch it off" in said

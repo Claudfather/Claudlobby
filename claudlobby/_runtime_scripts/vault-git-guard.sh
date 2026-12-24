@@ -103,7 +103,7 @@ command -v jq >/dev/null 2>&1 || {
     JQ=("$PY_BIN" "$LIB_DIR/guard-json.py")
     [ -r "${JQ[1]}" ] || _bail "jq not available and guard-json.py missing"
     # Recorded as the hook ends: the answer never waits for its record.
-    trap '_record "jq not available — python3 does its work, so the vault git-state guard still works, only slower; install jq"' EXIT
+    trap 'LIB_COMMON_NO_SCRATCH=1 _record "jq not available — python3 does its work, so this only slows the vault git-state guard, and does not switch it off; install jq"' EXIT
 }
 DECIDER="$LIB_DIR/vault-git-decide.py"
 [ -r "$DECIDER" ] || _bail "vault-git-decide.py missing"
