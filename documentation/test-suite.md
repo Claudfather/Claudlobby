@@ -31,6 +31,7 @@ what four of GitHub's checks would find, in under two minutes:
 Changed test files known to be slow run last, for the time that is left and to the first failure. It names those of each
 group it could not finish, with the command that runs them, and counts the slower ones that only name a changed file.
 A part that runs out of time, the pinned lists too, doesn't refuse the push; a test seen to fail before the cut does.
+When no test ran to its end, a line says so.
 On a slow computer `--limit SECONDS` gives the tests longer (the default stops them 105 seconds after the start);
 `--hook` takes none, since `bin/push-hook.py` stops it at its own time. It says when an added line skips a test,
 which GitHub counts, though it misses a skip marker that is only reused. When tests fail and time is left, it runs them

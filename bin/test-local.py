@@ -157,6 +157,8 @@ from pathlib import Path
 
 
 def pytest_runtest_logreport(report):
+    if getattr(report, "when", None) == "call":  # a test ran to its end
+        Path(__file__).with_suffix(".ran").touch()
     if report.failed:
         with Path(__file__).with_suffix(".failed").open("a", encoding="utf-8") as notes:
             notes.write(report.nodeid + "\\n")
@@ -539,6 +541,8 @@ def main(argv):
                               help=f"stop the tests SECONDS after the start, not {PUSH_LIMIT}; not with --hook")
         options.add_argument("--branch", help="its name on GitHub, when this checkout calls it otherwise")
         asked = options.parse_args(argv)
+        if asked.limit is not None and asked.limit < 1:
+            options.error("--limit takes 1 second or more")
         push_limit = PUSH_LIMIT if asked.limit is None else asked.limit
         global COMMITTED_ONLY
         COMMITTED_ONLY = asked.hook
@@ -654,7 +658,7 @@ def main(argv):
             unfinished, codes, theirs = cut, [0], []
             if free < PUSH_DISK:
                 print(f"test-local: only {free} MB of disk is free, less than {PUSH_DISK}, so past loading, only the pinned lists ran.")
-                unfinished = bool(quick or new)
+                unfinished = cut or bool(quick or new)
                 if quick or new:
                     print(f"  Changed and NOT run. Run them: python3 bin/test-local.py {shlex.join([*quick, *new])}")
                 quick = new = []
@@ -718,6 +722,8 @@ def main(argv):
             failed = [node for node in failed_tests(export) if node not in broken]
             if rc and failed:
                 theirs = theirs + say_what_the_base_fails(base, failed, left_to_compare())
+            if unfinished and not _noter(export).with_suffix(".ran").exists():
+                print("test-local: no test ran to its end, so no test has checked this change.")
             if asked.hook:
                 if {*failed, *broken} - {*theirs, *base.unknown}:
                     print("test-local: not ready to push: see above.")
