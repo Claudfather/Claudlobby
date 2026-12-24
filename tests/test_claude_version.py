@@ -688,7 +688,7 @@ def test_no_other_script_reads_a_claude_version():
                 source = source.replace(argv, "", 1)
         if relative == Path("doctor.py"):
             # The doctor asks jq for its version.
-            source = source.replace('_run(["jq", "--version"])', "", 1)
+            source = source.replace('subprocess.run(["jq", "--version"]', "", 1)
         if '"--version"' in source:
             py.append(path.relative_to(REPO))
     assert py == [], py
