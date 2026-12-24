@@ -5,11 +5,12 @@ before it stops any of them, and its restore removes the markers once every bot 
 A marker counts only while ``state/update.json`` still names the same update and that
 update has not finished, so one left behind by a crash says nothing.
 
-While a recipient's marker counts, a send that found its session gone is held rather
-than failed: the request keeps its UUID and message ID, and the held copy (the sender,
-the recipient and the text the recorded message already holds) waits in
-``state/held-messages`` until the restore delivers it once, in the order held, through
-the ordinary send path. fleet-pulse.sh reads ``started_epoch`` from the marker with sed.
+While a recipient's marker counts, a send that found its session gone, or that its
+compaction refused, is held rather than failed: the request keeps its UUID and message
+ID, and the held copy (the sender, the recipient and the text the recorded message
+already holds) waits in ``state/held-messages`` until the restore delivers it once, in
+the order held, through the ordinary send path. fleet-pulse.sh reads ``started_epoch``
+from the marker with sed.
 """
 from __future__ import annotations
 

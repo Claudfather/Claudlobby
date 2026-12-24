@@ -11,7 +11,7 @@ from uuid import uuid4
 import pytest
 
 from claudlobby import message_operations as messages
-from claudlobby import planned_restart
+from claudlobby import message_transport, planned_restart
 from claudlobby.message_transport import SESSION_ABSENT, TransportOutcome
 from claudlobby.plane.ids import mint_msg_id
 from tests.test_message_operations import _call, _receipt, estate  # noqa: F401
@@ -82,14 +82,17 @@ def _gone(*args, **kwargs):
     return TransportOutcome("failed", reason=SESSION_ABSENT)
 
 
-def test_a_send_to_a_teammate_gone_for_an_update_is_held_then_delivered_once(estate):
+@pytest.mark.parametrize("why", ["SESSION_ABSENT", "COMPACTING"])
+def test_a_send_to_a_teammate_gone_for_an_update_is_held_then_delivered_once(estate, why):
+    """COMPACTING: the slot can still name a bot whose session the update has stopped (#3041)."""
     route, package, _ = estate
+    gone = TransportOutcome("failed", reason=getattr(message_transport, why))
     root = route.selected.paths.root
     update = str(uuid4())
     _update(root, update)
     planned_restart.write_marker(_worker_dir(route), request_id=update, reason="projects change")
     request_id = str(uuid4())
-    held = _call(route, package, request_id, transport=_gone)
+    held = _call(route, package, request_id, transport=lambda *a, **k: gone)
     # Not a failure: the request keeps its UUID and message ID, and the sender is told to wait.
     assert (held.delivery, held.code, held.ok, held.exit_code) == ("held", planned_restart.HELD_CODE, True, 0)
     [(_, record)] = planned_restart.held(root)
