@@ -51,7 +51,7 @@ PARTS = {
     ("expertise", "job-record-keeper"): ("Keeps the project's notes true, and changes nothing else.", "knows"),
     ("expertise", "job-lookout"): ("Sorts the problems it is shown and reports them. It never repairs them.", "knows"),
     ("expertise", "local-project"): ("Knows how to work inside one project folder on this computer.", "knows"),
-    ("skills", "dispatch"): ("Hands work to the engineer and the reviewer, and follows it up.", "can"),
+    ("skills", "dispatch"): ("Hands work to the other bots, and follows it up.", "can"),
     ("skills", "fleet-status"): ("Checks how each bot on the team is doing.", None),
     ("skills", "fleet-ops"): ("Follows the team's shared operating guide.", None),
     ("skills", "status"): ("Gives you a short status of the team's work.", None),
