@@ -19,8 +19,9 @@ runs here: none has a recorded time, and the canary's take 50 minutes.
     python3 tests/macos_choice.py choose          the job `choose`: what to run
     python3 tests/macos_choice.py lists           the macOS job: the choice as pytest reads it
     python3 tests/macos_choice.py check RESULTS   the gate: every chosen test ran
+    python3 tests/macos_choice.py times OUT       the whole suite's macOS shards: the times to share it by
 
-Standard library only: all three run with the runner's own python3.
+Standard library only: all four run with the runner's own python3.
 """
 
 from __future__ import annotations
@@ -462,6 +463,13 @@ def check(choice, results, base):
     return lines
 
 
+def mac_times():
+    """The recorded times, with a Mac's own for the tests that no Linux job times. In .test_durations itself they
+    would count in Linux's shards too, which list some of these tests and skip them."""
+    times = json.loads((REPO / ".test_durations").read_text(encoding="utf-8"))
+    return times | {test: taken for test, taken in MAC_ONLY.items() if "::" in test}
+
+
 def main(argv):
     try:
         if argv == ["choose"]:
@@ -472,6 +480,8 @@ def main(argv):
         elif argv == ["lists"]:
             choice = json.loads(os.environ["CHOICE"])
             Path("suite.txt").write_text("\n".join(selected(choice)) + "\n", encoding="utf-8")
+        elif len(argv) == 2 and argv[0] == "times":
+            Path(argv[1]).write_text(json.dumps(mac_times()), encoding="utf-8")
         elif len(argv) == 2 and argv[0] == "check":
             choice = json.loads(os.environ["CHOICE"])
             print("\n".join(described(choice) + check(choice, Path(argv[1]), "HEAD^1")))
