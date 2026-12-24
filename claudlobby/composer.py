@@ -629,6 +629,17 @@ def _shq(v: object) -> str:
     return shlex.quote(str(v))
 
 
+def _startup_prompt_line(prompt: str) -> str:
+    """The bot.conf line that gives a bot its start prompt, word for word.
+
+    The prompt is typed into the session as one line, so line breaks and other control characters become a space.
+    Double quotes, with the four characters the shell acts on inside them escaped: ``selfstart-snapshot.sh`` reads
+    the line back without running it.
+    """
+    text = re.sub(r"\s*[\x00-\x1f\x7f]\s*", " ", prompt).strip()
+    return 'STARTUP_PROMPT="' + re.sub(r'([\\"$`])', r"\\\1", text) + '"'
+
+
 def _root_anchored(path: Path, paths: Paths) -> str:
     """Shell RHS for a fleet path: anchored on ``$CLAUDLOBBY_ROOT`` when it lives
     under the install root, else an absolute ``_shq`` value (vault mode). The one
@@ -706,7 +717,7 @@ GITCONFIG_FILENAME = ".gitconfig"
 CLAUDNA_STATE_SUBDIR = "data/claudna"
 # Env names compose_bot_conf exports for every bot as invariants. bot.env/secret_files
 # are emitted after them, so the validator reserves these names (_validate_reserved_env).
-COMPOSED_INVARIANT_ENV = frozenset({"CLAUDNA_STATE_DIR"})
+COMPOSED_INVARIANT_ENV = frozenset({"CLAUDNA_STATE_DIR", "CLAUDLOBBY_NATIVE_DIR"})
 # Sibling of the composed .gitconfig holding ONLY the App [user] block, pulled
 # in by a per-org `includeIf hasconfig:remote.*.url` from the main file when an
 # App declares `orgs:` + an identity (#1300). Kept separate because includeIf
@@ -1517,7 +1528,7 @@ def compose_bot_conf(bot: BotConfig, fleet: FleetConfig, paths: Paths,
     lines.append("")
     if bot.startup_prompt:
         rendered = _render_startup_prompt(bot.startup_prompt, bot, fleet)
-        lines.append(f"STARTUP_PROMPT={json.dumps(rendered)}")
+        lines.append(_startup_prompt_line(rendered))
     else:
         # A bot with no declared prompt begins through the universal fleet-ops
         # skill, whose exact grants cover context show and brief. Two forms,
@@ -1525,11 +1536,6 @@ def compose_bot_conf(bot: BotConfig, fleet: FleetConfig, paths: Paths,
         #   - brief.on_start armed: reuse the hook's usable payload, with one
         #     bounded normal read only when that payload did not arrive.
         #   - otherwise: ask for the canonical brief read after context show.
-        # NOTE: no backticks around the command. bot.conf is fully `source`d
-        # (claudlobby/_runtime_scripts/lib-common.sh:load_bot_conf → `. "$bot_dir/bot.conf"`), and
-        # json.dumps() does not escape `` ` `` or `$` — a literal backtick
-        # here would run as a real command substitution at every boot,
-        # not render as text.
         preface = (
             "Welcome back. Read your CLAUDE.md, including its automatically supplied "
             "fleet-ops section. If that section is unavailable, invoke /fleet-ops; "
@@ -1551,18 +1557,13 @@ def compose_bot_conf(bot: BotConfig, fleet: FleetConfig, paths: Paths,
                 "say so. Otherwise idle and await messages."
             )
         else:
-            # ASCII only: json.dumps() escapes non-ASCII as \uXXXX, and bash
-            # does not decode \u escapes in a plain double-quoted string, so
-            # an em-dash here would render to the bot as the literal 6
-            # characters, not the glyph (measured via a real
-            # private composition).
             default = (
                 preface + "Then run claudlobby --json brief --startup-wait 120 "
                 "once with a Bash tool timeout of 180000 ms. Act on what it "
                 "shows: continue your own open rows, report anything "
                 "blocked, then idle and await messages."
             )
-        lines.append(f"STARTUP_PROMPT={json.dumps(default)}")
+        lines.append(_startup_prompt_line(default))
 
     # Boot policy (design doc 2026-09-20-boot-admission-and-supervision-
     # consolidation-design.md §6.1) — computed once per bot, rendered here
