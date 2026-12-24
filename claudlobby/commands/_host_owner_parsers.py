@@ -47,17 +47,17 @@ def register_host_owner(hosts):
                 help="Explicitly prepare host identity and owner authority before first activation")
         route.set_defaults(func=_dispatch, public_command=f"host.owner.{action}")
     allow_actions = actions.add_parser("allow-actions",
-        help="Approve selected messages, nudges and feedback for one local human and active fleet (interactive)")
+        help="Approve selected messages, nudges, feedback and answers for one local human and active fleet (interactive)")
     allow_actions.add_argument("--target-fleet", required=True, help="Explicit active fleet name")
     allow_actions.add_argument("--actor", required=True, help="Explicit local human: actor alias")
-    allow_actions.add_argument("--capabilities", required=True, nargs="+", choices=("messages", "nudges", "feedback"),
+    allow_actions.add_argument("--capabilities", required=True, nargs="+", choices=("messages", "nudges", "feedback", "answers"),
                                help="Explicit ordinary actions to approve together; permission decisions use allow-permissions")
     allow_actions.add_argument("--register-actor", action="store_true",
                                help="Separately approve first-contact registration if the actor is absent")
     allow_actions.add_argument("--json", action="store_true", help="Not supported for interactive approval")
     allow_actions.set_defaults(func=_dispatch, public_command="host.owner.allow-actions")
     for capability, label in (("messages", "ordinary messages"), ("nudges", "selected-task nudges"),
-                              ("feedback", "task-linked comments"),
+                              ("feedback", "task-linked comments"), ("answers", "answers to bots' questions"),
                               ("permissions", "task permission decisions"), ("mission", "mission edits")):
         allow = actions.add_parser("allow-" + capability,
             help=f"Allow {label} as a local human in one active fleet (interactive)")
@@ -67,7 +67,8 @@ def register_host_owner(hosts):
         allow.add_argument("--json", action="store_true", help="Not supported for interactive approval")
         allow.set_defaults(func=_dispatch, public_command="host.owner.allow-" + capability)
         revoke = actions.add_parser("revoke-" + capability,
-            help=f"Revoke an exact retained {label} fleet grant (interactive)")
+            help=f"Revoke an exact retained {label} fleet grant"
+                 f"{', and with it the one for answers' if capability == 'messages' else ''} (interactive)")
         revoke.add_argument("--fleet-uid", required=True, help="Exact retained fleet UID; active config is not required")
         revoke.add_argument("--json", action="store_true", help="Not supported for interactive approval")
         revoke.set_defaults(func=_dispatch, public_command="host.owner.revoke-" + capability)
