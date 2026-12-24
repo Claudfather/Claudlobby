@@ -53,7 +53,8 @@ def _route(children, verb, command, help, description=None):
 
 def add_report_flags(parser):
     parser.add_argument("--percent", type=int, metavar="0..100")
-    parser.add_argument("--pr", metavar="URL")
+    parser.add_argument("--pr", action="append", metavar="URL",
+                        help="The one pull request this report is about; --artifact and --issue may repeat")
     parser.add_argument("--pr-role", choices=("authored", "reviewed"))
     parser.add_argument("--artifact", action="append", default=[], metavar="URL")
     parser.add_argument("--issue", action="append", default=[], metavar="URL")

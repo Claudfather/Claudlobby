@@ -357,7 +357,7 @@ def test_linked_reports_commit_before_notification_and_replay_never_resends(acti
                 "--issue", "https://example.org/issue", "--skill", "review",
                 "--request-id", report_id)
     first = _call(capsys, root, *progress, expected=5)
-    assert first["error"]["code"] == "notification_failed"
+    assert first["error"]["code"] == "notification_unverified"
     assert first["data"]["task_id"] == task and first["data"]["assignment_id"] == assignment
     assert first["data"]["state"] == "active" and first["data"]["recording"] == "committed"
     assert first["data"]["notification"] == first["data"]["transport"] == "submitted"
@@ -460,7 +460,7 @@ def test_nudge_queued_and_assigned_work_records_before_send_without_replay(activ
     argv = ("task", "nudge", task_id, "--reason", reason,
             "--by", "bot:example/worker", "--request-id", request_id)
     first = _call(capsys, root, *argv, expected=5)
-    assert first["error"]["code"] == "notification_failed"
+    assert first["error"]["code"] == "notification_unverified"
     assert first["release_id"] == None
     assert first["data"]["task_id"] == task_id and first["data"]["assignment_id"] is None
     assert first["data"]["recording"] == "committed" and first["data"]["transport"] == "submitted"
