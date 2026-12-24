@@ -88,7 +88,9 @@ SKIP_CEILINGS = {
     # Mac's Python has from 3.13, and the sign-in they test runs on Linux only.
     # 209 from #3728: twelve cases in tests/test_bridge_state.py read a live
     # bridge's owner from /proc; its token half has a test that runs on macOS too.
-    "supported (macos-latest, py3.11)": 209,
+    # 211 from #3829: two cases in tests/test_fleet_pulse_stopped.py, a file that
+    # drives the systemd branch and so runs on Linux only.
+    "supported (macos-latest, py3.11)": 211,
     # The heavy-slot render case that needs a sandboxed Chromium, which the Ubuntu
     # runner image does not allow.
     "harness": 1,
