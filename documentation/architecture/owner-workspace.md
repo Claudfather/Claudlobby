@@ -84,6 +84,39 @@ workspace list. An existing connected session can still read the host.
 To end that workspace's access immediately, use the local revoke command
 above. [Connected reads and revocation](owner-connected-read.md#canonical-reads-and-loss)
 
+## Replacing a connection in one write
+
+A computer that was connected before may be paired with another person, or linked to
+another account or workspace. `OwnerAccess.replacement()` swaps the whole connection in
+one transaction of the owner database: the old pairing, link, sessions, waiting
+requests, action grants and unanswered team plans end, and the new pairing and link
+stand, or nothing changes. A stored approval of a setup or of a Claude sign-in names the
+exact link it was given under, so it stops standing with it. No command uses it yet.
+
+1. `connection()` reads what is stored, for a person to see before it ends.
+2. `open(person, issuer=..., operational_origin=..., expected=...)` lets exactly one
+   Tailscale account, the one its local caller found to own this computer, ask for a
+   link for 15 minutes. It prepares missing storage, also on a computer nobody was
+   paired with, and drops requests that waited before. Until it closes, only that
+   account passes the bootstrap routes below, and `/link` answers it `not_linked`. The
+   account can read nothing and start nothing, and the old connection keeps working.
+3. `replace(opened, expected_proposal=...)` runs after the local yes to exactly that
+   request. It refuses when time ran out, when another `open` came after this one, and
+   when the pairing or link changed meanwhile. The ordinary `confirm-workspace` refuses
+   such a request, because it says nothing about a connection that ends.
+4. `close(opened)` gives up and leaves the old connection as it was. The local caller
+   does this whenever it ends without a yes. One that ran out is dropped at the next
+   ordinary request for a link, and pairing this computer the ordinary way ends it too.
+
+`end(expected=...)` ends the pairing and the link together and starts nothing. History
+stays in both cases: ended pairings and links keep their rows.
+
+An action asked for by a session checks that session and its grant once more right before
+it hands its work over, so one that is still being prepared when the write lands is
+refused. One that was handed over already completes, as after any revocation.
+
+A kill or a power loss during a write to this database leaves the state from before it
+or from after it, never a mix. The next read undoes a half-written part first.
 
 ## Optional HTTP bootstrap precursor
 
@@ -99,7 +132,8 @@ Authorization and require exact configured operational Origin, host, JSON and
 intent. Their finite preflight allows only POST, Content-Type and
 X-Claudlobby-Owner. Native contained Serve/WhoIs identity must be the current
 paired owner; Origin is not identity. Headers/errors are private/no-store and
-never expose assertion, private paths or exception details. Local confirmation
+never expose assertion, private paths or exception details. While a replacement is open,
+its next owner takes the paired owner's place on these routes. Local confirmation
 remains mandatory; staging does not issue a session, read or action grant.
 
 Challenges accept only `{}` (1024 bytes), stages only `{nonce,assertion}`

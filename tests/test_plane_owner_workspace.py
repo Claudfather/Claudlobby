@@ -15,7 +15,7 @@ from claudlobby.plane.ids import ensure_host_uid
 from claudlobby.plane.owner_access import AccessDenied, AccessUnavailable, OwnerAccess, PrincipalRef, _digest
 from claudlobby.plane.owner_workspace import link_code
 from claudlobby.plane.workspace_assertion import WorkspaceAttestation
-from tests.connected_session import ISSUER, ORIGIN, OWNER
+from tests.connected_session import ISSUER, ORIGIN, OWNER, ask
 from tests.test_host_owner import terminal
 
 # Synthetic owner databases have no native operator ancestry. Keep the real PTY,
@@ -49,14 +49,7 @@ def local(tmp_path, monkeypatch):
 
 
 def proposed(local):
-    _access, workspace, owner, _clock = local
-    challenge = workspace.begin(OWNER, issuer=ISSUER, operational_origin=ORIGIN)
-    # Issued by the clock `stage` checks, after the challenge exists, as a real website signs:
-    # a time read before `begin` can fall a second behind the challenge on a real clock.
-    issued = int(workspace.access._now())
-    attestation = WorkspaceAttestation(ISSUER, USER, WORKSPACE, owner.host_uid,
-                                      challenge.nonce, ORIGIN, issued, issued + 120, JTI)
-    return workspace.stage(attestation, OWNER)
+    return ask(local[0], subject=USER, workspace_id=WORKSPACE)
 
 
 def call(access, action, *extra):
