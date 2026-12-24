@@ -140,7 +140,7 @@ class Mac:
     def gate(self, monkeypatch, adapter, settle_s=10):
         """The gate's answer over this Mac: (what it says, its waits, how often it asked for the job list)."""
         from claudlobby import active_config, config_units, context
-        kept = {name: (self.path / name).read_text() for name in ("list", "at-print", "before-callers")
+        kept = {name: (self.path / name).read_bytes() for name in ("list", "at-print", "before-callers")
                 if (self.path / name).exists()}
         for name in ("calls", "opened"):
             (self.path / name).unlink(missing_ok=True)
@@ -158,7 +158,7 @@ class Mac:
                 said, self.hint = (refused.error.code, refused.error.message), refused.error.hint
         lists = self.calls("list") if (self.path / "calls").exists() else 0
         for name, text in kept.items():
-            (self.path / name).write_text(text)
+            (self.path / name).write_bytes(text)
         return said, waits, lists
 
 
