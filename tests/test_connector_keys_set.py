@@ -201,16 +201,22 @@ def test_a_line_that_changes_before_the_yes_is_not_overwritten(pair, set_key, gi
 
 
 @pytest.mark.parametrize("names", [PAIR, PAIR[::-1]])
-@pytest.mark.parametrize("token, event", [(NEW_TOKEN, "key_problem_recovered"), ("made-up-refused-0000", "key_problem_opened")])
-def test_what_a_test_says_of_a_key_goes_to_all_its_bots_at_once(pair, set_key, names, token, event):
-    """``tester`` has a project of its own, so only a part of the answers is for the project that is saved."""
+@pytest.mark.parametrize("theirs, token, event", [
+    ("PROJECT=2", NEW_TOKEN, "key_problem_recovered"), (f"TOKEN={NEW_TOKEN}", NEW_TOKEN, "key_problem_recovered"),
+    ("PROJECT=2", "made-up-refused-0000", "key_problem_opened")])
+def test_what_a_test_says_of_a_key_goes_to_all_its_bots_at_once(pair, set_key, monkeypatch, names, theirs, token, event):
+    """``tester`` has one of the two of its own, so only a part of the answers is for the other that is saved."""
     pair.needs["tester"] = pair.needs["writer"]
-    (pair.paths.bot_runtime("tester") / ".env").write_text("PROJECT=2\n")
+    (pair.paths.bot_runtime("tester") / ".env").write_text(f"{theirs}\n")
     if token == NEW_TOKEN:
         _problem(pair, "TOKEN")
-    status, _out, _shown = set_key(*({"TOKEN": token, "PROJECT": "2"}[name] for name in names), "yes", "", words=names)
+    monkeypatch.setattr("claudlobby.connector_changes.unreached", lambda sent, manager: ["tester"])
+    status, out, _shown = set_key(*({"TOKEN": token, "PROJECT": "2"}[name] for name in names), "yes", "", words=names)
     assert status == 0 and len(_events(pair, event)) == 1
     assert sorted(name for name, _text in pair.told) == [event, "tester", "writer"]
+    # What there is to say of it is said beside the key that it is about, whichever was typed first.
+    said = "The message about this key did not reach tester."
+    assert said in out.split("\nTOKEN:\n")[1].split("\nPROJECT:\n")[0] and out.count(said) == 1
 
 
 def test_ctrl_c_while_the_second_one_is_typed_saves_neither(pair, set_key):
