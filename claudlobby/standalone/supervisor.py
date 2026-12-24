@@ -30,6 +30,19 @@ class ManagerReload:
 
 
 @dataclass(frozen=True)
+class JobEffect:
+    """A reset can have been attempted without invoking the job."""
+    attempted: bool
+    outcome: Literal["enrolled", "already-enrolled", "already-running", "run-requested"] | None
+    invoked: bool = False
+
+    @classmethod
+    def started(cls, result: subprocess.CompletedProcess, *, silent: bool = True) -> JobEffect:
+        confirmed = silent and not result.returncode and not result.stdout
+        return cls(attempted=True, outcome="run-requested" if confirmed else None, invoked=True)
+
+
+@dataclass(frozen=True)
 class UnitObservation:
     name: str
     state: Literal["failed", "running", "unknown"]
@@ -137,6 +150,9 @@ def caller_results(read: Read, caller: str, checks: list[Caller | tuple[str, str
 
 class Supervisor(Protocol):
     def reload_manager(self) -> ManagerReload: ...
+    def run_host_job(self, unit: UnitRef) -> JobEffect: ...
+    def run_update_job(self, unit: UnitRef) -> JobEffect: ...
+    def enroll_update_job(self, unit: UnitRef) -> JobEffect: ...
     def service_status(self, label: str) -> ServiceStatus: ...
     def service_enrolled(self, label: str) -> bool: ...
     def callers(self, caller: str, units: tuple[UnitRef, ...]) -> tuple[Caller, ...]: ...

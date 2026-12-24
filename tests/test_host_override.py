@@ -229,7 +229,7 @@ def test_host_job_reads_effective_host_override_without_fleet_merge(tmp_path, ov
 
 
 @pytest.mark.parametrize("platform,domain_kind", [("Linux", ""), ("Darwin", "user"), ("Darwin", "gui")])
-def test_git_host_job_uses_committed_family_and_exact_installed_service(tmp_path, monkeypatch, platform, domain_kind):
+def test_git_host_job_uses_committed_family_and_exact_installed_service(tmp_path, monkeypatch, platform, domain_kind, capsys):
     import os
     from dataclasses import replace
     import plistlib
@@ -272,37 +272,71 @@ def test_git_host_job_uses_committed_family_and_exact_installed_service(tmp_path
     monkeypatch.setattr(host_run, "mutation_admission", admitted)
     monkeypatch.setattr(host_run.RuntimeIdentity, "current", lambda: object())
     monkeypatch.setattr(host_run, "_load_system_defaults", lambda: {"host": {"jobs": {"plane-prune": {}}}})
+    from claudlobby import active_config, context, supervision_inventory
+    from claudlobby.standalone.supervisor import Caller, JobEffect, SupervisorRefused
+    family = {stem + ".plist"} if platform == "Darwin" else {stem + ".service", stem + ".timer"}
     calls = []
+
     class Native:
-        response = subprocess.CompletedProcess([], 0, "invoking\nrun-requested\n", "")
+        response = JobEffect(True, "run-requested", invoked=True)
         def __init__(self): self.package = package
         def catalog(self):
             return (f"manager\t{platform}\ndomain\t{domain}\ndirectory\t{directory}\n"
                     + ("PID\tStatus\tLabel\n" if platform == "Darwin" else ""))
-        def call(self, function, *args, **kwargs):
-            calls.append((function, args))
+        caller = Caller.EXTERNAL
+
+        def caller_statuses(self, pid, pairs, *, timeout):
+            assert int(pid) == os.getpid() and {Path(file).name for file, _ in pairs} == family
+            return (self.caller,) * len(pairs)
+
+        def run_host_job(self, file, target):
+            calls.append((file, target))
+            if isinstance(self.response, Exception):
+                raise self.response
             return self.response
     def inventory(root, declarations, **kwargs):
-        assert kwargs["only_names"] == frozenset({stem + ".plist"} if platform == "Darwin" else {stem + ".service", stem + ".timer"})
+        if "only_names" in kwargs:
+            assert kwargs["only_names"] == family
         units = [SimpleNamespace(declaration=d, target=domain + "/" + d.source.stem if platform == "Darwin" else d.source.name,
             installed=(FileSnapshot.read(directory / d.source.name),), properties=(("LoadState", "loaded"),))
             for d in declarations]
         return SimpleNamespace(require_complete=lambda: SimpleNamespace(units=units))
     monkeypatch.setattr(host_run, "collect_enrollment", inventory)
-    result = host_run.run_host_job(root, "plane-prune", adapter=Native())
-    assert result.release_id is None and result.revision == current.revision
-    assert result.config_fingerprint == current.config_fingerprint
+    native = Native()
+    monkeypatch.setattr(host_run, "Adapter", lambda: native)
+    # The operator gate and the admitted operation see the same private installation.
+    monkeypatch.setattr(context, "resolve_paths", lambda **kw: SimpleNamespace(package=package))
+    monkeypatch.setattr(active_config, "read_current_config", lambda *a, **kw: current.snapshot)
+    monkeypatch.setattr(supervision_inventory, "Adapter", lambda _: native)
+    monkeypatch.setattr(supervision_inventory, "collect_enrollment", inventory)
+    command = ["--root", str(root), "host", "job", "run", "plane-prune", "--json"]
+    native.caller = Caller.MEMBER
+    assert main(command) == 4
+    assert json.loads(capsys.readouterr().out)["error"]["code"] == "conflict" and not calls
+    native.caller = Caller.EXTERNAL
+    assert main(command) == 0
+    result = json.loads(capsys.readouterr().out)["data"]
+    assert result["release_id"] is None and result["revision"] == current.revision
+    assert result["config_fingerprint"] == current.config_fingerprint
+    assert (result["native_outcome"], result["completion"]) == ("requested", "unobserved")
     suffix = ".plist" if platform == "Darwin" else ".service"
     target = domain + "/" + stem if platform == "Darwin" else stem + suffix
-    assert calls == [("svc_host_job_run_exact", (str(directory / (stem + suffix)), target))]
-    # A timed-out/failed request may already have invoked the oneshot. Report
-    # uncertainty; no automatic retry or timer manipulation follows it.
-    uncertain_adapter = Native()
-    uncertain_adapter.response = subprocess.CompletedProcess([], 1, "invoking\n", "failed")
-    with pytest.raises(host_run.HostJobError) as uncertain:
-        host_run.run_host_job(root, "plane-prune", adapter=uncertain_adapter)
-    assert uncertain.value.effect_attempted and uncertain.value.unavailable
-    assert calls == [("svc_host_job_run_exact", (str(directory / (stem + suffix)), target))] * 2
+    expected = (str(directory / (stem + suffix)), target)
+    assert calls == [expected]
+    for response, outcome in (
+        (SupervisorRefused("busy"), "unattempted"),
+        (JobEffect(True, None), "unattempted"),  # reset failed before the start
+        (JobEffect(True, None, invoked=True), "unknown"),
+        (subprocess.TimeoutExpired("job", 60), "unknown"),
+    ):
+        calls.clear()
+        native.response = response
+        assert main(command) != 0
+        error = json.loads(capsys.readouterr().out)
+        assert error["error"]["code"] == "unavailable"
+        assert error["data"]["native_outcome"] == outcome
+        assert error["data"]["completion"] == "unobserved"
+        assert calls == [expected]
     calls.clear()
     with pytest.raises(host_run.HostJobError, match="not packaged"):
         host_run.run_host_job(root, "prune", adapter=Native())

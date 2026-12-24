@@ -1,4 +1,4 @@
-"""Direct reads of the systemd user manager."""
+"""Direct operations on the systemd user manager."""
 
 import json
 import os
@@ -9,7 +9,7 @@ import re
 import time
 
 from .supervision_inventory import InventoryError, _SYSTEMD_NAME, _key_values, _show_blocks, runtime_mask
-from .supervisor import Caller, caller_results, Catalog, ExecStart, FailedUnits, ManagerReload, PropertyRead, Quiet, Read, ServiceStatus, SupervisorRefused, UnitObservation, UnitRef, UnitState
+from .supervisor import Caller, caller_results, Catalog, ExecStart, FailedUnits, JobEffect, ManagerReload, PropertyRead, Quiet, Read, ServiceStatus, SupervisorRefused, UnitObservation, UnitRef, UnitState
 
 
 _UNIT = ("Id", "LoadState", "ActiveState", "SubState", "UnitFileState", "FragmentPath")
@@ -69,6 +69,49 @@ class Systemd:
             raise SupervisorRefused("systemctl unavailable for reload") from exc
         return ManagerReload(attempted=True, returncode=result.returncode, silent=not result.stdout)
 
+    def run_host_job(self, unit: UnitRef) -> JobEffect:
+        if not unit.target.endswith(".service"):
+            raise SupervisorRefused("host job target must be a service")
+        return self._start_job(unit, updater=False)
+
+    def run_update_job(self, unit: UnitRef) -> JobEffect:
+        self._require_updater(unit)
+        return self._start_job(unit, updater=True)
+
+    def _start_job(self, unit: UnitRef, *, updater: bool) -> JobEffect:
+        state = self.state(unit)
+        if state.load != "loaded":
+            raise SupervisorRefused("job is not loaded")
+        if updater and state.active in ("active", "activating"):
+            return JobEffect(False, "already-running")
+        silent = True
+        if state.active == "failed":
+            reset = self.read.run(["systemctl", "--user", "reset-failed", unit.target])
+            if reset.returncode:
+                return JobEffect(True, None)
+            silent = not reset.stdout
+        elif state.active != "inactive":
+            raise SupervisorRefused("job is not inactive")
+        command = ["systemctl", "--user", "start"]
+        if updater:
+            command.append("--no-block")
+        return JobEffect.started(self.read.run([*command, unit.target]), silent=silent)
+
+    def enroll_update_job(self, unit: UnitRef) -> JobEffect:
+        self._require_updater(unit)
+        if not self.reload_manager().confirmed:
+            return JobEffect(True, None)
+        try:
+            state = self.state(unit)
+        except SupervisorRefused:
+            return JobEffect(True, None)
+        if state.load == "loaded":
+            if state.active in ("active", "activating"):
+                return JobEffect(True, "already-running")
+            if state.active in ("inactive", "failed"):
+                return JobEffect(True, "enrolled")
+        return JobEffect(True, None)
+
     def service_status(self, label: str) -> ServiceStatus:
         result = self.read.run(["systemctl", "--user", "show", label + ".service",
                                 "--property=ActiveState,SubState", "--no-pager"])
@@ -114,7 +157,8 @@ class Systemd:
 
         return Catalog("Linux", directories, listing("list-unit-files"), listing("list-units", "--all"))
 
-    def update_job_exec(self, unit: UnitRef) -> ExecStart:
+    @staticmethod
+    def _require_updater(unit: UnitRef) -> None:
         file, target = unit
         if (not os.path.isabs(file) or os.path.basename(file) != target
                 or not re.fullmatch(r"com\.claudlobby\.update\.[0-9a-f]{16}\.service", target)):
@@ -125,7 +169,10 @@ class Systemd:
             raise SupervisorRefused("updater service file is unavailable") from exc
         if not stat.S_ISREG(mode):
             raise SupervisorRefused("expected a regular updater service file")
-        path = "/org/freedesktop/systemd1/unit/" + target.replace(".", "_2e")
+
+    def update_job_exec(self, unit: UnitRef) -> ExecStart:
+        self._require_updater(unit)
+        path = "/org/freedesktop/systemd1/unit/" + unit.target.replace(".", "_2e")
         return parse_update_exec(self.read([
             "busctl", "--user", "--json=short", "--auto-start=no",
             "--allow-interactive-authorization=no", "--timeout=20", "get-property",

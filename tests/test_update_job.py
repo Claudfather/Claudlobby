@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from claudlobby.standalone.supervisor import Caller, ExecStart, UnitState
+from claudlobby.standalone.supervisor import Caller, ExecStart, JobEffect, UnitState
 from claudlobby.standalone.supervisor_systemd import parse_update_exec
 from claudlobby.standalone import update_job as jobs
 from claudlobby.git_update import UpdateError
@@ -68,17 +68,15 @@ class Native:
             return "\n".join(f"{key}={value}" for key, value in values.items())
         raise AssertionError(function)
 
-    def call(self, function, *args, timeout=30):
-        self.calls.append(function)
-        if function == "svc_update_job_enroll_exact":
-            self.loaded = True
-            output = "enrolled"
-        elif function == "svc_update_job_run_exact":
-            self.active = "active"
-            output = "run-requested"
-        else:
-            raise AssertionError(function)
-        return SimpleNamespace(returncode=0, stdout=output + "\n", stderr="")
+    def enroll_update_job(self, file, target):
+        self.calls.append("enroll_update_job")
+        self.loaded = True
+        return JobEffect(True, "enrolled")
+
+    def run_update_job(self, file, target):
+        self.calls.append("run_update_job")
+        self.active = "active"
+        return JobEffect(True, "run-requested", invoked=True)
 
 
 @pytest.fixture
@@ -122,7 +120,7 @@ def test_prepare_is_exact_and_never_bounces_running_job(fixture):
     native.active = "active"
     second = jobs.prepare_update_job(installation, native, directory)
     assert second["state"] == "running"
-    assert native.calls == ["svc_update_job_enroll_exact"]
+    assert native.calls == ["enroll_update_job"]
     job = jobs._definition(installation, native, directory)
     assert job.source.read_bytes() == job.installed.read_bytes() == job.content
 
@@ -149,11 +147,11 @@ def test_run_attaches_same_request_and_unknown_state_does_not_launch(fixture, mo
     first = jobs.run_update_job(installation, native, directory, record=record)
     assert first["request_id"] == "original" and first["state"] == "running"
     jobs.run_update_job(installation, native, directory, record=record)
-    assert native.calls.count("svc_update_job_run_exact") == 1
+    assert native.calls.count("run_update_job") == 1
     native.fail = True
     with pytest.raises(UpdateError, match="unavailable"):
         jobs.run_update_job(installation, native, directory, record=record)
-    assert native.calls.count("svc_update_job_run_exact") == 1
+    assert native.calls.count("run_update_job") == 1
 
 
 @pytest.mark.parametrize("samples,expected", [
@@ -176,7 +174,7 @@ def test_only_acknowledged_forward_start_can_settle(fixture, monkeypatch, sample
     observations = iter(samples)
 
     def moving(function, *args):
-        if function == "svc_inventory_properties" and native.calls[-1] == "svc_update_job_run_exact":
+        if function == "svc_inventory_properties" and native.calls[-1] == "run_update_job":
             native.active, second, *override = next(observations)
             native.foreign_override = bool(override)
             result = read(function, *args)
@@ -192,7 +190,7 @@ def test_only_acknowledged_forward_start_can_settle(fixture, monkeypatch, sample
         with pytest.raises(UpdateError):
             jobs.run_update_job(installation, native, directory, record=record)
     assert not list(observations)
-    assert native.calls == ["svc_update_job_enroll_exact", "svc_update_job_run_exact"]
+    assert native.calls == ["enroll_update_job", "run_update_job"]
 
 
 def test_forward_movement_before_start_never_licenses_a_launch(fixture, monkeypatch):
@@ -202,7 +200,7 @@ def test_forward_movement_before_start_never_licenses_a_launch(fixture, monkeypa
     monkeypatch.setattr(native, "unit_state", lambda *_: UnitState("static", "loaded", "active"))
     with pytest.raises(UpdateError):
         jobs.run_update_job(installation, native, directory, record=record)
-    assert native.calls == ["svc_update_job_enroll_exact"]
+    assert native.calls == ["enroll_update_job"]
 
 
 @pytest.mark.parametrize("manager", ["Linux", "Darwin"])
@@ -303,7 +301,7 @@ def test_effective_native_exec_refuses_wrong_or_ambiguous_argv(fixture, monkeypa
     with pytest.raises(UpdateError, match="argv differs"):
         jobs.run_update_job(installation, native, directory,
                             record={"phase": "quiesce", "finalized": True, "request_id": "original"})
-    assert native.calls == ["svc_update_job_enroll_exact"]
+    assert native.calls == ["enroll_update_job"]
 
 
 def test_typed_exec_preserves_spaces_and_quotes_in_executable():
@@ -500,7 +498,7 @@ def test_a_definition_with_another_mode_is_never_launched(fixture, monkeypatch):
     record = {"phase": "quiesce", "finalized": True, "request_id": "original"}
     with pytest.raises(UpdateError, match="definition differs from the fixed installation job"):
         jobs.run_update_job(installation, native, directory, record=record)
-    assert native.calls == ["svc_update_job_enroll_exact"]
+    assert native.calls == ["enroll_update_job"]
 
 
 def test_a_symlinked_definition_is_never_launched(fixture, tmp_path, monkeypatch):
@@ -517,7 +515,7 @@ def test_a_symlinked_definition_is_never_launched(fixture, tmp_path, monkeypatch
     record = {"phase": "quiesce", "finalized": True, "request_id": "original"}
     with pytest.raises(UpdateError, match="definition differs from the fixed installation job"):
         jobs.run_update_job(installation, native, directory, record=record)
-    assert native.calls == ["svc_update_job_enroll_exact"]
+    assert native.calls == ["enroll_update_job"]
 
 
 def test_run_refuses_an_operation_still_in_preparation(fixture, monkeypatch):
@@ -528,7 +526,7 @@ def test_run_refuses_an_operation_still_in_preparation(fixture, monkeypatch):
     record = {"phase": "prepare", "finalized": True, "request_id": "original"}
     with pytest.raises(UpdateError, match="no prepared update requires the independent job"):
         jobs.run_update_job(installation, native, directory, record=record)
-    assert native.calls == ["svc_update_job_enroll_exact"]
+    assert native.calls == ["enroll_update_job"]
 
 
 def test_the_runner_reobserves_its_own_definition_before_it_acts(fixture, monkeypatch):
@@ -593,7 +591,7 @@ def test_progress_uses_only_exact_read_operations_even_if_binding_moves(fixture,
     record["updater_job"]["installed"] += ".moved"
     with pytest.raises(UpdateError):
         updater._observe_progress(store, record)
-    assert native.calls == ["svc_update_job_enroll_exact"]
+    assert native.calls == ["enroll_update_job"]
 
 
 @pytest.mark.harness

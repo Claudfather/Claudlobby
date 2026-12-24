@@ -1254,26 +1254,12 @@ def test_selected_adapter_queries_only_same_uid_launchd_domains(tmp_path, monkey
     trace = tmp_path / "native-reads"
     captured = (FIXTURES / "launchctl-print-26.1-active.txt").read_text()
     disabled = (FIXTURES / "launchctl-disabled-26.1.txt").read_text()
-    prologue = f'''
-uname() {{ printf 'Darwin\\n'; }}
-launchctl() {{
-    printf '%s\\n' "$*" >> {shlex.quote(str(trace))}
-    case "$1" in
-        manageruid) printf '501\\n' ;;
-        managername) printf 'Aqua\\n' ;;
-        *) return 99 ;;
-    esac
-}}
-'''
-
     def recording(command, **kwargs):
-        if command[0] == "launchctl":
-            with trace.open("a") as stream:
-                print(*command[1:], file=stream)
-            output = {"manageruid": "501", "managername": "Aqua", "print-disabled": disabled, "print": captured}
-            return subprocess.CompletedProcess(command, 0, output[command[1]], "")
-        command[2] = prologue + command[2]
-        return subprocess.run(command, **kwargs)
+        assert command[0] == "launchctl"
+        with trace.open("a") as stream:
+            print(*command[1:], file=stream)
+        output = {"manageruid": "501", "managername": "Aqua", "print-disabled": disabled, "print": captured}
+        return subprocess.CompletedProcess(command, 0, output[command[1]], "")
 
     adapter = Adapter(source_package(), runner=recording)
     assert adapter.properties("gui/501/com.fixture.observed").require() == captured
@@ -1287,8 +1273,8 @@ launchctl() {{
     # Read-only cross-domain support must not loosen the mutation proof.
     job = tmp_path / "com.claudlobby.update.0123456789abcdef.plist"
     job.write_text("fixture")
-    assert adapter.call("svc_update_job_run_exact", job,
-                        "user/501/com.claudlobby.update.0123456789abcdef").returncode == 3
+    with pytest.raises(InventoryError, match="domain"):
+        adapter.run_update_job(job, "user/501/com.claudlobby.update.0123456789abcdef")
     assert trace.read_text().splitlines() == [
         "manageruid", "managername", "print gui/501/com.fixture.observed",
         "manageruid", "managername", "print-disabled gui/501", "manageruid", "managername",

@@ -207,11 +207,14 @@ def observe_update_job(installation, adapter, install_directory, *, native_targe
     return {"target": job.target, "state": _observe(job, installation, adapter)}
 
 
-def _native(adapter, operation, job):
-    result = adapter.call(operation, job.installed, job.target, timeout=30)
-    if result.returncode:
+def _native(operation, job):
+    try:
+        result = operation(job.installed, job.target)
+    except SupervisorRefused as exc:
+        raise UpdateError("updater native request refused or outcome unknown; reobserve the same job") from exc
+    if result.outcome is None:
         raise UpdateError("updater native request refused or outcome unknown; reobserve the same job")
-    return result.stdout.strip()
+    return result.outcome
 
 
 def prepare_update_job(installation, adapter, install_directory):
@@ -224,7 +227,7 @@ def prepare_update_job(installation, adapter, install_directory):
     _publish_missing(job.source, job.content)
     _publish_missing(job.installed, job.content)
     # No enable, disable, bootout, restart or kickstart belongs to enrollment.
-    outcome = _native(adapter, "svc_update_job_enroll_exact", job)
+    outcome = _native(adapter.enroll_update_job, job)
     if outcome not in {"enrolled", "already-enrolled", "already-running"}:
         raise UpdateError("updater enrollment was not acknowledged")
     return {"target": job.target, "state": _observe(job, installation, adapter)}
@@ -241,7 +244,7 @@ def run_update_job(installation, adapter, install_directory, *, record, native_t
         return {"request_id": record["request_id"], "target": job.target, "state": state}
     if state not in {"inactive", "failed"}:
         raise UpdateError("updater job is not enrolled and inactive")
-    outcome = _native(adapter, "svc_update_job_run_exact", job)
+    outcome = _native(adapter.run_update_job, job)
     if outcome not in {"run-requested", "already-running"}:
         raise UpdateError("updater native launch was not acknowledged")
     return {"request_id": record["request_id"], "target": job.target,

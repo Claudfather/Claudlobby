@@ -373,6 +373,57 @@ def test_updater_exec(tmp_path, monkeypatch, case):
     assert json.loads((tmp_path / "state.json").read_text()) == state
 
 
+@pytest.mark.parametrize("operation,active,fail", [
+    ("host", "inactive", None), ("host", "active", None), ("host", "inactive", "start"),
+    ("run", "inactive", None), ("run", "active", None), ("enroll", "inactive", None),
+])
+@pytest.mark.parametrize("manager", ["Linux", "Darwin"])
+def test_native_job_effect(tmp_path, monkeypatch, manager, operation, active, fail):
+    _compare_job(tmp_path, monkeypatch, manager, operation, active, fail)
+
+
+@pytest.mark.parametrize("operation,fail", [("host", None), ("host", "reset-failed"), ("run", None)])
+def test_failed_linux_job(tmp_path, monkeypatch, operation, fail):
+    _compare_job(tmp_path, monkeypatch, "Linux", operation, "failed", fail)
+
+
+def _compare_job(root, monkeypatch, manager, operation, active, fail):
+    label = "worker" if operation == "host" else UPDATER.removesuffix(".service")
+    file = root / (label + (".service" if manager == "Linux" else ".plist"))
+    file.write_text("owned fixture")
+    if manager == "Linux":
+        target = file.name
+        shown = SHOWN.replace(SERVICE[0], str(file)).replace("Id=worker.service", "Id=" + target)
+        state = {"show": shown.replace("=active", "=" + active), "start": "", "reset-failed": "",
+                 "daemon-reload": "", "fail": fail}
+    else:
+        target = "gui/501/" + label
+        header = "PID Status Label\n"
+        listing = header + ("42" if active == "active" else "-") + " 0 " + label + "\n"
+        state = {**GUI, "list": header if operation == "enroll" else listing, "after_bootstrap": listing,
+                 "bootstrap": "", "kickstart": "", "fail": "kickstart" if fail else None}
+    adapter = Adapter(root)
+    verb, run = {"host": ("svc_host_job_run_exact", adapter.run_host_job),
+                 "run": ("svc_update_job_run_exact", adapter.run_update_job),
+                 "enroll": ("svc_update_job_enroll_exact", adapter.enroll_update_job)}[operation]
+    expected = record_shell(root, manager, state, verb, str(file), target)
+    setup_manager(root, state)
+    monkeypatch.setenv("PATH", str(root))
+    monkeypatch.setattr(sys, "platform", manager.lower())
+    if operation == "host" and active == "active":
+        assert expected["status"] == 3
+        with pytest.raises(SupervisorRefused):
+            run(file, target)
+    else:
+        result = run(file, target)
+        assert expected["status"] == int(bool(fail))
+        assert result.attempted == (active != "active")
+        assert result.invoked == (operation != "enroll" and active != "active" and fail != "reset-failed")
+        assert result.outcome == (None if fail else expected["stdout"].splitlines()[-1])
+    assert trace(root) == expected["argv"]
+    assert file.read_text() == "owned fixture"
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as directory:
         records = {case: record_shell(Path(directory), *args) for case, args in CASES.items()}

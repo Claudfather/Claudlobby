@@ -1,11 +1,11 @@
-"""Direct reads of the selected launchd domain."""
+"""Direct operations on the selected launchd domain."""
 
 import os
 from pathlib import Path
 import re
 
 from .supervision_inventory import InventoryError, _darwin_disabled, _launchd_header, _launchd_row
-from .supervisor import Caller, caller_results, Catalog, FailedUnits, ManagerReload, PropertyRead, Quiet, Read, ServiceStatus, SupervisorRefused, UnitObservation, UnitRef, UnitState
+from .supervisor import Caller, caller_results, Catalog, FailedUnits, JobEffect, ManagerReload, PropertyRead, Quiet, Read, ServiceStatus, SupervisorRefused, UnitObservation, UnitRef, UnitState
 
 
 _SHARED_DIRECTORIES = ("/Library/LaunchAgents", "/System/Library/LaunchAgents")
@@ -22,6 +22,45 @@ class Launchd:
 
     def reload_manager(self) -> ManagerReload:
         raise SupervisorRefused("reload is Linux-only")
+
+    def _updater_state(self, unit: UnitRef) -> UnitState:
+        domain, _, label = unit.target.rpartition("/")
+        if (not os.path.isabs(unit.file) or os.path.basename(unit.file) != label + ".plist"
+                or not re.fullmatch(r"com\.claudlobby\.update\.[0-9a-f]{16}", label)
+                or os.path.islink(unit.file) or not os.path.isfile(unit.file)
+                or domain != self._domain()):
+            raise SupervisorRefused("invalid updater job, installed path or domain")
+        return self.state(unit)
+
+    def run_host_job(self, unit: UnitRef) -> JobEffect:
+        return self._kickstart(unit, self.state(unit))
+
+    def run_update_job(self, unit: UnitRef) -> JobEffect:
+        state = self._updater_state(unit)
+        if state.load == "loaded" and state.active == "active":
+            return JobEffect(False, "already-running")
+        return self._kickstart(unit, state)
+
+    def _kickstart(self, unit: UnitRef, state: UnitState) -> JobEffect:
+        if state.load != "loaded" or state.active != "inactive":
+            raise SupervisorRefused("job is not loaded and inactive")
+        return JobEffect.started(self.read.run(["launchctl", "kickstart", unit.target]))
+
+    def enroll_update_job(self, unit: UnitRef) -> JobEffect:
+        state = self._updater_state(unit)
+        if state.load == "loaded":
+            return JobEffect(False, "already-running" if state.active == "active" else "already-enrolled")
+        if state.load != "unloaded" or state.active != "inactive":
+            raise SupervisorRefused("unknown updater state")
+        result = self.read.run(["launchctl", "bootstrap", unit.target.rsplit("/", 1)[0], unit.file])
+        if result.returncode or result.stdout:
+            return JobEffect(True, None)
+        try:
+            state = self.state(unit)
+        except SupervisorRefused:
+            return JobEffect(True, None)
+        confirmed = state.load == "loaded" and state.active == "inactive"
+        return JobEffect(True, "enrolled" if confirmed else None)
 
     def service_status(self, label: str) -> ServiceStatus:
         # The legacy dashboard asks whether the GUI job is loaded, even if its launcher exited.
