@@ -483,9 +483,9 @@ def test_the_card_names_the_owner_the_workspace_and_the_website_user(tmp_path, m
         f"workspace {WORKSPACE} and website user {WEBSITE_USER}; no team or messages"]
 
 
-@pytest.mark.parametrize("change", ["owner", "workspace", "website user"])
+@pytest.mark.parametrize("change", ["owner", "workspace", "website user", "the same link again"])
 def test_another_owner_or_link_while_the_card_waits_starts_nothing(tmp_path, monkeypatch, change):
-    """The computer stays paired and linked, so only the names the yes was given for tell the difference."""
+    """A yes counts for the owner and the link on the card. After a change, the next start asks with the new names."""
     case, paths = _computer(tmp_path, monkeypatch, owner="off")
     before, settings = _files(case.root), _settings(case)
     other = "00000000-0000-4000-8000-000000000009"
@@ -510,8 +510,9 @@ def test_another_owner_or_link_while_the_card_waits_starts_nothing(tmp_path, mon
     asked = Consent()
     _start(case, paths, asked, owner_plan=_owner_plan(case))
     ((_action, scope),) = asked.calls
-    assert {"owner": scope["principal"]["subject"] == "1002", "workspace": scope["workspace_id"] == other,
-            "website user": scope["app_user_id"] == other}[change]
+    assert (scope["principal"]["subject"], scope["workspace_id"], scope["app_user_id"]) == (
+        "1002" if change == "owner" else OWNER.subject, other if change == "workspace" else WORKSPACE,
+        other if change == "website user" else WEBSITE_USER)
 
 
 @pytest.mark.parametrize("error", [OSError("disk"), KeyError("render"), TypeError("value"), "sqlite"])

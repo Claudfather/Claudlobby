@@ -88,7 +88,8 @@ records and under the keys the earlier cards use: `principal` and `host_uid` as 
 `workspace_id`, `app_user_id`, `issuer` and `operational_origin` as `bind_workspace` has them. `effects` has one line
 that names the owner, the workspace and the website user. The other keys list what the start installs. A yes counts for
 the owner and the link on the card only: when either changes before the yes, nothing starts and the run ends with
-`conflict`. The next run asks again, with the names as they are then. A computer on an older version leaves these seven keys out.
+`conflict`. Once the computer is paired and linked, the next run asks again, with the names as they are then. A computer on an
+older version leaves these seven keys out.
 
 ### The computer run's link intent
 
