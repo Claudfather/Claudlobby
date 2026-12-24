@@ -201,6 +201,11 @@ CASES = {
                        "duplicate loaded identity"),
     "a line that cannot be read": (lambda mac: mac.jobs(text=HEADER + "650\t0\tcom.example.terminal\nx\n"),
                                    "unknown launchctl list row"),
+    "a name that Python would read as two jobs": (lambda mac: (
+        mac.chain(999), mac.foreign("x"), mac.foreign("y"), mac.jobs(**{"x\v999\t0\ty": "5"})),
+        "unknown launchctl list row"),
+    "a name with a carriage return, which reads as two jobs": (lambda mac: (
+        mac.chain(999), mac.jobs(**{"x\r999\t0\ty": "5"})), "x.plist: cannot observe effective definition"),
     "no list": (lambda mac: mac.jobs(text=""), "unproved launchd domain"),
     "an unknown session": (lambda mac: mac.manager("LoginWindow"), "svc_inventory_catalog failed (3)"),
     # what one job answers
@@ -266,6 +271,17 @@ def test_which_job_hosts_the_caller_has_one_answer_from_the_shell_and_from_pytho
         assert ask_shell(mac, rows, pairs) == [3, 3, 3] and ask_python(mac, rows, pairs) == "refused"
     else:
         assert ask_shell(mac, rows, pairs) == ask_python(mac, rows, pairs) == expected
+
+
+@pytest.mark.parametrize("mark", ["\v", "\f", "\x1c", "\x1f", "\x85", "\xa0", "\u2028"], ids=ascii)
+def test_only_a_newline_ends_a_job_and_only_a_space_or_tab_ends_a_field(mark):
+    """As the shell reads the list: any other space Python knows makes the row one that cannot be read."""
+    before = "manager\tDarwin\ndomain\tgui/501\ndirectory\t/Users/some\xa0one/Library/LaunchAgents\n" + HEADER
+    assert inventory._catalog(before + "650\t0\tcom.example.terminal\n- 0 com.example.agent\n")[4] == {
+        "com.example.terminal.plist": "active", "com.example.agent.plist": "inactive"}
+    for label in (f"x{mark}999\t0\ty", f"x{mark}"):
+        with pytest.raises(inventory.InventoryError, match="unknown launchctl list row"):
+            inventory._catalog(before + f"650\t0\tcom.example.terminal\n5\t0\t{label}\n")
 
 
 def ask_shell(mac, rows, pairs):

@@ -804,12 +804,15 @@ def _catalog(text, *, launchd_jobs=None, declared=None):
     """Optionally retain PID and exit status alongside the public activity view."""
     manager, domain, directories, names, loaded = "", "", [], set(), {}
     launchd_rows = False
-    for line in text.splitlines():
+    for line, ended in zip(text.splitlines(), text.splitlines(keepends=True)):
         fields = line.split("\t")
         if not launchd_rows and _launchd_header(line):
             launchd_rows = True
             continue
         if launchd_rows:
+            # As in supervisor.sh, only a newline ends a row and only a space or tab ends a field.
+            if re.search(r"[^\S \t\n]", ended):
+                raise InventoryError("unknown launchctl list row")
             row = _launchd_row(line)
             key, value = "loaded", row[2] + ".plist"
             if launchd_jobs is not None and (declared is None or value in declared):
