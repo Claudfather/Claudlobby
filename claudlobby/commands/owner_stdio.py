@@ -45,6 +45,8 @@ _FIELDS = {
     "decide": {"proposal_id", "digest", "approve"}, "cancel": set(),
     "submit_code": {"code"}, "new_code": set(),
 }
+#: What a start's ``link_claude`` asks beside a link: a new sign-in in place of the saved one, and the sign-in over this run.
+_LINK_WORDS = {True: (False, False), "replace": (True, False), "signin": (False, True), "signin_replace": (True, True)}
 
 
 class StdioRefused(Exception):
@@ -214,8 +216,8 @@ class OwnerStdio:
         if computer:
             known = value["update_record"]
             intents = {"link_claude", "start_team", "answer", "project"} & value.keys()
-            if (value["finish_setup"] is not None or not (value.get("link_claude", True) is True
-                                                             or value["link_claude"] in ("replace", "signin", "signin_replace"))
+            word = value.get("link_claude", True)
+            if (value["finish_setup"] is not None or not (word is True or isinstance(word, str) and word in _LINK_WORDS)
                     or len(intents) > 1
                     or "start_team" in value and not _team_intent(value["start_team"])
                     or "answer" in value and not _answer_intent(value["answer"])
@@ -289,7 +291,10 @@ class OwnerStdio:
         or None. A cancel, a broken line and any other frame end the session, as everywhere."""
         if b"\n" in self._buffer:  # what was sent before a line broke still counts
             return self._read({"submit_code", "new_code"}, admission=False)
-        return self._arrived({"submit_code", "new_code"}, wait)
+        try:
+            return self._arrived({"submit_code", "new_code"}, wait)
+        except OSError:  # a line can break with an error too, not only with its end
+            raise StdioRefused("disconnected") from None
 
     def _arrived(self, allowed, wait):
         if self._buffer and self._partial_since is None:
@@ -486,8 +491,7 @@ def dispatch(args):
                 configured.update_record = request["update_record"]
                 configured.intent_first = request["binding_sha256"] is None
                 configured.link_claude = "link_claude" in request
-                configured.replace_claude = request.get("link_claude") in ("replace", "signin_replace")
-                configured.link_signin = request.get("link_claude") in ("signin", "signin_replace")
+                configured.replace_claude, configured.link_signin = _LINK_WORDS.get(request.get("link_claude"), (False, False))
                 configured.start_team = request.get("start_team")
                 configured.answer = request.get("answer")
                 configured.project = request.get("project")

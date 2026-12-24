@@ -420,8 +420,8 @@ code and answers `claude_linked`. `signin_replace` is the same for a new sign-in
 every line of it, and the [website boundary](website-boundary.md#a-sign-in-over-the-run-itself) says what each means.
 For a screen:
 
-- **Say who it is for.** The card names the owner, the workspace and the website user. Whoever may sign in to the computer as
-  its bots' account can link Claude here, and the computer doesn't check which person is on the line: promise no more.
+- **Say who it is for:** the owner, the workspace and the website user the card names. The computer doesn't check which person is
+  on the line, so promise no more.
 - **Stop is the `cancel` line,** at any moment. Closing the page stops only a sign-in that has no code yet.
 - **When the line breaks after a code,** say "Checking what the computer did" and ask with the next press:
   `already_linked` means it worked, and otherwise the card's `earlier` says what is known.

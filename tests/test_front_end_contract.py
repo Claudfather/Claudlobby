@@ -945,7 +945,7 @@ class Guide(OwnerStdio):
     """The computer guide's real channel, with a page at the other end that asks for ``intent`` and says yes.
 
     ``frames`` is every line of it in order, by who sent it. ``presses`` are what the person does next, in order: the
-    state each waits for, and the line it sends.
+    state each waits for, and the line it sends or what happens then instead.
     """
 
     def __init__(self, **intent):
@@ -965,6 +965,8 @@ class Guide(OwnerStdio):
                     **({"actor_alias": frame["proposal"]["scope"]["alias"]} if "alias" in frame["proposal"]["scope"] else {})}
         elif self.presses and frame.get("state") == self.presses[0][0]:
             says = dict(self.presses.pop(0)[1])
+            if callable(says.get("type")):
+                return says["type"]()
         else:
             return
         says.update(version=1, seq=sum("page" in line for line in self.frames) + 1, session_id=frame["session_id"])
@@ -1141,6 +1143,11 @@ def link_over_run(tmp_path, monkeypatch):  # noqa: F811
         ("signin_code_refused", "submit_code", {"code": CODE}))
     assert "CLAUDE_CODE_OAUTH_TOKEN=" in env.read_text()
     run("signed-in-already", "signin")
+    update = root / "state/update.json"
+    before = update.read_text()
+    run("an-update-ends-one-with-no-code", "signin_replace", ("signin_waiting", lambda: update.write_text(
+        json.dumps({**json.loads(before), "maintenance": False, "phase": "quiesce"})), {}))
+    update.write_text(before)
     with computer.access._connection(write=True) as conn:  # as a run that was killed while Claude checked its code
         conn.execute("UPDATE setup_provider SET state='waiting', reason=NULL WHERE retired=0")
     run("nobody-knows-how-the-last-one-ended", "signin_replace", ("signin_waiting", "cancel", {}))

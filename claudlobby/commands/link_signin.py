@@ -1,19 +1,17 @@
 """Claude's sign-in over the link run's own line.
 
 The person's yes begins one sign-in, and the run stays open for it: it sends Claude's link, takes the code and
-answers ``claude_linked``. No session takes part. Whoever may sign in as this computer's account can do this; the
-run doesn't check which person is on the line. The yes is for the owner and the workspace link its card named: they
-are read again before the sign-in begins, before a code is handed over and before the sign-in is saved
-(``LinkStore.stands``).
+answers ``claude_linked``. The lines and what each means are in documentation/architecture/website-boundary.md,
+"A sign-in over the run itself". No session takes part, and the run doesn't check which person is on the line.
 
-The states the run sends: ``signin_starting``; ``signin_waiting`` with Claude's ``url`` and ``expires_at``, the last
-moment for a code; ``signin_checking`` once a code was sent; ``signin_code_refused`` with a ``reason`` (the run goes
-on); and ``signin_ended`` with a ``reason``, when ``new_code`` may begin another try under the same yes. The page
-sends ``submit_code``, ``new_code`` and ``cancel``. A code is never sent back, in no state and no refusal.
+What holds here:
 
-Only ``cancel`` is the person's Stop. A line that breaks, a signal or an output nobody reads ends a sign-in that has
-no code yet. After a code the run stops listening and stays until the sign-in is saved or refused
-(``provider_signin.FINISH_SECONDS``).
+- The owner and the link are read again before the sign-in begins, before a code is handed over and before the
+  sign-in is saved (``LinkStore.stands``).
+- A code is never sent back, in no state and no refusal.
+- Only ``cancel`` is the person's Stop. A line that breaks, a signal or an output nobody reads ends a sign-in that
+  has no code yet. After a code they end nothing: the run says no more states, still listens for a Stop as long as
+  the line can be read, and stays until the sign-in is saved or refused (``provider_signin.FINISH_SECONDS``).
 """
 from __future__ import annotations
 
@@ -28,6 +26,8 @@ from .owner_stdio import IDLE_SECONDS, StdioRefused, _deferred_stops
 OTHER_RUN_SECONDS = 15
 #: The same state is sent again after this long, so the line is never silent for as long as a page waits.
 AGAIN_SECONDS = IDLE_SECONDS / 2
+#: How many codes a run refuses; the next one ends it. So the line's own limit never swallows the run's result.
+REFUSED_CODES = 20
 #: How often the run looks at its sign-in between two lines of the page.
 LOOK_SECONDS = 0.25
 
@@ -55,103 +55,138 @@ def _refused(exc):
     return StdioRefused("continued_elsewhere" if code == "signin_original_attempt_required" else code)
 
 
-def _begin(consent, links, signin, approval, say, stopped):
-    """Begin the first try, once the sign-in that the yes ended has stopped; its attempt ID."""
-    from ..plane.provider_signin import signin_running
-    ends = time.monotonic() + OTHER_RUN_SECONDS
-    say("signin_starting")
-    while signin_running(links.access.root):
-        if stopped.is_set():
-            raise StdioRefused("disconnected")
-        if time.monotonic() >= ends:
-            raise StdioRefused("signin_unconfirmed")
-        consent.signin_line(LOOK_SECONDS)  # nothing to take yet; a cancel or a broken line ends the run
-    attempt = str(uuid4())
-    signin.begin(None, approval, attempt)
-    return attempt
+class _SignIn:
+    """One run's sign-in: its tries under one yes, one after the other."""
 
+    def __init__(self, consent, links, approval):
+        from ..plane.provider_signin import ProviderSignin
+        self.consent, self.links, self.approval = consent, links, approval
+        self.signin, self.say, self.stopped = ProviderSignin(links), _Said(consent), threading.Event()
+        self.attempt = None
+        self.sent = False  # a code was taken in this try: from here a broken line stops nothing
+        self.alone = False  # and nobody hears the run any more, so it only waits for the end
+        self.deaf = False  # nor can it hear a Stop
+        self.refusals = 0
 
-def _stop_was_sent(consent):
-    """Did the page send a Stop before its line broke?"""
-    try:
-        while consent.signin_line(0) is not None:
-            pass
-    except StdioRefused as exc:
-        return exc.code == "cancelled"
-    return False
+    def code_sent(self):
+        """Was Claude given a code? None when that can't be read."""
+        from ..plane.owner_access import AccessDenied, AccessUnavailable
+        if not self.sent:
+            return False
+        try:
+            return self.signin.outcome(self.approval, self.attempt)["code_sent"]
+        except (AccessDenied, AccessUnavailable, OSError):
+            return None
 
+    def linked(self):
+        return {"state": "claude_linked", "generation": self.approval.generation}
 
-def _stop(signin, approval, attempt):
-    """The person's Stop: the run's result when the sign-in was saved before it, else the refusal."""
-    signin.stop()
-    now = signin.outcome(approval, attempt)
-    if now["state"] == "connected":
-        return {"state": "claude_linked", "generation": approval.generation}
-    raise StdioRefused("cancelled", data={"code_sent": now["code_sent"]}) from None
+    def begin(self):
+        self.attempt, self.sent = str(uuid4()), False
+        self.signin.begin(None, self.approval, self.attempt)
+
+    def first(self):
+        """Begin the first try, once the sign-in that the yes ended has stopped."""
+        from ..plane.provider_signin import signin_running
+        ends = time.monotonic() + OTHER_RUN_SECONDS
+        self.say("signin_starting")
+        while signin_running(self.links.access.root):
+            if self.stopped.is_set():
+                raise StdioRefused("disconnected")
+            if time.monotonic() >= ends:
+                raise StdioRefused("signin_unconfirmed")
+            self.consent.signin_line(LOOK_SECONDS)  # nothing to take yet; a cancel or a broken line ends the run
+        self.begin()
+
+    def stop(self):
+        """The person's Stop: the run's result when the sign-in was saved before it, else the refusal."""
+        self.signin.stop()
+        if self.signin.outcome(self.approval, self.attempt)["state"] == "connected":
+            return self.linked()
+        raise StdioRefused("cancelled")
+
+    def tell(self, now, ended):
+        if ended:
+            self.say("signin_ended", reason=now["reason"])
+        elif self.sent:
+            self.say("signin_checking")
+        elif "url" in now:
+            self.say("signin_waiting", url=now["url"], expires_at=now["expires_at"])
+        else:
+            self.say("signin_starting")
+
+    def take(self, code):
+        """Hand a code to the sign-in, or say why not."""
+        from ..plane.owner_access import AccessDenied
+        reason = "signin_code_unavailable"
+        if not self.sent:
+            try:
+                self.signin.code(None, self.approval, self.attempt, code)
+                self.sent = True
+                return
+            except AccessDenied as exc:
+                if exc.code not in ("signin_code_unavailable", "signin_code_invalid"):
+                    raise
+                reason = exc.code
+        self.refusals += 1
+        if self.refusals <= REFUSED_CODES:
+            self.say("signin_code_refused", reason=reason)
+        elif not self.sent:
+            raise StdioRefused("too_many_codes")
+
+    def run(self):
+        from ..plane.provider_signin import _TERMINAL
+        self.first()
+        while True:
+            if self.stopped.is_set():
+                if not self.sent:
+                    raise StdioRefused("disconnected")
+                self.alone = True
+            # Before a code this run asks again whether it may go on; after one the sign-in's own worker does.
+            now = (self.signin.outcome(self.approval, self.attempt) if self.sent
+                   else self.signin.status(None, self.approval, self.attempt))
+            ended = now["state"] in _TERMINAL
+            if now["state"] == "connected":
+                return self.linked()
+            if ended and (self.alone or now.get("retryable") is not True):
+                if self.sent and not now["code_sent"]:
+                    self.signin._admit(None, self.approval)  # stopped before the code was handed over: this says why
+                raise StdioRefused(now["reason"])
+            if self.deaf:
+                time.sleep(LOOK_SECONDS)
+                continue
+            try:
+                if not self.alone:
+                    self.tell(now, ended)
+                line = self.consent.signin_line(LOOK_SECONDS)
+                if line is None or self.alone:
+                    continue
+                if line["type"] == "submit_code":
+                    self.take(line["code"])
+                elif ended:  # new_code; pressed at another moment it changes nothing
+                    self.begin()
+            except StdioRefused as exc:
+                if exc.code == "cancelled":
+                    return self.stop()
+                if not self.sent:
+                    raise
+                # The output is gone first, then the line itself: what was sent before it broke is still read.
+                self.alone, self.deaf = True, exc.code not in ("output_unavailable", "output_limit")
 
 
 def sign_in(consent, links, approval):
-    """Run the sign-in ``approval`` (``LinkApproval.over_run``) stands for; the run's result, or a refusal."""
+    """Run the sign-in ``approval`` (``LinkApproval.over_run``) stands for; the run's result, or a refusal that says
+    in ``code_sent`` whether Claude was given a code."""
     from ..installation import InstallationError
     from ..plane.owner_access import AccessDenied, AccessUnavailable
-    from ..plane.provider_signin import _TERMINAL, ProviderSignin
-    refusals = (AccessDenied, AccessUnavailable, InstallationError, OSError)
-    signin, say, stopped = ProviderSignin(links), _Said(consent), threading.Event()
-    sent = False  # a code was taken in this try: from here a broken line stops nothing
-    alone = False  # and the line is gone, so the run only waits for the end
-    with _deferred_stops(stopped):
+    signs = _SignIn(consent, links, approval)
+    with _deferred_stops(signs.stopped):
         try:
-            attempt = _begin(consent, links, signin, approval, say, stopped)
-            while True:
-                if stopped.is_set() and not alone:
-                    if not sent:
-                        raise StdioRefused("disconnected")
-                    alone = True
-                    if _stop_was_sent(consent):
-                        return _stop(signin, approval, attempt)
-                # Before a code this run asks again whether it may go on; after one the sign-in's own worker does.
-                now = signin.outcome(approval, attempt) if sent else signin.status(None, approval, attempt)
-                if now["state"] == "connected":
-                    return {"state": "claude_linked", "generation": approval.generation}
-                if now["state"] in _TERMINAL and (alone or now.get("retryable") is not True):
-                    if sent and not now["code_sent"]:
-                        signin._admit(None, approval)  # stopped before the code was handed over: this says why
-                    raise StdioRefused(now["reason"], data={"code_sent": sent and now["code_sent"]})
-                if alone:
-                    time.sleep(LOOK_SECONDS)
-                    continue
-                try:
-                    if now["state"] in _TERMINAL:
-                        say("signin_ended", reason=now["reason"])
-                    elif sent:
-                        say("signin_checking")
-                    elif "url" in now:
-                        say("signin_waiting", url=now["url"], expires_at=now["expires_at"])
-                    else:
-                        say("signin_starting")
-                    line = consent.signin_line(LOOK_SECONDS)
-                    if line is None:
-                        continue
-                    if line["type"] == "submit_code":
-                        try:
-                            if sent:
-                                raise AccessDenied("signin_code_unavailable")
-                            signin.code(None, approval, attempt, line["code"])
-                            sent = True
-                        except AccessDenied as exc:
-                            if exc.code not in ("signin_code_unavailable", "signin_code_invalid"):
-                                raise
-                            say("signin_code_refused", reason=exc.code)
-                    elif now["state"] in _TERMINAL:  # new_code; pressed at another moment it changes nothing
-                        attempt, sent = str(uuid4()), False
-                        signin.begin(None, approval, attempt)
-                except StdioRefused as exc:
-                    if exc.code != "cancelled" and not sent:
-                        raise
-                    alone = True
-                    if exc.code == "cancelled" or _stop_was_sent(consent):
-                        return _stop(signin, approval, attempt)
-        except refusals as exc:
-            raise _refused(exc) from None
-        finally:
-            signin.shutdown()  # before a code this ends the sign-in; after its end it changes nothing
+            try:
+                return signs.run()
+            except (AccessDenied, AccessUnavailable, InstallationError, OSError) as exc:
+                raise _refused(exc) from None
+            finally:
+                signs.signin.shutdown()  # before a code this ends the sign-in; after its end it changes nothing
+        except StdioRefused as exc:
+            raise StdioRefused(exc.code, data={"code_sent": signs.code_sent()}) from None

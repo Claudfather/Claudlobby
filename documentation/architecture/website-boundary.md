@@ -186,8 +186,9 @@ two and a half minutes, so the line is never silent for long:
 | `signin_ended` | `reason` | this try is over, and another may begin under the same yes |
 
 The page sends `submit_code` (`code`), `new_code` after `signin_ended`, and `cancel`.
-A code is never sent back or written down. An error after the yes also
-carries `code_sent`: whether Claude was given a code.
+A code is never sent back or written down. After 20 refused codes the next one ends
+the run: `too_many_codes`. Every refusal of the sign-in itself also carries
+`code_sent`: whether Claude was given a code, or null when the computer can't say.
 
 **When the line breaks** before a code, the sign-in ends. After a code the
 run is made to go on alone until the sign-in is saved or refused, for two minutes at
@@ -196,7 +197,7 @@ connection broke, so a page promises nothing: it says "Checking what the compute
 did". The next run tells: `already_linked`, or `earlier` on its card. For
 a replacement, `connected` there means that the new sign-in is in use, and any other
 ending but `unknown` that the earlier one still is. Only `cancel` stops a sign-in whose
-code was sent, and one saved before the `cancel` answers `claude_linked`.
+code was sent, as long as the line can be read (a line the computer doesn't know ends that too), and one saved before the `cancel` answers `claude_linked`.
 
 **An update** ends a sign-in that has no code (`busy`). For one whose code was sent it
 waits, those same two minutes at most.

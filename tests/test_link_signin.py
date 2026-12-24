@@ -11,6 +11,8 @@ from uuid import uuid4
 
 import pytest
 
+from claudlobby.commands.link_signin import REFUSED_CODES
+from claudlobby.commands.owner_stdio import OwnerStdio
 from claudlobby.plane import provider_signin
 from claudlobby.plane.owner_access import AccessDenied, OwnerAccess
 from claudlobby.plane.provider_signin import LinkStore, ProviderSignin
@@ -47,7 +49,7 @@ class Run:
         from claudlobby.commands.host_owner_setup import interrupted
         from claudlobby.commands.link_signin import sign_in
         from claudlobby.commands.owner_setup_consent import StdioGuideConsent
-        from claudlobby.commands.owner_stdio import OwnerStdio, StdioRefused
+        from claudlobby.commands.owner_stdio import StdioRefused
         channel = OwnerStdio(incoming, outgoing)
         channel.hello()
         links = LinkStore(OwnerAccess(self.link.access.root, clock=self.link.access._clock))
@@ -245,6 +247,48 @@ def test_a_stop_behind_a_code_is_heard_though_the_line_is_gone(computer):
     assert not _saved(computer) and not _lease(computer.access)
 
 
+def test_a_stop_is_heard_as_long_as_the_line_can_be_read(computer):
+    run = computer.run()
+    run.until("signin_waiting")
+    run.send("submit_code", code=CODE)
+    computer.typed_in()
+    os.kill(run.pid, signal.SIGTERM)
+    time.sleep(0.6)
+    run.send("cancel")
+    last, _ = run.end()
+    computer.answer()
+    assert (last["code"], last["code_sent"]) == ("cancelled", True) and not _saved(computer)
+
+
+def test_a_line_that_breaks_with_an_error_ends_nothing_after_a_code(computer, monkeypatch, tmp_path):
+    broken, arrived = tmp_path / "broken", OwnerStdio._arrived
+
+    def breaks(channel, allowed, wait):
+        if broken.exists():
+            raise ConnectionResetError()
+        return arrived(channel, allowed, wait)
+    monkeypatch.setattr(OwnerStdio, "_arrived", breaks)
+    run = computer.run()
+    run.until("signin_waiting")
+    run.send("submit_code", code=CODE)
+    computer.typed_in()
+    broken.touch()
+    time.sleep(0.6)
+    computer.answer()
+    assert run.end()[0]["state"] == "claude_linked" and _saved(computer)
+
+
+def test_too_many_wrong_codes_end_the_run_and_say_so(computer):
+    run = computer.run()
+    run.until("signin_waiting")
+    for _ in range(REFUSED_CODES):
+        run.send("submit_code", code="wrong")
+        run.until("signin_code_refused")
+    run.send("submit_code", code="wrong")
+    last, _ = run.end()
+    assert (last["code"], last["code_sent"]) == ("too_many_codes", False) and not _lease(computer.access)
+
+
 def test_a_stop_after_the_code_saves_nothing_and_says_a_code_was_sent(computer):
     run = computer.run()
     run.until("signin_waiting")
@@ -267,7 +311,7 @@ def test_an_update_waits_only_for_a_sign_in_that_has_its_code(computer, code):
         time.sleep(0.5)
         computer.answer()
     last, _ = run.end()
-    assert last.get("state") == "claude_linked" if code else last["code"] == "busy"
+    assert last.get("state") == "claude_linked" if code else (last["code"], last["code_sent"]) == ("busy", False)
     assert _saved(computer) == code
 
 
@@ -300,7 +344,7 @@ def test_another_owner_or_link_ends_the_run_and_nothing_is_saved(computer, chang
             conn.execute("UPDATE setup_link SET snapshot=REPLACE(snapshot,?,?)", (run.approval.generation, str(uuid4())))
     link.answer()
     last, _ = run.end()
-    assert last["type"] == "error" and not _saved(link) and not _lease(link.access)
+    assert (last["type"], last["code_sent"]) == ("error", code) and not _saved(link) and not _lease(link.access)
 
 
 def test_another_try_needs_the_same_yes_and_the_ending_that_allows_it(computer, monkeypatch):
@@ -330,7 +374,8 @@ def test_a_second_yes_ends_a_first_that_has_no_code(computer):
         computer.yes(ends=str(uuid4()))
     second = computer.run(computer.yes(ends=earlier["attempt_id"]))
     first.send("submit_code", code=CODE)
-    assert first.end()[0]["code"] == "continued_elsewhere"
+    last, _ = first.end()
+    assert (last["code"], last["code_sent"]) == ("continued_elsewhere", False)
     second.until("signin_waiting")
     assert not computer.typed.exists()
     computer.answer()

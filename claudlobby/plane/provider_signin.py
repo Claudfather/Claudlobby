@@ -888,11 +888,11 @@ class LinkStore:
             if approval is None or not approval.over_run or "setup_provider" not in _names(conn):
                 return None
             row, _ = ProviderSignin._current(conn)
+            # Asked inside this read: no worker can write its ending meanwhile, and it holds the lease until it has.
+            gone = row is not None and row["state"] not in _TERMINAL and not signin_running(self.access.root)
         if row is None or row["generation"] != approval.generation or self.access._now() >= approval.expires_at:
             return None
-        state, reason = row["state"], row["reason"]
-        if state not in _TERMINAL and not signin_running(self.access.root):
-            state, reason = "unknown", "interrupted"
+        state, reason = ("unknown", "interrupted") if gone else (row["state"], row["reason"])
         return {"attempt_id": row["attempt_id"], "state": state, "reason": reason, "code_sent": row["code_delivered"] == 1}
 
     def stands(self, conn, approval):
@@ -1238,7 +1238,8 @@ class ProviderSignin:
             if len(parts)!=2 or not re.fullmatch(r"[A-Za-z0-9_-]{1,2048}",parts[0]) or parts[1]!=state:
                 raise AccessDenied("signin_code_invalid")
             self._code = code
-        return self.status(reader,grant,attempt)
+        # A run's own sign-in is settled by its worker from here: another admission could only end what was accepted.
+        return None if self._over_run(grant) else self.status(reader,grant,attempt)
 
     def cancel(self, reader, grant, attempt):
         with self._lock:
