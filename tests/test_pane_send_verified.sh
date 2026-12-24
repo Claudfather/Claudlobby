@@ -288,6 +288,10 @@ r=$(printf '%s\n' "$stuck" | tail -3 | grep -qF '/claudna:session resume --auto'
 assert_eq "tail -3 does NOT reach the input line (the dead pre-#763 verify)" "no" "$r"
 r=$(pane_holds_unsubmitted "$stuck" '/claudna:session resume --auto' && echo yes || echo no)
 assert_eq "region-anchored verify DOES reach the input line" "yes" "$r"
+# #2484: before bash 5.1 (BASH_COMPAT=5.0) a here-document is a temporary file.
+r=$(trap '' XFSZ; ulimit -S -f 0; BASH_COMPAT=5.0
+    pane_holds_unsubmitted "$stuck" '/claudna:session resume --auto' && echo yes || echo no)
+assert_eq "... also when no byte gets into a file" "yes" "$r"
 
 # A submitted message is echoed into the transcript with the same glyph, so the
 # anchor must take the LAST glyph line. A tail deep enough to reach the input
@@ -754,6 +758,69 @@ for f in marked-under-empty-prompt.txt marked-quoted-row.txt; do
     r=$(grep -cE '"reason": ?"recipient-input-held"' "$CAPTURE" || true)
     assert_eq "box under its N-more border, $f: recorded as recipient-input-held" "1" "$r"
 done
+
+echo "=== #3309: a paste placeholder that ends the box stands for the message's end ==="
+
+# Claude Code folds chunks it reads together into one placeholder, so a box can
+# show the start of a message as text and the rest only as "[Pasted text #1 +1
+# line]", glued to that text or wrapped over two rows (the live frames A and B in
+# test_held_delivery_match.sh). None of the bytes behind it are drawn.
+folded='set +H; the first row of a message taller than its box'
+for i in $(seq 2 9); do folded="$folded row $i of the text that was typed before the rest"; done
+folded="$folded"$'\n'"$(printf '\342\237\246')plane:msg_0123456789abcdef0123456789abcdef$(printf '\342\237\247')"
+DONE="$(printf '\342\227\217') Done."
+ROW8="row 8 of the text that was typed before the rest"
+
+marked_frame "$TMPD/fold-end.txt" "$DONE" "$ROW8" "row 9 of the text[Pasted text #1 +1 line]"
+marked_frame "$TMPD/fold-middle.txt" "$DONE" "row 8 of the[Pasted text #1 +1 line]" "row 9 of the text"
+
+# (a) No prompt line in view and the placeholder last: the Enter goes, and the
+# verify reads the box the same way, so an Enter that left it there gets another.
+assert_eq "fixture fold-end.txt: no prompt line in view" "" "$(pane_input_region "$(cat "$TMPD/fold-end.txt")")"
+r=$(run_send_rc "$folded" "$HINT" "$TMPD/fold-end.txt" "$TMPD/fold-end.txt" "$FIXTURES/input-clean-submit.txt")
+assert_eq "tall box ending in a placeholder: Enter, again while it stays, then submitted (rc 0)" "2 0" "$(enters) ${r#* }"
+
+# (b) Other text after the placeholder: no Enter.
+r=$(PANE_SEND_SHOWN_TICKS=1 run_send_rc "$folded" "$HINT" "$TMPD/fold-middle.txt")
+assert_eq "tall box, other text after a placeholder: no Enter, no submit (rc 3)" "0 3" "$(enters) ${r#* }"
+
+# (c) The look before typing is as it was: such a box holds text, so a send types
+# nothing into it.
+r=$(run_send_rc "short payload Z3309" "$TMPD/fold-end.txt")
+assert_eq "tall box ending in a placeholder: nothing typed, no Enter (rc 4)" "0 4" "$r"
+
+# (d) A box with its prompt line in view, its placeholder broken over two rows:
+# the gate before the Enter and the verify after it both see it.
+{ printf '%s\n' "$DONE" "" "$RULE" "$(printf '\342\235\257\302\240')row 9 of the text that was typed[Pasted" \
+      "  text #1 +1 line]" "$RULE"
+  printf '%s\n' "$FOOTER"; } > "$TMPD/prompt-wrapped.txt"
+r=$(run_send_rc "$folded" "$HINT" "$TMPD/prompt-wrapped.txt" "$TMPD/prompt-wrapped.txt" "$FIXTURES/input-clean-submit.txt")
+assert_eq "wrapped placeholder: Enter, again while it stays, then submitted (rc 0)" "2 0" "$(enters) ${r#* }"
+
+# (e) Which boxes end in this message, asked of the predicate itself. Yes: after
+# an earlier placeholder, without a line count, wrapped, with no text in view at
+# all, with a last few characters drawn after it, and in a box that lost its top
+# with no border drawn. No: this message's text so far, and a placeholder after
+# text that is not this message's (another message in the same box, this one
+# still unread), also when a second placeholder or text of this message follows.
+box_end() {  # <yes|no> <name> <the rows in view>...
+    local want="$1" name="$2"; shift 2
+    marked_frame "$TMPD/fold.txt" "$DONE" "$@"
+    r=$(pane_box_end_shows_payload "$(cat "$TMPD/fold.txt")" "$folded" && echo yes || echo no)
+    assert_eq "tall box, $name: this message's end? $want" "$want" "$r"
+}
+other="the words of an earlier message[Pasted text #1 +1 line]"
+box_end yes "an earlier placeholder" "row 8 of the[Pasted text #1 +30 lines]" "row 9 of the text[Pasted text #12]"
+box_end yes "a wrapped placeholder" "$ROW8" "row 9 of the text[Pasted" "text #1 +1 line]"
+box_end yes "placeholders and no text" "[Pasted text #1 +30 lines]" "[Pasted text #2 +1 line]"
+box_end yes "a few last characters after it" "$ROW8" "row 9 of the text[Pasted text #1 +1 line]${folded: -5}"
+box_end no "this message's text so far" "$ROW8" "row 9 of the text"
+box_end no "another message's placeholder" "$other"
+box_end no "another message's, then a second one" "$other[Pasted text #2]"
+box_end no "another message's, then this one's" "$other" "row 9 of the text[Pasted text #2 +1 line]"
+{ printf '  %s\n' "$ROW8" "row 9 of the text[Pasted text #1 +2 lines]"; printf '%s\n%s\n' "$RULE" "$FOOTER"; } > "$TMPD/fold.txt"
+r=$(pane_box_end_shows_payload "$(cat "$TMPD/fold.txt")" "$folded" && echo yes || echo no)
+assert_eq "tall box, no border drawn: this message's end? yes" "yes" "$r"
 
 echo "=== pane_send_verified: the poll gives a slow render time to settle ==="
 

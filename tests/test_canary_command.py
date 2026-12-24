@@ -1,12 +1,17 @@
 """Boundary cases for the public native canary lifecycle."""
 import json
 import os
+from pathlib import Path
 import secrets
+import shlex
 import subprocess
+import sys
+from types import SimpleNamespace
 
 import pytest
 
 from claudlobby import canary
+from claudlobby.command_result import CommandFailure
 from tests.conftest import constructed_env
 
 
@@ -124,6 +129,65 @@ def private(tmp_path, monkeypatch):
     directory.mkdir(mode=0o700)
     monkeypatch.setattr(canary.Canary, "base", property(lambda self: directory))
     return canary.Canary(secrets.token_hex(10))
+
+
+@pytest.fixture
+def run(private, monkeypatch):
+    """The public canary commands, with stand-ins for all that touches the computer. The CLI that runs them is
+    /opt/my tools/claudlobby."""
+    from claudlobby import active_config
+    from claudlobby.commands.canary import dispatch
+
+    private.base.rmdir()  # `up` makes it
+    monkeypatch.setattr(sys, "argv", ["/opt/my tools/claudlobby"])
+    monkeypatch.setattr(canary, "Adapter", lambda *_: None)
+    monkeypatch.setattr(canary.Native, "observe", lambda _: canary.Native("Darwin", "gui/1", private.base / "units", ()))
+    monkeypatch.setattr(canary.Native, "absent", lambda *_args, **_options: None)
+    monkeypatch.setattr(canary, "prepare", lambda *_args, **_options: {"fingerprint": "b" * 64})
+    monkeypatch.setattr(active_config, "publish_current_config", lambda *_args, before_replace, **_options: before_replace())
+    monkeypatch.setattr(canary, "_start", lambda *_args, **_options: {"manager": 1, "worker": 1})
+    return lambda action, **options: dispatch(SimpleNamespace(**{**dict.fromkeys((
+        "fleet", "seed", "root", "with_undeclared_dir", "worker_activity", "manager_dialog", "slow_manager",
+        "with_env_tiers", "tokenless_bridge", "with_legacy_pulse", "with_projects")), "canary_action": action, **options}))
+
+
+def test_up_names_the_cli_that_removes_a_canary_and_its_own_cli_stops_nothing(private, run, monkeypatch):
+    """The canary's own CLI holds the runtime lock that the removal needs for itself, so it could only stop halfway."""
+    started = run("up")
+    command = f"'/opt/my tools/claudlobby' canary down {started.data['id']}"
+    assert started.data["remove"] == command and started.lines[-1] == f"Remove with: {command}"
+
+    removed = []
+    monkeypatch.setattr(canary, "_teardown", lambda *_: removed.append(True))
+    with monkeypatch.context() as own:
+        own.setattr(canary, "__file__", str(private.install.source / "claudlobby/canary.py"))
+        own.setattr(sys, "argv", [str(private.install.cli)])
+        with pytest.raises(CommandFailure) as refused:
+            run("down", id=started.data["id"])
+    assert str(refused.value) == ("canary refused: a canary's own CLI cannot remove it. "
+                                  f"Nothing was stopped. Run: {command}")
+    assert removed == [] and private.marker.exists()
+    run("down", id=started.data["id"])
+    assert removed == [True]
+
+
+def test_an_up_that_leaves_its_canary_behind_says_how_to_remove_it(private, run, monkeypatch):
+    def fail(*_args, **_options):
+        raise canary.CanaryError("no")
+    monkeypatch.setattr(canary, "_start", fail)
+    monkeypatch.setattr(canary, "_teardown", fail)
+    with pytest.raises(CommandFailure) as left:
+        run("up")
+    assert str(left.value).endswith("teardown unproved: no. Remove with: " + private.removal.read_text())
+
+
+@pytest.mark.parametrize("program, command", [
+    ("bin/claudlobby", "{here}/bin/claudlobby"), ("/x/claudlobby/__main__.py", "{python} -m claudlobby")])
+def test_the_command_that_removes_a_canary_runs_from_any_folder(tmp_path, monkeypatch, program, command):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys, "argv", [program])
+    said = command.format(here=Path.cwd(), python=sys.executable)
+    assert shlex.split(canary._removal_command("a" * 20)) == [*said.split(), "canary", "down", "a" * 20]
 
 
 def test_no_marker_never_reaches_supervisor(private, monkeypatch):
