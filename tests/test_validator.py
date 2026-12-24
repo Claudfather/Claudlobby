@@ -1596,6 +1596,23 @@ class TestClaudronDoor:
         warnings = self._warnings(fleet_dir)
         assert any("is not a directory on this host" in w for w in warnings), warnings
 
+    @pytest.mark.parametrize("written", ["vault", "~/vault", "${HOME}/vault"])
+    def test_a_path_that_is_not_a_full_one_warns_though_the_vault_is_there(
+        self, fleet_dir, tmp_path, monkeypatch, written
+    ):
+        """#1941. A bot's CLI takes the value as written, from the folder it runs
+        in, so what validate finds from its own folder says nothing. One cause is
+        one line, not a second one about a missing directory."""
+        self._env(monkeypatch)
+        self._cli_on_path(tmp_path, monkeypatch)
+        self._vault(tmp_path)
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("HOME", str(tmp_path))
+        self._wire(fleet_dir, written)
+        warnings = [w for w in self._warnings(fleet_dir) if "claudron" in w.lower()]
+        assert len(warnings) == 1, warnings
+        assert f"claudron_vault_path '{written}' is not a full path" in warnings[0]
+
     def test_cli_check_is_never_an_error(self, fleet_dir, tmp_path, monkeypatch):
         """Bots can be composed before a host has the CLI — warn is the
         contract-honest level, so a broken door must never block `generate`."""
