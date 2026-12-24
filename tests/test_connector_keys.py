@@ -595,6 +595,15 @@ def test_what_stands_in_the_place_of_a_file_neither_hangs_nor_stops_it(crew, at_
 
 
 @BOTH
+def test_a_secret_file_in_a_linked_folder_that_is_away_keeps_the_old_key(crew, at_a_terminal, verb, typed):
+    crew.fleet.bots["lead"].secret_files["ONE_FILE"] = "secrets/one"
+    path = crew.paths.fleet_config_dir / "secrets/one"
+    path.parent.symlink_to(crew.home / "a-disk")
+    assert at_a_terminal(verb, *typed, "yes", "yes")[1].endswith(
+        f"Keep the old {KEY} valid at its provider: {path} could not be read, and may have it.\n")
+
+
+@BOTH
 @pytest.mark.parametrize("team", ["this team", "another team"])
 def test_an_odd_text_in_a_file_neither_hangs_nor_stops_it(crew, at_a_terminal, verb, typed, team):
     """A quote that nobody closed, half a character in a path, and a command with very many empty lines."""

@@ -283,6 +283,16 @@ def test_a_link_is_followed_as_a_shell_does(tmp_path, path, finds):
         ([(tmp_path / ".env", 1)], []) if finds else ([], [tmp_path / ".env"]))
 
 
+def test_a_file_behind_a_linked_folder_that_is_away_is_said_not_to_be_looked_at(tmp_path):
+    folder, path = tmp_path / "secrets", tmp_path / ".env"
+    folder.symlink_to(tmp_path / "a-disk")
+    path.write_text(f"KEY_FILE={folder}/one --token hushword\n")
+    assert written_in([folder / "one"], {OLD_KEY}, True) == ([], [folder / "one"])
+    assert named_in([path]) == ({}, [f"the file that line 1 of {path} names in {folder}, which this account cannot look into"])
+    (tmp_path / "a-disk").mkdir()  # which is back, without that file
+    assert written_in([folder / "one"], {OLD_KEY}, True) == ([], []) and named_in([path]) == ({}, [])
+
+
 def test_a_large_file_is_looked_in_without_a_wait(tmp_path):
     """Each of these texts has much of what a search can try over and over again."""
     path, settings = tmp_path / ".env", tmp_path / ".mcp.json"

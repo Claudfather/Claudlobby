@@ -222,8 +222,7 @@ def written_in(files, old, is_key: bool, longest: int = _A_START_FILE) -> tuple[
         try:
             text = _text(path, longest)
         except OSError as exc:
-            # A link to what is not there now, such as a disk's file, is no file that is not there.
-            if not isinstance(exc, (FileNotFoundError, NotADirectoryError)) or os.path.lexists(path):
+            if not isinstance(exc, (FileNotFoundError, NotADirectoryError)) or _leads_nowhere(path):
                 unreadable.append(path)
             continue
         lines = _lines_with(old, text, is_key)
@@ -370,6 +369,11 @@ def _not_told(name: str, value: str) -> bool:
         re.match(r"\$.*/|/(?!/)", part) for part in untold))
 
 
+def _leads_nowhere(path: Path) -> bool:
+    """Whether it is, or is behind, a link to what is not there now, such as a folder on a disk that is away."""
+    return any(os.path.islink(one) and not os.path.exists(one) for one in (path, *path.parents))
+
+
 def _there(path: Path) -> Path | None:
     """``path`` when it is there, None when it is not, and when this account cannot tell, the last folder on the way that is:
     the rest may be no name of a file, but anything that stands behind one in a text, a key too."""
@@ -377,7 +381,8 @@ def _there(path: Path) -> Path | None:
         os.lstat(path)
         return path
     except OSError as exc:
-        if isinstance(exc, (FileNotFoundError, NotADirectoryError)) or exc.errno == errno.ENAMETOOLONG:
+        if isinstance(exc, (FileNotFoundError, NotADirectoryError)) and not _leads_nowhere(path) or (
+                exc.errno == errno.ENAMETOOLONG):
             return None
     return next(filter(os.path.lexists, path.parents), None)
 
