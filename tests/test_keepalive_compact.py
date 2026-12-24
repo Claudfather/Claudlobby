@@ -47,7 +47,7 @@ STUB = r'''#!/usr/bin/env python3
 """A tmux that serves one pane from STUB_DIR and records what it is sent.
 A file `queue` lists frame files, one per line: each capture takes the next one
 as the frame, and the last stays."""
-import os, sys
+import os, signal, sys
 d = os.environ["STUB_DIR"]
 args = sys.argv[1:]
 if args[:1] == ["-L"]:
@@ -95,10 +95,12 @@ if cmd == "send-keys":
         text = rest[0] if rest else ""
         log("TEXT " + text)
         # A file `fault` reading "fail TEXT" fails that keystroke; "drop TEXT"
-        # takes it and never shows it in the box.
+        # takes it and never shows it in the box; "kill TEXT" kills the whole tick.
         mode, _, target = rd("fault").strip().partition(" ")
         if text == target and mode == "fail":
             sys.exit(1)
+        if text == target and mode == "kill":
+            os.killpg(0, signal.SIGKILL)
         if text != target or mode != "drop":
             wr("typed", rd("typed") + text)
         sys.exit(0)
@@ -204,12 +206,12 @@ class Rig:
         (self.bot / "bot.conf").write_text("\n".join(lines) + "\n")
 
     def request(self, *, ago: int = 60, by: str = "bot:kfleet/b1", request_id: str = "req-1",
-                epoch=_DEFAULT) -> None:
+                epoch=_DEFAULT, **more) -> None:
         epoch = self.now - ago if epoch is _DEFAULT else epoch
         record = {"by": by, "context": {"at": None, "reason": None, "tokens": 450010},
                   "request_id": request_id,
                   "requested_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(self.now - ago)),
-                  "requested_epoch": epoch}
+                  "requested_epoch": epoch, **more}
         (self.data / ".compact-request").write_text(json.dumps(record, sort_keys=True) + "\n")
 
     def markers(self, *, turn_ended=None, turn_input=None, tool=None) -> None:
@@ -276,11 +278,11 @@ class Rig:
         (self.stub_dir / "queue").write_text("\n".join(names))
 
     # --- one tick ------------------------------------------------------------
-    def tick(self) -> subprocess.CompletedProcess:
+    def tick(self, ends: int = 0) -> subprocess.CompletedProcess:
         self.write_conf()
-        r = subprocess.run(["bash", str(self.lib / "keepalive.sh"), str(self.bot)],
+        r = subprocess.run(["bash", str(self.lib / "keepalive.sh"), str(self.bot)], start_new_session=True,
                            capture_output=True, text=True, env=self.env, timeout=120)
-        assert r.returncode == 0, r.stderr
+        assert r.returncode == ends, r.stderr
         return r
 
     def keys(self) -> list[str]:
@@ -651,6 +653,151 @@ def test_9_no_boundary_in_10_minutes_is_not_proven_and_frees_the_slot(rig):
     assert _sent(rig.keys()) == 1   # nothing resends
 
 
+# --- the one line after the proof, for a request made with --carry-on (#3779) ------
+
+LINE = "Your compaction is done. Carry on with your open work."
+
+
+def _compacted(rig, *, pane: str = "compacted-idle", marker: str | None = None, **more) -> None:
+    """A request, its /compact and the tick that proves it. The pane then shows
+    `pane`; a line submitted there starts a turn. `marker`: a turn marker written
+    after the /compact, as a prompt or a turn's end writes it."""
+    rig.request(**more)
+    rig.tick()
+    assert rig.keys() == ["TEXT /compact", "KEY Enter"]
+    rig.show(pane, on_submit="running-turn")
+    rig.boundary(time.time() + 1)
+    if marker:
+        (rig.data / marker).touch()
+    rig.tick()
+    assert len(rig.rows("compaction_proven")) == 1
+
+
+def _carry_rows(rig) -> list[tuple[str, str | None]]:
+    return [(row["type"].removeprefix("compaction_carry_on_"), row["data"].get("reason"))
+            for row in rig.rows() if row["type"].startswith("compaction_carry_on_")]
+
+
+def _lines(rig) -> int:
+    return rig.keys().count(f"TEXT {LINE}")
+
+
+def test_a_request_with_carry_on_gets_one_line_after_its_proof(rig):
+    """Each tick is a new keepalive, so the line also survives a keepalive that
+    ends between the proof and the line."""
+    _compacted(rig, carry_on=True)
+    rig.tick()
+    assert rig.keys()[2:] == [f"TEXT {LINE}", "KEY Enter"]
+    [row] = rig.rows("compaction_carry_on_sent")
+    assert (row["data"]["request_id"], row["data"]["by"]) == ("req-1", "bot:kfleet/b1")
+    # Idle again, and no marker says that a turn ran: still one line per request.
+    rig.show("compacted-idle")
+    rig.tick()
+    assert _lines(rig) == 1 and _carry_rows(rig) == [("sent", None)]
+    assert list(rig.data.glob(".compact-carry-on*")) == []
+
+
+@pytest.mark.parametrize("field", [
+    {}, {"carry_on": False}, {"carry_on": None}, {"carry_on": 1}, {"carry_on": "true"},
+    {"carry_on": "/clear"},
+], ids=["absent", "false", "null", "one", "text-true", "a-command"])
+def test_only_a_carry_on_that_is_true_gets_the_line(rig, field):
+    _compacted(rig, **field)
+    rig.tick()
+    assert rig.keys() == ["TEXT /compact", "KEY Enter"] and _carry_rows(rig) == []
+
+
+@pytest.mark.parametrize("marker", [".turn-open", ".turn-input", ".turn-ended"])
+def test_a_turn_begun_since_the_compaction_needs_no_line(rig, marker):
+    """A message, an assignment or a new session's first prompt started the bot."""
+    _compacted(rig, marker=marker, carry_on=True)
+    rig.tick()
+    rig.tick()
+    assert _lines(rig) == 0 and _carry_rows(rig) == [("skipped", "turn_since_compaction")]
+
+
+@pytest.mark.parametrize("then,row", [("its-first-prompt-is-in", ("skipped", "turn_since_compaction")),
+                                      ("the-start-died", ("sent", None))])
+def test_a_fresh_session_gets_its_own_first_prompt_before_any_line(rig, then, row):
+    """start-bot.sh names its process in this file from before the session exists until that prompt is in."""
+    _compacted(rig, carry_on=True)
+    mark = rig.tmp / "state/pane-send/com.k.b1--b1.starting"
+    mark.write_text(f"{os.getpid()}\n")
+    rig.tick()
+    assert _lines(rig) == 0 and _carry_rows(rig) == [] and (rig.data / ".compact-carry-on").exists()
+    assert _waits(rig, "a fresh session waits for its own first prompt")
+    if then == "the-start-died":
+        died = subprocess.Popen(["true"])
+        died.wait()
+        mark.write_text(f"{died.pid}\n")
+    else:
+        mark.unlink()
+        (rig.data / ".turn-input").touch()
+    rig.tick()
+    assert _carry_rows(rig) == [row] and _lines(rig) == (row[0] == "sent")
+
+
+@pytest.mark.parametrize("held_by", ["held-box", "question-menu", "a-stop-that-waits", "a-screen-that-moves",
+                                     "a-turn-that-starts"])
+def test_a_line_that_cannot_go_yet_goes_at_a_later_tick(rig, held_by):
+    stop, idle = rig.tmp / "state/stop-requests/com.k.b1.json", _frame("compacted-idle")
+    _compacted(rig, pane=held_by if held_by in ("held-box", "question-menu") else "compacted-idle", carry_on=True)
+    if held_by == "a-stop-that-waits":
+        stop.parent.mkdir(parents=True)
+        stop.write_text("{}")
+    if held_by == "a-screen-that-moves":   # between the tick's read and the read under the lock
+        rig.queue(idle, idle, _frame("turn-end-b-idle"))
+    if held_by == "a-turn-that-starts":    # between that read and the send's own look
+        rig.queue(idle, idle, idle, _frame("running-turn"))
+    rig.tick()
+    assert _lines(rig) == 0 and _carry_rows(rig) == [] and rig.rows("send_miss") == []
+    stop.unlink(missing_ok=True)
+    rig.show("compacted-idle", on_submit="running-turn")
+    rig.tick()
+    assert _lines(rig) == 1 and _carry_rows(rig) == [("sent", None)]
+
+
+@pytest.mark.parametrize("pane,row", [("question-menu", ("failed", "not_ready")),
+                                      ("compacted-idle", ("sent", None))])
+def test_a_line_owed_for_10_minutes_ends_unless_the_pane_is_ready_now(rig, pane, row):
+    _compacted(rig, pane=pane, carry_on=True)
+    note = rig.data / ".compact-carry-on"
+    fields = note.read_text().split("\t")
+    fields[0] = str(int(fields[0]) - 601)
+    note.write_text("\t".join(fields))
+    rig.tick()
+    assert _carry_rows(rig) == [row]
+    if row[1]:
+        assert rig.rows()[-1]["data"]["detail"] == "screen menu"
+    lines = _lines(rig)
+    rig.show("compacted-idle")
+    rig.tick()
+    assert _lines(rig) == lines == (0 if row[1] else 1) and _carry_rows(rig) == [row]
+
+
+@pytest.mark.parametrize("fault,reason", [("fail", "send_failed"), ("drop", "not_submitted")])
+def test_a_line_that_the_pane_did_not_take_fails_and_is_not_repeated(rig, fault, reason):
+    (rig.stub_dir / "fault").write_text(f"{fault} {LINE}")
+    _compacted(rig, carry_on=True)
+    rig.env["PANE_SEND_SHOWN_TICKS"] = "3"   # how long the send looks for its text in the box
+    rig.tick()
+    assert _lines(rig) == 1 and _carry_rows(rig) == [("failed", reason)]
+    (rig.stub_dir / "fault").write_text("")
+    rig.tick()
+    assert _lines(rig) == 1 and len(_carry_rows(rig)) == 1
+
+
+def test_a_keepalive_killed_while_it_types_the_line_repeats_nothing(rig):
+    _compacted(rig, carry_on=True)
+    (rig.stub_dir / "fault").write_text(f"kill {LINE}")
+    rig.tick(ends=-9)
+    assert _lines(rig) == 1 and _carry_rows(rig) == []
+    (rig.stub_dir / "fault").write_text("")
+    rig.tick()
+    rig.tick()
+    assert _lines(rig) == 1 and _carry_rows(rig) == [("failed", "cut_off")]
+
+
 # --- 10: a composed PreCompact hook that refuses the first compaction ------------
 
 def test_10_a_loop_bot_on_an_engine_under_0_10_0_gets_no_keys_and_one_row(rig):
@@ -722,6 +869,19 @@ def test_a_close_request_under_the_floor_is_dropped_and_one_over_it_sends(rig):
     assert _sent(rig.keys()) == 1
 
 
+def test_a_closes_request_with_the_line_is_held_to_the_floor_and_then_gets_it(rig):
+    rig.request(by="assignment:asg_1", carry_on=True)
+    rig.env["COMPACT_AT_CLOSE_TOKENS"] = "500000"   # the context reads 450010
+    rig.tick()
+    assert rig.keys() == [] and not rig.pending() and _carry_rows(rig) == []
+    rig.env["COMPACT_AT_CLOSE_TOKENS"] = "450010"
+    _compacted(rig, by="assignment:asg_2", request_id="req-2", carry_on=True)
+    rig.tick()
+    assert _lines(rig) == 1 and _carry_rows(rig) == [("sent", None)]
+    [row] = rig.rows("compaction_carry_on_sent")
+    assert (row["data"]["by"], row["data"]["request_id"]) == ("assignment:asg_2", "req-2")
+
+
 def test_a_close_request_waits_while_the_bot_is_stopping(rig):
     """#3726: a stop comes first. The request stays, for a cancelled stop or a next start."""
     stop = rig.tmp / "state" / "stop-requests" / "com.k.b1.json"
@@ -787,13 +947,13 @@ def test_the_guards_package_modules_load_under_the_hosts_system_python():
     its annotations, so none is evaluated at import (a run on macOS with
     transcript_usage.py lacking this read every tick as a failed guard)."""
     import ast
-    for rel in ("claudlobby/transcript_usage.py", "claudlobby/compact_request.py",
+    for rel in ("claudlobby/transcript_usage.py", "claudlobby/compact_request.py", "claudlobby/turn_marks.py",
                 "claudlobby/_runtime_scripts/compact-guard.py"):
         tree = ast.parse((REPO / rel).read_text(encoding="utf-8"))
         futures = [n for n in tree.body if isinstance(n, ast.ImportFrom) and n.module == "__future__"]
         assert any(a.name == "annotations" for n in futures for a in n.names), rel
     src = (LIB / "compact-guard.py").read_text(encoding="utf-8")
-    assert set(re.findall(r'_package_module\("([a-z_]+)"\)', src)) == {"compact_request", "transcript_usage"}
+    assert set(re.findall(r'_package_module\("([a-z_]+)"\)', src)) == {"compact_request", "transcript_usage", "turn_marks"}
 
 
 # --- the whole-screen test on every captured frame --------------------------------

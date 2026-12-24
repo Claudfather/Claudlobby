@@ -626,6 +626,8 @@ class FleetPayload(_Strict):
     fleet_uid: Optional[str] = None
     alias: str
     service_prefix: str
+    # Absent for a team without one, so a daemon from before this field still takes the keyframe.
+    display_name: Optional[str] = None
     mission: Optional[str] = None
     mission_file: Optional[dict] = None
     manager: object                               # str | [str] — F5 scalar
@@ -689,6 +691,8 @@ class BotPayload(_Strict):
     bot_instance_uid: Optional[str] = None
     alias: str                                    # "bot:<fleet>/<name>"
     display_name: Optional[str] = None
+    # Which offered bot it was chosen as; absent without one, so an older daemon still takes the keyframe.
+    made_from: Optional[str] = None
     fleet_uid: Optional[str] = None
     account: str
     service: str

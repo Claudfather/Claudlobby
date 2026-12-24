@@ -97,6 +97,7 @@ def claudron_imports(source: str) -> list[str]:
 
 
 class TestModuleImportSeam:
+    @pytest.mark.every_push(reason="it reads the whole package, so no changed file names it")
     def test_only_paths_imports_claudron(self):
         offenders = {
             py.relative_to(REPO_ROOT).as_posix(): imps
@@ -172,6 +173,7 @@ def bash_vault_descents(text: str) -> list[tuple[int, str]]:
 
 
 class TestNoVaultTierAccess:
+    @pytest.mark.every_push(reason="it reads the whole package, so no changed file names it")
     def test_python_opens_no_vault_note_tier(self):
         offenders = {
             py.relative_to(REPO_ROOT).as_posix(): python_vault_tier_opens(py.read_text())

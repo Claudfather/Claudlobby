@@ -2,12 +2,14 @@
 
 The other change on ``connector_changes.KeyChange``, in the same order:
 
-    change = begin_remove(root=, fleet=, name=, bot=)
-                                 which lines go, what needs the key, and what each bot has without them
+    changes = begin_remove(root=, fleet=, name=, bot=)
+                                 which lines go, what needs the key, and what each bot has without them, in the one
+                                 ``KeyRemoval`` of its ``keys``
     change.there                 whether there is anything to take away
-    change.test()                the provider's answer about what the bots get instead
-    change.remove()              gone, or raises with nothing changed
-    change.record(), look() and restart(bot)
+    changes.test(change.instead) the provider's answer about what the bots get instead
+    changes.write(change.remove, change.is_gone, "removed")
+                                 gone, or raises with nothing changed
+    changes.record(), look() and restart(bot)
                                  as for a key that is saved. Each look also reads again what the bots get instead
 
 What a bot has without the lines is what `connector keys list` would say of the other levels (``key_listing``), so the
@@ -22,11 +24,11 @@ from pathlib import Path
 import re
 from typing import Any, NamedTuple
 
-from . import dotenv, env_tiers, key_problems
+from . import dotenv, env_tiers
 from .command_result import CommandFailure
 from .config import TELEGRAM_PLUGIN_TOKEN_VAR
-from .connector_changes import (_TELEGRAMS, ANOTHER, NONE, OLD, UNSEEN, KeyChange, Reading, _bare, _names_a_key, _own_line,
-                                _stops_at, bots_using, channels, gets_the_plugins, lines_giving, own_lines, read_for,
+from .connector_changes import (_TELEGRAMS, ANOTHER, NONE, OLD, UNSEEN, KeyChange, KeyChanges, Reading, _bare, _names_a_key,
+                                _own_line, _stops_at, bots_using, channels, gets_the_plugins, lines_giving, own_lines, read_for,
                                 stopped_shell)
 from .credentials import unset
 from .key_checks import _ALIKE, plan_fleet
@@ -52,8 +54,6 @@ class Left(NamedTuple):
 class KeyRemoval(KeyChange):
     """One key that is taken away from a fleet's level, or from one bot's."""
 
-    #: The lines that go, as the file has them. A yes is for these and no others.
-    lines: list[str] = field(default_factory=list, repr=False)
     #: What each user needs the key for, by what it declares.
     needed_for: dict[str, set[str]] = field(default_factory=dict)
     left: Left = field(default=None, repr=False)
@@ -139,16 +139,16 @@ class KeyRemoval(KeyChange):
         return has in (OLD, UNSEEN) or has == ANOTHER and (then.sure or then.set is False) or (
             has == NONE and then.set is not False and then.level != CHANNEL)
 
-    def test(self) -> list[key_problems.Group]:
-        """Ask the provider about what the bots get instead, before anything is removed."""
-        return self._ask(lambda: self.left.plan)
+    def instead(self):
+        """The test of what the bots get instead."""
+        return self.left.plan
 
-    def look(self) -> None:
-        """See also whether what the bots get instead is still what was tested: a file can change until the last of them
-        has started, and only what is known of what they get then says anything about the key that went."""
+    def read_again(self) -> None:
+        """See whether what the bots get instead is still what was tested: a file can change until the last of them has
+        started, and only what is known of what they get then says anything about the key that went."""
         if self.changed_at is not None:
             try:
-                now = _left(read_for(root=self.context.paths.root, fleet=self.fleet, name=self.name, bot=self.bot), self.name,
+                now = _left(read_for(root=self.context.paths.root, fleet=self.fleet, names=[self.name], bot=self.bot), self.name,
                             self.users, self.bots)
             except Exception as exc:  # noqa: BLE001 - what cannot be read again never hides the change
                 self.moved = f"what the bots get instead could not be read again ({type(exc).__name__})"
@@ -156,26 +156,22 @@ class KeyRemoval(KeyChange):
                 self.moved = (None if (now.gets, now.asks) == (self.tested.gets, self.tested.asks) else
                               "what the bots get instead has changed since it was tested")
                 self.left = now
-        super().look()
+
+    def is_gone(self) -> bool:
+        return not dotenv.lines_for(self.path, self.name)
 
     def remove(self) -> None:
-        """Take the lines away. A failure raises ``CommandFailure``, with the file as it was."""
-        def the_same() -> None:
-            if dotenv.lines_for(self.path, self.name) != self.lines:
-                raise CommandFailure("conflict", f"conflict: what {self.path} has for {self.name} changed after you were "
-                                                 "asked; nothing was removed", hint="run the command again")
-
-        self._write(lambda: dotenv.remove_key(self.path, self.name, last_check=the_same),
-                    lambda: not dotenv.lines_for(self.path, self.name), "removed")
+        """Take the lines away, for ``KeyChanges.write``."""
+        dotenv.remove_key(self.path, self.name, last_check=lambda: self.same_lines("removed"))
 
 
-def begin_remove(*, root: Path, fleet: str | None, name: str, bot: str | None = None) -> KeyRemoval:
+def begin_remove(*, root: Path, fleet: str | None, name: str, bot: str | None = None) -> KeyChanges:
     """What taking ``name`` away from the fleet's level, or from ``bot``'s, would touch. Changes nothing.
 
     Refuses what Claude signs in with, a file whose lines for the name cannot be taken out whole, and, without repeating
     it, a name that neither a bot uses nor the file has. One that only the file has can go: whatever used it may be gone
     already."""
-    reading = read_for(root=root, fleet=fleet, name=name, bot=bot)
+    reading = read_for(root=root, fleet=fleet, names=[name], bot=bot)
     context, declared, plan, level, reads = reading.context, reading.declared, reading.plan, reading.level, reading.reads
     if name in _CLAUDES:
         raise CommandFailure(
@@ -204,7 +200,7 @@ def begin_remove(*, root: Path, fleet: str | None, name: str, bot: str | None = 
                   | ({"Telegram"} if used and one in channel else set()) for one in users}
     change = KeyRemoval(
         context, name, level.path, tuple(one for one in users if one not in left.keeps), **own_lines(left.keeps), reads=reads,
-        level=level.tier, bot=bot, hides=(), also=reading.also, provider=plan.session, channel=channel,
+        level=level.tier, bot=bot, hides=(), also=reading.also(name), provider=plan.session, channel=channel,
         shared=tuple(tier.path for tier in reading.wider if bot), replaces=False, what="key", old=set(), lines=lines,
         needed_for=needed_for, left=left, tested=left, own_token=own_token)
     needs = [need for needs, _values in declared.values() for need in needs if need.name == name]
@@ -215,7 +211,7 @@ def begin_remove(*, root: Path, fleet: str | None, name: str, bot: str | None = 
             change.old.add(value)
         elif value:
             change.unclear = level.path, None if change.unclear else _bare(value)  # with two of them, no bot settles both
-    return change
+    return KeyChanges([change])
 
 
 def _left(reading: Reading, name: str, users, bots=None) -> Left:

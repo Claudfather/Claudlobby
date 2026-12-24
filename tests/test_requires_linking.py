@@ -413,6 +413,12 @@ class TestGrantUnion:
             for command in operator_commands:
                 assert not any(fnmatchcase("claudlobby --json " + command, pattern)
                                for pattern in patterns), command
+            # What a person may type short stays denied to a bot, with and without the team's name.
+            denied = [rule[5:-1] for rule in deny if rule.startswith("Bash(") and rule.endswith(")")]
+            for verb in ("approve", "decline"):
+                for command in (f"claudlobby task permission {verb}", f"claudlobby --fleet team task permission {verb}",
+                                f"claudlobby --root /data --fleet team task permission {verb} perm_1"):
+                    assert any(fnmatchcase(command, pattern) for pattern in denied), command
             cli_patterns = [p for p in patterns if p.startswith("claudlobby ")]
             assert not any("--fleet" in p or "--root" in p for p in cli_patterns)
             assert not any("systemctl" in grant or "launchctl" in grant for grant in allow)

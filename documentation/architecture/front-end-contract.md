@@ -31,6 +31,7 @@ owns every screen and needs only what is here.
 - `answer` is the whole body the handler sent. For a body that isn't JSON, `text` holds it and `type` says what it is.
 - `cut` says what was left out of a long answer, after the test checked it. Nothing else is shortened.
 - `by_hand` marks a case no handler can give, such as a computer that is off, and says why.
+- `texts` holds the words of a file that a hash in the case is of, because a hash is only counted (see below).
 - A run has `cards` (the questions the computer put to the person) and then `answer` or `refused`. An update has `exit`, its command's exit code.
 - The clock in the examples says 2027-01-15 08:00 UTC. Sam, the web-app team and its work are invented.
 
@@ -49,7 +50,9 @@ a real computer does. In `no-answer-after-it-started` the test breaks the answer
 runs a stand-in for the page takes the cards and answers them; only `every-frame-of-a-yes` goes through the real
 channel, and there the test sends the last line. An update's `expected_uid` is always shown as 1000. Whether the
 computer's recorder runs is staged too, and `setup/requests` reads its waiting approvals from a second test computer.
-In the setup cases that can't be read, the test damages the computer's real file.
+In the setup cases that can't be read, the test damages the computer's real file. In `runs/computer` the short-lived
+listener that hands out the two codes is a stand-in. In `setup/root` the whole computer is one: its accounts, packages,
+services and Tailscale are invented, and only the step that looks at them is real.
 
 ## The cases every screen needs
 
@@ -98,7 +101,7 @@ out of range becomes the nearest one allowed. The website's road to a computer i
 | `finished` | `since`, required; `state`, `completed` unless it says `failed` or `cancelled`; `fleet`, `cursor` | 50, newest first, then `next_cursor` | `task list --state completed --since TIME`, one team at a time |
 | `tasks/ID` (`wi_` and 32 hex digits) | `fleet`, one team, required, up to 240 characters | 100 assignments with 100 events each, 500 events, 100 issues, 50 questions (all that wait, then the newest), 8 report messages; past 2 MiB the oldest questions that no longer wait go first, then the oldest reports, then `report_threads` and `reports_window` are missing; a task over 2 MiB without them is `unavailable` | `task show ID`; `task question show` for a question |
 | `identities` | `fleet` | 200, last seen first, no next page | none; `plane registry` comes nearest |
-| `inventory` | `fleet` | none | `plane registry --type bot`, `project` or `library_item` |
+| `inventory` | `fleet` | none | `plane registry --type bot`, `project` or `library_item`; `--show TEAM` for `manager` |
 | `equipment` | `alias`, required | one bot | `plane registry --show ALIAS`, `--history ALIAS` |
 | `org` | `fleet`; without it, the first team by name | one team | none; `fleet show` comes nearest, from the saved configuration |
 | `utilization` | `fleet` | 7 days | `fleet utilization` |
@@ -141,8 +144,14 @@ second read; asked for the whole computer, it leaves the field out. An `answer` 
 - `text` is null with `withheld: true` when the team keeps no words.
 - `questions_window` and `answers_window` go with them. `truncated` means that some are left out. `unread` means that one of
   them can't be read, so an empty list does not prove that there is none.
-- The message that carries an answer to its bot is in `threads` as well, and begins with "Answer to question" and the
-  `question_id`. Show the answer or the message, not both.
+- The message that carries an answer to its bot is in `threads` as well. `answers_question` on a message in `channel` is
+  then the `question_id`, for one team and for the whole computer. When that answer is in `answers`, show the message as
+  part of it, never as something the person wrote besides, and take how far it got from the answer and not from the
+  message: a first try that failed may still go out by itself.
+- When it is not in `answers`, because it is older, can't be read or you asked for the whole computer, never drop the
+  message: show it, marked as an answer. `channel` with the message's `recipient_fleet` as `fleet` has the newest answers.
+- `answers_question` is null on every other message, and when the records don't prove it or can't be read. Then show the
+  message as it is. A computer that was not updated leaves the field out.
 - After a restored backup an answered question can wait again. Never say that nobody has answered it.
 
 **`finished` is the list for "done today".** The browser sends the moment the day began where the person is, as
@@ -388,7 +397,7 @@ connection. These are the six in the website's `lib/workspace-runs.ts`. It runs 
 
 | Run | Carries | Does | A tab may press |
 | --- | --- | --- | --- |
-| `link` | nothing; the website's page doesn't send `replace` yet | Asks to install Claude if it is missing, then to link it. `setup/signin-*` does the rest. | every 30 seconds, 3 in 10 minutes, shared with `update` and `team` |
+| `link` | nothing; the website's page sends neither `replace` nor `signin` yet | Asks to install Claude if it is missing, then to link it. `setup/signin-*` does the rest, or with `signin` the run itself. | every 30 seconds, 3 in 10 minutes, shared with `update` and `team` |
 | `team` | `goal` (1 to 2,000 characters), or nothing | Starts the first team. With nothing, it also finishes a start the computer did not finish. The website checks the goal's length, and that it is well-formed text with no NUL; the computer refuses more than one paragraph as `goal_format`. | the same three |
 | `update` | nothing | Updates the computer, or goes on with an update that stopped. | the same three |
 | `check` | nothing | Reads how an update stands. Only the page starts it. | every 20 seconds, 10 in 10 minutes |
@@ -398,13 +407,36 @@ connection. These are the six in the website's `lib/workspace-runs.ts`. It runs 
 - **Asking and hearing back.** A run is asked for with the fields above and ends in one of the endings below. `what-the-page-is-asked-and-says`, in the file of each run a person can press, has them all with every reason, as the two messages the website's page trades today with the view inside it. `the-page-stops-the-run` in `runs/check` has what can stop a run before its question.
 - **Endings:** `approved`, `declined`, `timed_out`, `refused` (the only one with a `reason`) and `stopped`. `approved` means the person said yes and the computer took it, not that the work is done. For an `answer` it means the answer is recorded, and a "not yet" ends as `approved` too: keep the `decision` that was asked for. Asking for an `update` starts nothing: `stopped` means the page brought its own Update offer into view.
 - **Cards** come from the computer and say what the yes is for. Show all of it, and take the yes from a real click. A card lapses after 5 minutes, or sooner when what it asks about does. A plan's own `expires_at`, inside the card, is 10 minutes away.
-- **On the wire,** the website's page starts the computer's guide with one of `link_claude: true`, `link_claude: "replace"`, `start_team` (`{"goal": …}` or `{}`), `answer` or `project`. Each card arrives as a `proposal`, and the `decide` that answers it must repeat its `proposal_id` and `digest`. A refusal arrives as an `error` with a `code`. `every-frame-of-a-yes` in `runs/answer` is one exchange from start to end; the other examples show only what the cards say and what the run came to.
+- **On the wire,** the website's page starts the computer's guide with one of `link_claude` (`true` or `"replace"`; `"signin"` and `"signin_replace"` for [a sign-in over the run](#claudes-sign-in-over-the-run)), `start_team` (`{"goal": …}` or `{}`), `answer` or `project`. Each card arrives as a `proposal`, and the `decide` that answers it must repeat its `proposal_id` and `digest`. A refusal arrives as an `error` with a `code`. `every-frame-of-a-yes` in `runs/answer` is one exchange from start to end; the other examples show only what the cards say and what the run came to.
 - **Time:** a press is good for 30 seconds. The page then gives 60 seconds to connect, 6 minutes to each step and to the first card, 11 minutes to Claude's install and 22 to an update.
 - **Not on Linux,** the page stops with `failed` before any of the six. The computer's own guide says `not_here`.
 - **Tried again by itself:** only a press the page sent straight to the guide, once, when the computer refuses before its card because the page has to look at it first.
 - **Before an update** the website looks first, and starts it only when nothing else has to come first: `an-update-can-start` and `setup-has-to-come-first` in `runs/check` show both, with every field it goes by. It follows an update that already runs only when that goes to its own version.
 - **An update or a check** has a screen of its own on the website's page. `what-the-page-shows` in `runs/update` lists its states. After an update starts, the page looks again after 2, 4, 8 and 16 seconds, then every 5, and stops looking by itself after 10 minutes.
 - **On the command line:** `host update status`, `host update apply` and `host update continue` match `check` and `update`, `fleet setup` starts a team, and `task permission approve` or `decline` answers an approval (`task permission show` gives what they need). No command matches `link` or `project`.
+
+### Claude's sign-in over the run
+
+A `link` run whose start says `link_claude: "signin"` needs no session: after the yes it sends Claude's link, takes the
+code and answers `claude_linked`. `signin_replace` is the same for a new sign-in in place of the saved one. `runs/signin` has
+every line of it, and the [website boundary](website-boundary.md#a-sign-in-over-the-run-itself) says what each means.
+For a screen:
+
+- **Say who it is for:** the owner, the workspace and the website user the card names. The computer doesn't check which person is
+  on the line, so promise no more.
+- **Stop is the `cancel` line,** at any moment. Closing the page stops only a sign-in that has no code yet.
+- **When the line breaks after a code,** say "Checking what the computer did" and ask with the next press:
+  `already_linked` means it worked, and otherwise the card's `earlier` says what is known.
+- **Another try** needs no new yes while the run says `signin_ended`: send `new_code`. Every other ending needs a new run.
+- **An older computer** answers `invalid_request`, or `revision_differs` where the page's own version is newer: update it first.
+
+## Before a computer has started
+
+The first setup is older than any session, so none of the doors above is open yet. The person says yes to a plan or a
+card, and every field of it says what the yes is for. Two files have them all:
+
+- `setup/root`: the plans of the system step, which runs as root. Ubuntu's package lists, the packages with the bots' account and its services, and the private Tailscale address.
+- `runs/computer`: the cards of the computer guide after it, in order: `prepare_directories`, `initialize_owner`, `pair_owner`, `initialize_link_storage`, `bind_workspace` and `start_workspace`. One that is done isn't asked again.
 
 ## Guesses
 
@@ -476,6 +508,27 @@ Three records are easy to misread. `expected_by` is the due time on record, and 
 set it or the lead's setting filled it in at hand-out (24 hours unless changed); null is no due time.
 `workstream_id` is on record; a task gets one of its own unless it joined another or was moved there, so it seldom
 groups anything, and an old task can have none. `last_seen` in `org` is when the team's configuration was recorded, not when anybody was active.
+
+Who leads a team is `manager`, on each bot in `inventory` and once in `equipment` and `org`: the bot its own team's file names,
+which `plane registry --show TEAM` shows too. Null means that the team itself has no record that says so, and a computer that
+was not updated leaves the field out: both are "not known", and nobody leads by a guess. It is a bare name, like
+`reports_to`. Compare it with the name in the bot's `alias`, never with `short`, which is `team/name` in a read of several teams.
+
+The name a person gave a team or a bot is `display_name`: a team's in `fleets`, `overview` and `org`, a bot's in `inventory`
+and in the `crew` of `overview`. It is text to show, never an address: ask for a team or a bot by its `alias`. Null means that
+no name is on record, and a computer that was not updated leaves the field out; then show the `alias`'s own name. Two teams or
+two bots may share one.
+
+`crew` lists the bots each team has on record now, for a screen that has only `overview` open. `bot` in it is a bare name, and
+the bot's alias is `bot:TEAM/BOT`. `bots` also counts bots that were removed and those known only by a message, so don't
+compare the two; an empty `crew` means that none is on record.
+
+`made_from`, in `crew` and in `inventory`, is the offered bot that a person chose this one as: a mark to draw a face by, null
+without one. Read no rule, permission or job from it, and treat an unknown one like none.
+
+`reports_to` is only what the bot's own file says, and a file need not say it: it is null for the manager and for a bot that
+was given no line. So the manager answers to the person unless its `reports_to` names somebody, and any other bot without one
+answers to the manager, although `org` lists it among the `roots`.
 
 ## Values a screen needs words for
 

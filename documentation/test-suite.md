@@ -174,25 +174,38 @@ and `pytest -m "not quarantine and not harness"` mirrors the required lanes. A q
 that shows up in your before/after name diff is a known flake, so rerun it on both arms before
 attributing it.
 
-**What a pull request leaves out on Linux.** Two things, chosen by the job `choose` (`tests/linux_choice.py`), whose log
-says why:
+**What a pull request leaves out on Linux.** Main runs everything within about an hour of the merge, so a push
+runs a part, chosen by the job `choose` (`tests/linux_choice.py`), whose log names what it chose:
 
+- **Slow tests that the PR doesn't need.** Every test of at most three seconds by `.test_durations` runs (`SLOW_SECONDS`), and
+  so does every test without a recorded time. A slower one runs when the PR changes its file, or when its file belongs
+  to a changed one: by name, or because it uses it, as for the macOS job below. The check's log says how many
+  stayed out. They share one to six machines, by how long they take.
 - **The harness**, unless the PR changes what it tests: a test file that holds harness tests, or a file on the list
   `HARNESS`. A test fails when only harness tests name a file and the list does not have it. The check `harness`
   is then green, and its log says that nothing ran. Main's next Linux run has the harness.
 - **Most of the suite, when the PR changes only documents**: `documentation/**`, `README.md`, `CHANGELOG.md` or
   `changelog.d/**`. One job then runs the test files with pinned lists and those whose code names a changed document, a folder of
-  documents or the README. The check `supported (ubuntu-latest, py3.10)` is green only when each of their tests ran. A
-  `.md` file in the library, the skills or the templates gets everything, because the product reads it.
+  documents or the README. The check is green only when each of their tests ran. A
+  `.md` file in the library, the skills or the templates is no document here, because the product reads it.
 
-When `choose` fails, everything runs.
+Everything runs when the PR changes the test setup itself (`SETUP`, or a file that `tests/conftest.py` loads), when no
+test is found for a changed file, and when `choose` fails.
+
+The check is called `pull request tests (ubuntu-latest, py3.10)`, never `supported (ubuntu-latest, py3.10)`: that name is for the runs
+of everything, on main and in release runs. A green PR can therefore still turn main red.
+
+A slow test that must run on every push whatever changed, such as one that guards a security boundary or that reads the
+whole package, carries `@pytest.mark.every_push(reason="...")`. A `pin` test runs on every push too. Each one makes every push slower, so keep them few. Don't mark a test as slow by
+hand: its recorded time decides. When a new test takes more than three seconds, the check's log names it, and it runs on every
+push until `.test_durations` has its time (below).
 
 **What a pull request proves on a Mac.** A ready PR gets one macOS job (`macos-changes.yml`,
 `tests/macos_choice.py`) of about ten minutes at most: six by the recorded times, which are Linux's except for the first step. In this order,
 the shortest first within each step, until they are full:
 
 1. the tests that only a Mac can run (`MAC_ONLY`, which holds their times on a Mac). The one that turns a team's job on and
-   off takes almost five minutes, so it runs only when the PR changes a file it uses. The log names that file, or says that the test was left out;
+   off takes three minutes, so it runs only when the PR changes a file it uses, and starts first. The log names that file, or says that the test was left out;
 2. the test files the PR changes; of one that does not fit, the tests whose own code changed;
 3. the test files that belong to a changed file by name: for `config.py`, `test_config.py` and then `test_config_*.py`;
 4. the test files that use a changed file: they import it or give its file name. Only for a file in
@@ -266,11 +279,15 @@ limit, it ends `cancelled` and the issue says that it did not finish.
 
 **Main's Linux runs take turns.** A merge starts no run itself. `main-tests.yml` looks at every
 merge, at the end of every Linux run and every three hours, and starts `test.yml` for main's newest
-commit when no such run is going and that commit has had none (`tests/main_runs.py`). So nothing is
-started only to be cancelled, and a run tests every merge since the last one. It runs Linux 3.10 and the
+commit when no such run is going and that commit has had none (`tests/main_runs.py`), at most one an hour, counted
+from start to start. When the hour is not up yet, the look waits for it, so the last merge of a burst gets its run too.
+So nothing is started only to be cancelled, and a run tests every merge since the last one. It runs Linux 3.10 and the
 Linux harness. It leaves out Linux 3.11 (`pytest`) and macOS on purpose, and its last job, `Every part's result`, turns
 the run red when any other part is missing. Its event is
 `workflow_dispatch`: `gh run list --workflow tests --branch main --event workflow_dispatch`.
+
+A fault that shows only after a merge can take up to an hour and a half to turn up. When main is red and a fix is in, don't
+wait for the hour: `gh workflow run test.yml --ref main` starts a run at once, or right after the one that is going.
 
 Each commit on main carries the status `linux tests on main` (`full tests on main` until 2026-12-23, when the runs still
 had macOS). Green: a green Linux run contains the
@@ -278,6 +295,11 @@ commit, its own or a later one, which the text then names. Red: the commit's own
 a later green run does not change that. Yellow: no green Linux run contains it yet. The
 cause of a red run is in one of the merges since the last green one. Read this
 status, not the other checks on the commit: those pass without these tests.
+
+**Which merge turned main red.** `gh workflow run find-merge.yml --ref main -f run=<id of the red run>` runs that run's failed tests, and no
+others, on the last commit with a green run and on each merge after it (`tests/find_merge.py`). One machine does it, in a few
+minutes for each merge. Before it blames a merge, it runs the test on that merge and the one before it again. The summary names
+the merge for each test, or says that the test does not always fail.
 
 A failed run does not hold up the next one. A run marked `cancelled` ran into a time limit, or
 somebody stopped it, so open it. It counts as finished and red, and is not started again by itself:
@@ -287,7 +309,8 @@ place. A commit more than 200 merges back that no green run contained stays yell
 by hand: `gh workflow run main-tests.yml --ref main`.
 
 **CI's shards.** Linux's suite runs in `TEST_SPLITS` (six) shard jobs (`test.yml`),
-`supported (ubuntu-latest, py3.10) shard 1` to `shard 6`, and macOS's in `MACOS_TEST_SPLITS` (two),
+`supported (ubuntu-latest, py3.10) shard 1` to `shard 6`, or on a PR in as many as it needs, `pull request tests
+(ubuntu-latest, py3.10) shard 1` and so on, and macOS's in `MACOS_TEST_SPLITS` (two),
 `supported (macos-latest, py3.11) shard 1` and `shard 2`. A shard runs one test per core of its
 runner at a time (pytest-xdist: `-n 4` on Linux, `-n 3` on macOS, with a short `--basetemp` because
 xdist's nested worker directories push Unix socket paths past macOS's 104-byte limit). In release
@@ -295,7 +318,7 @@ runs the Linux 3.11 suite runs the same way, in six jobs, `pytest shard 1` to `s
 `pytest`. Besides these, only a PR's macOS job passes `-n`, so local runs stay serial. pytest-split
 hands each shard a share by the recorded times in `.test_durations`, on macOS with those of the single tests in `MAC_ONLY` added. Each shard first lists the
 whole suite it collected, in the step and environment it runs it in. The platform's gate job
-carries its check name, `supported (ubuntu-latest, py3.10)` or `supported (macos-latest,
+carries its check name, `supported (ubuntu-latest, py3.10)` (on a PR `pull request tests (ubuntu-latest, py3.10)`) or `supported (macos-latest,
 py3.11)`, and passes only when every shard passed, every shard listed the same suite, the shards'
 JUnit reports hold each listed test exactly once, and the platform skipped no more tests,
 counted across all its shards, than its ceiling in `tests/ci_shards.py` (`SKIP_CEILINGS`). A
@@ -311,8 +334,8 @@ behind a gate named `harness`. Each runs one test at a time on a runner of its o
 canaries on one computer share its systemd user manager and can disturb one another. They share
 the tests by count: `.test_durations` holds none of them. The macOS harness is still one job.
 
-**Refreshing `.test_durations`.** A test missing from it gets the average time, so stale times
-make the shards uneven but never skip a test. The file's times come from the Linux shards'
+**Refreshing `.test_durations`.** A test missing from it gets the average time and runs on every push. Stale times
+make the shards uneven, and a test that became slow or quick is treated as before. Only a run of everything leaves a `test-durations` artifact. The file's times come from the Linux shards'
 JUnit reports: on 2026-12-24 from the nightly's, and from main's next run for the tests added after it. xdist cannot store times, and tests that are quick on Linux but slow on macOS
 can end up in one macOS shard, so compare both platforms' shards after a refresh. A PR's macOS job also keeps
 its six minutes by these times: the staler they are, the longer it runs, and so it does after a run on quick machines. Judge drift over several green runs, not one:

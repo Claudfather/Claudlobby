@@ -142,7 +142,7 @@ not proof that a running session has reloaded it.
 Source authoring with `bot create`
 or `library create` requires the operator or an explicitly equipped author;
 the operator applies the reviewed configuration separately with
-`host update apply FULL_COMMIT`. A team that already runs gets a new
+`claudlobby host update apply`. A team that already runs gets a new
 bot only through the operator's `bot add`.
 
 Use this guide for task, assignment, message, and request reads; the admitted
@@ -332,7 +332,8 @@ reassigns the same task to itself, accepts that final assignment, and records
 
 `complete`, `fail` and `return` also answer `compaction_request`. `requested`
 means your context was at about 250k tokens or more and the framework compacts
-you once your turn ends: do nothing (`context-management`).
+you once your turn ends. With no other work open, do nothing more; with other
+work still open, make the one call with `--carry-on` (`context-management`).
 
 `complete`, `fail` and `return` leave your open assignments. `block` keeps it and changes nothing in the table. Only your
 manager or an operator moves a deadline (`assignment reschedule`, above). If you

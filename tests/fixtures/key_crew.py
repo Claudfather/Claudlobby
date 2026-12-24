@@ -187,7 +187,7 @@ def scripted(answers, seen: list[str]):
         def show(self):
             """Everything typed here is shown."""
 
-        def ask(self, prompt):
+        def hidden(self, prompt):
             seen.append(prompt)
             answer = self.answers.pop(0)
             answer = answer() if callable(answer) else answer
@@ -195,7 +195,13 @@ def scripted(answers, seen: list[str]):
                 raise answer
             return answer
 
-        hidden = ask
+        def ask(self, prompt, *, ends=False):
+            try:
+                return self.hidden(prompt)
+            except KeyboardInterrupt:  # as the real one
+                if ends:
+                    raise
+                return ""
 
     terminal = Script()
     yield terminal

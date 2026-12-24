@@ -55,7 +55,7 @@ class MessageQueryError(ValueError):
     exit_code = 2
     retryable = False
 
-    def __init__(self, message: str = "", *, hint: PrefixHint | None = None):
+    def __init__(self, message: str = "", *, hint: str | PrefixHint | None = None):
         super().__init__(message)
         self.hint = hint
 
@@ -355,7 +355,10 @@ def _identity(conn, uid, alias):
 
 def _visible_parties(conn, ctx, row, message_id):
     """The scope and identity checks shared by point and list reads."""
-    missing = MessageNotFoundError(f"message not found: {message_id}")
+    # One answer whether the ID names no message or one between two others.
+    missing = MessageNotFoundError(f"no message this caller may read has the ID {message_id}",
+                                   hint="a bot reads the messages it sent or received, so ask one of the two; "
+                                        "an operator reads those of the fleet selected with --fleet")
     if row is None or row["host_uid"] != ctx.host_uid:
         raise missing
     bot_caller = ctx.caller.alias.startswith("bot:")
@@ -510,10 +513,22 @@ def _list_party(conn, ctx, value):
     raise MessageQueryError("--from and --to require a bot name or canonical actor alias")
 
 
+def _day(instant, by):
+    """The day *by* days from *instant*, or its own day at either end of the calendar."""
+    try:
+        return (datetime.fromisoformat(instant) + timedelta(days=by)).date().isoformat()
+    except OverflowError:
+        return instant[:10]
+
+
 def _list_rows(conn, ctx, start, end, after, sender, recipient, kind, limit):
     conn.create_function("message_utc_key", 1, _utc_key, deterministic=True)
-    clauses = ["host_uid=?", "sort_at>=?", "sort_at<?"]
-    params = [ctx.host_uid, start, end]
+    # sort_at is a call into Python for each row. The plain day before it keeps that to the
+    # rows near the window: an offset moves an instant by less than the day to spare on each
+    # side, and a time in another form than YYYY-MM-DD goes on to the exact comparison.
+    clauses = ["host_uid=?", "(occurred_at NOT GLOB ? OR substr(occurred_at, 1, 10) BETWEEN ? AND ?)",
+               "sort_at>=?", "sort_at<?"]
+    params = [ctx.host_uid, "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*", _day(start, -1), _day(end, 1), start, end]
     if ctx.caller.alias.startswith("bot:"):
         clauses.append("(sender_uid=? OR recipient_uid=?)")
         params.extend((ctx.caller.uid, ctx.caller.uid))

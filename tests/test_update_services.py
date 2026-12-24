@@ -665,7 +665,7 @@ def test_a_bot_taken_out_of_its_teams_file_is_named_with_the_way_back():
         return {"installation": "/install", "data_root": "/root", "units": list(units),
                 "fleets": {name: {"manifest": f"/root/local/{name}/fleet.yaml"} for name in fleets}}
     lead, scout, briefing, job = (unit("a", "web-app", "lead"), unit("b", "web-app", "scout"),
-                                  unit("briefing-scout", "web-app"), unit("nightly"))
+                                  {**unit("x.briefing-scout-morning", "web-app"), "scope": "fleet"}, unit("nightly"))
     writer = unit("d", "docs-site", "writer")
     old = snapshot(lead, scout, briefing, writer, job)
 
@@ -678,9 +678,19 @@ def test_a_bot_taken_out_of_its_teams_file_is_named_with_the_way_back():
         "Put it back, then run host update continue. To leave it down, use bot stop.")
     assert refusal(lead, job).startswith("writer was taken out of /root/local/docs-site/fleet.yaml. "
                                          "scout was taken out of /root/local/web-app/fleet.yaml. ")
-    # Anything else keeps the units' names: a host job, a timer of a bot that stays, a whole team.
-    for kept in ((lead, scout, briefing, writer), (lead, scout, writer, job)):
-        assert "candidate removes native consumers" in refusal(*kept)
+    # A briefing slot and the code audit sweep can leave a team that stays. Anything else keeps the units' names:
+    # a host job, another job of the team, the sweep of a team that is gone, a whole team.
+    services.validate_candidate_consumers(old, snapshot(lead, scout, writer, job), "Linux")
+    assert "native consumers; removal is unsupported in this update: nightly.service;" in refusal(lead, scout, writer)
+    sweep = {**unit("x.code-audit-sweep", "web-app"), "scope": "fleet"}
+    old["units"].append(sweep)
+    services.validate_candidate_consumers(old, snapshot(lead, scout, briefing, writer, job), "Linux")
+    assert "x.code-audit-sweep.service" in refusal(writer, job, fleets=("docs-site",))
+    old["units"].remove(sweep)
+    other = {**unit("x.pulse", "web-app"), "scope": "fleet"}
+    old["units"].append(other)
+    assert "x.pulse.service" in refusal(lead, scout, briefing, writer, job)
+    old["units"].remove(other)
     assert "candidate removes native consumers" in refusal(lead, scout, briefing, job, fleets=("web-app",))
 
 
@@ -1746,8 +1756,8 @@ def _at_restore(store, tmp_path, monkeypatch):
     from claudlobby import update_operation
     store.root, store.installation = tmp_path, None
     store.record.update(phase="restore", config_committed=True, target="target",
-                        candidate_config={"fingerprint": "candidate"})
-    monkeypatch.setattr(update_operation, "read_current_config", lambda *_args, **_kwargs: {"fingerprint": "candidate"})
+                        candidate_config={"fingerprint": "candidate", "fleets": {}})
+    monkeypatch.setattr(update_operation, "read_current_config", lambda *_args, **_kwargs: store.record["candidate_config"])
 
 
 def _paused_update(tmp_path, monkeypatch):

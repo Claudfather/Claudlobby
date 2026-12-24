@@ -497,7 +497,7 @@ def test_the_rate_limit_read_names_the_manager_the_type_and_the_window(tmp_path,
     assert _flag(argv, "--bot") == "lead"
     assert _flag(argv, "--type") == "checkin_triggered"
     since_epoch = _since_epoch(argv)
-    assert abs(since_epoch - (before - DEFAULT_MIN_GAP_S)) <= 2
+    assert abs(since_epoch - (before - (DEFAULT_MIN_GAP_S - 120))) <= 2  # from tick to tick (#2341)
 
 
 def test_the_min_gap_is_overridable_by_flag_and_by_env(tmp_path, *, scratch_plane_env):
@@ -1032,6 +1032,17 @@ def test_end_to_end_a_lost_notice_brings_one_early_beat_and_the_next_tick_waits(
     assert last.endswith(f"SKIP f/mgr -- checked in within {DEFAULT_MIN_GAP_S}s")
 
 
+@pytest.mark.parametrize("ticks, sent", [(3, "mgr\t/checkin"), (2, "")], ids=["fires", "waits"])
+def test_end_to_end_the_third_tick_after_a_beat_ends_its_gap(tmp_path, ticks, sent, *, scratch_plane_env):
+    """#2341. The timer ticks every 900 s, and a beat's row is written after its send, here 20 s
+    after its tick. So the tick 45 minutes on finds a row 44 min 40 s old, and it fires; the one
+    before it finds a row 29 min 40 s old, and it waits."""
+    from tests.plane_fixtures import _checkin_triggered
+    _real_plane(tmp_path)
+    _checkin_triggered(tmp_path, _stamp(datetime.now(timezone.utc) - timedelta(seconds=ticks * 900 - 20)))
+    assert _tick(tmp_path, scratch_plane_env)[0] == sent
+
+
 def test_end_to_end_a_received_notice_leaves_the_gap_in_force(tmp_path, *, scratch_plane_env):
     from tests.plane_fixtures import _receipt
     _receipt(tmp_path, _lost_notice_scene(tmp_path))
@@ -1095,8 +1106,6 @@ def _checkin_timers(tmp_path: Path, extra: str = "") -> Path:
 
     root = tmp_path / "r"
     root.mkdir(parents=True, exist_ok=True)
-    if not (root / "lib").exists():
-        (root / "lib").symlink_to(REPO / "claudlobby/_runtime_scripts")
     (root / "fleet.yaml").write_text(_CHECKIN_FLEET + extra)
     fleet, merged = load_fleet(root / "fleet.yaml")
     paths = Paths(root=root, fleet_dir=root, package=git_package(root))
@@ -1177,7 +1186,7 @@ def test_the_arm_line_is_the_enroll_carrier():
 
     s = sw.by_key("manager-checkin")
     assert "defaults.jobs.manager-checkin.enroll: true" in s.arm
-    assert "host update apply FULL_COMMIT_SHA" in s.arm
+    assert s.arm.endswith("then claudlobby host update apply")
 
 
 # ---------------------------------------------------------------------------

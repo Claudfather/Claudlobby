@@ -930,6 +930,30 @@ is_shared_project_origin() {
     [ "$(git --git-dir="$real" rev-parse --is-bare-repository 2>/dev/null)" = true ]
 }
 
+# leave_out_of_commits <copy>
+# For a new copy of a project without a top-level .gitignore: name packages and
+# caches in the copy's own ignore list (.git/info/exclude, never part of the
+# project), so "add everything" does not commit them. A name the project has
+# files under, on its default branch, is not listed. Neither is `.env`, `dist`
+# or `build`: git overwrites an ignored file without a word, and those can be
+# real work. A list that is a link belongs to somebody else and is left alone.
+# Always returns 0.
+leave_out_of_commits() {
+    local copy="$1" list="$1/.git/info/exclude" name tracked
+    if [ -e "$copy/.gitignore" ] || [ -L "$copy/.gitignore" ] || [ -L "$copy/.git/info" ] || [ -L "$list" ]; then
+        return 0
+    fi
+    mkdir -p "$copy/.git/info" || return 0
+    # The list a git template brings may end without a line break.
+    printf '\n' >>"$list" || return 0
+    for name in node_modules .venv __pycache__ .pytest_cache .DS_Store; do
+        # Not known whether the project has it: not listed, so nothing of the project is hidden.
+        tracked="$(git -C "$copy" ls-files -- ":(glob,icase)**/$name" ":(glob,icase)**/$name/**" || echo unknown)"
+        [ -n "$tracked" ] || printf '%s\n' "$name" >>"$list"
+    done
+    return 0
+}
+
 # clone_project_copies <bot_dir>
 # Each declared git project (CLAUDLOBBY_PROJECTS from bot.conf: space-separated
 # name=origin pairs) gets this bot's own copy at projects/<name>. A missing copy
@@ -942,7 +966,8 @@ is_shared_project_origin() {
 # link or not a clone (not_a_clone), that clones another repository
 # (origin_differs), or that could not be cloned (clone_failed) records
 # project_clone_failed, so the bot's brief shows the copy missing; the bot still
-# starts. Always returns 0.
+# starts. A new copy may get an ignore list of its own (leave_out_of_commits).
+# Always returns 0.
 clone_project_copies() {
     local bot_dir="$1" entry name origin copy staging reason current
     [ -n "${CLAUDLOBBY_PROJECTS:-}" ] || return 0
@@ -962,6 +987,7 @@ clone_project_copies() {
             reason="not_a_shared_repository"
         elif ! { rm -rf -- "$staging" \
                 && GIT_TERMINAL_PROMPT=0 git clone --quiet -- "$origin" "$staging" >>"$bot_dir/logs/startup.log" 2>&1 \
+                && leave_out_of_commits "$staging" 2>>"$bot_dir/logs/startup.log" \
                 && mv -- "$staging" "$copy"; }; then
             rm -rf -- "$staging" 2>/dev/null || true
             reason="clone_failed"
@@ -3304,11 +3330,8 @@ _PANE_BOX_UNVERIFIED='unverified'  # armed but unclassifiable (content without a
 _PANE_BOX_UNWAITED='unwaited'      # wait not armed — no observation, so no opinion
 # Prompt-glyph anchor. Alternation rather than a [>❯] bracket expression so the
 # multibyte glyph stays one literal byte sequence under any locale — byte-safe by
-# construction rather than by luck. (_IDLE_PATTERN_BASE below spells the same
-# glyph set as a bracket; that form did NOT misbehave under LC_ALL=C when tested
-# against these fixtures, so this is a consistency gap to collapse later, not a
-# live defect — folding the two onto one glyph constant means touching a gated
-# SSOT that every idle consumer reads, which does not belong in this change.)
+# construction rather than by luck. _IDLE_PATTERN_BASE below spells it the same
+# way, for the same reason (#2072).
 _PANE_INPUT_GLYPH_RE='^[[:space:]]*(>|❯)'
 # The top border of an input box taller than the pane. Claude Code keeps the
 # box's last rows in view and draws "↑ N more" inside its top border, at the
@@ -4346,12 +4369,15 @@ _pane_send_verified_locked() {
 # classify_pane and fleet-pulse pane_is_idle. Operators extend at runtime
 # via KEEPALIVE_IDLE_PATTERNS (appended by both consumers).
 #
-# Prompt glyph pattern: [>❯].{0,3}$ matches the glyph near end of line
+# Prompt glyph pattern: (>|❯).{0,3}$ matches the glyph near end of line
 # with up to 3 trailing chars.  Claude Code's TUI puts a non-breaking space
 # (U+00A0) after ❯ which \s doesn't match — .{0,3}$ handles it plus any
 # other minor decoration.  The short suffix cap avoids false positives on
-# lines where > appears mid-content.
-_IDLE_PATTERN_BASE='([>❯].{0,3}$|Remote Control act|Enter.*to close|Yes\/No|Allow|Deny|y\/n\b|\$\s*$)'
+# lines where > appears mid-content.  An alternation, never a [>❯] bracket
+# (#2072): with no UTF-8 locale a bracket takes each byte of ❯ for itself, and
+# its first byte also starts a box border's last ─, so every line that ends in a
+# border read as a prompt, and a bordered frame as idle.
+_IDLE_PATTERN_BASE='((>|❯).{0,3}$|Remote Control act|Enter.*to close|Yes\/No|Allow|Deny|y\/n\b|\$\s*$)'
 
 # pane_is_idle <pane_text>
 # Returns 0 if the pane is at a prompt / waiting-for-input, 1 otherwise.
@@ -4510,9 +4536,8 @@ pane_capture() {
 #
 # It says nothing about whether a turn is running, so a caller asks
 # pane_is_busy first; keepalive's classify_pane does. Byte-safe literal patterns
-# and a C-locale footer scan keep the verdict independent of locale. The idle
-# bracket's does: under LC_ALL=C it matches a box border's bytes, which is why
-# classify_pane asks this before pane_is_idle.
+# and a C-locale footer scan keep the verdict independent of locale. classify_pane
+# asks this before pane_is_idle, whose words can stand in the held text itself.
 pane_is_held() {
     local region first
     region=$(pane_input_region "$1")
@@ -4576,8 +4601,9 @@ _pane_region_is_menu() {
 # Prints nothing and returns 0 when all four hold. Otherwise prints the first
 # that failed (busy, menu, held, no_prompt) and returns 1, or no_utf8_locale
 # when the host has no UTF-8 locale to read under. The locale is pinned
-# (_pane_utf8_locale): under LC_ALL=C pane_is_idle reads frames idle that it
-# does not under UTF-8, and keepalive's own unit runs under en_US.UTF-8.
+# (_pane_utf8_locale), so the answer is the same whatever its caller runs under:
+# keepalive reads under its service manager's locale, and no unit the framework
+# writes sets one.
 pane_compact_ready() {
     local text="$1" region
     _pane_utf8_locale || { printf 'no_utf8_locale'; return 1; }
@@ -4592,8 +4618,8 @@ pane_compact_ready() {
 
 # _pane_utf8_locale
 # Sets _PANE_UTF8_LOCALE to the UTF-8 locale pane_compact_ready reads under:
-# en_US.UTF-8, the one keepalive's unit runs under, where the host has it, else
-# C.UTF-8, in either spelling `locale -a` lists. Read once per shell; returns 1,
+# en_US.UTF-8 where the host has it, else C.UTF-8, in either spelling
+# `locale -a` lists. Read once per shell; returns 1,
 # setting nothing, when the host has neither.
 _PANE_UTF8_LOCALE=""
 _pane_utf8_locale() {
@@ -6412,6 +6438,8 @@ _unit_start_facts() {
     # "not starting" for every unit in every state. Name-keyed parsing cannot
     # drift that way, and an absent property simply leaves its var empty — the
     # fifth -p (NRestarts, #1769) was added under exactly that protection.
+    # `trap - ERR`: a user manager that cannot be asked leaves them all empty, and
+    # that is an answer here, not a script_error at every start.
     while IFS='=' read -r _k _v; do
         case "$_k" in
         ActiveState) _USF_ACTIVE=$_v ;;
@@ -6421,7 +6449,7 @@ _unit_start_facts() {
         NRestarts) _USF_NRESTARTS=$_v ;;
         esac
     done <<EOF
-$(systemctl --user show -p ActiveState -p SubState \
+$(trap - ERR; systemctl --user show -p ActiveState -p SubState \
     -p InactiveExitTimestampMonotonic -p ExecMainStartTimestampMonotonic \
     -p NRestarts "$1" 2>/dev/null | tr -d '\r')
 EOF
@@ -7185,8 +7213,9 @@ _emit_fleet_signal() {
         # Capture stderr rather than discarding it: tg-post distinguishes no-token
         # (1), no-chat (2) and API-rejected (3), and the body is where a rejected
         # send explains itself. A >/dev/null 2>&1 here threw away the whole
-        # diagnosis of an alert that never arrived.
-        _tg_err=$(TELEGRAM_GROUP_CHAT_ID="$chat_id" TELEGRAM_STATE_DIR="${state_dir:-}" \
+        # diagnosis of an alert that never arrived. `trap - ERR`: a send that fails
+        # is recorded below, and bash 3.2 would fire the inherited trap in here too.
+        _tg_err=$(trap - ERR; TELEGRAM_GROUP_CHAT_ID="$chat_id" TELEGRAM_STATE_DIR="${state_dir:-}" \
             TELEGRAM_BOT_TOKEN="$_alert_token" \
             "${_LIB_COMMON_DIR}/tg-post.sh" "$tg_prefix [$event_type]: $reason" 2>&1) || _tg_rc=$?
     else

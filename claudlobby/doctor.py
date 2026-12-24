@@ -12,6 +12,7 @@ import json
 import logging
 import os
 import shutil
+import stat
 import subprocess
 import sys
 from dataclasses import dataclass, field
@@ -33,6 +34,7 @@ from .claudron_compat import (
 from .config import FleetConfig, declared_project_source, derived_project_sources
 from .context import native_environment
 from .paths import Paths, tmux_socket_for_bot, vault_api_available
+from .reference_hints import APPLY_SETTINGS
 from .validator import validate, warning_summary
 
 log = logging.getLogger(__name__)
@@ -170,6 +172,56 @@ def check_env_vars(fleet: FleetConfig, paths: Paths, report: DoctorReport,
     besides += [_listed("token(s) read from the channel's own .env", from_channel)] if from_channel else []
     report.add("env-vars", "fail" if listed else "warn" if tools else "pass", "; ".join(
         (listed or [f"{len(names)} contracted vars present for {len(declared.read)} bot(s)"]) + besides))
+
+
+# ----------------------------------------------------------------------
+# Check: .env file modes
+# ----------------------------------------------------------------------
+
+
+def check_env_modes(fleet: FleetConfig, paths: Paths, report: DoctorReport) -> None:
+    """Each `.env` the fleet's bots read as they start is for its owner only.
+
+    A file the product writes is 0600. One made by hand has the mode the shell
+    gives a new file, so this rung names each that group or others can use.
+    It reads modes only, never what a file holds.
+    """
+    from .env_tiers import ResolverUnavailable
+
+    try:
+        levels = paths.env_tiers()
+    except ResolverUnavailable as exc:
+        report.add("env-modes", "warn",
+                   f"the .env levels cannot be read, so no file mode was checked: {exc}")
+        return
+    files = [level.path for level in levels if level.exists]
+    files += [paths.bot_runtime(bot) / ".env" for bot in fleet.bots]
+    looked, wider, unseen = 0, [], []
+    for path in dict.fromkeys(files):
+        try:
+            found = path.stat().st_mode
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            unseen.append(f"{path} ({exc.strerror})")
+            continue
+        if not stat.S_ISREG(found):
+            continue  # a start reads regular files only
+        looked += 1
+        mode = stat.S_IMODE(found)
+        if mode & 0o077:
+            wider.append(f"{path} (mode {mode:04o})")
+    said = []
+    if wider:
+        said.append(f"{len(wider)} of {looked} .env file(s) not for the owner only: "
+                    f"{_shown(wider, 5)}; run `chmod 600` on each")
+    if unseen:
+        said.append(f"{len(unseen)} .env file(s) could not be checked: {_shown(unseen, 5)}")
+    if said:
+        report.add("env-modes", "warn", "; ".join(said))
+    else:
+        report.add("env-modes", "pass",
+                   f"{looked} .env file(s), each for its owner only" if looked else "no .env file to check")
 
 
 # ----------------------------------------------------------------------
@@ -1237,13 +1289,13 @@ def check_manifest_provenance(
     prov = read_manifest_provenance(paths)
     if prov is None:
         report.add("manifest-provenance", "warn",
-                   "composed by a claudlobby without provenance — apply the configuration with `claudlobby --root <data-root> host update apply FULL_COMMIT_SHA` to record its source")
+                   f"composed by a claudlobby without provenance — apply the configuration with `{APPLY_SETTINGS}` to record its source")
         return
     if prov.get("schema") != MANIFEST_PROVENANCE_SCHEMA:
         report.add("manifest-provenance", "warn",
                    f"provenance schema {prov.get('schema')!r} is not the "
                    f"{MANIFEST_PROVENANCE_SCHEMA} this build reads — not "
-                   "interpreting it; apply the configuration with `claudlobby --root <data-root> host update apply FULL_COMMIT_SHA` to record it again")
+                   f"interpreting it; apply the configuration with `{APPLY_SETTINGS}` to record it again")
         return
 
     changed = changed_manifest_inputs(fleet, paths, prov)
@@ -1255,7 +1307,7 @@ def check_manifest_provenance(
                    f"manifest changed since the running fleet was composed "
                    f"({', '.join(changed)}; composed {prov.get('composed_at')})"
                    + (f"; {how}" if how else "") +
-                   " — apply it with `claudlobby --root <data-root> host update apply FULL_COMMIT_SHA`; a bot reads bot.conf and CLAUDE.md at session start, so a running bot takes the change at its next restart")
+                   f" — apply it with `{APPLY_SETTINGS}`; a bot reads bot.conf and CLAUDE.md at session start, so a running bot takes the change at its next restart")
         return
 
     # Compose-time conditions are reported even when nothing has changed since:
@@ -1387,6 +1439,7 @@ def run_doctor(fleet: FleetConfig, paths: Paths, *,
     # Each bot's declarations and levels, read once for both rungs that need them.
     declared = _read_declared(fleet, paths)
     check_env_vars(fleet, paths, report, declared)
+    check_env_modes(fleet, paths, report)
     check_mcp_configs(fleet, paths, report)
     check_mcp_packages(fleet, paths, report)
     check_npx_cache(paths, report)

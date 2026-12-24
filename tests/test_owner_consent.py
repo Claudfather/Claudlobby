@@ -373,6 +373,7 @@ def test_undeclared_presenter_and_non_proposal_refuse_before_presenting(local):
         ("owner-revoked", "owner_not_paired"),
         ("owner-replaced", "workspace_request_expired"),  # a new pairing ends the requests from before it
         ("owner-replaced-request-kept", "workspace_binding_changed"),  # as one written by an older version is
+        ("owner-another-person", "owner_not_paired"),  # the yes was for the owner on the card
         ("competing-binding", "workspace_request_expired"),
         ("expired", "workspace_request_expired"),
     ],
@@ -390,9 +391,10 @@ def test_change_while_presented_refuses_in_the_storage_transaction(local, change
         if change == "owner-replaced":
             pairing = access.begin_pairing(OWNER)
             access.confirm_pairing(pairing.token, expected_principal=OWNER)
-        if change == "owner-replaced-request-kept":
+        if change in ("owner-replaced-request-kept", "owner-another-person"):
+            person = OWNER if change.endswith("kept") else replace(OWNER, subject=OWNER.subject + "-other")
             with access._connection(write=True) as conn:
-                access._add_grant(conn, owner.revision + 2, OWNER, active=True)
+                access._add_grant(conn, owner.revision + 2, person, active=True)
         if change == "competing-binding":
             competing.append(
                 access.workspace().confirm(expected_proposal=proposed(local))
@@ -484,7 +486,7 @@ def test_terminal_presenter_text_order_and_answers(local):
     assert staged.nonce not in approved.getvalue()
     for answer in ("bind-workspace\n", "BIND\n", "\n", ""):
         declined = console(iter([answer]))
-        with pytest.raises(CommandFailure, match="owner change cancelled") as failure:
+        with pytest.raises(CommandFailure, match="^that word was not typed, so this was cancelled$") as failure:
             TerminalWorkspacePresenter(declined).approve_workspace(staged)
         assert failure.value.error.code == "conflict"
         assert declined.getvalue() == expected_review(staged)
@@ -558,7 +560,7 @@ def test_console_decline_keeps_cancellation_and_the_pending_request(local, monke
     staged = proposed(local)
     monkeypatch.setattr(host_owner, "_challenge", lambda *a, **k: staged.nonce)
     before = access.path.read_bytes()
-    with pytest.raises(CommandFailure, match="^owner change cancelled$"):
+    with pytest.raises(CommandFailure, match="^that word was not typed, so this was cancelled$"):
         host_owner._confirm_workspace(
             access, console(iter(["NO\n"])), owner, recover=True
         )

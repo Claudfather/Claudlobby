@@ -10,7 +10,11 @@ from itertools import takewhile
 import sys
 
 from ..command_result import CommandOutput
+from ..reference_hints import APPLY_SETTINGS
 from .connector_keys import _names, _s, _tested, reading
+
+#: The page with the steps for a key that is missing or refused.
+STEPS = "https://github.com/Claudfather/Claudlobby/blob/main/documentation/runbooks/replace-a-key.md"
 
 
 def _line(label: str, text: str) -> str:
@@ -103,7 +107,7 @@ def _to_set(listing, row, bots: list[str], by_bot: bool) -> str:
     delete = f"Delete {_s(own, 'that line', 'those lines')}"
     if any(line.level in IN_FLEET_YAML for line in own):
         delete += ", which a person applies with" if by_bot else " and apply that with"
-        delete += " `claudlobby host update apply`"
+        delete += f" `{APPLY_SETTINGS}`"
     behind = next(iter(source.lines[len(own):]), None)
     if behind is None or behind.empty:
         return f"{empty} {_s(own, 'gives', 'give')} it no value. {delete}, then set it for the team: {command}"
@@ -242,6 +246,14 @@ def _refused(refused: dict) -> list[str]:
     return lines or ["no refusal by Claude is on record"]
 
 
+def _fails(row) -> bool:
+    """Whether a bot needs this key and it is not set, or its last test failed."""
+    if row.source.skipped:  # the bots have the value behind an empty line that no shell reaches
+        return False
+    return any(not user.instead for user in row.users) if row.source.set is False else bool(
+        row.test and row.test.state == "failing")
+
+
 def _json(listing) -> dict:
     def answer(test) -> dict | None:
         return test and {"state": test.state, "result": test.result or None, "detail": test.detail or None,
@@ -291,6 +303,8 @@ def list_keys(args) -> CommandOutput:
                   "Until it can be read, `connector keys` sets and removes no key of this team."]
     for signed in listing.sign_ins:
         lines += _sign_in(listing, signed, by_bot)
+    if any(map(_fails, listing.rows)):
+        lines += ["", f"A key that is missing or does not work, step by step: {STEPS}"]
     return CommandOutput(_json(listing), lines=tuple(lines))
 
 

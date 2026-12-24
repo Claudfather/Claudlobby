@@ -838,8 +838,9 @@ def _unique_update_fields(pairs):
     return fields
 
 
-def read_update(installation, *, reader=None):
-    """Source/environment-independent metadata read; creates no files or locks."""
+def read_update(installation, *, reader=None, written=None):
+    """Source/environment-independent metadata read; creates no files or locks. `written` is what
+    `UpdateStore.save` keeps of its own last write: the same bytes are not parsed and checked again."""
     state = _plain(installation.data_root / "state")
     path = state / "update.json"
     try:
@@ -851,6 +852,8 @@ def read_update(installation, *, reader=None):
                 raw = stream.read()
         else:
             raw = reader(path)
+        if written is not None and raw == written[0]:
+            return written[1]
         return _validate(installation, json.loads(raw, object_pairs_hook=_unique_update_fields))
     except FileNotFoundError:
         return None
@@ -923,6 +926,10 @@ def settled_update(record):
             and (error is None or isinstance(error, dict) and error.get("stage") in {"render", "prepare"}))
 
 
+#: The parts of the record that can be large. No check of `UpdateStore.save` compares one with the record on disk.
+_LARGE = {"candidate_config", "consumers", "publication"}
+
+
 class UpdateStore:
     """One process lock and current operation; native proof belongs to its caller."""
     def __init__(self, installation, *, wait=False):
@@ -933,6 +940,7 @@ class UpdateStore:
         self.work = _plain(self.state / "update-work")
         self._fd = None
         self._runner_entry = None
+        self._written = None
 
     def __enter__(self):
         self.state.mkdir(parents=True, exist_ok=True)
@@ -949,6 +957,7 @@ class UpdateStore:
         return self
 
     def __exit__(self, *_):
+        self._written = None
         if self._fd is not None:
             os.close(self._fd)
             self._fd = None
@@ -964,7 +973,8 @@ class UpdateStore:
         """Persist application-owned progress; frozen consent cannot be replaced."""
         self._assert_locked()
         _validate(self.installation, record)
-        current = self.load()
+        # A run saves hundreds of times. When the file holds what this lock wrote last, `current` lacks only `_LARGE`.
+        current = read_update(self.installation, written=self._written)
         if current is not None and current["phase"] == "done" and record["phase"] == "prepare" and current.get("health_errors"):
             raise UpdateError("prior consumer health/unknown-effect evidence must be reconciled")
         if current is not None and not (current["phase"] == "done" and record["phase"] == "prepare"):
@@ -993,7 +1003,19 @@ class UpdateStore:
             history.mkdir(mode=0o700, exist_ok=True)
             _write(_plain(history / (current["request_id"] + ".json")), json.dumps(mission_outcome(current)).encode())
         # Compact separators: lib-common.sh's bot_planned_restart matches "request_id":"…" and "phase":"done".
-        _write(self.state / "update.json", json.dumps(record, sort_keys=True, separators=(",", ":")).encode())
+        content = json.dumps(record, sort_keys=True, separators=(",", ":")).encode()
+        kept = self._kept(content, record)
+        _write(self.state / "update.json", content)
+        self._written = kept
+
+    def _kept(self, content, record):
+        """What the next save needs of these bytes: the rest of the record as a read of the file would give it, or
+        None when that read would refuse it."""
+        rest = json.dumps({key: value for key, value in record.items() if key not in _LARGE}, sort_keys=True)
+        try:
+            return content, _validate(self.installation, json.loads(rest, object_pairs_hook=_unique_update_fields))
+        except (ValueError, UpdateError):
+            return None
 
     def prepare(self, target_commit, *, config_fingerprint, scope, request_id,
                 lock_path="requirements-runtime.lock"):
@@ -2533,6 +2555,8 @@ def _finish(store):
     status says that it is still there, why, and what removes it (#3529)."""
     if left := unhealthy_words(store.load()):
         _say(f"claudlobby update: {left}")
+    if said := _not_recorded(store.load()):
+        _say(f"claudlobby update: {said}")
     try:
         _drop_replaced(store)
         return cleanup_candidate(store)
@@ -2556,6 +2580,17 @@ def _candidate_kept(record):
             + (f": {reason}. The next update refuses for the same reason until the folder is gone. To remove it with all "
                f"that is in it: git -C {shlex.quote(record['installation'] + '/src')} worktree remove --force "
                f"{shlex.quote(source)}" if reason else ". The next update removes it first."))
+
+
+def _not_recorded(record):
+    """What status says of a finished update when a team's change could not go into the plane registry, or None."""
+    failed = {fleet: said for fleet, said in sorted((record.get("registry_scans") or {}).items())
+              if said not in ("recorded", "switched off")}
+    if not failed or not healthy_done(record):
+        return None
+    return ("The update is done and its bots are back, but `claudlobby plane registry` was not brought up to date for "
+            f"{', '.join(failed)}: {'; '.join(dict.fromkeys(failed.values()))}. What it shows there is from before the "
+            "update; the bots run as updated. The next update tries again.")
 
 
 def _remove_candidate_checkout(store, record):
@@ -3688,6 +3723,18 @@ def _job_name(key, intent):
             f"the {'timed job' if timed else 'service'} {name.removeprefix('claudlobby-')}")
 
 
+def own_setting(source):
+    """The setting in a team's file that makes this job, `sweep` or `briefing`; None for a job under `defaults.jobs`,
+    which has `enroll`. Without its setting such a job is not generated at all, where the others stay, turned off.
+    It goes by the name alone, so a team's own job under `defaults.jobs` with such a name counts as well."""
+    job = Path(source).stem.rpartition(".")[2]
+    return "sweep" if job == "code-audit-sweep" else "briefing" if job.startswith("briefing-") else None
+
+
+_TURN_ON = {None: "set enroll: true for it in the team's file", "sweep": "turn on sweep in the team's file",
+            "briefing": "add its slot to the bot's briefing in the team's file"}
+
+
 def switched_words(record):
     """Which of the teams' jobs this update turns off or on because the team's file says so, and which it leaves
     off, in sentences; "" for none. A job that could not be turned on or off is in `failed_words` instead."""
@@ -3712,9 +3759,9 @@ def switched_words(record):
         elif over and not done:
             continue
         else:
+            way = _TURN_ON[own_setting(units[0][1]["intent"]["declaration"]["source"])]
             said.append(f"This update {'turned' if done else 'turns'} {switch} {job}"
-                        + (": it is off in the team's settings. To have it on, set enroll: true for it in the team's file "
-                           "and update again."
+                        + (f": it is off in the team's settings. To have it on, {way} and update again."
                            if switch == "off" else "."))
     return " ".join(said)
 
@@ -4357,7 +4404,7 @@ _LEGACY_FIELDS = frozenset("""
     addition_scope initialization initialize candidate_source candidate_python candidate_render candidate_config
     candidate_cleaned previous_config sql_schema consumers publication render_retirement host_interpreter
     native_install_directory updater_job quiet_support notice_support job_support job_dispatch job_clock job_outcome
-    stage_error runtime_wait runtime_waits config_committed health_errors restarted_notified connectors
+    stage_error runtime_wait runtime_waits config_committed health_errors restarted_notified connectors registry_scans
 """.split())
 
 
@@ -4382,7 +4429,7 @@ def status_view(record, *, action="status", written_at=None, closing=None):
     """
     if record is None:
         return {"read_only": True, "update": None}
-    kept = _candidate_kept(record) if record.get("job_outcome") else None
+    finished = " ".join(filter(None, (_candidate_kept(record), _not_recorded(record)))) if record.get("job_outcome") else ""
     stopped = _closing_view(closing) if closing is not None else stopped_view(record)
     record = _legacy_record(record)
     update = {"phase": record["phase"], "target": record["target"]}
@@ -4412,8 +4459,8 @@ def status_view(record, *, action="status", written_at=None, closing=None):
     elif team_preparation(record) and record["phase"] == "quiesce" and record.get("job_dispatch") is None:
         view["prepared"] = {"message": BOT_PREPARED if added_bot(record) else TEAM_PREPARED,
                             "next": "claudlobby host update continue"}
-    if kept:
-        view["finished"] = {"message": kept}
+    if finished:
+        view["finished"] = {"message": finished}
     view["read_only"] = True
     return view
 

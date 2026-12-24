@@ -44,7 +44,7 @@
   },
   "bots": {
     "manager": {
-      "instruction_sha256": "e73e0e54798f6b2018410043adb8a5e47e3e9e74c3add0407918df5759532e04",
+      "instruction_sha256": "fb31f3b18f17041bb620de3c17288591aa1dfa72ec3d5c0220f0289c13222c92",
       "snippets": [
         {
           "source": "expertise/canary.md",
@@ -79,9 +79,9 @@
         "fleet-ops": {
           "resource": "command-reference.md",
           "files": {
-            "SKILL.md": "e36f9f18103ba30a79bab1637c36ab4368216e03b2707abe052e4a521fe9e056",
+            "SKILL.md": "cf1afc8febe0a7e118f1fc50125e10653766eeae86fb5e1e11474713bdcb93b6",
             "bootstrap.md": "76f2f19ef1d8ff8595e093f154accd1b9bf76abcbe453b9f8b08be200d9279e1",
-            "command-reference.md": "8a6a736b226655dd1fc8879b7cea1444e73a26a55514232796cb116c7826c91b",
+            "command-reference.md": "27972e365be883f257541ff1c2263a2d4e22c635bf9ff713a02896b4e51db233",
             "context-reference.md": "356cc5e64a09dc98d52d1aa4754e7d57859f7a1c0311493c0f66ccbd367e13dd",
             "github-reference.md": "e15b4c26d27dc464c45e76acbf70f3476a47401f2de6bb69e1bd722caa088eb8",
             "merge-policy-reference.md": "8edb5925d424519350c323eea5644a7b39c8c338bab0eed900f0052c84ee89be",
@@ -100,7 +100,7 @@
       "composed_tools": {
         "gh": {
           "mode": "0755",
-          "sha256": "2936d6367c84f4155c21d59252f1ae166f8cc4c3ff449682c4bd3ab62396c417"
+          "sha256": "25ac9228ae8bcb9b5f755e8addd0197f70be310991589bf7ec060caaf95254bb"
         },
         "github-signature.json": {
           "mode": "0644",
@@ -409,7 +409,7 @@
       ]
     },
     "worker": {
-      "instruction_sha256": "efeaaf2493b71e293ebfbb4fb86623a610acfdde81c4021206e82086c0d6cebd",
+      "instruction_sha256": "f631befae74cda2ab9ee4cd9c1958e0b678c1096ad6a9cbde0d6a356e380eaff",
       "snippets": [
         {
           "source": "expertise/canary.md",
@@ -444,9 +444,9 @@
         "fleet-ops": {
           "resource": "command-reference.md",
           "files": {
-            "SKILL.md": "e36f9f18103ba30a79bab1637c36ab4368216e03b2707abe052e4a521fe9e056",
+            "SKILL.md": "cf1afc8febe0a7e118f1fc50125e10653766eeae86fb5e1e11474713bdcb93b6",
             "bootstrap.md": "76f2f19ef1d8ff8595e093f154accd1b9bf76abcbe453b9f8b08be200d9279e1",
-            "command-reference.md": "8a6a736b226655dd1fc8879b7cea1444e73a26a55514232796cb116c7826c91b",
+            "command-reference.md": "27972e365be883f257541ff1c2263a2d4e22c635bf9ff713a02896b4e51db233",
             "context-reference.md": "356cc5e64a09dc98d52d1aa4754e7d57859f7a1c0311493c0f66ccbd367e13dd",
             "github-reference.md": "e15b4c26d27dc464c45e76acbf70f3476a47401f2de6bb69e1bd722caa088eb8",
             "merge-policy-reference.md": "8edb5925d424519350c323eea5644a7b39c8c338bab0eed900f0052c84ee89be",
@@ -465,7 +465,7 @@
       "composed_tools": {
         "gh": {
           "mode": "0755",
-          "sha256": "2936d6367c84f4155c21d59252f1ae166f8cc4c3ff449682c4bd3ab62396c417"
+          "sha256": "25ac9228ae8bcb9b5f755e8addd0197f70be310991589bf7ec060caaf95254bb"
         },
         "github-signature.json": {
           "mode": "0644",

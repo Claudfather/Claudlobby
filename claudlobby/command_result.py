@@ -17,6 +17,7 @@ from .reference_hints import PrefixHint, ReferenceHint
 _EXITS = {"internal_error": 1, "selection_defect": 1, "invalid_argument": 2, "not_found": 3,
           "conflict": 4, "wrong_reference": 4, "ambiguous_reference": 4,
           "delivery_unknown": 5, "delivery_failed": 5, "notification_failed": 5,
+          "notification_unverified": 5,
           "unavailable": 6, "spooled": 6, "commit_unknown": 5,
           "total_failure": 3, "downgrade": 4, "migration_required": 7,
           "release_mismatch": 7, "timeout": 8,
