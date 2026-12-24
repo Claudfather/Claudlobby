@@ -17,20 +17,11 @@ def _line(label: str, text: str) -> str:
     return f"  {label:<9}  {text}"
 
 
-def _place(level: str, owner: str = "", file: object = "fleet.yaml") -> str:
-    """Where a value comes from, in words: the level of a listing or of the key check."""
-    from ..env_tiers import IN_FLEET_YAML, place
-
-    if level in IN_FLEET_YAML:
-        return f"the {place(level, owner, file)}"
-    return {"host": "this computer", "root": "this installation", "fleet": "the team", "bot": f"{owner} itself",
-            "channel": f"the Telegram channel of {owner}", "settings": "a Claude settings file"}[level]
-
-
 def _from(source) -> str:
     from ..env_tiers import IN_FLEET_YAML
+    from ..key_listing import in_words
 
-    words = _place(source.level, source.owner, source.file)
+    words = in_words(source.level, source.owner, source.file)
     return words if source.level in IN_FLEET_YAML else f"{words}: {source.file}"
 
 
@@ -121,7 +112,9 @@ def _to_set(listing, row, bots: list[str], by_bot: bool) -> str:
 
 
 def _of(line) -> str:
-    return _place(line.level, line.owner, line.file)
+    from ..key_listing import in_words
+
+    return in_words(line.level, line.owner, line.file)
 
 
 def _stopped(row) -> tuple[str, str | None] | None:
@@ -295,7 +288,7 @@ def list_keys(args) -> CommandOutput:
         lines += _key(listing, row, shown, by_bot)
     for (bot, tool), why in listing.unread.items():
         lines += ["", f"The keys that {bot}'s tool {tool} reads are not listed, because it cannot be read: {why}",
-                  "Until it can be read, `connector keys set` saves no key for this team."]
+                  "Until it can be read, `connector keys` sets and removes no key of this team."]
     for signed in listing.sign_ins:
         lines += _sign_in(listing, signed, by_bot)
     return CommandOutput(_json(listing), lines=tuple(lines))
@@ -333,6 +326,7 @@ def _in_its_place(found, name: str) -> list[str]:
 def _tested_now(result, name: str | None, elsewhere) -> list[str]:
     from ..connector_changes import unreached
     from ..key_checks import TOOL_FILE
+    from ..key_listing import in_words
     from ..key_problems import OPENED, RECOVERED, _fix
 
     done, fleet = result.report, result.fleet
@@ -344,7 +338,7 @@ def _tested_now(result, name: str | None, elsewhere) -> list[str]:
     for group in done.groups:
         lines += ["", group.label] if lines else [group.label]
         if group.level not in ("", "computer", TOOL_FILE):
-            lines.append(_line("From", _place(group.level, _names(group.bots))))
+            lines.append(_line("From", in_words(group.level, _names(group.bots))))
         whose = f"for {_names(group.affected)}: " if group.affected not in ((), group.bots) else ""
         lines.append(_line("Test", group.detail if group.level == TOOL_FILE else f"{whose}{_said(group)}"
                            if group.state != "unchecked"
