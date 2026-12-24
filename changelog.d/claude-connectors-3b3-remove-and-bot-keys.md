@@ -22,6 +22,10 @@ find the key, it says where it looked, file by file for the named ones, and what
 the key at its provider if nothing else uses it.
 Before, it looked at the bots that use the key and the files they start from, and then said that you can delete it.
 
+### Fixed — a very long line in a `.env` does not hold up `connector keys set` (#3401)
+
+A line for the key with thousands of spaces in it could keep the command busy for minutes.
+
 ### Changed — a problem with a bot's own key names the command (#3401)
 
 The message about a key that a bot has for itself now names `connector keys set NAME --bot BOT`, where it said to edit the

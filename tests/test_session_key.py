@@ -275,23 +275,27 @@ def test_what_stands_in_the_place_of_a_file_hangs_and_stops_nothing(tmp_path, pa
 @pytest.mark.parametrize("path, finds", [(lambda path, real: path.symlink_to(real), True),
                                          (lambda path, real: path.symlink_to(real.with_name("gone")), False)])
 def test_a_link_is_followed_as_a_shell_does(tmp_path, path, finds):
+    """One that leads nowhere now, as to a disk that is not there, was not looked in, and that is said."""
     real = tmp_path / "real"
     real.write_text(f"{KEY}={OLD_KEY}\n")
     path(tmp_path / ".env", real)
-    assert written_in([tmp_path / ".env"], {OLD_KEY}, True) == ([(tmp_path / ".env", 1)] * finds, [])
+    assert written_in([tmp_path / ".env"], {OLD_KEY}, True) == (
+        ([(tmp_path / ".env", 1)], []) if finds else ([], [tmp_path / ".env"]))
 
 
 def test_a_large_file_is_looked_in_without_a_wait(tmp_path):
     """Each of these texts has much of what a search can try over and over again."""
-    path = tmp_path / ".env"
-    for text in (" ", "=\\\n", "-----BEGIN PRIVATE KEY-----\n", '"A":"', "$HOME/", '\\"', '" ', "' ", "$(", "< ", "then . ", "/ ", "A=/x:",
-                 "~/", "${A:-", " #", "\\", "`", "{"):
+    path, settings = tmp_path / ".env", tmp_path / ".mcp.json"
+    for text in (" ", "\n", "\\\n", "one two \\\n", "-----BEGIN PRIVATE KEY-----\n", '"A":"', "$HOME/", '\\"', '" ', "' ", "$(", "< ",
+                 "then . ", "/ ", "A=/x:", "~/", "${A:-", " #", "\\", "`", "{"):
         text *= 100_000 // len(text)
         for begins in ("A=", 'A="'):  # and a quote that nobody closed
-            path.write_text(f"{begins}{text}\n{begins}{text}{OLD_KEY}\n")
+            # The old key is there, but only in a comment, so each way to find it is tried on all of the rest.
+            path.write_text(f"# {OLD_KEY}\n{begins}{text}\nB=x\n")
+            settings.write_text(json.dumps({"mcpServers": {"bank": {"args": ["-c", f"{begins}{text}"], "env": {"A_PATH": text}}}}))
             began = time.monotonic()
-            assert written_in([path], {"another-key-0001"}, True) == ([], []) and named_in([path])[0] == {}
-            assert written_in([path], {OLD_KEY}, True)[1] == [] and time.monotonic() - began < 20
+            assert written_in([path, settings], {OLD_KEY}, True) == ([], []) and named_in([path, settings])[0] == {}
+            assert time.monotonic() - began < 20
     assert connector_changes._whole("/a" * 5000) is None  # which no system opens, and each part of it would be looked for
 
 
@@ -338,7 +342,7 @@ def test_a_named_file_can_have_spaces_in_its_path(tmp_path, line):
     assert named_in([], [("made up", {"A": str(key)})]) == ({key: set()}, [])
     path = tmp_path / ".mcp.json"
     for settings in ({"args": ["--key", str(key)]}, {"args": [f"--key-file={key}"]}, {"command": f"'{key}' --now"}):
-        path.write_text(json.dumps({"mcpServers": {"bank": settings}}))
+        path.write_text(json.dumps({"mcpServers": {"deny-list": settings}}))  # a name like that says nothing
         assert named_in([path]) == ({key: {path}}, [])
 
 
@@ -399,7 +403,8 @@ def test_a_large_program_is_told_from_what_could_have_a_key(tmp_path, mode, size
     ("", True), ('{"env": "x"}', True), ('{"env": {"ABOUT": "an open source tool, `made` $(here)"}}', True),
     ('{"mcpServers": {"bank": {"command": "sh", "args": ["-c", ". secrets.env"]}}}', False),
     ('{"apiKeyHelper": "cat $(find . -name key)"}', False), ('{"mcpServers": {"bank": {"env": {"KEY_PATH": "keys/a"}}}}', False),
-    ("{// mine\n}", False), ("[" * 100_000, False), ('{"env": {"A": "/keys/\\ud83d"}}', False), ('{"a":' * 900 + "1" + "}" * 900, True)])
+    ("{// mine\n}", False), ("[" * 100_000, False), ('{"env": {"A": "/keys/\\ud83d"}}', False), ('{"env": {"A": "/keys/\\udc80"}}', False),
+    ('{"a":' * 900 + "1" + "}" * 900, True)])
 def test_a_setting_that_does_not_tell_its_file_is_said_and_no_other(tmp_path, text, told):
     """Nor is one that cannot be read as JSON, which Claude may read all the same."""
     path = tmp_path / "settings.json"
@@ -412,11 +417,11 @@ def test_a_setting_that_does_not_tell_its_file_is_said_and_no_other(tmp_path, te
 def test_a_named_file_in_a_closed_folder_is_not_taken_for_none(tmp_path):
     folder, path = tmp_path / "closed", tmp_path / ".env"
     folder.mkdir()
-    path.write_text(f"KEY_PATH={folder}/a-key\n")
     folder.chmod(0)
     try:
-        named = named_in([path])[0]
-        assert named == {folder / "a-key": {path}} and written_in(named, {OLD_KEY}, True) == ([], [folder / "a-key"])
+        for named in ("a-key", "folder/a-key", "", "a-key --token hushword"):
+            path.write_text(f"KEY_PATH={folder}/{named}\n")
+            assert named_in([path]) == ({}, [f"the file that line 1 of {path} names in {folder}, which this account cannot look into"])
     finally:
         folder.chmod(0o700)
 

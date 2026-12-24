@@ -573,7 +573,7 @@ def test_a_line_that_does_not_tell_its_file_is_not_run_and_is_said_not_to_be_loo
 
 @BOTH
 @pytest.mark.parametrize("place", [".env", "bot.conf", ".mcp.json", ".claude/settings.json", "what a variable names"])
-@pytest.mark.parametrize("what", ["a pipe", "a folder", "a link to itself", "too large", "not readable"])
+@pytest.mark.parametrize("what", ["a pipe", "a folder", "a link to itself", "a link to what is gone", "too large", "not readable"])
 def test_what_stands_in_the_place_of_a_file_neither_hangs_nor_stops_it(crew, at_a_terminal, verb, typed, place, what):  # noqa: PLR0913
     folder = crew.paths.bot_runtime("lead")
     path = folder / ("odd" if " " in place else place)
@@ -582,6 +582,7 @@ def test_what_stands_in_the_place_of_a_file_neither_hangs_nor_stops_it(crew, at_
     if " " in place:
         (folder / ".env").write_text(f"ANY_NAME_PATH={path}\n")
     {"a pipe": lambda: os.mkfifo(path), "a folder": path.mkdir, "a link to itself": lambda: path.symlink_to(path),
+     "a link to what is gone": lambda: path.symlink_to("/none/key.env"),
      "too large": lambda: path.touch() or os.truncate(path, 16 * 1024 * 1024 + 1), "not readable": lambda: path.touch(0)}[what]()
     status, out, _shown = at_a_terminal(verb, *typed, "yes", "yes")
     assert status == 0 and read(crew.level).get(KEY) == (NEW_KEY if verb == "set" else None)
@@ -590,19 +591,20 @@ def test_what_stands_in_the_place_of_a_file_neither_hangs_nor_stops_it(crew, at_
     elif what == "a folder":  # in which it is the file of variables that counts, and there is none
         assert out.endswith(NOWHERE)
     else:
-        assert out.endswith(NOT_ALL.format(f"  - {path}, which is too large, no plain file, or not this account's to read.\n"))
+        assert out.endswith(NOT_ALL.format(f"  - {path}, which is too large or could not be read.\n"))
 
 
 @BOTH
 @pytest.mark.parametrize("team", ["this team", "another team"])
 def test_an_odd_text_in_a_file_neither_hangs_nor_stops_it(crew, at_a_terminal, verb, typed, team):
-    """A quote that nobody closed, and half a character in a path."""
+    """A quote that nobody closed, half a character in a path, and a command with very many empty lines."""
     crew.another_team("dan")
     crew.down("dan", "others")
     paths, name = crew.contexts[team == "another team"].paths, "dan" if team == "another team" else "lead"
     (paths.bot_runtime(name) / ".env").write_text('GREETING="Hello to everybody who reads this line' + " and to you" * 20_000 + "\n")
     odd = paths.bot_runtime(name) / ".mcp.json"
-    odd.write_text('{"mcpServers": {"bank": {"command": "bank", "env": {"KEY_PATH": "/keys/\\ud83d"}}}}')
+    odd.write_text('{"mcpServers": {"bank": {"command": "bank", "args": ["-c", "%s"], "env": {"KEY_PATH": "/keys/\\udc80"}}}}' % (
+        "\\n" * 100_000))
     began = time.monotonic()
     status, out, _shown = at_a_terminal(verb, *typed, "yes", "yes")
     assert status == 0 and out.endswith(NOT_ALL.format(NOT_TOLD.format(f"a variable or a command in {odd}")))
@@ -641,8 +643,38 @@ def test_a_named_file_in_a_closed_folder_is_said_not_to_be_looked_at_and_a_large
         out = at_a_terminal(verb, *typed, "yes", "yes")[1]
     finally:
         folder.chmod(0o700)
-    said = f"  - {folder / 'a-key'}, which is too large, no plain file, or not this account's to read.\n"
-    assert out.endswith(NOT_ALL.format(said)) or os.geteuid() == 0
+    said = f"the file that a variable or a command in {crew.paths.bot_runtime('lead') / '.mcp.json'} names in {folder}"
+    assert out.endswith(NOT_ALL.format(f"  - {said}, which this account cannot look into.\n")) or os.geteuid() == 0
+
+
+@BOTH
+@pytest.mark.parametrize("as_json", [False, True])
+@pytest.mark.parametrize("place, text", [
+    (".env", "export KEY_FILE={0}/k BANK_TOKEN={1}"), (".env", "KEY_FILE={0}/k; BANK_TOKEN={1}"), (".env", ". {0}/k  # {1}"),
+    (".env", "run --from {0}/k \\\n  --token {1}"), ("bot.conf", "KEY_FILE={0}/k BANK_TOKEN={1}"),
+    (".mcp.json", '{{"mcpServers": {{"bank": {{"command": "sh", "args": ["-c", "exec {0}/k --token {1}"]}}}}}}'),
+    (".claude/settings.json", '{{"apiKeyHelper": "{0}/k --password {1}"}}'),
+    (".claude/settings.json", '{{"hooks": {{"Stop": [{{"hooks": [{{"command": "sudo {0}/k/{1}"}}]}}]}}}}'), ("fleet.yaml", "{0}/k {1}")])
+def test_nothing_that_stands_behind_a_path_in_a_closed_folder_is_said(  # noqa: PLR0913
+        crew, at_a_terminal, verb, typed, as_json, place, text):
+    """Whether there is a file by that name cannot be told, and it can be a key as well: of another service, or the old one."""
+    folder, path = crew.home / "closed", crew.paths.bot_runtime("lead") / place
+    folder.mkdir()
+    folder.chmod(0)
+    if place == "fleet.yaml":
+        crew.fleet.bots["lead"].env["KEY_FILE"] = text.format(folder, "hushword")
+    try:
+        for word in ("hushword", OLD_KEY):
+            if place != "fleet.yaml":
+                path.parent.mkdir(exist_ok=True)
+                path.write_text(text.format(folder, word) + "\n")
+            crew.level.write_text(BEFORE)
+            crew.started("lead")
+            out, shown = at_a_terminal(verb, *typed, "yes", "yes", as_json=as_json)[1:]
+            assert "hushword" not in out + shown and OLD_KEY not in out + shown
+            assert f"names in {folder}, which this account cannot look into" in out or word == OLD_KEY or os.geteuid() == 0
+    finally:
+        folder.chmod(0o700)
 
 
 @BOTH

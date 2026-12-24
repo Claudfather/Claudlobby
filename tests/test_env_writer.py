@@ -16,7 +16,9 @@ import signal
 import stat
 import subprocess
 import sys
+import time
 import types
+from contextlib import suppress
 from pathlib import Path
 
 import pytest
@@ -277,6 +279,16 @@ def test_a_new_key_never_follows_a_line_that_is_not_finished(tmp_path, content, 
     _is_refused(env, lambda **only: set_key(env, "KEY", NEW, **only), row, f"is not finished: it has {left}", "or delete the line")
     remove_key(env, "KEY")  # nothing to add, so nothing to refuse
     assert env.read_text() == content
+
+
+@pytest.mark.parametrize("many", [" ", "#", "${#", "?", " ?", "'", '"', "\\", "a"])
+def test_a_long_line_for_the_key_is_read_without_a_wait(tmp_path, many):
+    """Whether it can go or is refused."""
+    env = _env(tmp_path, f"KEY={many * (100_000 // len(many))}x y\n")
+    began = time.monotonic()
+    with suppress(CommandFailure):
+        remove_key(env, "KEY")
+    assert time.monotonic() - began < 20
 
 
 @pytest.mark.parametrize("line", [SAVED.decode(), ""], ids=["set", "removed"])

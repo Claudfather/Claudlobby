@@ -453,8 +453,10 @@ def _statements(text: str) -> Iterator[tuple[int, str, list[str], str]]:
 
 
 #: After ``NAME=``: one value without a bare space, ``;``, ``|``, backtick or ``$(``, then perhaps ``;`` and a comment.
-#: In ``NAME= OTHER=x`` the space ends an empty value, and ``NAME=(`` begins a list of them.
-_ONE_VALUE = r"""(?!\s*\(|\s+\w+\+?=)\s*(?:'[^']*'|"(?:\\.|[^"\\])*"|\\.|(?!\$\()[^\s;|`'"\\])*\s*;?\s*(?:#.*)?\n?"""
+#: In ``NAME= OTHER=x`` the space ends an empty value, and ``NAME=(`` begins a list of them. No two parts here can take the
+#: same text, or a long line would take very long: so a row's first ``#`` outside quotes is where the last part begins.
+_ONE_VALUE = (r"""(?!\s*\(|\s+\w+\+?=)\s*(?:(?:'[^']*'|"(?:\\.|[^"\\])*"|\\.|(?!\$\()[^\s;|`'"\\#])+\s*)?"""
+              r"""(?:;\s*)?(?:#.*)?\n?""")
 #: A word that sets a name.
 _SETS = re.compile(r"([A-Za-z_]\w*)(?:\[[^]]*\])?\+?=")
 #: The words that open and close a block, wherever they stand.
@@ -502,7 +504,7 @@ def _with_line(before: bytes, name: str, line: str, path: Path) -> bytes:
 
     begins = _begins(name)
     whole = re.compile(begins.pattern + _ONE_VALUE)
-    address = re.compile(begins.pattern + r"[^\s&'\"]*\?(?!\S*&&)[^&]*&")
+    address = re.compile(begins.pattern + r"[^\s&'\"?]*\?(?!\S*&&)[^&]*&")
     sets = re.compile(rf"(?:^|\$\{{){name}(?:\[[^]]*\])?[:+]?=")
     after_list = re.compile(rf"\){name}(?:\[[^]]*\])?\+?=")  # zsh reads two names in `OTHER=(a)KEY=b`
     holds = re.compile(rf"(?<!\w){name}(?!\w)")
@@ -515,7 +517,7 @@ def _with_line(before: bytes, name: str, line: str, path: Path) -> bytes:
         others = [] if several else [found for found in map(_SETS.match, words) if found and found[1] != name]
         if address.match(text):  # there `&b=2` is one more part of the value
             others = [found for found in others if _NAME.fullmatch(found[1])]
-        if whole.fullmatch(text) and not several and not others:
+        if not several and not others and whole.fullmatch(text):
             within = within or (row if blocks else 0)
             if not placed:
                 after.append(line)

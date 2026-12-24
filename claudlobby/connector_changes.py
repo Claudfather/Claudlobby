@@ -93,7 +93,7 @@ _PIECES = re.compile(r"""([\s;&|()<>]+)|'([^']*)'|"([^"\\]*(?:\\.[^"\\]*)*)"|\\(
 #: What a shell runs, which can read any file.
 _RUNS = re.compile(r"[$<]\((?!\()|`|\beval\b")
 #: What it reads itself: behind a ``.`` or a ``source`` where a command can begin, and behind ``<``.
-_READS = re.compile(r"""(?:(?:^|[;&|({!`\n]|\s['"])\s*|\b(?:then|do|else|elif|if|while|until|builtin|command)\s+)\\?(?:\.|source)\s+"""
+_READS = re.compile(r"""(?:(?:^|[;&|({!`\n]|\s['"])[ \t]*|\b(?:then|do|else|elif|if|while|until|builtin|command)\s+)\\?(?:\.|source)\s+"""
                     r"""([^\s;&|)]+)|(?<!<)<(?![<(&])\s*([^\s;&|)]+)""")
 #: No file of variables or of Claude's is longer, and no file that a variable names and that holds a key.
 _A_START_FILE, _A_NAMED_FILE = 16 * 1024 * 1024, 1024 * 1024
@@ -173,7 +173,7 @@ def what_it_has(variables: dict[str, str], name: str, value: str, old, is_key: b
 
 def _lines_with(old, text: str, is_key: bool) -> list[int]:
     """The numbers of the lines of ``text`` that have an old key and are no comment. A shell reads a line that ends
-    in a backslash and the next as one, so when no line has it, each of those is looked at with what follows it."""
+    in a backslash and the next as one, so when no line has it, those are looked at as one."""
     keys, private = list(filter(None, map(_bare, old))), is_key and any(map(_private_keys, old))
 
     def there(text: str) -> bool:  # first, since a file can be large and what follows is slow
@@ -182,7 +182,6 @@ def _lines_with(old, text: str, is_key: bool) -> list[int]:
 
     if not there(text):
         return []
-    lines = text.split("\n")
 
     def has(line: str) -> bool:
         if line.lstrip().startswith("#") and _bare(line.strip()) not in keys or not there(line):
@@ -192,13 +191,9 @@ def _lines_with(old, text: str, is_key: bool) -> list[int]:
         parts = [line.strip(), *filter(None, _STRING.findall(line)), *value]
         return any(_has_one(old, one, is_key) for one in parts)
 
-    found = [at for at, line in enumerate(lines, 1) if has(line)]
-    for at in range(len(lines) - 1, 0, -1) if not found else ():
-        end = at
-        while end < len(lines) and lines[end - 1].endswith("\\"):
-            end += 1
-        if end > at and has("\n".join(lines[at - 1:end])):
-            return [at]
+    found = [at for at, line in enumerate(text.split("\n"), 1) if has(line)]
+    if not found:
+        found = [at for at, line in _lines(text) if has(line)]
     if not found and is_key:  # one that goes over many lines itself
         found = [form.count("\n", 0, form.find(key)) + 1 for form in (_bare(text),) for key in keys if "\n" in key and key in form]
     return found
@@ -226,10 +221,10 @@ def written_in(files, old, is_key: bool, longest: int = _A_START_FILE) -> tuple[
     for path in files:
         try:
             text = _text(path, longest)
-        except (FileNotFoundError, NotADirectoryError):
-            continue
-        except OSError:
-            unreadable.append(path)
+        except OSError as exc:
+            # A link to what is not there now, such as a disk's file, is no file that is not there.
+            if not isinstance(exc, (FileNotFoundError, NotADirectoryError)) or os.path.lexists(path):
+                unreadable.append(path)
             continue
         lines = _lines_with(old, text, is_key)
         if not lines and is_key:  # a private key goes over many lines
@@ -251,15 +246,21 @@ def _is_a_large_program(path: Path) -> bool:
 def named_in(files, given=()) -> tuple[dict[Path, set[Path]], list[str]]:
     """The files that are found named in one of ``files`` by a whole path, as a private key's file is, each with those that
     name it. Of a folder it is the ``.env`` in there. And, in words, each place that names or reads a file which its text does
-    not tell: nothing is run to find that out. ``given`` has variables from elsewhere, by the place that they are in."""
+    not tell, or which is in a closed folder: nothing is run to find that out, and nothing is said of a text but what is there
+    by that name. ``given`` has variables from elsewhere, by the place that they are in."""
     named, untold, known = {}, [], {os.path.realpath(path) for path in files}
 
     def look(where: str, texts, by: Path | None = None, tell: bool = True) -> None:
         for name, text in texts:
             for path in _paths(text):
                 path = path / CHANNEL_TOKEN_FILE if os.path.isdir(path) else path
-                if os.path.realpath(path) not in known and path != Path(os.devnull) and _may_be_there(path):
+                there = _there(path)
+                if there is None or path == Path(os.devnull) or os.path.realpath(path) in known:
+                    continue
+                if there == path:
                     named.setdefault(path, set()).update({by} - {None})
+                else:
+                    untold.append(f"the file that {where} names in {there}, which this account cannot look into")
             if tell and (_not_told(name, text) if name else _reads_untold(text)):
                 untold.append(f"what {where} names or reads, since its text does not tell which file that is")
 
@@ -342,7 +343,7 @@ def _given_in(settings, everything: bool):
     while left:  # and no function in itself, since a file can go deeper than those can
         values, gives = left.pop()
         for name, value in values.items() if isinstance(values, dict) else (("", one) for one in values):
-            if name.startswith("deny"):  # what a bot may not use
+            if name.startswith("deny") and isinstance(value, list):  # what a bot may not use
                 continue
             if isinstance(value, str) and gives:
                 yield "", value
@@ -355,12 +356,9 @@ def _given_in(settings, everything: bool):
 def _whole(text: str) -> Path | None:
     """The path that ``text`` is, when it is a whole one and nothing in it is a shell's to fill in."""
     text = re.sub(r"^(?:~|\$HOME|\$\{HOME\})(?=/)", lambda _: str(Path.home()), text)
-    if not text.startswith("/") or len(text) > _LONGEST_PATH or re.search(r"[$`*?\n\0]", text):
-        return None
-    try:
-        return Path(os.fsdecode(os.fsencode(text)))
-    except UnicodeError:  # half a character, which JSON can have and no path
-        return None
+    if not text.startswith("/") or len(text) > _LONGEST_PATH or re.search(r"[$`*?\n\0\ud800-\udfff]", text):
+        return None  # the last are halves of characters, which JSON can have and no file's name
+    return Path(text)
 
 
 def _not_told(name: str, value: str) -> bool:
@@ -372,15 +370,16 @@ def _not_told(name: str, value: str) -> bool:
         re.match(r"\$.*/|/(?!/)", part) for part in untold))
 
 
-def _may_be_there(path: Path) -> bool:
-    """Whether there is a file, or this account cannot tell, as in a folder that is closed to it."""
+def _there(path: Path) -> Path | None:
+    """``path`` when it is there, None when it is not, and when this account cannot tell, the last folder on the way that is:
+    the rest may be no name of a file, but anything that stands behind one in a text, a key too."""
     try:
         os.lstat(path)
-    except (FileNotFoundError, NotADirectoryError):
-        return False
+        return path
     except OSError as exc:
-        return exc.errno != errno.ENAMETOOLONG
-    return True
+        if isinstance(exc, (FileNotFoundError, NotADirectoryError)) or exc.errno == errno.ENAMETOOLONG:
+            return None
+    return next(filter(os.path.lexists, path.parents), None)
 
 
 class Reader(NamedTuple):
@@ -803,7 +802,7 @@ class KeyChange:
         found, unreadable = written_in(named, old, True, _A_NAMED_FILE)
         self.looked_in = [path for path in named if path not in unreadable]
         self.named = {path: named[path] for path, _at in found}
-        self.skipped += [f"{path}, which is too large, no plain file, or not this account's to read" for path in unreadable
+        self.skipped += [f"{path}, which is too large or could not be read" for path in unreadable
                          if not _is_a_large_program(path)]
         if any(len(_bare(one)) < _FINDABLE for one in old):
             self.skipped.append("a longer text with it inside, since it is too short to tell that from chance")

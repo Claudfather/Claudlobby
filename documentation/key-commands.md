@@ -159,10 +159,11 @@ to restart the bots that still have the old one, and restart only those you name
   each start is named with that file, which has to change first. When it does not find the key, it says where it looked, with
   each named file that it found and looked in, names what it could not look at, and says that you can delete the key at its
   provider if nothing else uses it. So a file that is not in that list was not looked in. It only reads: it runs no line of a
-  file, and a line of a `.env` whose text does not tell which file it reads is one of the places that it could not look at.
+  file, and a line of a `.env` whose text does not tell which file it reads is one of the places that it could not look at. Of
+  a file in a folder that is closed to this account it names the folder, and nothing else of the text.
 - **Where it does not look.** In other programs and other computers, and in the files where a program keeps a sign-in of its
   own, such as `~/.netrc`; in what a shell reads by itself, such as `~/.zshenv`; in what a named file names in turn; in a
-  change of fleet.yaml that is not applied yet; and inside an encoded text, such as base64. It also cannot see what a settings
+  change of fleet.yaml that is not applied yet; and inside an encoded text, such as base64 or UTF-16. It also cannot see what a settings
   file gave a connector before that file was changed, until its bot restarts. If the key is in use in such a place, replace it
   there before you delete it.
 
