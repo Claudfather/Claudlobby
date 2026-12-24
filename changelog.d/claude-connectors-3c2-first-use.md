@@ -4,3 +4,6 @@ Getting started and the first-team guide say where a key goes that a team needs 
 `export NAME='VALUE'`, and that `connector keys list` and `connector keys set` take over once the team is set up.
 `.env.example` and `.env.seed.example` have their lines in that form, so a line copied by hand looks like one that the
 command writes.
+
+The guides that sign in to Claude also say to open `claude` once afterwards. A bot can't answer Claude's own first screens,
+the text style and the security notes, so no bot gets ready until a person has been past them.
