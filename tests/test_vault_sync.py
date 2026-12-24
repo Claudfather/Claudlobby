@@ -146,15 +146,13 @@ class TestDiscoveryIsARead:
         assert r.returncode == 0, r.stderr
         assert "no vault discovered" in (root / "state" / "vault-sync.log").read_text()
 
-    def test_no_claudron_on_PATH_is_a_noop_not_a_failure(self, tmp_path):
+    def test_no_claudron_on_PATH_is_a_noop_not_a_failure(self, tmp_path, sysbin_excluding):
         root = _root(tmp_path, {"worker": str(tmp_path / "v")})
-        empty = tmp_path / "emptybin"
-        empty.mkdir()
         e = dict(os.environ)
-        # /usr/bin:/bin so `bash` itself still resolves — emptying PATH
-        # entirely tests nothing but the harness. claudron is not in either.
+        # The system's tools without claudron, so `bash` itself still resolves —
+        # emptying PATH entirely tests nothing but the harness.
         e.update({"CLAUDLOBBY_ROOT": str(root),
-                  "PATH": f"{empty}:/usr/bin:/bin",
+                  "PATH": str(sysbin_excluding("claudron")),
                   "PLANE_EMIT_DISABLED": "1"})
         r = subprocess.run(["bash", str(SCRIPT)], capture_output=True, text=True,
                            env=e, timeout=120)

@@ -35,9 +35,6 @@ from claudlobby.plane.emit_api import emit_batch
 from claudlobby.plane.registry_emit import bot_payload, run_generate_scan
 
 
-REPO = Path(__file__).resolve().parent.parent
-
-
 @pytest.fixture(autouse=True)
 def _isolated_env(tmp_path, monkeypatch, _isolate_claudlobby_root):
     """The cascade reads HOME's ~/.env (host tier) — redirect it so the
@@ -58,8 +55,6 @@ def _fleet_root(tmp_path: Path, *, armed: bool = True,
     # the estate does not use and every test passed anyway): the REAL
     # claudlobby/_runtime_scripts/env-tiers.sh resolver + a root-tier .env — exactly the estate's
     # arming surface.
-    if not (root / "lib").exists():
-        (root / "lib").symlink_to(REPO / "claudlobby/_runtime_scripts")
     # Opt-OUT since the defaults flip (chunk N): the scan runs unless a tier
     # says exactly 0. `armed=False` therefore writes the OFF value rather than
     # nothing — absence is now the ON case and has its own pin below.

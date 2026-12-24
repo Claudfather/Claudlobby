@@ -335,15 +335,14 @@ class TestTheProbeSeesUvPackages:
         assert r.returncode == 0, r.stdout + r.stderr
 
     def test_a_host_with_no_uv_at_all_reports_missing_rather_than_crashing(
-        self, tmp_path: Path
+        self, tmp_path: Path, sysbin_excluding
     ):
         """No uv stub on PATH: the probe must still answer, and must not claim
         a uv package is fine."""
         root = self._root(tmp_path, {"u": ["uvx", "some-pkg"]})
         npx_cache = tmp_path / "npx"; npx_cache.mkdir()
-        bindir = tmp_path / "emptybin"; bindir.mkdir()
         env = constructed_env(CLAUDLOBBY_ROOT=root, NPX_CACHE_DIR=npx_cache)
-        env["PATH"] = f"{bindir}:/usr/bin:/bin"
+        env["PATH"] = str(sysbin_excluding("uv", "uvx"))
         r = subprocess.run(["bash", str(CHECKER)], capture_output=True, text=True, env=env)
         assert r.returncode == 1, r.stdout + r.stderr
         assert "uvx:some-pkg" in r.stdout

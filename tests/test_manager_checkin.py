@@ -1095,8 +1095,6 @@ def _checkin_timers(tmp_path: Path, extra: str = "") -> Path:
 
     root = tmp_path / "r"
     root.mkdir(parents=True, exist_ok=True)
-    if not (root / "lib").exists():
-        (root / "lib").symlink_to(REPO / "claudlobby/_runtime_scripts")
     (root / "fleet.yaml").write_text(_CHECKIN_FLEET + extra)
     fleet, merged = load_fleet(root / "fleet.yaml")
     paths = Paths(root=root, fleet_dir=root, package=git_package(root))
