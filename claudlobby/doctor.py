@@ -198,13 +198,16 @@ def check_env_modes(fleet: FleetConfig, paths: Paths, report: DoctorReport) -> N
     looked, wider, unseen = 0, [], []
     for path in dict.fromkeys(files):
         try:
-            mode = stat.S_IMODE(path.stat().st_mode)
+            found = path.stat().st_mode
         except FileNotFoundError:
             continue
         except OSError as exc:
             unseen.append(f"{path} ({exc.strerror})")
             continue
+        if not stat.S_ISREG(found):
+            continue  # a start reads regular files only
         looked += 1
+        mode = stat.S_IMODE(found)
         if mode & 0o077:
             wider.append(f"{path} (mode {mode:04o})")
     said = []

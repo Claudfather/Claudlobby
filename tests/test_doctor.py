@@ -309,6 +309,15 @@ class TestCheckEnvModes:
         row = self._run(fleet, paths)
         assert (row.status, row.detail) == ("pass", "2 .env file(s), each for its owner only")
 
+    def test_a_folder_called_env_is_not_a_file_a_start_reads(self, levels):
+        fleet, paths, files = levels
+        for file in files[:3]:
+            self._env(file, 0o600)
+        files[3].mkdir(parents=True)  # a Python environment, say
+        files[3].chmod(0o755)
+        row = self._run(fleet, paths)
+        assert (row.status, row.detail) == ("pass", "3 .env file(s), each for its owner only")
+
     @pytest.mark.skipif(os.geteuid() == 0, reason="root searches a directory without its search bit")
     def test_a_file_that_cannot_be_looked_at_is_said(self, levels):
         fleet, paths, files = levels
@@ -1607,6 +1616,7 @@ def _doctor_root(tmp_path: Path, fleet_yaml: str) -> Path:
     (root / "templates" / "claude.md.j2").write_text("# {{ bot.name }}\n")
     (root / "fleet.yaml").write_text(dedent(fleet_yaml))
     (root / ".env").write_text("TASK_RECHECK_ENABLED=0\n")
+    (root / ".env").chmod(0o600)  # as the product writes it
     return root
 
 
