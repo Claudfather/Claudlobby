@@ -32,6 +32,19 @@
 #                         footgun) and a bot merely discussing chromium is safe.
 #   3. age >= threshold — old enough that no live task plausibly owns it.
 #   4. same user        — only this user's processes are considered.
+#   5. not a desktop app's own (#2678) — a desktop session starts each app in a
+#                         systemd unit of its own: app-*.scope, or app-*.service
+#                         for one that starts with the session. The user manager
+#                         is such an app's parent from the start, or once its
+#                         launcher ends, just as it is that of a browser left
+#                         behind. An app's own browser is left alone, unless
+#                         something ties it to a bot: BOT_DIR
+#                         in its environment, or the bot's own subreaper as its
+#                         parent. The unit alone does not settle it, because
+#                         Chromium moves itself into a scope wherever it reaches
+#                         the session bus, a bot's session included. fleet-pulse
+#                         names a browser that no bot started
+#                         (browser_outside_render); a person closes it.
 #
 # Descendants of a reaped root go with it: the 18 processes were one tree whose
 # children point at the browser, not at init, so root-only reaping would reclaim
@@ -123,16 +136,23 @@ self_and_ancestors() {
 PROTECTED=$(self_and_ancestors | tr '\n' ',')
 
 # --- Candidate selection -----------------------------------------------------
-# One ps snapshot, one awk pass: a second snapshot could disagree with the first
-# and hand a kill list built from a pid that has since been recycled.
+# One ps snapshot for both passes: a second snapshot could disagree with the first
+# and hand a kill list built from a pid that has since been recycled. The first
+# pass, `select_doomed roots`, prints the orphaned browsers alone, each with its
+# parent's name; the second leaves out the ones in $LEFT and prints every process
+# of the other trees.
 #
 # `comm` is the last field and may contain spaces (macOS reports a full path,
 # e.g. ".../Google Chrome"), so it is rejoined from field 5 on and reduced to its
 # basename before matching -- which also normalizes the Linux/macOS difference.
 # `etime` is used rather than `etimes` because etimes is procps-only (absent on
 # macOS); its [[DD-]HH:]MM:SS form is parsed below.
+PS_TABLE=$(ps -u "$(id -un)" -o pid=,ppid=,etime=,rss=,comm= 2>/dev/null || true)
+LEFT=""
 select_doomed() {
-    ps -u "$(id -un)" -o pid=,ppid=,etime=,rss=,comm= 2>/dev/null | awk \
+    printf '%s\n' "$PS_TABLE" | awk \
+        -v only_roots="${1:-}" \
+        -v left_csv="$LEFT" \
         -v pattern="$PATTERN" \
         -v orphan_parents="$ORPHAN_PARENTS" \
         -v max_age="$MAX_AGE_SECS" \
@@ -156,6 +176,8 @@ select_doomed() {
         BEGIN {
             split(protected_csv, prot, ",")
             for (i in prot) if (prot[i] != "") protected[prot[i]] = 1
+            split(left_csv, lft, ",")
+            for (i in lft) if (lft[i] != "") left[lft[i]] = 1
         }
         {
             pid = $1; ppid = $2; et = $3; rss = $4
@@ -177,6 +199,11 @@ select_doomed() {
                 if (!(PP[i] == 1 || base(comm_by_pid[PP[i]]) ~ orphan_parents)) continue
                 if (AGE[i] < max_age) continue
                 if (base(COMM[i]) !~ pattern) continue
+                if (only_roots != "") {
+                    printf "%s\t%s\n", P[i], (PP[i] == 1 ? "init" : base(comm_by_pid[PP[i]]))
+                    continue
+                }
+                if (P[i] in left) continue
                 doomed[P[i]] = 1; roots++
             }
             # Counter, not length(doomed): length() over an array is a gawk
@@ -202,6 +229,34 @@ select_doomed() {
         '
 }
 
+# Whose each orphaned browser is (5 above): the last part of its cgroup path, and
+# the bot its environment names, "-" when it names none or cannot be read.
+PROC="${BROWSER_SCAN_PROC:-/proc}"   # the test seam fleet-pulse's browser check has
+browser_unit() { sed -n 's|^0::.*/||p' "$PROC/$1/cgroup" 2>/dev/null || true; }
+browser_owner() {
+    local dir
+    dir=$(tr '\0' '\n' 2>/dev/null <"$PROC/$1/environ" | sed -n 's/^BOT_DIR=//p') || dir=""
+    dir="${dir%/}"
+    printf '%s' "${dir##*/}"
+}
+ROOTS=""
+while IFS=$'\t' read -r pid parent; do
+    [ -n "$pid" ] || continue
+    unit=$(browser_unit "$pid")
+    owner=$(browser_owner "$pid")
+    case "$unit" in
+        app-*.scope|app-*.service)
+            if [ -z "$owner" ] && [ "$parent" != bot-subreaper ]; then
+                LEFT="$LEFT,$pid"
+                printf '%s LEFT — browser %s is a desktop app of its own (%s), and nothing ties it to a bot\n' \
+                    "$TS" "$pid" "$unit" >>"$LOG"
+                continue
+            fi
+            ;;
+    esac
+    ROOTS="$ROOTS  root $pid: parent ${parent:--}, unit ${unit:--}, bot ${owner:--}"$'\n'
+done < <(select_doomed roots || true)
+
 DOOMED=$(select_doomed || true)
 
 if [ -z "$DOOMED" ]; then
@@ -217,6 +272,8 @@ printf '%s FOUND — %s orphaned browser process(es), ~%s MB, oldest %sh:\n' \
     "$TS" "$COUNT" "$RSS_MB" "$OLDEST_H" >>"$LOG"
 printf '%s\n' "$DOOMED" | awk -F'\t' \
     '{ printf "  pid=%-8s rss=%-9s age=%ss  %s\n", $1, $2"kB", $3, $4 }' >>"$LOG"
+# Whose each tree was, so that a reap can be attributed afterwards (#2678).
+printf '%s' "$ROOTS" >>"$LOG"
 
 if [ "$DRY_RUN" = 1 ]; then
     printf '%s DRY-RUN — nothing killed\n' "$TS" >>"$LOG"

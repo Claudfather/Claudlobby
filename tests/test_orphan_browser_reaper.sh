@@ -67,8 +67,18 @@ run_case() {
     : > "$T/ps-calls"
     env -i PLANE_EMIT_DISABLED=1 HOME="$T" PATH="$T/bin:/usr/bin:/bin" CLAUDLOBBY_ROOT="$ROOT" \
         PSTABLE="$table" TEST_UNAME="${TEST_UNAME:-Linux}" PS_CALLS="$T/ps-calls" \
+        BROWSER_SCAN_PROC="$T/proc" \
         bash "$REAPER" --dry-run "$@" >/dev/null 2>&1 || true
     cat "$LOG"
+}
+
+# proc_of <pid> <unit> [NAME=VALUE...]: the process's cgroup, and its environment
+# when one is given (none = a process whose environment cannot be read).
+proc_of() {
+    local dir="$T/proc/$1" unit="$2"; shift 2
+    mkdir -p "$dir"
+    printf '0::/user.slice/user-1000.slice/user@1000.service/app.slice/%s\n' "$unit" > "$dir/cgroup"
+    [ $# -eq 0 ] || printf '%s\0' "$@" > "$dir/environ"
 }
 
 # selected <log> <pid> -> "yes"/"no"
@@ -183,6 +193,44 @@ assert_eq "MM:SS parses as minutes, not hours" no  "$(selected "$out" 4071)"
 TABLE_SELF=' 1     1 10:00:00 1000 chromium'
 out=$(run_case "$TABLE_SELF" --max-age-hours 0)
 assert_eq "pid 1 is never selected" no "$(selected "$out" 1)"
+
+# --- 8b. a desktop app's own browser is a person's (#2678) -------------------
+# The user manager adopts a desktop app whose launcher ended, as it adopts a browser
+# left behind.
+# 4080 (with its child 4081) is a person's: an app scope, and an environment that
+# names no bot. 4082 sits in such a scope too, where Chromium puts itself wherever
+# it reaches the session bus, but a bot started it. 4083 lost its session, and the
+# bot's subreaper adopted it. 4084 is in no app unit. 4085's environment cannot be
+# read, so nothing ties it to a bot. 4086 starts with the desktop session, in a
+# service, whose parent is the user manager from the start.
+TABLE_DESKTOP=' 4080   960 22:00:00 512000 chromium
+ 4081  4080 22:00:00 512000 chromium
+ 4082   960 22:00:00 512000 chromium
+ 4083   970 22:00:00 512000 chromium
+ 4084   960 22:00:00 512000 chromium
+ 4085   960 22:00:00 512000 chromium
+ 4086   960 22:00:00 512000 chromium
+  970   960 1-00:00:00   9000 bot-subreaper
+  960     1 6-09:00:00   7952 systemd'
+proc_of 4080 app-org.chromium.Chromium-4080.scope HOME=/home/someone LANG=C
+proc_of 4081 app-org.chromium.Chromium-4080.scope HOME=/home/someone LANG=C
+proc_of 4082 app-org.chromium.Chromium-4082.scope HOME=/home/someone BOT_DIR=/srv/f/runtime/bots/w1
+proc_of 4083 app-org.chromium.Chromium-4083.scope
+proc_of 4084 session-c2.scope HOME=/home/someone
+proc_of 4085 app-org.chromium.Chromium-4085.scope
+proc_of 4086 app-chromium@autostart.service HOME=/home/someone
+out=$(run_case "$TABLE_DESKTOP")
+assert_eq "a desktop app's own browser is NOT selected"      no  "$(selected "$out" 4080)"
+assert_eq "nor is a child of it"                             no  "$(selected "$out" 4081)"
+assert_eq "nor one that starts with the desktop session"     no  "$(selected "$out" 4086)"
+assert_eq "one a bot started IS, in an app scope or not"     yes "$(selected "$out" 4082)"
+assert_eq "one a bot's subreaper adopted IS"                 yes "$(selected "$out" 4083)"
+assert_eq "one outside an app unit IS"                       yes "$(selected "$out" 4084)"
+assert_eq "one whose environment cannot be read is NOT"      no  "$(selected "$out" 4085)"
+assert_eq "the log says which browser was left, and why" 1 \
+    "$(grep -c 'LEFT — browser 4080 .*(app-org.chromium.Chromium-4080.scope), and nothing ties it to a bot' <<<"$out")"
+assert_eq "the log names a reaped root's parent, unit and bot" 1 \
+    "$(grep -c 'root 4082: parent systemd, unit app-org.chromium.Chromium-4082.scope, bot w1$' <<<"$out")"
 
 # --- 9. dry-run emits nothing beyond the log --------------------------------
 out=$(run_case "$TABLE_ORPHANS")

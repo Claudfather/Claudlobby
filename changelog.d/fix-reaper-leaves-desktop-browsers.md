@@ -1,0 +1,3 @@
+### Fixed — the browser reaper leaves a desktop app's own browser alone (#2678)
+
+A desktop session starts each app in a systemd unit of its own. The user manager is that app's parent, from the start or once its launcher ends, just as it is that of a browser left behind. After six hours `orphan-browser-reaper.sh` treated both alike. It now leaves a browser in an `app-*.scope` or `app-*.service` alone, unless its environment names a bot (`BOT_DIR`) or a bot's subreaper is its parent. The log says which browser was left and why, and names the parent, unit and bot of each browser whose tree it reaps.
