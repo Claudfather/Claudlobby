@@ -120,7 +120,7 @@ def test_a_folder_with_its_own_picture(plain, home):
     shared, _ = _copy(plain, home)
     # As bytes: read as text, a last \r would come back as a new line.
     listed = subprocess.run(["git", "-C", str(shared), "ls-tree", "-r", "-z", "--name-only", "main"],
-                            check=True, capture_output=True).stdout
+                            env=ENV, check=True, capture_output=True).stdout
     assert set(listed.split(b"\0")[:-1]) == {b"index.html", b"src/app.js", b"odd\r"}
 
 

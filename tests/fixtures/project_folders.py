@@ -3,14 +3,20 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
 import subprocess
 
 import pytest
 
 from claudlobby import git_projects, project_folder, project_latest
 
+# No tidying up in the background: from a file, which also reaches the git at the other end of a push, and once more for a
+# test that reads the person's own settings.
 ENV = {**{key: value for key, value in os.environ.items() if not key.startswith("GIT_")},
-       "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": "A", "GIT_AUTHOR_EMAIL": "a.invalid",
+       "GIT_CONFIG_GLOBAL": str(Path(__file__).with_suffix(".gitconfig")), "GIT_CONFIG_NOSYSTEM": "1",
+       "GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_0": "maintenance.auto", "GIT_CONFIG_VALUE_0": "false",
+       "GIT_CONFIG_KEY_1": "gc.auto", "GIT_CONFIG_VALUE_1": "0",
+       "GIT_AUTHOR_NAME": "A", "GIT_AUTHOR_EMAIL": "a.invalid",
        "GIT_COMMITTER_NAME": "A", "GIT_COMMITTER_EMAIL": "a.invalid"}
 
 
