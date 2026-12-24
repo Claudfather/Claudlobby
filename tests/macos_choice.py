@@ -56,7 +56,15 @@ SWITCH_TEST = "tests/test_macos_supervision.py::test_native_launchd_follows_the_
 # The tests that no Linux job runs, each with its seconds on GitHub's Mac (the nightly and 3850's job of
 # 2026-12-24): .test_durations holds only what Linux timed. A new one goes here too, with its time.
 MAC_ONLY = {
+    "tests/test_connector_keys.py::test_a_bot_is_told_as_its_own_shell_read_the_files[zsh]": 0.3,
+    "tests/test_connector_keys.py::test_an_old_key_written_in_a_form_that_only_a_shell_reads_is_known_from_the_bots"
+    "[LINEAR_API_KEY=$OTHER_KEY-OTHER_KEY-zsh]": 0.7,
+    "tests/test_connector_keys.py::test_an_old_key_written_in_a_form_that_only_a_shell_reads_is_known_from_the_bots"
+    "[LINEAR_API_KEY=lin-made-'up-old'-key-0001-None-zsh]": 0.6,
+    "tests/test_connector_keys.py::test_an_old_key_written_in_a_form_that_only_a_shell_reads_is_known_from_the_bots"
+    r"[LINEAR_API_KEY=lin\\-made-up-old-key-0001-None-zsh]": 0.6,
     "tests/test_darwin_runtime_entry.py": 2.3,
+    "tests/test_env_writer.py::test_a_line_that_stops_the_shell_leaves_a_key_below_it_to_a_less_specific_level[zsh]": 0.4,
     "tests/test_env_writer.py::test_a_saved_key_reaches_a_bot_through_every_level[zsh]": 0.3,
     "tests/test_env_writer.py::test_only_the_keys_own_rows_change[zsh]": 0.1,
     "tests/test_heavy_slot_render.py::test_refused_where_there_is_no_systemd": 0.1,
