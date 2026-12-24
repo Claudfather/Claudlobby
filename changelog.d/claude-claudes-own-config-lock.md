@@ -1,0 +1,9 @@
+### Fixed — Claude can lock its own files again once a bot has started
+
+Before a bot's first prompt, a start enters a few answers in Claude's own files: the bot's folder as trusted in `.claude.json`, the permission prompts in `settings.json`. It locked them with a plain file named `.claude.json.lock` or `settings.json.lock` and left that file there. Claude's own lock is a folder of the same name, so from then on Claude could not make it and saved without a lock. Two Claudes that saved at the same time could lose each other's entries, and a bot whose folder went missing that way waited at "Trust this folder?" until its start gave up.
+
+- **A start now takes Claude's own lock** while it writes, the way Claude does, and gives it back. It changes only its own keys.
+- **It removes the file that an earlier version left**, the first time a bot starts: only a plain, empty file of the same user at that exact path, and only when nobody holds it. Anything else there stays, and the bot's `logs/startup.log` names it.
+- **It looks again right before Claude starts**, and enters what has gone missing since the start began.
+- **When it cannot get the lock within 30 seconds**, it writes nothing, says so in `logs/startup.log`, and the start goes on.
+- **A linked `settings.json` stays a link.** A start used to put a plain file in its place.

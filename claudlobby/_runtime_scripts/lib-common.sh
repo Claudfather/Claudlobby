@@ -7853,6 +7853,9 @@ seed_claude_auth() {
 # (positive control on a known-untrusted dir produced nothing), so it cannot be
 # used to measure trust state either.
 #
+# Only that key: Claude 2.1.358 drops hasCompletedProjectOnboarding at its next
+# save, so entering it too would write the file at every start.
+#
 # Idempotent, locked, and never fatal: a bot that cannot be marked trusted still
 # boots.
 # Print the path only if a regular file has any raw write bit, as Claude tests.
@@ -7908,38 +7911,207 @@ claude_config_json() {
     printf '%s\n' "$json"
 }
 
-# Open a single regular sidecar without following or truncating it. Pass that
-# descriptor to the existing kernel mutex; shell redirects cannot set O_NOFOLLOW.
-_with_claude_config_lock() {
+# claude_json_merge <what> <file> <patch> [replace-unreadable]
+# Merge <patch>, a JSON object, into one of Claude's own JSON files, holding the
+# lock that Claude holds while it saves that file. Every other key stays as it
+# is. <what> names the entry in the start log. Fails when it could not be
+# entered, and says why on stderr.
+#
+# Claude's lock on FILE is a FOLDER named FILE.lock (measured on 2.1.358 for
+# .claude.json and settings.json): made to take it, removed to give it back, and
+# taken over once it is older than 10 s. It locks the file's own name and writes
+# through a link; so does this.
+#
+# This script used to lock a plain file of that name and leave it there. Claude
+# can then neither make its folder nor remove what is in the way, so it saves
+# without a lock, and two Claudes overwrite each other's saves: a bot's trusted
+# folder went missing that way. So the leftover goes at every start, also when
+# there is nothing to merge. Only a plain, empty file of this user at that exact
+# path, and only while nobody holds it: a start script from before this still may.
+#
+# There is no second lock of our own: Claude's makes our own starts take turns
+# too, and leaves nothing behind.
+claude_json_merge() {
     local python="${CLAUDLOBBY_NATIVE_PYTHON-python3}"
-    WITH_LOCK_WAIT_S="${WITH_LOCK_WAIT_S:-30}" CLAUDLOBBY_NATIVE_PYTHON="$python" \
-        "$python" -I -S - "${BASH_SOURCE[0]}" "$_FLOCK_BIN" "$@" <<'PYLOCK'
+    if ! command -v "$python" >/dev/null 2>&1; then
+        echo "$(ts_iso) PROFILE $1: not entered in $2: no Python to do it with" >&2
+        return 1
+    fi
+    "$python" -I -S - "$(ts_iso)" "${WITH_LOCK_WAIT_S:-30}" "$@" <<'PYMERGE'
+import fcntl
+import json
 import os
 import stat
 import sys
+import tempfile
+import time
 
-library, flock, lock, callback, *args = sys.argv[1:]
+stamp, wait_s, what, path, patch = sys.argv[1:6]
+replace_unreadable = sys.argv[6:] == ["replace-unreadable"]
+patch = json.loads(os.fsencode(patch))
+lock = path + ".lock"
+target = os.path.realpath(path)
+LEFT_BEHIND_S = 10
+
+
+class NotEntered(Exception):
+    pass
+
+
+def say(words):
+    print(f"{stamp} PROFILE {what}: {words}", file=sys.stderr)
+
+
+def merged(old, new):
+    out = dict(old)
+    for key, value in new.items():
+        if isinstance(value, dict):
+            inner = out.get(key)
+            if inner is None:
+                inner = {}
+            if not isinstance(inner, dict):
+                raise NotEntered(f"its {key} is not an object")
+            value = merged(inner, value)
+        out[key] = value
+    return out
+
+
+def wanted():
+    """The file with the patch in it, or None when it has all of it already."""
+    try:
+        with open(target, "rb") as file:
+            raw = file.read()
+        old = json.loads(raw) if raw else {}
+        if not isinstance(old, dict):
+            raise ValueError
+    except FileNotFoundError:
+        old = {}
+    except (ValueError, RecursionError):
+        if not replace_unreadable:
+            raise NotEntered("it does not hold a JSON object, so it is left alone") from None
+        return dict(patch)
+    new = merged(old, patch)
+    return None if new == old else new
+
+
+def same(info):
+    return info.st_dev, info.st_ino, info.st_mtime_ns
+
+
+def ours():
+    try:
+        return same(os.lstat(lock)) == same(mine)
+    except FileNotFoundError:
+        return False
+
+
+def give_up(why):
+    if wanted() is not None:
+        raise NotEntered(why)
+    say(why)
+    sys.exit(0)
+
+
+def remove_leftover(info):
+    """Remove the plain file of an earlier version. False: somebody holds it."""
+    if not (stat.S_ISREG(info.st_mode) and info.st_size == 0 and info.st_nlink == 1
+            and info.st_uid == os.geteuid()):
+        give_up(f"{lock} is in the way of Claude's lock, and it is not the empty file of an earlier version")
+    fd = os.open(lock, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if same(os.lstat(lock)) == same(os.fstat(fd)):
+            os.unlink(lock)
+            say(f"removed {lock}, an empty file of an earlier version that kept Claude from locking {path}")
+    except BlockingIOError:
+        return False
+    finally:
+        os.close(fd)
+    return True
+
+
+def write(new):
+    try:
+        text = json.dumps(new, indent=2, ensure_ascii=False, allow_nan=False).encode()
+    except UnicodeEncodeError:  # half of an emoji, as a cut-off prompt leaves it
+        text = json.dumps(new, indent=2, allow_nan=False).encode()
+    fd, draft = tempfile.mkstemp(prefix=os.path.basename(target) + ".", suffix=".tmp",
+                                 dir=os.path.dirname(target))
+    try:
+        with os.fdopen(fd, "wb") as file:
+            file.write(text + b"\n")
+        try:
+            os.chmod(draft, stat.S_IMODE(os.stat(target).st_mode))
+        except FileNotFoundError:
+            pass  # a new file stays private, as mkstemp makes it
+        if not ours():
+            raise NotEntered(f"somebody else took {lock} over")
+        os.replace(draft, target)
+    except BaseException:
+        os.unlink(draft)
+        raise
+
+
 try:
-    flags = os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY
-    fd = os.open(lock, flags, 0o600)
-except OSError:
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    deadline = time.monotonic() + float(wait_s)
+    while True:
+        try:
+            info = os.lstat(lock)
+        except FileNotFoundError:
+            info = None
+        if info is None or stat.S_ISDIR(info.st_mode):
+            if wanted() is None:
+                sys.exit(0)
+        try:
+            if info is None:
+                os.mkdir(lock)
+                break
+            if not stat.S_ISDIR(info.st_mode):
+                if remove_leftover(info):
+                    continue
+            elif time.time() - info.st_mtime > LEFT_BEHIND_S:
+                os.rmdir(lock)
+                continue
+        except (FileExistsError, FileNotFoundError):
+            pass  # somebody was faster: look again
+        if time.monotonic() >= deadline:
+            give_up(f"{lock} was held for {wait_s} s")
+        time.sleep(0.05)
+    mine = os.lstat(lock)
+    try:
+        new = wanted()  # again, now that nobody else writes
+        if new is not None:
+            write(new)
+            say(f"entered in {path}")
+    finally:
+        if ours():
+            os.rmdir(lock)
+except NotEntered as why:
+    say(f"not entered in {path}: {why}")
     sys.exit(1)
-info = os.fstat(fd)
-if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+except (OSError, ValueError) as error:
+    say(f"not entered in {path}: {error}")
     sys.exit(1)
-os.dup2(fd, 200)
-os.set_inheritable(200, True)
-dispatch = '. "$1" || exit 1; _FLOCK_BIN=$2; shift 2; _with_lock_fd "$@"'
-os.execv("/bin/bash", ["bash", "-c", dispatch, "profile-lock",
-                      library, flock, lock, callback, *args])
-PYLOCK
+PYMERGE
+}
+
+# seed_permission_consent
+# Claude asks for the permission mode's consent on its first start, and nobody
+# sits at a supervised window. Answer it in the user settings beforehand. A
+# settings file that cannot be read is replaced, since Claude stops at it too.
+seed_permission_consent() {
+    claude_json_merge "the permission prompts as accepted" \
+        "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json" \
+        '{"skipAutoPermissionPrompt":true,"skipDangerousModePermissionPrompt":true}' \
+        replace-unreadable || return 0
 }
 
 seed_workspace_trust() {
     local cwd="${1:?seed_workspace_trust: <project_cwd> required}"
     # Second arg is the config JSON FILE, not a directory — tests pass one; the
-    # production call in start-bot.sh passes ONE argument and must resolve the
-    # real file through claude_config_json.
+    # production call in seed_claude_profile passes ONE argument and must resolve
+    # the real file through claude_config_json.
     local json="${2:-}"
     if [ -z "$json" ]; then
         json="$(claude_config_json)" || {
@@ -7949,41 +8121,8 @@ seed_workspace_trust() {
             return 0
         }
     fi
-    local cfg; cfg="$(dirname "$json")"
-    command -v jq >/dev/null 2>&1 || return 0
-    # BEFORE the lock, not inside it: creating "$json.lock" needs
-    # "$cfg" to exist. On a fresh install it does not, so the lock failed, the
-    # helper returned its non-fatal 0, and the seed silently did nothing — the
-    # exact never-trusted state this exists to fix, on the one path where nobody
-    # would have an existing config to notice it against. Caught by the
-    # no-config-yet test, not by review.
-    mkdir -p "$cfg" 2>/dev/null || return 0
-    # Already trusted -> nothing to do, and no lock taken.
-    if [ -s "$json" ] && jq -e --arg c "$cwd" \
-        '.projects[$c].hasTrustDialogAccepted == true' "$json" >/dev/null 2>&1; then
-        return 0
-    fi
-    _with_claude_config_lock "${json}.lock" _do_trust_seed "$json" "$cwd" || return 0
-}
-
-_do_trust_seed() {
-    local json="$1" cwd="$2"
-    local tmp
-    tmp=$(safe_mktemp) || return 1
-    if [ -s "$json" ]; then
-        # Preserve any nonempty config we cannot parse.
-        jq -e '.' "$json" >/dev/null 2>&1 || { rm -f "$tmp"; return 0; }
-        jq --arg c "$cwd" '.projects //= {}
-            | .projects[$c] //= {}
-            | .projects[$c].hasTrustDialogAccepted = true
-            | .projects[$c].hasCompletedProjectOnboarding = true' \
-            "$json" > "$tmp" && mv "$tmp" "$json"
-    else
-        # A missing or zero-byte config has no project entries to preserve.
-        jq -n --arg c "$cwd" '{projects: {($c): {
-            hasTrustDialogAccepted: true,
-            hasCompletedProjectOnboarding: true}}}' > "$tmp" && mv "$tmp" "$json"
-    fi
+    claude_json_merge "$cwd as trusted" "$json" \
+        "{\"projects\":{\"$(json_escape "$cwd")\":{\"hasTrustDialogAccepted\":true}}}" || return 0
 }
 
 # seed_account_onboarding [config_json]
@@ -8001,12 +8140,12 @@ _do_trust_seed() {
 # bot starts. A terminal installation is left alone even with an explicit
 # CLAUDE_CONFIG_DIR (bot.conf sets one for every named or non-default
 # account): a named account nobody has signed in to yet needs the wizard and
-# its login step. start-bot.sh calls this with no argument; the argument is
+# its login step. seed_claude_profile calls this with no argument; the argument is
 # the config JSON file, for a test. A zero-byte file counts as no file. lastOnboardingVersion is the version of the
 # claude the fleet launches (measure_claude_version, #1772); one that cannot
 # report a version seeds nothing. A profile already onboarded is not read
 # further and its claude is not run. An unreadable file is not ours to repair.
-# Locked with seed_workspace_trust (same lock file), never fatal.
+# Never fatal.
 seed_account_onboarding() {
     local json="${1:-}"
     fleet_provider_claude >/dev/null || return 0
@@ -8021,21 +8160,18 @@ seed_account_onboarding() {
         jq -e '.hasCompletedOnboarding == true' "$json" >/dev/null 2>&1 && return 0
     fi
     measure_claude_version || return 0
-    _with_claude_config_lock "${json}.lock" _do_onboarding_seed "$json" "$CLAUDE_VERSION" || return 0
+    claude_json_merge "the first-run screens as seen" "$json" \
+        "{\"hasCompletedOnboarding\":true,\"lastOnboardingVersion\":\"$(json_escape "$CLAUDE_VERSION")\"}" || return 0
 }
 
-_do_onboarding_seed() {
-    local json="$1" version="$2"
-    local tmp
-    tmp=$(safe_mktemp) || return 1
-    if [ -s "$json" ]; then
-        jq -e '.' "$json" >/dev/null 2>&1 || { rm -f "$tmp"; return 0; }
-        jq --arg v "$version" '.hasCompletedOnboarding = true
-            | .lastOnboardingVersion = $v' "$json" > "$tmp" && mv "$tmp" "$json"
-    else
-        jq -n --arg v "$version" '{hasCompletedOnboarding: true,
-            lastOnboardingVersion: $v}' > "$tmp" && mv "$tmp" "$json"
-    fi
+# seed_claude_profile <bot_dir>
+# Everything a bot's Claude would otherwise ask before its first prompt, entered
+# in Claude's own files. Never fatal: a start that could enter nothing says so on
+# stderr and goes on.
+seed_claude_profile() {
+    seed_permission_consent
+    seed_workspace_trust "$1"
+    seed_account_onboarding
 }
 
 # seed_claude_auth_and_trust <config_dir> <project_cwd> <claude_bin> <host_creds>

@@ -148,58 +148,16 @@ fi
 
 cd "$BOT_DIR"
 
-# --- Headless consent pre-acceptance -----------------------------------------
-# Claude Code prompts for TOS/permission-mode consent on first run. In headless
-# (tmux-supervised) mode this blocks indefinitely — no human to click "accept".
-# Pre-set the skip flags in ~/.claude/settings.json so the prompt never fires.
-CLAUDE_SETTINGS="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json"
-if command -v jq >/dev/null 2>&1; then
-    _consent_ok=0
-    [ -f "$CLAUDE_SETTINGS" ] && \
-        jq -e '.skipAutoPermissionPrompt == true and .skipDangerousModePermissionPrompt == true' \
-            "$CLAUDE_SETTINGS" >/dev/null 2>&1 && _consent_ok=1
-
-    if [ "$_consent_ok" -eq 0 ]; then
-        # Serialize with other bots — mass restart can race on this file.
-        _do_consent_update() {
-            _tmp=$(safe_mktemp)
-            if [ -f "$CLAUDE_SETTINGS" ] && jq -e '.' "$CLAUDE_SETTINGS" >/dev/null 2>&1; then
-                jq '.skipAutoPermissionPrompt = true | .skipDangerousModePermissionPrompt = true' \
-                    "$CLAUDE_SETTINGS" > "$_tmp" && mv "$_tmp" "$CLAUDE_SETTINGS"
-            else
-                printf '{"skipAutoPermissionPrompt":true,"skipDangerousModePermissionPrompt":true}\n' > "$CLAUDE_SETTINGS"
-            fi
-            echo "$(ts_iso) CONSENT pre-accepted permission prompts in $CLAUDE_SETTINGS" >> "$BOT_DIR/logs/startup.log" 2>/dev/null || true
-        }
-        # with_lock opens the lock file before calling the updater.
-        mkdir -p "$(dirname "$CLAUDE_SETTINGS")"
-        with_lock "${CLAUDE_SETTINGS}.lock" _do_consent_update
-    fi
-fi
-# --- end headless consent ----------------------------------------------------
-
-# --- Workspace trust for the bot's own dir (#970) ----------------------------
-# Without projects["<bot dir>"].hasTrustDialogAccepted, Claude Code ignores the
-# composed .claude/settings.local.json. Measured on this host: 21 of 21
-# production bot dirs had no project entry at all, while the throwaway bots the
-# validation harnesses create DID — because those harnesses seed trust and the
-# production boot path never did. The test environment differed from production
-# in exactly the variable under test, which is why this survived.
-#
-# Merges one key into the existing config; never rewrites it. Non-fatal.
-seed_workspace_trust "$BOT_DIR" || true
-# --- end workspace trust -----------------------------------------------------
-
-# --- First-run onboarding in a profile kept for the bots ----------------------
-# On a browser installation, website setup signs the bots profile in
-# (CLAUDE_CONFIG_DIR from bot.conf) and nothing else ever opens it, so claude
-# starts on its first-run screens: a colour theme, then a notice. Headless,
-# they wait for a key nobody presses and the start times out. Neither is a
-# consent, so mark onboarding done for the version this bot launches. Every
-# terminal installation, and any default ~/.claude, is left alone.
-# Merges two keys, never rewrites the file. Non-fatal.
-seed_account_onboarding || true
-# --- end first-run onboarding --------------------------------------------------
+# --- What this bot's Claude would otherwise ask -------------------------------
+# Nobody sits at a supervised window, so a question there stops the start.
+# seed_claude_profile (lib-common.sh) answers them in Claude's own files: the
+# permission prompts, the bot's folder (#970: until it is trusted, Claude also
+# ignores the composed .claude/settings.local.json) and, on a browser
+# installation, the first-run screens. Here for the plugin commands below, and
+# once more right before the launch: every other Claude of this account saves the
+# same files in between.
+setup_log_dir "$BOT_DIR/logs/startup.log" 2>/dev/null || true
+seed_claude_profile "$BOT_DIR" 2>>"$BOT_DIR/logs/startup.log" || true
 
 # --- Copies of the declared git projects ---------------------------------------
 # Clone each declared project this bot has no copy of into projects/<name>,
@@ -488,6 +446,9 @@ if [ "$_sb_plugin_startup_policy" = manage ] && command -v "$CLAUDE" >/dev/null 
         [ -z "$_plugin_failure" ] || _plugin_failures="${_plugin_failures:+$_plugin_failures; }$_plugin_failure"
     done
 fi
+
+# The last look at Claude's own files, minutes after the first at times.
+seed_claude_profile "$BOT_DIR" 2>>"$BOT_DIR/logs/startup.log" || true
 
 bot_session_spawn "$TMUX_SOCKET" "$TMUX_SESSION" "$CLAUDE_CMD"
 
