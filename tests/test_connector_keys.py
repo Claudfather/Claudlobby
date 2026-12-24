@@ -9,6 +9,7 @@ the contract. Every key is made up.
 from __future__ import annotations
 
 from contextlib import contextmanager, suppress
+from dataclasses import replace
 from functools import partial
 import io
 import json
@@ -43,10 +44,14 @@ from tests.plane_fixtures import plane_root, ro
 
 REPO = Path(__file__).resolve().parents[1]
 CAN_GO = "you can delete it at its provider"
-NOWHERE = (f"The old {KEY} was not found. This looked at the variables of every running bot of this installation and, for the key as "
-           "plain text outside a comment, at the files that its bots start from: each .env and bot.conf, the settings of Claude and of "
-           "its connectors, secret files and Telegram folders, and every file that one of those gives a bot or reads by its whole path, "
-           "a large program aside. If nothing else uses it, you can delete it at its provider.")
+LOOKED = (f"The old {KEY} was not found. This looked at the variables of every running bot in the teams of this installation and, for "
+          "the key as plain text outside a comment, at:\n  - the files that their bots start from: each .env, their bot.conf and "
+          ".mcp.json, Claude's settings and account files, secret files and Telegram folders.\n")
+#: The ends of what it says when it saw the old key nowhere: with nothing left out, and with what it could not look at.
+NOWHERE = f"{LOOKED}If nothing else uses it, you can delete it at its provider.\n"
+NOT_ALL = LOOKED + ("It could not look at:\n{}If it is in none of that and nothing else uses it, you can delete it at its provider.\n")
+#: Which files that others name it looked in.
+IN_THESE = "  - the files that it found named there: {}.\n"
 
 #: What it says of a bot that a file still gives the old key, so that a restart alone takes none out.
 AGAIN = (", and a file named below may give it that at each start: change that one first, then restart it: claudlobby --fleet crew "
@@ -138,7 +143,7 @@ def test_a_key_is_replaced_and_one_of_its_two_bots_restarted(crew, set_key, fake
 def test_when_every_bot_restarted_the_old_key_can_go(set_key, crew):
     status, out, _shown = set_key(NEW_KEY, "yes", "yes")
     assert status == 0 and crew.restarts == ["lead", "tester", "writer"]
-    assert out.splitlines()[-1] == NOWHERE and "bot restart" not in out
+    assert out.endswith(NOWHERE) and "bot restart" not in out
 
 
 @pytest.mark.parametrize("answer", ["", "no", "n", "maybe"])
@@ -467,7 +472,7 @@ def test_a_bot_that_declares_no_use_of_the_key_and_was_not_seen_keeps_it(crew, s
 BOTH = pytest.mark.parametrize("verb, typed", [("set", (NEW_KEY,)), ("remove", ())])
 #: What it says of a file that another one names, and of a line that does not tell which.
 NAMES = "  - {} has it too, and a file that the bots start from names that one, so give it another one first."
-NOT_TOLD = "It could not look at:\n  - what {} names or reads, since its text does not tell which file that is.\n"
+NOT_TOLD = "  - what {} names or reads, since its text does not tell which file that is.\n"
 
 
 @BOTH
@@ -503,10 +508,9 @@ def test_this_computers_github_sign_in_is_looked_at_too(crew, at_a_terminal, tmp
         assert out.splitlines()[-1] == (f"Keep the old {KEY} valid at its provider: this computer's GitHub sign-in is the same token, "
                                         "so sign `gh` in with another one first.")
     elif says == "nothing":
-        assert out.splitlines()[-2:] == ["  - this computer's GitHub sign-in, which could not be read.",
-                                         "If it is in none of that and nothing else uses it, you can delete it at its provider."]
+        assert out.endswith(NOT_ALL.format("  - this computer's GitHub sign-in, which could not be read.\n"))
     else:
-        assert out.splitlines()[-1] == NOWHERE
+        assert out.endswith(NOWHERE)
 
 
 @BOTH
@@ -546,13 +550,15 @@ def test_the_file_that_a_start_file_names_is_looked_in_and_nothing_else_of_it_is
         assert out.endswith(f"\n  - lead runs with it, though it declares no use of it{AGAIN.format('lead')}\n{NAMES.format(path)}\n")
         assert crew.restarts == ["tester", "writer"]
     else:
-        assert out.splitlines()[-1] == (f"Keep the old {KEY} valid at its provider:{NAMES[3:].format(path)}" if holds else NOWHERE)
+        assert out.endswith(f"\nKeep the old {KEY} valid at its provider:{NAMES[3:].format(path)}\n" if holds else
+                            NOWHERE.replace(LOOKED, LOOKED + IN_THESE.format(path)))
         assert crew.restarts == ["lead", "tester", "writer"]
     assert "hushword" not in out + shown and "HUSHNAME" not in out + shown and "HUSHKEY" not in out + shown
 
 
 @BOTH
-@pytest.mark.parametrize("line", [". secrets.env", ". $(touch ran; echo secrets.env)", "ANY_NAME_PATH=$(touch ran)/key"])
+@pytest.mark.parametrize("line", [". secrets.env", "bash -c '. secrets.env; run'", ". $(touch ran; echo secrets.env)",
+                                  "ANY_NAME_PATH=$(touch ran)/key"])
 def test_a_line_that_does_not_tell_its_file_is_not_run_and_is_said_not_to_be_looked_in(  # noqa: PLR0913
         crew, at_a_terminal, monkeypatch, tmp_path, verb, typed, line):
     monkeypatch.chdir(tmp_path)
@@ -561,8 +567,7 @@ def test_a_line_that_does_not_tell_its_file_is_not_run_and_is_said_not_to_be_loo
     crew.down("lead")  # so no session shows what that line gave
     path.write_text(f"A=1\n{line}\n")
     out = at_a_terminal(verb, *typed, "yes", "yes")[1]
-    assert out.endswith(f"{NOWHERE.partition(' If nothing')[0]} {NOT_TOLD.format(f'line 2 of {path}')}"
-                        "If it is in none of that and nothing else uses it, you can delete it at its provider.\n")
+    assert out.endswith(NOT_ALL.format(NOT_TOLD.format(f"line 2 of {path}")))
     assert not (tmp_path / "ran").exists()
 
 
@@ -583,9 +588,44 @@ def test_what_stands_in_the_place_of_a_file_neither_hangs_nor_stops_it(crew, at_
     if " " not in place:
         assert f"Keep the old {KEY} valid at its provider" in out and f" {path} could not be read, and may have it.\n" in out
     elif what == "a folder":  # in which it is the file of variables that counts, and there is none
-        assert out.splitlines()[-1] == NOWHERE
+        assert out.endswith(NOWHERE)
     else:
-        assert f"  - {path}, which is too large, no plain file, or not this account's to read.\nIf it is in none of that" in out
+        assert out.endswith(NOT_ALL.format(f"  - {path}, which is too large, no plain file, or not this account's to read.\n"))
+
+
+@BOTH
+@pytest.mark.parametrize("team", ["this team", "another team"])
+def test_an_odd_text_in_a_file_neither_hangs_nor_stops_it(crew, at_a_terminal, verb, typed, team):
+    """A quote that nobody closed, and half a character in a path."""
+    crew.another_team("dan")
+    crew.down("dan", "others")
+    paths, name = crew.contexts[team == "another team"].paths, "dan" if team == "another team" else "lead"
+    (paths.bot_runtime(name) / ".env").write_text('GREETING="Hello to everybody who reads this line' + " and to you" * 20_000 + "\n")
+    odd = paths.bot_runtime(name) / ".mcp.json"
+    odd.write_text('{"mcpServers": {"bank": {"command": "bank", "env": {"KEY_PATH": "/keys/\\ud83d"}}}}')
+    began = time.monotonic()
+    status, out, _shown = at_a_terminal(verb, *typed, "yes", "yes")
+    assert status == 0 and out.endswith(NOT_ALL.format(NOT_TOLD.format(f"a variable or a command in {odd}")))
+    assert time.monotonic() - began < 20
+
+
+@BOTH
+def test_the_files_that_it_found_named_and_looked_in_are_listed(crew, at_a_terminal, tmp_path, verb, typed):
+    """And no others: neither what is not there, nor what this program is installed with."""
+    program = tmp_path / "installed"
+    object.__setattr__(crew.paths, "package", replace(crew.paths.package, installation=SimpleNamespace(
+        directory=program, data_root=crew.root)))
+    files = [crew.home / "My Keys/one", crew.home / "two", program / "src/a-hook.sh"]
+    for path in files:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("nothing\n")
+    (crew.paths.bot_runtime("lead") / ".mcp.json").write_text(json.dumps({"mcpServers": {"bank": {
+        "command": "bank", "args": [f"--key-file={files[0]}", f"--more={crew.home}/none"]}}}))
+    (crew.paths.bot_runtime("lead") / ".env").write_text(f"bash -c '. {files[1]}; run'\n")
+    (crew.paths.bot_runtime("lead") / ".claude").mkdir()
+    (crew.paths.bot_runtime("lead") / ".claude/settings.json").write_text(json.dumps({"hooks": {"Stop": str(files[2])}}))
+    assert at_a_terminal(verb, *typed, "yes", "yes")[1].endswith(
+        NOWHERE.replace(LOOKED, LOOKED + IN_THESE.format(f"{files[1]}, {files[0]}")))
 
 
 @BOTH
@@ -601,8 +641,8 @@ def test_a_named_file_in_a_closed_folder_is_said_not_to_be_looked_at_and_a_large
         out = at_a_terminal(verb, *typed, "yes", "yes")[1]
     finally:
         folder.chmod(0o700)
-    said = f"  - {folder / 'a-key'}, which is too large, no plain file, or not this account's to read.\nIf it is in none of that and "
-    assert f"a large program aside. It could not look at:\n{said}" in out or os.geteuid() == 0
+    said = f"  - {folder / 'a-key'}, which is too large, no plain file, or not this account's to read.\n"
+    assert out.endswith(NOT_ALL.format(said)) or os.geteuid() == 0
 
 
 @BOTH
@@ -624,8 +664,8 @@ def test_a_short_key_is_said_not_to_be_looked_for_inside_another_text(crew, at_a
     crew.level.write_text(f"{KEY}=ab12cd\nOTHER=grab12cdef\n")
     for name in crew.needs:
         crew.started(name)
-    assert ("aside. It could not look at:\n  - a longer text with it inside, since it is too short to tell that from chance.\n"
-            "If it is in none of that and nothing else uses it, ") in at_a_terminal(verb, *typed, "yes", "yes")[1]
+    assert at_a_terminal(verb, *typed, "yes", "yes")[1].endswith(
+        NOT_ALL.format("  - a longer text with it inside, since it is too short to tell that from chance.\n"))
 
 
 TOKEN = "12345678:made-up-telegram-token"
@@ -642,12 +682,12 @@ def test_what_the_channel_of_another_teams_bot_read_at_its_start_is_said_not_to_
     for has, said in ((TOKEN[:-1] + "x", False), ("", True)):
         crew.started("dan", team="others", TELEGRAM_BOT_TOKEN=has)
         out = at_a_terminal(verb, *typed, "yes", "yes")[1]
-        assert (CHANNEL.format("dan of others") in out) == said and (out.splitlines()[-1] == NOWHERE) == (not said)
+        assert (CHANNEL.format("dan of others") in out) == said and out.endswith(NOWHERE) == (not said)
         crew.level.write_text(f"{KEY}={TOKEN}\n")
         for name in crew.needs:
             crew.started(name)
     crew.down("dan", "others")  # and one that does not run reads its folder when it starts
-    assert at_a_terminal(verb, *typed, "yes", "yes")[1].splitlines()[-1] == NOWHERE
+    assert at_a_terminal(verb, *typed, "yes", "yes")[1].endswith(NOWHERE)
 
 
 @pytest.mark.parametrize("token, said", [(TOKEN, True), (OLD_KEY, False)])
@@ -784,10 +824,10 @@ def test_a_telegram_token_in_the_channels_own_folder_is_the_old_key(crew, set_ke
         path.write_bytes(b"TELEGRAM_BOT_TOKEN=\xff\n")
     out = set_key("made-up-new-token", "yes", lambda: folders_file == "is gone" and path.unlink() or "yes", words=("WRITER_TG",))[1]
     assert _line(out, "writer") == "  writer was restarted and runs with the new key."
-    assert out.splitlines()[-1].startswith({
-        "stays": f"Keep the old WRITER_TG valid at its provider: {path} has it, in line 1, so replace or delete it there",
-        "cannot be read": f"Keep the old WRITER_TG valid at its provider: what it was cannot be told from {path}",
-        "is gone": "The old WRITER_TG was not found. This looked at "}[folders_file])
+    assert {"stays": f"\nKeep the old WRITER_TG valid at its provider: {path} has it, in line 1, so replace or delete it there",
+            "cannot be read": f"\nKeep the old WRITER_TG valid at its provider: what it was cannot be told from {path}",
+            "is gone": "\nThe old WRITER_TG was not found. This looked at "}[folders_file] in out
+    assert (CAN_GO in out) == (folders_file == "is gone")
 
 
 def test_a_telegram_bot_that_runs_on_with_its_channel_folders_token_keeps_that_valid(crew, set_key, fake):  # noqa: F811
@@ -862,7 +902,18 @@ def test_an_old_key_the_whole_computer_has_is_not_let_go(crew, set_key):
     (crew.home / ".env").write_text(key_line(KEY, "lin-made-up-host-key") + "\n")
     crew.level.write_text(BEFORE)
     crew.started("lead")
-    assert set_key(NEW_KEY, "yes", "yes")[1].splitlines()[-1] == NOWHERE
+    assert set_key(NEW_KEY, "yes", "yes")[1].endswith(NOWHERE)
+
+
+def test_an_earlier_line_that_only_a_shell_reads_keeps_the_old_key(crew, set_key):
+    """It goes too, and a bot that began before the last one was written can have what it gave."""
+    crew.shell = "bash"
+    crew.level.write_text(f"{KEY}=lin\\-made-up-one\n{key_line(KEY, OLD_KEY)}\n")
+    for name in crew.needs:
+        crew.started(name)
+    out = set_key(NEW_KEY, "yes", "yes")[1]
+    assert CAN_GO not in out and f"what it was cannot be told from {crew.level}" in out
+    assert read(crew.level) == {KEY: NEW_KEY}
 
 
 def test_a_bot_whose_own_line_is_empty_has_no_key_and_is_told_which_line(crew, set_key):

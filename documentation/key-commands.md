@@ -146,16 +146,17 @@ to restart the bots that still have the old one, and restart only those you name
     stopped one that uses the key. A bot of this team that has the key and declares no use of it is offered a restart too;
   - every file that those bots start from: each `.env`, `bot.conf` and `.mcp.json`, Claude's settings and account files, the
     files under `secret_files:`, and the folders of the Telegram channels and of the bot that sends the alerts;
-  - each file that one of those gives a bot, or reads, by its whole path, however that is written: a private key's file, one
-    that a `.` line reads, what a connector's program is given. Of a folder that is the `.env` in it. A large program is left
-    out;
+  - the files that it finds named in those by a whole path, such as a private key's file, one that a `.` line reads, or one
+    that a connector's program is given. Of a folder that is the `.env` in it. Large programs, claudlobby's own files and what
+    a settings file denies are left out;
   - this computer's GitHub sign-in (`gh`), when the old key looks like a GitHub token.
 
   For each place that has it, the command names the place, what to do there, and to keep the old key. It says the same when
   what the bots have instead is not known to work, or changed after it was tested. A bot that a file may give the old key at
-  each start is named with that file, which has to change first. When it does not find the key, it says where it looked, names
-  what it could not look at, and says that you can delete the key at its provider if nothing else uses it. It only reads: it
-  runs no line of a file, so a line whose text does not tell which file it reads is one of those that it names.
+  each start is named with that file, which has to change first. When it does not find the key, it says where it looked, with
+  each named file that it found and looked in, names what it could not look at, and says that you can delete the key at its
+  provider if nothing else uses it. So a file that is not in that list was not looked in. It only reads: it runs no line of a
+  file, and a line of a `.env` whose text does not tell which file it reads is one of the places that it could not look at.
 - **Where it does not look.** In other programs and other computers, and in the files where a program keeps a sign-in of its
   own, such as `~/.netrc`; in what a shell reads by itself, such as `~/.zshenv`; in what a named file names in turn; in a
   change of fleet.yaml that is not applied yet; and inside an encoded text, such as base64. It also cannot see what a settings

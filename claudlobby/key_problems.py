@@ -137,7 +137,7 @@ class Notice:
     left: tuple[str, ...] = ()
     #: How often a bot joined or left it.
     changes: int = 0
-    #: Those of ``bots`` that have another key now, which got no answer.
+    #: Those of ``bots`` that have another key now, which got no answer or cannot be tested.
     unsure: tuple[str, ...] = ()
 
 
@@ -224,7 +224,7 @@ def decide(groups: list[Group], record: Record, now: datetime, fleet: str, *,
     failing = {(bot, g.key) for g in groups for bot in g.affected}
     failing |= {(bot, key) for (bot, key), other in (neither or {}).items() if (bot, other) in failing}
     works = {(bot, g.key) for g in groups if g.state == "works" for bot in g.bots}
-    unsure = {(bot, g.key) for g in groups if g.state == "unverified" for bot in g.bots}
+    unsure = {(bot, g.key) for g in groups if g.state in ("unverified", "unchecked") for bot in g.bots}
 
     def told(data: dict) -> tuple[str, ...]:
         return tuple(b for b in data.get("bots") or () if isinstance(b, str))

@@ -75,18 +75,26 @@ _LOOK_S = 60.0
 #: A key shorter than this, as in ``credentials.shown_ending``, can be in another text by chance.
 _FINDABLE = 12
 #: The value on a line that gives one name a value, in a level file, ``bot.conf`` or a JSON file, without its quotes.
-#: What stands before it may be part of a key, so it has no use here.
-_VALUE = re.compile(r"\s*(?:export\s+)?[A-Za-z_]\w*\s*[=:]\s*(.*?)[,;]?(?:\s+#.*)?\s*")
-#: A text in quotes in a JSON file.
-_STRING = re.compile(r'"((?:[^"\\]|\\.)*)"')
+#: What stands before it may be part of a key, so it has no use here. A comment behind it goes in ``_lines_with``.
+_VALUE = re.compile(r"\s*(?:export\s+)?[A-Za-z_]\w*\s*[=:](.*)")
+#: A text in quotes in a JSON file. No pattern here has a repeat in a repeat that can take the same text in two ways: on a
+#: long line with a quote left open that would not end.
+_STRING = re.compile(r'\\.|"([^"\\]*(?:\\.[^"\\]*)*)"')
 #: Linux gives a program no longer NAME=VALUE than this, its end included (MAX_ARG_STRLEN).
 _LONGEST = 128 * 1024
+#: And opens no file by a longer path (PATH_MAX), nor does macOS.
+_LONGEST_PATH = 4096
 #: What stands between two rows of five hyphens before a private key's text.
 _PRIVATE = re.compile(r"BEGIN [A-Z ]{0,40}PRIVATE KEY")
-#: A word as a shell takes it, with the parts in quotes that it has.
-_WORD = re.compile(r"""(?:[^\s;&|()<>'"\\]+|\\.|'[^']*'|"(?:[^"\\]+|\\.)*")+""")
+#: A whole path in a text, up to what a shell or a setting takes apart.
+_PATHS = re.compile(r"""(?<![\w./~}\\])(?:~|\$HOME|\$\{HOME\})?/[^\s;&|()<>"'=:,\[\]{}?*$`\\]*""")
+#: What a shell takes a line apart in: what ends a word, a part in quotes, what a backslash keeps, and the rest.
+_PIECES = re.compile(r"""([\s;&|()<>]+)|'([^']*)'|"([^"\\]*(?:\\.[^"\\]*)*)"|\\(.)|([^\s;&|()<>'"\\]+|.)""", re.S)
 #: What a shell runs, which can read any file.
 _RUNS = re.compile(r"[$<]\((?!\()|`|\beval\b")
+#: What it reads itself: behind a ``.`` or a ``source`` where a command can begin, and behind ``<``.
+_READS = re.compile(r"""(?:(?:^|[;&|({!`\n]|\s['"])\s*|\b(?:then|do|else|elif|if|while|until|builtin|command)\s+)\\?(?:\.|source)\s+"""
+                    r"""([^\s;&|)]+)|(?<!<)<(?![<(&])\s*([^\s;&|)]+)""")
 #: No file of variables or of Claude's is longer, and no file that a variable names and that holds a key.
 _A_START_FILE, _A_NAMED_FILE = 16 * 1024 * 1024, 1024 * 1024
 #: What Claude and `gh` sign in with when a session has it, whatever its bot declares.
@@ -180,7 +188,8 @@ def _lines_with(old, text: str, is_key: bool) -> list[int]:
         if line.lstrip().startswith("#") and _bare(line.strip()) not in keys or not there(line):
             return False
         value = _VALUE.fullmatch(_bare(line))
-        parts = [line.strip(), *_STRING.findall(line), *(value.groups() if value else ())]
+        value = [re.split(r"\s#", value[1], maxsplit=1)[0].strip().rstrip(",;")] if value else []
+        parts = [line.strip(), *filter(None, _STRING.findall(line)), *value]
         return any(_has_one(old, one, is_key) for one in parts)
 
     found = [at for at, line in enumerate(lines, 1) if has(line)]
@@ -240,22 +249,18 @@ def _is_a_large_program(path: Path) -> bool:
 
 
 def named_in(files, given=()) -> tuple[dict[Path, set[Path]], list[str]]:
-    """The files that one of ``files`` gives a bot by a whole path, as for a private key's file, or reads, each with those
-    that do. Of a folder it is the ``.env`` in there. And, in words, each place whose text does not tell which file that is:
-    nothing is run to find that out. ``given`` has variables from elsewhere, by the place that they are in."""
+    """The files that are found named in one of ``files`` by a whole path, as a private key's file is, each with those that
+    name it. Of a folder it is the ``.env`` in there. And, in words, each place that names or reads a file which its text does
+    not tell: nothing is run to find that out. ``given`` has variables from elsewhere, by the place that they are in."""
     named, untold, known = {}, [], {os.path.realpath(path) for path in files}
 
     def look(where: str, texts, by: Path | None = None, tell: bool = True) -> None:
         for name, text in texts:
-            paths, told = _names(text)
-            if name:  # what a variable has is one text, which can have spaces, and no line that a shell reads
-                paths.append(_whole(text))
-                told = not _not_told(name, text)
-            for path in filter(None, paths):
+            for path in _paths(text):
                 path = path / CHANNEL_TOKEN_FILE if os.path.isdir(path) else path
                 if os.path.realpath(path) not in known and path != Path(os.devnull) and _may_be_there(path):
                     named.setdefault(path, set()).update({by} - {None})
-            if tell and not told:
+            if tell and (_not_told(name, text) if name else _reads_untold(text)):
                 untold.append(f"what {where} names or reads, since its text does not tell which file that is")
 
     for path in files:
@@ -263,34 +268,59 @@ def named_in(files, given=()) -> tuple[dict[Path, set[Path]], list[str]]:
             text = _text(path)
         except OSError:
             continue  # ``written_in`` says so
-        if path.name in (CHANNEL_TOKEN_FILE, "bot.conf"):
-            for at, line in enumerate(text.split("\n"), 1):
-                if not line.lstrip().startswith("#"):
-                    # What this program itself writes in ``bot.conf`` has paths with its own variables in them.
-                    look(f"line {at} of {path}", [("", line)], path, path.name != "bot.conf")
-        elif path.suffix == ".json" and text.strip():
-            look(f"a variable or a command in {path}", _given_in(_json(text), path.name not in _OF_THE_ACCOUNT), path)
+        if path.suffix == ".json":
+            if text.strip():
+                look(f"a variable or a command in {path}", _given_in(_json(text), path.name not in _OF_THE_ACCOUNT), path)
+            continue
+        for at, line in _lines(text):
+            # No shell reads a secret file, and what this program itself writes in ``bot.conf`` has its own variables in it.
+            look(f"line {at} of {path}", [("", line)], path, path.name == CHANNEL_TOKEN_FILE)
     for where, variables in given:
         look(where, [(name, str(value)) for name, value in variables.items()])
     return named, list(dict.fromkeys(untold))
 
 
-def _names(line: str) -> tuple[list[Path], bool]:
-    """Every whole path in a line of a shell's, whatever the line does with it, and whether its text tells each file that
-    it reads or puts in a variable."""
-    paths, told, end, before = [], not _RUNS.search(re.sub("'[^']*'", "", line)), 0, ""
-    for found in _WORD.finditer(line):
-        between, word = line[end:found.start()].strip(), re.sub(r"\\(.)|['\"]", r"\1", found[0])
-        parts = [word, word.partition("=")[2], *re.split("[=:,]", word), *re.split(r"[=:,\s]", word)]  # a command has more
-        whole = [path for part in parts if (path := _whole(part.rstrip("}")))]
-        paths += whole
-        name, sign, value = word.partition("=")
-        if between.endswith("<") and not between.endswith("<<") or not between and before in (".", "\\.", "source"):
-            told = told and bool(whole)
-        elif sign and re.fullmatch(r"[A-Za-z_]\w*", name):
-            told = told and not _not_told(name, value)
-        end, before = found.end(), found[0]
-    return paths, told
+def _lines(text: str):
+    """The lines that are no comment, as a shell takes them, each with the number that it begins with: one that ends in a
+    backslash goes on."""
+    begins, parts = 0, []
+    for at, line in enumerate(text.split("\n"), 1):
+        if parts or not line.lstrip().startswith("#"):
+            begins = begins if parts else at
+            parts.append(line)
+            if not line.endswith("\\"):
+                yield begins, "".join([*(one[:-1] for one in parts[:-1]), line])
+                parts = []
+    if parts:
+        yield begins, "".join(one[:-1] for one in parts)
+
+
+def _paths(text: str) -> list[Path]:
+    """The whole paths in ``text``, whatever stands around them, as far as that can be told: each up to what a shell or a
+    setting takes apart, and, since one can have spaces, up to the end of its word and of the text too."""
+    found = [one[0] for one in _PATHS.finditer(text)]
+    found += [word[begins.start():] for word in (text, *_words(text)) if (begins := _PATHS.search(word))]
+    return [path for one in dict.fromkeys(found) if (path := _whole(one.rstrip("}")))]
+
+
+def _words(text: str):
+    """The words of a shell's line, without their quotes."""
+    word = []
+    for piece in _PIECES.finditer(text):
+        if piece[1]:
+            yield "".join(word)
+            word = []
+        else:
+            word.append(piece[piece.lastindex])
+    yield "".join(word)
+
+
+def _reads_untold(line: str) -> bool:
+    """Whether a shell's line reads a file, or puts one in a variable, which its text does not tell."""
+    return bool(_RUNS.search(re.sub("'[^']*'", "", line))) or any(
+        _whole((one[1] or one[2]).strip("\"'")) is None for one in _READS.finditer(line)) or any(
+        _not_told(name, value) for name, sign, value in (word.partition("=") for word in _words(line))
+        if sign and re.fullmatch(r"[A-Za-z_]\w*", name))
 
 
 def _json(text: str):
@@ -312,6 +342,8 @@ def _given_in(settings, everything: bool):
     while left:  # and no function in itself, since a file can go deeper than those can
         values, gives = left.pop()
         for name, value in values.items() if isinstance(values, dict) else (("", one) for one in values):
+            if name.startswith("deny"):  # what a bot may not use
+                continue
             if isinstance(value, str) and gives:
                 yield "", value
             elif name == "env" and isinstance(value, dict):
@@ -323,15 +355,21 @@ def _given_in(settings, everything: bool):
 def _whole(text: str) -> Path | None:
     """The path that ``text`` is, when it is a whole one and nothing in it is a shell's to fill in."""
     text = re.sub(r"^(?:~|\$HOME|\$\{HOME\})(?=/)", lambda _: str(Path.home()), text)
-    return Path(text) if text.startswith("/") and not re.search(r"[$`*?\n\0]", text) else None
+    if not text.startswith("/") or len(text) > _LONGEST_PATH or re.search(r"[$`*?\n\0]", text):
+        return None
+    try:
+        return Path(os.fsdecode(os.fsencode(text)))
+    except UnicodeError:  # half a character, which JSON can have and no path
+        return None
 
 
 def _not_told(name: str, value: str) -> bool:
     """Whether the variable names a file, but not by its whole path. The value of another variable stands elsewhere."""
-    untold = [part for part in value.split(":") if _whole(part) is None]
-    if _whole(value) is not None or not untold or re.fullmatch(r"\$\w+|\$\{\w+\}|", value):
-        return False
-    return name.endswith(("_PATH", "_FILE", "_CREDENTIALS")) or any(re.match(r"\$.*/|/(?!/)", part) for part in untold)
+    value = re.sub(r"\$HOME\b|\$\{HOME\}", lambda _: str(Path.home()), value)
+    value = re.sub(r"\$\{\w+:?[-=]([^${}]*)\}", r"\1", value)  # what it is where that other one has none
+    untold = [part for part in value.split(":") if _whole(part) is None and not re.fullmatch(r"\$\w+|\$\{\w+\}|", part)]
+    return bool(untold) and _whole(value) is None and (name.endswith(("_PATH", "_FILE", "KEYFILE", "_CREDENTIALS")) or any(
+        re.match(r"\$.*/|/(?!/)", part) for part in untold))
 
 
 def _may_be_there(path: Path) -> bool:
@@ -517,6 +555,8 @@ class KeyChange:
     unreadable: list[Path] = field(default_factory=list)
     #: The files besides those that a file of the bots names, and that have an old key too, each with those that do.
     named: dict[Path, set[Path]] = field(default_factory=dict)
+    #: The files that it found named in those of the bots, and looked in too.
+    looked_in: list[Path] = field(default_factory=list)
     #: Whether this computer's GitHub sign-in is an old key.
     signed_in: bool = False
     #: What it could not look in, as one phrase each.
@@ -751,13 +791,17 @@ class KeyChange:
             return False
 
     def saw_nothing(self) -> None:
-        self.seen, self.written, self.unreadable, self.named, self.skipped, self.signed_in = {}, [], [], {}, [], False
+        self.seen, self.written, self.unreadable, self.named = {}, [], [], {}
+        self.looked_in, self.skipped, self.signed_in = [], [], False
 
     def _look_beyond(self, files, given, old) -> None:
         """See whether an old key is in a file that the start files name, or signs this computer in to GitHub. Only that is
         said of either, and what could not be looked in."""
         named, self.skipped = named_in(files, given)
+        if (program := self.context.paths.package.installation) is not None:  # whose own files are no place for a key
+            named = {path: by for path, by in named.items() if not path.is_relative_to(program.directory)}
         found, unreadable = written_in(named, old, True, _A_NAMED_FILE)
+        self.looked_in = [path for path in named if path not in unreadable]
         self.named = {path: named[path] for path, _at in found}
         self.skipped += [f"{path}, which is too large, no plain file, or not this account's to read" for path in unreadable
                          if not _is_a_large_program(path)]
@@ -1126,8 +1170,11 @@ def begin_set(*, root: Path, fleet: str | None, name: str, bot: str | None = Non
     old, unclear = {was and _told(was), *tokens.values()} - {"", None}, None
     if was and _told(was) is None:
         unclear = was.path, _bare(was.value)
-    # Each line goes, and a bot can have started before the last one was written.
-    old |= {given for line in dotenv.lines_for(level.path, name) if (given := _plainly(line))}
+    # Each line goes, and a bot can have started before the last one was written. No bot settles what an earlier one gave.
+    lines = [_plainly(line) for line in dotenv.lines_for(level.path, name)]
+    old |= {*lines} - {"", None}
+    if None in lines[:-1]:
+        unclear = level.path, None
     for one, token in tokens.items():
         if token is None:
             unclear = _channel_file(config.bots[one]), None

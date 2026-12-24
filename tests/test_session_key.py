@@ -283,12 +283,16 @@ def test_a_link_is_followed_as_a_shell_does(tmp_path, path, finds):
 
 def test_a_large_file_is_looked_in_without_a_wait(tmp_path):
     """Each of these texts has much of what a search can try over and over again."""
-    for text in (" " * 200_000, "=\\\n" * 100_000, "-----BEGIN PRIVATE KEY-----\n" * 20_000, '"A":"' * 100_000, "$HOME/" * 100_000):
-        path = tmp_path / ".env"
-        path.write_text(f"A={text}\n{KEY}={OLD_KEY}\n")
-        began = time.monotonic()
-        assert written_in([path], {"another-key-0001"}, True) == ([], []) and named_in([path])[0] == {}
-        assert time.monotonic() - began < 20
+    path = tmp_path / ".env"
+    for text in (" ", "=\\\n", "-----BEGIN PRIVATE KEY-----\n", '"A":"', "$HOME/", '\\"', '" ', "' ", "$(", "< ", "then . ", "/ ", "A=/x:",
+                 "~/", "${A:-", " #", "\\", "`", "{"):
+        text *= 100_000 // len(text)
+        for begins in ("A=", 'A="'):  # and a quote that nobody closed
+            path.write_text(f"{begins}{text}\n{begins}{text}{OLD_KEY}\n")
+            began = time.monotonic()
+            assert written_in([path], {"another-key-0001"}, True) == ([], []) and named_in([path])[0] == {}
+            assert written_in([path], {OLD_KEY}, True)[1] == [] and time.monotonic() - began < 20
+    assert connector_changes._whole("/a" * 5000) is None  # which no system opens, and each part of it would be looked for
 
 
 @pytest.mark.parametrize("line", [
@@ -296,7 +300,9 @@ def test_a_large_file_is_looked_in_without_a_wait(tmp_path):
     "export A=1 KEY_PATH={}", "if true; then export KEY_PATH={}; fi", '[ "$A" = 1 ] && export KEY_PATH={}', ': "${{KEY_PATH:={}}}"',
     "KEY_PATH=/none:{}", "HELPER='print-key --from {}'", "print-key --from={}",
     ". {}", "  source '{}'", '[ -r {0} ] && . "{0}"', "[ -s {0} ] && \\. {0}", "if [ -r x ]; then . {}; fi", "if . {}; then A=1; fi",
-    "builtin source {}", "set -a; . {}; set +a", "read -r A < {}; export A", 'while IFS= read -r one; do export "$one"; done < {}'])
+    "builtin source {}", "set -a; . {}; set +a", "read -r A < {}; export A", 'while IFS= read -r one; do export "$one"; done < {}',
+    "KEY_PATH=${{OTHER:-{}}}", "HELPER=@{}", "bash -c '. {}; run'", "A='cat {}; true'", "A='cat {}|head'", "A='head <{}'",
+    "A='{};/none'", """A='["--key", "{}"]'""", "A='db://host/x?sslkey={}&x=y'"])
 def test_a_file_that_a_start_file_names_is_looked_in_too(tmp_path, monkeypatch, line):
     """However the line is written, a whole path in it is one that a bot can read."""
     monkeypatch.setenv("HOME", str(tmp_path))
@@ -330,12 +336,26 @@ def test_a_named_file_can_have_spaces_in_its_path(tmp_path, line):
     path.write_text(f"{line.format(tmp_path)}\n")
     assert named_in([path]) == ({key: {path}}, [])
     assert named_in([], [("made up", {"A": str(key)})]) == ({key: set()}, [])
+    path = tmp_path / ".mcp.json"
+    for settings in ({"args": ["--key", str(key)]}, {"args": [f"--key-file={key}"]}, {"command": f"'{key}' --now"}):
+        path.write_text(json.dumps({"mcpServers": {"bank": settings}}))
+        assert named_in([path]) == ({key: {path}}, [])
 
 
-def test_what_this_program_writes_in_bot_conf_is_no_line_that_does_not_tell(tmp_path):
-    """Its paths have variables of its own in them, and each of those files is one that a bot starts from."""
-    (tmp_path / "bot.conf").write_text('BOT_DIR=$CLAUDLOBBY_ROOT/a-bot\nexport KEY_PATH="$HOME_OF_IT/a-key"\n')
-    assert named_in([tmp_path / "bot.conf"]) == ({}, [])
+@pytest.mark.parametrize("line", ["A=/none:\\\n{}", "print-key \\\n  --from {}", "A=\\\n{}"])
+def test_a_line_that_goes_on_in_the_next_one_is_one(tmp_path, line):
+    path, key = tmp_path / ".env", tmp_path / "a-key"
+    key.touch()
+    path.write_text(f"{line.format(key)}\nB=1 \\\nKEY_PATH=keys/a\n")
+    assert named_in([path]) == ({key: {path}}, [
+        f"what line 3 of {path} names or reads, since its text does not tell which file that is"])
+
+
+@pytest.mark.parametrize("name", ["bot.conf", "a-secret"])
+def test_what_no_person_wrote_for_a_shell_is_no_line_that_does_not_tell(tmp_path, name):
+    """The paths in ``bot.conf`` have variables of this program's own in them, and no shell reads a secret file."""
+    (tmp_path / name).write_text('BOT_DIR=$CLAUDLOBBY_ROOT/a-bot\nexport KEY_PATH="$HOME_OF_IT/a-key"\n')
+    assert named_in([tmp_path / name]) == ({}, [])
 
 
 @pytest.mark.parametrize("place, settings", [
@@ -347,7 +367,7 @@ def test_what_this_program_writes_in_bot_conf_is_no_line_that_does_not_tell(tmp_
     (".config.json", {"apiKeyHelper": "print-key --from {}"}), ("settings.json", {"apiKeyHelper": "print-key --from {}"}),
     ("settings.json", {"env": {"lower_case": "{}"}}), ("managed-settings.json", {"permissions": {"allow": ["Read({})"]}}),
     ("settings.local.json", {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "sh -c 'tell --key {}'"}]}]}}),
-    ("bot.conf", 'export KEY_PATH="{}"')])
+    ("bot.conf", 'export KEY_PATH="{}"'), ("a-secret", "# made up\nkey_file: {}\n"), ("a-secret.json", {"key_file": "{}"})])
 def test_a_file_that_a_setting_names_is_looked_in_too(tmp_path, place, settings):
     path, key = tmp_path / place, tmp_path / "a-key"
     key.touch()
@@ -355,11 +375,14 @@ def test_a_file_that_a_setting_names_is_looked_in_too(tmp_path, place, settings)
     assert named_in([path]) == ({key: {path}}, [])
 
 
-def test_what_claude_remembers_of_an_account_is_no_file_that_it_gives(tmp_path):
-    """Such as the folders that a person worked in, of which there are many."""
-    path, key = tmp_path / ".claude.json", tmp_path / "a-key"
+@pytest.mark.parametrize("name, settings", [
+    (".claude.json", {"projects": {"{}": {"history": ["{}"]}}}),
+    ("settings.json", {"permissions": {"deny": ["Read({})", "Bash({} *)"]}, "sandbox": {"filesystem": {"denyRead": ["{}"]}}})])
+def test_what_claude_remembers_or_denies_is_no_file_that_it_gives(tmp_path, name, settings):
+    """Such as the many folders that a person worked in, and the programs that a team's settings keep from its bots."""
+    path, key = tmp_path / name, tmp_path / "a-key"
     key.touch()
-    path.write_text(json.dumps({"projects": {str(key): {"history": [str(key)]}}}))
+    path.write_text(json.dumps(settings).replace("{}", str(key)))
     assert named_in([path]) == ({}, [])
 
 
@@ -376,7 +399,7 @@ def test_a_large_program_is_told_from_what_could_have_a_key(tmp_path, mode, size
     ("", True), ('{"env": "x"}', True), ('{"env": {"ABOUT": "an open source tool, `made` $(here)"}}', True),
     ('{"mcpServers": {"bank": {"command": "sh", "args": ["-c", ". secrets.env"]}}}', False),
     ('{"apiKeyHelper": "cat $(find . -name key)"}', False), ('{"mcpServers": {"bank": {"env": {"KEY_PATH": "keys/a"}}}}', False),
-    ("{// mine\n}", False), ("[" * 100_000, False), ('{"a":' * 900 + "1" + "}" * 900, True)])
+    ("{// mine\n}", False), ("[" * 100_000, False), ('{"env": {"A": "/keys/\\ud83d"}}', False), ('{"a":' * 900 + "1" + "}" * 900, True)])
 def test_a_setting_that_does_not_tell_its_file_is_said_and_no_other(tmp_path, text, told):
     """Nor is one that cannot be read as JSON, which Claude may read all the same."""
     path = tmp_path / "settings.json"
@@ -402,7 +425,8 @@ def test_a_named_file_in_a_closed_folder_is_not_taken_for_none(tmp_path):
     ". secrets.env", "source ./secrets.env", '. "$HERE/secrets.env"', ". $(touch {0}; echo {0})", "A=$(touch {0})", "A=`touch {0}`",
     'eval "touch {0}"', ". <(touch {0})", "KEY_PATH=keys/a-key", 'KEY_PATH="$HERE/a-key"', "A=${{HERE}}/a-key",
     "export A=1 KEY_PATH=keys/a-key", "KEY_CREDENTIALS=~someone/a-key", "read -r A < secrets.env", "if . secrets.env; then A=1; fi",
-    'A=/none:"$HERE/a-key"'])
+    'A=/none:"$HERE/a-key"', "bash -c '. secrets.env; run'", 'bash -c "source ./secrets.env && run"', "sh -c 'run <keys/a'",
+    "KEYFILE=keys/a", "KEY_PATH=${{OTHER:-keys/a}}"])
 def test_a_line_that_does_not_tell_which_file_it_reads_is_named_and_not_run(tmp_path, line):
     path, ran = tmp_path / ".env", tmp_path / "ran"
     path.write_text(f"A=1\n{line.format(ran)}\n")
@@ -705,7 +729,7 @@ def look(tmp_path, monkeypatch):
     and the variables of that."""
     def run(session: str, processes: list, variables: dict, **fields) -> KeyChange:
         asked = iter(processes)
-        paths = SimpleNamespace(root=tmp_path, bot_runtime=tmp_path.joinpath)
+        paths = SimpleNamespace(root=tmp_path, bot_runtime=tmp_path.joinpath, package=SimpleNamespace(installation=None))
         monkeypatch.setattr(connector_changes, "_sessions", lambda _root: ((), {ADA: (session, lambda: next(asked))}))
         monkeypatch.setattr(connector_changes, "_is_stopping", lambda *_: False)
         monkeypatch.setattr(connector_changes, "start_files", lambda _contexts: [])

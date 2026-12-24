@@ -205,13 +205,14 @@ def test_a_bot_whose_next_value_does_not_work_either_is_not_told_to_take_up_the_
     assert run.events()[-1] == "key_problem_recovered"
 
 
+@pytest.mark.parametrize("next_one", [dict(result="no_answer"), dict(result="unknown", checked=False)])
 @pytest.mark.parametrize("stays", [False, True])
-def test_a_bot_whose_next_value_got_no_answer_is_told_that_it_is_not_known_to_work(run, stays):
+def test_a_bot_whose_next_value_got_no_answer_is_told_that_it_is_not_known_to_work(run, stays, next_one):
     """The problem ends all the same, and does not stay open for good where no answer ever comes. ``stays`` is whether
     another bot still has the key at the level that had the problem, where it works again."""
     run(check(row(result="rejected"), row(bot="writer", result="rejected")), at())
     run.delivered.clear()
-    after = check(row(level="host", result="no_answer"), row(bot="writer", level="fleet" if stays else "bot"))
+    after = check(row(level="host", **next_one), row(bot="writer", level="fleet" if stays else "bot"))
     for hour in (1, 2):
         run(after, at(hours=hour))
     told = dict(run.delivered)

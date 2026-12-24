@@ -355,13 +355,15 @@ def _after(change) -> tuple[list[str], list[dict]]:
         lines.append(f"Keep the old {change.name} valid at its provider:" + (
             f" {keep[0]}." if len(keep) == 1 else "".join(f"\n  - {why}." for why in keep)))
     elif keep is not None:
-        lines.append(f"The old {change.name} was not found. This looked at the variables of every running bot of this installation "
-                     "and, for the key as plain text outside a comment, at the files that its bots start from: each .env and "
-                     "bot.conf, the settings of Claude and of its connectors, secret files and Telegram folders, and every file that "
-                     "one of those gives a bot or reads by its whole path, a large program aside." + (
-                         " It could not look at:" + "".join(f"\n  - {one}." for one in change.skipped)
-                         + "\nIf it is in none of that and" if change.skipped else " If")
-                     + " nothing else uses it, you can delete it at its provider.")
+        # What the look did, and no more: another place can have the key, and only a person knows of that.
+        lines += [f"The old {change.name} was not found. This looked at the variables of every running bot in the teams of this "
+                  "installation and, for the key as plain text outside a comment, at:",
+                  "  - the files that their bots start from: each .env, their bot.conf and .mcp.json, Claude's settings and account "
+                  "files, secret files and Telegram folders.",
+                  *([f"  - the files that it found named there: {', '.join(map(str, change.looked_in))}."] if change.looked_in else []),
+                  *(["It could not look at:", *(f"  - {one}." for one in change.skipped)] if change.skipped else []),
+                  ("If it is in none of that and" if change.skipped else "If") + " nothing else uses it, you can delete it at its "
+                  "provider."]
     return lines, rows
 
 
