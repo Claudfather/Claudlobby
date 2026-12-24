@@ -45,6 +45,8 @@ PROMISES = {
         "never admit or complete a task, and record a blocker when you are stuck",
         "Never edit, commit, push or merge.",
         "verdict starts with `APPROVE draft` or `CHANGES draft`",
+        "Before you answer from the project, run `git fetch origin` and read the files as they are on `origin/main`",
+        "Fetching doesn't change the files you see: export that commit as the reviewer does, and read it there.",
         "An assignment reaches you as one line, without its line breaks.",
         "is not permission to do it",
         "never sign in or connect anything yourself",

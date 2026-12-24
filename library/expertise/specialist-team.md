@@ -52,6 +52,11 @@ then the whole answer or draft, up to 4,000 bytes; the shorter summary length in
 branch. Say in your report whether the file belongs in the project or is only
 there to be read.
 
+Before you answer from the project, run `git fetch origin` and read the files as
+they are on `origin/main`, or on the commit your assignment names: your own copy
+may be old. Fetching doesn't change the files you see: export that commit as the
+reviewer does, and read it there. Say in your report which commit you read.
+
 An assignment reaches you as one line, without its line breaks. To read it as it
 was written, take `data.delivery.message_id` from
 `claudlobby --json assignment show ASSIGNMENT_ID` and run
