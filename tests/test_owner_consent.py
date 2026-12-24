@@ -370,7 +370,8 @@ def test_undeclared_presenter_and_non_proposal_refuse_before_presenting(local):
     "change,code",
     [
         ("owner-revoked", "owner_not_paired"),
-        ("owner-replaced", "workspace_binding_changed"),
+        ("owner-replaced", "workspace_request_expired"),  # a new pairing ends the requests from before it
+        ("owner-replaced-request-kept", "workspace_binding_changed"),  # as one written by an older version is
         ("competing-binding", "workspace_request_expired"),
         ("expired", "workspace_request_expired"),
     ],
@@ -388,6 +389,9 @@ def test_change_while_presented_refuses_in_the_storage_transaction(local, change
         if change == "owner-replaced":
             pairing = access.begin_pairing(OWNER)
             access.confirm_pairing(pairing.token, expected_principal=OWNER)
+        if change == "owner-replaced-request-kept":
+            with access._connection(write=True) as conn:
+                access._add_grant(conn, owner.revision + 2, OWNER, active=True)
         if change == "competing-binding":
             competing.append(
                 access.workspace().confirm(expected_proposal=proposed(local))

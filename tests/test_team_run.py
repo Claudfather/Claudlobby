@@ -26,6 +26,7 @@ from claudlobby.plane.owner_access import AccessDenied
 from claudlobby.plane.owner_setup import OwnerSetup, SetupEngine
 from claudlobby.plane.provider_signin import _names
 from claudlobby.plane.starter_team import first_team_source
+from tests.connected_session import CHANGES, change_connection
 from tests.test_owner_computer_run import Computer
 from tests.test_plane_owner_setup import ALIAS
 from tests.test_team_start import GOAL, Started, _sent_once, _stopped
@@ -158,6 +159,17 @@ def test_no_yes_clears_the_plan_and_starts_nothing(started, ending):
     assert read_update(computer.case.installation) == record
     assert not (computer.root / "local/web-app").exists() and not (computer.projects / 'first-project.git').exists()
     assert computer.team() == {"state": "none"} and computer.state() == "started"
+
+
+@pytest.mark.parametrize("change", CHANGES)
+def test_a_connection_that_changes_while_the_card_is_open_starts_nothing(started, change):
+    computer = started
+    record = read_update(computer.case.installation)
+    code = "setup_denied" if change == "ended" else "preview_lapsed"
+    with pytest.raises(StdioRefused, match=f"^{code}$"):
+        _run(computer, {"goal": GOAL}, Channel(during=lambda: change_connection(computer.access, change)))
+    assert _plans(computer) == [] and computer.rows() == [] and computer.waiters == []
+    assert read_update(computer.case.installation) == record and computer.card.sent == []
 
 
 def _goal_unsent(computer):

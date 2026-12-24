@@ -97,6 +97,7 @@ def test_the_result_and_request_list_keys(team):
 
 def test_every_refusal_code_is_one_core_can_send():
     sources = "".join((ROOT / path).read_text() for path in (
-        "claudlobby/plane/team_answer.py", "claudlobby/commands/host_owner_setup.py"))
+        "claudlobby/plane/team_answer.py", "claudlobby/plane/owner_connected.py",
+        "claudlobby/commands/host_owner_setup.py"))
     for code in FIXTURE["refusals"]:
         assert f'"{code}"' in sources, code
