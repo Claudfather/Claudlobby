@@ -4898,6 +4898,36 @@ def test_the_update_authorize_reads_its_gate_again_only_while_the_catalog_moves(
         assert store.load() is None
 
 
+def test_a_refused_operator_check_says_what_to_do_before_a_long_list_of_names(update, monkeypatch):
+    """The updater shows one line of the authorize stage's refusal, cut to 500 characters."""
+    from types import SimpleNamespace
+    from claudlobby import git_update as updater, update_entry
+    from claudlobby.command_result import CommandFailure
+    from claudlobby.commands import operator_context
+    from claudlobby.supervision_inventory import CatalogChanged
+    from tests.settle_clock import settle_clock
+    installation, before, _, _ = update
+    settle_clock(monkeypatch)
+    moved = "loaded launchd jobs changed: appeared " + ", ".join(f"com.example.application{n}" for n in range(40))
+
+    def gate_read(root=None):
+        raise CommandFailure("unavailable", "operator ancestry could not be verified: " + moved) from CatalogChanged(moved)
+
+    def run_stage(store, stage, command, **_kwargs):
+        with pytest.raises(UpdateError) as refused:
+            update_entry._authorize(store, installation, SimpleNamespace(source_revision=before), None, None,
+                                    SimpleNamespace(convert_sealed=False, mission_owner=False))
+        return subprocess.CompletedProcess(command, 6, "", f"{refused.value}\n")
+    monkeypatch.setattr(operator_context, "_read_operator_context", gate_read)
+    monkeypatch.setattr(updater, "_run_stage", run_stage)
+    with UpdateStore(installation) as store, pytest.raises(UpdateError) as shown:
+        updater._application_stage(store, "authorize", python=Path(sys.executable).resolve())
+    message = str(shown.value)
+    assert message.startswith("application stage authorize refused (exit 6): services or apps kept starting or stopping")
+    assert "): run the command again; operator ancestry could not be verified: " + moved[:60] in message
+    assert message.endswith("; no update operation was recorded") and "application39" not in message
+
+
 def _stage_python(installation):
     interpreter = Path(sys.executable).resolve()
     install_launcher(installation, interpreter=interpreter)
