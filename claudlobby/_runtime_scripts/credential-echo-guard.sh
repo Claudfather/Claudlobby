@@ -75,8 +75,8 @@ _event() { # <event> <data_json> — count a refusal or an unparsed command
 }
 
 _deny() { # <reason> — print the refusal; the caller then records it and exits
-    jq -nc --arg r "$1" \
-        '{hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:$r}}'
+    _feed "$1" jq -Rsc \
+        '{hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:rtrimstr("\n")}}'
 }
 
 _feed() { # <text> <command...> — the command reads the text through a pipe; its own status counts
@@ -104,7 +104,8 @@ rest="$verdict"$'\t\t\t'
 kind="${rest%%$'\t'*}"; rest="${rest#*$'\t'}"
 row="${rest%%$'\t'*}"; rest="${rest#*$'\t'}"
 cli="${rest%%$'\t'*}"; rest="${rest#*$'\t'}"
-reason="${rest%%$'\t'*}"
+# What is left is the reason and the tabs added above. They go from the end, in one pass.
+reason="${rest%$'\t'}"; reason="${reason%$'\t'}"; reason="${reason%$'\t'}"
 
 case "$kind" in
 allow) _allow ;;
@@ -116,7 +117,7 @@ unparsed)
     ;;
 deny)
     [ -n "$reason" ] || _bail "decider returned no reason"
-    _deny "$reason"
+    _deny "$reason" || _bail "answer not built"
     # The record names the row and the CLI, never the command: it can carry a value.
     _event credential_echo_refused "$(jq -nc --arg row "$row" --arg cli "$cli" '{row: $row, cli: $cli}' 2>/dev/null || echo '{}')"
     exit 0

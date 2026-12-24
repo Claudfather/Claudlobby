@@ -25,7 +25,15 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import constructed_env, read_fleet_events
-from tests.test_credential_echo_guard import SHORT_AND_LONG, _env_with_no_temp_folder, _file_size_limit_zero
+from tests.test_credential_echo_guard import (
+    SHORT_AND_LONG,
+    TEXT,
+    _beside_a_quick_decider,
+    _breadcrumbs,
+    _env_with_no_temp_folder,
+    _file_size_limit_zero,
+    _path_with_a_jq_that_fails_on,
+)
 from tests.test_plane_events_door import _serving
 
 REPO = Path(__file__).resolve().parent.parent
@@ -52,11 +60,11 @@ def tree(tmp_path):
     return os.path.realpath(vault), os.path.realpath(proj)
 
 
-def _run(payload: dict, vault: str | None) -> tuple[int, str]:
-    env = constructed_env()
+def _run(payload: dict, vault: str | None, guard: Path = GUARD, **more: str) -> tuple[int, str]:
+    env = constructed_env(**more)
     if vault is not None:
         env["CLAUDRON_VAULT_PATH"] = vault
-    p = subprocess.run(["bash", str(GUARD)], input=json.dumps(payload),
+    p = subprocess.run(["bash", str(guard)], input=json.dumps(payload),
                        capture_output=True, text=True, env=env, timeout=60)
     return p.returncode, p.stdout
 
@@ -220,6 +228,43 @@ class TestTheHookEndToEnd:
                                              "tool_input": {"command": "git checkout -b x" + more}}))
         assert p.returncode == 0, (p.returncode, p.stderr)
         assert _decision(p.stdout) == "deny", p.stdout
+
+    def test_the_command_is_judged_from_standard_input(self, tree):
+        vault, project = tree
+        _check_bash(vault, vault, "git checkout -b x #" + TEXT, "deny")
+        _check_bash(vault, project, "git checkout -b x #" + TEXT, None)
+
+    def test_the_command_is_judged_as_typed(self, tree):
+        vault, _ = tree
+        # Bash ends a line, and so a comment, at a newline only.
+        _check_bash(vault, vault, "ls # not run:\rgit checkout -b x", None)
+        _check_bash(vault, vault, "ls # run:\ngit checkout -b x", "deny")
+
+    def test_the_reason_reaches_jq_through_the_pipe(self, tree, tmp_path):
+        vault, _ = tree
+        lone = _beside_a_quick_decider(tmp_path, GUARD, "vault-git-decide.py", "deny\t" + TEXT)
+        rc, out = _run({"tool_name": "Bash", "cwd": vault,
+                        "tool_input": {"command": "git checkout -b x"}}, vault, lone)
+        assert rc == 0 and _decision(out) == "deny"
+        reason = json.loads(out)["hookSpecificOutput"]["permissionDecisionReason"]
+        assert reason.startswith(f"git {TEXT} inside the vault") and reason.endswith("if you believe this is wrong.")
+
+    def test_an_answer_that_is_not_built_leaves_a_breadcrumb(self, tree, tmp_path):
+        vault, _ = tree
+        lone = _beside_a_quick_decider(tmp_path, GUARD, "vault-git-decide.py", "deny\tcheckout")
+        log, path = _breadcrumbs(tmp_path), _path_with_a_jq_that_fails_on("permissionDecisionReason", tmp_path)
+        assert _run({"tool_name": "Bash", "cwd": vault,
+                     "tool_input": {"command": "git checkout -b x"}}, vault, lone, PATH=path) == (0, "")
+        assert "answer not built" in log.read_text()
+
+    def test_a_decider_that_does_not_start_leaves_a_breadcrumb(self, tree, tmp_path):
+        vault, _ = tree
+        lone = _beside_a_quick_decider(tmp_path, GUARD, "vault-git-decide.py", "deny\tcheckout")
+        (tmp_path / "vault-git-decide.py").write_text("no Python here\n")
+        log = _breadcrumbs(tmp_path)
+        assert _run({"tool_name": "Bash", "cwd": vault,
+                     "tool_input": {"command": "git checkout -b x"}}, vault, lone) == (0, "")
+        assert "decider failed" in log.read_text()
 
 
 # --- the decision is recorded as data ---------------------------------------

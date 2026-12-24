@@ -70,6 +70,7 @@ def _file_size_limit_zero() -> None:
 LONG = " #" + "x" * 70_000
 # Over what a pipe takes before anybody reads it: 16 memory pages, 64 KiB on most hosts, 256 KiB on some.
 LONGER = " #" + "x" * 300_000
+TEXT = "x" * 1_100_000
 # Quotes, backslashes and line ends all through, as in a script that a command writes.
 QUOTED = "\n" + "echo \"some words of text\" 'x' a\\ b\n" * 8_000
 SHORT_AND_LONG = pytest.mark.parametrize(
@@ -93,6 +94,23 @@ def _beside_a_quick_decider(tmp_path: Path, guard: Path, decider: str, answer: s
     shutil.copy2(guard, copy)
     (tmp_path / decider).write_text(f"print({answer!r})\n")
     return copy
+
+
+def _breadcrumbs(folder: Path) -> Path:
+    """Where a guard's copy in this folder leaves its breadcrumb: a stand-in lib-common.sh writes it down."""
+    log = folder / "breadcrumbs"
+    log.touch()
+    (folder / "lib-common.sh").write_text(f'emit_script_error() {{ printf "%s\\n" "$4" >> "{log}"; }}\n')
+    return log
+
+
+def _path_with_a_jq_that_fails_on(word: str, folder: Path) -> str:
+    """A PATH whose `jq` ends with an error when its arguments hold this word, and else is the real one."""
+    stand_in = folder / "bin/jq"
+    stand_in.parent.mkdir()
+    stand_in.write_text(f'#!/bin/bash\ncase "$*" in *{word}*) exit 5 ;; esac\nexec "{shutil.which("jq")}" "$@"\n')
+    stand_in.chmod(0o755)
+    return f"{stand_in.parent}:{os.environ['PATH']}"
 
 
 def _as_written(row: dict) -> str:
@@ -395,6 +413,21 @@ def test_an_answer_counts_when_its_input_was_not_read_to_the_end(tmp_path):
     lone = _beside_a_quick_decider(tmp_path, GUARD, "credential-echo-decide.py", "deny\trow\tgh\twhy")
     p = _run("gh auth token" + LONGER, guard=lone)
     assert p.returncode == 0 and _decision(p) == ("deny", "why"), (p.returncode, p.stdout, p.stderr)
+
+
+def test_an_answer_that_is_not_built_leaves_a_breadcrumb(tmp_path):
+    lone = _beside_a_quick_decider(tmp_path, GUARD, "credential-echo-decide.py", "deny\trow\tgh\twhy")
+    log, path = _breadcrumbs(tmp_path), _path_with_a_jq_that_fails_on("permissionDecisionReason", tmp_path)
+    p = _run("gh auth token", env=constructed_env(PATH=path), guard=lone)
+    assert (p.returncode, p.stdout) == (0, ""), p.stderr
+    assert "answer not built" in log.read_text()
+
+
+def test_the_reason_reaches_jq_through_the_pipe(tmp_path):
+    lone = _beside_a_quick_decider(tmp_path, GUARD, "credential-echo-decide.py", "deny\trow\tgh\t" + TEXT)
+    p = _run("gh auth token", guard=lone)
+    assert p.returncode == 0 and p.stdout, (p.returncode, p.stderr)
+    assert _decision(p) == ("deny", TEXT)
 
 
 @pytest.mark.parametrize(
