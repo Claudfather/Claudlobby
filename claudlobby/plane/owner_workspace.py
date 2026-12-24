@@ -36,11 +36,12 @@ _SCHEMA = (
 )
 
 
-def link_code(digest: str) -> str:
+def link_code(digest: str, statement: str) -> str:
     """The eight digits that name one waiting request to a person: the website shows them, this computer's terminal
-    asks for them. Both work them out from the request's SHA-256 digest, the only part of it stored here. They choose
-    a request; they approve nothing, and the website's copy of this function must give the same digits."""
-    named = hashlib.sha256(("claudlobby workspace link code v1\n" + digest).encode("ascii")).digest()
+    asks for them. Both work them out from the request's SHA-256 digest, the only part of it stored here, and the id
+    (``jti``) of the website's signed statement for it, so a request has them once it is signed for. They choose a
+    request; they approve nothing, and the website's copy of this function must give the same digits."""
+    named = hashlib.sha256(f"claudlobby workspace link code v2\n{digest}\n{statement}".encode("ascii")).digest()
     return f"{int.from_bytes(named[:8], 'big') % 10**8:08d}"
 
 
@@ -333,13 +334,18 @@ class OwnerWorkspace:
             return self._proposal(conn, _digest(nonce), nonce=nonce)
 
     def inspect_code(self, code):
-        """The one waiting request with these eight digits. Two with the same digits are both refused."""
+        """The one waiting request with these eight digits. Two with the same digits are both refused, and one that
+        isn't signed for has none."""
         if not isinstance(code, str) or not _LINK_CODE.fullmatch(code):
             raise AccessDenied("invalid_credential")
         with self.access._connection() as conn:
             self._schema(conn)
-            named = [row["digest"] for row in conn.execute("SELECT digest FROM workspace_challenges")
-                     if link_code(row["digest"]) == code]
+            try:
+                named = [row["digest"] for row in conn.execute(
+                             "SELECT digest,proposal FROM workspace_challenges WHERE proposal IS NOT NULL")
+                         if link_code(row["digest"], json.loads(row["proposal"])["jti"]) == code]
+            except (KeyError, TypeError, ValueError):
+                raise AccessUnavailable() from None
             if len(named) != 1:
                 raise AccessDenied("workspace_code_shared" if named else "workspace_request_expired")
             return self._proposal(conn, named[0])
