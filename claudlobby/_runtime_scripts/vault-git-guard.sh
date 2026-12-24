@@ -69,8 +69,10 @@ _bail() { # <reason> — fail open, but leave a breadcrumb
 _event() { # <event> <detail> — count a fail-open or a denial on the plane
     # The door is <type> <source> <data_json>: the source names this script,
     # and the detail is data, built by jq because a detail can carry quotes.
+    # Its first 2,000 characters: the plane stores a record of that size whole.
     local data
-    data=$(jq -nc --arg detail "$2" '{detail: $detail}' 2>/dev/null) || data='{}'
+    data=$(_feed "$2" jq -nc --rawfile detail /dev/stdin \
+        '{detail: ($detail|rtrimstr("\n")|.[:2000])}' 2>/dev/null) || data='{}'
     # A subshell, as in _bail.
     (
         # shellcheck source=lib-common.sh
@@ -80,8 +82,9 @@ _event() { # <event> <detail> — count a fail-open or a denial on the plane
 }
 
 _deny() { # <reason> — print the refusal; the caller then records it and exits
-    _feed "$1" jq -Rsc \
-        '{hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:rtrimstr("\n")}}'
+    # --rawfile and not -Rs, which can split a character between two of its blocks.
+    _feed "$1" jq -nc --rawfile r /dev/stdin \
+        '{hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:($r|rtrimstr("\n"))}}'
 }
 
 _feed() { # <text> <command...> — the command reads the text through a pipe; its own status counts

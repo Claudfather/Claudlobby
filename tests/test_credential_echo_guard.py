@@ -70,7 +70,8 @@ def _file_size_limit_zero() -> None:
 LONG = " #" + "x" * 70_000
 # Over what a pipe takes before anybody reads it: 16 memory pages, 64 KiB on most hosts, 256 KiB on some.
 LONGER = " #" + "x" * 300_000
-TEXT = "x" * 1_100_000
+# Two-byte characters before and after a single letter: read in blocks, some stand where two blocks meet.
+TEXT = "é" * 275_000 + "x" + "é" * 275_000
 # Quotes, backslashes and line ends all through, as in a script that a command writes.
 QUOTED = "\n" + "echo \"some words of text\" 'x' a\\ b\n" * 8_000
 SHORT_AND_LONG = pytest.mark.parametrize(
