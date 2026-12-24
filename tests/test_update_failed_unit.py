@@ -339,7 +339,7 @@ def restore(store, key, *_):
     store.save(record)
 operation.restore_consumer = restore
 operation.service_is_back = lambda *_: True
-operation.read_current_config = lambda *_args, **_options: {}
+operation.read_current_config = lambda *_args, **_options: {"fleets": {}}
 operation._resume_restarted = lambda *_: None
 Path(sys.argv[2]).touch()
 operation.restore_operation(Store(), None)
@@ -361,7 +361,8 @@ def watched(tmp_path, monkeypatch):
     def run(row, *hangs):
         rows = [bot(name, **row) for name in NAMES]
         rows += [unit(key, team=key.split(".")[2]) for key in JOBS]
-        path.write_text(json.dumps({"phase": "restore", "config_committed": True, "candidate_config": {}, "target": "a" * 40,
+        path.write_text(json.dumps({"phase": "restore", "config_committed": True, "candidate_config": {"fleets": {}},
+                                    "target": "a" * 40,
                                     "request_id": REQUEST, "consumers": dict(rows), "runner_progress": AT_WORK}))
         store = SimpleNamespace(load=lambda: json.loads(path.read_text()))
         try:

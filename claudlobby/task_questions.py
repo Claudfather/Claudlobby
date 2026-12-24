@@ -24,7 +24,7 @@ from .task_operations import (TaskActor, TaskConflictError, TaskOperationContext
 from .task_permissions import proven_intent
 from .task_queries import (TaskEscalation, TaskNotFoundError, TaskQueryError, show_assignment,
                            task_escalations_from_snapshot)
-from .task_state import TaskSnapshot, _rows, read_tasks
+from .task_state import TaskSnapshot, TaskStateError, _rows, read_tasks
 
 
 EMITTER = "claudlobby.task-questions.v1"
@@ -49,6 +49,7 @@ class QuestionEnd:
     at: str
     text: str | None = None
     withheld: bool = False
+    grant: str | None = None  # the permission it was given under; None for one given at the computer itself
 
 
 @dataclass(frozen=True)
@@ -67,6 +68,10 @@ class Question:
 class QuestionResult:
     question: Question
     replayed: bool
+
+
+class TaskBusyError(TaskOperationUnavailableError):
+    """Something else is changing the task, and nothing was recorded."""
 
 
 class QuestionClosedError(TaskConflictError):
@@ -97,7 +102,7 @@ def _end(conn, root, row, question_id) -> QuestionEnd | None:
     if intent is None or data.get("question_id") != question_id:
         raise TaskConflictError("what was recorded about this question cannot be proven")
     return QuestionEnd(state, data["operation_request_id"], TaskActor(row["subject_uid"], row["subject_alias"]),
-                       row["occurred_at"], data.get("text"), bool(data.get("withheld")))
+                       row["occurred_at"], data.get("text"), bool(data.get("withheld")), data.get("grant"))
 
 
 def question_ends(conn: sqlite3.Connection, question_ids, *, root, fleet_uid) -> tuple[dict, set]:
@@ -172,43 +177,83 @@ def answer_fields(conn, question_ids, unread, *, root) -> dict:
 def read_question(conn, question_id, *, root, host_uid, fleet_uid) -> Question:
     if not isinstance(question_id, str) or not re.fullmatch(ID_PATTERNS["event"], question_id):
         raise TaskQueryError("a question is named by its event ID, as fleet inbox lists it")
-    row = next(iter(_rows(conn, "SELECT * FROM events WHERE event_id=? AND kind='task' AND event='escalated'"
-                                " AND host_uid=? AND fleet_uid=?", (question_id, host_uid, fleet_uid))), None)
-    if row is None:
-        raise TaskNotFoundError("this team has no such question")
-    task_id = row["work_item_id"] or show_assignment(conn, row["assignment_id"], fleet_uid=fleet_uid).task.task_id
-    snapshot = read_tasks(conn, fleet_uid=fleet_uid, task_ids=(task_id,))
-    task = snapshot.get(task_id)
-    if task is None:
-        raise TaskNotFoundError("this team has no such question")
-    task.require_resolved()
-    ends, unread = question_ends(conn, [question_id], root=root, fleet_uid=fleet_uid)
-    if unread:
-        raise TaskConflictError("What became of this question cannot be read.")
-    end = ends.get(question_id)
-    state = (end.state if end else "task_ended" if not task.open else "waiting" if any(
-        item.event_id == question_id for item in task_escalations_from_snapshot(snapshot).items) else "passed")
+    found = read_questions(conn, [question_id], root=root, host_uid=host_uid, fleet_uid=fleet_uid)[question_id]
+    if isinstance(found, TaskQueryError):
+        raise found
+    return found
+
+
+def read_questions(conn, question_ids, *, root, host_uid, fleet_uid) -> dict[str, Question | TaskQueryError]:
+    """Each of these questions by its ID, or why it can't be read, so one damaged task hides no other. The records
+    are gone through once for all of them."""
+    found, rows, tasks = dict.fromkeys(question_ids), {}, {}
+    for row in _rows(conn, "SELECT * FROM events WHERE event_id IN (SELECT value FROM json_each(?)) AND kind='task'"
+                           " AND event='escalated' AND host_uid=? AND fleet_uid=?",
+                     (json.dumps(list(found)), host_uid, fleet_uid)):
+        rows[row["event_id"]] = row
+        try:
+            tasks[row["event_id"]] = row["work_item_id"] or show_assignment(
+                conn, row["assignment_id"], fleet_uid=fleet_uid).task.task_id
+        except (TaskQueryError, TaskStateError) as exc:
+            found[row["event_id"]] = _unreadable(exc)
+    snapshot = read_tasks(conn, fleet_uid=fleet_uid, task_ids=set(tasks.values()))
+    waiting = {item.event_id for item in task_escalations_from_snapshot(snapshot).items}
+    ends, unread = question_ends(conn, tasks, root=root, fleet_uid=fleet_uid)
+    for question_id in found:
+        task = snapshot.get(tasks.get(question_id))
+        if found[question_id] is None and task is None:
+            found[question_id] = TaskNotFoundError("this team has no such question")
+        elif question_id in unread:
+            found[question_id] = TaskConflictError("What became of this question cannot be read.")
+        elif found[question_id] is None:
+            try:
+                found[question_id] = _question(conn, root, rows[question_id], task.require_resolved(),
+                                               ends.get(question_id), question_id in waiting)
+            except (TaskQueryError, TaskStateError, sqlite3.IntegrityError) as exc:
+                found[question_id] = _unreadable(exc)
+    return found
+
+
+def _unreadable(exc) -> TaskQueryError:
+    return exc if isinstance(exc, TaskQueryError) else TaskConflictError("This question's task cannot be read.")
+
+
+def _question(conn, root, row, task, end, waits) -> Question:
+    state = end.state if end else "task_ended" if not task.open else "waiting" if waits else "passed"
     try:
         words = json.loads(row["detail"] or "{}").get("question")
     except (ValueError, AttributeError):
         words = None
-    return Question(question_id, task_id, row["occurred_at"], _asker(conn, root, row),
+    return Question(row["event_id"], task.task_id, row["occurred_at"], _asker(conn, root, row),
                     words if isinstance(words, str) else None, state, end, task.open)
+
+
+_NOT_AN_ANSWER = {
+    "empty": "The answer is empty.",
+    "unreadable": "The answer is not readable text.",
+    "too_long": "The answer is too long: {size:,} bytes, and {most:,} is the most.",
+    "not_allowed_characters": "The answer holds a control character or one that turns the text's direction. "
+                              "Take it out, or type the answer again."}
+
+
+def answer_problem(text) -> str | None:
+    """Why ``text`` can't be an answer, as a key of ``_NOT_AN_ANSWER``, or None when it can."""
+    if not isinstance(text, str) or not text.strip():
+        return "empty"
+    try:
+        size = len(text.encode("utf-8"))
+    except UnicodeError:
+        return "unreadable"
+    if size > ANSWER_BYTES:
+        return "too_long"
+    return "not_allowed_characters" if any(found[0] not in "\n\t" for found in ACTS_ON_SCREEN.finditer(text)) else None
 
 
 def answer_words(text) -> str:
     """``text`` as an answer, or a refusal that says what to change. Never cut."""
-    if not isinstance(text, str) or not text.strip():
-        raise TaskQueryError("The answer is empty.")
-    try:
-        size = len(text.encode("utf-8"))
-    except UnicodeError as exc:
-        raise TaskQueryError("The answer is not readable text.") from exc
-    if size > ANSWER_BYTES:
-        raise TaskQueryError(f"The answer is too long: {size:,} bytes, and {ANSWER_BYTES:,} is the most.")
-    if any(found[0] not in "\n\t" for found in ACTS_ON_SCREEN.finditer(text)):
-        raise TaskQueryError("The answer holds a control character or one that turns the text's direction. "
-                             "Take it out, or type the answer again.")
+    if problem := answer_problem(text):
+        raise TaskQueryError(_NOT_AN_ANSWER[problem].format(
+            size=len(text.encode("utf-8")) if problem == "too_long" else 0, most=ANSWER_BYTES))
     return text
 
 
@@ -259,17 +304,18 @@ def _record_when_free(*args):
             if not isinstance(exc.__cause__, BlockingIOError):
                 raise
             if time.monotonic() >= until:
-                raise TaskOperationUnavailableError(
+                raise TaskBusyError(
                     "The task is being changed right now, so nothing was recorded. Try again in a moment.") from exc
         time.sleep(0.05)
 
 
 def answer_question(ctx: TaskOperationContext, request_id: str, question_id: str, *, text: str,
-                    keep_words: bool, admit_read=None) -> QuestionResult:
+                    keep_words: bool, grant: str | None = None, admit_read=None) -> QuestionResult:
     """Record an authenticated person's answer. The caller proves the person; a bot's context never can.
 
     With ``keep_words`` false the record and its receipt say that there is an answer and nothing of what it is.
-    The setting can change between two tries, so a request is the same one in either form."""
+    The setting can change between two tries, so a request is the same one in either form. ``grant`` names the
+    permission of a person who answers from the website."""
     if ctx.caller_fleet_uid is not None or not re.fullmatch(r"human:[^\s:/]+", ctx.caller.alias):
         raise TaskConflictError("only a person can answer a question")
     answer_words(text)
@@ -283,7 +329,8 @@ def answer_question(ctx: TaskOperationContext, request_id: str, question_id: str
                  semantic_digest(dict(question_id=question_id, withheld=True))]
     return _record_when_free(ctx, request_id, question_id, "question_answered",
                              semantics if keep_words else semantics[::-1],
-                             dict(text=text if keep_words else None, withheld=not keep_words), allow, admit_read)
+                             dict(text=text if keep_words else None, withheld=not keep_words,
+                                  **({"grant": grant} if grant else {})), allow, admit_read)
 
 
 def withdraw_question(ctx: TaskOperationContext, request_id: str, question_id: str) -> QuestionResult:

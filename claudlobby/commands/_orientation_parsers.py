@@ -184,7 +184,8 @@ def register_orientation_subparsers(sub, *, list_only=None):
             inbox.add_argument("--cursor", metavar="TOKEN", help="Continue the same viewer's work/report pages")
             inbox.set_defaults(func=_inbox_dispatch, public_command="fleet.inbox")
         if domain == "project":
-            from ._project_parsers import register_project_look, register_project_merge
+            from ._project_parsers import register_project_exchange, register_project_look, register_project_merge
+            register_project_exchange(children)
             register_project_look(children)
             register_project_merge(children)
         if domain in ("bot", "fleet"):
@@ -296,8 +297,14 @@ def register_orientation_subparsers(sub, *, list_only=None):
                     route.add_argument("--request-id", metavar="UUID",
                                        help="On your own ID: this request's UUID. A bot's compact "
                                             "on itself records a request and types nothing (#1053)")
-                    route.add_argument("--cancel", action="store_true",
-                                       help="On your own ID: withdraw your pending compaction request")
+                    how = route.add_mutually_exclusive_group()
+                    how.add_argument("--carry-on", action="store_true",
+                                     help="On your own ID: once the compaction is done, one line tells you to "
+                                          "carry on with your open work. Without it you stay idle until "
+                                          "somebody writes to you. A pending request, such as your "
+                                          "close's, gets the line too (#3779)")
+                    how.add_argument("--cancel", action="store_true",
+                                     help="On your own ID: withdraw your pending compaction request")
             elif domain == "project" and verb == "show":
                 route.add_argument("project_id", metavar="PROJECT", help="Exact project key")
             elif domain == "context":

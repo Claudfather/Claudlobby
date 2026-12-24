@@ -31,6 +31,7 @@ Each row in the protocol keeps what its event means and what the manager does; t
 - `compaction_sent` — It carries the request, the host compaction slot's lease and each guard's reading.
 - `compaction_proven` — The host's compaction slot is free again.
 - `compaction_skipped` — `request: kept` while a guard says not now (a PreCompact hook that refuses, the slot held or load1 at 40, a screen that changed under the send lock); `request: dropped` when it ended unsent (2 hours old, an assignment delivered since it, a compaction since it, a close's context under the floor).
+- `compaction_carry_on_failed` — `reason`: `not_ready` (no ready pane for 10 minutes; `detail` is what the last look read), `not_submitted` (typed, and still in the input box), `send_failed`, `cut_off` (keepalive ended while it typed), `note_not_written` or `note_unreadable` (its own note of the line owed).
 
 ### A bot stopped through `bot stop` raises no alert (#2243)
 
@@ -74,10 +75,11 @@ The per-type loop: (That loop is over **type strings**, never bot paths — the 
 | `bridge_down`, `channel_refused`, `native_launch_refused`, `reload_failed`, `connector_copies_stuck`, `plugin_update_failed`, `restart_failed`, `keepalive_failed`, `keepalive_silent`, `alert_target_refused`, `alert_pair_unreachable`, `fleet_alert` | a FLEET ALERT raised with a fleet in scope: a fleet job, a bot's start, bring-up or keepalive, `fleet notify --level alert` (`fleet_alert`) | the fleet, read as bot `fleet` |
 | `unit_failed` | fleet-pulse, once an episode, for an owned unit in the failed state (#2532) | the fleet for one of its own units (bot `fleet`); the host for a host unit |
 | `compaction_not_proven` | keepalive, once a request: no compaction proven within 10 minutes of the `/compact` it typed (#1053) | the bot |
+| `compaction_carry_on_failed` | keepalive, once a request made with `--carry-on`: the one line after the proof did not go in (#3779) | the bot |
 | `work_resume_failed` | keepalive, as a FLEET ALERT, once per turn a restart cut off or Claude refused for its sign-in: the one recovery prompt was not submitted, and nothing retries; the reason names the bot | the fleet, read as bot `fleet` |
 | `signin_restart_failed` | keepalive, as a FLEET ALERT, once per saved sign-in: a new Claude sign-in is saved for a bot Claude had signed out, and the restart that would use it failed. Nothing retries: restart the bot the reason names | the fleet, read as bot `fleet` |
 | `project_clone_failed` | `start-bot.sh`, once per start, for each declared project whose copy it could not make | the bot |
-| `key_problem_opened`, `key_problem_reminded` | the hourly key check, once when a key a bot needs fails, then at 1, 3 and 7 days and weekly while it does | the fleet, read as bot `fleet` |
+| `key_problem_opened`, `key_problem_reminded` | the hourly key check, once when a key a bot needs fails, then at 1, 3 and 7 days and weekly while it does, and when a bot joins or leaves the problem | the fleet, read as bot `fleet` |
 | `rolling_restart_stalled` | a FLEET ALERT from `rolling-restart.sh` when a roll halts | the fleet of the shell that ran it, else the host: not the fleet it was rolling (#2112) |
 | `disk_high`, `memory_high`, `memory_thrash`, `memory_thrash_unarmed`, `undervoltage`, `storage_stall`, `host_health`, `binary_update_failed`, `binary_unrunnable`, `vault_sync_failed` | a FLEET ALERT from a host job, which runs with no fleet | the host, as is any FLEET ALERT raised with no fleet in scope; no fleet's `event list` reads it |
 | `host_update_stopped` | the managed updater's job, once for each run that ended unfinished or refused, left something down or was killed (#3529) | the host; no fleet's `event list` reads it |

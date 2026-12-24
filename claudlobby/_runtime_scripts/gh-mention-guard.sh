@@ -108,6 +108,6 @@ updated="$(_feed "$orig" "$PY_BIN" "$REWRITER" --bots "$BOTS_FILE" --allow "$ALL
 [ -z "$updated" ] && _bail "rewriter produced nothing"
 [ "$(_feed "$updated" jq -cS . 2>/dev/null)" = "$(_feed "$orig" jq -cS . 2>/dev/null)" ] && _allow
 
-jq -n --argjson u "$updated" \
-    '{hookSpecificOutput:{hookEventName:"PreToolUse",updatedInput:$u}}'
+_feed "$updated" jq '{hookSpecificOutput:{hookEventName:"PreToolUse",updatedInput:.}}' \
+    || _bail "answer not built"
 exit 0
