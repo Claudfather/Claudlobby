@@ -37,7 +37,7 @@ from tests.test_plane_owner_setup import ALIAS
 from tests.test_team_run import Channel, _goal_unsent, _linux, _plans, _run
 from tests.test_team_start import GOAL, Started, _stopped
 
-ID, OTHER = "5b0c6f1e-6f2a-4f5e-9d6e-0a1b2c3d4e5f", "11111111-2222-4333-8444-555555555555"
+ID, OTHER = "00000000-0000-4000-8000-00000000000a", "11111111-2222-4333-8444-555555555555"
 
 
 def bot(mark, place, name, **more):
