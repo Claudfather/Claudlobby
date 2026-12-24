@@ -101,6 +101,10 @@ class Manager:
         from claudlobby.standalone.supervisor import PropertyRead
         return PropertyRead.from_process(self.call("svc_inventory_properties", *names, timeout=timeout))
 
+    def activation_snapshot(self, file, target):
+        from claudlobby.standalone.supervisor import UnitState
+        return UnitState(*self.state[target].split())
+
     def call(self, function, *args, timeout=30):
         self.calls.append(function)
         output = ""
@@ -117,8 +121,6 @@ class Manager:
                 self.pending = self.due or (self.on_active and bool(self._values(TIMER, "OnActiveSec")))
             if self.cut == "after-the-start":
                 raise TimeoutError("cut off after the start")
-        elif function == "svc_activation_snapshot":
-            output = self.state[args[1]]
         elif function == "svc_inventory_properties":
             def properties(unit):
                 file_state, load, active = self.state[unit].split()
@@ -441,7 +443,7 @@ def test_native_timer_recovers_lost_start_reply_and_runs_next_schedule(update, t
         assert not mark.parent.is_symlink() and not os.path.lexists(mark)
 
     def state(unit):
-        return adapter.read("svc_activation_snapshot", directory / unit, unit).strip()
+        return str(adapter.activation_snapshot(directory / unit, unit))
 
     def wait_for(path, timeout):
         deadline = time.monotonic() + timeout

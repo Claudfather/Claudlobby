@@ -461,7 +461,8 @@ def test_adopted_clear_after_checkpoint_refuses_before_native_stop(tmp_path, mon
     native.state, native.session = row["saved_native"], "ready"
     def call(function, *args, **kwargs):
         return (observation if function == "svc_bot_native_session" else native).call(function, *args, **kwargs)
-    adapter = SimpleNamespace(package=observation.package, call=call, caller_status=native.caller_status)
+    adapter = SimpleNamespace(package=observation.package, call=call, caller_status=native.caller_status,
+                              activation_snapshot=native.activation_snapshot)
     # The existing native ownership boundary is independent of session metadata.
     monkeypatch.setattr(services, "_darwin", lambda *_: None)
     provider_record(bot, account, observation, OTHER)

@@ -130,6 +130,33 @@ def test_unit_state(tmp_path, monkeypatch, case):
     assert json.loads((tmp_path / "state.json").read_text()) == state
 
 
+@pytest.mark.parametrize("case", ["active", "masked", "running", "unloaded", "missing", "unrestorable"])
+def test_activation_snapshot(tmp_path, monkeypatch, case):
+    manager, state, (_, target) = STATE_CASES.get(case, STATE_CASES["active"])
+    file = tmp_path / ("worker.plist" if manager == "Darwin" else target)
+    if case != "missing":
+        file.touch()
+    if manager == "Linux":
+        shown = state["show"].replace(SERVICE[0], str(file))
+        if case == "unrestorable":
+            shown = shown.replace("enabled", "indirect")
+        state = {"show": shown}
+    expected = record_shell(tmp_path, manager, state, "svc_activation_snapshot", str(file), target)
+    setup_manager(tmp_path, state)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setattr(sys, "platform", manager.lower())
+    adapter = Adapter(tmp_path)
+    if case in {"missing", "unrestorable"}:
+        assert expected["status"] == 3
+        with pytest.raises(SupervisorRefused):
+            adapter.activation_snapshot(file, target)
+    else:
+        assert expected["status"] == 0
+        assert str(adapter.activation_snapshot(file, target)) + "\n" == expected["stdout"]
+    assert trace(tmp_path) == expected["argv"]
+    assert json.loads((tmp_path / "state.json").read_text()) == state
+
+
 INACTIVE = SHOWN.replace("=active", "=inactive").replace("PID=42", "PID=0")
 STOPPED_CASES = {
     "inactive": ("Linux", {"show": INACTIVE}, SERVICE),

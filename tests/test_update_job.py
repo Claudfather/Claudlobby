@@ -739,7 +739,7 @@ except SystemExit as result:
                 # The one-shot can be idle even if dispatch failed. Unload
                 # only its exact inactive registration. Check the expected
                 # refusal after cleanup so early failures leave no fixture.
-                saved = adapter.read("svc_activation_snapshot", job.installed, job.target).strip()
+                saved = str(adapter.activation_snapshot(job.installed, job.target))
                 assert saved == "unchanged loaded inactive"
                 assert jobs.observe_update_job(install, adapter, native.directory) == {
                     "target": job.target, "state": "inactive"}

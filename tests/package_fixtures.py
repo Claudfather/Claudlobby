@@ -41,6 +41,13 @@ def git_package(root: Path) -> PackageResources:
 class RecordedQuiet:
     """Reuse the service fixtures' recorded responses and call logs."""
 
+    def activation_snapshot(self, file, target):
+        from claudlobby.standalone.supervisor import SupervisorRefused, UnitState
+        result = self.call("svc_activation_snapshot", file, target)
+        if result.returncode:
+            raise SupervisorRefused("recorded snapshot refusal")
+        return UnitState(*result.stdout.split())
+
     def caller_status(self, file, target, caller):
         from claudlobby.standalone.supervisor import Caller
         return Caller(self.call("svc_activation_assert_external", file, target, caller).returncode)

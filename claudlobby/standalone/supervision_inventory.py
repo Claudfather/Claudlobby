@@ -67,7 +67,6 @@ class Adapter:
 
     _FUNCTIONS = frozenset({
         "svc_bot_unit_owned_by",
-        "svc_activation_snapshot",
         "svc_activation_pause", "svc_activation_resume", "svc_activation_reload",
         "svc_activation_clear_runtime_mask",
         "svc_activation_start",
@@ -264,6 +263,17 @@ class Adapter:
     def update_job_exec(self, file: str | Path, target: str):
         from .supervisor import UnitRef
         return self._supervisor("updater ExecStart").update_job_exec(UnitRef(str(file), target))
+
+    def activation_snapshot(self, file: str | Path, target: str):
+        """Only an installed definition with a restorable file state can be journaled."""
+        from .supervisor import SupervisorRefused
+        if not Path(file).is_file():
+            raise SupervisorRefused("missing installed unit file")
+        state = self.unit_state(file, target)
+        if state.file_state not in {"enabled", "enabled-runtime", "disabled", "static",
+                                     "masked", "masked-runtime", "unchanged"}:
+            raise SupervisorRefused("unit file state cannot be restored")
+        return state
 
     def unit_state(self, file: str | Path, target: str):
         from .supervisor import UnitRef

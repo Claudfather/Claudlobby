@@ -442,6 +442,13 @@ def _native(adapter, row, function, *args, timeout=30):
     return _call(adapter, function, row["target"], *args, timeout=timeout)
 
 
+def _activation_snapshot(adapter, file, target):
+    try:
+        return str(adapter.activation_snapshot(file, target))
+    except (InventoryError, OSError, subprocess.SubprocessError) as exc:
+        raise RuntimeEvidenceError("svc_activation_snapshot", target, "native snapshot unverified") from exc
+
+
 def _prepare_bot_readiness(store, record, progress, row, adapter, root):
     """Retain the lifecycle's readiness fence before this bot's native start."""
     if progress.get("readiness") is None:
@@ -843,7 +850,7 @@ def quiesce_consumer(store, key, adapter):
         if caller != 0:
             raise RuntimeEvidenceError("svc_activation_assert_external", key, f"native refusal ({caller})")
         observed = (str(observe_unit_state(adapter, _file(row), key)) if row.get("legacy_parked")
-                    else _native(adapter, row, "svc_activation_snapshot", _file(row), key))
+                    else _activation_snapshot(adapter, _file(row), key))
         if not native_state_matches(row, observed, stopping=True):
             raise _drifted("native state", key, row["saved_native"], observed, _drift_remedy(row, key, observed))
         if row["bot_binding"] and not row.get("legacy_parked") and not progress.get("session_gone"):
@@ -1117,7 +1124,7 @@ def restore_consumer(store, key, adapter, current_snapshot):
     if row["bot_binding"] and row["disposition"] != "running":
         desired = " ".join(desired.split()[:2] + ["inactive"])
     held = _held_start(row, key, desired)
-    observed = _native(adapter, row, "svc_activation_snapshot", source, key)
+    observed = _activation_snapshot(adapter, source, key)
     if progress["restore"] == "files":
         _darwin(adapter, restored)
         if row["bot_binding"] and row["disposition"] == "running":
@@ -1137,7 +1144,7 @@ def restore_consumer(store, key, adapter, current_snapshot):
                 timeout=unit_start_budget(source, source.read_bytes()))
         if held:
             _await_held_elapse(adapter, row, held)
-        observed = _native(adapter, row, "svc_activation_snapshot", source, key)
+        observed = _activation_snapshot(adapter, source, key)
         if (row["manager"] == "Darwin" and not row["scheduled"]
                 and (row["disposition"] == "running" or desired.endswith(" active"))
                 and not (row["bot_binding"] and (policy.get("RunAtLoad") or policy.get("KeepAlive")))
@@ -1146,7 +1153,7 @@ def restore_consumer(store, key, adapter, current_snapshot):
             store.save(record)
             _native(adapter, row, "svc_activation_start", source, key, *_start_cause(row, running),
                     timeout=unit_start_budget(source, source.read_bytes()))
-            observed = _native(adapter, row, "svc_activation_snapshot", source, key)
+            observed = _activation_snapshot(adapter, source, key)
     if held:
         _release_held_start(adapter, row, source, held, store, record)
     expected = observed == desired
@@ -1308,8 +1315,7 @@ def _release_held_start(adapter, row, source, held, store, record):
         if marked:
             mark.unlink(missing_ok=True)
         return
-    if (not marked and _native(adapter, row, "svc_activation_snapshot", source,
-                               row["target"]).split()[-1] == "active"):
+    if (not marked and _activation_snapshot(adapter, source, row["target"]).split()[-1] == "active"):
         raise UpdateError("restored timer has not taken its held start; its service stays held")
     # Capture the skip before removing its only witness. A marked trigger
     # can be synthetic. It proves neither a missed schedule nor a job run.
