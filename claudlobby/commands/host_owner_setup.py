@@ -1560,7 +1560,8 @@ def _computer_ready(paths, installation, profile, ssh, carrier, consent, *, wait
     Over SSH nothing listens: the address is the server's own logical key. On
     Linux the lasting service must answer ``/owner`` on the socket its settings
     name, for the origin native Tailscale reads for this computer now, within
-    ``wait`` seconds (``READY_SECONDS`` unless given); otherwise ``start_failed``.
+    ``READY_SECONDS``; otherwise ``service_silent``. An intent-first run gives its own
+    ``wait``, and there it is ``start_failed``, which a page answers with its full sequence.
     """
     from ..config import load_host_jobs
     from ..git_update import read_update
@@ -1579,6 +1580,8 @@ def _computer_ready(paths, installation, profile, ssh, carrier, consent, *, wait
             if time.monotonic() >= deadline:
                 break
             time.sleep(0.25)
+    if wait is None:  # Started, and its service doesn't answer: another try at the start is no cure.
+        raise StdioRefused("service_silent")
     record = read_update(installation)
     raise StdioRefused("start_failed", data={"line": _NOT_READY,
                                              "request_id": record["request_id"] if record else None})
@@ -2097,7 +2100,8 @@ def run_computer(args, paths, store, *, consent, profile, ssh=None):
         workspace_state, binding = store.workspace().status()
     if (workspace_state != "active" or binding.issuer != config["workspace_issuer"]
             or binding.operational_origin != config["workspace_origin"]):
-        raise CommandFailure("conflict", "retained workspace differs or is inactive; inspect workspace-status; no binding was replaced")
+        # It ended, it is from an earlier pairing, or it is another website's. It is never replaced here.
+        raise StdioRefused("workspace_link_differs")
     # The guide's own listener is drained above; the lasting service may now take the socket.
     outcome, ids = owner_start.start(paths, store, None, consent=consent, owner_plan=plan,
                                      directory=profile.units)
