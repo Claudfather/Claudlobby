@@ -1,4 +1,4 @@
-"""Registration for `project merge`, the project family's one verb that changes anything."""
+"""Registration for `project merge`, the project family's one verb that changes anything, and `project look`."""
 
 from importlib import import_module
 
@@ -9,6 +9,22 @@ def _dispatch(args):
     return execute(args.public_command,
                    lambda: import_module(".project_merge", __package__).dispatch(args),
                    json_output=args.json, request_id=getattr(args, "request_id", None))
+
+
+def _look(args):
+    return execute(args.public_command, lambda: import_module(".project_look", __package__).dispatch(args),
+                   json_output=args.json)
+
+
+def register_project_look(children):
+    text = "Look whether a folder on this computer can be given to a team; reads only"
+    look = children.add_parser("look", help=text, description=text)
+    look.add_argument("folder", metavar="FOLDER", help="A folder inside your home folder")
+    look.add_argument("--without-history", action="store_true",
+                      help="For a git project: today's files only, so key files in its history stay behind")
+    look.add_argument("--bots", type=int, default=1, metavar="N", help="How many bots would get a copy (default 1)")
+    look.add_argument("--json", action="store_true", help="One schema-1 result object")
+    look.set_defaults(func=_look, public_command="project.look")
 
 
 def register_project_merge(children):
