@@ -1,8 +1,9 @@
 """Dependency-light registration for the first canonical task mutations."""
 
 from importlib import import_module
+import sys
 
-from ..command_result import execute
+from ..command_result import CommandFailure, execute
 
 _DEADLINE_HELP = ("RFC3339 deadline, or 'none' for open-ended; omitted freezes now plus the "
                   "fleet manager's observability.dispatch_deadline (default 86400s, 0 open-ended)")
@@ -28,6 +29,18 @@ def _dispatch(args):
                    json_output=args.json, request_id=getattr(args, "request_id", None))
 
 
+def _decide(args):
+    """``approve`` and ``decline``: at a terminal a person may leave out what the terminal can show and ask.
+    Anywhere else, and with ``--json``, every value is needed, as for any other command."""
+    if (None in (args.permission_id, args.scope_sha256, args.reason, args.request_id)
+            and (args.json or not sys.stdin.isatty())):
+        def refuse():
+            raise CommandFailure("invalid_argument", "invalid argument: command syntax",
+                                 hint=f"inspect claudlobby {args.public_command.replace('.', ' ')} --help")
+        return execute(args.public_command, refuse, json_output=args.json)
+    return _dispatch(args)
+
+
 def _route(children, verb, command, help, description=None):
     parser = children.add_parser(verb, help=help, description=description)
     parser.add_argument("--json", action="store_true", help="One schema-1 result object")
@@ -49,20 +62,27 @@ def add_report_flags(parser):
 def _register_permissions(task_children):
     parser = task_children.add_parser("permission", help="Request and decide exact task permissions")
     children = parser.add_subparsers(dest="permission_action", required=True)
+    helps = {"list": "List the requests waiting for a decision",
+             "approve": "Say yes to a request, as a person at this computer; the bot that asked is told",
+             "decline": "Say no to a request, as a person at this computer; the bot that asked is told"}
     for verb in ("request", "show", "list", "check", "approve", "decline", "revoke"):
-        child = children.add_parser(verb, **({"help": "List the requests waiting for a decision"} if verb == "list" else {}))
+        asks = verb in {"approve", "decline"}  # at a terminal: shows the request and asks for what is left out
+        child = children.add_parser(verb, **({"help": helps[verb]} if verb in helps else {}),
+                                    **({"description": helps[verb] + ". At a terminal nothing more is needed: it shows "
+                                        "what waits, in full, and asks. Anywhere else every value below is."}
+                                       if asks else {}))
         child.add_argument("--json", action="store_true")
         if verb != "list":
-            child.add_argument("task_id" if verb == "request" else "permission_id")
+            child.add_argument("task_id" if verb == "request" else "permission_id", **({"nargs": "?"} if asks else {}))
         if verb not in {"show", "check", "list"}:
-            child.add_argument("--request-id", required=True, metavar="UUID")
-            child.add_argument("--reason", required=True, metavar="TEXT")
+            child.add_argument("--request-id", required=not asks, metavar="UUID")
+            child.add_argument("--reason", required=not asks, metavar="TEXT")
         if verb in {"request", "check"}:
             child.add_argument("--scope-file", required=True, metavar="JSON")
         if verb in {"approve", "decline", "revoke"}:
-            child.add_argument("--scope-sha256", required=True,
+            child.add_argument("--scope-sha256", required=not asks,
                                help="Exact digest displayed by permission show")
-        child.set_defaults(func=_dispatch, public_command="task.permission." + verb)
+        child.set_defaults(func=_decide if asks else _dispatch, public_command="task.permission." + verb)
 
 
 def _register_questions(task_children):
