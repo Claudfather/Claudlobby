@@ -9,10 +9,19 @@ import sqlite3
 from ..command_result import CommandFailure, CommandOutput
 from ..plain_words import visible
 
+_ON_ITS_WAY = {False: "{bot} does not have it yet, and it goes out once {bot} is running and its input box is empty",
+               "held": "{bot} is restarting for an update and gets it when it is back",
+               "unknown": "nothing confirms yet that {bot} got it",
+               "sign_in": "{bot} is signed out of Claude. Sign it in and send it any message. The answer follows once it has replied",
+               "menu": "{bot} has a menu or a question on its screen, and the answer goes out once that is closed",
+               "input_box": "{bot} shows no input box. It may be starting, or waiting for a sign-in or an answer",
+               "typed_text": "text is waiting in {bot}'s input box, and the answer goes out once that is sent or cleared",
+               "cannot_send": "it can't be sent to {bot} any more, so send the team a message instead"}
 
 def dispatch(args) -> CommandOutput:
     from ..activation_identity import read_current_identity_bindings
     from ..activation_state import ActivationError
+    from ..application_questions import answers_on_their_way
     from ..brief import ALERT_WINDOW_H, _alerts_section, plane_session
     from ..active_config import runtime_read_stamp
     from ..config_plan import PlanError
@@ -92,6 +101,9 @@ def dispatch(args) -> CommandOutput:
                 lease_days=destination.fleet.workstreams.lease_days)["workstreams"],
                 int(datetime.now(timezone.utc).timestamp()))
             degraded = []
+            on_their_way = answers_on_their_way(
+                session.conn, destination, bot_uids=bindings["bots"], host_uid=bindings["host_uid"],
+                fleet_uid=bindings["fleet_uid"])
             alerts = _alerts_section(destination.paths, viewer_bot,
                                      int(datetime.now(timezone.utc).timestamp()),
                                      degraded, plane=session)
@@ -110,6 +122,7 @@ def dispatch(args) -> CommandOutput:
                             "read_position": {"acked_through_seq": page.prior_seq,
                                               "ack_event_seq": page.prior_ack_seq}},
                 "attention": {"recorded_escalations": list(page.recorded_escalations),
+                              "answers_on_their_way": on_their_way,
                               "blocked_workstream_waits": waits,
                               "escalation_observation": "currently_open_task_escalations_including_queued_work",
                               "alerts": None if alert_omitted else alerts,
@@ -143,6 +156,8 @@ def dispatch(args) -> CommandOutput:
             f"task escalation {row['task_id']}\tassignment={row['assignment_id'] or '-'}"
             f"\tevent={row['event_id']}\tquestion={visible(row['question'])}"
             for row in page.recorded_escalations)
+        lines += tuple(f"answer to {row['question_id']}\ttask={row['task_id']}\tsaved; "
+                       + _ON_ITS_WAY.get(row["waits_for"], _ON_ITS_WAY[row["notified"]]).format(bot=row["bot"]) for row in on_their_way)
         lines += tuple(f"workstream wait {row['id']}\ton={row['waiting_on'] or 'unknown'}"
                        f"\tage_seconds={row['age_seconds'] if row['age_seconds'] is not None else 'unknown'}"
                        f"\tnote={visible(row['note'])}" for row in waits)
