@@ -128,6 +128,47 @@ def test_inventory_rolls_up_bots_projects_and_library_in_use(tmp_path):
                              "library_in_use": 4}
 
 
+def _team(manager, alias=FLEET, scan="s1"):
+    return {"event_type": "registry_snapshot", "emitter": "t", "fleet": alias,
+            "payload": {"entity_type": "fleet", "entity_alias": alias,
+                        "cause": "generate", "scan_id": scan,
+                        "payload": {"alias": alias, "service_prefix": "com.t",
+                                    "manager": manager, "mission": None,
+                                    "mission_file": None, "groups": [],
+                                    "org_edges": [], "roster": [],
+                                    "defaults_summary": {"model": "opus", "effort": None,
+                                                         "account": "default",
+                                                         "list_tier_hashes": {}},
+                                    "env_keys": [], "jobs": [],
+                                    "plugins_additional": [], "vault_binding": {},
+                                    "telegram": {}, "declared_hash": "d",
+                                    "schema_version": "1"}}}
+
+
+def test_every_bot_says_who_its_team_names_as_manager(tmp_path):
+    """`reports_to` is optional: it is null for the manager and for a bot whose
+    file says nothing, so on its own it can't say who leads. A team without a
+    record of its own has null, never a guess."""
+    root = _root(tmp_path)
+    _seed(root)
+    other = {**_bot("bot:g/gwart", skills=(), scan="t1"), "fleet": "g"}
+    emit_batch(root, [_team("erlich"), _bot(f"bot:{FLEET}/jian", skills=()),
+                      other, {**_done("t1"), "fleet": "g"}])
+    conn = connect(db_path(root))
+    try:
+        one, all_teams = fleet_inventory(conn, FLEET), fleet_inventory(conn, None)
+        alone = [bot_equipment(conn, alias)["manager"]
+                 for alias in (f"bot:{FLEET}/erlich", f"bot:{FLEET}/jian", "bot:g/gwart")]
+    finally:
+        conn.close()
+    said = {b["short"]: (b["reports_to"], b["manager"]) for b in one["bots"]}
+    assert said == {"dinesh": ("erlich", "erlich"), "erlich": (None, "erlich"), "jian": (None, "erlich")}
+    assert {b["alias"]: b["manager"] for b in all_teams["bots"]} == {
+        f"bot:{FLEET}/dinesh": "erlich", f"bot:{FLEET}/erlich": "erlich",
+        f"bot:{FLEET}/jian": "erlich", "bot:g/gwart": None}
+    assert alone == ["erlich", "erlich", None]
+
+
 def test_a_tombstoned_bot_leaves_the_inventory(tmp_path):
     """F11: the inventory reads the validated current set — a bot
     tombstoned by a COMPLETE scan is gone."""

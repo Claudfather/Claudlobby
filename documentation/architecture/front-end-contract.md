@@ -481,6 +481,11 @@ set it or the lead's setting filled it in at hand-out (24 hours unless changed);
 `workstream_id` is on record; a task gets one of its own unless it joined another or was moved there, so it seldom
 groups anything, and an old task can have none. `last_seen` in `org` is when the team's configuration was recorded, not when anybody was active.
 
+Who leads a team is `manager` on each bot in `inventory`, in `equipment` and in `org`: the bot its team's file names. Null
+means the team itself isn't on record, so nobody can tell. `reports_to` is only what the bot's own file says, and most
+files need not say it: null is the manager as well as a bot that was given no line. So the manager answers to the person unless
+its `reports_to` names somebody, and any other bot without one answers to the manager.
+
 ## Values a screen needs words for
 
 The fields a screen is likely to branch on. How reads refuse and how a run ends are in the sections above. A
