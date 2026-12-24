@@ -338,9 +338,13 @@ chmod 600 "$BOT_ENV_FILE"
 # tooling cannot come to disagree with the runtime about where a credential
 # resolves from (#1214 / #1226). This block is now a consumer, not a second
 # copy of the answer.
+#
+# Each tier is sourced under `set -a`, so a line may be written with or without
+# `export` (#1664). A new tmux server also has what source_env_tiered exported
+# above; one that outlived the last session has only what it was started with.
 while IFS= read -r _sb_env_tier; do
     [ -n "$_sb_env_tier" ] || continue
-    printf '. %q\n' "$_sb_env_tier" >> "$BOT_ENV_FILE"
+    printf 'set -a\n. %q\nset +a\n' "$_sb_env_tier" >> "$BOT_ENV_FILE"
 done < <(env_tier_present_files "$BOT_DIR" "${FLEET_NAME:-}")
 
 # Source bot.conf — the SSOT for all compositor-generated config.
@@ -725,10 +729,18 @@ case "$_bridge_verdict" in
     missing:no_token) # keepalive never restarts a bot for this: no restart brings a token
         echo "$(ts_iso) BRIDGE_MISSING no_token — escalated tmux-first; keepalive CANNOT heal this one: start-bot.sh found no Telegram token for this bot; set it in the bot's own .env file, then stop and start the bot" >> "$LOG" ;;
     missing:*)
-        # "keepalive owns heal" is right for every other cause of a missing bridge
-        # but one. With the host-global MCP auth cache armed, keepalive restarts the
-        # bot, the restart re-reads the SAME cache, the poller is skipped again,
-        # and the ladder cannot converge -- the restart-immunity in #1358. An
+        # keepalive restarts a bot for a missing poller only where bridge_heal
+        # is on, and never while another session's poller is up (#1613).
+        if [ "$_bridge_verdict" = missing:not_mine ]; then
+            _bridge_remedy="keepalive does NOT heal this one: another session holds the poller, so inbound stays dark until that one exits"
+        elif [ "${OBSERVABILITY_BRIDGE_HEAL:-0}" = 1 ]; then
+            _bridge_remedy="keepalive owns heal"
+        else
+            _bridge_remedy="keepalive does NOT heal this one: bridge_heal is off, so inbound stays dark until a restart"
+        fi
+        # With the host-global MCP auth cache armed no restart helps: it re-reads
+        # the SAME cache and the poller is skipped again, so the ladder cannot
+        # converge -- the restart-immunity in #1358. An
         # operator reading this line during a stall is being pointed at the one
         # remedy that provably cannot work, which is worse than saying nothing.
         #
@@ -741,13 +753,13 @@ case "$_bridge_verdict" in
                 echo "$(ts_iso) BRIDGE_MISSING ${_bridge_verdict#missing:} — escalated tmux-first; keepalive CANNOT heal this one: see the AUTH_CACHE_ARMED line above" >> "$LOG"
                 ;;
             null)
-                # Undetermined is not clear. Promising the keepalive remedy here
+                # Undetermined is not clear. Promising the restart remedy here
                 # would be the same over-claim as auth_cache_armed:false, on the
                 # line an operator reads mid-stall.
-                echo "$(ts_iso) BRIDGE_MISSING ${_bridge_verdict#missing:} — escalated tmux-first; keepalive owns heal UNLESS the auth cache is armed, which could NOT be determined: see the AUTH_CACHE_UNKNOWN line above" >> "$LOG"
+                echo "$(ts_iso) BRIDGE_MISSING ${_bridge_verdict#missing:} — escalated tmux-first; $_bridge_remedy. No restart helps if the auth cache is armed, which could NOT be determined: see the AUTH_CACHE_UNKNOWN line above" >> "$LOG"
                 ;;
             *)
-                echo "$(ts_iso) BRIDGE_MISSING ${_bridge_verdict#missing:} — escalated tmux-first; keepalive owns heal" >> "$LOG"
+                echo "$(ts_iso) BRIDGE_MISSING ${_bridge_verdict#missing:} — escalated tmux-first; $_bridge_remedy" >> "$LOG"
                 ;;
         esac
         ;;

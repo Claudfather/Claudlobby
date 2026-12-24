@@ -896,11 +896,11 @@ door, because they do not reach the same places. A flag in the fleet (or
 host/root) `.env` tier is read by `generate`, stamped onto timer units as
 `Environment=` lines, and — for the estate silencer — bridged into `bot.conf`
 by the composer, which is what makes silencing a fleet silence its own timers
-rather than only its sessions. A tier assignment on its own never reaches a
-session: `start-bot.sh` sources the tiers before `set -a`. `fleet.yaml`'s
-`env:` (per bot) reaches `bot.conf` and therefore the session — never
-`generate`, never a timer — which is the only carrier a door running inside a
-bot's Claude session can be reached by. Since these are now **opt-outs** the
+rather than only its sessions. A session gets the tiers' lines at each start
+too, and `bot.conf` after them. `fleet.yaml`'s `env:` (per bot) reaches
+`bot.conf` and therefore the session — never `generate`, never a timer — which
+is the carrier for a door running inside a bot's Claude session. Since these
+are now **opt-outs** the
 composer stamps the tier's **resolved value**, `0` included: a host timer
 sources no `.env`, so an off switch that never reached the unit would not be
 an off switch at all. Only an exact `0` disarms (an empty assignment wins at

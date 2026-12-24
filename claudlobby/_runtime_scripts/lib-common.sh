@@ -1486,8 +1486,8 @@ _bot_token_places_read() (
     channel="$TELEGRAM_STATE_DIR"
     conf="$(cat "$1/bot.conf")"
     begin="(^|[^A-Za-z0-9_])"
-    # Unless bot.conf names the folder, the plugin may read one of its own choice.
-    [ -n "$channel" ] && [ "$(_lines "$conf" "${begin}TELEGRAM_STATE_DIR=")" -gt 0 ] || exit 1
+    # Unless one of them names the folder, the plugin may read one of its own choice.
+    [ -n "$channel" ] || exit 1
     names="(TELEGRAM_(BOT_TOKEN|STATE_DIR|TOKEN_ENV_NAME))"
     named="" assigned=1 given=""
     if _bot_named_token && [ -n "$TELEGRAM_TOKEN_ENV_NAME" ]; then
@@ -1500,9 +1500,6 @@ _bot_token_places_read() (
     elif [ -n "$TELEGRAM_BOT_TOKEN" ]; then
         # Whether the session has it hangs on who started tmux.
         [ -z "$_token_handed_down" ] || exit 1
-        # So it does for one that no file exports; bot.conf exports all it sets.
-        assigned="$(_lines "$conf" "${begin}TELEGRAM_BOT_TOKEN=")"
-        given="^[[:space:]]*export[[:space:]]+TELEGRAM_BOT_TOKEN="
     fi
     set="^[[:space:]]*(export[[:space:]]+)?"
     word="('[^']*'|\"[^\"\`\\]*\"|[^][:space:]'\"\`;|&<>()\\])*"

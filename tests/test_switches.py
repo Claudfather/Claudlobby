@@ -803,9 +803,8 @@ def test_every_switch_declares_a_carrier_and_derives_its_two_lines():
 def test_the_four_corrected_carriers():
     """Each was measured, not argued:
 
-    * `spindown-receipt` run INSIDE a bot session, and
-      start-bot.sh sources the .env tiers before `set -a` — so a tier line is
-      assigned unexported and never reaches them. bot.conf is the carrier.
+    * `spindown-receipt` run INSIDE a bot session, and spin-down loads the
+      bot's own bot.conf. bot.conf is the carrier.
     * `plane-host-probe` is a host timer with no flag of its own; naming the
       estate silencer as its arm pointed at a variable no unit carries.
     * `plane-recording` keeps the .env tier — and the composer now carries the
@@ -826,10 +825,9 @@ def test_the_four_corrected_carriers():
 @pytest.mark.harness
 def test_the_silencer_reaches_the_bot_conf_AND_the_timer_units(tmp_path):
     """F2's live half. A fleet that silences the plane silenced `generate` and
-    nothing else: a session sees no unexported tier assignment and a timer
-    sources no .env at all, so every door the fleet actually runs kept
-    recording. An off switch that reaches one of its doors is not an off
-    switch."""
+    nothing else: a timer sources no .env at all, so every door the fleet
+    actually runs kept recording. An off switch that reaches one of its doors
+    is not an off switch."""
     root, _ = _generate_switch_fleet(tmp_path, tier="PLANE_EMIT_DISABLED=1\n")
     conf = (root / "runtime/bots/worker/bot.conf").read_text()
     unit = (root / "runtime/fleet/timers/com.sw.task-recheck.service").read_text()
@@ -855,8 +853,8 @@ def test_pane_send_chunking_is_a_registered_switch(tmp_path):
     s = sw.by_key("pane-send-chunking")
     assert s.polarity == sw.OPT_OUT and s.scope == sw.DOOR
     assert s.env == "PANE_SEND_CHUNK_BYTES"
-    # bot.conf, for the session-door reason: the door runs inside a bot session
-    # and start-bot.sh sources the .env tiers before `set -a`.
+    # bot.conf, for the session-door reason: the door runs inside a bot session,
+    # whose shell reads bot.conf last.
     assert s.carrier == sw.BOT_CONF
     assert "bots.NAME.env:" in s.disarm
     # ...and the `what` says BOTH carriers, because a host-side sender (a hand

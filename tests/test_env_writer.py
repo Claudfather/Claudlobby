@@ -11,6 +11,7 @@ import json
 import os
 import random
 import re
+import shlex
 import shutil
 import signal
 import stat
@@ -20,6 +21,7 @@ import time
 import types
 from contextlib import suppress
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import pytest
 
@@ -931,6 +933,51 @@ def test_a_line_that_stops_the_shell_leaves_a_key_below_it_to_a_less_specific_le
                            **{name: launcher[name] for name in ("ALONE", "TWICE")})
     assert (launcher["ALONE"], launcher["TWICE"]) == ("fleet", "fleet")
     assert (session["ALONE"], session["TWICE"]) == ("fleet", "host")
+
+
+@pytest.mark.skipif(shutil.which("tmux") is None, reason="needs tmux")
+@pytest.mark.parametrize("shell", [shell for shell in SHELLS if shell != "dash"])
+def test_a_start_in_a_tmux_server_that_was_still_running_gives_what_a_fresh_start_gives(tmp_path, shell):
+    """A tmux server keeps the environment it was started with, so what the files say by now comes to its next session
+    from that session's shell alone (#1664): the names and values of a fresh start, no more and no fewer."""
+    home, root = tmp_path / "home", tmp_path / "root"
+    fleet = root / "local" / "crew"
+    bot = fleet / "runtime" / "bots" / "solo"
+    bot.mkdir(parents=True)
+    home.mkdir()
+    (bot / "bot.conf").write_text(f"CLAUDLOBBY_ROOT='{root}'\nFLEET_ROOT='{fleet}'\nFLEET_NAME=crew\nBOT_DIR='{bot}'\n")
+    launch = 'set -euo pipefail\n. "$1"\nload_bot_conf "$2"\n' + _start_bot_lines("source_env_tiered", "source_env_tiered")
+    launch += _start_bot_lines('BOT_ENV_FILE="$BOT_DIR/.tmux-env"', "TGTOKEOF") + 'bot_tmux "$3" new-session -d -s "$4" "$5"\n'
+
+    def start(server: str, session: str) -> dict[str, str]:
+        out = tmp_path / f"{server}-{session}.json"
+        dump = shlex.join([sys.executable, "-c", DUMP, f"{out}.part"])
+        inside = f"{shlex.join(['.', str(bot / '.tmux-env')])}; {dump}; {shlex.join(['mv', f'{out}.part', str(out)])}; exec sleep 600"
+        subprocess.run(["bash", "-c", launch, "_", str(LIB_COMMON), str(bot), server, session, shlex.join([shell, "-c", inside])],
+                       env=env, check=True, capture_output=True, timeout=120)
+        end = time.monotonic() + 120
+        while not out.exists():
+            assert time.monotonic() < end, f"no session in {server}"
+            time.sleep(0.05)
+        return {name: value for name, value in json.loads(out.read_text()).items() if name not in ("TMUX", "TMUX_PANE")}
+
+    with TemporaryDirectory(dir="/tmp") as folder:  # a socket's path has to be short
+        env = constructed_env(HOME=home, TMUX_TMPDIR=folder)
+        try:
+            _env(home, "KEPT=host\nCHANGED=before\n")
+            assert start("old", "first")["CHANGED"] == "before"
+            _env(home, "KEPT=host\nCHANGED=after\nEMPTY=full\nOVER=host\n")
+            _env(root, "export WITH=export\nQUOTED=\"a b\"\n")
+            _env(fleet, "SEVERAL='a;b|c'\nOVER=fleet\n")
+            _env(bot, "EMPTY=\nBLANK=\nOVER=bot\n")
+            again, fresh = start("old", "again"), start("new", "again")
+        finally:
+            for server in ("old", "new"):
+                subprocess.run(["tmux", "-L", server, "kill-server"], env=env, capture_output=True, timeout=30)
+    assert again == fresh
+    wanted = {"KEPT": "host", "CHANGED": "after", "WITH": "export", "QUOTED": "a b", "SEVERAL": "a;b|c", "EMPTY": "", "BLANK": "",
+              "OVER": "bot"}
+    assert {name: fresh.get(name) for name in wanted} == wanted
 
 
 # --- keys that are files -----------------------------------------------------
