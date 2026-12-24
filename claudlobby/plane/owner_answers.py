@@ -45,7 +45,7 @@ class OwnerAnswers:
         _text(room)
         host = inspect_source(self.root)
         access = self.authorization
-        access.authorize_read(reader.token, reader.principal, host_uid=host)
+        access.authorize_read(reader.token, reader.principal, host_uid=host, lent=True)
         bindings = read_current_identity_bindings(self.root, room, package=self.package)
         target = dict(host_uid=host, fleet_uid=bindings["fleet_uid"])
         try:

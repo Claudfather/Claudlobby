@@ -7,6 +7,10 @@ from .workspace_assertion import (LEEWAY_SECONDS, AssertionRefused, AssertionUna
 PURPOSE = "claudfather-workspace-host-session-v1"
 _CLAIMS = frozenset({"iss", "sub", "workspace_id", "host_uid", "nonce", "operational_origin",
                      "binding_revision", "binding_generation", "aud", "purpose", "iat", "nbf", "exp", "jti"})
+# For a connection over the website's page: a session of its own kind (``owner_connected``), and only at the
+# address the website has saved for this computer.
+LENT_PURPOSE = "claudfather-workspace-host-lent-session-v1"
+_PROFILES = {PURPOSE: _CLAIMS, LENT_PURPOSE: _CLAIMS | {"endpoint_origin"}}
 
 
 @dataclass(frozen=True)
@@ -27,10 +31,15 @@ class SessionAttestation:
     issued_at: int
     expires_at: int
     jti: str
+    lent: bool = False
 
 
-def verify_session_assertion(assertion, public_jwks, *, expected):
-    """Maintained signature/time checking plus one fixed purpose/claim profile."""
+def verify_session_assertion(assertion, public_jwks, *, expected, endpoint_origin=None):
+    """Maintained signature/time checking plus one of two fixed purpose/claim profiles.
+
+    ``endpoint_origin`` is this computer's own configured address, as canonical as the website saves it.
+    Without it only the ordinary profile is accepted.
+    """
     if (type(expected) is not ExpectedSessionAssertion
             or not _origin(expected.issuer, False) or not _origin(expected.operational_origin, False)
             or not isinstance(expected.host_uid, str) or not _HOST.fullmatch(expected.host_uid)
@@ -58,7 +67,9 @@ def verify_session_assertion(assertion, public_jwks, *, expected):
         claims = jwt.decode_complete(assertion, key, algorithms=["EdDSA"], issuer=expected.issuer,
             audience=f"urn:claudfather:host:{expected.host_uid}:workspace-read-session:v1",
             options={"require": sorted(_CLAIMS), "strict_aud": True}, leeway=LEEWAY_SECONDS)["payload"]
-        if (set(claims) != _CLAIMS or claims["purpose"] != PURPOSE
+        lent = claims["purpose"] == LENT_PURPOSE
+        if (set(claims) != _PROFILES.get(claims["purpose"])
+                or lent and (endpoint_origin is None or claims["endpoint_origin"] != endpoint_origin)
                 or any(claims[k] != v for k, v in {
                     "sub": expected.subject, "workspace_id": expected.workspace_id,
                     "host_uid": expected.host_uid, "nonce": expected.nonce,
@@ -70,6 +81,6 @@ def verify_session_assertion(assertion, public_jwks, *, expected):
                 or not all(type(claims[k]) is int and 0 < claims[k] < 2**53 for k in ("iat", "nbf", "exp"))
                 or claims["iat"] != claims["nbf"] or not 0 < claims["exp"] - claims["iat"] <= 120):
             raise AssertionRefused()
-        return SessionAttestation(expected, claims["iat"], claims["exp"], claims["jti"])
+        return SessionAttestation(expected, claims["iat"], claims["exp"], claims["jti"], lent)
     except (jwt.PyJWTError, ValueError, TypeError, RecursionError):
         raise AssertionRefused() from None

@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import time
 from types import SimpleNamespace
 
 import pytest
+import yaml
 
 from claudlobby import git_update as updater, team_add
 from claudlobby.command_result import CommandFailure
@@ -17,6 +20,7 @@ from claudlobby.commands.fleet_add import fleet_add
 from claudlobby.team_add import TeamAddRefused, plan_team, start_team
 from tests.prepared_computer import saved_copies_unchanged  # noqa: F401
 from tests.test_add_team_or_bot import _bots, _config, _in_use, _second, _state
+from tests.test_update_addition import _start, _stopped
 
 FIRST = ["web-app/engineer", "web-app/lead", "web-app/reviewer"]
 #: The computer replaces the operator gate; this is the real one.
@@ -159,13 +163,217 @@ def test_a_file_that_cannot_be_added_is_refused(tmp_path, monkeypatch, code, con
     assert _state(case) == before
 
 
-def test_a_folder_in_the_way_is_refused_and_kept(tmp_path, monkeypatch):
+KEY = "EXAMPLE_API_KEY=made-up-key-for-this-test\n"
+
+
+def _bring(folder):
+    """What a team's author puts into its folder before the team is added."""
+    (folder / "library/expertise").mkdir(parents=True)
+    (folder / "library/expertise/site-care.md").write_text(
+        "---\ntitle: Site care\ndescription: Keeps the site tidy\n---\n# Site care\n\nCheck every link by hand.\n")
+    (folder / "projects.yaml").write_text("projects:\n  site:\n    title: The site\n    repos: [example-org/site]\n"
+                                          "    validation: {tier: human}\n")
+    (folder / ".env").write_text(KEY)
+    (folder / ".env").chmod(0o600)
+    # What bot create, the .env writer and the Finder leave.
+    for name in ("fleet.yaml.bak", ".env.lock", ".DS_Store", "library/.DS_Store"):
+        (folder / name).write_text("left behind\n")
+    return folder
+
+
+def _with_site_care(case):
+    body = yaml.safe_load(_file(case))
+    body["fleet"]["bots"]["engineer"]["expertise"] = ["site-care"]
+    return yaml.safe_dump(body, sort_keys=False).encode()
+
+
+def _held(folder):
+    """All that a folder holds: {path in it: its mode and bytes}."""
+    return {str(path.relative_to(folder)): (path.lstat().st_mode, path.read_bytes() if path.is_file() else None)
+            for path in sorted(folder.rglob("*"))}
+
+
+def test_a_team_starts_with_what_its_folder_already_holds(tmp_path, monkeypatch):
     case = _in_use(tmp_path, monkeypatch)
-    notes = case.root / "local/docs-site/notes.txt"
-    notes.parent.mkdir()
-    notes.write_text("mine")
-    _refused("folder_taken", plan_team, _package(case), _file(case))
-    assert notes.read_text() == "mine"
+    folder, content = case.root / "local/docs-site", _with_site_care(case)
+    assert "expertise 'site-care' not found" in str(_refused("team_file", plan_team, _package(case), content))
+    before = _held(_bring(folder))
+    good = (folder / "projects.yaml").read_text()
+    (folder / "projects.yaml").write_text("projects: [site]\n")
+    assert "projects.yaml" in str(_refused("team_file", plan_team, _package(case), content))
+    (folder / "projects.yaml").write_text(good)
+    plan = _command(case, tmp_path, monkeypatch, content=content)
+    assert plan.data["uses"] == [".env", "library", "projects.yaml"]
+    assert f"Already in {folder}, and used by the team: .env, library, projects.yaml" in plan.lines
+    assert _held(folder) == before
+    _command(case, tmp_path, monkeypatch, start=plan.data["review"], content=content)
+    assert case.run_job()["phase"] == "done" and len(_bots(case)) == 6
+    # Nothing but the team's own file holds the key, or a digest of that file.
+    told = {path: path.read_bytes() for path in case.root.rglob("*") if path.is_file() and not path.is_symlink()}
+    told = {path for path, text in told.items() if KEY.strip().encode() in text
+            or hashlib.sha256(KEY.encode()).hexdigest().encode() in text}
+    assert told == {folder / ".env"} and KEY.strip() not in json.dumps(plan.data)
+    bot = folder / "runtime/bots/engineer"
+    assert "Check every link by hand." in (bot / "CLAUDE.md").read_text()
+    assert "PROJECT_TIER_SITE=human" in (bot / "bot.conf").read_text().replace('"', "").replace("'", "")
+    assert {path: held for path, held in _held(folder).items() if path in before} == before
+
+
+def _wrong(folder, name, what, elsewhere):
+    path = folder / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if what == "link":
+        path.symlink_to(elsewhere / "note.md")
+    elif what == "folder link":
+        path.symlink_to(elsewhere)
+    else:
+        {"file": lambda: path.write_text("mine"), "folder": path.mkdir, "pipe": lambda: os.mkfifo(path),
+         "locked": lambda: path.touch(0)}[what]()
+
+
+def test_nothing_else_may_be_in_the_folder(tmp_path, monkeypatch):
+    case = _in_use(tmp_path, monkeypatch)
+    folder, elsewhere = case.root / "local/docs-site", tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "note.md").write_text("mine")
+    package, content, before = _package(case), _file(case), _state(case)
+    for name, what, said in (
+            ("notes.txt", "file", "already has notes.txt."), ("runtime/bots", "folder", "already has runtime."),
+            ("fleet.yaml", "file", "docs-site/fleet.yaml already exists."), ("templates", "folder", "already has templates."),
+            ("library", "file", "docs-site/library is not a plain folder."),
+            ("library", "folder link", "docs-site/library is not a plain folder."),
+            (".env", "folder", "docs-site/.env is not a plain file."), (".env", "link", "docs-site/.env is not a plain file."),
+            ("projects.yaml", "link", "docs-site/projects.yaml is not a plain file."),
+            ("fleet.yaml.bak", "folder", "docs-site/fleet.yaml.bak is not a plain file."),
+            (".env.lock", "link", "docs-site/.env.lock is not a plain file."),
+            (".DS_Store", "folder", "docs-site/.DS_Store is not a plain file."),
+            ("library/skills/.DS_Store", "link", "library/skills/.DS_Store is a link"),
+            ("library/skills/note.md", "link", "library/skills/note.md is a link"),
+            ("library/voices", "folder link", "library/voices is a link"),
+            ("library/pipe", "pipe", "library/pipe is a link or another special file."),
+            *([("library/voices/note.md", "locked", "library/voices/note.md can't be read."),
+              (".env", "locked", "docs-site/.env can't be read.")] if os.geteuid() else [])):
+        _wrong(folder, name, what, elsewhere)
+        held = {str(path): path.lstat().st_mode for path in folder.rglob("*")}
+        refusal = _refused("folder_taken", plan_team, package, content)
+        assert said in str(refusal) and refusal.names == ("docs-site",), (name, what)
+        assert {str(path): path.lstat().st_mode for path in folder.rglob("*")} == held
+        shutil.rmtree(folder)
+    folder.symlink_to(elsewhere)
+    assert "is not a plain folder." in str(_refused("folder_taken", plan_team, package, content))
+    folder.unlink()
+    assert _state(case) == before and (elsewhere / "note.md").read_text() == "mine"
+
+
+@pytest.mark.parametrize("change", [
+    lambda folder: (folder / "library/expertise/site-care.md").write_text("another text\n"),
+    lambda folder: (folder / "library/expertise/site-care.md").chmod(0o755),
+    lambda folder: (folder / "library/more.md").write_text("new\n"),
+    lambda folder: (folder / "library/expertise/site-care.md").rename(folder / "library/expertise/other.md"),
+    lambda folder: (folder / "projects.yaml").write_text("projects: {}\n"),
+    lambda folder: (folder / "projects.yaml").unlink(),
+    lambda folder: (folder / ".env").write_text(KEY),
+    lambda folder: (folder / ".env").unlink(),
+], ids=["a library file", "its mode", "a new file", "a new name", "projects", "no projects", "the keys", "no keys"])
+def test_what_the_review_binds_follows_every_change_in_the_folder(tmp_path, change):
+    folder = _bring(tmp_path / "team")
+    before = team_add._own(folder)
+    for name in ("fleet.yaml.bak", ".env.lock", ".DS_Store", "library/.DS_Store", "library/expertise/.DS_Store"):
+        (folder / name).write_text("written again")
+    assert team_add._own(folder) == before and list(before) == [".env", "library", "projects.yaml"]
+    info = (folder / ".env").stat()
+    assert before[".env"] == [info.st_ino, info.st_size, info.st_ctime_ns]
+    change(folder)
+    assert team_add._own(folder) != before
+
+
+@pytest.mark.parametrize("edited,when", [(".env", "before the start"), (".env", "after the render"),
+                                         # Nothing else would refuse these: the render takes them as they are by then.
+                                         ("library/expertise/site-care.md", "before the render"),
+                                         ("runtime/bots/engineer/memory/MEMORY.md", "before the render")])
+def test_a_folder_that_changed_since_the_plan_starts_nothing(tmp_path, monkeypatch, edited, when):
+    case = _in_use(tmp_path, monkeypatch)
+    folder, content = _bring(case.root / "local/docs-site"), _with_site_care(case)
+    review, before, held = plan_team(_package(case), content)["review"], _state(case), _held(folder)
+    real = updater.prepare_candidate_render
+
+    def edit():
+        (folder / edited).parent.mkdir(parents=True, exist_ok=True)
+        with (folder / edited).open("a") as file:
+            file.write("# one more line\n")
+
+    def rendered(*args, **kwargs):
+        if when == "before the render":
+            edit()
+        done = real(*args, **kwargs)
+        if when == "after the render":
+            edit()
+        return done
+    if when == "before the start":
+        edit()
+    monkeypatch.setattr(updater, "prepare_candidate_render", rendered)
+    _refused("plan_changed", start_team, _package(case), content, review)
+    assert (folder / edited).read_text().endswith("# one more line\n")
+    assert _config(case) == before[0] and not (folder / "fleet.yaml").exists() and _state(case)[2:] == before[2:]
+    held.pop(edited, None)
+    assert {path: was for path, was in _held(folder).items() if path in held} == held
+
+
+def test_a_page_that_goes_before_the_render_reads_it_asks_for_a_new_plan(tmp_path, monkeypatch):
+    case = _in_use(tmp_path, monkeypatch)
+    folder, content = _bring(case.root / "local/docs-site"), _with_site_care(case)
+    review, before, real = plan_team(_package(case), content)["review"], _state(case), updater.prepare_candidate_render
+
+    def gone(*args, **kwargs):
+        (folder / "library/expertise/site-care.md").unlink()
+        return real(*args, **kwargs)
+    monkeypatch.setattr(updater, "prepare_candidate_render", gone)
+    _refused("plan_changed", start_team, _package(case), content, review)
+    assert _state(case) == before and not (folder / "fleet.yaml").exists()
+
+
+def test_another_spelling_of_a_running_team_is_that_team(tmp_path, monkeypatch):
+    case = _in_use(tmp_path, monkeypatch)
+    if not (case.root / "local/Web-App").exists():
+        # A disk that tells the two apart: a second name for the folder stands in for the one name.
+        monkeypatch.setattr(Path, "samefile", lambda one, other: one.name.lower() == other.name.lower())
+        (case.root / "local/Web-App").mkdir()
+    refusal = _refused("name_taken", plan_team, _package(case), _file(case, name="Web-App"))
+    assert str(refusal) == "This computer already has a team named web-app."
+
+
+def test_a_running_team_without_its_folder_is_still_named_as_the_cause(tmp_path, monkeypatch):
+    case = _in_use(tmp_path, monkeypatch)
+    _bring(case.root / "local/docs-site")
+    (case.root / "local/web-app").rename(tmp_path / "moved")
+    assert _refused("unpublished_changes", plan_team, _package(case), _file(case)).names == ("web-app",)
+
+
+def test_a_start_that_fails_or_is_cleared_takes_back_only_its_own_file(tmp_path, monkeypatch):
+    case = _in_use(tmp_path, monkeypatch)
+    folder, content = _bring(case.root / "local/docs-site"), _with_site_care(case)
+    review, before, state = plan_team(_package(case), content)["review"], _held(folder), _state(case)
+    seen = []
+
+    def refused(*_args, **_kwargs):
+        # This start holds the computer's update lock. A second one of the same team, already past its own look
+        # at the folder, is refused there, before it writes.
+        seen.append(_held(folder))
+        with pytest.raises(updater.UpdateBusyError):
+            _start(case, files={str(folder / "fleet.yaml"): content + b"# the second\n"})
+        seen.append(_held(folder))
+        raise updater.UpdateError("no room")
+    with monkeypatch.context() as patch:
+        patch.setattr(updater, "prepare_application_operation", refused)
+        with pytest.raises(updater.UpdateError, match="no room"):
+            start_team(_package(case), content, review)
+    assert seen[0] == seen[1] == {**before, "fleet.yaml": seen[0]["fleet.yaml"]} and seen[0]["fleet.yaml"][1] == content
+    assert _held(folder) == before and _state(case) == state
+    # One cut off part way leaves its file, and the next entry clears it.
+    _stopped(case, monkeypatch, "_write_team_file", files={str(folder / "fleet.yaml"): content})
+    assert _held(folder) == {**before, "fleet.yaml": seen[0]["fleet.yaml"]}
+    assert updater.apply_or_continue(case.installation)["dispatch"] == "nothing_pending"
+    assert _held(folder) == before and _state(case) == state
 
 
 def test_changes_that_are_not_live_come_first(tmp_path, monkeypatch):
@@ -373,7 +581,6 @@ def test_a_start_that_may_have_begun_never_reads_as_not_started(tmp_path, monkey
 
 
 def test_an_earlier_start_that_stopped_says_how_to_clear_it(tmp_path, monkeypatch):
-    from tests.test_update_addition import _stopped
     case = _in_use(tmp_path, monkeypatch)
     _stopped(case, monkeypatch, "_write_team_file", files=_second(case))
     assert "stopped part way" in str(_refused("busy", plan_team, _package(case), _file(case)))
