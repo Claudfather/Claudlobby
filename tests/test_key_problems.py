@@ -18,7 +18,10 @@ from types import SimpleNamespace
 import pytest
 
 from claudlobby import key_problems as kp
-from claudlobby.key_checks import ALERT_CHAT, TOOL_FILE, Answer, AlertRoute, FleetCheck, KeyResult
+from claudlobby.key_checks import ALERT_CHAT, DEFINITE, TOOL_FILE, Answer, AlertRoute, FleetCheck, KeyResult
+from claudlobby.plane import db as plane_db
+from claudlobby.plane.emit_api import emit_batch
+from claudlobby.plane.fleet_events import fleet_event_request
 from tests.fixtures.key_crew import like
 from tests.plane_fixtures import plane_root, ro
 
@@ -695,6 +698,74 @@ def test_open_problems_returns_only_open_ones_oldest_first(run):
     assert [p["key"] for p in problems] == ["B"]
     assert "connector keys set B`" in problems[0]["fix"]
     assert problems[0]["bots"] == ["worker"]
+
+
+class TestTheReadsStartAtTheirOwnRows:
+    """A key problem is recorded about the fleet, and a key's answer about a bot. The reads start there, so what
+    the bots did and what else was measured costs them nothing, however long the record is."""
+
+    # The statements that went through every event of the fleet, and through every sample on record.
+    EVERY_EVENT = (
+        "SELECT e.event, e.detail FROM events e WHERE e.kind = 'system' AND e.fleet_uid = ?"
+        " AND e.source_ref LIKE 'fleet-events:%' AND e.event IN (?, ?, ?, ?)"
+        " ORDER BY julianday(e.occurred_at), e.ingest_seq")
+    EVERY_SAMPLE = (
+        "SELECT json_extract(value, '$.problem') AS problem,"
+        " MAX(CASE WHEN json_extract(value, '$.result') IN (%s) THEN julianday(occurred_at) END),"
+        " MIN(julianday(occurred_at))"
+        " FROM metric_samples WHERE fleet_uid = ? AND metric = 'env.key_state' AND json_valid(value) GROUP BY problem"
+        % ", ".join(f"'{result}'" for result in sorted(DEFINITE)))
+
+    @staticmethod
+    def _counted(root, monkeypatch):
+        """The fleet's record, and how many steps SQLite took for it."""
+        steps, real = [], plane_db.open_ro
+
+        def counting(*args, **kwargs):
+            conn, why = real(*args, **kwargs)
+            conn.set_progress_handler(lambda: steps.append(None), 1)
+            return conn, why
+
+        with monkeypatch.context() as patched:
+            patched.setattr(plane_db, "open_ro", counting)
+            return kp.read_record(root, FLEET), len(steps)
+
+    @staticmethod
+    def _a_day_of(bot):
+        """What a bot leaves on record all day: events and measurements, none of them about a key."""
+        subject = f"bot:{FLEET}/{bot}"
+        for minute in range(0, 24 * 60, 10):
+            when = at(hours=minute / 60).isoformat()
+            yield fleet_event_request("tool_call", fleet=FLEET, subject_kind="actor", subject=subject, source="hook",
+                                      data={"minute": minute}, occurred_at=when, legacy_ts=when)
+            yield {"event_type": "metric_sample", "emitter": "keepalive", "fleet": FLEET, "occurred_at": when,
+                   "payload": {"subject_kind": "bot_instance", "subject": subject, "metric": "bot.session_up",
+                               "value": True}}
+
+    def test_the_record_costs_the_same_however_much_the_bots_did(self, run, monkeypatch):
+        run(check(row(result="rejected"), row(bot="writer", key="X", result="no_answer")), at())
+        found, short = self._counted(run.root, monkeypatch)
+        assert set(found.problems) == {"LINEAR_API_KEY@fleet"} and set(found.first_seen) == {"LINEAR_API_KEY@fleet", "X@fleet"}
+        rest = emit_batch(run.root, list(self._a_day_of("worker")), require_commit=True)
+        assert len(rest) == 288 and {r.status for r in rest} == {"committed"}
+        assert self._counted(run.root, monkeypatch) == (found, short)
+
+    def test_they_find_what_the_reads_of_everything_found(self, run):
+        other = Run(run.root)
+        other.context.fleet.name = "g"
+        for fleet in (run, other):
+            quiet = row(bot="writer", key="X", result="no_answer")
+            for found, when in ((row(result="rejected"), at()), (row(result="rejected"), at(days=1, hours=1)),
+                                (row(), at(days=2))):
+                fleet(check(found, quiet), when)
+        with ro(run.root) as conn:
+            for name in (FLEET, "g"):
+                uid = kp._fleet_uid(conn, name)
+                events = [tuple(r) for r in conn.execute(kp._EVENTS_SQL, (uid, *kp.EVENTS))]
+                assert {event for event, _detail in events} == set(kp.EVENTS)
+                assert events == [tuple(r) for r in conn.execute(self.EVERY_EVENT, (uid, *kp.EVENTS))]
+                samples = sorted(tuple(r) for r in conn.execute(kp._SAMPLES_SQL, (uid, uid)))
+                assert len(samples) == 2 and samples == sorted(tuple(r) for r in conn.execute(self.EVERY_SAMPLE, (uid,)))
 
 
 def test_a_fleet_the_plane_has_never_seen_has_an_empty_record(run):
