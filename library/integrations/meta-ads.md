@@ -156,7 +156,7 @@ campaigns is a deliberate, separate, reviewed change.
    META_ACCESS_TOKEN=<your-long-lived-ads_read-token>
    ```
 7. **Attach the MCP** — add `meta-ads` to a bot's `mcp:` list, then
-   the operator applies the reviewed change with `claudlobby host update apply FULL_COMMIT`
+   the operator applies the reviewed change with `claudlobby host update apply`
    (see *Equipping a bot*). Run `claudlobby host cache warm` once, so first bot use
    isn't a cold download. **Verify** on
    first live use with `meta_ads_list_ad_accounts` (confirms the token sees the
@@ -282,7 +282,7 @@ Set the one fleet `.env` var (gitignored — the real token lives only there):
 META_ACCESS_TOKEN=<your-long-lived-ads_read-token>
 ```
 
-Then the operator applies the reviewed change with `claudlobby host update apply FULL_COMMIT`
+Then the operator applies the reviewed change with `claudlobby host update apply`
 from a shell outside any bot session. The 35 read-only tools compose in as auto-allowed
 `mcp__meta-ads__*` reads (the 19 write tools stay unregistered and prompt-gated, so
 nothing mutating runs unattended). `claudlobby host doctor` flags the `.env` var if

@@ -202,6 +202,29 @@ def test_start_up_does_not_wait_for_a_missing_token(tmp_path, bot):
     assert wait(tmp_path, bot, STATE_WAIT) == (1, "no_token", "none", 0)
 
 
+@pytest.mark.parametrize("token, state", [("", "no_token"), ("x", "no_bridge")])
+def test_a_start_that_ends_without_a_bridge_records_no_script_error(tmp_path, bot, token, state):
+    """start-bot.sh's own lines after its launch, under its error trap: macOS's bash runs that inside a substitution
+    too, where newer versions don't. The poller of the session before has ended, and the sign-in record is damaged."""
+    text = LIB_COMMON.with_name("start-bot.sh").read_text()
+    start = text.index('if _bstate="$(')
+    lines = [text[start:text.index("\nfi\n", start) + 3]]
+    lines += [next(line for line in text.splitlines() if line.strip().startswith(name))
+              for name in ('_auth_cache_note="$(', '_bridge_out="$(')]
+    (tmp_path / "channel").mkdir()
+    (tmp_path / "home" / ".claude").mkdir()
+    (tmp_path / "home" / ".claude" / "mcp-needs-auth-cache.json").write_text("{")
+    script = "\n".join(lines)
+    r = lib(tmp_path, bot, f"""set -euo pipefail; true & wait $!; echo $! > "{tmp_path}/channel/bot.pid"
+        errors="$HOME/errors"; emit_script_error() {{ echo "$*" >> "$errors"; }}; install_error_trap "$2"
+        check_tmux_session() {{ return 0; }}; emit_failure_alert() {{ :; }}
+        BOT_DIR=$2 _rc_timeout_s=0 _session_pid="" _pretoken={token} TMUX_SESSION=b TMUX_SOCKET=b
+        {f'echo "export {GOOD_NAME}=x" > "$2/.env"' if token else ":"}
+        {script}
+        echo "$_bstate $_wait_rc ${{_auth_cache_note%% *}} $_bridge_out"; if [ -e "$errors" ]; then cat "$errors"; fi""")
+    assert r.stdout == f"{state} 1 AUTH_CACHE_UNKNOWN missing:{state}\n", r.stderr
+
+
 def test_bot_start_does_not_wait_for_a_missing_token(tmp_path, bot):
     assert wait(tmp_path, bot, LOG_WAIT) == (1, "", "no_token", 0)
 
@@ -270,7 +293,7 @@ def test_the_person_is_told_the_token_is_missing_and_what_to_do(cold, monkeypatc
         f"in {worker.root / 'runtime/bots/worker/.env'}, give the token to the variable that "
         "telegram.token_env names for worker in fleet.yaml, in place of its empty line if there is one "
         "(with no token_env there, choose a name for it, and once the token is in place add it to fleet.yaml "
-        "and use host update apply); then run bot stop worker --now and bot start worker")
+        "and run claudlobby host update apply); then run bot stop worker --now and bot start worker")
     assert failed["data"]["native_outcome"] == "unknown" and failed["data"]["target"] == worker.native.target
 
 

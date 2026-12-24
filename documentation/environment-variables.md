@@ -34,7 +34,7 @@ one fleet sets it — it is the interface. Reasoning from "anything credential-a
 | Variable | Source | Description |
 |----------|--------|-------------|
 | `BOT_ID` | `bots.<name>` key | Bot identifier (same as fleet.yaml key) |
-| `BOT_NAME` | `bots.<name>.name` (defaults to key) | Bot display name (defaults to BOT_ID) |
+| `BOT_NAME` | `bots.<name>.name` (defaults to key) | Bot name (defaults to BOT_ID) |
 | `BOT_SERVICE` | Derived | systemd/launchd service name (e.g., `com.example.fleet.botname`) |
 | `TMUX_SOCKET` | Derived | Per-bot tmux server socket name (`-L` argument) — equals `BOT_SERVICE`. One tmux server per bot, so one server's death drops only that bot. Peer scripts resolve it via `tmux_socket_for_bot()` (`claudlobby/_runtime_scripts/lib-common.sh`) |
 | `BOT_LABEL` | Derived | Human-readable label for the service |

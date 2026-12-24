@@ -1299,7 +1299,7 @@ for bot_dir in "$BOTS_DIR"/*/; do
                 *) _l_remedy="send it any prompt (KEEPALIVE_LIMIT_RESUME_ENABLED=1 in its fleet.yaml env lets keepalive do this once per limit)" ;;
             esac
             _alert_current_bot "limit_alerted" usage_limit_held \
-                "stopped by a usage limit (${_l_name:-limit}) since $(epoch_to_iso_utc "$_l_first"); it resets ${_l_text:-at a time keepalive could not read}, and the bot has not resumed. Remedy: if its limit menu is up, first choose \"Stop and wait for limit to reset\" by its label (arrow keys, then Enter), never by position and never usage credits; nothing typed reaches it while it is up. Then $_l_remedy. No restart is needed."
+                "stopped by a usage limit (${_l_name:-limit}) since $(epoch_to_iso_utc "$_l_first"); it resets ${_l_text:-at a time keepalive could not read}, and the bot has not resumed. Remedy: if its limit menu is up, first choose \"Stop and wait for limit to reset\" (or \"Wait for limit to reset\") by its label (arrow keys, then Enter), never by position and never usage credits; nothing typed reaches it while it is up. Then $_l_remedy. No restart is needed."
         fi
     else
         _clear_current_bot "limit_alerted"
@@ -1662,7 +1662,9 @@ _task_escalations() {
             _msg="NEEDS YOU ($fleet): task $_tid escalated by $_by (question not recorded - ask them)"
         fi
         _esc_rc=0
-        _esc_err=$(TELEGRAM_GROUP_CHAT_ID="$_ESCALATION_CHAT_ID" \
+        # `trap - ERR`: a send that fails is recorded below, and bash 3.2 would fire
+        # the inherited trap in here too.
+        _esc_err=$(trap - ERR; TELEGRAM_GROUP_CHAT_ID="$_ESCALATION_CHAT_ID" \
             TELEGRAM_STATE_DIR="${_ESCALATION_STATE_DIR:-}" \
             TELEGRAM_BOT_TOKEN="${_ESCALATION_TOKEN:-}" \
             "$LIB_DIR/tg-post.sh" "$_msg" 2>&1) || _esc_rc=$?
@@ -1831,7 +1833,8 @@ if [ -n "$_ESCALATION_CHAT_ID" ]; then
         if [ -n "$_esc_fire_types" ]; then
             _msg="FLEET ALERT: ${_esc_fire_parts}. Check ${fleet} fleet health immediately."
             _esc_rc=0
-            _esc_err=$(TELEGRAM_GROUP_CHAT_ID="$_ESCALATION_CHAT_ID" \
+            # `trap - ERR` as at the page of a raised task above.
+            _esc_err=$(trap - ERR; TELEGRAM_GROUP_CHAT_ID="$_ESCALATION_CHAT_ID" \
             TELEGRAM_STATE_DIR="${_ESCALATION_STATE_DIR:-}" \
             TELEGRAM_BOT_TOKEN="${_ESCALATION_TOKEN:-}" \
                 "$LIB_DIR/tg-post.sh" "$_msg" 2>&1) || _esc_rc=$?

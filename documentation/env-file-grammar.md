@@ -99,12 +99,13 @@ running bot has.
 
 ## Keys that are files
 
-Some services give a file instead of a value, such as a GitHub App's private key. `set_key_file`
-saves it under the data root, 0600 in 0700 folders, replaced in one step:
+Some services give a file instead of a value, such as a GitHub App's private key. `connector keys set
+NAME --file PATH` saves a copy of it under the data root, 0600 in 0700 folders:
 
-- `state/keys/<fleet>/<NAME>` for the fleet
-- `state/keys/<fleet>/<bot>/<NAME>` for one bot
+- `state/keys/<fleet>/<NAME>.<date>-<time>` for the fleet
+- `state/keys/<fleet>/<bot>/<NAME>.<date>-<time>` for one bot
 
-A service whose own program finds its file through a variable also needs that variable saved, once,
-with this path. A line that names a file of your own keeps working. A bot with
+It saves the path in the line for `NAME`, in the same step as any other key. Each save has a path of its
+own, and no older file is changed or deleted, so the path that a running bot has says which file it
+started with. A line that names a file of your own keeps working. A bot with
 [shared-config isolation](fleet-yaml-schema.md) on cannot read this folder with Claude's own tools.

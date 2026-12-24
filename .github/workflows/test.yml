@@ -1,7 +1,7 @@
 name: tests
 
 on:
-  # Main's Linux runs. main-tests.yml starts them, one after another; a merge starts none itself.
+  # Main's Linux runs. main-tests.yml starts them, at most one an hour; a merge starts none itself.
   workflow_dispatch:
   # A release run: everything, macOS too, on one exact commit (release-tests.yml).
   workflow_call:

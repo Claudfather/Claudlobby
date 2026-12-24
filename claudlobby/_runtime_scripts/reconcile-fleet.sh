@@ -112,7 +112,7 @@ echo "Fleet: $FLEET"
 echo "  ✓ healthy:  ${healthy:-(none)}"
 echo "  ⚠ orphan:   ${orphan:-(none)}"
 echo "  ⚠ missing:  ${missing:-(none)}"
-echo "  ⚠ unsupervised-down: ${unsup_down:-(none)}   ← neither supervised nor running; keepalive cannot revive it (for a declared, deliberately stopped bot: claudlobby --fleet $FLEET bot start <bot>; for source changes: host update apply FULL_COMMIT_SHA)"
+echo "  ⚠ unsupervised-down: ${unsup_down:-(none)}   ← neither supervised nor running; keepalive cannot revive it (for a declared, deliberately stopped bot: claudlobby --fleet $FLEET bot start <bot>; for a changed setting: claudlobby host update apply)"
 echo "  ↻ restarting: ${restarting:-(none)}   ← restarting for an update; back on its own (nothing to start)"
 echo "  🚨 unbound: ${unbound:-(none)}   ← if non-empty, investigate before killing"
 
@@ -146,7 +146,7 @@ if [ -d "$_timers_dir" ]; then
         done
         ;;
     esac
-    echo "  ⚠ job-drift: ${job_drift:-(none)}   ← composed timers not enrolled (inspect host update status; host update apply FULL_COMMIT_SHA enrolls new timers, not ones you disabled)"
+    echo "  ⚠ job-drift: ${job_drift:-(none)}   ← composed timers not enrolled (inspect host update status; claudlobby host update apply enrolls new timers, not ones you disabled)"
 fi
 
 # --- Root-cause diagnostics for missing bots ---------------------------------
@@ -254,7 +254,7 @@ if [ "$ENROLL" = "--enroll" ] && [ -n "${orphan// /}" ]; then
             bot_tmux "$_osock" kill-session -t "$b" 2>/dev/null || true
             "$LIB_DIR/spin-up-bot.sh" "$bot_dir"
         else
-            echo "→ $b SKIPPED (no runtime dir at $bot_dir; compose it with host update apply FULL_COMMIT_SHA)"
+            echo "→ $b SKIPPED (no runtime dir at $bot_dir; compose it with claudlobby host update apply)"
         fi
     done
 fi
