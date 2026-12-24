@@ -1,10 +1,10 @@
 ---
 title: "P1 — the runtime field, the join key on the doors, and the receipt that survives a retry (Claudlobby)"
 type: plan
-status: draft
+status: active
 owner: chrisrogers37
 created: 2026-10-04
-updated: 2026-10-05
+updated: 2026-12-22
 epic: documentation/plans/2026-10-04-runtime-neutral-observability-plan.md
 spec: documentation/plans/2026-08-18-observable-plane-design-v2.md
 issue: "#2145"
@@ -12,6 +12,8 @@ repos: Claudfather/Claudlobby
 ---
 
 # P1 — the runtime field, the join key on the doors, and the receipt that survives a retry (Claudlobby)
+
+> **Status, audited 2026-12-22: IN PROGRESS.** Half A shipped in [#2203](https://github.com/Claudfather/Claudlobby/pull/2203), where the field is named `agent_cli`. Half B is not on `main`: [#2360](https://github.com/Claudfather/Claudlobby/pull/2360) was closed on 2026-11-27, and its redo [#3466](https://github.com/Claudfather/Claudlobby/pull/3466) and [#3468](https://github.com/Claudfather/Claudlobby/pull/3468) is still draft.
 
 > **Status:** draft, authored by `/claudna:forge` on 2026-10-04 from epic plan §6 P1 (Claudlobby bullets) and its
 > `#### Spec` for the F17 request receipt. Code references are to Claudlobby `cd292cb` (the checkout's

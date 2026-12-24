@@ -438,9 +438,10 @@ SHELL_CALLS = {("subprocess", "getoutput"), ("subprocess", "getstatusoutput"), (
 SPAWN_CALLS = {("os", "spawn" + suffix) for suffix in EXEC_SUFFIXES}
 # Other callables that take a command first: counted when given an argv literal.
 LIKELY = {"run", "Popen", "check_output", "check_call", "call", "which", "_sh", "_run", "create_subprocess_exec"}
-# Tools that run the command after their options (and, for some, one argument).
-WRAPPERS = {"timeout": 1, "flock": 1, "with_timeout": 1, "setsid": 0, "nice": 0, "env": 0, "stdbuf": 0,
-            "nohup": 0, "command": 0, "exec": 0, "xargs": 0}
+# Tools that run the command after their options (and, for some, one or more arguments).
+# supervisor.sh's _svc_noted_start takes a bot directory and a cause before the start call.
+WRAPPERS = {"timeout": 1, "flock": 1, "with_timeout": 1, "_svc_noted_start": 2, "setsid": 0, "nice": 0, "env": 0,
+            "stdbuf": 0, "nohup": 0, "command": 0, "exec": 0, "xargs": 0}
 TOOL = re.compile(r"/?[A-Za-z_][\w.+/-]*")
 
 
@@ -529,13 +530,22 @@ def _python_files():
     return files
 
 
-def _resolver(tree):
-    """A function from a call to its (module, name) key, through this file's imports."""
+def _resolver(tree, rel):
+    """A function from a call to its (module, name) key, through this file's imports,
+    relative ones too (``from . import tool_resolve``)."""
     aliases, imported = {}, {}
+    package = rel.removesuffix(".py").replace("/", ".").rsplit(".", 1)[0].split(".")
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             aliases.update((alias.asname or alias.name, alias.name) for alias in node.names)
-        elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+        elif isinstance(node, ast.ImportFrom) and node.level:
+            base = ".".join(package[:len(package) - node.level + 1] + ([node.module] if node.module else []))
+            for alias in node.names:
+                if node.module:
+                    imported[alias.asname or alias.name] = (base, alias.name)
+                else:
+                    aliases[alias.asname or alias.name] = f"{base}.{alias.name}"
+        elif isinstance(node, ast.ImportFrom) and node.module:
             imported.update((alias.asname or alias.name, (node.module, alias.name)) for alias in node.names)
 
     def resolve(call, here):
@@ -562,8 +572,8 @@ def _wrappers(files):
     """{(module, function): argument position}: functions that run a command one of
     their own arguments holds, through any number of such functions."""
     candidates = []  # (key, parameters, [(called key, its first two arguments' heads)])
-    for (here, _), tree in files.items():
-        resolve = _resolver(tree)
+    for (here, rel), tree in files.items():
+        resolve = _resolver(tree, rel)
         for function in ast.walk(tree):
             if isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)) and _parameters(function):
                 calls = [(resolve(call, here), [_argv_head(argument) for argument in call.args[:2]])
@@ -590,7 +600,7 @@ def python_tools():
     wrappers = _wrappers(files)
     tools, unresolved = collections.defaultdict(set), collections.Counter()
     for (here, rel), tree in files.items():
-        resolve = _resolver(tree)
+        resolve = _resolver(tree, rel)
         module = _assignments(ast.Module(body=[node for node in tree.body if not isinstance(
             node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))], type_ignores=[]))
         enclosing, owners = {}, {}
@@ -837,11 +847,11 @@ TOOLS = {
         "cp", "curl", "cut", "date", "df", "dirname", "du", "find", "grep", "head", "hostname", "id", "journalctl",
         "ln", "locale", "ls", "md5sum", "mkdir", "mktemp", "mv", "od", "openssl", "pgrep", "ps", "python3",
         "readlink", "rm", "rmdir", "sed", "seq", "sha256sum", "sleep", "sort", "stat", "sysctl", "systemctl",
-        "systemd-run", "tail", "tailscale", "tee", "touch", "tr", "uname", "uniq", "uptime", "wc")},
-    **{name: "darwin" for name in ("/bin/launchctl", "/usr/bin/plutil", "/usr/sbin/lsof", "gtimeout", "launchctl",
-                                   "md5", "open", "pagesize", "shasum", "sw_vers", "vm_stat")},
-    **{name: "user" for name in ("claude", "claudron", "npm", "npx", "uv")},
-    "bwrap": "refuses", "xdg-open": "refuses",
+        "systemd-run", "tail", "tee", "touch", "tr", "uname", "uniq", "uptime", "wc")},
+    **{name: "darwin" for name in ("/bin/launchctl", "/usr/bin/plutil", "/usr/bin/xcode-select", "/usr/sbin/lsof", "gtimeout", "launchctl",
+                                   "md5", "pagesize", "shasum", "sw_vers", "vm_stat")},
+    **{name: "user" for name in ("claude", "claudron", "npm", "uv")},
+    "bwrap": "refuses",
     "vcgencmd": "hardware",
     "ssh": "operator",
 }
@@ -852,6 +862,7 @@ WITHOUT = {"gh": {
     "claudlobby/_runtime_scripts/public-write-guard.py": "tests/test_linux_root_contract.py::test_the_public_write_guard_without_gh_reads_visibility_unknown",
     "claudlobby/composer.py": "tests/test_linux_root_contract.py::test_composition_without_gh_leaves_out_its_credential_helper",
     "claudlobby/delivery.py": "tests/test_linux_root_contract.py::test_the_delivery_check_without_gh_says_it_could_not_list",
+    "claudlobby/key_checks.py": "tests/test_key_checks.py::test_without_gh_no_sign_in_is_checked_and_the_keys_still_are",
     "claudlobby/review_queries.py": "tests/test_linux_root_contract.py::test_pr_outcomes_without_gh_read_unknown",
 }}
 # Each "operator" tool and the files that run it: the client side of an operator's
@@ -867,34 +878,60 @@ CONSUMERS = {"python3-venv": ("claudlobby/git_update.py", '"-m", "venv"'),
 # the tool it runs classified above.
 UNRESOLVED = {
     "claudlobby/_runtime_scripts/bot-subreaper.py": 1, "claudlobby/_runtime_scripts/compact-guard.py": 2,
-    "claudlobby/_runtime_scripts/github-app-mcp-wrapper.py": 2,
+    # the server's own command, from the composed entry: npx, uvx, node, its global
+    # binary or a uv copy's Python, or (with --wrapper) the wrapper script
+    "claudlobby/_runtime_scripts/connector-launch.py": 1,
+    # the mint CLI, and the server command the launcher hands it (#3399, 1e),
+    # node on its copy or npx: at the one-shot exec and at each of spawn_child's
+    # three callers, which pass it down
+    "claudlobby/_runtime_scripts/github-app-mcp-wrapper.py": 5,
     "claudlobby/_runtime_scripts/heavy-slot-managed.py": 4, "claudlobby/_runtime_scripts/heavy-slot.py": 3,
     "claudlobby/bootstrap.py": 1,
     "claudlobby/canary.py": 2,  # the canary installation's own Claudlobby launcher, not a tool root installs
-    "claudlobby/commands/core.py": 1, "claudlobby/commands/host_github_app.py": 2,
+    "claudlobby/commands/host_github_app.py": 2,
     "claudlobby/commands/host_owner.py": 1, "claudlobby/commands/host_owner_setup.py": 5,
-    "claudlobby/commands/lessons_migrate.py": 1, "claudlobby/commands/plane.py": 2,
-    "claudlobby/commands/runtime_read.py": 1, "claudlobby/commands/setup.py": 1, "claudlobby/composer.py": 2,
-    "claudlobby/conformance.py": 1, "claudlobby/credential_check.py": 1, "claudlobby/doctor.py": 1,
-    "claudlobby/fleet_pulse.py": 1, "claudlobby/fleet_reload.py": 1, "claudlobby/git_update.py": 3,
-    "claudlobby/host_update_operations.py": 1, "claudlobby/infra/spec.py": 2, "claudlobby/installation.py": 7,
-    "claudlobby/mcp_packages.py": 1, "claudlobby/plane/owner_connector_observation.py": 1,
-    "claudlobby/plane/owner_ingress.py": 1, "claudlobby/plane/provider_signin.py": 1,
-    "claudlobby/plane/sampler.py": 1, "claudlobby/repo_pull_operations.py": 1,
+    "claudlobby/commands/runtime_read.py": 1, "claudlobby/commands/setup.py": 1, "claudlobby/composer.py": 1,
+    "claudlobby/conformance.py": 1, "claudlobby/doctor.py": 1,
+    "claudlobby/fleet_pulse.py": 1, "claudlobby/fleet_reload.py": 1,
+    # plan also runs the installed environment's Python for inspection, _head runs the Git command that
+    # installation.py's checkout check hands it, and _changed_switches runs the candidate's Python, twice
+    "claudlobby/git_update.py": 7,
+    # gh, as the bot's wrapper found it, and the installed plane-emit.sh and public-write-guard.sh
+    "claudlobby/github_signature.py": 4,
+    "claudlobby/host_update_operations.py": 1, "claudlobby/infra/spec.py": 2,
+    "claudlobby/installation.py": 8,  # inspection reads through the same Git supplied by the card
+    # openssl, found on a fixed search path, and gh, as check_fleet is handed it
+    "claudlobby/key_checks.py": 2,
+    "claudlobby/mcp_packages.py": 1,
+    # the root steps of `host owner connect`, through sudo and timeout, and its looks: systemctl, install, rm and
+    # loginctl, which systemd and coreutils bring, and tailscale, which the command refuses to start without
+    "claudlobby/owner_address.py": 2,
+    "claudlobby/plane/owner_ingress.py": 1,
+    # Claude's own staged program: the sign-in, and the one question that tries the new one
+    "claudlobby/plane/provider_signin.py": 2,
+    "claudlobby/plane/sampler.py": 1,
+    # this Python on the scan's own file, and git, found on the absolute entries of PATH
+    "claudlobby/project_folder.py": 1, "claudlobby/project_folder_scan.py": 4, "claudlobby/project_result.py": 1,
+    "claudlobby/repo_pull_operations.py": 1,
     "claudlobby/setup_observations.py": 1,
+    "claudlobby/validator.py": 1,  # a declared tool's name, looked up on this computer and never run
 }
 # Shell commands held in a variable the scan cannot read (one assigned anything but
 # a tool, or set elsewhere: the caller's, or $@ in a wrapper), by script. Exact, as
 # above. A quoted word that is not one variable alone is not read at all.
 SHELL_VARIABLES = {
-    "claudlobby/_runtime_scripts/creds-check.sh": ["$CLAUDLOBBY_CLI", "$TG_POST", "$fn"],
+    # $JQ, in two guards: jq, or the Python that they already run.
+    "claudlobby/_runtime_scripts/credential-echo-guard.sh": ["$JQ"],
     "claudlobby/_runtime_scripts/fleet-pulse.sh": ["$_summary_tmp", "$limit_marker"],
+    # $_gh: the gh the bot's wrapper found, run when the signer fails.
+    "claudlobby/_runtime_scripts/gh-post.sh": ["$_gh"],
     "claudlobby/_runtime_scripts/git-credential-github-app": ["$dep"],
     "claudlobby/_runtime_scripts/keepalive-all.sh": ["$KEEPALIVE"],
     "claudlobby/_runtime_scripts/keepalive.sh": ["$pidf"],
     "claudlobby/_runtime_scripts/lib-common.sh": [
-        "$@", "$CLAUDLOBBY_CLI", "$_NATIVE_ADMISSION_PYTHON", "$_TMUX_BIN", "$bin", "$claude_bin", "$notify_fn",
-        "$p", "$profile", "$py", "$python"],
+        "$@", "$CLAUDLOBBY_CLI", "$_NATIVE_ADMISSION_PYTHON", "$_TMUX_BIN", "$bin", "$claude_bin",
+        "$fd",  # job_observation redirects printf to this numeric file descriptor.
+        "$notify_fn", "$p", "$profile", "$py", "$python"],
     "claudlobby/_runtime_scripts/log-rotate-fleet.sh": ["$ROTATE"],
     "claudlobby/_runtime_scripts/mint-github-token.sh": ["$HELPER"],
     "claudlobby/_runtime_scripts/notify-behind.sh": ["$CLAUDLOBBY_CLI"],
@@ -908,8 +945,10 @@ SHELL_VARIABLES = {
     "claudlobby/_runtime_scripts/runtime-admission.sh": ["$CLAUDLOBBY_CLI"],
     "claudlobby/_runtime_scripts/selfstart-snapshot.sh": ["$r_cmp"],
     "claudlobby/_runtime_scripts/setup-github-app.sh": ["$MINT", "$dep"],
+    "claudlobby/_runtime_scripts/signal-guard.sh": ["$JQ"],
     "claudlobby/_runtime_scripts/start-bot.sh": ["$CLAUDE", "$CLAUDLOBBY_CLI", "$_NATIVE_ADMISSION_PYTHON"],
-    "claudlobby/_runtime_scripts/supervisor.sh": ["$before_action", "$cli", "$launchctl_command", "$logger"],
+    # $@: _svc_noted_start runs its caller's start call; WRAPPERS reads that call where it is made.
+    "claudlobby/_runtime_scripts/supervisor.sh": ["$@", "$before_action", "$cli", "$launchctl_command", "$logger"],
     "claudlobby/_runtime_scripts/update-claude-code.sh": ["$CLAUDLOBBY_CLI", "$_npm"],
     "claudlobby/_runtime_scripts/update-siblings.sh": ["$CLAUDLOBBY_CLI"],
 }
@@ -926,6 +965,7 @@ def runtime_tools():
     return tools, unresolved, variables
 
 
+@pytest.mark.pin("the tools Claudlobby runs", steps="TOOLS in tests/test_linux_root_contract.py")
 def test_every_tool_core_runs_is_classified(runtime_tools):
     tools, _, _ = runtime_tools
     classes = {**TOOLS, **{tool: "card" for tool in pack.NEEDS["card"]},
@@ -973,6 +1013,7 @@ def test_operator_tools_run_only_from_the_operators_own_commands(runtime_tools):
         assert tools[tool] == files, f"{tool} now also runs from {sorted(tools[tool] - files)}: classify it again"
 
 
+@pytest.mark.pin("the commands the Linux scan cannot read", steps="the comments above UNRESOLVED and SHELL_VARIABLES in tests/test_linux_root_contract.py")
 def test_the_commands_the_scan_cannot_read_are_exactly_these(runtime_tools):
     _, unresolved, variables = runtime_tools
     moved = {path: (UNRESOLVED.get(path, 0), unresolved.get(path, 0)) for path in {*UNRESOLVED, *unresolved}
@@ -984,7 +1025,7 @@ def test_the_commands_the_scan_cannot_read_are_exactly_these(runtime_tools):
 def test_the_scan_reads_constants_wrappers_and_shell_defaults():
     """What the scan sees through: a module constant, a local list, list + list, a
     command wrapper, a for loop over argvs, a function that runs its argument, command
-    -v, ${NAME:-tool}, a variable it names, and a heredoc it skips."""
+    -v, ${NAME:-tool}, a variable it names, a relative import, and a heredoc it skips."""
     tree = ast.parse('SQLITE = "/usr/bin/sqlite3"\n'
                      'def f(extra):\n    argv = ["curl", "-s"] + extra\n    subprocess.run(argv)\n'
                      '    subprocess.run([SQLITE, "x"])\n    subprocess.run(["timeout", "60", "gh", "api"])\n'
@@ -1001,6 +1042,10 @@ def test_the_scan_reads_constants_wrappers_and_shell_defaults():
         'def _go(command):\n    return _sh(command)\n'
         'def f(name):\n    _go(["rsync", name])\n')}  # f runs rsync, not its argument
     assert _wrappers(sources) == {("m", "_sh"): 0, ("m", "_go"): 0}
+    # A call through a relative import reaches the function in the module it names.
+    resolve = _resolver(ast.parse("from . import tool_resolve\nfrom .shells import run\n"), "claudlobby/plane/x.py")
+    assert [resolve(ast.parse(call).body[0].value, "claudlobby.plane.x") for call in ("tool_resolve.f()", "run()")] == [
+        ("claudlobby.plane.tool_resolve", "f"), ("claudlobby.plane.shells", "run")]
     text = ('CURL="$(command -v curl 2>/dev/null)"\n${TMUX_BIN:-tmux} ls\npython3 - <<\'EOF\'\nimport os\nEOF\n'
             'x=$(printf "%s" "$y" | with_timeout 5 jq -r .a)\n"$CLI" run\n')
     assert set(_shell_commands(text)) - {"@"} == {"curl", "tmux", "python3", "printf", "jq", "$CLI"}
@@ -1010,9 +1055,12 @@ def test_the_scan_reads_constants_wrappers_and_shell_defaults():
 
 @pytest.fixture
 def no_gh(tmp_path, monkeypatch):
+    from claudlobby import tool_resolve
+
     empty = tmp_path / "empty-path"
     empty.mkdir()
     monkeypatch.setenv("PATH", str(empty))
+    monkeypatch.setattr(tool_resolve, "PROGRAM_FOLDERS", str(empty))
     return empty
 
 
@@ -1054,7 +1102,6 @@ def test_the_relay_target_is_where_core_binds_its_owner_socket():
     from claudlobby.commands.owner_setup_consent import BROWSER_FAMILY
     setup = (ROOT / "claudlobby/commands/host_owner_setup.py").read_text()
     assert tail == "/" + BROWSER_FAMILY + "/data/state/owner/owner.sock"
-    assert f'Path.home() / "{tail[1:]}"' in setup
     sockets = re.findall(r'args\.socket = paths\.root / "([^"]+)"', setup)
     assert sockets and set(sockets) == {"state/owner/owner.sock"}
     for path in (ROOT / "claudlobby").rglob("*"):
@@ -1063,9 +1110,9 @@ def test_the_relay_target_is_where_core_binds_its_owner_socket():
                 assert "/" + BROWSER_FAMILY + "/" + found.split("claudlobby-browser/", 1)[1] == tail, path
 
 
-def test_core_accepts_the_command_the_trial_entry_unit_runs(monkeypatch):
-    """Root writes the read entry's unit with an ExecStart that runs installed core:
-    core's own CLI must accept it, at the installation's own CLI path."""
+def test_core_refuses_the_command_the_retired_entry_unit_runs(monkeypatch):
+    """The sealed leaf still holds the read entry's unit, so a computer that finished root setup is
+    asked for nothing. Core no longer has the command the unit runs: it refuses before any dispatch."""
     from claudlobby.__main__ import main
     from claudlobby.commands import _host_owner_parsers
     from claudlobby.commands.owner_setup_consent import BROWSER_FAMILY
@@ -1078,8 +1125,7 @@ def test_core_accepts_the_command_the_trial_entry_unit_runs(monkeypatch):
     assert argv[0] == "/home/claudlobby/" + BROWSER_FAMILY + "/install/bin/claudlobby"
     seen = []
     monkeypatch.setattr(_host_owner_parsers, "_dispatch", lambda args: seen.append(args) or 0)
-    assert main(argv[1:]) == 0
-    (args,) = seen
-    assert (args.owner_action, str(args.config), str(args.socket)) == (
-        "serve-workspace-read-entry", "/home/claudlobby/" + BROWSER_FAMILY + "/data/state/owner/workspace-read-entry.json",
-        "/run/claudlobby-workspace-read-entry/entry.sock")
+    assert argv[1:4] == ["host", "owner", "serve-workspace-read-entry"]
+    with pytest.raises(SystemExit) as refused:
+        main(argv[1:])
+    assert refused.value.code == 2 and not seen

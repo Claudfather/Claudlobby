@@ -42,27 +42,6 @@ def _bindings(monkeypatch,destination,current,*,directory,tmux_dir=None,per_bot=
     monkeypatch.setattr(fleet,"_current_bot_binding",bound)
 
 
-def test_fleet_stop_is_serial_and_retains_partial_persistent_outcomes(tmp_path, monkeypatch):
-    destination, origin, selected = _scope(tmp_path)
-    monkeypatch.setattr(fleet, "_scope", lambda *_a, **_k: (destination, origin, selected))
-    calls = []
-    def stop(**kwargs):
-        assert kwargs["running"] is False and kwargs["restart"] is False
-        calls.append(kwargs["bot"])
-        if kwargs["bot"] == "worker-b":
-            raise BotLifecycleError("private native failure", effect_attempted=True,
-                                    release_id="selected-release", target="worker-b-unit")
-        return BotLifecycleResult("example", kwargs["bot"], "selected-release",
-                                  kwargs["bot"] + "-unit", "stopped", True, "not_running")
-    monkeypatch.setattr(fleet, "set_bot_running", stop)
-    with pytest.raises(fleet.FleetLifecycleError) as failed:
-        fleet.set_fleet_running(root=tmp_path, fleet="example", action="stop")
-    assert calls == ["worker-a", "worker-b"]  # manager is last and was not reached
-    assert failed.value.bot == "worker-b" and failed.value.effect_attempted
-    assert [(row.bot, row.state, row.changed) for row in failed.value.completed] == [
-        ("worker-a", "stopped", True)]
-
-
 def test_manager_origin_requires_workers_before_any_fleet_effect(tmp_path, monkeypatch):
     manager = SimpleNamespace(fleet=SimpleNamespace(name="example"), bot_id="manager")
     destination, _, selected = _scope(tmp_path)
@@ -93,7 +72,7 @@ def test_fleet_restart_skips_deliberately_stopped_bot_and_continues(tmp_path, mo
             raise BotLifecycleError("use bot start", skip_reason=skip_reason,
                                     release_id="selected-release", target="worker-a-unit")
         if kwargs["bot"] == "manager":
-            raise BotLifecycleError("bot native state is failed; use bot stop, then bot start")
+            raise BotLifecycleError("bot native state is failed; use bot stop manager --now, then bot start manager")
         return BotLifecycleResult("example", kwargs["bot"], "selected-release",
                                   kwargs["bot"] + "-unit", "running", True, "bridge_ready", "attempted")
     monkeypatch.setattr(fleet, "set_bot_running", restart)
@@ -121,6 +100,53 @@ def test_fleet_start_does_not_skip_de_enrolled_refusal(tmp_path, monkeypatch):
     assert failed.value.bot == "worker-a" and failed.value.completed == ()
 
 
+def test_a_fleet_start_gives_way_to_a_stop_pressed_while_it_runs(tmp_path, monkeypatch):
+    destination, origin, selected = _scope(tmp_path)
+    monkeypatch.setattr(fleet, "_scope", lambda *_a, **_k: (destination, origin, selected))
+    asked = []
+
+    def start(**kwargs):
+        asked.append(kwargs["_asked_ns"])
+        if kwargs["bot"] == "worker-b":
+            raise BotLifecycleError("was asked to stop after this start", skip_reason="stopping")
+        return BotLifecycleResult("example", kwargs["bot"], None, "unit", "running", True, "bridge_ready")
+    monkeypatch.setattr(fleet, "set_bot_running", start)
+    first = []
+
+    def ahead(_root, _fleet, bot, at):
+        first.append((bot, at, len(asked)))
+        return bot != "manager"  # both workers were stopping
+    monkeypatch.setattr(fleet, "_start_ahead_of_stop", ahead)
+    done = fleet.set_fleet_running(root=tmp_path, fleet="example", action="start")
+    # Every older stop is taken back before the first bot is started.
+    assert first == [(bot, asked[0], 0) for bot in ("worker-a", "worker-b", "manager")]
+    assert [(row.bot, row.state) for row in done.completed] == [
+        ("worker-a", "running"), ("worker-b", "skipped"), ("manager", "running")]
+    assert len(set(asked)) == 1  # one press, one time, whichever bot it has got to
+    # A newer stop stands for worker-b; only worker-a keeps running because of this start.
+    assert [row.stop_withdrawn for row in done.completed] == [True, None, None]
+
+
+def test_a_fleet_start_that_ends_early_names_the_bots_it_took_a_stop_back_from(tmp_path, monkeypatch):
+    destination, origin, selected = _scope(tmp_path)
+    monkeypatch.setattr(fleet, "_scope", lambda *_a, **_k: (destination, origin, selected))
+    monkeypatch.setattr(fleet, "_start_ahead_of_stop", lambda _root, _fleet, bot, _at: bot != "manager")
+
+    for refusal in (BotLifecycleError("another command runs", busy=True), ValueError("no evidence")):
+        def refuse(**_kwargs):
+            raise refusal
+        monkeypatch.setattr(fleet, "set_bot_running", refuse)
+        with pytest.raises(fleet.FleetLifecycleError) as failed:
+            fleet.set_fleet_running(root=tmp_path, fleet="example", action="start")
+        assert failed.value.bot == "worker-a" and failed.value.stops_withdrawn == ("worker-a", "worker-b")
+        # One that somebody stopped again meanwhile is not said to be kept.
+        with monkeypatch.context() as scoped:
+            scoped.setattr(fleet, "_is_stopping", lambda _root, _fleet, bot: bot == "worker-b")
+            with pytest.raises(fleet.FleetLifecycleError) as failed:
+                fleet.set_fleet_running(root=tmp_path, fleet="example", action="start")
+        assert failed.value.stops_withdrawn == ("worker-a",)
+
+
 def test_generated_worker_cannot_mutate_selected_fleet(tmp_path, monkeypatch):
     destination, _, selected = _scope(tmp_path)
     worker = SimpleNamespace(fleet=destination.fleet, bot_id="worker-a")
@@ -136,10 +162,11 @@ def test_pulse_uses_selected_native_once_and_reports_tick_not_health(tmp_path, m
     (native / "fleet-pulse.sh").parent.mkdir()
     (native / "fleet-pulse.sh").touch()
     release = SimpleNamespace(native_path=native, cli_path=tmp_path / "bin/claudlobby",
-                              release_id="selected-release")
+                              release_id="selected-release",
+                              installation=Installation(tmp_path.parent / "managed", tmp_path))
     destination = SimpleNamespace(fleet=SimpleNamespace(name="example", manager="manager",
                                                         fleet_pulse=FleetPulseConfig(timeout_s=450)),
-                                  paths=SimpleNamespace(root=tmp_path, lib=native,
+                                  paths=SimpleNamespace(root=tmp_path, lib=native, runtime_bots=tmp_path / "bots",
                                                         package=SimpleNamespace(installation=Installation(tmp_path.parent/"managed",tmp_path), runtime_native=native)))
 
     @contextmanager
@@ -155,9 +182,11 @@ def test_pulse_uses_selected_native_once_and_reports_tick_not_health(tmp_path, m
 
     def run(command, env, **kwargs):
         called.append((command, env["CLAUDLOBBY_PRIVATE_PULSE_RUNTIME"], kwargs))
+        assert env["CLAUDLOBBY_UPDATE_HELD_BOTS"] == ""  # not the one below
         return "worker DOWN\n", "watchdog dark\n", 0
 
     monkeypatch.setattr(fleet_pulse, "_sweep", run)
+    monkeypatch.setenv("CLAUDLOBBY_UPDATE_HELD_BOTS", "worker")
     result = fleet_pulse.pulse_fleet(root=tmp_path, fleet="example")
     # fleet.yaml's cap and the summary path reach the sweep (#2059)
     assert called == [([str(native / "fleet-pulse.sh"), "example"], "1",
@@ -172,6 +201,30 @@ def test_pulse_uses_selected_native_once_and_reports_tick_not_health(tmp_path, m
     with pytest.raises(fleet_pulse.FleetPulseError, match="manager"):
         fleet_pulse.pulse_fleet(root=tmp_path, fleet="example")
     assert len(called) == 1
+
+
+@pytest.mark.parametrize("record, held", [("one bot down", "ada"), ("unreadable", ""), (None, "")])
+def test_the_sweep_leaves_out_its_own_bots_that_an_update_did_not_put_back(tmp_path, monkeypatch, capsys, record, held):
+    """#2737. The names go to the sweep each time, so nothing an older environment holds leaves a bot unwatched, and
+    neither an unreadable record nor a reminder that breaks costs the sweep."""
+    from claudlobby import git_update
+
+    def read(_installation):
+        if record == "unreadable":
+            raise git_update.UpdateError("current update record cannot be read")
+        return record and {"phase": "done", "consumers": {
+            name: {"intent": {"bot_binding": [str(tmp_path / team / name), name, "/tmp"]}, "restore": restore}
+            for team, name, restore in (("acme", "ada", "files"), ("acme", "bea", "done"), ("birch", "cleo", "files"))}}
+
+    def remind(_installation):
+        raise OSError("the disk is full")
+    monkeypatch.setattr(git_update, "read_update", read)
+    monkeypatch.setattr(git_update, "remind_unfinished", remind)
+    assert fleet_pulse._not_put_back(None, tmp_path / "acme") == held
+    fleet_pulse._remind(None)
+    said = capsys.readouterr().err
+    assert ("no bot is left out: UpdateError" in said) is (record == "unreadable")
+    assert "the daily reminder of an unfinished update failed: OSError" in said
 
 
 def test_pulse_preserves_native_warning_and_summary(capfd, tmp_path):
@@ -393,6 +446,30 @@ def test_fleet_lifecycle_lines_carry_what_each_bot_start_says(tmp_path, monkeypa
     assert last == "example/worker-b: running; readiness=bridge_ready"
 
 
+def test_a_sweep_refused_by_the_lock_names_its_holder_and_may_be_tried_again(tmp_path, monkeypatch):
+    """#2228: the sweep kept the lock's own words back and called the refusal permanent."""
+    from argparse import Namespace
+
+    from claudlobby import context
+    from claudlobby.bot_operations import BotLifecycleError
+    from claudlobby.command_result import CommandFailure
+    from claudlobby.commands import fleet_runtime
+
+    held = "another bot lifecycle operation is running on this host: bot start of alpha/lead, since 05:00Z, process 7"
+
+    def refused(**_):
+        raise fleet.FleetLifecycleError("fleet lifecycle stopped at an unverified bot",
+                                        bot="worker-a") from BotLifecycleError(held, busy=True)
+    monkeypatch.setattr(context, "resolve_paths", lambda root=None: SimpleNamespace(root=tmp_path))
+    monkeypatch.setattr(fleet, "set_fleet_running", refused)
+    with pytest.raises(CommandFailure) as failed:
+        fleet_runtime.dispatch(Namespace(public_command="fleet.start", seed=False,
+                                         fleet="example", workers=True, root=str(tmp_path)))
+    error = failed.value.error
+    assert (error.code, error.retryable) == ("conflict", True) and error.message.endswith(held)
+    assert error.hint == "retry after the running bot lifecycle operation finishes"
+
+
 # Reuse the existing real generated Git unit/bot.conf fixture; native effects
 # remain explicit adapter observations and are never sent to a host manager.
 from tests.test_git_composition import candidate  # noqa: F401
@@ -499,3 +576,32 @@ def test_git_fleet_restart_delegates_frozen_current_scope_and_skips_stopped_bot(
     assert [(row.bot, row.state, row.changed) for row in result.completed] == [('lead', 'skipped', False)]
     assert result.completed[0].config_fingerprint == case.current.config_fingerprint
     assert result.completed[0].reason == skip_reason
+
+
+def test_reconcile_reads_a_bot_an_update_is_bringing_back_as_restarting(tmp_path, monkeypatch):
+    destination, _, selected = _scope(tmp_path)
+    monkeypatch.setattr(fleet, "_scope", lambda *_a, **_k: (destination, None, selected))
+    _bindings(monkeypatch, destination, selected, directory=tmp_path)
+    observed = {"worker-a": (False, "inactive", "absent"),
+                "worker-b": (True, "active", "absent"),
+                "manager": (True, "active", "ready")}
+    units = [SimpleNamespace(declaration=SimpleNamespace(scope="bot", fleet="example",
+             bot=bot, working_directory=tmp_path), target=bot + ".service",
+             installed=(SimpleNamespace(path=str(tmp_path / (bot + ".service"))),) if enrolled else (),
+             properties=(("ActiveState", active),))
+             for bot, (enrolled, active, _session) in observed.items()]
+    monkeypatch.setattr(fleet, "collect_enrollment", lambda *_a, **_k: SimpleNamespace(
+        require_complete=lambda: SimpleNamespace(units=units)))
+    sessions = iter(observed[bot][2] for bot in ("worker-a", "worker-b", "manager"))
+
+    class Native:
+        package = destination.paths.package
+        def read(self, function):
+            return f"manager\tLinux\ndirectory\t{tmp_path}\n"
+        def call(self, function, *args):
+            return subprocess.CompletedProcess([], 0, next(sessions) + "\n", "")
+    monkeypatch.setattr(fleet.planned_restart, "active", lambda bot_dir, root: {"by": "update"})
+    result = fleet.reconcile_fleet(root=tmp_path, fleet="example", adapter=Native())
+    # Parked or unit gone, a bot coming back on its own is neither down nor missing; a ready one stays healthy.
+    assert [(row.bot, row.state) for row in result.bots] == [
+        ("worker-a", "restarting"), ("worker-b", "restarting"), ("manager", "healthy")]

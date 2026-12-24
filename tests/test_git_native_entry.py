@@ -144,6 +144,29 @@ def test_fenced_exec_unit_exits_75_and_runs_nothing(native):
     assert "Traceback" not in outcome.stderr
 
 
+@pytest.mark.parametrize("mode,phase,maintenance,status", [
+    ("oneshot", "quiesce", False, 0),
+    ("oneshot", "git", True, 6),
+    ("exec", "quiesce", False, 75),
+])
+def test_same_unit_exit_status_cannot_identify_an_update_interruption(native, mode, phase, maintenance, status):
+    """A job result retained across the fence and a new blocked start look alike to a state reader."""
+    installation, marker, snapshot, save, run, _ = native
+    item = snapshot["units"][0]
+    command = (str(Path(sys.executable).resolve()), "-I", "-B", "-c",
+               f"import pathlib,sys; pathlib.Path(sys.argv[1]).touch(); sys.exit({status})", str(marker))
+    argv = wrap_unit_argv(item["environment"], unit="example-job", phase="producers", mode=mode, argv=command)
+    item["admission"].update(mode=mode, argv=list(argv), command=list(command))
+    save()
+    actual = run(argv)
+    assert marker.exists(), actual.stderr
+    marker.unlink()
+    _write_update(installation, phase, maintenance)
+    blocked = run(argv)
+    assert not marker.exists()
+    assert actual.returncode == blocked.returncode == status
+
+
 @pytest.mark.parametrize("record, hold", [
     ('{"schema": 1, "phase": "git", "maintenance": true}', False),
     ('{"schema": 1, "phase": "prepare", "maintenance": false}', True),
@@ -324,7 +347,8 @@ def native_shell(native):
 _lc_cleanup() { :; }
 . "$LIB_DIR/runtime-admission.sh"
 native_admission "$1"
-printf '%s\\n' "$_NATIVE_ADMISSION_PYTHON" > "$CLAUDLOBBY_ROOT/acquired"
+printf '%s\\n' "$_NATIVE_ADMISSION_PYTHON" > "$CLAUDLOBBY_ROOT/acquired.part"
+mv "$CLAUDLOBBY_ROOT/acquired.part" "$CLAUDLOBBY_ROOT/acquired"
 read -r finish
 '''
     def start(operation="start-bot", body=body, **extra):
@@ -335,6 +359,7 @@ read -r finish
 
 
 def _await_native_shell(process, marker):
+    """Wait for `marker`, which its writer moves into place, so that it is whole once it exists."""
     for _ in range(500):
         if marker.exists():
             return
@@ -422,6 +447,26 @@ exec 9<"$CLAUDLOBBY_ROOT/state/runtime-use.lock"
         pass
 
 
+@pytest.mark.parametrize("phase, restore, back, operation, held", [
+    ("done", "files", False, "keepalive", True), ("done", "pending", False, "keepalive", True),
+    # The updater's own start of the bot arrives here while the record still says that its restore is pending.
+    ("restore", "pending", False, "start-bot", False), ("done", "files", False, "start-bot", False),
+    ("done", "pending", True, "keepalive", False), ("done", "done", False, "keepalive", False)])
+def test_the_watchdog_alone_leaves_a_bot_whose_service_is_not_back(native_shell, phase, restore, back, operation, held):
+    installation, directory, _, start = native_shell
+    row = {"intent": {"bot_binding": [str(directory), "example.worker", "/tmp/private"]}, "restore": restore,
+           "service_back": back}
+    (installation.data_root / "state/update.json").write_text(json.dumps({
+        "schema": 1, "phase": phase, "maintenance": False, "consumers": {"example.worker.service": row}}))
+    process = start(operation)
+    _, errors = process.communicate("finish\n", timeout=10)
+    assert process.returncode == (75 if held else 0), errors
+    assert (installation.data_root / "acquired").exists() is not held
+    assert ("has not put this bot's service back" in errors) is held and "Traceback" not in errors
+    with native_start_fence(installation):
+        pass
+
+
 def test_actual_shell_explicit_unlock_releases_inherited_child_descriptor(native_shell):
     installation, _, _, start = native_shell
     body = '''set -euo pipefail
@@ -430,10 +475,13 @@ _lc_cleanup() { :; }
 native_admission start-bot
 "$_NATIVE_ADMISSION_PYTHON" -I -B -c 'import os,pathlib,sys,time
 os.fstat(9)
-root=pathlib.Path(sys.argv[1]); (root/"child").write_text(str(os.getpid()))
-while not (root/"finish-child").exists(): time.sleep(.01)
+root=pathlib.Path(sys.argv[1]); part=root/"child.part"; part.write_text(str(os.getpid())); part.rename(root/"child")
+# Nobody waits for this child: it also ends without its folder, or after two minutes.
+until=time.monotonic()+120
+while root.exists() and not (root/"finish-child").exists() and time.monotonic()<until: time.sleep(.01)
 ' "$CLAUDLOBBY_ROOT" >/dev/null 2>&1 &
-printf '%s\\n' "$_NATIVE_ADMISSION_PYTHON" > "$CLAUDLOBBY_ROOT/acquired"
+printf '%s\\n' "$_NATIVE_ADMISSION_PYTHON" > "$CLAUDLOBBY_ROOT/acquired.part"
+mv "$CLAUDLOBBY_ROOT/acquired.part" "$CLAUDLOBBY_ROOT/acquired"
 read -r finish
 '''
     process = start(body=body)

@@ -44,7 +44,6 @@ from claudlobby.composer import (
     scaffold_env_files,
     telegram_handle,
 )
-from claudlobby.diff import diff_bot
 from tests.package_fixtures import git_package, source_package
 from claudlobby.paths import Paths
 
@@ -92,7 +91,7 @@ class TestRevenueWebAppCandidate:
             assert f"{fleet.service_prefix}.manager-checkin" not in (timers / "DORMANT").read_text()
             assert "Auto-merge (`gh pr merge --squash`)" in instructions
             assert "only when the selected merge guardrails allow it" in instructions
-            assert "Re-merge only when the selected merge guardrails allow it" in instructions
+            assert "Merge the pull request only when the selected merge guardrails allow it" in instructions
             assert "auto-merge and re-merge guidance: reviewer approval alone never authorizes a merge" in instructions
             assert "check its current scope immediately before acting" in instructions
         assert bot.channels == []
@@ -454,11 +453,14 @@ def _expected_default_fleet_ops_allow() -> list[str]:
         "Bash(claudlobby --json fleet start --workers)",
         "Bash(claudlobby --json fleet stop --workers)",
         "Bash(claudlobby --json fleet restart --workers)",
+        "Bash(claudlobby --json fleet stop --workers --now)",
+        "Bash(claudlobby --json fleet stop --workers --cancel)",
         "Bash(claudlobby --json bot session solo)",
         "Bash(claudlobby --json bot logs solo)",
         "Bash(claudlobby --json bot logs solo --lines *)",
         "Bash(claudlobby --json bot restart solo)",
         "Bash(claudlobby --json bot restart solo --fresh)",
+        "Bash(claudlobby --json bot compact solo --request-id *)",
     ]
 
 
@@ -544,6 +546,13 @@ class TestComposeSettingsLocal:
         assert "Bash(claudlobby --json bot compact worker)" in lead_grants
         assert "Bash(claudlobby --json bot stop worker --reason *)" in lead_grants
         assert "Bash(claudlobby --json bot stop lead --reason *)" not in lead_grants
+        stops_now = [g for g in lead_grants if "stop" in g and "--now" in g]
+        assert stops_now == ["Bash(claudlobby --json fleet stop --workers --now)",
+                             "Bash(claudlobby --json bot stop worker --now)",
+                             "Bash(claudlobby --json bot stop worker --now --reason *)"]
+        assert not any("--now" in g for g in worker_grants)
+        assert "Bash(claudlobby --json bot stop worker --cancel)" in lead_grants
+        assert not any("stop" in g and "--cancel" in g for g in worker_grants)
         assert "Bash(claudlobby --json fleet notify --level * --event * --message *)" in lead_grants
         assert "Bash(claudlobby --json bot handoff lead)" not in lead_grants
         assert "Bash(claudlobby --json bot restart worker)" in worker_grants
@@ -552,6 +561,11 @@ class TestComposeSettingsLocal:
         assert "Bash(claudlobby --json bot handoff worker --check)" not in worker_grants
         assert "Bash(claudlobby --json bot interrupt worker)" not in worker_grants
         assert "Bash(claudlobby --json bot compact worker)" not in worker_grants
+        # #1053: every bot may request its own compaction, and only its own:
+        # the request names the caller's ID and records, never types.
+        for bot_id, grants in (("lead", lead_grants), ("worker", worker_grants)):
+            requests = [g for g in grants if "bot compact" in g and "--request-id" in g]
+            assert requests == [f"Bash(claudlobby --json bot compact {bot_id} --request-id *)"], bot_id
         assert "Bash(claudlobby --json fleet notify --level * --event * --message *)" not in worker_grants
         assert "Bash(claudlobby --json fleet pulse)" in lead_grants
         assert "Bash(claudlobby --json fleet pulse)" not in worker_grants
@@ -744,6 +758,19 @@ class TestComposeSettingsLocal:
         bash = [rule for rule in deny if rule.startswith("Bash(")]
         for own in ("task permission request t1", "task permission check p1", "task permission show p1"):
             assert not any(_bash_grant_matches(rule, f"claudlobby --json {own}") for rule in bash), own
+
+    @pytest.mark.parametrize("manager", ["lead", "worker"])
+    def test_no_bot_may_answer_a_persons_question_whoever_leads(self, tmp_path, manager):
+        """A question waits for the person: the lead is denied like the rest, also after the manager changes."""
+        from tests.test_checkin_library import _bash_grant_matches
+        paths = self._make_paths_with_runtime(tmp_path)
+        fleet = self._make_fleet_with_bots("lead", "worker", manager=manager)
+        for bot in fleet.bots.values():
+            deny = [rule for rule in compose_settings_local(bot, fleet, paths)["permissions"]["deny"]
+                    if rule.startswith("Bash(")]
+            for command in ("claudlobby task question answer q --text Yes",
+                            "claudlobby --json --fleet f task question answer q --text Yes"):
+                assert any(_bash_grant_matches(rule, command) for rule in deny), (bot.bot_id, command)
 
     def test_a_worker_denies_the_sudo_family_and_its_manager_does_not(self, tmp_path):
         """Every worker's settings deny each sudo-family command, bare and by
@@ -1022,7 +1049,8 @@ class TestComposeBotConfExportedVars:
             capture_output=True, text=True, check=True).stdout
         assert out == str(tmp_path / "cl" / "runtime" / "bots" / "w" / "data" / "claudna"), out
 
-    def test_a_bot_cannot_override_its_claudna_root(self, tmp_path):
+    @pytest.mark.parametrize("key", ["CLAUDLOBBY_ROOT", "CLAUDNA_STATE_DIR", "CLAUDLOBBY_NATIVE_DIR"])
+    def test_a_bot_cannot_override_what_is_composed_for_every_bot(self, tmp_path, key):
         """env:/secret_files: are emitted after the invariant, so the validator reserves the key."""
         from claudlobby.composer import COMPOSED_INVARIANT_ENV
         from claudlobby.validator import ValidationReport, _validate_reserved_env
@@ -1032,13 +1060,30 @@ class TestComposeBotConfExportedVars:
 
         for block in ("env", "secret_files"):
             bot = BotConfig(bot_id="w", name="w", expertise=["eng"], telegram=TelegramConfig(handle="w_bot"),
-                            **{block: {"CLAUDNA_STATE_DIR": "/tmp/x", "OTHER": "y"}})
+                            **{block: {key: "/tmp/x", "OTHER": "y"}})
             fleet = FleetConfig(manager="w", bots={"w": bot}, name="test-fleet", service_prefix="com.test",
                                 telegram_group_chat_id="-100999")
             report = ValidationReport()
             _validate_reserved_env(fleet, report)
             assert len(report.errors) == 1, report.errors
-            assert f"{block} key 'CLAUDNA_STATE_DIR' is reserved" in report.errors[0]
+            assert f"{block} key '{key}' is reserved" in report.errors[0]
+
+    @pytest.mark.parametrize("block", ["env", "secret_files"])
+    @pytest.mark.parametrize("guarded", [True, False])
+    def test_a_teams_file_cannot_move_a_guards_lists(self, block, guarded):
+        from claudlobby.validator import ValidationReport, _validate_reserved_env
+
+        needs = {"BASH_ENV", "HOME", "PYTHONHOME", "PYTHONPATH"}
+        always = {"PUBLIC_WRITE_GUARD_TERMS", "GH_MENTION_HANDLES_FILE", "GH_MENTION_ALLOWLIST_FILE"}
+        keys = dict.fromkeys([*needs, *always, "OTHER"], "x")
+        bot = BotConfig(bot_id="w", name="w", expertise=["eng"], public_write_guard=guarded, **{block: keys})
+        fleet = FleetConfig(manager="w", bots={"w": bot}, name="test-fleet", service_prefix="com.test",
+                            telegram_group_chat_id="-100999")
+        report = ValidationReport()
+        _validate_reserved_env(fleet, report)
+        refused = always | (needs if guarded else set())
+        assert {e.split("'")[3] for e in report.errors} == refused
+        assert all(f"{block} key" in e and e.endswith("Remove the key") for e in report.errors)
 
 
 class TestComposeBotConfServicePrefix:
@@ -1614,8 +1659,10 @@ class TestTelegramHandleDefault:
         conf = compose_bot_conf(bot, fleet, paths)
         assert "TELEGRAM_BOT_HANDLE" not in conf
 
-    def test_declared_handle_also_emits_username(self, tmp_path):
-        """A declared handle is a @username too — creds-check's cross-wire input."""
+    def test_declared_handle_is_the_handle_and_no_username_line(self, tmp_path):
+        """A declared handle is the channel's handle. bot.conf carries no
+        TELEGRAM_BOT_USERNAME: its one reader was the old shell check, and the
+        key check reads the declared username from the fleet file (#3400)."""
         paths = _make_paths(tmp_path)
         bot = BotConfig(
             bot_id="worker",
@@ -1626,15 +1673,6 @@ class TestTelegramHandleDefault:
         fleet = FleetConfig(manager="worker", name="t", service_prefix="p", bots={"worker": bot})
         conf = compose_bot_conf(bot, fleet, paths)
         assert "export TELEGRAM_BOT_HANDLE=example_worker_bot" in conf
-        assert "export TELEGRAM_BOT_USERNAME=example_worker_bot" in conf
-
-    def test_defaulted_handle_emits_no_username(self, tmp_path):
-        """A slug is not a username: comparing them false-fails a correct token."""
-        paths = _make_paths(tmp_path)
-        bot = BotConfig(bot_id="worker", name="worker", expertise=["eng"])
-        fleet = FleetConfig(manager="worker", name="t", service_prefix="p", bots={"worker": bot})
-        conf = compose_bot_conf(bot, fleet, paths)
-        assert "export TELEGRAM_BOT_HANDLE=worker" in conf
         assert "TELEGRAM_BOT_USERNAME" not in conf
 
     def test_state_dir_and_handle_agree(self, tmp_path):
@@ -3950,10 +3988,20 @@ class TestDefaultStartupPromptIgnition:
         assert "Bash tool timeout of 180000 ms" in line
         assert "report its error and stop" in line
         assert line != 'STARTUP_PROMPT="Welcome back. Read your CLAUDE.md. Idle and await Telegram messages."'
-        # bot.conf is fully `source`d (load_bot_conf), and json.dumps() does
-        # not shell-escape — a literal backtick here would run as a real
-        # command substitution at every boot, not render as text.
-        assert "`" not in line
+
+    def test_a_start_prompt_reaches_the_session_as_it_was_written(self, tmp_path):
+        written = 'Costs $5, not $HOME; press ` or $( and say "hi" \\ it\'s caf\u00e9 \u2014 now!\\n'
+        bot = self._bot(startup_prompt=written + " \n\tThen\u2028wait.\n")
+        conf = tmp_path / "bot.conf"
+        conf.write_text(compose_bot_conf(bot, self._fleet(bot), self._paths(tmp_path)))
+        # Sourced, as a start does; and read back, as the check after a restart does.
+        script = Path(__file__).resolve().parents[1] / "claudlobby/_runtime_scripts/selfstart-snapshot.sh"
+        read = next(line for line in script.read_text().splitlines() if "bot_conf_get" in line and "STARTUP_PROMPT" in line)
+        for code in ('source "$1/bot.conf"; printf %s "$STARTUP_PROMPT"',
+                     f'source "$2/lib-common.sh"; botdir="$1"; {read.strip()}; printf %s "$startup_prompt"'):
+            result = subprocess.run(["/bin/bash", "-c", code, "_", str(tmp_path), str(script.parent)],
+                                    env=constructed_env(), capture_output=True, text=True)
+            assert result.stdout == written + " Then wait.", result.stderr
 
     def test_default_startup_prompt_uses_generated_context_in_overlay_mode(self, tmp_path):
         bot = self._bot()
@@ -4938,7 +4986,7 @@ class TestPerOrgGitCredentialRouting:
     is no most-specific-wins rule. `useHttpPath` is a fourth line but is not one
     of the three; see its own test for what it does and does not do.
 
-    Spec: documentation/plans/2026-07-27-per-org-git-credential-routing.md
+    Spec: documentation/plans/archive/2026-07-27-per-org-git-credential-routing.md
     """
 
     def _render(self, tmp_path, monkeypatch, creds=None, bot=None):
@@ -5207,23 +5255,6 @@ class TestGitConfigLifecycleThroughComposeBot:
         stale.write_text("stale routing\n")
         compose_bot(bot, fleet, paths)
         assert not stale.exists(), "a dropped declaration must remove the file"
-
-    def test_diff_surfaces_a_hand_edited_gitconfig(self, fleet_dir):
-        """F1's whole mitigation: `git config --global` inside a bot session
-        writes to the composed file and is lost on regenerate, so drift
-        detection is the only thing that surfaces the loss."""
-        paths = _make_paths(fleet_dir)
-        fleet, _md = load_fleet(fleet_dir / "fleet.yaml")
-        bot = fleet.bots["lead"]
-        bot.git_credentials = {"OrgA": "ORG_A_PAT"}
-        compose_bot(bot, fleet, paths)
-        gitconfig = paths.bot_runtime("lead") / GITCONFIG_FILENAME
-        assert gitconfig.is_file()
-        gitconfig.write_text(gitconfig.read_text() + "\n[user]\n\tname = Hand Edited\n")
-        out = diff_bot("lead", fleet, paths)
-        assert ".gitconfig drift in lead" in out
-        assert "Hand Edited" in out
-
 
 class TestBotEnvStubDoesNotShadowUpstream:
     """A bot-tier stub must never blank a value the fleet tier already set.

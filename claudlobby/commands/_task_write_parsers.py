@@ -1,8 +1,9 @@
 """Dependency-light registration for the first canonical task mutations."""
 
 from importlib import import_module
+import sys
 
-from ..command_result import execute
+from ..command_result import CommandFailure, execute
 
 _DEADLINE_HELP = ("RFC3339 deadline, or 'none' for open-ended; omitted freezes now plus the "
                   "fleet manager's observability.dispatch_deadline (default 86400s, 0 open-ended)")
@@ -20,11 +21,25 @@ _PROGRESS_HELP = ("Record that you are working on the assignment, with what is d
 
 def _dispatch(args):
     module = (".task_permissions" if args.public_command.startswith("task.permission.") else
+              ".task_questions" if args.public_command.startswith("task.question.") else
               ".assignment_delivery" if args.public_command == "assignment.deliver" else
               ".task_recheck" if args.public_command == "task.recheck" else ".task_write")
     return execute(args.public_command,
                    lambda: import_module(module, __package__).dispatch(args),
                    json_output=args.json, request_id=getattr(args, "request_id", None))
+
+
+def _decide(args):
+    """``approve`` and ``decline``: at a terminal a person may leave out what the terminal can show and ask.
+    Anywhere else, and with ``--json``, every value is needed, as for any other command. ``_terminal`` looks for
+    a terminal again; here it comes first, so that the answer is the usage error it always was."""
+    if (None in (args.permission_id, args.scope_sha256, args.reason, args.request_id)
+            and (args.json or not sys.stdin.isatty())):
+        def refuse():
+            raise CommandFailure("invalid_argument", "invalid argument: command syntax",
+                                 hint=f"inspect claudlobby {args.public_command.replace('.', ' ')} --help")
+        return execute(args.public_command, refuse, json_output=args.json)
+    return _dispatch(args)
 
 
 def _route(children, verb, command, help, description=None):
@@ -38,7 +53,8 @@ def _route(children, verb, command, help, description=None):
 
 def add_report_flags(parser):
     parser.add_argument("--percent", type=int, metavar="0..100")
-    parser.add_argument("--pr", metavar="URL")
+    parser.add_argument("--pr", action="append", metavar="URL",
+                        help="The one pull request this report is about; --artifact and --issue may repeat")
     parser.add_argument("--pr-role", choices=("authored", "reviewed"))
     parser.add_argument("--artifact", action="append", default=[], metavar="URL")
     parser.add_argument("--issue", action="append", default=[], metavar="URL")
@@ -48,23 +64,51 @@ def add_report_flags(parser):
 def _register_permissions(task_children):
     parser = task_children.add_parser("permission", help="Request and decide exact task permissions")
     children = parser.add_subparsers(dest="permission_action", required=True)
-    for verb in ("request", "show", "check", "approve", "decline", "revoke"):
-        child = children.add_parser(verb)
+    helps = {"list": "List the requests waiting for a decision",
+             "approve": "Say yes to a request, as a person at this computer; the bot that asked is told",
+             "decline": "Say no to a request, as a person at this computer; the bot that asked is told"}
+    for verb in ("request", "show", "list", "check", "approve", "decline", "revoke"):
+        asks = verb in {"approve", "decline"}  # at a terminal: shows the request and asks for what is left out
+        child = children.add_parser(verb, **({"help": helps[verb]} if verb in helps else {}),
+                                    **({"description": helps[verb] + ". At a terminal nothing more is needed: it shows "
+                                        "what waits, in full, and asks. Anywhere else every value below is."}
+                                       if asks else {}))
         child.add_argument("--json", action="store_true")
-        child.add_argument("task_id" if verb == "request" else "permission_id")
-        if verb not in {"show", "check"}:
-            child.add_argument("--request-id", required=True, metavar="UUID")
-            child.add_argument("--reason", required=True, metavar="TEXT")
+        if verb != "list":
+            child.add_argument("task_id" if verb == "request" else "permission_id", **({"nargs": "?"} if asks else {}))
+        if verb not in {"show", "check", "list"}:
+            child.add_argument("--request-id", required=not asks, metavar="UUID")
+            child.add_argument("--reason", required=not asks, metavar="TEXT")
         if verb in {"request", "check"}:
             child.add_argument("--scope-file", required=True, metavar="JSON")
         if verb in {"approve", "decline", "revoke"}:
-            child.add_argument("--scope-sha256", required=True,
+            child.add_argument("--scope-sha256", required=not asks,
                                help="Exact digest displayed by permission show")
-        child.set_defaults(func=_dispatch, public_command="task.permission." + verb)
+        child.set_defaults(func=_decide if asks else _dispatch, public_command="task.permission." + verb)
+
+
+def _register_questions(task_children):
+    parser = task_children.add_parser("question", help="Read, answer or take back a question a bot asked a person")
+    children = parser.add_subparsers(dest="question_action", required=True)
+    for verb, help in (("show", "Show a question, and its answer if it has one"),
+                       ("answer", "Answer it, as a person at this computer; the bot that asked is told"),
+                       ("withdraw", "Take it back: for the bot that asked, or its team's lead")):
+        child = children.add_parser(verb, help=help)
+        child.add_argument("--json", action="store_true", help="One schema-1 result object")
+        child.add_argument("question_id", metavar="QUESTION_ID", help="The event ID of the question, from fleet inbox")
+        if verb != "show":
+            child.add_argument("--request-id", required=True, metavar="UUID",
+                               help="Caller-retained canonical UUID for this operation")
+        if verb == "answer":
+            words = child.add_mutually_exclusive_group(required=True)
+            words.add_argument("--text", metavar="TEXT", help="The answer, up to 4,000 bytes")
+            words.add_argument("--file", metavar="FILE", help="Read the answer from a UTF-8 file")
+        child.set_defaults(func=_dispatch, public_command="task.question." + verb)
 
 
 def register_task_write_subparsers(task_children, assignment_children):
     _register_permissions(task_children)
+    _register_questions(task_children)
     admitting = _route(task_children, "admit", "task.admit", "Admit unassigned fleet work")
     admitting.add_argument("--title", required=True, metavar="TEXT")
     admitting.add_argument("--body-file", metavar="FILE")

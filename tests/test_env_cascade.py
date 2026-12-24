@@ -41,10 +41,6 @@ SUPERVISOR = REPO_ROOT / "claudlobby/_runtime_scripts" / "supervisor.sh"
 
 TIERS = ("host", "root", "fleet", "bot")
 
-#: Revisions of claudlobby/_runtime_scripts/start-bot.sh to scan for the legacy shape. Bounded so the
-#: test cannot walk an unbounded history; stated rather than silent, and the
-#: failure message names the bound it searched.
-_HISTORY_SCAN_CAP = 60
 # start-bot.sh moved from lib/ in #1989, and `git log -- <path>` does not follow
 # a move, so the history search names both paths.
 _START_BOT_PATHS = ("claudlobby/_runtime_scripts/start-bot.sh", "lib/start-bot.sh")
@@ -181,6 +177,9 @@ def test_the_transcription_is_faithful() -> None:
     ``git log -S`` returns the commit that INTRODUCED a string, which for these
     lines predates the nested-fleet rewrite that gave the block its final shape.
 
+    The search begins with the OLDEST revision and stops at the block. New revisions
+    come after it, so they never make the search longer, and it needs no limit.
+
     NEEDS HISTORY, AND "HAS HISTORY" IS NOT THE SAME QUESTION AS "HAS ENOUGH".
     The first version of this guard skipped on ``rc != 0 or not stdout`` — that
     is history ABSENT. CI clones at ``depth 1``, where ``git log`` returns ONE
@@ -195,8 +194,7 @@ def test_the_transcription_is_faithful() -> None:
     answered: truncated -> skip (undecidable), complete -> fail (real drift).
     """
     log = subprocess.run(
-        ["git", "-C", str(REPO_ROOT), "log", "--format=%H", "-n", str(_HISTORY_SCAN_CAP),
-         "--", *_START_BOT_PATHS],
+        ["git", "-C", str(REPO_ROOT), "log", "--reverse", "--format=%H", "--", *_START_BOT_PATHS],
         capture_output=True, text=True, timeout=120,
     )
     if log.returncode != 0 or not log.stdout.strip():
@@ -226,7 +224,7 @@ def test_the_transcription_is_faithful() -> None:
             f"transcription from a block that predates the clone depth"
         )
     pytest.fail(
-        f"no revision among the last {len(shas)} touching {paths} carried "
+        f"none of the {len(shas)} revisions touching {paths} carried "
         f"the transcribed legacy block — the transcription has drifted"
     )
 

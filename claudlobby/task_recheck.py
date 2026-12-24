@@ -4,9 +4,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import re
 import sqlite3
 
-from .plane.ids import mint_msg_id
+from .plane.ids import ID_PATTERNS, mint_msg_id
 from .request_facts import reconcile_facts
 from .request_queries import RequestQueryError, read_request
 from .request_receipts import MessageRouteBinding, ReceiptConflict, locked_request, semantic_digest
@@ -14,12 +15,27 @@ from .task_defaults import DEFAULT_MAX_AGE_H, DEFAULT_REPEAT_H
 from .task_operations import (TaskConflictError, TaskOperationContext, TaskOperationUnavailableError,
                               TaskRecordingError, _existing, _identities, _prepare, _provenance,
                               _provenance_alias, _raw, _reader, _replayed, _worker, _own_fleet)
-from .task_queries import task_escalations_from_snapshot
+from .task_questions import waiting_questions
 from .task_state import Task, TaskIssue, read_tasks
 
 
 MAX_ROWS = 8
 REF_PREFIX = "task-recheck:"
+# The openings of a recheck's recorded bodies. A screen knows a recheck by them and shows it as
+# an event line, never as a message from a person, so changing one means changing the website too.
+DIGEST_OPENING = "[Claudlobby task recheck] "
+BOOKKEEPING_OPENING = "Bookkeeping ask in digest "
+
+
+def digest_message_id(msg_id: str, body: str) -> str | None:
+    """The one message of a recheck that is sent: the digest itself, or the one a bookkeeping ask names (`recheck`
+    writes both bodies). None for any other body."""
+    if body.startswith(DIGEST_OPENING):
+        return msg_id
+    if not body.startswith(BOOKKEEPING_OPENING):
+        return None
+    named = body.removeprefix(BOOKKEEPING_OPENING).partition(": ")[0]
+    return named if re.fullmatch(ID_PATTERNS["msg"], named) else None
 
 
 class RecheckUnresolved(TaskOperationUnavailableError):
@@ -152,7 +168,7 @@ def select(conn: sqlite3.Connection, *, root, fleet_uid: str, now: datetime,
     snapshot = read_tasks(conn, fleet_uid=fleet_uid)
     if any(issue.blocking for issue in snapshot.issues):
         raise RecheckUnresolved(snapshot.issues)
-    escalated = {row.task_id for row in task_escalations_from_snapshot(snapshot).items}
+    escalated = {row.task_id for row in waiting_questions(conn, snapshot, root=root)[0]}
     ordered = [task for task in sorted(snapshot.tasks, key=lambda item: (item.ingest_seq, item.task_id))
                if task.open]
     people = (_person_assigners(conn, fleet_uid, ordered, bot_uids)
@@ -226,7 +242,7 @@ def digest(selection: RecheckSelection, *, fleet: str, manager: str,
         lines.append(f"task {task.task_id} ({_clip(task.title)}; {detail}{deadline})")
     note = f"; {selection.overflow} more due" if selection.overflow else ""
     waiting = f"; {selection.waiting} escalated and waiting on the human" if selection.waiting else ""
-    return (f"[Claudlobby task recheck] {fleet}: {len(lines)} open task(s) past deadline or "
+    return (f"{DIGEST_OPENING}{fleet}: {len(lines)} open task(s) past deadline or "
             f"older than {max_age_h:g}h for current manager {manager}; requested by {by}. "
             + "; ".join(lines) + note + waiting + ". For each, use its canonical task ID "
             "with claudlobby task show TASK_ID, then record a decision or progress. "
@@ -330,7 +346,7 @@ def recheck(ctx: TaskOperationContext, request_id: str, *, route, max_age_h: flo
                             recipient_raw=ctx.context.fleet.manager,
                             message_class="task_request", command_type="query",
                             work_item_id=task.task_id,
-                            body=body if index == 0 else f"Bookkeeping ask in digest {primary_id}: {task.task_id}",
+                            body=body if index == 0 else f"{BOOKKEEPING_OPENING}{primary_id}: {task.task_id}",
                             **({"assignment_id": link} if link else {})), None,
                             fact_index=index)
                         raw["source_ref"] = _ref(task, request_id)

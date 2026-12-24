@@ -36,6 +36,8 @@ _WORKSPACE_ORIGINS = ("https://claudfather.ai", "https://plane.claudfather.ai")
 LINUX_TAILSCALE = Path("/usr/bin/tailscale")
 #: How long a started computer's lasting service has to answer; it is already running.
 READY_SECONDS = 15
+# An intent-first run only confirms a service that is already up; the page's full sequence covers the rest.
+INTENT_FIRST_READY_SECONDS = 3
 #: Core's existing line for an owner listener that did not answer.
 _NOT_READY = "local owner server did not become ready; inspect serving configuration and private socket"
 
@@ -298,34 +300,6 @@ def _ready(path, origin):
         connection.close()
 
 
-def check_workspace_read_ingress(root):
-    from ..config import load_host_jobs
-    from ..plane.workspace_entry_preflight import PreflightRefused, inspect_workspace_entry
-    from .operator_context import require_operator_context
-
-    try:
-        require_operator_context(root)
-    except CommandFailure:
-        raise PreflightRefused("operator_context_required") from None
-    try:
-        owner = load_host_jobs()["plane-owner"]
-    except (KeyError, OSError, ValueError, RuntimeError):
-        raise PreflightRefused("private_owner_route_required") from None
-    address, origin = owner.get("socket"), owner.get("origin")
-    if (owner.get("enroll") is not True or owner.get("unit") != "service"
-            or owner.get("script") != "$CLAUDLOBBY_CLI" or not isinstance(address, str)
-            or not Path(address).is_absolute()):
-        raise PreflightRefused("private_owner_route_required")
-    path = Path(address)
-    relay_target = Path.home() / ".local/share/claudlobby-browser/data/state/owner/owner.sock"
-    observation = inspect_workspace_entry(path, relay_uid=os.geteuid() if path == relay_target else None)
-    if origin != "https://" + observation.node[2]:
-        raise PreflightRefused("private_owner_route_required")
-    if not _ready(path, origin):
-        raise PreflightRefused("owner_service_unavailable")
-    return observation
-
-
 @contextmanager
 def _serving(command, path, origin, *, consent=None):
     from ..plane.owner_server import check_listener_available
@@ -415,6 +389,15 @@ def _ssh_origin(source):
         return asyncio.run(inspect())
     except (AccessDenied, AccessUnavailable, ValueError, OSError, asyncio.TimeoutError):
         raise StdioRefused("ssh_identity_prerequisite_missing") from None
+
+
+def _require_paired(store):
+    """The active owner, or a refusal: a terminal alone cannot start a pairing, only the website's setup does."""
+    owner = store.current_grant() if os.path.lexists(store.path) else None
+    if owner is None or not owner.active:
+        raise CommandFailure("conflict", "this computer is not paired, and pairing now starts from the website's setup; "
+                             "open setup on the website and follow its steps. Nothing was changed here")
+    return owner
 
 
 def _operation_retained(root, retained, record):
@@ -542,7 +525,16 @@ def interrupted():
 # carries it). Its effect is fixed by the stored card, whoever starts it: messages on for that one team
 # under the card's name (numbered if taken), and the card's goal sent to that team's lead once.
 # Fixed: the goal's request id is derived from the update's, so a second finish finds the first send.
+# A team start with no goal (its card's goal is null) sends nothing: its goal reads ``none`` throughout,
+# and its lead greets the person itself once they can message each other (setup.py ``TEAM_KICKOFF``).
 _GOAL_REQUEST_LABEL = "claudlobby:setup-goal:"
+#: The finish record's goal for a card with no goal: nothing to send, now or later.
+NO_GOAL = {"state": "none"}
+
+
+def _unsent(value, reason):
+    """The goal of a finish that stopped for ``reason``: not sent, or still none for a card with no goal."""
+    return dict(NO_GOAL) if (value or {}).get("goal") == NO_GOAL else {"state": "not_sent", "reason": reason}
 
 
 def goal_request_id(launch_request_id):
@@ -780,13 +772,14 @@ def _admit(store, card, ids, value):
                              (value["owner_revision"], value["fleet_uid"])).fetchone()
                 if reason is None and OwnerAccess._has_grants(conn, "message") else None)
         if reason is not None:
-            value.update(state=reason, reason=_REASONS[reason], goal={"state": "not_sent", "reason": reason})
+            value.update(state=reason, reason=_REASONS[reason], goal=_unsent(value, reason))
         elif held is not None and (held["actor_uid"], held["actor_alias"]) != (value["actor_uid"], value["alias"]):
             # Approved at the terminal under another name: left as it is.
-            value.update(state="kept", goal={"state": "not_sent", "reason": "other_grant"})
+            value.update(state="kept", goal=_unsent(value, "other_grant"))
         else:
             store._allow_action_in(conn, "message", ids["owner"], value["fleet_uid"], value["actor_uid"], value["alias"])
-            value.update(state="allowed", goal={"request_id": value["goal"]["request_id"], "state": "pending"}
+            value.update(state="allowed", goal=dict(NO_GOAL) if value["goal"] == NO_GOAL
+                         else {"request_id": value["goal"]["request_id"], "state": "pending"}
                          if value["lead_uid"] is not None else {"state": "not_sent", "reason": "no_lead"})
         card.save(conn, {**payload, "messages": value})
     return value
@@ -807,7 +800,12 @@ def _sent(view, value, text):
 
 
 def _goal(paths, store, card, record, value, effects):
-    """Send the card's goal once: look its id up first (never resend), then check and send."""
+    """Send the card's goal once: look its id up first (never resend), then check and send.
+
+    ``record`` is the update the finish runs under. A team start's may be a later one than its own
+    (``_finish_team``): its goal is then the one its row keeps, and the team file is not read again."""
+    start = getattr(card, "request_id", None)  # a team start's id; None for a guide's Launch
+    late = start is not None and start != record["request_id"]
     goal = value["goal"]
     request_id = goal["request_id"]
     with store._connection() as conn:
@@ -824,21 +822,28 @@ def _goal(paths, store, card, record, value, effects):
 
     def check(ctx, route):
         """Immediately before the send, inside runtime admission."""
-        from ..git_update import healthy_done, read_update
+        from ..git_update import healthy_done, read_update, settled_update
         from ..plane.owner_setup import managed_setup
-        if (ctx.caller.uid, ctx.caller.alias, route.peer.uid) != (value["actor_uid"], value["alias"], value["lead_uid"]):
-            raise _Halt("stale")
-        # The Launch or team start is still the computer's current healthy update: none finished since.
+        # The update the finish began under is still the computer's current one: none came since.
         package = managed_setup(paths.root)
         current = read_update(package.installation)
-        if current != record or not healthy_done(current) or package.source_revision != record["target"]:
+        if (current != record or not (settled_update(current) if late else healthy_done(current))
+                or package.source_revision != record["target"]):
+            # A team start's finish can run again under the next update, so its goal keeps waiting.
+            raise _Halt("stale" if start is None else "update_changed")
+        if (ctx.caller.uid, ctx.caller.alias) != (value["actor_uid"], value["alias"]):
             raise _Halt("stale")
+        if route.peer.uid != value["lead_uid"]:
+            # An update gave the team another lead: the next finish reads it (``_lead_now``).
+            raise _Halt("stale" if start is None else "update_changed")
         with store._connection() as conn:
             reason = _stands(store, conn, card, value)
             if reason is not None:
                 raise _Halt(reason)
             if card.payload(conn)["goal"] != text:
                 raise _Halt("goal_changed")
+        if late:
+            return
         try:
             card.check_frozen(record, text)
         except (AccessDenied, AccessUnavailable, OSError, ValueError, KeyError):
@@ -847,7 +852,8 @@ def _goal(paths, store, card, record, value, effects):
     try:
         effects.send(value["alias"], request_id, text, check)
     except _Halt as halt:
-        return {"request_id": request_id, "state": "not_sent", "reason": halt.reason}
+        return {"request_id": request_id, "state": "pending" if halt.reason == "update_changed" else "not_sent",
+                "reason": halt.reason}
     except Exception:
         pass  # An error can follow an effect: only the receipt says what happened.
     try:
@@ -857,6 +863,19 @@ def _goal(paths, store, card, record, value, effects):
     if view is None:
         return {"request_id": request_id, "state": "pending", "reason": "send_unavailable"}
     return {"request_id": request_id, **_sent(view, value, text)}
+
+
+def _lead_now(store, card, value, effects):
+    """A team start's record whose goal still waits, with the team's lead as it is now: an update may have
+    changed it since the record was written. A goal that has a receipt went to the lead recorded, and
+    keeps it; what cannot be read changes nothing, and the send's own check then refuses."""
+    try:
+        if effects.receipt(value["fleet_uid"], value["goal"]["request_id"]) is not None:
+            return value
+        lead = effects.register(value["alias"], _still_stands(store, card))["lead_uid"]
+    except Exception:
+        return value
+    return value if lead in (None, value["lead_uid"]) else _keep(store, card, {**value, "lead_uid": lead})
 
 
 def card_answer(store, grant, value):
@@ -955,15 +974,15 @@ _STARTER_REFUSED = ("CLAUDLOBBY_RELEASE_ID", "CLAUDLOBBY_ARTIFACT_ID")
 
 #: The computer's own finish (the unattended ``--_finish-setup``) ends by itself this many seconds after
 #: it starts. What it waits for is bounded, and the longest is the goal's send (``deliver_bound_message``):
-#: the box read (5 s), the native send (30 s, then up to 3 s to stop it), the receipt wait (10 s) and at
-#: most two Enter repairs (15 s press, 12 s recheck each): about 110 s, plus 5 s for each busy Plane
-#: connection on the way. Twice that, rounded up, plus the operator gate's settle time (below). The page's
-#: and a terminal's finish have no deadline.
+#: the box read (5 s), the recipient's compaction (60 s), the native send (30 s, then up to 3 s to stop
+#: it), the receipt wait (10 s) and at most two Enter repairs (15 s press, 12 s recheck each): about
+#: 160 s, plus 5 s for each busy Plane connection on the way. Its one operator gate, in
+#: ``_unattended_finish``, comes first and takes up to ``supervision_inventory.SETTLE_S`` (120 s: the
+#: Launch's services and timers may still be loading when the waiter sees the update DONE) plus one read;
+#: nothing later in the finish reads the gate again. Together about 290 s, added up from these limits and
+#: not timed, which leaves about 70 s for everything else.
+#: The page's and a terminal's finish have no deadline.
 UNATTENDED_FINISH_DEADLINE_S = 360
-#: How long the computer's own finish reads its operator gate again while the unit catalog is still
-#: changing under it (``require_settled_operator_context``): the Launch's services and timers may still
-#: be loading when the waiter sees the update DONE. Part of the deadline above.
-UNATTENDED_GATE_SETTLE_S = 120
 _DEADLINE_EXIT = 124
 
 
@@ -1225,14 +1244,19 @@ def finish_running(root, request_id, suffix="lock"):
 def _card_messages(paths, store, grant, record, *, by, effects=None):
     """The finish for a marked card, after a healthy Launch or team start (``grant``: the Launch's
     approval, or the team start's ``StartCard``): lock, record, label, registration, one checked
-    transaction, then the goal's checked send and receipt match. Safe to run again."""
+    transaction, then the goal's checked send and receipt match. Safe to run again.
+
+    ``record`` is the update the finish runs under. The lock and the goal's message id come from the
+    team start's own id, never from a later update's: two finishes under two updates are one finish."""
     card = _card(store, grant)
     effects = effects or _CardEffects(paths, store, card)
-    with _finish_lock(paths.root, record["request_id"]) as held:
+    request_id = getattr(card, "request_id", record["request_id"])
+    with _finish_lock(paths.root, request_id) as held:
         if not held:
             return {"state": "in_progress", "by": by}
         with store._connection() as conn:
-            value = card.payload(conn).get("messages")
+            payload = card.payload(conn)
+        value, goal = payload.get("messages"), NO_GOAL if payload.get("goal") is None else None
         if value is None or value.get("state") == "in_progress":
             if value is not None and value.get("by") != by:
                 value = {**value, "finished_by": by}  # another finisher's record, carried on: who finished it
@@ -1247,16 +1271,20 @@ def _card_messages(paths, store, grant, record, *, by, effects=None):
                     if name is None:
                         return card_answer(store, card, _keep(store, card, {
                             "state": "name_taken", "by": by, "alias": card.alias, "renamed": False,
-                            "goal": {"state": "not_sent", "reason": "name_taken"}}))
+                            "goal": dict(goal) if goal else _unsent(None, "name_taken")}))
                     # Written before anything is registered: a finish that dies resumes with this label.
                     value = _keep(store, card, {"state": "in_progress", "by": by, "alias": "human:" + name,
-                        "renamed": name != base, "goal": {"request_id": goal_request_id(record["request_id"])}})
+                        "renamed": name != base,
+                        "goal": dict(goal) if goal else {"request_id": goal_request_id(request_id)}})
                 ids = effects.register(value["alias"], stands)
             except _Halt as halt:
                 start = value or {"by": by, "alias": card.alias, "renamed": False}
                 return card_answer(store, card, _keep(store, card, {**start, "state": halt.reason,
-                    "reason": _REASONS[halt.reason], "goal": {"state": "not_sent", "reason": halt.reason}}))
+                    "reason": _REASONS[halt.reason],
+                    "goal": dict(goal) if goal else _unsent(None, halt.reason)}))
             value = _admit(store, card, ids, value)
+        elif hasattr(card, "request_id") and _unsettled(value):
+            value = _lead_now(store, card, value, effects)
         if value["state"] == "allowed" and value["goal"]["state"] in ("pending", "unknown"):
             value = _keep(store, card, {**value, "goal": _goal(paths, store, card, record, value, effects)})
         return card_answer(store, card, value)
@@ -1309,10 +1337,15 @@ def _team_finished(binding, paths, store, card, record, package, *, by):
             or not healthy_done(record) or package.source_revision != record["target"]
             or scope != {"manifests": {card.start["path"]: card.start["sha256"]}}):
         raise CommandFailure("conflict", "the team start is not current healthy DONE; inspect its update")
+    return _start_finished(paths, store, card, record, by=by)
+
+
+def _start_finished(paths, store, card, record, *, by):
+    """The finish itself, once its caller checked ``record``, and its answer."""
     messages = _card_messages(paths, store, card, record, by=by)
     # Unattended, the line goes to the finish's log: never the name (nor, as ever, the goal).
     shown = {key: value for key, value in messages.items() if key != "alias"} if by == "computer" else messages
-    return CommandOutput({"state": "setup_complete", "request_id": record["request_id"], "messages": messages},
+    return CommandOutput({"state": "setup_complete", "request_id": card.request_id, "messages": messages},
                          lines=(card_line(shown),))
 
 
@@ -1371,6 +1404,8 @@ def run(args, paths, store, terminal, *, consent=None, profile=None, ssh=None, u
     typed = {"consent": consent} if consent is not None else {}
     if ssh is not None and consent is None:
         raise CommandFailure("invalid_argument", "SSH-controlled setup is the typed guide only")
+    if consent is None:
+        _require_paired(store)  # before the questions
     carrier = {}
     if ssh is not None:
         from ..plane.owner_ssh import TRANSPORT
@@ -1391,18 +1426,21 @@ def run(args, paths, store, terminal, *, consent=None, profile=None, ssh=None, u
             args.tailscale, args.tailscale_socket = LINUX_TAILSCALE, ""
         args.workspace_issuer, args.workspace_origin = _WORKSPACE_ORIGINS
         args.socket = paths.root / "state/owner/owner.sock"
-        from ..plane.starter_team import first_team_source
-        source = first_team_source()
+        from ..plane.starter_team import guide_team_source
+        source = guide_team_source()
         args.template, args.target_fleet, args.repository = source["template"], source["fleet"], None
         args.project_directory, args.account_directory = str(profile.project), str(profile.account)
         args.install_directory, args.provider_signin, args.managed_owner = profile.units, profile.provider, ssh is None
     config, approval = _configuration(args, paths, terminal, cli)
     if load_host_jobs()["plane-owner"].get("enroll", True) and approval.managed_owner is None:
         raise CommandFailure("conflict", "configured owner enrollment requires explicit --managed-owner handover")
-    # No authority method is reached before the terminal's ancestry check.
-    if not os.path.lexists(store.path):
-        console._initialize_first_owner(paths, terminal, **typed)
-    owner = store.current_grant()
+    if consent is None:
+        owner = _require_paired(store)  # the questions waited for a person: a pairing revoked meanwhile stops here too
+    else:
+        # No authority method is reached before the terminal's ancestry check.
+        if not os.path.lexists(store.path):
+            console._initialize_first_owner(paths, terminal, **typed)
+        owner = store.current_grant()
     if (owner is None or not owner.active) and ssh is not None:
         # The browser begins pairing through its own typed SSH operation; the
         # same local confirmation as every other transport follows here.
@@ -1410,13 +1448,10 @@ def run(args, paths, store, terminal, *, consent=None, profile=None, ssh=None, u
         console._confirm_owner(paths, store, terminal, **typed)
     elif owner is None or not owner.active:
         direct = {**config, "workspace_issuer": None, "workspace_origin": None}
-        _say(terminal, "Open " + json.dumps(config["origin"] + "/owner") + " and choose Start pairing.\n")
         command = service_command(paths.root, cli, direct)
-        if consent is not None:
-            command += ["--bootstrap-pairing-origin", config["workspace_origin"]]
+        command += ["--bootstrap-pairing-origin", config["workspace_origin"]]
         with _serving(command, Path(config["socket"]), config["origin"], **typed):
-            if consent is not None:
-                consent.state("pairing_ready", origin=config["origin"])
+            consent.state("pairing_ready", origin=config["origin"])
             console._confirm_owner(paths, store, terminal, **typed)
     owner = console._active_owner(store)
     console._describe(terminal, owner)
@@ -1518,13 +1553,13 @@ def _computer_handoff(outcome, ids):
     raise StdioRefused("unavailable")
 
 
-def _computer_ready(paths, installation, profile, ssh, carrier, consent):
+def _computer_ready(paths, installation, profile, ssh, carrier, consent, *, wait=None):
     """``computer_ready`` once the started computer answers, never from a guide's own child.
 
     Over SSH nothing listens: the address is the server's own logical key. On
     Linux the lasting service must answer ``/owner`` on the socket its settings
     name, for the origin native Tailscale reads for this computer now, within
-    ``READY_SECONDS``; otherwise ``start_failed``.
+    ``wait`` seconds (``READY_SECONDS`` unless given); otherwise ``start_failed``.
     """
     from ..config import load_host_jobs
     from ..git_update import read_update
@@ -1535,7 +1570,7 @@ def _computer_ready(paths, installation, profile, ssh, carrier, consent):
     owner = load_host_jobs()["plane-owner"]
     socket = owner.get("socket")
     if owner.get("enroll") is True and owner.get("origin") == origin and isinstance(socket, str):
-        deadline = time.monotonic() + READY_SECONDS
+        deadline = time.monotonic() + (READY_SECONDS if wait is None else wait)
         while True:
             consent.check_cancel()
             if _ready(Path(socket), origin):
@@ -1548,10 +1583,42 @@ def _computer_ready(paths, installation, profile, ssh, carrier, consent):
                                              "request_id": record["request_id"] if record else None})
 
 
-def _link_claude(paths, store, package, state, *, consent, profile, ssh):
+def _intent_first(paths, installation, profile, state, *, consent, ssh):
+    """The intent-first run's own reads: what a page's status read and plain computer run checked first.
+
+    A team or answer intent may be the first guide on a started computer, with ``binding_sha256`` null
+    and no ``update_record``: the page read nothing before it. The prelude and the profile have checked
+    the account against the page's account id, the installed source exactly at the page's revision
+    (``revision_differs``), and the whole preparation receipt, whose binding the computer reads itself;
+    a revision past the receipt's is admitted only by the settled record on disk. A retained
+    setup approval or an unrecognised state has already refused ``use_full_guide``. Then here, in
+    this order, before any card and writing nothing: ``not_here`` (not Linux, or over SSH),
+    ``not_started``, ``use_full_guide`` while the update record is not settled (an update or a team
+    launch under way, or one that stopped; not a refused change, ``settled_update``), and ``start_failed`` when the lasting
+    service does not answer within ``INTENT_FIRST_READY_SECONDS`` as the plain run's ``computer_ready``
+    requires. A page may answer any of
+    these once with its full sequence."""
+    from ..git_update import UpdateError, read_update, settled_update
+    from ..plane.owner_setup import _linux
+    from ..plane.owner_source import STARTED
+    from .owner_stdio import StdioRefused
+    if ssh is not None or not _linux():
+        raise StdioRefused("not_here")
+    if state not in STARTED:
+        raise StdioRefused("not_started")
+    try:
+        record = read_update(installation)
+    except (UpdateError, OSError, ValueError):
+        raise StdioRefused("use_full_guide") from None
+    if record is not None and not settled_update(record):
+        raise StdioRefused("use_full_guide")
+    _computer_ready(paths, installation, profile, None, {}, consent, wait=INTENT_FIRST_READY_SECONDS)
+
+
+def _link_claude(paths, store, package, state, *, consent, profile, ssh, replace=False):
     """The computer run with the link intent: one link approval for Claude sign-ins on a started computer.
 
-    Reached only when the start carries ``link_claude: true``, after the run's own admission (the
+    Reached only when the start carries ``link_claude``, after the run's own admission (the
     guide's ``revision_differs`` against the active source, ``admitted_update``, ``use_full_guide``).
     It never answers ``computer_ready`` or ``computer_starting``, never refuses ``start_failed`` and
     sends no pairing or workspace state. These refusals are decided before any card, in this order:
@@ -1559,15 +1626,22 @@ def _link_claude(paths, store, package, state, *, consent, profile, ssh):
     ``not_started``, ``already_linked``, then the sign-in lease probed from this process, whose memory
     proves nothing (``signin_live``, ``signin_unconfirmed``), ``busy`` (maintenance, or an update in
     the way), ``credential_present`` (an empty sign-in line in ``.env``) and ``environment_format``
-    (a ``.env`` the sign-in cannot read). Then the started computer's own operator gate; the
+    (a ``.env`` the sign-in cannot read). Then the started computer's own operator gate; ``setup_denied``
+    without an active owner and workspace link; the
     ``install_provider`` card only when Claude is missing (its own refusals, ``provider_install_*``);
     the sign-in scope (its own refusal, after the install card when there was one); and the
-    ``link_provider`` card, whose scope is details only; the writer's checks come after its yes.
+    ``link_provider`` card, whose scope is details only; the writer's checks come after its yes, also
+    that the owner and the link are still the ones from before the first card.
     A yes writes the approval (``LinkStore.write``, which checks again inside its transaction) and
     answers ``link_ready`` with its generation. A no or no answer writes nothing: ``declined`` or
     ``expired``. Every ending after this run installed Claude that writes no approval (a no, no
     answer, the scope's refusal, a writer's refusal, a signal or any other failure) is that ending's
     word prefixed ``installed_`` (``_installed_ending``), so the page can say Claude is installed.
+
+    ``replace`` (the start's ``link_claude: "replace"``): the person asked for a new sign-in in place of the
+    saved one, so neither ``already_linked`` nor ``credential_present`` refuses. The card then carries
+    ``replaces: true``, and so does the approval; nothing is changed until the new sign-in is complete. With
+    nothing saved, the card and the approval are the ordinary ones.
     """
     from .operator_context import require_operator_context
     from .owner_stdio import StdioRefused
@@ -1587,7 +1661,7 @@ def _link_claude(paths, store, package, state, *, consent, profile, ssh):
         linked = environment_linked(root)
     except (SigninRefused, OSError):
         linked = False  # not linked; the .env checks below name what is wrong
-    if linked:
+    if linked and not replace:
         raise StdioRefused("already_linked")
     def current():
         with store._connection() as conn:
@@ -1605,14 +1679,26 @@ def _link_claude(paths, store, package, state, *, consent, profile, ssh):
         _check_maintenance(package.installation, native=True)  # as begin checks it
     except InstallationError:
         raise StdioRefused("busy") from None
+    replaces = {}  # {"replaces": True} on the card and the approval, only when there is a saved sign-in to replace
     try:
-        environment_ready(root)
+        try:
+            environment_ready(root)
+        except SigninRefused as exc:
+            if not replace or exc.code != "credential_already_present":
+                raise
+            environment_ready(root, replaces=True)  # the lines after it are checked too
+            replaces = {"replaces": True}
     except SigninRefused as exc:
         raise StdioRefused("credential_present" if exc.code == "credential_already_present"
                            else "environment_format") from None
     except OSError:
         raise StdioRefused("environment_format") from None
     require_operator_context(root)  # the started computer's own gate, never a fresh computer's
+    links = LinkStore(store)
+    try:
+        under = links.standing()  # from before the first card, so every yes was given under it
+    except AccessDenied as exc:
+        raise StdioRefused(exc.code) from None
     attempted = getattr(profile, "_provider_attempted", False) is True
     profile.prepare_provider(consent, paths)
     installed = not attempted and getattr(profile, "_provider_attempted", False) is True  # this run installed Claude
@@ -1622,11 +1708,11 @@ def _link_claude(paths, store, package, state, *, consent, profile, ssh):
         except SigninRefused as exc:
             raise StdioRefused(exc.code) from None
         consent.approve("link_provider", {"provider_signin": scope, "source_revision": package.source_revision,
-                                          "unused_seconds": LINK_UNUSED_SECONDS, "seconds": LINK_SECONDS})
+                                          "unused_seconds": LINK_UNUSED_SECONDS, "seconds": LINK_SECONDS, **replaces})
         consent.check_cancel()
         try:
             check_scope(scope, root)  # the approved card names what is written
-            approval = LinkStore(store).write(scope)
+            approval = links.write(scope, under=under, **replaces)
         except AccessDenied as exc:
             raise StdioRefused(exc.code) from None
     except BaseException as exc:
@@ -1645,12 +1731,18 @@ def _team_run(paths, store, package, state, team, *, consent, ssh):
     ``failed``: that start needs help this run cannot give. With a goal, a start launching refuses
     ``busy`` and a team already added or running ``team_exists``, before any plan (whose clearing writes);
     then ``plan_team``'s refusals follow in its order (``not_started``, ``not_linked``, ``team_exists``,
-    ``busy``, ``use_full_guide``, ``setup_denied``, ``goal_format``, ``project_exists``); then the
+    ``busy``, ``use_full_guide``, ``setup_denied``, ``goal_format``, ``project_exists``: no free project
+    name); then the
     ``start_team`` card, which is the plan's whole card with its plan id and expiry, and whose answer
-    carries the name the team will see; then ``start_team``'s (``preview_lapsed``, ``project_exists``
-    and the same admission again). A yes answers ``team_starting`` with the addition's request id. No
+    carries the name the team will see; then ``start_team``'s (``preview_lapsed``, also for a project name taken since the plan,
+    ``project_unavailable`` and the same admission again). A yes answers ``team_starting`` with the addition's request id. No
     yes leaves the plan cleared.
-    Without a goal: ``_finish_team``."""
+
+    Without a goal (``{}``) the computer's own state decides, so each press gets the card of what it
+    will do: on ``goal_unsent`` or ``unfinished`` the finish of a team that runs (``_finish_team``); otherwise the same
+    refusals and the same ``start_team`` card for a team with no goal (its ``goal`` null), whose team
+    file has no mission and whose lead asks the person what to work on. That start sends
+    nothing on the person's behalf."""
     from .owner_stdio import StdioRefused
     from ..plane import team_start
     from ..plane.owner_setup import _linux
@@ -1663,19 +1755,19 @@ def _team_run(paths, store, package, state, team, *, consent, ssh):
         current = team_start.team_state(store, package.installation)
         if current["state"] == "failed":
             raise StdioRefused("team_start_failed")
-        if "goal" not in team:
+        if "goal" not in team and current["state"] in ("goal_unsent", "unfinished"):
             return _finish_team(paths, store, package, current, consent=consent)
         if current["state"] == "launching":
             raise StdioRefused("busy")
-        if state == "team_added" or current["state"] in ("goal_unsent", "running"):
+        if state == "team_added" or current["state"] in ("goal_unsent", "unfinished", "running"):
             raise StdioRefused("team_exists")
-        goal = team["goal"]
+        goal = team.get("goal")
         plan = team_start.plan_team(store, goal)
         try:
             alias = consent.approve("start_team", {**plan["card"], "plan_id": plan["plan_id"],
                                                    "expires_at": plan["expires_at"]}, expires_at=plan["expires_at"])
             consent.check_cancel()
-            ids = team_start.start_team(store, plan["plan_id"], plan["fingerprint"], goal, alias)
+            ids = team_start.start_team(store, plan["plan_id"], plan["fingerprint"], goal, alias, plan["project"])
         except BaseException:  # no yes, or a start that refused: nothing started, so no plan is kept
             team_start.discard_plan(store, plan["plan_id"])
             raise
@@ -1684,27 +1776,48 @@ def _team_run(paths, store, package, state, team, *, consent, ssh):
     return CommandOutput({"state": "team_starting", "request_id": ids["request_id"]})
 
 
-def _finish_team(paths, store, package, current, *, consent):
-    """The team intent with no goal: send the goal of a team that runs with its goal unsent.
+def _can_finish(store, package, card, record):
+    """Whether the person's finish of the team start ``card`` may run under ``record``, the computer's
+    current update. Reads only: a no saves nothing, so the start keeps waiting.
 
-    Only on ``goal_unsent``; otherwise ``busy`` (``launching``), ``team_exists`` (``running``) or
-    ``no_team``. Then ``goal_unsendable`` when a later update replaced the start's record, which its
-    finish is bound to, before the card or while it was open. The ``finish_team`` card shows the
-    start's request id, team, goal and name, as its row recorded them; the answer must carry that same
-    name. On a yes the page's finish runs from the start's own row and record (``_team_finished``,
-    ``by="page"``): nothing of the finish comes from the page. It answers ``team_running``, or ``busy``
+    Always: the owner and the workspace link are the ones the start was approved under. Under a later
+    update than the start's own also: that update settled (``settled_update``) at the installed revision,
+    and the committed configuration still has this team, from the same team file."""
+    from ..git_update import settled_update
+    with store._connection() as conn:
+        if card.stands(conn) is not None:
+            return False
+    if record["request_id"] == card.request_id:
+        return True  # ``_team_finished`` checks the start's own record
+    return (settled_update(record) and package.source_revision == record["target"]
+            and card.committed(package.installation) is True)
+
+
+def _finish_team(paths, store, package, current, *, consent):
+    """The team intent with no goal on ``goal_unsent``: send the goal of a team that runs with its goal
+    unsent; on ``unfinished`` (a start with no goal) finish it: the person and the team can then message
+    each other, and nothing is sent.
+
+    Only on ``goal_unsent`` or ``unfinished``; otherwise ``busy`` (``launching``), ``team_exists`` (``running``) or
+    ``no_team``. Then ``goal_unsendable``, before the card or after its yes, when ``_can_finish`` says no,
+    when the computer's update changed while the card was open, or when the goal could not go and still
+    waits: the same run may work later. A later update is no reason by itself, and
+    never sends anything without this card's yes. The ``finish_team`` card shows the
+    start's request id, team, goal (null for none) and name, as its row recorded them; the answer must carry that same
+    name. On a yes the page's finish runs from the start's own row (``_team_finished``, or
+    ``_start_finished`` under a later update, ``by="page"``): nothing of the finish comes from the page. It answers ``team_running``, or ``busy``
     when another finish holds the start's lock."""
     from .operator_context import require_operator_context
     from .owner_stdio import StdioRefused
     from ..git_update import read_update
     from ..plane import team_start
-    if current["state"] != "goal_unsent":
+    if current["state"] not in ("goal_unsent", "unfinished"):
         refusal = {"launching": "busy", "running": "team_exists"}.get(current["state"], "no_team")
         raise StdioRefused(refusal)
     request_id = current["request_id"]
     record = read_update(package.installation)
     card = team_start.recorded_start(store, request_id)
-    if card is None or record is None or record.get("request_id") != request_id:
+    if card is None or record is None or not _can_finish(store, package, card, record):
         raise StdioRefused("goal_unsendable")
     require_operator_context(paths.root)
     alias = consent.approve("finish_team", {"request_id": request_id, "fleet": card.fleet,
@@ -1712,19 +1825,113 @@ def _finish_team(paths, store, package, current, *, consent):
     if alias != card.alias:
         raise StdioRefused("invalid_request")
     consent.check_cancel()
-    if read_update(package.installation) != record:  # replaced while the card was open
+    # Again: the update, the owner or the link may have changed while the card was open.
+    if read_update(package.installation) != record or not _can_finish(store, package, card, record):
         raise StdioRefused("goal_unsendable")
-    binding = [card.plan_id, request_id, record["config_fingerprint"], record["target"]]
-    finished = _team_finished(binding, paths, store, card, record, package, by="page")
-    if finished.data["messages"].get("state") == "in_progress":
+    if record["request_id"] == request_id:
+        binding = [card.plan_id, request_id, record["config_fingerprint"], record["target"]]
+        finished = _team_finished(binding, paths, store, card, record, package, by="page")
+    else:
+        finished = _start_finished(paths, store, card, record, by="page")
+    messages = finished.data["messages"]
+    if messages.get("state") == "in_progress":
         raise StdioRefused("busy")
+    if (messages.get("goal") or {}).get("state") == "pending":  # an update came just before the send
+        raise StdioRefused("goal_unsendable")
     return CommandOutput({"state": "team_running", "request_id": request_id})
 
 
-def _installed_ending(exc):
+def _answer_run(paths, store, package, state, answer, *, consent, ssh):
+    """The computer run with the answer intent (``answer``: ``{"permission_id", "decision"}``): one team
+    request, answered from the workspace on one confirmation.
+
+    Reached only after the run's own admission, as the team intent is. Refused first ``not_here`` (not
+    Linux, or over SSH) and ``not_started``; then, before any card and in this order, ``no_team``,
+    ``request_gone``, ``not_waiting``, ``no_alias``, ``request_unreadable``, ``branch_moved`` (a merge
+    asked a yes) and ``busy``. A yes shows one card, built only from this computer's records
+    (``plane/team_answer.py``); on its yes the answer is recorded under the team's name and the lead is
+    told. A "Not yet" shows no card and records a decline. The run never does the approved work, and
+    reads or writes no standing grant."""
+    from .operator_context import require_operator_context
+    from .owner_stdio import StdioRefused
+    from ..plane import team_answer
+    from ..plane.owner_setup import _linux
+    from ..plane.owner_source import STARTED
+    if ssh is not None or not _linux():
+        raise StdioRefused("not_here")
+    if state not in STARTED:
+        raise StdioRefused("not_started")
+    require_operator_context(paths.root)
+    permission_id, decision = answer["permission_id"], answer["decision"]
+    try:
+        plan = team_answer.plan_answer(store, package, permission_id, decision)
+        if plan.card is not None:
+            alias = consent.approve("answer_request", plan.card, expires_at=plan.expires_at)
+            if alias != plan.alias:
+                raise StdioRefused("invalid_request")
+            consent.check_cancel()
+            plan.stands()
+        recorded = team_answer.answer(store, package, plan)
+    except AccessDenied as exc:
+        raise StdioRefused(exc.code) from None
+    return CommandOutput({"state": "answered", **recorded})
+
+
+def _project_run(paths, store, package, state, project, *, consent, ssh):
+    """The computer run with the project intent (``project``: ``{"intent", "fleet", "name"}``): one change
+    to one team's projects, on one card of the intent's name (``add_project``, ``new_project`` or
+    ``remove_project``), through ``plane/team_projects.py``.
+
+    Reached only after the run's own admission, as the answer intent is. Refused first ``not_here``
+    (not Linux, or over SSH) and ``not_started``; then the started computer's operator gate; then
+    ``plan_change``'s refusals in its order, before any card. The card shows the team, the project,
+    its origin, the team's projects after the change and every bot that restarts, this team's first;
+    it names no one. The yes binds the card itself: its digest is recomputed from the card. On its yes:
+    the change still stands (``preview_lapsed``, ``copy_differs``, or ``unreadable``);
+    a New makes its guarded repository and an Add guards its own (``project_unavailable``), before the
+    update lock; then the reviewed updater dispatches the change and answers ``projects_changing`` with
+    its request id, without waiting for the restart. ``project_in_use`` carries the open work's task
+    title. Once a repository was made or guarded, any later ending is that ending's code prefixed
+    ``ready_``: the project is ready, but the team's projects did not change. No grant is read or
+    written: the card's yes is the only authority.
+    """
+    from .operator_context import require_operator_context
+    from .owner_stdio import StdioRefused
+    from ..plane import team_projects
+    from ..plane.owner_setup import _linux
+    from ..plane.owner_source import STARTED
+    if ssh is not None or not _linux():
+        raise StdioRefused("not_here")
+    if state not in STARTED:
+        raise StdioRefused("not_started")
+    require_operator_context(paths.root)
+    ready = False
+    try:
+        change = team_projects.plan_change(store, package, project["intent"], project["fleet"], project["name"])
+        consent.approve(project["intent"], change.card, expires_at=change.expires_at)
+        approved = getattr(consent, "approved_proposal", None)
+        change.approved(*(approved() if callable(approved) else (None, None)))
+        consent.check_cancel()
+        change.stands()
+        ready = change.prepare()
+        return CommandOutput(change.apply())
+    except team_projects.ProjectInUse as exc:
+        raise StdioRefused(exc.code, data={"task_title": exc.title}) from None
+    except BaseException as exc:
+        if isinstance(exc, AccessDenied):
+            if not ready or exc.code == "change_unconfirmed":
+                raise StdioRefused(exc.code) from None
+            exc = StdioRefused(exc.code)
+        if not ready:
+            raise
+        raise StdioRefused(_installed_ending(exc, prefix="ready_")) from None
+
+
+def _installed_ending(exc, prefix="installed_"):
     """A link run's ending after it installed Claude and wrote no approval: ``installed_`` and the word
     the run would have ended with otherwise (``owner_stdio.dispatch``'s mapping), within the client's
-    code pattern; ``installed_internal_error`` for anything else."""
+    code pattern; ``installed_internal_error`` for anything else. A project run's ending after it made
+    or guarded a repository is the same with ``prefix`` ``ready_``."""
     import re
     from .owner_stdio import StdioRefused
     from ..plane.owner_access import AccessDenied, AccessUnavailable
@@ -1738,7 +1945,7 @@ def _installed_ending(exc):
         code = "cancelled"  # a signal: interrupted() turns SIGTERM and SIGHUP into KeyboardInterrupt
     else:
         code = "internal_error"
-    return "installed_" + (code if isinstance(code, str) and re.fullmatch(r"[a-z0-9_]{1,86}", code) else "internal_error")
+    return prefix + (code if isinstance(code, str) and re.fullmatch(r"[a-z0-9_]{1,86}", code) else "internal_error")
 
 
 def run_computer(args, paths, store, *, consent, profile, ssh=None):
@@ -1755,13 +1962,17 @@ def run_computer(args, paths, store, *, consent, profile, ssh=None):
     dispatches. It never waits for the updater and never continues a record:
     its exit is what lets the updater proceed, so it never answers
     ``computer_ready`` in the process that dispatched a start. No Claude card is
-    asked without the link intent (``args.link_claude``, only ever ``True``),
+    asked without the link intent (``args.link_claude``, only ever ``True``; ``args.replace_claude`` beside it),
     which goes to ``_link_claude`` instead, and no team card without the team
-    intent (``args.start_team``, a dict), which goes to ``_team_run``. A start
-    carries at most one. ``ssh`` is as for ``run``.
+    intent (``args.start_team``, a dict), which goes to ``_team_run``, no answer card without the
+    answer intent (``args.answer``, a dict), which goes to ``_answer_run``, and no project card
+    without the project intent (``args.project``, a dict), which goes to ``_project_run``. A start
+    carries at most one. ``ssh`` is as for ``run``. ``args.intent_first`` (only ever ``True``) is a
+    start with no binding: only with the team, answer or project intent, after ``_intent_first``'s
+    checks.
     """
     from . import host_owner as console
-    from .owner_setup_consent import admitted_update
+    from .owner_setup_consent import admitted_update, own_update
     from .owner_stdio import StdioRefused
     from ..config import load_host_jobs
     from ..plane import owner_start
@@ -1774,10 +1985,11 @@ def run_computer(args, paths, store, *, consent, profile, ssh=None):
         raise CommandFailure("invalid_argument", "SSH-controlled setup requires the managed Mac runtime profile")
     package = managed_setup(paths.root)
     installation = package.installation
+    first = getattr(args, "intent_first", False) is True
     # Admission at the installed revision: the profile checked it; the run checks it again.
     if profile.receipt_revision != package.source_revision:
         admitted_update(installation, profile.receipt_revision, package.source_revision,
-                        getattr(args, "update_record", None))
+                        own_update(installation) if first else getattr(args, "update_record", None))
     retained = OwnerSetup(store).retained_state() if os.path.lexists(store.path) else None
     if retained is not None and (retained.state != "absent" or retained.launch_id is not None):
         raise StdioRefused("use_full_guide")
@@ -1786,12 +1998,25 @@ def run_computer(args, paths, store, *, consent, profile, ssh=None):
         raise StdioRefused("use_full_guide")
     team = getattr(args, "start_team", None)
     team = team if type(team) is dict else None  # anything else is no intent, as for the link
-    if getattr(args, "link_claude", False) is True:
-        if team is not None:
+    answer = getattr(args, "answer", None)
+    answer = answer if type(answer) is dict else None
+    project = getattr(args, "project", None)
+    project = project if type(project) is dict else None
+    if sum(intent is not None for intent in (team, answer, project)) + (getattr(args, "link_claude", False) is True) > 1:
+        raise StdioRefused("invalid_request")
+    if first:
+        if team is None and answer is None and project is None:
             raise StdioRefused("invalid_request")
-        return _link_claude(paths, store, package, state, consent=consent, profile=profile, ssh=ssh)
+        _intent_first(paths, installation, profile, state, consent=consent, ssh=ssh)
+    if getattr(args, "link_claude", False) is True:
+        return _link_claude(paths, store, package, state, consent=consent, profile=profile, ssh=ssh,
+                            replace=getattr(args, "replace_claude", False) is True)
     if team is not None:
         return _team_run(paths, store, package, state, team, consent=consent, ssh=ssh)
+    if answer is not None:
+        return _answer_run(paths, store, package, state, answer, consent=consent, ssh=ssh)
+    if project is not None:
+        return _project_run(paths, store, package, state, project, consent=consent, ssh=ssh)
     carrier = {}
     if ssh is not None:
         from ..plane.owner_ssh import TRANSPORT

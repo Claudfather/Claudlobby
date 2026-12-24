@@ -41,7 +41,7 @@ mkdir -p "$STATE_DIR" "$(dirname "$LOG")" 2>/dev/null || true
 #: An honest budget for a SCHEDULED run. The hook's 2s is the hook's problem
 #: and is exactly why a scheduled door is needed: a replay that cannot finish
 #: in 2s is not a fault, it is a big pull.
-SYNC_TIMEOUT_S="${VAULT_SYNC_TIMEOUT_S:-300}"
+SYNC_TIMEOUT_S=300
 
 #: `claudron sync --check` is Claudron's health verdict and it may not exist on
 #: the installed engine yet. Its ABSENCE is recorded as `unknown` -- never as a
@@ -148,14 +148,15 @@ sync_one_vault() {
         detail="claudron sync produced no envelope (rc=$rc)"
     fi
 
-    # 3. What a successful sync said beyond ok. From Claudron 0.11.0 a sync that
-    #    succeeded can leave changes uncommitted (left_behind_count) or have a
-    #    commit that did not take (commit_error), both with ok true and exit 0,
-    #    because neither is in data.detail. That reads as a WARNING: neither OK
-    #    nor the failure path. ok and the alert are left unchanged, because
-    #    whether a warning pages is for #1741 and #2268. Only counts reach the
-    #    log, never a file name: left_behind lists files, and commit_error names
-    #    the files it could not commit, as git's message in it can (#3308).
+    # 3. What a successful sync said beyond ok. In current Claudron releases a
+    #    sync that succeeded can leave changes uncommitted (left_behind_count) or
+    #    have a commit that did not take (commit_error), both with ok true and
+    #    exit 0, because neither is in data.detail. That reads as a WARNING:
+    #    neither OK nor the failure path. ok and the alert are left unchanged,
+    #    because whether a warning pages is for #1741 and #2268. Only counts
+    #    reach the log, never a file name: left_behind lists files, and
+    #    commit_error names the files it could not commit, as git's message in
+    #    it can (#3308).
     local result=failed warning=""
     if [ "$ok" = "1" ]; then
         result=ok
@@ -187,6 +188,20 @@ sync_one_vault() {
         fi
     fi
 
+    # 4. What the log line, the vault_sync event and the alert say of the run.
+    #    The engine's own text (data.detail, else error) can name files, as a
+    #    refusal over a conflict does, so a failed run
+    #    gives its exit code instead. The operator reads that text by running
+    #    the same sync by hand, 'claudron sync --vault <path>', because
+    #    'claudron sync --check' reports the clone's state, not why a sync
+    #    failed. A warning run says its counts and nothing more. An ok run
+    #    keeps the engine's detail ("up to date").
+    local said="$detail"
+    case "$result" in
+        warning) said="" ;;
+        failed) [ -z "$out" ] || said="claudron sync failed (rc=$rc)" ;;
+    esac
+
     samples="$(_sample "$alias" "vault.sync_ok" "$ok")"
     samples="$samples,$(_sample "$alias" "vault.sync_result" "\"$result\"")"
     samples="$samples,$(_sample "$alias" "vault.state" "\"$(json_escape "$state")\"")"
@@ -202,8 +217,8 @@ sync_one_vault() {
     printf '{"events":[%s]}' "$samples" | plane_emit_events vault-sync \
         || _log "$alias: samples NOT recorded (the sync itself is unaffected)"
 
-    _log "$alias: ok=$ok result=$result state=$state ${warning:+warning=$warning }${detail:+detail=$detail}"
-    _alert_on_state_change "$vault" "$alias" "$ok" "$state" "$detail"
+    _log "$alias: ok=$ok result=$result state=$state ${warning:+warning=$warning }${said:+detail=$said}"
+    _alert_on_state_change "$vault" "$alias" "$ok" "$state" "$said"
 }
 
 # ---------------------------------------------------------------------------

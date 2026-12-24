@@ -24,14 +24,18 @@ dev = ["pytest>=7.0", "tomli; python_version < '3.11'",
        # CI's shards: each runs its share of a platform's suite, divided by the
        # times in .test_durations (.github/workflows/test.yml, tests/ci_shards.py).
        "pytest-split==0.11.0",
+       # CI's shards run several tests at a time (-n in test.yml), and so does
+       # bin/test-local.py --push. Nothing else passes -n, so other local runs
+       # stay serial.
+       "pytest-xdist==3.9.0",
        # the plane-ui battery runs in CI; self-extra keeps ONE copy of the
        # pins (httpx = starlette TestClient engine)
        "claudlobby[plane-ui]"]
-# Phase-4 operator plane UI (design walk ruling 2026-08-28): the view daemon.
+# This computer's local reads and its private owner service; the extra keeps its old name.
 # OPTIONAL by §14's degrade rule — the core ledger, doors, and ingest daemon
 # never import these; `claudlobby plane view` refuses helpfully without them.
 # FastAPI's telemetry calls the legacy positional get_logger API; OpenTelemetry
-# 1.46 makes that API keyword-only. Keep the UI usable until those versions agree.
+# 1.46 makes that API keyword-only. Keep the reads usable until those versions agree.
 plane-ui = ["fastapi>=0.110,<1", "uvicorn>=0.27,<1", "PyJWT[crypto]==2.15.1", "httpx==0.28.1", "httpcore==1.0.9", "opentelemetry-api<1.46"]
 # Pinned (F1 lock) — bump policy: documentation/integrations/claudron-integration.md
 vault = ["claudron @ git+https://github.com/Claudfather/Claudron.git@v0.9.0"]
@@ -46,9 +50,10 @@ include-package-data = false
 [tool.setuptools.package-data]
 # system.yaml is package-owned data, not operator config: every default job,
 # hook, host job and boot policy is read from it. A built wheel must include it,
-# and a missing or empty copy is refused by _load_system_defaults.
-claudlobby = ["system.yaml", "contracts/*.json", "contracts/*.ref", "preinstall/*.sh"]
-"claudlobby.plane" = ["migrations/*.sql", "ui/*"]
+# and a missing or empty copy is refused by _load_system_defaults. key_checks.yaml
+# is the key check's table of provider requests (key_checks.load_table).
+claudlobby = ["system.yaml", "key_checks.yaml", "contracts/*.json", "contracts/*.ref", "preinstall/*.sh"]
+"claudlobby.plane" = ["migrations/*.sql"]
 
 [tool.pytest.ini_options]
 # The framework's suite is exactly tests/. Bare `pytest` from the root otherwise
@@ -74,6 +79,10 @@ testpaths = ["tests"]
 # ways, and pinned by tests/test_pytest_reportchars.py so a future -r edit
 # cannot silently blank the names again.
 addopts = "-rsfE"
+# A test still running after 5 minutes prints every thread's stack, so that a hang
+# names itself. It stops and fails nothing. The slowest test takes 223 seconds, on
+# GitHub's Macs.
+faulthandler_timeout = 300
 # The markers that decide which CI lane runs a test (pinned by
 # tests/test_ci_lanes.py). `vault` tests importorskip/skipif on the [vault]
 # extra, so they SKIP in the default `.[dev]` lane and RUN in the vault-tests
@@ -86,4 +95,5 @@ markers = [
     "vault: requires the [vault] extra (pinned claudron); run in the vault-tests CI lane",
     "harness: the end-to-end validation harness; runs in its own CI job (test.yml harness)",
     "quarantine(issue): a known-flaky test out of CI's required lanes until its tracking issue is fixed; still runs in the quarantine workflow",
+    "pin(list, steps): checks an exact list or count that ordinary changes must refresh; steps says where. `bin/test-local.py --pins` runs only these, and they stay in their usual lane",
 ]

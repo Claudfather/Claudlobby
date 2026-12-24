@@ -1,0 +1,326 @@
+{
+  "door": "POST /api/owner/connected/setup/signin-begin, signin-status, signin-code, signin-cancel",
+  "about": "Linking Claude: begin, show the link, send the code back, ask until it ends. Needs a link run first, or an older team approval that still stands. 10 tries for one link run; an older approval counts every try on the computer.",
+  "command_line": "None from a browser. On the computer, Claude's own sign-in.",
+  "guesses": {},
+  "cases": {
+    "state-once-approved": {
+      "about": "After the link run's yes: `phase: approved`, no try yet. The first try must begin within 15 minutes, later ones while at least 50 seconds of the approval's 25 minutes are left. A try lasts 10 minutes at most.",
+      "world": "signin",
+      "request": {
+        "post": "/api/owner/connected/setup/state",
+        "body": {}
+      },
+      "status": 200,
+      "answer": {
+        "version": 1,
+        "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "computer": "started",
+        "provider": {
+          "state": "not_linked",
+          "link": "available",
+          "signin": {
+            "generation": "00000000-0000-4000-8000-000000000001",
+            "phase": "approved",
+            "attempt_id": null,
+            "state": null,
+            "reason": null,
+            "code_sent": false,
+            "retryable": false,
+            "unconfirmed": false
+          }
+        },
+        "team": {
+          "state": "none",
+          "start": {
+            "state": "none"
+          },
+          "requests_waiting": 0,
+          "projects_change": null
+        },
+        "teams": 0,
+        "bots": [],
+        "helper": {
+          "state": "asleep"
+        }
+      }
+    },
+    "begun": {
+      "about": "A try began. You choose `attempt_id`; keep it, since beginning again with the same one only looks at this try. A quick computer may already say `waiting`.",
+      "world": "signin",
+      "request": {
+        "post": "/api/owner/connected/setup/signin-begin",
+        "body": {
+          "generation": "00000000-0000-4000-8000-000000000001",
+          "attempt_id": "00000000-0000-4000-8000-000000000002"
+        }
+      },
+      "status": 200,
+      "answer": {
+        "attempt_id": "00000000-0000-4000-8000-000000000002",
+        "generation": "00000000-0000-4000-8000-000000000001",
+        "state": "starting",
+        "reason": null
+      }
+    },
+    "waiting-for-the-code": {
+      "about": "Open `url` in a new tab. The person comes back with a code before `expires_at`, which is already the last moment the computer takes one.",
+      "world": "signin",
+      "request": {
+        "post": "/api/owner/connected/setup/signin-status",
+        "body": {
+          "generation": "00000000-0000-4000-8000-000000000001",
+          "attempt_id": "00000000-0000-4000-8000-000000000002"
+        }
+      },
+      "status": 200,
+      "answer": {
+        "attempt_id": "00000000-0000-4000-8000-000000000002",
+        "generation": "00000000-0000-4000-8000-000000000001",
+        "state": "waiting",
+        "reason": null,
+        "url": "https://claude.com/cai/oauth/authorize?code=true&client_id=test&response_type=code&redirect_uri=https%3A%2F%2Fplatform.claude.com%2Foauth%2Fcode%2Fcallback&scope=user%3Ainference&code_challenge=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&code_challenge_method=S256&state=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "expires_at": 1800000580
+      }
+    },
+    "state-while-waiting": {
+      "about": "The same from the state read, for a page that was reloaded. It does not carry the link.",
+      "world": "signin",
+      "request": {
+        "post": "/api/owner/connected/setup/state",
+        "body": {}
+      },
+      "status": 200,
+      "answer": {
+        "version": 1,
+        "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "computer": "started",
+        "provider": {
+          "state": "not_linked",
+          "link": "available",
+          "signin": {
+            "generation": "00000000-0000-4000-8000-000000000001",
+            "phase": "waiting",
+            "attempt_id": "00000000-0000-4000-8000-000000000002",
+            "state": "waiting",
+            "reason": null,
+            "code_sent": false,
+            "retryable": false,
+            "unconfirmed": false
+          }
+        },
+        "team": {
+          "state": "none",
+          "start": {
+            "state": "none"
+          },
+          "requests_waiting": 0,
+          "projects_change": null
+        },
+        "teams": 0,
+        "bots": [],
+        "helper": {
+          "state": "asleep"
+        }
+      }
+    },
+    "a-second-attempt-at-once": {
+      "about": "One try at a time.",
+      "world": "signin",
+      "request": {
+        "post": "/api/owner/connected/setup/signin-begin",
+        "body": {
+          "generation": "00000000-0000-4000-8000-000000000001",
+          "attempt_id": "00000000-0000-4000-8000-000000000003"
+        }
+      },
+      "status": 403,
+      "answer": {
+        "state": "denied"
+      }
+    },
+    "a-code-that-is-not-one": {
+      "about": "Not a code, or one from another try. A code is all of what Claude shows: a part, `#`, and then the `state` that is in `url`. The try goes on: let the person paste again.",
+      "world": "signin",
+      "request": {
+        "post": "/api/owner/connected/setup/signin-code",
+        "body": {
+          "generation": "00000000-0000-4000-8000-000000000001",
+          "attempt_id": "00000000-0000-4000-8000-000000000002",
+          "code": "not-a-code"
+        }
+      },
+      "status": 403,
+      "answer": {
+        "state": "denied"
+      }
+    },
+    "cancelled": {
+      "about": "`retryable` is there only when another try is allowed, under a new `attempt_id`.",
+      "world": "signin",
+      "request": {
+        "post": "/api/owner/connected/setup/signin-cancel",
+        "body": {
+          "generation": "00000000-0000-4000-8000-000000000001",
+          "attempt_id": "00000000-0000-4000-8000-000000000002"
+        }
+      },
+      "status": 200,
+      "answer": {
+        "attempt_id": "00000000-0000-4000-8000-000000000002",
+        "generation": "00000000-0000-4000-8000-000000000001",
+        "state": "cancelled",
+        "reason": "effect_uncertain",
+        "retryable": true
+      }
+    },
+    "state-once-cancelled": {
+      "about": "The same from the state read.",
+      "world": "signin",
+      "request": {
+        "post": "/api/owner/connected/setup/state",
+        "body": {}
+      },
+      "status": 200,
+      "answer": {
+        "version": 1,
+        "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "computer": "started",
+        "provider": {
+          "state": "not_linked",
+          "link": "available",
+          "signin": {
+            "generation": "00000000-0000-4000-8000-000000000001",
+            "phase": "ended",
+            "attempt_id": "00000000-0000-4000-8000-000000000002",
+            "state": "cancelled",
+            "reason": "effect_uncertain",
+            "code_sent": false,
+            "retryable": true,
+            "unconfirmed": false
+          }
+        },
+        "team": {
+          "state": "none",
+          "start": {
+            "state": "none"
+          },
+          "requests_waiting": 0,
+          "projects_change": null
+        },
+        "teams": 0,
+        "bots": [],
+        "helper": {
+          "state": "asleep"
+        }
+      }
+    },
+    "begun-again": {
+      "about": "Another try, with a new `attempt_id`.",
+      "world": "signin",
+      "request": {
+        "post": "/api/owner/connected/setup/signin-begin",
+        "body": {
+          "generation": "00000000-0000-4000-8000-000000000001",
+          "attempt_id": "00000000-0000-4000-8000-000000000004"
+        }
+      },
+      "status": 200,
+      "answer": {
+        "attempt_id": "00000000-0000-4000-8000-000000000004",
+        "generation": "00000000-0000-4000-8000-000000000001",
+        "state": "starting",
+        "reason": null
+      }
+    },
+    "code-sent": {
+      "about": "Taken. Keep asking `signin-status`; the link is still in the answer and is no longer needed.",
+      "world": "signin",
+      "request": {
+        "post": "/api/owner/connected/setup/signin-code",
+        "body": {
+          "generation": "00000000-0000-4000-8000-000000000001",
+          "attempt_id": "00000000-0000-4000-8000-000000000004",
+          "code": "accepted#bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        }
+      },
+      "status": 200,
+      "answer": {
+        "attempt_id": "00000000-0000-4000-8000-000000000004",
+        "generation": "00000000-0000-4000-8000-000000000001",
+        "state": "waiting",
+        "reason": null,
+        "url": "https://claude.com/cai/oauth/authorize?code=true&client_id=test&response_type=code&redirect_uri=https%3A%2F%2Fplatform.claude.com%2Foauth%2Fcode%2Fcallback&scope=user%3Ainference&code_challenge=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&code_challenge_method=S256&state=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "expires_at": 1800000580
+      }
+    },
+    "connected": {
+      "about": "Claude is linked. The other endings are `needs_attention`, `cancelled` and `unknown`; `unknown` is never \"failed\".",
+      "world": "signin",
+      "request": {
+        "post": "/api/owner/connected/setup/signin-status",
+        "body": {
+          "generation": "00000000-0000-4000-8000-000000000001",
+          "attempt_id": "00000000-0000-4000-8000-000000000004"
+        }
+      },
+      "status": 200,
+      "answer": {
+        "attempt_id": "00000000-0000-4000-8000-000000000004",
+        "generation": "00000000-0000-4000-8000-000000000001",
+        "state": "connected",
+        "reason": null
+      }
+    },
+    "state-once-connected": {
+      "about": "`signin` is gone and `state` is `linked`.",
+      "world": "signin",
+      "request": {
+        "post": "/api/owner/connected/setup/state",
+        "body": {}
+      },
+      "status": 200,
+      "answer": {
+        "version": 1,
+        "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "computer": "started",
+        "provider": {
+          "state": "linked",
+          "link": "available",
+          "can_replace": true
+        },
+        "team": {
+          "state": "none",
+          "start": {
+            "state": "none"
+          },
+          "requests_waiting": 0,
+          "projects_change": null
+        },
+        "teams": 0,
+        "bots": [],
+        "helper": {
+          "state": "later"
+        }
+      }
+    },
+    "code-taken": {
+      "about": "Claude has the code and is checking it. The link is gone. Keep asking.",
+      "world": "signin",
+      "request": {
+        "post": "/api/owner/connected/setup/signin-status",
+        "body": {
+          "generation": "00000000-0000-4000-8000-000000000001",
+          "attempt_id": "00000000-0000-4000-8000-000000000004"
+        }
+      },
+      "status": 200,
+      "answer": {
+        "attempt_id": "00000000-0000-4000-8000-000000000004",
+        "generation": "00000000-0000-4000-8000-000000000001",
+        "state": "starting",
+        "reason": null
+      }
+    }
+  }
+}

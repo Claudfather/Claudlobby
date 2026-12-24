@@ -9,16 +9,21 @@ and the computer's own waiter is recorded instead of started.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 import json
+import os
+import shutil
 import sqlite3
 from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
+import yaml
 
 from claudlobby import git_update as updater
 from claudlobby.command_result import CommandFailure
 from claudlobby.commands import host_owner_setup as guide
+from claudlobby.git_projects import ensure_local_project, is_fresh_project
 from claudlobby.git_update import read_update
 from claudlobby.plane import team_start
 from claudlobby.plane.owner_access import AccessDenied
@@ -26,8 +31,11 @@ from claudlobby.plane.owner_setup import OwnerSetup, SetupEngine
 from claudlobby.plane.owner_source import start_state
 from claudlobby.plane.provider_signin import _names
 from claudlobby.plane.starter_team import first_team_source, starter_team
+from tests.connected_session import CHANGES, change_connection, connect, pair
 from tests.test_owner_computer_run import HOST, Computer, lasting_service
 from tests.test_plane_owner_setup import ALIAS, FakeCard
+from tests.settle_clock import moving_catalog_gate
+from tests.test_update_addition import _nothing_pending
 
 GOAL = 'Build a "small" page: it lists my reading, newest first, and nothing else'
 
@@ -54,14 +62,22 @@ class Started:
         monkeypatch.setattr(guide, "_start_waiter", lambda paths, data: self.waiters.append(data) or True)
         self.card = FakeCard(self.access)
         monkeypatch.setattr(guide, "_CardEffects", lambda *_: self.card)
-        self.project = self.home / first_team_source()["project"]
+        self.projects = self.home / first_team_source()["projects"]
+        self.project = self.projects / "first-project.git"
+
+    def take(self, name="first-project"):
+        """A project of that name that holds the owner's own files: never fresh, never reused."""
+        taken = self.projects / f"{name}.git"
+        taken.mkdir(parents=True, exist_ok=True)
+        (taken / "notes.txt").write_text("mine\n")
+        return taken
 
     def plan(self, goal=GOAL):
         return team_start.plan_team(self.access, goal)
 
     def start(self, plan=None, goal=GOAL, name=ALIAS):
         plan = plan or self.plan(goal)
-        return team_start.start_team(self.access, plan["plan_id"], plan["fingerprint"], goal, name)
+        return team_start.start_team(self.access, plan["plan_id"], plan["fingerprint"], goal, name, plan["project"])
 
     def state(self):
         return start_state(self.root, self.case.installation)
@@ -108,10 +124,15 @@ def test_a_team_is_added_to_a_started_computer(tmp_path, monkeypatch):
     card = plan["card"]
     # The card is composed from the plan's own bytes: the goal word for word, the source's team and folder.
     assert card["goal"] == GOAL and card["fleet"] == first_team_source()["fleet"]
-    assert card["project"] == "~/" + first_team_source()["project"]
+    assert card["project"] == "~/claudfather-projects/first-project.git" and plan["project"] == "first-project"
     package = case.package(computer.computer.revision)
     starter = starter_team(computer.root, package)
-    assert card["team"] == {key: starter[key] for key in ("owner", "can", "asks_first", "members")}
+    # The starter team shown before a start is the workspace's, with no goal; a team started with a goal
+    # differs only in the line about its lead's first message.
+    first = "Your lead sends you one first message, asking what to work on."
+    assert starter["can"][0] == first
+    assert card["team"] == {**{key: starter[key] for key in ("owner", "asks_first", "members")},
+                            "can": starter["can"][1:]}
     # A plan writes nothing under local/ and records no update.
     assert not (computer.root / "local/web-app").exists() and read_update(case.installation)["phase"] == "done"
     assert computer.team() == {"state": "planned"} and computer.state() == "started"
@@ -122,7 +143,17 @@ def test_a_team_is_added_to_a_started_computer(tmp_path, monkeypatch):
     assert computer.waiters == [{"state": "launch_handoff", "generation": plan["plan_id"],
                                  "request_id": ids["request_id"], "config_fingerprint": ids["config_fingerprint"],
                                  "source_revision": ids["target"]}]
-    assert computer.project.is_dir() and not any(computer.project.iterdir())
+    # The new project is a bare repository whose main holds "Start first-project" and the push guard.
+    assert is_fresh_project(computer.project, "first-project") and (computer.project / "hooks/pre-receive").is_file()
+    assert not (computer.home / "claudfather-projects/first-team").exists()
+    team_file = yaml.safe_load((computer.root / "local/web-app/fleet.yaml").read_text())["fleet"]
+    assert team_file["name"] == "web-app" and team_file["defaults"]["projects"] == [
+        {"name": "first-project", "origin": {"local": str(computer.project)}, "merge": "ask"}]
+    assert not any("projects" in bot for bot in team_file["bots"].values()), "no bot overrides the team's list"
+    assert not any(rule.startswith(("Bash(git", "Bash(gh")) and "project merge" not in rule
+                   for bot in team_file["bots"].values() for rule in bot.get("tool_permissions", {}).get("allow", []))
+    assert "Bash(gh auth *)" in team_file["defaults"]["tool_permissions"]["deny"]
+    assert not any(rule.startswith(("Bash(git", "Bash(gh")) for rule in team_file["defaults"]["tool_permissions"]["allow"])
     # From dispatch on the computer reads team_added, and a start is under way.
     assert computer.state() == "team_added"
     assert computer.team() == {"state": "launching", "request_id": ids["request_id"]}
@@ -146,6 +177,18 @@ def test_a_team_is_added_to_a_started_computer(tmp_path, monkeypatch):
     assert computer.card.registered == [ALIAS]
 
 
+def test_a_team_start_reads_its_gates_again_while_the_unit_catalog_still_moves(tmp_path, monkeypatch):
+    """Just after an update restarted the computer's services, the unit catalog may still move under the
+    operator gate's inventory: the plan's gate reads again until it holds still, and the team starts."""
+    computer = Started(tmp_path, monkeypatch)
+    reads, waits = moving_catalog_gate(monkeypatch, moves=2)
+    plan = computer.plan()
+    assert reads[:3] == [computer.root] * 3 and waits == [1.0, 2.0]
+    ids = computer.start(plan)
+    assert ids == _ids(read_update(computer.case.installation), plan["plan_id"])
+    assert computer.rows() == [(ids["request_id"], "dispatched")] and waits == [1.0, 2.0]
+
+
 def test_the_finish_applies_only_its_own_start(tmp_path, monkeypatch):
     """An unattended finish whose binding names no team start, or another update, is refused and
     applies nothing."""
@@ -160,42 +203,201 @@ def test_the_finish_applies_only_its_own_start(tmp_path, monkeypatch):
     assert computer.card.sent == [] and computer.card.registered == []
 
 
-@pytest.mark.parametrize("taken", ["at the plan", "after the plan", "after the render"])
-def test_a_project_folder_taken_refuses_project_exists(tmp_path, monkeypatch, taken):
-    """A project folder that holds anything is never used: the start refuses and leaves no addition."""
+def test_the_plan_picks_the_first_free_project_name(tmp_path, monkeypatch):
+    """first-project, then -2 when a non-fresh project holds the name; a fresh one is reused; nothing is made."""
+    computer = Started(tmp_path, monkeypatch)
+    assert computer.plan()["project"] == "first-project"
+    computer.take("first-project")
+    plan = computer.plan()
+    assert plan["project"] == "first-project-2" and plan["card"]["project"] == "~/claudfather-projects/first-project-2.git"
+    computer.take("first-project-2")
+    assert computer.plan()["project"] == "first-project-3"
+    assert not (computer.projects / "first-project-3.git").exists() and not (computer.root / "local/web-app").exists()
+    assert (computer.projects / "first-project.git/notes.txt").read_text() == "mine\n"
+    # A fresh repository an earlier start left is reused, not skipped.
+    shutil.rmtree(computer.projects / "first-project.git")
+    ensure_local_project(computer.project, "first-project")
+    assert computer.plan()["project"] == "first-project"
+    ids = computer.start()
+    assert is_fresh_project(computer.project, "first-project") and ids["request_id"]
+
+
+def _non_fresh_repository(computer, name="first-project"):
+    """A real repository of that name that holds more than its starting commit."""
+    from claudlobby import git_projects
+    path = computer.projects / f"{name}.git"
+    ensure_local_project(path, name)
+    main = git_projects._git(path, "rev-parse", "refs/heads/main")
+    git_projects._git(path, "update-ref", "refs/heads/work", main)
+    assert not is_fresh_project(path, name)
+    return path
+
+
+def test_a_real_repository_that_is_not_fresh_moves_the_plan_on_to_the_next_name(tmp_path, monkeypatch):
+    computer = Started(tmp_path, monkeypatch)
+    _non_fresh_repository(computer)
+    assert computer.plan()["project"] == "first-project-2"
+
+
+def test_a_git_that_times_out_at_the_plan_is_project_unavailable_after_one_attempt(tmp_path, monkeypatch):
+    """Git trouble is not a taken name: the plan stops at the first name instead of trying all of them."""
+    import subprocess
+    from claudlobby import git_projects
+    computer = Started(tmp_path, monkeypatch)
+    for number in range(1, team_start.MAX_NAMES + 1):
+        computer.take("first-project" if number == 1 else f"first-project-{number}")
+    calls = []
+
+    def hung(*args, **kwargs):
+        calls.append(args)
+        raise subprocess.TimeoutExpired(args[0], 20)
+    monkeypatch.setattr(git_projects.subprocess, "run", hung)
+    with pytest.raises(AccessDenied, match="project_unavailable"):
+        computer.plan()
+    assert len(calls) == 1
+    assert computer.team() == {"state": "none"}
+
+
+def test_a_repository_of_another_owner_is_not_fresh(tmp_path, monkeypatch):
+    from claudlobby import git_projects
+    path = tmp_path / "first-project.git"
+    ensure_local_project(path, "first-project")
+    assert is_fresh_project(path, "first-project")
+    real = git_projects.Path.lstat
+
+    def other_owner(self, *args, **kwargs):
+        stat = real(self, *args, **kwargs)
+        return SimpleNamespace(st_mode=stat.st_mode, st_uid=stat.st_uid + 1) if self == path else stat
+    monkeypatch.setattr(git_projects.Path, "lstat", other_owner)
+    assert not is_fresh_project(path, "first-project")
+
+
+def test_the_previews_show_the_name_the_start_will_use(tmp_path, monkeypatch):
+    """The team and instructions reads name the same free project the plan does, and write nothing."""
+    computer = Started(tmp_path, monkeypatch)
+    engine = SetupEngine(computer.access)
+    monkeypatch.setattr(engine.store, "session", lambda reader: None)
+    assert engine._starter_shown(computer.case.installation)
+    assert "| first-project |" in engine.instructions("reader", "lead")["text"]
+    before = engine.team("reader")["team"]["revision"]
+    _non_fresh_repository(computer)
+    after = engine.team("reader")["team"]["revision"]
+    assert after != before, "the revision follows the composed file, which names the free project"
+    text = engine.instructions("reader", "lead")["text"]
+    assert "| first-project-2 |" in text and "| first-project |" not in text
+    assert computer.plan()["project"] == "first-project-2"
+    assert not (computer.projects / "first-project-2.git").exists()
+
+
+def test_a_projects_folder_that_is_not_a_plain_folder_refuses_project_exists(tmp_path, monkeypatch):
+    computer = Started(tmp_path, monkeypatch)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    computer.projects.rmdir()  # the folders card made it
+    computer.projects.symlink_to(elsewhere)
+    with pytest.raises(AccessDenied, match="project_exists"):
+        computer.plan()
+    assert list(elsewhere.iterdir()) == []
+
+
+@pytest.mark.parametrize("taken", ["after the plan", "after the render"])
+def test_a_project_name_taken_since_the_plan_lapses_the_plan(tmp_path, monkeypatch, taken):
+    """The name is fixed at the plan; one taken since refuses preview_lapsed and leaves no addition."""
     computer = Started(tmp_path, monkeypatch)
     case = computer.case
-
-    def take():
-        computer.project.mkdir(parents=True, exist_ok=True)
-        (computer.project / "notes.txt").write_text("mine\n")
-    if taken == "at the plan":
-        take()
-        with pytest.raises(AccessDenied, match="project_exists"):
-            computer.plan()
-        return
     plan = computer.plan()
+    finished = read_update(case.installation)["request_id"]
     if taken == "after the plan":
-        take()
+        computer.take()
     else:
         render = updater._check_addition
 
         def taken_meanwhile(*args, **kwargs):
             render(*args, **kwargs)
-            take()
+            computer.take()
         monkeypatch.setattr(updater, "_check_addition", taken_meanwhile)
-    with pytest.raises(AccessDenied, match="project_exists"):
+    with pytest.raises(AccessDenied, match="preview_lapsed"):
         computer.start(plan)
     record = read_update(case.installation)
-    if taken == "after the plan":  # refused before anything was written
-        assert record["phase"] == "done" and record.get("addition_scope") is None and computer.rows() == []
-    else:  # the cleared addition's record is gone, and its start's row reads cleared
-        assert record is None and [state for _rid, state in computer.rows()] == ["cleared"]
+    # The update that had finished before stands, never the refused addition.
+    assert (record["request_id"], record["phase"], record.get("addition_scope")) == (finished, "done", None)
+    # Refused after the plan, nothing was written; after the render, the start's row reads cleared.
+    assert [state for _rid, state in computer.rows()] == ([] if taken == "after the plan" else ["cleared"])
     assert not (computer.root / "local/web-app/fleet.yaml").exists()
     assert (computer.project / "notes.txt").read_text() == "mine\n"
-    # The plan is kept until a start consumes it.
     assert computer.state() == "started"
     assert computer.team() == {"state": "planned" if taken == "after the plan" else "none"}
+
+
+def test_a_start_with_another_project_name_than_the_plans_lapses_and_is_checked_after_the_fingerprint(tmp_path, monkeypatch):
+    computer = Started(tmp_path, monkeypatch)
+    plan = computer.plan()
+    for other in ("first-project-2", "First Project", None, "x/y"):
+        with pytest.raises(AccessDenied) as refused:
+            team_start.start_team(computer.access, plan["plan_id"], plan["fingerprint"], GOAL, ALIAS, other)
+        assert refused.value.code == ("preview_lapsed" if other == "first-project-2" else "setup_denied")
+    assert read_update(computer.case.installation)["phase"] == "done" and computer.rows() == []
+    # The name is compared only once the fingerprint matched: a wrong fingerprint refuses first, whatever the name.
+    calls = []
+    original = team_start._project
+    monkeypatch.setattr(team_start, "_project", lambda name: calls.append(name) or original(name))
+    with pytest.raises(AccessDenied, match="preview_lapsed"):
+        team_start.start_team(computer.access, plan["plan_id"], "0" * 64, GOAL, ALIAS, "first-project-2")
+    assert calls == []
+    # A plan kept before the name was carried has no project: it lapses rather than failing.
+    with sqlite3.connect(computer.access.path) as conn:
+        payload = json.loads(conn.execute("SELECT payload FROM team_plans").fetchone()[0])
+        payload["project"] = "~/old"
+        conn.execute("UPDATE team_plans SET payload=?", (json.dumps(payload),))
+    with pytest.raises(AccessDenied, match="preview_lapsed"):
+        computer.start(plan)
+
+
+def test_a_computer_that_cannot_make_the_project_refuses_project_unavailable(tmp_path, monkeypatch):
+    """A failing git and a failing folder both end as project_unavailable, with nothing started."""
+    from claudlobby import git_projects
+    computer = Started(tmp_path, monkeypatch)
+    plan = computer.plan()
+    real = git_projects._run
+
+    def no_git(*args, **kwargs):
+        raise git_projects.ProjectGitError("unavailable", "git could not run on the shared repository")
+    monkeypatch.setattr(git_projects, "_run", no_git)
+    with pytest.raises(AccessDenied, match="project_unavailable"):
+        computer.start(plan)
+    monkeypatch.setattr(git_projects, "_run", real)
+    assert [state for _rid, state in computer.rows()] == ["cleared"] and not (computer.root / "local/web-app/fleet.yaml").exists()
+    assert not computer.project.exists(), "a half-made repository is removed again"
+    # A failing folder: the projects folder cannot be made.
+    plan = computer.plan()
+    real_mkdir = git_projects.Path.mkdir
+
+    def failing_mkdir(self, *args, **kwargs):
+        if self.name.endswith(".git"):
+            raise PermissionError("no space")
+        return real_mkdir(self, *args, **kwargs)
+    monkeypatch.setattr(git_projects.Path, "mkdir", failing_mkdir)
+    with pytest.raises(AccessDenied, match="project_unavailable"):
+        computer.start(plan)
+    monkeypatch.setattr(git_projects.Path, "mkdir", real_mkdir)
+    assert computer.team() == {"state": "none"}
+    # Start team can be pressed again: the same computer then starts the team.
+    assert computer.start()["request_id"]
+
+
+def test_git_is_given_a_short_timeout_while_a_start_holds_the_update_lock(tmp_path, monkeypatch):
+    from claudlobby import git_projects
+    seen = []
+    real = git_projects.subprocess.run
+
+    def spying(command, *args, **kwargs):
+        if any(str(part).startswith("--git-dir=") and "claudfather-projects" in str(part) for part in command):
+            seen.append(kwargs["timeout"])
+        return real(command, *args, **kwargs)
+    monkeypatch.setattr(git_projects.subprocess, "run", spying)
+    computer = Started(tmp_path, monkeypatch)
+    computer.start()
+    assert seen and set(seen) == {team_start.GIT_SECONDS}
 
 
 def test_a_plan_that_changed_refuses_preview_lapsed(tmp_path, monkeypatch):
@@ -211,6 +413,69 @@ def test_a_plan_that_changed_refuses_preview_lapsed(tmp_path, monkeypatch):
     with pytest.raises(AccessDenied, match="preview_lapsed"):
         computer.start(plan)
     assert read_update(computer.case.installation)["phase"] == "done" and computer.rows() == []
+
+
+@pytest.mark.parametrize("change", CHANGES)
+@pytest.mark.parametrize("when", ["before the yes", "after the start's checks", "while the project is made"])
+def test_a_team_card_shown_before_the_connection_changed_is_asked_again(tmp_path, monkeypatch, change, when):
+    computer = Started(tmp_path, monkeypatch)
+    finished = read_update(computer.case.installation)["request_id"]
+    plan = computer.plan()
+    if when == "before the yes":
+        change_connection(computer.access, change)
+    else:
+        name = "_inputs" if when == "after the start's checks" else "_make_project"
+        step = getattr(team_start, name)
+
+        def changed_meanwhile(*args):
+            monkeypatch.setattr(team_start, name, step)
+            change_connection(computer.access, change)
+            return step(*args)
+        monkeypatch.setattr(team_start, name, changed_meanwhile)
+    with pytest.raises(AccessDenied, match="setup_denied" if change == "ended" else "preview_lapsed"):
+        computer.start(plan)
+    record = read_update(computer.case.installation)
+    assert (record["request_id"], record["phase"], record.get("addition_scope")) == (finished, "done", None)
+    assert [row[1] for row in computer.rows()] == (["cleared"] if when == "while the project is made" else [])
+    assert computer.state() == "started" and computer.waiters == []
+    assert not (computer.root / "local/web-app/fleet.yaml").exists()
+    if change != "ended":
+        assert computer.start()["request_id"] == computer.rows()[-1][0]  # a fresh card starts the team
+
+
+def test_a_kept_plan_that_names_no_connection_lapses(tmp_path, monkeypatch):
+    """A card from before an update: its plan was stored without one, so the person gets a fresh card."""
+    computer = Started(tmp_path, monkeypatch)
+    plan = computer.plan()
+    with sqlite3.connect(computer.access.path) as conn:
+        kept = json.loads(conn.execute("SELECT payload FROM team_plans").fetchone()[0])
+        del kept["owner_revision"], kept["binding_snapshot"]
+        conn.execute("UPDATE team_plans SET payload=?", (json.dumps(kept),))
+    with pytest.raises(AccessDenied, match="preview_lapsed"):
+        computer.start(plan)
+    assert computer.rows() == []
+
+
+def test_a_started_team_answers_to_its_person_after_they_connect_again(tmp_path, monkeypatch):
+    """A finished start as the computer stores it: its name stays the person's own, and nobody else's."""
+    from claudlobby.plane.team_answer import _aliases
+    computer = Started(tmp_path, monkeypatch)
+    ids = computer.start()
+    computer.case.run_job()
+    assert computer.finish(ids, unattended=True)["messages"]["state"] == "allowed"
+    fleet = first_team_source()["fleet"]
+
+    def names():
+        return _aliases(computer.access, computer.case.installation)
+    assert names() == ({fleet: ALIAS}, {fleet})
+    change_connection(computer.access, "the same person")
+    assert names() == ({fleet: ALIAS}, {fleet})
+    change_connection(computer.access, "another person")
+    assert names() == ({}, {fleet})
+    change_connection(computer.access, "ended")
+    assert names() == ({}, {fleet})
+    connect(computer.access, pair(computer.access))
+    assert names() == ({fleet: ALIAS}, {fleet})
 
 
 def _interrupt(*_args, **_kwargs):
@@ -259,7 +524,7 @@ def test_a_start_stopped_before_finalizing_is_cleared_and_never_counts(tmp_path,
     assert updater.unfinalized_addition(record) and computer.rows() == [(record["request_id"], "prepared")]
     assert computer.state() == "started" and computer.team() == {"state": "none"}
     assert team_start.team_added(computer.root, case.installation, record) is False
-    assert updater.apply_or_continue(case.installation) == {"update": None, "dispatch": "nothing_pending"}
+    assert _nothing_pending(case)
     assert not (computer.root / "local/web-app").exists()
     # The project folder stays, empty, and is reused.
     later = case.add_target()
@@ -330,12 +595,13 @@ def test_the_parts_read_carries_the_start_and_the_revision(tmp_path, monkeypatch
     monkeypatch.setattr(OwnerSetup, "session", lambda self, reader: None)
     engine = SetupEngine(computer.access)
     before = engine.state(object())
-    assert before["revision"] == computer.computer.revision and before["team"] == {"state": "none", "start": {"state": "none"}}
+    assert before["revision"] == computer.computer.revision and before["team"] == {"state": "none", "start": {"state": "none"}, "requests_waiting": 0, "projects_change": None}
     ids = computer.start()
     computer.case.run_job()
     after = engine.state(object())
     assert after["computer"] == "started" and after["teams"] == 1 and after["provider"]["state"] == "linked"
-    assert after["team"] == {"state": "none", "start": {"state": "goal_unsent", "request_id": ids["request_id"]}}
+    assert after["team"] == {"state": "none", "start": {"state": "goal_unsent", "request_id": ids["request_id"]},
+                             "requests_waiting": 0, "projects_change": None}
 
 
 def test_the_computer_run_keeps_a_computer_whose_team_was_added(tmp_path, monkeypatch):
@@ -465,3 +731,193 @@ def test_today_s_guide_checks_the_session_before_naming_the_team_run(tmp_path, m
     with pytest.raises(Exception) as refused:
         engine.preview(SimpleNamespace(token="x", principal="x"), "00000000-0000-4000-8000-000000000001", GOAL)
     assert getattr(refused.value, "code", None) != "use_team_run"
+
+
+# The parts read's team.start says Running only while core can back it up. A start's row is kept for good and
+# says the start finished, not that its team runs now: a team removed from the committed configuration ends it,
+# and the owner process's live poll (sampler.team_live) says whether its bots run.
+
+def _running(computer):
+    """A team started, run and finished: its start reads running."""
+    ids = computer.start()
+    computer.case.run_job()
+    computer.finish(ids, unattended=True)
+    assert computer.team() == {"state": "running", "request_id": ids["request_id"], "goal": {"state": "sent"}}
+    return ids
+
+
+def _committed_now(monkeypatch, fleets):
+    """The committed configuration as a later change left it: these teams; None for one that cannot be read."""
+    from claudlobby import active_config
+    from claudlobby.config_plan import PlanError
+    real = active_config.read_current_config
+
+    def read(root, **kwargs):
+        if fleets is None:
+            raise PlanError("effective configuration is missing or invalid")
+        return {**real(root, **kwargs), "fleets": {name: {} for name in fleets}}
+    monkeypatch.setattr(active_config, "read_current_config", read)
+
+
+def test_a_started_team_removed_from_the_configuration_is_over(tmp_path, monkeypatch):
+    """Its start reads as nothing started, in the parts read too, so the view never says it runs."""
+    computer = Started(tmp_path, monkeypatch)
+    monkeypatch.setattr(OwnerSetup, "session", lambda self, reader: None)
+    _running(computer)
+    _committed_now(monkeypatch, set())
+    assert computer.team() == {"state": "none"}
+    asked = []
+    after = SetupEngine(computer.access, live=lambda fleet: asked.append(fleet) or "up").state(object())
+    assert after["teams"] == 0 and after["team"]["start"] == {"state": "none"}
+    assert asked == [], "an ended start asks nothing of the live poll"
+
+
+def test_an_older_settled_start_with_a_newer_team_configuration(tmp_path, monkeypatch):
+    """A configuration that replaced the team ends its start; one that still lists it beside another keeps it."""
+    computer = Started(tmp_path, monkeypatch)
+    ids = _running(computer)
+    _committed_now(monkeypatch, {"web-app", "another-team"})
+    assert computer.team()["state"] == "running"
+    _committed_now(monkeypatch, {"another-team"})
+    assert computer.team() == {"state": "none"}
+    # A configuration that cannot be read says nothing of the team: the start stands, and only liveness says it runs.
+    _committed_now(monkeypatch, None)
+    assert team_start.team_state(computer.access, computer.case.installation, live=lambda fleet: None) == {
+        "state": "running", "request_id": ids["request_id"], "goal": {"state": "sent"}, "live": "unknown"}
+
+
+@contextmanager
+def _broken(path, how="damaged"):
+    """The file as damage would leave it: other bytes, no permission to read it, or gone. Put back after."""
+    kept, mode = path.read_bytes(), path.stat().st_mode
+    if how == "damaged":
+        path.write_bytes(b"{" * 600)
+    elif how == "closed":
+        path.chmod(0)
+    else:
+        path.unlink()
+    try:
+        yield
+    finally:
+        if how == "closed":
+            path.chmod(mode)
+        path.write_bytes(kept)
+        path.chmod(mode)
+
+
+def test_a_running_team_s_computer_says_what_it_cannot_read(tmp_path, monkeypatch):
+    """Real files, broken one at a time on a computer whose team runs. No answer is "nothing" for one of them."""
+    from claudlobby.plane.db import db_file
+    computer = Started(tmp_path, monkeypatch)
+    monkeypatch.setattr(OwnerSetup, "session", lambda self, reader: None)
+    engine = SetupEngine(computer.access, live=lambda fleet: "up")
+    running = {"state": "running", "request_id": _running(computer)["request_id"], "goal": {"state": "sent"}, "live": "up"}
+    config, record, database = computer.root / "state/config.json", computer.root / "state/update.json", db_file(computer.root)
+
+    def said():
+        state, requests = engine.state(object()), engine.requests(object())
+        assert requests == {**requests, "version": 1, "requests": [], "more": False}
+        assert (state["team"]["requests_waiting"] is None) == (requests["unread"] != [])
+        return (state["computer"], state["teams"], state["team"]["start"], state["team"]["projects_change"],
+                state["team"]["requests_waiting"], requests["unread"])
+
+    whole = ("started", 1, running, None, 0, [])
+    assert said() == whole, "a team nobody has asked anything of has a true 0"
+    for how in ("damaged", *(("closed",) if os.geteuid() else ())):
+        with _broken(config, how):
+            # Its last update still says that a start added the team, so the computer is still started.
+            assert said() == ("started", None, running, None, None, None), how
+        with _broken(record, how):
+            # The team is still listed, so the computer is still started.
+            assert said() == ("started", 1, {"state": "unknown"}, {"state": "unknown", "request_id": None}, 0, []), how
+    for how in ("damaged", "gone"):
+        with _broken(database, how):
+            assert said() == ("started", 1, running, None, None, ["web-app"]), how
+    assert said() == whole
+
+
+def test_a_start_that_cannot_be_read_is_unknown_and_nothing_acts_on_it(tmp_path, monkeypatch):
+    """``team_state`` raises when it cannot tell, so the run that starts a team and a project change refuse;
+    the parts read says ``unknown``. A lease or a configuration that was never made is still ``none``."""
+    from claudlobby.plane.owner_access import AccessUnavailable
+    from claudlobby.plane.team_projects import _waiting
+    computer = Started(tmp_path, monkeypatch)
+    monkeypatch.setattr(OwnerSetup, "session", lambda self, reader: None)
+    engine, installation = SetupEngine(computer.access), computer.case.installation
+    lease, config, record = (computer.root / "state" / name for name in ("team-plan.lock", "config.json", "update.json"))
+    shown = lambda: engine.state(object())["team"]["start"]  # noqa: E731
+
+    def unknown():
+        assert shown() == {"state": "unknown"}
+        with pytest.raises(AccessUnavailable):
+            computer.team()
+        with pytest.raises(AccessUnavailable):
+            _waiting(computer.access, installation)
+
+    assert not lease.exists() and shown() == {"state": "none"}, "no plan was ever made here"
+    with _broken(record):
+        said = engine.state(object())  # and ``not_started`` beside it says no more than that
+        assert (said["computer"], said["teams"], said["team"]["start"]) == ("not_started", 0, {"state": "unknown"})
+        assert said["team"]["state"] == "launch_unfinished", "the pair a view goes by: stay in the workspace"
+    lease.symlink_to(record)  # a lease this account did not make: nobody can say whether a plan is being made
+    unknown()
+    lease.unlink()
+    _stopped(computer, monkeypatch, list(STOPS)[0])  # reserved, and never handed to the updater
+    assert shown() == {"state": "none"}
+    with _broken(record, "gone"):  # with no record, only the configuration says whether its team was added
+        assert shown() == {"state": "none"}
+        with _broken(config, "damaged"):
+            unknown()
+        with _broken(config, "gone"):
+            assert shown() == {"state": "none"}
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root opens a mode-000 folder")
+def test_a_plan_s_lease_in_a_folder_that_cannot_be_opened_is_not_no_plan(tmp_path):
+    from claudlobby.plane.owner_access import AccessUnavailable
+    state = tmp_path / "state"
+    state.mkdir()
+    assert team_start._planning_now(tmp_path) is False
+    state.chmod(0)
+    try:
+        with pytest.raises(AccessUnavailable):
+            team_start._planning_now(tmp_path)
+    finally:
+        state.chmod(0o700)
+
+
+def test_a_started_team_that_stopped_says_so_by_the_owner_door_s_live_poll(tmp_path, monkeypatch):
+    """The owner door's parts read carries the view's own live poll: up, then down once the team's bots stop."""
+    from tests.test_owner_ssh_api import canonical_app
+    computer = Started(tmp_path, monkeypatch)
+    monkeypatch.setattr(OwnerSetup, "session", lambda self, reader: None)
+    ids = _running(computer)
+    app = canonical_app(computer.access, monkeypatch)
+    sampler = app.read_app.app.state.sampler
+    engine = app.connected_setup.engine
+    running = {"state": "running", "request_id": ids["request_id"], "goal": {"state": "sent"}}
+    for panes, live in [([], "sampling"), ([{"fleet": "web-app", "bot": "lead", "status": "up"}], "up"),
+                        ([{"fleet": "web-app", "bot": "lead", "status": "down"},
+                          {"fleet": "other", "bot": "lead", "status": "up"}], "down")]:
+        sampler._panes = panes
+        assert engine.state(object())["team"]["start"] == {**running, "live": live}, live
+    # Without a live poll (today's guide, the stdio run) the start says nothing of liveness, as before.
+    assert computer.team() == running
+
+
+def test_team_live_reads_the_live_poll_s_cache_for_one_team():
+    from claudlobby.plane.sampler import team_live
+    from tests.test_plane_two_fleets import _Sampler
+
+    up, down, sampling = ({"fleet": "web-app", "bot": bot, "status": status}
+                          for bot, status in [("lead", "up"), ("coder", "down"), ("tester", "sampling")])
+    assert team_live(_Sampler([down, up]), "web-app") == "up"
+    assert team_live(_Sampler([down]), "web-app") == "down"
+    assert team_live(_Sampler([down, sampling]), "web-app") == "sampling", "no evidence is not down"
+    assert team_live(_Sampler([{**up, "fleet": "other"}]), "web-app") == "sampling", "not found yet"
+    stopped, no_tmux, broken = _Sampler([up]), _Sampler([up]), _Sampler([up])
+    stopped.snapshot = lambda: {"panes": [up], "sampler_running": False}
+    no_tmux.available = False
+    broken.snapshot = lambda: {}["no cache"]
+    for poll in (stopped, no_tmux, broken):
+        assert team_live(poll, "web-app") is None, "no live poll runs"

@@ -26,8 +26,14 @@ def _resolve_paths(args) -> Paths:
 def _load_env(paths: Paths) -> None:
     """Load .env file into os.environ (without overriding existing vars).
     Handles both `VAR=value` and `export VAR=value` formats — the latter is
-    what hand-edited .env files commonly use."""
-    for k, v in dotenv.read(paths.env_file).items():
+    what hand-edited .env files commonly use. One that is not text loads nothing
+    and stops nothing: a shell reads it, so a bot can start with it."""
+    try:
+        settings = dotenv.read(paths.env_file)
+    except UnicodeDecodeError as exc:  # it names the file and the line
+        log.warning("%s: its settings are not loaded", exc)
+        return
+    for k, v in settings.items():
         if k not in os.environ:
             os.environ[k] = v
 
@@ -73,12 +79,3 @@ def _validation_gate(fleet: "FleetConfig", paths: Paths, *, context: str) -> boo
         log.error("validation failed — fix the errors above, then %s", context)
         return False
     return True
-
-
-def refuse_unreachable(command: str, note: str) -> int:
-    """The one refusal every plane-only reader prints (F18 closure, R2b-1):
-    the plane cannot answer, so NOTHING is served rather than a wrong answer —
-    unreachable is not empty. rc 3, deliberately not 2 (a malformed call) nor
-    1 (the thing asked failed): the question could not be answered."""
-    print(f"claudlobby {command}: UNREACHABLE — {note}", file=sys.stderr)
-    return 3

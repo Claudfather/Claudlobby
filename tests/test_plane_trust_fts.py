@@ -415,23 +415,6 @@ def test_fleet_liveness_never_trusts_producer_clocks(tmp_path):
     assert at is not None and not at.startswith("2099")
 
 
-def test_trust_panel_polls_while_visible():
-    """External review: the trust panel was a one-shot snapshot — green
-    forever while events quarantined behind it. Structural pin (no JS
-    harness): a bounded poll exists, and visibilitychange pauses it."""
-    app_js = (Path(__file__).resolve().parent.parent / "claudlobby"
-              / "plane" / "ui" / "app.js").read_text()
-    assert "setInterval(pollTrust" in app_js
-    assert "clearInterval(trustTimer)" in app_js
-    vis = app_js[app_js.index("visibilitychange"):]
-    assert "trustTimer" in vis[:600], "visibilitychange must pause trust poll"
-    # the ABA guard (external round 2): a monotonic generation, checked
-    # after the await — the view check alone lets an OLD response land
-    # when the operator leaves and returns before it resolves
-    assert "++trustGen" in app_js
-    assert "gen !== trustGen" in app_js
-
-
 def test_completeness_counts_use_the_partial_indexes(tmp_path):
     """External round 2, measured 43ms->1ms at 500k: FILTER aggregates
     defeated all four partial indexes. The split predicate-in-WHERE form

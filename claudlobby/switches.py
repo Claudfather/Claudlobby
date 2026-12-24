@@ -218,7 +218,7 @@ def _carrier_lines(sw: Switch) -> tuple[str, str]:
             return (f"unset {var} — recording by default",
                     f"{var}=1 in {where} — the ruled harness exemption;"
                     " silences EVERY door at once")
-        disarm = (f"none — first-fleet initialization refuses {var}=0 in {where}; ordinary updates reuse existing registry identities"
+        disarm = (f"none — first-fleet initialization refuses {var}=0 in {where}; an ordinary update with it leaves the recorded rows as they are"
                   if sw.off_refused else f"{var}=0 in {where}")
         return f"unset {var} — on by default", disarm
     if sw.carrier == COMPOSE_BOT:
@@ -335,8 +335,8 @@ SWITCHES: tuple[Switch, ...] = (
         job="plane-view",
         requires_extra="plane-ui",
         plane=True,
-        what="the read-only operator plane on localhost (needs the [plane-ui] "
-             "extra; fronting it with Tailscale Serve stays yours)",
+        what="this computer's local reads: read-only JSON on localhost, no "
+             "page (needs the [plane-ui] extra)",
     ),
     Switch(
         key="plane-owner",
@@ -344,7 +344,7 @@ SWITCHES: tuple[Switch, ...] = (
         polarity=OPT_IN,
         carrier=ENROLL_HOST,
         job="plane-owner",
-        config_extra="origin, tailscale and optional socket/workspace origins",
+        config_extra="tailscale and optional origin, socket and workspace origins",
         requires_extra="plane-ui",
         plane=True,
         why_opt_in="private write-capable endpoint can spend model budget and mutate operator configuration",
@@ -486,8 +486,8 @@ SWITCHES: tuple[Switch, ...] = (
                    "half of the check (is the package pinned?) is unconditional "
                    "and needs no flag",
         what="ask the real package manager whether each MCP fragment's declared "
-             "package resolves, by running the EXACT argv the fragment would "
-             "run — a missing one is a DEAD server that reports nothing (#1058)",
+             "package resolves, by downloading it — a missing one is a DEAD "
+             "server that reports nothing (#1058)",
     ),
     Switch(
         key="vault-sync",
@@ -582,7 +582,7 @@ SWITCHES: tuple[Switch, ...] = (
                    "force on every bot at publication, and this door types into "
                    "a bot's pane, so one armed bot is the only canary",
         what="once a usage limit's printed reset has passed, confirm the limit "
-             "menu's \"Stop and wait for limit to reset\" by its label if the "
+             "menu's wait option by its exact label if the "
              "menu is up, then submit one resume prompt: one action per limit "
              "(#996). Off, keepalive still names the stop (LIMIT) and "
              "fleet-pulse pages usage_limit_held after the reset",
@@ -645,31 +645,10 @@ SWITCHES: tuple[Switch, ...] = (
                    "manifest default through Git update",
         what="compose the Layer 0b deny rules (#1665): other bots' transcripts "
              "and Telegram dirs, the shared history, credential and account "
-             "config, every .env tier, and Edit on the install's code and the "
+             "config, every .env tier and key file, and Edit on the install's code and the "
              "shared settings — a guard on Claude's own tools against "
              "ACCIDENTAL reads, not a boundary a process running as the same "
              "user respects",
-    ),
-    Switch(
-        key="mcp-direct-launch",
-        scope=GENERATE,
-        polarity=OPT_IN,
-        carrier=COMPOSE_BOT,
-        config="mcp_direct_launch",
-        compose_steps=("claudlobby --root <data-root> --fleet <fleet> host cache warm,"
-                       " then claudlobby --root <data-root> host update apply FULL_COMMIT_SHA"),
-        takes_effect=("it takes effect when that bot next restarts: .mcp.json is"
-                      " read at session start"),
-        takes_effect_off="back on npx at the bot's next restart",
-        why_opt_in="changes how every MCP server starts; warm the pinned cache "
-                   "and update an independent canary root with one armed bot "
-                   "before widening the manifest",
-        what="launch each exactly pinned npx MCP server as `node <entry>` from "
-             "the copy warm-cache installs under state/mcp/npm, instead of "
-             "through npx, which keeps an idle `npm exec` wrapper resident as "
-             "the parent of every server (#1604: 41 of them held 1.4 GB, "
-             "mostly swap, on the Pi). A server that cannot launch directly "
-             "keeps npx, and composition says which and why",
     ),
     Switch(
         key="heavy-slot",
@@ -1149,6 +1128,11 @@ def format_table(states: list[SwitchState], *, plane_only: bool = False) -> str:
            " deletes data, spends money, mutates operator source, or sends"
            " outbound at scale; each row states its own below)")
     render(rest, "on by default", "")
+    if any(s.on and not s.unknown and s.switch.scope == FLEET_JOB and s.switch.job for s in rows):
+        out += ["  A fleet job's \"on\" is its setting. One that somebody removed by hand on this computer stays",
+                "  removed: to have it back, set defaults.jobs.<name>.enroll: false in fleet.yaml, update, set it to true,",
+                "  update again.",
+                ""]
     n_off = sum(1 for s in rest if not s.on and not s.unknown)
     n_unknown = sum(1 for s in rows if s.unknown)
     tail = (f"  {len(rows)} shipped · {_opt_in_summary(opt_in)}"

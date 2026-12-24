@@ -566,6 +566,7 @@ def test_every_heading_in_changelog_md_names_a_category(cl):
     assert [h for h in headings if not category.match(h)] == []
 
 
+@pytest.mark.pin("the changelog notes' format", steps="changelog.d/README.md")
 def test_every_fragment_waiting_in_changelog_d_is_in_the_format(cl):
     for path in sorted((REPO / "changelog.d").iterdir()):
         if path.name != "README.md":
@@ -592,7 +593,8 @@ def test_the_workflow_runs_mains_checker_read_only_with_a_timeout():
     (_, job), = workflow["jobs"].items()
     assert job["name"] == "Changelog fragment"
     assert 0 < job["timeout-minutes"] <= 10
-    assert job["concurrency"]["cancel-in-progress"] is True
+    # A newer check waits for the one going; a cancelled one would leave a red mark.
+    assert job["concurrency"]["queue"] == "max" and "cancel-in-progress" not in job["concurrency"]
     checkout = next(s for s in job["steps"] if str(s.get("uses", "")).startswith("actions/checkout"))
     assert checkout["with"]["fetch-depth"] == 0
     script = "\n".join(s.get("run", "") for s in job["steps"])

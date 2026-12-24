@@ -1,16 +1,31 @@
 """Boundary cases for the public native canary lifecycle."""
 import json
 import os
+from pathlib import Path
 import secrets
+import shlex
 import subprocess
+import sys
+from types import SimpleNamespace
 
 import pytest
 
 from claudlobby import canary
+from claudlobby.command_result import CommandFailure
 from tests.conftest import constructed_env
 
 
-@pytest.mark.parametrize("action", [("up",), ("down", "a" * 20)])
+@pytest.mark.parametrize("action", [
+    ("up",), ("up", "--with-undeclared-dir"), ("up", "--worker-activity", "tool"),
+    ("up", "--worker-activity", "limited"), ("up", "--slow-manager"),
+    ("up", "--with-legacy-pulse"), ("up", "--manager-dialog"), ("down", "a" * 20),
+    ("manager", "a" * 20, "ignore-input"), ("manager", "a" * 20, "accept-input"),
+    ("manager", "a" * 20, "hide-prompt"),
+    ("manager", "a" * 20, "hold-draft"), ("manager", "a" * 20, "discard-draft"),
+    ("crash", "a" * 20, "--server"), ("servers", "a" * 20),
+    ("clear", "a" * 20, "--activity"),
+    ("up", "--with-projects"), ("up", "--with-env-tiers"), ("up", "--tokenless-bridge"),
+])
 def test_refuses_operator_root(test_cli, tmp_path, action):
     sentinel = tmp_path / "operator"
     sentinel.write_text("untouched")
@@ -19,6 +34,87 @@ def test_refuses_operator_root(test_cli, tmp_path, action):
     assert result.returncode != 0
     assert json.loads(result.stdout)["error"]["code"] == "invalid_argument"
     assert sentinel.read_text() == "untouched"
+
+
+def test_tokenless_bridge_requires_a_dedicated_fixture(monkeypatch):
+    monkeypatch.setattr(canary, "get_resources", lambda: pytest.fail("fixture setup started"))
+    with pytest.raises(canary.CanaryError, match="tokenless bridge"):
+        canary.up(tokenless_bridge=True, with_legacy_pulse=True)
+
+
+@pytest.mark.parametrize("option", [{"worker_activity": "turn"}, {"with_undeclared_dir": True},
+                                    {"with_projects": True}, {"manager_dialog": True},
+                                    {"with_env_tiers": True}])
+def test_legacy_pulse_requires_a_dedicated_fixture(monkeypatch, option):
+    monkeypatch.setattr(canary, "get_resources", lambda: pytest.fail("fixture setup started"))
+    with pytest.raises(canary.CanaryError, match="separate canary"):
+        canary.up(with_legacy_pulse=True, **option)
+
+
+def test_offline_channel_requires_one_target_and_never_records_free_text():
+    from tests.fixtures.pulse_channel import CHAT, receipt
+
+    target = f"chat_id={CHAT}"
+    message = "text=FLEET ALERT (canary manager): manager pane_unknown — private details"
+    post = ["-X", "POST", "-d", target, "--data-urlencode", message]
+    assert receipt(post) == "manager pane_unknown"
+    for args in (post[2:], [*post[:2], "-H", *post[3:]], [*post[:4], "-H", message],
+                 [*post[:3], "chat_id=elsewhere", *post[4:]], [*post, "-d", target],
+                 [*post, "--data-urlencode", message], [*post[:-1], "text=private details"]):
+        assert receipt(args) == "other"
+
+
+def test_offline_receipts_retain_only_fixed_phrases():
+    from claudlobby.canary_agent import _receipt
+
+    assert _receipt("private draft") == "other"
+    assert _receipt("set +H; Canary startup for manager") == "authored startup"
+    assert _receipt("Canary startup for manager") == "authored startup"
+    assert _receipt("Canary startup for manager with extra text") == "other"
+    assert _receipt("Canary startup for worker") == "other"
+    assert _receipt("/reload-skills extra") == "other"
+    for bot in ("worker", "absent"):
+        for condition in ("session_missing", "unit_missing", "service_down"):
+            missing = f"[FLEET-PULSE] {bot} {condition}"
+            assert _receipt(missing + " — private details") == missing
+            assert _receipt(missing + "_extra — private details") == "other"
+    assert _receipt("[FLEET-PULSE] other unit_missing — private details") == "other"
+    stopped = "[FLEET-PULSE] worker stopped — on purpose since private details"
+    assert _receipt(stopped) == "other"
+    assert _receipt(stopped + ". A reminder, not an outage.") == "worker stop reminder"
+    alert = "[FLEET-PULSE] worker input_held"
+    assert _receipt(alert + " — menu, Enter to confirm, press nothing") == alert
+    assert _receipt(alert + " — an operator presses Enter in its pane, omit this, do not restart") == (
+        alert + " operator presses Enter in its pane do not restart")
+
+
+def test_tier_observations_never_include_unknown_values(monkeypatch):
+    from claudlobby.canary_agent import _tier_labels
+
+    monkeypatch.setenv("CANARY_TIER_HOST", "not a synthetic label")
+    monkeypatch.setenv("CANARY_TIER_BLANK", "")
+    monkeypatch.setenv("GITHUB_PAT", "not the offline placeholder")
+    monkeypatch.delenv("CANARY_TIER_FLEET", raising=False)
+    observed = _tier_labels()
+    assert observed["HOST"] is None and observed["FLEET"] is None
+    assert observed["BLANK"] == ""
+    assert observed["host_placeholder"] is False
+
+
+def test_hook_diagnostics_do_not_fill_the_offline_prompt(tmp_path, capfd):
+    from claudlobby.canary_agent import _hooks
+
+    event = "UserPromptSubmit"
+    hooks = [{"type": "command", "command": command}
+             for command in ("cat >&2", "exit 3", "true")]
+    (tmp_path / "logs").mkdir()
+    (tmp_path / ".claude").mkdir()
+    (tmp_path / ".claude/settings.local.json").write_text(
+        json.dumps({"hooks": {event: [{"hooks": hooks}]}}))
+    _hooks(tmp_path, "session", event, prompt="private prompt")
+    assert capfd.readouterr() == ("", "")
+    assert (tmp_path / "logs/canary-hooks.log").read_text().splitlines() == [
+        "UserPromptSubmit exit=0 stderr=True", "UserPromptSubmit exit=3 stderr=False"]
 
 
 @pytest.mark.parametrize("identifier", ["", ".", "../anything", "a" * 19, "0" * 21, "X" * 20])
@@ -33,6 +129,65 @@ def private(tmp_path, monkeypatch):
     directory.mkdir(mode=0o700)
     monkeypatch.setattr(canary.Canary, "base", property(lambda self: directory))
     return canary.Canary(secrets.token_hex(10))
+
+
+@pytest.fixture
+def run(private, monkeypatch):
+    """The public canary commands, with stand-ins for all that touches the computer. The CLI that runs them is
+    /opt/my tools/claudlobby."""
+    from claudlobby import active_config
+    from claudlobby.commands.canary import dispatch
+
+    private.base.rmdir()  # `up` makes it
+    monkeypatch.setattr(sys, "argv", ["/opt/my tools/claudlobby"])
+    monkeypatch.setattr(canary, "Adapter", lambda *_: None)
+    monkeypatch.setattr(canary.Native, "observe", lambda _: canary.Native("Darwin", "gui/1", private.base / "units", ()))
+    monkeypatch.setattr(canary.Native, "absent", lambda *_args, **_options: None)
+    monkeypatch.setattr(canary, "prepare", lambda *_args, **_options: {"fingerprint": "b" * 64})
+    monkeypatch.setattr(active_config, "publish_current_config", lambda *_args, before_replace, **_options: before_replace())
+    monkeypatch.setattr(canary, "_start", lambda *_args, **_options: {"manager": 1, "worker": 1})
+    return lambda action, **options: dispatch(SimpleNamespace(**{**dict.fromkeys((
+        "fleet", "seed", "root", "with_undeclared_dir", "worker_activity", "manager_dialog", "slow_manager",
+        "with_env_tiers", "tokenless_bridge", "with_legacy_pulse", "with_projects")), "canary_action": action, **options}))
+
+
+def test_up_names_the_cli_that_removes_a_canary_and_its_own_cli_stops_nothing(private, run, monkeypatch):
+    """The canary's own CLI holds the runtime lock that the removal needs for itself, so it could only stop halfway."""
+    started = run("up")
+    command = f"'/opt/my tools/claudlobby' canary down {started.data['id']}"
+    assert started.data["remove"] == command and started.lines[-1] == f"Remove with: {command}"
+
+    removed = []
+    monkeypatch.setattr(canary, "_teardown", lambda *_: removed.append(True))
+    with monkeypatch.context() as own:
+        own.setattr(canary, "__file__", str(private.install.source / "claudlobby/canary.py"))
+        own.setattr(sys, "argv", [str(private.install.cli)])
+        with pytest.raises(CommandFailure) as refused:
+            run("down", id=started.data["id"])
+    assert str(refused.value) == ("canary refused: a canary's own CLI cannot remove it. "
+                                  f"Nothing was stopped. Run: {command}")
+    assert removed == [] and private.marker.exists()
+    run("down", id=started.data["id"])
+    assert removed == [True]
+
+
+def test_an_up_that_leaves_its_canary_behind_says_how_to_remove_it(private, run, monkeypatch):
+    def fail(*_args, **_options):
+        raise canary.CanaryError("no")
+    monkeypatch.setattr(canary, "_start", fail)
+    monkeypatch.setattr(canary, "_teardown", fail)
+    with pytest.raises(CommandFailure) as left:
+        run("up")
+    assert str(left.value).endswith("teardown unproved: no. Remove with: " + private.removal.read_text())
+
+
+@pytest.mark.parametrize("program, command", [
+    ("bin/claudlobby", "{here}/bin/claudlobby"), ("/x/claudlobby/__main__.py", "{python} -m claudlobby")])
+def test_the_command_that_removes_a_canary_runs_from_any_folder(tmp_path, monkeypatch, program, command):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys, "argv", [program])
+    said = command.format(here=Path.cwd(), python=sys.executable)
+    assert shlex.split(canary._removal_command("a" * 20)) == [*said.split(), "canary", "down", "a" * 20]
 
 
 def test_no_marker_never_reaches_supervisor(private, monkeypatch):
@@ -269,6 +424,13 @@ def test_rendered_bot_units_override_manager_plane_routing(scratch_plane_env, mo
                 assert Path(env["HOME"]) == base / "home"
                 # Replay the provider's real submit hooks with manager defaults.
                 cwd = Path(unit["working_directory"])
+                # A native manager's environment must not opt a default fixture into the dialog.
+                config_lines = (cwd / "bot.conf").read_text().splitlines()
+                assert "export CANARY_MANAGER_DIALOG=0" in config_lines
+                if unit["bot"] == "manager":
+                    assert "export CANARY_SLOW_MANAGER=0" in config_lines
+                if unit["bot"] == "worker":
+                    assert "export CANARY_RECORD_TIERS=0" in config_lines
                 settings = json.loads((cwd / ".claude/settings.local.json").read_text())
                 env.update(BOT_ID=unit["bot"], FLEET_NAME=unit["fleet"])
                 payload = json.dumps(dict(hook_event_name="UserPromptSubmit", session_id="canary",
@@ -397,9 +559,17 @@ for module in (yaml, jinja2, pydantic):
 """, install.source], check=True, env=constructed_env(), cwd=base)
 
 
-@pytest.mark.parametrize("case", ["gone", "wrong-target", "still-loaded", "still-running", "refused"])
+STOP_INVENTORY_RACES = (
+    "settled", "unresolved", "changed", "vanished", "other-unit", "untyped", "partial",
+    "paired", "mixed", "print-only",
+)
+
+
+@pytest.mark.parametrize("case", [
+    "gone", "wrong-target", "still-loaded", "still-running", "refused", *STOP_INVENTORY_RACES,
+])
 def test_unverified_bot_stop_needs_positive_absence_and_drain(private, monkeypatch, case):
-    """A late native inventory failure can follow a successful de-enrollment."""
+    """Only a confirmed pre-stop race can be retried. A late failure requires proof."""
     import hashlib
     from types import SimpleNamespace
     from claudlobby import active_config
@@ -410,17 +580,52 @@ def test_unverified_bot_stop_needs_positive_absence_and_drain(private, monkeypat
     (state / "config.json").write_text("{}")
     (state / "runtime-use.lock").touch()
     native = canary.Native("Darwin", "gui/42", private.base, (private.base,))
-    _, file, target, endpoint = next(native.files(private))
+    files = list(native.files(private))
+    _, file, target, endpoint = files[0]
     file.write_bytes(b"owned")
+    if case in {"still-loaded", "still-running"}:
+        # The next consumer must not be stopped before the first is proved quiet.
+        files[1][1].write_bytes(b"owned")
     units = [dict(platform=native.manager, source=str(path), sha256=hashlib.sha256(b"owned").hexdigest())
-             for _, path, _, _ in native.files(private)]
+             for _, path, _, _ in files]
     snapshot = dict(fingerprint="b" * 64, supervision=native.placement(), units=units)
     monkeypatch.setattr(canary.Native, "observe", lambda _: native)
-    monkeypatch.setattr(active_config, "read_current_config", lambda *a, **kw: snapshot)
     calls = []
 
+    def current(*args, **kwargs):
+        if case == "vanished" and calls:
+            file.unlink()  # disappears during the second publication read
+        return snapshot
+
+    monkeypatch.setattr(active_config, "read_current_config", current)
+    settles = case in {"settled", "paired"}
+
     def stop(args, **kw):
-        calls.append(args[-3:])
+        calls.append(args[-4:])
+        if settles and len(calls) == 2:
+            file.unlink()
+            return subprocess.CompletedProcess(args, 0, json.dumps({"ok": True, "data": {}}), "")
+        if case in STOP_INVENTORY_RACES:
+            if case == "changed":
+                file.write_bytes(b"foreign")
+            name = "other.plist" if case == "other-unit" else file.name
+            changed = f"{name}: declared launchd activity changed during inventory"
+            printed = "cannot observe effective definition: launchd list/print activity changed"
+            issues = {
+                "paired": f"{name}: {printed}; {changed}",
+                "mixed": f"other.plist: {printed}; {changed}",
+                "print-only": f"{name}: {printed}",
+            }
+            cause = "incomplete enrollment inventory: " + issues.get(case, changed)
+            data = dict(fleet="canary", bot="manager", requested="stop", native_outcome="unattempted",
+                        runtime_state="unknown", cause=cause)
+            if case == "untyped":
+                del data["native_outcome"]
+            if case == "partial":
+                data["native_outcome"] = "unknown"
+            response = {"ok": False, "command": "bot.stop", "data": data,
+                        "error": {"code": "unavailable", "message": f"bot native state cannot be established: {cause}"}}
+            return subprocess.CompletedProcess(args, 6, json.dumps(response), "")
         file.unlink()
         response = {"ok": False, "command": "bot.stop",
                     "data": {"native_outcome": "unknown", "target": "other" if case == "wrong-target" else target},
@@ -440,19 +645,22 @@ def test_unverified_bot_stop_needs_positive_absence_and_drain(private, monkeypat
         return SimpleNamespace(details={"socket_state": "absent"})
 
     monkeypatch.setattr(canary.subprocess, "run", stop)
+    monkeypatch.setattr(canary.time, "sleep", lambda _: None)
     monkeypatch.setattr(canary, "assert_native_absent", absent)
     monkeypatch.setattr(canary, "assert_quiescent", quiet)
-    if case == "gone":
+    if case == "gone" or settles:
         canary._teardown(private, object())
         assert not private.base.exists()
     else:
-        with pytest.raises(RuntimeError, match="unknown stop result|loaded|not drained"):
+        with pytest.raises(RuntimeError, match="unknown stop result|loaded|not drained|changed|cannot be established"):
             canary._teardown(private, object())
         assert private.marker.exists()
-    assert calls == [["bot", "stop", "manager"]]
+    assert calls == [["bot", "stop", "manager", "--now"]] * (2 if settles or case == "unresolved" else 1)
 
 
-@pytest.mark.parametrize("case", ["settled", "unresolved", "ownership", "effect", "changed", "linux", "partial"])
+@pytest.mark.parametrize("case", [
+    "settled", "several", "unresolved", "ownership", "effect", "changed", "linux", "partial", "untyped",
+])
 def test_recorder_rechecks_only_pre_effect_inventory(private, monkeypatch, case):
     manager = "Linux" if case == "linux" else "Darwin"
     native = canary.Native(manager, "gui/1" if manager == "Darwin" else "", private.base, (private.base,))
@@ -472,12 +680,17 @@ def test_recorder_rechecks_only_pre_effect_inventory(private, monkeypatch, case)
         assert args[-5:] == ["host", "supervision", "stop", "--host-job", "plane-daemon"]
         calls.append(args)
         cause = "incomplete enrollment inventory: transient.plist: loaded ownership remained unobservable"
-        if case == "ownership":
-            cause += "; other.plist: foreign definition"
-        data = {"members": [{"outcome": "unknown"}]} if case == "effect" else {"cause": cause}
+        if case in {"several", "unresolved", "ownership"}:
+            from claudlobby.commands.bot_runtime import failure_cause
+            cause = failure_cause(ValueError(cause + "; another.plist: loaded ownership remained unobservable" * 12))
+        data = {"cause": cause}
+        if case not in {"ownership", "untyped"}:
+            data["loaded_ownership_unobservable"] = True
+        if case == "effect":
+            data["members"] = [{"outcome": "unknown"}]
         if case == "changed":
             file.write_text("changed")
-        ok = case == "settled" and len(calls) == 2
+        ok = case in {"settled", "several"} and len(calls) == 2
         response = {"command": "host.supervision.stop", "ok": ok, "data": data,
                     "error": {"code": "unavailable", "message": "operator ancestry could not be verified: " + cause}}
         if case == "partial":
@@ -487,10 +700,10 @@ def test_recorder_rechecks_only_pre_effect_inventory(private, monkeypatch, case)
 
     monkeypatch.setattr(canary.subprocess, "run", request)
     monkeypatch.setattr(canary.time, "sleep", lambda _: None)
-    if case == "settled":
+    if case in {"settled", "several"}:
         canary._stop_recorder(private, Manager(), native, file, target, endpoint)
     else:
         with pytest.raises(RuntimeError, match="refused|changed"):
             canary._stop_recorder(private, Manager(), native, file, target, endpoint)
         assert file.exists()
-    assert len(calls) == {"settled": 2, "unresolved": 3}.get(case, 1)
+    assert len(calls) == {"settled": 2, "several": 2, "unresolved": 3}.get(case, 1)

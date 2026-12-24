@@ -8,6 +8,8 @@ authentication; same-UID/root adversaries remain outside this boundary.
 
 The configured native CLI talks to its local daemon; no HTTP API, login name,
 email, browser credential, or long-lived identity/realm cache is used here.
+``account`` alone reads a login name, for a person at this computer's own
+terminal to recognise; nothing is decided by it.
 """
 
 from __future__ import annotations
@@ -16,13 +18,13 @@ import asyncio
 import ipaddress
 import json
 import os
-import re
 from pathlib import Path
+import re
 import signal
 import stat
 
+from ..stdio_json import unique_object
 from .owner_access import AccessDenied, AccessUnavailable, PrincipalRef
-from .owner_connector import BINDING_PRECONDITION, ConnectorPeer, WorkspaceMemberPeer
 
 _CONTROL_URL = "https://controlplane.tailscale.com"
 _NAMESPACE = "tailscale:controlplane.tailscale.com"
@@ -35,6 +37,8 @@ _MAX_PENDING = 32
 # output without TERM; fixed TERM=dumb returned JSON and official ControlURL.
 # Select CLI mode explicitly without inheriting terminal or credential state.
 _ENV = {"PATH": "/usr/bin:/bin", "LANG": "C", "LC_ALL": "C", "TERM": "dumb"}
+_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+_OWN_NAME = re.compile(rf"{_LABEL}(?:\.{_LABEL})*\.ts\.net\.")
 
 
 def _source_ip(scope) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
@@ -57,15 +61,8 @@ def _source_ip(scope) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
 
 
 def _json_object(raw: bytes) -> dict:
-    def unique(pairs):
-        result = {}
-        for key, value in pairs:
-            if key in result:
-                raise ValueError
-            result[key] = value
-        return result
     try:
-        data = json.loads(raw.decode("utf-8"), object_pairs_hook=unique,
+        data = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_object,
                           parse_constant=lambda _: (_ for _ in ()).throw(ValueError()))
         if not isinstance(data, dict):
             raise ValueError
@@ -85,11 +82,6 @@ def _human(whois: dict, source) -> PrincipalRef:
     # list / false expiry is equivalent; malformed values never become human.
     if node.get("Tags", []) != [] or node.get("Expired", False) is not False:
         raise AccessDenied("owner_identity_not_human")
-    _require_source(node, source)
-    return PrincipalRef(_NAMESPACE, str(uid))
-
-
-def _require_source(node, source):
     addresses = node.get("Addresses")
     if not isinstance(addresses, list) or not 1 <= len(addresses) <= 32:
         raise AccessDenied("owner_identity_source_mismatch")
@@ -106,31 +98,19 @@ def _require_source(node, source):
             raise ValueError
     except ValueError:
         raise AccessDenied("owner_identity_source_mismatch") from None
+    return PrincipalRef(_NAMESPACE, str(uid))
 
 
-def _connected_peer(whois: dict, source, *, workspace_read=False) -> PrincipalRef | ConnectorPeer | WorkspaceMemberPeer:
-    node = whois.get("Node")
-    if isinstance(node, dict) and "Tags" in node and node["Tags"] != []:
-        tags = node["Tags"]
-        if (type(tags) is not list or not 1 <= len(tags) <= 32
-                or any(type(tag) is not str or not re.fullmatch(r"tag:[A-Za-z0-9-]{1,64}", tag)
-                       for tag in tags)
-                or node.get("Expired", False) is not False):
-            raise AccessDenied("owner_identity_not_connector")
-        _require_source(node, source)
-        try:
-            return ConnectorPeer(node.get("StableID"))
-        except ValueError:
-            raise AccessDenied("owner_identity_not_connector") from None
-    return _workspace_member(whois, source) if workspace_read else _human(whois, source)
-
-
-def _workspace_member(whois, source):
-    principal = _human(whois, source)
-    try:
-        return WorkspaceMemberPeer(principal.subject, whois["Node"].get("StableID"))
-    except ValueError:
-        raise AccessDenied("owner_identity_not_connector") from None
+def own_origin(status: dict) -> str | None:
+    """This computer's own HTTPS address, from its native status; None unless it is signed in and online."""
+    own = status.get("Self")
+    if (status.get("BackendState") != "Running" or not isinstance(own, dict) or own.get("Online") is not True
+            or own.get("Expired", False) is not False):
+        return None
+    name = own.get("DNSName")
+    if not isinstance(name, str) or _OWN_NAME.fullmatch(name) is None:
+        return None
+    return "https://" + name[:-1]
 
 
 async def _bounded_read(stream, limit: int) -> bytes:
@@ -243,11 +223,15 @@ class NativePrincipalResolver:
         if prefs.get("ControlURL") != _CONTROL_URL:
             raise AccessDenied("owner_identity_control_refused")
 
-    async def _admit(self, source, classify=_human):
+    async def _who(self, source) -> tuple[PrincipalRef, dict]:
         await self._realm()
-        identity = classify(await self._command("whois", "--json", "--proto=tcp", str(source)), source)
+        whois = await self._command("whois", "--json", "--proto=tcp", str(source))
+        identity = _human(whois, source)
         await self._realm()
-        return identity
+        return identity, whois["UserProfile"]
+
+    async def _admit(self, source) -> PrincipalRef:
+        return (await self._who(source))[0]
 
     async def _bounded(self, lookup):
         # Reservation does not yield: active + queued work is bounded on this
@@ -272,29 +256,11 @@ class NativePrincipalResolver:
             raise AccessDenied("owner_identity_source_refused")
         return await self._bounded(lambda: self._admit(source))
 
-    async def user_node(self, source):
-        def classify(whois, address):
-            principal = _human(whois, address)
-            try:
-                return principal.subject, ConnectorPeer(whois["Node"].get("StableID"))
-            except ValueError:
-                raise AccessDenied("owner_identity_not_connector") from None
-
-        return await self._bounded(lambda: self._admit(source, classify))
-
-    async def workspace_member(self, source):
-        if not isinstance(source, (ipaddress.IPv4Address, ipaddress.IPv6Address)):
-            raise AccessDenied("owner_identity_source_refused")
-        return await self._bounded(lambda: self._admit(source, _workspace_member))
-
-    async def tagged_peer(self, source, expected_tag):
-        def classify(whois, address):
-            peer = _connected_peer(whois, address)
-            if not isinstance(peer, ConnectorPeer) or whois["Node"]["Tags"] != [expected_tag]:
-                raise AccessDenied("owner_identity_not_connector")
-            return peer
-
-        return await self._bounded(lambda: self._admit(source, classify))
+    async def account(self, source) -> tuple[PrincipalRef, str]:
+        """The person behind ``source``, and the login name that Tailscale gives for them in the same answer."""
+        person, profile = await self._bounded(lambda: self._who(source))
+        name = profile.get("LoginName")
+        return person, name if isinstance(name, str) else ""
 
     async def server_status(self):
         async def inspect():
@@ -311,12 +277,3 @@ class ServePrincipalVerifier(NativePrincipalResolver):
     """The unchanged private-UDS/XFF transport boundary; never an SSH adapter."""
     async def __call__(self, scope) -> PrincipalRef:
         return await self.resolve(_source_ip(scope))
-
-    async def connected_peer(self, scope) -> PrincipalRef | ConnectorPeer | WorkspaceMemberPeer:
-        source = _source_ip(scope)
-        # The precondition selects the credential lane. Native WhoIs and the
-        # exact retained grant still decide authority.
-        workspace_read = any(name.lower() == BINDING_PRECONDITION
-                             for name, _ in scope.get("headers", ()))
-        return await self._bounded(lambda: self._admit(source,
-            lambda whois, address: _connected_peer(whois, address, workspace_read=workspace_read)))

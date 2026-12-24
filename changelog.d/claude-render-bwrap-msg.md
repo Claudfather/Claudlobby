@@ -1,0 +1,3 @@
+### Fixed — a managed render says why bubblewrap cannot run it
+
+When `bwrap` is not installed, a managed script render now stops with the package to install (`sudo apt install bubblewrap`). When `bwrap` is installed but the system refuses its private user namespace, as Ubuntu 24.04 does by default for unprivileged user namespaces, the render says that an administrator must allow it for bwrap and points to the "Managed script renders" section of `documentation/fleet-yaml-schema.md`, which now lists the install line and each host requirement the code checks. Both still end on the `reach` line with exit 80. Bubblewrap stays an opt-in requirement of heavy-slot bots; it is not added to System tools.

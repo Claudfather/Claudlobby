@@ -286,8 +286,13 @@ def check_repo(repo: str, checkout: str, *, default_branch: str = "main",
         # Ahead of the default branch? Local, no network.
         rc2, cnt = _sh(["git", "rev-list", "--count",
                         f"origin/{default_branch}..{name}"], cwd=checkout)
-        if rc2 == 0 and cnt.isdigit() and int(cnt) > 0:
-            recent.append(short)
+        if rc2 != 0 or not cnt.isdigit() or int(cnt) == 0:
+            continue
+        # Claudlobby's `tested` names the newest version that passed every test. It has a history
+        # of its own and never gets a PR. A branch of that name with work on it shares main's.
+        if short == "tested" and _sh(["git", "merge-base", f"origin/{default_branch}", name], cwd=checkout)[0] == 1:
+            continue
+        recent.append(short)
 
     known, note = _branches_with_any_pr(repo, pr_cap)
     if note:

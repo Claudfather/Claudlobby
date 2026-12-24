@@ -37,6 +37,8 @@ Record `email`, `orgName` and `subscriptionType` **now**. This is the only cheap
 ### 2. Establish blast radius — MANDATORY, not optional
 
 ```bash
+# Under bash: a zsh tool shell does not load lib-common.sh (#1549).
+bash <<'EOF'
 # host_bots_dirs resolves root, flat AND nested layouts. Do not re-derive the
 # path shape here — that is the whole defect class (#920). It is sourced in a
 # subshell because lib-common.sh arms `set -euo pipefail` at source time, which
@@ -66,6 +68,7 @@ if [ "$relog_rc" -ge 2 ]; then
 else
   printf 'COMPLETE — every source was read (grep rc=%s).\n' "$relog_rc"
 fi
+EOF
 ```
 
 **Read the verdict line first.** It is the only thing that tells you whether the

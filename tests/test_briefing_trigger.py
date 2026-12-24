@@ -3,21 +3,23 @@
 The composed per-(bot,slot) briefing timer runs
 ``briefing-trigger.sh <fleet> <bot> <slot>``; it must deliver ``/briefing <slot>``
 to the bot's own session via the slash-aware dispatch.sh, defer
-(``briefing_deferred``) when the bot is busy or its session is absent and retry
-at its next idle check inside the window, emit the right fleet event in each
-case, and send exactly one ``briefing_missed`` FLEET NOTICE for a slot that is
-missed (#1826).
+(``briefing_deferred``) when the bot is busy, its session is absent or its input
+box holds text or a menu (#3606), and retry at its next idle check inside the
+window, emit the right fleet event in each case, and send exactly one
+``briefing_missed`` FLEET NOTICE for a slot that is missed (#1826).
 
-Like test_dispatch_slash.py, this copies the real script next to stub helpers so
-it exercises the real control flow without a live tmux server. The event type
-and the dispatched payload are captured to files the assertions read.
+The unit tests steer failures with stub helpers. The harness runs the shipped
+trigger and dispatch against worker and manager input boxes and a private Plane.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import re
+import shutil
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -40,6 +42,14 @@ tmux_socket_for_bot() { printf '%s' "fakesock"; }
 check_tmux_session() { return "${STUB_SESSION_RC:-0}"; }
 # $BUSY_ONCE: busy at the first check, which deletes it, and idle after.
 bot_is_busy() { rm "${BUSY_ONCE:-}" 2>/dev/null && return 0; return "${STUB_BUSY_RC:-1}"; }
+# What the pane shows: $PANE_ONCE's text at the first look, which deletes it, and
+# $PANE after that. "held" and "menu" stand for the two states a send refuses.
+pane_capture() { cat "${PANE_ONCE:-}" 2>/dev/null && rm "$PANE_ONCE" || printf '%s' "${PANE:-}"; }
+pane_is_held() { [ "$1" = held ]; }
+pane_box_end_held() { return 1; }
+pane_is_menu() { [ "$1" = menu ]; }
+# $SLEEPS_CAPTURE: the retry loop's sleeps are written down instead of slept.
+if [ -n "${SLEEPS_CAPTURE:-}" ]; then sleep() { printf '%s\\n' "$1" >> "$SLEEPS_CAPTURE"; }; fi
 emit_fleet_event() { printf '%s\\n' "$1" >> "$EVENTS_CAPTURE"; }
 emit_fleet_notice() { printf '%s\\t%s\\t%s\\n' "$1" "$2" "$3" >> "$NOTICES_CAPTURE"; }
 # chunk P fold: briefing-trigger.sh now sources these three from lib-common —
@@ -160,9 +170,34 @@ def test_a_deferred_slot_is_sent_at_the_bots_next_idle_check(tmp_path):
     assert _notices(tmp_path) == []
 
 
+@pytest.mark.parametrize("shown, reason", [("held", "input_held"), ("menu", "menu_open")])
+def test_a_slot_waits_for_a_held_box_or_a_menu_to_clear(tmp_path, shown, reason):
+    """#3606. The first look finds text, or a menu, in the box, and the next one finds it clear."""
+    once = tmp_path / "pane_once"
+    once.write_text(shown)
+    rc, _out, err = _run(
+        tmp_path,
+        env_extra={
+            "PANE_ONCE": str(once),
+            "BRIEFING_RETRY_WINDOW_S": "30",
+            "BRIEFING_RETRY_POLL_S": "1",
+        },
+    )
+    assert rc == 0, err
+    assert f"DEFER worker/morning — {reason};" in (tmp_path / "trigger.log").read_text()
+    assert _dispatched(tmp_path) == "worker\t/briefing morning"
+    assert _events(tmp_path) == ["briefing_deferred", "briefing_dispatched"]
+    assert _notices(tmp_path) == []
+
+
 @pytest.mark.parametrize(
     "env, reason",
-    [({"STUB_BUSY_RC": "0"}, "bot_busy"), ({"STUB_SESSION_RC": "1"}, "session_absent")],
+    [
+        ({"STUB_BUSY_RC": "0"}, "bot_busy"),
+        ({"STUB_SESSION_RC": "1"}, "session_absent"),
+        ({"PANE": "held"}, "input_held"),
+        ({"PANE": "menu"}, "menu_open"),
+    ],
 )
 def test_a_slot_deferred_through_the_whole_window_is_noticed_once(tmp_path, env, reason):
     rc, _out, err = _run(
@@ -177,6 +212,27 @@ def test_a_slot_deferred_through_the_whole_window_is_noticed_once(tmp_path, env,
     assert _dispatched(tmp_path) == ""  # never sent into a busy or absent pane
     assert _events(tmp_path) == ["briefing_deferred", "briefing_failed"]
     _assert_one_missed_notice(tmp_path, reason)
+
+
+@pytest.mark.parametrize(
+    "window, poll, tries",
+    [("0120", "30", 4), ("090", "30", 3), ("600", "0120", 5), ("600", "090", 6)],
+)
+def test_a_leading_zero_in_the_retry_times_is_read_in_base_10(tmp_path, window, poll, tries):
+    sleeps = tmp_path / "sleeps"
+    rc, _out, err = _run(
+        tmp_path,
+        env_extra={
+            "STUB_BUSY_RC": "0",
+            "SLEEPS_CAPTURE": str(sleeps),
+            "BRIEFING_RETRY_WINDOW_S": window,
+            "BRIEFING_RETRY_POLL_S": poll,
+        },
+    )
+    assert rc == 0, err
+    assert _dispatched(tmp_path) == ""  # not sent into the busy pane
+    assert _events(tmp_path) == ["briefing_deferred", "briefing_failed"]
+    assert sleeps.read_text().split() == [str(int(poll))] * tries
 
 
 def test_a_failed_dispatch_is_noticed_once(tmp_path):
@@ -219,3 +275,93 @@ def test_a_skill_absent_refusal_is_noticed_once(tmp_path):
     )
     assert rc != 0, err
     _assert_one_missed_notice(tmp_path, "skill_absent")
+
+
+def test_briefing_instructions_read_and_render_the_configured_sections():
+    skill = (REPO / "library/skills/briefing/SKILL.md").read_text()
+    instructions = skill.partition("\n## Instructions\n")[2].partition("\n## ")[0]
+    assert "BRIEFING_SECTIONS_<SLOT>" in instructions
+    assert "configured section" in instructions.lower()
+
+
+@pytest.mark.harness
+@pytest.mark.parametrize("case", ["idle", "busy", "retry", "held", "missing-skill"])
+def test_briefing_reaches_the_worker_or_pages_the_manager_once(tmp_path, scratch_plane_env, case):
+    """#627. Compare each committed outcome with what Enter actually submitted. In "held" the box
+    holds text nobody submitted until the trigger has looked once (#3606)."""
+    from tests.conftest import constructed_env, read_fleet_events
+    from tests.test_plane_events_door import _serving
+    from tests.test_vault_sync import _manager_box
+
+    sockets = scratch_plane_env.socket_dir()
+    with (_manager_box(tmp_path, sockets, "f", "mgr", tmp_path / "vault") as notices,
+          _manager_box(tmp_path, sockets, "f", "worker", tmp_path / "vault") as submitted,
+          _serving(tmp_path, scratch_plane_env) as socket):
+        bot = tmp_path / "local/f/runtime/bots/worker"
+        (bot / "bot.conf").write_text(
+            "BOT_ID=worker\nFLEET_NAME=f\nTMUX_SOCKET=worker\nMANAGER_TMUX=mgr\nMANAGER_TMUX_SOCKET=mgr\n")
+        if case != "missing-skill":
+            shutil.copytree(REPO / "library/skills/briefing", bot / ".claude/skills/briefing")
+        marker = bot / "data/.last-tool-call"
+        marker.parent.mkdir()
+        if case in ("busy", "retry"):
+            marker.touch()
+        env = constructed_env(TMUX_TMPDIR=sockets, FLEET_NAME="f", BRIEFING_RETRY_POLL_S=1,
+                              BRIEFING_RETRY_WINDOW_S=20 if case in ("retry", "held") else 2,
+                              **scratch_plane_env(tmp_path, socket=socket))
+
+        def keys(*names):
+            subprocess.run(["tmux", "-L", "worker", "send-keys", "-t", "worker", *names],
+                           env=env, check=True, timeout=10)
+
+        if case == "held":
+            keys("-l", "draft")
+            deadline = time.monotonic() + 10
+            while "> draft" not in subprocess.check_output(
+                    ["tmux", "-L", "worker", "capture-pane", "-p", "-t", "worker"],
+                    env=env, text=True, timeout=10):
+                assert time.monotonic() < deadline, "the box never showed the draft"
+                time.sleep(0.05)
+        run = subprocess.Popen(["bash", TRIGGER, "f", "worker", "morning"], env=env, text=True,
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            if case in ("retry", "held"):
+                # Release only after the trigger saw the busy marker, or the draft.
+                log = bot / "logs/briefing-trigger.log"
+                deadline = time.monotonic() + 15
+                while run.poll() is None and time.monotonic() < deadline and not (
+                        log.exists() and "DEFER " in log.read_text()):
+                    time.sleep(0.05)
+                assert log.exists() and "DEFER " in log.read_text(), "trigger never deferred"
+                if case == "held":
+                    keys("Enter")  # an operator submits the draft, and the box is clear
+                else:
+                    marker.unlink()
+            _, err = run.communicate(timeout=60)
+        finally:
+            if run.poll() is None:
+                run.kill()
+                run.communicate()
+        assert run.returncode == (1 if case == "missing-skill" else 0), err
+        pane = subprocess.check_output(["tmux", "-L", "worker", "capture-pane", "-p", "-t", "worker"],
+                                       env=env, text=True, timeout=10)
+
+    expected = []
+    if case in ("busy", "retry"):
+        expected.append(("worker", "briefing_deferred", "bot_busy"))
+    if case == "held":
+        expected.append(("worker", "briefing_deferred", "input_held"))
+    if case in ("idle", "retry", "held"):
+        expected.append(("worker", "briefing_dispatched", "ok"))
+        assert re.fullmatch(("draft\n" if case == "held" else "")
+                            + r"/briefing morning ⟦plane:msg_[0-9a-f]{32}⟧\n", submitted.read_text())
+        assert notices.read_text() == ""
+    else:
+        reason = "bot_busy" if case == "busy" else "skill_absent"
+        message = f"worker morning ({reason})"
+        expected.extend([("worker", "briefing_failed", reason), ("fleet", "briefing_missed", message)])
+        assert submitted.read_text() == "" and "/briefing" not in pane
+        assert notices.read_text().splitlines() == [f"[FLEET-NOTICE] briefing_missed: {message}"]
+    events = map(json.loads, read_fleet_events(tmp_path).splitlines())
+    assert [(e["bot"], e["type"], e["data"]["reason"])
+            for e in events if e["type"].startswith("briefing_")] == expected

@@ -10,11 +10,13 @@ from uuid import uuid4
 
 import pytest
 
+from claudlobby import application_messages
 from claudlobby.__main__ import main
 from claudlobby.commands import host_owner
 from claudlobby.plane.ids import ensure_host_uid
 from claudlobby.plane.db import db_file
 from claudlobby.plane.owner_access import AccessDenied, OwnerAccess, PrincipalRef
+from tests.connected_session import connect, pair
 
 
 PRINCIPAL = PrincipalRef("test-verifier", "human-001")
@@ -101,23 +103,31 @@ def test_pairing_flag_never_enters_managed_service_command(tmp_path):
     assert "https://plane.example.test" not in command
 
 
+def test_managed_service_command_leaves_an_unset_origin_to_the_server(tmp_path):
+    import sys
+    from claudlobby.plane.owner_service import service_command
+    assert service_command(tmp_path, tmp_path / "claudlobby", {"origin": None, "tailscale": sys.executable}) == [
+        str(tmp_path / "claudlobby"), "--root", str(tmp_path), "host", "owner", "serve", "--tailscale", sys.executable]
+    with pytest.raises(ValueError, match="canonical external HTTPS origin"):
+        service_command(tmp_path, tmp_path / "claudlobby", {"origin": "http://host.example.test", "tailscale": sys.executable})
+
+
 def test_status_reports_pairing_then_revocation_without_secret(owner, capsys):
     challenge = owner.begin_pairing(PRINCIPAL)
     grant = owner.confirm_pairing(challenge.token, expected_principal=PRINCIPAL)
-    session = owner.open_session(PRINCIPAL)
     assert call(owner, "status", "--json") == 0
     output = capsys.readouterr().out
     data = json.loads(output)["data"]
     assert data["state"] == "paired"
     assert data["owner"]["revision"] == grant.revision
     assert data["message_grants"] == []
-    assert challenge.token not in output and session.token not in output
+    assert challenge.token not in output
     owner.revoke_owner(expected_revision=grant.revision)
     assert call(owner, "status", "--json") == 0
     assert json.loads(capsys.readouterr().out)["data"]["state"] == "revoked"
 
 
-@pytest.mark.parametrize("action", ["initialize", "confirm", "revoke", "bind-source", "setup"])
+@pytest.mark.parametrize("action", ["initialize", "confirm", "revoke", "bind-source", "setup", "connect", "disconnect"])
 def test_changes_require_terminal_and_reject_json(owner, monkeypatch, action):
     monkeypatch.setattr(host_owner.sys.stdin, "isatty", lambda: False)
     assert call(owner, action) == 4
@@ -125,7 +135,7 @@ def test_changes_require_terminal_and_reject_json(owner, monkeypatch, action):
     assert owner.current_grant() is None
 
 
-@pytest.mark.parametrize("action", ["initialize", "confirm", "revoke", "bind-source", "setup"])
+@pytest.mark.parametrize("action", ["initialize", "confirm", "revoke", "bind-source", "setup", "connect", "disconnect"])
 def test_changes_read_unit_ancestry_before_the_terminal(owner, monkeypatch, capsys, action):
     # No selector variables and a terminal on stdin: unit ancestry refuses,
     # before the terminal opens.
@@ -195,13 +205,13 @@ def test_expiry_between_preview_and_confirmation_refuses(owner, monkeypatch):
 
 
 def test_revoke_invalidates_sessions_and_does_not_revoke_replacement(owner, monkeypatch):
-    challenge = owner.begin_pairing(PRINCIPAL)
-    original = owner.confirm_pairing(challenge.token, expected_principal=PRINCIPAL)
-    session = owner.open_session(PRINCIPAL)
+    original = pair(owner)
+    _, reader, authorization = connect(owner, original)
+    assert authorization.authorize_read(reader.token, reader.principal, host_uid=original.host_uid) == original
     terminal(monkeypatch, iter(["REVOKE\n"]))
     assert call(owner, "revoke") == 0
     with pytest.raises(AccessDenied):
-        owner.authorize_read(session.token, PRINCIPAL, host_uid=original.host_uid)
+        authorization.authorize_read(reader.token, reader.principal, host_uid=original.host_uid)
     challenge = owner.begin_pairing(PRINCIPAL)
     owner.confirm_pairing(challenge.token, expected_principal=PRINCIPAL)
 
@@ -425,7 +435,62 @@ def test_allow_and_revoke_display_exact_binding_and_revoke_without_active_config
     assert store.current_grant() == owner
 
 
-@pytest.mark.parametrize("action", ["allow-messages", "revoke-messages", "allow-nudges", "revoke-nudges"])
+def test_answers_are_allowed_shown_and_taken_back_at_the_terminal(message_owner, monkeypatch, capsys):
+    store, _, _, ctx = message_owner
+    team = ("--target-fleet", "example", "--actor", ctx.caller.alias)
+    output = terminal(monkeypatch, iter(["ALLOW-ACTIONS\n"]))
+    assert call(store, "allow-actions", *team, "--capabilities", "answers") == 0
+    assert "- answers: answers to questions this fleet's bots ask\n" in output.getvalue()
+    status = store.local_action_status()
+    assert status.message_grants == () and [grant.actor_uid for grant in status.answer_grants] == [ctx.caller.uid]
+    capsys.readouterr()
+    assert call(store, "status", "--json") == 0
+    data = json.loads(capsys.readouterr().out)["data"]
+    assert data["message_grants"] == [] and data["answer_grants"][0]["fleet_uid"] == ctx.fleet_uid
+    assert call(store, "status") == 0 and "Answer grant: " in capsys.readouterr().out
+
+    # With both, taking back writing says both and ends both; with writing alone its words stay as they were.
+    terminal(monkeypatch, iter(["ALLOW\n"]))
+    assert allow(store) == 0
+    output = terminal(monkeypatch, iter(["no\n"]))
+    assert call(store, "revoke-messages", "--fleet-uid", ctx.fleet_uid) == 4
+    assert "Revoke both retained grants for this fleet:\nordinary messages, and answers to its bots' questions.\n" in output.getvalue()
+    assert "An answer that still waits for its bot is not sent after that.\n" in output.getvalue()
+    assert store.local_action_status().message_grants and store.local_action_status().answer_grants == status.answer_grants
+    terminal(monkeypatch, iter(["REVOKE-MESSAGES\n"]))
+    assert call(store, "revoke-messages", "--fleet-uid", ctx.fleet_uid) == 0
+    assert "Owner ordinary-message and answer grants revoked." in capsys.readouterr().out
+    after = store.local_action_status()
+    assert after.message_grants == after.answer_grants == ()
+    terminal(monkeypatch, iter(["ALLOW\n"]))
+    assert allow(store) == 0 and store.local_action_status().answer_grants == ()
+    output = terminal(monkeypatch, iter(["REVOKE-MESSAGES\n"]))
+    assert call(store, "revoke-messages", "--fleet-uid", ctx.fleet_uid) == 0
+    assert "Revoke only this retained ordinary-message grant. Owner read access remains.\n" in output.getvalue()
+
+    for allowed, asks in (("allow-answers", "ALLOW-ANSWERS\n"), ("allow-messages", "ALLOW\n")):
+        terminal(monkeypatch, iter([asks]))
+        assert call(store, allowed, *team) == 0
+    terminal(monkeypatch, iter(["REVOKE-ANSWERS\n"]))
+    assert call(store, "revoke-answers", "--fleet-uid", ctx.fleet_uid) == 0
+    alone = store.local_action_status()
+    assert alone.answer_grants == () and len(alone.message_grants) == 1
+
+
+def test_answers_allowed_while_the_person_reads_the_question_end_nothing(message_owner, monkeypatch, capsys):
+    store, _, owner, ctx = message_owner
+    binding = dict(expected_owner=owner, fleet_uid=ctx.fleet_uid, actor_uid=ctx.caller.uid, actor_alias=ctx.caller.alias)
+    store.allow_messages(**binding)
+    terminal(monkeypatch, iter([]))
+    monkeypatch.setattr(host_owner, "_approve", lambda *_: store.allow_answers(**binding))
+    assert call(store, "revoke-messages", "--fleet-uid", ctx.fleet_uid) == 4
+    assert "answer grant changed" in capsys.readouterr().err
+    status = store.local_action_status()
+    assert len(status.message_grants) == len(status.answer_grants) == 1
+
+
+@pytest.mark.parametrize("action", ["allow-messages", "revoke-messages", "allow-nudges", "revoke-nudges",
+                                    "allow-answers", "revoke-answers"])
 def test_message_grants_require_terminal_json_refusal_and_explicit_scope(message_owner, monkeypatch, action):
     store, _, _, ctx = message_owner
     extra = ["--target-fleet", "example", "--actor", "human:local-owner"] if action.startswith("allow-") else ["--fleet-uid", ctx.fleet_uid]
@@ -791,7 +856,7 @@ def test_setup_messages_uses_only_existing_messages_approval(message_owner,monke
     assert result['state']=='allowed'
     status=store.local_action_status()
     assert len(status.message_grants)==1
-    assert status.nudge_grants==status.feedback_grants==status.permission_grants==()
+    assert status.nudge_grants==status.feedback_grants==status.answer_grants==status.permission_grants==()
     assert 'choose Check again' in output.getvalue()
 
 
@@ -896,6 +961,7 @@ def test_card_finish_registers_the_name_and_sends_the_goal_through_the_local_pat
     assert card.receipt(ids["fleet_uid"], request_id) is None
     calls, checked = [], []
     _native(monkeypatch, calls)
+    monkeypatch.setattr(application_messages, "_RECEIPT_WAIT_S", 0)  # none will come
     def refuse(ctx, route):
         raise _Halt("revoked")
     with pytest.raises(_Halt):

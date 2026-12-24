@@ -77,6 +77,8 @@ import json
 import re
 from pathlib import Path
 
+import pytest
+
 REPO_DIR = Path(__file__).resolve().parent.parent
 LIB_DIR = REPO_DIR / "claudlobby/_runtime_scripts"
 ALLOWLIST_PATH = Path(__file__).resolve().parent / "supervisor_ratchet_allowlist.json"
@@ -137,6 +139,7 @@ def _allowlist() -> dict[str, int]:
     return json.loads(ALLOWLIST_PATH.read_text())
 
 
+@pytest.mark.pin("the count of direct supervisor calls", steps="the note at the top of tests/test_supervisor_ratchet.py")
 def test_no_new_or_grown_direct_supervisor_calls():
     current = _current_counts()
     allowed = _allowlist()
@@ -239,7 +242,10 @@ def test_fixed_root_exception_does_not_grow_into_bot_supervision():
     current = {name: source.count(f'"/usr/bin/{name}"') for name in ("systemctl", "systemd-run", "loginctl", "launchctl")}
     # The team account (16-02 C2): one fixed useradd, and no other account tool.
     current["/usr/sbin/useradd"] = source.count('"/usr/sbin/useradd"')
-    assert source.count("[SYSTEMCTL,") == 5
+    # show, --version, the trial's fixed manager effect, and the relay socket's
+    # activation: daemon-reload, enable --no-reload, daemon-reload, start, and
+    # disable --no-reload when the second check refuses (#3241).
+    assert source.count("[SYSTEMCTL,") == 8
     assert current == {"systemctl": 1, "systemd-run": 1, "loginctl": 1, "launchctl": 0, "/usr/sbin/useradd": 1}
     tools = ("useradd", "usermod", "userdel", "groupadd", "groupmod", "groupdel", "gpasswd", "chage", "passwd",
              "chpasswd", "adduser", "deluser", "newusers")

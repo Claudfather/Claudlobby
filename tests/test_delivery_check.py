@@ -99,6 +99,15 @@ class TestItCanGoRed:
         assert "feat/stranded" in f.no_pr, f
         assert not f.clean, "the rung reported clean on a stranded branch"
 
+    @pytest.mark.parametrize("from_main", [False, True], ids=["its-own-history", "work-on-main"])
+    def test_the_branch_that_names_the_tested_version_is_no_stranded_work(self, checkout, monkeypatch, from_main):
+        _git(checkout, "checkout", "-q", *(["-b", "tested"] if from_main else ["--orphan", "tested"]))
+        _git(checkout, "commit", "-q", "--allow-empty", "-m", "named")
+        _git(checkout, "push", "-q", "origin", "tested")
+        _stub(monkeypatch, all_pr_branches=["some/other"], exact=0)
+        found = delivery.check_repo("o/r", str(checkout)).no_pr
+        assert "feat/stranded" in found and ("tested" in found) is from_main
+
     def test_a_PR_head_BEHIND_its_branch_ref_is_reported(self, checkout, monkeypatch):
         _stub(monkeypatch,
               open_prs=[{"number": 42, "headRefName": "feat/stranded",

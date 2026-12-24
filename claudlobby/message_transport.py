@@ -14,10 +14,11 @@ after a receipt wait found no receipt (#2105): it reads the pane, and presses on
 Enter only when ``held_delivery_match`` finds this message there: its text, or one
 paste chip in a box that read_box found empty just before the send.
 
-A compaction in flight is the one wait (#1053, build PR 6). While the host's
-compaction slot holds a lease naming the destination's bot, ``send`` waits for
-it to end, at most ``_COMPACTION_WAIT_S`` (60 s), before its native call, and
-``press_held_enter`` presses nothing. The pane alone cannot tell: on Claude
+``send`` waits for two things before its native call, at most ``_COMPACTION_WAIT_S``
+(60 s) for both: a start that still has its own first input to type
+(``_await_start``), and a compaction in flight (#1053, build PR 6). While the host's
+compaction slot holds a lease naming the destination's bot, ``send`` waits for it to
+end, and ``press_held_enter`` presses nothing. The pane alone cannot tell: on Claude
 Code 2.1.319 a compacting pane's footer draws "esc to interrupt" while its box
 is empty or shows queued messages, but not while a message sits typed in the
 box, and its "Compacting conversation…" line is not the activity line's shape.
@@ -37,8 +38,10 @@ import sys
 import time
 from typing import Literal
 
+from .phase_timing import phase
 from .plane.ids import ID_PATTERNS
 from .resources import PackageResources
+from .turn_marks import still_starting
 
 
 @dataclass(frozen=True)
@@ -67,6 +70,11 @@ class TransportDestination:
             value = getattr(self, field)
             if not isinstance(value, str) or not re.fullmatch(pattern, value):
                 raise ValueError(f"transport {field} must be a literal configured name")
+
+
+# The transport's reason when the recipient's session is not there at all. A planned
+# restart holds exactly this failure (planned_restart), so it is named once, here.
+SESSION_ABSENT = "native session precheck dropped the send"
 
 
 @dataclass(frozen=True)
@@ -245,6 +253,22 @@ def _await_compaction(package: PackageResources, destination: TransportDestinati
     return waited
 
 
+def _await_start(destination: TransportDestination, began: float) -> bool:
+    """Wait while a start still has its own first input to type, the resume command and
+    the startup prompt, until _COMPACTION_WAIT_S after ``began``. False: it still has."""
+    def starting() -> bool:
+        return still_starting(destination.root, destination.socket, destination.session)
+
+    if not starting():
+        return True
+    start = _clock()
+    while (pending := starting()) and _clock() - began < _COMPACTION_WAIT_S:
+        _sleep(0.5)
+    print(f"message transport: waited {_clock() - start:.0f} s for {destination.fleet}/{destination.session}; "
+          f"{'it is still starting, so nothing was sent' if pending else 'its start is over'}", file=sys.stderr)
+    return not pending
+
+
 # Why an idle-only send typed nothing, keyed by read_box's answer. The sender's
 # own look before the send (message_operations._idle_only) and the native
 # helper's look under the send lock (send's idle_only) give the same reasons.
@@ -257,6 +281,8 @@ NOT_IDLE = {"busy": "recipient pane was busy; nothing was sent",
 _REFUSALS = {
     b"pane_send: recipient-input-held; no payload or Enter was sent\n":
         "recipient input already held text; nothing was sent",
+    b"pane_send: recipient-stopping; no payload or Enter was sent\n":
+        "a stop is on record for the recipient (see its bot status); nothing was sent",
     b"pane_send: recipient-menu-open; no payload or Enter was sent\n":
         "recipient pane showed a menu; nothing was sent",
     b"pane_send: recipient-copy-mode; no payload or Enter was sent\n":
@@ -267,11 +293,16 @@ _REFUSALS = {
     b"pane_send: recipient-unreadable; no payload or Enter was sent\n": NOT_IDLE["unknown"],
 }
 
-# The native helper's rc 3 after it typed the payload and kept the Enter back
-# because the pane was, or could not be shown not to be, in a tmux mode (#3301):
-# its stderr line, and what the unknown outcome names. The text may still be in
-# the recipient's box, unsubmitted, so the outcome stays unknown.
+# The native helper's rc 3 after it typed the payload and kept the Enter back:
+# its stderr line, and what the unknown outcome names. Either the end of the
+# payload was never seen in the box (#1236; the key leaves out the start of that
+# line, which holds the session's name), or the pane was, or could not be shown
+# not to be, in a tmux mode (#3301). The text may still be in the recipient's
+# box, unsubmitted, so the outcome stays unknown.
 _UNSUBMITTED = {
+    b" never showed the typed payload, so the Enter was withheld and nothing was submitted; ":
+        "the end of the text was never seen in the recipient's input box, so Enter was not pressed; "
+        "the text may sit there unsent",
     b"pane_send: recipient-copy-mode; payload typed, Enter not pressed\n":
         "recipient pane entered tmux copy mode with a client attached after the payload was typed; "
         "Enter not pressed",
@@ -283,11 +314,13 @@ _UNSUBMITTED = {
 }
 
 
-def send(package: PackageResources, destination: TransportDestination, *, message_id: str,
+def send(package: PackageResources, destination: TransportDestination, *, message_id: str | None,
          body: str, timeout: float = 30, runner=None, lease=None,
          idle_only: bool = False) -> TransportOutcome:
     """Attempt exactly one native submission; no automatic payload/Enter retry.
 
+    ``message_id`` names a message the caller has recorded: the text ends in its
+    receipt line. None is for a text with no record, which is typed without one.
     The runner seam has subprocess byte-input semantics. Only pre-call validation
     inability to launch, native no-session preflight, and observed occupied input
     refused before writing are definite failures.
@@ -304,17 +337,21 @@ def send(package: PackageResources, destination: TransportDestination, *, messag
     operation owner.
     Before the native call it waits while a compaction lease names the
     destination's bot (_await_compaction, at most 60 s; ``lease`` stands in for
-    compaction_lease). ``timeout`` bounds the native call alone, not that wait.
+    compaction_lease), then while a start still has its own first input to type
+    (_await_start, within the same 60 s). A start that takes longer fails the send as
+    a missing session does. ``timeout`` bounds the native call alone, not those waits.
     """
     if not isinstance(destination, TransportDestination):
         raise ValueError("a frozen TransportDestination is required")
-    if not isinstance(message_id, str) or not re.fullmatch(ID_PATTERNS["msg"], message_id):
+    if message_id is not None and (not isinstance(message_id, str)
+                                   or not re.fullmatch(ID_PATTERNS["msg"], message_id)):
         raise ValueError("canonical message ID required")
     if not isinstance(body, str) or not body or "\0" in body:
         raise ValueError("transport body must be nonempty text without null bytes")
     payload = body.encode("utf-8")
     if isinstance(timeout, bool) or not 0 < timeout <= 120:
         raise ValueError("transport timeout must be finite and in (0, 120]")
+    began = _clock()
     native = package.native / "lib-common.sh"
     if not native.is_absolute() or not native.is_file():
         return TransportOutcome("failed", reason="selected native helper unavailable")
@@ -323,15 +360,24 @@ def send(package: PackageResources, destination: TransportDestination, *, messag
     env = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin",
            "LC_ALL": "C", "CLAUDLOBBY_ROOT": str(destination.root),
            "FLEET_NAME": destination.fleet, "TMUX_TMPDIR": str(destination.tmux_tmpdir),
-           "TMPDIR": str(destination.tmux_tmpdir), "PLANE_MSG_ID": message_id,
+           "TMPDIR": str(destination.tmux_tmpdir), "PLANE_MSG_ID": message_id or "",
            "PLANE_EMIT_DISABLED": "1", "PANE_SEND_VERIFY_TICKS": "0"}
     if idle_only:
         env["PANE_SEND_IDLE_ONLY"] = "1"
+    if message_id is not None:
+        # One held while an update restarted the bot was accepted before any stop now
+        # waiting (message_operations._held_for_restart), and gets this single try (planned_restart.deliver_held).
+        from .planned_restart import held_message_ids
+        if message_id in held_message_ids(destination.root):
+            env["PANE_SEND_ACCEPTED"] = "1"
     _await_compaction(package, destination, lease or compaction_lease)
+    if not _await_start(destination, began):
+        return TransportOutcome("failed", reason=SESSION_ABSENT)
     command = ["/bin/bash", "--noprofile", "--norc", "-c", _SCRIPT, "message-transport",
                str(native), destination.socket, destination.session]
     try:
-        result = (runner or _run)(command, input=payload, env=env, timeout=timeout)
+        with phase("pane submit"):
+            result = (runner or _run)(command, input=payload, env=env, timeout=timeout)
     except subprocess.TimeoutExpired as exc:
         _, digest, length = _proof(exc.output)
         return TransportOutcome("unknown", digest, length, reason="native submission timed out")
@@ -347,8 +393,7 @@ def send(package: PackageResources, destination: TransportDestination, *, messag
             and b"bot_tmux_send: session '" in stderr
             and b" not found on socket '" in stderr
             and b"send dropped (logged)" in stderr):
-        return TransportOutcome("failed",
-                                reason="native session precheck dropped the send")
+        return TransportOutcome("failed", reason=SESSION_ABSENT)
     if rc == result.returncode == 4:
         for line, reason in _REFUSALS.items():
             if line in stderr:
@@ -365,13 +410,13 @@ def send(package: PackageResources, destination: TransportDestination, *, messag
 class EnterRepairOutcome:
     """One look at the recipient's box, and whether one Enter followed it.
 
-    verdict is held_delivery_match's (text, chip, busy, not-held, not-shown, glued,
-    chips, chip-lines, chip-unproven), ``compacting`` while a compaction lease names the
-    bot (nothing is read or pressed), ``changed`` when the box no longer holds what an earlier
-    look matched, or ``unknown`` when the pane could not be read or the native call
-    failed. match names what was matched (``text``, or ``chip#N`` with the chip's
-    number) so a later look can require the same; pressed is true only when the
-    Enter keystroke itself was sent."""
+    verdict is held_delivery_match's (text, chip, tail, busy, not-held, not-shown, glued,
+    chips, chip-lines, chip-unproven, tail-unproven), ``compacting`` while a compaction
+    lease names the bot (nothing is read or pressed), ``changed`` when the box no longer
+    holds what an earlier look matched, or ``unknown`` when the pane could not be read or
+    the native call failed. match names what was matched (``text``, ``tail``, or
+    ``chip#N`` with the chip's number) so a later look can require the same; pressed is
+    true only when the Enter keystroke itself was sent."""
     verdict: str
     pressed: bool
     match: str | None = None
@@ -379,7 +424,7 @@ class EnterRepairOutcome:
 
 
 # Read the exact pane, ask the shipped predicate, and press one Enter on its
-# text/chip verdict only, and, when an earlier look is named ($5), only if this
+# text/chip/tail verdict only, and, when an earlier look is named ($5), only if this
 # look matches the same thing: the same message's text, or the same chip number
 # (a chip's "+N lines" can drop by one once a first Enter strips a kept CR).
 _REPAIR_SCRIPT = r'''
@@ -393,13 +438,13 @@ _repair_look_and_press() {
     if compaction_lease_left "$FLEET_NAME" "$3" >/dev/null 2>&1; then
         printf 'repair-v1\tcompacting\t0\t-\n'; return 0
     fi
-    pane=$(bot_tmux "$2" capture-pane -p -t "=$3:" 2>/dev/null) || { printf 'repair-v1\tunknown\t0\t-\n'; return 3; }
+    pane=$(pane_capture "$2" "=$3:" 2>/dev/null) || { printf 'repair-v1\tunknown\t0\t-\n'; return 3; }
     verdict=$(held_delivery_match "$pane" "$4" "${6:-}") && ok=1 || ok=0
     match=-
     if [ "$ok" = 1 ]; then
         match="$verdict"
         if [ "$verdict" = chip ]; then
-            match="chip$(printf '%s\n' "$(pane_input_region "$pane")" | LC_ALL=C grep -oE '\[Pasted text #[0-9]+' | head -1 | LC_ALL=C sed 's/.*#/#/')"
+            match="chip$(_held_box_squeezed "$(_held_box_region "$pane")" | LC_ALL=C sed -nE 's/^[[]Pastedtext(#[0-9]+).*/\1/p')"
         fi
         if [ -n "${5:-}" ] && [ "$match" != "$5" ]; then verdict=changed; ok=0; fi
     fi
@@ -432,8 +477,9 @@ _lc_cleanup >/dev/null 2>&1
 exit 0
 '''
 
-_VERDICTS = frozenset({"text", "chip", "busy", "not-held", "not-shown", "glued", "chips", "chip-lines",
-                       "chip-unproven", "compacting", "changed", "unknown", "copy-mode", "mode-not-left"})
+_VERDICTS = frozenset({"text", "chip", "tail", "busy", "not-held", "not-shown", "glued", "chips",
+                       "chip-lines", "chip-unproven", "tail-unproven", "compacting", "changed",
+                       "unknown", "copy-mode", "mode-not-left"})
 
 # Why an Enter was not pressed after a look matched, for the verdicts that
 # name a pane left in a tmux mode (#3301).
@@ -453,7 +499,8 @@ def press_held_enter(package: PackageResources, destination: TransportDestinatio
     compaction lease names the bot (verdict ``compacting``, #1053 build PR 6).
     ``expect`` is an earlier look's match: this look presses only if it matches
     the same. ``before`` is read_box's answer from just before the send: a lone
-    paste chip carries no message id, so it is pressed only when the box was
+    paste chip carries no message id, and a box whose first rows are out of view
+    (a tail) cannot be read whole, so either is pressed only when the box was
     ``empty`` then. The operation owner
     decides whether a second look is due. The same fixed native environment as
     send(): no inherited shell state, the Plane unreachable from the native side
@@ -462,8 +509,8 @@ def press_held_enter(package: PackageResources, destination: TransportDestinatio
         raise ValueError("a frozen TransportDestination is required")
     if not isinstance(message_id, str) or not re.fullmatch(ID_PATTERNS["msg"], message_id):
         raise ValueError("canonical message ID required")
-    if expect is not None and not re.fullmatch(r"text|chip#[0-9]+", expect):
-        raise ValueError("expect names an earlier match: text or chip#N")
+    if expect is not None and not re.fullmatch(r"text|tail|chip#[0-9]+", expect):
+        raise ValueError("expect names an earlier match: text, tail or chip#N")
     if before is not None and before not in _BOX_STATES:
         raise ValueError("before is read_box's answer: empty, held or unknown")
     if isinstance(timeout, bool) or not 0 < timeout <= 60:
@@ -498,20 +545,43 @@ def press_held_enter(package: PackageResources, destination: TransportDestinatio
 
 # One read of the recipient's box just before a send (#2105, chip identity): does
 # it already hold text, a person's or an earlier delivery's? The same exact pane
-# and the shared pane_is_held as the repair's look. Nothing is sent. Asked with
+# and the send's own held test (pane_is_held, or pane_box_end_held for a box whose
+# prompt line is out of view) as the repair's look. Nothing is sent. Asked with
 # busy ($4), it answers busy first while the shared pane_is_busy sees a running
 # turn; asked without, its answer is the same whether a turn runs or not.
 _BOX_SCRIPT = r'''
 set -uo pipefail
 . "$1" >/dev/null 2>&1 || { printf 'box-v1\tunknown\n'; exit 3; }
-pane=$(bot_tmux "$2" capture-pane -p -t "=$3:" 2>/dev/null) || { printf 'box-v1\tunknown\n'; _lc_cleanup >/dev/null 2>&1; exit 3; }
+pane=$(pane_capture "$2" "=$3:" 2>/dev/null) || { printf 'box-v1\tunknown\n'; _lc_cleanup >/dev/null 2>&1; exit 3; }
 if [ "${4:-}" = busy ] && pane_is_busy "$pane"; then printf 'box-v1\tbusy\n'
-elif pane_is_held "$pane"; then printf 'box-v1\theld\n'; else printf 'box-v1\tempty\n'; fi
+elif pane_is_held "$pane" || pane_box_end_held "$pane"; then printf 'box-v1\theld\n'; else printf 'box-v1\tempty\n'; fi
 _lc_cleanup >/dev/null 2>&1
 exit 0
 '''
 
 _BOX_STATES = frozenset({"empty", "held", "unknown"})
+
+# One look for a sender that tries again by itself (application_questions.py), so that it types and records nothing
+# while the screen is no place for a message. Stricter than _BOX_SCRIPT: "empty" needs Claude Code's own box on the
+# screen, a prompt line with the box's rule right under it.
+_PLACE_SCRIPT = r'''
+set -uo pipefail
+. "$1" >/dev/null 2>&1 || { printf 'box-v1\tunknown\n'; exit 3; }
+pane=$(pane_capture "$2" "=$3:" 2>/dev/null) || { printf 'box-v1\tunknown\n'; _lc_cleanup >/dev/null 2>&1; exit 3; }
+region=$(pane_input_region "$pane")
+under=${region#*$'\n'}
+if pane_is_menu "$pane"; then place=menu
+elif pane_box_end_held "$pane"; then place=held
+else
+    case "$under" in
+        ──*) if pane_is_held "$pane"; then place=held; else place=empty; fi ;;
+        *) if [[ "$region" == *$'\n'──* ]]; then place=held; else place=none; fi ;;
+    esac
+fi
+printf 'box-v1\t%s\n' "$place"
+_lc_cleanup >/dev/null 2>&1
+exit 0
+'''
 
 
 def read_box(package: PackageResources, destination: TransportDestination, *,
@@ -526,6 +596,22 @@ def read_box(package: PackageResources, destination: TransportDestination, *,
         raise ValueError("a frozen TransportDestination is required")
     if isinstance(timeout, bool) or not 0 < timeout <= 30:
         raise ValueError("box read timeout must be finite and in (0, 30]")
+    answer = _look(package, destination, _BOX_SCRIPT, *(["busy"] if busy else []), timeout=timeout, runner=runner)
+    return answer if answer in _BOX_STATES or (busy and answer == "busy") else "unknown"
+
+
+def place_for_a_message(package: PackageResources, destination: TransportDestination, *,
+                        timeout: float = 5, runner=None) -> str:
+    """What the recipient's screen offers a message: ``empty`` only for an empty input box
+    that is on it, ``held`` for one with text, ``menu`` for a menu or a question, ``none``
+    when no box is there (a start, a sign-in, a shell), ``unknown`` without a session or
+    when it could not be read. Reads only."""
+    answer = _look(package, destination, _PLACE_SCRIPT, timeout=timeout, runner=runner)
+    return answer if answer in ("empty", "held", "menu", "none") else "unknown"
+
+
+def _look(package, destination, script, *arguments, timeout, runner):
+    """The one word a script prints about the recipient's pane, or ``unknown``."""
     native = package.native / "lib-common.sh"
     if not native.is_absolute() or not native.is_file():
         return "unknown"
@@ -533,19 +619,18 @@ def read_box(package: PackageResources, destination: TransportDestination, *,
            "LC_ALL": "C", "CLAUDLOBBY_ROOT": str(destination.root),
            "FLEET_NAME": destination.fleet, "TMUX_TMPDIR": str(destination.tmux_tmpdir),
            "TMPDIR": str(destination.tmux_tmpdir), "PLANE_EMIT_DISABLED": "1"}
-    command = ["/bin/bash", "--noprofile", "--norc", "-c", _BOX_SCRIPT, "message-box-read",
-               str(native), destination.socket, destination.session, *(["busy"] if busy else [])]
+    command = ["/bin/bash", "--noprofile", "--norc", "-c", script, "message-box-read",
+               str(native), destination.socket, destination.session, *arguments]
     try:
         result = (runner or _run)(command, input=b"", env=env, timeout=timeout)
     except (subprocess.TimeoutExpired, OSError, _StartedFailure):
         return "unknown"
     found = re.fullmatch(rb"box-v1\t([a-z]+)\n", result.stdout or b"")
-    answer = found.group(1).decode() if found else "unknown"
-    return answer if answer in _BOX_STATES or (busy and answer == "busy") else "unknown"
+    return found.group(1).decode() if found else "unknown"
 
 
 def _repair_line(output: bytes | None) -> tuple[str, bool, str | None] | None:
-    found = re.fullmatch(rb"repair-v1\t([a-z-]+)\t([01])\t(-|text|chip#[0-9]+)\n", output or b"")
+    found = re.fullmatch(rb"repair-v1\t([a-z-]+)\t([01])\t(-|text|tail|chip#[0-9]+)\n", output or b"")
     if not found or found.group(1).decode() not in _VERDICTS:
         return None
     match = found.group(3).decode()

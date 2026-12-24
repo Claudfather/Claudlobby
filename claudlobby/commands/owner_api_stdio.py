@@ -21,6 +21,7 @@ import time
 from urllib.parse import urlencode
 from uuid import uuid4
 
+from ..caller_markers import ANY_FLEET_SETTING, carries
 from ..stdio_json import unique_object, wire
 from .owner_stdio import StdioRefused
 
@@ -30,30 +31,29 @@ OPERATIONAL_ORIGIN = 'https://plane.claudfather.ai'
 _BASE = {'version', 'type', 'seq', 'session_id'}
 _START = {'profile', 'expected_uid', 'source_revision', 'binding_sha256',
           'operation', 'input', 'token', 'last_event_id'}
-_PUBLIC = {'status', 'pair', 'workspace-challenge', 'workspace-stage', 'session-challenge', 'session-issue'}
+_PUBLIC = {'pair', 'workspace-challenge', 'workspace-stage', 'session-challenge', 'session-issue'}
 _FIELDS = {
-    'status': (), 'pair': (), 'workspace-challenge': (), 'workspace-stage': ('nonce', 'assertion'),
+    'pair': (), 'workspace-challenge': (), 'workspace-stage': ('nonce', 'assertion'),
     'session-challenge': (), 'session-issue': ('nonce', 'assertion'),
     'session-status': (), 'session-renew': (), 'session-logout': (), 'setup-context': (), 'setup-state': (),
-    'setup-team': (), 'setup-instructions': ('bot',),
+    'setup-team': (), 'setup-requests': (), 'setup-projects': (), 'setup-instructions': ('bot',),
     'setup-signin-begin': ('generation', 'attempt_id'), 'setup-signin-status': ('generation', 'attempt_id'),
     'setup-signin-cancel': ('generation', 'attempt_id'), 'setup-signin-code': ('generation', 'attempt_id', 'code'),
     'setup-preview': ('generation', 'goal'),
     'setup-launch': ('generation', 'request_id', 'config_fingerprint', 'source_revision'),
     'setup-receipt': ('generation', 'request_id', 'config_fingerprint', 'source_revision'),
     'action-context': ('room',), 'action-send': ('request_id', 'kind', 'scope', 'target', 'submitted_at', 'body'),
-    'action-mission-read': ('room',), 'action-mission-preview': ('room', 'mission'),
-    'action-mission-recompose': ('room', 'mission', 'request_id', 'review'),
-    'action-mission-status': ('room', 'request_id'),
     'action-receipt': ('request_id', 'kind', 'scope', 'target', 'submitted_at'),
     'read-summary': (), 'read-overview': (), 'read-fleets': (), 'read-trust': (),
     'read-channel': ('fleet', 'limit'), 'read-tasks': ('fleet', 'cursor'),
-    'read-task': ('task_id', 'fleet'), 'read-identities': ('fleet',), 'read-inventory': ('fleet',),
+    'read-task': ('task_id', 'fleet'), 'read-waiting': ('fleet',),
+    'read-finished': ('since', 'state', 'fleet', 'cursor'),
+    'read-identities': ('fleet',), 'read-inventory': ('fleet',),
     'read-org': ('fleet',), 'read-utilization': ('fleet',), 'read-presence': ('fleet',),
     'read-equipment': ('alias',), 'read-search': ('q', 'fleet', 'limit'),
     'read-grid': ('fleet', 'focus'), 'read-stream': ('cursor', 'once'),
 }
-# Structured action DTOs; every other operation, mission edits included, carries plain strings.
+# Structured action DTOs; every other operation carries plain strings.
 _ACTION_DTO = frozenset({'action-context', 'action-send', 'action-receipt'})
 # The provider sign-in attempt lives in one process: its worker thread, PTY child,
 # URL and code hand-off are ProviderSignin instance state, and the retained record
@@ -80,11 +80,24 @@ _SECRET = re.compile(r'[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]')
 _UUID = re.compile(r'[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}')
 
 
+def _names_target(kind, target):
+    if kind == 'message':
+        return set(target) == {'recipient', 'task_id'} and target['task_id'] is None
+    return (set(target) == {'recipient', 'task_id', 'question_id'}
+            and re.fullmatch('wi_[a-f0-9]{32}', str(target['task_id'])) is not None
+            and re.fullmatch('ev_[a-f0-9]{32}', str(target['question_id'])) is not None)
+
+
 def operation_request(operation, payload, token, last_event_id):
     """Compile only the existing finite operation schema into an internal route."""
-    if (not isinstance(operation, str) or operation not in _FIELDS or type(payload) is not dict
-            or set(payload) - set(_FIELDS[operation])
-            or not operation.startswith('read-') and set(payload) != set(_FIELDS[operation])
+    if not isinstance(operation, str) or type(payload) is not dict:
+        raise ValueError('invalid owner operation')
+    if operation == 'action-context' and payload.get('kind') == 'answer':
+        fields = {'room', 'kind'}
+    else:
+        fields = set(_FIELDS.get(operation, ()))
+    if (operation not in _FIELDS or set(payload) - fields
+            or not operation.startswith('read-') and set(payload) != fields
             or operation == 'read-task' and 'task_id' not in payload):
         raise ValueError('invalid owner operation')
     if (operation in _PUBLIC and token is not None or operation not in _PUBLIC
@@ -128,22 +141,20 @@ def operation_request(operation, payload, token, last_event_id):
         if operation == 'action-context':
             if not isinstance(payload['room'], str) or not 1 <= len(payload['room']) <= 240:
                 raise ValueError('invalid room')
-        elif (payload['kind'] != 'message' or _UUID.fullmatch(str(payload['request_id'])) is None
+        elif (payload['kind'] not in ('message', 'answer') or _UUID.fullmatch(str(payload['request_id'])) is None
                 or type(payload['scope']) is not dict or set(payload['scope']) != {'workspace', 'host', 'fleet', 'viewer'}
-                or type(payload['target']) is not dict or set(payload['target']) != {'recipient', 'task_id'}
-                or payload['target']['task_id'] is not None
+                or type(payload['target']) is not dict or not _names_target(payload['kind'], payload['target'])
                 or any(not isinstance(x, str) or not 1 <= len(x) <= 240
                        for x in [*payload['scope'].values(), payload['target']['recipient'], payload['submitted_at']])
                 or operation == 'action-send' and (not isinstance(payload['body'], str)
-                    or not payload['body'].strip() or not 1 <= len(payload['body']) <= 2000)):
+                    or payload['kind'] == 'message'  # an answer's words are refused by its handler, which says why
+                    and (not payload['body'].strip() or not 1 <= len(payload['body']) <= 2000))):
             raise ValueError('invalid ordinary action')
     headers = [] if token is None else [(b'authorization', b'Bearer ' + token.encode('ascii'))]
     if last_event_id is not None:
         headers.append((b'last-event-id', last_event_id.encode('ascii')))
-    get = operation.startswith('read-') or operation in {'status', 'session-status'}
-    if operation == 'status':
-        path = '/api/owner/status'
-    elif operation == 'pair':
+    get = operation.startswith('read-') or operation == 'session-status'
+    if operation == 'pair':
         path = '/api/owner/bootstrap/pair'
     elif operation.startswith('workspace-'):
         path = '/api/owner/workspace/' + operation[10:]
@@ -342,9 +353,6 @@ async def shutdown_app(app):
         component = getattr(app, name, None)
         if component is not None:
             await attempt(component.shutdown)
-    tasks = list(getattr(app, '_inflight', ()))
-    if tasks:
-        await asyncio.gather(*tasks, return_exceptions=True)
     if failures:
         raise failures[0]
 
@@ -353,9 +361,8 @@ def _scope(operation, payload, token, last_event_id, origin):
     """The fixed internal ASGI scope and body of one compiled operation."""
     method, path, query, body, headers = operation_request(operation, payload, token, last_event_id)
     authority = origin.removeprefix('https://')
-    headers = [(b'host', authority.encode('ascii')), *headers]
-    if operation != 'status':
-        headers.append((b'origin', OPERATIONAL_ORIGIN.encode('ascii')))
+    headers = [(b'host', authority.encode('ascii')), *headers,
+               (b'origin', OPERATIONAL_ORIGIN.encode('ascii'))]
     return {'type': 'http', 'asgi': {'version': '3.0'}, 'http_version': '1.1', 'method': method,
         'scheme': 'https', 'path': path, 'raw_path': path.encode('ascii'), 'query_string': query,
         'headers': headers, 'client': ('ssh-session', 0), 'server': ('ssh-carrier', 0)}, body
@@ -382,8 +389,6 @@ async def run_operation(channel, app, operation, payload, token, last_event_id, 
     ``emit_end=False`` and emits it only after the application lifespan has also
     shut down successfully.
     """
-    from ..plane.owner_service import owner_api_operation
-
     scope, body = _scope(operation, payload, token, last_event_id, origin)
     ack = asyncio.Queue(maxsize=1)
     cancelled, stop = asyncio.Event(), asyncio.Event()
@@ -472,8 +477,7 @@ async def run_operation(channel, app, operation, payload, token, last_event_id, 
         # This single look completes before the control reader owns the channel.
         if not await asyncio.to_thread(_pending_cancel, channel, carrier):
             reader = asyncio.create_task(controls())
-            with owner_api_operation(operation):
-                request = asyncio.create_task(app(scope, receive, send))
+            request = asyncio.create_task(app(scope, receive, send))
             cancellation = asyncio.create_task(cancelled.wait())
             try:
                 done, _ = await asyncio.wait({request, cancellation},
@@ -780,8 +784,7 @@ def _pending_cancel(channel, carrier):
 
 def _selectors(args):
     """Reject inherited selectors before input, environment scrubbing or reads."""
-    from .host_owner import _GENERATED
-    if any(name in os.environ for name in _GENERATED):
+    if carries(ANY_FLEET_SETTING):
         raise StdioRefused('operator_required')
     if (args.root is None or getattr(args, 'fleet', None) or getattr(args, 'seed', None)
             or getattr(args, 'json', False) or getattr(args, 'stdio', False) is not True
@@ -824,8 +827,8 @@ def owner_app(paths, verifier, origin):
         return create_owner_browser_app(paths.root, **common,
             workspace_bootstrap=WorkspaceBootstrapConfig(WEBSITE_ISSUER, OPERATIONAL_ORIGIN))
     except AccessUnavailable:
-        # Workspace authority is not prepared yet: only the status observation
-        # is reachable; every connected route stays behind the existing gate.
+        # Workspace authority is not prepared yet: no door is open, so every
+        # operation gets the app's one fixed refusal.
         return create_owner_browser_app(paths.root, **common)
 
 
@@ -897,7 +900,7 @@ async def _dispatch(args, channel):
     with profile.environment():
         verifier = SSHSessionVerifier(source, NativePrincipalResolver(tailscale_binary=MAC_TAILSCALE))
         origin = await verifier.origin()
-        # Even the public status operation must prove the captured native principal.
+        # Every operation must prove the captured native principal first.
         await verifier.resolver.resolve(source.client_ip)
         app = owner_app(paths, verifier, origin)
         await serve(channel, app, request, origin=origin)

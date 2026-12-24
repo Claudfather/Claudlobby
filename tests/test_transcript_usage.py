@@ -1422,3 +1422,34 @@ class TestMainCall:
     def test_a_row_that_is_not_an_assistant_row_is_not_a_call(self):
         assert tu.main_call(_said("2026-10-06T20:31:02Z")) is None
         assert tu.main_call(None) is None
+
+
+# --- compaction_since: what ends its backward read (#1053) -----------------
+
+
+class TestCompactionSince:
+    SINCE = datetime(2026, 10, 6, 20, 0, tzinfo=timezone.utc).timestamp()
+
+    def test_an_older_row_that_is_no_call_does_not_hide_the_compaction(self, tmp_path):
+        """What Claude Code writes back after a boundary can carry a time from before it."""
+        _session(tmp_path, "s1.jsonl", [
+            _usage("2026-10-06T19:50:00Z", 7, 300, 503079),
+            _boundary("2026-10-06T20:00:20Z", 503386, 17666),
+            _attached("2026-10-06T19:30:00Z", {"type": "task_status"})])
+        found = tu.compaction_since(tmp_path, self.SINCE)
+        assert found["compaction"]["at"] == "2026-10-06T20:00:20+00:00"
+
+    def test_an_older_call_ends_the_read(self, tmp_path):
+        """So a session larger than the cap still answers."""
+        _session(tmp_path, "s1.jsonl", [_said("2026-10-06T18:00:00Z", "y" * 5000),
+                                        _usage("2026-10-06T19:50:00Z", 7, 300, 503079),
+                                        _said("2026-10-06T19:59:00Z")])
+        found = tu.compaction_since(tmp_path, self.SINCE, cap=1024)
+        assert (found["compaction"], found["session_after"], found["reason"]) == (None, False, None)
+
+    def test_only_a_session_with_no_older_row_is_a_new_one(self, tmp_path):
+        rows = [_said("2026-10-06T19:59:00Z"), _said("2026-10-06T20:01:00Z")]
+        _session(tmp_path, "s1.jsonl", rows)
+        assert tu.compaction_since(tmp_path, self.SINCE)["session_after"] is False
+        _session(tmp_path, "s1.jsonl", rows[1:])
+        assert tu.compaction_since(tmp_path, self.SINCE)["session_after"] is True

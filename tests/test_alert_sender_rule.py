@@ -1,6 +1,6 @@
 """One fleet-alert sender rule in both halves (#3127).
 
-lib-common's resolver picks the sender for fleet-pulse, creds-check and every
+lib-common's resolver picks the sender for fleet-pulse and every
 emit_failure_alert, emit_fleet_notice and notify_currency; the Python rule
 (config.fleet_alert_sender) picks it for `fleet notify`, a failed message
 write and the validator. Each case composes the fleet's real bot.conf files,

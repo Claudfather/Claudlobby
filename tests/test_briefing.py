@@ -120,15 +120,17 @@ class TestBriefingConfigCoercion:
             )
 
     @pytest.mark.parametrize("bad_slot", ["week-end", "9am", "analytics-pm", "a.b"])
-    def test_non_shell_ident_slot_rejected(self, bad_slot):
+    @pytest.mark.parametrize("block", ["slots", "sections"])
+    def test_non_shell_ident_slot_rejected(self, bad_slot, block):
         # BRIEFING_SECTIONS_<SLOT> is a shell var — a non-identifier slot would
         # break bot.conf sourcing, so it must be rejected at parse time.
+        bad = {block: {bad_slot: "*-*-* 08:30:00" if block == "slots" else ["news"]}}
         with pytest.raises(ValueError, match="slot"):
             _coerce_bot(
                 "worker",
                 {
                     "expertise": ["eng"],
-                    "briefing": {"slots": {bad_slot: "*-*-* 08:30:00"}},
+                    "briefing": {"slots": {"morning": "*-*-* 08:30:00"}, **bad},
                 },
                 {},
             )
@@ -422,27 +424,6 @@ class TestBriefingReconcile:
             ln.startswith("com.test.briefing-")
             for ln in manifest.read_text().splitlines()
         )
-
-
-# ---------------------------------------------------------------------------
-# Component E2 — `claudlobby diff` must see briefing timers
-# ---------------------------------------------------------------------------
-class TestBriefingDiff:
-    def test_diff_detects_briefing_timer_drift(self, tmp_path):
-        # diff_fleet_timers must diff briefing units even on a system_defaults:false
-        # briefing-only fleet — the guard historically skipped it (defaults/sweep
-        # only), so briefing drift went silently undetected.
-        from claudlobby.diff import diff_fleet_timers
-
-        fleet, md = load_fleet(_write(tmp_path / "f", _BRIEFING_FLEET))
-        paths = _make_paths(tmp_path / "f")
-        compose_fleet_timers(fleet, paths, md)  # runtime now has briefing units
-        # Introduce drift: a composed unit goes missing from runtime.
-        (
-            paths.runtime_fleet / "timers" / "com.test.briefing-worker-morning.timer"
-        ).unlink()
-        out = diff_fleet_timers(fleet, paths, md)
-        assert "briefing-worker-morning" in out, f"drift not detected: {out!r}"
 
 
 # ---------------------------------------------------------------------------

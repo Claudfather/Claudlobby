@@ -24,51 +24,68 @@ def ancestry(pid: int) -> list[int]:
     return chain
 
 
+def _control_groups(pid: int, groups: dict) -> list[str]:
+    """PID's systemd control groups, read from /proc once per process: ``groups`` keeps each answer."""
+    if pid not in groups:
+        try:
+            found = []
+            for row in Path(f"/proc/{pid}/cgroup").read_text().splitlines():
+                hierarchy, controllers, path = row.split(":", 2)
+                if hierarchy == "0" or "name=systemd" in controllers.split(","):
+                    if not path.startswith("/"):
+                        raise ValueError("invalid process control group")
+                    found.append(path)
+            if not found:
+                raise ValueError("systemd control group unavailable")
+            groups[pid] = found
+        except (OSError, ValueError) as exc:
+            groups[pid] = exc
+    if isinstance(groups[pid], Exception):
+        raise groups[pid]
+    return groups[pid]
+
+
+def _member(mode: str, target: str, chain: list[int], groups: dict) -> bool:
+    """Whether TARGET hosts the process CHAIN; raises when that is unknown."""
+    if mode == "launchd":
+        selected, separator, jobs = target.partition(":")
+        pids = {int(pid) for pid in jobs.split()}
+        if not separator or not pids or any(pid <= 1 for pid in pids):
+            raise ValueError("invalid loaded job pids")
+        if selected != "-" and int(selected) in chain:
+            return True
+        if pids.intersection(chain):
+            return False
+        raise ValueError("no owning launchd job in caller ancestry")
+    if mode not in {"cgroup", "unit"}:
+        raise ValueError("unknown membership predicate")
+    if mode == "cgroup":
+        if not target.startswith("/") or target == "/" or "\n" in target:
+            raise ValueError("invalid unit control group")
+    elif not re.fullmatch(r"(?:[A-Za-z0-9_.@:-]|\\x[0-9A-Fa-f]{2})+\.service", target):
+        raise ValueError("invalid exact unit name")
+    result = False
+    for pid in chain:
+        paths = _control_groups(pid, groups)
+        if mode == "cgroup":
+            result |= any(path == target or path.startswith(target + "/") for path in paths)
+        else:
+            for path in paths:
+                components = path.split("/")[1:]
+                if target in components:
+                    result = True
+                elif any("\\x" in component and component.endswith(".service")
+                         for component in components):
+                    # A kernel-escaped service name might denote this
+                    # unit; absence of a plain-text match is no proof.
+                    raise ValueError("ambiguous escaped unit cgroup")
+    return result
+
+
 def main(mode: str, caller: str, target: str) -> int:
     try:
         chain = ancestry(int(caller))
-        if mode == "launchd":
-            selected, separator, jobs = target.partition(":")
-            pids = {int(pid) for pid in jobs.split()}
-            if not separator or not pids or any(pid <= 1 for pid in pids):
-                raise ValueError("invalid loaded job pids")
-            if selected != "-" and int(selected) in chain:
-                result = True
-            elif pids.intersection(chain):
-                result = False
-            else:
-                raise ValueError("no owning launchd job in caller ancestry")
-        elif mode in {"cgroup", "unit"}:
-            if mode == "cgroup":
-                if not target.startswith("/") or target == "/" or "\n" in target:
-                    raise ValueError("invalid unit control group")
-            elif not re.fullmatch(r"(?:[A-Za-z0-9_.@:-]|\\x[0-9A-Fa-f]{2})+\.service", target):
-                raise ValueError("invalid exact unit name")
-            result = False
-            for pid in chain:
-                groups = []
-                for row in Path(f"/proc/{pid}/cgroup").read_text().splitlines():
-                    hierarchy, controllers, path = row.split(":", 2)
-                    if hierarchy == "0" or "name=systemd" in controllers.split(","):
-                        if not path.startswith("/"):
-                            raise ValueError("invalid process control group")
-                        groups.append(path)
-                if not groups:
-                    raise ValueError("systemd control group unavailable")
-                if mode == "cgroup":
-                    result |= any(path == target or path.startswith(target + "/") for path in groups)
-                else:
-                    for path in groups:
-                        components = path.split("/")[1:]
-                        if target in components:
-                            result = True
-                        elif any("\\x" in component and component.endswith(".service")
-                                 for component in components):
-                            # A kernel-escaped service name might denote this
-                            # unit; absence of a plain-text match is no proof.
-                            raise ValueError("ambiguous escaped unit cgroup")
-        else:
-            raise ValueError("unknown membership predicate")
+        result = _member(mode, target, chain, {})
         if ancestry(int(caller)) != chain:
             raise ValueError("process ancestry changed during observation")
         return int(result)
@@ -76,5 +93,35 @@ def main(mode: str, caller: str, target: str) -> int:
         return 3
 
 
+def each(caller: str, checks: list[str]) -> list[int]:
+    """``main`` for each (mode, target) pair in CHECKS, in order, reading the caller's ancestry once.
+
+    The ancestry is read before the first predicate and again after the last; if it
+    changed, or cannot be read, every answer is 3. Each process's control groups are
+    read once for all predicates.
+    """
+    pairs = list(zip(checks[::2], checks[1::2]))
+    try:
+        chain = ancestry(int(caller))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return [3] * len(pairs)
+    groups, results = {}, []
+    for mode, target in pairs:
+        try:
+            results.append(int(_member(mode, target, chain, groups)))
+        except (OSError, ValueError, subprocess.SubprocessError):
+            results.append(3)
+    try:
+        if ancestry(int(caller)) != chain:
+            raise ValueError("process ancestry changed during observation")
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return [3] * len(pairs)
+    return results
+
+
 if __name__ == "__main__":
+    if len(sys.argv) >= 5 and sys.argv[1] == "each" and len(sys.argv) % 2 == 1:
+        # each CALLER MODE TARGET [MODE TARGET]...: one status line per pair, in order.
+        sys.stdout.write("".join(f"{status}\n" for status in each(sys.argv[2], sys.argv[3:])))
+        sys.exit(0)
     sys.exit(main(*sys.argv[1:]) if len(sys.argv) == 4 else 3)

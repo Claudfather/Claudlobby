@@ -239,9 +239,7 @@ def _paths(tmp_path: Path, lib: Path = LIB):
 
     root = tmp_path / "proot"
     root.mkdir(exist_ok=True)
-    if not (root / "lib").exists():
-        (root / "lib").symlink_to(lib)
-    return Paths(root=root, package=replace(source_package(), native=root / "lib"))
+    return Paths(root=root, package=replace(source_package(), native=lib))
 
 
 @pytest.mark.parametrize("shape", sorted(SHAPES))

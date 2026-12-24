@@ -40,6 +40,7 @@ from claudlobby.plane.daemon import (
 from claudlobby.plane.db import connect, db_file, db_path
 from claudlobby.plane.ids import ensure_host_uid, mint_event_id
 from claudlobby.plane.schema_state import PendingMigrationError
+from tests.conftest import constructed_env
 from tests.ingest_listener import short_socket_dir
 from tests.plane_setup import initialize_plane
 from claudlobby.plane.spool import spool_dir, spool_write
@@ -656,18 +657,18 @@ def test_failed_drain_advances_the_deadline(tmp_path: Path, monkeypatch):
     assert len(calls) == 2
 
 
+def _emit_via_shim(env):
+    shim = Path(__file__).resolve().parent.parent / "claudlobby/_runtime_scripts" / "plane-emit.sh"
+    batch = json.dumps({"events": [_comm("f", body="via the shim")]})
+    return subprocess.run(["bash", str(shim)], input=batch, capture_output=True, text=True,
+                          env=constructed_env(**env), timeout=20)
+
+
 def test_shim_end_to_end_through_real_daemon(running, *, scratch_plane_env):
     """claudlobby/_runtime_scripts/plane-emit.sh -> claudlobby/_runtime_scripts/plane-socket-client.py -> daemon -> row: the
     whole rung-1 chain, cross-language, on a real db."""
-    import subprocess
-
     root, sock, _ = running
-    shim = Path(__file__).resolve().parent.parent / "claudlobby/_runtime_scripts" / "plane-emit.sh"
-    batch = json.dumps({"events": [_comm("f", body="via the shim")]})
-    r = subprocess.run(
-        ["bash", str(shim)], input=batch, capture_output=True, text=True,
-        env={**os.environ, **scratch_plane_env(root, socket=sock)},
-    )
+    r = _emit_via_shim(scratch_plane_env(root, socket=sock))
     assert r.returncode == 0, r.stderr
     eid = r.stdout.strip().splitlines()[0]
     conn = connect(db_path(root))
@@ -676,6 +677,42 @@ def test_shim_end_to_end_through_real_daemon(running, *, scratch_plane_env):
     ).fetchone()
     conn.close()
     assert row is not None and row["body"] == "via the shim"
+
+
+@pytest.mark.parametrize("deadline", [None, "6"], ids=["default", "extended"])
+def test_door_deadline_with_stalled_daemon(running, scratch_plane_env, monkeypatch, deadline):
+    """#1693. Delay the real daemon from accept, independent of client startup time."""
+    root, sock, daemon = running
+    handle = daemon._handle
+    done = threading.Event()
+
+    def stalled(conn):
+        time.sleep(1.5)
+        result = handle(conn)
+        done.set()
+        return result
+
+    monkeypatch.setattr(daemon, "_handle", stalled)
+    env = scratch_plane_env(root, socket=sock)
+    env.update(PLANE_EMIT_CLASS="door", FLEET_NAME="example-fleet", BOT_ID="alpha")
+    if deadline:
+        env["PLANE_SOCKET_DEADLINE_DOOR_S"] = deadline
+    reply = _emit_via_shim(env)
+    plane = root / "state/plane"
+    arms = plane / ".socket-arms"
+    assert (plane / ".socket-wedged").exists() == (deadline is None)
+    if deadline is None:
+        assert reply.returncode == 6 and "batch STAGED" in reply.stderr, reply.stderr
+        row, = arms.read_text().splitlines()
+        _, kind, seconds, _, who, cause = row.split("\t")
+        assert (kind, seconds, who, cause) == ("door", "1.0", "bot:example-fleet/alpha", "timeout")
+    else:
+        assert reply.returncode == 0, reply.stderr
+        assert "batch STAGED" not in reply.stderr and "wedge cooldown" not in reply.stderr
+        assert not arms.exists()
+    assert done.wait(10)
+    with sqlite3.connect(db_path(root)) as conn:
+        assert conn.execute("SELECT body FROM communications").fetchall() == [("via the shim",)]
 
 
 def _doctor(root: Path):
@@ -1090,7 +1127,7 @@ def test_startup_requires_explicit_apply_before_identity_or_queue_replay(tmp_pat
     sock = sdir / "s"
     try:
         daemon = PlaneDaemon(tmp_path, socket_override=sock)
-        with pytest.raises(PendingMigrationError, match="explicit migration apply"):
+        with pytest.raises(PendingMigrationError, match="no command migrates|only the first managed set-up or a backup restore"):
             daemon.serve(install_signals=False)
         assert not sock.exists()
         assert {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()} == before
@@ -1172,7 +1209,8 @@ def test_a_cooldown_batch_lands_through_the_daemon_under_the_capture_policy(
 
         row = _until(landed)
         assert row["body"] is None and row["privacy"] == "metadata"
-        assert not list(staged.glob("*.batch"))
+        # The daemon removes the batch only after its row is committed.
+        _until(lambda: not list(staged.glob("*.batch")))
     finally:
         daemon.stop()
         if t.ident is not None:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -57,18 +58,35 @@ def _run(code, *argv, tmp_path):
     )
 
 
+@pytest.mark.parametrize(("argv", "domain"), [
+    (["--root", "/example", "host", "operator-stdio", "--json"], "host"),
+    (["--host", "bot", "--fleet", "list", "bot", "list", "--running", "--json"], "bot"),
+    (["--json", "fleet", "list"], "fleet"),
+    (["bot", "list", "--help"], None),
+    (["--help", "bot", "list"], None),
+    (["--host", "bot", "list"], None),
+    (["--root", "--help", "fleet", "list"], None),
+    (["message", "send", "--text", "bot", "list"], None),
+    (["fleet", "list", "--running"], None),
+])
+def test_inventory_parser_selection_leaves_other_commands_and_help_intact(argv, domain):
+    from claudlobby.commands._parsers import _inventory_route
+
+    assert _inventory_route(argv) == domain
+
+
 @pytest.mark.parametrize(("argv", "expected"), [
-    (("--help",), "Compositor for Claude Code agent fleets"),
     (("brief", "--help"), "--boot"),
     (("bot", "automation", "status", "--help"), "BOT"),
     (("bot", "create", "--help"), "--expertise"),
+    (("bot", "add", "--help"), "--start"),
     (("bot", "handoff", "--help"), "BOT"),
     (("plane", "view", "--help"), "--host"),
     (("host", "setup", "--help"), "--installation"),
     (("fleet", "setup", "--help"), "--install-directory"),
+    (("fleet", "add", "--help"), "--start"),
     (("migration", "workstreams", "--help"), "--archive"),
     (("message", "show", "--help"), "MESSAGE_ID"),
-    (("message", "send", "--help"), "--request-id"),
     (("message", "reply", "--help"), "MESSAGE_ID"),
     (("fleet", "reports", "submit", "--help"), "--summary"),
     (("fleet", "reports", "list", "--help"), "--unacknowledged"),
@@ -83,18 +101,39 @@ def _run(code, *argv, tmp_path):
     (("fleet", "logs", "--help"), "--lines"),
     (("fleet", "uptime", "--help"), "30d"),
     (("assignment", "deliver", "--help"), "--file"),
-    (("request", "show", "--help"), "REQUEST_ID"),
     (("task", "permission", "show", "--help"), "permission_id"),
     (("task", "permission", "approve", "--help"), "--scope-sha256"),
     (("workstream", "open", "--help"), "--request-id"),
     (("checkin", "record", "--help"), "--selection-file"),
-    (("migration", "memory", "--help"), "--force"),
-    (("migration", "lessons", "--help"), "--vault-fleet"),
 ])
 def test_help_needs_only_stdlib(argv, expected, tmp_path):
     result = _run(PARSE, *argv, tmp_path=tmp_path)
     assert result.returncode == 0, result.stderr
     assert expected in result.stdout
+
+
+@pytest.mark.parametrize(("args", "examples"), [
+    ((), ("Compositor for Claude Code agent fleets", "canary", "host list",
+           "--host HOST bot list --running", "config bots", "message send --help")),
+    (("host", "owner"), ("status",)),
+    (("bot", "list"), ("config bots", "--running")),
+    (("message", "send"), ("--request-id", "--host and --fleet", "prefix must match --fleet",
+                           "request show UUID", "request pending")),
+    (("message", "receipt"), ("local message ID", "request show UUID")),
+    (("request", "show"), ("REQUEST_ID", "Full request UUID for remote sends",
+                           "receipt=received", "integrity=delivered", "data.message.confirmed")),
+])
+def test_operator_help_explains_the_remote_path_without_internal_commands(args, examples, tmp_path):
+    result = _run(PARSE, *args, "--help", tmp_path=tmp_path)
+    assert result.returncode == 0, result.stderr
+    help_text = " ".join(result.stdout.split())
+    for example in examples:
+        assert example in help_text
+    if args == ("host", "owner"):
+        assert not re.search(r"\bapi\b", help_text)
+    for private in ("==SUPPRESS==", "_native-session", "_handoff-files",
+                    "_session-export-tick", "_task-recheck-tick", "_creds-check-tick", "_connector-copies-tick"):
+        assert private not in help_text
 
 
 def test_invalid_arguments_refuse_before_loading_commands(tmp_path):
@@ -150,6 +189,7 @@ def test_main_passes_namespace_to_only_selected_handler_and_returns_its_result(t
     "env-migrate", "data-migrate", "cron-migrate", "memory-migrate",
     "lessons-migrate", "plane import-workstreams",
     "migration env", "migration data", "migration cron",
+    "migration memory", "migration lessons",
 ))
 def test_retired_converter_spellings_are_not_aliases(old, tmp_path):
     result = _run(PARSE, *old.split(), "--help", tmp_path=tmp_path)

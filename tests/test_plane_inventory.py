@@ -128,6 +128,53 @@ def test_inventory_rolls_up_bots_projects_and_library_in_use(tmp_path):
                              "library_in_use": 4}
 
 
+def _team(manager, alias=FLEET, scan="s1"):
+    return {"event_type": "registry_snapshot", "emitter": "t", "fleet": alias,
+            "payload": {"entity_type": "fleet", "entity_alias": alias,
+                        "cause": "generate", "scan_id": scan,
+                        "payload": {"alias": alias, "service_prefix": "com.t",
+                                    "manager": manager, "mission": None,
+                                    "mission_file": None, "groups": [],
+                                    "org_edges": [], "roster": [],
+                                    "defaults_summary": {"model": "opus", "effort": None,
+                                                         "account": "default",
+                                                         "list_tier_hashes": {}},
+                                    "env_keys": [], "jobs": [],
+                                    "plugins_additional": [], "vault_binding": {},
+                                    "telegram": {}, "declared_hash": "d",
+                                    "schema_version": "1"}}}
+
+
+def test_every_bot_says_who_its_own_team_names_as_manager(tmp_path):
+    """`reports_to` is optional: it is null for the manager and for a bot whose
+    file says nothing, so on its own it can't say who leads. Two teams may both
+    have an `erlich`; each row has its own team's manager. A team whose record
+    is missing or names nobody has null, never another team's."""
+    root = _root(tmp_path)
+    _seed(root)
+
+    def of(fleet, *events):
+        return [{**event, "fleet": fleet} for event in (*events, _done(f"{fleet}1"))]
+    emit_batch(root, [
+        _team("erlich"), _bot(f"bot:{FLEET}/jian", skills=()),
+        *of("g", _team("gwart", "g", "g1"), _bot("bot:g/erlich", skills=(), scan="g1"), _bot("bot:g/gwart", skills=(), scan="g1")),
+        *of("unnamed", _team("", "unnamed", "unnamed1"), _bot("bot:unnamed/ada", skills=(), scan="unnamed1")),
+        *of("unrecorded", _bot("bot:unrecorded/ada", skills=(), scan="unrecorded1")),
+    ])
+    conn = connect(db_path(root))
+    try:
+        one, every = fleet_inventory(conn, FLEET), fleet_inventory(conn, None)
+        alone = {bot["alias"]: bot_equipment(conn, bot["alias"])["manager"] for bot in every["bots"]}
+    finally:
+        conn.close()
+    assert {b["short"]: (b["reports_to"], b["manager"]) for b in one["bots"]} == {
+        "dinesh": ("erlich", "erlich"), "erlich": (None, "erlich"), "jian": (None, "erlich")}
+    said = {b["alias"]: b["manager"] for b in every["bots"]}
+    assert said == alone == {
+        f"bot:{FLEET}/dinesh": "erlich", f"bot:{FLEET}/erlich": "erlich", f"bot:{FLEET}/jian": "erlich",
+        "bot:g/erlich": "gwart", "bot:g/gwart": "gwart", "bot:unnamed/ada": None, "bot:unrecorded/ada": None}
+
+
 def test_a_tombstoned_bot_leaves_the_inventory(tmp_path):
     """F11: the inventory reads the validated current set — a bot
     tombstoned by a COMPLETE scan is gone."""
@@ -197,9 +244,37 @@ def test_inventory_and_equipment_endpoints(tmp_path):
     miss = client.get("/api/equipment",
                       params={"alias": f"bot:{FLEET}/nobody"}).json()
     assert miss["state"] == "idle"
-    assert "config plan --release" in miss["remediation"]
-    assert "host activate <plan-id> --install-directory" in miss["remediation"]
+    assert "plane registry --verify" in miss["remediation"]
+    assert "host activate" not in miss["remediation"]
     assert "data" not in miss
+
+
+def test_the_no_keyframe_hints_name_only_commands_the_parser_knows(tmp_path, capsys):
+    import re
+    import shlex
+
+    import pytest
+    from fastapi.testclient import TestClient
+
+    from claudlobby.__main__ import main
+    from claudlobby.plane.view import create_app
+
+    root = _root(tmp_path)
+    _seed(root)
+    miss = TestClient(create_app(root, package=source_package())).get(
+        "/api/equipment", params={"alias": f"bot:{FLEET}/nobody"}).json()
+    bare = _root(tmp_path / "bare")          # a plane that recorded no fleet keyframe
+    initialize_plane(bare)
+    org = TestClient(create_app(bare, package=source_package())).get("/api/org").json()
+    assert org["state"] == "idle"
+    for where, hint in (("equipment", miss["remediation"]), ("org", org["remediation"])):
+        commands = re.findall(r"`claudlobby ([^`]+)`", hint)
+        assert commands, f"the {where} hint names no command"
+        for command in commands:
+            with pytest.raises(SystemExit) as exit_info:
+                main([*shlex.split(command), "--help"])
+            assert exit_info.value.code == 0, f"the {where} hint names `{command}`, which the parser refuses"
+            capsys.readouterr()
 
 
 def test_absent_db_is_typed_never_zero(tmp_path):

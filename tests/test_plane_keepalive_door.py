@@ -24,8 +24,8 @@ from pathlib import Path
 import pytest
 
 from claudlobby.plane.db import db_path
-from claudlobby.plane.daemon import PlaneDaemon
 from claudlobby.plane.emit_api import emit_batch
+from tests.conftest import replay_staged
 from tests.fixtures.native_admission import admit_watchdog_fixture
 
 REPO = Path(__file__).resolve().parent.parent
@@ -110,7 +110,7 @@ def _tick(libdir: Path, bot: Path, env: dict):
 
 
 def _samples(root: Path):
-    _replay_pending(root)
+    replay_staged(root)
     db = db_path(root)
     if not db.is_file():
         return []
@@ -124,18 +124,6 @@ def _samples(root: Path):
         return []          # db mid-creation by the background emit
     finally:
         conn.close()
-
-
-def _replay_pending(root: Path) -> None:
-    """Use the daemon's existing raw replay owner before committed-row reads."""
-    if not list((root / "state/plane/staged").glob("*.batch")):
-        return
-    daemon = PlaneDaemon(root)
-    try:
-        report = daemon._replay_staged()
-        assert not report.error and not report.quarantined and not report.spooled, report
-    finally:
-        daemon.writer.close()
 
 
 def _wait_samples(root: Path, n: int = 1, timeout: float = 20.0):
@@ -164,14 +152,26 @@ def test_idle_tick_records_the_heartbeat_only(tmp_path, *, scratch_plane_env):
     assert rows[0]["subject_uid"].startswith("boti_")
 
 
-def test_busy_marker_tick_carries_marker_age(tmp_path, *, scratch_plane_env):
-    libdir, bot, env = _rig(tmp_path, fresh_marker=True, scratch_plane_env=scratch_plane_env)
+@pytest.mark.parametrize("fresh", [True, False], ids=["tool", "turn"])
+def test_busy_tick_keeps_reload_pending(tmp_path, scratch_plane_env, fresh):
+    """A fresh tool call or a visibly active turn alone must defer a reload."""
+    libdir, bot, env = _rig(
+        tmp_path, pane="> " if fresh else "Thinking... (esc to interrupt)",
+        fresh_marker=fresh, scratch_plane_env=scratch_plane_env,
+    )
+    pending = bot / "data/.reload-pending"
+    pending.touch()
     r = _tick(libdir, bot, env)
     assert r.returncode == 0, r.stderr
     hb = next(json.loads(s["value"]) for s in _wait_samples(tmp_path)
               if s["metric"] == "bot.heartbeat")
     assert hb["state"] == "BUSY"
-    assert isinstance(hb["marker_age_s"], int) and hb["marker_age_s"] >= 0
+    if fresh:
+        assert isinstance(hb["marker_age_s"], int) and hb["marker_age_s"] >= 0
+    else:
+        assert "marker_age_s" not in hb
+    assert pending.exists()
+    assert not (bot / "data/.idle").exists()
 
 
 def test_unknown_pane_records_unknown(tmp_path, *, scratch_plane_env):
@@ -329,6 +329,26 @@ def test_pid_guard_honors_fresh_claims_and_ignores_stale_ones(tmp_path, *, scrat
         assert r2.returncode == 0, r2.stderr
         rows = _wait_samples(tmp_path)
         assert [s["metric"] for s in rows] == ["bot.heartbeat"]
+    finally:
+        holder.kill()
+
+
+@pytest.mark.parametrize("timeout, claim_age, emits", [("01750", 1100, False), ("090", 110, True)])
+def test_a_leading_zero_in_the_emit_timeout_is_read_in_base_10(
+    tmp_path, timeout, claim_age, emits, *, scratch_plane_env
+):
+    """A running emit's claim holds for the timeout plus 10 s; a tick that emits takes it over."""
+    import os
+    libdir, bot, env = _rig(tmp_path, scratch_plane_env=scratch_plane_env)
+    env["KEEPALIVE_EMIT_TIMEOUT_S"] = timeout
+    holder = subprocess.Popen(["sleep", "300"])
+    try:
+        pidf = bot / "data" / ".plane-presence.pid"
+        pidf.write_text(str(holder.pid))
+        os.utime(pidf, (time.time() - claim_age,) * 2)
+        r = _tick(libdir, bot, env)
+        assert r.returncode == 0, r.stderr
+        assert (pidf.read_text() != str(holder.pid)) is emits
     finally:
         holder.kill()
 

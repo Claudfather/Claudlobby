@@ -1,6 +1,5 @@
 """Private owner serving through committed configuration and native enrollment."""
 
-from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import wraps
 import os
@@ -8,6 +7,7 @@ from pathlib import Path
 import subprocess
 
 from ..activation_state import ActivationError, ActivationRefusal
+from ..caller_markers import ANY_FLEET_SETTING, carries
 
 
 def service_command(root, cli, config):
@@ -21,7 +21,8 @@ def service_command(root, cli, config):
     for key, value in values.items():
         if value is not None and (not isinstance(value, str) or not value or not value.isprintable()):
             raise ValueError(f"host.jobs.plane-owner.{key} must be a nonempty printable string")
-    _origin(values["origin"])
+    if values["origin"] is not None:
+        _origin(values["origin"])  # without one, the server reads this computer's own name on Tailscale
     if values["tailscale"] is None:
         raise ValueError("host.jobs.plane-owner.tailscale requires an absolute native executable")
     ServePrincipalVerifier(tailscale_binary=Path(values["tailscale"]),
@@ -50,6 +51,24 @@ def unit_socket(unit):
     return Path(options.get("--socket", str(unit.root / "state/plane/owner.sock")))
 
 
+def enrolled(snapshot, platform):
+    """The settings and the socket that the committed configuration starts the owner service with, or None while it is off."""
+    from ..config_units import current_git_declarations
+    from ..installation import parse_git_unit_argv
+
+    admissions = {item["source"]: item["admission"] for item in snapshot["units"] if item["enroll"]}
+    for declaration in current_git_declarations(snapshot, platform):
+        admission = admissions.get(str(declaration.source))
+        if admission is None:
+            continue
+        unit = parse_git_unit_argv(admission["argv"])
+        socket = unit_socket(unit)
+        if socket is not None:
+            return {key[2:].replace("-", "_"): value
+                    for key, value in zip(unit.command[6::2], unit.command[7::2])}, socket
+    return None
+
+
 def preflight(starts, *, managed=()):
     """Refuse foreground conflicts; normal activation quiesces managed units."""
     from .owner_server import check_listener_available, OwnerServerConfigurationError
@@ -69,18 +88,19 @@ def preflight(starts, *, managed=()):
 # Process proof lasts for one synchronous adapter invocation, never a server
 # instance/session. Context-local state keeps concurrent requests independent.
 _ACTION_PROCESS = ContextVar('owner_action_process', default=None)
-_OWNER_API_OPERATION = ContextVar('owner_api_operation', default=None)
-_ACTION_SELECTORS = ('BOT_ID', 'BOT_NAME', 'BOT_DIR', 'BOT_SERVICE', 'FLEET_ROOT',
-                     'FLEET_NAME', 'CLAUDLOBBY_FLEET', 'CLAUDLOBBY_TIMER_CONTEXT')
 _GIT_ACTION_IDENTITY = ('CLAUDLOBBY_ROOT', 'CLAUDLOBBY_INSTALLATION', 'CLAUDLOBBY_CLI',
                         'CLAUDLOBBY_NATIVE_DIR', 'CLAUDLOBBY_LIBRARY_DIR')
 _ACTION_MARKERS = ('CLAUDLOBBY_ROOT', 'CLAUDLOBBY_RELEASE_ID', 'CLAUDLOBBY_INSTALLATION')
+#: How long a foreground action reads the operator gate again while the unit catalog still moves. Over the
+#: owner API on SSH its page gives up after 15 s (45 s for a send, whose own work needs most of that), so the
+#: gate's refusal comes first.
+ACTION_GATE_SETTLE_S = 5
 
 
 def _action_context(root, package):
     from .owner_access import AccessDenied
 
-    if any(key in os.environ for key in _ACTION_SELECTORS):
+    if carries(ANY_FLEET_SETTING):
         raise AccessDenied('generated_context_refused')
     if package.installation is None:
         raise AccessDenied('managed_installation_required')
@@ -102,28 +122,6 @@ def check_action_process(root, package):
         raise AccessDenied('generated_context_refused')
     if any(key in os.environ for key in _ACTION_MARKERS) and proof != context:
         raise AccessDenied('generated_context_refused')
-
-
-def enrolled_action_process(root, package):
-    """Confirm the current invocation proved the enrolled owner service."""
-    context = _action_context(root, package)
-    return _ACTION_PROCESS.get() == context and all(value for _, value in context[3])
-
-
-@contextmanager
-def owner_api_operation(operation):
-    """Bind the policy app task to the compiled SSH operation for its lifetime."""
-    token = _OWNER_API_OPERATION.set(operation)
-    try:
-        yield
-    finally:
-        _OWNER_API_OPERATION.reset(token)
-
-
-def ssh_mission_recompose_process(root, package):
-    """A proved foreground caller may recompose during a one-operation SSH request."""
-    return (_OWNER_API_OPERATION.get() == "action-mission-recompose"
-            and _ACTION_PROCESS.get() == _action_context(root, package))
 
 
 def action_runtime_identity(package):
@@ -170,7 +168,7 @@ def admitted_action(method):
             # local owner approvals do; matching launcher markers do not grant it.
             try:
                 action_runtime_identity(self.package)
-                require_operator_context(self.root)
+                require_operator_context(self.root, settle_s=ACTION_GATE_SETTLE_S)
             except (ActivationError, CommandFailure, OSError) as exc:
                 raise AccessDenied('generated_context_refused') from exc
             token = _ACTION_PROCESS.set(context)

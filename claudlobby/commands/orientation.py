@@ -251,10 +251,11 @@ def _bot(context, bot_id, *, capabilities=False):
     # placeholder as evidence that no plugins are configured or installed.
     equipment = {key: value for key, value in projection["equipment"].items() if key != "plugins"}
     directory = paths.bot_runtime(bot_id)
-    result = {"bot_id": bot_id, "name": bot.name, "alias": projection["alias"],
+    result = {"bot_id": bot_id, "name": bot.name, "display_name": bot.display_name, "made_from": bot.made_from,
+              "alias": projection["alias"],
               "role": "manager" if bot_id == context.fleet.manager else "worker",
               "manager": context.fleet.manager,
-              "declared": {"mission": bot.mission, "reports_to": bot.reports_to,
+              "declared": {"role": bot.role, "mission": bot.mission, "reports_to": bot.reports_to,
                            "manages": list(bot.manages or []), "expertise": list(bot.expertise),
                            "skills": list(bot.skills), "mcp": [item.name for item in bot.mcp],
                            "integrations": list(bot.integrations), "protocols": list(bot.protocols),
@@ -275,7 +276,8 @@ def _bot(context, bot_id, *, capabilities=False):
 
 
 def _project(context, project):
-    source = ("derived_from_bot_mounts" if project.directory is not None
+    source = ("projects_yaml_or_loader_default" if project.declared
+              else "derived_from_bot_mounts" if project.directory is not None
               else "derived_from_bot_projects" if project.git is not None
               else "derived_from_bot_scope" if context.fleet.projects_derived
               else "projects_yaml_or_loader_default")
@@ -287,7 +289,7 @@ def _project(context, project):
             "directory": project.directory, **git, "mission_file": project.mission_file,
             "mission_base": str(context.paths.fleet_config_dir),
             "validation": {"tier": project.validation.tier, "source": source,
-                           "source_path": str(context.paths.fleet_yaml if context.fleet.projects_derived
+                           "source_path": str(context.paths.fleet_yaml if context.fleet.projects_derived or not project.declared
                                               else context.paths.projects_yaml),
                            "checks_observed": "unknown", "executed_by_this_command": False}}
 
@@ -310,11 +312,13 @@ def dispatch(args) -> CommandOutput:
     if command == "context.show":
         lines.append(f"Bot: {context.bot_id or 'not selected'}. Running release: unknown.")
     elif command == "fleet.show":
-        data["fleet"] = {"name": fleet.name, "manager": fleet.manager,
+        data["fleet"] = {"name": fleet.name, "display_name": fleet.display_name, "manager": fleet.manager,
                          "workers": sorted(set(fleet.bots) - {fleet.manager}),
                          "mission": fleet.mission, "mission_file": fleet.mission_file,
                          "teams": [{"name": team.name, "manager": team.manager,
                                     "workers": list(team.workers)} for team in fleet.teams.values()]}
+        if fleet.display_name:
+            lines.append(f"Shown as: {fleet.display_name}")
         lines.append(f"Declared bots: {', '.join(sorted(fleet.bots))}.")
         if fleet.mission:
             lines.append(f"Declared mission: {fleet.mission}")
@@ -322,6 +326,8 @@ def dispatch(args) -> CommandOutput:
             lines.append(f"Mission pointer: {fleet.mission_file}")
     elif command in {"bot.show", "bot.capabilities"}:
         data["bot"] = _bot(context, context.bot_id, capabilities=command == "bot.capabilities")
+        if data["bot"]["display_name"]:
+            lines.append(f"Shown as: {data['bot']['display_name']}")
         lines.append(f"{context.bot_id}: {data['bot']['role']}; runtime permission enforcement unknown.")
         equipment = data["bot"]["effective_configuration"]["equipment"]
         lines.extend(f"Effective {kind}: {', '.join(equipment[kind]) or 'none'}"
@@ -344,6 +350,12 @@ def dispatch(args) -> CommandOutput:
             line += (f", commands: {', '.join(item['hook'] for item in hooks['commands']) or 'none'}"
                      + ("" if hooks["matches_declaration"] else "; they do not match the declaration"))
         lines.append(line + ".")
+        if command == "bot.show":
+            from ..prompt_parts import size_lines, size_report
+            size = size_report(context.fleet.bots[context.bot_id], context.fleet, context.paths,
+                               full=getattr(args, "parts", False))
+            data["bot"]["claude_md_size"] = size
+            lines.extend(size_lines(size))
     else:
         projects = fleet.projects
         if command == "project.show":

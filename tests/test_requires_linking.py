@@ -7,10 +7,13 @@ cycle-1 review B8 regression this task exists to close)."""
 from __future__ import annotations
 
 import json
+import re
 from fnmatch import fnmatchcase
 from dataclasses import replace
 from pathlib import Path
 from textwrap import dedent
+
+import pytest
 
 from claudlobby import defaults
 from claudlobby.composer import (
@@ -23,7 +26,7 @@ from claudlobby.composer import (
 )
 from claudlobby.config import load_fleet
 from claudlobby.freshbox import audit_bot
-from claudlobby.loader import iter_library_requires, library_requires
+from claudlobby.loader import iter_library_requires, library_requires, parse_frontmatter
 from tests.package_fixtures import git_package, source_package
 from tests.conftest import install_real_template
 from claudlobby.paths import Paths
@@ -97,6 +100,14 @@ def _paths(fleet_dir: Path) -> Paths:
     skill.write_bytes((source.library / "skills" / "fleet-ops" / "SKILL.md").read_bytes())
     return Paths(root=fleet_dir, fleet_dir=fleet_dir,
                  package=replace(source, library=fleet_dir / "library"))
+
+
+def _fleet_ops_texts() -> tuple[str, dict[str, str]]:
+    """The fleet-ops guide, and its reference's sections by title, each on one line."""
+    skill = source_package().library / "skills" / "fleet-ops"
+    guide = parse_frontmatter((skill / "SKILL.md").read_text(encoding="utf-8"))[1]
+    _head, *sections = (skill / "command-reference.md").read_text(encoding="utf-8").split("\n## ")
+    return " ".join(guide.split()), {text.split("\n", 1)[0]: " ".join(text.split()) for text in sections}
 
 
 # ---------------------------------------------------------------------------
@@ -396,11 +407,18 @@ class TestGrantUnion:
                 "plane emit-batch --file request.json", "_task-recheck-tick",
                 "host owner initialize", "host owner confirm", "host owner revoke", "host owner status",
                 "task permission approve p", "task permission decline p", "task permission revoke p",
+                "task question answer q",
             )
             patterns = [rule[5:-1] for rule in allow if rule.startswith("Bash(") and rule.endswith(")")]
             for command in operator_commands:
                 assert not any(fnmatchcase("claudlobby --json " + command, pattern)
                                for pattern in patterns), command
+            # What a person may type short stays denied to a bot, with and without the team's name.
+            denied = [rule[5:-1] for rule in deny if rule.startswith("Bash(") and rule.endswith(")")]
+            for verb in ("approve", "decline"):
+                for command in (f"claudlobby task permission {verb}", f"claudlobby --fleet team task permission {verb}",
+                                f"claudlobby --root /data --fleet team task permission {verb} perm_1"):
+                    assert any(fnmatchcase(command, pattern) for pattern in denied), command
             cli_patterns = [p for p in patterns if p.startswith("claudlobby ")]
             assert not any("--fleet" in p or "--root" in p for p in cli_patterns)
             assert not any("systemctl" in grant or "launchctl" in grant for grant in allow)
@@ -418,6 +436,9 @@ class TestGrantUnion:
                     "Bash(claudlobby --json bot stop worker-1)",
                     "Bash(claudlobby --json bot restart worker-1)",
                     "Bash(claudlobby --json bot stop worker-1 --reason *)",
+                    "Bash(claudlobby --json bot stop worker-1 --now)",
+                    "Bash(claudlobby --json bot stop worker-1 --now --reason *)",
+                    "Bash(claudlobby --json bot stop worker-1 --cancel)",
                     "Bash(claudlobby --json bot restart worker-1 --ceiling *)",
                     "Bash(claudlobby --json bot restart worker-1 --fresh)",
                 }
@@ -451,6 +472,7 @@ class TestGrantUnion:
             else:
                 assert manager_grants.isdisjoint(allow)
 
+    @pytest.mark.pin("what fleet-ops says only a manager runs", steps="the note in the test itself")
     def test_fleet_ops_says_the_manager_runs_task_escalate_and_task_nudge(self, fleet_dir):
         """#2574. Every bot reads fleet-ops, and neither door checks a role. Fleet-ops grants both commands
         only to the manager, but a worker's other grants can cover them (an `allow_all` expertise adds a bare
@@ -466,13 +488,38 @@ class TestGrantUnion:
         assert '"Bash(claudlobby --json message send *)"' in text.split("---", 2)[1]   # the skill grants it to every bot
         start = text.index("For a setback,")
         para = " ".join(text[start:text.index("\n\n", start)].split())
-        assert "The manager records a request for human guidance" in para and "`task escalate TASK_ID" in para
-        assert "The manager records a nudge on an open task" in para and "task nudge TASK_ID" in para
-        assert ", use `task escalate" not in para and ", use `claudlobby --json task nudge" not in para
+        assert ("The manager records a request for human guidance (`task escalate`) and a nudge on an open task "
+                "(`task nudge`).") in para
+        forms = _fleet_ops_texts()[1]["Task lifecycle"]
+        assert "The manager records a request for human guidance" in forms and "`task escalate TASK_ID" in forms
+        assert "The manager records a nudge on an open task" in forms and "task nudge TASK_ID" in forms
+        for place in (para, forms):
+            assert ", use `task escalate" not in place and ", use `claudlobby --json task nudge" not in place
         assert "Fleet-ops grants both commands only to the manager" in para and "granted neither" not in para
         assert "a worker leaves them to the manager even where its own permissions would let it run them" in para
         assert "A worker that waits on something outside its assignment records" in para
         assert "`assignment block ASSIGNMENT_ID --reason TEXT`" in para and "(`message send`, below)" in para
+
+    def test_fleet_ops_sends_the_manager_to_the_sections_with_its_commands(self, fleet_dir):
+        """#2849. Every bot reads the guide on every call, and the reference only when it opens it. So the
+        guide's line for the manager names the sections to open, and each command that fleet-ops grants only
+        to the manager is in a section the guide points to."""
+        fleet, _ = load_fleet(fleet_dir / "fleet.yaml")
+        lead, worker = (set(_resolve_fleet_ops_grants(fleet.bots[bot_id], fleet)) for bot_id in ("lead", "worker-1"))
+        guide, reference = _fleet_ops_texts()
+        line = guide.split("**For the fleet manager.**")[1].split("These rules hold without it:")[0]
+        assert {title for title in reference if f"§{title}" in line} == {
+            "Bot lifecycle", "Fleet sweeps and alerts", "Workstreams", "Task lifecycle"}
+        pointed = [text for title, text in reference.items() if f"§{title}" in guide]
+        assert lead - worker
+        for grant in sorted(lead - worker):
+            group, verb = re.match(r"Bash\(claudlobby --json ([a-z]+) ([a-z-]+)", grant).groups()
+            assert any(re.search(rf"\b{group} (?:[a-z]+/)*{verb}\b", text) for text in pointed), grant
+
+    def test_each_section_the_fleet_ops_guide_points_to_is_in_its_reference(self):
+        guide, reference = _fleet_ops_texts()
+        for after in guide.split("§")[1:]:
+            assert after.startswith(("X` below means", *reference)), after[:40]
 
     def test_a_required_skill_is_symlinked(self, fleet_dir):
         _write_protocol(fleet_dir, "needs-gadget", requires_skills=["gadget"])
@@ -855,6 +902,8 @@ def test_a_fleet_with_no_requires_composes_exactly_the_declared_grants(fleet_dir
         "Bash(claudlobby --json fleet start --workers)",
         "Bash(claudlobby --json fleet stop --workers)",
         "Bash(claudlobby --json fleet restart --workers)",
+        "Bash(claudlobby --json fleet stop --workers --now)",
+        "Bash(claudlobby --json fleet stop --workers --cancel)",
         "Bash(claudlobby --json bot session worker-1)",
         "Bash(claudlobby --json bot logs worker-1)",
         "Bash(claudlobby --json bot logs worker-1 --lines *)",
@@ -866,6 +915,9 @@ def test_a_fleet_with_no_requires_composes_exactly_the_declared_grants(fleet_dir
         "Bash(claudlobby --json bot stop worker-1)",
         "Bash(claudlobby --json bot restart worker-1)",
         "Bash(claudlobby --json bot stop worker-1 --reason *)",
+        "Bash(claudlobby --json bot stop worker-1 --now)",
+        "Bash(claudlobby --json bot stop worker-1 --now --reason *)",
+        "Bash(claudlobby --json bot stop worker-1 --cancel)",
         "Bash(claudlobby --json bot restart worker-1 --ceiling *)",
         "Bash(claudlobby --json bot restart worker-1 --fresh)",
         "Bash(claudlobby --json bot session lead)",
@@ -873,6 +925,7 @@ def test_a_fleet_with_no_requires_composes_exactly_the_declared_grants(fleet_dir
         "Bash(claudlobby --json bot logs lead --lines *)",
         "Bash(claudlobby --json bot restart lead)",
         "Bash(claudlobby --json bot restart lead --fresh)",
+        "Bash(claudlobby --json bot compact lead --request-id *)",
     ]
     linked = sorted(
         p.name for p in (paths.bot_runtime("lead") / ".claude" / "skills").iterdir()
@@ -1113,6 +1166,7 @@ def test_the_registry_keyframe_and_freshbox_see_what_an_integration_brings(fleet
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.pin("the fleet-pulse skill's headings", steps="the headings listed in the test itself")
 def test_a_bot_composing_fleet_observability_gets_fleet_pulse(fleet_dir):
     """The protocol points at the fleet-pulse skill for its reference text, so it
     requires the skill: a manager and a bot that manages nobody each compose the
@@ -1133,6 +1187,6 @@ def test_a_bot_composing_fleet_observability_gets_fleet_pulse(fleet_dir):
         bot_dir, allow, claude_md = _compose_lead(fleet_dir, bot_id)
         assert pointer in claude_md, bot_id
         skill = (bot_dir / pointer).read_text()
-        for heading in ("### Event Schema", "### Reading Events", "### Retention", "### Configuration"):
+        for heading in ("### Event Schema", "### Reading Events", "### Configuration"):
             assert heading in skill, (bot_id, heading)
         assert "Skill(fleet-pulse)" in allow, bot_id

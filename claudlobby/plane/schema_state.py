@@ -1,7 +1,7 @@
 """Read-only schema admission for ordinary plane readers and writers.
 
-Only explicit migration apply may run the migration runner, including initial
-database creation. Admission checks the SQL version; release/pending-format
+Ordinary doors never run the migration runner; the first managed set-up runs it
+to create a database. Admission checks the SQL version; release/pending-format
 compatibility and writer quiescence belong to the activation manifest owner.
 """
 
@@ -15,7 +15,7 @@ from .migrations import DowngradeError, SCHEMA_USER_VERSION
 
 
 class PendingMigrationError(RuntimeError):
-    """The database is absent or older than this release; apply is required."""
+    """The database is absent or older than this release."""
 
 
 def require_current_schema(conn: sqlite3.Connection) -> int:
@@ -34,7 +34,7 @@ def require_current_schema(conn: sqlite3.Connection) -> int:
     if current < SCHEMA_USER_VERSION:
         raise PendingMigrationError(
             f"plane.db user_version={current} requires migration to"
-            f" {SCHEMA_USER_VERSION} — run explicit migration apply before use"
+            f" {SCHEMA_USER_VERSION} — no command migrates an existing database"
         )
     return current
 
@@ -51,7 +51,7 @@ def preflight_schema(root: Path, *, timeout: float = 5.0) -> int:
         conn = connect_ro(path, timeout=timeout)
     except FileNotFoundError as exc:
         raise PendingMigrationError(
-            f"no plane db at {path} — run explicit migration apply to initialize it"
+            f"no plane db at {path} — only the first managed set-up or a backup restore creates one"
         ) from exc
     try:
         return require_current_schema(conn)

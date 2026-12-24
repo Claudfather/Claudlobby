@@ -8,6 +8,7 @@ import pytest
 
 from claudlobby.plane.owner_access import AccessDenied, AccessUnavailable, OwnerAccess, _digest
 from claudlobby.plane.session_assertion import SessionAttestation
+from tests.connected_session import pair
 from tests.test_plane_owner_workspace import local, proposed, OWNER, OTHER, USER, ORIGIN, call, _LOCAL_OPERATOR_FIXTURE
 from tests.test_host_owner import terminal
 
@@ -30,14 +31,30 @@ def admit(store, token, binding, principal=OWNER):
     return store.authorize(token, principal, host_uid=binding.owner.host_uid, operational_origin=ORIGIN)
 
 
-def test_optional_read_never_initializes_and_direct_unchanged(local):
-    access, _, owner, _ = local
-    direct = access.open_session(OWNER)
+def test_what_stands_is_the_active_owner_and_their_active_link(connected):
+    store, access, workspace, binding, _ = connected
+
+    def standing():
+        with access._connection() as conn:
+            return store.standing(conn)
+    assert standing() == (binding.owner.revision, store._snapshot(binding))
+    access.revoke_owner(expected_revision=binding.owner.revision)
+    with pytest.raises(AccessDenied, match="setup_denied"):
+        standing()
+    owner = pair(access)  # paired again: the link still belongs to the pairing before
+    with pytest.raises(AccessDenied, match="setup_denied"):
+        standing()
+    workspace.revoke(expected_binding=binding, expected_owner=owner)
+    with pytest.raises(AccessDenied, match="setup_denied"):
+        standing()
+
+
+def test_optional_read_never_initializes(local):
+    access, *_ = local
     before = access.path.read_bytes()
     with pytest.raises(AccessUnavailable):
         access.connected().begin(OWNER)
     assert before == access.path.read_bytes()
-    assert access.authorize_read(direct.token, OWNER, host_uid=owner.host_uid) == owner
 
 
 def test_no_binding_no_session_and_partial_schema_never_repairs(local):
@@ -53,7 +70,6 @@ def test_no_binding_no_session_and_partial_schema_never_repairs(local):
 
 def test_combined_initialization_prepares_missing_workspace_only_explicitly(local):
     access, _, owner, _ = local
-    direct = access.open_session(OWNER)
     with sqlite3.connect(access.path) as conn:
         for table in ("workspace_metadata", "workspace_challenges", "workspace_bindings"):
             conn.execute(f"DROP TABLE {table}")
@@ -69,7 +85,6 @@ def test_combined_initialization_prepares_missing_workspace_only_explicitly(loca
     after = access.path.read_bytes()
     access.connected().initialize(expected_owner=owner, prepare_workspace=True)
     assert access.path.read_bytes() == after
-    assert access.authorize_read(direct.token, OWNER, host_uid=owner.host_uid) == owner
     assert access.local_action_status().owner == owner
 
 
@@ -92,7 +107,6 @@ def test_combined_initialization_partial_schema_rolls_back(local, partial):
 
 def test_combined_initialization_preserves_retained_authority(connected):
     store, access, workspace, binding, clock = connected
-    direct = access.open_session(OWNER)
     session = store.issue(evidence(store, clock), OWNER)
     challenge = store.begin(OWNER)
     before = access.path.read_bytes()
@@ -101,10 +115,10 @@ def test_combined_initialization_preserves_retained_authority(connected):
     assert workspace.status() == ("active", binding)
     assert admit(store, session.token, binding) == session.admission
     assert store.expected(challenge.expected.nonce, OWNER) == challenge.expected
-    assert access.authorize_read(direct.token, OWNER, host_uid=binding.owner.host_uid) == binding.owner
+    assert access.current_grant() == binding.owner
 
 
-def test_one_use_hash_only_read_credential_no_cookie_or_action_authority(connected):
+def test_one_use_hash_only_read_credential(connected):
     store, access, _, binding, clock = connected
     attestation = evidence(store, clock)
     session = store.issue(attestation, OWNER)
@@ -112,11 +126,7 @@ def test_one_use_hash_only_read_credential_no_cookie_or_action_authority(connect
     with pytest.raises(AccessDenied):
         store.issue(attestation, OWNER)
     with pytest.raises(AccessDenied):
-        access.authorize_read(session.token, OWNER, host_uid=binding.owner.host_uid)
-    with pytest.raises(AccessDenied):
-        access.authorize_message(session.token, OWNER, host_uid=binding.owner.host_uid, fleet_uid="fleet_" + "a"*32)
-    with pytest.raises(AccessDenied):
-        admit(store, access.open_session(OWNER).token, binding)
+        admit(store, attestation.expected.nonce, binding)
     with sqlite3.connect(access.path) as conn:
         row = conn.execute("SELECT digest FROM connected_sessions").fetchone()
         assert row == (_digest(session.token),)
@@ -140,6 +150,31 @@ def test_competing_issue_consumes_once(connected):
     admit(store, next(r.token for r in results if r), binding)
 
 
+@pytest.mark.parametrize("ahead, works", [(-3, True), (0, True), (2, True), (5, True), (6, False)])
+def test_a_website_clock_a_little_off_still_opens_a_session(connected, ahead, works):
+    store, _, _, binding, clock = connected
+    note = evidence(store, clock)
+    note = replace(note, issued_at=note.issued_at + ahead, expires_at=note.expires_at + ahead)
+    if works:
+        session = store.issue(note, OWNER)
+        assert session.admission.created_at == clock[0]
+        admit(store, session.token, binding)
+    else:
+        with pytest.raises(AccessDenied):
+            store.issue(note, OWNER)
+
+
+def test_a_note_from_a_slow_website_clock_ends_when_it_says(connected):
+    store, _, _, _, clock = connected
+    note = evidence(store, clock)
+    note = replace(note, issued_at=note.issued_at - 3, expires_at=note.expires_at - 3)
+    clock[0] = note.expires_at
+    with pytest.raises(AccessDenied):
+        store.issue(note, OWNER)
+    clock[0] -= 1
+    assert store.issue(note, OWNER).token
+
+
 @pytest.mark.parametrize("change", ["principal", "origin", "host"])
 def test_bound_reader_refusals(connected, change):
     store, _, _, binding, clock = connected
@@ -154,7 +189,6 @@ def test_host_local_rotation_no_assertion_and_logout_only_one_session(connected)
     store, access, _, binding, clock = connected
     first = store.issue(evidence(store, clock), OWNER)
     second = store.issue(evidence(store, clock), OWNER)
-    direct = access.open_session(OWNER)
     clock[0] += 2
     renewed = store.renew(first.token, OWNER, host_uid=binding.owner.host_uid, operational_origin=ORIGIN)
     with pytest.raises(AccessDenied):
@@ -164,7 +198,75 @@ def test_host_local_rotation_no_assertion_and_logout_only_one_session(connected)
     with pytest.raises(AccessDenied):
         admit(store, renewed.token, binding)
     admit(store, second.token, binding)
-    access.authorize_read(direct.token, OWNER, host_uid=binding.owner.host_uid)
+
+
+def test_renewals_end_thirty_days_after_the_sign_in(connected, monkeypatch):
+    import claudlobby.plane.owner_connected as module
+    store, access, _, binding, clock = connected
+    assert module.SESSION_LIMIT_SECONDS == 30 * 24 * 60 * 60
+    monkeypatch.setattr(module, "SESSION_LIMIT_SECONDS", 2000)
+    where = {"host_uid": binding.owner.host_uid, "operational_origin": ORIGIN}
+    signed_in = clock[0]
+    session = store.issue(evidence(store, clock), OWNER)
+    for later in (800, 800, 399):
+        clock[0] += later
+        session = store.renew(session.token, OWNER, **where)
+        assert (session.admission.created_at, session.admission.expires_at) == (signed_in, clock[0] + 900)
+        assert admit(store, session.token, binding) == session.admission
+    clock[0] = signed_in + 2000
+    with pytest.raises(AccessDenied):
+        store.renew(session.token, OWNER, **where)
+    # The refusal took nothing away: the session runs to its own end, and a new sign-in starts another count.
+    assert admit(store, session.token, binding) == session.admission
+    again = store.issue(evidence(store, clock), OWNER)
+    assert again.admission.created_at == clock[0]
+    store.renew(again.token, OWNER, **where)
+    clock[0] = session.admission.expires_at
+    with pytest.raises(AccessDenied):
+        admit(store, session.token, binding)
+
+
+@pytest.mark.parametrize("final", [2000, 1599])
+def test_a_renewal_that_ends_outside_its_time_keeps_the_session(connected, monkeypatch, final):
+    import claudlobby.plane.owner_connected as module
+    store, access, _, binding, clock = connected
+    monkeypatch.setattr(module, "SESSION_LIMIT_SECONDS", 2000)
+    where = {"host_uid": binding.owner.host_uid, "operational_origin": ORIGIN}
+    signed_in = clock[0]
+    session = store.issue(evidence(store, clock), OWNER)
+    for later in (800, 800):
+        clock[0] += later
+        session = store.renew(session.token, OWNER, **where)
+    clock[0] = signed_in + 1999
+    samples = iter([clock[0], clock[0], signed_in + final])
+    access._clock = lambda: next(samples)
+    with pytest.raises(AccessDenied):
+        store.renew(session.token, OWNER, **where)
+    access._clock = lambda: clock[0]
+    assert admit(store, session.token, binding) == session.admission
+
+
+def test_a_clock_set_back_before_the_last_renewal_admits_nothing(connected):
+    store, access, _, binding, clock = connected
+    session = store.issue(evidence(store, clock), OWNER)
+    clock[0] += 600
+    renewed = store.renew(session.token, OWNER, host_uid=binding.owner.host_uid, operational_origin=ORIGIN)
+    clock[0] -= 1
+    with pytest.raises(AccessDenied):
+        admit(store, renewed.token, binding)
+    store.issue(evidence(store, clock), OWNER)
+    with sqlite3.connect(access.path) as conn:
+        assert conn.execute("SELECT count(*) FROM connected_sessions").fetchone() == (1,)
+
+
+@pytest.mark.parametrize("start,end", [(0, 899), (0, 30 * 24 * 60 * 60 + 901), (1, 0)])
+def test_a_session_row_with_impossible_times_is_unavailable(connected, start, end):
+    store, access, _, binding, clock = connected
+    session = store.issue(evidence(store, clock), OWNER)
+    with sqlite3.connect(access.path) as conn:
+        conn.execute("UPDATE connected_sessions SET created_at=?,expires_at=?", (clock[0] + start, clock[0] + end))
+    with pytest.raises(AccessUnavailable):
+        admit(store, session.token, binding)
 
 
 def test_revoked_generation_and_repaired_owner_cannot_revive(connected):
@@ -272,6 +374,18 @@ def test_real_private_terminal_initialization_and_refusal(local):
         access.path.read_bytes() == before or pytest.fail("storage changed before consent completed")))
     assert rc == 0 and "workspace authority and connected read-session storage" in text
     assert access.path.read_bytes() == before
+
+
+def test_a_new_ask_replaces_the_oldest_one_and_no_session(connected):
+    store, _, _, binding, clock = connected
+    session = store.issue(evidence(store, clock), OWNER)
+    asks = [store.begin(OWNER) for _ in range(33)]
+    with pytest.raises(AccessDenied):
+        store.expected(asks[0].expected.nonce, OWNER)
+    for ask in asks[1:]:
+        assert store.expected(ask.expected.nonce, OWNER) == ask.expected
+    store.issue(evidence(store, clock, asks[1]), OWNER)
+    admit(store, session.token, binding)
 
 
 def test_capacity_refusal_keeps_challenge_and_full_retained_binding_is_checked(connected, monkeypatch):

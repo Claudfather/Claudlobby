@@ -12,11 +12,12 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 from .config import FLEET_PULSE_TIMEOUT_RANGE
 from .context import native_environment
-from .installation import UNIT_STARTED_ENV
+from .installation import UNIT_STARTED_ENV, bots_not_put_back, job_descriptor
 from .operation_context import resolve_operation_scope
 from .runtime_admission import mutation_admission, runtime_release_id, runtime_provenance, bound_runtime_release
 
@@ -164,7 +165,11 @@ def _sweep(command: list[str], env: dict[str, str], *, timeout_s: int | None = N
         raise FleetPulseError(f"private fleet pulse skipped its sweep: no time was left of its run ({why})",
                               code="timeout", effect_attempted=False)
     with tempfile.TemporaryFile() as warnings:
+        descriptor = job_descriptor(env)
+        if descriptor is None:
+            env.pop("CLAUDLOBBY_JOB_FD", None)
         child = subprocess.Popen(command, env=env, stdout=subprocess.PIPE,
+                                 pass_fds=(descriptor,) if descriptor else (),
                                  stderr=warnings, start_new_session=True)
         try:
             stdout, _ = child.communicate(timeout=timeout)
@@ -183,7 +188,33 @@ def _sweep(command: list[str], env: dict[str, str], *, timeout_s: int | None = N
                                   code="timeout", effect_attempted=True) from exc
         tail = _tail(warnings)
         _forward(warnings)
+    # The shell can finish its checks, then time out during cleanup.
+    if descriptor is not None and child.returncode == 0:
+        with contextlib.suppress(OSError):
+            os.write(descriptor, b"exit-ok\n")
     return stdout.decode("utf-8", "replace"), tail, child.returncode
+
+
+def _not_put_back(installation, bots: Path) -> str:
+    """The names of this team's bots that the sweep leaves out: an update could not put their service back, and its own
+    alert and reminder say so (#2737). A record that cannot be read leaves out none."""
+    from .git_update import read_update
+    try:
+        return " ".join(sorted(Path(folder).name for folder in bots_not_put_back(read_update(installation))
+                               if Path(folder).parent == bots))
+    except Exception as exc:
+        print(f"fleet-pulse: the update record could not be read, so no bot is left out: {type(exc).__name__}",
+              file=sys.stderr)
+        return ""
+
+
+def _remind(installation) -> None:
+    """The daily reminder of an unfinished update, which every team's pulse looks after. It never costs a sweep."""
+    from .git_update import remind_unfinished
+    try:
+        remind_unfinished(installation)
+    except Exception as exc:
+        print(f"fleet-pulse: the daily reminder of an unfinished update failed: {type(exc).__name__}", file=sys.stderr)
 
 
 def pulse_fleet(*, root: Path, fleet: str | None) -> FleetPulseResult:
@@ -199,16 +230,22 @@ def pulse_fleet(*, root: Path, fleet: str | None) -> FleetPulseResult:
                                   code="release_mismatch")
         env = {**os.environ, **native_environment(destination.paths, current=release),
                "CLAUDLOBBY_FLEET": destination.fleet.name,
-               "CLAUDLOBBY_PRIVATE_PULSE_RUNTIME": "1"}
+               "CLAUDLOBBY_PRIVATE_PULSE_RUNTIME": "1",
+               "CLAUDLOBBY_UPDATE_HELD_BOTS": _not_put_back(release.installation, destination.paths.runtime_bots)}
         summary_path = (destination.paths.root / "state/pulse" /
                         f"{destination.fleet.name}.pulse-summary.txt")
         pulse = destination.fleet.fleet_pulse
+        # Beside the sweep: a carrier that does not answer takes nothing of the sweep's time.
+        reminder = threading.Thread(target=_remind, args=(release.installation,), daemon=True)
+        reminder.start()
         try:
             summary, stderr_tail, returncode = _sweep([str(native), destination.fleet.name], env,
                                                       timeout_s=pulse.timeout_s if pulse else None,
                                                       summary_path=summary_path)
         except OSError as exc:
             raise FleetPulseError("private fleet pulse could not start", effect_attempted=False) from exc
+        finally:
+            reminder.join()
         if returncode:
             raise FleetPulseError("private fleet pulse failed; inspect its events and state/pulse summary",
                                   effect_attempted=True)

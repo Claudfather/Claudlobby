@@ -1,6 +1,7 @@
 """Git promotion compares the approval with the render it is about to freeze."""
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -62,12 +63,16 @@ def test_a_different_render_under_the_original_request_needs_new_approval(tmp_pa
     assert changed["candidate_render"] != original["candidate_render"]
     assert changed["phase"] == "prepare" and not changed["finalized"] and not changed["maintenance"]
     assert "consumers" not in changed and "job_dispatch" not in changed and case.installation.preflight() == case.target
+    rc, held = _as_the_script_runs(case, monkeypatch, "status", "--full")
+    assert rc == 0 and held["update"]["awaiting_review"] == changed["candidate_render"]
     approved = _review(directory, changed)
     case.trace.clear()
     rc, reply = _as_the_script_runs(case, monkeypatch, "continue")
     assert rc == 0 and reply["job"] == {"dispatch": "started"} and "render" not in case.trace
     assert reply["update"]["config_fingerprint"] == changed["candidate_render"]
-    assert reply["update"]["promotion"] == approved
+    assert "promotion" not in reply["update"]
+    rc, status = _as_the_script_runs(case, monkeypatch, "status", "--full")
+    assert rc == 0 and status["update"]["promotion"] == approved
     # Final consent survives replacement or removal of the operator file.
     _review(directory, changed, canary_evidence_sha256="f" * 64)
     _fail_once(monkeypatch, "git")
@@ -351,3 +356,55 @@ def test_mission_edit_waits_for_render_review(tmp_path, monkeypatch, approve):
     assert receipt["config_committed"] is approve
     assert read_mission(package, "web-app")["mission"] == (mission if approve else original)
     assert case.dispatches.count(request) == int(approve)
+
+
+def test_switch_withdrawn_during_review_needs_new_consent(tmp_path, monkeypatch):
+    from tests.test_config_staging import _env
+    from tests.test_update_operation import _recorded_switches, _switched_team
+
+    case, level = _switched_team(tmp_path, monkeypatch, "SESSION_EXPORT_ENABLED=1")
+    directory = case.root / "state/canary-promotion"
+    directory.mkdir(mode=0o700)
+    runs = list(case.dispatches)
+    with pytest.raises(UpdateError, match="canary approval"):
+        git_update.apply_or_continue(case.installation, target=case.add_target())
+    held = read_update(case.installation)
+    _env(level, "SESSION_EXPORT_ENABLED=0")
+    _review(directory, held)
+    with pytest.raises(UpdateError, match="canary approval"):
+        git_update.apply_or_continue(case.installation)
+    changed = read_update(case.installation)
+    assert changed["request_id"] == held["request_id"] and changed["awaiting_review"] != held["awaiting_review"]
+    assert not changed["finalized"] and case.dispatches == runs
+    _review(directory, changed)
+    # The value of a key is not part of a switch decision.
+    level.write_text(level.read_text() + "EXAMPLE_OTHER=sample\n")
+    approved = git_update.apply_or_continue(case.installation)["update"]
+    assert approved["config_fingerprint"] == changed["awaiting_review"]
+    assert _recorded_switches(case, approved)["fleets"]["web-app"]["SESSION_EXPORT_ENABLED"] == "0"
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root opens any file")
+def test_unreadable_bot_level_during_review_keeps_the_team_running(tmp_path, monkeypatch):
+    from claudlobby.config_plan import LevelUnopened
+    from tests.test_config_staging import _env
+    from tests.test_update_operation import _switched_team
+
+    case, _ = _switched_team(tmp_path, monkeypatch)
+    directory = case.root / "state/canary-promotion"
+    directory.mkdir(mode=0o700)
+    bot = _env(case.root / "local/web-app/runtime/bots/engineer/.env")
+    runs, states = list(case.dispatches), dict(case.native.states)
+    with pytest.raises(UpdateError, match="canary approval"):
+        git_update.apply_or_continue(case.installation, target=case.add_target())
+    held = read_update(case.installation)
+    _review(directory, held)
+    bot.chmod(0)
+    try:
+        with pytest.raises(LevelUnopened, match="cannot be opened"):
+            git_update.apply_or_continue(case.installation)
+    finally:
+        bot.chmod(0o600)
+    blocked = read_update(case.installation)
+    assert blocked["request_id"] == held["request_id"] and not blocked["finalized"]
+    assert case.native.states == states and case.dispatches == runs

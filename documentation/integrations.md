@@ -2,6 +2,8 @@
 
 Every bot connects to external services via MCP (Model Context Protocol) servers configured in `.mcp.json`. This guide covers setup for each integration.
 
+`.mcp.json` is generated, so don't write it by hand: add the name to the bot's `mcp:` list in `fleet.yaml`, set its variables in `.env` (`chmod 600` a `.env` you make by hand, so it is for your user only), and apply with `host update apply FULL_COMMIT`. The JSON blocks below show the shape; the entries claudlobby composes, with their pinned versions, are in `library/mcp/`.
+
 ## Core Integrations
 
 ### GitHub
@@ -20,7 +22,7 @@ Access repos, PRs, issues, code search. The most common integration — nearly e
 }
 ```
 
-**Setup:** GitHub Settings → Developer Settings → Personal Access Tokens → Generate. Scopes: `repo`, `read:org`, `read:user`.
+**Setup:** GitHub Settings → Developer Settings → Personal Access Tokens → Generate. Scopes: `repo`, `read:org`, `read:user`. Set it as `GITHUB_PAT` in the fleet `.env`; the server receives it as `GITHUB_PERSONAL_ACCESS_TOKEN`.
 
 > **App identity alternative:** for fleet-scope work that shouldn't ride a developer's personal PAT, `mcp: [github-app]` authenticates as a GitHub App installation instead — short-lived (~1h) tokens minted at use time, stable across an org's team changes, and commits land as the App's own bot identity rather than a human's. See [library/integrations/github-app.md](../library/integrations/github-app.md) and the setup runbook, [github-app-setup.md](runbooks/github-app-setup.md). A fleet can equip both `github` and `github-app` side by side during a migration.
 
@@ -72,7 +74,7 @@ Read, search, draft, and send emails. Calendar events, free/busy, reminders. Use
 {
   "gws": {
     "command": "uvx",
-    "args": ["workspace-mcp", "--tools", "gmail", "calendar"],
+    "args": ["--from", "workspace-mcp==2.10.2", "workspace-mcp", "--tools", "gmail", "calendar"],
     "env": {
       "GOOGLE_OAUTH_CLIENT_ID": "your_client_id.apps.googleusercontent.com",
       "GOOGLE_OAUTH_CLIENT_SECRET": "GOCSPX-your_secret",
@@ -96,6 +98,8 @@ Account 2: port 8001, ~/.google_workspace_mcp/work/credentials
 Account 3: port 8002, ~/.google_workspace_mcp/business/credentials
 ```
 
+The variables to set are `GOOGLE_OAUTH_CLIENT_ID` and `GOOGLE_OAUTH_CLIENT_SECRET` (shared), plus `GWS_CREDENTIALS_DIR`, `GWS_EMAIL` and `GWS_PORT`. With `instances:`, each account has its own three, with the account name added, for example `GWS_WORK_PORT`.
+
 **Google Calendar** is included in the `gws` server above — add `"calendar"` to `--tools`. No separate MCP entry needed.
 
 ### Slack
@@ -116,7 +120,7 @@ Read channels, post messages, reply in threads, mark as read.
 }
 ```
 
-**Setup:** Create a Slack app with appropriate scopes (`channels:history`, `chat:write`, etc.) and install to workspace. Copy the user token (`xoxp-...`).
+**Setup:** Create a Slack app with appropriate scopes (`channels:history`, `chat:write`, etc.) and install to workspace. Copy the user token (`xoxp-...`). Set it as `SLACK_TOKEN` in the bot's own `.env`; the server receives it as `SLACK_MCP_XOXP_TOKEN`.
 
 **Use cases:** Monitor alert channels, reply to threads, post status updates.
 
@@ -199,22 +203,21 @@ Instagram Professional (Business/Creator) account access — profile and account
 }
 ```
 
-**Setup:** Same Meta for Developers app as above, with the Instagram Graph API (Facebook Login) — the account needs a linked Facebook Page. Generate a long-lived access token (~60-day expiry, no refresh path — renew manually before it lapses) and note the numeric Instagram Business Account ID. Set `INSTAGRAM_ACCESS_TOKEN` and `INSTAGRAM_BUSINESS_ACCOUNT_ID` in the fleet `.env`. **Caution:** unlike Meta Ads, this server has no server-side write-disable switch — its 8 write tools (including `send_dm`) are registered and only the compositor's allow-list keeps them prompt-gated rather than absent. Compose `pii-protection` on any bot equipping this — a customer inbox is customer PII. See [library/integrations/meta-business.md](../library/integrations/meta-business.md) for the full walkthrough and gotchas.
+**Setup:** Same Meta for Developers app as above, with the Instagram Graph API (Facebook Login) — the account needs a linked Facebook Page. Generate a long-lived access token (~60-day expiry, no refresh path — renew manually before it lapses) and note the numeric Instagram Business Account ID. Set `INSTAGRAM_ACCESS_TOKEN` and `INSTAGRAM_BUSINESS_ACCOUNT_ID` in the fleet `.env`. **Caution:** unlike Meta Ads, this server has no server-side write-disable switch — its 8 write tools (including `send_dm`) are registered and only the compositor's allow-list keeps them prompt-gated rather than absent. Keep this bot on the default permission mode (`acceptEdits`, without `dangerously_skip_permissions`) so those tools ask first. Compose `pii-protection` on any bot equipping this — a customer inbox is customer PII. See [library/integrations/meta-business.md](../library/integrations/meta-business.md) for the full walkthrough and gotchas.
 
 ## Analytics & SEO
 
 ### Google Analytics
 
-Read-only GA4 reporting — sessions, users, channels, and on-site behavior for a single pinned property, authenticated with a service-account key (no OAuth, no browser). **Read-only by design:** the server exposes six read-only tools and nothing else.
+Read-only GA4 reporting — sessions, users, channels, funnels, realtime activity and on-site behavior — through Google's own server, authenticated with a service-account key (no OAuth, no browser). Each call names its property, and a bot can read exactly the properties the service account is a Viewer on. **Read-only by design:** the server's three write tools exist only when it is started with `--allow-write` or `ANALYTICS_MCP_ALLOW_WRITE`, which the fragment never sets, and a bot is granted its ten read tools.
 
 ```json
 {
   "google-analytics": {
     "command": "uvx",
-    "args": ["--from", "google-analytics-mcp", "ga4-mcp-server"],
+    "args": ["--from", "analytics-mcp==1.1.1", "analytics-mcp"],
     "env": {
-      "GOOGLE_APPLICATION_CREDENTIALS": "/abs/path/to/ga4-service-account.json",
-      "GA4_PROPERTY_ID": "123456789"
+      "GOOGLE_APPLICATION_CREDENTIALS": "/abs/path/to/ga4-service-account.json"
     }
   }
 }
@@ -223,11 +226,11 @@ Read-only GA4 reporting — sessions, users, channels, and on-site behavior for 
 **Setup:**
 1. Enable both the **GA4 Data API** and **GA4 Admin API** on a GCP project.
 2. Create a service account and download its JSON key.
-3. Add the service account as **Viewer** on the GA4 property (GA4 Admin → Property Access Management — a property grant, separate from GCP IAM).
-4. Find the numeric property ID (GA4 Admin → Property Settings) — it is **not** the `G-XXXXXXXXXX` measurement ID wired into the storefront; accounts often hold more than one look-alike property, so confirm it against the property's data-stream measurement ID before wiring it.
-5. Set `GA4_SA_KEY_PATH` and `GA4_PROPERTY_ID` in the fleet `.env`.
+3. Find the property to read (GA4 Admin → Property Settings shows its numeric ID, which is **not** the `G-XXXXXXXXXX` measurement ID wired into the storefront). Accounts often hold more than one look-alike property, so confirm it against the property's data-stream measurement ID.
+4. Add the service account as **Viewer** on that property, and only on the properties bots should read (GA4 Admin → Property Access Management — a property grant, separate from GCP IAM).
+5. Set `GA4_SA_KEY_PATH` in the fleet `.env`.
 
-See [library/integrations/google-analytics.md](../library/integrations/google-analytics.md) for the full walkthrough and gotchas.
+Before #3398's fork F17 this connector ran a third-party server that took the property from `GA4_PROPERTY_ID`; that variable now does nothing and can be deleted. See [library/integrations/google-analytics.md](../library/integrations/google-analytics.md) for the full walkthrough and gotchas.
 
 ### Google Search Console
 
@@ -237,7 +240,7 @@ Read-only Google Search Console access — organic search queries, pages, impres
 {
   "google-search-console": {
     "command": "uvx",
-    "args": ["--from", "mcp-search-console", "mcp-search-console"],
+    "args": ["--from", "mcp-search-console==0.6.0", "mcp-search-console"],
     "env": {
       "GSC_CREDENTIALS_PATH": "/abs/path/to/gsc-service-account.json",
       "GSC_SKIP_OAUTH": "true",
@@ -316,25 +319,6 @@ Manage containers on the Pi — list, start, stop, logs, images.
 
 ## Productivity
 
-### Spotify
-
-Playback control, search, playlists, queue management.
-
-```json
-{
-  "spotify": {
-    "command": "npx",
-    "args": ["-y", "@modelcontextprotocol/server-spotify"],
-    "env": {
-      "SPOTIFY_CLIENT_ID": "your_client_id",
-      "SPOTIFY_CLIENT_SECRET": "your_client_secret"
-    }
-  }
-}
-```
-
-**Setup:** [developer.spotify.com](https://developer.spotify.com) → Create app → copy Client ID/Secret. First run triggers OAuth.
-
 ### Granola (Meeting Transcripts)
 
 Access meeting notes and transcripts from Granola.
@@ -348,11 +332,11 @@ Access meeting notes and transcripts from Granola.
 }
 ```
 
-**Setup:** Requires Granola account. The MCP remote connection handles auth.
+**Setup:** Requires Granola account. The MCP remote connection handles auth. Set `GRANOLA_MCP_PORT` in the fleet `.env` (the `8002` above is an example).
 
 ## DevOps / Infrastructure
 
-These are CLI-based integrations, not MCP servers — there's no `library/mcp/*.json` fragment for any of them. Each ships a set of clauDNA skills plus a token env-contract instead of an interactive CLI login: a bot is headless, so there's no browser around to complete an OAuth flow in. List the service under the bot's `integrations:` key in `fleet.yaml` (it isn't auto-paired via `mcp:` the way GitHub/Notion/etc. are) — see [library/integrations/README.md](../library/integrations/README.md) for the full mechanism.
+These are CLI-based integrations, not MCP servers — there's no `library/mcp/*.json` fragment for any of them. Each has a guide in `library/integrations/`. Some declare token variables (Railway, Modal, Neon, Snowflake); Vercel and DigitalOcean declare none and normally rely on a CLI login already made on the host (the `deploy-status` skill also passes `VERCEL_TOKEN`), since a bot is headless and has no browser to complete an OAuth flow in. List the service under the bot's `integrations:` key in `fleet.yaml` (it isn't auto-paired via `mcp:` the way GitHub/Notion/etc. are) — see [library/integrations/README.md](../library/integrations/README.md) for the full mechanism.
 
 ### Vercel
 
@@ -376,7 +360,7 @@ Serverless GPU/CPU compute — deployed apps, functions, containers.
 
 **Skills:** `/claudna:modal status` (workspace overview), `/claudna:modal logs` (view/debug logs), `/claudna:modal deploy` (deploy apps).
 
-**Setup:** host-level `modal` CLI auth (workspace-scoped secrets/volumes). See [library/integrations/modal.md](../library/integrations/modal.md).
+**Setup:** set `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET` (one token pair, both needed) in the fleet `.env`, or use a host login (`modal token set`). See [library/integrations/modal.md](../library/integrations/modal.md).
 
 ### Neon (PostgreSQL)
 
@@ -396,7 +380,7 @@ Raw `doctl` commands (`doctl compute droplet list`, `doctl apps logs <id>`, `doc
 
 Warehouse queries and schema exploration.
 
-**Skills:** `/claudna:snowflake-query` (run SQL / explore schema), `/claudna:snowflake-cutover` (migrate a project's connection to RSA key-pair auth).
+**Skills:** none shipped by name; use any Snowflake domain skill or agent the bot has, otherwise `snowsql`.
 
 **Setup:** RSA key-pair auth via a 7-var env-contract — `SNOWFLAKE_ACCOUNT`, `SNOWFLAKE_USER`, `SNOWFLAKE_ROLE`, `SNOWFLAKE_WAREHOUSE`, `SNOWFLAKE_DATABASE`, `SNOWFLAKE_PRIVATE_KEY_PATH`, `SNOWFLAKE_PRIVATE_KEY` — no dbt or `profiles.yml` involved. **READ ONLY by default:** SELECT queries only, unless a human explicitly approves DDL/DML. See [library/integrations/snowflake.md](../library/integrations/snowflake.md).
 
@@ -429,7 +413,7 @@ Specialist bots with domain focus:
 ### Full-Stack Bots (6+ MCP servers)
 
 Manager/assistant bots with broad capabilities:
-- **Personal assistant:** GitHub + Notion + Gmail + Calendar + Home Assistant + Slack + Spotify + Docker
+- **Personal assistant:** GitHub + Notion + Gmail + Calendar + Home Assistant + Slack + Docker
 
 ### Resource Impact
 

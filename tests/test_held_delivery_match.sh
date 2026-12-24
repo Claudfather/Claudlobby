@@ -82,6 +82,8 @@ check "text: an assignment delivery's envelope" 0 text \
     "$(box "[Claudlobby assignment delivery] Task: wi_0 Assignment: asg_0 Message: $MSG" "Fix it." "$TRAILER")"
 check "chip: one paste chip, +1 line (the trailer's)" 0 chip "$(box "[Pasted text #1 +1 lines]")"
 check "chip: one paste chip, +2 lines (a swallowed Enter's CR)" 0 chip "$(box "[Pasted text #3 +2 lines]")"
+check "chip: \"+1 line\", as Claude Code writes one" 0 chip "$(box "[Pasted text #1 +1 line]")"
+check "chip: broken over two rows (#3309)" 0 chip "$(box "[Pasted" "text #3 +1 line]")"
 
 # --- a turn is running, or no message is held ------------------------------------
 busy_frame="$(printf '%s\n' "✻ Cogitating… (12s · esc to interrupt)")
@@ -167,6 +169,49 @@ check "not-shown: the captured slash-command picker" 1 not-shown "$(cat "$FIXTUR
 check "not-shown: the captured picker before a compaction" 1 not-shown "$(cat "$FIXTURE_DIR/compact-at-pre-compact.txt")"
 check "not-held: a menu's indented pointer under this delivery" 1 not-held \
     "$(box "$ENVELOPE body" "$TRAILER"; printf '%s\n' "" "  ❯ 1. Yes, try it" "    2. Not now" "" "  Enter to confirm · Esc to cancel")"
+
+# --- a box taller than the pane: its top border reads "↑ N more" (#3041) ----------
+# The border replaces the box's first rows, the glyph line among them; the rows in
+# view are the tail of the message, indented. tail needs this message's trailer as
+# the only one, at the end, no envelope heading or chip in view, and an empty read
+# before the send, the same rule as for a chip.
+MARK="─── ↑ 22 more ──────────────────────────── NAME-20261126-1600 ─"
+FOOT="  ⏵⏵ auto mode on · 3 shells"
+
+# marked <row>... -- an idle frame: earlier output, the border, the rows in view
+# (indented), the rule, a blank row, the footer.
+marked() {
+    printf '%s\n' "● Done. The earlier turn's last line." "" "$MARK"
+    local l
+    for l in "$@"; do printf '  %s\n' "$l"; done
+    printf '%s\n' "$RULE" "" "$FOOT"
+}
+
+tail_frame="$(marked "xxxx xxxx xx xxx. xxxxx xx xxxx" "the rest of the message $TRAILER")"
+check "tail: the rows in view end with this message's trailer" 0 tail "$tail_frame"
+check_before held "tail-unproven: the box held text before the send" 1 tail-unproven "$tail_frame"
+check_before unknown "tail-unproven: the box could not be read before the send" 1 tail-unproven "$tail_frame"
+check_before "" "tail-unproven: no read of the box before the send" 1 tail-unproven "$tail_frame"
+check "tail: an empty prompt line in the transcript above the border" 0 tail \
+    "$(printf '%s\n' "❯${NBSP}" ""; marked "xxxx" "end $TRAILER")"
+check "tail: an earlier prompt in the transcript above the border" 0 tail \
+    "$(printf '%s\n' "❯ an earlier prompt" ""; marked "xxxx" "end $TRAILER")"
+check "tail: a quoted '>' row in view" 0 tail "$(marked "> a quoted row" "end $TRAILER")"
+
+check "chips: frame A, a chip broken across the last two rows" 1 chips \
+    "$(marked "xxxxxxx xxxx xxxxx'x xxx xxxxxxxxx xxx xxxx xxxx.xx. - xx: xxxx \"xxxxxxx.\"" \
+        "xx xxx xxxxxx xxx xxx xxxxxxx.xx xxxx xx xxx xxxxxxx. xxxx xxxx[Pasted text" "#474 +1 lines]")"
+check "chips: frame B, a notice row above the border, the chip after a dash" 1 chips \
+    "$(printf '%s\n' "  xxx'xx xxxx xx% xx xxxx xxxxxx xxxxx · xxxxxx xxx xx, xxx (xxxxxxx/xxx_xxxx…" "$MARK" \
+        "  xxxxxxx-xxxxxx-xxxx-xxxx.xxxx xxxx" "  xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx - [Pasted" "  text #485 +1 lines]" \
+        "$RULE" "" "$FOOT")"
+check "not-shown: the box's last rows are out of view too (↓ N more)" 1 not-shown \
+    "$(printf '%s\n' "● Done." "" "─── ↑ 5 more · ↓ 3 more ──────── NAME-20261126-1600 ─" "  xx $TRAILER" "$RULE" "" "$FOOT")"
+check "glued: another message's trailer in view" 1 glued "$(marked "xx ⟦plane:${OTHER}⟧" "end $TRAILER")"
+check "glued: an envelope heading in view" 1 glued "$(marked "[Claudlobby ordinary message] xx" "end $TRAILER")"
+check "glued: text after this message's trailer" 1 glued "$(marked "end $TRAILER" "after")"
+check "text: an old border in the transcript above a normal box" 0 text \
+    "$(printf '%s\n' "$MARK" "  an old row" "$RULE" ""; box "$ENVELOPE body" "$TRAILER")"
 
 echo ""
 echo "=== $passed/$total passed ==="

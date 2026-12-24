@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import replace
 from textwrap import dedent
 
 import pytest
 
+from claudlobby.known_values import KNOWN_EFFORTS
 from claudlobby.newbot import (
     NewBotInputs,
     _yaml_list,
@@ -18,7 +20,6 @@ from claudlobby.newbot import (
     _add_to_team,
     maybe_create_voice,
     interactive_collect,
-    env_text_with_token,
 )
 from tests.package_fixtures import source_package
 from claudlobby.paths import Paths
@@ -410,6 +411,38 @@ def test_interactive_collect_offers_the_inherited_remote_control(
         assert line in stanza
 
 
+def test_interactive_collect_starts_a_new_bot_at_xhigh(tmp_path, monkeypatch):
+    """A blank answer to the effort question gives xhigh, and the question
+    names every level a person can choose."""
+    root = tmp_path / "repo"
+    (root / "library" / "expertise").mkdir(parents=True)
+    (root / "library" / "expertise" / "base-engineering.md").write_text("base")
+    paths = Paths(root=root, package=replace(source_package(), library=root / "library"))
+    answers, prompts = iter(_wizard_answers("")), []
+
+    def answer(prompt):
+        prompts.append(prompt)
+        return next(answers)
+
+    monkeypatch.setattr("builtins.input", answer)
+    result = interactive_collect(paths)
+    assert result.effort == "xhigh"
+    assert "      effort: xhigh" in render_stanza(result)
+    question = next(p for p in prompts if p.startswith("Effort"))
+    offered = question.split("(", 1)[1].split(")", 1)[0].split("/")
+    assert set(offered) == KNOWN_EFFORTS
+
+
+def test_bot_create_help_names_the_effort_levels(capsys):
+    from claudlobby.__main__ import main
+
+    with pytest.raises(SystemExit):
+        main(["bot", "create", "--help"])
+    text = " ".join(capsys.readouterr().out.split())
+    offered = re.search(r"--effort EFFORT ([a-z]+(?: / [a-z]+)*)", text).group(1)
+    assert set(offered.split(" / ")) == KNOWN_EFFORTS
+
+
 def test_interactive_collect_retains_pasted_voice_without_writing(tmp_path, monkeypatch):
     """Keep pasted content for the command's dry-run and confirmation gates."""
     root = tmp_path / "repo"
@@ -478,7 +511,7 @@ def test_new_bot_materializes_pending_voice_only_after_confirmation(
         assert backup.read_text() == FLEET_WITH_BOTS
         kept = "OTHER=keep\n" if mode == "confirm-existing" else ""
         try:
-            assert token_file.read_text() == kept + "TELEGRAM_TOKEN_BOT_A=fixture-token\n"
+            assert token_file.read_text() == kept + "export TELEGRAM_TOKEN_BOT_A='fixture-token'\n"
             assert (token_file.stat().st_mode & 0o777) == 0o600
             if reader is not None:
                 # The token went to a new file: the earlier reader still sees only the old one.
@@ -741,28 +774,44 @@ def test_bot_create_asks_again_until_the_token_env_is_a_variable_name(tmp_path, 
     assert main(["--root", str(tmp_path), "bot", "create", "--interactive", "--yes"]) == 0
     out = capsys.readouterr()
     assert next(answers, None) is None
-    assert (tmp_path / ".env").read_text() == f"TELEGRAM_TOKEN_OK={FAKE_TOKEN}\n"
+    assert (tmp_path / ".env").read_text() == f"export TELEGRAM_TOKEN_OK='{FAKE_TOKEN}'\n"
     assert "token_env: TELEGRAM_TOKEN_OK" in (tmp_path / "fleet.yaml").read_text()
     assert out.out.count(TOKEN_ENV_RULE) == len(NOT_VARIABLE_NAMES)
     assert not any(name in out.out + out.err for name in NOT_VARIABLE_NAMES.values())
 
 
-# ---------------------------------------------------------------------------
-# .env token management
-# ---------------------------------------------------------------------------
+def test_the_wizard_asks_again_for_a_token_name_a_key_cannot_have(tmp_path, monkeypatch, capsys):
+    """A variable name the .env writer refuses is caught at its question, not after the last one."""
+    (tmp_path / "fleet.yaml").write_text(FLEET_WITH_BOTS)
+    base = _wizard_answers("")
+    answers = iter(base[:18] + ["telegram_token", "PATH", "TELEGRAM_TOKEN_OK"] + base[19:])
+    monkeypatch.setattr("builtins.input", lambda *_a: next(answers))
+    assert interactive_collect(Paths(root=tmp_path, package=source_package())).token_env == "TELEGRAM_TOKEN_OK"
+    out = capsys.readouterr().out
+    assert "capital letters" in out and "PATH is a name the computer" in out
 
 
-class TestEnvTextWithToken:
-    def test_a_new_file(self):
-        assert env_text_with_token("", "MY_TOKEN", "secret123") == "MY_TOKEN=secret123\n"
+@pytest.mark.parametrize("case", ["quote", "linked"])
+def test_bot_create_refuses_a_token_it_cannot_save_before_writing_anything(tmp_path, monkeypatch, capsys, case):
+    from claudlobby import context, newbot
+    from claudlobby.__main__ import main
 
-    def test_appends_to_existing(self):
-        assert env_text_with_token("EXISTING=value", "NEW_TOKEN", "abc") == "EXISTING=value\nNEW_TOKEN=abc\n"
-
-    def test_updates_existing_key(self):
-        assert (env_text_with_token("MY_TOKEN=old\nOTHER=keep\n", "MY_TOKEN", "new")
-                == "MY_TOKEN=new\nOTHER=keep\n")
-
-    def test_a_backslash_in_the_token_is_written_as_is(self):
-        assert (env_text_with_token("MY_TOKEN=old\n", "MY_TOKEN", r"a\1b\g<0>c")
-                == "MY_TOKEN=a\\1b\\g<0>c\n")
+    root = tmp_path / "data"
+    root.mkdir()
+    (root / "fleet.yaml").write_text(FLEET_WITH_BOTS)
+    if case == "linked":
+        (root / "shared.env").write_text("OTHER=keep\n")
+        (root / ".env").symlink_to(root / "shared.env")
+    else:
+        (root / ".env").write_text("OTHER=keep\n")
+    before = _files(tmp_path)
+    token = "fake'token" if case == "quote" else FAKE_TOKEN
+    pending = NewBotInputs(name="bot-a", expertise=["software-engineering"], voice="voices/bot-a.md",
+                           voice_text="Terse.", token_env="TELEGRAM_TOKEN_BOT_A", telegram_token=token)
+    monkeypatch.setattr(context, "resolve_paths", lambda **kwargs: Paths(root=root, package=source_package()))
+    monkeypatch.setattr(newbot, "interactive_collect", lambda paths: pending)
+    assert main(["--root", str(root), "bot", "create", "--interactive", "--yes"]) == (2 if case == "quote" else 4)
+    out = capsys.readouterr()
+    assert ("single quote" if case == "quote" else f"symlink to {(root / 'shared.env').resolve()}") in out.out + out.err
+    assert token not in out.out + out.err
+    assert _files(tmp_path) == before

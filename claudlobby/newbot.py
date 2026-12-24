@@ -27,6 +27,7 @@ import yaml
 log = logging.getLogger(__name__)
 
 from .config import _check_token_env, load_fleet
+from .dotenv import name_refusal
 from .paths import INSTRUCTION_FILE_NAMES, Paths
 from .prompts import ask as _ask, ask_yn as _ask_yn, ask_pick as _ask_pick
 
@@ -314,27 +315,6 @@ def token_env_refusal(token_env: str | None, name: str) -> str | None:
 
 
 # ----------------------------------------------------------------------
-# .env management — token write
-# ----------------------------------------------------------------------
-
-
-def env_text_with_token(text: str, token_env: str, token: str) -> str:
-    """Return a .env file's ``text`` with TOKEN_ENV=token set: every line for the key
-    replaced, or the line appended. The caller writes the result to a new owner-only
-    file and renames it into place (``commands/scaffolding.py``), so the token never
-    reaches a file another account can read, even through a descriptor opened earlier.
-    """
-    pattern = re.compile(rf"^{re.escape(token_env)}=.*$", re.MULTILINE)
-    line = f"{token_env}={token}"
-    if pattern.search(text):
-        # A function, so a backslash in the token is written as is, never read as a group reference.
-        return pattern.sub(lambda _match: line, text)
-    if text and not text.endswith("\n"):
-        text += "\n"
-    return text + line + "\n"
-
-
-# ----------------------------------------------------------------------
 # Interactive prompts
 # ----------------------------------------------------------------------
 
@@ -424,7 +404,7 @@ def interactive_collect(paths: Paths) -> NewBotInputs:
 
     mission = _ask("Mission (one-paragraph charter)")
     model = _ask("Model (opus/sonnet/haiku)", default="opus") or None
-    effort = _ask("Effort (max/default)", default="max") or None
+    effort = _ask("Effort (low/medium/high/xhigh/max)", default="xhigh") or None
     account = _ask("Account key (default/work/etc)", default="default")
 
     print()
@@ -464,7 +444,7 @@ def interactive_collect(paths: Paths) -> NewBotInputs:
     handle = _ask("Telegram bot @handle (without @)", default=handle_default)
     token_env_default = f"TELEGRAM_TOKEN_{name.upper().replace('-', '_')}"
     token_env = _ask("Env var name for the token", default=token_env_default)
-    while (refusal := token_env_refusal(token_env, name)) is not None:
+    while (refusal := token_env_refusal(token_env, name) or name_refusal(token_env)) is not None:
         print(f"  ({refusal})")
         token_env = _ask("Env var name for the token", default=token_env_default)
     require_mention = _ask_yn("Require @-mention to respond?", default=True)

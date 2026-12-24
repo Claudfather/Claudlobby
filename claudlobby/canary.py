@@ -14,13 +14,16 @@ import os
 from pathlib import Path
 import re
 import secrets
+import shlex
 import shutil
 import signal
 import stat
 import subprocess
+import sys
 import tempfile
 import time
 
+from .canary_agent import MANAGER_CONTROLS, WORKER_EXIT, WORKER_IDLE
 from .canary_fixture import BOTS, FLEET, prepare
 from .installation import Installation, native_start_fence
 from .resources import get_resources
@@ -44,15 +47,27 @@ class _Refusal(CanaryError):
         self.message = error.get("message", "unspecified error")
         super().__init__(f"{operation} refused: {self.message}")
 
+    def transient_bot_inventory(self, bot, filename):
+        # If the transition precedes launchctl print, the same unit can
+        # disagree with the first list both at print and at the final list.
+        changed = f"{filename}: declared launchd activity changed during inventory"
+        printed = f"{filename}: cannot observe effective definition: launchd list/print activity changed"
+        prefix = "incomplete enrollment inventory: "
+        cause = self.data.get("cause")
+        return (self.command == "bot.stop" and self.code == "unavailable"
+                and cause in (prefix + changed, f"{prefix}{printed}; {changed}")
+                and self.data == dict(fleet=FLEET, bot=bot, requested="stop", native_outcome="unattempted",
+                                      runtime_state="unknown", cause=cause))
+
     def transient_recorder_inventory(self):
         # Only the pre-effect operator check emits this exact cause. An
         # uncertain stop instead reports member outcomes. Never replay it.
         cause = self.data.get("cause")
         return (self.command == "host.supervision.stop" and self.code == "unavailable"
-                and isinstance(cause, str) and self.data == {"cause": cause}
-                and self.message == f"operator ancestry could not be verified: {cause}"
-                and re.fullmatch(r"incomplete enrollment inventory: [\w.@+-]+\.plist: "
-                                 r"loaded ownership remained unobservable", cause) is not None)
+                and isinstance(cause, str) and bool(cause)
+                and self.data.keys() == {"cause", "loaded_ownership_unobservable"}
+                and self.data["loaded_ownership_unobservable"] is True
+                and self.message == f"operator ancestry could not be verified: {cause}")
 
 
 def _prefix():
@@ -83,6 +98,11 @@ class Canary:
     @property
     def marker(self):
         return self.base / ".canary"
+
+    @property
+    def removal(self):
+        """Holds the command that removes this canary, for a person: nothing here runs it."""
+        return self.base / ".remove-with"
 
     def binding(self):
         info = self.base.lstat()
@@ -227,10 +247,11 @@ class Native:
                     endpoint.unlink()
 
 
-def _start(canary, adapter, native):
+def _start(canary, adapter, native, *, bots=BOTS):
     from .plane.daemon import probe_daemon_info
 
-    _, file, target, endpoint = tuple(native.files(canary))[-1]
+    files = tuple(native.files(canary))
+    _, file, target, endpoint = files[-1]
     source = canary.install.data_root / "runtime/_host/timers" / file.name
     adapter.read("svc_bot_enroll_exact", source, file, target)
     deadline = time.monotonic() + 30
@@ -243,12 +264,13 @@ def _start(canary, adapter, native):
         time.sleep(0.2)
     # Sequential starts keep the two cold-start observations independent.
     starts = {}
-    for bot in BOTS:
+    for bot in bots:
         started = time.monotonic()
         outcome = canary.command("--fleet", FLEET, "bot", "start", bot)
         if outcome["state"] != "running":
             raise CanaryError(f"{bot} did not reach running")
         starts[bot] = round(time.monotonic() - started, 3)
+    _register_linux_bots(native.manager, files)
     return starts
 
 
@@ -352,6 +374,33 @@ def _published(canary, adapter, publication):
     return native, files, watchdog[0] if watchdog else None
 
 
+def _stop_bot(canary, adapter, publication, native, bot, file):
+    # launchd can finish the initial job while inventory is reading it.
+    # Only an exact pre-effect refusal permits a second stop.
+    for delay in (1, None):
+        try:
+            canary.command("--fleet", FLEET, "bot", "stop", bot, "--now")
+            return
+        except _Refusal as exc:
+            if native.manager != "Darwin" or delay is None or not exc.transient_bot_inventory(bot, file.name):
+                raise
+            time.sleep(delay)
+            if canary.check() != publication:
+                raise
+            _published(canary, adapter, publication)
+            # Other units may already be gone during teardown. This
+            # particular definition must still be present after the read.
+            if not file.is_file() or file.is_symlink():
+                raise
+
+
+def _removal_command(identifier):
+    """`canary down` with the CLI that is running now, as a person types it. An environment can name another one."""
+    program = Path(sys.argv[0]).absolute()
+    cli = [sys.executable, "-m", "claudlobby"] if program.name == "__main__.py" else [str(program)]
+    return shlex.join([*cli, "canary", "down", identifier])
+
+
 def _teardown(canary, adapter):
     from .active_config import _snapshot_path
 
@@ -370,7 +419,7 @@ def _teardown(canary, adapter):
                 continue
             if bot:
                 try:
-                    canary.command("--fleet", FLEET, "bot", "stop", bot)
+                    _stop_bot(canary, adapter, publication, native, bot, file)
                 except _Refusal as exc:
                     # A late inventory failure can follow de-enrollment. Never
                     # reissue a stop with unknown effects. Demand fresh proof
@@ -396,11 +445,22 @@ def _teardown(canary, adapter):
     shutil.rmtree(canary.base)
 
 
-def up():
+def up(*, with_undeclared_dir=False, worker_activity=None, manager_dialog=False,
+       with_legacy_pulse=False, with_projects=False, with_env_tiers=False, slow_manager=False,
+       tokenless_bridge=False):
     from .active_config import publish_current_config
 
+    other_options = any((with_undeclared_dir, worker_activity, manager_dialog, with_projects, with_env_tiers))
+    if tokenless_bridge and (other_options or slow_manager or with_legacy_pulse):
+        raise CanaryError("tokenless bridge needs a separate canary")
+    # Original pulse keeps episode and pane clocks per bot name, even
+    # across fleets in one installation. Only the prompt delay can be
+    # combined with the otherwise standalone legacy check.
+    if with_legacy_pulse and other_options:
+        raise CanaryError("legacy pulse needs a separate canary, optionally with --slow-manager")
     resources = get_resources()
     canary = Canary(secrets.token_hex(10))
+    removal = _removal_command(canary.id)
     canary.base.mkdir(mode=0o700)
     try:
         canary.mark()
@@ -413,6 +473,7 @@ def up():
         adapter = Adapter(resources)
         try:
             (canary.base / "tmp").mkdir()
+            canary.removal.write_bytes(os.fsencode(removal))
             config = Path.home() / ".config/claudlobby"
             config.mkdir(parents=True)
             (config / "system.yaml").write_text(f"host:\n  unit_prefix: {canary.prefix}\n")
@@ -420,18 +481,24 @@ def up():
             native.directory.mkdir(parents=True, exist_ok=True)
             if native.directory.stat().st_uid != os.getuid():
                 raise CanaryError("unit directory belongs to another user")
-            snapshot = prepare(canary.base, canary.prefix, resources, native.placement())
+            snapshot = prepare(canary.base, canary.prefix, resources, native.placement(),
+                               with_undeclared_dir=with_undeclared_dir, worker_activity=worker_activity,
+                               manager_dialog=manager_dialog, slow_manager=slow_manager,
+                               with_legacy_pulse=with_legacy_pulse, with_projects=with_projects,
+                               with_env_tiers=with_env_tiers, tokenless_bridge=tokenless_bridge)
             native.absent(canary, adapter, before=True)
             publish_current_config(snapshot, installation=canary.install, expected_previous=None,
                                    before_replace=lambda: canary.mark(snapshot["fingerprint"]))
-            starts = _start(canary, adapter, native)
-            return {**canary.describe(), "manager": native.manager, "start_seconds": starts}
+            # The missing-token scenario must observe the failed worker start itself.
+            starts = _start(canary, adapter, native, bots=("manager",) if tokenless_bridge else BOTS)
+            return {**canary.describe(), "manager": native.manager, "start_seconds": starts,
+                    "remove": removal}
         except BaseException as exc:
             try:
                 _teardown(canary, adapter)
             except Exception as cleanup:
                 raise CanaryError(f"canary {canary.id} retained after {type(exc).__name__}, "
-                                  f"teardown unproved: {cleanup}") from exc
+                                  f"teardown unproved: {cleanup}. Remove with: {removal}") from exc
             raise
 
 
@@ -439,6 +506,11 @@ def down(identifier):
     canary = Canary(identifier)
     resources = get_resources()
     with canary.locked(), _isolated(canary):
+        if Path(__file__).resolve().is_relative_to(canary.base):
+            # The canary's own CLI holds its runtime lock for as long as this command runs, and the removal needs
+            # that lock for itself. It would stop both bots and the recorder first and refuse then.
+            raise CanaryError("a canary's own CLI cannot remove it. Nothing was stopped. "
+                              f"Run: {os.fsdecode(canary.removal.read_bytes())}")
         _teardown(canary, Adapter(resources))
     return {"id": identifier, "removed": True}
 
@@ -453,18 +525,23 @@ def listing():
             continue
 
 
-def _crash_worker(canary, *, repeat=False):
-    pipe = canary.base / "worker-exit"
-    fd = os.open(pipe, os.O_NONBLOCK | os.O_WRONLY | os.O_NOFOLLOW)
+def _request_control(canary, control, *, repeat=False, missing=None):
+    pipe = canary.base / control.name
+    try:
+        fd = os.open(pipe, os.O_NONBLOCK | os.O_WRONLY | os.O_NOFOLLOW)
+    except FileNotFoundError as exc:
+        if missing is None:
+            raise
+        raise CanaryError(missing) from exc
     try:
         info = os.fstat(fd)
         if not stat.S_ISFIFO(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1:
-            raise CanaryError("invalid offline worker control")
+            raise CanaryError("invalid offline agent control")
         fault = canary.base / "repeat-exit"
         if repeat:
             fault.touch(mode=0o600, exist_ok=False)
         try:
-            os.write(fd, b"x")
+            os.write(fd, control.token)
         except BaseException:
             if repeat:
                 fault.unlink(missing_ok=True)
@@ -534,8 +611,10 @@ def _sweep(canary, row, lock):
         raise CanaryError(f"watchdog sweep did not complete (exit {process.returncode}): {tail[-300:]}")
 
 
-def _register_linux_bots(files):
-    # The shipped sweep tests registration in the user's config dir.
+def _register_linux_bots(manager, files):
+    if manager != "Linux":
+        return
+    # Both pulse and the watchdog test registration in the user's config dir.
     # Its private HOME sees only links to the two exact runtime units.
     directory = Path.home() / ".config/systemd/user"
     if directory.resolve() != directory:
@@ -565,29 +644,111 @@ def _worker_endpoint(files):
         return "unconfirmed"
 
 
-def exercise(identifier, action, *, repeat=False):
+def _server_digest(*fields):
+    return hashlib.sha256(json.dumps(fields).encode()).hexdigest()
+
+
+def _server(canary, adapter, row, *, require_current=False):
+    """Bind a private socket to its live offline provider, without exposing host IDs."""
+    from . import native_session
+
+    bot, file, target, endpoint = row
+    if not file.is_file() or not adapter.read("svc_inventory_state", file, target).strip().endswith(
+            (" loaded active", " loaded inactive")):
+        raise CanaryError("canary bot is not enrolled")
+    parent = endpoint.parent.lstat()
+    if not stat.S_ISDIR(parent.st_mode) or parent.st_uid != os.getuid() or parent.st_mode & 0o022:
+        raise CanaryError("untrusted canary socket directory")
+    node = endpoint.lstat()
+    if not stat.S_ISSOCK(node.st_mode) or node.st_uid != os.getuid() or node.st_nlink != 1:
+        raise CanaryError("invalid canary server socket")
+    account = canary.base / "home" / bot
+    directory = canary.install.data_root / "local" / FLEET / "runtime/bots" / bot
+    binding = directory, endpoint.name, endpoint.parent.parent
+    receipt = native_session._binding(native_session.read(directory), *binding, account)
+    live = native_session.observe(adapter, *binding, process_start=True)
+    provider = native_session._provider_session(directory, account, live)
+    # A watchdog launch can still be pending. It may be observed from the
+    # exact provider record, but never targeted until its receipt confirms.
+    if require_current and (receipt["pending"] or receipt["process"] != live["process"]
+                            or receipt.get("provider_start") != live["process_start"]):
+        raise CanaryError("worker has no confirmed current process")
+    if (provider["sessionId"] != receipt["session_id"] or receipt != native_session.read(directory)
+            or not os.path.samestat(node, endpoint.lstat())):
+        raise CanaryError("canary server identity changed")
+
+    identity = {"socket": _server_digest(node.st_dev, node.st_ino),
+                "pane": _server_digest(live["process"], live["process_start"])}
+    return identity, binding
+
+
+def _servers(canary, adapter, files, *, require_current=False):
+    bots = {row[0]: row for row in files if row[0]}
+    manager, _ = _server(canary, adapter, bots["manager"])
+    if not require_current and _worker_endpoint(files) in {"absent", "refused"}:
+        return {"manager": manager, "worker": None}, None
+    worker, binding = _server(canary, adapter, bots["worker"], require_current=require_current)
+    if any(worker[key] == manager[key] for key in ("socket", "pane")):
+        raise CanaryError("canary servers are not independent")
+    return {"manager": manager, "worker": worker}, binding
+
+
+def _stop_worker_server(canary, adapter, files):
+    from .bot_operations import _operation_lock
+
+    # The fixture lock excludes sweeps and other canary operations. The
+    # private CLI uses the bot lifecycle lock for starts, stops and restarts.
+    # Hold both from the first live observation through the adapter effect.
+    with _operation_lock(canary.install.data_root, "canary server stop"):
+        _, binding = _servers(canary, adapter, files, require_current=True)
+        if adapter.read("svc_activation_stop_private_server", *binding) != "effect-attempted\n":
+            raise CanaryError("private server stop was not confirmed")
+
+
+def exercise(identifier, action, *, repeat=False, server=False, activity=False, control=None):
     canary = Canary(identifier)
     resources = get_resources()
     with canary.locked() as lock, _isolated(canary):
         publication = canary.check()
         if not publication:
             raise CanaryError("canary has no publication")
-        native, files, watchdog = _published(canary, Adapter(resources), publication)
+        adapter = Adapter(resources)
+        native, files, watchdog = _published(canary, adapter, publication)
+        if action == "servers":
+            servers, _ = _servers(canary, adapter, files)
+            return {"id": identifier, "servers": servers}
+        if action == "manager":
+            if control not in MANAGER_CONTROLS:
+                raise CanaryError("unknown offline manager control")
+            _request_control(canary, MANAGER_CONTROLS[control],
+                             missing="manager control requires --with-legacy-pulse")
+            return {"id": identifier, "outcome": f"manager {control} requested"}
         if watchdog is None:
             raise CanaryError("create a new canary with watchdog support")
         fault = canary.base / "repeat-exit"
         if action == "clear":
+            if activity:
+                if os.path.lexists(fault):
+                    raise CanaryError("clear the recurring fault before resetting activity")
+                _request_control(canary, WORKER_IDLE,
+                                 missing="activity reset requires a held or stalled worker")
+                return {"id": identifier, "outcome": "worker idle requested"}
             from .canary_agent import locked_fault
             with locked_fault(fault) as (_, count):
                 fault.unlink()
             return {"id": identifier, "outcome": "fault cleared", "recurring_exits": count}
         if action == "crash":
-            _crash_worker(canary, repeat=repeat)
+            if server:
+                if repeat or os.path.lexists(fault):
+                    raise CanaryError("clear the recurring fault before stopping a server")
+                _stop_worker_server(canary, adapter, files)
+                return {"id": identifier, "outcome": "worker server stop requested"}
+            _request_control(canary, WORKER_EXIT, repeat=repeat)
             return {"id": identifier, "outcome": "worker exit requested"}
         if action != "tick":
             raise CanaryError("unknown exercise")
-        if native.manager == "Linux":
-            _register_linux_bots(files)
+        # Refuse a changed registration before giving the watchdog control.
+        _register_linux_bots(native.manager, files)
         endpoint = _worker_endpoint(files)
         _sweep(canary, watchdog, lock)
         return {"id": identifier, "outcome": "watchdog completed", "worker_socket_before": endpoint}

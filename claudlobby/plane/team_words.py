@@ -2,7 +2,8 @@
 
 The library's own titles and descriptions are written for bots and builders, and expertise files
 have none, so the workspace reads these lines instead: one sentence each, no code, no paths. They
-cover the parts the website's starter team (``examples/teams/local-project``) is equipped with.
+cover the parts the starter team a computer starts (``examples/teams/project-team``) is equipped with,
+and those of today's typed guide's (``examples/teams/local-project``).
 A part with no line here is named in title case and counted with the team's routines.
 
 The team-level lines (``CAN`` and ``ASKS_FIRST``) each name the rule they rest on. The read shows
@@ -17,7 +18,7 @@ ROLES = {
     "lead": ("Lead", (("Takes your requests, plans the work, hands it out and reports back to you.", ()),)),
     "engineer": ("Engineer", (
         ("Does the work in your project: changes files, installs what's needed, runs the tests.",
-         (("mission", "install the project's dependencies, run its tests and build"),)),
+         (("told", "install the dependencies the project declares"), ("told", "run its tests and build"))),
         ("Does the work in your project and reports it to the lead.", ()))),
     "reviewer": ("Reviewer", (("Checks each piece of work on its own before the lead calls it done.", ()),)),
 }
@@ -28,6 +29,9 @@ GROUPS = (("knows", "Knows about"), ("can", "Can do"), ("rules", "Rules it follo
 #: (kind, name) -> (line, group or None). A group means the part is shown on the bot's card; None
 #: means it is one of the team's routines, counted and listed only in its instructions.
 PARTS = {
+    # A routine, not shown on the card: no line is promised about it.
+    ("expertise", "project-team"): ("Knows how to work in its own copy of the project.", None),
+    ("expertise", "project-team-lead"): ("Knows how to take requests, hand out work and ask for your OK.", None),
     ("expertise", "local-project"): ("Knows how to work inside one project folder on this computer.", "knows"),
     ("skills", "dispatch"): ("Hands work to the engineer and the reviewer, and follows it up.", "can"),
     ("skills", "fleet-status"): ("Checks how each bot on the team is doing.", None),
@@ -43,7 +47,7 @@ PARTS = {
     ("guardrails", "pii-protection"): ("Keeps personal details and secrets out of shared files, chat and logs.", "rules"),
     ("guardrails", "no-fabrication"): ("Reports what really happened, and never makes up results.", "rules"),
     ("guardrails", "claudlobby-dev-in-projects"): ("Keeps the team's own tools apart from your project.", None),
-    ("protocols", "context-management"): ("Clears its working memory between tasks.", None),
+    ("protocols", "context-management"): ("Keeps its conversation across restarts, and asks to compact it when it grows too big.", None),
     ("protocols", "inbound-acknowledgment"): ("Answers your messages straight away, before starting the work.", None),
     ("protocols", "report-back"): ("Reports back on each piece of work.", None),
     ("protocols", "dispatch"): ("Records each handoff on the team's task list.", None),
@@ -56,20 +60,31 @@ PARTS = {
 
 # A rule a team-level line rests on:
 #   ("guardrail", name)  every bot's effective guardrails include it;
-#   ("mission", phrase)  the fleet's mission says it (whitespace and case aside), so every bot is told it;
+#   ("told", phrase)     every bot's expertise says it (whitespace and case aside);
+#   ("mission", phrase)  the template's own mission says it, never the person's goal: the guide's team only;
 #   ("not_denied", tool) no bot's effective deny rules name the tool;
 #   ("allowed", prefix)  some bot's effective allow rules include one that starts with the prefix.
 
 #: What the team can do, each with the rules it rests on (all must hold).
 CAN = (
+    # Only a team started with no goal: its lead alone is allowed message open (setup.py OPENING_RULE).
+    ("Your lead sends you one first message, asking what to work on.",
+     (("allowed", "Bash(claudlobby --json message open --text "),)),
     ("Change files in your project folder.", (("allowed", "Edit(./mounts/project/"),)),
     ("Install what the project needs, and run its tests and build.",
-     (("mission", "install the project's dependencies, run its tests and build"),)),
+     (("told", "install the dependencies the project declares"), ("told", "run its tests and build"))),
     ("Keep its work in git, on its own branches.",
      (("mission", "use local version control"), ("guardrail", "no-push-main"))),
     ("Push branches and open pull requests where your project is already set up for it.",
      (("mission", "Other pushes, branches and pull requests"),
       ("mission", "only where the project already has that connection configured"))),
+    ("Each bot works in its own copy of the project.",
+     (("told", "Each bot works in its own copy of the project"), ("allowed", "Edit(./projects/"))),
+    ("Shares unfinished work with the reviewer.",
+     (("told", "push task branches to the shared repository, so the reviewer can fetch unfinished work"),
+      ("guardrail", "no-destructive-git"))),
+    ("Saves each change separately.",
+     (("told", "Commit each change separately"), ("guardrail", "no-destructive-git"))),
     ("Look things up on the web.", (("not_denied", "WebFetch"), ("not_denied", "WebSearch"))),
 )
 
@@ -77,16 +92,21 @@ CAN = (
 #: set per project, not a block the computer enforces.
 ASKS_FIRST = (
     ("merging into the main branch",
-     (("mission", "Nobody pushes to the main branch"), ("guardrail", "task-scoped-effects"))),
+     (("mission", "Nobody pushes to the main branch"),
+      ("mission", "a change reaches it only through a `merge` task permission"),
+      ("guardrail", "task-scoped-effects"))),
+    ("adding work to your project",
+     (("told", "after the owner approves that exact merge"), ("guardrail", "task-scoped-effects"))),
     ("deploying", (("guardrail", "task-scoped-effects"),)),
     ("spending money", (("guardrail", "task-scoped-effects"),)),
     ("deleting data", (("guardrail", "task-scoped-effects"),)),
     ("sending a message to anyone outside the team",
-     (("mission", "show the owner any message for people outside the team"), ("guardrail", "confirm-before-send"))),
+     (("told", "the lead shows it to the owner in the original request thread"), ("guardrail", "confirm-before-send"))),
 )
 
-#: Model families in words; anything else reads "Claude".
-MODELS = (("opus", "Claude Opus"), ("sonnet", "Claude Sonnet"), ("haiku", "Claude Haiku"))
+#: Model families in words, every one known_values knows (tests/test_plane_bot_words.py); anything else reads "Claude".
+MODELS = (("mythos", "Claude Mythos"), ("fable", "Claude Fable"), ("opus", "Claude Opus"), ("sonnet", "Claude Sonnet"),
+          ("haiku", "Claude Haiku"))
 
 
 def model_words(model):

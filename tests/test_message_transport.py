@@ -1,13 +1,16 @@
-"""One native call, explicit targets and honest outcomes; no tmux/services."""
+"""Native submissions, explicit targets and honest outcomes on private tmux sockets."""
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import replace
 import io
+import os
 from pathlib import Path
 import shlex
 import shutil
 import signal
 import subprocess
+import threading
 import time
 from tempfile import TemporaryDirectory
 
@@ -57,6 +60,17 @@ def test_one_call_preserves_stdin_and_rejects_ambient_shell_and_trace_controls(d
                         "TMPDIR", "PLANE_MSG_ID", "PLANE_EMIT_DISABLED", "PANE_SEND_VERIFY_TICKS"}
     assert (env["PLANE_MSG_ID"], env["PLANE_EMIT_DISABLED"], env["PANE_SEND_VERIFY_TICKS"]) == (MSG, "1", "0")
     assert env["TMUX_TMPDIR"] == env["TMPDIR"] == str(destination.tmux_tmpdir)
+
+
+def test_a_text_with_no_recorded_message_is_sent_with_an_empty_receipt_id(destination):
+    calls = []
+    def runner(command, **kwargs):
+        calls.append(kwargs)
+        return subprocess.CompletedProcess(command, 0,
+            f"transport-v1\tinvoked\ntransport-v1\tresult\t0\t{HASH}\t5\n".encode(), b"")
+    result = transport.send(source_package(), destination, message_id=None, body="hello", runner=runner)
+    assert result.status == "submitted" and len(calls) == 1
+    assert calls[0]["env"]["PLANE_MSG_ID"] == "" and calls[0]["input"] == b"hello"
 
 
 def test_private_bash_wrapper_passes_hostile_text_as_data_once(destination, tmp_path):
@@ -316,7 +330,7 @@ def test_prelaunch_refusal_differs_from_partial_and_timeout_uncertainty(destinat
     package = source_package()
     def must_not_run(*args, **kwargs):
         pytest.fail("invalid input reached the native runner")
-    for message_id, body in ((MSG + "\n", "hi"), (MSG, "has\0null")):
+    for message_id, body in ((MSG + "\n", "hi"), ("", "hi"), (MSG, "has\0null")):
         with pytest.raises(ValueError):
             transport.send(package, destination, message_id=message_id, body=body, runner=must_not_run)
     missing = transport.send(replace(package, native=destination.root / "missing"), destination,
@@ -383,11 +397,9 @@ def test_timeout_allows_shell_exit_cleanup(tmp_path):
     assert not temporary.exists()
 
 
-# #3301: a pane in tmux copy mode gives every key to the copy-mode key table, not
-# to the program in it, so a send typed into one is lost. These run a real tmux
-# server on a private socket, with the input-box stand-in as the recipient.
+# A real tmux server on a private socket, with the input-box stand-in as the recipient.
 @contextmanager
-def _copy_mode_recipient(prefix):
+def _private_recipient(prefix):
     tmux = shutil.which("tmux")
     assert tmux, "native transport requires tmux"
     with TemporaryDirectory(prefix=prefix, dir="/tmp") as scratch:
@@ -425,6 +437,8 @@ def _copy_mode_recipient(prefix):
             subprocess.run([tmux, "-L", socket, "kill-server"], env=env, capture_output=True, timeout=5)
 
 
+# #3301: a pane in tmux copy mode gives every key to the copy-mode key table, not
+# to the program in it, so a send typed into one is lost.
 def _enter_copy_mode(native):
     native("copy-mode", "-t", "worker")
     mode = native("display-message", "-p", "-t", "worker", "#{pane_in_mode} #{session_attached}").stdout
@@ -441,13 +455,147 @@ def _read_submissions(log, expected):
     return log.read_bytes() if log.exists() else b""
 
 
+def test_receiver_records_deliberately_interleaved_chunks():
+    """#2036. Only mixed bytes count as interleaving, never a refused send."""
+    with _private_recipient("-mixed-") as (native, _, log, _, _):
+        chunks = ("A" * 300, "B" * 300, "A" * 300)
+        for chunk in chunks:
+            native("send-keys", "-t", "worker", "-l", "--", chunk)
+        native("send-keys", "-t", "worker", "Enter")
+        mixed = ("".join(chunks) + "\n").encode()
+        assert _read_submissions(log, mixed) == mixed
+
+
+@pytest.mark.parametrize("shared", [False, True], ids=["independent-locks", "shared-lock"])
+def test_overlapping_chunked_sends_to_one_pane(shared):
+    """#2036. A second sender either sees held input or waits for the shared lock."""
+    a, b = ("".join(f"{letter}{i:04d} " for i in range(1, 301)) for letter in "AB")
+    other = "msg_" + "b" * 32
+
+    with _private_recipient("-pair-") as (native, wait_for, log, destination, package):
+        native("resize-window", "-t", "worker", "-x", "250", "-y", "60")
+
+        def runner(command, *, env, **kwargs):
+            if env["PLANE_MSG_ID"] == MSG:
+                if shared:
+                    env["PANE_SEND_CHUNK_SETTLE_S"] = "0.5"
+                else:
+                    # This one-shot hook holds A after its first chunk until
+                    # B has checked the input box.
+                    native("set-hook", "-g", "after-send-keys",
+                           "set-hook -gu after-send-keys ; wait-for b-finished")
+            else:
+                # Launch B once the box shows A's first chunk, before its last.
+                assert "A0300" not in wait_for("A0001")
+                if not shared:
+                    env["PANE_SEND_LOCK_DIR"] = str(destination.root / "different-lock")
+            return transport._run(command, env=env, **kwargs)
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            first = pool.submit(transport.send, package, destination, message_id=MSG,
+                                body=a, timeout=30, runner=runner)
+            try:
+                second = transport.send(package, destination, message_id=other,
+                                        body=b, timeout=30, runner=runner)
+            finally:
+                if not shared:
+                    native("wait-for", "-S", "b-finished")
+        assert first.result().status == "submitted", first.result()
+        expected = f"{a} ⟦plane:{MSG}⟧\n".encode()
+        if shared:
+            assert second.status == "submitted", second
+            expected += f"{b} ⟦plane:{other}⟧\n".encode()
+        else:
+            assert second == transport.TransportOutcome(
+                "failed", reason="recipient input already held text; nothing was sent")
+        assert _read_submissions(log, expected) == expected
+
+
+@pytest.mark.parametrize(("mode", "expected"), [("fresh", ["/resume-it", "set +H; Begin.", "a task"]),
+                                                ("resume", ["a task"])])
+def test_a_message_sent_while_a_start_waits_for_telegram_goes_in_after_the_starts_own_input(
+        monkeypatch, mode, expected):
+    """Runs start-bot.sh itself, from the end of the old session to its idle mark: it spawns
+    the new session, waits, then types what only a fresh session gets. The wait for Telegram
+    is a stand-in, and the input box plays Claude Code."""
+    with _private_recipient("-start-") as (_, wait_for, log, destination, package):
+        script = (package.native / "start-bot.sh").read_text(encoding="utf-8")
+        script = script[script.index("\n", script.index("\nCLAUDE_FLAGS=") + 1):script.index("# Mark bot as idle")]
+        root, bot = destination.root, destination.root / "bot"
+        (bot / ".claude").mkdir(parents=True)
+        (bot / ".claude/session.md").touch()
+        (bot / "bot.conf").touch()
+        env = {"PATH": "/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin", "HOME": str(root / "h"),
+               "TMUX_TMPDIR": str(destination.tmux_tmpdir), "CLAUDLOBBY_ROOT": str(root), "BOT_DIR": str(bot),
+               "BOT_LABEL": "worker", "TMUX_SOCKET": destination.socket, "TMUX_SESSION": destination.session,
+               "PLANE_EMIT_DISABLED": "1", "SESSION_RESUME_COMMAND": "/resume-it", "STARTUP_PROMPT": "Begin.",
+               "CLAUDE_BIN": str(Path(__file__).resolve().parent / "fixtures/input-box-stub.py"),
+               "CLAUDE_FLAGS": f"--log {shlex.quote(str(log))}", "_native_mode": mode,
+               "_native_session_id": "", "_sb_plugin_startup_policy": "manage", "_start_cause": "test"}
+        telegram = 'wait_bridge_ready_state() { until [ -e "$BOT_DIR/up" ]; do sleep 0.05; done; printf up; }\n'
+        with (root / "out").open("wb") as out:
+            start = subprocess.Popen(["/bin/bash", "-c", '. "$0"; set -euo pipefail\n' + telegram + script,
+                                      str(package.native / "lib-common.sh")],
+                                     env=env, stdout=out, stderr=out, start_new_session=True)
+        waits = threading.Event()
+        monkeypatch.setattr(transport, "_sleep", lambda seconds: (waits.set(), time.sleep(0.02)))
+
+        def until(ready):
+            deadline = time.monotonic() + 30
+            while not ready():
+                assert start.poll() is None and time.monotonic() < deadline, (root / "out").read_text()
+                time.sleep(0.02)
+
+        try:
+            until((bot / "data/.spawn").exists)
+            wait_for(">")
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                sent = pool.submit(transport.send, package, destination, message_id=None, body="a task")
+                until(lambda: waits.is_set() or sent.done())
+                (bot / "up").touch()
+            assert sent.result().status == "submitted", sent.result()
+            assert start.wait(timeout=60) == 0, (root / "out").read_text()
+        finally:
+            if start.poll() is None:
+                os.killpg(start.pid, signal.SIGKILL)  # the subshell that waits for Telegram, too
+                start.wait()
+        received = _read_submissions(log, "".join(f"{line}\n" for line in expected).encode())
+        assert received.decode().splitlines() == expected
+        assert waits.is_set() is (mode == "fresh")
+        assert not list((root / "state/pane-send").glob("*.starting"))
+
+
+@pytest.mark.parametrize(("alive", "sends", "ends"), [(True, 0, 60.0), (False, 1, 10.0)],
+                         ids=["still-starting", "a-start-that-died"])
+def test_a_start_holds_a_message_back_until_60_s_after_the_send_began(destination, monkeypatch, alive, sends, ends):
+    """A compaction that took 10 of those seconds counts in."""
+    died = subprocess.Popen(["true"])
+    died.wait()
+    marker = destination.root / "state/pane-send/com.test.worker--worker.starting"
+    marker.parent.mkdir(parents=True)
+    marker.write_text(f"{os.getpid() if alive else died.pid}\n")
+    now, calls, leases = [0.0], [], iter([1.0] * 10)
+    monkeypatch.setattr(transport, "_clock", lambda: now[0])
+    monkeypatch.setattr(transport, "_sleep", lambda seconds: now.append(now.pop() + seconds))
+
+    def runner(command, **kwargs):
+        calls.append(command)
+        return subprocess.CompletedProcess(command, 1, b"", b"")
+
+    outcome = transport.send(source_package(), destination, message_id=None, body="a task",
+                             runner=runner, lease=lambda *_: next(leases, None))
+    assert (len(calls), now) == (sends, [ends])
+    if alive:
+        assert outcome == transport.TransportOutcome("failed", reason=transport.SESSION_ABSENT)
+
+
 @pytest.mark.parametrize("body", ["a whole message typed into a pane in copy mode",
                                   "quit queue q: a first chunk that holds a q"])
 def test_real_native_send_into_a_pane_in_copy_mode_is_submitted_whole(body):
     """R1 and R2: no client is attached, so the send leaves copy mode first and
     the stand-in records the whole payload. A `q` in the first chunk would have
     left copy mode itself, one key into the text."""
-    with _copy_mode_recipient("-cm1-") as (native, wait_for, log, destination, package):
+    with _private_recipient("-cm1-") as (native, wait_for, log, destination, package):
         _enter_copy_mode(native)
         result = transport.send(package, destination, message_id=MSG, body=body, timeout=30)
         received = _read_submissions(log, f"{body} ⟦plane:{MSG}⟧\n".encode())
@@ -459,7 +607,7 @@ def test_real_native_repair_enter_reaches_a_box_whose_pane_entered_copy_mode():
     """R3: the payload was typed and left unsubmitted, then the pane went into
     copy mode. The repair's one Enter would go to the copy-mode key table; it
     leaves copy mode first, so the stand-in records the submit."""
-    with _copy_mode_recipient("-cm3-") as (native, wait_for, log, destination, package):
+    with _private_recipient("-cm3-") as (native, wait_for, log, destination, package):
         wire = f"[Claudlobby message] note ⟦plane:{MSG}⟧"
         native("send-keys", "-t", "worker", "-l", "--", wire)
         wait_for(wire)
@@ -498,6 +646,20 @@ def test_an_enter_not_pressed_stays_unknown_and_names_what_the_pane_did(destinat
     result = transport.send(source_package(), destination, message_id=MSG, body="new", runner=runner)
     assert (result.status, result.wire_sha256, result.native_returncode) == ("unknown", HASH, 3)
     assert named in result.reason and result.reason.endswith("Enter not pressed")
+
+
+def test_an_enter_withheld_on_an_unshown_text_says_where_the_text_is(destination):
+    # The helper's own line, session name and all, as pane_send_verified prints it.
+    said = "never showed the typed payload, so the Enter was withheld and nothing was submitted; "
+    assert said in (source_package().native / "lib-common.sh").read_text(encoding="utf-8")
+    line = f"pane_send: worker {said}the text may still arrive in its box, unsubmitted\n".encode()
+    def runner(command, **kwargs):
+        return subprocess.CompletedProcess(command, 3,
+            f"transport-v1\tinvoked\ntransport-v1\tresult\t3\t{HASH}\t42\n".encode(), line)
+    result = transport.send(source_package(), destination, message_id=MSG, body="new", runner=runner)
+    assert (result.status, result.wire_sha256, result.native_returncode) == ("unknown", HASH, 3)
+    assert result.reason == ("the end of the text was never seen in the recipient's input box, so Enter was "
+                             "not pressed; the text may sit there unsent")
 
 
 def test_the_enter_not_pressed_line_needs_rc_3_and_an_unclassified_rc_3_is_unchanged(destination):

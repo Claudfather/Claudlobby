@@ -11,6 +11,7 @@ from claudlobby.command_result import CommandFailure
 from claudlobby.plane.owner_access import OwnerAccess, AccessDenied, AccessUnavailable, VerifiedReader
 from claudlobby.plane.owner_setup import OwnerSetup, SetupEngine
 from claudlobby.plane.ids import ensure_host_uid
+from tests.connected_session import CHANGES, approve_signin, change_connection
 from tests.test_plane_owner_workspace import OWNER, proposed
 from tests.test_plane_owner_connected import evidence
 from tests.test_setup_commands import team_setup
@@ -230,7 +231,7 @@ def test_no_setup_grant_or_optional_schema_never_repairs(setup_authority):
     assert access.path.read_bytes()==before
     store.allow(grant)
     assert store.authorize(reader)==grant
-    with pytest.raises(AccessDenied):store.authorize(VerifiedReader(OWNER,access.open_session(OWNER).token))
+    with pytest.raises(AccessDenied):store.authorize(VerifiedReader(OWNER,'A'*43))
 
 
 def test_preview_freezes_one_canonical_original_request_without_dispatch(setup_authority):
@@ -420,7 +421,7 @@ def test_context_says_failed_once_no_preview_runs_here_and_offers_a_command_only
 def test_an_unreadable_lease_reads_preparing_up_to_the_bound_and_a_held_one_past_it(setup_authority,monkeypatch):
     from claudlobby import git_update
     from claudlobby.plane import owner_setup
-    assert owner_setup.preparing_seconds()==3*git_update._STAGE_TIMEOUT+300  # authorize, render, prepare, plus Git and file steps
+    assert owner_setup.preparing_seconds()==7*git_update._STAGE_TIMEOUT+300  # the stages of a render with a download, plus Git and file steps
     # The connected session lasts less than that bound, so the clock walks a shortened one.
     monkeypatch.setattr(owner_setup,"preparing_seconds",lambda:120)
     engine,grant,reader=_begun(setup_authority,_preparing,lease=False)  # no lease file: the signal cannot be read
@@ -653,6 +654,33 @@ def test_guide_reuses_matching_git_approval_and_stable_cli_without_renewal(setup
     assert result.data["state"]=="serving_stopped" and len(commands)==1
     assert commands[0][0]==str(Path(grant.installation)/"bin/claudlobby")
     assert access.path.read_bytes()==before and store.local()==grant
+
+
+@pytest.mark.parametrize("when", ["before", "while-asking"])
+def test_terminal_guide_refuses_to_pair_before_any_write_or_listener(setup_authority, monkeypatch, when):
+    from claudlobby.commands import host_owner_setup as guide
+    from claudlobby.context import resolve_paths
+    from tests.test_host_owner import terminal
+    store, access, grant, *_ = setup_authority
+    monkeypatch.setattr(guide, "_serving", lambda *_a, **_k: pytest.fail("started a server"))
+
+    def revoke():
+        access.revoke_owner(expected_revision=access.current_grant().revision)
+        return access.path.read_bytes()
+    before = revoke() if when == "before" else None
+
+    def ask(*_):
+        nonlocal before
+        assert when == "while-asking", "asked before refusing"
+        before = revoke()
+        return {}, SimpleNamespace(managed_owner=None)
+    monkeypatch.setattr(guide, "_configuration", ask)
+    console = terminal(monkeypatch, iter(()))
+    with pytest.raises(CommandFailure, match="pairing now starts from the website's setup") as refused:
+        guide.run(SimpleNamespace(), resolve_paths(root=access.root), access, console)
+    assert refused.value.error.code == "conflict"
+    assert access.path.read_bytes() == before and not (access.root / "state/owner/owner.sock").exists()
+    assert console.getvalue() == ""
 
 
 @pytest.mark.parametrize("platform,xdg,observed,preferred,override", [
@@ -2143,6 +2171,50 @@ def test_provider_signin_admitted_store_serializes_cancel_and_keeps_commit_truth
     finally:
         release.set();engine.signin.shutdown()
         if cancel is not None:cancel.join(timeout=8)
+
+
+@pytest.mark.parametrize('group_error',[None,'eperm'])
+def test_provider_signin_a_child_that_exits_before_teardown_keeps_its_real_ending(synthetic_signin,monkeypatch,group_error):
+    """The child exits after teardown's poll: on Darwin getpgid on that zombie is ESRCH. It is gone, not unproven."""
+    import os,signal,subprocess,time
+    from claudlobby.plane import provider_signin
+    engine,grant,reader,*_=synthetic_signin
+    monkeypatch.setattr(provider_signin,'SECONDS',0.5)
+    children=[];original_popen=subprocess.Popen;original_getpgid=os.getpgid
+    def observed_popen(argv,*args,**kwargs):
+        child=original_popen(argv,*args,**kwargs)
+        if argv[1:]==['setup-token']:children.append(child)
+        return child
+    def getpgid(pid):  # the sign-in child exits, unreaped, just before its group is read
+        if any(child.pid==pid for child in children):
+            os.kill(pid,signal.SIGKILL)
+            deadline=time.monotonic()+5
+            while not subprocess.run(['ps','-o','stat=','-p',str(pid)],capture_output=True,text=True).stdout.strip().startswith('Z'):
+                assert time.monotonic()<deadline, 'the child never showed as a zombie'
+                time.sleep(0.01)  # a zombie: exited and unreaped, as Darwin's getpgid then reports it
+            raise ProcessLookupError(3,'No such process')
+        return original_getpgid(pid)
+    monkeypatch.setattr(provider_signin.subprocess,'Popen',observed_popen)
+    monkeypatch.setattr(provider_signin.os,'getpgid',getpgid)
+    signalled=[];original_killpg=os.killpg
+    def killpg(group,sig):  # its group is still signalled: descendants may hold it
+        signalled.append(group)
+        if group_error: raise PermissionError(1,'Operation not permitted')  # as Darwin reports an exiting group
+        return original_killpg(group,sig)
+    monkeypatch.setattr(provider_signin.os,'killpg',killpg)
+    attempt=str(uuid4())
+    try:
+        engine.signin_begin(reader,grant.generation,attempt)
+        ended=_signin_ended(engine,grant,reader,attempt)
+        assert (ended['state'],ended.get('reason'))==('needs_attention','timeout')
+        copy=provider_signin.staging(engine.root)/(provider_signin.ATTEMPT_DIRECTORY+attempt)/'claude'
+        assert not copy.exists(), 'the child is reaped, so its copy is removed'
+        assert engine.signin._kept==[] and len(children)==1 and children[0].returncode is not None
+        assert signalled==[children[0].pid], 'its group is still signalled, by its own id'
+    finally:
+        engine.signin.shutdown()
+        for child in children:
+            if child.poll() is None: child.kill(); child.wait(timeout=5)
 
 
 def _signin_ended(engine,grant,reader,attempt):
@@ -3819,7 +3891,7 @@ def link_signin(setup_authority,monkeypatch,tmp_path):
     monkeypatch.setattr(owner_source,'start_state',lambda root,installation:'started')
     scope,program,token,env=_link_provider(access,monkeypatch,tmp_path)
     engine=SetupEngine(access)
-    approval=engine.signin.link.write(scope)
+    approval=approve_signin(engine.signin.link,scope)
     try:
         yield SimpleNamespace(engine=engine,approval=approval,reader=reader,program=program,token=token,env=env,
                               scope=scope,clock=clock,access=access,team=grant,args=args)
@@ -3889,9 +3961,9 @@ def test_link_signin_refused_without_link_approval(setup_authority,monkeypatch,t
         assert not (access.root/'state/provider-signin.lock').exists() and not (access.root/'state/provider-signin').exists()
     try:
         refused(str(uuid4()),AccessUnavailable)  # no link approval: today's team call, which has no team tables to read
-        first=LinkStore(access).write(scope)
+        first=approve_signin(LinkStore(access),scope)
         refused(team.generation,'setup_denied')  # a team approval's generation (never allowed here)
-        second=LinkStore(access).write(scope)
+        second=approve_signin(LinkStore(access),scope)
         assert second.generation!=first.generation
         refused(first.generation,'setup_denied')  # a link approval that a later yes replaced
         aged={**json.loads(_link_row(access))}  # the same approval, made LINK_SECONDS ago: its end is now
@@ -3922,6 +3994,23 @@ def test_link_approval_cannot_preview_or_launch(link_signin,team_tables):
     assert link.access.path.read_bytes()==before and not link.args.dispatches and not (link.access.root/'local').exists()
 
 
+@pytest.mark.parametrize('change',CHANGES)
+def test_a_signin_card_shown_before_the_connection_changed_is_asked_again(link_signin,change):
+    from claudlobby.plane.provider_signin import LinkStore
+    link=link_signin; links=LinkStore(link.access); before=_link_row(link.access)
+    under=links.standing()
+    assert link.engine.state(link.reader)['provider']['signin']['generation']==link.approval.generation
+    now=change_connection(link.access,change)
+    with pytest.raises(AccessDenied) as raised: links.write(link.scope,under=under)
+    assert raised.value.code=='setup_denied' and _link_row(link.access)==before
+    if now is None: return
+    # The page offers Link Claude again, not the sign-in of the connection before; a new card's yes counts.
+    assert 'signin' not in link.engine.state(now.reader)['provider']
+    fresh=approve_signin(links,link.scope)
+    assert link.engine.state(now.reader)['provider']['signin']['generation']==fresh.generation
+    assert link.engine.signin.link.authorize(now.reader)==fresh
+
+
 def test_link_begin_refused_after_update(link_signin,monkeypatch):
     from claudlobby import resources
     link=link_signin
@@ -3945,7 +4034,7 @@ def test_link_write_refused_while_signin_live(link_signin):
     link.engine.signin_begin(link.reader,link.approval.generation,attempt)
     _signin_until(link.engine,link.approval,link.reader,attempt,'waiting')
     before=_link_row(link.access)
-    with pytest.raises(AccessDenied) as raised: LinkStore(link.access).write(link.scope)
+    with pytest.raises(AccessDenied) as raised: approve_signin(LinkStore(link.access),link.scope)
     assert raised.value.code=='signin_live' and _link_row(link.access)==before
     assert _signin_until(link.engine,link.approval,link.reader,attempt,'waiting')['url']
 
@@ -3963,7 +4052,7 @@ def test_second_link_request_during_live_signin_resumes_and_replaces_nothing_acr
         'from claudlobby.plane.provider_signin import signin_running;print(signin_running(Path(sys.argv[1])))',
         str(link.access.root)],capture_output=True,text=True,timeout=60)
     assert probe.returncode==0 and probe.stdout.strip()=='True',probe.stderr
-    with pytest.raises(AccessDenied) as raised: _second_process(link).write(link.scope)  # the guide's run, its own store
+    with pytest.raises(AccessDenied) as raised: approve_signin(_second_process(link),link.scope)  # the guide's run, its own store
     assert raised.value.code=='signin_live'
     assert _link_row(link.access)==before, 'the approval in use is byte-identical'
     engine.signin.link.authorize(link.reader,expected=link.approval)  # process 1's next expected= check
@@ -3984,11 +4073,11 @@ def test_stale_lease_after_crash_does_not_block(link_signin):
     try:
         assert holder.stdout.readline().strip()=='held'
         assert _lease(link.access) is True
-        with pytest.raises(AccessDenied,match='signin_live'): _second_process(link).write(link.scope)
+        with pytest.raises(AccessDenied,match='signin_live'): approve_signin(_second_process(link),link.scope)
     finally:
         holder.send_signal(signal.SIGKILL); holder.wait(timeout=30); holder.stdout.close()
     assert path.is_file() and _lease(link.access) is False, 'the file stays and reads as free'
-    approval=_second_process(link).write(link.scope)  # a new link write succeeds
+    approval=approve_signin(_second_process(link),link.scope)  # a new link write succeeds
     attempt=str(uuid4())
     assert link.engine.signin_begin(link.reader,approval.generation,attempt)['attempt_id']==attempt  # and a new begin
     _signin_until(link.engine,approval,link.reader,attempt,'waiting')
@@ -4017,14 +4106,14 @@ def test_quiet_child_keeps_lease_until_process_exit(link_signin,monkeypatch):
         assert (ended['state'],ended['reason'])==('unknown','child_quiet_unproven')
         assert _lease(link.access) is True and len(engine.signin._kept)==1, 'its worker keeps the lease'
         before=_link_row(link.access)
-        with pytest.raises(AccessDenied) as raised: _second_process(link).write(link.scope)
+        with pytest.raises(AccessDenied) as raised: approve_signin(_second_process(link),link.scope)
         assert raised.value.code=='signin_unconfirmed' and _link_row(link.access)==before  # not a live sign-in to resume
         with pytest.raises(AccessDenied) as raised: engine.signin_begin(link.reader,link.approval.generation,str(uuid4()))
         assert raised.value.code=='signin_unconfirmed' and len(_attempts(link.access))==1  # and begin, before its retry rule
         for fd in engine.signin._kept: os.close(fd)  # process 1 exits: the system closes its files
         engine.signin._kept.clear()
         assert _lease(link.access) is False
-        assert _second_process(link).write(link.scope).generation!=link.approval.generation
+        assert approve_signin(_second_process(link),link.scope).generation!=link.approval.generation
     finally:
         for child in children:
             try: os.killpg(child.pid,signal.SIGKILL)
@@ -4040,7 +4129,7 @@ def test_begin_takes_lease_inside_transaction(link_signin,monkeypatch):
     admit=engine.signin._admit; landed=[]
     def admit_then_write(reader,grant,**kwargs):
         admit(reader,grant,**kwargs)
-        if not landed: landed.append(LinkStore(link.access).write(link.scope))
+        if not landed: landed.append(approve_signin(LinkStore(link.access),link.scope))
     monkeypatch.setattr(engine.signin,'_admit',admit_then_write)
     with pytest.raises(AccessDenied) as raised: engine.signin_begin(link.reader,link.approval.generation,str(uuid4()))
     assert raised.value.code=='setup_denied' and landed and _attempts(link.access)==[]
@@ -4057,7 +4146,7 @@ def test_begin_takes_lease_inside_transaction(link_signin,monkeypatch):
     monkeypatch.setattr(engine.signin,'_begin',observed)
     engine.signin_begin(link.reader,approval.generation,attempt)
     assert seen==[(True,['starting'])], 'committed with the lease already held'
-    with pytest.raises(AccessDenied,match='signin_live'): LinkStore(link.access).write(link.scope)
+    with pytest.raises(AccessDenied,match='signin_live'): approve_signin(LinkStore(link.access),link.scope)
     assert _link_row(link.access)==provider_snapshot(approval)
 
 
@@ -4081,7 +4170,7 @@ def test_lease_file_not_private_refuses(link_signin,monkeypatch,kind):
         if kind=='owner':
             uid=os.geteuid(); patch.setattr(provider_signin.os,'geteuid',lambda:uid+1)
         for call in (lambda:provider_signin.signin_running(link.access.root),lambda:provider_signin.take_lease(link.access.root,str(uuid4())),
-                     lambda:_second_process(link).write(link.scope),
+                     lambda:approve_signin(_second_process(link),link.scope),
                      lambda:link.engine.signin_begin(link.reader,link.approval.generation,str(uuid4()))):
             with pytest.raises(AccessUnavailable): call()
     assert _attempts(link.access)==[] and link.engine.signin._thread is None
@@ -4100,7 +4189,7 @@ def test_link_worker_loop_reads_no_start_state(link_signin,monkeypatch):
     engine.signin_code(link.reader,link.approval.generation,attempt,'accepted#'+'b'*32)
     assert _signin_until(engine,link.approval,link.reader,attempt,'connected')['state']=='connected'
     assert link.env.read_text()=='export ROUTE=private\n'+f"export CLAUDE_CODE_OAUTH_TOKEN='{link.token}'\n"
-    with pytest.raises(AssertionError,match='start_state'): _second_process(link).write(link.scope)  # the write reads it
+    with pytest.raises(AssertionError,match='start_state'): approve_signin(_second_process(link),link.scope)  # the write reads it
 
 
 def _bad_rows():
@@ -4155,6 +4244,7 @@ def test_link_refusal_order_writer(link_signin,monkeypatch,row):
     from claudlobby.plane.provider_signin import LinkStore, ProviderSignin, take_lease
     link=link_signin; access=OwnerAccess(link.access.root,clock=link.access._clock)
     before=_link_row(link.access); held=None
+    links=LinkStore(access); under=links.standing()  # from before the card, as the run reads it
     log=[]
     def wrap(name,owner,attribute,replace=None,static=False):
         original=getattr(owner,attribute)
@@ -4162,7 +4252,7 @@ def test_link_refusal_order_writer(link_signin,monkeypatch,row):
             if name not in log: log.append(name)  # each check by its first run (a check may read through another)
             return (replace or original)(*args,**kwargs)
         monkeypatch.setattr(owner,attribute,staticmethod(step) if static else step)
-    expected={'L1':'setup_denied','L2':'workspace_binding_required','L3':'setup_source_changed','L4':'use_full_guide',
+    expected={'L1':'setup_denied','L2':'setup_denied','L3':'setup_source_changed','L4':'use_full_guide',
               'L5':'not_started','L6':'signin_live','L6b':'signin_unconfirmed'}.get(row)
     if row=='L4':
         OwnerSetup(link.access).allow(link.team)
@@ -4178,7 +4268,7 @@ def test_link_refusal_order_writer(link_signin,monkeypatch,row):
             conn.execute('INSERT INTO setup_provider VALUES(?,?,?,?,?,?,NULL)',(str(uuid4()),link.approval.generation,'waiting',None,0,0))
     rows_before=_attempts(link.access)
     wrap('L1',access,'_grant',(lambda conn:None) if row=='L1' else None)
-    wrap('L2',OwnerWorkspace,'_active_binding',_refuse('workspace_binding_required') if row=='L2' else None)
+    wrap('L2',OwnerWorkspace,'_state',(lambda binding,owner:'revoked') if row=='L2' else None,static=True)
     wrap('L3',owner_setup,'managed_setup',_refuse('setup_source_changed') if row=='L3' else None)
     wrap('L4',provider_signin,'team_retained')
     wrap('L5',owner_source,'start_state',(lambda root,installation:'fresh') if row=='L5' else None)
@@ -4186,10 +4276,10 @@ def test_link_refusal_order_writer(link_signin,monkeypatch,row):
     wrap('L7',ProviderSignin,'initialize',static=True)
     try:
         if expected is None:
-            assert LinkStore(access).write(link.scope).generation!=link.approval.generation
+            assert links.write(link.scope,under=under).generation!=link.approval.generation
             assert log==L_STEPS and _attempts(link.access)==rows_before, 'the ended row is left as it is'
             return
-        with pytest.raises(AccessDenied) as raised: LinkStore(access).write(link.scope)
+        with pytest.raises(AccessDenied) as raised: links.write(link.scope,under=under)
         assert raised.value.code==expected
         upto=L_STEPS.index(row[:2])+1
         assert log==L_STEPS[:upto], 'every earlier check ran and passed, none after it'
@@ -4412,7 +4502,7 @@ def test_link_new_approval_after_each_kind_of_ending(link_signin,kind):
 
 def LinkStore_write(link):
     from claudlobby.plane.provider_signin import LinkStore
-    return LinkStore(link.access).write(link.scope)
+    return approve_signin(LinkStore(link.access),link.scope)
 
 
 def test_link_child_quiet_unproven_same_process_refused(link_signin,monkeypatch):
@@ -4642,7 +4732,7 @@ def test_lease_released_after_the_last_row_reads_ended(link_signin,monkeypatch,d
         clock=_ProbeClock(lambda count: release() if released and count==3 else None)
         monkeypatch.setattr(provider_signin,'time',clock)
         def act():
-            if door=='writer': return _second_process(link).write(link.scope)
+            if door=='writer': return approve_signin(_second_process(link),link.scope)
             return engine.signin_begin(link.reader,approval.generation,str(uuid4()))
         if released:
             answer=act()
@@ -4663,7 +4753,7 @@ def test_quiet_child_lease_is_not_probed_again(link_signin,monkeypatch):
     with _held_elsewhere(link.access.root):
         clock=_ProbeClock(lambda count: None)
         monkeypatch.setattr(provider_signin,'time',clock)
-        with pytest.raises(AccessDenied,match='signin_unconfirmed'): _second_process(link).write(link.scope)
+        with pytest.raises(AccessDenied,match='signin_unconfirmed'): approve_signin(_second_process(link),link.scope)
         assert clock.sleeps==0
         assert held_refusal(link.access.root,None)=='signin_live' and clock.sleeps==0
 
@@ -4740,7 +4830,7 @@ def _unattended(access, request, monkeypatch, *, gate=None):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(host_owner.sys.stdin, "isatty", lambda: False)
     monkeypatch.setattr(host_owner, "_terminal", lambda root: pytest.fail("a terminal was opened"))
-    monkeypatch.setattr(operator_context, "require_operator_context", gate or (lambda root=None: None))
+    monkeypatch.setattr(operator_context, "_read_operator_context", gate or (lambda root=None: None))
     return host_owner.dispatch(SimpleNamespace(root=str(access.root), fleet=None, seed=False, json=False,
                                                owner_action="setup", finish_setup=list(request.values()),
                                                target_fleet=None))
@@ -5058,14 +5148,23 @@ def test_a_hanging_unattended_finish_is_cut_off_and_the_page_sends_once(setup_au
     and before the record, the page finds the request by its derived id and sends nothing. Cut off while the
     native transport child runs (its own session, so the exit leaves it), that child may still finish the
     paste; the request was committed with its transport unrecorded, so the page finds it by the same id,
-    records ``unknown`` (``send_uncertain``) and sends nothing."""
-    import os, signal, subprocess, sys, time
+    records ``unknown`` (``send_uncertain``) and sends nothing.
+
+    The half second runs from the moment the send hangs: counted from the start of the finish, a slow computer
+    could spend it before the send, or before the permission that comes first was recorded."""
+    import os, signal, subprocess, sys, threading, time
     from claudlobby.commands import host_owner_setup as guide
     from claudlobby.commands.host_owner_setup import _keep, card_status, goal_request_id
     engine, grant, request, record = marked_setup(setup_authority, monkeypatch)
     access = setup_authority[1]
     _keep(access, grant, {"starter": "computer"}, key="finish")
     sent, landed = tmp_path / "sent", tmp_path / "landed"
+    hanging = threading.Event()
+
+    class FromTheHang(threading.Timer):
+        def run(self):
+            hanging.wait()
+            super().run()
 
     class Hanging(FakeCard):
         def send(self, alias, request_id, text, check):
@@ -5076,13 +5175,18 @@ def test_a_hanging_unattended_finish_is_cut_off_and_the_page_sends_once(setup_au
                 check(SimpleNamespace(caller=SimpleNamespace(uid=ACTOR_UID, alias=alias)),
                       SimpleNamespace(peer=SimpleNamespace(uid=LEAD_UID)))
                 sent.write_text(request_id)  # Committed and reserved before any native effect.
-                subprocess.Popen([sys.executable, "-I", "-c", "import sys, time; time.sleep(1); "
-                                  "open(sys.argv[1], 'w').write('pasted')", str(landed)],
+                # The parent treats existence as completion. Publish only after close.
+                paste = ("import sys, time; from pathlib import Path; time.sleep(1); "
+                         "receipt = Path(sys.argv[1]); pending = receipt.with_suffix('.tmp'); "
+                         "pending.write_text('pasted'); pending.replace(receipt)")
+                subprocess.Popen([sys.executable, "-I", "-c", paste, str(landed)],
                                  stdin=subprocess.DEVNULL, start_new_session=True)  # As the transport's _run.
+            hanging.set()
             time.sleep(60)  # A send that never returns.
 
     monkeypatch.setattr(guide, "_CardEffects", lambda *_: Hanging(access))
     monkeypatch.setattr(guide, "UNATTENDED_FINISH_DEADLINE_S", 0.5)
+    monkeypatch.setattr(guide, "threading", SimpleNamespace(Timer=FromTheHang))
     pid = os.fork()
     if pid == 0:  # The waiter's exec of the finish, with no terminal.
         code = 0
@@ -5196,15 +5300,8 @@ def _catalog_gate(changes):
 
 def _gate_clock(monkeypatch):
     """The gate's clock moves only when it waits; returns the waits."""
-    from claudlobby.commands import operator_context
-    now, waits = [0.0], []
-    monkeypatch.setattr(operator_context, "_clock", lambda: now[0])
-
-    def sleep(seconds):
-        waits.append(seconds)
-        now[0] += seconds
-    monkeypatch.setattr(operator_context, "_sleep", sleep)
-    return waits
+    from tests.settle_clock import settle_clock
+    return settle_clock(monkeypatch)
 
 
 def test_unattended_finish_reads_its_gate_again_while_the_launched_units_load(setup_authority, monkeypatch):
@@ -5233,6 +5330,7 @@ def test_unattended_finish_that_never_admits_records_the_page_finishes(setup_aut
     from claudlobby.commands import host_owner_setup as guide, owner_stdio
     from claudlobby.commands.host_owner_setup import _keep
     from claudlobby.context import resolve_paths
+    from claudlobby.supervision_inventory import SETTLE_S
     engine, grant, request, record = marked_setup(setup_authority, monkeypatch)
     access = setup_authority[1]
     _keep(access, grant, {"starter": "computer"}, key="finish")
@@ -5241,7 +5339,7 @@ def test_unattended_finish_that_never_admits_records_the_page_finishes(setup_aut
     gate, calls = _catalog_gate(None)
     with pytest.raises(CommandFailure, match="catalog changed during inventory"):
         _unattended(access, request, monkeypatch, gate=gate)
-    assert sum(waits) == guide.UNATTENDED_GATE_SETTLE_S and len(calls) == len(waits) + 1
+    assert sum(waits) == SETTLE_S and len(calls) == len(waits) + 1
     assert "messages" not in preview_payload(access, grant) and message_grants(access) == []
     status = owner_stdio._status(resolve_paths(root=access.root), access)
     assert status["setup"]["finish"] == {"starter": "page", "reason": "computer_failed"}

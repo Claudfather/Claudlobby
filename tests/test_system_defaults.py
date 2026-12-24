@@ -548,7 +548,7 @@ class TestComposeFleetTimers:
 
     def test_timer_units_carry_telegram_group_chat_id(self, tmp_path):
         """Fleet timers carry the fleet Telegram group, so a scheduled job's
-        alert (creds-check's, say) goes to the fleet chat from its minimal
+        alert goes to the fleet chat from its minimal
         scheduler env (#542). Both the systemd .service and launchd .plist."""
         from claudlobby.composer import compose_fleet_timers
 
@@ -741,7 +741,7 @@ class TestComposeFleetTimers:
 
         timers_dir = compose_fleet_timers(fleet, paths, _default_merged())
 
-        timer = timers_dir / "com.test.creds-check.timer"
+        timer = timers_dir / "com.test.reload-fleet.timer"
         assert timer.is_file()
         timer_text = timer.read_text()
         assert "OnCalendar=" in timer_text
@@ -749,8 +749,26 @@ class TestComposeFleetTimers:
         assert "OnActiveSec" not in timer_text and "OnUnitActiveSec" not in timer_text
 
         # A daily timer (no weekday in its OnCalendar) gets no launchd Weekday.
-        plist_text = (timers_dir / "com.test.creds-check.plist").read_text()
+        plist_text = (timers_dir / "com.test.reload-fleet.plist").read_text()
         assert "<key>Weekday</key>" not in plist_text
+
+    def test_key_check_runs_the_cli_every_hour_in_its_slot(self, tmp_path):
+        """The key check is the CLI's private tick, hourly, at a second of its
+        own in the fleet's band, with no random delay (#3400)."""
+        from claudlobby.composer import compose_fleet_timers
+
+        paths = self._paths(tmp_path)
+        fleet = FleetConfig(manager="lead", bots={"lead": BotConfig(bot_id="lead", name="lead", expertise=[])}, name="test-fleet", service_prefix="com.test")
+        timers_dir = compose_fleet_timers(fleet, paths, _default_merged())
+
+        svc = (timers_dir / "com.test.creds-check.service").read_text()
+        command = shlex.split(next(line.removeprefix("ExecStart=") for line in svc.splitlines()
+                                   if line.startswith("ExecStart=")))
+        assert command[-2:] == ["_creds-check-tick", "test-fleet"]
+        assert not (paths.package.runtime_native / "creds-check.sh").exists()
+        timer = (timers_dir / "com.test.creds-check.timer").read_text()
+        assert "RandomizedDelaySec" not in timer
+        assert "OnCalendar=*-*-* *:25:" in timer
 
     def test_all_default_timers_generated(self, tmp_path):
         from claudlobby.composer import compose_fleet_timers
@@ -769,6 +787,7 @@ class TestComposeFleetTimers:
             "log-rotation",
             "creds-check",
             "reload-fleet",
+            "connector-copies",
             "weekly-worker-restart",
         ]:
             assert (timers_dir / f"com.test.{name}.service").is_file()
@@ -882,6 +901,7 @@ _ALL_JOB_NAMES = {
     "log-rotation",
     "creds-check",
     "reload-fleet",
+    "connector-copies",
     "weekly-worker-restart",
     "data-sweep",
     "task-recheck",
@@ -1235,7 +1255,8 @@ class TestComposeHostTimers:
     def test_fleet_units_knobs_match_declarations(self, tmp_path):
         # Guard: persistent/randomized_delay appear in a fleet unit IFF the
         # job declares them — undeclared jobs must not silently grow host
-        # knobs, and declared ones (creds-check jitter) must not lose them.
+        # knobs, and a declared one must not lose them (no fleet job declares
+        # one today; the host jobs do).
         from claudlobby.composer import compose_fleet_timers
 
         paths = self._paths(tmp_path)

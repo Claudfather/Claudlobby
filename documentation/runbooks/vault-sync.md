@@ -1,7 +1,7 @@
 # Runbook — the `vault-sync` host job
 
 **What it is.** A dormant host job that runs Claudron's `sync` door on a
-cadence against every vault this host's bots are wired to, records each outcome
+cadence against every vault that bots in this host's `local/` fleets are wired to (a root-mode fleet is not scanned; set `claudron_vault_path` to an absolute path), records each outcome
 on the observable plane, and pages once when the state changes.
 
 **Why it exists.** Claudron's sync fires only at session boundaries, under a
@@ -15,7 +15,7 @@ sibling fixes stop the wedge happening. This is the job that notices one.
 Dormant by default — `enroll: false` composes **no unit at all**. Armed, it
 **commits and pushes** on every host it runs on, which is why it is opt-in.
 
-In **that host's own** `system.yaml` (host jobs bypass the fleet merge —
+In **that host's own** override, `~/.config/claudlobby/system.yaml` (a browser-set-up installation uses its own `host-policy/system.yaml`; `CLAUDLOBBY_HOST_SYSTEM_YAML` names another), not the packaged `claudlobby/system.yaml` (host jobs bypass the fleet merge —
 `fleet.yaml` cannot reach them):
 
 ```yaml
@@ -29,41 +29,23 @@ then apply the reviewed commit with `host update apply FULL_COMMIT` using the
 stable installation CLI, and inspect it with `host update status` ([Managed Git delivery](../fleet-update-lifecycle.md#managed-git-delivery)). On Linux, inspect the enrolled
 timer with `systemctl --user list-timers | grep vault-sync`.
 
-Arm **one** host, watch `vault.sync_ok` for a week, then arm the second.
+Arm **one** host, watch `vault.sync_result` for a week, then arm the second.
 `claudlobby host doctor --switches` lists the job either way, so the off state is
 visible rather than merely documented.
 
 **Backout limitation:** the current Git updater refuses removal of an already declared native unit. Setting `enroll: false` alone does not stop an installed timer. Keep its original configuration and use an explicitly reviewed operator stop until unit removal is supported; do not treat a refused update as a completed backout.
 
-**If you arm this once the engine carries `sync --check`, read the first few
-`vault.state` samples yourself and confirm they carry the verdict you expect
-before trusting the quiet.** That is the whole ask; the rest of this block is why.
-
-**The rehearsal has never run the state you will be in.** All five scenarios in
-`harness/rehearse-vault-sync.sh` drive a stub whose `--check` arm exits 2
-unconditionally, so **every** scenario runs with `state=unknown` and **none has
-ever seen an rc-0 verdict**. That was harmless while no engine had the flag. It
-stops being harmless the moment the engine carrying `sync --check` is pulled here
-(see the note under *When an ALERT fires*): `state=clean` then becomes what this
-job runs in every day, and it is the single state the end-to-end harness has
-never exercised.
-
-Nothing is known to be wrong on that path, and here is exactly how much is
-known: **one** unit test reaches it —
-`test_a_check_verdict_is_recorded_when_the_engine_has_one` in
-`tests/test_vault_sync.py` — which drives the real script with a real verdict
-envelope and asserts the log records `state=clean`. That is the branch being
-*reached*, not evidence that the plane sample or the paging behave correctly
-under it. (Saying "it is covered by unit tests" would be the same overstatement
-this file just finished removing one paragraph above.) What is missing is the
-end-to-end evidence, and for a dormant job whose case for arming rests on that
-harness, the person arming it should be the one told so rather than a reviewer
-who read the stub.
+When you arm the job, inspect `state=` in the first few lines of `<data-root>/state/vault-sync.log`. If the
+installed engine has no `sync --check` flag, expect `unknown`. Otherwise
+that value describes the vault **before** that sync. A later manual
+`claudron sync --check --vault <path>` can show a different state because
+the sync may have changed the vault. The [offline rehearsal](#rehearsing-it)
+supplies its own engine responses.
 
 ## Cadence
 
-Every 15 minutes, with a 120-second randomised delay so two hosts do not hit
-the same remote at the same instant. The cadence *is* the deliverable: it
+Every 15 minutes. On Linux a randomised delay of up to 120 seconds keeps two
+hosts off the remote at the same instant; macOS has no such delay. The cadence *is* the deliverable: it
 bounds how long a wedge can sit unseen, which was twelve days.
 
 ## What it records
@@ -77,7 +59,7 @@ Metric samples per vault (subject `vault:<name>`):
 | `vault.state` | Claudron's `sync --check` verdict, or **`unknown`** when the installed engine has no such flag |
 | `vault.ahead` / `vault.behind` / `vault.uncommitted` | from the `sync --check` output, read before the sync, when it carries them |
 
-Plus one `vault_sync` system event on any failure, carrying the refusal text.
+Each new failure state also produces a `vault_sync` system event with the exit code. The engine's own refusal text can name files, so it stays out of the event, the log line and the alert; running the same sync by hand, as step 1 below says, shows it.
 
 **`unknown` is a real answer, not a gap.** Until Claudron's health door ships,
 the job records `unknown` rather than inventing a state. A fabricated `clean`
@@ -87,13 +69,15 @@ is precisely the success-shaped output this program exists to end.
 
 ```
 FLEET ALERT vault_sync_failed — vault sync FAILED for vault:<name> (state=…):
-<detail> — run 'claudron sync --check --vault <path>'; this job never resolves
+claudron sync failed (rc=<n>) -- run 'claudron sync --check --vault <path>'; this job never resolves
 a conflict
 ```
 
-1. **Run the check it names:** `claudron sync --check --vault <path>` (or
-   `claudron sync --vault <path>` on an engine without `--check`), and read the
-   refusal. Name the vault as the job does (#1993). The walk-up form,
+1. **Run the check it names:** `claudron sync --check --vault <path>`. It
+   reports the clone's state, not why the sync failed, so read the refusal by
+   running the same sync by hand: `claudron sync --vault <path>` (the only
+   form on an engine without `--check`). Name the vault as the job does
+   (#1993). The walk-up form,
    `claudron sync --check` run inside the vault, finds nothing on a 0.5.2+
    engine until the vault's `.claudron-vault` identity file is committed.
 2. **The job does not fix anything, by design.** It never resolves a conflict,
@@ -104,30 +88,21 @@ a conflict
    side-branch clone are Claudron's `sync` to abort or refuse; a stale lock is
    its lock handling. This job reports them.
 
-**You will get exactly one page per change in whether the sync SUCCEEDED.** A
-still-wedged vault on the next tick says nothing — the arm is the transition, not
-a clock, because paging every 15 minutes about a still-true condition is how an
-operator learns to mute the channel. Recovery produces exactly one NOTICE.
+The first failed sync sends an alert. While sync keeps failing, a change
+in the pre-sync health verdict sends another alert. Identical failures
+stay quiet. The first successful sync after a failure sends one recovery
+notice.
 
-**What does NOT page, stated because an earlier draft of the line above promised
-more than the job delivers.** The debounce marker holds `ok` when the sync
-succeeded and `bad:<health-verdict>` when it did not, so the health verdict is
-part of the compared state *only while the sync is failing*. A verdict that
+The debounce marker holds `ok` or `bad:<health-verdict>`, so a verdict that
 changes while the sync keeps succeeding — `clean` → `unknown` because
-`sync --check` stopped answering, and back — therefore pages **zero** times.
+`sync --check` stopped answering, and back — pages **zero** times.
 Measured: three ticks across that transition, marker `ok` throughout, no page,
 while a real failure on the next tick paged normally.
 
 It is **recorded, not lost**: every tick writes a `vault.state` sample, so the
-change is on the plane and queryable —
-
-```
-claudlobby --fleet <name> event list --type vault_sync --limit 50   # the failures
-```
-
-— and the samples themselves (`vault.state`) carry the verdict per run. If you
-want to know that the health door stopped answering, read the samples; do not
-wait for a page. That gap is deliberate rather than overlooked — a verdict
+change is on the plane. `plane samples` reads only registered metrics, and
+`vault.state` is not one, so `plane samples` cannot read it; the job's log line
+carries it as `state=`. Do not wait for a page. That gap is deliberate rather than overlooked — a verdict
 change with a succeeding sync is a softer signal than a failed sync — and it is
 tracked as #1741, so whoever meets the decision makes it rather than inheriting
 this answer by accident.
@@ -154,16 +129,27 @@ verdict will be a real one.
 ## Reading the history
 
 ```
-claudlobby --fleet <name> event list --type vault_sync --limit 50
+claudlobby plane samples vault.sync_result --kind vault --subject vault:<name> --since 7d
+tail -n 50 <data-root>/state/vault-sync.log
 ```
+
+`<name>` is the vault folder's name. The job's `vault_sync` events are
+host-level, so `event list` does not show them. Samples are kept 30 days.
 
 The samples answer "when did this vault last sync successfully, and how often
 does it fail" — the denominator the hook-only path never had.
 
 ## Rehearsing it
 
-`bash harness/rehearse-vault-sync.sh` drives the real job through clean → wedged →
-still-wedged → recovered against a real plane in a throwaway root, with a
-stubbed engine and a fake escalation chat. It carries a positive control: a
-*changed* failure state must page again, or the debounce is muting rather than
-debouncing.
+From a development checkout with tmux installed, run
+
+```bash
+python3 bin/test-local.py -m harness tests/test_vault_sync.py
+```
+
+The test runs the scheduled job in a disposable root with a private Plane
+and two real tmux manager sessions. A stub supplies the Claudron responses.
+It checks a clean run, a stopped rebase, repeat suppression, recovery and a
+change from an unavailable check to a clean verdict while sync still fails.
+It checks which manager receives each alert with and without a declared
+recipient. No live vault or external chat is required.

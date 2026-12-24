@@ -5,6 +5,7 @@ flattens lists, and resolves team membership.
 """
 
 from __future__ import annotations
+import dataclasses
 import difflib
 import locale
 import logging
@@ -32,6 +33,7 @@ from .known_values import (
 )
 from .host_directory import validate_host_label
 from .path_audit import ExternalDecl, parse_external_decls
+from .shown_text import has_hidden, something_to_see
 
 log = logging.getLogger(__name__)
 
@@ -260,7 +262,7 @@ class FleetPulseConfig:
 class SweepConfig:
     """Fleet rolling code-audit sweep — opt-in via the fleet.yaml `sweep:` block.
 
-    A fleet-level nightly job like fleet-pulse/creds-check: the no-LLM selector
+    A fleet-level scheduled job like fleet-pulse or creds-check: the no-LLM selector
     claudlobby/_runtime_scripts/code-audit-sweep.sh picks the stalest repo by GitHub `auto-audit` issue
     timestamps and dispatches the audit into the owner bot's session.  Presence
     of the block is opt-in; absence ⇒ FleetConfig.sweep is None ⇒ nothing
@@ -425,6 +427,9 @@ class ProjectConfig:
     # The git project a bot's `projects` entry declares (derive_projects).
     # Never read from projects.yaml.
     git: GitProject | None = None
+    # True for an entry loaded from projects.yaml (even one a git project is
+    # attached to); False for every derived or kept one.
+    declared: bool = False
 
     @property
     def env_slug(self) -> str:
@@ -509,6 +514,7 @@ def _coerce_project(key: Any, d: Any) -> ProjectConfig:
         or None,
         validation=validation,
         raw={k: val for k, val in d.items() if k not in PROJECT_KEYS},
+        declared=True,
     )
 
 
@@ -555,14 +561,77 @@ def _qualified_repo(repo: str, org: str | None) -> str:
     return f"{org}/{repo}"
 
 
+def scope_repos(bot) -> set[str]:
+    """The repositories a bot's `scope` names, written the way a bot is joined
+    to a project: `org/repo` (`_qualified_repo`), lower-cased, since GitHub
+    names compare without case. `brief` and the credential walk join on it."""
+    scope = getattr(bot, "scope", None)
+    return {_qualified_repo(repo, scope.org).lower() for repo in scope.repos} if scope else set()
+
+
+def shares_repo(bot, project) -> bool:
+    """Whether a bot's `scope.repos` name one of a project's repositories."""
+    return bool(scope_repos(bot) & {repo.lower() for repo in project.repos})
+
+
+def _declared_git_projects(bots: dict[str, "BotConfig"]) -> dict[str, GitProject]:
+    """The git projects the bots' fleet.yaml `projects` lists declare, by name."""
+    git: dict[str, GitProject] = {}
+    for bot in bots.values():
+        for project in bot.projects:
+            if git.setdefault(project.name, project) != project:
+                raise ValueError(f"project '{project.name}' is declared with two different origins or merge settings")
+    return git
+
+
+def _git_project_configs(git: dict[str, GitProject]) -> dict[str, ProjectConfig]:
+    return {
+        name: ProjectConfig(
+            key=name, title=name, repos=[project.github] if project.github else [],
+            git=project, validation=ProjectValidationConfig(tier="review"),
+        )
+        for name, project in git.items()
+    }
+
+
+def keep_git_projects(declared: dict[str, ProjectConfig], bots: dict[str, "BotConfig"]) -> dict[str, ProjectConfig]:
+    """A declared projects.yaml plus the git projects fleet.yaml `projects` names.
+
+    projects.yaml cannot write a git project, and the bots clone these from
+    `bot.projects` regardless, so dropping them left the lead's registry blind
+    to work the bots were doing. Only these are kept: `scope.repos` and
+    `mounts.project` stay replaced, the legacy sources a declared file overrides.
+    A projects.yaml entry ADDS its bar to the team project of the same key: it
+    keeps its title, tier, mission and extra fields, and the git project is
+    attached to it. A git project whose GitHub repository a declared entry
+    already lists is not kept under another key: the declared entry is the
+    operator's word for that repository.
+    """
+    git = _declared_git_projects(bots)
+    listed = {repo for entry in declared.values() for repo in entry.repos}
+    merged = dict(declared)
+    kept: dict[str, ProjectConfig] = {}
+    for key, config in _git_project_configs(git).items():
+        project = git[key]
+        if key in declared:
+            repos = list(declared[key].repos)
+            if project.github and project.github not in repos:
+                repos.append(project.github)
+            merged[key] = dataclasses.replace(declared[key], git=project, repos=repos)
+        elif not (project.github and project.github in listed):
+            kept[key] = config
+    return {**merged, **dict(sorted(kept.items()))}
+
+
 def derive_projects(bots: dict[str, "BotConfig"]) -> dict[str, ProjectConfig]:
     """One project per repo any bot declares in `scope.repos`, one per folder
     any bot mounts as `project`, and one per git project any bot declares in
     `projects`, all at tier `review`.
 
     The fallback when a fleet ships no projects.yaml. A declared projects.yaml
-    REPLACES this wholesale — never a merge: a half-declared registry is a
-    closure bar nobody can read from the manifest.
+    REPLACES the repo and folder derivation wholesale — never a merge: a
+    half-declared registry is a closure bar nobody can read from the manifest.
+    The git projects are the one exception (keep_git_projects).
 
     `review` is the tier because it is the only default that requires a second
     pair of eyes without requiring the operator (known_values.VALID_TIERS).
@@ -570,11 +639,7 @@ def derive_projects(bots: dict[str, "BotConfig"]) -> dict[str, ProjectConfig]:
     # A `projects` entry keeps its own name: it is the folder of every bot's
     # copy. Derived repo and folder keys yield to it, and a repo it already
     # covers derives nothing more.
-    git: dict[str, GitProject] = {}
-    for bot in bots.values():
-        for project in bot.projects:
-            if git.setdefault(project.name, project) != project:
-                raise ValueError(f"project '{project.name}' is declared with two different origins or merge settings")
+    git = _declared_git_projects(bots)
     covered = {project.github for project in git.values() if project.github}
 
     # repo (qualified) -> the short slug it wants, then collide-aware naming.
@@ -628,11 +693,7 @@ def derive_projects(bots: dict[str, "BotConfig"]) -> dict[str, ProjectConfig]:
         )
         for slug, repo in claims.items()
     }
-    for name, project in git.items():
-        projects[name] = ProjectConfig(
-            key=name, title=name, repos=[project.github] if project.github else [],
-            git=project, validation=ProjectValidationConfig(tier="review"),
-        )
+    projects.update(_git_project_configs(git))
 
     # A bot's `project` mount is the folder a person approved for local work
     # (the local-project team template writes it for every bot). Without a
@@ -684,6 +745,13 @@ def derived_project_sources(projects: dict[str, ProjectConfig]) -> list[str]:
     repos = any(p.directory is None and p.git is None for p in projects.values())
     return ((["scope.repos"] if repos or not (folders or git) else [])
             + (["mounts.project"] if folders else []) + (["projects"] if git else []))
+
+
+def declared_project_source(projects: dict[str, ProjectConfig]) -> str:
+    """The label of a declared registry: `projects.yaml`, plus the team's
+    projects list when some entries are git projects kept from fleet.yaml."""
+    kept = any(not p.declared and p.git is not None for p in projects.values())
+    return "projects.yaml and the team's projects list" if kept else "projects.yaml"
 
 
 def load_projects(projects_yaml: Path) -> dict[str, ProjectConfig]:
@@ -804,7 +872,7 @@ class GithubAppConfig:
     ``github-app`` MCP fragment declares (fleet tier); this field only decides
     whether and how the composed per-bot gitconfig routes git auth through the
     App helper. ``slug`` + ``bot_user_id`` together arm the composed commit
-    identity (F-identity variant a: ``<slug>[bot]`` +
+    identity (F-identity variant a: the bot's name +
     ``<id>+<slug>[bot]@users.noreply.github.com``); omitting either keeps the
     operator identity flowing through the include (variant b) — one field
     pair, no code fork. ``orgs`` scopes the App helper (and the ssh→https
@@ -876,13 +944,18 @@ DEFAULT_AUTO_COMPACT_WINDOW = 700_000
 @dataclass
 class BotConfig:
     bot_id: str  # dict key — immutable system slug
-    name: str  # display name (defaults to bot_id)
+    name: str  # what it signs and is addressed as: letters, digits, - and _ (defaults to bot_id)
     expertise: list[str]  # list of library/expertise/<name>.md
+    role: str | None = None  # what it does: signs its GitHub posts, and its instructions may name it; its fleet sets "manager" or "worker" when unset
     voice: str | None = None
     mission: str | None = None  # one-paragraph charter
     reports_to: str | None = None  # bot_id this bot reports to
     manages: list[str] | None = None  # bot_ids this bot manages
     scope: ScopeConfig | None = None
+    display_name: str | None = None  # the name a person gave it, any script; only shown
+    # Which offered bot a person chose it as, so that a screen keeps its face. Never a source of a rule, a
+    # permission or a job: those are in the team file itself.
+    made_from: str | None = None
     # org -> env var NAME; see _parse_git_credentials
     git_credentials: dict[str, str] = field(default_factory=dict)
     # GitHub App git-auth routing (App-auth P3 #1273, fork F8: a dedicated
@@ -919,6 +992,10 @@ class BotConfig:
     # --remote-control. Unset (None) takes the role default when FleetConfig is
     # built: on for the fleet manager, off for every other bot.
     remote_control: bool | None = None
+    # False writes Claude Code's `disableClaudeAiConnectors: true` into the bot's
+    # settings: the connections of the claude.ai account it runs on are not loaded.
+    # Unset or True writes nothing, since a false there cannot turn them back on.
+    account_connectors: bool | None = None
     # Conservative default: with neither field set the composer emits
     # `--permission-mode acceptEdits` (see compose_bot_conf). dangerously_skip is
     # an explicit opt-in.
@@ -1015,10 +1092,6 @@ class BotConfig:
     # arming is additionally gated at compose time on the installed CLI exposing
     # `brief --boot` (composed settings outlive installs on this estate).
     brief_on_start: bool = False
-    # #1604, opt-in per bot: launch each exactly pinned npx MCP server as
-    # `node <entry>` from the copy warm-cache installs under state/mcp/npm,
-    # with no resident `npm exec` wrapper (composer.compose_mcp_json).
-    mcp_direct_launch: bool = False
     # #1686, opt-in per bot: run the bot's heavy Bash commands under the host's
     # heavy-job slot, a PreToolUse hook composed for this bot only
     # (composer._with_heavy_slot_hook).
@@ -1118,6 +1191,7 @@ class FleetConfig:
     plugins: PluginsConfig = field(default_factory=PluginsConfig)
     system_defaults: SystemDefaultsConfig = field(default_factory=SystemDefaultsConfig)
     defaults: dict[str, Any] = field(default_factory=dict)
+    display_name: str | None = None  # the name a person gave the team, any script; only shown
     teams: dict[str, TeamConfig] = field(default_factory=dict)
     bots: dict[str, BotConfig] = field(default_factory=dict)
     sweep: SweepConfig | None = None
@@ -1165,6 +1239,8 @@ class FleetConfig:
         for bot in self.bots.values():
             if bot.remote_control is None:
                 bot.remote_control = bot.bot_id in managers
+            if bot.role is None:
+                bot.role = "manager" if bot.bot_id in managers else "worker"
 
     def sweep_enabled(self) -> bool:
         """True when the opt-in code-audit sweep is configured and enabled."""
@@ -1274,21 +1350,15 @@ def _own_chat(fleet: FleetConfig, bot: BotConfig) -> str:
 CHANNEL_TOKEN_FILE = ".env"
 
 
-def fleet_alert_sender(fleet: FleetConfig, chat: str, *,
-                       require_token_file: bool = False) -> AlertSender | None:
-    """The bot that sends this fleet's alerts to ``chat``, or None when none can (#3127).
-
-    The rule lib-common's ``_bot_with_own_chat`` applies when it sends, read from
-    the configuration: a bot can be paired with the chat when it is a channel bot
-    whose own chat (``_own_chat``) is ``chat``, since a bot's own chat is one it is
-    in (#1771). Of those, the fleet manager first and then the others by bot id,
-    the sender is the first whose channel state dir holds ``CHANNEL_TOKEN_FILE``
-    (looked for only with ``require_token_file``, never read), else the first.
-    Without it, as at generate time, where no channel dir is there to look at,
-    the manager sends whenever it can be paired.
-    """
+def alert_sender_candidates(fleet: FleetConfig, chat: str) -> tuple[list[tuple[str, str]], str]:
+    """The bots that can send this fleet's alerts to ``chat``, in the order one is
+    chosen, each with its channel state dir, and why the manager is not among
+    them ("" when it is). A bot fits when it is a channel bot whose own chat
+    (``_own_chat``) is ``chat``; the manager comes first, then the others by bot
+    id. ``fleet_alert_sender`` and the key check (``key_checks``, which also
+    skips a bot whose token does not work) both choose from this one list."""
     if not chat:
-        return None
+        return [], ""
     manager = fleet.manager
     fit: list[tuple[str, str]] = []
     manager_why = ""
@@ -1304,8 +1374,26 @@ def fleet_alert_sender(fleet: FleetConfig, chat: str, *,
             continue
         if bot_id == manager:
             manager_why = f"{manager} {why}"
+    return fit, manager_why
+
+
+def fleet_alert_sender(fleet: FleetConfig, chat: str, *,
+                       require_token_file: bool = False) -> AlertSender | None:
+    """The bot that sends this fleet's alerts to ``chat``, or None when none can (#3127).
+
+    The rule lib-common's ``_bot_with_own_chat`` applies when it sends, read from
+    the configuration: a bot can be paired with the chat when it is a channel bot
+    whose own chat (``_own_chat``) is ``chat``, since a bot's own chat is one it is
+    in (#1771). Of those, the fleet manager first and then the others by bot id,
+    the sender is the first whose channel state dir holds ``CHANNEL_TOKEN_FILE``
+    (looked for only with ``require_token_file``, never read), else the first.
+    Without it, as at generate time, where no channel dir is there to look at,
+    the manager sends whenever it can be paired.
+    """
+    fit, manager_why = alert_sender_candidates(fleet, chat)
     if not fit:
         return None
+    manager = fleet.manager
     bot_id, state_dir = next(
         (pair for pair in fit if not require_token_file
          or os.path.isfile(os.path.join(pair[1], CHANNEL_TOKEN_FILE))), fit[0])
@@ -1619,9 +1707,8 @@ def _check_token_env(raw: object, *, where: str) -> None:
     """Check one scope's ``telegram.token_env`` (#2972).
 
     The value is the NAME of the env var holding the bot's Telegram token,
-    never the token. It is written into bot.conf, and the declarations walk
-    hands it to the daily credential check, which refuses the whole fleet on a
-    declaration whose name is not a shell variable name. So it must satisfy the
+    never the token. It is written into bot.conf, and start-bot.sh and the
+    key check look the token up by that name. So it must satisfy the
     same SHELL_IDENT_RE contract as every other composed env-var name, checked
     here at load one tier at a time with a ``where`` label, as
     ``_parse_git_credentials`` checks its names, so a mistake in fleet defaults
@@ -1816,6 +1903,17 @@ _RETIRED_BOT_KEYS: dict[str, str] = {
     "runtime": "agent_cli",
 }
 
+#: Keys a bot stanza or `defaults:` may still set whose job moved elsewhere,
+#: each with what does it now. Loaded, never refused (an old fleet.yaml must
+#: load), and reported by the validator (`retired-key`) as doing nothing.
+_RETIRED_BOT_NOTES: dict[str, str] = {
+    # #3399, 1d: every bot's npx servers start from the pinned copy now.
+    "mcp_direct_launch": (
+        "every bot's local servers start through the connector launcher, which runs "
+        "an npx server from its pinned copy whenever `host cache warm` installed one (#3399)"
+    ),
+}
+
 # Keys that once meant something and now have no reader. `observability.reap_days`
 # aged the per-bot event files (fleet-pulse's reap_events, keepalive's own
 # reaper); the F18 closure (#1467) removed the files and the reapers with them,
@@ -1916,15 +2014,22 @@ def _coerce_briefing(raw: dict | None) -> BriefingConfig | None:
             "briefing.slots must declare at least one slot "
             "(e.g. slots: {morning: '*-*-* 08:30:00'})"
         )
-    slots: dict[str, str] = {}
-    for name, expr in slots_raw.items():
-        name = str(name)
+    sections_raw = _shaped(
+        "briefing.sections",
+        raw.get("sections"),
+        dict,
+        "sections: {morning: [overnight]}",
+    )
+    for name in map(str, [*slots_raw, *sections_raw]):
         if not SHELL_IDENT_RE.match(name):
             raise ValueError(
                 f"briefing slot name {name!r} is not a shell identifier "
                 "([A-Za-z_][A-Za-z0-9_]*) — it becomes the BRIEFING_SECTIONS_<SLOT> "
                 "env-var suffix"
             )
+    slots: dict[str, str] = {}
+    for name, expr in slots_raw.items():
+        name = str(name)
         expr = _shaped(f"briefing.slots.{name}", expr, str, "'*-*-* 08:30:00'")
         if len(expr.split()) == 5:
             raise ValueError(
@@ -1932,12 +2037,6 @@ def _coerce_briefing(raw: dict | None) -> BriefingConfig | None:
                 "use a systemd OnCalendar expression (e.g. '*-*-* 08:30:00')"
             )
         slots[name] = expr
-    sections_raw = _shaped(
-        "briefing.sections",
-        raw.get("sections"),
-        dict,
-        "sections: {morning: [overnight]}",
-    )
     sections = {
         str(k): [
             str(s) for s in _shaped(f"briefing.sections.{k}", v, list, "[overnight]")
@@ -2247,6 +2346,42 @@ def _check_claudna(cfg: ClaudnaConfig, where: str) -> ClaudnaConfig:
     return cfg
 
 
+#: The longest shown name of a team and of a bot, in characters.
+TEAM_SHOWN_MAX = 60
+BOT_SHOWN_MAX = 40
+
+
+def _display_name(where: str, raw: Any, most: int) -> str | None:
+    """``display_name``: the name a person gave, in any script. Only shown, never a key, a path or a command."""
+    if raw is None:
+        return None
+    text = _shaped(f"{where}: display_name", raw, str, "Zoë").strip()
+    if len(text) > most or has_hidden(text) or not something_to_see(text):
+        raise ValueError(f"{where}: display_name must be one line of 1 to {most} characters that can be seen")
+    return text
+
+
+#: The mark of an offered bot, such as ``cast.kay``.
+MADE_FROM_RE = re.compile(r"[a-z][a-z0-9.-]{0,39}")
+
+
+def _made_from(raw: Any, *, bot: str) -> str | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, str) or not MADE_FROM_RE.fullmatch(raw):
+        raise ValueError(f"bot '{bot}': made_from must be 1 to 40 lowercase letters, digits, dots or hyphens, "
+                         "the first a letter (e.g. cast.kay)")
+    return raw
+
+
+def _bot_role(raw: Any, *, bot: str) -> str | None:
+    """A bot's own ``role`` line. It ends up in public text, on one line of it."""
+    role = _shaped(f"bot '{bot}': role", raw, str, "reviewer").strip()
+    if not role.isprintable():
+        raise ValueError(f"bot '{bot}': role must be one line of text (e.g. reviewer)")
+    return role or None
+
+
 def _coerce_bot(name: str, raw: dict[str, Any], defaults: dict[str, Any]) -> BotConfig:
     raw = raw or {}
     tg_defaults = defaults.get("telegram", {}) or {}
@@ -2300,6 +2435,9 @@ def _coerce_bot(name: str, raw: dict[str, Any], defaults: dict[str, Any]) -> Bot
         expertise=_merge_lists(
             _as_list(defaults.get("expertise")), _as_list(expertise_raw)
         ),
+        display_name=_display_name(f"bot '{name}'", raw.get("display_name"), BOT_SHOWN_MAX),
+        made_from=_made_from(raw.get("made_from"), bot=name),
+        role=_bot_role(raw.get("role"), bot=name),
         voice=raw.get("voice"),
         mission=raw.get("mission") or defaults.get("mission"),
         reports_to=raw.get("reports_to"),
@@ -2336,8 +2474,11 @@ def _coerce_bot(name: str, raw: dict[str, Any], defaults: dict[str, Any]) -> Bot
         agent_cli=_parse_enum(
             "agent_cli", _select_bot_scalar(raw, defaults, "agent_cli")[0], KNOWN_AGENT_CLIS,
         ) or "claude",
-        retired_keys={key: raw[key] for key in _RETIRED_BOT_KEYS if key in raw},
+        retired_keys={
+            key: raw[key] for key in (*_RETIRED_BOT_KEYS, *_RETIRED_BOT_NOTES) if key in raw
+        },
         remote_control=_role_bool("remote_control"),
+        account_connectors=_tristate("account_connectors"),
         dangerously_skip_permissions=_bool("dangerously_skip_permissions", False),
         permission_mode=_parse_enum(
             "permission_mode",
@@ -2450,10 +2591,6 @@ def _coerce_bot(name: str, raw: dict[str, Any], defaults: dict[str, Any]) -> Bot
         briefing=_coerce_briefing(raw.get("briefing")),
         system_defaults=_coerce_bot_system_defaults(raw.get("system_defaults"), name),
         brief_on_start=_parse_brief(raw.get("brief", defaults.get("brief"))),
-        mcp_direct_launch=_strict_bool(
-            "'mcp_direct_launch'",
-            raw.get("mcp_direct_launch", defaults.get("mcp_direct_launch", False)),
-        ),
         heavy_slot=_strict_bool(
             "'heavy_slot'",
             raw.get("heavy_slot", defaults.get("heavy_slot", False)),
@@ -2810,7 +2947,7 @@ def load_fleet(fleet_yaml: Path, *, projects_yaml: Path | None = None) -> tuple[
 
 
 _EXPLAIN_FLEET_SCALARS = frozenset({
-    "name", "service_prefix", "manager", "telegram_group_chat_id",
+    "name", "display_name", "service_prefix", "manager", "telegram_group_chat_id",
     "human_telegram_id", "mission", "mission_file",
 })
 _EXPLAIN_BOT_INHERITED_SCALARS = frozenset({
@@ -2818,11 +2955,14 @@ _EXPLAIN_BOT_INHERITED_SCALARS = frozenset({
     "skip_auto_permission_prompt", "skip_dangerous_mode_permission_prompt",
     "prompt_suggestions", "disable_nonessential_traffic", "spinner_tips_enabled",
     "preferred_notif_channel", "prefers_reduced_motion", "auto_compact_window",
+    "account_connectors",
 })
-_EXPLAIN_BOT_LOCAL_SCALARS = frozenset({"name", "voice", "reports_to", "startup_prompt"})
+_EXPLAIN_BOT_LOCAL_SCALARS = frozenset({"name", "display_name", "made_from", "role", "voice", "reports_to", "startup_prompt"})
 # Inherited scalars whose built-in default follows the bot's role, which
 # `fleet.manager` decides (FleetConfig.__post_init__).
 _EXPLAIN_BOT_ROLE_DEFAULTS = frozenset({"remote_control"})
+# Inherited scalars whose null means unset, so the next tier decides (_tristate).
+_EXPLAIN_BOT_NULL_INHERITS = frozenset({"account_connectors"})
 
 
 def scalar_config_origin(fleet_yaml: Path, merged_defaults: dict, field: str,
@@ -2840,6 +2980,10 @@ def scalar_config_origin(fleet_yaml: Path, merged_defaults: dict, field: str,
         return ("fleet", f"fleet.{field}") if field in raw_fleet else ("built_in", None)
     raw_bot = (raw_fleet.get("bots") or {}).get(bot) or {}
     if field in _EXPLAIN_BOT_INHERITED_SCALARS:
+        if field in _EXPLAIN_BOT_NULL_INHERITS:
+            raw_bot, merged_defaults = (
+                {key: value for key, value in tier.items() if value is not None}
+                for tier in (raw_bot, merged_defaults))
         _, source = _select_bot_scalar(raw_bot, merged_defaults, field)
         if source == "built_in" and field in _EXPLAIN_BOT_ROLE_DEFAULTS:
             return "role_default", "fleet.manager"
@@ -2850,7 +2994,9 @@ def scalar_config_origin(fleet_yaml: Path, merged_defaults: dict, field: str,
                        f"system.yaml.defaults.{field}" if source == "system_defaults" else None)
         return source, declaration
     if field in _EXPLAIN_BOT_LOCAL_SCALARS:
-        return ("bot", f"fleet.bots.{bot}.{field}") if field in raw_bot else ("built_in", None)
+        if field in raw_bot:
+            return "bot", f"fleet.bots.{bot}.{field}"
+        return ("role_default", "fleet.manager") if field == "role" else ("built_in", None)
     head, dot, sub = field.partition(".")
     if dot and sub in _STRICT_MAPPING_FIELDS.get(head, {}):
         for source, mapping, declaration in (
@@ -2870,9 +3016,20 @@ def load_fleet_snapshot(fleet_yaml: Path, fleet_content: bytes,
     No mutable source is read. System defaults remain owned by the executing
     sealed package; callers must bind that package to the active plan.
     """
-    return _fleet_document(fleet_yaml, yaml.safe_load(fleet_content), lambda: _project_document(
+    return decode_fleet_snapshot(fleet_yaml, fleet_content, projects_content)[0]
+
+
+def decode_fleet_snapshot(fleet_yaml: Path, fleet_content: bytes, projects_content: bytes | None):
+    """Return the loaded model and its original document from a single parse.
+
+    Host guards need declaration fields such as github.mention_allowlist that
+    are intentionally absent from FleetConfig.
+    """
+    document = yaml.safe_load(fleet_content)
+    model = _fleet_document(fleet_yaml, document, lambda: _project_document(
         fleet_yaml.parent / "projects.yaml",
         yaml.safe_load(projects_content) if projects_content is not None else None))
+    return model, document
 
 
 def _fleet_document(fleet_yaml: Path, doc, projects_reader) -> tuple[FleetConfig, dict]:
@@ -2945,6 +3102,8 @@ def _fleet_document(fleet_yaml: Path, doc, projects_reader) -> tuple[FleetConfig
         bot_name: _coerce_bot(bot_name, bot_def, merged_defaults)
         for bot_name, bot_def in (fleet.get("bots", {}) or {}).items()
     }
+    for bot_name, bot in bots.items():
+        bot.expertise = _defaults.with_lead_expertise(bot.expertise, manager=bot_name == fleet.get("manager"))
 
     # projects.yaml is the OVERRIDE, not the prerequisite: a fleet that never
     # wrote one still gets a registry derived from the repos its bots already
@@ -2954,6 +3113,8 @@ def _fleet_document(fleet_yaml: Path, doc, projects_reader) -> tuple[FleetConfig
     projects_derived = not projects
     if projects_derived:
         projects = derive_projects(bots)
+    else:
+        projects = keep_git_projects(projects, bots)
 
     fleet_cfg = FleetConfig(
         name=fleet.get("name", "unnamed-fleet"),
@@ -2982,5 +3143,6 @@ def _fleet_document(fleet_yaml: Path, doc, projects_reader) -> tuple[FleetConfig
         or None,
         workstreams=_coerce_workstreams(fleet.get("workstreams")),
         external_hosts=fleet.get("external_hosts", []),
+        display_name=_display_name("fleet", fleet.get("display_name"), TEAM_SHOWN_MAX),
     )
     return fleet_cfg, merged_defaults

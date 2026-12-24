@@ -40,9 +40,12 @@ def load_expected():
 
 
 def bind_paths(value, paths):
-    """Fill host-local paths in the reviewed project settings."""
+    """Fill host-local paths in reviewed config: each ``{key}`` of ``paths``.
+    Any other text is kept as written, ``${VAR}`` placeholders included."""
     if isinstance(value, str):
-        return value.format_map(paths)
+        for key, path in paths.items():
+            value = value.replace("{" + key + "}", path)
+        return value
     if isinstance(value, list):
         return [bind_paths(item, paths) for item in value]
     if isinstance(value, dict):
@@ -123,7 +126,15 @@ def inventory(runtime, expected, install, *, rendered_runtime=None):
         tool_dir = directory / "tools"
         if check(bot, "directories", "tools", stat.S_ISDIR(top.get("tools", 0))):
             tools = nodes(tool_dir)
-            names(bot, "tools", set(tools), set(profile["tools"]))
+            # Beside the declared tools, every bot has the composer's own: its gh
+            # wrapper and the name it signs GitHub posts with.
+            composed = profile["composed_tools"]
+            names(bot, "tools", set(tools), set(profile["tools"]) | set(composed))
+            for name, row in composed.items():
+                mode = tools.get(name, 0)
+                content = (tool_dir / name).read_bytes() if stat.S_ISREG(mode) else None
+                check(bot, "composed-tools", name, content is not None and stat.S_IMODE(mode) == int(row["mode"], 8)
+                      and hashlib.sha256(content).hexdigest() == row["sha256"])
             for name, row in profile["tools"].items():
                 mode = tools.get(name, 0)
                 content = (tool_dir / name).read_bytes() if stat.S_ISREG(mode) else None
@@ -138,8 +149,11 @@ def inventory(runtime, expected, install, *, rendered_runtime=None):
                 check(bot, "mcp-fields", extra, False)
             servers = object_value(mcp.get("mcpServers"), "mcpServers")
             names(bot, "servers", set(servers), set(profile["servers"]))
+            # A local server starts through the install's connector launcher
+            # (#3399), named by its absolute path.
+            native = {"native": str(install / "src/claudlobby/_runtime_scripts")}
             for name, row in profile["servers"].items():
-                check(bot, "server-config", name, servers.get(name) == row["native"])
+                check(bot, "server-config", name, servers.get(name) == bind_paths(row["native"], native))
             for name in profile["absent"]:
                 check(bot, "absences", name, name not in servers)
 

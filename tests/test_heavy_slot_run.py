@@ -40,7 +40,8 @@ touch "$STUB_DIR/ran.$$"
 if [ -n "${STUB_LOG:-}" ]; then echo "${STUB_WHO:-?} start" >> "$STUB_LOG"; fi
 if [ -n "${STUB_SLEEP:-}" ]; then sleep "$STUB_SLEEP"; fi
 if [ -n "${STUB_WAIT:-}" ]; then
-  while [ ! -e "$STUB_WAIT" ]; do sleep 0.05; done
+  # Nobody waits for a job whose wrapper was killed: it also ends without its folder, or after two minutes.
+  while [ ! -e "$STUB_WAIT" ] && [ -d "$STUB_DIR" ] && [ "$SECONDS" -lt 120 ]; do sleep 0.05; done
 fi
 exit "${STUB_RC:-0}"
 """
@@ -132,7 +133,7 @@ def _ran(where: Path) -> list[Path]:
 def _record(se, slot: int = 0) -> dict:
     """The slot's record, read as the module's own _read reads it (#2125): an
     empty or half-written file is no record yet. _acquire creates the file
-    empty and _write truncates it before writing, so a poll can land between."""
+    empty before its first record is written, so a poll can land between."""
     try:
         rec = json.loads((se.state / f"slot-{slot}.lock").read_text() or "{}")
     except ValueError:
@@ -157,9 +158,10 @@ def _hold(se, **extra) -> subprocess.Popen:
 
 
 def _release(se, p: subprocess.Popen) -> int:
-    """Let the held stub job end: its wrapper's exit code."""
+    """Let the held stub job end: its wrapper's exit code. The wrapper waits for
+    its end row first, and through the real door that takes as long as the door."""
     (se.tmp / "release").touch()
-    return p.wait(15)
+    return p.wait(60)
 
 
 def _age(se, seconds: float, bots=(), release: bool = False) -> None:
@@ -371,8 +373,8 @@ class TestTheSlot:
 
 class TestTheRecord:
     def test_a_poll_between_the_lock_and_its_record_reads_no_record_yet(self, se):
-        """_acquire creates the lock file empty and _write truncates it before
-        writing, so a poll can read it in between (#2125). CI hit that once, in
+        """_acquire creates the lock file empty before its first record is written,
+        so a poll can read it in between (#2125). CI hit an empty record once, in
         the held-slot poll (run 37104705081: JSONDecodeError). The tests read it
         as the module's own _read does, as no record yet, and poll on."""
         lock = se.state / "slot-0.lock"
@@ -763,6 +765,65 @@ class TestOnThePlane:
         assert [t["ticket"]["n"] for t in takes if "ticket" in t] == [refused["beta"]["n"]]
         (dropped,) = [r["data"] for r in rows if r["type"] == "heavy_slot_ticket_dropped"]
         assert (dropped["ticket"]["n"], dropped["ticket"]["idle_s"]) == (refused["gamma"]["n"], 180)
+
+    # A run as a caller sees it that ends, right after the wrapper, every process
+    # the run left. The plane's door is a stand-in: shell text that takes the place
+    # of emit_fleet_event in a lib-common beside a copy of the wrapper.
+    DOOR = 'sleep 0.5; echo "$1" >> "$STUB_DIR/door"'
+    STARTED = ('for _ in $(seq 200); do grep -qs acquired "$STUB_DIR/door" && break; '
+               'sleep 0.05; done\n')  # the job goes on once its start row is in
+
+    @staticmethod
+    def _run_and_end_leftovers(se, door: str, job: str, wait_s: int = 20) -> tuple:
+        """The exit status, how long the wrapper stayed after the release, and the
+        rows that reached the door."""
+        rt, reached = se.tmp / "rt", se.tmp / "door"
+        rt.mkdir()
+        bound, text = "\nEMIT_WAIT_S = 20 ", WRAPPER.read_text()
+        assert text.count(bound) == 1
+        (rt / "heavy-slot.py").write_text(text.replace(bound, f"\nEMIT_WAIT_S = {wait_s} "))
+        (rt / "heavy-slot.py").chmod(0o755)
+        (rt / "lib-common.sh").write_text(f"emit_fleet_event() {{ {door}; }}\n")
+        _stub(se, job)
+        env = {k: v for k, v in se.env.items()
+               if k not in ("HEAVY_SLOT_EVENTS_FILE", "PLANE_EMIT_DISABLED")}
+        p = subprocess.Popen([str(rt / "heavy-slot.py"), "run", "--", "pytest"], env=env,
+                             start_new_session=True, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL)
+        try:
+            status = p.wait(timeout=60)
+            ended = time.time()
+        finally:
+            try:
+                os.killpg(p.pid, signal.SIGKILL)
+            except OSError:  # nothing was left
+                pass
+        rows = reached.read_text().split() if reached.exists() else []
+        return status, ended - _record(se)["released_epoch"], rows
+
+    def test_a_run_sends_its_end_row_before_its_caller_ends_the_leftovers(self, se):
+        """The start row shows the door works; on a detached send it comes alone."""
+        status, _, rows = self._run_and_end_leftovers(se, self.DOOR, self.STARTED + "exit 7")
+        assert (status, rows) == (7, ["heavy_slot_acquired", "heavy_slot_released"])
+
+    def test_a_stopped_run_sends_both_rows_before_its_caller_ends_the_leftovers(self, se):
+        _arm(se)
+        low = ('printf "MemTotal: 16384000 kB\\nMemAvailable: 1024000 kB\\n" '
+               '> "$HEAVY_SLOT_PROC/meminfo"\nexec sleep 60\n')
+        status, _, rows = self._run_and_end_leftovers(se, self.DOOR, self.STARTED + low)
+        assert (status, rows) == (79, ["heavy_slot_acquired", "heavy_slot_stopped",
+                                       "heavy_slot_released"])
+
+    @pytest.mark.parametrize("door, job, status, least", [
+        ("exit 9", "exit 7", 7, 0),
+        ("sleep 600", "exit 7", 7, 1),
+        ("sleep 600", "kill -TERM $$", -signal.SIGTERM, 1),
+    ], ids=["fails", "hangs", "hangs-after-a-signal"])
+    def test_the_jobs_exit_status_outlives_a_door_that_fails_or_hangs(self, se, door, job,
+                                                                      status, least):
+        """A hung door is waited for, up to the bound (a second here), and no longer."""
+        got, stayed, rows = self._run_and_end_leftovers(se, door, job, wait_s=1)
+        assert (got, rows) == (status, []) and least <= stayed < 30, stayed
 
 
 # --- the stop line (#2221) ----------------------------------------------------------

@@ -1309,9 +1309,12 @@ def _read(fd: int) -> dict:
 
 
 def _write(fd: int, rec: dict, sync: bool = True) -> None:
+    """Write over the old record, with spaces over what is longer of it, then cut
+    those. The file is never empty in between: the keeper of a runner killed there
+    still finds the record it must close (#2845)."""
     data = (json.dumps(rec, sort_keys=True) + "\n").encode()
-    os.ftruncate(fd, 0)
-    os.pwrite(fd, data, 0)
+    os.pwrite(fd, data.ljust(os.fstat(fd).st_size), 0)
+    os.ftruncate(fd, len(data))
     if sync:
         os.fsync(fd)
 
@@ -1700,11 +1703,16 @@ def _queue_line(place: int, t: dict, now: float, idle: int, next_places: int) ->
 
 # --- the record on the plane ---------------------------------------------------
 
-def _emit(event: str, data: dict, wait: bool = False) -> None:
+# The events that end a run: _emit waits for them, whoever sends them.
+END_EVENTS = ("heavy_slot_stopped", "heavy_slot_released")
+
+
+def _emit(event: str, data: dict) -> None:
     """Best-effort: a fleet event through the one door, in a detached shell the
-    job never waits on. With wait, the shell runs in the foreground, bounded by
-    EMIT_WAIT_S: for a caller about to kill the cgroup that shell runs in (the
-    render keeper), where a detached shell would die before it sent anything."""
+    job never waits on. For END_EVENTS the shell runs in the foreground, bounded
+    by EMIT_WAIT_S, where a detached one could die before it sent anything: at the
+    end of a run, whose caller may end every process the run left behind, and in
+    the render keeper, about to kill the cgroup that shell runs in."""
     seam = os.environ.get("HEAVY_SLOT_EVENTS_FILE")
     if seam:
         with open(seam, "a") as fh:
@@ -1715,6 +1723,7 @@ def _emit(event: str, data: dict, wait: bool = False) -> None:
     # The lib-common of this file's own release. The mutable data root never
     # selects installed code; a copy with no lib-common beside it emits nothing.
     lib = str(Path(__file__).resolve().parent)
+    wait = event in END_EVENTS
     script = ('( . "$1/lib-common.sh" >/dev/null 2>&1 || exit 0; '
               'emit_fleet_event "$2" heavy-slot "$3" ) </dev/null >/dev/null 2>&1'
               + ("" if wait else " &"))
@@ -4331,7 +4340,7 @@ def cmd_keep(args: List[str]) -> int:
                   "unit": unit, "started_at": rec.get("started_at"),
                   "duration_s": rec.get("duration_s"), "by": "keeper"}
         _emit("heavy_slot_stopped", dict(common, line="runner", reading=stop["reading"],
-                                         hold=hold is not None), wait=True)
+                                         hold=hold is not None))
         released = dict(common, exit=EX_STOPPED, ended="killed", stop=stop)
         if rec.get("proxy"):  # the proxy died with the runner, and its counts with it
             released["refused"] = "unknown"
@@ -4341,7 +4350,7 @@ def cmd_keep(args: List[str]) -> int:
             released["peak"] = {"mem_available_mib_start": start["mem_available_mib"]}
         if isinstance(rec.get("waited_s"), int):
             released["waited_s"] = rec["waited_s"]
-        _emit("heavy_slot_released", released, wait=True)
+        _emit("heavy_slot_released", released)
 
     def on_signal(signum, _frame):
         name = signal.Signals(signum).name

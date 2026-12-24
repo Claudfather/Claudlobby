@@ -5,14 +5,21 @@ NEVER bounces (keepalive owns the heal ladder — Fork F1=b); it polls bridge_st
 then on a terminal non-up state logs / marks / escalates so a silently-dark bridge
 is loud at bring-up. `bridge_state` and `emit_failure_alert` are stubbed so these
 pin the state->action mapping and the data/.bridge-down marker lifecycle
-deterministically, without a live bridge or a real escalation.
+deterministically, without a live bridge or a real escalation. The dark-poller test below instead
+checks both gate settings against a private Plane with the real alert path.
 """
 
+import json
 import os
 import subprocess
 from pathlib import Path
 
+import pytest
+
+from tests.conftest import read_fleet_events
 from tests.fixtures.channel_mcp_log import capture, write_log
+from tests.plane_fixtures import F, plane_root
+from tests.test_plane_events_door import _door_env, _serving
 
 LIB_COMMON = Path(__file__).resolve().parent.parent / "claudlobby/_runtime_scripts" / "lib-common.sh"
 
@@ -91,6 +98,36 @@ def test_no_bridge_marks_and_escalates(tmp_path):
     assert verdict == "missing:no_bridge"
     assert marker  # durable marker dropped for keepalive's later heal
     assert alerts == 1  # escalated once (tmux-first via emit_failure_alert)
+
+
+@pytest.mark.parametrize("heal", ["0", "1"], ids=["manual", "automatic"])
+def test_dark_poller_alert_matches_the_heal_setting(tmp_path, scratch_plane_env, heal):
+    root = plane_root(tmp_path)
+    bot = _mk_bot(root / "local" / F / "runtime")
+    (bot / "bot.conf").write_text(
+        "TELEGRAM_BOT_HANDLE=b1\nTELEGRAM_TOKEN_ENV_NAME=B1_TG_TOKEN\n"
+        f'TELEGRAM_STATE_DIR="{bot}/telegram"\n'
+    )
+    (bot / ".env").write_text("B1_TG_TOKEN=8888888:AAAAAAAAAAAAAAAAAAAA\n")
+    with _serving(root, scratch_plane_env) as sock:
+        env = _door_env(root, scratch_plane_env=scratch_plane_env, PLANE_SOCKET=str(sock),
+                        OBSERVABILITY_BRIDGE_HEAL=heal)
+        result = subprocess.run(
+            ["bash", "-c",
+             '. "$1" || exit 1; bridge_state "$2" || true; echo; bridge_bringup_verify "$2" "$3" 0',
+             "_", LIB_COMMON, bot, bot.parent],
+            capture_output=True, text=True, timeout=20, env=env, check=True,
+        )
+    assert result.stdout.splitlines() == ["no_bridge", "missing:no_bridge"], result.stderr
+    rows = [json.loads(line) for line in read_fleet_events(root).splitlines()]
+    [alert] = [row for row in rows if row["type"] == "bridge_down"]
+    reason = alert["data"]["reason"]
+    assert "b1 Telegram bridge down at bring-up" in reason
+    if heal == "1":
+        assert "keepalive will bounce" in reason
+    else:
+        assert "dark until restart" in reason
+        assert "keepalive will" not in reason
 
 
 def test_no_token_escalates_without_marker(tmp_path):

@@ -1,7 +1,9 @@
 """Git host update routing over current config; child effects remain synthetic."""
+import os
 from pathlib import Path
 import subprocess
 from types import SimpleNamespace
+from unittest.mock import patch
 import pytest
 
 from tests.conftest import constructed_env, _write_exec
@@ -183,7 +185,7 @@ def _npm_stub(tmp_path):
 
 @pytest.mark.parametrize("npm", ["stub", "absent"])
 @pytest.mark.parametrize("scheduled", [False, True])
-def test_a_computer_with_no_team_updates_no_claude(tmp_path, monkeypatch, npm, scheduled):
+def test_a_computer_with_no_team_updates_no_claude(tmp_path, monkeypatch, npm, scheduled, sysbin_excluding):
     """claude-update, through `host update runtime`, calls no installer when there is no team."""
     from claudlobby import host_update_operations as updates
     from claudlobby.commands import host_update
@@ -194,7 +196,7 @@ def test_a_computer_with_no_team_updates_no_claude(tmp_path, monkeypatch, npm, s
     case.admit()
     bin_dir, marker = _npm_stub(tmp_path)
     bound = []
-    monkeypatch.setenv("PATH", f"{bin_dir}:/usr/bin:/bin" if npm == "stub" else "/usr/bin:/bin")
+    monkeypatch.setenv("PATH", f"{bin_dir}:/usr/bin:/bin" if npm == "stub" else str(sysbin_excluding("npm")))
     if scheduled:
         # The timer's own call still binds its committed unit first; that
         # binding has its own tests above, so here it answers for the unit.
@@ -232,3 +234,65 @@ def test_a_computer_with_a_team_still_reaches_the_claude_updater(current_runtime
     result = updates.run_host_update(root, "runtime")
     assert calls == [[str(installation.native / "update-claude-code.sh"), "--admitted-runtime"]]
     assert result.outcome == "tick_completed"
+
+
+def test_operator_runtime_stages_two_versions_then_rejects_a_successful_stub_install(
+    current_runtime, tmp_path,
+):
+    """Exercise #1768's A → B → broken C through the admitted operator command."""
+    from claudlobby.command_result import CommandFailure
+    from claudlobby.commands import host_update
+    from tests.test_update_claude_code_staged import EXE_REL, FLOOR, NPM_STUB, healthy_big
+    from tests.test_update_claude_code_verify import SUDO_STUB, _path_without, broken_stub
+
+    root, installation, _, host = current_runtime
+    flag = "CLAUDLOBBY_STAGED_CLAUDE_UPDATE_ENABLED"
+    (root / ".env").write_text(f"{flag}=1\n")
+    home = tmp_path / "operator"
+    tools = home / ".local/bin"
+    tools.mkdir(parents=True)
+    for name, body in (("npm", NPM_STUB), ("sudo", SUDO_STUB)):
+        _write_exec(tools / name, body)
+    bodies = tmp_path / "bodies"
+    bodies.mkdir()
+    a, b, c = "2.1.280", "2.1.281", "2.1.282"
+    for version, body in ((a, healthy_big(a)), (b, healthy_big(b)), (c, broken_stub("stderr"))):
+        _write_exec(bodies / version, body)
+
+    # No real installer, provider, alert credentials or operator environment.
+    # PATH holds no real npm or sudo, so only the stubs are reachable.
+    env = constructed_env(
+        PATH=_path_without(tmp_path / "hostbin"), TG_CAPTURE=tmp_path / "tg-capture",
+        HOME=home, CLAUDLOBBY_INSTALLATION=installation.directory,
+        CLAUDE_UPDATE_FLEET_PATH=tools, CLAUDE_MIN_BINARY_BYTES=FLOOR,
+        NPM_BODIES=bodies, NPM_CALLS=tmp_path / "npm.calls",
+        SUDO_CALLS=tmp_path / "sudo.calls",
+    )
+    env[flag] = "0"  # The root setting must win over the caller.
+    args = SimpleNamespace(public_command="host.update.runtime", root=str(root), fleet=None, seed=None,
+                           dry_run=False)
+    versions = root / "state/claude/versions"
+    link = root / "state/bin/claude"
+    with patch.dict(os.environ, env, clear=True):
+        for version in (a, b):
+            os.environ["NPM_LATEST"] = version
+            result = host_update.dispatch(args)
+            assert result.data["outcome"] == "tick_completed"
+            assert result.data["source_revision"] == host.snapshot["revision"]
+            assert link.resolve(strict=True) == versions / version / EXE_REL
+            assert link.read_bytes() == (bodies / version).read_bytes()
+
+        os.environ["NPM_LATEST"] = c
+        with pytest.raises(CommandFailure) as failure:
+            host_update.dispatch(args)
+    assert failure.value.error.code == "unavailable"
+    assert failure.value.data["native_outcome"] == "unknown"
+    assert link.resolve(strict=True) == versions / b / EXE_REL
+    assert link.read_bytes() == (bodies / b).read_bytes()
+    rollback = versions / a / EXE_REL
+    assert rollback.read_bytes() == (bodies / a).read_bytes()
+    assert (versions / ".previous").read_text().strip() == str(rollback)
+    assert not (versions / c).exists()
+    assert not list(versions.glob(".staging-*"))
+    assert not (tmp_path / "sudo.calls").exists()
+    assert "claude native binary not installed" in (root / "state/claude-update.log").read_text()

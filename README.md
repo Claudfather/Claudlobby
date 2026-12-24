@@ -21,11 +21,11 @@ The [setup walkthrough](documentation/getting-started.md) prepares one managed G
 | Your Claude Code consent settings | `~/.claude/settings.json`, or the selected Claude config directory | The headless consent block in `claudlobby/_runtime_scripts/start-bot.sh` sets `skipAutoPermissionPrompt` and `skipDangerousModePermissionPrompt`; malformed JSON is replaced with those keys |
 | Configured Telegram channel access list | `~/.claude/channels/telegram-<handle>/access.json` under the installation user’s home | The staged configuration reconciles existing entries and publishes a mode 0600 file |
 | Optional managed channel approvals | `/etc/claude-code/managed-settings.json`, or `/Library/Application Support/ClaudeCode/managed-settings.json` | Explicit operator `host channels approve`; preserves existing keys, requires pre-existing administrative write access and never invokes `sudo` |
-| Optional MCP package downloads | Host cache directories | Explicit `host cache warm`; the first MCP launch may otherwise download packages |
+| MCP package downloads | `state/mcp/` in the data root, and npm's and uv's cache directories | The updater, a daily job and an explicit `host cache warm`; the first MCP launch may otherwise download packages |
 
 **After startup, enrolled jobs keep running.** `claudlobby/system.yaml` declares the defaults and `claudlobby host doctor --switches` exposes their state. Claude updates can update the user's shared CLI; plugin refreshes can affect shared plugin installs. The browser reaper targets verified automation leftovers. Sibling repository updates remain opt-in. The retired `pull-root` job is not installed by this release; an already-installed old puller must be held and retired through the reviewed conversion procedure. [Existing-host conversion runbook](documentation/existing-host-release-conversion.md).
 
-The local Plane monitor serves a read-only view on `127.0.0.1:8899`, and the recorder accepts events through `<data-root>/state/plane/ingest.sock`. The optional website provides account and workspace navigation to the host-owned operational UI. Sending messages in Rooms, nudging tasks and submitting feedback through that UI require a valid host session and the corresponding local action grant. [Website and host boundary](documentation/architecture/website-boundary.md)
+This computer's local reads answer read-only JSON on `127.0.0.1:8899`, with no page, and the recorder accepts events through `<data-root>/state/plane/ingest.sock`. Every screen belongs to the optional website. Sending messages, nudging tasks and submitting feedback from it require a valid host session and the corresponding local action grant. [Website and host boundary](documentation/architecture/website-boundary.md)
 
 **Where secrets live**
 
@@ -79,7 +79,7 @@ Managed Git source and library + private fleet and project declarations
   → host Plane → task, conversation and result records
 ```
 
-Each generated runtime contains the bot's instructions, environment, tool wiring, permission settings and installed skill copies. Native user services supervise the sessions. The optional website connects the operator to the host's operational UI. [Architecture overview](documentation/architecture/overview.md)
+Each generated runtime contains the bot's instructions, environment, tool wiring, permission settings and installed skill copies. Native user services supervise the sessions. The optional website draws the screens. [Architecture overview](documentation/architecture/overview.md)
 
 ## CLI
 
@@ -97,7 +97,7 @@ For a later reviewed change, `"$CLI" --root "$DATA" host update apply FULL_COMMI
 
 ## What this repo gives you
 
-- `library/` includes 21 expertise profiles, 56 skills, 17 MCP fragments, 29 guardrails and 41 protocols.
+- `library/` includes 22 expertise profiles, 54 skills, 16 MCP fragments, 29 guardrails and 41 protocols.
 - `claudlobby` is the installed CLI and compositor. `claudlobby/_runtime_scripts/` provides the supervised runtime, and `harness/` holds development and measurement instruments.
 - `fleet.yaml.example` shows how to declare roles, capabilities and optional integrations.
 

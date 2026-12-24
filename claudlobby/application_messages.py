@@ -11,6 +11,7 @@ import sys
 
 from .application_result import ApplicationOutcome
 from .command_result import CommandFailure
+from .phase_timing import phase
 
 _RECEIPT_WAIT_S = 10
 # Allow the box read (5s), compaction (60s), native send (30s), receipt,
@@ -49,6 +50,16 @@ def _effect_failure(code, message, *, data, request_id, release_id):
                                "do not automatically resend.")
 
 
+def _sent(what: str, withheld: bool, reason: str | None, pressed: int = 0) -> str:
+    """How an answer without a receipt opens. A send that withheld its Enter typed the text and did
+    not submit it, for the transport's ``reason``; ``pressed`` counts the repair's Enters after it."""
+    if not withheld:
+        return f"{what} was submitted"
+    if pressed:
+        return f"{what} was typed, and Enter was pressed on a second look"
+    return f"{what} was typed, but the send did not submit it: {reason or 'Enter was not pressed'}"
+
+
 def _alert_tiers(route):
     # Ask the runtime's existing tier-order owner for the selected fleet.
     # A caller's ambient bot env can belong to another fleet under --fleet.
@@ -65,7 +76,8 @@ def _alert_tiers(route):
 def deliver_bound_message(route, *, body=None, report=None, request_id,
                           kind="chat", parent_message_id=None,
                           retry_uncertain=False, caller_context=None,
-                          require_durable_request=False, provenance=None, replay_only=False) -> ApplicationOutcome:
+                          require_durable_request=False, provenance=None, replay_only=False,
+                          emitter=None) -> ApplicationOutcome:
     """Send and observe an authorized, frozen route under the caller's runtime admission.
 
     The caller must already hold runtime mutation admission and authorize the
@@ -85,6 +97,7 @@ def deliver_bound_message(route, *, body=None, report=None, request_id,
                                      bind_task_context)
     from .plane.migrations import DowngradeError
     from .plane.schema_state import PendingMigrationError
+    from .planned_restart import HELD_CODE, bot_of, describe
 
     package = route.selected.paths.package
     release_id = route.release_id
@@ -98,20 +111,23 @@ def deliver_bound_message(route, *, body=None, report=None, request_id,
 
     trusted_tiers, tiers_available = _alert_tiers(route)
     # The box just before the send, for the chip repair (#2105).
-    box_before = read_recipient_box(route, package)
+    with phase("box read"):
+        box_before = read_recipient_box(route, package)
     if report is not None:
         outcome = send_unlinked_report(route, package, report,
                                        request_id=request_id,
                                        retry_uncertain=retry_uncertain,
                                        trusted_tiers=trusted_tiers)
     else:
-        outcome = send_message(route, package, body,
-                               request_id=request_id,
-                               kind="answer" if parent_message_id is not None else kind,
-                               parent_message_id=parent_message_id,
-                               retry_uncertain=retry_uncertain,
-                               require_durable_request=require_durable_request, replay_only=replay_only,
-                               trusted_tiers=trusted_tiers, provenance=provenance)
+        with phase("record and submit"):
+            outcome = send_message(route, package, body,
+                                   request_id=request_id,
+                                   kind="answer" if parent_message_id is not None else kind,
+                                   parent_message_id=parent_message_id,
+                                   retry_uncertain=retry_uncertain,
+                                   require_durable_request=require_durable_request, replay_only=replay_only,
+                                   trusted_tiers=trusted_tiers, provenance=provenance,
+                                   **({} if emitter is None else {"emitter": emitter}))
     data = _data(route, outcome, parent_message_id=parent_message_id)
     if report is not None:
         data["report_status"] = report.status
@@ -130,10 +146,16 @@ def deliver_bound_message(route, *, body=None, report=None, request_id,
         raise _effect_failure("recording_degraded",
                              "message recording is degraded; inspect the request before retrying",
                              data=data, request_id=request_id, release_id=release_id)
+    if outcome.code == HELD_CODE:
+        # The recipient is restarting for an update: the restore delivers this once. Not a failure,
+        # nothing to resend, and nothing for anyone to decide.
+        data["delivery_note"] = describe(bot_of(route.peer.alias)) + "; this message reaches it then"
+        return ApplicationOutcome(data, release_id=release_id)
     # rc 3 (#1236): the box never showed the payload, so the transport
     # withheld its Enter. The text can still land; the receipt wait and
     # the held-box repair below decide (#2105).
     withheld = outcome.delivery == "unknown" and getattr(outcome, "native_returncode", None) == 3
+    sent = _sent("message", withheld, outcome.transport_reason)
     if outcome.delivery != "submitted" and not withheld:
         code = "delivery_failed" if outcome.delivery == "failed" else "delivery_unknown"
         raise _effect_failure(code, "message transport was not confirmed; inspect the request",
@@ -144,25 +166,28 @@ def deliver_bound_message(route, *, body=None, report=None, request_id,
     try:
         ctx = (caller_context if caller_context is not None else
                bind_task_context(route.selected, origin=route.origin))
-        observed = receipt(ctx, outcome.message_id, destination=route.peer.alias,
-                           wait=_RECEIPT_WAIT_S)
+        with phase("receipt wait"):
+            observed = receipt(ctx, outcome.message_id, destination=route.peer.alias,
+                               wait=_RECEIPT_WAIT_S)
         # A strict owner replay only inspects retained evidence. Even an Enter
         # repair is a native effect and must not follow a repeated request UUID.
         if not (require_durable_request and outcome.replayed):
-            repair, observed = repair_held_delivery(
-                route, package, outcome.message_id, first=observed,
-                box_before=box_before,
-                observe=lambda wait: receipt(ctx, outcome.message_id,
-                                             destination=route.peer.alias, wait=wait))
-            if repair is not None:
-                data["enter_repair"] = repair.as_dict()
+            with phase("repair check"):
+                repair, observed = repair_held_delivery(
+                    route, package, outcome.message_id, first=observed,
+                    box_before=box_before,
+                    observe=lambda wait: receipt(ctx, outcome.message_id,
+                                                 destination=route.peer.alias, wait=wait))
+                if repair is not None:
+                    data["enter_repair"] = repair.as_dict()
+                    sent = _sent("message", withheld, outcome.transport_reason, repair.pressed)
     except (OperationContextUnavailableError, OperationContextError,
             MessageQueryError, PendingMigrationError, DowngradeError,
             OSError, sqlite3.Error) as exc:
         data["receipt_observation"] = "unavailable"
         data["integrity_verdict"] = "unknown"
         raise _effect_failure("delivery_unknown",
-                             "message was submitted; final receipt proof is unavailable",
+                             f"{sent}; final receipt proof is unavailable",
                              data=data, request_id=request_id, release_id=release_id) from exc
     if (observed.sender is None or observed.destination is None
             or observed.sender.uid != route.caller.uid
@@ -172,7 +197,7 @@ def deliver_bound_message(route, *, body=None, report=None, request_id,
         data["receipt_observation"] = observed.receipt_observation
         data["integrity_verdict"] = "unknown"
         raise _effect_failure("delivery_unknown",
-                             "message was submitted; receipt identities differ from the frozen route",
+                             f"{sent}; receipt identities differ from the frozen route",
                              data=data, request_id=request_id, release_id=release_id)
     data["receipt_observation"] = observed.receipt_observation
     data["integrity_verdict"] = observed.integrity_verdict
@@ -185,8 +210,8 @@ def deliver_bound_message(route, *, body=None, report=None, request_id,
                              data=data, request_id=request_id, release_id=release_id)
     else:
         raise _effect_failure("delivery_unknown",
-                             f"message was submitted; {observed.reason}"
+                             f"{sent}; {observed.reason}"
                              if observed.code == "unavailable" and observed.reason else
-                             "message was submitted; final receiver proof is incomplete",
+                             f"{sent}; final receiver proof is incomplete",
                              data=data, request_id=request_id, release_id=release_id)
     return ApplicationOutcome(data, release_id=release_id)

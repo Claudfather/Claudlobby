@@ -27,6 +27,7 @@ from pathlib import Path
 import pytest
 
 from claudlobby.plane.daemon import PlaneDaemon
+from tests.conftest import replay_staged, socket_misses
 
 REPO = Path(__file__).resolve().parent.parent
 OUT = REPO / "claudlobby/_runtime_scripts" / "plane-telegram-out.sh"
@@ -60,6 +61,7 @@ def _run(script: Path, stdin: str, env: dict) -> subprocess.CompletedProcess:
         return subprocess.run(["bash", str(script)], input=stdin, capture_output=True,
                               text=True, env=env, timeout=60)
     sock = Path(env["PLANE_SOCKET"])
+    before = len(socket_misses(root))
     daemon = PlaneDaemon(root, socket_override=sock, drain_interval=0.2)
     thread = threading.Thread(target=lambda: daemon.serve(install_signals=False), daemon=True)
     thread.start()
@@ -68,11 +70,14 @@ def _run(script: Path, stdin: str, env: dict) -> subprocess.CompletedProcess:
         time.sleep(0.02)
     assert sock.exists(), "fixture Plane daemon did not bind"
     try:
-        return subprocess.run(["bash", str(script)], input=stdin, capture_output=True,
-                              text=True, env=env, timeout=60)
+        result = subprocess.run(["bash", str(script)], input=stdin, capture_output=True,
+                                text=True, env=env, timeout=60)
     finally:
         daemon.stop()
         thread.join(timeout=10)
+    assert not thread.is_alive()
+    replay_staged(root, served_after=before)
+    return result
 
 
 def _rows(root: Path, sql: str):

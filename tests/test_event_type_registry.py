@@ -85,6 +85,7 @@ def _code(text: str) -> str:
 # Each shell writer and the argument (1-based) that carries its type.
 SHELL_WRITERS = {
     "emit_fleet_event": 1,
+    "fleet_event_commit": 1,
     "emit_failure_alert": 2,
     "emit_fleet_notice": 2,
     "notify_currency": 2,
@@ -95,6 +96,7 @@ LOCAL_WRAPPERS = {
     RS + "credential-echo-guard.sh": {"_event": 1},
     RS + "signal-guard.sh": {"_event": 1},
     RS + "vault-git-guard.sh": {"_event": 1},
+    RS + "keepalive.sh": {"_compact_carry_end": 1},
 }
 # A writer call whose type is a variable, keyed (file, writer, the argument as
 # written): the pattern that reads, from the script itself, every value the
@@ -111,12 +113,14 @@ VARIABLE_TYPES = {
 # scanned too, so the type is checked where it is written as a literal.
 FORWARDED_TYPES = {
     (RS + "lib-common.sh", "emit_fleet_event", '"$event_type"'): ("_emit_fleet_signal",),
+    (RS + "lib-common.sh", "emit_fleet_event", '"$@"'): ("fleet_event_commit",),
     (RS + "lib-common.sh", "_emit_fleet_signal", '"$2"'):
         ("emit_failure_alert", "emit_fleet_notice"),
     (RS + "lib-common.sh", "emit_fleet_notice", '"$etype"'): ("notify_currency",),
     (RS + "credential-echo-guard.sh", "emit_fleet_event", '"$1"'): ("_event",),
     (RS + "signal-guard.sh", "emit_fleet_event", '"$1"'): ("_event",),
     (RS + "vault-git-guard.sh", "emit_fleet_event", '"$1"'): ("_event",),
+    (RS + "keepalive.sh", "emit_fleet_event", '"$1"'): ("_compact_carry_end",),
 }
 
 FENCE = re.compile(r"^[ \t]*```[^\n]*\n(.*?)^[ \t]*```", re.M | re.S)
@@ -209,7 +213,7 @@ def test_the_shell_scan_finds_the_writers():
     for t in ("bridge_down", "keepalive_restart", "disk_high", "orphan_browser_reaped",
               "source_behind", "vault_guard_denied", "auth_mint_failed", "audit_completed"):
         assert t in found, t
-    assert {name for _w, _l, name, _word in sites} == set(SHELL_WRITERS) | {"_event"}
+    assert {name for _w, _l, name, _word in sites} == set(SHELL_WRITERS).union(*LOCAL_WRAPPERS.values())
     assert any(p.parent != LIB for p in _runtime_shell_scripts())  # the walk is recursive
 
 
@@ -246,6 +250,7 @@ def test_a_call_after_each_command_start_word_is_read():
         assert got == ["after_word"], (word, got)
 
 
+@pytest.mark.pin("the registered event types", steps="SYSTEM_EVENT_SEVERITY in claudlobby/plane/registries.py")
 def test_every_literal_type_a_shell_writer_records_is_registered():
     missing = [f"{where}:{line} {name} {word[1]}" for where, line, name, word in _shell_sites()
                if word and word[1] is not None and word[1] not in SYSTEM_EVENT_SEVERITY]
@@ -377,10 +382,16 @@ PY_WRITERS = {
     "claudlobby/plane/daemon.py": "_emit_system",
     RS + "heavy-slot.py": "_emit",
     RS + "public-write-guard.py": "_emit",
+    RS + "connector-launch.py": "_report",
     # #2145: the one Python spelling of emit_fleet_event's row, and its adopters.
     "claudlobby/plane/fleet_events.py": "fleet_event_request",
     "claudlobby/fleet_notification.py": "fleet_event_request",
     "claudlobby/message_operations.py": "fleet_event_request",
+    "claudlobby/native_session.py": "fleet_event_request",
+    "claudlobby/key_problems.py": "fleet_event_request",
+    # #3529: the managed updater's job, through emit_fleet_event in its own shell.
+    "claudlobby/git_update.py": "_record_event",
+    "claudlobby/github_signature.py": "_event",
 }
 
 

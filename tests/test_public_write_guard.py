@@ -20,6 +20,14 @@ from pathlib import Path
 
 import pytest
 
+from tests.test_credential_echo_guard import (
+    LONGER,
+    REFUSAL,
+    SHORT_AND_LONG,
+    _beside_a_quick_decider,
+    _file_size_limit_zero,
+)
+
 REPO = Path(__file__).resolve().parent.parent
 SCRIPTS = REPO / "claudlobby" / "_runtime_scripts"
 HOOK = SCRIPTS / "public-write-guard.sh"
@@ -57,15 +65,11 @@ def env(tmp_path):
     (fake / "gh").write_text(FAKE_GH)
     (fake / "gh").chmod(0o755)
     (tmp_path / "vis.json").write_text(json.dumps(VIS))
-    terms = tmp_path / "terms"
-    terms.write_text(TERMS)
-    return {
+    env = {
         "HOME": str(tmp_path),
         "PATH": f"{fake}:/usr/bin:/bin",
         "LANG": "C.UTF-8",
         "CLAUDLOBBY_ROOT": str(tmp_path / "root"),
-        "PUBLIC_WRITE_GUARD_TERMS": str(terms),
-        "PUBLIC_WRITE_GUARD_CACHE": str(tmp_path / "cache.json"),
         "PUBLIC_WRITE_GUARD_EVENTS_FILE": str(tmp_path / "events.jsonl"),
         "FAKE_GH_VIS": str(tmp_path / "vis.json"),
         "FAKE_GH_LOG": str(tmp_path / "gh.log"),
@@ -75,18 +79,33 @@ def env(tmp_path):
         "GIT_COMMITTER_EMAIL": "t@example.invalid",
         "PLANE_EMIT_DISABLED": "1",
     }
+    terms_file(env).parent.mkdir(parents=True)
+    terms_file(env).write_text(TERMS)
+    return env
 
 
-def run(env, tool, tool_input, cwd):
+def terms_file(env):
+    """The one place the guard looks for the list."""
+    return Path(env["HOME"]) / ".config" / "claudlobby" / "public-write-terms"
+
+
+def cache_file(env):
+    path = Path(env["CLAUDLOBBY_ROOT"]) / "state" / "public-write-guard" / "visibility.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def run(env, tool, tool_input, cwd, hook=HOOK, before=None):
     payload = json.dumps({"tool_name": tool, "tool_input": tool_input, "cwd": str(cwd)})
     p = subprocess.run(
-        ["bash", str(HOOK)],
+        ["bash", str(hook)],
         input=payload,
         capture_output=True,
         text=True,
         env=env,
         cwd=cwd,
         timeout=60,
+        preexec_fn=before,
     )
     assert p.returncode == 0, p.stderr
     if (
@@ -154,6 +173,20 @@ def test_mcp_writer_to_a_public_repo_is_refused(env, tmp_path):
     )
     assert verdict == "deny" and "pub-org/pub-repo, which is public" in why
     assert "Zephyr" not in why  # the refusal never echoes the listed text
+
+
+@SHORT_AND_LONG
+def test_a_refusal_is_printed_for_a_short_and_a_long_text(env, tmp_path, more, rules):
+    # The events file is the tests' own: on a host the hook records on the plane.
+    env = {k: v for k, v in env.items() if k != "PUBLIC_WRITE_GUARD_EVENTS_FILE"} | rules
+    assert run(env, "mcp__github__create_issue", issue("pub-org", "pub-repo", HIT + more), tmp_path,
+               before=_file_size_limit_zero)[0] == "deny"
+
+
+def test_an_answer_counts_when_its_input_was_not_read_to_the_end(env, tmp_path):
+    lone = _beside_a_quick_decider(tmp_path, HOOK, "public-write-guard.py", REFUSAL)
+    assert run(env, "mcp__github__create_issue", issue("pub-org", "pub-repo", LONGER), tmp_path,
+               hook=lone) == ("deny", "why")
 
 
 def test_mcp_writer_to_a_private_repo_passes(env, tmp_path):
@@ -267,6 +300,12 @@ def test_a_body_file_is_read(env, tmp_path):
     )
 
 
+def test_a_body_file_glued_to_its_flag_is_read(env, tmp_path):
+    (tmp_path / "body.md").write_text(HIT)
+    command = "gh pr create -R pub-org/pub-repo --title t -Fbody.md"
+    assert bash(env, command, tmp_path)[0] == "deny"
+
+
 def test_the_current_repository_is_the_target_without_R(env, tmp_path):
     pub = repo(tmp_path, env, "pub-org/pub-repo")
     priv = repo(tmp_path, env, "priv-org/priv-repo")
@@ -354,7 +393,7 @@ def test_a_repository_with_no_github_remote_is_out_of_scope(env, tmp_path):
 
 
 def test_no_list_lets_the_write_through_and_says_so(env, tmp_path):
-    Path(env["PUBLIC_WRITE_GUARD_TERMS"]).unlink()
+    terms_file(env).unlink()
     assert (
         run(
             env,
@@ -367,8 +406,17 @@ def test_no_list_lets_the_write_through_and_says_so(env, tmp_path):
     assert events(env) == ["public_write_guard_unarmed"]
 
 
+@pytest.mark.parametrize("setting", ["PUBLIC_WRITE_GUARD_TERMS", "PUBLIC_WRITE_GUARD_CACHE"])
+def test_a_setting_moves_neither_the_list_nor_the_remembered_answers(env, tmp_path, setting):
+    other = tmp_path / "other"
+    if setting.endswith("CACHE"):
+        other.write_text(json.dumps({"pub-org/pub-repo": ["private", time.time()]}))
+    assert run(dict(env, **{setting: str(other)}), "mcp__github__create_issue",
+               {"owner": "pub-org", "repo": "pub-repo", "body": HIT}, tmp_path)[0] == "deny"
+
+
 def test_a_list_that_does_not_compile_refuses_every_guarded_write(env, tmp_path):
-    Path(env["PUBLIC_WRITE_GUARD_TERMS"]).write_text("broken[\n")
+    terms_file(env).write_text("broken[\n")
     verdict, why = run(
         env,
         "mcp__github__create_issue",
@@ -624,10 +672,10 @@ def test_check_reports_the_list_without_printing_a_term(env, tmp_path):
 
     rc, out = check()
     assert rc == 0 and "ok, 2 pattern(s)" in out and "zephyr" not in out.lower()
-    Path(env["PUBLIC_WRITE_GUARD_TERMS"]).write_text("broken[\n")
+    terms_file(env).write_text("broken[\n")
     rc, out = check()
     assert rc == 1 and "broken" in out
-    Path(env["PUBLIC_WRITE_GUARD_TERMS"]).unlink()
+    terms_file(env).unlink()
     rc, out = check()
     assert rc == 1 and "absent" in out
 
@@ -815,7 +863,7 @@ def test_env_names_the_repository_too(env, tmp_path):
 @pytest.mark.parametrize("line", ["widgets|", ".*", "\\b", "x?"])
 def test_a_line_that_can_match_an_empty_string_breaks_the_list(env, tmp_path, line):
     """Every write would be a hit: that is a broken list, named by its line."""
-    Path(env["PUBLIC_WRITE_GUARD_TERMS"]).write_text(f"zephyr\n{line}\n")
+    terms_file(env).write_text(f"zephyr\n{line}\n")
     verdict, why = run(env, "mcp__github__create_issue", issue("priv-org", "priv-repo", "plain"),
                        tmp_path)
     assert verdict == "deny" and "line 2 can match an empty string" in why
@@ -824,7 +872,7 @@ def test_a_line_that_can_match_an_empty_string_breaks_the_list(env, tmp_path, li
 
 
 def test_a_broken_line_is_named_by_position_never_by_its_text(env, tmp_path):
-    Path(env["PUBLIC_WRITE_GUARD_TERMS"]).write_text("# invented\nzephyr\n(?P=quillon)\n")
+    terms_file(env).write_text("# invented\nzephyr\n(?P=quillon)\n")
     verdict, why = run(env, "mcp__github__create_issue", issue("priv-org", "priv-repo", "plain"),
                        tmp_path)
     assert verdict == "deny" and "line 3 does not compile" in why
@@ -836,7 +884,7 @@ def test_a_broken_line_is_named_by_position_never_by_its_text(env, tmp_path):
 def test_a_list_that_is_not_utf8_text_is_broken(env, tmp_path):
     """The list is read as UTF-8 text. A file that is not is a broken list: every
     guarded write is refused, `--check` says broken and `--count` exits 2."""
-    Path(env["PUBLIC_WRITE_GUARD_TERMS"]).write_bytes(b"zephyr[ ._-]?widgets\nquillon caf\xe9\n")
+    terms_file(env).write_bytes(b"zephyr[ ._-]?widgets\nquillon caf\xe9\n")
     verdict, why = run(env, "mcp__github__create_issue", issue("priv-org", "priv-repo", "plain"),
                        tmp_path)
     assert verdict == "deny" and "is broken (it is not UTF-8 text)" in why
@@ -853,7 +901,7 @@ def test_a_utf8_list_is_read_as_utf8_under_a_locale_that_is_not(env, tmp_path):
     UTF-8 mode off, the locale's encoding is ASCII: a UTF-8 list holding a character
     outside ASCII is still read, so `--check` says ok and a write without a hit passes."""
     env.update(LC_ALL="C", PYTHONUTF8="0")
-    Path(env["PUBLIC_WRITE_GUARD_TERMS"]).write_bytes(
+    terms_file(env).write_bytes(
         b"# invented terms, caf\xc3\xa9\nzephyr[ ._-]?widgets\n")
     rc, out = check_list(env)
     assert rc == 0 and "ok, 1 pattern(s)" in out
@@ -865,7 +913,7 @@ def test_a_utf8_list_is_read_as_utf8_under_a_locale_that_is_not(env, tmp_path):
 def test_a_list_led_by_a_byte_order_mark_matches_its_line_1_term(env, tmp_path):
     """A UTF-8 byte-order mark at the start of the list is skipped: a term on line 1
     is a hit like any other, and a comment on line 1 is a comment."""
-    terms = Path(env["PUBLIC_WRITE_GUARD_TERMS"])
+    terms = terms_file(env)
     terms.write_bytes(b"\xef\xbb\xbfzephyr[ ._-]?widgets\n")
     verdict, why = run(env, "mcp__github__create_issue", issue("pub-org", "pub-repo"), tmp_path)
     assert verdict == "deny" and "pub-org/pub-repo, which is public" in why
@@ -887,7 +935,7 @@ def test_a_list_that_does_not_load_is_broken_on_every_path(env, tmp_path, make):
     be read (here a directory), or lines that compile alone but not together (a group
     name used twice). Every guarded write is refused, `--check` says broken and
     `--count` exits 2."""
-    make(Path(env["PUBLIC_WRITE_GUARD_TERMS"]))
+    make(terms_file(env))
     verdict, why = run(env, "mcp__github__create_issue", issue("priv-org", "priv-repo", "plain"),
                        tmp_path)
     assert verdict == "deny" and "is broken" in why
@@ -929,7 +977,7 @@ def test_whatever_stops_the_list_loading_makes_it_broken(env, tmp_path, make, wh
     is a device, here a link to the null device, which is never a list file. Every
     guarded write is refused, `--check` says broken and `--count` exits 2, and none
     of them waits."""
-    terms = Path(env["PUBLIC_WRITE_GUARD_TERMS"])
+    terms = terms_file(env)
     make(terms)
     try:
         verdict, said = run(env, "mcp__github__create_issue",
@@ -959,7 +1007,7 @@ def test_a_list_too_large_to_read_is_broken(env, tmp_path):
     if soft != resource.RLIM_INFINITY and soft < size:
         pytest.skip(f"the file-size limit (RLIMIT_FSIZE) is {soft} bytes, under the "
                     f"{size} bytes of the list file this test makes")
-    with open(env["PUBLIC_WRITE_GUARD_TERMS"], "wb") as f:
+    with open(terms_file(env), "wb") as f:
         f.truncate(size)
 
     def cap():
@@ -993,14 +1041,14 @@ def test_check_names_the_off_switch(env, tmp_path):
 
 def test_a_cache_stamp_from_the_future_is_not_trusted(env, tmp_path):
     """The Pi has no RTC and steps its clock at boot."""
-    Path(env["PUBLIC_WRITE_GUARD_CACHE"]).write_text(
+    cache_file(env).write_text(
         json.dumps({"pub-org/pub-repo": ["private", time.time() + 3600]}))
     assert run(env, "mcp__github__create_issue", issue("pub-org", "pub-repo"), tmp_path)[0] == "deny"
     assert len(lookups(env)) == 1
 
 
 def test_a_cached_answer_past_its_lifetime_is_asked_again(env, tmp_path):
-    Path(env["PUBLIC_WRITE_GUARD_CACHE"]).write_text(
+    cache_file(env).write_text(
         json.dumps({"pub-org/pub-repo": ["private", time.time() - 601]}))
     assert run(env, "mcp__github__create_issue", issue("pub-org", "pub-repo"), tmp_path)[0] == "deny"
     assert len(lookups(env)) == 1
@@ -1033,7 +1081,7 @@ def test_a_rest_throttle_is_asked_again_over_graphql(env, tmp_path):
 def test_a_cached_answer_stands_in_when_github_cannot_be_read(env, tmp_path):
     env = dict(env, FAKE_GH_REST_DOWN="1", FAKE_GH_GRAPHQL_DOWN="1")
     now = time.time()
-    Path(env["PUBLIC_WRITE_GUARD_CACHE"]).write_text(json.dumps({
+    cache_file(env).write_text(json.dumps({
         "priv-org/priv-repo": ["private", now - 3600],
         "pub-org/pub-repo": ["public", now - 3600],
         "old-org/old-repo": ["private", now - 2 * 86400],
@@ -1127,6 +1175,8 @@ def test_the_guards_events_land_on_the_plane_anchored_on_the_bot(env, tmp_path, 
     e.update(_door_env(root, scratch_plane_env=scratch_plane_env))
     e.update(PATH=f"{shim}:{tmp_path / 'bin'}:/usr/bin:/bin", BOT_DIR=str(bot_dir), BOT_ID="w1",
              FLEET_EVENT_EMIT_TIMEOUT_S="120")
+    terms_file(e).parent.mkdir(parents=True, exist_ok=True)
+    terms_file(e).write_text(TERMS)
 
     def landed(*args):
         deadline = time.monotonic() + 180
@@ -1146,7 +1196,7 @@ def test_the_guards_events_land_on_the_plane_anchored_on_the_bot(env, tmp_path, 
         while len(landed("--type", "public_write_refused")) < 2 and time.monotonic() < deadline:
             time.sleep(1)
         assert len(landed("--type", "public_write_refused")) == 2
-        Path(e["PUBLIC_WRITE_GUARD_TERMS"]).unlink()
+        terms_file(e).unlink()
         assert run(e, "mcp__github__create_issue", issue("pub-org", "pub-repo"), tmp_path)[0] == "allow"
         assert [r["type"] for r in landed("--critical")] == ["public_write_guard_unarmed"]
         failing = dict(e, PWG_FAIL="1")
@@ -1270,13 +1320,12 @@ def test_the_cache_and_the_off_switch_live_under_the_data_root(env, tmp_path):
     """A release is code only: the visibility cache lands under CLAUDLOBBY_ROOT, and the
     off switch there is the one the hook reads."""
     root = Path(env["CLAUDLOBBY_ROOT"])
-    e = {k: v for k, v in env.items() if k != "PUBLIC_WRITE_GUARD_CACHE"}
-    pub = repo(tmp_path, e, "pub-org/pub-repo")
-    assert bash(e, f'gh issue comment 5 --body "{HIT}"', pub)[0] == "deny"
+    pub = repo(tmp_path, env, "pub-org/pub-repo")
+    assert bash(env, f'gh issue comment 5 --body "{HIT}"', pub)[0] == "deny"
     assert (root / "state" / "public-write-guard" / "visibility.json").is_file()
     assert not (SCRIPTS.parent / "state").exists()
     (root / "state" / "public-write-guard" / "disabled").write_text("")
-    assert bash(e, f'gh issue comment 5 --body "{HIT}"', pub)[0] == "allow"
+    assert bash(env, f'gh issue comment 5 --body "{HIT}"', pub)[0] == "allow"
 
 
 @pytest.mark.parametrize("root", [None, "relative/root"])
@@ -1366,7 +1415,7 @@ def test_gh_api_placeholders_go_where_gh_repo_points(env, tmp_path):
 def test_a_broken_line_names_its_own_column(env, tmp_path):
     """The column is the broken character's position in the list line, not in the
     `(?:...)` the guard wraps the line in to compile it."""
-    Path(env["PUBLIC_WRITE_GUARD_TERMS"]).write_text("# invented\nzephyr[widgets\n")
+    terms_file(env).write_text("# invented\nzephyr[widgets\n")
     verdict, why = run(
         env,
         "mcp__github__create_issue",

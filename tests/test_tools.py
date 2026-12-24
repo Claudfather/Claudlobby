@@ -17,7 +17,6 @@ from claudlobby.config import (
     _parse_tools_list,
     load_fleet,
 )
-from claudlobby.diff import diff_bot
 from tests.package_fixtures import git_package, source_package
 from claudlobby.paths import Paths
 from claudlobby.tool_resolve import (
@@ -120,6 +119,18 @@ class TestToolResolve:
         tool_dir.mkdir()
         with pytest.raises(ValueError, match="missing tool.yaml"):
             load_tool_manifest(tool_dir)
+
+    @pytest.mark.parametrize("text, where", [
+        (b"type: script\nenv: [hushword\n", ", line 3, cannot be read (ParserError)"),
+        (b"type: script\nenv: !hushword x\n", ", line 2, cannot be read (ConstructorError)"),
+        (b"type: script\nenv: *hushword\n", ", line 2, cannot be read (ComposerError)"),
+        (b"type: \xffhushword\n", " cannot be read (UnicodeDecodeError)")])
+    def test_a_manifest_that_cannot_be_read_is_named_without_its_text(self, tmp_path, text, where):
+        (tmp_path / "tool.yaml").write_bytes(text)
+        with pytest.raises(ValueError) as said:
+            load_tool_manifest(tmp_path)
+        assert str(said.value) == f"tool '{tmp_path.name}': {tmp_path / 'tool.yaml'}{where}"
+        assert said.value.__suppress_context__ and said.value.__cause__ is None  # so a traceback does not show it either
 
     def test_unknown_type_raises(self, tmp_path):
         tool_dir = tmp_path / "t"
@@ -296,10 +307,10 @@ class TestComposeTools:
         assert target.read_text() == original
         assert target.stat().st_mode & 0o777 == 0o755
 
-    def test_no_tools_no_dir(self, tmp_path):
+    def test_no_tools_leaves_only_the_gh_wrapper(self, tmp_path):
         bot, fleet, paths, bot_dir = self._setup(tmp_path, "")
         compose_tools(bot, fleet, paths, bot_dir)
-        assert not (bot_dir / "tools").exists()
+        assert sorted(p.name for p in (bot_dir / "tools").iterdir()) == ["gh", "github-signature.json"]
 
     def test_duplicate_target_raises(self, tmp_path):
         bot, fleet, paths, bot_dir = self._setup(
@@ -428,58 +439,3 @@ class TestToolsValidation:
         report = validate(fleet, paths)
         assert not any("tool" in e and "greeter" in e for e in report.errors)
 
-
-class TestToolsDiff:
-    def _setup(self, tmp_path) -> tuple:
-        root = tmp_path / "claudlobby"
-        (root / "library" / "expertise").mkdir(parents=True)
-        (root / "library" / "expertise" / "eng.md").write_text(
-            "---\ntitle: Eng\n---\n# Eng\n"
-        )
-        (root / "templates").mkdir()
-        (root / "templates" / "claude.md.j2").write_text("# {{ bot.name }}\n")
-        _write_tool(root / "library", "greeter", GREET_MANIFEST, GREET_TEMPLATE)
-        (root / "fleet.yaml").write_text(
-            dedent("""\
-            fleet:
-              manager: worker
-              name: test-fleet
-              service_prefix: com.test
-              bots:
-                worker:
-                  expertise: [eng]
-                  tools: [greeter]
-            """)
-        )
-        fleet, _md = load_fleet(root / "fleet.yaml")
-        paths = _make_paths(root)
-        bot_dir = paths.bot_runtime("worker")
-        bot_dir.mkdir(parents=True)
-        (bot_dir / "data").mkdir()
-        return fleet, paths, bot_dir
-
-    def _compose_rest(self, fleet, paths, bot_dir):
-        # diff_bot also compares CLAUDE.md/.mcp.json/bot.conf — compose the
-        # full bot once so tools drift is the only signal under test.
-        from claudlobby.composer import compose_bot
-
-        compose_bot(fleet.bots["worker"], fleet, paths)
-
-    def test_hand_edit_is_drift(self, tmp_path):
-        fleet, paths, bot_dir = self._setup(tmp_path)
-        self._compose_rest(fleet, paths, bot_dir)
-        assert "no drift" in diff_bot("worker", fleet, paths)
-        (bot_dir / "tools" / "greeter.py").write_text("tampered\n")
-        assert "tools/greeter.py drift" in diff_bot("worker", fleet, paths)
-
-    def test_stray_file_is_drift(self, tmp_path):
-        fleet, paths, bot_dir = self._setup(tmp_path)
-        self._compose_rest(fleet, paths, bot_dir)
-        (bot_dir / "tools" / "stray.py").write_text("x\n")
-        assert "tools/stray.py drift" in diff_bot("worker", fleet, paths)
-
-    def test_deleted_file_is_drift(self, tmp_path):
-        fleet, paths, bot_dir = self._setup(tmp_path)
-        self._compose_rest(fleet, paths, bot_dir)
-        (bot_dir / "tools" / "greeter.py").unlink()
-        assert "tools/greeter.py drift" in diff_bot("worker", fleet, paths)

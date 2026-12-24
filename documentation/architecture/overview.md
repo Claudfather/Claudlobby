@@ -2,7 +2,7 @@
 
 Claudlobby composes and supervises a team of Claude Code agents on one host. It reads a private fleet declaration and the managed Git library, then publishes the selected instructions, tools, identities and permission grants into each bot's runtime directory. Codex execution is tracked in [#2149](https://github.com/Claudfather/Claudlobby/issues/2149) and current fleet validation refuses it.
 
-Claudlobby owns fleet configuration, policy and supervision. Fleet skills cover operations such as dispatch, status and restart. clauDNA provides engineering workflows, Claudron holds durable knowledge, and Claudosseum owns evaluation. Claudlobby can configure a Claudosseum tenant for a bot. The Plane keeps its operational records on the host. The optional website supplies account and workspace navigation. The host retains its own authority, records and operational UI. [Website and host boundary](website-boundary.md)
+Claudlobby owns fleet configuration, policy and supervision. Fleet skills cover operations such as dispatch, status and restart. clauDNA provides engineering workflows, Claudron holds durable knowledge, and Claudosseum owns evaluation. Claudlobby can configure a Claudosseum tenant for a bot. The Plane keeps its operational records on the host. The optional website owns the account and every screen. The host retains its own authority and records. [Website and host boundary](website-boundary.md)
 
 ## The four layers
 
@@ -84,7 +84,7 @@ fleet:
 
   defaults:
     model: opus
-    effort: max
+    effort: xhigh
     guardrails: [no-push-main, pii-protection]
     protocols: [report-back, telegram-routing]
 
@@ -150,30 +150,35 @@ runtime/bots/<name>/
 ```
  1. Voice overlay              inserted after H1 (if voice: set)
  2. Expertise                  library/expertise/<name>.md (concatenated)
- 3. Fleet Mission              from fleet.yaml fleet.mission: field
+ 3. Fleet Mission              from fleet.yaml fleet.mission: field (plus the fleet.mission_file charter or pointer)
  4. Mission                    from fleet.yaml bots.<name>.mission: field
  5. Autonomous Runner          "Your Continuous Job" section (if bot.autonomous_runner: set)
  6. Scope                      from fleet.yaml scope: field
- 7. Shared Documentation       fleet-shared docs index (if shared_docs_path: set)
+ 7. Shared Documentation       Claudron vault guidance (if a vault is wired), else the fleet-shared docs index (if shared_docs_path: set)
  8. Model strategy             from fleet.yaml model_strategy: field
  9. Org structure              auto-generated from reports_to/manages
-10. Fleet roster               auto-generated for managers (from teams)
-11. Projects                   auto-generated for managers (from projects.yaml)
-12. Resources                  library/resources/<each>.md
-13. Integrations               library/integrations/<each>.md (auto-paired with mcp)
-14. Principles                 library/principles/<each>.md
-15. Permissions                library/permissions/<each>.md
-16. Protocols                  library/protocols/<each>.md
-17. Guardrails                 library/guardrails/<each>.md
-18. Lessons                    library/lessons/<each>.md
-19. Post-actions               library/post_actions/<each>.md
+10. System orientation         fixed, every bot
+11. Pasted-text dispatches     fixed, every bot
+12. Commands that need root    workers only
+13. Fleet roster               auto-generated for managers (from teams)
+14. Workstreams                the fleet manager only
+15. Projects                   auto-generated for managers (from projects.yaml, else derived from the bots)
+16. Resources                  library/resources/<each>.md
+17. Integrations               library/integrations/<each>.md (auto-paired with mcp)
+18. Principles                 library/principles/<each>.md
+19. Permissions                library/permissions/<each>.md
+20. Protocols                  library/protocols/<each>.md
+21. Guardrails                 library/guardrails/<each>.md
+22. Lessons                    library/lessons/<each>.md
+23. Post-actions               library/post_actions/<each>.md
+24. Fleet-ops guide            library/skills/fleet-ops, without its frontmatter
 ```
 
 Inspect the generated file to see the instructions the bot receives, then make any intended changes in the matching authored source.
 
 #### Templating
 
-Expertise / protocol / guardrail files may use `{{BOT_NAME}}`, `{{SERVICE_PREFIX}}`, `{{CLAUDLOBBY_ROOT}}`, `{{TELEGRAM_GROUP_CHAT_ID}}`, `{{FLEET_NAME}}` placeholders. The compositor expands them per bot.
+Expertise / protocol / guardrail files may use `{{BOT_NAME}}`, `{{BOT_ROLE}}`, `{{SERVICE_PREFIX}}`, `{{CLAUDLOBBY_ROOT}}`, `{{TELEGRAM_GROUP_CHAT_ID}}`, `{{FLEET_NAME}}` placeholders. The compositor expands them per bot.
 
 ### 4. The host — systemd / launchd
 
@@ -189,11 +194,11 @@ An ordinary `host update apply` prepares and dispatches an update of a reviewed 
 
 ## The observable plane
 
-The Plane records the fleet's work in a typed SQLite database on the host. Runtime hooks and commands report events through the recorder’s Unix socket. The local Plane monitor reads those records, and the host-owned operational UI can also accept actions from operators with an authorized host session and the matching local grant. [Observable Plane](observable-plane.md) · [Website and host boundary](website-boundary.md)
+The Plane records the fleet's work in a typed SQLite database on the host. Runtime hooks and commands report events through the recorder’s Unix socket. Claudlobby answers reads of those records and serves no page: every screen belongs to the website, and its actions need an authorized host session and the matching local grant. [Observable Plane](observable-plane.md) · [Website and host boundary](website-boundary.md)
 
 The canonical `claudlobby task admit` and `task assign` commands record work. `assignment deliver` sends the committed assignment, and `assignment progress|block|return|complete|fail` records a linked worker report. `message send` and `fleet reports submit` handle ordinary and unlinked communication.
 
-The recorder, local monitor and related sweeps are host jobs enrolled by default. Inspect their switches with `claudlobby host doctor --switches`. Records for preparation, startup, delivery and completion describe different stages. An operator evaluates the result against the team's assigned work. [System defaults](../system-yaml-schema.md#defaults-the-rule)
+The recorder, this computer's local reads and related sweeps are host jobs enrolled by default. Inspect their switches with `claudlobby host doctor --switches`. Records for preparation, startup, delivery and completion describe different stages. An operator evaluates the result against the team's assigned work. [System defaults](../system-yaml-schema.md#defaults-the-rule)
 
 ## Validation
 

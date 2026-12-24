@@ -447,6 +447,8 @@ def test_installed_resources_match_direct_and_sdist_wheels(tmp_path):
         assert payload["claudlobby/_resources/seeds/" + name][0] == (source / name).read_bytes()
         source_inputs.add(source / name)
     assert payload["claudlobby/system.yaml"][0] == (source / "claudlobby/system.yaml").read_bytes()
+    # The key check's table rides in every wheel, an sdist-built one included.
+    assert payload["claudlobby/key_checks.yaml"][0] == (source / "claudlobby/key_checks.yaml").read_bytes()
     probe = source / "claudlobby/preinstall/host-readiness-probe.sh"
     assert payload["claudlobby/preinstall/host-readiness-probe.sh"] == (probe.read_bytes(), 0o111)
     installer = source / "claudlobby/preinstall/host-install-v1.sh"
@@ -654,7 +656,7 @@ def main(argv):
     from .plane import owner_server
     from .plane.owner_service import admitted_action, check_action_process
     checks = []
-    operator_context.require_operator_context = lambda root: checks.append(root)
+    operator_context.require_operator_context = lambda root, **_k: checks.append(root)
     def serve(root, *, package, **kwargs):
         class Action:
             @admitted_action

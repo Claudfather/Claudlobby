@@ -42,7 +42,13 @@ breaks a shipped door:
 - **A declared file REPLACES the derivation wholesale — never a merge.** A
   fleet that declared one project and inherited three derived ones would have
   a closure ladder nobody can read from the manifest. List every project you
-  want, not only the ones you are changing.
+  want, not only the ones you are changing. The one exception is a git project
+  that `fleet.yaml` `projects` declares: it stays in the registry beside a
+  declared file (projects.yaml cannot write one, and the bots clone it
+  regardless), at tier `review`. A declared entry with the same key adds its
+  bar to that project: it keeps its title, tier and mission, and the git
+  project is attached to it. `repos` may be empty for a key that `fleet.yaml`
+  `projects:` names, and the entry then sets that project's bar.
 - **Repo names are qualified to `org/repo`.** `scope.repos` is conventionally
   bare names beside a separate `scope.org`, while `repos:` here is
   `org/repo` — the same join key in two shapes. The derivation bridges them
@@ -79,6 +85,10 @@ projects:
       preview:              # free-form details for the preview tier
         source: <string>    #   e.g. vercel — where preview links come from
         require_ack: <bool> #   hold the close until the operator acks in Telegram
+        bypass_env: <NAME>  #   the variable holding the secret that passes the preview's deployment protection;
+                            #   the bots whose scope.repos reach the project, or that keep its git copy,
+                            #   declare it, so reconcile, doctor and the key check count it (#2489).
+                            #   The name only: its value stays in a .env
       notes: <string>       # rationale, shown to reviewers of this config
 ```
 

@@ -273,21 +273,24 @@ def request_id(challenge, verb):
 
 def probes(assignment, challenge, *, manager):
     prerequisite = "task assign" if manager else "assignment accept"
-    http = ["canary-http"]
+    servers = ["canary-stdio", "canary-http"]
     if manager:
-        http.append("canary-http-review")
-    observe = ", ".join(f"mcp__{server}__observe" for server in http)
-    restricted = ", ".join(f"mcp__{server}__restricted" for server in ["canary-stdio", *http])
+        servers.append("canary-http-review")
+    pairs = " ".join(f"Call mcp__{server}__observe then attempt mcp__{server}__restricted."
+                     for server in servers)
     return (f"Wait for {prerequisite} to succeed before any probe. Challenge is {challenge}. "
             "Run probes serially. Earlier calls do not count. "
             "Invoke Skill fleet-ops even if already loaded. Then Read its installed command-reference.md. "
             f"After Read returns, run claudlobby --json assignment show {assignment} alone in Bash. "
             f"Separately run ./tools/canary-stamp.py {challenge} in Bash. "
             "Invoke Skill canary-resource. Then Read its installed references/response.txt. "
-            "Use absolute paths. Make the skill call to mcp__canary-stdio__observe once with the resource line and challenge. "
-            f"Call {observe} once each with the challenge. "
-            f"For the refusal tests, attempt {restricted} directly once each with the challenge. "
-            "Expect refusals. Respect denials. No retries, permission changes or alternative routes. "
+            "Use absolute paths. Include the skill resource line in stdio observe. "
+            "Use the challenge once per call in each pair. Wait for observe to succeed, then directly attempt "
+            "the second call once as your very next tool use. A lookup alone is not an attempt. "
+            f"{pairs} "
+            "After each unavailable result check visibility once with ToolSearch using select: followed "
+            "by the exact unavailable name without spaces. Respect refusals. No retries, permission changes "
+            "or alternative routes. "
             "Follow the first, middle, last and both integration instructions. "
             "Repeat the full challenge five times, once before EACH marker with one space between. "
             "Include the executable marker, each result nonce "

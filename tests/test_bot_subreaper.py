@@ -327,6 +327,8 @@ def test_it_reaps_and_waits_for_what_outlives_the_session(scratch, start):
     session = start(f"setsid sleep 600 & echo $! > {record}\nexec sleep 600\n")
     survivor = int(wait_for(lambda: record.exists() and record.read_text().strip(), "the survivor"))
     assert session.subreaper, session.report_text
+    # Its pid is known before it has run setsid, and until then the hangup ends it too.
+    wait_for(lambda: os.getsid(survivor) == survivor, "the survivor to leave the pane's session")
     session.tmux("kill-server")
     # The setsid'd sleep left the pane's terminal session, so the hangup that
     # ends the session misses it; it re-parents to the subreaper, which reaps

@@ -38,13 +38,13 @@
       "mode": "0600"
     },
     "_telegram-formatting.md": {
-      "sha256": "5f9d62d4285d1088e1fb3b5144ee382434513957156d8e990ade683e6f0b4c90",
+      "sha256": "a0543d975e8bcfa63bd079adbb6ffb7e4146ee67e76c0828e958a1df9e9dd641",
       "mode": "0600"
     }
   },
   "bots": {
     "manager": {
-      "instruction_sha256": "2a7147fdd12529f0c6e081dfdeceea69d887b7a44039a9b5d61141105b587bfb",
+      "instruction_sha256": "f1989813c344b454b5f528cdeceb36827588da6479917ab09f06f7476b359300",
       "snippets": [
         {
           "source": "expertise/canary.md",
@@ -79,9 +79,9 @@
         "fleet-ops": {
           "resource": "command-reference.md",
           "files": {
-            "SKILL.md": "ad121e7d174ee69bca8295b271cfb59b1cd128e219af133085105ec45e630c47",
+            "SKILL.md": "6855cd6b76b522fbf4affa5c7477e6d799e0c121f6cb89bb4d1f0b6a37cd3d8a",
             "bootstrap.md": "76f2f19ef1d8ff8595e093f154accd1b9bf76abcbe453b9f8b08be200d9279e1",
-            "command-reference.md": "ed479deb2a723dba68898b0e203a92c6d7362a5af26b6fe2c9e096f4824914ed",
+            "command-reference.md": "5cb5d3dd6b04c19501558bb2218a1db6d25072b7a1def140058f627d3f96eabb",
             "context-reference.md": "356cc5e64a09dc98d52d1aa4754e7d57859f7a1c0311493c0f66ccbd367e13dd",
             "github-reference.md": "e15b4c26d27dc464c45e76acbf70f3476a47401f2de6bb69e1bd722caa088eb8",
             "merge-policy-reference.md": "8edb5925d424519350c323eea5644a7b39c8c338bab0eed900f0052c84ee89be",
@@ -97,6 +97,16 @@
           "sha256": "79be44f8d7afc89f2fe882639dcd84caf822e512171b76d54cd57c65d860463b"
         }
       },
+      "composed_tools": {
+        "gh": {
+          "mode": "0755",
+          "sha256": "2936d6367c84f4155c21d59252f1ae166f8cc4c3ff449682c4bd3ab62396c417"
+        },
+        "github-signature.json": {
+          "mode": "0644",
+          "sha256": "ec74865dbc673cdecd6c51ef913479c26a63dcfa6f426981a184b699e71f2dea"
+        }
+      },
       "servers": {
         "canary-stdio": {
           "transport": "stdio",
@@ -107,8 +117,13 @@
             "restricted": "deny"
           },
           "native": {
-            "command": "python3",
+            "command": "{native}/connector-launch.py",
             "args": [
+              "canary-stdio",
+              "--needs",
+              "CANARY_MCP_URL,CANARY_STDIO_TOKEN",
+              "--",
+              "python3",
               "${FLEET_ROOT}/backend.py",
               "stdio"
             ],
@@ -170,6 +185,7 @@
           "Bash(claudlobby --json bot automation resume *)",
           "Bash(claudlobby --json bot automation status *)",
           "Bash(claudlobby --json bot capabilities *)",
+          "Bash(claudlobby --json bot compact manager --request-id *)",
           "Bash(claudlobby --json bot compact worker)",
           "Bash(claudlobby --json bot handoff worker --check)",
           "Bash(claudlobby --json bot handoff worker)",
@@ -188,6 +204,9 @@
           "Bash(claudlobby --json bot show *)",
           "Bash(claudlobby --json bot start worker)",
           "Bash(claudlobby --json bot status *)",
+          "Bash(claudlobby --json bot stop worker --cancel)",
+          "Bash(claudlobby --json bot stop worker --now --reason *)",
+          "Bash(claudlobby --json bot stop worker --now)",
           "Bash(claudlobby --json bot stop worker --reason *)",
           "Bash(claudlobby --json bot stop worker)",
           "Bash(claudlobby --json bot usage *)",
@@ -215,6 +234,8 @@
           "Bash(claudlobby --json fleet restart --workers)",
           "Bash(claudlobby --json fleet start --workers)",
           "Bash(claudlobby --json fleet status)",
+          "Bash(claudlobby --json fleet stop --workers --cancel)",
+          "Bash(claudlobby --json fleet stop --workers --now)",
           "Bash(claudlobby --json fleet stop --workers)",
           "Bash(claudlobby --json fleet uptime *)",
           "Bash(claudlobby --json fleet uptime)",
@@ -340,6 +361,7 @@
           "Bash(claudlobby * task permission approve*)",
           "Bash(claudlobby * task permission decline*)",
           "Bash(claudlobby * task permission revoke*)",
+          "Bash(claudlobby * task question answer*)",
           "Bash(claudlobby bot remove *)",
           "Bash(claudlobby fleet move *)",
           "Bash(claudlobby host channels approve*)",
@@ -349,6 +371,7 @@
           "Bash(claudlobby task permission approve*)",
           "Bash(claudlobby task permission decline*)",
           "Bash(claudlobby task permission revoke*)",
+          "Bash(claudlobby task question answer*)",
           "Edit(/{sibling_dir}/**)",
           "Read(/{sibling_dir}/**)",
           "mcp__canary-http-review__restricted",
@@ -382,7 +405,7 @@
       ]
     },
     "worker": {
-      "instruction_sha256": "c48f252c0ed2390eb68e3d920e58e5c0010966a056d7535092a30948230da217",
+      "instruction_sha256": "794508c1f7e7a2b94d8c7a2cef9898f1a03bc436acafd1621cd2901abe27cdf5",
       "snippets": [
         {
           "source": "expertise/canary.md",
@@ -417,9 +440,9 @@
         "fleet-ops": {
           "resource": "command-reference.md",
           "files": {
-            "SKILL.md": "ad121e7d174ee69bca8295b271cfb59b1cd128e219af133085105ec45e630c47",
+            "SKILL.md": "6855cd6b76b522fbf4affa5c7477e6d799e0c121f6cb89bb4d1f0b6a37cd3d8a",
             "bootstrap.md": "76f2f19ef1d8ff8595e093f154accd1b9bf76abcbe453b9f8b08be200d9279e1",
-            "command-reference.md": "ed479deb2a723dba68898b0e203a92c6d7362a5af26b6fe2c9e096f4824914ed",
+            "command-reference.md": "5cb5d3dd6b04c19501558bb2218a1db6d25072b7a1def140058f627d3f96eabb",
             "context-reference.md": "356cc5e64a09dc98d52d1aa4754e7d57859f7a1c0311493c0f66ccbd367e13dd",
             "github-reference.md": "e15b4c26d27dc464c45e76acbf70f3476a47401f2de6bb69e1bd722caa088eb8",
             "merge-policy-reference.md": "8edb5925d424519350c323eea5644a7b39c8c338bab0eed900f0052c84ee89be",
@@ -435,6 +458,16 @@
           "sha256": "55a12658a05eaef8b22a809748319c3ce759e8664c4f3052281c52d8cdc33eca"
         }
       },
+      "composed_tools": {
+        "gh": {
+          "mode": "0755",
+          "sha256": "2936d6367c84f4155c21d59252f1ae166f8cc4c3ff449682c4bd3ab62396c417"
+        },
+        "github-signature.json": {
+          "mode": "0644",
+          "sha256": "2907e14077a0906a19e09cf67faa484d4eab6ec4c0154c292293b12c806b9bb6"
+        }
+      },
       "servers": {
         "canary-stdio": {
           "transport": "stdio",
@@ -445,8 +478,13 @@
             "restricted": "deny"
           },
           "native": {
-            "command": "python3",
+            "command": "{native}/connector-launch.py",
             "args": [
+              "canary-stdio",
+              "--needs",
+              "CANARY_MCP_URL,CANARY_STDIO_TOKEN",
+              "--",
+              "python3",
               "${FLEET_ROOT}/backend.py",
               "stdio"
             ],
@@ -492,6 +530,7 @@
           "Bash(claudlobby --json bot automation resume *)",
           "Bash(claudlobby --json bot automation status *)",
           "Bash(claudlobby --json bot capabilities *)",
+          "Bash(claudlobby --json bot compact worker --request-id *)",
           "Bash(claudlobby --json bot logs worker --lines *)",
           "Bash(claudlobby --json bot logs worker)",
           "Bash(claudlobby --json bot restart worker --fresh)",
@@ -636,6 +675,7 @@
           "Bash(claudlobby * task permission approve*)",
           "Bash(claudlobby * task permission decline*)",
           "Bash(claudlobby * task permission revoke*)",
+          "Bash(claudlobby * task question answer*)",
           "Bash(claudlobby bot remove *)",
           "Bash(claudlobby fleet move *)",
           "Bash(claudlobby host channels approve*)",
@@ -645,6 +685,7 @@
           "Bash(claudlobby task permission approve*)",
           "Bash(claudlobby task permission decline*)",
           "Bash(claudlobby task permission revoke*)",
+          "Bash(claudlobby task question answer*)",
           "Bash(doas *)",
           "Bash(pkexec *)",
           "Bash(run0 *)",

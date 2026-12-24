@@ -2,10 +2,14 @@
 
 from ..command_result import CommandFailure
 from ..operator_protocol import MESSAGE_OPERATIONS, require_operator
+from ..reference_hints import REMOTE_REQUEST_SHOW_EXAMPLE
 
 
 def dispatch(args):
     command = getattr(args, "public_command", None)
+    if command == "message.receipt":
+        raise CommandFailure("invalid_argument", "message receipt reads local message IDs",
+                             hint=f"use {REMOTE_REQUEST_SHOW_EXAMPLE} for a remote send")
     if command not in ("fleet.list", "bot.list", *MESSAGE_OPERATIONS) or args.seed:
         raise CommandFailure("invalid_argument", "this command or seed cannot use a remote host")
     require_operator()

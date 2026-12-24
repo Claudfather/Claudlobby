@@ -1,0 +1,10 @@
+{
+  "roles": {
+    "lead": ["Lead", "Takes your requests, plans the work, hands it out and reports back to you."],
+    "engineer": ["Engineer", "Does the work in your project and reports it to the lead."],
+    "reviewer": ["Reviewer", "Checks each piece of work on its own before the lead calls it done."]
+  },
+  "unknown_line": "A member of your team.",
+  "models": [["mythos", "Claude Mythos"], ["fable", "Claude Fable"], ["opus", "Claude Opus"], ["sonnet", "Claude Sonnet"], ["haiku", "Claude Haiku"]],
+  "model_default": "Claude"
+}

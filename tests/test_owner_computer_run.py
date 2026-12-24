@@ -31,10 +31,12 @@ from claudlobby.installation import _runtime_lock
 from claudlobby.paths import Paths
 from claudlobby.plane.owner_access import OwnerAccess
 from claudlobby.plane.owner_source import start_state
+from tests.connected_session import CHANGES, approve_signin, change_connection
 from tests.no_team_start import Case, _commit
 from tests.test_plane_owner_start import OWNER, _paired
 from tests.test_plane_owner_workspace import ISSUER, ORIGIN, proposed
 from tests.test_package_resources import _run
+from tests.settle_clock import moving_catalog_gate
 
 HOST = "https://host.example.test"
 #: Fork S2-B's cards, in order.
@@ -48,10 +50,12 @@ class Channel:
 
     def __init__(self, codes, *, decline=(), cancel=False):
         self.codes, self.decline, self.cards, self.states, self.events = codes, set(decline), [], [], []
+        self.scopes = []
         self.cancel, self.cancel_checks = cancel, 0
 
     def approve(self, action, scope, **kwargs):
         self.cards.append(action)
+        self.scopes.append(scope)
         self.events.append(("card", action))
         if action in self.decline:
             raise StdioRefused("declined")
@@ -90,7 +94,8 @@ class Computer:
         home.mkdir(mode=0o700)
         family = home / ".local/share/claudlobby-browser"
         family.mkdir(parents=True, mode=0o700)
-        profile = SimpleNamespace(runtime=None, units=case.directory, project=home / "projects/first-team",
+        profile = SimpleNamespace(runtime=None, units=case.directory, _computer=True,
+            projects=home / "claudfather-projects", project=home / "claudfather-projects/first-team",
             account=family / "provider-profile", policy=family / "host-policy/system.yaml",
             provider=family / "provider-bin/claude", data=case.root, receipt_revision=case.target,
             origin=lambda: HOST)
@@ -182,6 +187,10 @@ def test_a_fresh_computer_asks_the_computer_cards_and_returns_at_quiesce_before_
     result = computer.run()
     channel = computer.channel
     assert channel.cards == CARDS and not NEVER & set(channel.cards)
+    # The folders card lists the projects folder, and no first-team folder: the team start makes its project.
+    home = tmp_path / "home"
+    assert channel.scopes[0]["directories"][0] == str(home / "claudfather-projects")
+    assert not any("first-team" in path for path in channel.scopes[0]["directories"])
     assert channel.states == ["pairing_ready", "workspace_ready"]
     # Both of the guide's listeners were drained before the start card was asked.
     assert channel.events[-1] == ("card", "start_workspace")
@@ -306,7 +315,9 @@ def test_a_failed_start_is_reported_with_cores_line_and_continued_only_by_its_re
         computer.run()
     assert refused.value.code == "start_failed"
     assert refused.value.data["request_id"] == first.data["request_id"]
-    assert f"host update {first.data['request_id']} did not finish" in refused.value.data["line"]
+    line = refused.value.data["line"]
+    assert "The recorder (plane-daemon) of this computer could not start: " in line
+    assert f"claudlobby host update continue --expected-request {first.data['request_id']} " in line
     assert computer.channel.cards == [] and case.dispatches == [first.data["request_id"]]
     # Continued over the account channel by its own request id, never by a guide run.
     updater.apply_or_continue(case.installation, expected_request_id=first.data["request_id"])
@@ -662,7 +673,7 @@ def test_computer_run_after_link_still_ready(tmp_path, monkeypatch):
     scope = {"binary": str(tmp_path / "provider/claude"), "sha256": digest, "version": "2.1.325",
              "home": str(tmp_path / "home"), "account_directory": str(tmp_path / "home/.claude"),
              "environment": str(computer.case.root / ".env")}
-    approval = provider_signin.LinkStore(computer.access).write(scope)
+    approval = approve_signin(provider_signin.LinkStore(computer.access), scope)
     with computer.access._connection() as conn:
         assert provider_signin.LinkStore._read(conn) == approval
     assert OwnerSetup(computer.access).retained_state().state == "absent"
@@ -758,9 +769,9 @@ class LinkComputer:
         monkeypatch.setattr(operator_context, "require_operator_context", lambda root=None: self.gates.append(root))
         write = provider_signin.LinkStore.write
 
-        def recorded(store, scope):
+        def recorded(store, scope, **kwargs):
             self.writes.append([event for event in computer.channel.events])
-            return write(store, scope)
+            return write(store, scope, **kwargs)
         monkeypatch.setattr(provider_signin.LinkStore, "write", recorded)
         profile = computer.profile
         if installed and started:
@@ -875,6 +886,17 @@ def test_link_install_then_link_two_cards(tmp_path, monkeypatch):
     assert link.gates == [computer.case.root], "the started computer's own gate, before the first card"
 
 
+def test_link_reads_its_gate_again_while_the_unit_catalog_still_moves(tmp_path, monkeypatch):
+    """Link Claude just after a services restart: the started computer's gate reads again until the unit
+    catalog holds still, then the card is asked as before."""
+    link = LinkComputer(tmp_path, monkeypatch)
+    computer = link.computer
+    reads, waits = moving_catalog_gate(monkeypatch)
+    result = link.run()
+    assert result.data["state"] == "link_ready" and computer.channel.cards == ["link_provider"]
+    assert reads == [computer.case.root] * 2 and waits == [1.0]
+
+
 def test_link_one_card_when_installed(tmp_path, monkeypatch):
     from claudlobby.plane.provider_signin import LinkStore
     link = LinkComputer(tmp_path, monkeypatch)
@@ -955,6 +977,33 @@ def test_link_approval_written_only_after_yes(tmp_path, monkeypatch):
     assert seen == [("link_provider", [])], "nothing was written while the card was open"
     assert link.writes == [[("card", "link_provider")]], "written once, after the yes"
     assert len(_link_rows(computer.access)) == 1 and result.data["state"] == "link_ready"
+
+
+@pytest.mark.parametrize("change", CHANGES)
+@pytest.mark.parametrize("card", ["install_provider", "link_provider"])
+def test_a_connection_that_changes_while_a_signin_card_is_open_stores_no_approval(tmp_path, monkeypatch, card, change):
+    link = LinkComputer(tmp_path, monkeypatch, installed=card == "link_provider")
+    computer = link.computer
+    approve = Channel.approve
+
+    def shown(self, action, scope, **kwargs):
+        if action == card:
+            change_connection(computer.access, change)
+        return approve(self, action, scope, **kwargs)
+    with monkeypatch.context() as patch:
+        patch.setattr(Channel, "approve", shown)
+        with pytest.raises(StdioRefused, match="^setup_denied$" if card == "link_provider" else "^installed_setup_denied$"):
+            link.run()
+    assert computer.channel.cards == ["install_provider", "link_provider"][card == "link_provider":]
+    assert _link_rows(computer.access) == []
+
+
+def test_a_computer_whose_connection_ended_shows_no_signin_card(tmp_path, monkeypatch):
+    link = LinkComputer(tmp_path, monkeypatch, installed=False)
+    change_connection(link.computer.access, "ended")
+    with pytest.raises(StdioRefused, match="^setup_denied$"):
+        link.run()
+    assert link.computer.channel.cards == [] and link.writes == [] and _link_rows(link.computer.access) == []
 
 
 def test_link_admitted_after_update(tmp_path, monkeypatch):
@@ -1248,3 +1297,62 @@ def test_installed_ending_maps_as_dispatch_does():
     assert ending(RuntimeError()) == "installed_internal_error"
     assert ending(StdioRefused("a" * 86)) == "installed_" + "a" * 86  # 96 characters, the client's bound
     assert ending(StdioRefused("a" * 87)) == ending(StdioRefused("Bad")) == "installed_internal_error"
+
+
+# The project intent: routed to its own run, counted in the one-intent rule, and an intent-first start.
+PROJECT = {"intent": "new_project", "fleet": "web-app", "name": "notes"}
+
+
+def _routed(tmp_path, monkeypatch):
+    from claudlobby.command_result import CommandOutput
+    from claudlobby.plane import owner_setup
+    computer = Computer(tmp_path, monkeypatch)
+    computer.run()
+    computer.case.run_job()
+    monkeypatch.setattr(owner_setup, "_linux", lambda: True)
+    seen = []
+
+    def project_run(paths, store, package, state, project, *, consent, ssh):
+        seen.append((state, project, ssh))
+        return CommandOutput({"state": "projects_changing", "request_id": "33333333-3333-4333-8333-333333333333"})
+    monkeypatch.setattr(guide, "_project_run", project_run)
+    monkeypatch.setattr(guide, "_answer_run", lambda *a, **k: pytest.fail("routed to the answer run"))
+    monkeypatch.setattr(guide, "_team_run", lambda *a, **k: pytest.fail("routed to the team run"))
+
+    def run(**args):
+        computer.channel = Channel(computer.codes)
+        return guide.run_computer(SimpleNamespace(update_record=None, **args), computer.paths(), computer.access,
+                                  consent=StdioGuideConsent(computer.channel), profile=computer.profile)
+    return computer, seen, run
+
+
+def test_the_project_intent_goes_to_its_own_run(tmp_path, monkeypatch):
+    computer, seen, run = _routed(tmp_path, monkeypatch)
+    assert run(project=PROJECT).data["state"] == "projects_changing"
+    assert seen == [("started", PROJECT, None)] and computer.channel.cards == []
+    # Anything but an object is no project intent: the plain run.
+    for value in (None, True, "notes", [PROJECT]):
+        with lasting_service(computer):
+            assert run(project=value).data["state"] == "computer_ready"
+    assert len(seen) == 1
+
+
+@pytest.mark.parametrize("other", [{"link_claude": True}, {"start_team": {}},
+                                   {"answer": {"permission_id": "perm_" + "0" * 32, "decision": "approve"}}])
+def test_the_project_intent_never_goes_with_another(tmp_path, monkeypatch, other):
+    computer, seen, run = _routed(tmp_path, monkeypatch)
+    with pytest.raises(StdioRefused, match="^invalid_request$"):
+        run(project=PROJECT, **other)
+    assert seen == [] and computer.channel.cards == []
+
+
+def test_an_intent_first_project_run_is_admitted_by_the_computer_s_own_reads(tmp_path, monkeypatch):
+    computer, seen, run = _routed(tmp_path, monkeypatch)
+    with lasting_service(computer) as requests:
+        assert run(project=PROJECT, intent_first=True).data["state"] == "projects_changing"
+    assert seen == [("started", PROJECT, None)] and requests == [("/owner", "host.example.test")]
+    # Without a running service the intent-first run stops before the project run.
+    monkeypatch.setattr(guide, "INTENT_FIRST_READY_SECONDS", 0)
+    with pytest.raises(StdioRefused, match="^start_failed$"):
+        run(project=PROJECT, intent_first=True)
+    assert len(seen) == 1

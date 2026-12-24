@@ -2,7 +2,7 @@
 
 The busy/idle series is the plane's ``bot.heartbeat`` samples (F18 closure
 R2b: ``claudlobby.plane.utilization.heartbeat_series`` is the ONE reader,
-shared with the operator plane's surface; keepalive.log is gone), joined with
+shared with the plane's utilization read; keepalive.log is gone), joined with
 the canonical Task snapshot for current assignments. No new data
 collection — pure aggregation of recorded samples.
 
@@ -13,7 +13,6 @@ No cached JSON registry or second writer is maintained.
 from __future__ import annotations
 
 import logging
-import os
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -24,7 +23,7 @@ from .uptime import _MAX_INTERVAL_SECS, _fmt_duration
 
 log = logging.getLogger("claudlobby.utilization")
 
-_STALL_THRESHOLD_SECS = int(os.environ.get("UTILIZATION_STALL_SECS", "7200"))
+_STALL_THRESHOLD_SECS = 7200
 
 
 class PlaneUnreachable(RuntimeError):
@@ -123,7 +122,8 @@ def _find_state_transition(
     Walks backward from the end of entries. If the last entry matches
     ``target_state``, keeps walking back while entries match. Returns
     the timestamp of the first entry in the contiguous run, or None if
-    the last entry doesn't match ``target_state``.
+    the last entry doesn't match ``target_state``. A gap longer than the
+    cap above ends the run: nobody saw what the bot did in it.
     """
     if not entries:
         return None
@@ -131,10 +131,10 @@ def _find_state_transition(
         return None
 
     transition_ts = entries[-1][0]
-    for i in range(len(entries) - 2, -1, -1):
-        if entries[i][1] != target_state:
+    for ts, state in reversed(entries[:-1]):
+        if state != target_state or (transition_ts - ts).total_seconds() > _MAX_INTERVAL_SECS:
             break
-        transition_ts = entries[i][0]
+        transition_ts = ts
     return transition_ts
 
 

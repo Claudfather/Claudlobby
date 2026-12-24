@@ -106,7 +106,11 @@ def _entries(md: Path, heading: str) -> list[tuple[str, str]]:
 
 def _scripts(folder: str) -> list[str]:
     prefix = folder + "/"
-    names = [p[len(prefix) :] for p in _tracked(prefix) if "/" not in p[len(prefix) :]]
+    names = [
+        p[len(prefix) :]
+        for p in _tracked(prefix)
+        if "/" not in p[len(prefix) :].removeprefix("personal/")
+    ]
     return sorted(n for n in names if n not in INSTRUCTION_NAMES)
 
 
@@ -123,6 +127,7 @@ def test_instruction_dirs_are_found():
     assert {".", "claudlobby", "claudlobby/_runtime_scripts", "harness"} <= found, found
 
 
+@pytest.mark.pin("the 32 KiB Codex reads of the CLAUDE.md files", steps="shorten the CLAUDE.md named below, and copy it to AGENTS.md")
 def test_codex_chain_reaches_every_folders_rules():
     over = []
     for d in _instruction_dirs():
@@ -175,6 +180,7 @@ def test_nested_instruction_files_stay_under_claude_code_warning():
 @pytest.mark.parametrize(
     "md,heading,folder", INDEXES, ids=lambda v: getattr(v, "name", v)
 )
+@pytest.mark.pin("the script lists in CLAUDE.md and harness/CLAUDE.md", steps="add or remove the script's line there, and copy the file to AGENTS.md")
 def test_index_names_every_script_exactly_once(md, heading, folder):
     names = [n for n, _ in _entries(md, heading)]
     scripts = _scripts(folder)
@@ -222,6 +228,7 @@ def test_index_is_one_line_entries_only(md, heading, folder):
     )
 
 
+@pytest.mark.pin("every AGENTS.md is a copy of its CLAUDE.md", steps="copy CLAUDE.md over the AGENTS.md beside it")
 def test_every_agents_md_is_a_copy_of_its_claude_md():
     tracked = [p for p in _tracked("AGENTS.md", "*/AGENTS.md") if not p.startswith("tests/")]
     assert tracked, "no AGENTS.md is tracked; Codex gets no instructions"
@@ -264,6 +271,7 @@ def _tracked_skills(prefix: str) -> dict[str, dict[str, Path]]:
     return skills
 
 
+@pytest.mark.pin("every .claude/skills folder has a copy in .agents/skills", steps="copy the skill's folder there")
 def test_every_claude_skill_is_mirrored_for_codex():
     """Read from git, like every check here: an untracked .DS_Store or a personal
     skill on one machine is not the repository's to mirror."""

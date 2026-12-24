@@ -1,0 +1,478 @@
+# How each key is tested with its provider (#3400). Read by key_checks.py,
+# the one module that contacts a provider to test a key.
+#
+# Rows sit under the service that declares the key (an MCP fragment or an
+# integration doc in library/) and under the key's own short name, the name
+# its contract declares. Phase 4 moves each service's rows into its
+# connector.yaml unchanged, so keep this shape.
+#
+#   per_instance  true when the key exists once per instance, as Linear's
+#                 API_KEY does (LINEAR_WORK_API_KEY for an instance `work`).
+#   docs, read    the provider's own pages that say how to ask and what the
+#                 answers mean, and the day they were read. Where a page and
+#                 this table disagree, the page wins: correct the row.
+#   not_checked   in place of check: why this key has no check. The key reads
+#                 "Not checked", with this reason.
+#   either        the other key a bot can have in this one's place. A bot
+#                 with one of the two lacks nothing.
+#   check.kind    http, graphql, github, or one of the two whose key signs a
+#                 request and is never sent: google (a service account's key
+#                 file, exchanged at check.token for an access token with
+#                 check.scope) and snowflake (a user's private key).
+#   check.request "METHOD URL". ${NAME} is a value the bot's .env levels
+#                 supply, by its short name; any value but the key itself is
+#                 another value the check reads, named when it is missing or
+#                 at fault. ${NAME:-default} is one a bot can do without.
+#                 A map of region to request asks each in turn until one
+#                 accepts the key, which settles the region.
+#   check.send    request headers, with the same ${NAME}s. The key travels
+#                 here, from Python: never on a command line.
+#   check.form, check.json
+#                 the body of a POST. A key goes in a form only where the
+#                 provider takes it nowhere else.
+#   check.instead {NAME: "METHOD URL"}: where a level sets NAME, the key lives
+#                 at that address (a provider run on the fleet's own
+#                 computer), and only this request is made.
+#   check.only    {NAME: [value, ...]}: the values of NAME this row knows. Any
+#                 other names an address it does not: the key is not sent, and
+#                 reads unknown.
+#   check.shape   {NAME: pattern}: the form NAME must have, a regular
+#                 expression it fully matches. Any other value: the key is not
+#                 sent, and reads unknown.
+#   check.refused what a refusal can mean, where the provider says no more.
+#   check.clock   the seconds a signed token may be off the provider's clock.
+#                 A refusal while this computer's clock is further off the
+#                 provider's Date than that reads unknown.
+#   check.means   what a works answer means, where the request alone could
+#                 be read as more.
+#   check.reads   other values the check needs that no request names.
+#   check.query   graphql only: the query, whose answer must carry data.
+#   check.error, check.codes
+#                 where the answer's JSON holds the provider's error (a dotted
+#                 path), and {result: [code, ...]}, * and ? allowed. Read
+#                 before the HTTP status, since some providers refuse with
+#                 HTTP 200. A code not listed falls to the status, and is
+#                 unknown on HTTP 200.
+#   check.reaches {what: path}: the list of what the key reaches. A key that
+#                 reaches nothing reads lacks_permission, or check.empty where
+#                 an empty list can be the provider's own delay.
+#   check.choices the fields of each item in that list to pass on, so nobody
+#                 is asked for a value the provider can list.
+#   check.settles {NAME: field}, or {NAME: {region: value}}: the other values
+#                 that choosing one of those items gives. `connector keys set`
+#                 saves them with the key, where a bot has none.
+#   check.rejected, check.lacks_permission
+#                 HTTP statuses that mean the key is not valid, or valid but
+#                 unable to do what the bot needs. Defaults [401] and [403];
+#                 [] where the provider's status alone does not say. A
+#                 lacks_permission status counts only with a JSON body: any
+#                 other body is no answer from the provider.
+#   check.wrong_value
+#                 {status: NAME}: the key works and NAME is at fault, where a
+#                 level sets NAME and the provider answers in JSON.
+#   check.status_page
+#                 {url, component}: the provider's status page, and the
+#                 component (a name prefix) the request depends on. During an
+#                 open incident on it a refusal is no answer, not a verdict.
+#   check.needs   what the bot does with the key, which the request tests
+#                 (#1400): not only whose key it is.
+#
+# Every secret key the library declares has a check here, is read by another
+# key's check, or has a written reason for having none;
+# tests/test_key_checks_services.py fails without one. A key a fleet declares
+# itself has no row and reads "Not checked". A value that is no secret (a
+# host, a project number) is not a key of its own: a check that needs it reads
+# it.
+#
+# Every request here only reads. None writes, sends a message, spends money or
+# starts a query warehouse.
+
+github:
+  GITHUB_PAT:
+    per_instance: false
+    check:
+      kind: github
+      login: token
+      needs: read and write the repositories the GitHub server works on
+
+github-app:
+  GITHUB_APP_PRIVATE_KEY_PATH:
+    per_instance: false
+    check:
+      kind: github
+      login: app
+      reads: [GITHUB_APP_ID, GITHUB_APP_INSTALLATION_ID]
+      needs: sign as the App and reach the repositories its installation covers
+
+railway:
+  RAILWAY_PERSONAL_TOKEN:
+    per_instance: false
+    check:
+      kind: graphql
+      # An account token answers `me`; measured against the live API on
+      # 2026-08-31. The query matches the token's scope, so an account token
+      # replaced by a workspace one is caught too.
+      request: POST https://backboard.railway.app/graphql/v2
+      send: {Authorization: "Bearer ${RAILWAY_PERSONAL_TOKEN}"}
+      query: "query{me{email}}"
+      status_page: {url: "https://status.railway.com/api/status", component: API}
+      needs: act on the account's projects
+  RAILWAY_PERSONAL_PROJECT_TOKEN:
+    per_instance: false
+    check:
+      kind: graphql
+      # A workspace token cannot answer `me` by construction; it answers
+      # `projects` (same measurement).
+      request: POST https://backboard.railway.app/graphql/v2
+      send: {Authorization: "Bearer ${RAILWAY_PERSONAL_PROJECT_TOKEN}"}
+      query: "query{projects{edges{node{id}}}}"
+      status_page: {url: "https://status.railway.com/api/status", component: API}
+      needs: act on the workspace's projects
+
+gitguardian:
+  GITGUARDIAN_API_KEY:
+    per_instance: false
+    docs:
+      - https://api.gitguardian.com/docs
+      - https://docs.gitguardian.com/api-docs/authentication
+    read: 2026-12-19
+    check:
+      kind: http
+      # The address the bot's own helper uses, which takes no other host.
+      request: GET ${GITGUARDIAN_API_URL:-https://api.gitguardian.com}/v1/incidents/secrets?per_page=1
+      only:
+        GITGUARDIAN_API_URL: ["https://api.gitguardian.com", "https://api.eu1.gitguardian.com"]
+      send: {Authorization: "Token ${GITGUARDIAN_API_KEY}"}
+      error: detail
+      needs: list the workspace's secret incidents
+
+google-analytics:
+  GA4_SA_KEY_PATH:
+    per_instance: false
+    docs:
+      - https://developers.google.com/identity/protocols/oauth2/service-account
+      - https://developers.google.com/analytics/devguides/config/admin/v1/rest/v1beta/accountSummaries/list
+    read: 2026-12-19
+    check:
+      kind: google
+      token: POST https://oauth2.googleapis.com/token
+      scope: https://www.googleapis.com/auth/analytics.readonly
+      request: GET https://analyticsadmin.googleapis.com/v1beta/accountSummaries?pageSize=1
+      error: error.status
+      reaches: {Analytics property: accountSummaries}
+      needs: read the Analytics properties shared with the service account
+
+google-search-console:
+  GSC_SA_KEY_PATH:
+    per_instance: false
+    docs:
+      - https://developers.google.com/identity/protocols/oauth2/service-account
+      - https://developers.google.com/webmaster-tools/v1/sites/list
+      - https://developers.google.com/webmaster-tools/v1/errors
+    read: 2026-12-22
+    check:
+      kind: google
+      token: POST https://oauth2.googleapis.com/token
+      scope: https://www.googleapis.com/auth/webmasters.readonly
+      request: GET https://www.googleapis.com/webmasters/v3/sites
+      # Google answers HTTP 403 for a spent quota or a busy service too, so
+      # only the reasons that name a permission read lacks_permission.
+      error: error.errors.0.reason
+      codes:
+        lacks_permission: [insufficientPermissions, accessNotConfigured]
+        no_answer: [quotaExceeded, rateLimitExceeded, userRateLimitExceeded, dailyLimitExceeded, limitExceeded,
+                    concurrentLimitExceeded, servingLimitExceeded, "variableTerm*"]
+      lacks_permission: []
+      reaches: {Search Console site: siteEntry}
+      needs: read the Search Console sites shared with the service account
+
+gws:
+  GOOGLE_OAUTH_CLIENT_SECRET:
+    per_instance: false
+    docs:
+      - https://developers.google.com/identity/openid-connect/reference
+      - https://developers.google.com/identity/protocols/oauth2/web-server
+    read: 2026-12-19
+    check:
+      kind: http
+      # The client signs people in; it reaches no mailbox by itself. So this
+      # asks Google to renew a sign-in that does not exist: a client Google
+      # accepts is told the sign-in is wrong, and a client it refuses is told
+      # that instead. Each person's own sign-in is not read.
+      request: POST https://oauth2.googleapis.com/token
+      form:
+        client_id: ${GOOGLE_OAUTH_CLIENT_ID}
+        client_secret: ${GOOGLE_OAUTH_CLIENT_SECRET}
+        grant_type: refresh_token
+        refresh_token: no-such-sign-in
+      error: error
+      codes:
+        works: [invalid_grant]
+        rejected: [invalid_client, unauthorized_client, deleted_client, disabled_client]
+      means: Google accepts the OAuth client. Whether each person is still signed in is not tested
+      needs: renew the sign-ins of the people whose mail and calendar the bot reads
+
+homeassistant:
+  HA_TOKEN:
+    per_instance: false
+    docs: [https://contributors.home-assistant.io/core/internals/rest-api/]
+    read: 2026-12-19
+    check:
+      kind: http
+      request: GET ${HA_URL}/api/states
+      send: {Authorization: "Bearer ${HA_TOKEN}"}
+      # Not documented, and Home Assistant also answers 403 to an address it
+      # has banned.
+      lacks_permission: []
+      needs: read the home's entities
+
+linear:
+  API_KEY:
+    per_instance: true
+    docs:
+      - https://linear.app/developers/graphql
+      - https://linear.app/developers/rate-limiting
+      # The error types, from Linear's own client.
+      - https://raw.githubusercontent.com/linear/linear/master/packages/sdk/src/error.ts
+    read: 2026-12-19
+    check:
+      kind: graphql
+      request: POST https://api.linear.app/graphql
+      send: {Authorization: "${API_KEY}"}
+      query: "query{issues(first:1){nodes{id}}}"
+      error: errors.0.extensions.type
+      codes:
+        rejected: [authentication error]
+        lacks_permission: [forbidden, feature not accessible]
+        no_answer: [ratelimited, internal error, network error, lock timeout]
+      needs: read the workspace's issues
+
+meta-ads:
+  META_ACCESS_TOKEN:
+    per_instance: false
+    docs:
+      - https://developers.facebook.com/documentation/ads-commerce/marketing-api/asyncrequests
+      - https://developers.facebook.com/docs/graph-api/guides/error-handling
+      - https://developers.facebook.com/docs/graph-api/overview/rate-limiting
+    read: 2026-12-19
+    check:
+      kind: http
+      request: GET https://graph.facebook.com/v27.0/me/adaccounts?fields=id&limit=1
+      send: {Authorization: "Bearer ${META_ACCESS_TOKEN}"}
+      error: error.code
+      codes: &meta
+        rejected: [102, 190]
+        lacks_permission: [3, 10, "2??"]
+        no_answer: [1, 2, 4, 17, 32, 341, 368, 613, "800??"]
+      reaches: {ad account: data}
+      needs: read the ad accounts the token's user can see
+
+meta-business:
+  INSTAGRAM_ACCESS_TOKEN:
+    per_instance: false
+    docs:
+      - https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/media
+      - https://developers.facebook.com/docs/graph-api/guides/error-handling
+      - https://developers.facebook.com/docs/graph-api/overview/rate-limiting
+    read: 2026-12-19
+    check:
+      kind: http
+      request: GET https://graph.facebook.com/v27.0/${INSTAGRAM_BUSINESS_ACCOUNT_ID}/media?fields=id&limit=1
+      send: {Authorization: "Bearer ${INSTAGRAM_ACCESS_TOKEN}"}
+      error: error.code
+      codes: *meta
+      needs: read the Instagram account's posts
+
+modal:
+  MODAL_TOKEN_ID:
+    per_instance: false
+    docs: &modal
+      - https://modal.com/docs/reference/cli/token
+      - https://github.com/modal-labs/modal-client/issues/1721
+    read: 2026-12-22
+    not_checked: &modal-why >-
+      Modal publishes no web API that reads a token. Its own client speaks
+      gRPC, which Modal calls undocumented and Python's standard library
+      cannot speak.
+  MODAL_TOKEN_SECRET:
+    per_instance: false
+    docs: *modal
+    read: 2026-12-22
+    not_checked: *modal-why
+
+neon:
+  NEON_API_KEY:
+    per_instance: false
+    docs:
+      - https://neon.com/docs/reference/api/projects/list-projects
+      - https://neon.com/docs/manage/api-keys
+    read: 2026-12-19
+    check:
+      kind: http
+      request: GET https://console.neon.tech/api/v2/projects?limit=1
+      send: {Authorization: "Bearer ${NEON_API_KEY}"}
+      # A person's key must name an organization, which the bot does on each
+      # call. Neon asks for one only once it has accepted the key.
+      error: message
+      codes:
+        works: ["*org_id is required*"]
+      # A key limited to some projects may be refused the list.
+      lacks_permission: []
+      needs: list the projects whose databases the bot works on
+
+notion:
+  TOKEN:
+    per_instance: true
+    docs:
+      - https://developers.notion.com/reference/post-search
+      - https://developers.notion.com/reference/errors
+    read: 2026-12-19
+    check:
+      kind: http
+      request: POST https://api.notion.com/v1/search
+      send: {Authorization: "Bearer ${TOKEN}", Notion-Version: "2026-12-01"}
+      json: {page_size: 1}
+      error: code
+      reaches: {page: results}
+      # Notion's search can lag behind a page newly shared with the integration.
+      empty: unknown
+      needs: read the pages shared with the integration
+
+posthog:
+  POSTHOG_API_KEY:
+    per_instance: false
+    docs:
+      - https://posthog.com/docs/api/state-dependent-requests.md
+      - https://posthog.com/docs/api/personal-api-keys.md
+      - https://posthog.com/docs/api/scopes.md
+      # The words for a missing scope, from PostHog's own source.
+      - https://raw.githubusercontent.com/PostHog/posthog/master/posthog/permissions.py
+      # One project by its ID ("Retrieve a project and its settings"), from the same source.
+      - https://raw.githubusercontent.com/PostHog/posthog/master/posthog/api/project.py
+    read: 2026-12-22
+    check:
+      kind: http
+      # The project the bot is pinned to, where POSTHOG_PROJECT_ID names it: a
+      # key limited to that project is refused the list of all of them.
+      request:
+        US: GET https://us.posthog.com/api/projects/${POSTHOG_PROJECT_ID:-}/
+        EU: GET https://eu.posthog.com/api/projects/${POSTHOG_PROJECT_ID:-}/
+      shape: {POSTHOG_PROJECT_ID: "[0-9]+"}
+      # A self-hosted PostHog is given to the bot's server as POSTHOG_BASE_URL
+      # (library/integrations/posthog.md). With no such address, a server
+      # pointed at another proxy than PostHog Cloud's leaves the key's home
+      # unknown.
+      instead: {POSTHOG_BASE_URL: "GET ${POSTHOG_BASE_URL}/api/projects/${POSTHOG_PROJECT_ID:-}/"}
+      only: {POSTHOG_HOST: [mcp.posthog.com, mcp-eu.posthog.com]}
+      send: {Authorization: "Bearer ${POSTHOG_API_KEY}"}
+      # PostHog also answers 403 for reasons other than a missing scope, such
+      # as a key limited to some projects, which its pages do not describe.
+      error: detail
+      codes:
+        lacks_permission: ["*missing required scope*"]
+      lacks_permission: []
+      wrong_value: {404: POSTHOG_PROJECT_ID}
+      reaches: {project: results}
+      choices: [id, name]
+      settles:
+        POSTHOG_PROJECT_ID: id
+        POSTHOG_HOST: {US: mcp.posthog.com, EU: mcp-eu.posthog.com}
+      needs: read the projects the bot's questions are about
+
+printify:
+  PRINTIFY_API_KEY:
+    per_instance: false
+    docs: [https://developers.printify.com/]
+    read: 2026-12-19
+    check:
+      kind: http
+      request: GET https://api.printify.com/v1/shops/${PRINTIFY_SHOP_ID}/products.json?limit=1
+      send: {Authorization: "Bearer ${PRINTIFY_API_KEY}"}
+      wrong_value: {404: PRINTIFY_SHOP_ID}
+      needs: read the shop's products
+
+shopify:
+  SHOPIFY_ACCESS_TOKEN:
+    per_instance: false
+    docs:
+      - https://shopify.dev/docs/api/admin-graphql
+      - https://shopify.dev/docs/api/usage/response-codes
+      - https://shopify.dev/docs/api/usage/versioning
+    read: 2026-12-19
+    check:
+      kind: graphql
+      request: POST https://${SHOPIFY_STORE_DOMAIN}/admin/api/2026-10/graphql.json
+      send: {X-Shopify-Access-Token: "${SHOPIFY_ACCESS_TOKEN}"}
+      shape: {SHOPIFY_STORE_DOMAIN: '[A-Za-z0-9][A-Za-z0-9-]*\.myshopify\.com'}
+      query: "query{products(first:1){nodes{id}}}"
+      error: errors.0.extensions.code
+      codes:
+        lacks_permission: [ACCESS_DENIED]
+        no_answer: [THROTTLED, INTERNAL_SERVER_ERROR]
+      # Shopify's 403 is about the shop, not the key.
+      lacks_permission: []
+      needs: read the store's products
+
+slack:
+  SLACK_TOKEN:
+    per_instance: false
+    docs:
+      - https://docs.slack.dev/reference/methods/conversations.list
+      - https://docs.slack.dev/apis/web-api/
+    read: 2026-12-19
+    check:
+      kind: http
+      request: GET https://slack.com/api/conversations.list?limit=1
+      send: {Authorization: "Bearer ${SLACK_TOKEN}"}
+      # Slack refuses with HTTP 200 and the reason in `error`.
+      error: error
+      codes:
+        rejected: [invalid_auth, not_authed, account_inactive, token_revoked, token_expired]
+        lacks_permission: [missing_scope, no_permission, access_denied, not_allowed_token_type,
+                           team_access_not_granted, ekm_access_denied, enterprise_is_restricted]
+        no_answer: [ratelimited, internal_error, fatal_error, service_unavailable, request_timeout]
+      needs: read the workspace's channels
+
+snowflake:
+  SNOWFLAKE_PRIVATE_KEY_PATH:
+    per_instance: false
+    either: SNOWFLAKE_PRIVATE_KEY
+    docs: &snowflake-docs
+      - https://docs.snowflake.com/en/developer-guide/snowflake-rest-api/authentication
+      - https://docs.snowflake.com/en/developer-guide/sql-api/authenticating
+      - https://docs.snowflake.com/en/developer-guide/snowflake-rest-api/reference/database
+      - https://docs.snowflake.com/en/developer-guide/snowflake-rest-api/setting-context
+      - https://docs.snowflake.com/en/sql-reference/sql/show-databases
+      - https://docs.snowflake.com/en/user-guide/key-pair-auth-troubleshooting
+      - https://raw.githubusercontent.com/snowflakedb/snowflake-rest-api-specs/main/specifications/common.yaml
+    read: 2026-12-19
+    check: &snowflake
+      kind: snowflake
+      # Listing databases starts no warehouse, so it costs nothing.
+      request: GET https://${SNOWFLAKE_ACCOUNT}.snowflakecomputing.com/api/v2/databases?showLimit=1
+      reads: [SNOWFLAKE_USER]
+      send:
+        Accept: application/json
+        X-Snowflake-Authorization-Token-Type: KEYPAIR_JWT
+        X-Snowflake-Role: ${SNOWFLAKE_ROLE:-}
+      shape: {SNOWFLAKE_ACCOUNT: "[A-Za-z0-9][A-Za-z0-9_.-]*"}
+      # Snowflake answers 390144 to every token it refuses, whatever is wrong:
+      # the key, the account, the user, or the clock that dated the token.
+      error: code
+      codes:
+        rejected: [390144]
+      refused: the private key, SNOWFLAKE_ACCOUNT or SNOWFLAKE_USER may be wrong
+      # Half the minute Snowflake allows, for the time the request takes.
+      clock: 30
+      # A role the user does not have can be refused with the same statuses,
+      # which Snowflake's pages do not settle.
+      rejected: []
+      lacks_permission: []
+      reaches: {database: .}
+      needs: sign in as the user, with the bot's role, and read what it may see
+  SNOWFLAKE_PRIVATE_KEY:
+    per_instance: false
+    either: SNOWFLAKE_PRIVATE_KEY_PATH
+    docs: *snowflake-docs
+    read: 2026-12-19
+    check: *snowflake

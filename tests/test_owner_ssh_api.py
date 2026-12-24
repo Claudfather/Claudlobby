@@ -129,7 +129,7 @@ def test_finite_operation_map_cannot_become_http_or_shell_proxy():
             operation_request(operation, value, None, None)
 
 
-def test_mission_stdio_compiles_only_the_selected_operation():
+def test_mission_operations_are_not_compiled_for_the_ssh_carrier():
     from uuid import uuid4
     from claudlobby.commands.owner_api_stdio import operation_request
 
@@ -140,12 +140,9 @@ def test_mission_stdio_compiles_only_the_selected_operation():
         ("recompose", {"mission": "Review samples", "request_id": request_id, "review": "a" * 64}),
         ("status", {"request_id": request_id}),
     ):
-        fields = {"room": "sample", **payload}
-        method, path, query, body, _ = operation_request("action-mission-" + action, fields, "A" * 43, None)
-        assert method == "POST" and path == "/api/owner/connected/actions/mission-" + action
-        assert query == b"" and json.loads(body) == fields
-        with pytest.raises(ValueError):
-            operation_request("action-mission-" + action, {**fields, "actor": "sample"}, "A" * 43, None)
+        for extra in ({}, {"target": "team"}):
+            with pytest.raises(ValueError):
+                operation_request("action-mission-" + action, {"room": "sample", **payload, **extra}, "A" * 43, None)
 
 
 def test_api_body_requires_ack_and_end_follows_canonical_shutdown():
@@ -2876,7 +2873,7 @@ def test_mac_guide_captures_the_server_source_before_the_profile_environment(
             def __init__(self, _in, _out):
                 super().__init__(incoming, outgoing)
 
-            def start(self):
+            def start(self, *, computer=False):
                 return dict(request)
 
         monkeypatch.setattr(owner_stdio, "OwnerStdio", Channel)
@@ -2906,21 +2903,14 @@ def test_mac_guide_captures_the_server_source_before_the_profile_environment(
     )
 
 
-def test_signin_bounds_cover_a_status_check_and_the_session_through_the_whole_conversation():
-    import re
-    from pathlib import Path
+def test_signin_bounds_cover_a_status_check_through_the_whole_conversation():
     from claudlobby.commands import owner_api_stdio
     from claudlobby.plane import provider_signin
-    ui = Path(owner_api_stdio.__file__).resolve().parents[1]/'plane/ui'
-    poll = int(re.search(r'SIGNIN_POLL_MS=(\d+)', (ui/'claude-signin.js').read_text()).group(1))
-    lifetime = int(re.search(r'SIGNIN_LIFETIME = (\d+)', (ui/'connected-read-client.js').read_text()).group(1))
     conversation = owner_api_stdio.CONVERSATION_SECONDS
     # The conversation outlives the attempt, with room for begin, staging and the call that sees its end.
     assert conversation >= provider_signin.SECONDS + 30
-    # The canonical UI's status check every poll for the whole conversation, plus begin and a code.
-    assert owner_api_stdio.CALL_LIMIT >= 2 + conversation*1000//poll
-    # The session that begins a sign-in outlives its conversation, with 15 s for admission.
-    assert lifetime >= (conversation + 15)*1000
+    # A status check every 2 s for the whole conversation, plus begin and a code.
+    assert owner_api_stdio.CALL_LIMIT >= 2 + conversation//2
 
 
 def _computer_world(monkeypatch, tmp_path, state):

@@ -36,7 +36,7 @@ Ask the user:
 
 Use separate absolute paths for the managed installation and data root. Keep
 the initial authoring file private and outside the data root. Follow
-[Getting started](../../../documentation/getting-started.md) for the managed
+`documentation/getting-started.md` in the Claudlobby source checkout for the managed
 installation and first-fleet options. Use the packaged `fleet.yaml.seed` if the
 operator chooses Telegram and complete its placeholders. Use
 `fleet.yaml.example` as a field reference.
@@ -58,9 +58,9 @@ For each bot the user wants to create, collect:
 4. **Model** — Explain the trade-offs: Opus (most capable, highest cost), Sonnet (balanced), Haiku (fastest, cheapest). Default: Sonnet.
 5. **Timezone** — Ask: "What timezone are you in? e.g., America/New_York, Europe/London, Asia/Tokyo". Used for human-friendly timestamps in bot output. Set as `env: { TZ: "<value>" }` in the bot's fleet.yaml stanza.
 
-Edit the authoring manifest for the initial bots. After the fleet is active,
-`bot create` can author another bot in `$DATA/local/<fleet-name>/fleet.yaml`.
-Hand the source change to the operator for review and publication.
+Edit the authoring manifest for the initial bots, or let `bot create` write one
+into `$DATA/local/<fleet-name>/fleet.yaml` before the fleet first starts. Once the
+fleet runs, the operator adds a bot with `bot add` instead (the `add-bot` skill).
 
 ```bash
 "$CLI" --root "$DATA" --fleet <name> bot create \
@@ -103,7 +103,7 @@ Patch `fleet.yaml` with the group chat ID, human Telegram ID, and timezone (if c
 ## Step 4: Prepare the first update and hand off to the operator
 
 Have the operator prepare the managed installation from their local shell
-using [Getting started](../../../documentation/getting-started.md). Ask for the
+using `documentation/getting-started.md` in the Claudlobby source checkout. Ask for the
 stable CLI path, prepared revision, exact data root and observed native
 installation directory. Keep the native domain on macOS with the setup
 evidence. Existing sealed hosts need the reviewed conversion described in the
@@ -143,11 +143,7 @@ If validation fails, read the error and help fix it. Common issues:
 - Missing env var → guide the user to add it to `.env`
 - Invalid YAML → identify the syntax issue
 
-## Step 5: Warm the cache and verify the selected fleet
-
-```bash
-"$CLI" --root "$DATA" --fleet <fleet-name> host cache warm
-```
+## Step 5: Verify the selected fleet
 
 Check the retained update and observed bot state before claiming that the fleet
 is running.

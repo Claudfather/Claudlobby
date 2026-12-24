@@ -337,6 +337,26 @@ def test_mission_carries_pointers_not_inlined_charters(paths: Paths, tmp_path: P
     assert m["projects"][0]["mission_file"].endswith("missions/widget.md")
 
 
+def test_mission_joins_a_bare_scope_repo_through_its_org_and_without_case(paths: Paths, tmp_path: Path):  # noqa: F811
+    """One join rule (`config.shares_repo`, which the credential walk reads
+    too): a bare scope entry takes its scope's org, and names compare without
+    case, as GitHub's do."""
+    alex = BotConfig(bot_id="alex", name="Alex", expertise=["software-engineering"],
+                     scope=ScopeConfig(org="Acme", repos=["Widget"]))
+    fleet = _fleet(
+        bots={"alex": alex, "ari": BotConfig(bot_id="ari", name="Ari", expertise=[])},
+        projects={
+            "widget": ProjectConfig(key="widget", title="Widget", repos=["acme/widget"],
+                                    mission_file="missions/widget.md"),
+            "other": ProjectConfig(key="other", title="Other", repos=["acme/unrelated"],
+                                   mission_file="missions/other.md"),
+        },
+    )
+    _seed_plane(paths)
+    assert [p["project"] for p in build_brief(fleet, paths, "alex", NOW)["mission"]["projects"]] == [
+        "widget"]
+
+
 def test_mission_lists_the_bots_own_folder_project_without_a_mission_file(paths: Paths, tmp_path: Path):  # noqa: F811
     """The lead of a local team read "projects: []" at start-up (41-05)."""
     from claudlobby.config import derive_projects
@@ -844,6 +864,65 @@ def test_an_unreadable_loss_counter_labels_the_alerts_unknown(paths: Paths):
 
     entry = _find(brief, "alerts", "#2165")
     assert entry and entry[0]["mode"] == "labeled" and "unknown" in entry[0]["reason"], entry
+
+
+def _record_key_problems(paths: Paths) -> None:
+    """Two open key problems, recorded as the key check records them: one at
+    the fleet level that alex's work needs, one at ari's own bot level."""
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+
+    from claudlobby import key_problems
+    from claudlobby.key_checks import FleetCheck, KeyResult
+
+    _seed_plane(paths)
+    found = FleetCheck((
+        KeyResult("alex", "LINEAR_API_KEY", "linear", "fleet", "rejected",
+                  "api.linear.app: HTTP 401: the provider refused the key"),
+        KeyResult("ari", "ARI_TG_TOKEN", "telegram", "bot", "missing", "no level sets ARI_TG_TOKEN"),
+    ), None, 2, 0.1)
+    context = SimpleNamespace(fleet=_fleet(), paths=paths)
+    report = key_problems.report(context, found, now=datetime(2026, 12, 1, 9, 30, tzinfo=timezone.utc),
+                                 notify=lambda *a: "sent", deliver=lambda *a: "sent")
+    assert report.record_unusable is None and len(report.notices) == 2, report
+
+
+def test_key_problems_reach_the_manager_and_each_bot_they_name(paths: Paths):
+    """#3400: the brief lists the key problems open now, each with its level,
+    since when, its bots and the step that fixes it: all of them for the
+    manager, and the ones that name it for any other bot."""
+    _record_key_problems(paths)
+    manager = build_brief(_fleet(), paths, "ari", NOW)
+    assert [(p["key"], p["where"], p["bots"]) for p in manager["key_problems"]] == [
+        ("ARI_TG_TOKEN", "bot ari", ["ari"]), ("LINEAR_API_KEY", "fleet", ["alex"])]
+    alex = build_brief(_fleet(), paths, "alex", NOW)
+    assert [p["key"] for p in alex["key_problems"]] == ["LINEAR_API_KEY"]
+    text = format_brief(alex)
+    assert "KEY PROBLEMS — keys a bot needs that do not work (1)" in text
+    assert "  LINEAR_API_KEY (fleet): rejected since 2026-12-01 09:30:00; bots: alex" in text
+    assert "    To fix: a person runs `claudlobby --fleet test-fleet connector keys set LINEAR_API_KEY`" in text
+
+
+def test_no_open_key_problem_shows_no_section(paths: Paths):
+    _seed_plane(paths)
+    brief = build_brief(_fleet(), paths, "ari", NOW)
+    assert brief["key_problems"] == [] and "KEY PROBLEMS" not in format_brief(brief)
+
+
+def test_key_problems_the_plane_cannot_answer_are_omitted_and_say_so(paths: Paths, monkeypatch):
+    """An unreadable record is a gap, never "no problems"."""
+    import sqlite3
+
+    _seed_plane(paths)
+
+    def unreadable(conn, fleet):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr("claudlobby.key_problems.open_problems", unreadable)
+    brief = build_brief(_fleet(), paths, "ari", NOW)
+    entry = _find(brief, "key_problems", "#3400")
+    assert entry and entry[0]["mode"] == "omitted" and "database is locked" in entry[0]["reason"]
+    assert "KEY PROBLEMS  [degraded: #3400]\n  (unavailable — see DEGRADED)" in format_brief(brief)
 
 
 def test_utilization_is_recorded_as_omitted(paths: Paths):

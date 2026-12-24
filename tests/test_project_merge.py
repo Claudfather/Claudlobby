@@ -225,6 +225,160 @@ def test_only_an_approved_exact_request_merges_once(estate, shop, tmp_path):
     assert data["permission_id"] == permission.permission_id and data["task_id"] == task.task_id
 
 
+def _merged(estate, bare, tmp_path, commit, branch="task/two"):
+    conn, lead, _, human, task, project = _team(estate, bare)
+    permission = _ask(lead, project, task, branch, commit, tmp_path)[0].permission
+    _decide(human, permission)
+    return _do(lead, project, branch, commit, permission)
+
+
+def _diverged(shop):
+    """`main` holds `a`; `task/two` starts before it and adds `b`."""
+    bare, work = shop
+    start = _main(bare)
+    one = _commit(work, "task/one", "a", "a")
+    _merge(bare, one)
+    return start, one, _commit(work, "task/two", "b", "b", base=start)
+
+
+def _files(bare, commit):
+    return git("ls-tree", "--name-only", commit, cwd=bare).stdout.split()
+
+
+def _index_parent(bare, commit, parent):
+    """Have the repository's commit-graph file name *parent* as the parent of *commit*."""
+    assert git("commit-graph", "write", "--reachable", cwd=bare).returncode == 0
+    graph = bare / "objects" / "info" / "commit-graph"
+    data = bytearray(graph.read_bytes())
+    chunks = {bytes(data[at:at + 4]): int.from_bytes(data[at + 4:at + 12], "big")
+              for at in range(8, 8 + 12 * data[6], 12)}
+    ids = [data[at:at + 20].hex() for at in range(chunks[b"OIDL"], chunks[b"CDAT"], 20)]
+    row = chunks[b"CDAT"] + 36 * ids.index(commit) + 20
+    data[row:row + 4] = ids.index(parent).to_bytes(4, "big")
+    graph.chmod(0o600)
+    graph.write_bytes(data)
+
+
+@pytest.mark.parametrize("kind", ["replacement", "graft", "commit-graph"])
+def test_a_merge_reads_the_shared_repositorys_own_commits(estate, shop, tmp_path, kind):
+    bare, work = shop
+    _, one, two = _diverged(shop)
+    if kind == "graft":
+        (bare / "info").mkdir(exist_ok=True)
+        (bare / "info" / "grafts").write_text(f"{two} {one}\n")
+    elif kind == "commit-graph":
+        older, two = two, _commit(work, "task/two", "b", "bb")
+        _index_parent(bare, older, one)
+    else:
+        other = git("commit-tree", f"{two}^{{tree}}", "-p", one, "-m", "Another", cwd=work).stdout.strip()
+        assert git("push", "-q", "origin", f"{other}:refs/replace/{two}", cwd=work).returncode == 0
+    result = _merged(estate, bare, tmp_path, two)
+    assert result.before == one and result.after == _main(bare) != two
+    assert _files(bare, result.after) == [".gitignore", "a", "b"]
+
+
+def _program(tmp_path):
+    """A program that leaves a file behind when it runs, and that file."""
+    ran, program = tmp_path / "ran", tmp_path / "program"
+    program.write_text(f"#!/bin/sh\necho run >> '{ran}'\nexit 1\n")
+    program.chmod(0o700)
+    return program, ran
+
+
+def _partial_clone_of(git_dir, program):
+    for key, value in (("core.repositoryFormatVersion", "1"), ("extensions.partialClone", "other"),
+                       ("remote.other.url", f"ext::{program}"), ("protocol.ext.allow", "always")):
+        assert git("--git-dir", str(git_dir), "config", key, value).returncode == 0
+
+
+@pytest.mark.parametrize("setting", ["hook", "merge driver", "signature", "missing object"])
+def test_a_merge_follows_no_setting_of_the_shared_repository(estate, shop, tmp_path, monkeypatch, setting):
+    bare, work = shop
+    _, one, two = _diverged(shop)
+    program, ran = _program(tmp_path)
+    branch = "task/two"
+    if setting == "hook":
+        program.rename(bare / "hooks" / "reference-transaction")
+        git("config", "core.hooksPath", str(bare / "hooks"), cwd=bare)
+        git("config", "hook.own.command", str(bare / "hooks" / "reference-transaction"), cwd=bare)
+        git("config", "hook.own.event", "reference-transaction", cwd=bare)
+    elif setting == "merge driver":
+        # Both sides change `a`, in places that merge.
+        lines = [f"{number}\n" for number in range(9)]
+        base = _commit(work, "task/base", "a", "".join(lines), base=one)
+        _merge(bare, base)
+        branch = "task/four"
+        two = _commit(work, branch, "a", "".join(lines[:-1]) + "end\n", base=base)
+        _merge(bare, _commit(work, "task/three", "a", "start\n" + "".join(lines[1:]), base=base))
+        one = _main(bare)
+        git("config", "merge.own.driver", str(program), cwd=bare)
+        (bare / "info").mkdir(exist_ok=True)
+        (bare / "info" / "attributes").write_text("* merge=own\n")
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "own"))
+        (tmp_path / "own" / "git").mkdir(parents=True)
+        (tmp_path / "own" / "git" / "attributes").write_text("* -merge\n")
+    elif setting == "signature":
+        headers, _, text = git("cat-file", "commit", two, cwd=work).stdout.partition("\n\n")
+        signed = tmp_path / "signed"
+        signed.write_text(f"{headers}\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n x\n"
+                          f" -----END PGP SIGNATURE-----\n\n{text}")
+        two = git("hash-object", "-t", "commit", "-w", str(signed), cwd=work).stdout.strip()
+        branch = "task/four"
+        assert git("push", "-q", "origin", f"{two}:refs/heads/{branch}", cwd=work).returncode == 0
+        git("config", "log.showSignature", "true", cwd=bare)
+        git("config", "gpg.program", str(program), cwd=bare)
+    else:
+        tree = git("rev-parse", f"{two}^{{tree}}", cwd=work).stdout.strip()
+        _partial_clone_of(bare, program)
+        (bare / "objects" / tree[:2] / tree[2:]).unlink()
+        with pytest.raises(gp.ProjectGitError) as refused:
+            _merged(estate, bare, tmp_path, two)
+        assert refused.value.reason == "unavailable" and _main(bare) == one and not ran.exists()
+        return
+    result = _merged(estate, bare, tmp_path, two, branch)
+    assert result.before == one and result.after == _main(bare) and not ran.exists()
+    assert result.as_dict()["merge"] == "merge_commit" and _files(bare, result.after)[:2] == [".gitignore", "a"]
+
+
+def test_a_copy_is_read_without_following_its_settings(shop, tmp_path):
+    bare, work = shop
+    project = GitProject("shop", local=str(bare))
+    (tmp_path / "bot" / "projects").mkdir(parents=True)
+    copy = work.rename(tmp_path / "bot" / "projects" / "shop")
+    program, ran = _program(tmp_path)
+    _partial_clone_of(copy / ".git", program)
+    assert gp.copy_matches(tmp_path / "bot", project, (_main(bare),))
+    assert not gp.copy_matches(tmp_path / "bot", project, ("f" * 40,)) and not ran.exists()
+
+
+def test_a_merge_leaves_the_repositorys_own_guards_working(estate, shop, tmp_path):
+    bare, work = shop
+    _, _, two = _diverged(shop)
+    guards = [bare / "config", bare / "hooks" / "pre-receive"]
+    before = [path.read_bytes() for path in guards]
+    _merged(estate, bare, tmp_path, two)
+    assert [path.read_bytes() for path in guards] == before
+    main = _main(bare)
+    _commit(work, "task/next", "c", "c")
+    refused = git("push", "origin", "task/next:main", cwd=work)
+    assert refused.returncode and "claudlobby project merge" in refused.stderr and _main(bare) == main
+
+
+def test_a_repository_with_a_short_history_and_its_own_file_modes_still_merges(shop, tmp_path):
+    bare, work = shop
+    _merge(bare, _commit(work, "task/one", "a", "a"))
+    short, near = tmp_path / "short.git", tmp_path / "near"
+    assert git("clone", "-q", "--bare", "--depth", "1", f"file://{bare}", str(short)).returncode == 0
+    assert git("clone", "-q", str(short), str(near)).returncode == 0
+    git("config", "core.sharedRepository", "0660", cwd=short)
+    start = _main(short)
+    _merge(short, _commit(near, "task/two", "b", "b", base=start))
+    _, after = _merge(short, _commit(near, "task/three", "c", "c", base=start))
+    assert _files(short, after) == [".gitignore", "a", "b", "c"]
+    tree = git("rev-parse", f"{after}^{{tree}}", cwd=short).stdout.strip()
+    assert (short / "objects" / tree[:2] / tree[2:]).stat().st_mode & 0o777 == 0o440
+
+
 @pytest.mark.parametrize("decision", ["decline", "revoke"])
 def test_declined_or_revoked_permission_refuses(estate, shop, tmp_path, decision):
     bare, work = shop
@@ -377,3 +531,23 @@ def test_the_merge_verb_parses_both_forms():
         with pytest.raises(CommandFailure):
             _arguments(argparse.Namespace(**wrong))
     assert _PUBLIC[("project", "merge")] == "project.merge" and "project.merge" in _OPERATIONS
+
+
+@pytest.mark.parametrize(("project", "branch", "commit"), [
+    ("shop", "task/wi_1-page", "a" * 40), ("my-app-2", "task/x.y_z/q", "0123456789abcdef" * 4),
+    ("a", "feature", "f" * 40),
+])
+def test_the_merge_target_parses_back_to_what_merge_scope_wrote(project, branch, commit):
+    scope = gp.merge_scope(project, branch, commit)
+    assert gp.parse_merge_target(scope.target) == (project, branch, commit)
+    assert gp.merge_scope(*gp.parse_merge_target(scope.target)) == scope
+
+
+@pytest.mark.parametrize("target", [
+    "", "everything into main", "shop: branch main at " + "a" * 40, "shop: branch task/x at " + "a" * 39,
+    "shop: branch task/x at " + "A" * 40, "Shop: branch task/x at " + "a" * 40, "shop: branch task/x at " + "a" * 40 + " ",
+    " shop: branch task/x at " + "a" * 40, "shop:  branch task/x at " + "a" * 40, "shop: branch task/../x at " + "a" * 40,
+    "shop: branch task/x at " + "a" * 40 + "\nmore", "shop: branch task x at " + "a" * 40, None, 7,
+])
+def test_a_target_merge_scope_would_not_write_does_not_parse(target):
+    assert gp.parse_merge_target(target) is None

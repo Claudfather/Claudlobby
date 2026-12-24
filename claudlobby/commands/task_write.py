@@ -35,7 +35,8 @@ def _body(path: str | None) -> str | None:
         with file.open("rb") as stream:
             raw = stream.read(cap + 1)
         if len(raw) > cap:
-            raise CommandFailure("invalid_argument", "task body exceeds the allowed byte limit")
+            raise CommandFailure("invalid_argument",
+                                 f"task body is over the limit of {cap} bytes; shorten it or link to the rest")
         if b"\x00" in raw:
             raise CommandFailure("invalid_argument", "task body must be text without null bytes")
         return raw.decode("utf-8")
@@ -116,24 +117,23 @@ def _inputs(args) -> dict:
                 "reason": _text(args.reason, "--reason"),
                 "by": _optional(args.by, "--by", r"(?:human:[^\s:/]+|bot:[A-Za-z0-9_-]+/[A-Za-z0-9_-]+)")}
     if args.public_command in _REPORTS:
-        from ..report_payload import ReportPayload, ReportPayloadError
+        from ..report_payload import ReportPayload, one_pull_request
 
         verb = args.public_command.split(".", 1)[1]
         field = "summary" if verb in ("progress", "complete") else "reason"
-        try:
-            report = ReportPayload(_REPORTS[args.public_command],
-                                   **{field: _text(getattr(args, field), "--" + field)},
-                                   percent=args.percent, pr_url=args.pr, pr_role=args.pr_role,
-                                   artifacts=tuple(args.artifact), issues=tuple(args.issue),
-                                   skill=args.skill)
-        except ReportPayloadError as exc:
-            # The payload's own reason names the field and the rule, never the value (#2933).
-            raise CommandFailure("invalid_argument", f"invalid linked report fields: {exc}") from exc
+        report = ReportPayload(_REPORTS[args.public_command],
+                               **{field: _text(getattr(args, field), "--" + field)},
+                               percent=args.percent, pr_url=one_pull_request(args.pr), pr_role=args.pr_role,
+                               artifacts=tuple(args.artifact), issues=tuple(args.issue),
+                               skill=args.skill)
         return {"assignment_id": _reference(args.assignment_id, "ASSIGNMENT_ID"),
                 "report": report}
     return {"assignment_id": _reference(args.assignment_id, "ASSIGNMENT_ID")}
 
 
+# The reports that end the caller's assignment. Each asks for the caller's own
+# compaction once its context is past the floor (#1053).
+_CLOSES = {"assignment.complete", "assignment.fail", "assignment.return"}
 _REPORTS = {"assignment.progress": "progress", "assignment.block": "blocked",
             "assignment.return": "blocked", "assignment.complete": "completed",
             "assignment.fail": "failed"}
@@ -154,7 +154,9 @@ def _task_output(result, *, fleet_name, release_id, notification_data=None, prov
     data = outcome.data
     lines = (f"{result.task_id}\t{result.assignment_id or '-'}\t{result.task.state}\t"
              f"recording={data['recording']}\tdelivery={result.delivery}\t"
-             f"notification={data['notification']}",)
+             f"notification={data['notification']}"
+             + (f"\tcompaction_request={data['compaction_request']}"
+                if "compaction_request" in data else ""),)
     return CommandOutput(data, release_id=release_id, lines=lines)
 
 
@@ -187,6 +189,7 @@ def feedback_bound_task(ctx, route, package, *, request_id, task_id, body,
 
 
 def dispatch(args) -> CommandOutput:
+    from ..compact_request import request_at_close
     from ..config_plan import PlanError
     from ..context import BotNotFoundError
     from ..message_context import MessageContextError, resolve_message_route
@@ -195,6 +198,7 @@ def dispatch(args) -> CommandOutput:
     from ..paths import InvalidPathSelector
     from ..plane.migrations import DowngradeError
     from ..plane.schema_state import PendingMigrationError
+    from ..report_payload import ReportPayloadError
     from ..request_receipts import ReceiptBusy, ReceiptConflict, ReceiptError
     from ..runtime_admission import (RuntimeIdentity, mutation_admission,
                                      runtime_release_id, runtime_provenance, runtime_route_matches)
@@ -254,10 +258,16 @@ def dispatch(args) -> CommandOutput:
                              "assignment.complete": complete, "assignment.fail": fail}
                 result = reporters[args.public_command](ctx, args.request_id, values["assignment_id"],
                                                         values["report"], route=route.receipt_binding())
+                # After the commit and before the notification, whose failure must not lose it.
+                closed = ({"compaction_request": request_at_close(
+                    origin.paths, origin.fleet, origin.bot_id,
+                    assignment_id=result.assignment_id, request_id=args.request_id)}
+                    if args.public_command in _CLOSES else {})
                 notification_data = _committed_notification(
                     ctx, route, selected.paths.package, result,
                     _report_envelope(result, route, values["report"]),
                     retry_uncertain=args.retry_uncertain)
+                notification_data.update(closed)
             elif args.public_command == "task.feedback":
                 return feedback_bound_task(ctx, route, selected.paths.package,
                                            request_id=args.request_id, **values)
@@ -285,6 +295,10 @@ def dispatch(args) -> CommandOutput:
                             notification_data=notification_data, provenance=runtime_provenance(release))
     except CommandFailure:
         raise
+    except ReportPayloadError as exc:
+        # The payload's own reason names the field and the rule, never the value (#2933).
+        raise CommandFailure("invalid_argument", f"invalid linked report fields: {exc}",
+                             release_id=release_id) from exc
     except TaskRecordingError as exc:
         # nudge_bound_task translates its own recording failure.
         raise _recording_failure(exc, fleet_name=fleet_name, release_id=release_id,

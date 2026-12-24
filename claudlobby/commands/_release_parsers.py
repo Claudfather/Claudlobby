@@ -80,15 +80,24 @@ def _dispatch_host_supervision(args):
 
 
 def register_mission(commands):
-    mission = commands.add_parser("mission", help="Review and change the engineer's mission")
+    mission = commands.add_parser("mission", help="Review and change a team or member mission")
     actions = mission.add_subparsers(dest="action", required=True)
     for action, help_text in (("read", "Read the current authored mission"),
+                              ("history", "Read the current mission and the earlier ones this computer kept"),
                               ("preview", "Preview a new mission and restart scope"),
                               ("recompose", "Apply the reviewed mission"),
                               ("status", "Read the original operation")):
         route = actions.add_parser(action, help=help_text)
+        if action != "status":
+            target = route.add_mutually_exclusive_group()
+            target.add_argument("--team", action="store_const", const="team", dest="target",
+                                help="Select the mission shared by every team member")
+            target.add_argument("--bot", dest="target", type="bot:{}".format, metavar="NAME",
+                                help="Select a team member by name")
         if action in ("preview", "recompose"):
-            route.add_argument("--mission", required=True)
+            text = route.add_mutually_exclusive_group(required=True)
+            text.add_argument("--mission")
+            text.add_argument("--earlier", metavar="ID", help="Go back to a mission config mission history lists")
         if action in ("recompose", "status"):
             route.add_argument("--request-id", required=True)
         if action == "recompose":
@@ -121,10 +130,19 @@ def _route(sub, name, command, help):
     return parser
 
 
-def register_release_subparsers(sub):
-    host = sub.add_parser("host", help="Host release diagnosis and explicit first activation")
+def _register_operator_stdio(hosts):
+    adapter = _route(hosts, "operator-stdio", "host.operator-stdio", "Serve one typed operator SSH request")
+    adapter.set_defaults(func=lazy(".operator_stdio"))
+
+
+def register_release_subparsers(sub, *, stdio_only=False):
+    host = sub.add_parser("host", help="List known hosts, review SSH routes and manage this installation")
     hosts = host.add_subparsers(dest="host_command", required=True)
-    listing = hosts.add_parser("list", help="List known hosts offline, optionally scoped to a published fleet")
+    if stdio_only:
+        return _register_operator_stdio(hosts)
+    listing = hosts.add_parser(
+        "list", help="List known hosts offline, optionally scoped to a published fleet",
+        description="List hosts offline. A configured route says nothing about approval or reachability.")
     listing.add_argument("--json", action="store_true", help="One schema-1 result object")
     listing.set_defaults(func=lazy(".host_list"), public_command="host.list")
     backup = hosts.add_parser("backup", help="Create, inspect or restore an owner-managed private recovery bundle")
@@ -148,8 +166,7 @@ def register_release_subparsers(sub):
     add.add_argument("--ssh", action=SingleSelector, metavar="ALIAS", help="SSH alias or DNS name (default: host label)")
     add.add_argument("--cli", action=SingleSelector, metavar="PATH", help="Absolute path to the stable launcher on the destination")
     add.set_defaults(func=lazy("..remote_operator"))
-    adapter = _route(hosts, "operator-stdio", "host.operator-stdio", "Serve one typed operator SSH request")
-    adapter.set_defaults(func=lazy(".operator_stdio"))
+    _register_operator_stdio(hosts)
     spec = _route(hosts, "spec", "host.spec",
                   "Read this host's facts, each with its source, and what its OS can enforce; changes nothing")
     spec.set_defaults(func=_dispatch_host_spec)
@@ -203,7 +220,7 @@ def register_release_subparsers(sub):
     reconcile.add_argument("--json", action="store_true", help="One schema-1 result object")
     reconcile.set_defaults(func=_dispatch_host_credentials, public_command="host.credentials.reconcile")
     check = credential_actions.add_parser(
-        "check", help="Run the selected fleet's credential probe and transition alerts once")
+        "check", help="Test every key the selected fleet's bots need, record the answers and send what they call for")
     check.add_argument("--json", action="store_true", help="One schema-1 result object")
     check.set_defaults(func=_dispatch_host_credentials, public_command="host.credentials.check")
     channels = hosts.add_parser("channels", help="Inspect or explicitly approve managed channel plugins")
@@ -241,6 +258,10 @@ def register_release_subparsers(sub):
     doctor.add_argument("--markdown", action="store_true", help="With --switches, render documentation tables")
     doctor.add_argument("--no-delivery", dest="delivery", action="store_false", default=True,
                         help="Skip repository delivery probes, reporting that evidence as unchecked")
+    doctor.add_argument("--live", action="store_true",
+                        help="Test each key the fleet declares with its provider now, naming the "
+                             "addresses first; without it doctor reads the last recorded key check "
+                             "and contacts no provider to test one")
     _route(hosts, "releases", "host.releases", "Verify installed releases and report selection")
     status = _route(hosts, "status", "host.status", "Inspect recorded state and passive cold-host prerequisites; no setup effects")
     status.set_defaults(func=_dispatch_host)
@@ -271,7 +292,7 @@ def register_release_subparsers(sub):
                       help="Pending Git render fingerprint; omit for committed output drift")
     diff.add_argument("--bot", metavar="BOT", help="Limit current drift to one declared bot")
 
-    migration = sub.add_parser("migration", help="Inspect migration evidence, convert memory or lessons, or migrate workstreams")
+    migration = sub.add_parser("migration", help="Inspect migration evidence or migrate workstreams")
     migrations = migration.add_subparsers(dest="migration_command", required=True)
     status = _route(migrations, "status", "migration.status", "Actual SQL version and recorded activation evidence")
     status.add_argument("--activation", metavar="ID", help="Inspect one named host activation")
