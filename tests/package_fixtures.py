@@ -47,6 +47,11 @@ class RecordedQuiet:
             return owner_status(Path(file), data, str(directory))
         return Ownership(self.call("svc_bot_unit_owned_by", file, directory).returncode)
 
+    def reload_manager(self):
+        from claudlobby.standalone.supervisor import ManagerReload
+        result = self.call("svc_activation_reload")
+        return ManagerReload(True, result.returncode, not result.stdout)
+
     def activation_snapshot(self, file, target):
         from claudlobby.standalone.supervisor import SupervisorRefused, UnitState
         result = self.call("svc_activation_snapshot", file, target)

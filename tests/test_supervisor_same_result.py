@@ -81,6 +81,32 @@ def test_failed_unit_read(tmp_path, monkeypatch, case):
     assert json.loads((tmp_path / "state.json").read_text()) == state
 
 
+@pytest.mark.parametrize("manager,state", [
+    ("Linux", {"daemon-reload": ""}),
+    ("Linux", {"daemon-reload": "unexpected reply\n"}),
+    ("Linux", {"fail": "daemon-reload"}),
+    ("Darwin", {}),
+])
+def test_manager_reload(tmp_path, monkeypatch, manager, state):
+    activation = record_shell(tmp_path, manager, state, "svc_activation_reload")
+    job = record_shell(tmp_path, manager, state, "svc_job_reload")
+    setup_manager(tmp_path, state)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setattr(sys, "platform", manager.lower())
+    adapter = Adapter(package=tmp_path)
+    if manager == "Darwin":
+        with pytest.raises(SupervisorRefused):
+            adapter.reload_manager()
+        assert activation["status"] == job["status"] == 3
+    else:
+        result = adapter.reload_manager()
+        assert result.attempted
+        assert result.returncode == activation["status"] == job["status"]
+        assert result.confirmed == (job["status"] == 0 and job["stdout"] == "reloaded\n")
+    assert trace(tmp_path) == activation["argv"] == job["argv"]
+    assert json.loads((tmp_path / "state.json").read_text()) == state
+
+
 STATE_RECORD = FIXTURE / "unit-state.json"
 SERVICE = ("/fixture/worker.service", "worker.service")
 JOB = ("/fixture/worker.plist", "gui/501/worker")

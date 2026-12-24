@@ -14,7 +14,19 @@ from .supervision_inventory import InventoryError
 
 
 class SupervisorRefused(InventoryError):
-    """The manager could not establish the requested observation."""
+    """The requested observation failed or an effect was refused before invocation."""
+
+
+@dataclass(frozen=True)
+class ManagerReload:
+    attempted: bool
+    returncode: int
+    silent: bool
+
+    @property
+    def confirmed(self) -> bool:
+        """Job removal requires a successful reload without extra output."""
+        return self.attempted and self.returncode == 0 and self.silent
 
 
 @dataclass(frozen=True)
@@ -124,6 +136,7 @@ def caller_results(read: Read, caller: str, checks: list[Caller | tuple[str, str
 
 
 class Supervisor(Protocol):
+    def reload_manager(self) -> ManagerReload: ...
     def service_status(self, label: str) -> ServiceStatus: ...
     def service_enrolled(self, label: str) -> bool: ...
     def callers(self, caller: str, units: tuple[UnitRef, ...]) -> tuple[Caller, ...]: ...

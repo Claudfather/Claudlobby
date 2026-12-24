@@ -67,7 +67,7 @@ class Adapter:
     """
 
     _FUNCTIONS = frozenset({
-        "svc_activation_pause", "svc_activation_resume", "svc_activation_reload",
+        "svc_activation_pause", "svc_activation_resume",
         "svc_activation_clear_runtime_mask",
         "svc_activation_start",
         "svc_activation_bot_fence",
@@ -75,7 +75,7 @@ class Adapter:
         "svc_activation_stop_private_server",
         "svc_bot_enroll_exact", "svc_bot_disenroll_exact", "svc_bot_session_observe",
         "svc_bot_control_exact", "svc_stop_look", "svc_activation_retire",
-        "svc_host_job_run_exact", "svc_job_witness", "svc_job_stop_exact", "svc_job_reload",
+        "svc_host_job_run_exact", "svc_job_witness", "svc_job_stop_exact",
         "svc_update_job_enroll_exact", "svc_update_job_run_exact",
     })
 
@@ -219,6 +219,9 @@ class Adapter:
     def _supervisor(self, operation, **options):
         from .supervisor import select
         return select(self._reader(operation, **options))
+
+    def reload_manager(self):
+        return self._supervisor("manager reload", timeout=30).reload_manager()
 
     def service_status(self, label: str):
         return self._supervisor("service status", timeout=5).service_status(label)

@@ -9,7 +9,7 @@ import re
 import time
 
 from .supervision_inventory import InventoryError, _SYSTEMD_NAME, _key_values, _show_blocks, runtime_mask
-from .supervisor import Caller, caller_results, Catalog, ExecStart, FailedUnits, PropertyRead, Quiet, Read, ServiceStatus, SupervisorRefused, UnitObservation, UnitRef, UnitState
+from .supervisor import Caller, caller_results, Catalog, ExecStart, FailedUnits, ManagerReload, PropertyRead, Quiet, Read, ServiceStatus, SupervisorRefused, UnitObservation, UnitRef, UnitState
 
 
 _UNIT = ("Id", "LoadState", "ActiveState", "SubState", "UnitFileState", "FragmentPath")
@@ -61,6 +61,13 @@ class _Observation(NamedTuple):
 class Systemd:
     def __init__(self, read: Read):
         self.read = read
+
+    def reload_manager(self) -> ManagerReload:
+        try:
+            result = self.read.run(["systemctl", "--user", "daemon-reload"])
+        except (FileNotFoundError, PermissionError) as exc:
+            raise SupervisorRefused("systemctl unavailable for reload") from exc
+        return ManagerReload(attempted=True, returncode=result.returncode, silent=not result.stdout)
 
     def service_status(self, label: str) -> ServiceStatus:
         result = self.read.run(["systemctl", "--user", "show", label + ".service",

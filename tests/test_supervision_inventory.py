@@ -139,12 +139,14 @@ def test_added_timer_restore_observes_its_real_service_binding(tmp_path, monkeyp
         obs.properties[timer.name]["Triggers"] = "foreign.service"
 
     def runner(command, **kwargs):
-        if command[5] in {"svc_activation_reload", "svc_activation_start"}:
+        if command[5] == "svc_activation_start":
             obs.calls.append((command[5], command[6:]))
             return subprocess.CompletedProcess(command, 0, "enabled loaded active", "")
         return obs.runner(command, **kwargs)
 
+    from claudlobby.standalone.supervisor import ManagerReload
     adapter = obs.adapter(runner)
+    adapter.reload_manager = lambda: ManagerReload(True, 0, True)
     adapter.unit_state = lambda *_: UnitState("enabled", "loaded", "active")
     if fault:
         with pytest.raises(InventoryError):

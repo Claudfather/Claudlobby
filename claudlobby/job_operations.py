@@ -514,8 +514,7 @@ def _stop_pinned(current, name, fleet, adapter, pins):
                     link.unlink()
             file.unlink()
             if manager == "Linux":
-                reload = adapter.call("svc_job_reload", timeout=30)
-                if reload.returncode or reload.stdout != "reloaded\n":
+                if not adapter.reload_manager().confirmed:
                     raise JobStopError("native reload is incomplete")
             assert_native_absent(adapter, manager=manager, domain=domain, target=unit.target,
                                  installed_file=file, search_directories=directories)

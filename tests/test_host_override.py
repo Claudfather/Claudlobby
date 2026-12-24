@@ -434,8 +434,14 @@ def _stop_family(tmp_path, monkeypatch, *, manager="Linux", name="log-rotation",
             calls.append((function, args))
             if self.failure:
                 self.failure(function, args)
-            return subprocess.CompletedProcess([], 0, "reloaded\n" if function == "svc_job_reload"
-                                               else "effect-attempted\nstopped\n", "")
+            return subprocess.CompletedProcess([], 0, "effect-attempted\nstopped\n", "")
+
+        def reload_manager(self):
+            from claudlobby.standalone.supervisor import ManagerReload
+            calls.append(("svc_job_reload", ()))
+            if self.failure:
+                self.failure("svc_job_reload", ())
+            return ManagerReload(True, 0, True)
     native = Native(); native.package = package
     def inventory(root, declarations, **kwargs):
         units = [SimpleNamespace(declaration=d, target=(domain + "/" + d.source.stem if domain else d.source.name),

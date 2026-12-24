@@ -750,6 +750,6 @@ except SystemExit as result:
             jobs._check_file(job.installed, job.content)
             job.installed.unlink()
             if native.manager == "Linux":
-                assert adapter.read("svc_job_reload") == "reloaded\n"
+                assert adapter.reload_manager().confirmed
         absent()
     assert refusal.read_text() == "6"

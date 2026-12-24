@@ -442,6 +442,15 @@ def _native(adapter, row, function, *args, timeout=30):
     return _call(adapter, function, row["target"], *args, timeout=timeout)
 
 
+def _reload_manager(adapter, row):
+    try:
+        result = adapter.reload_manager()
+    except (InventoryError, OSError, subprocess.SubprocessError) as exc:
+        raise RuntimeEvidenceError("svc_activation_reload", row["target"], "native observation failed or timed out") from exc
+    if not result.attempted or result.returncode:
+        raise RuntimeEvidenceError("svc_activation_reload", row["target"], f"native refusal ({result.returncode})")
+
+
 def _activation_snapshot(adapter, file, target):
     try:
         return str(adapter.activation_snapshot(file, target))
@@ -1286,7 +1295,7 @@ def _hold_start(adapter, row, held):
     mark.parent.mkdir(mode=0o700, exist_ok=True)
     _write_hold(held["timer_hold"], "[Timer]\nOnActiveSec=1us\nAccuracySec=1us\nRandomizedDelaySec=0\n")
     _write_hold(held["service_hold"], f"[Service]\nExecCondition=\nExecCondition=/bin/sh -c ': >{mark}; exit 1'\n")
-    _native(adapter, row, "svc_activation_reload")
+    _reload_manager(adapter, row)
     if _drop_ins(adapter, row, held["service"]) != [str(held["service_hold"])]:
         raise UpdateError("restored timer's service did not load its hold")
 
@@ -1329,7 +1338,7 @@ def _release_held_start(adapter, row, source, held, store, record):
             path.parent.rmdir()
         except OSError:
             pass  # the directory holds another drop-in
-    _native(adapter, row, "svc_activation_reload")
+    _reload_manager(adapter, row)
     service_drop_ins, timer_clear = _released_drop_ins(
         adapter, row, held["service"], marked and record.get("coverage"))
     if str(service_hold) in service_drop_ins:
@@ -1465,7 +1474,7 @@ def _restore_added(store, record, progress, row, adapter, snapshot):
         if not link.is_symlink() or os.readlink(link) != str(installed):
             raise UpdateError("added enablement link is foreign")
     if row["manager"] == "Linux":
-        _native(adapter, row, "svc_activation_reload")
+        _reload_manager(adapter, row)
     # The canonical inventory proves effective bindings after publication too.
     # A timer's ownership and trigger proof also requires its restored service.
     selected = {source.name}

@@ -105,12 +105,16 @@ class Manager:
         from claudlobby.standalone.supervisor import UnitState
         return UnitState(*self.state[target].split())
 
+    def reload_manager(self):
+        from claudlobby.standalone.supervisor import ManagerReload
+        self.calls.append("svc_activation_reload")
+        self._reload()
+        return ManagerReload(True, 0, True)
+
     def call(self, function, *args, timeout=30):
         self.calls.append(function)
         output = ""
-        if function == "svc_activation_reload":
-            self._reload()
-        elif function == "svc_activation_resume":
+        if function == "svc_activation_resume":
             if self.cut == "before-the-start":
                 raise TimeoutError("cut off before the start")
             _, target, desired = args
@@ -474,7 +478,7 @@ def test_native_timer_recovers_lost_start_reply_and_runs_next_schedule(update, t
                 staged.flush()
                 os.link(staged.name, directory / unit)
                 created.append(unit)
-        adapter.read("svc_activation_reload")
+        assert adapter.reload_manager().returncode == 0
         assert state(timer) == state(service) == "static loaded inactive"
         desired = "static loaded active"
         intent = _timer_intent(tmp_path, monkeypatch, tmp_path / timer, directory / timer, desired)
@@ -543,5 +547,5 @@ def test_native_timer_recovers_lost_start_reply_and_runs_next_schedule(update, t
         if not had_mark_dir and mark.parent.exists():
             mark.parent.rmdir()
         if created:
-            adapter.read("svc_activation_reload")
+            assert adapter.reload_manager().returncode == 0
         absent()

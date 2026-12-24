@@ -301,7 +301,7 @@ def _stop_recorder(canary, adapter, native, file, target, endpoint):
                 raise
             _check_node(file, saved)
             _check_node(source, original)
-            if adapter.read("svc_job_reload") != "reloaded\n":
+            if not adapter.reload_manager().confirmed:
                 raise
             _check_node(file, saved)
             _check_node(source, original)
@@ -342,7 +342,7 @@ def _stop_recorder(canary, adapter, native, file, target, endpoint):
         _owner_lock_node(lock, fd, identity)
         _check_node(file, saved)
         file.unlink()
-        if native.manager == "Linux" and adapter.read("svc_job_reload") != "reloaded\n":
+        if native.manager == "Linux" and not adapter.reload_manager().confirmed:
             raise CanaryError("recorder reload is unconfirmed")
 
 

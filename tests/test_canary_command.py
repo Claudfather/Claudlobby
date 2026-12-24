@@ -358,8 +358,12 @@ def test_interrupted_recorder_enrollment(private, manager, state, refusal):
             if verb == "svc_job_stop_exact":
                 assert args == (source, file, target, "0")
                 return "effect-attempted\nstopped\n"
-            assert verb == "svc_job_reload"
-            return "reloaded\n"
+            raise AssertionError(verb)
+
+        def reload_manager(self):
+            from claudlobby.standalone.supervisor import ManagerReload
+            calls.append("svc_job_reload")
+            return ManagerReload(True, 0, True)
 
         def call(self, verb, *args, **kwargs):
             assert verb == "svc_activation_quiet"
