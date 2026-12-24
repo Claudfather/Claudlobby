@@ -3027,6 +3027,11 @@ def test_a_held_command_is_told_once_and_ending_it_lets_the_update_go_on_later(
         retained=held != "git")
     monkeypatch.setattr(updater, "_RUNTIME_TELL", 1)
     monkeypatch.setattr(updater, "_COMMAND_LOOK", 0.1)
+    # The job is this test run itself, which may still have a child from before: the updater would name the oldest.
+    look = updater._process_rows
+    before = {pid for pid, row in (look() or {}).items() if row[0] == os.getpid()}
+    monkeypatch.setattr(updater, "_process_rows", lambda: {
+        pid: row for pid, row in (look() or {}).items() if pid not in before})
     release, ran = (_hold_git if held == "git" else _hold_native_read)(installation, tmp_path), []
     name, phase = ("git update-index", "restore") if held == "git" else ("bash svc_activation_quiet", "publish")
 
