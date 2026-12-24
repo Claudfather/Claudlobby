@@ -22,6 +22,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 
 from . import project_folder_scan as scan
 
@@ -35,6 +36,7 @@ SENTENCES = {
     "home": "That's your whole home folder. Choose the one folder this team should work on.",
     "outside_home": "Choose a folder inside your home folder.",
     "settings": "This folder holds settings or keys for this computer. Choose another one.",
+    "leads_away": "This is a link to a place no folder can be given from. Choose another one.",
     "blocked": "This computer didn't let Claudlobby read that folder.",
     "unreadable": "Your account can't read everything in this folder.",
     "no_answer": "Looking at this folder took too long. Choose a smaller one, or try again.",
@@ -45,15 +47,15 @@ SENTENCES = {
     "partial": "This folder has only part of its git project. That isn't supported yet.",
     "filter": "This project uses large-file storage or another git filter. That isn't supported yet.",
     "inner_git": "There is another git project inside: {names}. That isn't supported yet.",
-    "inside_git": "This folder is part of a larger git project: {names}. Choose the whole project.",
+    "inside_git": "This folder is part of a larger git project{of}. Choose the whole project.",
     "busy": "Git is in the middle of something here. Finish it first.",
     "no_branch": "No branch is checked out here. Switch to one first.",
     "nothing_saved": "Nothing is saved in git here yet. Commit your files first.",
     "changed": "These files have changes that aren't saved in git yet: {names}. Commit them first, or put them aside.",
-    "key_in_git": "This project's git history holds key files, so the team would get them: {names}. "
-                  "You can give them today's files without the history. The key files stay behind.",
-    "same_name": "Two names here differ only in capital letters or accents: {names}. A Mac takes them for one file. "
-                 "Rename one.",
+    "key_in_git": "This project's git history holds key files: {names}. "
+                  "You can give the team today's files without the history. The key files stay behind.",
+    "same_name": "Two names here differ only in capital letters or accents: {names}. A Mac treats them as one file, "
+                 "so rename one.",
     "link_outside": "These links lead outside this folder, so the team wouldn't have them: {names}.",
     "not_here": "These files are in a cloud folder and not on this computer yet: {names}. Download them first.",
     "large_file": f"These files are larger than {scan.MAX_FILE_BYTES // 1_000_000} MB: {{names}}. "
@@ -74,7 +76,8 @@ class FolderRefused(Exception):
         if reason not in SENTENCES:  # a reason this version doesn't know says nothing more
             reason, names, count = "git_unreadable", (), 0
         listed = ", ".join(names) + (f" and {count - len(names)} more" if count > len(names) else "")
-        self.reason, message = reason, SENTENCES[reason].format(names=listed, team=team)
+        self.reason, message = reason, SENTENCES[reason].format(
+            names=listed, team=team, of=f": {listed}" if listed else "")
         self.answer = {"state": "refused", "reason": reason, "names": list(names)}
         if reason == "key_in_git":
             self.answer["choice"] = "without_history"
@@ -92,12 +95,17 @@ def look(folder: str, *, history: bool = True, bots: int = 1, taken=(), private=
     *taken* are ``(team, folder)`` pairs of folders teams already work in, *private* the folders of Claudlobby itself.
     *helper* is the command that scans, for tests.
     """
-    home = os.path.realpath(Path.home())
+    if not 1 <= bots <= 100:
+        raise ValueError("bots")
+    given_home = os.path.normpath(Path.home())
+    home = os.path.realpath(given_home)  # it may be a link itself
     path = home + folder[1:] if folder == "~" or folder.startswith("~/") else folder
-    if not path.startswith("/") or not path.isprintable() or len(path) > 4096:
+    # Characters that can't be seen could disguise the command a refusal shows. Joined emoji need two of them.
+    hidden = any(unicodedata.category(char) in ("Cc", "Cf", "Cs") and char not in "\u200c\u200d" for char in path)
+    if not path.startswith("/") or hidden or len(path) > 4096:
         raise FolderRefused("not_found")
     path = os.path.normpath(path)
-    if scan.within(path, given_home := os.path.normpath(Path.home())):  # a home folder that is itself a link
+    if scan.within(path, given_home):
         path = home + path[len(given_home):]
     private = [os.path.realpath(entry) for entry in private]
     if reason := scan.place(path, home, private):
@@ -105,7 +113,7 @@ def look(folder: str, *, history: bool = True, bots: int = 1, taken=(), private=
     with tempfile.TemporaryDirectory(prefix="claudlobby-look-", ignore_cleanup_errors=True) as scratch:
         found = _ask(helper or [sys.executable, "-I", scan.__file__],
                      {"path": path, "home": home, "private": private, "taken": list(taken), "history": history,
-                      "scratch": scratch}, open_seconds, look_seconds)
+                      "scratch": scratch, "seconds": int(open_seconds + look_seconds) + 5}, open_seconds, look_seconds)
     # One copy for each bot, and the shared one they all send their work to.
     found = {"state": "ready", **found, "bots": bots, "bytes_for_all": found["bytes"] * (bots + 1)}
     if found["bytes_for_all"] > shutil.disk_usage(home).free:
@@ -158,6 +166,6 @@ def _ask(command: list[str], asked: dict, open_seconds: float, look_seconds: flo
 def _refusal(reason: str, asked: dict, **facts) -> FolderRefused:
     command = None
     if reason == "blocked":
-        command = "claudlobby project look " + shlex.quote(asked["path"])
+        command = "claudlobby project look ~/" + shlex.quote(asked["path"][len(asked["home"].rstrip("/")) + 1:])
         command += "" if asked["history"] else " --without-history"
     return FolderRefused(reason, command=command, **facts)

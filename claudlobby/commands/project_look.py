@@ -6,7 +6,8 @@ import sys
 from ..command_result import CommandFailure, CommandOutput
 
 _CODES = {"not_found": "not_found", "blocked": "unavailable", "no_answer": "timeout", "no_git": "unavailable"}
-_WHY = {"key": "key file", "not_in_git": "git doesn't know it", "ignored": "left out by .gitignore", "cache": "cache"}
+_WHY = {"key": "key file", "not_in_git": "git doesn't know it", "ignored": "left out by .gitignore", "cache": "cache",
+        "empty": "empty folder", "special": "not an ordinary file"}
 _ALLOW = ("If this computer asks whether your terminal may read the folder, allow it. On a Mac you can also allow it in "
           "System Settings, Privacy & Security, Files and Folders.")
 
@@ -29,6 +30,14 @@ def _size(count):
     return f"{count / 1_000_000:,.0f} MB" if count >= 1_000_000 else "less than 1 MB"
 
 
+def _listed(title, names, count):
+    if names:
+        yield title
+        yield from (f"  {name}" for name in names)
+        if count > len(names):
+            yield f"  and {count - len(names)} more"
+
+
 def _lines(found):
     if found["kind"] == "git":
         what = f"Git project, branch {found['branch']}, " + ("with" if found["history"] else "without") + " its history."
@@ -36,16 +45,12 @@ def _lines(found):
         what = "Folder without git."
     bots = "1 bot" if found["bots"] == 1 else f"{found['bots']} bots"
     yield f"{what} {found['files']:,} files; {_size(found['bytes_for_all'])} for {bots} and the shared copy."
-    if found["stays_behind"]:
-        yield "Stays behind:"
-        yield from (f"  {row['name']}  ({_WHY[row['why']]})" for row in found["stays_behind"])
-        if more := found["stays_behind_count"] - len(found["stays_behind"]):
-            yield f"  and {more} more"
-    if found["maybe_keys"]:
-        yield "May hold a key, and would be copied:"
-        yield from (f"  {name}" for name in found["maybe_keys"])
-        if more := found["maybe_keys_count"] - len(found["maybe_keys"]):
-            yield f"  and {more} more"
+    if found["kind"] == "git":
+        yield "Only this branch comes along, not other branches or stashes."
+    yield from _listed("Stays behind:", [f"{row['name']}  ({_WHY[row['why']]})" for row in found["stays_behind"]],
+                       found["stays_behind_count"])
+    yield from _listed("May hold a key, and would be copied:", found["maybe_keys"], found["maybe_keys_count"])
+    yield from _listed("Links that would lead nowhere in the copy:", found["broken_links"], found["broken_links_count"])
     yield "We look for key files by name. A key written inside another file is not found."
     if not found["teams_checked"]:
         yield "Couldn't check whether another team already works on this folder."

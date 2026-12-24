@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import errno
+import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import time
@@ -150,11 +152,11 @@ def test_no_program_the_folder_names_is_run(repo, tmp_path):
 # --- What is refused ------------------------------------------------------------------------------
 
 @pytest.mark.parametrize(("folder", "reason"), [
-    ("~", "home"), ("/", "home"), ("..", "not_found"), ("shop", "not_found"), ("/etc", "outside_home"),
+    ("~", "home"), ("/", "outside_home"), ("..", "not_found"), ("shop", "not_found"), ("/etc", "outside_home"),
     ("~/../other", "outside_home"), ("~/.ssh", "settings"), ("~/.ssh/nothing-here", "settings"),
     ("~/code/../.config/x", "settings"), ("~/Library/Mobile Documents/x", "settings"), ("~/lIBRARY", "settings"),
     ("~/code/.hidden", "settings"), ("~/lobby/teams", "settings"), ("~/outer", "settings"),
-    ("~/none", "not_found"), ("~/file.txt", "not_found"), ("~/a\nb", "not_found"), ("~root", "not_found"),
+    ("~/none", "not_found"), ("~/file.txt", "not_found"), ("~/a\nb", "not_found"), ("~/a\u202eb", "not_found"), ("~root", "not_found"),
 ])
 def test_places_no_folder_is_given_from(home, folder, reason):
     (home / "file.txt").write_text("x")
@@ -173,9 +175,8 @@ def test_a_link_to_a_private_place_is_refused_and_does_not_say_where_it_leads(ho
     (tmp_path / "elsewhere").mkdir()
     (home / "one").symlink_to(home / ".ssh")
     (home / "two").symlink_to(tmp_path / "elsewhere")
-    for name, reason in (("one", "settings"), ("two", "outside_home")):
-        answer = _refused(home / name)
-        assert answer["reason"] == reason and str(tmp_path) not in json.dumps(answer) and "ssh" not in json.dumps(answer)
+    one, two = _refused(home / "one"), _refused(home / "two")
+    assert one == two and one["reason"] == "leads_away" and str(tmp_path) not in json.dumps(one)
 
 
 def test_a_folder_a_team_has_or_one_around_or_inside_it(plain):
@@ -251,12 +252,141 @@ def test_git_shapes_that_are_not_supported(repo, home):
         _git(repo, "config", key, value)
         assert _refused(repo)["reason"] == reason
         (git / "config").write_text(kept)
+    for name in ("objects/pack/x", "objects/info/commit-graph", "objects/zz"):
+        (git / name).parent.mkdir(parents=True, exist_ok=True)
+        (git / name).symlink_to(home)
+        assert _refused(repo)["reason"] == "git_unsupported"
+        (git / name).unlink()
     _git(repo, "checkout", "-q", "--detach")
     assert _refused(repo)["reason"] == "no_branch"
     (git / "HEAD").write_text("ref: refs/heads/../../../../.ssh/id_rsa\n")
     assert _refused(repo)["reason"] == "git_unsupported"
     (git / "HEAD").write_text("ref: refs/heads/empty\n")
     assert _refused(repo)["reason"] == "nothing_saved"
+
+
+def _forged_tree(repo, name):
+    """A commit that names *name* as a file, which git itself would never make."""
+    blob = subprocess.run(["git", "hash-object", "-w", "--stdin"], cwd=repo, env=ENV, input=b"x", capture_output=True).stdout
+    tree = b"100644 " + name.encode() + b"\0" + bytes.fromhex(blob.decode().strip())
+    done = subprocess.run(["git", "hash-object", "-w", "-t", "tree", "--literally", "--stdin"], cwd=repo, env=ENV,
+                          input=tree, capture_output=True, check=True)
+    commit = subprocess.run(["git", "commit-tree", done.stdout.decode().strip(), "-m", "x"], cwd=repo, env=ENV,
+                            capture_output=True, check=True).stdout.decode().strip()
+    (repo / ".git/refs/heads/main").write_text(commit + "\n")
+
+
+def test_a_name_in_gits_records_never_leads_outside(repo, home):
+    (home / ".ssh").mkdir()
+    (home / ".ssh/there").write_text("x")
+    answers = []
+    for name in ("../.ssh/there", "../.ssh/nothere", str(home / ".ssh/there"), ".GIT/config", "."):
+        _forged_tree(repo, name)
+        answers.append(_refused(repo))
+    assert all(answer == answers[0] for answer in answers)
+    assert (answers[0]["reason"], answers[0]["names"]) == ("git_unsupported", [])
+
+
+def test_a_tracked_folder_that_became_a_link_is_not_followed(repo, tmp_path):
+    outside = tmp_path / "outside"
+    _files(outside, {"app.js": "go()", ".gitattributes": "* filter=x\n"})
+    (repo / "src/app.js").unlink()
+    (repo / "src").rmdir()
+    (repo / "src").symlink_to(outside)
+    assert (_refused(repo)["reason"], _refused(repo)["names"]) == ("changed", ["src/app.js"])
+
+
+def test_a_ref_folder_that_is_a_link_is_not_followed(repo, tmp_path):
+    (repo / ".git/refs").rename(tmp_path / "refs")
+    (repo / ".git/refs").symlink_to(tmp_path / "refs")
+    assert _refused(repo)["reason"] == "git_unsupported"
+
+
+def test_a_commit_graph_that_hides_a_commit_is_not_believed(repo):
+    _files(repo, {"id_rsa": "x"})
+    _commit(repo)
+    _git(repo, "rm", "-q", "id_rsa")
+    _git(repo, "commit", "-q", "-m", "Gone")
+    _git(repo, "commit-graph", "write", "--reachable")
+    graph = repo / ".git/objects/info/commit-graph"
+    data = bytearray(graph.read_bytes())
+    chunks = {bytes(data[at:at + 4]): int.from_bytes(data[at + 4:at + 12], "big") for at in range(8, 8 + 12 * data[6], 12)}
+    for at in range(3):  # each commit: its tree, then its first parent; this number says that it has none
+        data[chunks[b"CDAT"] + 36 * at + 20:chunks[b"CDAT"] + 36 * at + 24] = b"\x70\0\0\0"
+    data[-20:] = hashlib.sha1(data[:-20]).digest()
+    graph.chmod(0o600)
+    graph.write_bytes(data)
+    count = subprocess.run(["git", "rev-list", "--count", "HEAD"], cwd=repo, env=ENV, capture_output=True, text=True).stdout
+    assert count == "1\n"  # git itself believes it
+    assert _refused(repo)["names"] == ["id_rsa"]
+
+
+def test_a_git_in_the_folder_is_never_the_one_that_runs(repo, tmp_path, monkeypatch):
+    _files(repo, {"git": f"#!/bin/sh\ntouch '{tmp_path}/ran'\n"})
+    (repo / "git").chmod(0o755)
+    _commit(repo)
+    monkeypatch.chdir(repo)
+    monkeypatch.setenv("PATH", ":.:" + os.environ["PATH"])
+    assert pf.look(str(repo))["files"] == 3 and not (tmp_path / "ran").exists()
+
+
+def test_the_name_of_a_folder_above_is_told_only_to_somebody_who_gave_it(home):
+    _files(home / "Private name/sub", {"a.txt": "a"})
+    _git(home / "Private name", "init", "-q")
+    (home / "link").symlink_to(home / "Private name/sub")
+    assert _refused(home / "Private name/sub")["names"] == ["Private name"]
+    answer = _refused(home / "link")
+    assert answer["reason"] == "inside_git" and "Private" not in json.dumps(answer)
+
+
+def test_ordinary_projects_are_not_refused_for_a_complaint_of_gits(repo, home):
+    _files(repo, {".gitattributes": "!foo text\n*.x -bad!name\n", "s/.gitattributes": "[attr]mine text\n"})
+    (repo / "t").mkdir()
+    (repo / "t/.gitattributes").symlink_to("../.gitattributes")
+    _commit(repo)
+    # The person's own files: an ignore list and a filter that aren't the project's.
+    _files(home, {".config/git/attributes": "* filter=mine\n", ".config/git/ignore": "*.js\n"})
+    _git(repo, "config", "extensions.worktreeConfig", "true")
+    (repo / ".git/config.worktree").write_text("[core]\n\tsparseCheckout = false\n")
+    assert pf.look(str(repo))["files"] == 5
+    (repo / ".git/config.worktree").write_text("[core]\n\tsparseCheckout = true\n")
+    assert _refused(repo)["reason"] == "partial"
+
+
+def test_the_persons_own_line_ending_setting_counts(repo, home):
+    _files(repo, {"win.txt": "one\n"})
+    _commit(repo)
+    _files(repo, {"win.txt": "one\r\n"})
+    assert _refused(repo)["reason"] == "changed"
+    _files(home, {".gitconfig": "[core]\n\tautocrlf = input\n"})
+    assert pf.look(str(repo))["files"] == 3
+
+
+def test_a_reftable_project_is_not_called_empty(home):
+    folder = home / "new"
+    _files(folder, {"a.txt": "a"})
+    if subprocess.run(["git", "init", "-q", "--ref-format=reftable", "."], cwd=folder, env=ENV, capture_output=True).returncode:
+        pytest.skip("this git has no reftable")
+    _commit(folder)
+    assert _refused(folder)["reason"] == "git_unsupported"
+
+
+def test_a_staged_version_that_is_no_longer_in_the_folder(repo):
+    kept = (repo / "index.html").read_bytes()
+    (repo / "index.html").write_text("staged")
+    _git(repo, "add", "index.html")
+    (repo / "index.html").write_bytes(kept)
+    assert _refused(repo)["names"] == ["index.html"]
+
+
+def test_what_git_passes_over_in_a_plain_folder_is_named(plain):
+    (plain / "nothing/here").mkdir(parents=True)
+    os.mkfifo(plain / "pipe")
+    behind = _behind(pf.look(str(plain)))
+    assert behind == {"nothing/here/": "empty", "pipe": "special"}
+    (plain / "old").mkdir()
+    (plain / "old/.git").write_text("gitdir: /etc\n")
+    assert (_refused(plain)["reason"], _refused(plain)["names"]) == ("inner_git", ["old"])
 
 
 def test_a_git_project_inside(repo, home):
@@ -273,8 +403,9 @@ def test_a_git_project_inside(repo, home):
     assert _refused(home / "loose")["names"] == ["inner"]
 
 
-@pytest.mark.parametrize("target", ["/etc/hosts", "../secret", "src/../../secret", "src/up/../x", ".git/config"])
+@pytest.mark.parametrize("target", ["/etc/hosts", "../secret", "src/../../secret", "up/../../x", ".git/config", ".//.GIT/config"])
 def test_links_that_lead_outside(plain, target):
+    (plain / "up").symlink_to("src")
     (plain / "link").symlink_to(target)
     answer = _refused(plain)
     assert (answer["reason"], answer["names"]) == ("link_outside", ["link"])
@@ -284,7 +415,18 @@ def test_links_that_lead_outside(plain, target):
 def test_links_that_stay_inside(plain):
     (plain / "src/page").symlink_to("../index.html")
     (plain / "app").symlink_to("src/app.js")
-    assert pf.look(str(plain))["files"] == 4
+    (plain / "code").symlink_to("src")
+    (plain / "through").symlink_to("code/../index.html")
+    found = pf.look(str(plain))
+    assert (found["files"], found["broken_links"]) == (6, [])
+
+
+def test_links_to_what_stays_behind_are_named(plain):
+    _files(plain, {".env": "KEY=1", ".gitignore": "out\n"})
+    (plain / "out").symlink_to("/etc")
+    for name, target in (("key", ".env"), ("hosts", "out/hosts"), ("gone", "nothing"), ("round", "round")):
+        (plain / name).symlink_to(target)
+    assert pf.look(str(plain))["broken_links"] == ["gone", "hosts", "key", "round"]
 
 
 def test_limits(plain, monkeypatch, home):
@@ -327,11 +469,14 @@ def test_names_are_shown_safely_and_at_most_three(plain):
 
 
 def test_key_names():
-    for name in (".env", ".ENV.local", "prod.env", "a/id_ed25519", "credentials.json", ".aws/config", "x.p12"):
+    for name in (".env", ".ENV.local", "prod.env", "a/id_ed25519", "credentials.json", ".aws/config", "x.p12",
+                 "serviceAccountKey.json", "shop-firebase-adminsdk-x1.json", "id_ed25519_github", "AuthKey_X.p8", ".dev.vars",
+                 ".env_prod", ".env~", ".env ", "x\ny.env"):
         assert scan.key_kind(name) == "key", name
-    for name in (".env.example", "ca.pem", "terraform.tfstate", ".npmrc", "secrets.yml"):
+    for name in (".env.example", "ca.pem", "terraform.tfstate.backup", ".npmrc", "secrets.yml", ".envrc"):
         assert scan.key_kind(name) == "maybe", name
-    for name in ("environment.ts", "env.js", "id_rsa.pub", "keys.py", "src/credentials.py"):
+    assert (scan.key_part("a/.aws/config"), scan.key_part(".env")) == ("a/.aws", ".env")
+    for name in ("environment.ts", "env.js", "id_rsa.pub", "id_ed25519_github.pub", "keys.py", "src/credentials.py"):
         assert scan.key_kind(name) is None, name
 
 
@@ -343,7 +488,7 @@ def test_a_folder_the_computer_guards_is_told_at_once_with_the_one_command(plain
     began = time.monotonic()
     answer = _refused(plain, helper=["/bin/sh", "-c", "sleep 30 & sleep 30"], open_seconds=0.3)
     assert time.monotonic() - began < 5
-    assert (answer["reason"], answer["command"]) == ("blocked", f"claudlobby project look {plain}")
+    assert (answer["reason"], answer["command"]) == ("blocked", "claudlobby project look ~/shop")
     assert answer["message"].endswith(answer["command"])
 
 
@@ -364,8 +509,9 @@ def test_an_answer_it_does_not_know_says_nothing_more(plain, said):
 
 def test_every_reason_has_its_sentence():
     source = Path(scan.__file__).read_text()
-    import re
-    assert set(re.findall(r'Refused\("(\w+)"', source)) <= set(pf.SENTENCES)
+    assert set(re.findall(r'(?:Refused\(|return |if away else |"reason": )"([a-z_]+)"', source)) - {"key", "maybe"} <= set(
+        pf.SENTENCES)
+    assert set(re.findall(r'FolderRefused\("(\w+)"', Path(pf.__file__).read_text())) <= set(pf.SENTENCES)
 
 
 # --- The command ----------------------------------------------------------------------------------
@@ -395,16 +541,22 @@ def command(monkeypatch, tmp_path):
     return project_look
 
 
-def test_the_command_says_what_would_be_given(repo, command, capsys, monkeypatch):
+def test_the_command_says_what_would_be_given(repo, command, capsys):
     _files(repo, {"notes.txt": "mine"})
     code, out, _ = _run(capsys, str(repo), "--bots", "4")
     assert code == 0 and "Git project, branch main, with its history. 2 files; less than 1 MB for 4 bots" in out
     assert "notes.txt  (git doesn't know it)" in out and "A key written inside another file is not found." in out
+
+
+def test_the_command_takes_a_folder_from_where_the_person_is(repo, command, capsys, monkeypatch):
     monkeypatch.chdir(repo.parent)
-    data = json.loads(_run(capsys, "shop", "--json")[1])
-    assert (data["ok"], data["data"]["teams_checked"]) == (True, True)
-    assert (_run(capsys, "theirs")[0], (repo.parent / "theirs").mkdir()) == (3, None)
-    code, out, _ = _run(capsys, "theirs", "--json")
+    answer = json.loads(_run(capsys, "shop", "--json")[1])
+    assert (answer["ok"], answer["data"]["branch"], answer["data"]["teams_checked"]) == (True, "main", True)
+
+
+def test_the_command_knows_the_folders_teams_work_in(home, command, capsys):
+    (home / "theirs").mkdir()
+    code, out, _ = _run(capsys, "~/theirs", "--json")
     assert (code, json.loads(out)["data"]["reason"]) == (4, "taken")
 
 
