@@ -188,15 +188,16 @@ def _admit(store, owner_plan):
     return binding
 
 
-def _for_whom(binding) -> dict:
-    """The card's words for the owner, workspace and website user: the keys their own cards use."""
+def for_whom(binding, does, limits) -> dict:
+    """A card's words for the owner, workspace and website user, under the keys their own cards use, and one line
+    that says what the yes ``does`` for them and its ``limits``."""
     principal = binding.owner.principal
     return {
         "principal": asdict(principal), "host_uid": binding.owner.host_uid,
         "workspace_id": binding.workspace_id, "app_user_id": binding.subject,
         "issuer": binding.issuer, "operational_origin": binding.operational_origin,
-        "effects": [f"start Claudlobby on this computer for owner {principal.subject} ({principal.namespace}), "
-                    f"workspace {binding.workspace_id} and website user {binding.subject}; no team or messages"],
+        "effects": [f"{does} for owner {principal.subject} ({principal.namespace}), "
+                    f"workspace {binding.workspace_id} and website user {binding.subject}; {limits}"],
     }
 
 
@@ -281,7 +282,7 @@ def start(paths, store, terminal, *, consent=None, owner_plan=None, directory=No
     binding = _admit(store, owner_plan)
     manager, directories = _catalog(paths)
     selected = _directory(directory, directories)
-    scope = {**_for_whom(binding),
+    scope = {**for_whom(binding, "start Claudlobby on this computer", "no team or messages"),
              **start_scope(paths, directory=selected, manager=manager, owner_plan=owner_plan)}
     _say(terminal, json.dumps(scope, ensure_ascii=True) + "\n")
     _consent(terminal, WORD, consent, ACTION, scope)

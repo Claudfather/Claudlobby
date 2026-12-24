@@ -71,6 +71,7 @@ from .key_checks import (_ALIKE, _HOME, CHANNEL_TOKEN_FILE, Answer, FleetCheck, 
                          _openssl, _set_unseen, ask, channel_token, plan_fleet)
 from .operation_context import resolve_operation_scope
 from .paths import managed_settings_path
+from .reference_hints import APPLY_SETTINGS
 
 SOURCE = "connector-keys"
 
@@ -1398,7 +1399,7 @@ class KeyFileChange(KeyChange):
             if (text := next((one for one in texts if its.named_by(one, folder)), None)) is not None:
                 self.leads.add(where)
                 self.naming.append(f"{where} still names {self._called(text, [folder])}, so change that first, and run "
-                                   "`claudlobby host update apply`")
+                                   f"`{APPLY_SETTINGS}`")
             elif any(its.may_be_meant_by(one, [folder]) for one in texts):
                 self.skipped.append(f"what {where} means, {not_told}")
         self.skipped += [f"what {name} of {who} means, {not_told}" for who, had, folder in sessions for name, text in had.items()
@@ -1853,7 +1854,7 @@ def bots_using(plan, name: str, done: str, besides=(), bot: str | None = None, r
     raise CommandFailure(
         "not_found", f"{who} key by {by}, so nothing was {done}",
         hint=(f"{theirs} {', '.join(known) or 'no key'}. A connector just added to fleet.yaml counts "
-              "once that is applied with claudlobby host update apply")
+              f"once that is applied with {APPLY_SETTINGS}")
         + (f". Which keys these tools read cannot be told: {', '.join(unread)}" if unread else "")
         + (f". {KEY_TYPED}" if by != "that name" else ""))
 

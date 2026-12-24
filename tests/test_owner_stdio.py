@@ -6,6 +6,7 @@ import os
 import sys
 import threading
 import time
+from dataclasses import asdict
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -194,7 +195,8 @@ def test_typed_workspace_presenter_keeps_exact_signed_proposal(tmp_path):
     assert seen[0][0] == "bind_workspace" and seen[0][2] is proposal
     scope = seen[0][1]
     assert scope["workspace_id"] == proposal.attestation.workspace_id
-    # The card draws a nested value as raw JSON, so every detail is a plain value.
+    # It names the owner the yes is for, from the computer's own record; every other detail is a plain value.
+    assert scope.pop("principal") == asdict(owner.principal) and scope["host_uid"] == owner.host_uid
     assert all(not isinstance(v, (dict, list)) for v in scope.values())
     assert scope["expires_at"] == proposal.expires_at
     assert not {"attestation", "owner", "nonce", "jti"} & set(scope)

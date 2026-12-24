@@ -13,6 +13,8 @@ each task's workstream as of its read. A planted control shows the reader tells 
 import ast
 from pathlib import Path
 
+import pytest
+
 import claudlobby
 
 PACKAGE = Path(claudlobby.__file__).parent
@@ -128,6 +130,7 @@ def test_the_reader_tells_a_held_call_from_each_call_that_is_not():
         "released": "released"}
 
 
+@pytest.mark.every_push(reason="it reads the whole package, so no changed file names it")
 def test_every_prepare_call_holds_its_task_lock_through_the_write():
     sources = _sources()
     assert {"task_operations.py", "task_permissions.py"} | LOCKLESS <= set(sources)

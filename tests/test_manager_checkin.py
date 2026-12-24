@@ -1186,7 +1186,7 @@ def test_the_arm_line_is_the_enroll_carrier():
 
     s = sw.by_key("manager-checkin")
     assert "defaults.jobs.manager-checkin.enroll: true" in s.arm
-    assert "host update apply FULL_COMMIT_SHA" in s.arm
+    assert s.arm.endswith("then claudlobby host update apply")
 
 
 # ---------------------------------------------------------------------------

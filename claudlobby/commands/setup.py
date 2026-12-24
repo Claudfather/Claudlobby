@@ -11,6 +11,7 @@ import tempfile
 
 from ..command_result import CommandFailure, CommandOutput
 from ..dotenv import _sync_parent, _write_config  # noqa: F401  (kept importable here)
+from ..reference_hints import APPLY_SETTINGS
 from ..setup_observations import RUNTIME_EXECUTABLES
 
 
@@ -315,7 +316,7 @@ def _flat_destination(root: Path, fleet: str) -> Path:
     if observed not in (None, flat):
         raise CommandFailure("conflict", f"conflict: fleet {fleet} is already declared nested at {observed}; "
                              "no flat declaration written",
-                             hint=f"edit {observed / 'fleet.yaml'} in place, review the authored changes, then use host update apply")
+                             hint=f"edit {observed / 'fleet.yaml'} in place, then run {APPLY_SETTINGS}")
     return flat / "fleet.yaml"
 
 

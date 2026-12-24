@@ -1925,7 +1925,7 @@ class TestCoRequisiteCrossReference:
         that order for both surfaces."""
         detail = _doctor_rungs(tmp_path, monkeypatch, _fleet_yaml())["ignition"].detail
         assert detail.index("co-requisite") < detail.index("Cheapest to arm:")
-        assert detail.rstrip().endswith("host update apply FULL_COMMIT_SHA"), detail
+        assert detail.rstrip().endswith("claudlobby host update apply"), detail
 
 
 class TestIgnitionGapIsTheRungsOwnPredicate:
