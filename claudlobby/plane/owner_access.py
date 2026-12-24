@@ -179,6 +179,7 @@ _ACTION_GRANTS = {"message": ("message_grants", OwnerMessageGrant),
                   "feedback": ("feedback_grants", OwnerFeedbackGrant),
                   "permission": ("permission_grants", OwnerPermissionGrant),
                   "mission": ("mission_grants", OwnerMissionGrant)}
+ACTION_TABLES = tuple(table for table, _ in _ACTION_GRANTS.values())
 ACTION_DENIALS = {"message": "messages_not_allowed", "nudge": "nudges_not_allowed",
                   "feedback": "feedback_not_allowed", "permission": "permissions_not_allowed",
                   "mission": "mission_not_allowed"}
@@ -300,11 +301,19 @@ class OwnerAccess:
             conn.row_factory = sqlite3.Row
             if write:
                 conn.execute("PRAGMA foreign_keys = ON")
-                conn.execute("PRAGMA synchronous = FULL")
+                # Unlike FULL, EXTRA also syncs the folder once the rollback journal is gone, so a restart
+                # right after a revoke or a replacement was reported doesn't undo it.
+                conn.execute("PRAGMA synchronous = EXTRA")
             else:
                 conn.execute("PRAGMA query_only = ON")
             conn.execute("BEGIN IMMEDIATE" if write else "BEGIN")
-            metadata = conn.execute("SELECT * FROM metadata").fetchall()
+            try:
+                metadata = conn.execute("SELECT * FROM metadata").fetchall()
+            except sqlite3.OperationalError as exc:
+                if "readonly" not in str(exc):  # its error code has a name only from Python 3.11
+                    raise
+                self._undo_cut_off_write()
+                metadata = conn.execute("SELECT * FROM metadata").fetchall()
             if (len(metadata) != 1 or metadata[0]["version"] != 1
                     or metadata[0]["host_uid"] != host_uid):
                 raise AccessUnavailable("owner authority version or installation mismatch")
@@ -318,6 +327,15 @@ class OwnerAccess:
         finally:
             if conn is not None:
                 conn.close()  # uncommitted changes roll back, including policy refusals
+
+    def _undo_cut_off_write(self) -> None:
+        """A kill or a power loss during a write leaves half of it in the file and the way back beside it.
+        SQLite goes back at the next open that may write, so without this every read would refuse until then."""
+        conn = sqlite3.connect(f"{self.path.as_uri()}?mode=rw", uri=True, isolation_level=None, timeout=5)
+        try:
+            conn.execute("SELECT 1 FROM metadata").fetchone()
+        finally:
+            conn.close()
 
     def prepare_first_fleet(self) -> None:
         """Explicit local preparation only, after sealed-release/fresh-host checks."""
@@ -377,6 +395,11 @@ class OwnerAccess:
         """Optional connected credentials and explicit-grant admission; never initialize on access."""
         from .owner_connected import OwnerConnected
         return OwnerConnected(self)
+
+    def replacement(self):
+        """Replace or end the whole connection in one write; nothing is open until a local command opens it."""
+        from .owner_replacement import OwnerReplacement
+        return OwnerReplacement(self)
 
     def _now(self) -> float:
         value = self._clock()
@@ -581,12 +604,18 @@ class OwnerAccess:
                           grant.revision if grant else 0, now, expires))
             return PairingChallenge(token, principal, expires)
 
+    def _add_grant(self, conn, revision, principal, *, active):
+        conn.execute("INSERT INTO grants VALUES (?, ?, ?, ?, ?)",
+                     (revision, principal.namespace, principal.subject, int(active), self._now()))
+
     def confirm_pairing(self, token: str, *, expected_principal: PrincipalRef) -> OwnerGrant:
         """Local approval of the exact displayed challenge AND principal.
 
         A remote caller must never be able to invoke this method. It does
         not itself prove local console presence or distinguish same-UID bots.
+        Every request from before it ends, also one for a link and one let in by a replacement.
         """
+        from .owner_replacement import REQUESTS, clear
         digest = _digest(token)
         with self._connection(write=True) as conn:
             now = self._now()
@@ -597,9 +626,8 @@ class OwnerAccess:
                     or row["revision"] != revision or (grant is not None and grant.active)
                     or PrincipalRef(row["namespace"], row["subject"]) != expected_principal):
                 raise AccessDenied("pairing_unavailable")
-            conn.execute("INSERT INTO grants VALUES (?, ?, ?, 1, ?)",
-                         (revision + 1, expected_principal.namespace, expected_principal.subject, now))
-            conn.execute("DELETE FROM challenges")
+            self._add_grant(conn, revision + 1, expected_principal, active=True)
+            clear(conn, REQUESTS)
             return self._owner(conn, expected_principal)
 
     def inspect_pairing(self, token: str) -> PairingChallenge:
@@ -759,9 +787,7 @@ class OwnerAccess:
             grant = self._grant(conn)
             if grant is None or not grant.active or grant.revision != expected_revision:
                 raise AccessDenied("grant_changed")
-            conn.execute("INSERT INTO grants VALUES (?, ?, ?, 0, ?)",
-                         (grant.revision + 1, grant.principal.namespace,
-                          grant.principal.subject, self._now()))
+            self._add_grant(conn, grant.revision + 1, grant.principal, active=False)
             conn.execute("DELETE FROM sessions")
             conn.execute("DELETE FROM challenges")
             return self._grant(conn)
