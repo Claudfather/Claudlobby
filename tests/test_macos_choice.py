@@ -336,7 +336,8 @@ def test_a_deleted_test_file_is_not_run_and_a_missing_one_is_refused_by_name():
 
 @pytest.fixture
 def merge(tmp_path, monkeypatch):
-    """GitHub's test merge of a pull request, and a base branch that has moved on."""
+    """GitHub's test merge of a pull request into main, which has moved on. With `stale`, the pull request has
+    main's newest commit, and GitHub merged it into an older one."""
     repo = tmp_path / "checkout"; repo.mkdir()
     env = constructed_env(GIT_CONFIG_GLOBAL="/dev/null", GIT_AUTHOR_NAME="CI", GIT_AUTHOR_EMAIL="ci@example.invalid",
                           GIT_COMMITTER_NAME="CI", GIT_COMMITTER_EMAIL="ci@example.invalid")
@@ -356,14 +357,19 @@ def merge(tmp_path, monkeypatch):
 
     git("init", "-q")
 
-    def make(changes, on_base=None, on_fork=None):
+    def make(changes, on_base=None, on_fork=None, stale=False):
         write({"src.py": "old", "documentation/old.md": "old", **(on_fork or {})}); git("commit", "-qm", "base")
         base = git("rev-parse", "HEAD")
         write(changes); git("commit", "-qm", "head", "--allow-empty"); head = git("rev-parse", "HEAD")
         git("checkout", "-q", "--detach", base)
         write({"other.py": "moved on", **(on_base or {})}); git("commit", "-qm", "the base moves")
+        git("update-ref", "refs/remotes/origin/main", "HEAD")
+        if stale:
+            git("checkout", "-q", "--detach", head); git("merge", "-q", "-m", "take main in", "origin/main")
+            head = git("rev-parse", "HEAD")
+            git("checkout", "-q", "--detach", base)
         git("merge", "-q", "--no-ff", "-m", "test merge", head)
-        return git("rev-parse", "HEAD"), head
+        return git("rev-parse", "HEAD"), head, "main"
 
     rule = macos_choice._test_local()
     monkeypatch.setattr(macos_choice, "_test_local", lambda: rule)
@@ -377,9 +383,20 @@ def test_every_changed_path_counts_and_the_bases_own_changes_do_not(merge):
     assert set(macos_choice.changed_paths(*shas)) == {*many, "src.py", "documentation/old.md", "moved.py"}
 
 
+def test_a_test_merge_into_an_old_base_adds_none_of_mains_changes(merge):
+    """GitHub merged #3160 into a main 24 days old, and 1,677 files counted as its change, not 17."""
+    assert macos_choice.changed_paths(*merge({"src.py": "new"}, stale=True)) == ["src.py"]
+
+
+def test_a_pull_request_that_has_landed_still_has_its_changes(merge):
+    shas = merge({"src.py": "new"})
+    macos_choice._git("update-ref", "refs/remotes/origin/main", "HEAD")
+    assert macos_choice.changed_paths(*shas) == ["src.py"]
+
+
 def test_changes_that_cannot_be_told_are_refused(merge):
-    commit, head = merge({"src.py": "new"})
-    for shas in (("0" * 40, head), (commit, "0" * 40)):
+    commit, head, branch = merge({"src.py": "new"})
+    for shas in (("0" * 40, head, branch), (commit, "0" * 40, branch), (commit, head, "gone")):
         with pytest.raises(macos_choice.ChoiceError, match="can't be told"):
             macos_choice.changed_paths(*shas)
 
@@ -533,7 +550,7 @@ def test_the_macos_job_gets_the_choice_as_pytest_reads_it(tmp_path):
 
 def test_a_choice_that_cannot_be_made_fails_its_job(tmp_path):
     output = tmp_path / "output"; output.touch()
-    done = _command("choose", GITHUB_SHA="0" * 40, PR_HEAD="0" * 40, GITHUB_OUTPUT=str(output), HOME=str(tmp_path))
+    done = _command("choose", GITHUB_SHA="0" * 40, PR_HEAD="0" * 40, GITHUB_BASE_REF="main", GITHUB_OUTPUT=str(output), HOME=str(tmp_path))
     assert done.returncode == 1 and "::error::" in done.stderr and output.read_text() == ""
     # Its output goes through a pipe, which must not hide the failure.
     (step,) = [step for step in JOBS["choose"]["steps"] if step.get("id") == "choice"]
