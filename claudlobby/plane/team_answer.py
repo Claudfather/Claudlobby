@@ -17,14 +17,12 @@ the card comes from the website; only the permission id and the decision do.
 No standing grant is read or written: the decision is recorded for this one request.
 """
 from contextlib import closing, contextmanager
-import json
 import os
 import re
 from types import SimpleNamespace
 from uuid import uuid4
 
 from ..git_projects import (ProjectGitError, _shared, branch_tip, merge_scope, parse_merge_target)
-from ..task_state import TASK_EMITTER
 from .owner_access import AccessDenied
 
 #: The reason the decision records, for every answer given here.
@@ -160,38 +158,17 @@ def _merge_parts(ctx, permission):
 def _review(ctx, task, commit):
     """The reviewer's own report that names ``commit``, else none.
 
-    Only the assignee that is the team's bot ``reviewer`` counts, on this task; a report counts only
-    when its text holds the request's full commit id, and the newest such report wins. The verdict is
-    the first line's ``APPROVE <commit>`` or ``CHANGES <commit>``, else ``unclear``.
+    Only the assignee that is the team's bot ``reviewer`` counts, on this task (``reviewer_report``).
     """
+    from ..review_queries import reviewer_report
     reviewer = ctx.bots.get(_REVIEWER)
     if reviewer is None:
         return dict(_NO_REVIEW)
-    owned = {a.assignment_id for a in task.assignments if a.assignee_uid == reviewer.uid}
-    events = {event.event_id: event for event in task.history}
-    for assignment in task.assignments:
-        events.update({event.event_id: event for event in assignment.history})
-    newest = None
-    for event in events.values():
-        if event.event != "progress" or event.assignment_id not in owned:
-            continue
-        # Only the task owner's own report counts, and it always names its sender. An event with no actor
-        # comes from generic ingest, which a bot may call with any fields, so it is never a review.
-        if event.emitter != TASK_EMITTER or event.actor_uid != reviewer.uid:
-            continue
-        try:
-            summary = json.loads(event.detail or "")["summary"]
-        except (ValueError, KeyError, TypeError):
-            continue
-        if isinstance(summary, str) and commit in summary and (newest is None or event.ingest_seq > newest[0].ingest_seq):
-            newest = (event, summary)
-    if newest is None:
+    found = reviewer_report(task, reviewer.uid, commit)
+    if found is None:
         return dict(_NO_REVIEW)
-    event, summary = newest
-    first = summary.strip().splitlines()[0] if summary.strip() else ""
-    found = re.match(r"(APPROVE|CHANGES) " + re.escape(commit) + r"(?![0-9a-f])", first)
-    return {"state": "found", "by": _REVIEWER,
-            "verdict": found[1].lower() if found else "unclear", "text": summary[:REVIEW_TEXT],
+    event, summary, verdict = found
+    return {"state": "found", "by": _REVIEWER, "verdict": verdict, "text": summary[:REVIEW_TEXT],
             "at": event.occurred_at}
 
 
