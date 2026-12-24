@@ -18,6 +18,8 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
+import pytest
+
 REPO = Path(__file__).resolve().parent.parent
 #: calls that, inside the loop, extend the statement's snapshot to another
 #: statement or hand it to an unbounded wait
@@ -98,6 +100,7 @@ def test_the_check_fires_on_each_shape_it_names():
     ], got
 
 
+@pytest.mark.every_push(reason="it reads the whole package, so no changed file names it")
 def test_no_plane_reader_holds_a_snapshot_across_per_row_work():
     # Runtime scripts live inside the package, so one scan covers both.
     files = sorted(REPO.glob("claudlobby/**/*.py"))
