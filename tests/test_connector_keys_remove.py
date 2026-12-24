@@ -109,7 +109,7 @@ def test_a_bots_own_key_goes_and_it_gets_the_teams(crew, own, remove, fake):  # 
 def test_anything_but_yes_changes_nothing(crew, own, remove, answer):  # noqa: F811
     before, samples = own.read_bytes(), _samples(crew)
     status, out, _shown = remove(answer, words=WRITERS)
-    assert status == (4 if isinstance(answer, KeyboardInterrupt) else 0) and "othing was changed" in out
+    assert status == 0 and "othing was changed" in out
     assert _untouched(crew, (own, before)) and _samples(crew) == samples and crew.told == []
 
 
@@ -307,8 +307,8 @@ def test_the_other_key_of_a_pair_is_named_when_a_bot_has_it(crew, at_a_terminal,
     # The file may hold the very key that goes.
     (file := crew.home / "a-key").write_text("\nmade-up-private-key\n")
     says = f"  - {file} has it too, and a file that the bots start from names that one, so give it another one first."
-    for verb, *answers in (("remove", "yes", "yes"), ("set", "made-up-other-private-key", "yes", "yes")):
-        crew.level.write_text(f"{path}={file}\n{key}=made-up-private-key\n")
+    for verb, *answers in (("remove", "yes", "yes"), ("set", "made-up-other-private-key", "", "yes", "yes")):
+        crew.level.write_text(f"{path}={file}\n{key}=made-up-private-key\n")  # `set` asks for the account too
         assert says in at_a_terminal(verb, *answers, words=(key,))[1]
 
 
@@ -548,7 +548,7 @@ def test_the_json_has_what_the_bots_get_as_it_was_read_last(crew, own, remove): 
         return "yes"
 
     out = json.loads(remove("yes", meanwhile, words=WRITERS, as_json=True)[1])
-    assert [(one["bot"], one["set"]) for one in out["data"]["instead"]] == [("writer", False)]
+    assert [(one["bot"], one["set"]) for one in out["data"]["keys"][0]["instead"]] == [("writer", False)]
 
 
 def test_what_a_service_can_do_without_does_not_stop_it(crew, remove, fake):  # noqa: F811
@@ -710,15 +710,15 @@ def test_nothing_is_let_go_when_no_bot_could_be_looked_at(crew, remove, monkeypa
 
 
 def test_the_look_that_was_cut_off_says_nothing_of_the_file_before(crew, remove, monkeypatch):  # noqa: F811
-    look, looks = connector_changes.KeyChange.look, []
+    look, looks = connector_changes.KeyChanges.look, []
 
-    def interrupted(change):
-        if change.changed_at is not None:
-            looks.append(change)
+    def interrupted(changes):
+        if changes.is_done:
+            looks.append(changes)
             raise KeyboardInterrupt
-        look(change)
+        look(changes)
 
-    monkeypatch.setattr(connector_changes.KeyChange, "look", interrupted)
+    monkeypatch.setattr(connector_changes.KeyChanges, "look", interrupted)
     status, out, _shown = remove("yes")
     assert status == 0 and looks and f"{crew.level} has it" not in out and CAN_GO not in out
     assert "what tester runs with could not be seen" in out and "no running bot could be looked at" in out
@@ -917,12 +917,14 @@ def test_a_window_closed_after_the_yes_loses_neither_record(tmp_path, crew, fake
 def test_only_the_terminal_shows_the_last_four_characters(crew, own, remove):  # noqa: F811
     status, out, shown = remove("yes", "yes", words=WRITERS, as_json=True)
     data = json.loads(out)["data"]
+    (its,) = data["keys"]
     assert status == 0 and NEW_KEY[-4:] in shown and not any(end in out for end in (NEW_KEY[-4:], OLD_KEY[-4:]))
     assert NEW_KEY not in shown and OLD_KEY not in shown and not tells_length(shown, NEW_KEY)
-    assert {name: data[name] for name in ("level", "bot", "file", "removed", "keep_the_old_one", "instead")} == {
-        "level": "bot", "bot": "writer", "file": str(own), "removed": True, "keep_the_old_one": [], "instead": [
+    assert (data["level"], data["bot"], data["file"]) == ("bot", "writer", str(own))
+    assert {name: its[name] for name in ("key", "removed", "keep_the_old_one", "instead")} == {
+        "key": KEY, "removed": True, "keep_the_old_one": [], "instead": [
             {"bot": "writer", "level": "fleet", "set": True, "problem": None, "in_its_place": None}]}
-    assert [(row["bot"], row["reads"], row["runs_with"]) for row in data["bots"]] == [("writer", "fleet", "new")]
+    assert [(row["bot"], row["reads"], row["runs_with"]) for row in its["bots"]] == [("writer", "fleet", "new")]
     own.write_text(f"{KEY}=short-7q9z\n")
     assert f"  Removes    {KEY}, set\n" in remove("", words=WRITERS)[2]
 
@@ -931,5 +933,5 @@ def test_a_part_that_fails_says_no_part_of_a_value(crew, own):  # noqa: F811
     own.write_text(f"{KEY}='{NEW_KEY}\nB=2\n")
     with pytest.raises(CommandFailure) as refused:
         begin_remove(root=crew.root, fleet=FLEET, name=KEY, bot="writer")
-    change = begin_remove(root=crew.root, fleet=FLEET, name=KEY)
+    (change,) = begin_remove(root=crew.root, fleet=FLEET, name=KEY).keys
     assert NEW_KEY[:12] not in f"{refused.value.error}" and OLD_KEY not in repr(change)

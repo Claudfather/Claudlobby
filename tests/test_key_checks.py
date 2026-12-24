@@ -167,6 +167,25 @@ class TestSixResults:
         assert one(estate.check(), "LINEAR_WORK_API_KEY").result == "works"
         assert fake.seen[-1].headers["authorization"] == "lin_work_123"
 
+    def test_cuts_that_are_asked_together_send_a_shared_request_once(self, estate, fake):
+        fake.on("GET", "/linear/viewer", body={"data": {}})
+        shared = {"LINEAR_API_KEY": ("lin_123456", "fleet")}
+        other = {"LINEAR_API_KEY": ("lin_other1", "bot")}
+        for name, levels in (("one", shared), ("two", shared), ("three", other)):
+            estate.add(name, decl("LINEAR_API_KEY", "mcp/linear"), levels=levels)
+        fleet = FleetConfig(name="f", manager="one", service_prefix="t", bots=estate.bots)
+
+        def plan():
+            return kc.plan_fleet(SimpleNamespace(), fleet, endpoints=endpoints(fake), table=table(fake),
+                                 resolve=estate.resolve, gh=None)
+
+        cuts = [plan().only("LINEAR_API_KEY", {name}) for name in estate.bots]  # each with targets of its own
+        kc.ask([target for cut in cuts for target in cut.targets])
+        assert sorted(seen.headers["authorization"] for seen in fake.seen) == ["lin_123456", "lin_other1"]
+        assert [[(r.bot, r.result) for r in cut.run().results] for cut in cuts] == [
+            [("one", "works")], [("two", "works")], [("three", "works")]]
+        assert fake.count("/linear/viewer") == 2  # and running a cut asks nothing again
+
     def test_a_check_that_breaks_is_unknown_and_the_rest_still_run(self, estate, fake, monkeypatch):
         fake.on("GET", "/linear/viewer", body={})
         real = kc._http_check
