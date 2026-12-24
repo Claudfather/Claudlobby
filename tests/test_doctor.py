@@ -624,6 +624,27 @@ class TestCheckClaudron:
         loop = [c for c in report.checks if c.name == "claudron-loop"][0]
         assert loop.status == "pass"
         assert "no hook degradation logged" in loop.detail
+        assert "no upstream — pushes are not configured" in loop.detail
+
+    @pytest.mark.parametrize("command, said", [
+        (["checkout", "-q", "--detach"], "HEAD is detached"),
+        (["rebase", "-q", "--exec", "false", "--root"], "a rebase is stopped part-way"),
+    ], ids=["detached-head", "stopped-rebase"])
+    def test_loop_evidence_names_what_took_the_vault_off_its_branch(
+        self, doctor_fleet, tmp_path, monkeypatch, command, said
+    ):
+        """Both fail the count of unpushed commits, and a push that is configured is no remedy for either."""
+        root, _fleet, paths = doctor_fleet
+        vault = self._vault(tmp_path, git=True)
+        subprocess.run(["git", "-C", str(vault), "-c", "user.name=t", "-c", "user.email=t@e",
+                        "-c", "commit.gpgsign=false", *command], capture_output=True, check=command[0] == "checkout")
+        fleet = self._wire(root, vault)
+        self._stub_cli(tmp_path, monkeypatch, body="#!/bin/sh\nexit 0\n")
+        report = DoctorReport()
+        check_claudron(fleet, paths, report)
+        loop = [c for c in report.checks if c.name == "claudron-loop"][0]
+        assert loop.status == "warn"
+        assert said in loop.detail and "pushes are not configured" not in loop.detail
 
     def test_loop_evidence_warns_when_the_vault_is_absent(
         self, doctor_fleet, tmp_path, monkeypatch
