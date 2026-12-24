@@ -1113,6 +1113,13 @@ def _validate_bots(
             report.errors.extend(
                 _inert_path_errors(bot_name, "integration", name, grants)
             )
+            if bot.account_connectors is False and any(
+                    str(grant).startswith("mcp__claude_ai_") for grant in grants):
+                report.errors.append(
+                    f"bot '{bot_name}': integration '{name}' uses a connection of the Claude account, and "
+                    "account_connectors: false turns those off. Remove the integration, or set "
+                    "account_connectors: true for this bot"
+                )
         for name, grants in iter_skill_grants(paths, effective_skills):
             _warn_grant_shapes(
                 report, bot_name, "skill", name, grants, allow_side=True
