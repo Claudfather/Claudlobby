@@ -157,14 +157,14 @@ def room_answers(conn, *, root, host_uid, fleet, fleet_uid) -> dict:
 def answered_by(conn, msg_ids, *, root, host_uid) -> dict:
     """The question that each of these messages of persons brings an answer to, by message ID. Only what the records
     prove is in it: a request ID alone is text that anybody can choose. Two queries find the few messages that may
-    carry an answer, and only for those are the two receipts read."""
+    carry an answer, and only for one that matches are two small files read, at every read."""
     from ..application_questions import _message_request, carries_answer
 
     sent = {}
     for row in _rows(conn, _SENT_SQL, dict(ids=json.dumps(list(msg_ids)), host=host_uid, emitter=MESSAGE_EMITTER)):
         request_id = row["source_ref"].removeprefix("request:")
         if _made_from_another(request_id):
-            sent[row["fleet_uid"], row["sender_uid"], request_id] = row
+            sent.setdefault((row["fleet_uid"], row["sender_uid"], request_id), []).append(row)
     if not sent:
         return {}
     found, matches = {}, {}
@@ -179,19 +179,19 @@ def answered_by(conn, msg_ids, *, root, host_uid) -> dict:
     for answer in _rows(conn, "SELECT * FROM events WHERE event_id IN (SELECT value FROM json_each(?))",
                         (json.dumps(list(matches)),)):
         key = matches[answer["event_id"]]
-        try:
-            question_id = answer["source_ref"].removeprefix(_REF)
-            end = _end(conn, root, answer, question_id)
-            if end and carries_answer(conn, root, sent[key], key[2], question_id,
-                                      json.loads(answer["detail"])["task_id"], end):
-                found[sent[key]["msg_id"]] = question_id
-        except Exception:  # not proven, and one record that can't be read takes neither the others nor the room down
-            continue
+        for message in sent[key]:  # an invented row hides no other
+            try:
+                question_id = answer["source_ref"].removeprefix(_REF)
+                end = _end(conn, root, answer, question_id)
+                if end and carries_answer(conn, root, message, key[2], question_id, answer, end):
+                    found[message["msg_id"]] = question_id
+            except Exception:  # not proven, and one that can't be read takes neither the others nor the room down
+                continue
     return found
 
 
 def _made_from_another(request_id) -> bool:
-    """Whether this can be the request of an answer's message: it is made from the answer's, any other is random."""
+    """A cheap first look: the request of an answer's message is always made from another ID, most others are random."""
     try:
         return UUID(request_id).version == 5
     except ValueError:

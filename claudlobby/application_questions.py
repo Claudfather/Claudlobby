@@ -78,16 +78,19 @@ def answer_reached(conn, root, fleet_uid, end, *, held=None):
     return told, sent.recipient_uid
 
 
-def carries_answer(conn, root, message, request_id, question_id, task_id, end) -> bool:
-    """Whether ``message``, a row of ``communications``, is the one that took this proven answer to its bot: by the
-    receipt of the person's own send, the record that receipt made, and the words where the team keeps them."""
+def carries_answer(conn, root, message, request_id, question_id, answer, end) -> bool:
+    """Whether ``message``, a row of ``communications``, took ``answer``, the recorded event that ``end`` proves, to its
+    bot: it is the person's own send under the request made from the answer's, recorded after it, with its words. A
+    team that keeps no words has none to compare: there the person's own other message under that request, sent in the
+    moment between the answer and its message, would pass."""
     from types import SimpleNamespace
 
     from .request_facts import reconcile_facts
     from .request_queries import _read_receipt
     from .request_receipts import semantic_digest
 
-    if request_id != _message_request(end.request_id) or message["sender_uid"] != end.by.uid:
+    if (request_id != _message_request(end.request_id) or message["sender_uid"] != end.by.uid
+            or message["ingest_seq"] < answer["ingest_seq"]):
         return False
     intent = _read_receipt(root, message["fleet_uid"], request_id).intent
     facts = intent.stages[0].facts
@@ -96,7 +99,8 @@ def carries_answer(conn, root, message, request_id, question_id, task_id, end) -
             or [fact.event_id for fact in facts] != [message["event_id"]]):
         return False
     if not end.withheld:
-        body = answer_message(SimpleNamespace(question_id=question_id, task_id=task_id), end.text)
+        question = SimpleNamespace(question_id=question_id, task_id=json.loads(answer["detail"])["task_id"])
+        body = answer_message(question, end.text)
         if intent.semantic_sha256 != semantic_digest({"body": body.text.encode("utf-8"), "kind": "chat"}):
             return False
     return reconcile_facts(conn, facts).status == "committed"

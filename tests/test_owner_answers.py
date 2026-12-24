@@ -78,6 +78,12 @@ class Site:
         assert answer.status_code == 200, answer.text
         return answer.json()["data"]
 
+    def keep_no_words(self):
+        (self.root / "state/plane").mkdir(parents=True, exist_ok=True)
+        (self.root / "state/plane/capture.json").write_text(json.dumps({"*": "metadata"}))
+        for module in (application_questions, owner_answers):
+            self.patch.setattr(module, "runs", lambda *a: True)
+
     def names(self, path="channel?fleet=example"):
         """Who sent each message of a room, and the question it says it answers."""
         return sorted(((message["sender_alias"], message["answers_question"])
@@ -283,10 +289,7 @@ def _message(site, installation, body, request_id, *, to, bot=None):
 @pytest.mark.parametrize("team", ["keeps words", "keeps no words", "first try failed"])
 def test_the_message_that_carries_an_answer_names_its_question(site, active, team):  # noqa: F811
     if team == "keeps no words":
-        (site.root / "state/plane").mkdir(parents=True, exist_ok=True)
-        (site.root / "state/plane/capture.json").write_text(json.dumps({"*": "metadata"}))
-        for module in (application_questions, owner_answers):
-            site.patch.setattr(module, "runs", lambda *a: True)
+        site.keep_no_words()
     _message(site, active[1].installation, "Good morning", str(uuid4()), to="worker")
     site.allow()
     if team == "first try failed":
@@ -295,8 +298,8 @@ def test_the_message_that_carries_an_answer_names_its_question(site, active, tea
     assert site.names() == site.names("channel") == [(PERSON, site.id), (PERSON, None)]
 
 
-def test_a_message_that_only_looks_like_an_answers_names_no_question(site, active):  # noqa: F811
-    """A request ID is text that anybody can choose, a bot too, and proves nothing."""
+def test_a_bots_message_under_an_answers_request_names_no_question(site, active):  # noqa: F811
+    """A request ID is text that anybody can choose, and proves nothing."""
     press = site.allow().press()
     body = application_questions.answer_message(
         SimpleNamespace(question_id=site.id, task_id=site.task.task_id), press["body"]).text
@@ -308,33 +311,54 @@ def test_a_message_that_only_looks_like_an_answers_names_no_question(site, activ
         ids = [row[0] for row in conn.execute("SELECT msg_id FROM communications")]
         assert ids and question_reads.answered_by(conn, ids, root=site.root, host_uid=site.ctx.host_uid) == {}
 
-    site.id = site.ask("Blue?")
-    press = site.press()
+
+@pytest.mark.parametrize("words", ["kept", "not kept"])
+def test_the_persons_other_message_under_an_answers_request_names_no_question(site, active, words):  # noqa: F811
+    if words == "not kept":
+        site.keep_no_words()
+    press = site.allow().press()
     _message(site, active[1].installation, "Good morning", application_questions._message_request(press["request_id"]),
              to="worker")
     site.send(press)
-    assert site.answers() == 2 and site.names() == [("bot:example/worker", None), (PERSON, None)]
+    assert site.answers() == 1 and site.names() == site.names("channel") == [(PERSON, None)]
 
 
 @pytest.mark.parametrize("trouble", ["receipt gone", "receipt damaged", "answer's receipt gone", "answer damaged",
-                                     "another team's", "read fails"])
-def test_what_is_not_proven_names_no_question_and_the_room_still_opens(site, trouble):
-    press = site.allow().press()
+                                     "answer changed", "message changed", "another team's"])
+def test_what_is_not_proven_names_no_question_and_hides_no_other(site, trouble):
+    first, press = site.id, site.allow().press()
     site.send(press)
-    assert site.names() == [(PERSON, site.id)]
-    requests, real = site.root / "state/requests" / site.ctx.fleet_uid, question_reads._rows
+    site.id = site.ask("Blue?")
+    site.send(site.press())
+    assert site.names() == sorted([(PERSON, first), (PERSON, site.id)])
+    requests = site.root / "state/requests" / site.ctx.fleet_uid
     sent = requests / (application_questions._message_request(press["request_id"]) + ".json")
     if trouble == "receipt gone": sent.unlink()
     if trouble == "receipt damaged": sent.write_text("{")
     if trouble == "answer's receipt gone": (requests / (press["request_id"] + ".json")).unlink()
-    if trouble == "answer damaged":
+    change = {"answer damaged": "UPDATE events SET detail='{' WHERE source_ref=?",
+              "answer changed": "UPDATE events SET detail=json_set(detail, '$.text', 'No.') WHERE source_ref=?",
+              "message changed": "UPDATE communications SET recipient_uid='another' WHERE instr(body, substr(?, 10))",
+              "another team's": "UPDATE events SET fleet_uid='another' WHERE source_ref=?"}.get(trouble)
+    if change:
         with closing(sqlite3.connect(db_file(site.root))) as conn, conn:
-            conn.execute("UPDATE events SET detail='{' WHERE emitter=?", (task_questions.EMITTER,))
-    if trouble == "another team's":
-        site.patch.setattr(question_reads, "_rows", lambda conn, sql, given: [
-            {**row, "fleet_uid": "another"} if sql == question_reads._REQUESTS_SQL else row for row in real(conn, sql, given)])
-    if trouble == "read fails":
-        site.patch.setattr(question_reads, "_rows", lambda *a: 1 / 0)
+            assert conn.execute(change, ("question:" + first,)).rowcount == 1
+    assert site.names() == site.names("channel") == [(PERSON, site.id), (PERSON, None)]
+
+
+def test_an_invented_copy_of_the_message_names_no_question_and_hides_no_other(site):
+    site.allow().send(site.press())
+    with closing(sqlite3.connect(db_file(site.root))) as conn, conn:
+        names = [row[1] for row in conn.execute("PRAGMA table_info(communications)")]
+        invented = {"ingest_seq": "1000000", "msg_id": "'msg_" + "f" * 32 + "'", "event_id": "'ev_" + "f" * 32 + "'"}
+        values = [invented.get(name, name) for name in names]
+        conn.execute(f"INSERT INTO communications ({', '.join(names)}) SELECT {', '.join(values)} FROM communications")
+    assert site.names() == site.names("channel") == [(PERSON, site.id), (PERSON, None)]
+
+
+def test_a_room_opens_when_nobody_can_say_what_its_messages_answer(site):
+    site.allow().send(site.press())
+    site.patch.setattr(question_reads, "_rows", lambda *a: 1 / 0)
     assert site.names() == site.names("channel") == [(PERSON, None)]
 
 
