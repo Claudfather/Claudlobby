@@ -188,14 +188,17 @@ def machine(tmp_path, monkeypatch):
     made.now = lambda: made.store.replacement().connection()
     # Who may write is asked only about teams that nobody may write to yet; the tests of that question empty ``may``.
     made.may, made.people, made.refuses = {"front-desk": "sam", "store": "sam"}, {"reviewer": "other", "kim": "person"}, {}
+    made.answers = dict(made.may)
 
-    def allow(_store, connection, team, name):
+    def allow(_store, connection, team, name, *, actions=("message", "answer")):
         if connection != made.now():
             raise AccessDenied("connection_changed")
         if team in made.refuses:
             raise made.refuses[team]
-        made.may[team] = name
-    for name, value in {"names": lambda _store, connection, teams: {team: made.may.get(team) for team in teams}, "allow": allow,
+        for action in actions:
+            {"message": made.may, "answer": made.answers}[action][team] = name
+    for name, value in {"names": lambda _store, connection, teams: {team: (made.may.get(team), made.answers.get(team))
+                                                                   for team in teams}, "allow": allow,
                         "known": lambda _store, name: made.people.get(name)}.items():
         monkeypatch.setattr(command.writes, name, value)
     monkeypatch.setattr(command, "_account", lambda: "sam")
@@ -805,6 +808,7 @@ def test_nothing_stored_is_no_connection():
 def silent(machine):
     """This computer, where nobody may write to a team from the website yet."""
     machine.may.clear()
+    machine.answers.clear()
     return machine
 
 
@@ -819,28 +823,29 @@ def asked_to_write(machine, *answers):
     (("",), {}, "The website can only read for now. Run `claudlobby host owner connect` again if you want to write"),
     (("n",), {}, "only read for now"),
     (("NO",), {}, "only read for now"),
-    (("y", ""), {"front-desk": "sam", "store": "sam"}, "From the website you can write to front-desk, store as sam."),
-    (("YES", "Chris"), {"front-desk": "chris", "store": "chris"}, "front-desk, store as chris."),
-    (("store", ""), {"store": "sam"}, "you can write to store as sam."),
-    (("store, front-desk", ""), {"front-desk": "sam", "store": "sam"}, "front-desk, store as sam."),
-    (("kitchen", "store", ""), {"store": "sam"}, "store as sam."),
+    (("y", ""), {"front-desk": "sam", "store": "sam"}, "From the website you can write to front-desk, store as sam, and answer their questions."),
+    (("YES", "Chris"), {"front-desk": "chris", "store": "chris"}, "front-desk, store as chris, and"),
+    (("store", ""), {"store": "sam"}, "you can write to store as sam, and answer its questions."),
+    (("store, front-desk", ""), {"front-desk": "sam", "store": "sam"}, "front-desk, store as sam, and"),
+    (("kitchen", "store", ""), {"store": "sam"}, "store as sam, and"),
     (("kitchen", "y store", "all"), {}, "That was 3 times. The website can only read"),
-    (("y", "lead", "reviewer", "sam"), {"front-desk": "sam", "store": "sam"}, "as sam."),
+    (("y", "lead", "reviewer", "sam"), {"front-desk": "sam", "store": "sam"}, "as sam, and"),
     (("y", "lead", "x", "human:sam"), {}, "That was 3 times. The website can only read"),
-    (("y", "kim", "y"), {"front-desk": "kim", "store": "kim"}, "as kim."),
-    (("y", "kim", "", ""), {"front-desk": "sam", "store": "sam"}, "as sam."),
+    (("y", "kim", "y"), {"front-desk": "kim", "store": "kim"}, "as kim, and"),
+    (("y", "kim", "", ""), {"front-desk": "sam", "store": "sam"}, "as sam, and"),
     # A line that isn't text is a wrong answer, never the default: neither a no nor the account's own name.
-    ((NOT_TEXT, "store", ""), {"store": "sam"}, "store as sam."),
-    (("y", NOT_TEXT, "chris"), {"front-desk": "chris", "store": "chris"}, "as chris."),
+    ((NOT_TEXT, "store", ""), {"store": "sam"}, "store as sam, and"),
+    (("y", NOT_TEXT, "chris"), {"front-desk": "chris", "store": "chris"}, "as chris, and"),
     ((command._Declined("Nobody answered."),), {}, "Nobody answered. The website can only read"),
     ((KeyboardInterrupt(),), {}, "Stopped. The website can only read"),
     (("y", EOFError()), {}, "Stopped. The website can only read"),
 ])
 def test_who_may_write_is_asked_after_the_connection_and_no_is_the_default(silent, answers, may, says):
     said, text = asked_to_write(silent, *answers)
-    assert silent.may == may and says in said and said.endswith("your teams are there.")
-    assert "as your own words, and as your yes when they ask you something in a message" in text
-    assert "never answers a request that waits for your approval" in text
+    assert silent.may == silent.answers == may and says in said and said.endswith("your teams are there.")
+    assert "write to your teams from the website, and answer what your bots ask you" in text
+    assert "as your own words, and as your yes when they ask you something" in text
+    assert "None of it answers a request that waits for your approval" in text
 
 
 def test_a_computer_without_teams_has_nothing_to_ask_about(silent, monkeypatch):
@@ -878,13 +883,14 @@ def test_a_team_that_refuses_stops_there_and_the_others_stay(silent):
     silent.refuses["store"] = AddressRefused("It is being changed.")
     said, _ = asked_to_write(silent, "y", "")
     assert silent.may == {"front-desk": "sam"}
-    assert "write to front-desk as sam. store: It is being changed. Run `claudlobby host owner connect` again" in said
+    assert "write to front-desk as sam, and answer its questions. store: It is being changed. Run `claudlobby host owner connect` again" in said
     silent.refuses = {"store": OSError("disk")}
     done, _ = connected(silent, "y")
-    assert done.lines == ("From the website you can write to front-desk as sam.",
+    assert done.lines == ("From the website you can write to front-desk as sam, and answer its questions.",
                           "store: Stopped. Run `claudlobby host owner connect` again to go on.")
     silent.refuses = {"front-desk": KeyboardInterrupt()}
     silent.may.clear()
+    silent.answers.clear()
     done, _ = connected(silent, "y", "")
     assert done.lines == ("The website can only read.",
                           "front-desk: Stopped. Run `claudlobby host owner connect` again to go on.")
@@ -896,9 +902,10 @@ def test_the_next_run_asks_only_about_teams_without_it_and_then_ends(silent):
     done, text = connected(silent, "y")
     assert silent.may == {"front-desk": "chris", "store": "chris"} and "[sam]" not in text, "the name is known already"
     assert "Allow it for all of these, as chris? [y/N" in text, "a yes covers only a name that the question said"
-    assert "Teams  front-desk\n" in text and done.lines == ("From the website you can write to front-desk, store as chris.",)
+    assert "Teams  front-desk\n" in text and done.lines == (
+        "From the website you can write to front-desk, store as chris, and answer their questions.",)
     done, text = connected(silent, "")
-    assert "you can write to front-desk, store as chris." in text and "Allow it" not in text
+    assert "you can write to front-desk, store as chris, and answer their questions." in text and "Allow it" not in text
     assert (silent.now(), silent.asked) == (before, 0)
 
 
@@ -907,9 +914,59 @@ def test_a_name_that_isn_t_the_same_everywhere_or_can_t_be_one_is_asked_for(sile
     asked_to_write(silent, "")
     monkeypatch.setattr(command, "_service", lambda _root: ((silent.settings, silent.socket), ("front-desk", "kitchen", "store")))
     silent.may.update(held)
+    silent.answers.update(held)
     done, text = connected(silent, "kitchen", "robin")
     assert "Allow it for all of these? [y/N" in text and silent.may["kitchen"] == "robin"
     assert "kitchen as robin" in done.lines[0]
+
+
+GARDEN = ("front-desk", "garden", "store")
+
+
+@pytest.mark.parametrize("answers, may, answered, says", [
+    # Two questions, the one about writing first: "store" gets both, "garden" only what it lacks.
+    (("y", "y"), {"store", "garden", "front-desk"}, {"store", "garden", "front-desk"},
+     ("From the website you can write to front-desk, garden, store as sam, and answer their questions.",)),
+    (("y", ""), {"store", "garden", "front-desk"}, {"store", "front-desk"},
+     ("From the website you can write to front-desk, store as sam, and answer their questions. "
+      "You can write to garden as sam, but not answer its questions.",)),
+    (("", "garden"), {"garden", "front-desk"}, {"garden", "front-desk"},
+     ("From the website you can write to front-desk, garden as sam, and answer their questions.",)),
+    (("n", "n", ""), {"garden", "front-desk"}, {"front-desk"}, ("Nothing was changed.",)),
+])
+def test_a_team_that_may_only_be_written_to_is_asked_about_on_its_own(silent, monkeypatch, answers, may, answered, says):
+    asked_to_write(silent, "")
+    monkeypatch.setattr(command, "_service", lambda _root: ((silent.settings, silent.socket), GARDEN))
+    silent.may.update({"front-desk": "sam", "garden": "sam"})
+    silent.answers.update({"front-desk": "sam"})
+    done, text = connected(silent, *answers)
+    assert "You can write to garden as sam, but not answer its questions.\n" in text, "what stands is said first"
+    assert text.index("Teams  store\n") < text.index("Teams  garden\n") < text.index("Allow answering their questions too?")
+    assert (set(silent.may), set(silent.answers), done.lines) == (may, answered, says)
+
+
+def test_a_line_that_ends_at_the_second_question_has_stored_nothing(silent, monkeypatch):
+    asked_to_write(silent, "")
+    silent.may["store"] = "sam"
+    said, _ = refused(silent, "y", KeyboardInterrupt())
+    assert said == "Stopped. Nothing new was allowed. The connection that was there is unchanged."
+    assert (silent.may, silent.answers) == ({"store": "sam"}, {})
+
+
+def test_a_name_that_answers_already_stays_and_stops_no_other_team(silent, monkeypatch):
+    asked_to_write(silent, "")
+    monkeypatch.setattr(command, "_service", lambda _root: ((silent.settings, silent.socket), GARDEN))
+    silent.may["garden"] = "sam"
+    silent.answers.update({"garden": "sam", "front-desk": "kim"})
+    done, _ = connected(silent, "y", "sam")
+    assert silent.may == dict.fromkeys(GARDEN, "sam")
+    assert silent.answers == {"front-desk": "kim", "garden": "sam", "store": "sam"}
+    assert done.lines[0].endswith("You can write to front-desk as sam. You can answer what the bots ask in front-desk as kim.")
+
+
+def test_what_the_other_commands_allowed_is_said_as_it_is():
+    assert command._written({"a": ("sam", "kim"), "b": (None, "sam"), "c": (None, None)}) == (
+        "From the website you can write to a as sam. You can answer what the bots ask in a as kim; b as sam.")
 
 
 def test_no_to_writing_still_offers_another_account(silent):
@@ -942,15 +999,19 @@ from tests.test_task_read_cli import active  # noqa: E402,F401
 
 
 @pytest.mark.parametrize("name", ["local-owner", "sam"])
-def test_a_yes_is_stored_for_that_team_and_messages_only(message_owner, name):  # noqa: F811
+def test_a_yes_is_stored_for_that_team_messages_and_answers_only(message_owner, name):  # noqa: F811
     store, _, _, ctx = message_owner
     owner = store.replacement().connection()
-    assert writes.names(store, owner, ("example",)) == {"example": None}
+    assert writes.names(store, owner, ("example",)) == {"example": (None, None)}
     assert writes.known(store, name) == ("person" if name == "local-owner" else None)
     writes.allow(store, owner, "example", name)
-    assert writes.names(store, owner, ("example",)) == {"example": name} and writes.known(store, name) == "person"
+    assert writes.names(store, owner, ("example",)) == {"example": (name, name)} and writes.known(store, name) == "person"
     status = store.local_action_status()
-    assert [(grant.fleet_uid, grant.actor_alias) for grant in status.message_grants] == [(ctx.fleet_uid, f"human:{name}")]
+    for grants in (status.message_grants, status.answer_grants):
+        assert [(grant.fleet_uid, grant.actor_alias) for grant in grants] == [(ctx.fleet_uid, f"human:{name}")]
+    store.revoke_messages(expected_owner=status.owner, fleet_uid=ctx.fleet_uid)
+    writes.allow(store, owner, "example", name, actions=("answer",))
+    assert writes.names(store, owner, ("example",)) == {"example": (None, name)}, "a yes to answering gives no writing back"
     assert not (status.nudge_grants or status.feedback_grants or status.permission_grants or status.mission_grants)
 
 
@@ -995,7 +1056,8 @@ def test_nothing_is_stored_for_a_connection_that_changed(message_owner, monkeypa
         with pytest.raises(AccessDenied, match="connection_changed"):
             writes.allow(store, asked_for, "example", "sam")
         assert (writes.known(store, "sam") is None) == (reads == 1)
-    assert store.local_action_status().message_grants == ()
+    status = store.local_action_status()
+    assert status.message_grants == status.answer_grants == ()
 
 
 @pytest.mark.parametrize("trouble, says", [
