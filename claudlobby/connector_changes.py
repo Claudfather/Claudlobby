@@ -57,8 +57,8 @@ from . import dotenv, env_tiers, key_problems, session_environment, stop_request
 from .command_result import CommandFailure
 from .config import TELEGRAM_PLUGIN_TOKEN_VAR, telegram_channel_rel, telegram_handle
 from .credentials import DeclarationsUnreadable, declared_and_resolved, unset
-from .key_checks import (_ALIKE, CHANNEL_TOKEN_FILE, Answer, FleetCheck, _gh_token, _may_set, _set_unseen, ask,
-                         channel_token, plan_fleet)
+from .key_checks import (_ALIKE, CHANNEL_TOKEN_FILE, Answer, FleetCheck, _gh_token, _may_set, _may_set_at_all,
+                         _set_unseen, ask, channel_token, plan_fleet)
 from .operation_context import resolve_operation_scope
 from .paths import managed_settings_path
 
@@ -990,10 +990,14 @@ class KeyChanges:
         for one in self.keys:
             reaches = {result.bot: result.choices for result in (one.check.results if one.check else ())
                        if result.key == one.name and result.bot in one.bots}
+            lacking = {bot: [name for name in sorted({name for choice in choices for name in choice["settles"]})
+                             if unset(self._reading.declared[bot][1].get(name))] for bot, choices in reaches.items()}
             taken: set[str] = set()
-            for bot, choices in reaches.items():  # a value is one of those found for a bot that has none
-                names = {name for choice in choices for name in choice["settles"]} - taken
-                changes = {name: change for name in sorted(names) if (change := self._offer(one, name, bot, reaches))}
+            # A value is one of those found for a bot that has none, and first for the one that lacks most, so that they fit.
+            for bot in sorted(reaches, key=lambda bot: -len(lacking[bot])):
+                choices = reaches[bot]
+                changes = {name: change for name in lacking[bot] if name not in taken and (
+                    change := self._offer(one, name, bot, reaches))}
                 taken |= {*changes}
                 the_same = {name for name in changes if len({choice["settles"].get(name) for choice in choices}) == 1}
                 for names in (the_same, {*changes} - the_same):
@@ -1010,11 +1014,11 @@ class KeyChanges:
     def _offer(self, key: KeyChange, name: str, bot: str, reaches: dict[str, tuple]) -> KeyChange | None:
         """The change of ``name``, which ``bot`` has no value for, to one of those that ``key`` was found to reach, or None.
         Every bot that would get the value has to have none, to get the key too, and to have been found to reach the same."""
-        if name in self.left or not unset(self._reading.declared[bot][1].get(name)):
+        if name in self.left:
             return None
         change = self._also(name, {bot})
         for each in dict.fromkeys((bot, *(change.bots if change else ()))):
-            if unseen := _set_unseen(self._reading.plan.session, self._reading.declared[each][1], name, _may_set):
+            if unseen := _set_unseen(self._reading.plan.session, self._reading.declared[each][1], name, _may_set_at_all):
                 self.left[name] = unseen.detail
                 return None
         if change is None:
@@ -1030,9 +1034,10 @@ class KeyChanges:
                 ([each for each in change.bots if settles(each) != settles(bot)],
                  "goes to {} too, and the test did not find the same there"),
                 ([reader.who for reader in change.also if not reader.at],
-                 f"may go to {{}} too, and whether this {key.name} does is not known")):
+                 "may go to {} too, which cannot be told")):
             if who:
-                self.left[name] = (f"a value in that file {why.format(', '.join(who))}. For {bot} alone: "
+                every = " and ".join(part for part in (", ".join(who[:-1]), who[-1]) if part)
+                self.left[name] = (f"a value in {self.path} {why.format(every)}. For {bot} alone: "
                                    f"`claudlobby --fleet {self.fleet} connector keys set {key.name} --bot {bot}`")
                 return None
         return change

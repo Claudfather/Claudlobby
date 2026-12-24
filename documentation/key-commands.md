@@ -142,9 +142,9 @@ to restart the bots that still have the old one, and restart only those you name
 - **Values that a key needs.** When a key cannot be tested without another value and its bots have none, `set` asks for that
   one too. Some providers list what a key reaches, as PostHog does its projects. When that settles values that the bots have
   nowhere, `set` takes the only one, or asks you to choose. The summary before the question has them too, with the bots that
-  get them. It takes none that a bot with another key would get too, and none that a line of a `.env` may set already in a
-  form that it cannot read. It then says why, and names the command that takes the key, and what goes with it, for one bot
-  alone.
+  get them. It takes none that a line of a `.env` may set already in a form that it cannot read, and none that a bot with
+  another key would get too, and says why. In the second case it names the command that takes the key, and what goes with it,
+  for one bot alone.
 - **For one bot.** A bot's own value wins over the team's, this installation's and this computer's. `set` says which of
   them it will hide, for that bot alone. `remove --bot BOT` gives the bot the nearest of them back.
 - **What a removal does.** Before the question, `remove` says what each bot needs the key for, which level and file it goes

@@ -1044,6 +1044,18 @@ def _may_set(line: str, name: str) -> bool:
     return bool(re.search(rf"(?:^|[;&|])[ \t]*(?:\.|source)[ \t]+\S|(?<![\w$]){name}=", line))
 
 
+#: Where a shell reads in a file, or runs or exports what something gives it, also behind a word such as ``then``.
+_READS_IN = re.compile(r"""(?:^|[;&|({!]|\b(?:then|do|else)\b)[ \t]*(?:(?:\.|source|eval)[ \t]+\S"""
+                       r"""|(?:export|declare|typeset)[ \t]+(?:-\S*[ \t]+)*["']?[$`])""")
+
+
+def _may_set_at_all(line: str, name: str) -> bool:
+    """``_may_set``, or a line that reads in values in any other way, or that is no plain one and has ``name`` in it, as
+    ``read`` has. For who would save a value because there is none: a needless "perhaps" costs less there than a lost value."""
+    return _may_set(line, name) or not line.lstrip().startswith("#") and bool(
+        _READS_IN.search(line) or not _PLAIN.fullmatch(line) and re.search(rf"\b{name}\b", line))
+
+
 def _set_unseen(session: _Session, values: dict, name: str, may_set: Callable[[str, str], bool]) -> Answer | None:
     """``unknown`` when a level file cannot be read, or a line in one may set
     ``name`` where ``dotenv.read`` does not see it."""
