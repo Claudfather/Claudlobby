@@ -111,11 +111,13 @@ sign-in lease, probed from the run's own process), `busy` (maintenance or an
 update in the way), `credential_present` (an empty sign-in line in `.env`) and
 `environment_format` (a `.env` the sign-in cannot read). When two hold at once
 the first in this order is the answer. Then the started
-computer's operator check, the install card and its own refusals
+computer's operator check, `setup_denied` (the computer has no active owner or
+workspace link), the install card and its own refusals
 (`provider_install_*`), and the sign-in scope's own refusal. A no or no answer
 on the first card is `declined` or `expired` and changes nothing. A yes writes
 the approval, whose writer checks the computer again (its refusals end the run
-with nothing written), and answers `link_ready`.
+with nothing written; `setup_denied` when the owner or the workspace link is no longer
+the one from before the first card), and answers `link_ready`.
 
 **A new sign-in in place of the saved one.** A saved sign-in can end: Claude
 turns it down. The start then carries `link_claude: "replace"`, sent only when
@@ -143,22 +145,12 @@ is installed but not linked: `installed_declined` and `installed_expired` (the
 link card), `installed_` with the scope's refusal (`unsupported_provider`,
 `profile_changed`, `file_binding_changed`, `private_path_changed`), with
 `scope_changed`, with a writer refusal (`setup_denied`, `use_full_guide`,
-`not_started`, `signin_live`, `signin_unconfirmed`, `setup_source_changed`,
-`workspace_binding_required`, `workspace_native_owner_required`),
+`not_started`, `signin_live`, `signin_unconfirmed`, `setup_source_changed`),
 with the channel's own endings (`cancelled`, `disconnected`, `invalid_request`,
 `session_closed`, `output_unavailable`, `output_limit`), and
 `installed_cancelled` (a signal), `installed_unavailable` and
 `installed_internal_error` (any other failure). Without an install in this run
 the same endings keep their plain words.
-
-Two writer refusals are decided inside the write, after the person's yes:
-`workspace_binding_required` (no active workspace link remains, for example it
-was removed or changed after the run read it: a rare race) and
-`workspace_native_owner_required` (the caller is not one of the computer's own
-local accounts; not expected from the setup page, which always runs as one). Each ends the run with nothing written, as an error frame with
-`retry: false`: final for this run, and a new run starts again. After an
-install they end as `installed_workspace_binding_required` and
-`installed_workspace_native_owner_required`.
 
 ### A team start
 
@@ -218,9 +210,12 @@ computer: the start carries `{"permission_id", "decision"}`, the decision
 card built from this computer's records; if anything the plan stood on changes
 before it is recorded, it is `preview_lapsed` and nothing is recorded. On its
 yes the answer is recorded under the name the team was started with, and the bot
-that asked is sent a notice. A decline shows no card and is recorded the same
-way. Repeating an answer this computer already recorded shows no card: it
-answers `answered` again and resends an unconfirmed notice. The result is
+that asked is sent a notice. That name belongs to the person who started the
+team: it stays theirs when they pair or link the computer again, and counts for
+nobody else. Another person who takes over the computer sees the team's requests and
+can't answer them yet (`no_team`).
+A decline shows no card and is recorded the same way. Repeating an answer this
+computer already recorded shows no card: it answers `answered` again and resends an unconfirmed notice. The result is
 `state: "answered"` with `decision` and `notified`. The run never does the
 approved work, and neither reads nor writes a standing grant.
 

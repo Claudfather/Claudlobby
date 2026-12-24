@@ -52,7 +52,11 @@
               "asked_by_uid": "actor_00000000000000000000000000000007",
               "event_id": "ev_00000000000000000000000000000035",
               "question": "Is the shop open on Sundays?",
-              "asked_by_alias": "bot:web-app/lead"
+              "asked_by_alias": "bot:web-app/lead",
+              "question_id": "ev_00000000000000000000000000000035",
+              "asker_uid": "actor_00000000000000000000000000000007",
+              "asker_alias": "bot:web-app/lead",
+              "cannot_answer": null
             },
             {
               "kind": "merge",
@@ -100,7 +104,11 @@
               "asked_by_uid": "actor_00000000000000000000000000000007",
               "event_id": "ev_00000000000000000000000000000035",
               "question": "Is the shop open on Sundays?",
-              "asked_by_alias": "bot:web-app/lead"
+              "asked_by_alias": "bot:web-app/lead",
+              "question_id": "ev_00000000000000000000000000000035",
+              "asker_uid": "actor_00000000000000000000000000000007",
+              "asker_alias": "bot:web-app/lead",
+              "cannot_answer": null
             }
           ],
           "more": false,

@@ -19,6 +19,8 @@ fleet:
     model: sonnet
     channels: []
     mcp: []
+    # The bots don't use the connections of the person's own Claude account.
+    account_connectors: false
     remote_control: false
     permission_mode: auto
     dangerously_skip_permissions: false

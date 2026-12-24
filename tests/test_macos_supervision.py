@@ -13,7 +13,9 @@ from dataclasses import replace
 import os
 import platform
 import plistlib
+import pwd
 import subprocess
+import sys
 import time
 import uuid
 from pathlib import Path
@@ -171,12 +173,28 @@ def _native_scratch_job(tmp_path):
         assert absent.returncode != 0, f"cleanup failed for {target}: {stop.stderr}"
 
 
-@pytest.mark.skipif(
+needs_disposable_mac = pytest.mark.skipif(
     platform.system() != "Darwin"
     or os.environ.get("CLAUDLOBBY_CI_NATIVE_SMOKE") != "1"
     or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted",
     reason="launchctl service mutation requires an opted-in GitHub-hosted macOS runner",
 )
+
+
+@needs_disposable_mac
+def test_native_launchd_follows_the_switch_of_a_teams_job():
+    """harness/job-switch-canary.py: a throwaway job turned on, off and on again by the updater's own steps."""
+    home, label = pwd.getpwuid(os.getuid()).pw_dir, "com.switch-canary.often"
+    try:
+        done = subprocess.run([sys.executable, str(REPO / "harness/job-switch-canary.py")], capture_output=True,
+                              text=True, env={**os.environ, "HOME": home}, timeout=600)
+    finally:  # the script cleans up itself, unless the time limit ended it
+        subprocess.run(["launchctl", "bootout", f"gui/{os.getuid()}/{label}"], capture_output=True)
+        Path(home, f"Library/LaunchAgents/{label}.plist").unlink(missing_ok=True)
+    assert done.returncode == 0, done.stdout + done.stderr
+
+
+@needs_disposable_mac
 @pytest.mark.parametrize("fail_after_start", [False, True], ids=["success", "assertion-failure"])
 def test_native_launchd_scratch_lifecycle(tmp_path, fail_after_start):
     if fail_after_start:

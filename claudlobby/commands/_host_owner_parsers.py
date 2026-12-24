@@ -24,6 +24,8 @@ def register_host_owner(hosts):
     actions = owner.add_subparsers(dest="owner_action", required=True, metavar="ACTION")
     for action, help_text in (
         ("status", "Inspect this host's owner pairing without changing it"),
+        ("connect", "Connect this computer to your claudfather.ai account (interactive)"),
+        ("disconnect", "End the connection and close this computer's private address (interactive)"),
         ("workspace-status", "Inspect retained local workspace binding metadata"),
         ("initialize-workspace", "Prepare optional workspace authority (interactive)"),
         ("initialize-connected", "Prepare optional connected read-session storage (interactive)"),

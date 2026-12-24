@@ -673,7 +673,7 @@ def test_cli_list_text_and_empty_line(active, monkeypatch, capsys):
         monkeypatch.setenv(key, value)
     assert dispatch(args).lines == ("No requests waiting.",)
     row = {"permission_id": "perm_" + "0" * 32, "kind": "merge", "asked_by": "lead", "task_id": "wi_x",
-           "task_title": "T", "target": "shop: branch b at " + "a" * 40, "asked_at": "t", "project": "shop", "branch": "b", "open": True}
+           "task_title": "T\x1b[2J", "target": "shop: branch b at " + "a" * 40, "asked_at": "t", "project": "shop", "branch": "b", "open": True}
     unread = "Some requests could not be read, so more may be waiting than are listed."
     monkeypatch.setattr(team_answer, "cli_rows", lambda *a, **k: ([], False, True))
     told = dispatch(args)
@@ -683,6 +683,7 @@ def test_cli_list_text_and_empty_line(active, monkeypatch, capsys):
     monkeypatch.setattr(team_answer, "cli_rows", lambda *a, **k: ([row], True, False))
     lines = dispatch(args).lines
     assert lines[0].split("\t")[:3] == ["perm_" + "0" * 32, "merge", "lead"] and len(lines) == 2
+    assert "T\\u001b[2J" in lines[0] and "\x1b" not in lines[0]
     monkeypatch.setattr(team_answer, "cli_rows", lambda *a, **k: ([row, {**row, "open": False}], False, False))
     lines = dispatch(args).lines
     assert lines[1] == lines[0] + "\tits work has ended or moved on: it can only be declined"

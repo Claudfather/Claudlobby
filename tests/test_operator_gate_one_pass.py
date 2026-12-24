@@ -25,21 +25,13 @@ from claudlobby.commands.operator_context import require_operator_context
 from claudlobby.supervision_inventory import Adapter, collect_enrollment
 from tests.package_fixtures import source_package
 from tests.settle_clock import settle_clock
-from tests.test_supervision_inventory import Observations, _git_inventory_with_independent_updater
+from tests.test_supervision_inventory import (
+    Observations, _git_inventory_with_independent_updater, _launchd_batch)
 
 NATIVE = Path(__file__).resolve().parents[1] / "claudlobby/_runtime_scripts"
 GHOST = {"LoadState": "not-found", "ActiveState": "inactive", "UnitFileState": "", "FragmentPath": "",
          "WorkingDirectory": "", "Environment": "", "DropInPaths": "", "NeedDaemonReload": "no",
          "Triggers": "", "TriggeredBy": ""}
-
-
-def _launchd_batch(command, reader, **kwargs):
-    domain, *labels = command[6:]
-    replies = [reader([*command[:5], "svc_inventory_properties", domain + "/" + label], **kwargs)
-               for label in labels]
-    return subprocess.CompletedProcess(command, 0,
-        "".join(f"{item.stdout}\0{item.returncode}\0" for item in replies),
-        "".join(item.stderr + "\0" for item in replies))
 
 
 class Manager(Observations):
@@ -59,8 +51,6 @@ class Manager(Observations):
     def runner(self, command, **kwargs):
         function, args = command[5], command[6:]
         self.spawns.append(function)
-        if function == "svc_inventory_launchd_batch":
-            return _launchd_batch(command, self.runner, **kwargs)
         if function == "svc_inventory_properties" and self.arrive:
             self.rows.append(f"loaded\t{self.arrive}")
             self.extra[self.arrive] = {"Id": self.arrive, **GHOST}

@@ -51,6 +51,7 @@ from tests import (test_host_install as host, test_owner_computer_run as link_ru
                    test_plane_owner_connected_http as reads_door, test_plane_owner_setup_http as setup_door,
                    test_projects_read as projects_read, test_team_answer as answer_run,
                    test_team_projects as project_run, test_team_run as team_run, test_team_start as team_start)
+from tests.connected_session import approve_signin
 from tests.front_end_contract import (NOW, WRITE, Moment, Samples, difference, ids, load, numbered, paths, sample_files,
                                       taken, write)
 from tests.package_fixtures import source_package
@@ -68,6 +69,8 @@ from tests.test_task_operations import estate  # noqa: F401
 from tests.test_team_projects import running  # noqa: F401
 
 READS, ACTIONS, SETUP = reads_door.PREFIX + "read/", actions_door.PREFIX, setup_door.PREFIX
+#: Midnight in Berlin before the samples' own moment; a plus sign has to be written as %2B in an address.
+TODAY = "finished?since=2027-01-15T00:00:00%2B01:00"
 FLEET, PERSON, BOTS = "web-app", "human:sam", ("lead", "engineer", "reviewer")
 DATA = "/home/claudlobby/.local/share/claudlobby-browser/data"
 INSTALLED = "/home/claudlobby/.local/share/claudlobby-browser/install"
@@ -91,19 +94,19 @@ def owner_clock(monkeypatch):
 class Team:
     """The web-app team's records on one computer, written by the operations the bots run."""
 
-    def __init__(self, root, moment):
-        self.root, self.moment, self.ids = root, moment, {}
+    def __init__(self, root, moment, name=FLEET):
+        self.root, self.moment, self.ids, self.name = root, moment, {}, name
         moment.ago(days=3)
         initialize_plane(root)
         host = ensure_host_uid(root / "state")
         self.conn = connect(db_file(root), synchronous="FULL")
-        fleet_uid = resolve(self.conn, "fleet", FLEET, now=moment.iso())
+        fleet_uid = resolve(self.conn, "fleet", name, now=moment.iso())
         actors = {}
         for bot in BOTS:
             moment.at += 1
-            alias = f"bot:{FLEET}/{bot}"
+            alias = f"bot:{name}/{bot}"
             actors[bot] = tasks.TaskActor(resolve_party(self.conn, alias, now=moment.iso(), fleet_uid=fleet_uid), alias)
-        self.fleet = FleetConfig(FLEET, FLEET, "lead", mission="Build and look after the shop's website.", bots={
+        self.fleet = FleetConfig(name, name, "lead", mission="Build and look after the shop's website.", bots={
             "lead": BotConfig("lead", "lead", ["project-team"], mission="Plan the work and check it.",
                               manages=["engineer", "reviewer"], model="opus"),
             "engineer": BotConfig("engineer", "engineer", ["project-team"], mission="Write the code.",
@@ -117,7 +120,7 @@ class Team:
         self.bot = {bot: replace(lead, caller=actors[bot]) for bot in BOTS}
 
     def emit(self, kind, source=None, **payload):
-        (done,) = emit_batch(self.root, [{"event_type": kind, "emitter": "sample", "fleet": FLEET,
+        (done,) = emit_batch(self.root, [{"event_type": kind, "emitter": "sample", "fleet": self.name,
                                           "occurred_at": self.moment.iso(), "payload": payload,
                                           **({"source_ref": source} if source else {})}])
         assert done.status in ("committed", "duplicate"), done  # duplicate: a scan that found this part unchanged
@@ -304,7 +307,7 @@ def reads(tmp_path, profile, monkeypatch, moment):  # noqa: F811
     initialize_plane(new)
     ensure_host_uid(new / "state")
     with connected(new, profile, []) as read:
-        ask(read, "no-team-yet", "summary", "overview", "fleets", "channel", "tasks", "waiting", "identities", "inventory", "org",
+        ask(read, "no-team-yet", "summary", "overview", "fleets", "channel", "tasks", "waiting", TODAY, "identities", "inventory", "org",
             "utilization", "search?q=form", "grid", "presence", "trust", "stream?once=1")
 
     recorder = tmp_path / "recorder"  # from here on the computer's recorder is running
@@ -341,7 +344,64 @@ def reads(tmp_path, profile, monkeypatch, moment):  # noqa: F811
 
         samples.http("reads/tasks", "the-first-of-two-pages", first, "GET " + READS + "tasks" + here, short)
         ask(read, "the-second-page", f"tasks{here}&cursor={after}")
+        ask(read, "nothing-finished-yet", TODAY)
+        for number, task in enumerate(made[:51]):
+            moment.ago(minutes=60 - number)
+            given = team.act(tasks.assign, "lead", task, bot_id="engineer")
+            team.act(tasks.complete, "engineer", given.assignment_id, ReportPayload("completed", summary=f"Task {number + 1} is done."))
+        moment.at = NOW
+        first = read(TODAY)
+        after = first.json()["data"]["next_cursor"]
+        samples.say(after, "the-next-cursor-of-the-page-before")
+
+        def ends(answer):
+            rows = answer["data"]["finished"]
+            assert [row["task_title"] for row in rows] == [f"Task {number}" for number in range(51, 1, -1)]
+            del rows[1:-1]
+            return "The 48 tasks between these two are left out of data.finished."
+
+        samples.http("reads/finished", "the-first-of-two-pages", first, "GET " + READS + TODAY, ends)
+        ask(read, "the-second-page", f"{TODAY}&cursor={after}")
     team.conn.close()
+
+    done = computer("done")
+    team, shop = Team(done, moment), Team(done, moment, "shop")
+    (done / "state/plane/capture.json").write_text(json.dumps({FLEET: "full", "shop": "metadata"}))
+
+    def finish(team, title, summary, step=tasks.complete, **links):
+        given = team.task(title, title, "engineer")
+        report = {"summary": summary} if step is tasks.complete else {"reason": summary}
+        team.act(step, "engineer", given.assignment_id,
+                 ReportPayload("completed" if step is tasks.complete else "failed", **report, **links))
+
+    moment.ago(hours=9, minutes=30)  # half past eleven in Berlin, the evening before
+    finish(team, "Write the welcome page", "The welcome page is written.")
+    moment.ago(hours=6)
+    checked = team.task("prices", "Add the prices page", "reviewer")
+    team.act(tasks.progress, "reviewer", checked.assignment_id,
+             ReportPayload("progress", summary=f"APPROVE {'b' * 40}\nThe page is right and its test passes."))
+    moment.ago(hours=5)
+    given = team.act(tasks.reassign, "lead", checked.task_id, bot_id="engineer", reason="Checked. Please put it in.")
+    pull = "https://github.com/example/first-project/pull/7"
+    team.act(tasks.complete, "engineer", given.assignment_id, ReportPayload(
+        "completed", summary="The prices page is in, with all twelve prices.", pr_url=pull, pr_role="authored",
+        artifacts=("https://shop.example.test/prices",), issues=("https://github.com/example/first-project/issues/3",)))
+    moment.ago(hours=4)
+    finish(shop, "Count the stock", "Forty-one boxes.")
+    moment.ago(hours=3)
+    finish(team, "Compare three ways to take orders", "I compared three ways to take orders. " * 12)
+    moment.ago(hours=2)
+    finish(team, "Publish the site to the test address", "The test address refused the upload: no permission.", tasks.fail)
+    moment.at = NOW
+    with connected(done, profile, PANES) as read:
+        ask(read, "since-midnight", TODAY)
+        ask(read, "one-team", TODAY + "&fleet=shop")
+        ask(read, "what-failed", TODAY + "&state=failed")
+        ask(read, "a-time-without-a-zone", "finished?since=2027-01-15T00:00:00")
+        emit_batch(done, [{"event_type": "system", "emitter": tasks.TASK_EMITTER, "fleet": "shop", "payload": {
+            "event": "task_moved", "subject_kind": "fleet", "subject": "shop", "data": {"task_id": "not a move"}}}])
+        ask(read, "a-team-it-cannot-read-in-full", TODAY)
+    team.conn.close(), shop.conn.close()
 
     busy = computer("busy")
     team = Team(busy, moment)
@@ -714,7 +774,7 @@ def replacement(replacing, profile, monkeypatch):  # noqa: F811
     monkeypatch.setenv("HOME", str(link.access.root.parent / "a-home"))
     # An approval names the home it was given for.
     link.scope = provider_signin.approved_scope(link.program, link.access.root, link.scope["account_directory"])
-    link.approval = link.engine.signin.link.write(link.scope, replaces=True)
+    link.approval = approve_signin(link.engine.signin.link, link.scope, replaces=True)
     (lead / "data").mkdir(parents=True)
     (lead / "bot.conf").write_text("BOT_SERVICE=com.example.lead\n")
     (lead / "data/.signed-out").write_text(f"{NOW - 3600}\n")
@@ -747,10 +807,10 @@ def replacement(replacing, profile, monkeypatch):  # noqa: F811
         second = begin("the-second-tab-once-the-first-has-ended")
         ends(second, "claude-refused-the-new-one", '{"type":"result","is_error":true,"api_error_status":401}')
         ask("replacement", "state-with-the-old-one-kept", "state")
-        approval = engine.signin.link.write(link.scope, replaces=True)
+        approval = approve_signin(engine.signin.link, link.scope, replaces=True)
         ends(begin("begun-after-another-yes"), "claude-did-not-answer",
              '{"type":"result","is_error":true,"api_error_status":529}')
-        approval = engine.signin.link.write(link.scope, replaces=True)
+        approval = approve_signin(engine.signin.link, link.scope, replaces=True)
         ends(begin("begun-a-third-time"), "connected", '{"type":"result","is_error":false}')
         ask("replacement", "state-once-replaced", "state")
     return samples

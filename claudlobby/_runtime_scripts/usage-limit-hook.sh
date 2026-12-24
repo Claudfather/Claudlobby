@@ -1,7 +1,8 @@
 #!/bin/bash
 # usage-limit-hook.sh — StopFailure and Stop hook (#996): the bot's own record
 # of a usage-limit stop, for keepalive to act on, and of a Claude sign-in that
-# Claude refused, for every read of the bot's state.
+# Claude refused, for every read of the bot's state; and the plane's record of a
+# turn that ended on any other error (#3126).
 #
 # Claude Code ends a turn that a claude.ai usage limit stopped with a
 # StopFailure hook whose payload names the error and the limit line itself
@@ -25,7 +26,9 @@
 #                                  reads it)
 #   StopFailure, any other error   leaves both markers as they are: an
 #                                  overloaded or network error says nothing
-#                                  about a limit or a sign-in
+#                                  about a limit or a sign-in. Records
+#                                  turn_failed on the plane, with the error's
+#                                  name; fleet-pulse tells the manager
 #   Stop                           removes each marker when input reached the
 #                                  session after it was written: a newer turn
 #                                  ended normally, so no limit holds the bot
@@ -64,7 +67,7 @@ fi
 
 # The PROGRAM rides argv (-c) and the payload rides stdin (the #1402 lesson).
 IFS= read -r -d '' PYPROG <<'PYEOF' || true
-import fcntl, json, os, sys, tempfile, time
+import fcntl, json, os, re, sys, tempfile, time
 marker = sys.argv[1]
 data = os.path.dirname(marker)
 signed_out = os.path.join(data, ".signed-out")
@@ -73,7 +76,11 @@ try:
 except ValueError:
     sys.exit(0)
 event, error = p.get("hook_event_name"), p.get("error")
-if event != "Stop" and (event != "StopFailure" or error not in ("rate_limit", "authentication_failed")):
+if event == "StopFailure" and error not in ("rate_limit", "authentication_failed"):
+    named = isinstance(error, str) and re.fullmatch("[A-Za-z0-9_]+", error)
+    print("failed\t" + (error if named else "unknown"))
+    sys.exit(0)
+if event not in ("Stop", "StopFailure"):
     sys.exit(0)
 try:
     fcntl.flock(os.open(data, os.O_RDONLY), fcntl.LOCK_EX)  # held until this process ends
@@ -118,18 +125,17 @@ print("hit\t" + text)
 PYEOF
 
 result=$(printf '%s' "$PAYLOAD" | python3 -S -E -c "$PYPROG" "$MARKER" 2>/dev/null) || exit 0
-case "$result" in
-    hit$'\t'*)
-        # The plane's record of the stop, beside the marker keepalive acts on.
-        if [ "${PLANE_EMIT_DISABLED:-0}" != 1 ] && [ -n "${FLEET_NAME:-}" ]; then
-            LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-            # shellcheck source=lib-common.sh
-            . "$LIB_DIR/lib-common.sh" 2>/dev/null || exit 0
-            set +e
-            emit_fleet_event usage_limit_hit hook \
-                "{\"limit_line\":\"$(json_escape "${result#hit$'\t'}")\"}" \
-                "$BOT_DIR" "${BOT_ID:-${BOT_NAME:-}}" >/dev/null 2>&1
-        fi
-        ;;
-esac
+case "$result" in hit$'\t'* | failed$'\t'*) ;; *) exit 0 ;; esac
+# The plane's record of the stop: a limit's stands beside the marker keepalive acts on.
+if [ "${PLANE_EMIT_DISABLED:-0}" != 1 ] && [ -n "${FLEET_NAME:-}" ]; then
+    LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+    # shellcheck source=lib-common.sh
+    . "$LIB_DIR/lib-common.sh" 2>/dev/null || exit 0
+    set +e
+    said=$(json_escape "${result#*$'\t'}")
+    case "$result" in
+        hit*) emit_fleet_event usage_limit_hit hook "{\"limit_line\":\"$said\"}" "$BOT_DIR" "${BOT_ID:-${BOT_NAME:-}}" ;;
+        *) emit_fleet_event turn_failed hook "{\"error\":\"$said\"}" "$BOT_DIR" "${BOT_ID:-${BOT_NAME:-}}" ;;
+    esac >/dev/null 2>&1
+fi
 exit 0

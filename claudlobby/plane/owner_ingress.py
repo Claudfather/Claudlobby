@@ -8,6 +8,8 @@ authentication; same-UID/root adversaries remain outside this boundary.
 
 The configured native CLI talks to its local daemon; no HTTP API, login name,
 email, browser credential, or long-lived identity/realm cache is used here.
+``account`` alone reads a login name, for a person at this computer's own
+terminal to recognise; nothing is decided by it.
 """
 
 from __future__ import annotations
@@ -221,11 +223,15 @@ class NativePrincipalResolver:
         if prefs.get("ControlURL") != _CONTROL_URL:
             raise AccessDenied("owner_identity_control_refused")
 
+    async def _who(self, source) -> tuple[PrincipalRef, dict]:
+        await self._realm()
+        whois = await self._command("whois", "--json", "--proto=tcp", str(source))
+        identity = _human(whois, source)
+        await self._realm()
+        return identity, whois["UserProfile"]
+
     async def _admit(self, source) -> PrincipalRef:
-        await self._realm()
-        identity = _human(await self._command("whois", "--json", "--proto=tcp", str(source)), source)
-        await self._realm()
-        return identity
+        return (await self._who(source))[0]
 
     async def _bounded(self, lookup):
         # Reservation does not yield: active + queued work is bounded on this
@@ -249,6 +255,12 @@ class NativePrincipalResolver:
         if not isinstance(source, (ipaddress.IPv4Address, ipaddress.IPv6Address)):
             raise AccessDenied("owner_identity_source_refused")
         return await self._bounded(lambda: self._admit(source))
+
+    async def account(self, source) -> tuple[PrincipalRef, str]:
+        """The person behind ``source``, and the login name that Tailscale gives for them in the same answer."""
+        person, profile = await self._bounded(lambda: self._who(source))
+        name = profile.get("LoginName")
+        return person, name if isinstance(name, str) else ""
 
     async def server_status(self):
         async def inspect():

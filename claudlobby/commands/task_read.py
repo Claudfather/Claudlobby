@@ -121,9 +121,24 @@ def _read(args) -> CommandOutput:
         with closing(connect_ro(db_file(destination.paths.root))) as conn:
             conn.execute("BEGIN")
             require_current_schema(conn)
-            if args.public_command == "task.list":
-                page = list_tasks(conn, fleet_uid=bindings["fleet_uid"], state=args.state,
-                                  bot_uid=bot_uid, limit=args.limit, cursor=args.cursor)
+            if args.public_command == "task.list" and args.since is not None:
+                from ..finished_tasks import PAGE, list_finished
+                page = list_finished(conn, fleets={bindings["fleet_uid"]: destination.fleet.name}, since=args.since,
+                                     state=args.state, bot_uid=bot_uid,
+                                     limit=PAGE if args.limit is None else args.limit, cursor=args.cursor)
+                data = {"fleet": destination.fleet.name, "manager": bindings["manager"], "bot": args.bot,
+                        "since": args.since, "items": list(page.items), "next_cursor": page.next_cursor,
+                        "unread": list(page.unread)}
+                lines = tuple("\t".join((item["finished_at"], item["task_id"], " ".join(item["task_title"].split()),
+                                         " ".join((item["summary"] or f"(result {item['summary_state']})").split())))
+                              for item in page.items)
+                if page.unread:
+                    lines += ("Some of this team's tasks could not be read, so more may have ended than are listed.",)
+                if page.next_cursor:
+                    lines += (f"next_cursor: {page.next_cursor}",)
+            elif args.public_command == "task.list":
+                page = list_tasks(conn, fleet_uid=bindings["fleet_uid"], state=args.state, bot_uid=bot_uid,
+                                  limit=100 if args.limit is None else args.limit, cursor=args.cursor)
                 data = {"fleet": destination.fleet.name, "manager": bindings["manager"],
                         "bot": args.bot, **_task_page(page.items),
                         "next_cursor": page.next_cursor, "issues": [asdict(issue) for issue in page.issues]}

@@ -962,7 +962,8 @@ class SetupEngine:
 
         None with no link approval, one that lapsed unused (no attempt has its generation and its
         ``unused_until`` has passed), one whose whole allowance (``expires_at``) has passed with no attempt
-        running, or one that cannot be read: the view then offers Link Claude again. ``replacing`` leaves out every
+        running, one made under another connection than this computer's active one, or one that cannot be read:
+        the view then offers Link Claude again. ``replacing`` leaves out every
         approval but one that replaces the saved sign-in. Otherwise ``generation`` and ``phase``:
         ``approved`` before its first attempt, ``waiting`` while its current attempt runs (a starting or
         waiting row with the sign-in lease held), else ``ended``. Then that attempt's ``attempt_id``,
@@ -976,6 +977,7 @@ class SetupEngine:
             with self.store.access._connection() as conn:
                 approval=LinkStore._read(conn)
                 if approval is None or replacing and not approval.replaces: return None
+                if approval.binding_snapshot!=self.store.connected.standing(conn)[1]: return None  # another connection's
                 rows=0
                 current=None
                 if "setup_provider" in _names(conn):

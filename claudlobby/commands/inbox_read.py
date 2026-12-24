@@ -7,11 +7,21 @@ from datetime import datetime, timezone
 import sqlite3
 
 from ..command_result import CommandFailure, CommandOutput
+from ..plain_words import visible
 
+_ON_ITS_WAY = {False: "{bot} does not have it yet, and it goes out once {bot} is running and its input box is empty",
+               "held": "{bot} is restarting for an update and gets it when it is back",
+               "unknown": "nothing confirms yet that {bot} got it",
+               "sign_in": "{bot} is signed out of Claude. Sign it in and send it any message. The answer follows once it has replied",
+               "menu": "{bot} has a menu or a question on its screen, and the answer goes out once that is closed",
+               "input_box": "{bot} shows no input box. It may be starting, or waiting for a sign-in or an answer",
+               "typed_text": "text is waiting in {bot}'s input box, and the answer goes out once that is sent or cleared",
+               "cannot_send": "it can't be sent to {bot} any more, so send the team a message instead"}
 
 def dispatch(args) -> CommandOutput:
     from ..activation_identity import read_current_identity_bindings
     from ..activation_state import ActivationError
+    from ..application_questions import answers_on_their_way
     from ..brief import ALERT_WINDOW_H, _alerts_section, plane_session
     from ..active_config import runtime_read_stamp
     from ..config_plan import PlanError
@@ -82,7 +92,7 @@ def dispatch(args) -> CommandOutput:
             scope = {"host_uid": bindings["host_uid"], "fleet_uid": bindings["fleet_uid"],
                      "viewer_uid": viewer_uid, **selected.cursor_scope,
                      "limit": args.limit}
-            page = project_inbox(session.conn, session.pr, fleet=destination.fleet.name,
+            page = project_inbox(session.conn, session.pr, root=destination.paths.root, fleet=destination.fleet.name,
                                  fleet_uid=bindings["fleet_uid"], viewer_uids=entry["uids"],
                                  scope=scope, limit=args.limit, cursor=args.cursor)
             from ..workstreams import blocked_waits
@@ -91,6 +101,9 @@ def dispatch(args) -> CommandOutput:
                 lease_days=destination.fleet.workstreams.lease_days)["workstreams"],
                 int(datetime.now(timezone.utc).timestamp()))
             degraded = []
+            on_their_way = answers_on_their_way(
+                session.conn, destination, bot_uids=bindings["bots"], host_uid=bindings["host_uid"],
+                fleet_uid=bindings["fleet_uid"])
             alerts = _alerts_section(destination.paths, viewer_bot,
                                      int(datetime.now(timezone.utc).timestamp()),
                                      degraded, plane=session)
@@ -109,6 +122,7 @@ def dispatch(args) -> CommandOutput:
                             "read_position": {"acked_through_seq": page.prior_seq,
                                               "ack_event_seq": page.prior_ack_seq}},
                 "attention": {"recorded_escalations": list(page.recorded_escalations),
+                              "answers_on_their_way": on_their_way,
                               "blocked_workstream_waits": waits,
                               "escalation_observation": "currently_open_task_escalations_including_queued_work",
                               "alerts": None if alert_omitted else alerts,
@@ -124,7 +138,7 @@ def dispatch(args) -> CommandOutput:
                  f"currently open task escalations (including queued work): {len(page.recorded_escalations)}; "
                  f"critical alerts in last {ALERT_WINDOW_H}h: "
                  f"{'unavailable' if alert_omitted else len(alerts)}")
-        lines += tuple(f"task {task.task_id}\t{task.state or 'unresolved'}\t{task.title}"
+        lines += tuple(f"task {task.task_id}\t{task.state or 'unresolved'}\t{visible(task.title)}"
                        for task in page.work)
         if page.issues:
             blocking = sum(issue.blocking for issue in page.issues)
@@ -140,11 +154,13 @@ def dispatch(args) -> CommandOutput:
                        for row in reports)
         lines += tuple(
             f"task escalation {row['task_id']}\tassignment={row['assignment_id'] or '-'}"
-            f"\tevent={row['event_id']}\tquestion={row['question'] or ''}"
+            f"\tevent={row['event_id']}\tquestion={visible(row['question'])}"
             for row in page.recorded_escalations)
+        lines += tuple(f"answer to {row['question_id']}\ttask={row['task_id']}\tsaved; "
+                       + _ON_ITS_WAY.get(row["waits_for"], _ON_ITS_WAY[row["notified"]]).format(bot=row["bot"]) for row in on_their_way)
         lines += tuple(f"workstream wait {row['id']}\ton={row['waiting_on'] or 'unknown'}"
                        f"\tage_seconds={row['age_seconds'] if row['age_seconds'] is not None else 'unknown'}"
-                       f"\tnote={row['note'] or ''}" for row in waits)
+                       f"\tnote={visible(row['note'])}" for row in waits)
         lines += tuple(f"inbox {item.field} {item.mode}: {item.reason}" for item in degraded)
         if page.next_cursor:
             lines += (f"next_cursor: {page.next_cursor}",)

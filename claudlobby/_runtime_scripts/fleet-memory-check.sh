@@ -16,11 +16,14 @@
 #   TELEGRAM_STATE_DIR      — dir containing .env with TELEGRAM_BOT_TOKEN
 #                             (default: ~/.claude/channels/telegram)
 #
-# Exits 0 always — monitoring scripts must never abort fleet operations.
+# Exits 0 on OK and on alert — monitoring scripts must never abort fleet operations.
 # Output goes to $CLAUDLOBBY_ROOT/state/logs/fleet-memory-check.log and stdout.
+# The alert goes out before the first line is written, and a log that cannot be
+# written does not end the run. The script then exits 1.
 set -euo pipefail
 
 LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+LIB_COMMON_NO_SCRATCH=1   # its alert has to go out from a full disk too
 # shellcheck source=lib-common.sh
 . "$LIB_DIR/lib-common.sh"
 install_error_trap ""
@@ -46,8 +49,21 @@ while [ $# -gt 0 ]; do
 done
 
 LOG="$CLAUDLOBBY_ROOT/state/logs/fleet-memory-check.log"
-setup_log_dir "$LOG"
+setup_log_dir "$LOG" || true      # log_line then says that it could not write
 TS=$(ts_iso)
+
+# One line to stdout and to the log. On a full disk the log loses the line, and the run goes on.
+LOG_LOST=""
+log_line() {
+    printf '%s\n' "$1" | tee -a "$LOG" || LOG_LOST=1
+}
+
+# The end of the run. Only a line that the log lost fails the job.
+finish() {
+    [ -n "$LOG_LOST" ] || exit 0
+    emit_script_error "" "fleet-memory-check.sh" 1 "could not write $LOG" >/dev/null || true
+    exit 1
+}
 
 # --- Available RAM (MB) -------------------------------------------------------
 # /proc/meminfo is Linux-only; fall back to `vm_stat` on macOS.
@@ -68,8 +84,8 @@ AVAIL_MB=$(avail_ram_mb)
 TOTAL_MB=$(total_ram_mb)
 
 if [ -z "$AVAIL_MB" ] || [ "$AVAIL_MB" -eq 0 ]; then
-    echo "$TS ERROR — could not determine available RAM" | tee -a "$LOG"
-    exit 0
+    log_line "$TS ERROR — could not determine available RAM"
+    finish
 fi
 
 # --- Fleet RSS (MB) -----------------------------------------------------------
@@ -147,15 +163,10 @@ else
     AVAIL_PCT=0
 fi
 
-# --- Report -------------------------------------------------------------------
-
-SUMMARY="fleet RSS ${FLEET_RSS_MB} MB, avail ${AVAIL_MB} MB (${AVAIL_PCT}% of ${TOTAL_MB} MB), reserve floor ${RESERVE_MB} MB (${RESERVE_PCT}%)"
-
-echo "$TS $SUMMARY" | tee -a "$LOG"
-per_bot_summary | tee -a "$LOG" || true
-
 # --- Alert --------------------------------------------------------------------
+# Before the report: it needs no room on the disk, and the report's lines do.
 
+ALERT_MSG=""
 if [ "$AVAIL_MB" -lt "$RESERVE_MB" ]; then
     # Name the door — with its direction. Under the 60s keepalive a
     # `systemctl --user stop` cannot free RAM: restart_bot_service has no
@@ -168,13 +179,23 @@ if [ "$AVAIL_MB" -lt "$RESERVE_MB" ]; then
     # reaches the manager pane and Telegram, and the 5am phone skimmer
     # stops reading early.
     ALERT_MSG="available RAM ${AVAIL_MB} MB (${AVAIL_PCT}% of total) on $(hostname) is below reserve floor ${RESERVE_MB} MB (${RESERVE_PCT}%). Fleet RSS ${FLEET_RSS_MB} MB. To free RAM: check for uncommitted WIP, then stop an idle bot — claudlobby --root <root> --fleet <fleet> bot stop <bot-id>. Do NOT use systemctl --user stop: keepalive restarts it within 60s and it frees nothing. De-enrolment is what keepalive cannot walk back; reconcile shows it as unsupervised-down."
-    echo "$TS ALERT — $ALERT_MSG" | tee -a "$LOG"
     # Shared signal path (fleet event + manager tmux nudge + Telegram):
     # delivery works fleet-less (host job) via the cross-fleet fallback.
     emit_failure_alert "$(resolve_bots_dir "$FLEET_NAME")" "memory_high" "$ALERT_MSG"
-else
-    echo "$TS OK — fleet RAM usage within threshold" | tee -a "$LOG"
 fi
 
-# Monitoring scripts must always exit 0 so cron/watchdog chains continue.
-exit 0
+# --- Report -------------------------------------------------------------------
+
+SUMMARY="fleet RSS ${FLEET_RSS_MB} MB, avail ${AVAIL_MB} MB (${AVAIL_PCT}% of ${TOTAL_MB} MB), reserve floor ${RESERVE_MB} MB (${RESERVE_PCT}%)"
+
+log_line "$TS $SUMMARY"
+# Best effort. `trap - ERR`: bash 3.2 can fire the inherited trap inside the substitution.
+BOTS=$(trap - ERR; per_bot_summary) || true
+[ -z "$BOTS" ] || log_line "$BOTS"
+if [ -n "$ALERT_MSG" ]; then
+    log_line "$TS ALERT — $ALERT_MSG"
+else
+    log_line "$TS OK — fleet RAM usage within threshold"
+fi
+
+finish

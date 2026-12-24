@@ -35,12 +35,14 @@ when all are taken, a new one replaces the oldest, and one waiting for the local
 confirmation goes last.
 
 A page and the terminal name a request by eight digits. Both work them out from
-the request's digest, so nothing more is stored: the first 64 bits of SHA-256 over
-`claudlobby workspace link code v1`, a newline and the digest in lowercase hex,
-modulo 10^8, with leading zeros. `tests/fixtures/workspace_link_codes.json` holds
-examples, and the website keeps a copy. The digits choose a request and approve
-nothing, so they are typed in the open. A code that no waiting request has, that
-two have, or whose request has no verified statement or has run out, is refused.
+the request's digest and the id (`jti`) of the website's signed statement for it, so
+nothing more is stored: the first 64 bits of SHA-256 over
+`claudlobby workspace link code v2`, a newline, the digest in lowercase hex, a newline
+and the id, modulo 10^8, with leading zeros. A request nobody signed for has none.
+`tests/fixtures/workspace_link_codes.json` holds examples, and the website keeps a
+copy. The digits choose a request and approve nothing, so they are typed in the open.
+A code that no waiting request has, that two have, or whose request has run out, is
+refused.
 
 `confirm-workspace` takes three codes at most, and never shows one that is
 waiting. If a request runs out while its details are read, that was one of the
@@ -84,6 +86,89 @@ workspace list. An existing connected session can still read the host.
 To end that workspace's access immediately, use the local revoke command
 above. [Connected reads and revocation](owner-connected-read.md#canonical-reads-and-loss)
 
+## Replacing a connection in one write
+
+A computer that was connected before may be paired with another person, or linked to
+another account or workspace. `OwnerAccess.replacement()` swaps the whole connection in
+one transaction of the owner database: the old pairing, link, sessions, waiting
+requests, action grants and unanswered team plans end, and the new pairing and link
+stand, or nothing changes. A stored approval of a setup or of a Claude sign-in names the
+exact link it was given under, so it stops standing with it. `host owner connect` and
+`host owner disconnect` use it ([below](#connecting-from-the-computers-own-terminal)).
+
+1. `connection()` reads what is stored, for a person to see before it ends.
+2. `open(person, issuer=..., operational_origin=..., expected=...)` lets exactly one
+   Tailscale account, the one its local caller found to own this computer, ask for a
+   link for 15 minutes. It prepares missing storage, also on a computer nobody was
+   paired with, and drops requests that waited before. Until it closes, only that
+   account passes the bootstrap routes below, and `/link` answers it `not_linked`. The
+   account can read nothing and start nothing, and the old connection keeps working.
+3. `replace(opened, expected_proposal=...)` runs after the local yes to exactly that
+   request. It refuses when time ran out, when another `open` came after this one, and
+   when the pairing or link changed meanwhile. The ordinary `confirm-workspace` refuses
+   such a request, because it says nothing about a connection that ends.
+4. `close(opened)` gives up and leaves the old connection as it was. The local caller
+   does this whenever it ends without a yes. One that ran out is dropped at the next
+   ordinary request for a link, and pairing this computer the ordinary way ends it too.
+
+`end(expected=...)` ends the pairing and the link together and starts nothing. History
+stays in both cases: ended pairings and links keep their rows.
+
+An action asked for by a session checks that session and its grant once more right before
+it hands its work over, so one that is still being prepared when the write lands is
+refused. One that was handed over already completes, as after any revocation.
+
+A kill or a power loss during a write to this database leaves the state from before it
+or from after it, never a mix. The next read undoes a half-written part first.
+
+## Connecting from the computer's own terminal
+
+On a Linux computer that already runs teams, one command connects it to the person's
+own account on the website:
+
+```
+claudlobby host owner connect
+claudlobby host owner disconnect
+```
+
+`connect` needs two things first: the owner service with the website's two addresses in
+this computer's settings (`host.jobs.plane-owner`,
+[persistent serving](observable-plane.md#private-socket-owner-server-and-source-binding)), and
+Tailscale signed in to a person's account, with web certificates turned on. It never
+writes the settings file and never stops or restarts a bot.
+
+1. It looks at everything and changes nothing. Whatever stands in the way is named with
+   what to do: an update that didn't finish, a second Tailscale, another use of port 443,
+   a public address (Funnel), a service file that isn't ours, records of another computer.
+2. It lists what a yes changes, only the lines that apply, and asks. No is the default.
+3. It asks for this computer's password with `sudo`, every time, and gives the rights back
+   after the last step. Until then nothing has changed.
+4. It ends another person's connection, if there is one. Then it makes the owner storage,
+   marks the records as this computer's own (as `bind-source` does) and waits until the
+   owner service answers. As root it runs only the system's own programs: it writes the
+   [owner relay](#serve-target-the-owner-relay)'s two unit files, enables its socket, points
+   Tailscale Serve's port 443 at it and lets the account's programs run without a login.
+5. It asks its own address for the public line of `/owner`, through Tailscale's port and
+   with the certificate checked. That proves relay, Serve entry, certificate and service.
+   It doesn't prove Tailscale's access rules, or that another device finds the way.
+6. It takes the eight digits that the person's own page shows, says which website asks and
+   since when, and asks once more. That yes makes the account this computer's only
+   connection in [one write](#replacing-a-connection-in-one-write), for reading only.
+
+The connection of the same person stays as it was until the second yes. Every end reads the
+computer again and says what is true then: whether a website can read it, and which files
+and address are there. Every step looks before it acts, so the command can run again after
+any end; for a connection that the website can't reach any more, for example
+after the computer got another name, that repairs the address and asks for no digits.
+Every question ends by itself, because an update waits for a command that still runs.
+
+`disconnect` ends the connection first, without a password and also while an update is
+unfinished. Then it takes away the Serve entry, the relay's two files and its socket, also
+what a stopped run left half made. Teams and their history stay, and so do programs that run
+without a login; it names the command that turns that off. Tailscale can only take off the
+entry of the computer's present name; an older one is named and leads nowhere.
+
+An account that can't use `sudo` can't connect this way. macOS can't yet.
 
 ## Optional HTTP bootstrap precursor
 
@@ -99,7 +184,8 @@ Authorization and require exact configured operational Origin, host, JSON and
 intent. Their finite preflight allows only POST, Content-Type and
 X-Claudlobby-Owner. Native contained Serve/WhoIs identity must be the current
 paired owner; Origin is not identity. Headers/errors are private/no-store and
-never expose assertion, private paths or exception details. Local confirmation
+never expose assertion, private paths or exception details. While a replacement is open,
+its next owner takes the paired owner's place on these routes. Local confirmation
 remains mandatory; staging does not issue a session, read or action grant.
 
 Challenges accept only `{}` (1024 bytes), stages only `{nonce,assertion}`

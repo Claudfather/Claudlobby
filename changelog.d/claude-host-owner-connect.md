@@ -1,0 +1,3 @@
+### Added — connect a computer that already runs teams to claudfather.ai with one command
+
+`claudlobby host owner connect`, on a Linux computer, lists what it will change, asks for a yes and for the computer's password, opens the computer's private address on Tailscale, and then connects the website account whose eight digits you type. It can be run again after any end, and repairs the address after the computer got another name. `claudlobby host owner disconnect` ends the connection and takes the address away. Neither stops or restarts a bot, and neither writes the settings file. A new connection can only read; what a person may do from the website is still allowed separately. See `documentation/architecture/owner-workspace.md`.

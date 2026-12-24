@@ -940,6 +940,37 @@ svc_activation_clear_runtime_mask() {
     [ "$SVC_ACT_FILE_STATE $SVC_ACT_LOAD" = "$SVC_ACT_OLD_FILE $SVC_ACT_OLD_LOAD" ]
 }
 
+# svc_activation_retire FILE TARGET: end the pause of a unit whose definition the
+# caller has removed for good, and prove that nothing is left of it. On Linux it
+# removes only this user's exact runtime mask for TARGET; a restart may have
+# taken that already. It also clears what systemd keeps of a last run that failed,
+# once no process is left. It never starts or stops anything.
+svc_activation_retire() {
+    local file="$1" target="$2" link
+    [ ! -e "$file" ] && [ ! -L "$file" ] || { _svc_activation_unknown "$target still has a definition"; return 3; }
+    case "$_OS" in
+        Linux)
+            _svc_activation_linux_target "$file" "$target" || return 3
+            link="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/systemd/user/$target"
+            if [ -e "$link" ] || [ -L "$link" ]; then
+                _svc_activation_runtime_mask "$link" "$target" || { _svc_activation_unknown "$target runtime node is not a mask"; return 3; }
+                systemctl --user unmask --runtime "$target" || return $?
+            fi
+            systemctl --user daemon-reload || return $?
+            _svc_activation_read "$file" "$target" || return 3
+            # systemd keeps a failed unit after its file is gone until this command clears it.
+            if [ "$SVC_ACT_LOAD:$SVC_ACT_ACTIVE:${SVC_ACT_MAIN_PID:-0}:${SVC_ACT_CONTROL_PID:-0}:$SVC_ACT_GROUP" = not-found:failed:0:0: ]; then
+                systemctl --user reset-failed "$target" || return $?
+            fi
+            ;;
+    esac
+    _svc_activation_read "$file" "$target" || return 3
+    case "$_OS:$SVC_ACT_LOAD:$SVC_ACT_ACTIVE" in
+        Linux:not-found:inactive|Darwin:unloaded:inactive) return 0 ;;
+    esac
+    _svc_activation_unknown "$target is still there"
+}
+
 # The names a Linux activation read asks the manager about; anything else
 # refuses before any manager call.
 _svc_activation_linux_target() {
@@ -1696,7 +1727,10 @@ EOF
             case "$manager" in Aqua) domain="gui/$uid" ;; Background) domain="user/$uid" ;; *) return 3 ;; esac
             printf 'domain\t%s\n' "$domain"
             printf 'directory\t%s\n' "$HOME/Library/LaunchAgents" /Library/LaunchAgents /System/Library/LaunchAgents
-            launchctl list || return 3
+            # Its reader takes a carriage return for a line end, which would make one job two.
+            output=$(launchctl list) || return 3
+            case "$output" in *$'\r'*) return 3 ;; esac
+            printf '%s\n' "$output"
             ;;
         *) return 3 ;;
     esac

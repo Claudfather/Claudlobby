@@ -571,7 +571,6 @@ _LINK_CODE_TRIES = 3
 _LINK_CODE_REFUSED = {
     "invalid_credential": "That isn't eight digits.",
     "workspace_request_expired": "No waiting request has that code, or its time ran out.",
-    "workspace_proposal_missing": "The website hasn't finished sending that request.",
     "workspace_code_shared": "Two waiting requests have that code, so neither was used.",
 }
 
@@ -814,6 +813,9 @@ def dispatch(args):
                                   "mission_grants": [asdict(g) for g in status.mission_grants]},
                                  lines=tuple(lines))
         with _terminal(paths.root) as terminal:
+            if args.owner_action in {"connect", "disconnect"}:
+                from . import host_owner_connect
+                return getattr(host_owner_connect, args.owner_action)(store, terminal)
             if args.owner_action == "revoke-workspace-connector":
                 return _revoke_workspace_connector(store, terminal)
             if args.owner_action in {"allow-setup", "revoke-setup"}:

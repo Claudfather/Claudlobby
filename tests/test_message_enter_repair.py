@@ -576,6 +576,43 @@ def test_read_box_says_whether_the_box_holds_text_before_a_send(frame, state):
         assert log.read_bytes() == b""
 
 
+@pytest.mark.parametrize(("screen", "place"), [
+    ("usage-limit-menu", "menu"), ("menu-option", "menu"), ("compact-question-menu", "menu"),
+    ("idle-permission", "none"), ("predraw-empty", "none"), ("unknown-blank", "none"), ("unknown-output", "none"),
+    ("compact-idle-before-turn", "empty"), ("idle-placeholder", "empty"), ("usage-limit-menu-closed", "empty"),
+    ("signed-out-idle", "empty"), ("input-typed-unsubmitted", "held"), ("input-stuck-wrapped", "held"),
+    ("compact-running-turn", "empty"),
+])
+def test_a_recorded_screen_is_a_place_for_a_message_only_with_an_empty_input_box(screen, place):
+    """Screens recorded from Claude Code. The look at the box before a send calls a menu and a blank screen empty."""
+    frame = (Path(__file__).parent / "fixtures/pane-states" / f"{screen}.txt").read_text()
+    assert _place(frame) == place
+
+
+@pytest.mark.parametrize("prompt", ["user@host ~ % ", "user@host:~$ ", "❯ ", "> "])
+def test_a_shell_is_no_place_for_a_message(prompt):
+    assert _place(f"Last login: Mon Dec 21 09:00:00 on ttys001\n{prompt}\n") == "none"
+
+
+def _place(frame):
+    """place_for_a_message's real script, with only the capture replaced."""
+    def runner(command, *, env, **kwargs):
+        script = command[4].replace('pane=$(pane_capture "$2" "=$3:" 2>/dev/null)', 'pane=$FRAME')
+        assert script != command[4]
+        return subprocess.run([*command[:4], script, *command[5:]], env={**env, "FRAME": frame}, capture_output=True)
+    root = Path(__file__).resolve().parents[1]
+    return message_transport.place_for_a_message(
+        replace(source_package(), native=root / "claudlobby/_runtime_scripts"),
+        message_transport.TransportDestination(root, "fleet", "socket", "worker", root), runner=runner)
+
+
+def test_the_place_for_a_message_is_read_from_the_exact_session():
+    with _stub_pane(EMPTY) as (destination, log, package):
+        assert message_transport.place_for_a_message(package, destination(), timeout=10) == "empty"
+        assert message_transport.place_for_a_message(package, destination("absent"), timeout=10) == "unknown"
+        assert log.read_bytes() == b""
+
+
 def test_the_box_is_read_before_the_send_and_handed_to_every_look_on_message_send(
     active, monkeypatch, capsys
 ):
