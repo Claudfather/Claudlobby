@@ -140,14 +140,13 @@ REWRITTEN_FIELDS = ["body", "title", "commit_title", "commit_message", "message"
 
 
 def _guard(tmp_path: Path, payload: dict, *, missing_handles=False, guard=GUARD, before=None, **rules) -> str:
-    handles = tmp_path / "bot-handles"
+    host = tmp_path / "runtime" / "_host"
+    host.mkdir(parents=True, exist_ok=True)
     if not missing_handles:
-        handles.write_text("worker-1\nworker-2\n", encoding="utf-8")
+        (host / "bot-handles").write_text("worker-1\nworker-2\n", encoding="utf-8")
     request = tmp_path / "payload.json"
     request.write_text(json.dumps(payload), encoding="utf-8")
     env = constructed_env(
-        GH_MENTION_HANDLES_FILE=str(handles),
-        GH_MENTION_ALLOWLIST_FILE=str(tmp_path / "mention-allowlist"),
         CLAUDLOBBY_ROOT=str(tmp_path),
         **rules,
     )
@@ -244,8 +243,18 @@ def test_missing_handles_make_no_decision(tmp_path):
     assert _guard(tmp_path, payload, missing_handles=True) == ""
 
 
+def test_the_names_are_this_computers_own_whatever_a_setting_says(tmp_path):
+    (tmp_path / "elsewhere").write_text("worker-2\nsomebody\n")
+    payload = {"tool_name": "mcp__github__add_issue_comment", "tool_input": {"body": "@worker-2 and @somebody"}}
+    out = _guard(tmp_path, payload, GH_MENTION_HANDLES_FILE="/dev/null",
+                 GH_MENTION_ALLOWLIST_FILE=str(tmp_path / "elsewhere"))
+    assert json.loads(out)["hookSpecificOutput"]["updatedInput"]["body"] == "`worker-2` and `somebody`"
+
+
 def test_mentions_in_mcp_bodies_obey_the_allowlist_and_closed_fences(tmp_path):
-    (tmp_path / "mention-allowlist").write_text("example-reviewer\n")
+    host = tmp_path / "runtime" / "_host"
+    host.mkdir(parents=True)
+    (host / "mention-allowlist").write_text("example-reviewer\n")
 
     def comment(body):
         return _guard(tmp_path, {

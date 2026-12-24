@@ -287,6 +287,8 @@ import json
 import subprocess
 import sys
 
+from tests.conftest import constructed_env
+
 
 def test_within_rewrites_the_text_fields_at_any_depth_and_nothing_else():
     doc = {"event": "COMMENT", "body": f"verdict\n{AT}vera please re-run\n",
@@ -304,9 +306,10 @@ def test_within_respects_a_fence():
 
 
 def test_as_a_program_it_rewrites_a_tool_input_read_on_stdin(tmp_path):
-    bots = tmp_path / "bots"
-    bots.write_text("\n".join(sorted(BOTS)) + "\n")
+    host = tmp_path / "runtime" / "_host"
+    host.mkdir(parents=True)
+    (host / "bot-handles").write_text("\n".join(sorted(BOTS)) + "\n")
     given = {"owner": "o", "body": f"{AT}vera and {AT}someone"}
-    out = subprocess.run([sys.executable, str(_SRC), "--bots", str(bots), "--allow", "/nonexistent"],
+    out = subprocess.run([sys.executable, str(_SRC)], env=constructed_env(CLAUDLOBBY_ROOT=str(tmp_path)),
                          input=json.dumps(given), capture_output=True, text=True, timeout=30)
     assert out.returncode == 0 and json.loads(out.stdout) == {"owner": "o", "body": "`vera` and `someone`"}

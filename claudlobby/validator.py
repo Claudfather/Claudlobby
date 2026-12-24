@@ -1895,8 +1895,8 @@ def _validate_reserved_env(fleet: FleetConfig, report: ValidationReport) -> None
 
     Both blocks are emitted after everything else in bot.conf, so the same key
     there silently wins at source time (last assignment wins). Reserved, hard
-    error: the composer's invariants (``COMPOSED_INVARIANT_ENV``) and the public-write
-    guard's own names always, what that guard needs (``_PUBLIC_WRITE_GUARD_NEEDS``)
+    error: the composer's invariants (``COMPOSED_INVARIANT_ENV``), the public-write
+    guard's own names and the mention rule's (``GH_MENTION_``) always, what that guard needs (``_PUBLIC_WRITE_GUARD_NEEDS``)
     for a bot that has it, and the projects tier map's namespace when projects.yaml
     composes one.
     """
@@ -1910,6 +1910,11 @@ def _validate_reserved_env(fleet: FleetConfig, report: ValidationReport) -> None
                     report.errors.append(
                         f"bot '{bot_name}': {block} key '{key}' can't be set in a team's file. The list of "
                         "words to keep out of public places belongs to this computer. Remove the key"
+                    )
+                elif key.startswith("GH_MENTION_"):
+                    report.errors.append(
+                        f"bot '{bot_name}': {block} key '{key}' can't be set in a team's file. To let bots "
+                        "mention somebody on GitHub, use github.mention_allowlist. Remove the key"
                     )
                 elif bot.public_write_guard and key in _PUBLIC_WRITE_GUARD_NEEDS:
                     report.errors.append(

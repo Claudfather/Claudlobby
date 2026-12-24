@@ -103,11 +103,6 @@ command -v jq >/dev/null 2>&1 || {
 REWRITER="$LIB_DIR/mention-rewrite.py"
 [ -r "$REWRITER" ] || _bail "mention-rewrite.py missing"
 
-HOST_DIR="${CLAUDLOBBY_ROOT:-}/runtime/_host"
-BOTS_FILE="${GH_MENTION_HANDLES_FILE:-$HOST_DIR/bot-handles}"
-ALLOW_FILE="${GH_MENTION_ALLOWLIST_FILE:-$HOST_DIR/mention-allowlist}"
-[ -r "$BOTS_FILE" ] || _bail "no bot-handles manifest at $BOTS_FILE (run: claudlobby --root <data-root> host update apply FULL_COMMIT_SHA)"
-
 tool="$(_feed "$payload" "${JQ[@]}" -r '.tool_name // ""' 2>/dev/null)" || _bail "unparseable hook payload"
 case "$tool" in
 mcp__*github*__*) ;;
@@ -115,8 +110,12 @@ mcp__*github*__*) ;;
 esac
 
 orig="$(_feed "$payload" "${JQ[@]}" -c '.tool_input' 2>/dev/null)"
-updated="$(_feed "$orig" "$PY_BIN" "$REWRITER" --bots "$BOTS_FILE" --allow "$ALLOW_FILE" 2>/dev/null)" \
-    || _bail "rewriter failed"
+updated="$(_feed "$orig" "$PY_BIN" "$REWRITER" 2>/dev/null)"
+case $? in
+0) ;;
+3) _bail "no bot-handles manifest in ${CLAUDLOBBY_ROOT:-}/runtime/_host (run: claudlobby --root <data-root> host update apply FULL_COMMIT_SHA)" ;;
+*) _bail "rewriter failed" ;;
+esac
 [ -z "$updated" ] && _bail "rewriter produced nothing"
 [ "$(_feed "$updated" "${JQ[@]}" -cS . 2>/dev/null)" = "$(_feed "$orig" "${JQ[@]}" -cS . 2>/dev/null)" ] && _allow
 

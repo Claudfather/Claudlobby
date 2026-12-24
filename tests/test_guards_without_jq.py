@@ -4,7 +4,6 @@ Each row runs the real hook twice, with a PATH that holds jq and one that does n
 lib-common.sh that record are stand-ins, which write down what a guard records.
 """
 import json
-import os
 from pathlib import Path
 import shlex
 import shutil
@@ -35,7 +34,9 @@ def desk(tmp_path_factory):
     (desk / "lib-common.sh").write_text((SCRIPTS / "lib-common.sh").read_text() +
                                         'emit_script_error() { printf "error %s\\n" "$4" >> "$RECORDED"; }\n'
                                         'emit_fleet_event() { printf "event %s %s\\n" "$1" "$3" >> "$RECORDED"; }\n')
-    (desk / "bots").write_text("vera\n")
+    host = desk / "runtime" / "_host"
+    host.mkdir(parents=True)
+    (host / "bot-handles").write_text("vera\n")
     for folder in ("with-jq", "without-jq"):
         tools = desk / folder
         tools.mkdir()
@@ -60,8 +61,7 @@ def _answers(desk, guard, request):
             [shutil.which("bash"), str(desk / f"{guard}-guard.sh")], capture_output=True, timeout=60,
             input=request if isinstance(request, bytes) else json.dumps(request).encode(),
             env=constructed_env(PATH=str(desk / folder), RECORDED=str(recorded), TMPDIR=str(scratch),
-                                CLAUDRON_VAULT_PATH=str(desk / "vault"),
-                                GH_MENTION_HANDLES_FILE=str(desk / "bots"), GH_MENTION_ALLOWLIST_FILE=os.devnull))
+                                CLAUDRON_VAULT_PATH=str(desk / "vault"), CLAUDLOBBY_ROOT=str(desk)))
         assert done.returncode == 0 and list(scratch.iterdir()) == []
         yield done.stdout.decode(), recorded.read_text()
 

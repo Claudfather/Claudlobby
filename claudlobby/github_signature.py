@@ -156,12 +156,8 @@ class Mentions:
     reported: a bot name on the allowlist would pass."""
 
     def __init__(self):
-        host = Path(os.environ.get("CLAUDLOBBY_ROOT", "")) / "runtime" / "_host"
-        self.bots_file = os.environ.get("GH_MENTION_HANDLES_FILE") or str(host / "bot-handles")
-        self.missing = not os.access(self.bots_file, os.R_OK)
+        self._bots, self._allowed, self.missing = _RULES.lists()
         self.used = False
-        self._bots = _RULES._load(self.bots_file)
-        self._allowed = _RULES._load(os.environ.get("GH_MENTION_ALLOWLIST_FILE") or str(host / "mention-allowlist"))
 
     def __call__(self, text: str) -> str:
         self.used = True
@@ -598,7 +594,7 @@ def _afterwards(post: Post, who: dict, code: int, reply: bytes, why: str, missin
             sent = {"id": post.id, "link": post.link or _link_in(reply)}
             rows.append(_event("github_post_sent", who, {**sent, "reason": why} if why else sent))
         if missing:
-            rows.append(_script_error(who, f"no list of bot names at {post.mentions.bots_file}, so the "
+            rows.append(_script_error(who, f"no list of bot names at {post.mentions.missing}, so the "
                                            "mention rule ran without one"))
     except Exception as exc:
         rows = [_script_error(who, f"a post went out and its record is not complete: {type(exc).__name__}: {exc}")]
@@ -675,7 +671,7 @@ def _main(gh: str, identity: str, folder: str, *args: str) -> int:
              if typed else f"this went out without a signature: {why}")
     missing = post.mentions.missing and post.mentions.used
     if missing:
-        _say(f"no list of bot names at {post.mentions.bots_file}, so a bot name on the mention allowlist is not rewritten")
+        _say(f"no list of bot names at {post.mentions.missing}, so a bot name on the mention allowlist is not rewritten")
     try:
         _afterwards(post, who, code, reply, why, missing)
     except Exception as exc:  # the post is out, and its answer stands
