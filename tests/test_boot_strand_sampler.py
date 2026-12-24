@@ -1422,8 +1422,7 @@ class TestCountSendRetriesReadsThePlane:
         bot_dir = root / "runtime" / "bots" / bot
         bot_dir.mkdir(parents=True)
         (bot_dir / "bot.conf").write_text(f'BOT_ID="{bot}"\nFLEET_NAME="{fleet}"\n')
-        if not (root / "lib").exists():
-            (root / "lib").symlink_to(REPO_ROOT / "claudlobby/_runtime_scripts")
+        (root / "lib").symlink_to(REPO_ROOT / "claudlobby/_runtime_scripts")
         return bot_dir
 
     @staticmethod

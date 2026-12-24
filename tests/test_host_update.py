@@ -185,7 +185,7 @@ def _npm_stub(tmp_path):
 
 @pytest.mark.parametrize("npm", ["stub", "absent"])
 @pytest.mark.parametrize("scheduled", [False, True])
-def test_a_computer_with_no_team_updates_no_claude(tmp_path, monkeypatch, npm, scheduled):
+def test_a_computer_with_no_team_updates_no_claude(tmp_path, monkeypatch, npm, scheduled, sysbin_excluding):
     """claude-update, through `host update runtime`, calls no installer when there is no team."""
     from claudlobby import host_update_operations as updates
     from claudlobby.commands import host_update
@@ -196,7 +196,7 @@ def test_a_computer_with_no_team_updates_no_claude(tmp_path, monkeypatch, npm, s
     case.admit()
     bin_dir, marker = _npm_stub(tmp_path)
     bound = []
-    monkeypatch.setenv("PATH", f"{bin_dir}:/usr/bin:/bin" if npm == "stub" else "/usr/bin:/bin")
+    monkeypatch.setenv("PATH", f"{bin_dir}:/usr/bin:/bin" if npm == "stub" else str(sysbin_excluding("npm")))
     if scheduled:
         # The timer's own call still binds its committed unit first; that
         # binding has its own tests above, so here it answers for the unit.
