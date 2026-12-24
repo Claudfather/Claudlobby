@@ -4,7 +4,7 @@ import os
 import re
 
 from .supervision_inventory import InventoryError, _darwin_disabled, _launchd_header, _launchd_row
-from .supervisor import Catalog, FailedUnits, PropertyRead, Read, SupervisorRefused, UnitObservation, UnitRef, UnitState
+from .supervisor import Catalog, FailedUnits, PropertyRead, Quiet, Read, SupervisorRefused, UnitObservation, UnitRef, UnitState
 
 
 _SHARED_DIRECTORIES = ("/Library/LaunchAgents", "/System/Library/LaunchAgents")
@@ -70,6 +70,11 @@ class Launchd:
         if "\r" in jobs:
             raise SupervisorRefused("ambiguous launchd list rows")
         return Catalog("Darwin", directories, domain=domain, jobs=jobs)
+
+    def quiet(self, unit: UnitRef, known_group: str, settle_s: int) -> Quiet:
+        if self.state(unit).active != "inactive":
+            raise SupervisorRefused("launchd job remains active")
+        return Quiet.NO_GROUP
 
     def stopped_members(self, unit: UnitRef) -> int:
         raise SupervisorRefused("launchd has no cgroup witness")

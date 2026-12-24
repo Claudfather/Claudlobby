@@ -1,4 +1,5 @@
 """Focused filesystem recovery and no-repeat native effect contracts."""
+from tests.package_fixtures import RecordedQuiet
 import base64
 from copy import deepcopy
 import hashlib
@@ -32,7 +33,7 @@ class Store:
         self.history.append(deepcopy(value))
 
 
-class Native:
+class Native(RecordedQuiet):
     def __init__(self):
         self.calls = []
         self.state = "disabled loaded inactive"
@@ -1413,32 +1414,34 @@ def test_adapter_timeout_reaps_its_poll_group_without_delayed_effect(tmp_path, m
 
 
 
-def test_quiet_settle_is_the_native_wait_and_widens_the_call_budget(tmp_path):
-    """#2227: settle_s reaches svc_activation_quiet as its wait, inside a call
-    budget that covers it; without it the native argv and budget are unchanged."""
+def test_quiet_settle_is_the_native_wait_and_widens_the_call_budget(tmp_path, monkeypatch):
+    """#2227: the manager read shares the time allowed for the cgroup to drain."""
+    from claudlobby.standalone.supervision_inventory import Adapter
+    from claudlobby.standalone.supervisor_systemd import Systemd
+    monkeypatch.setattr("claudlobby.standalone.supervisor.select", Systemd)
     calls = []
 
-    class Adapter:
-        def call(self, function, *args, timeout=30):
-            calls.append((function, args, timeout))
-            return subprocess.CompletedProcess(args, 0, "inactive\tcgroup-empty\n", "")
+    def run(command, **kwargs):
+        calls.append(kwargs["timeout"])
+        assert command[-1] == "worker.service"
+        return subprocess.CompletedProcess(command, 0, "Id=worker.service\nLoadState=not-found\nActiveState=inactive\n"
+            "SubState=dead\nUnitFileState=\nFragmentPath=\nControlGroup=\nMainPID=0\nControlPID=0\n", "")
 
-    installed_file = tmp_path / "worker.service"
-    args = dict(installed_file=installed_file, target="worker.service")
-    runtime.assert_quiescent(Adapter(), **args)
-    runtime.assert_quiescent(Adapter(), **args, settle_s=30)
-    assert calls == [("svc_activation_quiet", (installed_file, "worker.service", ""), 30),
-                     ("svc_activation_quiet", (installed_file, "worker.service", "", "30"), 60)]
+    args = dict(installed_file=tmp_path / "worker.service", target="worker.service")
+    adapter = Adapter(tmp_path, runner=run)
+    runtime.assert_quiescent(adapter, **args)
+    runtime.assert_quiescent(adapter, **args, settle_s=30)
+    assert 29 < calls[0] <= 30 and 59 < calls[1] <= 60
     for bad in (-1, True, 2.5, "30"):
         with pytest.raises(runtime.RuntimeEvidenceError, match="settle"):
-            runtime.assert_quiescent(Adapter(), **args, settle_s=bad)
+            runtime.assert_quiescent(adapter, **args, settle_s=bad)
     assert len(calls) == 2  # a refused settle reaches no native call
 
 
 
 def test_quiet_known_socket_and_pid_are_required_not_inferred_from_inactive(tmp_path_factory):
     tmp_path = tmp_path_factory.mktemp("qr")
-    class Adapter:
+    class Adapter(RecordedQuiet):
         def call(self, *args, **kwargs):
             return subprocess.CompletedProcess(args, 0, "inactive\tno-cgroup-witness\n", "")
 
@@ -1600,7 +1603,7 @@ def test_deenrolled_bot_freeze_requires_positive_private_endpoint_quiet(tmp_path
     monkeypatch.setattr(services, "current_git_declarations", lambda *_: ())
     inventory = SimpleNamespace(payload=lambda: {"units": [deepcopy(row)]})
     monkeypatch.setattr(services, "collect_enrollment", lambda *args, **kwargs: SimpleNamespace(require_complete=lambda: inventory))
-    class Adapter:
+    class Adapter(RecordedQuiet):
         def call(self, function, *args, **kwargs):
             pytest.fail("inventory already proves native absence; generated files are not installed native targets")
     server = None

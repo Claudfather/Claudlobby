@@ -134,11 +134,16 @@ def assert_quiescent(adapter: Adapter, *, installed_file: Path, target: str,
     """
     if type(settle_s) is not int or not 0 <= settle_s <= 999:
         raise RuntimeEvidenceError("quiescence", target, "invalid settle window")
-    observed = _call(adapter, "svc_activation_quiet", target,
-                     installed_file, target, known_cgroup,
-                     *((str(settle_s),) if settle_s else ()), timeout=30 + settle_s)
-    if observed not in {"inactive\tcgroup-empty", "inactive\tno-cgroup-witness"}:
+    from .supervisor import Quiet
+    try:
+        quiet = adapter.observe_quiet(installed_file, target, known_cgroup, settle_s)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise RuntimeEvidenceError("svc_activation_quiet", target, "native observation failed or timed out") from exc
+    except InventoryError as exc:
+        raise RuntimeEvidenceError("svc_activation_quiet", target, "native refusal (3)") from exc
+    if not isinstance(quiet, Quiet):
         raise RuntimeEvidenceError("quiescence", target, "unrecognized native evidence")
+    observed = quiet.value
     for pid in known_pids:
         if type(pid) is not int or pid <= 1:
             raise RuntimeEvidenceError("quiescence", target, "invalid pre-stop PID")

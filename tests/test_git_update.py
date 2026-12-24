@@ -892,12 +892,24 @@ store.__exit__()
         assert outcome.returncode != 0 and "parent" in outcome.stderr
 
 
-def _runner_source(installation, commit, *, entry=None, quiet_read=""):
+def _runner_source(installation, commit, *, entry=None):
     root = Path(__file__).resolve().parents[1]
     package = installation.source / "claudlobby"
     shutil.copy2(root / "claudlobby/git_update.py", package / "git_update.py")
-    (package / "_runtime_scripts/supervisor.sh").write_text(
-        f'svc_activation_quiet() {{\n{quiet_read}printf "inactive\\tcgroup-empty\\n"\n}}\n')
+    (package / "_runtime_scripts/supervisor.sh").write_text("svc_activation_quiet() { return 99; }\n")
+    if entry is None:
+        # The default lock fixture has one dormant Linux service, even on a Mac.
+        # Interruptions use the actual manager reader with a held command below.
+        with (package / "standalone/supervisor.py").open("a") as fixture:
+            fixture.write("""
+class InactiveService:
+    def quiet(self, unit, known_group, settle_s):
+        assert unit.target == "example.service"
+        return Quiet.EMPTY
+
+def select(read):
+    return InactiveService()
+""")
     entry = entry or '''import json,pathlib,sys
 from .git_update import UpdateStore,_verify_inherited_lock
 from .standalone.installation import read_installation
@@ -2753,21 +2765,40 @@ def _hold_git(installation, directory):
     return release
 
 
-def _hold_native_read(installation, directory):
-    """The retained quiet check's native read hangs, as a `launchctl` or `systemctl` can, until `release` exists."""
-    import hashlib
+def _held_systemd(installation, directory, monkeypatch, *, pause):
+    """A real child of the retained reader. The release file ends the held show command."""
+    from tests.conftest import _write_exec
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setenv("PATH", str(installation.bin) + os.pathsep + os.environ["PATH"])
     release = directory / "release"
+    installation.bin.mkdir(parents=True, exist_ok=True)
+    _write_exec(installation.bin / "systemctl", f"""#!/bin/bash
+set -eu
+[ "$2" = show ] && [ "$4" = bot.service ] || exit 3
+if {str(pause).lower()}; then
+    : > "{directory}/held"
+    while [ -d "{directory}" ] && [ ! -e "{release}" ]; do sleep 0.05; done
+fi
+echo 'Id=bot.service
+LoadState=not-found
+ActiveState=inactive
+SubState=dead
+UnitFileState=
+FragmentPath=
+ControlGroup=
+MainPID=0
+ControlPID=0'
+""")
+    return release
+
+
+def _hold_native_read(installation, directory, monkeypatch):
     with UpdateStore(installation) as store:
         record = store.load()
-        support = store.work / f"quiet-{record['request_id']}" / "_runtime_scripts/supervisor.sh"
-        support.write_text(support.read_text() + "svc_activation_quiet() {\n"
-                           f"    /bin/sh -c 'while [ -d \"{directory}\" ] && [ ! -e \"{release}\" ]; do sleep 0.05; done'\n"
-                           "    printf 'inactive\\tno-cgroup-witness\\n'\n}\n")
-        record["quiet_support"]["supervisor.sh"] = hashlib.sha256(support.read_bytes()).hexdigest()
         record.update(phase="publish", maintenance=True)
         store.save(record)
         (store.state / "runtime-use.lock").touch()
-    return release
+    return _held_systemd(installation, directory, monkeypatch, pause=True)
 
 
 def _started(top):
@@ -2848,9 +2879,8 @@ def _held_update(update, monkeypatch, tmp_path, at):
     (hold / "at").write_text(at)
     (hold / "bot").touch()
     (installation.source / "claudlobby/_runtime_scripts").mkdir(parents=True, exist_ok=True)
-    _, target = _runner_source(installation, commit, entry=_HELD_ENTRY.replace("@HOLD@", str(hold)), quiet_read=(
-        f'if [ "$(cat "{hold}/at")" = svc_activation_quiet ]; then\n    : > "{hold}/held"\n'
-        f'    while [ -d "{hold}" ] && [ ! -e "{hold}/release" ]; do sleep 0.05; done\nfi\n'))
+    _, target = _runner_source(installation, commit, entry=_HELD_ENTRY.replace("@HOLD@", str(hold)))
+    _held_systemd(installation, hold, monkeypatch, pause=at == "svc_activation_quiet")
     with UpdateStore(installation) as store:
         record = prepare(store, target, consumers={"bot.service": {"intent": {
             "installed": [{"path": str(installation.data_root / "bot.service")}], "disposition": "running",
@@ -3049,11 +3079,12 @@ def test_a_held_command_is_told_once_and_ending_it_lets_the_update_go_on_later(
         retained=held != "git")
     monkeypatch.setattr(updater, "_RUNTIME_TELL", 1)
     monkeypatch.setattr(updater, "_COMMAND_LOOK", 0.1)
-    release, ran = (_hold_git if held == "git" else _hold_native_read)(installation, tmp_path), []
-    name, phase = ("git update-index", "restore") if held == "git" else ("bash svc_activation_quiet", "publish")
+    release, ran = (_hold_git(installation, tmp_path) if held == "git" else
+                    _hold_native_read(installation, tmp_path, monkeypatch)), []
+    name, phase = ("git update-index", "restore") if held == "git" else (r"(?:bash|systemctl)", "publish")
 
     def waiting():
-        return [line for line in _posted(installation) if f"is waiting for {name}, " in line[-1]]
+        return [line for line in _posted(installation) if re.search(rf"is waiting for {name}, ", line[-1])]
 
     def person():
         try:

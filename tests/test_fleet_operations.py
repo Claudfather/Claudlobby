@@ -1,5 +1,6 @@
 """Selected fleet sweeps retain serial outcomes and read native state without repair."""
 
+from tests.package_fixtures import RecordedQuiet
 from pathlib import Path
 from types import SimpleNamespace
 import os
@@ -340,7 +341,7 @@ def test_reconcile_reads_a_cleanly_stopped_session_absent_only_by_the_quiet_proo
     native = {"session": "unknown", "quiet": (0, "inactive\tno-cgroup-witness\n")}
     calls = []
 
-    class Native:
+    class Native(RecordedQuiet):
         package = destination.paths.package
 
         def catalog(self):
@@ -403,7 +404,7 @@ def test_reconcile_reads_a_recorded_stop_as_stopped(tmp_path, monkeypatch):
              for bot in observed]
     monkeypatch.setattr(fleet, "collect_enrollment", lambda *_a, **_k: SimpleNamespace(
         require_complete=lambda: SimpleNamespace(units=units)))
-    class Native:
+    class Native(RecordedQuiet):
         package = destination.paths.package
         def catalog(self):
             return f"manager\tLinux\ndirectory\t{tmp_path}\n"
@@ -474,7 +475,7 @@ from tests.test_git_composition import candidate  # noqa: F401
 from tests.test_bot_operations import git_bot_binding  # noqa: F401
 
 
-class _GitStoppedNative:
+class _GitStoppedNative(RecordedQuiet):
     def __init__(self, case):
         self.package, self.directory, self.calls = case.adapter.package, case.directory, []
         self.foreign = False

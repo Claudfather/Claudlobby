@@ -430,6 +430,10 @@ class RecordedAdapter(Adapter):
     def _query(self, function, *args, timeout=30):
         return self._invoke(["fixture", "read", "", "", str(self.package.native), function, *args], timeout)
 
+    def observe_quiet(self, file, target, group, settle_s):
+        from claudlobby.standalone.supervisor import Quiet
+        return Quiet(self._observation("svc_activation_quiet", str(file), target, group).strip())
+
     def stopped_members(self, file, target):
         result = self._query("svc_activation_cgroup_members", file, target)
         text = result.stdout.strip()

@@ -70,13 +70,12 @@ class Adapter:
         "svc_activation_snapshot", "svc_activation_assert_external", "svc_activation_assert_external_each",
         "svc_activation_pause", "svc_activation_resume", "svc_activation_reload",
         "svc_activation_clear_runtime_mask",
-        "svc_activation_start", "svc_activation_quiet",
-        "svc_activation_retire",
+        "svc_activation_start",
         "svc_activation_bot_fence",
         "svc_activation_bot_ready", "svc_activation_handoff", "svc_bot_native_session",
         "svc_activation_stop_private_server",
         "svc_bot_enroll_exact", "svc_bot_disenroll_exact", "svc_bot_session_observe",
-        "svc_bot_control_exact", "svc_stop_look",
+        "svc_bot_control_exact", "svc_stop_look", "svc_activation_retire",
         "svc_host_job_run_exact", "svc_job_witness", "svc_job_stop_exact", "svc_job_reload",
         "svc_update_job_enroll_exact", "svc_update_job_run_exact", "svc_update_job_exec",
     })
@@ -234,6 +233,12 @@ class Adapter:
 
     def failed_units(self):
         return self._supervisor("failed-unit observation").failed_units()
+
+    def observe_quiet(self, file: str | Path, target: str, known_group: str, settle_s: int):
+        from .supervisor import UnitRef
+        timeout = None if self.read_timeout is None else self.read_timeout + settle_s
+        return self._supervisor("quiet observation", timeout=timeout).quiet(
+            UnitRef(str(file), target), known_group, settle_s)
 
     def stopped_members(self, file: str | Path, target: str) -> int:
         from .supervisor import UnitRef

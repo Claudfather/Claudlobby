@@ -1,4 +1,5 @@
 """Boundary cases for the public native canary lifecycle."""
+from tests.package_fixtures import RecordedQuiet
 import json
 import os
 from pathlib import Path
@@ -313,7 +314,7 @@ def test_absent_definition_still_requires_session_drain(private, monkeypatch):
     monkeypatch.setattr(active_config, "read_current_config", lambda *a, **kw: snapshot)
     monkeypatch.setattr(canary, "assert_native_absent", lambda *a, **kw: None)
 
-    class Draining:
+    class Draining(RecordedQuiet):
         def call(self, verb, *args, **kwargs):
             assert verb == "svc_activation_quiet"
             return subprocess.CompletedProcess([], 1, "", "still exiting")
@@ -346,7 +347,7 @@ def test_interrupted_recorder_enrollment(private, manager, state, refusal):
     file.write_text("expected")
     calls = []
 
-    class Manager:
+    class Manager(RecordedQuiet):
         def unit_state(self, path, unit):
             if state == "unknown":
                 return UnitState("disabled", "loaded", "activating")

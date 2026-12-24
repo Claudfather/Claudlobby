@@ -71,6 +71,8 @@ class _InventoryStart:
         self.read = adapter.read
         self._query = adapter.properties
         self.disabled = adapter.disabled
+        self.observe_quiet = adapter.observe_quiet
+        self.stopped_members = adapter.stopped_members
         self._catalog = adapter.catalog
         self._initial = initial
         self._filters = filters

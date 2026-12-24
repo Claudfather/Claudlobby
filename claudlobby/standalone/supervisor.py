@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from enum import Enum
 import subprocess
 import sys
 from typing import Literal, NamedTuple, Protocol
@@ -83,7 +84,17 @@ class PropertyRead(NamedTuple):
         return self.stdout
 
 
+class Quiet(Enum):
+    """Keep existing journal evidence stable across interrupted updates."""
+    EMPTY = "inactive\tcgroup-empty"
+    NO_GROUP = "inactive\tno-cgroup-witness"
+
+    def __str__(self):
+        return self.value
+
+
 class Supervisor(Protocol):
+    def quiet(self, unit: UnitRef, known_group: str, settle_s: int) -> Quiet: ...
     def properties(self, names: tuple[str, ...]) -> PropertyRead: ...
     def launchd_batch(self, domain: str, labels: tuple[str, ...]) -> dict[str, PropertyRead]: ...
     def disabled(self, domain: str) -> dict[str, str]: ...

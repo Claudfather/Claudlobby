@@ -38,7 +38,8 @@ def published(current_runtime, monkeypatch):
     def run(command, *, timeout, **kwargs):
         assert 0 < timeout <= directory.LOCAL_SECONDS
         if command[0] == "systemctl" and command[3].startswith("--property=Id,"):
-            function, args = "svc_inventory_properties", command[4:]
+            function = "svc_activation_quiet" if "ControlGroup" in command[3] else "svc_inventory_properties"
+            args = command[4:]
         elif command[0] == "systemctl":
             operation = command[2]
             native.calls.append((operation, command[6:] if operation == "list-unit-files" else command[7:]))
@@ -64,7 +65,8 @@ def published(current_runtime, monkeypatch):
             if callable(out):
                 return out(timeout)
         elif function == "svc_activation_quiet":
-            out = "inactive\tno-cgroup-witness"
+            out = (f"Id={args[0]}\nLoadState=not-found\nActiveState=inactive\nSubState=dead\n"
+                   "UnitFileState=\nFragmentPath=\nControlGroup=\nMainPID=0\nControlPID=0\n")
         else:
             pytest.fail(f"unexpected native call {function}")
         return subprocess.CompletedProcess(command, 0, out, "")
@@ -292,8 +294,8 @@ def test_slow_stopped_unit_preserves_ready_peer(published, monkeypatch):
     quiet = []
 
     def stalled(command, **kwargs):
-        if command[0] != "systemctl" and command[5] == "svc_activation_quiet":
-            quiet.append(command[7])
+        if command[0] == "systemctl" and "ControlGroup" in command[3]:
+            quiet.append(command[4])
             return _run_child(["/bin/sleep", "30"], **kwargs)
         result = run(command, **kwargs)
         if command[2] == "list-units":

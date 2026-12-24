@@ -62,7 +62,16 @@ class Timings:
             return "parser"
         if (module, name) == ("claudlobby.directory_observations", "enroll"):
             return "enrollment_batch" if len(frame.f_locals["group"]) > 1 else "individual"
-        if (module, name) == ("claudlobby.supervision_inventory", "call"):
+        if module == "claudlobby.standalone.supervision_inventory":
+            if type(frame.f_locals.get("self")).__name__ == "OnePassAdapter":
+                return None
+            if name == "observe_quiet":
+                return "quiet"
+            if name == "catalog":
+                return "catalog_final" if self.calls["catalog_initial"] else "catalog_initial"
+            if name == "properties":
+                return "properties_batch" if len(frame.f_locals["names"]) > 1 else "properties"
+        if module in {"claudlobby.supervision_inventory", "claudlobby.standalone.supervision_inventory"} and name == "call":
             args = frame.f_locals
             # The one-pass wrapper either handles ownership in Python or
             # forwards to Adapter.call. Count only the executing frame.

@@ -4,9 +4,10 @@ import os
 from pathlib import Path
 from typing import NamedTuple
 import re
+import time
 
 from .supervision_inventory import InventoryError, _SYSTEMD_NAME, _key_values, _show_blocks, runtime_mask
-from .supervisor import Catalog, FailedUnits, PropertyRead, Read, SupervisorRefused, UnitObservation, UnitRef, UnitState
+from .supervisor import Catalog, FailedUnits, PropertyRead, Quiet, Read, SupervisorRefused, UnitObservation, UnitRef, UnitState
 
 
 _UNIT = ("Id", "LoadState", "ActiveState", "SubState", "UnitFileState", "FragmentPath")
@@ -87,6 +88,27 @@ class Systemd:
             return tuple(line.split()[0] for line in output.split("\n") if line.strip())
 
         return Catalog("Linux", directories, listing("list-unit-files"), listing("list-units", "--all"))
+
+    def quiet(self, unit: UnitRef, known_group: str, settle_s: int) -> Quiet:
+        deadline = time.monotonic() + settle_s
+        group = known_group
+        while True:
+            observed = self._observe(unit)
+            if observed.state.active == "failed":
+                if (observed.main_pid, observed.control_pid, observed.group) != ("0", "0", ""):
+                    raise SupervisorRefused("failed unit still has process witnesses")
+            elif observed.state.active != "inactive":
+                raise SupervisorRefused("unit remains active")
+            # systemd may collect the original group before its last child exits.
+            group = group or observed.group
+            if not group:
+                return Quiet.NO_GROUP
+            if not _member_count(group):
+                return Quiet.EMPTY
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise SupervisorRefused("remaining cgroup members")
+            time.sleep(min(0.25, remaining))
 
     def stopped_members(self, unit: UnitRef) -> int:
         observed = self._observe(unit)

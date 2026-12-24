@@ -140,7 +140,7 @@ STOPPED_CASES = {
     "running": ("Darwin", GUI, JOB),
 }
 
-STOPPED_READS = {"cgroup_members": "stopped_members"}
+STOPPED_READS = {"cgroup_members": "stopped_members", "quiet": "observe_quiet"}
 
 
 @pytest.mark.parametrize("verb", STOPPED_READS)
@@ -153,6 +153,8 @@ def test_stopped_unit(tmp_path, monkeypatch, verb, case):
     monkeypatch.setenv("PATH", str(tmp_path))
     monkeypatch.setattr(sys, "platform", manager.lower())
     read = getattr(Adapter(package=tmp_path), STOPPED_READS[verb])
+    if verb == "quiet":
+        unit = (*unit, "", 0)
     if expected["status"] == 3:
         with pytest.raises(SupervisorRefused):
             read(*unit)
@@ -179,6 +181,30 @@ def test_stopped_service_counts_its_subtree(tmp_path, monkeypatch):
     (group / "cgroup.procs").write_text("12\n")
     (group / "child/cgroup.procs").write_text("13\n14\n")
     assert read(*SERVICE) == 3
+
+
+def test_quiet_keeps_original_cgroup_when_systemd_collects_the_unit(tmp_path, monkeypatch):
+    from claudlobby.standalone import supervisor_systemd
+    from claudlobby.standalone.supervisor import Quiet
+    monkeypatch.setattr(supervisor_systemd, "_CGROUP_ROOT", tmp_path)
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setenv("PATH", str(tmp_path))
+    (tmp_path / "cgroup.controllers").touch()
+    (tmp_path / "worker").mkdir()
+    procs = tmp_path / "worker/cgroup.procs"
+    procs.write_text("123\n")
+    setup_manager(tmp_path, {"show": INACTIVE.replace("ControlGroup=", "ControlGroup=/worker")})
+    read = Adapter(package=tmp_path).observe_quiet
+    with pytest.raises(SupervisorRefused, match="remaining"):
+        read(*SERVICE, "", 0)
+    def drain(_seconds):
+        (tmp_path / "state.json").write_text(json.dumps({"show": INACTIVE}))
+        procs.write_text("")
+    monkeypatch.setattr(supervisor_systemd.time, "sleep", drain)
+    assert read(*SERVICE, "", 1) == Quiet.EMPTY
+    procs.write_text("124\n")
+    with pytest.raises(SupervisorRefused, match="remaining"):
+        read(*SERVICE, "/worker", 0)
 
 
 PATHS = {"show": "/units /other\n", "list-unit-files": "a.service enabled\nb.timer static\n",

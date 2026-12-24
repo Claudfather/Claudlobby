@@ -11,6 +11,7 @@ with this checkout's resources bound to the fixture's revision.
 
 from __future__ import annotations
 
+from tests.package_fixtures import RecordedQuiet
 import base64
 from contextlib import contextmanager, redirect_stderr, suppress
 from copy import copy, deepcopy
@@ -100,7 +101,7 @@ def _snapshot(path):
     }
 
 
-class Native:
+class Native(RecordedQuiet):
     """A Linux user manager's unit table, keyed by unit name."""
 
     def __init__(self, directory, package):

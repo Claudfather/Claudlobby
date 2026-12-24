@@ -1,5 +1,6 @@
 """Selected bot placement remains readable after deliberate de-enrollment."""
 
+from tests.package_fixtures import RecordedQuiet
 from copy import deepcopy
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
@@ -633,7 +634,7 @@ def _worker_cli(cold, monkeypatch, capsys, *, exec_start_pre=None):
             (host.directory/declaration.source.name).write_bytes(declaration.source.read_bytes())
             host.states[declaration.source.name]="enabled loaded active"
 
-    class Native:
+    class Native(RecordedQuiet):
         def __init__(self):
             self.package = package
             self.session = "ready"

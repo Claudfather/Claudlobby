@@ -36,3 +36,15 @@ def git_package(root: Path) -> PackageResources:
     installation.cli.chmod(0o755)
     return replace(source_package(), installation=installation,
                    artifact_id="", source_revision="a" * 40)
+
+
+class RecordedQuiet:
+    """Reuse the service fixtures' recorded responses and call logs."""
+
+    def observe_quiet(self, file, target, group, settle_s):
+        from claudlobby.standalone.supervisor import Quiet, SupervisorRefused
+        args = (file, target, group, *((str(settle_s),) if settle_s else ()))
+        result = self.call("svc_activation_quiet", *args, timeout=30 + settle_s)
+        if result.returncode:
+            raise SupervisorRefused("recorded quiet refusal")
+        return Quiet(result.stdout.strip())
