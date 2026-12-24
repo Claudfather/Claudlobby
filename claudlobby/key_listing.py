@@ -29,6 +29,7 @@ from .key_checks import (SIGN_IN, TOOL_FILE, Answer, _bot_value, channel_token, 
                          without_value)
 from .key_problems import RecordUnusable, group_results, last_run
 from .operation_context import resolve_operation_scope
+from .reference_hints import APPLY_SETTINGS
 
 #: The ``.env`` in the folder of a bot's Telegram channel, as `key_checks.KeyResult.level` has it.
 CHANNEL = "channel"
@@ -387,7 +388,7 @@ def _account_command(given: Path | None, by_bot: bool) -> tuple[str, str]:
 
 def _new_line(context, name: str, source: Source) -> str:
     """How to replace a sign-in that is a variable: that wins over an account, so `claude auth login` changes nothing."""
-    apply = " and apply that with `claudlobby host update apply`" if source.level in IN_FLEET_YAML else ""
+    apply = f" and apply that with `{APPLY_SETTINGS}`" if source.level in IN_FLEET_YAML else ""
     where = f"the line for {name} in {source.file}{apply}; a bot reads it when it starts"
     if name != _CLAUDES[-1]:
         return f"make a new one in the Claude Console and put it in {where}"

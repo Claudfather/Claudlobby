@@ -114,7 +114,7 @@ orig="$(_feed "$payload" "${JQ[@]}" -c '.tool_input' 2>/dev/null)"
 updated="$(_feed "$orig" "$PY_BIN" -S -E -B "$REWRITER" 2>/dev/null)"
 case $? in
 0) ;;
-3) _bail "no bot-handles manifest in ${CLAUDLOBBY_ROOT:-}/runtime/_host (run: claudlobby --root <data-root> host update apply FULL_COMMIT_SHA)" ;;
+3) _bail "no bot-handles manifest in ${CLAUDLOBBY_ROOT:-}/runtime/_host (run: claudlobby host update apply)" ;;
 *) _bail "rewriter failed" ;;
 esac
 [ -z "$updated" ] && _bail "rewriter produced nothing"
