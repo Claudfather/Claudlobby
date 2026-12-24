@@ -240,7 +240,8 @@ while `team.start.state` in `setup/state` still reads `launching`, so `context` 
 team run, with no goal. With `running`, a 403 is a real no. The 409 `messages_pending` comes only from `context`,
 while an older guided setup's launch is finishing.
 
-Nudges and feedback are allowed only in the computer's terminal, with `claudlobby host owner allow-actions`.
+Nudges and feedback are allowed only in the computer's terminal, with `claudlobby host owner allow-actions`. Answers are allowed
+there, too: `claudlobby host owner connect` asks for them together with messages, and later for teams that have only messages.
 `claudlobby request show REQUEST_ID` is the receipt there;
 `message send`, `task nudge` and `task feedback` send, and `task question answer` answers.
 
@@ -310,7 +311,8 @@ with the same `request_id`. After a lost reply, look at the task's `questions` b
 something about it: `answer_empty`, `answer_too_long`, `answer_not_allowed_characters` or `answers_not_allowed`.
 
 **Its permission is its own.** One for messages does not cover answers. `context` then refuses with 403 `denied` and the
-`code` `answers_not_allowed`: say that answering needs a yes at the computer. A 403 without a `code` is as for a message.
+`code` `answers_not_allowed`: say that answering needs a yes at the computer, where `claudlobby host owner connect` asks for it.
+Taking messages back for a team takes answers back with them; answers can also be taken back alone. A 403 without a `code` is as for a message.
 
 ## Setup operations
 

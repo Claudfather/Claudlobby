@@ -1,6 +1,7 @@
 """Policy/state tests with synthetic identities, not Tailscale authentication."""
 
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 import json
 import os
 import shutil
@@ -1094,8 +1095,6 @@ def test_answering_is_a_permission_of_its_own_and_appears_only_when_it_is_given(
     with pytest.raises(AccessDenied, match="answers_not_allowed"):
         action_grant(store, "answer", token, fleet_uid=OTHER_FLEET)
 
-    store.revoke_messages(expected_owner=owner, fleet_uid=FLEET)
-    assert store.current_answer_grant(expected_owner=owner, fleet_uid=FLEET) == first
     store.revoke_answers(expected_owner=owner, fleet_uid=FLEET, expected_grant=first)
     with pytest.raises(AccessDenied, match="answers_not_allowed"):
         action_grant(store, "answer", token)
@@ -1103,6 +1102,26 @@ def test_answering_is_a_permission_of_its_own_and_appears_only_when_it_is_given(
     store.revoke_owner(expected_revision=owner.revision)
     with pytest.raises(AccessDenied):
         action_grant(store, "answer", token)
+
+
+def test_taking_back_writing_ends_answering_with_it_or_neither(access):
+    store, _ = access
+    owner = pair(store)
+    connect(store, owner)
+    binding = dict(expected_owner=owner, fleet_uid=FLEET, actor_uid=ACTOR, actor_alias=ALIAS)
+    message, answer = store.allow_actions(actions=("message", "answer"), **binding)
+    _, elsewhere = store.allow_actions(actions=("message", "answer"), **{**binding, "fleet_uid": OTHER_FLEET})
+    ends = dict(expected_owner=owner, fleet_uid=FLEET, expected_grant=message)
+    before = store.local_action_status()
+    for shown in (None, replace(answer, generation="0" * 64)):  # not what stands: allowed meanwhile, or another one
+        with pytest.raises(AccessDenied, match="answer_binding_changed"):
+            store.revoke_messages(**ends, expected_answers=shown)
+        assert store.local_action_status() == before
+    store.revoke_messages(**ends, expected_answers=answer)
+    after = store.local_action_status()
+    assert [grant.fleet_uid for grant in after.message_grants] == [OTHER_FLEET] and after.answer_grants == (elsewhere,)
+    store.allow_messages(**binding)
+    assert store.local_action_status().answer_grants == (elsewhere,), "writing alone never brings answering back"
 
 
 def test_a_version_without_answers_still_reads_the_file_and_what_it_ends_stays_ended(access, monkeypatch):

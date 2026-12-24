@@ -352,7 +352,9 @@ UID, actor binding and generation, without selecting active configuration or
 reading Plane. Grants belonging to earlier owner revisions are inert and are
 not listed as current authority.
 
-Revocation displays one retained grant and requires `REVOKE-MESSAGES`. Its exact
+Revocation displays one retained grant and requires `REVOKE-MESSAGES`. If answers
+are allowed for that fleet too, it names both and ends both in the same write;
+`revoke-answers` ends only that one. The exact
 fleet UID names the retained authority even if active configuration or Plane
 storage is unavailable. The existing authority transaction compares both owner
 revision, displayed actor binding and generation, refusing a replacement grant
