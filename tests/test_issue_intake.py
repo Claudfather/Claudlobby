@@ -30,6 +30,7 @@ NATIVE = REPO / "claudlobby" / "_runtime_scripts"
 INTAKE = NATIVE / "issue-intake.py"
 FAKE_GH = REPO / "tests" / "fixtures" / "fake-gh-issues.py"
 SLUG = "example-org/example-repo"
+READ_CAP = 500  # the most issues one list reads, unless --limit asks for more
 
 ROLES = {
     "repo-owner": "admin",
@@ -486,7 +487,7 @@ def test_the_label_filter_and_fields_reach_gh(tmp_path):
     assert numbers(proc) == [19]
     assert [row["title"] for row in json.loads(proc.stdout)] == ["Invented issue 19"]
     listing = next(c for c in calls if c[:2] == ["issue", "list"])
-    assert listing[listing.index("--limit") + 1] == "5"
+    assert listing[listing.index("--limit") + 1] == str(READ_CAP)  # read on to keep --limit
     assert listing[listing.index("--label") + 1] == "bug"
 
 
@@ -724,6 +725,69 @@ def test_the_checkin_backlog_read_lists_the_merged_references(tmp_path):
         }},
     )
     assert merged_refs(proc) == {30: [merged(40)], 31: [], 32: None}
+
+
+# --- how far the list reads, and what it leaves unread (#2078) -------------------------
+
+
+def window(tmp_path: Path, limit: int, issues: list, *args: str, **kwargs):
+    return run(tmp_path, ["list", "--repo", SLUG, "--limit", str(limit), "--json", "number", *args],
+               issues=issues, **kwargs)
+
+
+def many(count: int, author: str, **kwargs) -> list:
+    """`count` issues, #1 the oldest: for a list too long for one read."""
+    return [issue(n, author, created=f"2026-01-01T00:{n // 60:02d}:{n % 60:02d}Z", **kwargs)
+            for n in range(1, count + 1)]
+
+
+def read_size(calls) -> str:
+    listing = next(c for c in calls if c[:2] == ["issue", "list"])
+    return listing[listing.index("--limit") + 1]
+
+
+def test_the_limit_counts_the_issues_the_list_keeps(tmp_path):
+    older = [issue(n, "repo-owner") for n in range(1, 4)]
+    newer = [issue(n, "outside-user") for n in range(4, 7)]
+    proc, _ = window(tmp_path, 2, older + newer)
+    assert numbers(proc) == [2, 3]
+    assert f"kept 2 of 5 open issue(s) in {SLUG}" in proc.stderr
+    assert f"1 older open issue(s) in {SLUG} were not read" in proc.stderr
+    assert "#1" not in proc.stderr  # of an unread issue, only the count
+
+
+def test_a_read_stops_at_its_cap_and_counts_the_older_issues(tmp_path):
+    proc, calls = window(tmp_path, 2, many(READ_CAP + 3, "outside-user"))
+    assert numbers(proc) == []
+    assert read_size(calls) == str(READ_CAP)
+    assert f"3 older open issue(s) in {SLUG} were not read" in proc.stderr
+    assert "skipped #3:" not in proc.stderr and "skipped #4:" in proc.stderr
+
+
+def test_a_limit_above_the_cap_is_read_in_full(tmp_path):
+    _, calls = window(tmp_path, READ_CAP + 5, [issue(1, "repo-owner")])
+    assert read_size(calls) == str(READ_CAP + 5)
+
+
+def test_the_count_of_unread_issues_keeps_the_label_filter(tmp_path):
+    bugs = many(READ_CAP + 1, "repo-owner", labels=["bug"])
+    other = issue(READ_CAP + 2, "repo-owner", created="2026-02-01T00:00:00Z")
+    proc, _ = window(tmp_path, 1, [*bugs, other], "--label", "bug")
+    assert numbers(proc) == [READ_CAP + 1]
+    assert f"{READ_CAP} older open issue(s) in {SLUG} were not read" in proc.stderr
+
+
+def test_a_count_that_cannot_be_read_is_said_and_the_list_still_answers(tmp_path):
+    proc, _ = window(tmp_path, 2, many(READ_CAP, "repo-owner"), fail={"count": True})
+    assert numbers(proc) == [READ_CAP - 1, READ_CAP]
+    assert "how many older ones there are could not be read" in proc.stderr
+
+
+@pytest.mark.parametrize("limit", [2, 5])
+def test_a_list_that_read_every_issue_says_nothing_of_the_rest(tmp_path, limit):
+    proc, _ = window(tmp_path, limit, [issue(n, "repo-owner") for n in range(1, 3)])
+    assert numbers(proc) == [1, 2]
+    assert "not read" not in proc.stderr and "could not be read" not in proc.stderr
 
 
 # --- quoting issue text for another agent ----------------------------------------------

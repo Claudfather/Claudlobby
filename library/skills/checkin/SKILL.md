@@ -95,7 +95,7 @@ A step that fails is **recorded, never guessed around**: add its name to
    observation is not a clean deadline verdict. For current escalations use
    `claudlobby --json fleet inbox`; brief's work section does not claim to include
    every raised question. The standing
-   `utilization` entry (#891) is **not an input** of this skill; ignore it.
+   `utilization` entry is **not an input** of this skill; ignore it.
 1b. **The roster, and who is idle** — `claudlobby --fleet "$FLEET_NAME" fleet status
    --json`: `data.bots[]`, each with `name` (the id the ACT line takes as `<worker>`),
    `state`, `pane_state` (`BUSY` / `IDLE`), `tmux_alive`, `current_task`,
@@ -150,7 +150,8 @@ A step that fails is **recorded, never guessed around**: add its name to
    backlog (`issues_seen` is capped at the `--limit`, so it discriminates 0 from
    non-zero, not 50 from 3,000); a read that failed goes into `unavailable`, which
    is what tells a broken query from an empty backlog — write both list keys on
-   every record, empty when empty, never omitted.
+   every record, empty when empty, never omitted. When the list leaves issues unread,
+   the intake's stderr says how many were not read: name that number in `rationale`.
 5. **The delta** — now versus step 0, per project: tasks opened / completed /
    stalled / cleared, new issues, new messages, held items still pending. **The
    delta is the primary signal** for both the action and the surfacing judgment: an
@@ -167,8 +168,9 @@ never exclusively (the tilt); no attention + no open work = left alone — a dor
 project is revived only by explicit direction (never stalest-first). Mission
 alignment and backlog depth weigh in. **Record the losers:** every candidate you
 weighed and passed over goes into `inputs_seen.considered` as one line, `<candidate>
-— <why not>` (at most ten) — a decision is judged by what it did not pick, and a
-`dispatch` with an empty `considered` is refused by the contract.
+— <why not>` (at most ten lines, each at most 200 characters) — a decision is judged
+by what it did not pick, and a `dispatch` with an empty `considered` is refused by the
+contract.
 
 | action | when | through |
 |---|---|---|
@@ -204,13 +206,15 @@ UUID for this decision; a replay with changed content is a conflict.
 For `dispatch`, `project_key` is required and `inputs_seen.considered` must be
 nonempty, and so must it for `nothing` when `issues_seen` is above 0. For `ask`, `raise.decided` must be true. Every `N|null` below is an
 integer or `null`, never omitted. The rationale names the chosen project and
-tier, worker, observed idle state, and why.
+tier, worker, observed idle state, and why. `considered`, `unavailable` and
+`raise.held` each take at most 10 lines of at most 200 characters; a longer list
+or line is refused.
 
 ```json
 {"prev_checkin_id": <"ck_…" from step 0, or null>,
  "inputs_seen": {"open_tasks": N|null, "stalls": N|null, "unacked": N|null,
                  "issues_seen": N|null, "issues_considered": N|null, "knowledge_hits": N|null,
-                 "considered": ["<candidate> — <why not>"], "unavailable": []},
+                 "considered": ["<candidate> — <why not, at most 200 characters>"], "unavailable": []},
  "delta": {"tasks_opened": N|null, "tasks_completed": N|null, "stalls_appeared": N|null,
            "stalls_cleared": N|null, "issues_new": N|null, "messages_new": N|null, "held_pending": N|null},
  "action": "dispatch|ask|nothing",

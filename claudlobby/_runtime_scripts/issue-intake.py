@@ -54,6 +54,15 @@ MERGED REFERENCES (`list --json ...,mergedReferences`)
     pull request is where to look, not proof that the issue is done: it can
     name the issue without taking its work.
 
+HOW FAR IT READS (`list`)
+    --limit is how many issues the list may keep. The intake reads newest first
+    and judges each issue until it has kept that many, reading at most READ_CAP
+    (500), or --limit when that is more. When older issues are left unread, one
+    more stderr line says how many, and nothing else about them. The number comes
+    from the listing itself or, when the listing is full, from a GraphQL count
+    with the same state and label filters; the line says so when that count
+    cannot be read. The N of the `kept K of N` line is the issues it judged.
+
 `quote`
     Prints one issue's title and body between two lines that share a random id:
 
@@ -95,6 +104,11 @@ EDIT_QUERY = (
     "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,"
     "name:$name){issue(number:$number){lastEditedAt}}}"
 )
+COUNT_QUERY = (  # the label's variable, the states, the label's filter
+    "query($owner:String!,$name:String!%s){repository(owner:$owner,name:$name)"
+    "{issues(states:[%s]%s){totalCount}}}"
+)
+READ_CAP = 500  # the most issues one `list` reads to fill --limit, unless --limit is more
 MERGED = "mergedReferences"
 REFS_PER_QUERY = 50
 REFS_PAGES_PER_ISSUE = 10
@@ -359,6 +373,43 @@ def listed_authors(flag_values):
     return [a for a in re.split(r"[\s,]+", raw) if a] + list(flag_values or [])
 
 
+def read_size(args):
+    """How many issues the listing asks for (HOW FAR IT READS)."""
+    return max(args.limit, READ_CAP)
+
+
+def issue_count(args):
+    """How many issues of --repo match --state and --label, or None when that cannot be read."""
+    states = {"open": "OPEN", "closed": "CLOSED", "all": "OPEN,CLOSED"}[args.state]
+    declare, where, variables = "", "", ()
+    if args.label:
+        declare, where, variables = ",$label:String!", ",labels:[$label]", ("-f", "label=" + args.label)
+    rc, out = graphql(args.repo, COUNT_QUERY % (declare, states, where), *variables)
+    if rc != 0:
+        return None
+    try:
+        total = json.loads(out)["data"]["repository"]["issues"]["totalCount"]
+    except (ValueError, KeyError, TypeError):
+        return None
+    return total if isinstance(total, int) else None
+
+
+def unread_line(args, listed, judged, kept):
+    """The stderr line for the older issues a list did not read, or None when it read them
+    all (#2078). `listed` is how many the listing returned, `judged` how many of those the
+    intake went through. A count only: nothing else of an unread issue is printed."""
+    total = issue_count(args) if listed >= read_size(args) else listed
+    if total is None:
+        return ("issue-intake: this call read the newest %d %s issue(s) of %s, and how many "
+                "older ones there are could not be read" % (judged, args.state, args.repo))
+    if total <= judged:
+        return None
+    stopped = ("the list is full at --limit %d" % args.limit if kept >= args.limit
+               else "one call reads at most %d" % read_size(args))
+    return ("issue-intake: %d older %s issue(s) in %s were not read: %s"
+            % (total - judged, args.state, args.repo, stopped))
+
+
 def run_list(args):
     if not FIELDS.match(args.json):
         raise Usage("--json takes comma-separated field names")
@@ -372,7 +423,7 @@ def run_list(args):
         "--state",
         args.state,
         "--limit",
-        str(args.limit),
+        str(read_size(args)),
         "--json",
         ",".join(fields),
     ]
@@ -401,8 +452,11 @@ def run_list(args):
     if trust_label is None:
         trust_label = os.environ.get("ISSUE_INTAKE_TRUST_LABEL", "").strip()
     roles = Roles(args.repo, listed_authors(args.trusted_author))
-    kept, skipped = [], []
+    kept, skipped, judged = [], [], 0
     for row in rows:
+        if len(kept) >= args.limit:
+            break
+        judged += 1
         number = row.get("number")
         author = canon((row.get("author") or {}).get("login"))
         ok, why = roles.can_triage(author)
@@ -432,9 +486,12 @@ def run_list(args):
     print(json.dumps([shown(row) for row in kept]))
     print(
         "issue-intake: kept %d of %d %s issue(s) in %s"
-        % (len(kept), len(rows), args.state, args.repo),
+        % (len(kept), judged, args.state, args.repo),
         file=sys.stderr,
     )
+    unread = unread_line(args, len(rows), judged, len(kept))
+    if unread:
+        print(unread, file=sys.stderr)
     for number, reason in skipped:
         print("issue-intake: skipped #%s: %s" % (number, reason), file=sys.stderr)
     for number, reason in unreadable.items():
@@ -492,7 +549,7 @@ def parse(argv):
     lst = sub.add_parser("list", help="the open issues the fleet may take, as JSON")
     lst.add_argument("--repo", required=True)
     lst.add_argument("--state", default="open", choices=("open", "closed", "all"))
-    lst.add_argument("--limit", type=int, default=30)
+    lst.add_argument("--limit", type=int, default=30, help="the most issues to keep")
     lst.add_argument("--label", default=None, help="only issues carrying this label")
     lst.add_argument("--json", default="number,title,labels,createdAt")
     lst.add_argument("--trust-label", default=None)
