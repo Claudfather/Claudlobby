@@ -662,6 +662,7 @@ def refs():
 class TestThisRepo:
     """The gate must be able to see the places it protects."""
 
+    @pytest.mark.every_push(reason="it reads the whole repository, so no changed file names it")
     def test_the_integration_url_is_found_in_the_file_that_defines_it(self, refs):
         urls = [r for r in refs if r.file == "claudlobby/claudron_compat.py" and r.kind == "url"]
         assert [CLAUDRON_INTEGRATION_URL.endswith("/" + r.path) for r in urls] == [True]
