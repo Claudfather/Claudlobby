@@ -51,6 +51,7 @@ from tests import (test_host_install as host, test_owner_computer_run as link_ru
                    test_plane_owner_connected_http as reads_door, test_plane_owner_setup_http as setup_door,
                    test_projects_read as projects_read, test_team_answer as answer_run,
                    test_team_projects as project_run, test_team_run as team_run, test_team_start as team_start)
+from tests.connected_session import approve_signin
 from tests.front_end_contract import (NOW, WRITE, Moment, Samples, difference, ids, load, numbered, paths, sample_files,
                                       taken, write)
 from tests.package_fixtures import source_package
@@ -714,7 +715,7 @@ def replacement(replacing, profile, monkeypatch):  # noqa: F811
     monkeypatch.setenv("HOME", str(link.access.root.parent / "a-home"))
     # An approval names the home it was given for.
     link.scope = provider_signin.approved_scope(link.program, link.access.root, link.scope["account_directory"])
-    link.approval = link.engine.signin.link.write(link.scope, replaces=True)
+    link.approval = approve_signin(link.engine.signin.link, link.scope, replaces=True)
     (lead / "data").mkdir(parents=True)
     (lead / "bot.conf").write_text("BOT_SERVICE=com.example.lead\n")
     (lead / "data/.signed-out").write_text(f"{NOW - 3600}\n")
@@ -747,10 +748,10 @@ def replacement(replacing, profile, monkeypatch):  # noqa: F811
         second = begin("the-second-tab-once-the-first-has-ended")
         ends(second, "claude-refused-the-new-one", '{"type":"result","is_error":true,"api_error_status":401}')
         ask("replacement", "state-with-the-old-one-kept", "state")
-        approval = engine.signin.link.write(link.scope, replaces=True)
+        approval = approve_signin(engine.signin.link, link.scope, replaces=True)
         ends(begin("begun-after-another-yes"), "claude-did-not-answer",
              '{"type":"result","is_error":true,"api_error_status":529}')
-        approval = engine.signin.link.write(link.scope, replaces=True)
+        approval = approve_signin(engine.signin.link, link.scope, replaces=True)
         ends(begin("begun-a-third-time"), "connected", '{"type":"result","is_error":false}')
         ask("replacement", "state-once-replaced", "state")
     return samples

@@ -8,6 +8,7 @@ import pytest
 
 from claudlobby.plane.owner_access import AccessDenied, AccessUnavailable, OwnerAccess, _digest
 from claudlobby.plane.session_assertion import SessionAttestation
+from tests.connected_session import pair
 from tests.test_plane_owner_workspace import local, proposed, OWNER, OTHER, USER, ORIGIN, call, _LOCAL_OPERATOR_FIXTURE
 from tests.test_host_owner import terminal
 
@@ -28,6 +29,24 @@ def evidence(store, clock, challenge=None):
 
 def admit(store, token, binding, principal=OWNER):
     return store.authorize(token, principal, host_uid=binding.owner.host_uid, operational_origin=ORIGIN)
+
+
+def test_what_stands_is_the_active_owner_and_their_active_link(connected):
+    store, access, workspace, binding, _ = connected
+
+    def standing():
+        with access._connection() as conn:
+            return store.standing(conn)
+    assert standing() == (binding.owner.revision, store._snapshot(binding))
+    access.revoke_owner(expected_revision=binding.owner.revision)
+    with pytest.raises(AccessDenied, match="setup_denied"):
+        standing()
+    owner = pair(access)  # paired again: the link still belongs to the pairing before
+    with pytest.raises(AccessDenied, match="setup_denied"):
+        standing()
+    workspace.revoke(expected_binding=binding, expected_owner=owner)
+    with pytest.raises(AccessDenied, match="setup_denied"):
+        standing()
 
 
 def test_optional_read_never_initializes(local):

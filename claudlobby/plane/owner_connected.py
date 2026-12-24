@@ -120,6 +120,18 @@ class OwnerConnected:
                 and row["binding_generation"] == binding.generation
                 and row["binding_snapshot"] == OwnerConnected._snapshot(binding))
 
+    def standing(self, conn):
+        """The owner's revision and the link's snapshot that stand now, in the caller's transaction;
+        ``setup_denied`` without both. A card counts only while they are the ones it was made under."""
+        owner = self.access._grant(conn)
+        if owner is None or not owner.active:
+            raise AccessDenied("setup_denied")
+        self.workspace._schema(conn)
+        binding = self.workspace._binding(conn)
+        if self.workspace._state(binding, owner) != "active":
+            raise AccessDenied("setup_denied")
+        return owner.revision, self._snapshot(binding)
+
     @staticmethod
     def _snapshot(binding):
         return json.dumps(asdict(binding), sort_keys=True, separators=(",", ":"), ensure_ascii=True)

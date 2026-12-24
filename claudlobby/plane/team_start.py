@@ -113,7 +113,6 @@ def _admitted(access, package, record):
     """The facts both entry points require, refused in the team run's order: started (``not_started``),
     Claude linked (``not_linked``), no team (``team_exists``), no update in the way (``busy``), and no
     team approval of today's guide. Returns the owner's revision and the workspace binding's snapshot."""
-    from .owner_connected import OwnerConnected
     from .owner_source import STARTED, start_state
     from .provider_signin import SigninRefused, environment_linked, team_retained
     state = start_state(access.root, package.installation)
@@ -132,11 +131,7 @@ def _admitted(access, package, record):
     with access._connection(write=True) as conn:
         if team_retained(access, conn):
             raise AccessDenied("use_full_guide")
-        owner = access._grant(conn)
-        if owner is None or not owner.active:
-            raise AccessDenied("setup_denied")
-        binding = access.workspace()._active_binding(conn, owner.principal)
-    return owner.revision, OwnerConnected._snapshot(binding)
+        return access.connected().standing(conn)
 
 
 def _project(name):
@@ -266,7 +261,7 @@ def plan_team(access, goal=None):
     source = first_team_source()
     package = managed_setup(root)
     with _planning(root):
-        _admitted(access, package, _clear(access, package.installation))
+        owner_revision, binding = _admitted(access, package, _clear(access, package.installation))
         if goal is not None and not _one_paragraph(goal):
             raise AccessDenied("goal_format")
         name, folder = _free_project()
@@ -282,7 +277,8 @@ def plan_team(access, goal=None):
             conn.execute(_PLANS)
             conn.execute("DELETE FROM team_plans")
             conn.execute("INSERT INTO team_plans VALUES(?,?,?,?)", (plan_id, now, now + PLAN_SECONDS, json.dumps(
-                {**inputs, "fingerprint": fingerprint, "content": content.decode("utf-8")})))
+                {**inputs, "fingerprint": fingerprint, "content": content.decode("utf-8"),
+                 "owner_revision": owner_revision, "binding_snapshot": binding})))
     return {"plan_id": plan_id, "fingerprint": fingerprint, "expires_at": now + PLAN_SECONDS, "card": card,
             "project": name}
 
@@ -306,7 +302,8 @@ def start_team(access, plan_id, plan_fingerprint, goal, name, project):
     dispatch, the row marked dispatched); then the computer's own finish. Returns the ids at once and
     never waits for the updater. Once dispatched, the start happened: nothing after it is a refusal.
 
-    A plan that lapsed or changed refuses ``preview_lapsed``, as does a render that differs from it, a
+    A plan that lapsed or changed refuses ``preview_lapsed``, as does one made under another connection of
+    this computer (read again in the write that stores the start's row, and right before dispatch), a render that differs from it, a
     project name that is not the plan's and a project repository taken since the plan. A computer that
     cannot make the repository (git or the folder failing) refuses ``project_unavailable``. Either clears
     the addition, so nothing is left but the cleared start's row.
@@ -335,7 +332,9 @@ def start_team(access, plan_id, plan_fingerprint, goal, name, project):
     planned = plan.get("project")  # read only after the fingerprint check: a plan from before has no name
     if not isinstance(planned, dict) or planned.get("name") != project:
         raise AccessDenied("preview_lapsed")
-    owner_revision, binding = _admitted(access, package, _clear(access, package.installation))
+    under = _admitted(access, package, _clear(access, package.installation))
+    if under != (plan.get("owner_revision"), plan.get("binding_snapshot")):
+        raise AccessDenied("preview_lapsed")
     try:
         folder = _project(project)
     except AccessDenied as exc:  # taken since the plan: the plan no longer holds
@@ -345,23 +344,33 @@ def start_team(access, plan_id, plan_fingerprint, goal, name, project):
         raise AccessDenied("preview_lapsed")
     start = {"plan_fingerprint": plan_fingerprint, "fleet": first_team_source()["fleet"], "path": inputs["path"],
              "sha256": inputs["sha256"], "goal": goal, "alias": name,
-             "project": {"name": project, "path": _shown_path(project)}, "binding_snapshot": binding,
-             "owner_revision": owner_revision}
+             "project": {"name": project, "path": _shown_path(project)}, "binding_snapshot": under[1],
+             "owner_revision": under[0]}
     request = []
+
+    def stands(conn):
+        if access.connected().standing(conn) != under:
+            raise AccessDenied("preview_lapsed")
 
     def recorded(record):
         # This start's row, under the record's request id, before any team file.
         request.append(record["request_id"])
         with access._connection(write=True) as conn:
+            stands(conn)
             conn.execute(_PLANS)
             conn.execute(_STARTS)
             conn.execute("DELETE FROM team_plans WHERE plan_id=?", (plan_id,))
             conn.execute("INSERT INTO team_starts VALUES(?,?,?,?,?)",
                          (record["request_id"], plan_id, access._now(), "prepared", json.dumps(start)))
+
+    def checked():
+        _make_project(folder, project)
+        with access._connection() as conn:
+            stands(conn)
     try:
         dispatched = start_addition(package.installation, files={inputs["path"]: content},
                                     previous_config=inputs["config"], settings=inputs["settings"],
-                                    recorded=recorded, checked=lambda: _make_project(folder, project))
+                                    recorded=recorded, checked=checked)
     except BaseException as exc:
         if request:
             _cleared(access, package.installation, request[0])
@@ -429,16 +438,11 @@ class StartCard:
 
     def stands(self, conn):
         """None while the owner and the workspace binding are the ones the card was approved under; else ``stale``."""
-        from .owner_connected import OwnerConnected
-        owner = self.access._grant(conn)
-        workspace = self.access.workspace()
-        workspace._schema(conn)
-        binding = workspace._binding(conn)
-        if (owner is None or not owner.active or owner.revision != self.start["owner_revision"]
-                or workspace._state(binding, owner) != "active"
-                or OwnerConnected._snapshot(binding) != self.start["binding_snapshot"]):
+        try:
+            now = self.access.connected().standing(conn)
+        except AccessDenied:
             return "stale"
-        return None
+        return None if now == (self.start["owner_revision"], self.start["binding_snapshot"]) else "stale"
 
     def committed(self, installation):
         """Whether the committed configuration has this team from the start's own team file; None when it
