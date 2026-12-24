@@ -192,6 +192,7 @@ class RequestReceipt:
 
 _OPERATIONS = frozenset(
     "task.permission.request task.permission.approve task.permission.decline task.permission.revoke "
+    "task.question.answer task.question.withdraw "
     "task.admit task.assign task.withdraw task.reassign task.escalate task.nudge task.recheck task.feedback task.move "
     "assignment.deliver assignment.reschedule assignment.accept assignment.progress assignment.block assignment.return "
     "assignment.complete assignment.fail message.send message.reply fleet.reports.submit fleet.reports.ack "
