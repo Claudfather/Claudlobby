@@ -2,8 +2,8 @@ name: service-manager
 
 # Scripts that need a real systemd: each drives its own throwaway units on a fresh
 # Ubuntu machine, which is thrown away afterwards. No secret, account or bot.
-# Weekly, by hand, and for a pull request that changes a script or the code that
-# starts, stops, installs or removes units. Never for every push.
+# Weekly, by hand, and for a pull request that changes one of the files below.
+# Never for every push.
 
 on:
   schedule:
