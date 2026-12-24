@@ -6,9 +6,13 @@ words, makes a read look at a bot's screen.
 from __future__ import annotations
 
 from functools import cached_property
+import json
+from uuid import UUID
 
+from ..message_payload import MESSAGE_EMITTER
 from ..task_queries import TaskQueryError
-from ..task_questions import EMITTER, answer_fields, read_questions
+from ..task_questions import _REF, EMITTER, _end, answer_fields, read_questions
+from ..task_state import _rows
 
 SHOWN = 50
 _TASK_SQL = (
@@ -23,6 +27,17 @@ _ANSWERS_SQL = (
     " (SELECT uid FROM identity_registry WHERE kind='actor' AND alias LIKE 'human:%')"
     " AND e.emitter=:emitter AND e.event='question_answered' AND e.fleet_uid=:fleet"
     " ORDER BY e.ingest_seq DESC LIMIT :limit")
+
+_SENT_SQL = (
+    "SELECT * FROM communications WHERE msg_id IN (SELECT value FROM json_each(:ids)) AND host_uid=:host"
+    " AND emitter=:emitter AND source_ref LIKE 'request:%' AND fleet_uid IS NOT NULL")
+#: The request of every answer these persons gave. Its row, with the words, is read only for one that matches.
+_REQUESTS_SQL = (
+    "SELECT e.event_id, e.fleet_uid, e.subject_uid,"
+    " CASE WHEN json_valid(e.detail) THEN json_extract(e.detail, '$.operation_request_id') END AS request_id"
+    " FROM events e INDEXED BY idx_events_subject WHERE e.kind='system'"
+    " AND e.subject_uid IN (SELECT value FROM json_each(:persons))"
+    " AND e.emitter=:emitter AND e.event='question_answered' AND e.host_uid=:host")
 
 
 class _RecordsOnly:
@@ -137,3 +152,47 @@ def room_answers(conn, *, root, host_uid, fleet, fleet_uid) -> dict:
             rows.append({"question_id": question.question_id, "task_id": question.task_id,
                          "question": question.question, "answer": team.answer(question)})
     return {"answers": rows, "answers_window": {"limit": SHOWN, "truncated": len(refs) > SHOWN, "unread": unread}}
+
+
+def answered_by(conn, msg_ids, *, root, host_uid) -> dict:
+    """The question that each of these messages of persons brings an answer to, by message ID. Only what the records
+    prove is in it: a request ID alone is text that anybody can choose. Two queries find the few messages that may
+    carry an answer, and only for one that matches are two small files read, at every read."""
+    from ..application_questions import _message_request, carries_answer
+
+    sent = {}
+    for row in _rows(conn, _SENT_SQL, dict(ids=json.dumps(list(msg_ids)), host=host_uid, emitter=MESSAGE_EMITTER)):
+        request_id = row["source_ref"].removeprefix("request:")
+        if _made_from_another(request_id):
+            sent.setdefault((row["fleet_uid"], row["sender_uid"], request_id), []).append(row)
+    if not sent:
+        return {}
+    found, matches = {}, {}
+    for row in _rows(conn, _REQUESTS_SQL, dict(persons=json.dumps(sorted({key[1] for key in sent})),
+                                               host=host_uid, emitter=EMITTER)):
+        try:
+            key = row["fleet_uid"], row["subject_uid"], _message_request(row["request_id"])
+        except (ValueError, TypeError, AttributeError):  # nothing this owner writes
+            continue
+        if key in sent:
+            matches[row["event_id"]] = key
+    for answer in _rows(conn, "SELECT * FROM events WHERE event_id IN (SELECT value FROM json_each(?))",
+                        (json.dumps(list(matches)),)):
+        key = matches[answer["event_id"]]
+        for message in sent[key]:  # an invented row hides no other
+            try:
+                question_id = answer["source_ref"].removeprefix(_REF)
+                end = _end(conn, root, answer, question_id)
+                if end and carries_answer(conn, root, message, key[2], question_id, answer, end):
+                    found[message["msg_id"]] = question_id
+            except Exception:  # not proven, and one that can't be read takes neither the others nor the room down
+                continue
+    return found
+
+
+def _made_from_another(request_id) -> bool:
+    """A cheap first look: the request of an answer's message is always made from another ID, most others are random."""
+    try:
+        return UUID(request_id).version == 5
+    except ValueError:
+        return False

@@ -98,7 +98,7 @@ out of range becomes the nearest one allowed. The website's road to a computer i
 | `finished` | `since`, required; `state`, `completed` unless it says `failed` or `cancelled`; `fleet`, `cursor` | 50, newest first, then `next_cursor` | `task list --state completed --since TIME`, one team at a time |
 | `tasks/ID` (`wi_` and 32 hex digits) | `fleet`, one team, required, up to 240 characters | 100 assignments with 100 events each, 500 events, 100 issues, the newest 50 questions, 8 report messages; past 2 MiB the oldest questions go first, then the oldest reports, then `report_threads` and `reports_window` are missing; a task over 2 MiB without them is `unavailable` | `task show ID`; `task question show` for a question |
 | `identities` | `fleet` | 200, last seen first, no next page | none; `plane registry` comes nearest |
-| `inventory` | `fleet` | none | `plane registry --type bot`, `project` or `library_item` |
+| `inventory` | `fleet` | none | `plane registry --type bot`, `project` or `library_item`; `--show TEAM` for `manager` |
 | `equipment` | `alias`, required | one bot | `plane registry --show ALIAS`, `--history ALIAS` |
 | `org` | `fleet`; without it, the first team by name | one team | none; `fleet show` comes nearest, from the saved configuration |
 | `utilization` | `fleet` | 7 days | `fleet utilization` |
@@ -139,8 +139,14 @@ second read; asked for the whole computer, it leaves the field out. An `answer` 
 - `text` is null with `withheld: true` when the team keeps no words.
 - `questions_window` and `answers_window` go with them. `truncated` means there are older ones. `unread` means that one of
   them can't be read, so an empty list does not prove that there is none.
-- The message that carries an answer to its bot is in `threads` as well, and begins with "Answer to question" and the
-  `question_id`. Show the answer or the message, not both.
+- The message that carries an answer to its bot is in `threads` as well. `answers_question` on a message in `channel` is
+  then the `question_id`, for one team and for the whole computer. When that answer is in `answers`, show the message as
+  part of it, never as something the person wrote besides, and take how far it got from the answer and not from the
+  message: a first try that failed may still go out by itself.
+- When it is not in `answers`, because it is older, can't be read or you asked for the whole computer, never drop the
+  message: show it, marked as an answer. `channel` with the message's `recipient_fleet` as `fleet` has the newest answers.
+- `answers_question` is null on every other message, and when the records don't prove it or can't be read. Then show the
+  message as it is. A computer that was not updated leaves the field out.
 - After a restored backup an answered question can wait again. Never say that nobody has answered it.
 
 **`finished` is the list for "done today".** The browser sends the moment the day began where the person is, as
@@ -474,6 +480,15 @@ Three records are easy to misread. `expected_by` is the due time on record, and 
 set it or the lead's setting filled it in at hand-out (24 hours unless changed); null is no due time.
 `workstream_id` is on record; a task gets one of its own unless it joined another or was moved there, so it seldom
 groups anything, and an old task can have none. `last_seen` in `org` is when the team's configuration was recorded, not when anybody was active.
+
+Who leads a team is `manager`, on each bot in `inventory` and once in `equipment` and `org`: the bot its own team's file names,
+which `plane registry --show TEAM` shows too. Null means that the team itself has no record that says so, and a computer that
+was not updated leaves the field out: both are "not known", and nobody leads by a guess. It is a bare name, like
+`reports_to`. Compare it with the name in the bot's `alias`, never with `short`, which is `team/name` in a read of several teams.
+
+`reports_to` is only what the bot's own file says, and a file need not say it: it is null for the manager and for a bot that
+was given no line. So the manager answers to the person unless its `reports_to` names somebody, and any other bot without one
+answers to the manager, although `org` lists it among the `roots`.
 
 ## Values a screen needs words for
 

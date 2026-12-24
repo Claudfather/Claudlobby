@@ -484,7 +484,7 @@ def test_terminal_presenter_text_order_and_answers(local):
     assert staged.nonce not in approved.getvalue()
     for answer in ("bind-workspace\n", "BIND\n", "\n", ""):
         declined = console(iter([answer]))
-        with pytest.raises(CommandFailure, match="owner change cancelled") as failure:
+        with pytest.raises(CommandFailure, match="^that word was not typed, so this was cancelled$") as failure:
             TerminalWorkspacePresenter(declined).approve_workspace(staged)
         assert failure.value.error.code == "conflict"
         assert declined.getvalue() == expected_review(staged)
@@ -558,7 +558,7 @@ def test_console_decline_keeps_cancellation_and_the_pending_request(local, monke
     staged = proposed(local)
     monkeypatch.setattr(host_owner, "_challenge", lambda *a, **k: staged.nonce)
     before = access.path.read_bytes()
-    with pytest.raises(CommandFailure, match="^owner change cancelled$"):
+    with pytest.raises(CommandFailure, match="^that word was not typed, so this was cancelled$"):
         host_owner._confirm_workspace(
             access, console(iter(["NO\n"])), owner, recover=True
         )

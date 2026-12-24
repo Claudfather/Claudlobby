@@ -60,7 +60,7 @@ from ..report_payload import decode_report_body
 from ..message_payload import MESSAGE_EMITTER
 from ..task_queries import TaskQueryError, task_board_candidates, task_board_candidate_pages
 from ..task_questions import waiting_questions
-from .question_reads import room_answers, task_questions, waiting_answer_fields
+from .question_reads import answered_by, room_answers, task_questions, waiting_answer_fields
 from ..task_permissions import (
     EMITTER as PERMISSION_EMITTER, WAITING_SCAN, asks_for_open_work, list_task_permissions, list_waiting_permissions)
 from ..task_recheck import digest_message_id
@@ -690,6 +690,19 @@ def _mark_held(channel: dict, held: frozenset[str]) -> dict:
         for message in thread["messages"]:
             if message["msg_id"] in held and message["delivery"] != "delivered":
                 message["delivery"], message["delivery_state"] = "unconfirmed", HELD_PHRASE
+    return channel
+
+
+def _with_answered_questions(conn, channel: dict, root) -> dict:
+    """Each message names the question it brings a person's answer to, or None, also when that can't be read."""
+    messages = [message for thread in channel["threads"] for message in thread["messages"]]
+    persons = [message["msg_id"] for message in messages if (message["sender_alias"] or "").startswith("human:")]
+    try:
+        found = answered_by(conn, persons, root=root, host_uid=source_host_uid(root)) if persons else {}
+    except Exception:  # the room is worth more than this
+        found = {}
+    for message in messages:
+        message["answers_question"] = found.get(message["msg_id"])
     return channel
 
 
@@ -2399,8 +2412,8 @@ def create_app(
         names = _channel_names(root)
         held = frozenset(held_message_ids(root))
         return JSONResponse(
-            envelope(lambda c: _with_answers(c, _mark_held(_fetch_channel(c, names, limit, fleet), held), fleet, root),
-                     snapshot=True))
+            envelope(lambda c: _with_answers(c, _with_answered_questions(
+                c, _mark_held(_fetch_channel(c, names, limit, fleet), held), root), fleet, root), snapshot=True))
 
     @app.get("/api/tasks")
     def tasks(fleet: str | None = None, cursor: str | None = None):

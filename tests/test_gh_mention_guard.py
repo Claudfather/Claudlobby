@@ -29,8 +29,11 @@ from tests.package_fixtures import source_package
 from tests.test_credential_echo_guard import (
     LONGER,
     SHORT_AND_LONG,
+    TEXT,
     _beside_a_quick_decider,
+    _breadcrumbs,
     _file_size_limit_zero,
+    _path_with_a_jq_that_fails_on,
 )
 from claudlobby.paths import Paths
 
@@ -189,6 +192,21 @@ def test_an_answer_counts_when_its_input_was_not_read_to_the_end(tmp_path):
     out = _guard(tmp_path, payload, guard=lone)
     assert out
     assert json.loads(out)["hookSpecificOutput"]["updatedInput"] == {"body": "other"}
+
+
+def test_the_rewrite_reaches_jq_through_the_pipe(tmp_path):
+    payload = {"tool_name": "mcp__github__add_issue_comment", "tool_input": {"body": "thanks @worker-2 " + TEXT}}
+    out = _guard(tmp_path, payload)
+    assert out
+    assert json.loads(out)["hookSpecificOutput"]["updatedInput"] == {"body": "thanks `worker-2` " + TEXT}
+
+
+def test_an_answer_that_is_not_built_leaves_a_breadcrumb(tmp_path):
+    lone = _beside_a_quick_decider(tmp_path, GUARD, "mention-rewrite.py", '{"body": "other"}')
+    log, path = _breadcrumbs(tmp_path), _path_with_a_jq_that_fails_on("updatedInput", tmp_path)
+    payload = {"tool_name": "mcp__github__add_issue_comment", "tool_input": {"body": "@worker-2"}}
+    assert _guard(tmp_path, payload, guard=lone, PATH=path) == ""
+    assert "answer not built" in log.read_text()
 
 
 def test_a_bash_command_is_left_to_the_bots_gh(tmp_path):

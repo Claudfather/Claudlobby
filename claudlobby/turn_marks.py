@@ -10,9 +10,13 @@ The marks alone cannot show that nothing runs. A message queued behind a turn ma
 without a new mark, another Stop hook can send a turn on after it was marked ended, and a second
 Claude run in the bot's folder leaves the same marks. So "nothing runs" also takes a screen, seen
 after the last turn ended, that shows an empty box and no turn.
+
+``still_starting`` reads a mark of another kind, the one a start leaves until its own first
+input is in. Stdlib only, Python 3.9: a runtime script loads this module too (compact-guard.py).
 """
 from __future__ import annotations
 
+import os
 from pathlib import Path
 import re
 
@@ -92,3 +96,15 @@ def step(marks: tuple[str, float], pane: dict, now: float) -> str:
     if said != NONE:
         return said
     return NONE if pane.get("no_turn") and now - pane["captured_ago_s"] > ended else CANT_TELL
+
+
+def still_starting(root: Path, socket: str, session: str) -> bool:
+    """Does a start still have its own first input to type, the resume command and the startup prompt?
+
+    start-bot.sh names its process in this file from before a new session exists until both are in.
+    A start that died before it could remove the file counts for nothing."""
+    try:
+        os.kill(int((root / "state/pane-send" / f"{socket}--{session}.starting").read_text()), 0)
+    except (OSError, ValueError):
+        return False
+    return True

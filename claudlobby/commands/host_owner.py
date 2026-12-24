@@ -28,7 +28,7 @@ from ..plane.owner_consent import (WorkspaceConsentChanged, WorkspaceConsentDecl
                                    require_workspace_expectation)
 from ..plane.owner_source import SourceDenied, SourceUnavailable
 from ..plane.owner_observation import owner_pairing_state, source_refusal
-from .owner_terminal_consent import TerminalWorkspacePresenter, approve as _approve
+from .owner_terminal_consent import CANCELLED, TerminalWorkspacePresenter, approve as _approve
 
 _GENERATED = ("BOT_ID", "BOT_NAME", "BOT_DIR", "BOT_SERVICE", "FLEET_ROOT",
               "FLEET_NAME", "CLAUDLOBBY_FLEET", "CLAUDLOBBY_TIMER_CONTEXT")
@@ -296,7 +296,7 @@ def _setup_messages(paths, store, terminal, fleet, *, consent=None):
         try:
             return terminal.readline(size)
         except (EOFError, KeyboardInterrupt):
-            raise CommandFailure("conflict", "owner change cancelled") from None
+            raise CommandFailure("conflict", CANCELLED) from None
 
     proxy = SimpleNamespace(write=terminal.write, flush=terminal.flush, readline=confirmation, fileno=terminal.fileno)
     try:
@@ -305,7 +305,7 @@ def _setup_messages(paths, store, terminal, fleet, *, consent=None):
     except CommandFailure as exc:
         # Only a declined/unfinished confirmation is a skip. Storage failures or
         # interrupted effects remain errors/unknown and are never retried here.
-        if exc.error.code == "conflict" and str(exc) == "owner change cancelled":
+        if exc.error.code == "conflict" and str(exc) == CANCELLED:
             return skipped()
         raise
     terminal.write("Messages approved for this team. Select it in your browser and choose Check again. Nothing was sent.\n")

@@ -420,6 +420,15 @@ def test_the_table_leads_with_the_opt_ins(tmp_path):
             assert s.why_opt_in in text
 
 
+def test_the_table_says_that_a_fleet_jobs_on_is_its_setting(tmp_path):
+    job = _state(_resolve(tmp_path), "task-recheck")
+    assert "removed by hand" in sw.format_table([job])
+    assert "removed by hand" not in sw.format_table([_state(_resolve(tmp_path, "TASK_RECHECK_ENABLED=0\n"), job.switch.key)])
+    # The sweep has no enroll of its own.
+    sweep = sw.SwitchState(switch=next(s for s in sw.SWITCHES if s.key == "code-audit-sweep"), on=True, source="fleet.yaml")
+    assert "removed by hand" not in sw.format_table([sweep])
+
+
 def _cli(root: Path, *argv):
     return subprocess.run(
         [sys.executable, "-m", "claudlobby", "--root", str(root), *argv],
