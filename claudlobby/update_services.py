@@ -18,7 +18,7 @@ import subprocess
 import tempfile
 
 from .config_units import current_git_declarations, staged_git_declarations
-from .git_update import UpdateError, _sync, healthy_done, record_coverage, this_run
+from .git_update import UpdateError, _sync, healthy_done, own_setting, record_coverage, this_run
 from .supervision_inventory import (
     FileSnapshot, UnobservableLoadedJobs, collect_enrollment, is_unit_template, read_observed, validate_darwin_unit,
     _environment, _darwin_source, _catalog, _wanted_by, _enablement,
@@ -90,7 +90,10 @@ def validate_candidate_consumers(old_snapshot, candidate_snapshot, manager, *, b
     if baseline is not None and (baseline.manager != manager or set(old) != set(candidate)):
         raise UpdateError('sealed conversion must preserve the exact native consumer roster')
     gone = {source: old[source][2:4] for source in set(old) - set(candidate)}
-    removed = sorted(Path(source).name for source in gone)
+    # The sweep or a briefing slot that left the file of a team that stays is turned off (`_follow_switches`).
+    removed = sorted(Path(source).name for source in gone if not (
+        baseline is None and old[source][1] == "fleet" and own_setting(source)
+        and gone[source][0] in candidate_snapshot.get("fleets", {})))
     if removed:
         if baseline is None and (by_hand := _bots_taken_out(old_snapshot, candidate_snapshot, candidate, gone)):
             raise UpdateError(by_hand)
@@ -101,7 +104,7 @@ def validate_candidate_consumers(old_snapshot, candidate_snapshot, manager, *, b
         raise UpdateError(f"candidate removes native consumers; removal is unsupported in this update: {named}; "
                           f"if a listed unit is a host job armed only by this computer's host policy, check "
                           f"that {HOST_OVERRIDE_ENV} names that file")
-    if any(old[key] != candidate[key] for key in old):
+    if any(old[key] != candidate[key] for key in set(old) & set(candidate)):
         raise UpdateError("candidate relocates or rebinds a retained native consumer")
     names = [Path(source).name for source in candidate]
     if len(names) != len(set(names)):
@@ -191,13 +194,21 @@ def _enabling_links(installed):
             if os.path.lexists(link := folder / installed.name)]
 
 
+def _assert_no_earlier_link(installed):
+    if links := _enabling_links(installed):
+        raise UpdateError(f"{installed.stem} is turned on in the team's file, but a link from its earlier "
+                          f"install is still there. Remove {links[0]}, run systemctl --user daemon-reload, "
+                          "then run claudlobby host update continue")
+
+
 def _follow_switches(rows, current, candidate, adapter, directory, staged, paired, manager):
     """Mark each team job whose switch in the team's file this update carries out: `switch` on its rows.
 
-    "off" goes by what the file says now, and takes in a job somebody paused. "on" goes by the change from off to on,
-    so a job removed by hand stays removed; it becomes a row of the kind that a new job has. "paused" and "held" are a
-    change to on that this computer holds back: by a pause, or because the job is there and its schedule is off. A job is a
-    service and its timer on Linux: they are decided together.
+    "off" goes by what the file says now, and takes in a job somebody paused. So it does for the sweep or a briefing slot
+    that the candidate no longer has. "on" goes by the change from off to on, so a job removed by hand stays removed; it
+    becomes a row of the kind that a new job has. "paused" and "held" are a change to on that this computer holds back: by
+    a pause, or because the job is there and its schedule is off. A job is a service and its timer on Linux: they are
+    decided together.
     """
     before, now = ({unit["source"]: unit["enroll"] for unit in snapshot["units"] if unit["platform"] == manager}
                    for snapshot in (current, candidate))
@@ -209,7 +220,7 @@ def _follow_switches(rows, current, candidate, adapter, directory, staged, paire
             jobs.setdefault(Path(declaration["source"]).with_suffix(""), []).append(index)
     for units in jobs.values():
         sources = [rows[index]["declaration"]["source"] for index in units]
-        if not any(now[source] for source in sources):
+        if not any(now.get(source) for source in sources):
             for index in units:
                 if rows[index]["installed"] or rows[index].get("preserved_mask"):
                     rows[index]["switch"] = "off"
@@ -225,11 +236,8 @@ def _follow_switches(rows, current, candidate, adapter, directory, staged, paire
                     if (row["saved_native"] != "enabled loaded active" if installed.suffix == ".timer"
                             else manager == "Darwin" and " unloaded " in row["saved_native"]):
                         row["switch"] = "held"
-                elif links := _enabling_links(installed):
-                    raise UpdateError(f"{installed.stem} is turned on in the team's file, but a link from its earlier "
-                                      f"install is still there. Remove {links[0]}, run systemctl --user daemon-reload, "
-                                      "then run claudlobby host update continue")
                 else:
+                    _assert_no_earlier_link(installed)
                     rows[index] = {**_freeze_added(candidate, adapter, directory, *staged[source], paired),
                                    "switch": "on"}
 
@@ -398,7 +406,13 @@ def freeze_service_intent(current_snapshot, adapter, install_directory, *, candi
         paired = {item["service"] for _, item, _ in staged if item["service"]}
         for declaration, item, content in staged:
             if str(declaration.source) not in old_sources:
-                rows.append(_freeze_added(candidate_snapshot, adapter, install_directory, declaration, item, content, paired))
+                # The sweep or a briefing slot that a team already here turned on.
+                turned_on = (item["enroll"] and item["scope"] == "fleet" and own_setting(declaration.source)
+                             and item["fleet"] in (current_snapshot or {}).get("fleets", {}))
+                if turned_on:
+                    _assert_no_earlier_link(install_directory / declaration.source.name)
+                rows.append({**_freeze_added(candidate_snapshot, adapter, install_directory, declaration, item, content, paired),
+                             **({"switch": "on"} if turned_on else {})})
         if current_snapshot is not None:
             _follow_switches(rows, current_snapshot, candidate_snapshot, adapter, install_directory,
                              {str(entry[0].source): entry for entry in staged}, paired, manager)
@@ -413,7 +427,8 @@ def freeze_service_intent(current_snapshot, adapter, install_directory, *, candi
                         for key, _, value in (entry.partition("="),)}
                     if env.get("TMUX_TMPDIR") != old["bot_binding"][2]:
                         raise UpdateError("sealed conversion cannot change the private native session socket")
-        phases = {item["source"]: item["phase"] for item in candidate_snapshot["units"]}
+        phases = {item["source"]: item["phase"] for snapshot in (current_snapshot, candidate_snapshot) if snapshot
+                  for item in snapshot.get("units", ())}
         for row in rows:
             row["phase"] = phases[row["declaration"]["source"]]
     return rows

@@ -129,6 +129,11 @@ def _committed_notification(ctx, route, package, result, envelope, *, send_on_re
     return data
 
 
+def _notification_code(data):
+    # Refused, damaged or not attempted: it failed. In any other case the command can't tell: it may have arrived.
+    return "notification_failed" if data["notification"] in ("failed", "pending") else "notification_unverified"
+
+
 def _recording_failure(exc, *, fleet_name, release_id, notification=False):
     data = {"fleet": fleet_name,
             "outcome": "committed" if exc.recording == "committed" else "unknown",
@@ -228,7 +233,7 @@ def feedback_bound_task(ctx, route, package, *, request_id, task_id, body,
             "recording": result.recording, "outcome": "unchanged" if result.replayed else "committed",
             "replayed": result.replayed, **notification, **runtime_provenance(route)}
     if data["notification"] != "received" or data["request_persisted"] is not True:
-        raise CommandFailure("notification_failed",
+        raise CommandFailure(_notification_code(data),
             "feedback recording committed; lead notification is unverified; inspect the original request",
             data=data, release_id=route.release_id)
     return ApplicationOutcome(data, release_id=route.release_id)
@@ -246,7 +251,7 @@ def task_outcome(result, *, fleet_name, release_id, notification_data=None, prov
     if notification_data is not None:
         data.update(notification_data)
         if data["notification"] != "received" or data["request_persisted"] is not True:
-            raise CommandFailure("notification_failed",
+            raise CommandFailure(_notification_code(data),
                                  "task recording committed; manager notification is unverified; "
                                  "inspect the request and message receipt",
                                  data=data, release_id=release_id)

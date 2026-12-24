@@ -12,6 +12,7 @@ import json
 import logging
 import os
 import shutil
+import stat
 import subprocess
 import sys
 from dataclasses import dataclass, field
@@ -170,6 +171,56 @@ def check_env_vars(fleet: FleetConfig, paths: Paths, report: DoctorReport,
     besides += [_listed("token(s) read from the channel's own .env", from_channel)] if from_channel else []
     report.add("env-vars", "fail" if listed else "warn" if tools else "pass", "; ".join(
         (listed or [f"{len(names)} contracted vars present for {len(declared.read)} bot(s)"]) + besides))
+
+
+# ----------------------------------------------------------------------
+# Check: .env file modes
+# ----------------------------------------------------------------------
+
+
+def check_env_modes(fleet: FleetConfig, paths: Paths, report: DoctorReport) -> None:
+    """Each `.env` the fleet's bots read as they start is for its owner only.
+
+    A file the product writes is 0600. One made by hand has the mode the shell
+    gives a new file, so this rung names each that group or others can use.
+    It reads modes only, never what a file holds.
+    """
+    from .env_tiers import ResolverUnavailable
+
+    try:
+        levels = paths.env_tiers()
+    except ResolverUnavailable as exc:
+        report.add("env-modes", "warn",
+                   f"the .env levels cannot be read, so no file mode was checked: {exc}")
+        return
+    files = [level.path for level in levels if level.exists]
+    files += [paths.bot_runtime(bot) / ".env" for bot in fleet.bots]
+    looked, wider, unseen = 0, [], []
+    for path in dict.fromkeys(files):
+        try:
+            found = path.stat().st_mode
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            unseen.append(f"{path} ({exc.strerror})")
+            continue
+        if not stat.S_ISREG(found):
+            continue  # a start reads regular files only
+        looked += 1
+        mode = stat.S_IMODE(found)
+        if mode & 0o077:
+            wider.append(f"{path} (mode {mode:04o})")
+    said = []
+    if wider:
+        said.append(f"{len(wider)} of {looked} .env file(s) not for the owner only: "
+                    f"{_shown(wider, 5)}; run `chmod 600` on each")
+    if unseen:
+        said.append(f"{len(unseen)} .env file(s) could not be checked: {_shown(unseen, 5)}")
+    if said:
+        report.add("env-modes", "warn", "; ".join(said))
+    else:
+        report.add("env-modes", "pass",
+                   f"{looked} .env file(s), each for its owner only" if looked else "no .env file to check")
 
 
 # ----------------------------------------------------------------------
@@ -1387,6 +1438,7 @@ def run_doctor(fleet: FleetConfig, paths: Paths, *,
     # Each bot's declarations and levels, read once for both rungs that need them.
     declared = _read_declared(fleet, paths)
     check_env_vars(fleet, paths, report, declared)
+    check_env_modes(fleet, paths, report)
     check_mcp_configs(fleet, paths, report)
     check_mcp_packages(fleet, paths, report)
     check_npx_cache(paths, report)

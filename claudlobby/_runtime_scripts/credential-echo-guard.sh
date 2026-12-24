@@ -90,11 +90,12 @@ _feed() { # <text> <command...> — the command reads the text through a pipe; i
 
 PY_BIN="$(command -v python3 || true)"
 [ -n "$PY_BIN" ] || _bail "python3 not available"
+# -S -E -B: without a bot's Python settings, and no compiled file, which a full disk can cut short.
 # Without jq, python3 reads the request and writes the answer: slower, the same answer.
 JQ=(jq)
 command -v jq >/dev/null 2>&1 || {
-    JQ=("$PY_BIN" "$LIB_DIR/guard-json.py")
-    [ -r "${JQ[1]}" ] || _bail "jq not available and guard-json.py missing"
+    JQ=("$PY_BIN" -S -E -B "$LIB_DIR/guard-json.py")
+    [ -r "$LIB_DIR/guard-json.py" ] || _bail "jq not available and guard-json.py missing"
     # Recorded as the hook ends: the answer never waits for its record.
     trap 'LIB_COMMON_NO_SCRATCH=1 _record "jq not available — python3 does its work, so this only slows the credential-echo guard, and does not switch it off; install jq"' EXIT
 }
@@ -109,7 +110,7 @@ esac
 cmd="$(_feed "$payload" "${JQ[@]}" -r '.tool_input.command // empty' 2>/dev/null)" || _bail "unparseable hook payload"
 [ -n "$cmd" ] || _allow
 
-verdict="$(_feed "$cmd" "$PY_BIN" "$DECIDER" 2>/dev/null)" || _bail "decider failed"
+verdict="$(_feed "$cmd" "$PY_BIN" -S -E -B "$DECIDER" 2>/dev/null)" || _bail "decider failed"
 # kind, row, cli, reason, with tabs between. The tabs added here leave a missing field empty.
 rest="$verdict"$'\t\t\t'
 kind="${rest%%$'\t'*}"; rest="${rest#*$'\t'}"

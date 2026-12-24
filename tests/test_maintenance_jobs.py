@@ -661,7 +661,7 @@ class TestOwnToolPath:
 
     MINIMAL = "/usr/bin:/bin:/usr/sbin:/sbin"
 
-    def test_resolves_a_tool_a_minimal_path_cannot_see(self, tmp_path):
+    def test_resolves_a_tool_a_minimal_path_cannot_see(self, tmp_path, sysbin_excluding):
         """User tools resolve, while a data-root venv cannot select the CLI."""
         _venv_stub(tmp_path)
         home = tmp_path / "home"
@@ -677,7 +677,7 @@ class TestOwnToolPath:
             "command -v claude\n"
             "command -v claudlobby >/dev/null 2>&1 || echo NO_AMBIENT_CLI\n"
             "claudlobby_cli",
-            self.MINIMAL, HOME=str(home), CLAUDLOBBY_CLI=str(selected),
+            str(sysbin_excluding("claude", "claudlobby")), HOME=str(home), CLAUDLOBBY_CLI=str(selected),
             CLAUDLOBBY_TOOL_PREFIXES=str(prefix),
         )
         assert r.returncode == 0, r.stderr

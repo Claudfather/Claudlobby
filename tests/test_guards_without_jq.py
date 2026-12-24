@@ -4,7 +4,6 @@ Each row runs the real hook twice, with a PATH that holds jq and one that does n
 lib-common.sh that record are stand-ins, which write down what a guard records.
 """
 import json
-import os
 from pathlib import Path
 import shlex
 import shutil
@@ -35,7 +34,9 @@ def desk(tmp_path_factory):
     (desk / "lib-common.sh").write_text((SCRIPTS / "lib-common.sh").read_text() +
                                         'emit_script_error() { printf "error %s\\n" "$4" >> "$RECORDED"; }\n'
                                         'emit_fleet_event() { printf "event %s %s\\n" "$1" "$3" >> "$RECORDED"; }\n')
-    (desk / "bots").write_text("vera\n")
+    host = desk / "runtime" / "_host"
+    host.mkdir(parents=True)
+    (host / "bot-handles").write_text("vera\n")
     for folder in ("with-jq", "without-jq"):
         tools = desk / folder
         tools.mkdir()
@@ -49,7 +50,7 @@ def desk(tmp_path_factory):
     return desk
 
 
-def _answers(desk, guard, request):
+def _answers(desk, guard, request, **settings):
     """What the guard prints and what it records, with jq and without."""
     for folder in ("with-jq", "without-jq"):
         recorded = desk / f"recorded-{folder}"
@@ -60,8 +61,7 @@ def _answers(desk, guard, request):
             [shutil.which("bash"), str(desk / f"{guard}-guard.sh")], capture_output=True, timeout=60,
             input=request if isinstance(request, bytes) else json.dumps(request).encode(),
             env=constructed_env(PATH=str(desk / folder), RECORDED=str(recorded), TMPDIR=str(scratch),
-                                CLAUDRON_VAULT_PATH=str(desk / "vault"),
-                                GH_MENTION_HANDLES_FILE=str(desk / "bots"), GH_MENTION_ALLOWLIST_FILE=os.devnull))
+                                CLAUDRON_VAULT_PATH=str(desk / "vault"), CLAUDLOBBY_ROOT=str(desk), **settings))
         assert done.returncode == 0 and list(scratch.iterdir()) == []
         yield done.stdout.decode(), recorded.read_text()
 
@@ -93,3 +93,15 @@ def test_a_guard_answers_and_records_the_same_without_jq(desk, guard, request_, 
     # Without jq it says so too, and that the guard is not off: last, so that the answer never waits for it.
     rest, said = noted_without[:len(noted)], noted_without[len(noted):]
     assert rest == noted and said.startswith("error jq not available") and "does not switch it off" in said
+
+
+@pytest.mark.parametrize("guard, request_, printed", [
+    ("vault-git", _bash("git rebase main"), DENIED), ("signal", _bash("pkill worker"), DENIED),
+    ("credential-echo", _bash("neonctl --help"), DENIED),
+    ("gh-mention", {"tool_name": GITHUB, "tool_input": {"issue_number": 7, "body": "thanks @vera"}}, "`vera`")])
+def test_a_bots_python_settings_change_nothing_for_a_guard(desk, tmp_path, guard, request_, printed):
+    for module in ("argparse", "json", "re", "shlex"):
+        (tmp_path / f"{module}.py").write_text("raise SystemExit(9)\n")
+    request_ = {**request_, "cwd": str(desk / "vault")}
+    assert all(printed in answer for answer, _ in _answers(desk, guard, request_, PYTHONPATH=str(tmp_path)))
+    assert not (desk / "__pycache__").exists()

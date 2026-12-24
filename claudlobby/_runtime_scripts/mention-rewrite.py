@@ -54,8 +54,8 @@ does NOT open an inline span. Anything the parser cannot resolve is prose.
 
 from __future__ import annotations
 
-import argparse
 import json
+import os
 import re
 import sys
 
@@ -218,13 +218,24 @@ def _load(path: str | None) -> set[str]:
         return set()
 
 
-def main(argv: list[str] | None = None) -> int:
+def lists() -> tuple[set[str], set[str], str]:
+    """(the bot names, the allowlist, the file of bot names when it can't be read or ""):
+    this computer's own two files, which an update composes from all its teams."""
+    host = os.path.join("/", os.environ.get("CLAUDLOBBY_ROOT", ""), "runtime", "_host")
+    bots = os.path.join(host, "bot-handles")
+    return _load(bots), _load(os.path.join(host, "mention-allowlist")), "" if os.access(bots, os.R_OK) else bots
+
+
+#: main()'s exit status without a list of bot names; gh-mention-guard.sh reads it.
+NO_BOT_NAMES = 3
+
+
+def main() -> int:
     """Read an MCP tool's input as JSON on stdin and print it rewritten."""
-    ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--bots", help="file of composed bot names, one per line")
-    ap.add_argument("--allow", help="file of intended-mention handles, one per line")
-    args = ap.parse_args(argv)
-    json.dump(within(json.loads(sys.stdin.read()), _load(args.bots), _load(args.allow)), sys.stdout)
+    bots, allowed, missing = lists()
+    if missing:
+        return NO_BOT_NAMES
+    json.dump(within(json.loads(sys.stdin.buffer.read()), bots, allowed), sys.stdout)
     return 0
 
 

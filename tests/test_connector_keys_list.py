@@ -19,6 +19,7 @@ from types import SimpleNamespace
 import pytest
 
 from claudlobby import credential_check, key_listing, key_problems
+from claudlobby.commands.connector_keys_read import STEPS
 from claudlobby.config import TelegramConfig
 from claudlobby.connector_changes import stopped_shell, unreached
 from claudlobby.credentials import DeclarationsUnreadable, Declared
@@ -320,7 +321,8 @@ def test_the_advice_for_an_empty_line_that_a_shell_does_not_reach_keeps_the_key(
     assert _gets(crew) == OLD_KEY
     said = (f"an empty line in {crew.level}, which a bot's shell does not reach, so when it next starts, writer gets the {KEY} of this "
             "installation. Delete that line before you repair anything above it, or it gets none")
-    assert listed("--bot", "writer", as_json=False)[KEY] == f"{KEY}, for linear\n  Not set    {said}\n  Used by    writer"
+    shown = listed("--bot", "writer", as_json=False)
+    assert shown[KEY] == f"{KEY}, for linear\n  Not set    {said}\n  Used by    writer" and STEPS not in str(shown)
     row, = listed("--bot", "writer")["keys"]
     assert (row["problem"], row["bots"][0]["runs_with"], row["bots"][0]["restart"]) == (said, "not_known", None)
     crew.level.write_text(f"OTHER='<your-token>'\n{KEY}=\n")
@@ -411,7 +413,8 @@ def test_a_value_that_a_shell_may_read_otherwise_is_not_said_to_be_the_running_o
     crew.level.write_text(f"true; {KEY}={NEW_KEY}\n")
     row = listed()["keys"][0]
     assert row["set"] is None and row["problem"].startswith(f"a line in {crew.level} may set {KEY}")
-    assert "  Value      not known: a line in" in listed(as_json=False)[KEY]
+    shown = listed(as_json=False)
+    assert "  Value      not known: a line in" in shown[KEY] and STEPS not in str(shown)
 
 
 @pytest.mark.parametrize("state", ["current", "stopped", "unseen"])
@@ -528,6 +531,22 @@ def test_the_last_answer_is_told_with_its_time(crew, listed, result, detail, sta
     assert f"  Last test  {said} (2026-12-23 09:17 UTC)\n" in listed(as_json=False)[KEY]
     test = listed()["keys"][0]["test"]
     assert (test["state"], test["result"], test["detail"], test["at"]) == (state, result, detail, AT.isoformat())
+
+
+def test_a_missing_or_refused_key_comes_with_the_page_that_has_the_steps(crew, listed, keys):  # noqa: F811
+    line = f"A key that is missing or does not work, step by step: {STEPS}"
+    page = STEPS.removeprefix("https://github.com/Claudfather/Claudlobby/blob/main/")
+    assert page.endswith("/replace-a-key.md") and (Path(__file__).parents[1] / page).is_file()
+    for result, there in (("works", False), ("no_answer", False), ("rejected", True), ("lacks_permission", True)):
+        _answer(crew, *((bot, KEY, "fleet", result, "") for bot in ("tester", "writer")))
+        *_blocks, last = listed(as_json=False).values()
+        assert (last == line) == there, result
+    assert set(listed()) == {"fleet", "keys", "sign_ins", "unread", "record_unusable"}
+    _works(crew, at=AT + timedelta(hours=1))
+    crew.needs["lead"] = [decl("ACME_TOKEN", "mcp/acme"), decl("OTHER_TOKEN", "mcp/acme")]
+    assert keys("list")[1].endswith(f"\n\n{line}\n") and keys("list")[1].count(STEPS) == 1  # though two are not set
+    crew.level.write_text(f"{BEFORE}ACME_TOKEN=made-up-acme-token\nOTHER_TOKEN=made-up-other\n")
+    assert STEPS not in str(listed(as_json=False))  # nothing tests these two
 
 
 def test_an_answer_since_the_last_whole_run_has_its_own_time(crew, listed):  # noqa: F811
@@ -672,7 +691,8 @@ def test_a_plane_that_cannot_be_read_leaves_the_rest(crew, listed):  # noqa: F81
 
 def test_the_keys_come_sorted_by_name_and_the_sign_ins_last(crew, listed):  # noqa: F811
     crew.needs["lead"] = [decl("ZETA_TOKEN", "mcp/zeta"), decl("ACME_TOKEN", "mcp/acme")]
-    assert list(listed(as_json=False)) == ["The keys of crew", "ACME_TOKEN", KEY, "ZETA_TOKEN", "Claude's sign-in"]
+    assert list(listed(as_json=False)) == [
+        "The keys of crew", "ACME_TOKEN", KEY, "ZETA_TOKEN", "Claude's sign-in", "A key that is missing or does not work"]
 
 
 def test_one_bot_alone(crew, listed, keys):  # noqa: F811
@@ -758,6 +778,7 @@ def test_a_key_with_another_in_its_place_is_not_asked_for(crew, listed):  # noqa
     crew.started("writer")
     block = listed("--bot", "writer", as_json=False)["SNOWFLAKE_PRIVATE_KEY_PATH"]
     assert "  Not set    not needed: writer has SNOWFLAKE_PRIVATE_KEY in its place\n" in block
+    assert STEPS not in str(listed("--bot", "writer", as_json=False))
     # A bot with neither key shares that block, and is told what it needs and that one of the two is enough.
     crew.needs["tester"] = crew.needs["writer"]
     crew.level.write_text("")
@@ -1276,9 +1297,10 @@ def test_setting_one_key_of_a_pair_asks_about_that_one_alone(crew, at):  # noqa:
     from claudlobby.connector_changes import begin_set
 
     name = _pair(crew)[at]
-    change = begin_set(root=crew.root, fleet=FLEET, name=name)
-    change.test("/home/example/none.pem")
-    assert [(row.bot, row.key) for row in change.check.results] == [("writer", name)]
+    changes = begin_set(root=crew.root, fleet=FLEET, names=[name])
+    changes.keys[0].take("/home/example/none.pem")
+    changes.test()
+    assert [(row.bot, row.key) for row in changes.keys[0].check.results] == [("writer", name)]
 
 
 def _doctor(crew) -> tuple[str, str]:  # noqa: F811

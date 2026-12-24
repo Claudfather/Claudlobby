@@ -336,7 +336,7 @@ class TestRefreshLoop:
             if proc.poll() is None:
                 _stop(proc)
 
-    def test_spawn_failure_retries_until_npx_exists(self, tmp_path):
+    def test_spawn_failure_retries_until_npx_exists(self, tmp_path, sysbin_excluding):
         # Fork ENOMEM / missing npx at a boundary must not crash the wrapper
         # (demonstrated uncaught FileNotFoundError pre-fix). No npx at start;
         # it appears later; the wrapper must still be alive to use it.
@@ -345,7 +345,7 @@ class TestRefreshLoop:
         # "npx absent" would never actually happen.
         mint = _stub_mint(tmp_path)
         env = _env(tmp_path, mint, GITHUB_MCP_REFRESH_SECONDS="600")
-        env["PATH"] = f"{tmp_path}:/usr/bin:/bin"
+        env["PATH"] = f"{tmp_path}:{sysbin_excluding('npx')}"
         proc = _start(env)
         try:
             time.sleep(0.6)
