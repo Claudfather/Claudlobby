@@ -81,7 +81,7 @@ def test_the_test_files_of_a_changed_file(small, path, expected):
 
 def test_a_changed_file_whose_own_test_does_not_fit_gets_those_that_use_it(small, monkeypatch):
     path, minutes = "claudlobby/config.py", {"tests/test_config.py": 100, "tests/test_config_staging.py": 100, "tests/test_a.py": 1}
-    monkeypatch.setattr(macos_choice, "MAC_ONLY", ())
+    monkeypatch.setattr(macos_choice, "MAC_ONLY", {})
     monkeypatch.setattr(macos_choice, "_average_test", lambda: 1)
     monkeypatch.setattr(small, "known_seconds", lambda names: {name: 60 * minutes.get(name, 1) for name in names})
     choice = macos_choice.choose([path, "claudlobby/lonely.py"])
@@ -101,7 +101,7 @@ def test_a_changed_file_whose_own_test_does_not_fit_gets_those_that_use_it(small
 
 def _timed(monkeypatch, minutes, step=(), changed_tests=()):
     """Times of its own: each file with its minutes on one worker. The ceiling holds 18 of them."""
-    monkeypatch.setattr(macos_choice, "MAC_ONLY", ())
+    monkeypatch.setattr(macos_choice, "MAC_ONLY", {})
     monkeypatch.setattr(macos_choice, "candidates", lambda _paths, _rule: {name: {name: at} for name, at in dict(step).items()})
     monkeypatch.setattr(macos_choice, "expected_seconds", lambda names, _rule: {n: minutes[n] * 60 for n in names})
     monkeypatch.setattr(macos_choice, "changed_tests", lambda name, _base: {
@@ -157,9 +157,22 @@ def test_no_change_goes_over_the_ceiling(paths):
     # Counted anew from what pytest is given: nothing runs outside the ceiling.
     tests = macos_choice.selected(choice)
     files = macos_choice.expected_seconds({test for test in tests if "::" not in test}, macos_choice._test_local())
+    files.update({test: taken for test, taken in macos_choice.MAC_ONLY.items() if test in files})
     parts = {test: taken for name in choice["cut"] for test, taken in macos_choice.changed_tests(name, "HEAD^1").items()}
-    alone = sum(parts.get(test, macos_choice._average_test()) for test in tests if "::" in test)
+    alone = sum(({**parts, **macos_choice.MAC_ONLY})[test] for test in tests if "::" in test)
     assert (sum(files.values()) + alone) / 60 / macos_choice.WORKERS <= macos_choice.LIMIT_MINUTES + 0.1
+
+
+def test_the_tests_only_a_mac_can_run_count_with_their_own_times(monkeypatch):
+    """One of them takes minutes, and Linux times none of them."""
+    own = "tests/test_ci_shards.py"
+    _timed(monkeypatch, {own: 5})
+    monkeypatch.setattr(macos_choice, "MAC_ONLY", {"tests/test_long.py::test_mac": 13 * 60})
+    choice = macos_choice.choose([own])
+    assert (choice["changed"], choice["minutes"]) == ([own], 6.0)
+    monkeypatch.setattr(macos_choice, "MAC_ONLY", {"tests/test_long.py::test_mac": 14 * 60})
+    choice = macos_choice.choose([own])
+    assert (choice["changed"], choice["cut"]) == ([], [own])
 
 
 def test_a_file_never_timed_counts_as_so_many_average_tests(monkeypatch, tmp_path):
@@ -174,7 +187,7 @@ def test_a_file_never_timed_counts_as_so_many_average_tests(monkeypatch, tmp_pat
     assert macos_choice.expected_seconds(names, rule) == {"tests/test_old.py": 6.0, "tests/test_new.py": 6.0}
     monkeypatch.setattr(macos_choice, "_test_local", lambda: rule)
     monkeypatch.setattr(macos_choice, "candidates", lambda _paths, _rule: {})
-    monkeypatch.setattr(macos_choice, "MAC_ONLY", ())
+    monkeypatch.setattr(macos_choice, "MAC_ONLY", {})
     choice = macos_choice.choose(sorted(names))
     assert choice["untimed"] == ["tests/test_new.py"]
     assert macos_choice.described(choice)[-1].endswith("average tests: tests/test_new.py")

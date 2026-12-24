@@ -52,20 +52,21 @@ WORKERS = 3  # one per core of GitHub's macOS runner, as macos-changes.yml start
 # A change to these alone starts no macOS job, nor does one to a text at the top of the
 # repository. The first four are rollout-check.yml's docs-paths (tests/test_macos_choice.py).
 DOCS = ("documentation/**", "README.md", "CHANGELOG.md", "changelog.d/**")
-# The tests that no Linux job runs: a new one goes here too.
-MAC_ONLY = (
-    "tests/test_darwin_runtime_entry.py",
-    "tests/test_env_writer.py::test_a_saved_key_reaches_a_bot_through_every_level[zsh]",
-    "tests/test_env_writer.py::test_only_the_keys_own_rows_change[zsh]",
-    "tests/test_heavy_slot_render.py::test_refused_where_there_is_no_systemd",
-    "tests/test_macos_supervision.py::test_launchctl_is_reachable",
-    "tests/test_macos_supervision.py::test_native_launchd_follows_the_switch_of_a_teams_job",
-    "tests/test_macos_supervision.py::test_native_launchd_scratch_lifecycle[assertion-failure]",
-    "tests/test_macos_supervision.py::test_native_launchd_scratch_lifecycle[success]",
-    "tests/test_macos_supervision.py::test_native_plutil_accepts_composed_plist",
+# The tests that no Linux job runs, each with its seconds on GitHub's Mac (the nightly and 3850's job of
+# 2026-12-24): .test_durations holds only what Linux timed. A new one goes here too, with its time.
+MAC_ONLY = {
+    "tests/test_darwin_runtime_entry.py": 2.3,
+    "tests/test_env_writer.py::test_a_saved_key_reaches_a_bot_through_every_level[zsh]": 0.3,
+    "tests/test_env_writer.py::test_only_the_keys_own_rows_change[zsh]": 0.1,
+    "tests/test_heavy_slot_render.py::test_refused_where_there_is_no_systemd": 0.1,
+    "tests/test_macos_supervision.py::test_launchctl_is_reachable": 0.1,
+    "tests/test_macos_supervision.py::test_native_launchd_follows_the_switch_of_a_teams_job": 285,
+    "tests/test_macos_supervision.py::test_native_launchd_scratch_lifecycle[assertion-failure]": 0.3,
+    "tests/test_macos_supervision.py::test_native_launchd_scratch_lifecycle[success]": 0.2,
+    "tests/test_macos_supervision.py::test_native_plutil_accepts_composed_plist": 0.1,
     "tests/test_telegram_token_env_name.py::"
-    "test_the_session_shell_reads_no_token_through_a_name_that_is_not_a_variable_name[zsh]",
-)
+    "test_the_session_shell_reads_no_token_through_a_name_that_is_not_a_variable_name[zsh]": 0.1,
+}
 
 
 class ChoiceError(Exception):
@@ -255,8 +256,7 @@ def choose(paths, base="HEAD^1"):
         for name in mine.keys() - set(changed):
             step[name] = min(mine[name], step.get(name, SPARE))
     seconds = expected_seconds({*here, *step}, rule)
-    alone = expected_seconds({test for test in MAC_ONLY if "::" not in test}, rule)
-    left = LIMIT_MINUTES * 60 * WORKERS - sum(alone.get(test, _average_test()) for test in MAC_ONLY)
+    left = LIMIT_MINUTES * 60 * WORKERS - sum(MAC_ONLY.values())
 
     def fitting(names, times):
         """(those of them that fit into what is left, those that do not)"""

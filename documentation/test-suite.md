@@ -185,10 +185,10 @@ says why:
 When `choose` fails, everything runs.
 
 **What a pull request proves on a Mac.** A ready PR gets one macOS job (`macos-changes.yml`,
-`tests/macos_choice.py`) of about ten minutes at most: six by the recorded times, which are Linux's. In this order,
+`tests/macos_choice.py`) of about ten minutes at most: six by the recorded times, which are Linux's except for the first step. In this order,
 the shortest first within each step, until they are full:
 
-1. the tests that only a Mac can run (`MAC_ONLY`);
+1. the tests that only a Mac can run (`MAC_ONLY`, which holds their times on a Mac);
 2. the test files the PR changes; of one that does not fit, the tests whose own code changed;
 3. the test files that belong to a changed file by name: for `config.py`, `test_config.py` and then `test_config_*.py`;
 4. the test files that use a changed file: they import it or give its file name. Only for a file in
@@ -296,7 +296,7 @@ py3.11)`, and passes only when every shard passed, every shard listed the same s
 JUnit reports hold each listed test exactly once, and the platform skipped no more tests,
 counted across all its shards, than its ceiling in `tests/ci_shards.py` (`SKIP_CEILINGS`). A
 change that adds a skip on a platform raises its ceiling in the same change and says why. A new test
-that only a Mac can run also goes into `MAC_ONLY` in `tests/macos_choice.py`. A test
+that only a Mac can run also goes into `MAC_ONLY` in `tests/macos_choice.py`, with its seconds there. A test
 id must not change between runs: a parametrize value that embeds something random (a fresh
 uuid, the time) needs explicit `ids=`, or the shards' listings disagree. To run what one shard
 ran, with the `dev` extra installed: `PYTHONHASHSEED=0 pytest -m "not quarantine and not
