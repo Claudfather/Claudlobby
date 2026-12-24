@@ -962,6 +962,12 @@ REG_CURRENT_KEYS_SQL = (
     "SELECT entity_type, entity_uid FROM (WITH " + _REG_EFFECTIVE_ROWS
     + " WHERE rs.host_uid = ?)" + _REG_CURRENT_FROM_EFFECTIVE + ")"
 )
+# The fleets alone, for a read every open screen repeats: no row of the library is keyed, sorted or parsed.
+REG_CURRENT_FLEETS_SQL = (
+    "SELECT entity_alias, payload FROM (WITH " + _REG_EFFECTIVE_ROWS
+    + " WHERE rs.host_uid IN (SELECT DISTINCT host_uid FROM registry_snapshots) AND rs.entity_type = 'fleet')"
+    + _REG_CURRENT_FROM_EFFECTIVE + ")"
+)
 
 # SCD2 windows: each F11-valid row opens at its occurred_at and closes at
 # the partition's next row (NULL = still open). Tombstone rows appear as

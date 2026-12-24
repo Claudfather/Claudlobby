@@ -16,8 +16,8 @@ def local_data(command, root, fleet, running=False):
         if running:
             data["items"] = [row for row in data["items"] if row["session"] == "ready"]
     else:
-        items = [{"host": "local", "fleet": c.fleet.name, "manager": c.fleet.manager,
-                  "bot_count": len(c.fleet.bots)} for c in directory.contexts]
+        items = [{"host": "local", "fleet": c.fleet.name, "display_name": c.fleet.display_name,
+                  "manager": c.fleet.manager, "bot_count": len(c.fleet.bots)} for c in directory.contexts]
         directory.check()
         data = {"observed_at": datetime.now(timezone.utc).isoformat(), "items": items}
     return {"directory_version": 1, "source": "committed", **directory.stamp.provenance, **data}

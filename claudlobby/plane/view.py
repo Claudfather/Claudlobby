@@ -95,6 +95,7 @@ from .spool import oldest_spooled_at, scan_spool
 from .ingest import now_iso as _now_iso
 from .inventory import fleet_of, qualified, qualified_labels
 from .inventory import short_alias as _short
+from .registry_read import fleet_names
 from .presence import STALE_AFTER_S, _parse_iso, derive_presence, presence_counts
 from .sampler import PaneSampler, discover_bot_dirs
 from .queries import (
@@ -214,6 +215,7 @@ def _fetch_fleets(conn: sqlite3.Connection, actors: dict | None = None) -> dict:
     alphabetically; it is the tab a first visit opens when the viewer has
     never picked one."""
     actors = actors if actors is not None else _fleet_actors(conn)
+    names = fleet_names(conn)
     fleets = []
     # fetched whole: each fleet runs two more queries (#1905, db.connect_ro)
     for uid, alias, first_seen, last_seen in conn.execute(_FLEET_ROWS_SQL).fetchall():
@@ -225,7 +227,7 @@ def _fetch_fleets(conn: sqlite3.Connection, actors: dict | None = None) -> dict:
             "SELECT occurred_at FROM communications WHERE recipient_fleet = ?"
             " ORDER BY ingest_seq DESC LIMIT 1", (alias,)).fetchall()
         fleets.append({
-            "alias": alias, "uid": uid, "first_seen": first_seen,
+            "alias": alias, "uid": uid, "display_name": names.get(alias), "first_seen": first_seen,
             "last_seen": last_seen,
             "bots": len(rows),
             "provisional": sum(1 for r in rows if r["provisional"]),
@@ -2100,7 +2102,7 @@ def _fetch_overview(conn: sqlite3.Connection, paths: Paths, live: list,
                     pr.unacked_rows(past, ack["seq"], pr.TERMINAL_STATUSES)))
                 acked_by, acked_at = _short(ack["by"]), ack["acked_at"]
         rows.append({
-            "alias": alias, "uid": f["uid"], "bots": f["bots"], "provisional": f["provisional"],
+            "alias": alias, "uid": f["uid"], "display_name": f["display_name"], "bots": f["bots"], "provisional": f["provisional"],
             "presence": {"counts": presence_counts(verdicts),
                          "live_poll": live_poll},
             "open": open_n, "open_scope": "assigned_to_fleet_bots",
