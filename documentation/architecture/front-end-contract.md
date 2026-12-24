@@ -31,6 +31,7 @@ owns every screen and needs only what is here.
 - `answer` is the whole body the handler sent. For a body that isn't JSON, `text` holds it and `type` says what it is.
 - `cut` says what was left out of a long answer, after the test checked it. Nothing else is shortened.
 - `by_hand` marks a case no handler can give, such as a computer that is off, and says why.
+- `texts` holds the words of a file that a hash in the case is of, because a hash is only counted (see below).
 - A run has `cards` (the questions the computer put to the person) and then `answer` or `refused`. An update has `exit`, its command's exit code.
 - The clock in the examples says 2027-01-15 08:00 UTC. Sam, the web-app team and its work are invented.
 
@@ -49,7 +50,9 @@ a real computer does. In `no-answer-after-it-started` the test breaks the answer
 runs a stand-in for the page takes the cards and answers them; only `every-frame-of-a-yes` goes through the real
 channel, and there the test sends the last line. An update's `expected_uid` is always shown as 1000. Whether the
 computer's recorder runs is staged too, and `setup/requests` reads its waiting approvals from a second test computer.
-In the setup cases that can't be read, the test damages the computer's real file.
+In the setup cases that can't be read, the test damages the computer's real file. In `runs/computer` the short-lived
+listener that hands out the two codes is a stand-in. In `setup/root` the whole computer is one: its accounts, packages,
+services and Tailscale are invented, and only the step that looks at them is real.
 
 ## The cases every screen needs
 
@@ -409,6 +412,14 @@ connection. These are the six in the website's `lib/workspace-runs.ts`. It runs 
 - **Before an update** the website looks first, and starts it only when nothing else has to come first: `an-update-can-start` and `setup-has-to-come-first` in `runs/check` show both, with every field it goes by. It follows an update that already runs only when that goes to its own version.
 - **An update or a check** has a screen of its own on the website's page. `what-the-page-shows` in `runs/update` lists its states. After an update starts, the page looks again after 2, 4, 8 and 16 seconds, then every 5, and stops looking by itself after 10 minutes.
 - **On the command line:** `host update status`, `host update apply` and `host update continue` match `check` and `update`, `fleet setup` starts a team, and `task permission approve` or `decline` answers an approval (`task permission show` gives what they need). No command matches `link` or `project`.
+
+## Before a computer has started
+
+The first setup is older than any session, so none of the doors above is open yet. The person says yes to a plan or a
+card, and every field of it says what the yes is for. Two files have them all:
+
+- `setup/root`: the plans of the system step, which runs as root. Ubuntu's package lists, the packages with the bots' account and its services, and the private Tailscale address.
+- `runs/computer`: the cards of the computer guide after it, in order: `prepare_directories`, `initialize_owner`, `pair_owner`, `initialize_link_storage`, `bind_workspace` and `start_workspace`. One that is done isn't asked again.
 
 ## Guesses
 

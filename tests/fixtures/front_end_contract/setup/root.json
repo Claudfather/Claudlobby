@@ -1,6 +1,6 @@
 {
   "door": "The website's system step: `linux-system-v1.sh inspect`, run as root on the computer",
-  "about": "What the step on a new Ubuntu computer says it will do before anybody says yes. `request` is what the website asks and `answer` the plan it gets back, which changes nothing. An approval repeats the plan's `digest` and whole `selection`. Every id and digest in here is made up, so a `digest` doesn't add up to its `proposal`.",
+  "about": "What the step on a new Ubuntu computer says it will do before anybody says yes. `request` is what the website asks and `answer` the plan it gets back. Asking installs nothing and changes no setting; the computer only keeps the plan. An approval repeats the plan's `digest` and whole `selection`. Every id and digest in here is made up, so a `digest` doesn't add up to its `proposal`. Not shown: a relay that is only half there (`relay.state` is `partial`), a unit with drop-ins, and an address that already serves something on another port, which stays.",
   "command_line": "None.",
   "guesses": {},
   "cases": {
@@ -93,7 +93,7 @@
       }
     },
     "prepare-the-system": {
-      "about": "The missing packages, the bots' own account and its services. `login.state` is `create`: the account isn't there yet. The test's computer already has all packages but jq.",
+      "about": "The missing packages, the bots' own account and its services. `login.state` is `create`: the account isn't there yet. This computer has all packages but jq and gh, GitHub's tool; `packages.seeds` has the missing ones, and the first sentence of `disclosure` goes by gh.",
       "world": "root",
       "request": {
         "schema_version": 1,
@@ -152,9 +152,16 @@
           },
           "packages": {
             "seeds": [
-              "jq"
+              "jq",
+              "gh"
             ],
             "actions": [
+              {
+                "package": "gh",
+                "old": "-",
+                "new": "2.45.0-1ubuntu0.3",
+                "architecture": "amd64"
+              },
               {
                 "package": "jq",
                 "old": "-",
@@ -197,7 +204,7 @@
             },
             "state": "install"
           },
-          "disclosure": "GitHub's tool (gh) is already installed on this computer. Native apt resolves, downloads, verifies and installs the exact listed transaction. Existing apt hooks and package maintainer scripts/triggers execute as root and may change or restart services. Earlier hooks may execute even if our verifier refuses. Local conffiles are kept with --force-confdef and --force-confold. Selected-user lingering may start that accounts enabled user services. No automatic repair, rollback or replay. Creates or uses the local account claudlobby: its own group only, folder /home/claudlobby that only it can open, shell /bin/bash, locked password, no expiry, no subordinate IDs. Setup adds it to no other group and writes no sudo rule. Lingering starts its user services at boot. Anyone your Tailscale access controls let sign in to this computer as a non-root account can also sign in as claudlobby. Setup never removes this account. Installs a root-owned socket and a relay service that runs as the selected account, then reloads the system manager (systemctl daemon-reload) and enables the socket. When this completes, a root-owned note that local accounts can read records that it completed for the selected account with these exact bytes.",
+          "disclosure": "Installs GitHub's tool (gh), so your team can use GitHub later. No account needed. Native apt resolves, downloads, verifies and installs the exact listed transaction. Existing apt hooks and package maintainer scripts/triggers execute as root and may change or restart services. Earlier hooks may execute even if our verifier refuses. Local conffiles are kept with --force-confdef and --force-confold. Selected-user lingering may start that accounts enabled user services. No automatic repair, rollback or replay. Creates or uses the local account claudlobby: its own group only, folder /home/claudlobby that only it can open, shell /bin/bash, locked password, no expiry, no subordinate IDs. Setup adds it to no other group and writes no sudo rule. Lingering starts its user services at boot. Anyone your Tailscale access controls let sign in to this computer as a non-root account can also sign in as claudlobby. Setup never removes this account. Installs a root-owned socket and a relay service that runs as the selected account, then reloads the system manager (systemctl daemon-reload) and enables the socket. When this completes, a root-owned note that local accounts can read records that it completed for the selected account with these exact bytes.",
           "login": {
             "account": "claudlobby",
             "uid": 1002,
@@ -213,12 +220,12 @@
         "state": "planned"
       }
     },
-    "prepare-the-system-again": {
-      "about": "The same step once the bots' account is there: `login.state` is `present`, and nothing else differs.",
+    "prepare-the-system-without-gh": {
+      "about": "The same on a computer whose package lists don't have gh: the step goes on without it and says so.",
       "world": "root",
       "request": {
         "schema_version": 1,
-        "request_id": "00000000-0000-4000-8000-000000000003",
+        "request_id": "00000000-0000-4000-8000-000000000005",
         "artifact_sha256": "0000000000000000000000000000000000000000000000000000000000000001",
         "kind": "system",
         "selection": {
@@ -229,7 +236,7 @@
       },
       "answer": {
         "schema_version": 1,
-        "request_id": "00000000-0000-4000-8000-000000000003",
+        "request_id": "00000000-0000-4000-8000-000000000005",
         "selection": {
           "account": "claudlobby",
           "uid": 1002,
@@ -318,6 +325,240 @@
             },
             "state": "install"
           },
+          "disclosure": "GitHub's tool (gh) is not in this computer's package sources, so setup goes on without it. Linking GitHub later will say the tool is missing. Native apt resolves, downloads, verifies and installs the exact listed transaction. Existing apt hooks and package maintainer scripts/triggers execute as root and may change or restart services. Earlier hooks may execute even if our verifier refuses. Local conffiles are kept with --force-confdef and --force-confold. Selected-user lingering may start that accounts enabled user services. No automatic repair, rollback or replay. Creates or uses the local account claudlobby: its own group only, folder /home/claudlobby that only it can open, shell /bin/bash, locked password, no expiry, no subordinate IDs. Setup adds it to no other group and writes no sudo rule. Lingering starts its user services at boot. Anyone your Tailscale access controls let sign in to this computer as a non-root account can also sign in as claudlobby. Setup never removes this account. Installs a root-owned socket and a relay service that runs as the selected account, then reloads the system manager (systemctl daemon-reload) and enables the socket. When this completes, a root-owned note that local accounts can read records that it completed for the selected account with these exact bytes.",
+          "login": {
+            "account": "claudlobby",
+            "uid": 1002,
+            "gid": 1002,
+            "home": "/home/claudlobby",
+            "shell": "/bin/bash",
+            "state": "create"
+          }
+        },
+        "digest": "0000000000000000000000000000000000000000000000000000000000000011",
+        "created_at": 1800000000,
+        "expires_at": 1800000600,
+        "state": "planned"
+      }
+    },
+    "prepare-the-system-after-the-packages-failed": {
+      "about": "The account was made and the packages were not: `login.state` is `present`, and the rest is asked again.",
+      "world": "root",
+      "request": {
+        "schema_version": 1,
+        "request_id": "00000000-0000-4000-8000-000000000006",
+        "artifact_sha256": "0000000000000000000000000000000000000000000000000000000000000001",
+        "kind": "system",
+        "selection": {
+          "account": "claudlobby",
+          "uid": 1002,
+          "node_key": "nodekey:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      },
+      "answer": {
+        "schema_version": 1,
+        "request_id": "00000000-0000-4000-8000-000000000006",
+        "selection": {
+          "account": "claudlobby",
+          "uid": 1002,
+          "node_key": "nodekey:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "gid": 1002,
+          "home": "/home/claudlobby",
+          "profile_id": "p001"
+        },
+        "artifact_sha256": "0000000000000000000000000000000000000000000000000000000000000001",
+        "proposal": {
+          "kind": "system",
+          "binding": {
+            "selection": {
+              "account": "claudlobby",
+              "uid": 1002,
+              "node_key": "nodekey:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "gid": 1002,
+              "home": "/home/claudlobby",
+              "profile_id": "p001"
+            },
+            "dns": "fixture.example.ts.net",
+            "version": "1.104.7-tfb3b9b296-g0651cc45e",
+            "profile_digest": "0000000000000000000000000000000000000000000000000000000000000002",
+            "daemon": {
+              "pid": 812,
+              "start": "4242",
+              "binary_sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+              "binary": [
+                64768,
+                131,
+                1700000000000000000,
+                30000000
+              ],
+              "socket": [
+                25,
+                1020,
+                1
+              ]
+            },
+            "machine": "0000000000000000000000000000000000000000000000000000000000000003"
+          },
+          "packages": {
+            "seeds": [
+              "jq",
+              "gh"
+            ],
+            "actions": [
+              {
+                "package": "gh",
+                "old": "-",
+                "new": "2.45.0-1ubuntu0.3",
+                "architecture": "amd64"
+              },
+              {
+                "package": "jq",
+                "old": "-",
+                "new": "1.7.1-3build1",
+                "architecture": "amd64"
+              },
+              {
+                "package": "libjq1",
+                "old": "-",
+                "new": "1.7.1-3build1",
+                "architecture": "amd64"
+              }
+            ],
+            "architecture": "amd64",
+            "config_digest": "0000000000000000000000000000000000000000000000000000000000000004",
+            "hooks": [
+              "DPkg::Post-Invoke:: \"/usr/bin/fixture-hook\";"
+            ]
+          },
+          "manager": {
+            "linger": false,
+            "units": {
+              "user@1002.service": {
+                "LoadState": "loaded",
+                "DropInPaths": "",
+                "FragmentPath": "/usr/lib/systemd/system/user@.service"
+              },
+              "user-runtime-dir@1002.service": {
+                "LoadState": "loaded",
+                "DropInPaths": "",
+                "FragmentPath": "/usr/lib/systemd/system/user-runtime-dir@.service"
+              }
+            },
+            "ordinary_user_bus": "unproved"
+          },
+          "relay": {
+            "units": {
+              "claudlobby-owner-relay-1002.socket": "0000000000000000000000000000000000000000000000000000000000000006",
+              "claudlobby-owner-relay-1002.service": "0000000000000000000000000000000000000000000000000000000000000007"
+            },
+            "state": "install"
+          },
+          "disclosure": "Installs GitHub's tool (gh), so your team can use GitHub later. No account needed. Native apt resolves, downloads, verifies and installs the exact listed transaction. Existing apt hooks and package maintainer scripts/triggers execute as root and may change or restart services. Earlier hooks may execute even if our verifier refuses. Local conffiles are kept with --force-confdef and --force-confold. Selected-user lingering may start that accounts enabled user services. No automatic repair, rollback or replay. Creates or uses the local account claudlobby: its own group only, folder /home/claudlobby that only it can open, shell /bin/bash, locked password, no expiry, no subordinate IDs. Setup adds it to no other group and writes no sudo rule. Lingering starts its user services at boot. Anyone your Tailscale access controls let sign in to this computer as a non-root account can also sign in as claudlobby. Setup never removes this account. Installs a root-owned socket and a relay service that runs as the selected account, then reloads the system manager (systemctl daemon-reload) and enables the socket. When this completes, a root-owned note that local accounts can read records that it completed for the selected account with these exact bytes.",
+          "login": {
+            "account": "claudlobby",
+            "uid": 1002,
+            "gid": 1002,
+            "home": "/home/claudlobby",
+            "shell": "/bin/bash",
+            "state": "present"
+          }
+        },
+        "digest": "0000000000000000000000000000000000000000000000000000000000000012",
+        "created_at": 1800000000,
+        "expires_at": 1800000600,
+        "state": "planned"
+      }
+    },
+    "prepare-the-system-again": {
+      "about": "The step is done and is asked for again: nothing is missing, and `linger` and `relay.state` say that the services are there. `texts` has the two unit files that the hashes in `relay.units` are of.",
+      "world": "root",
+      "request": {
+        "schema_version": 1,
+        "request_id": "00000000-0000-4000-8000-000000000003",
+        "artifact_sha256": "0000000000000000000000000000000000000000000000000000000000000001",
+        "kind": "system",
+        "selection": {
+          "account": "claudlobby",
+          "uid": 1002,
+          "node_key": "nodekey:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      },
+      "answer": {
+        "schema_version": 1,
+        "request_id": "00000000-0000-4000-8000-000000000003",
+        "selection": {
+          "account": "claudlobby",
+          "uid": 1002,
+          "node_key": "nodekey:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "gid": 1002,
+          "home": "/home/claudlobby",
+          "profile_id": "p001"
+        },
+        "artifact_sha256": "0000000000000000000000000000000000000000000000000000000000000001",
+        "proposal": {
+          "kind": "system",
+          "binding": {
+            "selection": {
+              "account": "claudlobby",
+              "uid": 1002,
+              "node_key": "nodekey:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "gid": 1002,
+              "home": "/home/claudlobby",
+              "profile_id": "p001"
+            },
+            "dns": "fixture.example.ts.net",
+            "version": "1.104.7-tfb3b9b296-g0651cc45e",
+            "profile_digest": "0000000000000000000000000000000000000000000000000000000000000002",
+            "daemon": {
+              "pid": 812,
+              "start": "4242",
+              "binary_sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+              "binary": [
+                64768,
+                131,
+                1700000000000000000,
+                30000000
+              ],
+              "socket": [
+                25,
+                1020,
+                1
+              ]
+            },
+            "machine": "0000000000000000000000000000000000000000000000000000000000000003"
+          },
+          "packages": {
+            "seeds": [],
+            "actions": [],
+            "architecture": "amd64",
+            "config_digest": "0000000000000000000000000000000000000000000000000000000000000004",
+            "hooks": [
+              "DPkg::Post-Invoke:: \"/usr/bin/fixture-hook\";"
+            ]
+          },
+          "manager": {
+            "linger": true,
+            "units": {
+              "user@1002.service": {
+                "LoadState": "loaded",
+                "DropInPaths": "",
+                "FragmentPath": "/usr/lib/systemd/system/user@.service"
+              },
+              "user-runtime-dir@1002.service": {
+                "LoadState": "loaded",
+                "DropInPaths": "",
+                "FragmentPath": "/usr/lib/systemd/system/user-runtime-dir@.service"
+              }
+            },
+            "ordinary_user_bus": "unproved"
+          },
+          "relay": {
+            "units": {
+              "claudlobby-owner-relay-1002.socket": "0000000000000000000000000000000000000000000000000000000000000006",
+              "claudlobby-owner-relay-1002.service": "0000000000000000000000000000000000000000000000000000000000000007"
+            },
+            "state": "present"
+          },
           "disclosure": "GitHub's tool (gh) is already installed on this computer. Native apt resolves, downloads, verifies and installs the exact listed transaction. Existing apt hooks and package maintainer scripts/triggers execute as root and may change or restart services. Earlier hooks may execute even if our verifier refuses. Local conffiles are kept with --force-confdef and --force-confold. Selected-user lingering may start that accounts enabled user services. No automatic repair, rollback or replay. Creates or uses the local account claudlobby: its own group only, folder /home/claudlobby that only it can open, shell /bin/bash, locked password, no expiry, no subordinate IDs. Setup adds it to no other group and writes no sudo rule. Lingering starts its user services at boot. Anyone your Tailscale access controls let sign in to this computer as a non-root account can also sign in as claudlobby. Setup never removes this account. Installs a root-owned socket and a relay service that runs as the selected account, then reloads the system manager (systemctl daemon-reload) and enables the socket. When this completes, a root-owned note that local accounts can read records that it completed for the selected account with these exact bytes.",
           "login": {
             "account": "claudlobby",
@@ -332,6 +573,10 @@
         "created_at": 1800000000,
         "expires_at": 1800000600,
         "state": "planned"
+      },
+      "texts": {
+        "claudlobby-owner-relay-1002.socket": "[Socket]\nListenStream=/run/claudlobby-owner-1002.sock\nSocketUser=root\nSocketGroup=root\nSocketMode=0600\nDirectoryMode=0755\nAccept=no\nRemoveOnStop=yes\n\n[Install]\nWantedBy=sockets.target\n",
+        "claudlobby-owner-relay-1002.service": "[Unit]\nRequires=claudlobby-owner-relay-1002.socket\nAfter=claudlobby-owner-relay-1002.socket\n\n[Service]\nUser=claudlobby\nExecStart=/usr/lib/systemd/systemd-socket-proxyd /home/claudlobby/.local/share/claudlobby-browser/data/state/owner/owner.sock\nNoNewPrivileges=yes\nRestrictAddressFamilies=AF_UNIX\nPrivateNetwork=yes\nCapabilityBoundingSet=\n"
       }
     },
     "open-the-private-address": {
@@ -414,6 +659,106 @@
           "disclosure": "One native Serve CAS publishes the root-owned relay socket. The relay reaches the listener of the selected user as that user. Config ETag CAS is atomic; native profile selection is checked before/after, not jointly atomic. The selected administrator must keep the native profile stable during setup. Browser reachability and native principal are unproved."
         },
         "digest": "0000000000000000000000000000000000000000000000000000000000000010",
+        "created_at": 1800000000,
+        "expires_at": 1800000600,
+        "state": "planned"
+      }
+    },
+    "open-the-private-address-again": {
+      "about": "It is given to Claudlobby already: `no_op` is true, and a yes changes nothing.",
+      "world": "root",
+      "request": {
+        "schema_version": 1,
+        "request_id": "00000000-0000-4000-8000-000000000007",
+        "artifact_sha256": "0000000000000000000000000000000000000000000000000000000000000001",
+        "kind": "ingress",
+        "selection": {
+          "account": "claudlobby",
+          "uid": 1002,
+          "node_key": "nodekey:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      },
+      "answer": {
+        "schema_version": 1,
+        "request_id": "00000000-0000-4000-8000-000000000007",
+        "selection": {
+          "account": "claudlobby",
+          "uid": 1002,
+          "node_key": "nodekey:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "gid": 1002,
+          "home": "/home/claudlobby",
+          "profile_id": "p001"
+        },
+        "artifact_sha256": "0000000000000000000000000000000000000000000000000000000000000001",
+        "proposal": {
+          "kind": "ingress",
+          "binding": {
+            "selection": {
+              "account": "claudlobby",
+              "uid": 1002,
+              "node_key": "nodekey:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "gid": 1002,
+              "home": "/home/claudlobby",
+              "profile_id": "p001"
+            },
+            "dns": "fixture.example.ts.net",
+            "version": "1.104.7-tfb3b9b296-g0651cc45e",
+            "profile_digest": "0000000000000000000000000000000000000000000000000000000000000002",
+            "daemon": {
+              "pid": 812,
+              "start": "4242",
+              "binary_sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+              "binary": [
+                64768,
+                131,
+                1700000000000000000,
+                30000000
+              ],
+              "socket": [
+                25,
+                1020,
+                1
+              ]
+            },
+            "machine": "0000000000000000000000000000000000000000000000000000000000000003"
+          },
+          "before": {
+            "TCP": {
+              "443": {
+                "HTTPS": true
+              }
+            },
+            "Web": {
+              "fixture.example.ts.net:443": {
+                "Handlers": {
+                  "/": {
+                    "Proxy": "unix:/run/claudlobby-owner-1002.sock"
+                  }
+                }
+              }
+            }
+          },
+          "etag": "fixture-etag",
+          "after": {
+            "TCP": {
+              "443": {
+                "HTTPS": true
+              }
+            },
+            "Web": {
+              "fixture.example.ts.net:443": {
+                "Handlers": {
+                  "/": {
+                    "Proxy": "unix:/run/claudlobby-owner-1002.sock"
+                  }
+                }
+              }
+            }
+          },
+          "no_op": true,
+          "disclosure": "One native Serve CAS publishes the root-owned relay socket. The relay reaches the listener of the selected user as that user. Config ETag CAS is atomic; native profile selection is checked before/after, not jointly atomic. The selected administrator must keep the native profile stable during setup. Browser reachability and native principal are unproved."
+        },
+        "digest": "0000000000000000000000000000000000000000000000000000000000000013",
         "created_at": 1800000000,
         "expires_at": 1800000600,
         "state": "planned"

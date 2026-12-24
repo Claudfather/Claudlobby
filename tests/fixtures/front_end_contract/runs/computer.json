@@ -1,6 +1,6 @@
 {
   "door": "The website's setup run: the computer guide with no `link_claude`, team, answer or project",
-  "about": "The questions a new Linux computer asks before it starts, in order, as `action` and `scope`. The messages around them are in `every-frame-of-a-yes` in runs/answer; here a stand-in for the page took the cards and answered, and gave the two codes between them. A card is asked only when its step isn't done yet, so a later run can ask fewer.",
+  "about": "The questions a new Linux computer asks before it starts, in order, as `action` and `scope`. The messages around them are in `every-frame-of-a-yes` in runs/answer; here a stand-in for the page took the cards and answered, and gave the two codes between them. A card is asked only when its step isn't done yet, so a later run can ask fewer. A Mac's first card has more in it and isn't shown.",
   "command_line": "None.",
   "guesses": {},
   "cases": {
@@ -144,7 +144,7 @@
       }
     },
     "only-the-start-is-left": {
-      "about": "The same computer again: only the last card, and a yes. `computer_starting` means that the start was handed over, not that it is done.",
+      "about": "The same computer again: only the last card, and a yes. `computer_starting` means that the start was handed over, not that it is done. `texts` has the settings file that the card's `settings.sha256` is of. The computer's own path and address stand in it, so the hash here is only counted.",
       "world": "first_setup",
       "request": {},
       "cards": [
@@ -200,6 +200,9 @@
         "request_id": "00000000-0000-4000-8000-000000000003",
         "config_fingerprint": "0000000000000000000000000000000000000000000000000000000000000002",
         "target": "0000000000000000000000000000000000000001"
+      },
+      "texts": {
+        "/home/claudlobby/.local/share/claudlobby-browser/host-policy/system.yaml": "host:\n  jobs:\n    plane-owner:\n      origin: https://host.example.test\n      tailscale: /usr/bin/tailscale\n      workspace_issuer: https://claudfather.ai\n      workspace_origin: https://plane.claudfather.ai\n      socket: /home/claudlobby/.local/share/claudlobby-browser/data/state/owner/owner.sock\n      tailscale_socket: null\n      enroll: true\n"
       }
     }
   }

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from contextlib import closing, contextmanager
 from dataclasses import replace
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -1095,6 +1096,7 @@ def first_setup(owner_clock, tmp_path, monkeypatch):
     samples.say(case.root.resolve(), DATA)
     samples.say(case.settings, str(computer.profile.policy))
     samples.say(home, "/home/claudlobby")
+    samples.say(guide.LINUX_TAILSCALE, "/usr/bin/tailscale")
     for stand_in, real in zip(guide._WORKSPACE_ORIGINS, website):
         samples.say(stand_in, real)
 
@@ -1103,6 +1105,9 @@ def first_setup(owner_clock, tmp_path, monkeypatch):
 
     run("said-no-to-the-start", decline={"start_workspace"})
     run("only-the-start-is-left")
+    written, asked = case.settings.read_text(), computer.channel.scopes[0]["settings"]
+    assert hashlib.sha256(written.encode()).hexdigest() == asked["sha256"]
+    samples.texts("runs/computer", "only-the-start-is-left", {asked["path"]: written})
     return samples
 
 
@@ -1118,14 +1123,45 @@ def root(tmp_path, monkeypatch):
         def plan(case, kind):
             request = {"schema_version": 1, "request_id": str(uuid4()), "artifact_sha256": computer.sha, "kind": kind,
                        "selection": {"account": "claudlobby", "uid": 1002, "node_key": root_steps.NODE_KEY}}
-            samples.add("setup/root", case, request=request,
-                        answer=module.execute("inspect", request, computer.source, computer.daemon))
+            answer = module.execute("inspect", request, computer.source, computer.daemon)
+            samples.add("setup/root", case, request=request, answer=answer)
+            return answer["proposal"]
 
+        native, installed = module.native, root_steps.INSTALLED.replace("ii  gh 2.45.0-1ubuntu0.3 amd64\n", "")
+        jq, gh = root_steps.SIMULATED, "Inst gh (2.45.0-1ubuntu0.3 Ubuntu:24.04/noble [amd64])\n"
+        offered = True
+
+        def apt(argv, effect=False):
+            """The packages of this computer, and whether Ubuntu's lists have gh."""
+            if argv[0] == "/usr/bin/dpkg-query":
+                return installed
+            if argv[:2] == ["/usr/bin/apt-cache", "policy"]:
+                return "gh:\n  Installed: (none)\n  Candidate: (none)\n"
+            if "--simulate" not in argv:
+                return native(argv, effect)
+            names = argv[argv.index("--") + 1:]
+            if "gh" in names and not offered:
+                raise module.Refusal("native_inspection_failed")
+            return (jq if "jq" in names else "") + (gh if "gh" in names else "")
+
+        patched.setattr(module, "native", apt)
         plan("read-the-package-lists-again", "index-refresh")
         plan("prepare-the-system", "system")
+        offered = False
+        plan("prepare-the-system-without-gh", "system")
+        offered = True
         computer.add_team(1002)
-        plan("prepare-the-system-again", "system")
-        plan("open-the-private-address", "ingress")
+        plan("prepare-the-system-after-the-packages-failed", "system")
+        installed = root_steps.INSTALLED + "ii  jq 1.7.1-3build1 amd64\nii  libjq1 1.7.1-3build1 amd64\n"
+        manager = module.manager_plan
+        patched.setattr(module, "manager_plan", lambda selected: {**manager(selected), "linger": True})
+        patched.setattr(module, "relay_state", lambda *_: "present")
+        relay = plan("prepare-the-system-again", "system")["relay"]
+        units = module.relay_units(1002, "claudlobby", "/home/claudlobby")
+        assert relay["units"] == {name: hashlib.sha256(text.encode()).hexdigest() for name, text in units.items()}
+        samples.texts("setup/root", "prepare-the-system-again", units)
+        computer.daemon.serve = plan("open-the-private-address", "ingress")["after"]
+        plan("open-the-private-address-again", "ingress")
     return samples
 
 
