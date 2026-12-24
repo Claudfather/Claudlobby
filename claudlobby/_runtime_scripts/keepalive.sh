@@ -1065,8 +1065,8 @@ signin_tick() {
 #           after about 10 s; if it stays, stop and look: a menu or a modal may
 #           be taking the Enter); a restart would discard
 #           it. Asked BEFORE IDLE: the idle patterns can match a held frame
-#           (a word in the held text, or the box border's bytes when no UTF-8
-#           locale is set), and IDLE is the arm that types into the pane.
+#           (a word in the held text), and IDLE is the arm that types into the
+#           pane.
 #
 #   IDLE  — No recent tool-call marker, AND classify_pane matches a prompt glyph
 #           (>, ❯) or a known waiting-for-input marker (no active affordance).
@@ -1133,9 +1133,11 @@ classify_pane() {
 # bot.conf; claudlobby/switches.py says why). Once the printed reset minute,
 # plus 60 s (the print drops the seconds), plus KEEPALIVE_LIMIT_RESUME_GRACE_S
 # (default 120) has passed, it takes ONE action for that reset: if the
-# usage-limit menu is up with its pointer on the exact label "Stop and wait for
-# limit to reset", one Enter (by label, never by position: a server flag can put
-# credits first, and a pointer anywhere else gets no keys); then the resume
+# usage-limit menu is up with its pointer on one of the two exact wait labels
+# ("Stop and wait for limit to reset", and "Wait for limit to reset" in the menu
+# at a monthly spend limit, #2339), one Enter (by label, never by position: a
+# server flag can put credits first, and a pointer anywhere else gets no keys);
+# then the resume
 # prompt, through pane_send_verified. Any other menu or dialog, a box holding
 # text, a running turn, or a frame the reader does not know gets no keys. The
 # action is recorded in data/.limit-resumed before its first key and emitted
@@ -1216,7 +1218,7 @@ _limit_resume() {
     case "$ustate" in
         menu)
             if [ "$pointer" != wait ]; then
-                echo "$(ts_iso) LIMIT — reset passed, but the usage-limit menu's pointer is not on \"Stop and wait for limit to reset\"; no keys (an operator chooses that option)" >> "$LOG"
+                echo "$(ts_iso) LIMIT — reset passed, but the usage-limit menu's pointer is not on its wait option (\"Stop and wait for limit to reset\" or \"Wait for limit to reset\"); no keys (an operator chooses that option)" >> "$LOG"
                 return 0
             fi
             _limit_resumed_record "$reset" menu
