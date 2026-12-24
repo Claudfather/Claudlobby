@@ -136,7 +136,8 @@ def test_every_older_copy_is_named_and_a_bot_that_names_one_counts(crew, files, 
     crew.started("lead", **{NAME: ""}, SOME_FILE=str(third))
     out = set_key("yes", "yes", words=(NAME, "--file", str(new)))[1]
     assert f"valid at its provider: dan of others runs with it, as SOME_FILE, until it restarts: {OTHERS}.\n" in out
-    assert f"Older files of {NAME}, still there: {', '.join(sorted(map(str, (first, second, third))))}. Leave them there until" in out
+    older = ", ".join(sorted(map(str, (first, second, third))))
+    assert f"Older files of {NAME}, still there: {older}. Leave them there until" in out
 
 
 @pytest.mark.parametrize("given", ["the same file", "the same content", "the same key in another file", "its own copy"])
