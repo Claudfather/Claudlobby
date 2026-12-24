@@ -135,15 +135,26 @@ bots of other teams that get the new key too.
 
 ### A key that is a file
 
-A name that ends in `_PATH` has the whole path of a file as its value, and the file has the key.
+A name that ends in `_PATH` has the whole path of a file as its value, and the file has the key. Follow the steps above, and
+in step 3 give the command the new file, as you got it from the provider:
 
-1. Find the old file: its path is in the line for NAME, in the `.env` that `From` names. Save the new file beside it,
-   under another name, and run `chmod 600` on it.
-2. Run `connector keys set NAME`, with `--bot BOT` when `From` says BOT itself, and give the new file's whole path. Read
-   the `Test` line as in step 3, and restart the bots that the command offers.
-3. No command says when the old key can go. Delete it at its provider only when all of this is so: `test` says `works` or
-   you have seen a bot use the new one, those bots have restarted, no other bot, team or program reads the old file, and
-   no copy of the old key is in use anywhere. Then delete the old file.
+```bash
+claudlobby --fleet TEAM connector keys set NAME --file NEW_FILE
+```
+
+Add `--bot BOT` when `From` says BOT itself. On your `yes`, the command saves a copy of the file in the installation, for
+your user only. The bots read that copy from their next start. What is different from a key that is a value:
+
+- **A bot that was started before the save** counts as having the old key until it restarts, whatever is in the old file by
+  then. The program that uses the key may have read it already.
+- **`Not for the shell of BOT`** comes when a bot has both isolation and the sandbox on. Its connectors can read the copy,
+  but what its shell starts, such as `git`, can't. If it has to, leave `--file` out and type the whole path of a file in
+  another folder. That file is then the one that the bots read, so leave it there.
+- **No file is deleted.** The last lines name the older files of this key that are still there, and say when the file that
+  you gave still has the new key in it. Once step 5 lets the old key go, delete it at its provider, and then those files.
+
+When you run the command again with the same file, nothing is saved. It still knows the older copies that it made, but no
+longer a file of your own that the bots had before that. So copy the last lines, as step 5 says.
 
 ### A key in another place
 

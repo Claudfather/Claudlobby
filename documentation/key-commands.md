@@ -135,8 +135,12 @@ to restart the bots that still have the old one, and restart only those you name
   most commands and editors put one there, and nothing else is changed: a value with any other line break, or with a space
   at its start or end, is refused. After a save from a file, that file still has the key, and the command says so. Never
   type a value into the command itself: your shell would keep it, and the command refuses it without repeating it.
-- **Keys that are files.** A key whose name ends in `_PATH` has the whole path of a file as its value. Type that path;
-  `--file` is refused for such a name.
+- **Keys that are files.** A key whose name ends in `_PATH` has the whole path of a file as its value. For such a name,
+  `--file PATH` takes the file itself: `set` tests it, saves a copy of it for this user only, under `state/keys/` in the
+  installation, and gives the bots the copy's path. Each save makes a new copy. No older one is changed or deleted, and at
+  the end `set` names those that are still there. You can also leave `--file` out and type a path: then the bots read that
+  file where it is. When a bot has both isolation and the sandbox on, its shell cannot open the copy, and the summary says
+  so. A `_PATH` name that is no key, such as a folder's, takes only a path that you type.
 - **Several keys at once.** `set` takes several names, such as a client's ID and its secret. It asks for each value, tests
   them as the bots would have them together, says for each what a yes does, and asks once. All of them are saved in one step,
   or none, and each bot is offered one restart. A name that you give no value for, with Enter, stays as it is. The end says for
@@ -177,7 +181,13 @@ to restart the bots that still have the old one, and restart only those you name
   - the files that it finds named in those by a whole path, such as a private key's file, one that a `.` line reads, or one
     that a connector's program is given. Of a folder that is the `.env` in it. Large programs, claudlobby's own files and what
     a settings file denies are left out;
+  - this account's settings for a GitHub App, which `host github-app setup` writes;
   - this computer's GitHub sign-in (`gh`), when the old key looks like a GitHub token.
+
+  For a key that is a file, they look for the old file's path in all of these, and for what is in it. That goes for the file
+  that the bots had until now, and for each older copy of the same key. A bot that has the path of one counts as having its key,
+  also when that file was changed or deleted since: its program may have read it before, and only a restart ends that. When
+  the new file has the same key in it as the one before, `set` says that instead.
 
   For each place that has it, the command names the place, what to do there, and to keep the old key. It says the same when
   what the bots have instead is not known to work, or changed after it was tested. A bot that a file may give the old key at
@@ -205,6 +215,7 @@ field has any part of a value.
 | `keys[].test[]`, `untested` | What the provider answered for this key and for each one tested with it, or why it could not be tested |
 | `keys[].bots[]` | How each bot that uses the key stands at the end: what it `reads` when it starts, what it `runs_with`, whether it `may_use_the_old_one`, whether it is `stopping` and was `restarted`, and the `problem` its restart reported |
 | `keys[].keep_the_old_one` | The reasons to keep the old key, an empty list when it was not found, or null when there was no other key or it was not looked for |
+| `keys[].older_files[]` | The older files of a key that is a file, as far as they are still there |
 | `keys[].not_looked_in`, `gaps` | What could not be looked in, and what was not recorded or not sent |
 
 `connector keys list` reads only: it asks no provider and changes nothing. It has one block per key and place, by name.

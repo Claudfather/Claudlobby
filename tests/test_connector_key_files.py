@@ -53,7 +53,8 @@ def _copies(crew) -> list[Path]:
 
 def _why(out: str) -> list[str]:
     """The reasons to keep the old key."""
-    return [line[4:] for line in out.partition(f"Keep the old {NAME} valid at its provider:\n")[2].splitlines() if line[:4] == "  - "]
+    after = out.partition(f"Keep the old {NAME} valid at its provider:\n")[2]
+    return [line[4:] for line in after.splitlines() if line[:4] == "  - "]
 
 
 @pytest.mark.parametrize("typed", [False, True])
@@ -64,7 +65,8 @@ def test_a_new_file_is_saved_and_whatever_still_has_the_old_one_is_named(crew, f
     conf.write_text(f"# made up\nGITHUB_APP_PRIVATE_KEY_PATH={old}\n")
     crew.started("lead", **{NAME: ""}, HANDED_ON=OLD_TEXT)  # the text itself, as `secret_files:` gives it
     crew.started("dan", "others", SOME_FILE=str(old))
-    status, out, shown = set_key(*([str(new)] if typed else []), "yes", "writer", words=(NAME, *([] if typed else ["--file", str(new)])))
+    answers, words = (["yes", "writer"], [NAME, "--file", str(new)]) if not typed else ([str(new), "yes", "writer"], [NAME])
+    status, out, shown = set_key(*answers, words=words)
     assert status == 0 and f"  Key        {NAME}, the one in {new}\n" in shown and "  Test       works" in shown
     path = Path(read(crew.level)[NAME])
     if typed:
@@ -113,7 +115,8 @@ def test_the_same_key_again_is_never_one_to_delete(crew, files, set_key, pem, gi
         (older := copy.with_name(f"{NAME}.2025-01-01-000000")).write_text(OLD_TEXT)
         for file in (copy, new):
             status, out, _shown = set_key(words=(NAME, "--file", str(file)))
-            assert status == 0 and f"{NAME} already named a file with this key for {FLEET}" in out and _copies(crew) == [older, copy]
+            assert status == 0 and f"{NAME} already named a file with this key for {FLEET}" in out
+            assert _copies(crew) == [older, copy]
             assert "Keep the old" not in out and CAN_GO not in out and f"still there: {older}. Leave it" in out
             assert ("The file that you gave still has" in out) == (file == new)  # the bots read the other
         return
@@ -147,7 +150,8 @@ def test_an_old_file_that_is_moved_away_while_the_question_is_open_is_still_look
 def test_a_file_that_changes_while_it_is_tested_is_not_known_to_work(crew, files, set_key, fake):  # noqa: F811
     _old, new = files
     before = new.read_bytes()
-    fake.on("POST", GOOGLE_TOKEN, fn=lambda _req: new.write_text("another") and (200, {}, {"access_token": "not-a-real-access-token"}))
+    fake.on("POST", GOOGLE_TOKEN, fn=lambda _req: new.write_text("another") and (
+        200, {}, {"access_token": "not-a-real-access-token"}))
     out, shown = set_key("yes", "yes", words=(NAME, "--file", str(new)))[1:]
     assert "the file changed while it was tested" in shown and "this one is not known to work" in out
     assert _copies(crew)[0].read_bytes() == before
@@ -170,13 +174,15 @@ def test_a_bot_whose_shell_cannot_open_the_copy_is_named_before_the_yes(crew, fi
     bot.isolation, crew.fleet.bots["tester"].sandbox.enabled = replace(bot.isolation, shared_config=True), True
     assert "Not for" not in set_key("", words=(NAME, "--file", str(new)))[2]  # it takes both
     bot.sandbox.enabled = True
-    assert "\n  Not for    the shell of writer: with isolation and the sandbox on" in set_key("", words=(NAME, "--file", str(new)))[2]
+    shown = set_key("", words=(NAME, "--file", str(new)))[2]
+    assert "\n  Not for    the shell of writer: with isolation and the sandbox on" in shown
     assert "Not for" not in set_key(str(new), "", words=(NAME,))[2] and _copies(crew) == []
 
 
 @pytest.mark.parametrize("what, why", [("made-up-typed-here", "No such file or directory"), ("folder", "it is no plain file"),
                                        ("empty", "the file has nothing in it"), ("a\0b", "could not be read (ValueError)")])
-def test_what_is_no_file_with_a_key_is_refused_and_not_repeated(crew, files, set_key, tmp_path, monkeypatch, what, why):  # noqa: F811
+def test_what_is_no_file_with_a_key_is_refused(crew, files, set_key, tmp_path, monkeypatch, what, why):  # noqa: F811
+    """And not repeated, since it can be a key that was typed there."""
     monkeypatch.chdir(tmp_path)
     (tmp_path / "folder").mkdir()
     (tmp_path / "empty").write_text("\n")
