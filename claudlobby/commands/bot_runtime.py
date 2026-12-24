@@ -183,7 +183,7 @@ def dispatch(args) -> CommandOutput:
 def _dispatch(args) -> CommandOutput:
     from ..activation_state import ActivationError
     from ..bot_operations import (BotLifecycleError, HandoffDirectoryRefused, HandoffRequestRefused,
-                                  SessionStillExiting, TelegramTokenMissing, check_handoff, control_bot, handoff_bot,
+                                  SessionStillExiting, TelegramTokenMissing, BotWaitsAtFirstUse, check_handoff, control_bot, handoff_bot,
                                   set_bot_running)
     from ..bot_stop import StopCancelResult, StopPending, cancel_stop, carry_out, stop_bot
     from ..stop_request import NOBODY_LOOKS, keep_hint
@@ -272,6 +272,11 @@ def _dispatch(args) -> CommandOutput:
                       "(with no token_env there, choose a name for it, and once the token is in place add it "
                       f"to fleet.yaml and run {APPLY_SETTINGS}); then run "
                       f"bot stop {args.bot_id} --now and bot start {args.bot_id}")) from exc
+        if isinstance(exc, BotWaitsAtFirstUse):
+            data.update(native_outcome="unknown", release_id=exc.release_id, target=exc.target)
+            raise CommandFailure("unavailable", f"{exc}, and only a person gets past it", data=data,
+                                 release_id=exc.release_id,
+                                 hint=f"{exc.seen.way_on}; then run bot start {args.bot_id}") from exc
         if exc.effect_attempted:
             data["native_outcome"] = "unknown"
             data["release_id"] = exc.release_id

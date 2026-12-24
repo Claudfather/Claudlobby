@@ -1,0 +1,9 @@
+Welcome to Claude Code v2.1.358
+
+ Security notes:
+
+ 1. Claude can make mistakes.
+    You're responsible for Claude's actions and should always review them,
+    especially when running code.
+
+ Press Enter to continue…

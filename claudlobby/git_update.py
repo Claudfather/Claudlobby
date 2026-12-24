@@ -3696,6 +3696,11 @@ _WHY_DOWN = {
     "run": ("its {0} does not run", "their {0}s do not run"),
     "ready": ("it did not report ready after its start", "they did not report ready after their start"),
     "token": ("no Telegram bot token is set",) * 2,
+    # In first_use.py's words, which this file cannot import: it runs on its own too.
+    **{screen: tuple(f"{waits} at Claude's first-use screen ({name}). Open {{0}} once in a terminal on this computer, "
+                     "keep the text style and press Enter past the security notes"
+                     for waits in ("its window waits", "their windows wait"))
+       for screen, name in {"text-style": "the text style", "security-notes": "the security notes"}.items()},
     "paused": ("the update found it paused, and nobody has started or stopped it since",
                "the update found them paused, and nobody has started or stopped them since"),
     "session": ("it is not confirmed that it went on with its earlier session",
@@ -3776,9 +3781,12 @@ def _down_unit(key, item):
         how = "held" if state == "pending" else "again"
         return ("job" if timed else "service", team, how, key.rpartition("/")[2], how), _job_name(key, intent)
     back = item.get("service_back")  # None: not known
+    if seen := item.get("first_use"):
+        unit = "claude" if not seen["own_account"] else (
+            "claude on the account the bot uses (claudlobby bot status BOT shows the command)")
     why = ("unknown" if not intent or state == "done" and not bot
            else "paused" if intent.get("preserved_mask") else "session" if state == "done"
-           else "token" if item.get("no_token") else "files" if state != "pending"
+           else "token" if item.get("no_token") else seen["screen"] if seen else "files" if state != "pending"
            else "unknown" if back is None else "load" if not back else "ready" if bot else "run")
     if bot:
         does = ("paused" if why == "paused" else "back" if why == "session" else

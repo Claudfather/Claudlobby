@@ -17,6 +17,7 @@ import stat
 import subprocess
 import tempfile
 
+from . import first_use
 from .config_units import current_git_declarations, staged_git_declarations
 from .git_update import UpdateError, _sync, healthy_done, own_setting, record_coverage, this_run
 from .supervision_inventory import (
@@ -464,6 +465,14 @@ class NoTelegramToken(UpdateError):
     """The bot answered that it is up without the bridge its configuration asks for."""
 
 
+class WaitsAtFirstUse(UpdateError):
+    """The bot's window waits at one of Claude's first-use screens, which only a person gets past (first_use.py)."""
+
+    def __init__(self, seen):
+        self.seen = seen
+        super().__init__(f"bot {seen}; its original start remains pending")
+
+
 def service_is_back(adapter, progress):
     """Does the service manager have this unit again, unmasked and loaded, though its restore failed (#2737)?
 
@@ -484,6 +493,14 @@ def service_is_back(adapter, progress):
         return None
 
 
+def _start_past_first_use(progress, row, adapter, source, installed):
+    """Start a bot again that the last try found at one of Claude's first-use screens, if it still waits there. Its
+    process never learns that a person has been past them since, and no work of its own is lost with it."""
+    if progress.get("first_use") and first_use.waiting(adapter, row["bot_binding"][0]):
+        _native(adapter, row, "svc_bot_enroll_exact", source, installed, row["target"], *_start_cause(row, True),
+                timeout=unit_start_budget(source, source.read_bytes()))
+
+
 def _wait_bot_readiness(progress, row, adapter, root, installed):
     """Observe the original fenced start using the shared lifecycle's full budget."""
     fence = progress.get("readiness")
@@ -495,6 +512,8 @@ def _wait_bot_readiness(progress, row, adapter, root, installed):
                         str(fence["ceiling"]), fence["token"], row["bot_binding"][2], timeout=fence["ceiling"] + 30)
     if readiness == "no-token":
         raise NoTelegramToken("bot has no Telegram bot token; its original start remains pending")
+    if seen := first_use.answered(readiness):
+        raise WaitsAtFirstUse(seen)
     if readiness not in {"bridge-ready", "session-ready"}:
         raise UpdateError("bot readiness outcome is unknown; original start remains pending")
     return _native(adapter, row, "svc_bot_session_observe", *row["bot_binding"], installed, row["target"]) == "ready"
@@ -1150,6 +1169,7 @@ def restore_consumer(store, key, adapter, current_snapshot):
     if row["manager"] == "Darwin" and row["scheduled"]:
         expected = observed.split()[:2] == desired.split()[:2]
     if row["bot_binding"] and row["disposition"] == "running":
+        _start_past_first_use(progress, row, adapter, declaration.source, source)
         expected = _wait_bot_readiness(progress, row, adapter, current_snapshot["data_root"], source)
     if not expected:
         raise UpdateError("native restoration remains pending; observation only on retry")
@@ -1486,6 +1506,7 @@ def _restore_added(store, record, progress, row, adapter, snapshot):
                 observed == "unchanged unloaded inactive" if row["manager"] == "Darwin" else
                 observed.endswith(" active") if source.suffix == ".timer" else observed.endswith(" inactive"))
     if row["bot_binding"] and should_start:
+        _start_past_first_use(progress, row, adapter, source, installed)
         expected = _wait_bot_readiness(progress, row, adapter, snapshot["data_root"], installed)
     if not expected:
         raise UpdateError("added consumer restoration pending; retry observes original native action")
