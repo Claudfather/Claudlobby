@@ -68,7 +68,7 @@ def _body(args):
     try:
         return MessageBody.from_input(value)
     except MessagePayloadError as exc:
-        raise CommandFailure("invalid_argument", "message body is empty, invalid or over the byte cap") from exc
+        raise CommandFailure("invalid_argument", str(exc)) from exc
 
 
 def _answer_human(selected, origin, parent, body, *, request_id, current) -> CommandOutput:
