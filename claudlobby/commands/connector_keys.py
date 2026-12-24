@@ -20,6 +20,7 @@ import termios
 from typing import Callable
 
 from ..command_result import CommandFailure, CommandOutput
+from ..reference_hints import APPLY_SETTINGS
 
 
 #: What ends a program at once unless it says otherwise. The person's terminal would then stay as it was left.
@@ -281,7 +282,7 @@ def _stands(change, bot: str) -> str:
     else:
         line += "."
     if blank and saved:
-        apply = " and apply that with `claudlobby host update apply`" if change.source.get(bot) in IN_FLEET_YAML else ""
+        apply = f" and apply that with `{APPLY_SETTINGS}`" if change.source.get(bot) in IN_FLEET_YAML else ""
         line += (f"\n    The line for {change.name} in {blank} is empty, and hides the one saved here. Delete that line"
                  f"{apply}, then {'start it.' if has == STOPPED else 'restart it' + again}")
     if failed := change.restarted.get(bot):
