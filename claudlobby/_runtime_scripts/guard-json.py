@@ -2,7 +2,7 @@
 """What the PreToolUse guards ask of jq, for a computer that has none. Stdlib, Python 3.9.
 
 Called with the guard's own jq arguments and the same standard input, it prints
-the same bytes, but for the way it writes an unusual number. It knows the
+the same bytes, but for malformed text and the way it writes an unusual number. It knows the
 filters in FILTERS, which are the guards' own, and no other: anything else ends
 with an error, and a guard records that as it records a jq that fails.
 """
@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import json
 import sys
+
+_LARGEST = sys.float_info.max
 
 
 def _field(value, *names):
@@ -22,6 +24,11 @@ def _field(value, *names):
             raise ValueError(f"no .{name} in a {type(value).__name__}")
         value = value.get(name)
     return None if value is False else value
+
+
+def _integer(digits):
+    """An integer of any length. A very long one is a rounded number, no larger than the largest, as in jq."""
+    return int(digits) if len(digits) < 4_000 else max(-_LARGEST, min(_LARGEST, float(digits)))
 
 
 def _answer(**decision):
@@ -58,7 +65,7 @@ def main(argv: list[str]) -> int:
         del rest[:3]
     [name] = rest
     text = "" if "n" in flags else sys.stdin.buffer.read().decode("utf-8-sig", "replace")
-    result = FILTERS[name](None if "n" in flags else json.loads(text), args)
+    result = FILTERS[name](None if "n" in flags else json.loads(text, parse_int=_integer), args)
     if result is None and name != ".tool_input":
         return 0
     if "r" in flags and isinstance(result, str):

@@ -920,7 +920,7 @@ UNRESOLVED = {
 # a tool, or set elsewhere: the caller's, or $@ in a wrapper), by script. Exact, as
 # above. A quoted word that is not one variable alone is not read at all.
 SHELL_VARIABLES = {
-    # $JQ, in the three guards: jq, or the Python that they already run.
+    # $JQ, in two guards: jq, or the Python that they already run.
     "claudlobby/_runtime_scripts/credential-echo-guard.sh": ["$JQ"],
     "claudlobby/_runtime_scripts/fleet-pulse.sh": ["$_summary_tmp", "$limit_marker"],
     # $_gh: the gh the bot's wrapper found, run when the signer fails.
@@ -951,7 +951,6 @@ SHELL_VARIABLES = {
     "claudlobby/_runtime_scripts/supervisor.sh": ["$@", "$before_action", "$cli", "$launchctl_command", "$logger"],
     "claudlobby/_runtime_scripts/update-claude-code.sh": ["$CLAUDLOBBY_CLI", "$_npm"],
     "claudlobby/_runtime_scripts/update-siblings.sh": ["$CLAUDLOBBY_CLI"],
-    "claudlobby/_runtime_scripts/vault-git-guard.sh": ["$JQ"],
 }
 NEW_TOOL = ("If Claudlobby needs this on Linux and only root can install it, add its package to SEEDS. "
             "That changes the contract: a required root change.")

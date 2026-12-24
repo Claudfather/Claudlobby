@@ -79,6 +79,8 @@ def _answers(desk, guard, request):
     ("gh-mention", {"tool_name": GITHUB, "tool_input": {
         "issue_number": 7, "draft": False, "labels": [], "title": None, "body": f"thanks @vera {TEXT}"}}, "`vera`", ""),
     ("gh-mention", {"tool_name": GITHUB, "tool_input": {"issue_number": 7, "body": f"a@b.example {TEXT}"}}, "", ""),
+    ("signal", b'{"tool_name": "Bash", "tool_input": {"timeout": %s, "command": "pkill x"}}' % (b"9" * 5_000), DENIED,
+     "event signal_guard_refused"),
     ("signal", b'{"tool_name": "Bash", "tool_input": {"command": "pkill', "", "error unparseable hook payload"),
 ], ids=lambda value: value if isinstance(value, str) and value.isidentifier() else "")
 def test_a_guard_answers_and_records_the_same_without_jq(desk, guard, request_, printed, recorded):
