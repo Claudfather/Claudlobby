@@ -2,9 +2,9 @@
 """What the PreToolUse guards ask of jq, for a computer that has none. Stdlib, Python 3.9.
 
 Called with the guard's own jq arguments and the same standard input, it prints
-the same bytes. It knows the filters in FILTERS, which are the guards' own, and
-no other: anything else ends with an error, and a guard records that as it
-records a jq that fails.
+the same bytes, but for the way it writes an unusual number. It knows the
+filters in FILTERS, which are the guards' own, and no other: anything else ends
+with an error, and a guard records that as it records a jq that fails.
 """
 
 from __future__ import annotations
@@ -55,7 +55,7 @@ def main(argv: list[str]) -> int:
         args[rest[1]] = rest[2]
         del rest[:3]
     [name] = rest
-    text = "" if "n" in flags else sys.stdin.buffer.read().decode("utf-8", "replace")
+    text = "" if "n" in flags else sys.stdin.buffer.read().decode("utf-8-sig", "replace")
     result = FILTERS[name](None if "n" in flags else text if "R" in flags else json.loads(text), args)
     if result is None and name != ".tool_input":
         return 0

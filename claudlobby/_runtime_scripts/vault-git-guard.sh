@@ -97,11 +97,13 @@ _feed() { # <text> <command...> — the command reads the text through a pipe; i
 
 PY_BIN="$(command -v python3 || true)"
 [ -n "$PY_BIN" ] || _bail "python3 not available"
-# Without jq, python3 reads the request and writes the answer: slower, the same bytes.
+# Without jq, python3 reads the request and writes the answer: slower, the same answer.
 JQ=(jq)
 command -v jq >/dev/null 2>&1 || {
-    _record "jq not available — python3 does its work, so the vault git-state guard still works, only slower; install jq"
     JQ=("$PY_BIN" "$LIB_DIR/guard-json.py")
+    [ -r "${JQ[1]}" ] || _bail "jq not available and guard-json.py missing"
+    # Recorded as the hook ends: the answer never waits for its record.
+    trap '_record "jq not available — python3 does its work, so the vault git-state guard still works, only slower; install jq"' EXIT
 }
 DECIDER="$LIB_DIR/vault-git-decide.py"
 [ -r "$DECIDER" ] || _bail "vault-git-decide.py missing"

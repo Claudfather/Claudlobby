@@ -80,6 +80,6 @@ def test_a_guard_answers_and_records_the_same_without_jq(desk, guard, request_, 
     assert answer_without == answer
     assert printed in answer and bool(printed) == bool(answer)
     assert recorded in noted and bool(recorded) == bool(noted)
-    # Without jq it says so too, and that it still works.
-    first, _, rest = noted_without.partition("\n")
-    assert first.startswith("error jq not available") and "still works" in first and rest == noted
+    # Without jq it says so too, and that it still works: last, so that the answer never waits for it.
+    rest, said = noted_without[:len(noted)], noted_without[len(noted):]
+    assert rest == noted and said.startswith("error jq not available") and "still works" in said
