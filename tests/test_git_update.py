@@ -219,6 +219,20 @@ def test_a_record_that_a_read_would_refuse_is_never_taken_as_known(update):
         assert listed["settled"] == [1, 2] and not {"candidate_config", "consumers", "publication"} & set(listed)
 
 
+def test_every_read_checks_the_whole_record_even_under_the_lock_that_wrote_it(update):
+    installation, _, target, _ = update
+    with UpdateStore(installation) as store:
+        record = prepare(store, target)
+        # Two names that JSON writes as one: only a read of the whole file can tell.
+        store.save({**record, "consumers": {"\ud83d\ude00": {}, "\U0001f600": {}}})
+        assert store._written[0] == (store.state / "update.json").read_bytes()
+        for read in (store.load, lambda: read_update(installation)):
+            with pytest.raises(UpdateError, match="current update record cannot be read"):
+                read()
+    with UpdateStore(installation) as later, pytest.raises(UpdateError, match="current update record cannot be read"):
+        later.save(record)
+
+
 def quiet(store):
     record = store.load()
     record["phase"] = "quiesce"
