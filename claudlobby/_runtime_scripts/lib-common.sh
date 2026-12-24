@@ -3229,7 +3229,14 @@ _PANE_SEND_ENTER_TRIES_DEFAULT=4
 # instead of the literal text, so no text probe can see an unsubmitted large
 # payload. Matching the placeholder is what lets a stuck dispatch — the failure
 # this helper exists for — be detected at all.
-_PANE_PASTE_COLLAPSE_MARKER='[Pasted text'
+#
+# Claude Code writes "[Pasted text #N]", or "[Pasted text #N +M lines]" when the
+# block has line breaks ("+1 line" for one). The box wraps it as it wraps words,
+# so its readers drop every blank first and one drawn over two rows reads as one
+# on a single row (#3309). The marker is its start; the pattern is the whole of
+# it, M as group 2, with bracket expressions because awk -v eats backslashes.
+_PANE_PASTE_COLLAPSE_MARKER='[Pastedtext'
+_PANE_PASTE_CHIP_RE='[[]Pastedtext#[0-9]+([+]([0-9]+)lines?)?[]]'
 # RETIRED (#1082). This was a fixed-length prefix meant to dodge the input box's
 # wrapping — "a probe beyond this straddles a wrap point and cannot match any
 # single rendered line". The reasoning was right and the remedy could not work:
@@ -3400,9 +3407,7 @@ _pane_trace_candidate() {
         fi
         return 0
     fi
-    if printf '%s\n' "$region" | grep -qF -e "$_PANE_PASTE_COLLAPSE_MARKER"; then
-        printf 'held'; return 0
-    fi
+    if _pane_shows_paste "$region"; then printf 'held'; return 0; fi
     [ -n "$payload" ] || { printf 'no-payload'; return 0; }
     floor=$_PANE_MIN_VISIBLE_MATCH
     [ "${#payload}" -lt "$floor" ] && floor=${#payload}
@@ -3564,9 +3569,6 @@ pane_await_input_box() {
 # The collapse marker counts: a payload past the paste threshold renders as
 # [Pasted text #N] and its literal text appears nowhere, so matching on text alone
 # would read a landed paste as a vanished one.
-#
-# One grep, two literals — the alternative runs both patterns on every clear pane,
-# which is the common case.
 # _PANE_MIN_VISIBLE_MATCH — floor on how much rendered text may vouch for a
 # payload. REVERSED containment needs one, and it is load-bearing rather than
 # tidy: the empty string is a substring of every payload, so an EMPTY box would
@@ -3612,6 +3614,18 @@ _pane_strip_chrome() {
     printf '%s' "$s"
 }
 
+# _pane_shows_paste <text>
+# Returns 0 when <text> shows a paste placeholder, on one row or wrapped over
+# two. The awk reads all of its input, so it cannot close the pipe on a long
+# capture and have pipefail turn a match into a miss (#2428). Text without a
+# "[", such as the empty box a submit leaves, pays no fork.
+_pane_shows_paste() {
+    case "$1" in *'['*) ;; *) return 1 ;; esac
+    printf '%s\n' "$1" | LC_ALL=C awk -v marker="$_PANE_PASTE_COLLAPSE_MARKER" '
+        { gsub(/[ \t\r]/, ""); gsub("\302\240", ""); text = text $0 }
+        END { exit (index(text, marker) ? 0 : 1) }'
+}
+
 pane_shows_payload() {
     # REVERSED CONTAINMENT (#1082). The old test asked "is the whole probe
     # visible on some single line" — and `grep -F` matches within ONE line while
@@ -3635,11 +3649,8 @@ pane_shows_payload() {
     # payload but not of its first N characters.
     local pane="$1" payload="$2" floor line stripped
     # Collapsed paste — the box shows a placeholder INSTEAD of any payload text,
-    # so no containment test of either direction can see it. Checked first, as
-    # a bash pattern (#2428): piped into grep -q, which exits at the marker,
-    # the pane lines still to be written met a closed pipe, and pipefail read
-    # the marker as absent, so a held paste passed for submitted.
-    [[ $pane == *"$_PANE_PASTE_COLLAPSE_MARKER"* ]] && return 0
+    # so no containment test of either direction can see it. Checked first.
+    _pane_shows_paste "$pane" && return 0
     [ -n "$payload" ] || return 1
     floor=$_PANE_MIN_VISIBLE_MATCH
     [ "${#payload}" -lt "$floor" ] && floor=${#payload}
@@ -3686,14 +3697,14 @@ pane_shows_payload_end() {
     printf '%s\n' "$1" | _PANE_PROBE="$2" LC_ALL=C awk \
         -v floor="$_PANE_MIN_VISIBLE_MATCH" -v marker="$_PANE_PASTE_COLLAPSE_MARKER" '
         function squeeze(s) { gsub(/[ \t\r\n]/, "", s); gsub("\302\240", "", s); return s }
-        index($0, marker) { pasted = 1 }
         { box = box $0 }
         END {
-            if (pasted) exit 0
+            b = squeeze(box)
+            if (index(b, marker)) exit 0
             p = squeeze(ENVIRON["_PANE_PROBE"]); n = length(p)
             if (n == 0) exit 1
             k = (n < floor) ? n : floor
-            exit (index(squeeze(box), substr(p, n - k + 1)) ? 0 : 1)
+            exit (index(b, substr(p, n - k + 1)) ? 0 : 1)
         }'
 }
 
@@ -3710,12 +3721,22 @@ pane_shows_payload_end() {
 #
 # It answers only for a capture with NO prompt-glyph line (a capture with one is
 # pane_input_region's), and only at the box's bottom edge: the payload's last
-# characters must END the text above the first rule, where
-# pane_shows_payload_end accepts them anywhere in the region. That anchor stands
-# in for the glyph. Text that merely contains the payload's end, such as a
+# characters, or its paste placeholder, must END the text above the first rule,
+# where pane_shows_payload_end accepts them anywhere in the region. That anchor
+# stands in for the glyph. Text that merely contains the payload's end, such as a
 # transcript above a dialog's rule, has other lines between that end and the
 # rule. The tail and the blanks are pane_shows_payload_end's. A box under a
 # "↑ N more" border is read from that border down (_pane_box_end).
+#
+# The placeholder counts because Claude Code folds the last chunks of a long
+# message into one while the box shows the chunks before it as text; without it
+# the Enter was withheld and the message stayed in the box (#3309). Fewer than
+# _PANE_MIN_VISIBLE_MATCH last characters drawn after it are the end too. It
+# names no message, so in every stretch of text before a placeholder the last
+# _PANE_MIN_VISIBLE_MATCH bytes must be in this payload: a box that ends in
+# another message's text and placeholder does not show this one's end. A box
+# that shows placeholders and no text counts. The bound is
+# pane_shows_payload_end's: later chunks that are still unread are not seen.
 pane_box_end_shows_payload() {
     [ -n "$2" ] || return 1
     _pane_box_end "$1" "$2"
@@ -3735,7 +3756,8 @@ pane_box_end_held() {
 # _pane_box_end <pane_text> <payload>
 # The two predicates above in one awk pass, under LC_ALL=C: the glyph (U+276F)
 # and the rule (U+2500, alone on its line, as _held_box_squeezed reads it) are
-# matched as bytes. An empty <payload> asks only whether the box holds text.
+# matched as bytes. An empty <payload> asks only whether the box holds text, a
+# placeholder included.
 # A "↑ N more" border (_HELD_MARK_RE) starts the box afresh: a glyph-like line
 # above it is transcript and one inside it is a row of the box's text, so
 # neither counts, and a pure rule above it is not the box's. A prompt line at
@@ -3744,7 +3766,7 @@ pane_box_end_held() {
 _pane_box_end() {
     printf '%s\n' "$1" | _PANE_PROBE="$2" LC_ALL=C awk \
         -v re="$_PANE_INPUT_GLYPH_RE" -v mark="$_HELD_MARK_RE" \
-        -v floor="$_PANE_MIN_VISIBLE_MATCH" '
+        -v chip="$_PANE_PASTE_CHIP_RE" -v floor="$_PANE_MIN_VISIBLE_MATCH" '
         function squeeze(s) { gsub(/[ \t\r\n]/, "", s); gsub("\302\240", "", s); return s }
         $0 ~ mark { mk = 1; glyph = 0; rule = 0; box = ""; next }
         mk && /^(\342\235\257|>)/ { mk = 0; glyph = 1 }
@@ -3759,7 +3781,13 @@ _pane_box_end() {
             p = squeeze(ENVIRON["_PANE_PROBE"]); n = length(p)
             if (n == 0) exit 0
             k = (n < floor) ? n : floor
-            exit (m >= k && substr(b, m - k + 1) == substr(p, n - k + 1)) ? 0 : 1
+            if (m >= k && substr(b, m - k + 1) == substr(p, n - k + 1)) exit 0
+            while (match(b, chip)) {
+                seen = 1; t = substr(b, 1, RSTART - 1); b = substr(b, RSTART + RLENGTH)
+                if (length(t) > floor) t = substr(t, length(t) - floor + 1)
+                if (t != "" && !index(p, t)) exit 1
+            }
+            exit ((seen && b == substr(p, n - length(b) + 1)) ? 0 : 1)
         }'
 }
 
@@ -4672,9 +4700,7 @@ held_delivery_match() {
     box=$(_held_box_squeezed "$region")
     if [ -n "$marked" ]; then
         case "$region" in *'↓ '[0-9]*' more'*) printf not-shown; return 1 ;; esac
-        # The chip test reads the squeezed box, and comes before the end test:
-        # the TUI can wrap a chip between "[Pasted" and "text", and
-        # pane_shows_payload_end finds a chip only on one line.
+        # Before the end test, which lets a chip through.
         case "$box" in *'[Pastedtext#'*) printf chips; return 1 ;; esac
     fi
     trailer="⟦plane:${msg_id}⟧"
@@ -4692,7 +4718,7 @@ held_delivery_match() {
     fi
     case "$box" in
         *'[Pastedtext#'*)
-            rest=$(printf '%s' "$box" | LC_ALL=C sed -nE 's/^\[Pastedtext#[0-9]+(\+([0-9]+)lines)?\]$/=\2/p')
+            rest=$(printf '%s' "$box" | LC_ALL=C sed -nE "s/^$_PANE_PASTE_CHIP_RE\$/=\\2/p")
             case "$rest" in
                 '') printf chips; return 1 ;;
                 =1|=2) ;;

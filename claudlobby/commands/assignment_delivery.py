@@ -45,7 +45,7 @@ def dispatch(args) -> CommandOutput:
     from ..task_queries import TaskQueryError, show_assignment
     from ..task_state import TaskStateError
     from .message_write import _body, _bound_release
-    from ..application_messages import _effect_failure
+    from ..application_messages import _effect_failure, _sent
 
     release_id = None
     try:
@@ -92,6 +92,7 @@ def dispatch(args) -> CommandOutput:
             # rc 3 (#1236): the box never showed the payload and the transport
             # withheld its Enter; the receipt wait and held-box repair decide (#2105).
             withheld = result.delivery == "unknown" and result.native_returncode == 3
+            sent = _sent("assignment", withheld, result.reason)
             if result.delivery != "submitted" and not withheld:
                 code = "delivery_failed" if result.delivery == "failed" else "delivery_unknown"
                 raise _effect_failure(code,
@@ -107,13 +108,14 @@ def dispatch(args) -> CommandOutput:
                                                  destination=route.peer.alias, wait=wait))
                 if repair is not None:
                     data["enter_repair"] = repair.as_dict()
+                    sent = _sent("assignment", withheld, result.reason, repair.pressed)
             except (OperationContextUnavailableError, OperationContextError,
                     MessageQueryError, PendingMigrationError, DowngradeError,
                     OSError, sqlite3.Error) as exc:
                 data["receipt_observation"] = "unavailable"
                 data["integrity_verdict"] = "unknown"
                 raise _effect_failure("delivery_unknown",
-                                     "assignment was submitted; final receipt proof is unavailable",
+                                     f"{sent}; final receipt proof is unavailable",
                                      data=data, request_id=request_id, release_id=release_id) from exc
             data["receipt_observation"] = observed.receipt_observation
             data["integrity_verdict"] = observed.integrity_verdict
@@ -124,7 +126,7 @@ def dispatch(args) -> CommandOutput:
                     or observed.destination.alias != route.peer.alias):
                 data["integrity_verdict"] = "unknown"
                 raise _effect_failure("delivery_unknown",
-                                     "assignment was submitted; receipt identities differ from the frozen route",
+                                     f"{sent}; receipt identities differ from the frozen route",
                                      data=data, request_id=request_id, release_id=release_id)
             if (observed.exit_code == 0 and observed.receipt_observation == "received"
                     and observed.integrity_verdict == "delivered"):
@@ -136,7 +138,7 @@ def dispatch(args) -> CommandOutput:
                                      data=data, request_id=request_id, release_id=release_id)
             else:
                 raise _effect_failure("delivery_unknown",
-                                     "assignment was submitted; final receiver proof is incomplete",
+                                     f"{sent}; final receiver proof is incomplete",
                                      data=data, request_id=request_id, release_id=release_id)
             if result.request_persisted is not True:
                 raise _effect_failure("delivery_unknown",

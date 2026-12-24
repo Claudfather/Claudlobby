@@ -5442,6 +5442,26 @@ def test_progress_evidence_is_bound_to_dispatch_outcome_and_health():
     assert _frame(record, "inactive")["state"] == "unknown"
 
 
+def test_the_progress_line_opens_with_what_is_down_after_a_killed_run_too(monkeypatch):
+    """A run that was killed saved no outcome, and `status` finds that out by looking at its process."""
+    from claudlobby import git_update as updater
+    record = _progress_record()
+    record["runner_progress"].pop("wait")
+    record["phase"] = record["runner_progress"]["phase"] = "done"
+    for row in record["consumers"].values():
+        row.update(stop="done", restore="done")
+    record["consumers"]["sample.timer"]["restore_error"] = "PRIVATE"
+    record.update(health_errors={"sample.timer": "PRIVATE"}, config_committed=True, git_complete=True)
+    frame = _frame(record, "inactive", repeated=True)
+    assert (frame["state"], frame["next"]) == ("health_issues", "repair")
+    monkeypatch.setattr(updater, "read_update", lambda _installation: record)
+    monkeypatch.setattr(updater, "job_now", lambda _installation, _record: {"stopped": updater._ended_silently(record)})
+    updater._add_now(None, frame)
+    line = updater._progress_text(frame)
+    assert line.startswith("The timed job sample of team studio is off: ") and "The last run stopped too" in line
+    assert line.count("host update continue") == 1 and "PRIVATE" not in line
+
+
 def test_progress_coverage_follows_one_entry_without_claiming_work(monkeypatch):
     from claudlobby import git_update as updater
     record = _progress_record()

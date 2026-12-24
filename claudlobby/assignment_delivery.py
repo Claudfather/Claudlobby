@@ -237,5 +237,7 @@ def deliver(ctx: TaskOperationContext, route: MessageRoute, package: PackageReso
                                         "committed", native.delivery,
                                         native.transmission_recording, native.request_persisted,
                                         native.replayed, native.attempt_no,
+                                        reason=(native.observation.reason
+                                                if native.observation else None),
                                         native_returncode=(native.observation.native_returncode
                                                            if native.observation else None))
