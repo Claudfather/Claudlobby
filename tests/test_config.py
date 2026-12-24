@@ -490,6 +490,15 @@ class TestCoerceBot:
         with pytest.raises(ValueError, match="bot 'worker': display_name"):
             _coerce_bot("worker", {"expertise": ["eng"], "display_name": name}, {})
 
+    def test_what_a_bot_was_made_from(self):
+        assert _coerce_bot("worker", {"expertise": ["eng"], "made_from": "cast.kay"}, {}).made_from == "cast.kay"
+        assert _coerce_bot("worker", {"expertise": ["eng"]}, {"made_from": "cast.kay"}).made_from is None
+
+    @pytest.mark.parametrize("mark", ["", "Cast.kay", "../kay", "cast kay", "kay\n", "x" * 41, 7, ["cast.kay"]])
+    def test_a_mark_has_one_form(self, mark):
+        with pytest.raises(ValueError, match="bot 'worker': made_from"):
+            _coerce_bot("worker", {"expertise": ["eng"], "made_from": mark}, {})
+
     def test_reports_to(self):
         bot = _coerce_bot("worker", {"expertise": ["eng"], "reports_to": "lead"}, {})
         assert bot.reports_to == "lead"

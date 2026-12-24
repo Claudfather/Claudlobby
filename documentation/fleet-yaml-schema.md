@@ -74,6 +74,7 @@ fleet:
     <bot-name>:
       name: <bot-name>                  # OPTIONAL — defaults to dict key; letters, digits, - and _
       display_name: <text>              # OPTIONAL — the name people see, in any script
+      made_from: <mark>                 # OPTIONAL — which offered bot it was chosen as, e.g. cast.kay; only for its face
       expertise: [<list>]               # REQUIRED — area(s) of expertise from library/expertise/
       role: <string>                    # OPTIONAL — what it does; signs its GitHub posts
       voice: voices/<file>.md           # OPTIONAL — personality overlay from library/voices/
@@ -157,6 +158,13 @@ scripts need. It is only shown: by `fleet show` and `bot show`, in the `--json` 
 the team's `name` and the bot's key under `bots`; the bot signs, and is told who it is, by its own `name`.
 Without a shown name, `fleet list`, `fleet show` and `bot show` give null, and `bot list` gives the bot's
 `name`.
+
+### `bots.<name>.made_from`
+
+Which offered bot a person chose this one as, such as `made_from: cast.kay`: 1 to 40 lowercase letters, digits, dots or
+hyphens, the first a letter. A screen uses it to keep the bot's face. It is never where a rule, a permission or a job comes
+from: those are what the file itself says. `bot show --json` and the [screens' reads](architecture/front-end-contract.md)
+give it back. Any mark of that form is taken; nothing checks that such a bot is offered.
 
 ### `fleet.external_hosts`
 
