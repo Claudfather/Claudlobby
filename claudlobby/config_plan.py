@@ -76,6 +76,14 @@ class _AssetCapture:
     links: list[tuple[Path, dict]] = field(default_factory=list)
 
 
+#: The file that the macOS Finder writes into any folder somebody opens.
+FINDER = ".DS_Store"
+
+
+def _the_finders(name: str, node: dict) -> bool:
+    return name == FINDER and node["kind"] == "file"
+
+
 def path_state(path: Path, *, source: bool = False,
                capture: _AssetCapture | None = None) -> dict:
     """Fingerprint content/links, not volatile timestamps or secret values.
@@ -134,9 +142,12 @@ def path_state(path: Path, *, source: bool = False,
             return {"kind": "file", "mode": mode, "sha256": _digest(content)}
         if stat.S_ISDIR(info.st_mode):
             parents = ancestors | {node.resolve()}
-            return {"kind": "directory", "mode": mode, "entries": {
-                child.name: visit(child, parents, os.path.join(name, child.name) if capture is not None else "")
-                for child in sorted(node.iterdir())}}
+            entries = {child.name: visit(child, parents, os.path.join(name, child.name) if capture is not None else "")
+                       for child in sorted(node.iterdir())}
+            for entry, state in entries.items():
+                if capture is not None and _the_finders(entry, state):
+                    del capture.files[os.path.join(name, entry)]  # No bot gets it with a skill (same_input).
+            return {"kind": "directory", "mode": mode, "entries": entries}
         raise PlanError(f"unsupported configuration input/output: {node}")
 
     try:
@@ -148,6 +159,17 @@ def path_state(path: Path, *, source: bool = False,
         return {"resolved": resolved, "node": root}
     except (OSError, RuntimeError) as exc:
         raise PlanError(f"cannot inspect configuration path {path}: {exc}") from exc
+
+
+def same_input(one: dict | None, other: dict | None) -> bool:
+    """Whether two looks at an authored input saw the same. The Finder's file counts on neither side. ``path_state``
+    still records it, because a running job can compare what another version of Claudlobby recorded."""
+    def told(value, name=None):
+        if not isinstance(value, dict):
+            return value
+        return {key: told(child, key) for key, child in value.items()
+                if not (name == "entries" and _the_finders(key, child))}
+    return told(one) == told(other)
 
 
 @dataclass(frozen=True)
@@ -218,7 +240,7 @@ class _FrozenConfiguration:
         for path, recorded in self.inputs.items():
             if "switches" not in self.effects and Path(path).name == ".env":
                 continue
-            if path_state(Path(path), source=recorded["follow_links"]) != recorded["state"]:
+            if not same_input(path_state(Path(path), source=recorded["follow_links"]), recorded["state"]):
                 raise ConfigInputChanged(f"configuration input changed: {path}; create a new plan", path)
         for change in self.changes:
             if path_state(Path(change.target)) != change.before:
@@ -302,7 +324,7 @@ class ConfigPlanBuilder:
     def _record_input(self, path: Path, follow_links: bool, observed: dict) -> None:
         target = str(_absolute(path))
         state = {"follow_links": follow_links, "state": observed}
-        if target in self.inputs and self.inputs[target] != state:
+        if target in self.inputs and not same_input(self.inputs[target], state):
             raise ConfigInputChanged(f"input changed during rendering: {target}")
         self.inputs[target] = state
 
