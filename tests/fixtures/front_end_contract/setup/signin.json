@@ -35,6 +35,7 @@
           "start": {
             "state": "none"
           },
+          "choices": 1,
           "requests_waiting": 0,
           "projects_change": null
         },
@@ -114,6 +115,7 @@
           "start": {
             "state": "none"
           },
+          "choices": 1,
           "requests_waiting": 0,
           "projects_change": null
         },
@@ -205,6 +207,7 @@
           "start": {
             "state": "none"
           },
+          "choices": 1,
           "requests_waiting": 0,
           "projects_change": null
         },
@@ -294,6 +297,7 @@
           "start": {
             "state": "none"
           },
+          "choices": 1,
           "requests_waiting": 0,
           "projects_change": null
         },

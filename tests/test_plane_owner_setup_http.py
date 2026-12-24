@@ -360,7 +360,7 @@ def test_state_says_when_a_dispatched_launch_has_not_finished(setup_http,monkeyp
         answer=post(client,'state',session(client,setup_http)['token'])
     assert answer.status_code==200,answer.text
     unread=record=='unreadable'  # said as such, never as "nothing started" and "no change"
-    assert answer.json()['team']=={"state":team,"start":{"state":"unknown" if unread else "none"},"requests_waiting":0,
+    assert answer.json()['team']=={"state":team,"start":{"state":"unknown" if unread else "none"},"choices":1,"requests_waiting":0,
         "projects_change":{"state":"unknown","request_id":None} if unread else None} and answer.json()['computer']=='started'
     assert 'home' not in answer.text and 'shop' not in answer.text
 
@@ -491,7 +491,7 @@ def _today(answer):
     assert body['team']['projects_change'] is None
     content=answer.content
     for marker in (b',"link":'+_wire(link),b'"revision":'+_wire(body['revision'])+b',',b',"start":'+_wire(body['team']['start']),
-                   b',"requests_waiting":'+_wire(body['team']['requests_waiting']),b',"projects_change":null'):
+                   b',"requests_waiting":'+_wire(body['team']['requests_waiting']),b',"projects_change":null',b',"choices":1'):
         assert content.count(marker)==1
         content=content.replace(marker,b'')
     return content.replace(b',"can_replace":true',b'')  # there only while a saved sign-in can be replaced
@@ -562,7 +562,7 @@ def test_team_state_approved_says_the_guide_holds_an_approval_nothing_runs_from(
     assert answer.status_code==200,answer.text
     listed=len(next((value for key,value in fleets.items() if key in case),{}))
     assert answer.json()['team']=={"state":team,"start":{"state":"none"},  # no team start here
-        "requests_waiting":None if listed else 0,"projects_change":None}  # a listed team has no records here: not read
+        "choices":1,"requests_waiting":None if listed else 0,"projects_change":None}  # a listed team has no records here: not read
     assert answer.json()['provider']['link']==('available' if case=='no approval' else 'not_here')
     assert answer.json()['teams']==listed
 

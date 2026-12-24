@@ -24,6 +24,9 @@ OUTPUT_BYTES = 32768
 #: The computer run's start alone may be as long as an output line: its team intent carries a goal of up to
 #: 2000 code points, and an astral one escapes to 12 bytes.
 START_BYTES = OUTPUT_BYTES
+#: The start that carries a team's choices, and the card that shows them back: the largest team (16 bots, each
+#: with a name and a job in letters of 12 bytes) is about 74 KB, and its card a little more.
+CHOICES_BYTES = 131072
 MAX_FRAMES = 128
 TOTAL_BYTES = 262144
 IDLE_SECONDS = 300
@@ -54,8 +57,8 @@ class StdioRefused(Exception):
 
     ``data`` is the computer run's ``start_failed`` (core's line and the record's
     request id), its project run's ``project_in_use`` (the open work's task
-    title) and a run's own Claude sign-in (whether a code was sent) only, sent in
-    the error frame beside the code."""
+    title), a run's own Claude sign-in (whether a code was sent) and a refused team's
+    (which field, which bot's mark, which team and where its start is) only, sent in the error frame beside the code."""
     def __init__(self, code="invalid_request", *, data=None):
         self.code = code
         self.data = dict(data or {})
@@ -87,6 +90,7 @@ class OwnerStdio:
         self._input_seq, self._output_seq = 0, 0
         self._input_bytes, self._output_bytes = 0, 0
         self._buffer = bytearray()
+        self._line_bytes = 0  # the length of the last line read
         self._began = time.monotonic()
         self._closed = False
         self._pending = None
@@ -96,14 +100,14 @@ class OwnerStdio:
         #: The digest and expiry of the last proposal approved, for a caller that binds its yes to that exact card.
         self.approved = self.approved_expires_at = None
 
-    def emit(self, kind, **body):
+    def emit(self, kind, *, limit=OUTPUT_BYTES, **body):
         if kind not in {"hello", "proposal", "state", "result", "error"}:
             raise ValueError("unknown owner frame")
         self._output_seq += 1
         raw = wire({**body, "version": 1, "type": kind, "seq": self._output_seq,
                      "session_id": self.session_id})
         self._output_bytes += len(raw)
-        if (len(raw) > OUTPUT_BYTES or self._output_bytes > TOTAL_BYTES
+        if (len(raw) > limit or self._output_bytes > TOTAL_BYTES
                 or self._output_seq > MAX_FRAMES):
             raise StdioRefused("output_limit")
         end = time.monotonic() + 5
@@ -122,10 +126,10 @@ class OwnerStdio:
     def hello(self):
         self.emit("hello", profile="owner-setup-v1")
 
-    def _read(self, allowed, *, expires_at=None, admission=True, limit=FRAME_BYTES):
+    def _read(self, allowed, *, expires_at=None, admission=True, limit=FRAME_BYTES, idle=IDLE_SECONDS):
         if self._closed:
             raise StdioRefused("session_closed")
-        end = min(time.monotonic() + IDLE_SECONDS, self._began + ADMISSION_SECONDS) if admission else None
+        end = min(time.monotonic() + idle, self._began + ADMISSION_SECONDS) if admission else None
         try:
             while b"\n" not in self._buffer:
                 if len(self._buffer) >= limit:
@@ -145,8 +149,9 @@ class OwnerStdio:
             raw, _, rest = self._buffer.partition(b"\n")
             self._buffer = bytearray(rest)
             self._partial_since = time.monotonic() if rest and b"\n" not in rest else None
-            self._input_bytes += len(raw) + 1
-            if (len(raw) + 1 > limit or self._input_bytes > TOTAL_BYTES
+            self._line_bytes = len(raw) + 1
+            self._input_bytes += self._line_bytes
+            if (self._line_bytes > limit or self._input_bytes > TOTAL_BYTES
                     or any(c < 32 or c > 126 for c in raw)):
                 raise StdioRefused()
             value = json.loads(raw, object_pairs_hook=unique_object,
@@ -188,14 +193,15 @@ class OwnerStdio:
         ``"signin_replace"`` for the same two with the sign-in over this run (``link_signin.py``), or
         the answer intent, ``answer``: ``{"permission_id", "decision"}``, one request's answer;
         or the team intent, ``start_team``: ``{"goal": ...}`` (1 to 2000 code points, well
-        formed, no NUL) to start a team, or ``{}``, which starts a team with no goal or
+        formed, no NUL) to start a team, ``{"choices", "team_id"}`` to start the team a person put together,
+        or ``{}``, which starts a team with no goal or
         finishes a start that runs, as the computer's state decides; or the
         project intent, ``project``: ``{"intent", "fleet", "name"}``, one change to one team's
-        projects. That start alone may be ``START_BYTES`` long. With the answer, team or project
+        projects. That start alone may be ``START_BYTES`` long, and ``CHOICES_BYTES`` with choices. With the answer, team or project
         intent and a null ``update_record`` its ``binding_sha256`` may be null: the intent-first
         run, which the computer admits by its own reads (``host_owner_setup._intent_first``)."""
         self._computer = computer
-        value = self._read({"start"}, limit=START_BYTES if computer else FRAME_BYTES)
+        value = self._read({"start"}, limit=CHOICES_BYTES if computer else FRAME_BYTES)
         # Intent-first: the computer run's start with no binding; its conditions are checked below.
         first = computer and value["binding_sha256"] is None
         if (value["profile"] != "owner-setup-v1" or type(value["expected_uid"]) is not int
@@ -220,6 +226,7 @@ class OwnerStdio:
             if (value["finish_setup"] is not None or not (word is True or isinstance(word, str) and word in _LINK_WORDS)
                     or len(intents) > 1
                     or "start_team" in value and not _team_intent(value["start_team"])
+                    or self._line_bytes > START_BYTES and "choices" not in value.get("start_team", ())
                     or "answer" in value and not _answer_intent(value["answer"])
                     or "project" in value and not _project_intent(value["project"])
                     # Intent-first carries the answer, team or project intent and names no record: the page read nothing.
@@ -232,10 +239,12 @@ class OwnerStdio:
                 raise StdioRefused()
         return value
 
-    def approve(self, action, scope, *, original=True, expires_at=None):
+    def approve(self, action, scope, *, original=True, expires_at=None, long=False):
+        """``long``: a card that takes a while to read. It may be ``CHOICES_BYTES`` and stays open as long as the run may."""
         if action not in _ACTIONS or self._pending is not None:
             raise ValueError("unknown or overlapping guide proposal")
-        expiry = min(time.time() + IDLE_SECONDS, expires_at) if expires_at is not None else time.time() + IDLE_SECONDS
+        idle = self._began + ADMISSION_SECONDS - time.monotonic() if long else IDLE_SECONDS
+        expiry = min(time.time() + idle, expires_at) if expires_at is not None else time.time() + idle
         if expiry <= time.time():
             raise StdioRefused("expired")
         proposal = {"action": action, "scope": scope, "expires_at": expiry}
@@ -249,8 +258,9 @@ class OwnerStdio:
             action == "allow_setup" and isinstance(scope, dict) and isinstance(scope.get("grant"), dict)
             and scope["grant"].get("messages") == {"sender": "card"})
         try:
-            self.emit("proposal", proposal_id=identifier, digest=digest, proposal=proposal)
-            value = self._read({"decide"}, expires_at=expiry)
+            self.emit("proposal", proposal_id=identifier, digest=digest, proposal=proposal,
+                      limit=CHOICES_BYTES if long else OUTPUT_BYTES)
+            value = self._read({"decide"}, expires_at=expiry, idle=idle)
             if (value["proposal_id"] != identifier or value["digest"] != digest
                     or type(value["approve"]) is not bool):
                 raise StdioRefused()
@@ -356,7 +366,12 @@ class OwnerStdio:
 
 def _team_intent(value):
     """The start's team intent: ``{}``, or ``{"goal": text}`` with 1 to 2000 code points, well formed (no
-    lone surrogate) and no NUL. The team file's own rule, which is stricter, is the run's to check."""
+    lone surrogate) and no NUL. The team file's own rule, which is stricter, is the run's to check. Or
+    ``{"choices": object, "team_id": id}``: what is in the choices is ``team_choices.py``'s to check, and the
+    id is the website's own for that team."""
+    if type(value) is dict and set(value) == {"choices", "team_id"}:
+        return (type(value["choices"]) is dict and isinstance(value["team_id"], str)
+                and re.fullmatch(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", value["team_id"]) is not None)
     if type(value) is not dict or not set(value) <= {"goal"}:
         return False
     if "goal" not in value:

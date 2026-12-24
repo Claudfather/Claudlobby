@@ -55,7 +55,8 @@ from tests import (test_host_install as host, test_linux_system_preinstall as ro
                    test_plane_owner_connected_actions_http as actions_door,
                    test_plane_owner_connected_http as reads_door, test_plane_owner_setup_http as setup_door,
                    test_projects_read as projects_read, test_team_answer as answer_run,
-                   test_team_projects as project_run, test_team_run as team_run, test_team_start as team_start)
+                   test_team_projects as project_run, test_team_run as team_run, test_team_run_choices as by_choice,
+                   test_team_start as team_start)
 from tests.connected_session import approve_signin
 from tests.front_end_contract import (NOW, WRITE, Moment, Samples, difference, ids, load, numbered, paths, sample_files,
                                       taken, write)
@@ -1059,6 +1060,40 @@ def team(owner_clock, profile, tmp_path, monkeypatch):  # noqa: F811
 
 
 @pytest.fixture
+def choices(owner_clock, tmp_path, monkeypatch):  # noqa: F811
+    """The team run with a team a person put together. ``by_choice`` holds the bots, and a stand-in makes the file."""
+    samples = Samples()
+    samples.say(tmp_path.resolve() / "home", "/home/claudlobby")
+    by_choice.stand_in.installed(monkeypatch)
+
+    def run(computer, case, intent, channel=None):
+        channel = channel or team_run.Channel(answer=PERSON)
+        ran(samples, "choices", case, {"start_team": intent}, lambda: channel, lambda: team_run._run(computer, intent, channel))
+
+    computer = team_start.Started(tmp_path, monkeypatch)
+    team_run._linux(monkeypatch)
+    shop, bots = by_choice.asks(), by_choice.choices()["bots"]
+    run(computer, "a-name-that-is-too-long", by_choice.asks(name="Online store " * 5))
+    run(computer, "a-bot-with-a-persons-name", by_choice.asks(bots=[*bots[:2], {**bots[2], "name": "Owner"}]))
+    run(computer, "a-newer-form", by_choice.asks(form=2))
+    computer.take("shop")
+    run(computer, "a-project-name-that-is-taken", by_choice.asks(projects=["shop"]))
+    run(computer, "one-bot-alone", by_choice.asks(**by_choice.ALONE), team_run.Channel(decline=True))
+    run(computer, "the-computer-changed-while-the-card-was-open", shop,
+        team_run.Channel(answer=PERSON, during=lambda: (computer.root / "local/online-store").mkdir(parents=True)))
+    (computer.root / "local/online-store").rmdir()
+    run(computer, "said-yes", shop)
+    run(computer, "asked-for-again-while-it-starts", shop)
+    computer.case.run_job()
+    run(computer, "asked-for-again-before-it-is-finished", shop)
+    run(computer, "another-team-before-the-first-is-finished", by_choice.asks(by_choice.OTHER))
+    run(computer, "finished-by-hand", {})
+    run(computer, "asked-for-again-once-it-runs", shop)
+    run(computer, "another-team-once-there-is-one", by_choice.asks(by_choice.OTHER))
+    return samples
+
+
+@pytest.fixture
 def link(tmp_path, monkeypatch):  # noqa: F811
     samples = Samples()
     computer = link_run.LinkComputer(tmp_path, monkeypatch, installed=False)
@@ -1381,7 +1416,7 @@ def updates(local_install_source, tmp_path):  # noqa: F811
     return samples
 
 
-WORLDS = ("reads", "actions", "setup", "projects", "signin", "replacement", "team", "link", "link_over_run", "first_setup", "root", "project",
+WORLDS = ("reads", "actions", "setup", "projects", "signin", "replacement", "team", "choices", "link", "link_over_run", "first_setup", "root", "project",
           "answers", "question_answers", "updates")
 
 
