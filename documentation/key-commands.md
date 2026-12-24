@@ -121,6 +121,9 @@ claudlobby --fleet F migration workstream-backfill [--apply --request-id UUID]  
 
 ## A team's keys
 
+To replace a key step by step, or to give a computer that was set up again its keys, follow
+[Replace a key](runbooks/replace-a-key.md). This section says what each command does.
+
 `connector keys set` and `connector keys remove` change keys at one level: the team's, in the team's `.env`, or with
 `--bot BOT` that bot's own, in the `.env` of its folder. They ask at a person's terminal and are refused to a bot. Both say
 what would happen, change the file only on your `yes`, and then look at the key each running bot really has. They offer
@@ -227,6 +230,9 @@ Two bots for which it differs have a block each. It says:
 The sign-ins of GitHub and Claude come last, with the command or the step that signs in again. When Claude refused a bot,
 the block says whether it was this sign-in, the one that the bot started with, or not known: then it names the file that
 was saved since. When the refused session was not seen, a `.env` that was deleted since it started goes unnoticed.
+
+When a key that a bot needs is not set, or a key's last test failed, the last line is the address of [the page with the
+steps](runbooks/replace-a-key.md).
 
 A bot that asks sees no part of a value, and for what only a person may do it reads that a person does it.
 

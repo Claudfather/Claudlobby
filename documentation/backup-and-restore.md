@@ -71,7 +71,8 @@ recovery is not yet supported. State restored under `state/restored-backup*` is 
 evidence: do not promote it or resume any saved update record from it.
 
 Review restored manifests for old absolute paths, mounts and repository locations.
-Re-provision provider credentials and reconcile external work.
+Re-provision provider credentials and reconcile external work. A team's keys and sign-ins:
+[A computer that was set up again](runbooks/replace-a-key.md#a-computer-that-was-set-up-again).
 
 If the saved configuration enrolled the owner service, set
 `host.jobs.plane-owner.enroll: false` in the restored `host-system.yaml` for the first

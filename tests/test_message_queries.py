@@ -120,6 +120,26 @@ def test_global_id_then_participation_operator_scope_and_capture(estate):
     assert q.show_message(ctx, mid(3)).content == "partial"
 
 
+@pytest.mark.parametrize("read", [
+    q.show_message, q.receipt, lambda ctx, message_id: q.wait_for_reply(ctx, message_id, timeout=1),
+], ids=["show", "receipt", "wait"])
+def test_a_message_the_caller_may_not_read_is_not_called_missing(estate, read):
+    """One answer for both cases: recorded for two others, or not recorded.
+
+    It says that this caller may not read such an ID, and who may, and never
+    that the message does not exist."""
+    ctx, conn = estate
+    recorded = communication(conn)
+    stranger = replace(ctx, caller=ACTORS["bot:a/worker"])
+    for message_id in (recorded, mid(99)):
+        with pytest.raises(q.MessageNotFoundError) as refused:
+            read(stranger, message_id)
+        assert str(refused.value) == f"no message this caller may read has the ID {message_id}"
+        assert refused.value.hint == ("a bot reads the messages it sent or received, so ask one of the two; "
+                                      "an operator reads those of the fleet selected with --fleet")
+        assert refused.value.code == "not_found"
+
+
 def test_framework_sender_is_verified_from_registry_with_recipient_scope(estate):
     ctx, conn = estate
     ident = communication(conn, sender="system:task-recheck", recipient="bot:a/manager",

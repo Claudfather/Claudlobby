@@ -55,6 +55,16 @@ def test_payload_refuses_invalid_flags_and_registry_byte_caps():
                       artifacts=("https://example.org/" + "a" * cap_for("communication", "body"),))
 
 
+def test_only_a_file_in_a_bots_own_folder_is_refused():
+    from claudlobby.report_payload import refuse_bot_folder_artifacts
+
+    report = replace(_report(), artifacts=("file:///srv/f/runtime/bots/worker/data/notes.md",))
+    with pytest.raises(ReportPayloadError, match="bot's own folder"):
+        refuse_bot_folder_artifacts(report)
+    refuse_bot_folder_artifacts(replace(report, artifacts=("file:///srv/f/shared/planning/active/notes.md",
+                                                           "https://example.org/runtime/bots/worker")))
+
+
 def test_decoder_distinguishes_redacted_legacy_invalid_and_future_content():
     body = _report().to_body()
     assert decode_report_body(None, privacy="metadata").state == "withheld"

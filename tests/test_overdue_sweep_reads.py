@@ -217,14 +217,16 @@ def progress_plane(tmp_path_factory):
 @pytest.fixture(scope="module")
 def grace_plane(tmp_path_factory):
     """w1: two rows past due, one not yet due, one capped, one a deadline fact
-    moved out; w2: one row not yet due; w3: past due, never reported."""
+    moved out; w2: one row not yet due; w3: past due, never reported; w4: past due, its
+    progress a report that named no assignment."""
     root = plane_root(tmp_path_factory.mktemp("grace"), initialize=True)
     events = []
     for n, bot, at, due in ((1, "w1", -7200, -3600), (2, "w1", -7000, 7200), (3, "w1", -400000, -390000),
                             (4, "w1", -6000, -5000), (5, "w2", -6000, 3600), (6, "w3", -9000, -8000),
-                            (7, "w1", -8000, -7000)):
+                            (7, "w1", -8000, -7000), (8, "w4", -6000, -5000)):
         events += _assign(n, bot, at, ref=f"dispatch-log:t-{n}", expected_by=due)[2]
-    events += [_task(*_ids(1), "progress", -900, progress=50), _marker(W2, -300, {"status": "progress"})]
+    events += [_task(*_ids(1), "progress", -900, progress=50), _marker(W2, -300, {"status": "progress"}),
+               _marker(f"bot:{F}/w4", -300, {"status": "progress"})]
     _emit(root, events)
     _deadline_changed(root, *_ids(4), _at(3600), ts=_at(-5500))
     return root
@@ -327,7 +329,8 @@ def _eager_past_due_rows(conn, bot, *, now, max_age, progress_grace, entry):
     return out
 
 
-@pytest.mark.parametrize("now_offset", [-3000, 0, 2400, 86400])
+# w1's progress lies 900 s before NOW_EPOCH, w4's 300 s: each grace at its last second, and one past it
+@pytest.mark.parametrize("now_offset", [-3000, -840, -839, -240, -239, 0, 1800, 1801, 2400, 2401, 86400])
 @pytest.mark.parametrize("grace,max_age", [(2700, 86400), (2700, 0), (0, 86400), (60, 86400)])
 def test_the_lazy_progress_read_gives_every_verdict_the_eager_one_gave(grace_plane, now_offset, grace, max_age):
     now = NOW_EPOCH + now_offset
@@ -356,3 +359,20 @@ def test_the_progress_is_read_only_for_a_row_the_grace_can_defer(grace_plane):
         assert rows("w1") == ([("t-3", "max_age_cap"), ("t-7", "progress_grace"), ("t-1", "progress_grace")], 1)
         # w3 never reported: read once, and the row pages
         assert rows("w3") == ([("t-6", "overdue")], 1)
+        # w4's report named no assignment: its marker defers the row as well
+        assert rows("w4") == ([("t-8", "progress_grace")], 1)
+
+
+@pytest.mark.parametrize("uids", [1, 2, 3, 5])
+def test_the_grace_reads_its_own_window_and_not_the_bots_history(grace_plane, uids):
+    """The grace asks whether the bot reported progress that lately, so both halves of its read seek
+    the window by its two ends, however many uids the bot's aliases minted."""
+    with ro(grace_plane) as conn:
+        entry = {"uids": PR.roster(conn, F)["w1"]["uids"] + ["actor_nobody"] * (uids - 1)}
+        reads: list[str] = []
+        conn.set_trace_callback(lambda s: reads.append(s) if "report_status" in s else None)
+        PR.past_due_rows(conn, F, "w1", now=NOW_EPOCH, max_age=86400, progress_grace=2700, entry=entry)
+        conn.set_trace_callback(None)
+        [read] = reads
+        steps = plan_steps(conn, read, (), "e")
+    assert len(steps) == 2 and all("occurred_at>? AND occurred_at<?" in d for d in steps), steps
