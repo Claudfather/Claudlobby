@@ -45,22 +45,29 @@ class Consent:
             raise CommandFailure("conflict", "the start was declined")
 
 
+WORKSPACE = "00000000-0000-4000-8000-000000000002"
+WEBSITE_USER = "00000000-0000-4000-8000-000000000001"
+
+
 def _paired(case, *, workspace=True):
     access = case.access
     pairing = access.begin_pairing(OWNER)
     owner = access.confirm_pairing(pairing.token, expected_principal=OWNER)
     if workspace:
-        linked = access.workspace()
-        linked.initialize(expected_owner=owner)
-        challenge = linked.begin(OWNER, issuer=ISSUER, operational_origin=ORIGIN)
-        now = int(time.time())
-        proposal = linked.stage(WorkspaceAttestation(
-            ISSUER, "00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002",
-            owner.host_uid, challenge.nonce, ORIGIN, now, now + 120,
-            "00000000-0000-4000-8000-000000000003"), OWNER)
-        linked.confirm(expected_proposal=proposal)
-        assert linked.status()[0] == "active"
+        access.workspace().initialize(expected_owner=owner)
+        _link(access, owner)
     return owner
+
+
+def _link(access, owner, *, workspace=WORKSPACE, user=WEBSITE_USER):
+    linked, principal = access.workspace(), owner.principal
+    challenge = linked.begin(principal, issuer=ISSUER, operational_origin=ORIGIN)
+    now = int(time.time())
+    proposal = linked.stage(WorkspaceAttestation(
+        ISSUER, user, workspace, owner.host_uid, challenge.nonce, ORIGIN, now, now + 120,
+        "00000000-0000-4000-8000-000000000003"), principal)
+    linked.confirm(expected_proposal=proposal)
+    assert linked.status()[0] == "active"
 
 
 def _computer(tmp_path, monkeypatch, *, owner=None, workspace=True, **kwargs):
@@ -460,6 +467,51 @@ def test_a_pairing_revoked_while_the_card_waits_is_refused_with_nothing_written(
     assert [row for row in _files(case.root) if row[0].name != "update.lock"] == before
     assert _settings(case) == settings
     assert not (case.root / "state/update.json").exists() and case.dispatches == []
+
+
+def test_the_card_names_the_owner_the_workspace_and_the_website_user(tmp_path, monkeypatch):
+    case, paths = _computer(tmp_path, monkeypatch)
+    consent = Consent()
+    _start(case, paths, consent)
+    ((_action, scope),) = consent.calls
+    named = {"principal": {"namespace": OWNER.namespace, "subject": OWNER.subject},
+             "host_uid": case.access.current_grant().host_uid, "workspace_id": WORKSPACE,
+             "app_user_id": WEBSITE_USER, "issuer": ISSUER, "operational_origin": ORIGIN}
+    assert {key: scope[key] for key in named} == named
+    assert scope["effects"] == [
+        f"start Claudlobby on this computer for owner 1001 (tailscale:controlplane.tailscale.com), "
+        f"workspace {WORKSPACE} and website user {WEBSITE_USER}; no team or messages"]
+
+
+@pytest.mark.parametrize("change", ["owner", "workspace", "website user"])
+def test_another_owner_or_link_while_the_card_waits_starts_nothing(tmp_path, monkeypatch, change):
+    """The computer stays paired and linked, so only the names the yes was given for tell the difference."""
+    case, paths = _computer(tmp_path, monkeypatch, owner="off")
+    before, settings = _files(case.root), _settings(case)
+    other = "00000000-0000-4000-8000-000000000009"
+
+    def changed():
+        access = case.access
+        owner, binding = access.current_grant(), access.workspace().status()[1]
+        access.workspace().revoke(expected_binding=binding, expected_owner=owner)
+        if change == "owner":
+            access.revoke_owner(expected_revision=owner.revision)
+            principal = PrincipalRef(OWNER.namespace, "1002")
+            owner = access.confirm_pairing(access.begin_pairing(principal).token, expected_principal=principal)
+        _link(access, owner, **({"workspace": other} if change == "workspace" else
+                                {"user": other} if change == "website user" else {}))
+        before[:] = _files(case.root)  # the change's own writes
+    with pytest.raises(CommandFailure, match="owner or workspace link changed after approval; nothing was started"):
+        _start(case, paths, Consent(during=changed), owner_plan=_owner_plan(case))
+    assert [row for row in _files(case.root) if row[0].name != "update.lock"] == before
+    assert _settings(case) == settings
+    assert not (case.root / "state/update.json").exists() and case.dispatches == []
+
+    asked = Consent()
+    _start(case, paths, asked, owner_plan=_owner_plan(case))
+    ((_action, scope),) = asked.calls
+    assert {"owner": scope["principal"]["subject"] == "1002", "workspace": scope["workspace_id"] == other,
+            "website user": scope["app_user_id"] == other}[change]
 
 
 @pytest.mark.parametrize("error", [OSError("disk"), KeyError("render"), TypeError("value"), "sqlite"])
