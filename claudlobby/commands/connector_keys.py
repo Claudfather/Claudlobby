@@ -317,8 +317,14 @@ def _after(changes) -> tuple[list[str], dict[str, list[dict]]]:
     return [*first, *then], rows
 
 
-def _left(changes) -> list[str]:
-    return [f"{name} stays as it was, since {why}." for name, why in changes.left.items()]
+def _left(changes, now: bool = False) -> list[str]:
+    """The names that stay as they are, by the reason: before the yes with ``now``, or at the end."""
+    alike: dict[str, list[str]] = {}
+    for name, why in changes.left.items():
+        alike.setdefault(why, []).append(name)
+    return [f"{_names(names)} {_s(names, 'stays as it', 'stay as they')} " + (
+        f"{_s(names, 'is', 'are')}, since {why}" if now else f"{_s(names, 'was', 'were')}, since {why}.")
+        for why, names in alike.items()]
 
 
 def _not_done(changes, done: str) -> tuple[str, ...]:

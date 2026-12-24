@@ -17,7 +17,7 @@ also reach a bot with another key, and none that a bot may have already, and say
 ### Changed — small differences of `connector keys set` with one name (#3401)
 
 - A value that cannot be saved, such as one with a single quote, is asked for again. It ended the command before.
-- Ctrl-C while you type the value ends the command with exit code 4, as it does elsewhere. The code was 0 before.
+- Ctrl-C while you type the value ends the command with exit code 4. The code was 0 before.
 - In a team in the installation's own folder, a key that its file does not have yet now names the bots of other teams that
   will get it too, as it did for a key that the file has.
 - When the line for the key changes while a question is open, nothing is saved, and the command says so.

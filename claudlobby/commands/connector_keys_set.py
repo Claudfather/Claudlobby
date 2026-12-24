@@ -15,7 +15,7 @@ from pathlib import Path
 import sys
 
 from ..command_result import CommandFailure, CommandOutput
-from .connector_keys import (_also, _answers, _data, _names, _s, _several, _to_restart, _whose, at_a_terminal, finish,
+from .connector_keys import (_also, _answers, _data, _left, _names, _s, _several, _to_restart, _whose, at_a_terminal, finish,
                              refuse_words)
 
 
@@ -178,8 +178,7 @@ def _summary(changes) -> list[str]:
     """What there is to say yes to: what is saved for each key, or, when the file has it all already, only the restarts."""
     what = "key" if any(one.is_key for one in changes.keys) else "value"
     lines = [line for one in changes.keys for line in ("", *_one_key(one))]
-    lines += ["", *_several("Left", [f"{name} stays as it is, since {why}" for name, why in changes.left.items()])] * bool(
-        changes.left)
+    lines += ["", *_several("Left", _left(changes, now=True))] * bool(changes.left)
     running, stopping, stopped = _to_restart(changes)
     if (len(changes.keys) > 1 or changes.left) and (running or stopping or stopped):
         lines.append("")
@@ -210,7 +209,7 @@ def _one_key(change) -> list[str]:
     if change.chosen:  # so nobody was told yet who gets it
         lines += _before(change)[1:]
         if other := [bot for bot in change.bots if change.saw(bot).has == OLD]:
-            lines.append(f"  Now        {_names(other)} {_s(other, 'runs', 'run')} with another value, which none of its files gives")
+            lines.append(f"  Now        {_names(other)} {_s(other, 'runs', 'run')} with another value")
     lines += _answers(change)
     if change.hides and (change.bots or not change.bot):
         lines.append(f"  Hides      the {_s(change.hides, 'value', 'values')} of {_names(map(in_words, change.hides))}, for "

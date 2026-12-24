@@ -57,8 +57,8 @@ from . import dotenv, env_tiers, key_problems, session_environment, stop_request
 from .command_result import CommandFailure
 from .config import TELEGRAM_PLUGIN_TOKEN_VAR, telegram_channel_rel, telegram_handle
 from .credentials import DeclarationsUnreadable, declared_and_resolved, unset
-from .key_checks import (_ALIKE, CHANNEL_TOKEN_FILE, Answer, FleetCheck, _gh_token, _may_set, _none, ask, channel_token,
-                         plan_fleet)
+from .key_checks import (_ALIKE, CHANNEL_TOKEN_FILE, Answer, FleetCheck, _gh_token, _may_set, _set_unseen, ask,
+                         channel_token, plan_fleet)
 from .operation_context import resolve_operation_scope
 from .paths import managed_settings_path
 
@@ -915,7 +915,7 @@ class KeyChanges:
     def drop(self, change: KeyChange) -> None:
         """Leave the key of ``change`` as it is, whether it is one of these or was offered besides."""
         self.keys = [one for one in self.keys if one is not change]
-        self.left[change.name] = "nothing was given for it"
+        self.left[change.name] = "no value was given"
 
     def add(self, change: KeyChange, value: str, chosen: str = "") -> None:
         """Save ``value`` too, for a change from ``lacks`` or ``choices``."""
@@ -990,32 +990,32 @@ class KeyChanges:
         for one in self.keys:
             reaches = {result.bot: result.choices for result in (one.check.results if one.check else ())
                        if result.key == one.name and result.bot in one.bots}
-            changes, choices = {}, ()
-            for bot, theirs in reaches.items():
-                for name in sorted({name for choice in theirs for name in choice["settles"]} - {*changes}):
-                    if change := self._offer(one, name, bot, reaches):
-                        changes[name], choices = change, max(choices, theirs, key=len)
-            the_same = {name for name in changes if len({choice["settles"].get(name) for choice in choices}) == 1}
-            for names in (the_same, {*changes} - the_same):
-                options: dict[tuple, list[dict]] = {}  # by what each settles
-                for choice in choices:
-                    values = {name: value for name, value in choice["settles"].items() if name in names}
-                    if values:
-                        options.setdefault(tuple(sorted(values.items())), []).append(choice)
-                if options:
-                    found.append(Choice(one.name, changes, [(_in_words(alike), dict(values)) for values, alike in options.items()]))
+            taken: set[str] = set()
+            for bot, choices in reaches.items():  # a value is one of those found for a bot that has none
+                names = {name for choice in choices for name in choice["settles"]} - taken
+                changes = {name: change for name in sorted(names) if (change := self._offer(one, name, bot, reaches))}
+                taken |= {*changes}
+                the_same = {name for name in changes if len({choice["settles"].get(name) for choice in choices}) == 1}
+                for names in (the_same, {*changes} - the_same):
+                    options: dict[tuple, list[dict]] = {}  # by what each settles
+                    for choice in choices:
+                        values = {name: value for name, value in choice["settles"].items() if name in names}
+                        if values:
+                            options.setdefault(tuple(sorted(values.items())), []).append(choice)
+                    if options:
+                        found.append(Choice(one.name, changes,
+                                            [(_in_words(alike), dict(values)) for values, alike in options.items()]))
         return found
 
     def _offer(self, key: KeyChange, name: str, bot: str, reaches: dict[str, tuple]) -> KeyChange | None:
         """The change of ``name``, which ``bot`` has no value for, to one of those that ``key`` was found to reach, or None.
-        Every bot that would get the value has to have none, and to have been found to reach the same with that key."""
+        Every bot that would get the value has to have none, to get the key too, and to have been found to reach the same."""
         if name in self.left or not unset(self._reading.declared[bot][1].get(name)):
             return None
         change = self._also(name, {bot})
         for each in dict.fromkeys((bot, *(change.bots if change else ()))):
-            has = _none(self._reading.plan.session, self._reading.declared[each][1], name)
-            if has.result != "missing":
-                self.left[name] = has.detail
+            if unseen := _set_unseen(self._reading.plan.session, self._reading.declared[each][1], name, _may_set):
+                self.left[name] = unseen.detail
                 return None
         if change is None:
             return None
@@ -1023,13 +1023,19 @@ class KeyChanges:
         def settles(bot: str) -> set:
             return {choice["settles"].get(name) for choice in reaches.get(bot, ())}
 
-        most, with_it = max(map(settles, reaches), key=len), {reader.who for reader in key.also if reader.at}
-        others = [each for each in change.bots if settles(each) != most] + [
-            reader.who if reader.at else f"perhaps {reader.who}" for reader in change.also if reader.who not in with_it]
-        if others:
-            self.left[name] = (f"it would reach {', '.join(others)} too, and this {key.name} was not found to go with it there. "
-                               "To set it for one bot alone, name that bot with --bot")
-        return None if others else change
+        with_it = {*key.bots, *(reader.who for reader in key.also if reader.at)}
+        for who, why in (
+                ([each for each in (*change.bots, *(reader.who for reader in change.also if reader.at)) if each not in with_it],
+                 f"goes to {{}} too, and this {key.name} does not"),
+                ([each for each in change.bots if settles(each) != settles(bot)],
+                 "goes to {} too, and the test did not find the same there"),
+                ([reader.who for reader in change.also if not reader.at],
+                 f"may go to {{}} too, and whether this {key.name} does is not known")):
+            if who:
+                self.left[name] = (f"a value in that file {why.format(', '.join(who))}. For {bot} alone: "
+                                   f"`claudlobby --fleet {self.fleet} connector keys set {key.name} --bot {bot}`")
+                return None
+        return change
 
     def look(self) -> None:
         """See what each running bot of this installation has, which of this fleet's are being stopped, and where
