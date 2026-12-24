@@ -3304,11 +3304,8 @@ _PANE_BOX_UNVERIFIED='unverified'  # armed but unclassifiable (content without a
 _PANE_BOX_UNWAITED='unwaited'      # wait not armed — no observation, so no opinion
 # Prompt-glyph anchor. Alternation rather than a [>❯] bracket expression so the
 # multibyte glyph stays one literal byte sequence under any locale — byte-safe by
-# construction rather than by luck. (_IDLE_PATTERN_BASE below spells the same
-# glyph set as a bracket; that form did NOT misbehave under LC_ALL=C when tested
-# against these fixtures, so this is a consistency gap to collapse later, not a
-# live defect — folding the two onto one glyph constant means touching a gated
-# SSOT that every idle consumer reads, which does not belong in this change.)
+# construction rather than by luck. _IDLE_PATTERN_BASE below spells it the same
+# way, for the same reason (#2072).
 _PANE_INPUT_GLYPH_RE='^[[:space:]]*(>|❯)'
 # The top border of an input box taller than the pane. Claude Code keeps the
 # box's last rows in view and draws "↑ N more" inside its top border, at the
@@ -4346,12 +4343,15 @@ _pane_send_verified_locked() {
 # classify_pane and fleet-pulse pane_is_idle. Operators extend at runtime
 # via KEEPALIVE_IDLE_PATTERNS (appended by both consumers).
 #
-# Prompt glyph pattern: [>❯].{0,3}$ matches the glyph near end of line
+# Prompt glyph pattern: (>|❯).{0,3}$ matches the glyph near end of line
 # with up to 3 trailing chars.  Claude Code's TUI puts a non-breaking space
 # (U+00A0) after ❯ which \s doesn't match — .{0,3}$ handles it plus any
 # other minor decoration.  The short suffix cap avoids false positives on
-# lines where > appears mid-content.
-_IDLE_PATTERN_BASE='([>❯].{0,3}$|Remote Control act|Enter.*to close|Yes\/No|Allow|Deny|y\/n\b|\$\s*$)'
+# lines where > appears mid-content.  An alternation, never a [>❯] bracket
+# (#2072): with no UTF-8 locale a bracket takes each byte of ❯ for itself, and
+# its first byte also starts a box border's last ─, so every line that ends in a
+# border read as a prompt, and a bordered frame as idle.
+_IDLE_PATTERN_BASE='((>|❯).{0,3}$|Remote Control act|Enter.*to close|Yes\/No|Allow|Deny|y\/n\b|\$\s*$)'
 
 # pane_is_idle <pane_text>
 # Returns 0 if the pane is at a prompt / waiting-for-input, 1 otherwise.
@@ -4510,9 +4510,8 @@ pane_capture() {
 #
 # It says nothing about whether a turn is running, so a caller asks
 # pane_is_busy first; keepalive's classify_pane does. Byte-safe literal patterns
-# and a C-locale footer scan keep the verdict independent of locale. The idle
-# bracket's does: under LC_ALL=C it matches a box border's bytes, which is why
-# classify_pane asks this before pane_is_idle.
+# and a C-locale footer scan keep the verdict independent of locale. classify_pane
+# asks this before pane_is_idle, whose words can stand in the held text itself.
 pane_is_held() {
     local region first
     region=$(pane_input_region "$1")
@@ -4576,8 +4575,9 @@ _pane_region_is_menu() {
 # Prints nothing and returns 0 when all four hold. Otherwise prints the first
 # that failed (busy, menu, held, no_prompt) and returns 1, or no_utf8_locale
 # when the host has no UTF-8 locale to read under. The locale is pinned
-# (_pane_utf8_locale): under LC_ALL=C pane_is_idle reads frames idle that it
-# does not under UTF-8, and keepalive's own unit runs under en_US.UTF-8.
+# (_pane_utf8_locale), so the answer is the same whatever its caller runs under:
+# keepalive reads under its service manager's locale, and no unit the framework
+# writes sets one.
 pane_compact_ready() {
     local text="$1" region
     _pane_utf8_locale || { printf 'no_utf8_locale'; return 1; }
@@ -4592,8 +4592,8 @@ pane_compact_ready() {
 
 # _pane_utf8_locale
 # Sets _PANE_UTF8_LOCALE to the UTF-8 locale pane_compact_ready reads under:
-# en_US.UTF-8, the one keepalive's unit runs under, where the host has it, else
-# C.UTF-8, in either spelling `locale -a` lists. Read once per shell; returns 1,
+# en_US.UTF-8 where the host has it, else C.UTF-8, in either spelling
+# `locale -a` lists. Read once per shell; returns 1,
 # setting nothing, when the host has neither.
 _PANE_UTF8_LOCALE=""
 _pane_utf8_locale() {
