@@ -15,7 +15,7 @@ from claudlobby.plane.ids import ensure_host_uid
 from claudlobby.plane.owner_access import AccessDenied, AccessUnavailable, OwnerAccess, PrincipalRef, _digest
 from claudlobby.plane.owner_workspace import link_code
 from claudlobby.plane.workspace_assertion import WorkspaceAttestation
-from tests.connected_session import ISSUER, ORIGIN, OWNER
+from tests.connected_session import ISSUER, ORIGIN, OWNER, ask, code_of
 from tests.test_host_owner import terminal
 
 # Synthetic owner databases have no native operator ancestry. Keep the real PTY,
@@ -49,14 +49,7 @@ def local(tmp_path, monkeypatch):
 
 
 def proposed(local):
-    _access, workspace, owner, _clock = local
-    challenge = workspace.begin(OWNER, issuer=ISSUER, operational_origin=ORIGIN)
-    # Issued by the clock `stage` checks, after the challenge exists, as a real website signs:
-    # a time read before `begin` can fall a second behind the challenge on a real clock.
-    issued = int(workspace.access._now())
-    attestation = WorkspaceAttestation(ISSUER, USER, WORKSPACE, owner.host_uid,
-                                      challenge.nonce, ORIGIN, issued, issued + 120, JTI)
-    return workspace.stage(attestation, OWNER)
+    return ask(local[0], subject=USER, workspace_id=WORKSPACE)
 
 
 def call(access, action, *extra):
@@ -234,7 +227,7 @@ def test_cli_preview_refusal_and_confirmation_no_secret_echo(local, monkeypatch,
     # CLI's independent clock is wall time; use wall-time synthetic proposal.
     local[3][0] = time.time()
     p = proposed(local)
-    code = link_code(p.digest)
+    code = code_of(p)
     terminal(monkeypatch, iter([code + "\n", "NO\n"]))
     assert call(access, "confirm-workspace") == 4
     assert workspace.status()[0] == "absent"
@@ -265,7 +258,7 @@ def test_real_terminal_confirms_and_refuses_without_issuing_authority(local):
     p = proposed(local)
     for answer, expected_rc in (("NO", 4), ("BIND-WORKSPACE", 0)):
         rc, output = _command(access.root, "confirm-workspace", [
-            ("Type the eight-digit code", link_code(p.digest)),
+            ("Type the eight-digit code", code_of(p)),
             ("Type BIND-WORKSPACE", answer),
         ], bootstrap=_LOCAL_OPERATOR_FIXTURE)
         assert rc == expected_rc, output
@@ -315,7 +308,7 @@ def test_cli_displays_prior_binding_from_same_immutable_preview(local, monkeypat
     first = workspace.confirm(expected_proposal=proposed(local))
     previous = workspace.revoke(expected_binding=first, expected_owner=owner)
     p = proposed(local)
-    output = terminal(monkeypatch, iter([link_code(p.digest) + "\n", "NO\n"]))
+    output = terminal(monkeypatch, iter([code_of(p) + "\n", "NO\n"]))
     assert call(access, "confirm-workspace") == 4
     text = output.getvalue()
     assert "Previous workspace binding:" in text
@@ -361,7 +354,7 @@ def test_workspace_errors_offer_local_remedies_not_repairing(local, monkeypatch,
     # CLI uses wall time; this deliberately expired synthetic assertion is denied.
     with sqlite3.connect(access.path) as conn:
         conn.execute("UPDATE workspace_challenges SET created_at=1,expires_at=2")
-    tty = terminal(monkeypatch, iter([link_code(p.digest) + "\n"] * 3))
+    tty = terminal(monkeypatch, iter([code_of(p) + "\n"] * 3))
     assert call(access, "confirm-workspace") == 4
     error = capsys.readouterr().err
     assert tty.getvalue().count("or its time ran out. Check the code your page shows now.") == 2
@@ -406,7 +399,7 @@ def test_a_website_clock_a_little_off_still_links(local, ahead, works):
         return
     staged = workspace.stage(note, OWNER)
     assert staged.expires_at == signed + 120, "the note's end is not stretched"
-    found = workspace.inspect_code(link_code(staged.digest))
+    found = workspace.inspect_code(code_of(staged))
     clock[0] = staged.expires_at
     with pytest.raises(AccessDenied, match="workspace_request_expired"):
         workspace.confirm(expected_proposal=found)
@@ -420,7 +413,7 @@ def test_a_link_is_approved_right_away_when_the_website_clock_is_ahead(local):
     signed = int(clock[0]) + 5
     staged = workspace.stage(WorkspaceAttestation(ISSUER, USER, WORKSPACE, owner.host_uid, challenge.nonce, ORIGIN,
                                                   signed, signed + 120, JTI), OWNER)
-    assert workspace.confirm(expected_proposal=workspace.inspect_code(link_code(staged.digest))).active
+    assert workspace.confirm(expected_proposal=workspace.inspect_code(code_of(staged))).active
 
 
 @pytest.mark.parametrize("rejection", ["expired", "unknown", "malformed", "unstaged", "expires-at-bind"])
@@ -534,7 +527,8 @@ def test_the_code_is_worked_out_the_same_way_on_the_website():
     assert len(samples) >= 3 and any(sample["code"].startswith("0") for sample in samples)
     for sample in samples:
         assert _digest(sample["request"]) == sample["digest"]
-        assert link_code(sample["digest"]) == sample["code"]
+        assert link_code(sample["digest"], sample["statement"]) == sample["code"]
+    assert samples[0]["digest"] == samples[-1]["digest"] and samples[0]["code"] != samples[-1]["code"]
 
 
 def test_a_code_finds_its_own_request_and_approves_only_that_one(local):
@@ -542,11 +536,11 @@ def test_a_code_finds_its_own_request_and_approves_only_that_one(local):
     mine = proposed(local)
     clock[0] += 1
     other = proposed(local)
-    found = workspace.inspect_code(link_code(mine.digest))
+    found = workspace.inspect_code(code_of(mine))
     assert found.nonce is None and found.attestation.nonce is None
     assert replace(found, nonce=mine.nonce, attestation=mine.attestation) == mine
     # Neither the code nor the digest stands in for the request's own nonce.
-    for wrong in (link_code(mine.digest), mine.digest):
+    for wrong in (code_of(mine), mine.digest):
         with pytest.raises(AccessDenied):
             workspace.inspect(wrong)
     with pytest.raises(AccessDenied, match="workspace_proposal_changed"):
@@ -572,26 +566,37 @@ def test_a_code_is_refused_unstaged_expired_unknown_or_shared(local, monkeypatch
     from claudlobby.plane import owner_workspace
     _, workspace, _, clock = local
     asked = workspace.begin(OWNER, issuer=ISSUER, operational_origin=ORIGIN)
-    with pytest.raises(AccessDenied, match="workspace_proposal_missing"):
-        workspace.inspect_code(link_code(_digest(asked.nonce)))
+    with pytest.raises(AccessDenied, match="workspace_request_expired"):
+        workspace.inspect_code(link_code(_digest(asked.nonce), JTI))
     p = proposed(local)
-    wrong = f"{(int(link_code(p.digest)) + 1) % 10**8:08d}"
+    wrong = f"{(int(code_of(p)) + 1) % 10**8:08d}"
     with pytest.raises(AccessDenied, match="workspace_request_expired"):
         workspace.inspect_code(wrong)
+    proposed(local)
     with monkeypatch.context() as shared:
-        shared.setattr(owner_workspace, "link_code", lambda digest: "00000001")
+        shared.setattr(owner_workspace, "link_code", lambda digest, statement: "00000001")
         with pytest.raises(AccessDenied, match="workspace_code_shared"):
             workspace.inspect_code("00000001")
     clock[0] = p.expires_at
     with pytest.raises(AccessDenied, match="workspace_request_expired"):
-        workspace.inspect_code(link_code(p.digest))
+        workspace.inspect_code(code_of(p))
     assert workspace.status() == ("absent", None)
+
+
+@pytest.mark.parametrize("damaged", ["{}", "[]", "null", "{"])
+def test_a_damaged_request_makes_every_code_unavailable(local, damaged):
+    access, workspace, _, _ = local
+    good, bad = proposed(local), proposed(local)
+    with sqlite3.connect(access.path) as conn:
+        conn.execute("UPDATE workspace_challenges SET proposal=? WHERE digest=?", (damaged, bad.digest))
+    with pytest.raises(AccessUnavailable):
+        workspace.inspect_code(code_of(good))
 
 
 def test_the_command_asks_again_for_a_wrong_or_late_code_and_stops_after_three(local, monkeypatch, capsys):
     access, workspace, owner, clock = local
     first = proposed(local)
-    good = link_code(first.digest)
+    good = code_of(first)
     wrong = f"{(int(good) + 1) % 10**8:08d}"
 
     # The request ran out while the person read it: the next code is asked for, and a waiting one is never shown.
@@ -602,8 +607,8 @@ def test_the_command_asks_again_for_a_wrong_or_late_code_and_stops_after_three(l
         clock[0] = first.expires_at
         later.append(proposed(local))
         yield "BIND-WORKSPACE\n"
-        assert link_code(later[0].digest) not in tty.getvalue()
-        yield link_code(later[0].digest) + "\n"
+        assert code_of(later[0]) not in tty.getvalue()
+        yield code_of(later[0]) + "\n"
         yield "BIND-WORKSPACE\n"
     script = answers()
     tty = terminal(monkeypatch, script)
@@ -627,28 +632,12 @@ def test_the_command_uses_neither_of_two_requests_with_one_code(local, monkeypat
     access, workspace, owner, _ = local
     proposed(local)
     proposed(local)
-    monkeypatch.setattr(owner_workspace, "link_code", lambda digest: "00000001")
+    monkeypatch.setattr(owner_workspace, "link_code", lambda digest, statement: "00000001")
     tty = terminal(monkeypatch, iter(["0000 0001\n", "\n"]))
     with pytest.raises(CommandFailure, match="cancelled"):
         host_owner._confirm_workspace(access, tty, owner)
     assert "Two waiting requests have that code, so neither was used." in tty.getvalue()
     assert workspace.status() == ("absent", None)
-
-
-def test_the_command_takes_a_code_again_that_came_before_the_website_finished(local, monkeypatch):
-    access, workspace, owner, _ = local
-    asked = workspace.begin(OWNER, issuer=ISSUER, operational_origin=ORIGIN)
-    code = link_code(_digest(asked.nonce))
-    def answers():
-        yield code + "\n"
-        issued = int(access._now())
-        workspace.stage(WorkspaceAttestation(ISSUER, USER, WORKSPACE, owner.host_uid, asked.nonce, ORIGIN,
-                                             issued, issued + 120, JTI), OWNER)
-        yield code + "\n"
-        yield "BIND-WORKSPACE\n"
-    tty = terminal(monkeypatch, answers())
-    assert host_owner._confirm_workspace(access, tty, owner).data["state"] == "active"
-    assert "The website hasn't finished sending that request." in tty.getvalue()
 
 
 @pytest.mark.skipif(os.name != "posix", reason="owner local console requires a POSIX terminal")
@@ -660,9 +649,9 @@ def test_a_paste_at_the_code_question_never_answers_the_next_one(local, paste):
     access, workspace, _, clock = local
     clock[0] = time.time()
     p = proposed(local)
-    typed = paste.format(code=link_code(p.digest))
+    typed = paste.format(code=code_of(p))
     dialogue = [("Type the eight-digit code", typed.removesuffix("\n"))]
-    if typed.startswith(link_code(p.digest) + "\n"):
+    if typed.startswith(code_of(p) + "\n"):
         dialogue.append(("Type BIND-WORKSPACE", "NO"))
     else:
         dialogue.append(("That isn't eight digits.", ""))
@@ -680,7 +669,7 @@ def test_a_long_line_or_unreadable_bytes_are_one_wrong_code(local):
     p = proposed(local)
     for wrong in ("https://example.test/" + "x" * 100, "\udcff" * 8):
         rc, output = _command(access.root, "confirm-workspace", [
-            ("Type the eight-digit code", wrong), ("That isn't eight digits.", link_code(p.digest)),
+            ("Type the eight-digit code", wrong), ("That isn't eight digits.", code_of(p)),
             ("Type BIND-WORKSPACE", "NO")], bootstrap=_LOCAL_OPERATOR_FIXTURE)
         assert rc == 4 and "cancelled" in output, output
     assert workspace.status() == ("absent", None)
