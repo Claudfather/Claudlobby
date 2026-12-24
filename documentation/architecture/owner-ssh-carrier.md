@@ -321,9 +321,12 @@ answers `computer_ready` in the process that dispatched a start. Its refusals
 are `type: "error"` frames, as today's guide sends them (`code`, `state:
 "stopped"`, `retry: false`): `use_full_guide` when today's guide retains a
 first-team approval or Launch, or the computer is in any other state;
-`start_failed` when the start stopped or a started computer's lasting service
-did not answer within 15 seconds, with `line` (display text only; it can name a
+`start_failed` when the start stopped, with `line` (display text only; it can name a
 path under the account's home) and the record's `request_id`;
+`service_silent` when the computer is started and its lasting service did not answer
+within 15 seconds or is set up for another address, so that trying the start again is no cure;
+`workspace_link_differs` when this computer keeps a workspace link that ended, that is
+from an earlier pairing or that belongs to another website, which this run never replaces;
 `revision_differs`, from the prelude itself, when the installed revision is
 not the requested one. A computer part-way through today's cards, with no
 approval or Launch retained, is taken over by this run. A stopped start is continued by its request
