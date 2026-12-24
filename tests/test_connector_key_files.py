@@ -10,8 +10,11 @@ from dataclasses import replace
 import json
 import os
 from pathlib import Path
+import shlex
+import signal
 import stat
 import subprocess
+from urllib.parse import quote
 
 import pytest
 
@@ -38,6 +41,12 @@ def _in_another_form(rsa: str) -> str:
 OLD_KEY, OLDER_KEY = (_openssl("genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-256") for _ in range(2))
 OLD_TEXT = json.dumps({"private_key": OLD_KEY}, indent=2)
 OTHERS = "claudlobby --fleet others bot restart dan"
+#: What it says of a text with the old file's name but no whole path to it, and of new and old keys that cannot be compared.
+NOT_TOLD = "what {} means, since it has the name of the old file, but not its whole path"
+MAY_BE = ("whether this one is the same key cannot be told, since openssl cannot open one of the two, as with a passphrase: compare "
+          "what `openssl pkey -in FILE -pubout` prints for each")
+#: What it says of a bot that was restarted and has the old key again.
+AGAIN = "also after its restart: something that is not looked in gives it that at each start, so change that first."
 
 
 @pytest.fixture
@@ -119,49 +128,106 @@ def test_a_line_that_begins_with_the_home_folder_names_the_old_file_too(crew, fi
     assert f"Older file of {NAME}, still there: {old}. Leave it" in out
 
 
-def test_a_bot_whose_own_line_still_names_the_old_file_is_offered_no_restart(crew, files, set_key, tmp_path):  # noqa: F811
+@pytest.mark.parametrize("by", ["a file that its own names", "fleet.yaml"])
+def test_a_bot_whose_own_line_still_names_the_old_file_is_offered_no_restart(crew, files, set_key, tmp_path, by):  # noqa: F811
     """It would start with the old key again."""
     old, new = files
     (link := tmp_path / "link.json").symlink_to(old)
     (own := crew.paths.bot_runtime("writer") / ".env").write_text(f"# not {old} itself\n{key_line(NAME, str(link))}\n")
     crew.started("writer", **{NAME: str(old)})
     (more := tmp_path / "more.env").write_text(f"SOME_FILE={old}\n")
-    (crew.paths.bot_runtime("lead") / ".env").write_text(f". {more}\n")
+    if by == "fleet.yaml":
+        crew.fleet.bots["lead"].env["SOME_FILE"] = str(old)
+    else:
+        (crew.paths.bot_runtime("lead") / ".env").write_text(f". {more}\n")
     crew.started("lead", **{NAME: ""}, SOME_FILE=str(old))
     out = set_key("yes", "yes", words=(NAME, "--file", str(new)))[1]
     assert crew.restarts == ["tester"] and f"{own} still names the old file, {old}, in line 2, so change that there first" in out
     assert "lead runs with it, as SOME_FILE, though it declares no use of it, and a file named below may give it that at" in out
 
 
-@pytest.mark.parametrize("has", ["another team's copy", "a hard link", "a path from its folder", "another form", "both keys"])
+IN_BYTES = subprocess.run(["openssl", "pkcs8", "-topk8", "-nocrypt", "-outform", "DER"], input=OLD_KEY.encode(), check=True,
+                          capture_output=True).stdout
+
+
+@pytest.mark.parametrize("variable", [
+    {"HANDED_ON": _openssl("ec", key=OLD_KEY).replace("\n", "\\n")}, {"HANDED_ON": "".join(OLD_KEY.splitlines()[1:-1])},
+    {"SSH": "ssh -i{}"}, {"DATABASE_URL": "postgresql://made-up@example.com/db?sslkey={quoted}"}])
+def test_a_variable_with_the_old_key_in_another_form_or_its_path_in_another_text_is_seen(crew, files, set_key, variable):  # noqa: F811
+    old, new = files
+    (name, text), = variable.items()
+    crew.started("dan", "others", **{name: text.format(old, quoted=quote(str(old), safe=""))})
+    out = set_key("yes", "yes", words=(NAME, "--file", str(new)))[1]
+    assert f"valid at its provider: dan of others runs with it, as {name}, until it restarts: {OTHERS}.\n" in out
+
+
+@pytest.mark.parametrize("has", ["another team's copy", "a hard link", "a path from its folder", "both keys", "a copy in its folder",
+                                 "a file that names it", "its characters alone"])
 def test_a_bot_that_has_the_old_key_in_another_way_is_seen(crew, files, set_key, pem, has):  # noqa: F811
     old, new = files
-    if has == "another form":
-        variable = {"HANDED_ON": _openssl("ec", key=OLD_KEY).replace("\n", "\\n")}
+    file = crew.contexts[1].paths.bot_runtime("dan") / "a-key.json"
+    if has == "another team's copy":
+        file = dotenv.set_key_file(crew.root, "others", "ANOTHER_NAME_PATH", OLD_KEY.encode())
+    elif has in ("a hard link", "a path from its folder"):
+        os.link(old, file)
     else:
-        file = crew.contexts[1].paths.bot_runtime("dan") / "a-key.json"
-        if has == "another team's copy":
-            file = dotenv.set_key_file(crew.root, "others", "ANOTHER_NAME_PATH", OLD_KEY.encode())
-        elif has == "both keys":
-            file.write_text(OLD_KEY + pem.read_text())
-        else:
-            os.link(old, file)
-        variable = {"SOME_FILE": "./a-key.json" if has == "a path from its folder" else str(file)}
-    crew.started("dan", "others", **variable)
+        file.write_text({"both keys": OLD_KEY + pem.read_text(), "a copy in its folder": OLD_TEXT, "a file that names it":
+                         f"made_up_key_file = {old}\n", "its characters alone": "\n".join(OLD_KEY.splitlines()[1:-1])}[has])
+    crew.started("dan", "others", SOME_FILE=file.name if " folder" in has else str(file))
     out = set_key("yes", "yes", words=(NAME, "--file", str(new)))[1]
-    assert f"valid at its provider: dan of others runs with it, as {[*variable][0]}, until it restarts: {OTHERS}.\n" in out
+    from_it = "" if has in ("a hard link", "a path from its folder") else f", from {file}"
+    assert f"valid at its provider: dan of others runs with it, as SOME_FILE{from_it}, until it restarts: {OTHERS}.\n" in out
 
 
-@pytest.mark.parametrize("name", ["old.json", "a$b *`(1)?.json", "end}", "it's.json"])
+def test_a_bot_that_has_the_old_key_again_after_its_restart_is_told_so(crew, files, set_key, tmp_path):  # noqa: F811
+    """As when its account's own shell files give it that, which are not looked in."""
+    old, new = files
+    (copy := tmp_path / "mine.json").write_text(OLD_TEXT)
+    started, gives = crew.started, {"lead": {"MINE": str(copy)}, "tester": {NAME: str(old)}}
+    crew.started = lambda name, team=FLEET, **has: started(name, team, **{**has, **gives.get(name, {})})
+    crew.started("lead", **{NAME: ""})
+    out = set_key("yes", "yes", words=(NAME, "--file", str(new)))[1]
+    assert crew.restarts == ["lead", "tester", "writer"] and _why(out) == [
+        f"lead runs with it, as MINE, from {copy}, though it declares no use of it, {AGAIN}", f"tester runs with it, {AGAIN}"]
+
+
+@pytest.mark.parametrize("where", ["its .env", "a connector", "fleet.yaml", "a file that a variable names", "a variable"])
+def test_a_text_that_may_mean_the_old_file_is_said_not_to_tell(crew, files, set_key, where):  # noqa: F811
+    """It has the file's name, but where the path begins is not told, or only from a folder that this cannot know."""
+    _old, new = files
+    theirs = crew.contexts[1]
+    folder, said = theirs.paths.bot_runtime("dan"), "--key ./keys/old.json"
+    if where == "its .env":
+        (folder / ".env").write_text(f"A=1\nOPTIONS='{said}'\n")
+        says = f"line 2 of {folder / '.env'}"
+    elif where == "a connector":
+        (folder / ".mcp.json").write_text(json.dumps({"mcpServers": {"it": {"args": ["-v", "/made-up:/app", "/app/old.json"]}}}, indent=1))
+        says = f"line 7 of {folder / '.mcp.json'}"
+    elif where == "fleet.yaml":
+        theirs.fleet.bots["dan"].env["OPTIONS"] = said
+        says = f"the env: of dan in {theirs.paths.fleet_yaml}"
+    elif where == "a variable":
+        crew.started("dan", "others", OPTIONS=said)
+        says = "OPTIONS of dan of others"
+    else:
+        (folder / "its.toml").write_text("# old.json\nkey_file = 'keys/old.json'\n")
+        crew.started("dan", "others", CONFIG=str(folder / "its.toml"))
+        says = f"line 2 of {folder / 'its.toml'}"
+    one, = json.loads(set_key("yes", "yes", words=(NAME, "--file", str(new)), as_json=True)[1])["data"]["keys"]
+    assert one["not_looked_in"] == [NOT_TOLD.format(says)] and one["keep_the_old_one"] == []
+
+
+@pytest.mark.parametrize("name", ["old.json", "a$b *`(1)?.json", "end}", "it's.json", "cl\N{LATIN SMALL LETTER E WITH ACUTE}.json"])
 def test_each_place_that_names_the_old_file_is_told_with_its_line(crew, files, set_key, tmp_path, name):  # noqa: F811
-    """Also a file that a start file names, and in whatever characters a path has."""
+    """Also in a file that a start file names, and in whatever characters a path has. What Claude remembers names nothing."""
     _old, new = files
     (old := tmp_path / name).write_text(OLD_TEXT)
     crew.level.write_text(key_line(NAME, str(old)) + "\n" if "'" not in name else f'{NAME}="{old}"\n')
     for bot in ("writer", "tester"):
         crew.started(bot, **{NAME: str(old)})
-    (more := tmp_path / "more.env").write_text(f'\nexport SOME_FILE="{old}"\n')
-    (config := tmp_path / "config.json").write_text(json.dumps({"key": {"file": str(old)}}))
+    (more := tmp_path / "more.env").write_text(f"\nexport SOME_FILE={shlex.quote(str(old))}\n")
+    (config := tmp_path / "config.json").write_text(json.dumps({"key": {"file": str(old)}}, indent=1, ensure_ascii=False))
+    (crew.home / ".claude.json").write_text(json.dumps({"projects": {str(old): {"history": [str(old)]}}}))
     theirs = crew.contexts[1]
     (theirs.paths.bot_runtime("dan") / ".env").write_text(f"# {old}\n. {more}\n")
     (theirs.paths.bot_runtime("dan") / ".mcp.json").write_text(json.dumps({"mcpServers": {"it": {"args": ["-c", str(config)]}}}))
@@ -169,12 +235,13 @@ def test_each_place_that_names_the_old_file_is_told_with_its_line(crew, files, s
     out = set_key("yes", "yes", words=(NAME, "--file", str(new)))[1]
     assert _why(out) == [
         f"{more} still names the old file, {old}, in line 2, so change that there first.",
-        f"{config} still names the old file, {old}, in line 1, so change that there first.",
+        f"{config} still names the old file, {old}, in line 3, so change that there first.",
         f"the env: of dan in {theirs.paths.fleet_yaml} still names the old file, {old}, so change that first, and run "
         "`claudlobby host update apply`."]
 
 
-@pytest.mark.parametrize("typed", ["made-up-key-typed-in-the-line-1234", "/made0up/key+typed0in0the0line1234=="])
+@pytest.mark.parametrize("typed", ["made-up-key-typed-in-the-line-1234", "/made0up/key+typed0in0the0line1234==",
+                                   "//made0up0key+typed0in0the0line1234=="])
 def test_a_key_in_the_line_where_the_path_goes_is_not_shown(crew, files, set_key, typed):  # noqa: F811
     _old, new = files
     crew.level.write_text(key_line(NAME, typed) + "\n")
@@ -188,30 +255,38 @@ def test_a_key_in_the_line_where_the_path_goes_is_not_shown(crew, files, set_key
     assert typed not in out + shown and "Older file" not in out
 
 
-@pytest.mark.parametrize("of", ["the old file", "a variable", "a file of a variable", "a start file", "a file that one names"])
-def test_a_key_with_a_passphrase_may_be_the_same_one(crew, files, set_key, pem, of):  # noqa: F811
+@pytest.mark.parametrize("of", ["the old file", "the new file", "a variable", "a file of a variable", "a start file",
+                                "a file that one names", "a file in bytes"])
+def test_a_key_that_openssl_cannot_open_may_be_the_same_one(crew, files, set_key, pem, of):  # noqa: F811
+    """As one with a passphrase. The new one itself is not said to be one that may be the old one."""
     old, new = files
-    closed = _openssl("pkcs8", "-topk8", "-passout", "pass:made-up", key=pem.read_text() if of == "the old file" else OLD_KEY)
+    closed = _openssl("pkcs8", "-topk8", "-passout", "pass:made-up", key=pem.read_text() if " file" in of[:12] else OLD_KEY)
+    says, keep = "what may be a private key in {}, since it has a passphrase or a form that does not tell", []
     if of == "the old file":
         old.write_text(closed)
-        says = "a copy of the old key in another form, since openssl cannot open the old one"
+        says, keep = "a copy of the old key in another form, since openssl cannot open the old one", [MAY_BE]
+    elif of == "the new file":
+        new.write_text(closed)
+        crew.started("dan", "others", HANDED_ON=closed)
+        says, keep = "", [MAY_BE, "this one is not known to work"]
     elif of == "a variable":
         crew.started("dan", "others", HANDED_ON=closed)
-        says = "the private key that dan of others runs with as HANDED_ON, which openssl cannot open"
+        says = says.format("the HANDED_ON that dan of others runs with")
     else:
         theirs = crew.contexts[1]
         (other := theirs.paths.fleet_config_dir / "other.pem").write_text(closed)
-        if of == "a file of a variable":
+        if of == "a file in bytes":
+            other.write_bytes(IN_BYTES)
+        if of in ("a file of a variable", "a file in bytes"):
             crew.started("dan", "others", SOME_FILE=str(other))
-        elif of == "a start file":
+        elif of == "a start file":  # and in the older of the two forms that a passphrase is used in
+            other.write_text(_openssl("ec", "-aes128", "-passout", "pass:made-up", key=OLD_KEY))
             theirs.fleet.bots["dan"].secret_files["ITS_KEY"] = "other.pem"
         else:
             (theirs.paths.bot_runtime("dan") / ".env").write_text(f"SOME_FILE={other}\n")
-        says = f"a private key in {other}, which openssl cannot open"
+        says = says.format(other)
     one, = json.loads(set_key("yes", "yes", words=(NAME, "--file", str(new)), as_json=True)[1])["data"]["keys"]
-    assert one["not_looked_in"] == [says] and one["keep_the_old_one"] == [
-        f"whether the old file, {old}, has the same key as the new one cannot be told, since openssl cannot open one of them"
-        ] * (of == "the old file")
+    assert (one["not_looked_in"], one["keep_the_old_one"]) == ([says] * bool(says), keep)
 
 
 def test_an_old_file_with_more_than_a_key_in_it_is_looked_for_as_a_whole(crew, files, set_key):  # noqa: F811
@@ -254,11 +329,16 @@ def test_an_older_copy_of_one_bots_level_counts_when_the_path_is_typed_too(crew,
     assert one["older_files"] == [str(old), *([str(copy)] if what != "the folder" else [])]
 
 
-def test_the_same_file_in_another_layout_has_the_same_key(crew, files, set_key):  # noqa: F811
+ITS = {"client_secret": "made0up0client0secret", "refresh_token": "made0up0token"}
+
+
+@pytest.mark.parametrize("before, now", [
+    (json.dumps(ITS, indent=2), json.dumps(ITS)), (json.dumps(ITS), json.dumps(ITS) + "  # fetched again")])
+def test_the_same_file_in_another_layout_has_the_same_key(crew, files, set_key, before, now):  # noqa: F811
     """Also when none of it is a private key, so that nothing tells which part of it is the key."""
     old, new = files
-    old.write_text(json.dumps(its := {"client_secret": "made0up0client0secret", "refresh_token": "made0up0token"}, indent=2))
-    new.write_text(json.dumps(its))
+    old.write_text(before)
+    new.write_text(now)
     out = set_key("yes", "yes", words=(NAME, "--file", str(new)))[1]
     assert "  - this one looks like the same key.\n" in out.replace("provider: this", "provider:\n  - this") and CAN_GO not in out
 
@@ -314,10 +394,11 @@ def test_the_same_key_again_is_never_one_to_delete(crew, files, set_key, pem, gi
 
 
 @pytest.mark.parametrize("gone", [True, False])
-def test_an_old_file_that_cannot_be_read_keeps_its_key(crew, files, set_key, gone):  # noqa: F811
+def test_an_old_file_that_cannot_be_read_keeps_its_key(crew, files, set_key, tmp_path, gone):  # noqa: F811
     old, new = files
+    (link := tmp_path / "link.json").symlink_to(old)
     old.unlink() if gone else old.chmod(0)
-    (own := crew.contexts[1].paths.bot_runtime("dan") / ".env").write_text(f"SOME_FILE={old}\n")
+    (own := crew.contexts[1].paths.bot_runtime("dan") / ".env").write_text(f"SOME_FILE={link}\n")
     out = set_key("yes", "yes", words=(NAME, "--file", str(new)))[1]
     assert f"the old file, {old}, could not be read or has nothing in it, so what its key was cannot be told" in out
     assert f"{own} still names the old file, {old}, in line 1" in out
@@ -370,11 +451,12 @@ def test_a_save_that_fails_leaves_no_copy(crew, files, set_key, monkeypatch):  #
 
 
 def test_a_save_that_is_interrupted_leaves_no_copy(crew, files, set_key, monkeypatch):  # noqa: F811
+    """Also by a Ctrl-C between the moment that the copy is there and the one that its path is known."""
     old, new = files
 
     def stop(path):
         assert path.exists()
-        raise KeyboardInterrupt
+        signal.raise_signal(signal.SIGINT)
     monkeypatch.setattr(dotenv, "_sync_parent", stop)
     assert "interrupted; nothing was changed" in set_key("yes", words=(NAME, "--file", str(new)))[1]
     assert _copies(crew) == [] and read(crew.level)[NAME] == str(old)
@@ -404,6 +486,12 @@ def test_what_is_no_file_with_a_key_is_refused(crew, files, set_key, tmp_path, m
     assert crew.level.read_text() == before and not os.path.lexists(crew.root / "state/keys")
 
 
-def test_a_folder_that_is_typed_is_a_value_like_any_other(crew, files, set_key, tmp_path):  # noqa: F811
+@pytest.mark.parametrize("before", ["a folder", "a file"])
+def test_a_folder_that_is_typed_is_a_value_like_any_other(crew, files, set_key, tmp_path, before):  # noqa: F811
+    """Unless it takes the place of a file, which can have a key in it."""
+    old, _new = files
+    if before == "a folder":
+        crew.level.write_text(key_line(NAME, str(crew.home)) + "\n")
     out = set_key(str(tmp_path), "yes", "yes", words=(NAME,))[1]
-    assert f"{NAME} is saved" in out and "Keep the old" not in out and CAN_GO not in out and "Older file" not in out
+    assert f"{NAME} is saved" in out and CAN_GO not in out
+    assert ("Keep the old" in out, f"Older file of {NAME}, still there: {old}. Leave it" in out) == (before == "a file",) * 2

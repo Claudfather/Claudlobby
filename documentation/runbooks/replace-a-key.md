@@ -154,6 +154,11 @@ your user only. The bots read that copy from their next start. What is different
 - **No file is deleted.** The last lines name the older files of this key that are still there, and say when the file that
   you gave still has the new key in it. Once step 5 lets the old key go, delete it at its provider, and then those files.
 
+- **`whether this one is the same key cannot be told`** comes when `openssl` can't open one of the two files, as with a
+  passphrase. Look for yourself: `openssl pkey -in FILE -pubout` prints the part of a private key that is no secret. For a
+  file that begins with `BEGIN OPENSSH PRIVATE KEY`, use `ssh-keygen -y -f FILE` on both. When both files give the same, they
+  have the same key: get a new one from the provider before you delete anything there.
+
 When you run the command again with the same file, nothing is saved. It still knows the older copies that it made, but no
 longer a file of your own that the bots had before that. So copy the last lines, as step 5 says.
 

@@ -360,7 +360,7 @@ def _how_it_stands(change) -> tuple[list[str], list[dict]]:
     elif keep is not None:
         # What the look did, and no more: another place can have the key, and only a person knows of that.
         lines += [f"The old {change.name} was not found. This looked at the variables of every running bot in the teams of this "
-                  "installation, at the files that those name and, for the key as plain text outside a comment" + (
+                  "installation and, for the key as plain text outside a comment" + (
                       " and for the path of its old file" if change.files.names else "") + ", at:",
                   "  - the files that their bots start from: each .env, their bot.conf and .mcp.json, Claude's settings and account "
                   "files, secret files and Telegram folders; and this account's settings for a GitHub App.",

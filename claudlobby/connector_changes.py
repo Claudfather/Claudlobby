@@ -34,7 +34,7 @@ A key can be a file, and what the bots get is its path (``KeyFileChange``). Each
 file that is saved here has a path of its own, so the path that a running bot has
 says which file it started with, whatever the clock of either says. A file is known
 by what it is (``KeyFiles``), however it is named, and a private key by its public
-half (``_private_keys``), in whatever form it is saved.
+half (``_private_keys``), as far as `openssl` can open it.
 
 A value is held in memory only: no result, error, record or argument carries any
 part of it, its length or its hash.
@@ -55,6 +55,7 @@ from operator import or_
 import os
 from pathlib import Path
 import re
+import signal
 import stat
 import subprocess
 from time import monotonic
@@ -99,8 +100,11 @@ _STRING = re.compile(r'\\.|"([^"\\]*(?:\\.[^"\\]*)*)"')
 _LONGEST = 128 * 1024
 #: And opens no file by a longer path (PATH_MAX), nor does macOS.
 _LONGEST_PATH = 4096
-#: What stands between two rows of five hyphens before a private key's text.
+#: What stands between two rows of five hyphens before a private key's text, and that text, which can say how it is closed.
 _PRIVATE = re.compile(r"BEGIN [A-Z ]{0,40}PRIVATE KEY")
+_PRIVATES = re.compile(r"(?:Proc-Type:[\w:,.+/-]+|[A-Za-z0-9+/]+)={0,2}")
+#: How a private key begins that is saved as bytes, in what those are as text.
+_IN_BYTES = "0\N{REPLACEMENT CHARACTER}"
 #: A whole path in a text, up to what a shell or a setting takes apart.
 _PATHS = re.compile(r"""(?<![\w./~}\\])(?:~|\$HOME|\$\{HOME\})?/[^\s;&|()<>"'=:,\[\]{}?*$`\\]*""")
 #: What a shell takes a line apart in: what ends a word, a part in quotes, what a backslash keeps, and the rest.
@@ -147,42 +151,38 @@ def _bare(text: str) -> str:
     return re.sub(r"\\\n|[\"'\\]", "", text)
 
 
-def _has_one(keys, text: str, is_key: bool) -> bool:
-    """Whether ``text`` is one of ``keys``, as it stands or percent-encoded. It is enough that it holds a key, when
-    that is long enough not to be there by chance, or is the password in an address."""
-    forms = {_bare(text), _bare(unquote(text))}
-    return any(key == form or is_key and (len(key) >= _FINDABLE and key in form or f":{key}@" in form)
-               for key in filter(None, map(_bare, keys)) for form in forms) or (
-        is_key and bool(private := {one for key in keys for one in _private_keys(key)}) and not private.isdisjoint(
-            _private_keys(text)))
+def _together(text: str) -> str:
+    """``text`` without its line breaks, which differ between a file and a variable, and without quotes."""
+    return re.sub(r"\\[nr]|[\\\s\"']", "", text)
 
 
-def _private_parts(text: str):
-    """Each private key in ``text``: its mark, what stands behind that, and the line that it begins in. Its line breaks are
-    left out, which differ between a file and a variable."""
-    parts, line = text.split("-----"), 1
-    for mark, inside in zip(parts, parts[1:]):
-        line += mark.count("\n")
-        if _PRIVATE.fullmatch(mark) and (key := re.sub(r"\\[nr]|\\|\s", "", inside)):
-            yield mark, key, line
+def _no_comments(text: str) -> str:
+    """``text`` with an empty line for each that is a comment."""
+    return "\n".join("" if line.lstrip().startswith("#") else line for line in text.split("\n"))
 
 
 @lru_cache(maxsize=256)
 def _public_half(mark: str, key: str) -> bytes | None:
     """The public half of a private key, which is the same in whatever form that key is saved. None when it cannot be told,
     as for one with a passphrase."""
-    if not re.fullmatch(r"[A-Za-z0-9+/]+={0,2}", key):
+    if key.startswith("Proc-Type"):
         return None
     lines = [f"-----{mark}-----", *re.findall(".{1,64}", key), f"-----{mark.replace('BEGIN', 'END')}-----", ""]
     return _openssl(["pkey", "-pubout", "-outform", "DER"], "\n".join(lines).encode(), "it")[0] or None
 
 
-def _private_keys(text: str) -> dict[bytes | str, int]:
-    """Each private key in ``text``, with the line that it begins in: by its public half, or by its text when that cannot be
-    told."""
-    found = {}
-    for mark, key, line in _private_parts(text):
-        found.setdefault(_public_half(mark, key) or key, line)
+def _private_keys(text: str) -> dict[bytes | str, tuple[int, str]]:
+    """Each private key in ``text`` that is in no comment, with the line that it begins in and as a text to look for: by its
+    public half, or by its text when that cannot be told."""
+    if text.startswith(_IN_BYTES):
+        return {text.strip(): (1, text.strip())}
+    if "PRIVATE KEY-----" not in text:
+        return {}
+    found, parts, line = {}, _no_comments(text).split("-----"), 1
+    for mark, inside, end in zip(parts, parts[1:], parts[2:]):
+        line += mark.count("\n")
+        if _PRIVATE.fullmatch(mark) and end == mark.replace("BEGIN", "END") and _PRIVATES.fullmatch(key := _together(inside)):
+            found.setdefault(_public_half(mark, key) or key, (line, f"-----{mark}-----{key}-----{end}-----"))
     return found
 
 
@@ -191,19 +191,69 @@ def _is_told(one: bytes | str) -> bool:
     return isinstance(one, bytes)
 
 
-def _keys_in(text: str) -> dict[bytes | str, str]:
-    """The keys in a file's text, each by what tells it from another and as a text to look for: its private keys, or, when it
-    has none, all of it."""
-    return {_public_half(mark, key) or key: f"-----{mark}-----{key}-----" for mark, key, _line in _private_parts(text)} or (
-        {text: text} if text else {})
+class _Sought(NamedTuple):
+    """A key as what to look for in a text."""
+
+    #: All of it, without what a shell takes away.
+    bare: str
+    #: The private keys in it, and the characters of each between its marks, which some settings take without those.
+    private: frozenset[bytes | str]
+    unmarked: tuple[str, ...]
+
+
+@lru_cache(maxsize=256)
+def _sought(key: str) -> _Sought:
+    """Worked out once, since a key can be a whole file, and is looked for in each variable of each bot."""
+    private = _private_keys(key)
+    return _Sought(_bare(key), frozenset(private), tuple(
+        body for _line, one in private.values() for body in one.split("-----")[2:3] if len(body) >= _FINDABLE))
+
+
+def _all_private(keys) -> set[bytes | str]:
+    return set().union(*(_sought(key).private for key in keys))
+
+
+def _has_one(keys, text: str, is_key: bool) -> bool:
+    """Whether ``text`` is one of ``keys``, as it stands or percent-encoded. It is enough that it holds a key, when
+    that is long enough not to be there by chance, or is the password in an address."""
+    forms, sought = {_bare(text), _bare(unquote(text))}, [_sought(key) for key in keys]
+    if any(one.bare == form or is_key and len(one.bare) < len(form) and (
+            len(one.bare) >= _FINDABLE and one.bare in form or f":{one.bare}@" in form)
+           for one in sought if one.bare for form in forms):
+        return True
+    if not is_key or not any(one.private for one in sought):
+        return False
+    return not _all_private(keys).isdisjoint(_private_keys(text)) or any(
+        body in text for text in (_together(text),) for one in sought for body in one.unmarked)
+
+
+def _private_in(old, new, text: str) -> tuple[list[int], bool]:
+    """The lines that an old private key begins in, outside a comment. And, when there is none, whether ``text`` has a private
+    key besides ``new`` that may be such a one: that is so when openssl cannot open it, as with a passphrase."""
+    if not (theirs := _all_private(old)):
+        return [], False
+    here = _private_keys(text)
+    if lines := [at for one, (at, _key) in here.items() if one in theirs]:
+        return lines, False
+    rows = _no_comments(text).split("\n")
+    whole = _together("\n".join(rows))
+    for body in (body for key in old for body in _sought(key).unmarked if body in whole):
+        left = whole.index(body)
+        for at, row in enumerate(rows, 1):
+            left -= len(_together(row))
+            if left < 0:
+                return [at], False
+    return [], not all(map(_is_told, here.keys() - _all_private(new)))
 
 
 @dataclass(frozen=True)
 class Seen:
-    """What one look saw of one bot, and the names under which it has an old key. No value."""
+    """What one look saw of one bot, the names under which it has an old key, and the files with one that those lead to
+    besides the key's own. No value."""
 
     has: str
     old_in: tuple[str, ...] = ()
+    files: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -237,52 +287,66 @@ class KeyFiles:
         return (found.st_dev, found.st_ino) in self.ids
 
     def named_by(self, text: str, folder: Path | None = None) -> bool:
-        """Whether ``text`` names one of them, in any characters that a path can have. ``folder`` is the one that a path in it
-        begins at when it is no whole one."""
+        """Whether ``text`` names one of them, in any characters that a path can have. ``folder`` is the one that it begins
+        at when it is a path, but no whole one."""
         return bool(self.names) and (
             any(name in form and re.search(rf"(?:^|[^\w./~}}$\\-])(?:--?\w+)?{re.escape(name)}(?![\w./-])", form)
-                for form in (text, _bare(text)) for name in self.names)
-            or any(map(self.has, _paths(text)))
-            or folder is not None and not text.startswith("/") and "\0" not in text and len(text) < _LONGEST_PATH
-            and self.has(folder / text))
+                for form in {text, _bare(text), unquote(text)} for name in self.names)
+            or any(map(self.has, [*_paths(text), *_from(folder, text)])))
+
+    def may_be_meant_by(self, text: str) -> bool:
+        """Whether ``text`` has the own name of one of them, and no whole path to another file by that name: where it begins,
+        such as in the folder of a bot or in a container, is not told. A name that is a mere word has to stand in a path."""
+        text, own = unquote(text), {os.path.basename(name) for name in self.names} - {""}
+        begins = {name: "(?<=/)" if name.isalpha() else r"(?<![\w.-])" for name in own}
+        return any(name in text and re.search(rf"{begins[name]}{re.escape(name)}(?![\w-]|\.\w)", text) for name in own) and (
+            not any(path.name in own and path.exists() for path in _paths(text)))
 
 
 def what_it_has(  # noqa: PLR0913
         variables: dict[str, str], name: str, value: str, old, is_key: bool, own: str | None = None,
-        files: KeyFiles = KeyFiles(), folder: Path | None = None) -> Seen:
+        holding: dict[str, KeyFiles] | None = None, folder: Path | None = None) -> Seen:
     """What a session with ``variables`` has of ``name``, of which ``value`` is the new one and ``own`` what the bot's
     own file gives. Only a key is looked for under every other name too: another value, such as a number, can be the
-    same there by chance. ``files`` are those that an old key is in, and naming one is having it. ``folder`` is the one that
-    the session runs in."""
-    old_in = tuple(sorted(one for one, text in variables.items() if text and (is_key or one == name)
-                          and (_has_one(old, text, is_key) or files.named_by(text, folder))))
+    same there by chance. ``holding`` are the files that an old key is in, and naming one is having it. ``folder`` is the one
+    that the session runs in."""
+    old_in, files = [], set()
+    for one, text in variables.items():
+        if text and (is_key or one == name):
+            leads = {path for path, file in (holding or {}).items() if file.named_by(text, folder)}
+            files |= leads
+            if leads or _has_one(old, text, is_key):
+                old_in.append(one)
     has = variables.get(name)
     return Seen(NONE if not has else NEW if has == value else OLD if name in old_in else OWN if has == own else ANOTHER,
-                old_in)
+                tuple(sorted(old_in)), tuple(sorted(files - {""})))
 
 
-def _line_naming(files: KeyFiles, path: Path) -> tuple[int, str] | None:
-    """The first line of ``path`` that is no comment and names one of ``files``, with its number. Of a JSON file it is a text in
-    it that gives something."""
+def _line_that(does: Callable[[str], bool], path: Path) -> tuple[int, str] | None:
+    """The first line of ``path`` that is no comment and ``does``, with its number. Of a JSON file it is a text in it that gives
+    something."""
     try:
         text = _text(path)
     except OSError:
         return None  # ``written_in`` says so
     settings = _json(text) if path.suffix == ".json" else None
     if not isinstance(settings, (dict, list)):
-        return next(((at, line) for at, line in _lines(text) if files.named_by(line)), None)
-    one = next((one for _name, one in _given_in(settings, path.name not in _OF_THE_ACCOUNT) if files.named_by(one)), None)
-    return None if one is None else (text.count("\n", 0, max(text.find(json.dumps(one)[1:-1]), 0)) + 1, one)
+        return next(((at, line) for at, line in _lines(text) if does(line)), None)
+    one = next((one for _name, one in _given_in(settings, path.name not in _OF_THE_ACCOUNT) if does(one)), None)
+    if one is None:
+        return None
+    begins = max(text.find(json.dumps(one, ensure_ascii=ascii)[1:-1]) for ascii in (True, False))
+    return text.count("\n", 0, max(begins, 0)) + 1, one
 
 
 def _lines_with(old, text: str, is_key: bool) -> list[int]:
     """The numbers of the lines of ``text`` that have an old key and are no comment. A shell reads a line that ends
     in a backslash and the next as one, so when no line has it, those are looked at as one."""
-    keys, private = list(filter(None, map(_bare, old))), is_key and any(map(_private_keys, old))
+    keys = [one.bare for one in map(_sought, old) if one.bare]
 
     def there(text: str) -> bool:  # first, since a file can be large and what follows is slow
         forms = _bare(text), _bare(unquote(text))
-        return any(key in form for key in keys for form in forms) or private and _PRIVATE.search(text) is not None
+        return any(key in form for key in keys for form in forms)
 
     if not there(text):
         return []
@@ -323,10 +387,11 @@ def read_file(path: Path, longest: int = _A_NAMED_FILE) -> bytes:
         return stream.read(longest)
 
 
-def written_in(files, old, is_key: bool, longest: int = _A_START_FILE) -> tuple[list[tuple[Path, int]], list[Path], list[Path]]:
+def written_in(  # noqa: PLR0913
+        files, old, is_key: bool, longest: int = _A_START_FILE, new=()) -> tuple[list[tuple[Path, int]], list[Path], list[Path]]:
     """Where an old key stands as text in ``files``, outside a comment: each file with the number of the line, and
     nothing of its text, which may be part of a key. And the files that could not be read, and those with a private key that
-    openssl cannot open, as one with a passphrase, when an old one can be that too."""
+    is none of ``new`` and may be an old one (``_private_in``)."""
     found, unreadable, closed = [], [], []
     for path in files:
         try:
@@ -336,11 +401,9 @@ def written_in(files, old, is_key: bool, longest: int = _A_START_FILE) -> tuple[
                 unreadable.append(path)
             continue
         lines = _lines_with(old, text, is_key)
-        if not lines and is_key and (theirs := {one for key in old for one in _private_keys(key)}):
-            here = _private_keys(text)  # each goes over many lines
-            lines = [at for one, at in here.items() if one in theirs]
-            if not lines and not all(map(_is_told, here)):
-                closed.append(path)
+        if not lines and is_key:
+            lines, may_be = _private_in(old, new, text)  # each goes over many lines
+            closed += [path] * may_be
         found += [(path, at) for at in lines]
     return found, unreadable, closed
 
@@ -359,19 +422,20 @@ def named_in(files, given=(), sessions=()) -> tuple[dict[Path, set[Path]], list[
     """The files that are found named in one of ``files`` by a whole path, as a private key's file is, each with those that
     name it. Of a folder it is the ``.env`` in there. And, in words, each place that names or reads a file which its text does
     not tell, or which is in a closed folder: nothing is run to find that out, and nothing is said of a text but what is there
-    by that name. ``given`` has variables from elsewhere, by the place that they are in, and ``sessions`` those of running
-    bots, in which no shell has anything left to fill in."""
+    by that name. ``given`` has variables from elsewhere, by the place that they are in, which so names a file too. ``sessions``
+    has those of running bots, in which no shell has anything left to fill in, each with the folder that it runs in: a file
+    that only those name is here with nothing that does."""
     named, untold, known = {}, [], {os.path.realpath(path) for path in files}
 
-    def look(where: str, texts, by: Path | None = None, tell: bool = True) -> None:
+    def look(where: str, texts, by: set, tell: bool = True, folder: Path | None = None) -> None:  # noqa: PLR0913
         for name, text in texts:
-            for path in _paths(text):
+            for path in (*_paths(text), *_from(folder, text)):
                 path = path / CHANNEL_TOKEN_FILE if os.path.isdir(path) else path
                 there = _there(path)
                 if there is None or path == Path(os.devnull) or os.path.realpath(path) in known:
                     continue
                 if there == path:
-                    named.setdefault(path, set()).update({by} - {None})
+                    named.setdefault(path, set()).update(by)
                 else:
                     untold.append(f"the file that {where} names in {there}, which this account cannot look into")
             if tell and (_not_told(name, text) if name else _reads_untold(text)):
@@ -384,15 +448,15 @@ def named_in(files, given=(), sessions=()) -> tuple[dict[Path, set[Path]], list[
             continue  # ``written_in`` says so
         if path.suffix == ".json":
             if text.strip():
-                look(f"a variable or a command in {path}", _given_in(_json(text), path.name not in _OF_THE_ACCOUNT), path)
+                look(f"a variable or a command in {path}", _given_in(_json(text), path.name not in _OF_THE_ACCOUNT), {path})
             continue
         for at, line in _lines(text):
             # No shell reads a secret file, and what this program itself writes in ``bot.conf`` has its own variables in it.
-            look(f"line {at} of {path}", [("", line)], path, path.name == CHANNEL_TOKEN_FILE)
+            look(f"line {at} of {path}", [("", line)], {path}, path.name == CHANNEL_TOKEN_FILE)
     for where, variables in given:
-        look(where, [(name, str(value)) for name, value in variables.items()])
-    for where, variables in sessions:
-        look(where, variables.items(), tell=False)
+        look(where, [(name, str(value)) for name, value in variables.items()], {where})
+    for who, variables, folder in sessions:
+        look(f"a variable of {who}", variables.items(), set(), tell=False, folder=folder)
     return named, list(dict.fromkeys(untold))
 
 
@@ -413,10 +477,19 @@ def _lines(text: str):
 
 def _paths(text: str) -> list[Path]:
     """The whole paths in ``text``, whatever stands around them, as far as that can be told: each up to what a shell or a
-    setting takes apart, and, since one can have spaces, up to the end of its word and of the text too."""
-    found = [one[0] for one in _PATHS.finditer(text)]
-    found += [word[begins.start():] for word in (text, *_words(text)) if (begins := _PATHS.search(word))]
+    setting takes apart, and, since one can have spaces, up to the end of its word and of the text too. An address has them
+    percent-encoded."""
+    found = []
+    for form in dict.fromkeys((text, unquote(text))):
+        found += [one[0] for one in _PATHS.finditer(form)]
+        found += [word[begins.start():] for word in (form, *_words(form)) if (begins := _PATHS.search(word))]
     return [path for one in dict.fromkeys(found) if (path := _whole(one.rstrip("}")))]
+
+
+def _from(folder: Path | None, text: str) -> list[Path]:
+    """The path that ``text`` is from ``folder`` on, where a bot runs, when it is no whole one."""
+    begins = folder and text and not text.startswith("/") and "\0" not in text and len(text) < _LONGEST_PATH
+    return [folder / text] if begins else []
 
 
 def _words(text: str):
@@ -482,7 +555,7 @@ def _not_told(name: str, value: str) -> bool:
     value = re.sub(r"\$\{\w+:?[-=]([^${}]*)\}", r"\1", value)  # what it is where that other one has none
     untold = [part for part in value.split(":") if _whole(part) is None and not re.fullmatch(r"\$\w+|\$\{\w+\}|", part)]
     return bool(untold) and _whole(value) is None and (name.endswith(("_PATH", "_FILE", "KEYFILE", "_CREDENTIALS")) or any(
-        re.match(r"\$.*/|/(?!/)|\.\.?/", part) for part in untold))
+        re.match(r"\$.*/|/(?!/)", part) for part in untold))
 
 
 def _leads_nowhere(path: Path) -> bool:
@@ -560,6 +633,11 @@ def start_files(contexts) -> list[Path]:
         if pulse is not None and pulse.escalation_state_dir:
             found[Path(pulse.escalation_state_dir).expanduser() / CHANNEL_TOKEN_FILE] = None
     return list(found)
+
+
+def _env_of(context, name: str) -> str:
+    """The variables that fleet.yaml gives one bot, in words."""
+    return f"the {env_tiers.place('env', name, context.paths.fleet_yaml)}"
 
 
 def _files_of(context, name: str) -> list[Path]:
@@ -680,13 +758,13 @@ class KeyChange:
     #: Where it found an old key as text, each file with the number of the line, and the files it could not read.
     written: list[tuple[Path, int]] = field(default_factory=list)
     unreadable: list[Path] = field(default_factory=list)
-    #: The files besides those that a file of the bots names, and that have an old key too, each with those that do.
-    named: dict[Path, set[Path]] = field(default_factory=dict)
-    #: The start files that lead to the path of an old key's file.
-    leads: set[Path] = field(default_factory=set)
-    #: The files that an old key is in, as far as they are its own or a running bot's variable names them.
-    holding: KeyFiles = KeyFiles()
-    #: The files that it found named in those of the bots, and looked in too.
+    #: The files besides those that a file of the bots or fleet.yaml names, and that have an old key too, each with what does.
+    named: dict[Path, set[Path | str]] = field(default_factory=dict)
+    #: The start files and parts of fleet.yaml that lead to the path of an old key's file.
+    leads: set[Path | str] = field(default_factory=set)
+    #: The files that an old key is in, or that name one, by path. The key's own old files are together, under "".
+    holding: dict[str, KeyFiles] = field(default_factory=dict, repr=False)
+    #: The files that it found named in those of the bots, in fleet.yaml or in a running bot's variables, and looked in too.
     looked_in: list[Path] = field(default_factory=list)
     #: Whether this computer's GitHub sign-in is an old key.
     signed_in: bool = False
@@ -758,9 +836,14 @@ class KeyChange:
     #: The files that an old key is in as its own: a key that is a value is in none.
     files = KeyFiles()
 
+    @property
+    def tells_new(self) -> set[str]:
+        """What the new key is as text, to tell it from an old one with."""
+        return self.given
+
     def _is_old(self, text: str, bot: str) -> bool:
-        return _has_one(self.sought, text, self.is_key) or bool(self.holding.names) and self.holding.named_by(
-            text, self.context.paths.bot_runtime(bot))
+        return _has_one(self.sought, text, self.is_key) or any(
+            one.named_by(text, self.context.paths.bot_runtime(bot)) for one in self.holding.values())
 
     @property
     def tried(self) -> str:
@@ -806,6 +889,10 @@ class KeyChange:
                 _has_one((one,), new, True) or _has_one((new,), one, True) for one in self.sought for new in self.given)):
             return [f"{self.this} looks like the same key"]
         why = [*self._held(), *self._written()]
+        ours, theirs = _all_private(self.tells_new), _all_private(self.sought)
+        if ours and theirs and not all(map(_is_told, ours | theirs)):
+            why.append(f"whether {self.this} is the same key cannot be told, since openssl cannot open one of the two, as with a "
+                       "passphrase: compare what `openssl pkey -in FILE -pubout` prints for each")
         if unclear and unclear not in self.unreadable:
             why.append(f"what it was cannot be told from {unclear}")
         return [*why, *self.unproven]
@@ -819,12 +906,15 @@ class KeyChange:
             who = bot if ours else f"{bot} of {team}"
             if one.old_in:
                 names = "" if ours and one.old_in == (self.name,) else f", as {' and '.join(one.old_in)}"
+                names += f", from {' and '.join(one.files)}" * bool(one.files)
                 why.append((self._runs_with_it(bot) if ours else f"{who} runs with it") + names + (
                     self.unused(bot) if ours else "") + (
-                    f", until it restarts: {restart_command(team, bot)}" if not ours else "" if self.late(bot) else
+                    f", until it restarts: {restart_command(team, bot)}" if not ours else
+                    "" if self.late(bot) and not self.is_back(bot) else
                     ", and a file named below may give it that at each start: change that one first, then restart it: "
                     + self.restart_command(bot) if self._gives_again(bot) else
-                    f", until it restarts: {self.restart_command(bot)}"))
+                    ", also after its restart: something that is not looked in gives it that at each start, so change that first"
+                    if self.is_back(bot) else f", until it restarts: {self.restart_command(bot)}"))
             elif one.has == UNSEEN:
                 why.append(f"what {who} runs with could not be seen, so restart it: {restart_command(team, bot)}")
             elif one.has == STOPPED and (ours and bot in self.users or any(reader.at == (team, bot) for reader in self.also)):
@@ -847,11 +937,11 @@ class KeyChange:
         return "" if uses else ", though it declares no use of it"
 
     def _gives_again(self, bot: str) -> bool:
-        """Whether a file that ``bot`` starts from still has an old key, or names one that has, so that a restart may take
-        none out. Until the change is made, the file that it is for is no such one."""
+        """Whether a file that ``bot`` starts from still has an old key, or names one that has, or its part of fleet.yaml does,
+        so that a restart may take none out. Until the change is made, the file that it is for is no such one."""
         has = {path for path, _at in self.written if self.changed_at or self.kept or path != self.path}.union(
             *self.named.values(), self.leads)
-        return bool(has) and not has.isdisjoint(_files_of(self.context, bot))
+        return bool(has) and not has.isdisjoint([*_files_of(self.context, bot), _env_of(self.context, bot)])
 
     def _channel_unseen(self, bot: str) -> bool:
         """Whether its Telegram channel runs with the token that its folder had when it started, whatever is there now."""
@@ -924,21 +1014,19 @@ class KeyChange:
             # A bot with a value of its own, or that may have one, says nothing of the one that is saved here.
             self.old |= {(look.had.get((self.fleet, bot)) or {}).get(self.name, "") for bot in (*self.bots, *self.blank)
                          if not self._own_unseen(bot)} - {""}
-        old, self.holding = self.sought, self.files
-        contexts = look.contexts or (self.context,)
-        folders = {one.fleet.name: one.paths for one in contexts}
-        files = start_files(contexts)
-        self.written, self.unreadable, closed = written_in(files, old, self.is_key)
+        old, contexts = self.sought, look.contexts or (self.context,)
+        folders = {(team.fleet.name, bot): team.paths.bot_runtime(bot) for team in contexts for bot in team.fleet.bots}
+        files, self.holding = start_files(contexts), {}
+        self.written, self.unreadable, closed = written_in(files, old, self.is_key, new=self.tells_new)
         if self.is_key:
-            self._look_beyond(files, [(f"the {env_tiers.place('env', name, context.paths.fleet_yaml)}", bot.env)
-                                      for context in contexts for name, bot in context.fleet.bots.items()], old)
-            self._look_behind({who: had for who, had in look.had.items() if had}, files, old)
+            self._look_beyond(files, [(_env_of(team, name), bot.env) for team in contexts for name, bot in team.fleet.bots.items()],
+                              [(f"{bot} of {team}", had, folders.get((team, bot))) for (team, bot), had in look.had.items() if had],
+                              old)
             self.skipped += self._closed(closed)
         for who, missed in look.missed().items():
             bot = who[1] if who[0] == self.fleet else None
             one = Seen(missed) if missed else what_it_has(look.had[who], self.name, self.due(bot), old, self.is_key,
-                                                          self.own_values.get(bot), self.holding,
-                                                          folders[who[0]].bot_runtime(who[1]) if who[0] in folders else None)
+                                                          self.own_values.get(bot), self.holding, folders.get(who))
             if not missed and self.source.get(bot) == SETTINGS and one.has != OLD:
                 # Claude puts that file's value over the session's, which so does not show what a connector gets.
                 one = Seen(OWN if bot in self.own else NONE, one.old_in)
@@ -966,41 +1054,28 @@ class KeyChange:
 
     def saw_nothing(self) -> None:
         self.seen, self.written, self.unreadable, self.named, self.leads = {}, [], [], {}, set()
-        self.looked_in, self.skipped, self.signed_in = [], [], False
-
-    def _look_behind(self, sessions: dict, files, old) -> None:
-        """See whether an old key is in a file that a variable of a running bot names, whatever its start files say by now."""
-        known = {os.path.realpath(path) for path in files}  # looked in as what it is
-        named, untold = named_in((), sessions=[(f"a variable of {bot} of {team}", had) for (team, bot), had in sessions.items()])
-        found, unreadable, closed = written_in(
-            [path for path in named if os.path.realpath(path) not in known], old, True, _A_NAMED_FILE)
-        said = [*untold, *self._not_looked_in(unreadable), *self._closed(closed)]
-        if any(map(_private_keys, old)):
-            said += [f"the private key that {bot} of {team} runs with as {name}, which openssl cannot open"
-                     for (team, bot), had in sessions.items() for name, text in had.items()
-                     if not all(map(_is_told, _private_keys(text))) and not _has_one(old, text, True)]
-        self.skipped += [one for one in dict.fromkeys(said) if one not in self.skipped]
-        for path, _at in found:
-            self.holding |= KeyFiles.at(path)
+        self.looked_in, self.skipped, self.signed_in, self.holding = [], [], False, {}
 
     @staticmethod
-    def _not_looked_in(paths) -> list[str]:
-        return [f"{path}, which is too large or could not be read" for path in paths if not _holds_no_key(path)]
+    def _closed(places) -> list[str]:
+        return [f"what may be a private key in {place}, since it has a passphrase or a form that does not tell" for place in places]
 
-    @staticmethod
-    def _closed(paths) -> list[str]:
-        return [f"a private key in {path}, which openssl cannot open" for path in paths]
-
-    def _look_beyond(self, files, given, old) -> dict[Path, set[Path]]:
-        """See whether an old key is in a file that the start files name, or signs this computer in to GitHub. Only that is
-        said of either, and what could not be looked in. Gives back every such file, with those that name it."""
-        named, self.skipped = named_in(files, given)
+    def _look_beyond(self, files, given, sessions, old) -> dict[Path, set[Path | str]]:
+        """See whether an old key is in a file that the start files, ``given`` or ``sessions`` name (``named_in``), or signs this
+        computer in to GitHub. Only that is said of either, and what could not be looked in. Gives back every such file, with
+        those that name it."""
+        named, self.skipped = named_in(files, given, sessions)
         if (program := self.context.paths.package.installation) is not None:  # whose own files are no place for a key
             named = {path: by for path, by in named.items() if not path.is_relative_to(program.directory)}
-        found, unreadable, closed = written_in(named, old, True, _A_NAMED_FILE)
+        found, unreadable, closed = written_in(named, old, True, _A_NAMED_FILE, self.tells_new)
         self.looked_in = [path for path in named if path not in unreadable]
-        self.named = {path: named[path] for path, _at in found}
-        self.skipped += [*self._not_looked_in(unreadable), *self._closed(closed)]
+        self.named = {path: named[path] for path, _at in found if named[path]}
+        self.holding = {str(path): KeyFiles.at(path) for path, _at in found}
+        self.skipped += [f"{path}, which is too large or could not be read" for path in unreadable if not _holds_no_key(path)]
+        new = _all_private(self.tells_new)
+        self.skipped += self._closed([*closed, *(
+            f"the {name} that {who} runs with" for who, had, _folder in sessions for name, text in had.items()
+            if _all_private(old) and not all(map(_is_told, _private_keys(text).keys() - new)) and not _has_one(old, text, True))])
         if any(len(_bare(one)) < _FINDABLE for one in old):
             self.skipped.append("a longer text with it inside, since it is too short to tell that from chance")
         self.signed_in = False
@@ -1097,14 +1172,12 @@ class OldFile(NamedTuple):
     files: KeyFiles
     #: The keys in it that the new file does not have, as texts to look for, or None when it could not be read.
     keys: frozenset[str] | None
-    #: Whether one of them may be the new one all the same, in a form that does not tell.
-    unsure: bool
 
 
 def _is_a_path(value: str) -> bool:
     """Whether ``value`` can be shown as a file's path: its folder is there. Else it may be a key, typed where the path goes."""
     folder = os.path.dirname(value)
-    return folder.startswith("/") and folder != "/" and os.path.isdir(folder)
+    return folder.startswith("/") and folder.strip("/") != "" and os.path.isdir(folder)
 
 
 @dataclass
@@ -1116,7 +1189,7 @@ class KeyFileChange(KeyChange):
     Until there is a new file to read this is a value like any other, since a ``_PATH`` can be a folder's too."""
 
     #: The file that the bots had until now, where that can be told.
-    now: str | None = None
+    now: str | None = field(default=None, repr=False)
     #: The new file, and what is in it as text.
     file: Path | None = None
     text: str = field(default="", repr=False)
@@ -1131,7 +1204,7 @@ class KeyFileChange(KeyChange):
 
     def take(self, value: str) -> None:
         super().take(value)
-        if os.path.isdir(value):
+        if os.path.isdir(value) and not any(map(os.path.isfile, self.old)):
             return
         content = b""
         with suppress(OSError, ValueError):
@@ -1162,18 +1235,18 @@ class KeyFileChange(KeyChange):
             was = ""
             with suppress(OSError, ValueError):
                 was = read_file(Path(path)).decode(errors="replace").strip()
-            self.had[path] = OldFile(KeyFiles.at(path), *(self._not_in_the_new(was) if was else (None, False)))
+            self.had[path] = OldFile(KeyFiles.at(path), self._not_in_the_new(was) if was else None)
         return self.had[path]
 
-    def _not_in_the_new(self, was: str) -> tuple[frozenset[str], bool]:
-        """The keys in ``was``, the text of an old file, that the new one does not have, and whether one may be there all the
-        same: a private key can be saved in many forms, and the public half of one with a passphrase is not told."""
-        ours, theirs = _keys_in(self.text), _keys_in(was)
-        left = theirs.keys() - ours.keys()
-        if isinstance(settings := _json(was), (dict, list)) and settings == _json(self.text):
-            left = set()
-        private = bool(left and _private_keys(was) and _private_keys(self.text))
-        return frozenset(theirs[one] for one in left), private and not all(map(_is_told, (*left, *ours)))
+    def _not_in_the_new(self, was: str) -> frozenset[str]:
+        """The keys in ``was``, the text of an old file, that the new one does not have: its private keys, or, when it has none,
+        all of it."""
+        new = _private_keys(self.text)
+        if theirs := _private_keys(was):
+            return frozenset(key for one, (_line, key) in theirs.items() if one not in new)
+        same = self.text and (was in self.text or self.text in was) or (
+            isinstance(settings := _json(was), (dict, list)) and settings == _json(self.text))
+        return frozenset() if same else frozenset({was})
 
     def saw_nothing(self) -> None:
         super().saw_nothing()
@@ -1232,6 +1305,10 @@ class KeyFileChange(KeyChange):
         return set().union(*(self._was_in(path).keys or () for path in self.others))
 
     @property
+    def tells_new(self) -> set[str]:
+        return {self.text} if self.is_key else super().tells_new
+
+    @property
     def files(self) -> KeyFiles:
         return reduce(or_, (self._was_in(path).files for path in self.others), KeyFiles()) if self.is_key else KeyFiles()
 
@@ -1254,26 +1331,39 @@ class KeyFileChange(KeyChange):
         same = [f"{self.this} looks like the same key"] * (not self.kept)
         return list(dict.fromkeys([*same, *(keep or [])])) or None
 
-    def _look_beyond(self, files, given, old) -> dict[Path, set[Path]]:
-        by_file = super()._look_beyond(files, given, old)
+    def _look_beyond(self, files, given, sessions, old) -> dict[Path, set[Path | str]]:
+        named, its = super()._look_beyond(files, given, sessions, old), self.files
         # Of an old file itself it is said for each place that names it.
-        self.named = {path: by for path, by in self.named.items() if not self.files.has(path)}
-        self.naming, self.leads = [], set()
+        self.named = {path: by for path, by in self.named.items() if not its.has(path)}
+        self.holding = {path: one for path, one in self.holding.items() if not its.has(Path(path))} | {"": its}
+        self.naming, self.leads, not_told = [], set(), "since it has the name of the old file, but not its whole path"
         for path in dict.fromkeys([*files, *self.looked_in]):
             if path == self.path and self.changed_at is None and not self.kept:
                 continue  # its line is what changes
-            if found := _line_naming(self.files, path):
-                self.naming.append(f"{path} still names {self._called(found[1])}, in line {found[0]}, "
-                                   f"{self._first(path, 'change that')}")
-                self.leads |= by_file.get(path, set()) | {path}
-        self.naming += [f"{where} still names {self._called(text)}, so change that first, and run `claudlobby host update apply`"
-                        for where, variables in given
-                        if (text := next(filter(self.files.named_by, map(str, variables.values())), None)) is not None]
-        if not all(_is_told(one) for text in old for one in _private_keys(text)):
+            if found := _line_that(its.named_by, path):
+                if by := named.get(path, {path}):  # else only a running bot's variable names it, and a restart can end that
+                    self.leads |= {*by, path}
+                    self.naming.append(f"{path} still names {self._called(found[1])}, in line {found[0]}, "
+                                       f"{self._first(path, 'change that')}")
+                if path in named:
+                    self.holding[str(path)] = KeyFiles.at(path)
+            elif found := _line_that(its.may_be_meant_by, path):
+                self.skipped.append(f"what line {found[0]} of {path} means, {not_told}")
+        for where, variables in given:
+            texts = list(map(str, variables.values()))
+            if (text := next(filter(its.named_by, texts), None)) is not None:
+                self.leads.add(where)
+                self.naming.append(f"{where} still names {self._called(text)}, so change that first, and run "
+                                   "`claudlobby host update apply`")
+            elif any(map(its.may_be_meant_by, texts)):
+                self.skipped.append(f"what {where} means, {not_told}")
+        self.skipped += [f"what {name} of {who} means, {not_told}" for who, had, folder in sessions for name, text in had.items()
+                         if its.may_be_meant_by(text) and not its.named_by(text, folder)]
+        if not all(map(_is_told, _all_private(old))):
             self.skipped.append("a copy of the old key in another form, since openssl cannot open the old one")
-        if any(re.search(r"[\s{:=]", one) and not _private_keys(one) for one in old):
+        if any(re.search(r"[\s{:=]", one) and not _sought(one).private for one in old):
             self.skipped.append("a text with only a part of the old file in it, since which part of it is the key cannot be told")
-        return by_file
+        return named
 
     def _called(self, text: str) -> str:
         """The old file that ``text`` names, as it can be shown."""
@@ -1288,11 +1378,7 @@ class KeyFileChange(KeyChange):
     def _written(self) -> list[str]:
         why = [*super()._written(), *self.naming]
         for path in sorted(self.others):
-            was = self._was_in(path)
-            if was.unsure:
-                why.append(f"whether the old file, {path}, has the same key as the new one cannot be told, since openssl cannot "
-                           "open one of them")
-            elif was.keys is None:
+            if self._was_in(path).keys is None:
                 why.append(f"the old file, {path}, could not be read or has nothing in it, so what its key was cannot be told"
                            if _is_a_path(path) else "a value that the bots had for it leads to no file, so what its key was "
                            "cannot be told. It is not shown, since it may be a key itself")
@@ -1482,8 +1568,13 @@ class KeyChanges:
                 one.same_lines("saved")
 
         def put() -> None:
-            for one in new:
-                one.put()
+            # A Ctrl-C waits until each file has its place in its change, so that ``take_back`` knows of it.
+            before = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT})
+            try:
+                for one in new:
+                    one.put()
+            finally:
+                signal.pthread_sigmask(signal.SIG_SETMASK, before)
 
         try:
             self.write(lambda: (put(), dotenv.set_keys(self.path, {one.name: one.value for one in new}, last_check=the_same)),

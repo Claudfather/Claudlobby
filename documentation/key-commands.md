@@ -178,14 +178,15 @@ to restart the bots that still have the old one, and restart only those you name
     stopped one that uses the key. A bot of this team that has the key and declares no use of it is offered a restart too;
   - every file that those bots start from: each `.env`, `bot.conf` and `.mcp.json`, Claude's settings and account files, the
     files under `secret_files:`, and the folders of the Telegram channels and of the bot that sends the alerts;
-  - the files that it finds named by a whole path in those and in the variables of the running bots, such as a private key's
-    file, one that a `.` line reads, or one that a connector's program is given. Of a folder that is the `.env` in it. Large
-    programs, claudlobby's own files and what a settings file denies are left out;
+  - the files that it finds named by a whole path in those, in `env:` of fleet.yaml and in the variables of the running bots,
+    such as a private key's file, one that a `.` line reads, or one that a connector's program is given. Of a folder that is
+    the `.env` in it. Large programs, claudlobby's own files and what a settings file denies are left out;
   - this account's settings for a GitHub App, which `host github-app setup` writes;
   - this computer's GitHub sign-in (`gh`), when the old key looks like a GitHub token.
 
-  A private key is known in whatever form it is saved, unless it has a passphrase: a file with such a one may have the key, and
-  the command says so.
+  A private key between its `BEGIN` and `END` lines is known in every such form that `openssl` can open, and without those
+  lines in the form that the old one has. For one that `openssl` can't open, as with a passphrase, in OpenSSH's own form or
+  saved as bytes (`.der`, `.p12`), the command says that it may be the old key.
 
   For a key that is a file, `set` looks for the old file in all of these too, by whatever path or link that is named there, and
   for the key in it. That goes for the file that the bots had until now, and for each older copy of the same key. A bot that
@@ -197,10 +198,10 @@ to restart the bots that still have the old one, and restart only those you name
   what the bots have instead is not known to work, or changed after it was tested. A bot that a file may give the old key at
   each start is named with that file, which has to change first. When it does not find the key, it says where it looked, with
   each file that it found named in another one and looked in, names what it could not look at, and says that you can delete the
-  key at its provider if nothing else uses it. So a file that is not in that list, and that no variable of a running bot
-  names, was not looked in. It only reads: it runs no line of a
-  file, and a line of a `.env` whose text does not tell which file it reads is one of the places that it could not look at. Of
-  a file in a folder that is closed to this account it names the folder, and nothing else of the text.
+  key at its provider if nothing else uses it. So a file that is not in that list was not looked in. It only reads: it runs
+  no line of a file, and a line of a `.env` whose text does not tell which file it reads is one of the places that it could
+  not look at. So is a text that has the name of the old file, but not its whole path. Of a file in a folder that is closed
+  to this account it names the folder, and nothing else of the text.
 - **Where it does not look.** In other programs and other computers, and in the files where a program keeps a sign-in of its
   own, such as `~/.netrc`; in what a shell reads by itself, such as `~/.zshenv`; in the files that a named file names in turn;
   in a change of fleet.yaml that is not applied yet; and inside an encoded text, such as base64 or UTF-16. It also cannot see

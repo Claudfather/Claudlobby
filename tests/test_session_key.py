@@ -20,7 +20,7 @@ import pytest
 
 from claudlobby import connector_changes, dotenv, session_environment
 from claudlobby.commands import connector_keys
-from claudlobby.connector_changes import (ANOTHER, NEW, NONE, OLD, OWN, SETTINGS, STOPPED, UNSEEN, KeyChange, KeyChanges, Reader, Seen,
+from claudlobby.connector_changes import (ANOTHER, NEW, NONE, OLD, OWN, SETTINGS, STOPPED, UNSEEN, KeyChange, KeyChanges, KeyFiles, Reader, Seen,
                                           _names_a_key, _processes, _told, named_in, start_files, what_it_has, written_in)
 from claudlobby.env_tiers import Resolution
 from claudlobby.key_checks import FleetCheck, KeyResult
@@ -268,7 +268,7 @@ def test_what_stands_in_the_place_of_a_file_hangs_and_stops_nothing(tmp_path, pa
     path(odd)
     last.write_text(f"{KEY}={OLD_KEY}\n")
     assert written_in([odd, last], {OLD_KEY}, True) == ([(last, 1)], [odd], [])
-    assert named_in([odd], [("made up", {"KEY_PATH": str(last)})]) == ({last: set()}, [])
+    assert named_in([odd], [("made up", {"KEY_PATH": str(last)})]) == ({last: {"made up"}}, [])
     assert connector_changes._settings_env(odd) == {}
 
 
@@ -340,7 +340,7 @@ def test_a_file_that_a_start_file_names_is_looked_in_too(tmp_path, monkeypatch, 
     assert named_in([path]) == ({folder / ".env": {path}}, [])
     path.with_name("settings.json").write_text(json.dumps({"env": {"KEY_PATH": str(key)}}))
     assert named_in([tmp_path / "settings.json"], [("made up", {"OTHER": str(folder)})]) == (
-        {key: {tmp_path / "settings.json"}, folder / ".env": set()}, [])
+        {key: {tmp_path / "settings.json"}, folder / ".env": {"made up"}}, [])
 
 
 @pytest.mark.parametrize("line", ["KEY_PATH='{}/My Keys/a key'", "KEY_PATH={}/'My Keys/a key'", "KEY_PATH={}/My\\ Keys/a\\ key",
@@ -351,7 +351,7 @@ def test_a_named_file_can_have_spaces_in_its_path(tmp_path, line):
     key.touch()
     path.write_text(f"{line.format(tmp_path)}\n")
     assert named_in([path]) == ({key: {path}}, [])
-    assert named_in([], [("made up", {"A": str(key)})]) == ({key: set()}, [])
+    assert named_in([], [("made up", {"A": str(key)})]) == ({key: {"made up"}}, [])
     path = tmp_path / ".mcp.json"
     for settings in ({"args": ["--key", str(key)]}, {"args": [f"--key-file={key}"]}, {"command": f"'{key}' --now"}):
         path.write_text(json.dumps({"mcpServers": {"deny-list": settings}}))  # a name like that says nothing
@@ -452,7 +452,7 @@ def test_a_line_that_does_not_tell_which_file_it_reads_is_named_and_not_run(tmp_
 
 
 @pytest.mark.parametrize("text", ["KEY_PATH=$OTHER_PATH", "KEY_PATH=", "A=db://$USER@host/", "A='ends in $(this)'", "A=$((1+1))",
-                                  "A='.  x'", "A=1.2 ", "KEY_PATH=/none"])
+                                  "A='.  x'", "A=1.2 ", "KEY_PATH=/none", "DATA_DIR=./data"])
 def test_a_line_that_names_no_file_is_not_said_to(tmp_path, text):
     (tmp_path / ".env").write_text(f"{text}\n")
     assert named_in([tmp_path / ".env"]) == ({}, [])
@@ -465,24 +465,54 @@ def test_what_is_not_told_of_a_variable_elsewhere_names_the_place(tmp_path):
         {}, [says.format(f"a variable or a command in {path}"), says.format("the env: of ada in fleet.yaml")])
 
 
+#: Two private keys that openssl cannot open.
+PEM = "-----BEGIN PRIVATE KEY-----\nTUFERS1VUC1PTkUx\nTUFERS1VUC1UV08=\n-----END PRIVATE KEY-----"
+OTHER_PEM = PEM.replace("TUFERS", "QU5PVEhFUi")
+
+
 @pytest.mark.parametrize("kept", ["as it is", "in one line", "in JSON"])
 @pytest.mark.parametrize("held", ["as it is", "in one line"])
 @pytest.mark.parametrize("kind", ["", "RSA "])
 def test_a_private_key_is_known_by_what_is_between_its_marks(tmp_path, kept, held, kind):
     """A file has it with its line breaks, and a variable often in one line. A file can have another one before it."""
-    pem = f"-----BEGIN {kind}PRIVATE KEY-----\nTUFERS1VUC1PTkU=\nTUFERS1VUC1UV08=\n-----END {kind}PRIVATE KEY-----"
-    other = pem.replace("TUFERS", "QU5PVEhFUi")
+    pem = PEM.replace("PRIVATE", f"{kind}PRIVATE")
+    other = OTHER_PEM.replace("PRIVATE", f"{kind}PRIVATE")
     forms = {"as it is": pem, "in one line": pem.replace("\n", "\\n"), "in JSON": json.dumps({"private_key": pem})}
     path = tmp_path / "a-key"
     path.write_text(f"hushword\n{forms[kept]}\n")
     assert written_in([path], {forms[held]}, True) == ([(path, 2)], [], [])
     # Openssl cannot open these, so another one may be the same key in another form, and it is not said that it is none.
     assert written_in([path], {forms[held].replace("TUFERS", "QU5PVEhFUi")}, True) == ([], [], [path])
+    assert written_in([path], {forms[held].replace("TUFERS", "QU5PVEhFUi")}, True, new={pem}) == ([], [], [])  # but it is the new one
     path.write_text(f"{other}\n{forms[kept]}\n")
     assert written_in([path], {forms[held]}, True) == ([(path, 5)], [], [])
     # A session has it in the one form while the file that gave it has the other.
     seen = what_it_has({"A": "1", "SECOND": forms[kept], "THIRD": other}, KEY, NEW_KEY, {forms[held]}, True)
     assert seen == Seen(NONE, ("SECOND",))
+
+
+@pytest.mark.parametrize("text, line", [
+    ("A=1\nTHEIR_KEY='TUFERS1VUC1PTkUxTUFERS1VUC1UV08='\n", 2),                       # as some settings take it
+    ("# mine\nkey: |\n  TUFERS1VUC1PTkUx\n  TUFERS1VUC1UV08=\nB: 1\n", 3),
+    ("# THEIR_KEY=TUFERS1VUC1PTkUxTUFERS1VUC1UV08=\n", None), (f"# {PEM}".replace("\n", "\\n"), None),
+    ("Why does it begin with -----BEGIN PRIVATE KEY----- and not with RSA?\n", None), (OTHER_PEM[:60], None),
+    ("A_KEY='-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----'\n", None)])
+def test_a_private_key_without_its_marks_is_found_and_marks_without_a_key_are_none(tmp_path, text, line):
+    """Nor is there one to say of that it may be the old one."""
+    path = tmp_path / "a-key"
+    path.write_text(text)
+    assert written_in([path], {PEM}, True) == ([(path, line)] if line else [], [], [])
+
+
+@pytest.mark.parametrize("name, text, may_be", [
+    ("old.json", "--key ./keys/old.json", True), ("old.json", "file:keys%2Fold.json", True), ("old.json", "/app/old.json", True),
+    ("old.json", "{}/other/old.json", False), ("old.json", "very-old.json", False), ("old.json", "old.json.bak", False),
+    ("key", "--key made-up", False), ("key", "./keys/key", True), ("", "./keys/", False)])
+def test_a_text_with_the_name_of_an_old_file_may_mean_it(tmp_path, name, text, may_be):
+    """But not when it has the whole path of another file by that name, and a mere word has to be in a path."""
+    (tmp_path / "other").mkdir()
+    (tmp_path / "other/old.json").touch()
+    assert KeyFiles.at(f"{tmp_path}/{name}").may_be_meant_by(text.format(tmp_path)) == may_be
 
 
 def test_a_key_of_many_lines_is_found_as_it_is(tmp_path):
@@ -640,6 +670,9 @@ AT_ADA = dict(bots=("ben",), own={"ada": str(ADAS_FILE)}, own_values={"ada": "ma
     (dict(old={NEW_KEY}), ["this one looks like the same key"]),
     (dict(old={f"Bearer:{NEW_KEY}"}), ["this one looks like the same key"]),
     (dict(old={NEW_KEY[:-4]}), ["this one looks like the same key"]),
+    (dict(old={OTHER_PEM}, value=PEM), [
+        "whether this one is the same key cannot be told, since openssl cannot open one of the two, as with a passphrase: compare "
+        "what `openssl pkey -in FILE -pubout` prints for each"]),
     # The new one is not known to work.
     (dict(result="rejected"), ["this one is not known to work"]),
     (dict(result="no_answer"), ["this one is not known to work"]),

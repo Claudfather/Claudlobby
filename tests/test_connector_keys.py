@@ -45,8 +45,8 @@ from tests.plane_fixtures import plane_root, ro
 
 REPO = Path(__file__).resolve().parents[1]
 CAN_GO = "you can delete it at its provider"
-LOOKED = (f"The old {KEY} was not found. This looked at the variables of every running bot in the teams of this installation, at the "
-          "files that those name and, for the key as plain text outside a comment, at:\n  - the files that their bots start from: "
+LOOKED = (f"The old {KEY} was not found. This looked at the variables of every running bot in the teams of this installation and, "
+          "for the key as plain text outside a comment, at:\n  - the files that their bots start from: "
           "each .env, their bot.conf and .mcp.json, Claude's settings and account files, secret files and Telegram folders; and this "
           "account's settings for a GitHub App.\n")
 #: The ends of what it says when it saw the old key nowhere: with nothing left out, and with what it could not look at.
@@ -549,8 +549,9 @@ def test_the_file_that_a_start_file_names_is_looked_in_and_nothing_else_of_it_is
     for name in ("lead", "tester", "writer"):
         crew.started(name)
     out, shown = at_a_terminal(verb, *typed, "yes", "yes")[1:]
-    if holds and where == "this team":  # and that bot has the old key, which its start file may read there, or its variable names
-        also = f", as {' and '.join(sorted((KEY, line.partition('=')[0].removeprefix('export '))))}" if "=" in line else ""
+    if holds and where != "another team":  # and that bot has the old key, which it may be given again from there
+        names = " and ".join(sorted((KEY, line.partition("=")[0].removeprefix("export "))))
+        also = f", as {names}, from {path}" if "=" in line and where == "this team" else ""  # its variable leads there too
         assert out.endswith(
             f"\n  - lead runs with it{also}, though it declares no use of it{AGAIN.format('lead')}\n{NAMES.format(path)}\n")
         assert crew.restarts == ["tester", "writer"]
@@ -653,8 +654,8 @@ def test_a_file_that_a_running_bots_variable_names_is_looked_in(crew, at_a_termi
     crew.another_team("dan")
     crew.started("dan", "others", ITS_CONF=str(path))
     out = at_a_terminal(verb, *typed, "yes", "yes")[1]
-    assert ("valid at its provider: dan of others runs with it, as ITS_CONF, until it restarts: claudlobby --fleet others bot "
-            "restart dan.\n" in out) if there else out.endswith(NOT_ALL.format(
+    assert (f"valid at its provider: dan of others runs with it, as ITS_CONF, from {path}, until it restarts: claudlobby --fleet "
+            "others bot restart dan.\n" in out) if there else out.endswith(NOT_ALL.format(
                 f"  - {path}, which is too large or could not be read.\n")) or os.geteuid() == 0
 
 
