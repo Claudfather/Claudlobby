@@ -345,6 +345,56 @@ class TestCheckEnvModes:
                     "env-tiers.sh exited 1")
 
 
+class TestCheckJq:
+    """The hooks need jq 1.6 or newer, so an older one on PATH is named."""
+
+    @staticmethod
+    def _rows(tmp_path, monkeypatch, *, says: str | None):
+        """The check's rows with only `says`, a stand-in jq's answer, on PATH."""
+        bindir = tmp_path / "jq-bin"
+        bindir.mkdir()
+        jq = bindir / "jq"
+        if says is not None:
+            jq.write_text(f"#!/bin/sh\necho '{says}'\n")
+            jq.chmod(0o755)
+        monkeypatch.setenv("PATH", str(bindir))
+        report = DoctorReport()
+        doctor_module.check_jq(report)
+        return [(row.name, row.status, row.detail) for row in report.checks], jq
+
+    @pytest.mark.parametrize("says,version", [("jq-1.5", "1.5"), ("jq-1.5-1-a5b5cbe", "1.5"),
+                                              ("jq version 1.4", "1.4")])
+    def test_an_older_jq_is_named(self, tmp_path, monkeypatch, says, version):
+        rows, jq = self._rows(tmp_path, monkeypatch, says=says)
+        assert rows == [("jq", "warn", f"jq {version} at {jq}: the hooks need jq 1.6 or newer")]
+
+    @pytest.mark.parametrize("says,version", [("jq-1.6", "1.6"), ("jq-1.7.1-apple", "1.7"),
+                                              ("jq-1.10", "1.10")])
+    def test_a_new_enough_jq_passes(self, tmp_path, monkeypatch, says, version):
+        rows, jq = self._rows(tmp_path, monkeypatch, says=says)
+        assert rows == [("jq", "pass", f"jq {version} at {jq}")]
+
+    def test_a_version_it_cannot_read_is_said(self, tmp_path, monkeypatch):
+        rows, jq = self._rows(tmp_path, monkeypatch, says="not a version")
+        assert rows == [("jq", "warn", f"the version of {jq} could not be read; "
+                                       "the hooks need jq 1.6 or newer")]
+
+    def test_no_jq_on_path_adds_no_line(self, tmp_path, monkeypatch):
+        rows, _ = self._rows(tmp_path, monkeypatch, says=None)
+        assert rows == []
+
+    def test_the_whole_run_has_the_line(self, doctor_fleet, tmp_path, monkeypatch):
+        _, fleet, paths = doctor_fleet
+        TestCheckEnvVars._home(tmp_path, monkeypatch)
+        monkeypatch.delenv("FLEET_NAME", raising=False)
+        TestCheckClaudron._stub_cli(tmp_path, monkeypatch, body="#!/bin/sh\nexit 0\n")
+        jq = tmp_path / "bin" / "jq"
+        jq.write_text("#!/bin/sh\necho jq-1.5\n")
+        jq.chmod(0o755)
+        report = run_doctor(fleet, paths)
+        assert ("jq", "warn") in [(row.name, row.status) for row in report.checks]
+
+
 class TestCheckMcpConfigs:
     def test_pass_when_fragments_exist(self, doctor_fleet):
         _, fleet, paths = doctor_fleet

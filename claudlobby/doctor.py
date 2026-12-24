@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -221,6 +222,36 @@ def check_env_modes(fleet: FleetConfig, paths: Paths, report: DoctorReport) -> N
     else:
         report.add("env-modes", "pass",
                    f"{looked} .env file(s), each for its owner only" if looked else "no .env file to check")
+
+
+# ----------------------------------------------------------------------
+# Check: jq
+# ----------------------------------------------------------------------
+
+
+#: The oldest jq the hooks work with.
+_JQ_FLOOR = (1, 6)
+
+
+def check_jq(report: DoctorReport) -> None:
+    """The `jq` on PATH is 1.6 or newer, which the hooks need.
+
+    Adds no row where there is no `jq` on PATH."""
+    jq = shutil.which("jq")
+    if jq is None:
+        return
+    needs = "the hooks need jq {}.{} or newer".format(*_JQ_FLOOR)
+    code, said = _run([jq, "--version"])
+    found = re.match(r"jq(?:-| version )(\d+)\.(\d+)", said.strip()) if code == 0 else None
+    if found is None:
+        report.add("jq", "warn", f"the version of {jq} could not be read; {needs}")
+        return
+    version = (int(found[1]), int(found[2]))
+    named = f"jq {found[1]}.{found[2]} at {jq}"
+    if version < _JQ_FLOOR:
+        report.add("jq", "warn", f"{named}: {needs}")
+    else:
+        report.add("jq", "pass", named)
 
 
 # ----------------------------------------------------------------------
@@ -1439,6 +1470,7 @@ def run_doctor(fleet: FleetConfig, paths: Paths, *,
     declared = _read_declared(fleet, paths)
     check_env_vars(fleet, paths, report, declared)
     check_env_modes(fleet, paths, report)
+    check_jq(report)
     check_mcp_configs(fleet, paths, report)
     check_mcp_packages(fleet, paths, report)
     check_npx_cache(paths, report)
