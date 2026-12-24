@@ -3703,10 +3703,10 @@ def switched_words(record):
             said.append(f"The team's file now turns on {job}, but it is paused on this computer and stays paused. To have "
                         "it run, turn it off in the team's file, update, then turn it on and update again.")
         elif held:
-            way = (f"To have it run: systemctl --user enable --now {held[0]}." if held[0].endswith(".timer") else
-                   f"To have it run from the next login: launchctl enable {held[0]}.")
-            said.append(f"The team's file now turns on {job}, but it is switched off on this computer and stays off. "
-                        f"{way}")
+            way = (f": systemctl --user enable --now {held[0]}." if held[0].endswith(".timer") else
+                   f" from the next login: launchctl enable {held[0]}.")
+            said.append(f"The team's file now turns on {job}, but it is switched off on this computer, and the update "
+                        f"leaves it that way. Once the update is done, to have it run{way}")
         elif over and not done:
             continue
         else:

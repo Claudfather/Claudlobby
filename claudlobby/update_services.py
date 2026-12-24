@@ -225,7 +225,8 @@ def _follow_switches(rows, current, candidate, adapter, directory, staged, paire
                         row["switch"] = "held"
                 elif links := _enabling_links(installed):
                     raise UpdateError(f"{installed.stem} is turned on in the team's file, but a link from its earlier "
-                                      f"install is still there. Remove {links[0]}, then run claudlobby host update apply")
+                                      f"install is still there. Remove {links[0]}, run systemctl --user daemon-reload, "
+                                      "then run claudlobby host update continue")
                 else:
                     rows[index] = {**_freeze_added(candidate, adapter, directory, *staged[source], paired),
                                    "switch": "on"}

@@ -198,14 +198,15 @@ def test_a_switch_to_on_says_what_on_this_computer_holds_the_job_back(tmp_path):
     folder = Path(row["installed"][0]["path"]).parent
     services._follow_switches([row], before, now, None, folder, {}, set(), "Linux")
     assert updater.switched_words(Store(tmp_path, row).record) == (
-        "The team's file now turns on the timed job job of team alpha, but it is switched off on this computer and "
-        "stays off. To have it run: systemctl --user enable --now com.alpha.job.timer.")
+        "The team's file now turns on the timed job job of team alpha, but it is switched off on this computer, and "
+        "the update leaves it that way. Once the update is done, to have it run: systemctl --user enable --now com.alpha.job.timer.")
     # Its files were deleted by hand, and the link that enabled it was not: said before anything stops.
     link = folder / "timers.target.wants/com.alpha.job.timer"
     link.parent.mkdir()
     link.symlink_to(folder / "com.alpha.job.timer")
     row["installed"] = []
-    with pytest.raises(services.UpdateError, match=f"Remove {link}, then run claudlobby host update apply"):
+    with pytest.raises(services.UpdateError, match=f"Remove {link}, run systemctl --user "
+                       "daemon-reload, then run claudlobby host update continue"):
         services._follow_switches([row], before, now, None, folder, {}, set(), "Linux")
 
 
@@ -255,7 +256,8 @@ def test_a_mac_loads_a_job_switched_on_unless_the_mac_keeps_it_off(tmp_path, mon
     assert native.states[target] == f"unchanged {'unloaded' if disabled else 'loaded'} inactive"
     assert updater.switched_words({**store.record, "phase": "done"}) == (
         "The team's file now turns on the timed job job of team alpha, but it is switched off on this "
-        f"computer and stays off. To have it run from the next login: launchctl enable {target}." if disabled else
+        "computer, and the update leaves it that way. Once the update is done, to have it run from "
+        f"the next login: launchctl enable {target}." if disabled else
         "This update turned on the timed job job of team alpha.")
 
 
