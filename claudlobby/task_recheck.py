@@ -15,7 +15,7 @@ from .task_defaults import DEFAULT_MAX_AGE_H, DEFAULT_REPEAT_H
 from .task_operations import (TaskConflictError, TaskOperationContext, TaskOperationUnavailableError,
                               TaskRecordingError, _existing, _identities, _prepare, _provenance,
                               _provenance_alias, _raw, _reader, _replayed, _worker, _own_fleet)
-from .task_queries import task_escalations_from_snapshot
+from .task_questions import waiting_questions
 from .task_state import Task, TaskIssue, read_tasks
 
 
@@ -168,7 +168,7 @@ def select(conn: sqlite3.Connection, *, root, fleet_uid: str, now: datetime,
     snapshot = read_tasks(conn, fleet_uid=fleet_uid)
     if any(issue.blocking for issue in snapshot.issues):
         raise RecheckUnresolved(snapshot.issues)
-    escalated = {row.task_id for row in task_escalations_from_snapshot(snapshot).items}
+    escalated = {row.task_id for row in waiting_questions(conn, snapshot, root=root)[0]}
     ordered = [task for task in sorted(snapshot.tasks, key=lambda item: (item.ingest_seq, item.task_id))
                if task.open]
     people = (_person_assigners(conn, fleet_uid, ordered, bot_uids)

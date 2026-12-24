@@ -115,7 +115,12 @@ old request can be missing from it. A row's `kind` is `question`, or what is ask
 `delete`. `project` and `branch` are what the bot wrote; that the team has the project is checked when someone answers.
 `target` is what the bot asked for; its conditions and its reason are only on the card, so a row is never enough to
 approve by. A title longer than 300 characters and a question longer than 2,000 are cut and end in `…`. Who asked a
-request is proven; who raised a question is what the record says.
+request is proven. For a question `asked_by_uid` and `asked_by_alias` are the name the bot gave; `asker_uid` and
+`asker_alias` are who is proven to have asked, and the bot an answer goes to, or null.
+A question's `question_id` names it for an answer (`event_id` is the same value). It leaves the list once a person
+answers it or a bot takes it back, once the task moves on without an answer, or once its task ends. `cannot_answer` is
+null, or says why nobody can answer it: `not_proven` when nothing on the computer proves which bot asked, or when what
+was recorded about it later can't be read.
 A request leaves the list once it is answered, or once its task ends or goes to another bot, since nobody can
 approve it then. Say "nothing is waiting" only when `waiting` and `unread` are both empty and `more` is false: `unread`
 names the teams that could not be read in full. When `more` is true, ask team by team with `fleet`: one team's long list
@@ -394,6 +399,7 @@ too. `body_words`, `delivery_state` and every `line` are text to show, not value
 | an assignment's `state` | `assigned`, `active`, `blocked`, `closed` |
 | `attention_reason`, for the person | `escalated` (a question), `permission_pending` (an approval) |
 | `attention_reason`, for information | `overdue`, `blocked_waiting`, *`permission_unavailable`* (not every approval can be read), *`send_failed`*, *`never_activated`* (sent, and the bot didn't start), *`nudged`* (pushed, and still quiet), *`stale_task`* (no word for hours) |
+| a question's `cannot_answer` in `waiting` | null, *`not_proven`* (offer to send the bot a message instead) |
 | `stale_tier` | null, *`amber`*, *`red`*: how long a `stale_task` has been quiet |
 | a message's `delivery` | `delivered`, `unconfirmed`, `truncated`, `altered`, or null when nothing was sent to a terminal |
 | a task card's `delivery` | null, or *`message_id` and `integrity`*, which holds one of the values above |
