@@ -498,6 +498,8 @@ def _allow_setup(args, paths, store, terminal, *, expected_retained=None, consen
     directory = args.install_directory
     if directory not in directories:
         raise CommandFailure("invalid_argument", "setup directory is not an observed native search path")
+    from .setup import _refuse_unread_unit_folder
+    _refuse_unread_unit_folder(directory)
     account = getattr(args, "account_directory", None)
     if args.template == "local-project" and account is None:
         account = os.environ.get("CLAUDE_CONFIG_DIR") or None

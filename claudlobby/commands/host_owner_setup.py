@@ -236,7 +236,7 @@ def _serving_configuration(args, paths, terminal, cli):
 
 
 def _configuration(args, paths, terminal, cli):
-    from .setup import _template_config, _local_project, _account_directory
+    from .setup import _template_config, _local_project, _account_directory, _refuse_unread_unit_folder
     config = _serving_configuration(args, paths, terminal, cli)
     fleet = _input(terminal, args.target_fleet, "First team name", "web-app")
     template = getattr(args, "template", "revenue-web-app")
@@ -262,6 +262,7 @@ def _configuration(args, paths, terminal, cli):
     directory = Path(_input(terminal, args.install_directory, "Native installation directory", default))
     if directory not in directories:
         raise CommandFailure("invalid_argument", "setup directory is not an observed native search path")
+    _refuse_unread_unit_folder(directory)
     if template == "local-project":
         _local_project(project, forbidden=(paths.root, Path(cli).parent.parent, directory))
     _say(terminal, "Local setup configuration (no credentials): " + json.dumps({**config,

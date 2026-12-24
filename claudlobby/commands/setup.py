@@ -364,6 +364,14 @@ def _restore_config(destination: Path, written: bytes, prior: bytes | None, crea
         return "restore_failed"
 
 
+def _refuse_unread_unit_folder(directory: Path) -> None:
+    """systemd lists `user.control` ahead of every other folder for user units, but keepalive never looks there."""
+    if directory.name == "user.control":
+        units = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "systemd/user"
+        raise CommandFailure("invalid_argument", f"invalid argument: keepalive never looks for bots in {directory}; "
+                             f"the install directory is {units}")
+
+
 def _fleet_setup(args) -> CommandOutput:
     from ..git_update import UpdateError, UpdateStore, _legacy_record, _prepare_update_locked, apply_or_continue
     from ..resources import get_resources
@@ -373,6 +381,7 @@ def _fleet_setup(args) -> CommandOutput:
     require_operator_context()
     if not getattr(args, "install_directory", None):
         raise CommandFailure("invalid_argument", "invalid argument: --install-directory is required")
+    _refuse_unread_unit_folder(Path(args.install_directory))
     if args.seed or not args.fleet or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", args.fleet):
         raise CommandFailure("invalid_argument", "invalid argument: fleet setup requires one exact --fleet name")
     package = get_resources()
