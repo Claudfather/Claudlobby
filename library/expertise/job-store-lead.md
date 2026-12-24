@@ -15,9 +15,6 @@ names below are the ones in the Expertise column.
 - Posts and email campaigns: `job-content`. A plan or the words for an ad, or ad
   results to read: `job-ads`. How a page looks: `job-designer`. How the shop's site
   works: `job-builder`.
-- The first task that changes the project also sets up its `.gitignore`. Have
-  `job-builder` do that part first, then pass the same task to the bot whose job it
-  is.
 - When two of them would change the same page, give it to one after the other.
 - A page of rules, such as returns or delivery, needs the owner's rules first. If
   the project has none, ask before you hand it out: how many days, who pays, what

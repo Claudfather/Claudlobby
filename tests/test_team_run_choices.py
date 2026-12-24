@@ -1,7 +1,7 @@
 """The computer run's team intent with a team a person put together: one card, one start, and what is refused.
 
-The computer and the run are tests/test_team_run.py's; the function that makes the team file is stood in for
-(tests/team_from_choices_stand_in.py).
+The computer and the run are tests/test_team_run.py's; the team file and the card are the real ones
+(tests/test_team_from_choices.py).
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
-from claudlobby import team_choices
+from claudlobby import team_choices, team_from_choices
 from claudlobby.commands import owner_stdio
 from claudlobby.commands.owner_stdio import StdioRefused
 from claudlobby.commands.message_write import _opening_body
@@ -31,7 +31,6 @@ from claudlobby.plane.db import connect, db_file
 from claudlobby.plane.identity import resolve_fleet
 from claudlobby.plane.owner_source import source_host_uid
 from claudlobby.plane.owner_access import AccessDenied, AccessUnavailable
-from tests import team_from_choices_stand_in as stand_in
 from tests.connected_session import CHANGES, change_connection
 from tests.test_plane_owner_setup import ALIAS
 from tests.test_team_run import Channel, _goal_unsent, _linux, _plans, _run
@@ -46,21 +45,20 @@ def bot(mark, place, name, **more):
 
 def choices(**more):
     return {"form": 1, "from": None, "name": "Online store", "mission": "Sell our tea.", "lead": "b1",
-            "bots": [bot("b1", "lead", "Dee"), bot("b2", "builder", "Zoë"), bot("b3", "checker", "Rhea")], "projects": [], **more}
+            "bots": [bot("b1", "cast.dee", "Dee"), bot("b2", "cast.ivo", "Zoë"), bot("b3", "cast.rhea", "Rhea")], "projects": [], **more}
 
 
 def asks(team_id=ID, **more):
     return {"choices": choices(**more), "team_id": team_id}
 
 
-ALONE = {"lead": None, "bots": [bot("b1", "own", "Nova", job="Water the plants.")]}
+ALONE = {"lead": None, "bots": [bot("b1", "cast.nova", "Nova", job="Water the plants.")]}
 
 
 @pytest.fixture
 def computer(tmp_path, monkeypatch):
     computer = Started(tmp_path, monkeypatch)
     _linux(monkeypatch)
-    stand_in.installed(monkeypatch)
     return computer
 
 
@@ -106,14 +104,14 @@ def test_one_bot_alone_starts_without_a_project(computer):
     _run(computer, asks(**ALONE), channel)
     assert channel.scopes[0]["project"] is None and _row(computer)["project"] is None
     assert not computer.projects.exists() or not list(computer.projects.iterdir())
-    assert "You work alone" in _file(computer)["bots"]["lead"]["startup_prompt"]
+    assert "You work alone" in _file(computer)["bots"]["nova"]["startup_prompt"]
 
 
 def test_the_choices_that_cannot_be_taken_are_refused_before_a_card(computer):
     before = read_update(computer.case.installation)
     bots = choices()["bots"]
     assert _refusal(computer, asks(name="x" * 61)) == ("too_long", {"field": "name"}, [])
-    assert _refusal(computer, asks(bots=[*bots[:2], bot("b3", "checker", "Owner")])) == (
+    assert _refusal(computer, asks(bots=[*bots[:2], bot("b3", "cast.rhea", "Owner")])) == (
         "name_reads_as_person", {"field": "name", "bot": "b3"}, [])
     assert _refusal(computer, asks(form=2))[0] == "choices_form"
     assert _refusal(computer, asks(name="\ud800"))[0] == "hidden_text"
@@ -161,13 +159,13 @@ def test_anything_that_changed_while_the_card_was_open_starts_nothing(computer, 
         elif change == "project":
             computer.take("online-store")
         elif change == "card":
-            made = stand_in.make
-            import claudlobby.team_from_choices as module
+            made = team_from_choices.make
+
             def other(*args, **kwargs):
                 result = made(*args, **kwargs)
                 result.card["can"].append("Something else.")
                 return result
-            monkeypatch.setattr(module, "make", other)
+            monkeypatch.setattr(team_from_choices, "make", other)
         elif change == "settings":
             path = computer.case.root / "changed.yaml"
             path.write_text("{}\n")
@@ -262,8 +260,8 @@ def _start(console, client, **intent):
 def largest():
     face = "\U0001F600"
     return choices(name=face * 60, mission=face * 500, projects=["a" * 40], bots=[
-        bot(f"b{number}", "own", f"{face * 37}{number:03}", job=face * 300, voice="calm-incident-commander")
-        for number in range(1, 16)] + [bot("b16", "checker", face * 40)])
+        bot(f"b{number}", "cast.nova", f"{face * 37}{number:03}", job=face * 300, voice="calm-incident-commander")
+        for number in range(1, 16)] + [bot("b16", "cast.rhea", face * 40)])
 
 
 def test_the_largest_team_goes_the_whole_way(computer):

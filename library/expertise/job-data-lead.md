@@ -17,5 +17,3 @@ The names below are the ones in the Expertise column.
   queries and notes. `job-warehouse-reviewer` when the question is what a change
   reads, costs or locks. Also ask both when a change to a large or shared table
   affects the numbers and the cost.
-- The project's first task sets up its `.gitignore`: give it to an engineer who
-  may change more than notes and queries.

@@ -1061,10 +1061,9 @@ def team(owner_clock, profile, tmp_path, monkeypatch):  # noqa: F811
 
 @pytest.fixture
 def choices(owner_clock, tmp_path, monkeypatch):  # noqa: F811
-    """The team run with a team a person put together. ``by_choice`` holds the bots, and a stand-in makes the file."""
+    """The team run with a team a person put together. ``by_choice`` holds the bots."""
     samples = Samples()
     samples.say(tmp_path.resolve() / "home", "/home/claudlobby")
-    by_choice.stand_in.installed(monkeypatch)
 
     def run(computer, case, intent, channel=None):
         channel = channel or team_run.Channel(answer=PERSON)

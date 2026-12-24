@@ -1,6 +1,6 @@
 {
   "door": "The website's `team` run for a team a person put together: the computer guide with `start_team`",
-  "about": "`cards` are the questions the computer put to the person, in order, as `action` and `scope`; `answer` is what the run came to. A stand-in for the page took the cards and answered, and a stand-in made the team file, so the sentences and the bots' jobs on the card are not the real ones; every field is. It starts the first team, and never finishes an earlier start.",
+  "about": "`cards` are the questions the computer put to the person, in order, as `action` and `scope`; `answer` is what the run came to. A stand-in for the page took the cards and answered them; the team file and the card are the real ones. It starts the first team, and never finishes an earlier start.",
   "command_line": "None yet.",
   "guesses": {},
   "cases": {
@@ -16,7 +16,6 @@
         "unknown_voice": "This computer doesn't know the bot's voice. Another voice or the update solves it.",
         "unknown_model": "This computer doesn't know the bot's model. Another one solves it.",
         "no_lead": "Two bots or more, and nobody leads.",
-        "no_reviewer": "Two bots or more, and nobody checks the work.",
         "no_job": "The bot's own job is empty.",
         "job_not_allowed": "The bot already has a job and was given another one.",
         "hidden_text": "A name, the mission or a job has a character that can't be seen.",
@@ -43,7 +42,7 @@
             "bots": [
               {
                 "id": "b1",
-                "from": "lead",
+                "from": "cast.dee",
                 "name": "Dee",
                 "voice": null,
                 "model": "sonnet",
@@ -51,7 +50,7 @@
               },
               {
                 "id": "b2",
-                "from": "builder",
+                "from": "cast.ivo",
                 "name": "Zoë",
                 "voice": null,
                 "model": "sonnet",
@@ -59,7 +58,7 @@
               },
               {
                 "id": "b3",
-                "from": "checker",
+                "from": "cast.rhea",
                 "name": "Rhea",
                 "voice": null,
                 "model": "sonnet",
@@ -93,7 +92,7 @@
             "bots": [
               {
                 "id": "b1",
-                "from": "lead",
+                "from": "cast.dee",
                 "name": "Dee",
                 "voice": null,
                 "model": "sonnet",
@@ -101,7 +100,7 @@
               },
               {
                 "id": "b2",
-                "from": "builder",
+                "from": "cast.ivo",
                 "name": "Zoë",
                 "voice": null,
                 "model": "sonnet",
@@ -109,7 +108,7 @@
               },
               {
                 "id": "b3",
-                "from": "checker",
+                "from": "cast.rhea",
                 "name": "Owner",
                 "voice": null,
                 "model": "sonnet",
@@ -144,7 +143,7 @@
             "bots": [
               {
                 "id": "b1",
-                "from": "lead",
+                "from": "cast.dee",
                 "name": "Dee",
                 "voice": null,
                 "model": "sonnet",
@@ -152,7 +151,7 @@
               },
               {
                 "id": "b2",
-                "from": "builder",
+                "from": "cast.ivo",
                 "name": "Zoë",
                 "voice": null,
                 "model": "sonnet",
@@ -160,7 +159,7 @@
               },
               {
                 "id": "b3",
-                "from": "checker",
+                "from": "cast.rhea",
                 "name": "Rhea",
                 "voice": null,
                 "model": "sonnet",
@@ -194,7 +193,7 @@
             "bots": [
               {
                 "id": "b1",
-                "from": "lead",
+                "from": "cast.dee",
                 "name": "Dee",
                 "voice": null,
                 "model": "sonnet",
@@ -202,7 +201,7 @@
               },
               {
                 "id": "b2",
-                "from": "builder",
+                "from": "cast.ivo",
                 "name": "Zoë",
                 "voice": null,
                 "model": "sonnet",
@@ -210,7 +209,7 @@
               },
               {
                 "id": "b3",
-                "from": "checker",
+                "from": "cast.rhea",
                 "name": "Rhea",
                 "voice": null,
                 "model": "sonnet",
@@ -246,7 +245,7 @@
             "bots": [
               {
                 "id": "b1",
-                "from": "own",
+                "from": "cast.nova",
                 "name": "Nova",
                 "voice": null,
                 "model": "sonnet",
@@ -270,14 +269,14 @@
             "lead": {
               "name": "nova",
               "may": [
-                "Hands out the work and talks to you."
+                "Takes your requests and does the work itself."
               ]
             },
             "bots": [
               {
                 "name": "nova",
                 "shown": "Nova",
-                "from": "own",
+                "from": "cast.nova",
                 "job": "Water the plants.",
                 "own_job": true,
                 "model": "sonnet",
@@ -287,12 +286,17 @@
             ],
             "project": null,
             "can": [
-              "Run commands on this computer under your account."
+              "Run commands on this computer under your account.",
+              "Look things up on the web.",
+              "Send you one first message, asking what to do first."
             ],
             "asks_first": [
-              "adding work to your project"
+              "deploying",
+              "spending money",
+              "deleting data",
+              "sending a message to anyone outside the team"
             ],
-            "connected": "No inbox, calendar, shop or account is connected for them.",
+            "connected": "No inbox, calendar, shop or account is connected for it.",
             "nobody_checks": true,
             "nobody_changes": true,
             "gaps": [],
@@ -321,7 +325,7 @@
             "bots": [
               {
                 "id": "b1",
-                "from": "lead",
+                "from": "cast.dee",
                 "name": "Dee",
                 "voice": null,
                 "model": "sonnet",
@@ -329,7 +333,7 @@
               },
               {
                 "id": "b2",
-                "from": "builder",
+                "from": "cast.ivo",
                 "name": "Zoë",
                 "voice": null,
                 "model": "sonnet",
@@ -337,7 +341,7 @@
               },
               {
                 "id": "b3",
-                "from": "checker",
+                "from": "cast.rhea",
                 "name": "Rhea",
                 "voice": null,
                 "model": "sonnet",
@@ -361,15 +365,17 @@
             "lead": {
               "name": "dee",
               "may": [
-                "Hands out the work and talks to you."
+                "Hands out the work and talks to you.",
+                "Asks for your OK before a change goes into the project.",
+                "Is told to change no files in the project."
               ]
             },
             "bots": [
               {
                 "name": "dee",
                 "shown": "Dee",
-                "from": "lead",
-                "job": "Its job in one line.",
+                "from": "cast.dee",
+                "job": "Takes your requests, plans the work, hands it out and reports back to you.",
                 "own_job": false,
                 "model": "sonnet",
                 "voice": null,
@@ -378,8 +384,8 @@
               {
                 "name": "zoe",
                 "shown": "Zoë",
-                "from": "builder",
-                "job": "Its job in one line.",
+                "from": "cast.ivo",
+                "job": "Builds features, and finds the cause of a fault before fixing it.",
                 "own_job": false,
                 "model": "sonnet",
                 "voice": null,
@@ -388,8 +394,8 @@
               {
                 "name": "rhea",
                 "shown": "Rhea",
-                "from": "checker",
-                "job": "Its job in one line.",
+                "from": "cast.rhea",
+                "job": "Reviews each change and tries to break it.",
                 "own_job": false,
                 "model": "sonnet",
                 "voice": null,
@@ -398,10 +404,19 @@
             ],
             "project": "online-store",
             "can": [
-              "Run commands on this computer under your account."
+              "Run commands on this computer under your account.",
+              "Look things up on the web.",
+              "Change files in their own copies of the project, on branches of their own.",
+              "Install what the project needs, and run its tests and build.",
+              "Write to each other and hand work on.",
+              "Send you one first message, asking what to do first."
             ],
             "asks_first": [
-              "adding work to your project"
+              "adding work to your project",
+              "deploying",
+              "spending money",
+              "deleting data",
+              "sending a message to anyone outside the team"
             ],
             "connected": "No inbox, calendar, shop or account is connected for them.",
             "nobody_checks": false,
@@ -432,7 +447,7 @@
             "bots": [
               {
                 "id": "b1",
-                "from": "lead",
+                "from": "cast.dee",
                 "name": "Dee",
                 "voice": null,
                 "model": "sonnet",
@@ -440,7 +455,7 @@
               },
               {
                 "id": "b2",
-                "from": "builder",
+                "from": "cast.ivo",
                 "name": "Zoë",
                 "voice": null,
                 "model": "sonnet",
@@ -448,7 +463,7 @@
               },
               {
                 "id": "b3",
-                "from": "checker",
+                "from": "cast.rhea",
                 "name": "Rhea",
                 "voice": null,
                 "model": "sonnet",
@@ -472,15 +487,17 @@
             "lead": {
               "name": "dee",
               "may": [
-                "Hands out the work and talks to you."
+                "Hands out the work and talks to you.",
+                "Asks for your OK before a change goes into the project.",
+                "Is told to change no files in the project."
               ]
             },
             "bots": [
               {
                 "name": "dee",
                 "shown": "Dee",
-                "from": "lead",
-                "job": "Its job in one line.",
+                "from": "cast.dee",
+                "job": "Takes your requests, plans the work, hands it out and reports back to you.",
                 "own_job": false,
                 "model": "sonnet",
                 "voice": null,
@@ -489,8 +506,8 @@
               {
                 "name": "zoe",
                 "shown": "Zoë",
-                "from": "builder",
-                "job": "Its job in one line.",
+                "from": "cast.ivo",
+                "job": "Builds features, and finds the cause of a fault before fixing it.",
                 "own_job": false,
                 "model": "sonnet",
                 "voice": null,
@@ -499,8 +516,8 @@
               {
                 "name": "rhea",
                 "shown": "Rhea",
-                "from": "checker",
-                "job": "Its job in one line.",
+                "from": "cast.rhea",
+                "job": "Reviews each change and tries to break it.",
                 "own_job": false,
                 "model": "sonnet",
                 "voice": null,
@@ -509,10 +526,19 @@
             ],
             "project": "online-store",
             "can": [
-              "Run commands on this computer under your account."
+              "Run commands on this computer under your account.",
+              "Look things up on the web.",
+              "Change files in their own copies of the project, on branches of their own.",
+              "Install what the project needs, and run its tests and build.",
+              "Write to each other and hand work on.",
+              "Send you one first message, asking what to do first."
             ],
             "asks_first": [
-              "adding work to your project"
+              "adding work to your project",
+              "deploying",
+              "spending money",
+              "deleting data",
+              "sending a message to anyone outside the team"
             ],
             "connected": "No inbox, calendar, shop or account is connected for them.",
             "nobody_checks": false,
@@ -545,7 +571,7 @@
             "bots": [
               {
                 "id": "b1",
-                "from": "lead",
+                "from": "cast.dee",
                 "name": "Dee",
                 "voice": null,
                 "model": "sonnet",
@@ -553,7 +579,7 @@
               },
               {
                 "id": "b2",
-                "from": "builder",
+                "from": "cast.ivo",
                 "name": "Zoë",
                 "voice": null,
                 "model": "sonnet",
@@ -561,7 +587,7 @@
               },
               {
                 "id": "b3",
-                "from": "checker",
+                "from": "cast.rhea",
                 "name": "Rhea",
                 "voice": null,
                 "model": "sonnet",
@@ -596,7 +622,7 @@
             "bots": [
               {
                 "id": "b1",
-                "from": "lead",
+                "from": "cast.dee",
                 "name": "Dee",
                 "voice": null,
                 "model": "sonnet",
@@ -604,7 +630,7 @@
               },
               {
                 "id": "b2",
-                "from": "builder",
+                "from": "cast.ivo",
                 "name": "Zoë",
                 "voice": null,
                 "model": "sonnet",
@@ -612,7 +638,7 @@
               },
               {
                 "id": "b3",
-                "from": "checker",
+                "from": "cast.rhea",
                 "name": "Rhea",
                 "voice": null,
                 "model": "sonnet",
@@ -647,7 +673,7 @@
             "bots": [
               {
                 "id": "b1",
-                "from": "lead",
+                "from": "cast.dee",
                 "name": "Dee",
                 "voice": null,
                 "model": "sonnet",
@@ -655,7 +681,7 @@
               },
               {
                 "id": "b2",
-                "from": "builder",
+                "from": "cast.ivo",
                 "name": "Zoë",
                 "voice": null,
                 "model": "sonnet",
@@ -663,7 +689,7 @@
               },
               {
                 "id": "b3",
-                "from": "checker",
+                "from": "cast.rhea",
                 "name": "Rhea",
                 "voice": null,
                 "model": "sonnet",
@@ -719,7 +745,7 @@
             "bots": [
               {
                 "id": "b1",
-                "from": "lead",
+                "from": "cast.dee",
                 "name": "Dee",
                 "voice": null,
                 "model": "sonnet",
@@ -727,7 +753,7 @@
               },
               {
                 "id": "b2",
-                "from": "builder",
+                "from": "cast.ivo",
                 "name": "Zoë",
                 "voice": null,
                 "model": "sonnet",
@@ -735,7 +761,7 @@
               },
               {
                 "id": "b3",
-                "from": "checker",
+                "from": "cast.rhea",
                 "name": "Rhea",
                 "voice": null,
                 "model": "sonnet",
@@ -770,7 +796,7 @@
             "bots": [
               {
                 "id": "b1",
-                "from": "lead",
+                "from": "cast.dee",
                 "name": "Dee",
                 "voice": null,
                 "model": "sonnet",
@@ -778,7 +804,7 @@
               },
               {
                 "id": "b2",
-                "from": "builder",
+                "from": "cast.ivo",
                 "name": "Zoë",
                 "voice": null,
                 "model": "sonnet",
@@ -786,7 +812,7 @@
               },
               {
                 "id": "b3",
-                "from": "checker",
+                "from": "cast.rhea",
                 "name": "Rhea",
                 "voice": null,
                 "model": "sonnet",
