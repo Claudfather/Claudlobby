@@ -89,12 +89,12 @@ def prepared(module, home, python, *, ref=OLD, complete=True, source=True):
 
 
 # Every name the guide's first steps write beside a preparation, and each crash leftover.
-GUIDE_FILES = ("data/.env", "data/state/host-uid", "data/state/update.lock", "data/state/setup-preview.lock",
+GUIDE_FILES = ("data/.env", "data/.env.lock", "data/state/owner/owner.sock.guide", "data/state/host-uid", "data/state/update.lock", "data/state/setup-preview.lock",
                "data/state/provider-signin.lock", "data/state/owner/owner.sock.lock",
                "data/state/plane/owner-access.db", "data/state/plane/owner-access.db-wal",
                "data/state/plane/owner-access.db-shm", "data/state/plane/owner-access.db-journal",
                "host-policy/system.yaml", "provider-bin/claude")
-LEFTOVER_FILES = ("install/.update-x1", "install/.installation-x1", "install/bin/.launcher-x1",
+LEFTOVER_FILES = ("data/.env.tmp-claudlobby-a1b2c3d4", "data/state/owner/owner.sock.guide-stop", "install/.update-x1", "install/.installation-x1", "install/bin/.launcher-x1",
                   "install/cache/.update-x1", "data/state/.host-uid.12.abc.tmp", "data/state/plane/.owner-access-x1",
                   "host-policy/.owner-policy-x1", "provider-bin/.claude-stage-x1")
 
@@ -248,7 +248,7 @@ def test_no_family_folder_and_an_empty_one_are_absent(tmp_path, monkeypatch):
 
 # What a started team leaves; the names are written out here, not read from the installer.
 STARTED = {
-    "data/runtime": "dir", "data/local": "dir",
+    "data/runtime": "dir",
     "data/state/config.json": "file", "data/state/selected-release.json": "file",
     "data/state/migrations": "dir", "data/state/activations": "dir", "data/state/update.json": "file",
     "data/state/update-work": "dir", "data/state/releases": "dir", "data/state/config-plans": "dir",
@@ -274,6 +274,23 @@ def test_each_sign_a_team_was_started_refuses_with_nothing_removed(tmp_path, mon
     module, home, family, outer = world(tmp_path, monkeypatch)
     make(family / name, STARTED[name])
     refuses_both(module, home, "started")
+
+
+@pytest.mark.parametrize("name", ["data/local/web-app/fleet.yaml", "data/local/notes.txt", "data/fleet.yaml"])
+def test_teams_somebody_wrote_are_named_and_never_removed(tmp_path, monkeypatch, name):
+    module, home, family, outer = world(tmp_path, monkeypatch)
+    put(family / name, b"a person's own team")
+    refuses_both(module, home, "team_files")
+    # Beside any sign of a start it stays the started computer it is.
+    put(family / "data/state/update.json", b"{}")
+    refuses_both(module, home, "started")
+    (family / "data/state/update.json").unlink()
+    # Moved somewhere else, setup can go on.
+    (family / name).rename(home / "kept.yaml")
+    if "local" in name:
+        import shutil
+        shutil.rmtree(family / "data/local")
+    removed_cleanly(module, home, family, outer)
 
 
 @pytest.mark.parametrize("unit", ["claudlobby-plane-owner.service", "claudlobby-x.timer", "other.service",
@@ -538,6 +555,13 @@ def test_the_receipt_at_the_requested_revision_has_nothing_to_start_again(tmp_pa
         refused(module, home, verb, "already_current", revision=OLD)
 
 
+def test_an_install_cut_off_at_the_requested_revision_is_removed(tmp_path, monkeypatch):
+    # Where the next prepare could not go on: Git's own lock is still in the checkout.
+    module, home, family, outer = world(tmp_path, monkeypatch, complete=False, guided=False, ref=NEW)
+    put(family / "install/src/.git/index.lock", b"")
+    removed_cleanly(module, home, family, outer)
+
+
 def test_installation_json_that_names_another_data_root_refuses(tmp_path, monkeypatch):
     module, home, family, outer = world(tmp_path, monkeypatch)
     rewrite(family, "install/installation.json", data_root="/elsewhere")
@@ -618,7 +642,8 @@ def test_the_allow_list_and_the_guide_fixture_name_the_same_files(tmp_path, monk
         ("install", "src"), ("install", "env"), ("install", "bin"), ("install", "cache"),
         ("bin", "claudlobby"), ("bin", "claudlobby-update"),
         ("cache", "bootstrap-wheels"), ("cache", "bootstrap-requirements.lock"),
-        ("data", ".env"), ("data", "state"),
+        ("data", ".env"), ("data", ".env.lock"), ("data", "state"), ("owner", "owner.sock.guide"),
+        ("owner", "owner.sock.guide-stop"),
         ("state", "runtime-use.lock"), ("state", "update.lock"), ("state", "setup-preview.lock"),
         ("state", "provider-signin.lock"), ("state", "host-uid"), ("state", "owner"), ("state", "plane"),
         ("state", "provider-signin"), ("owner", "owner.sock"), ("owner", "owner.sock.lock"),
@@ -661,7 +686,8 @@ def hold(path, mode):
 
 @pytest.mark.parametrize("name", ["data/state/runtime-use.lock", "data/state/update.lock",
                                   "data/state/owner/owner.sock.lock", "data/state/setup-preview.lock",
-                                  "data/state/provider-signin.lock"])
+                                  "data/state/provider-signin.lock", "data/state/owner/owner.sock.guide",
+                                  "data/.env.lock"])
 def test_a_held_lock_means_in_use_and_nothing_is_removed(tmp_path, monkeypatch, name):
     module, home, family, outer = world(tmp_path, monkeypatch)
     held = hold(family / name, fcntl.LOCK_EX)
@@ -716,7 +742,8 @@ def test_the_status_verb_takes_no_lock_exclusively_and_writes_nothing(tmp_path, 
 def test_the_removal_takes_every_lock_exclusively_in_order(tmp_path, monkeypatch):
     module, home, family, outer = world(tmp_path, monkeypatch)
     names = ["install/preparation.lock", "data/state/runtime-use.lock", "data/state/update.lock",
-             "data/state/owner/owner.sock.lock", "data/state/setup-preview.lock", "data/state/provider-signin.lock"]
+             "data/state/owner/owner.sock.lock", "data/state/setup-preview.lock", "data/state/provider-signin.lock",
+             "data/state/owner/owner.sock.guide", "data/.env.lock"]
     inodes = [(family / name).lstat().st_ino for name in names]
     held = []
     real = fcntl.flock

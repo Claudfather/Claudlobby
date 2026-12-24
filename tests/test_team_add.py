@@ -20,7 +20,7 @@ from claudlobby.commands.fleet_add import fleet_add
 from claudlobby.team_add import TeamAddRefused, plan_team, start_team
 from tests.prepared_computer import saved_copies_unchanged  # noqa: F401
 from tests.test_add_team_or_bot import _bots, _config, _in_use, _second, _state
-from tests.test_update_addition import _start, _stopped
+from tests.test_update_addition import _computer, _start, _stopped
 
 FIRST = ["web-app/engineer", "web-app/lead", "web-app/reviewer"]
 #: The computer replaces the operator gate; this is the real one.
@@ -97,6 +97,24 @@ def test_the_command_names_what_is_not_live(tmp_path, monkeypatch):
         _command(case, tmp_path, monkeypatch)
     assert caught.value.data["files"] == files
     assert caught.value.error.hint == "what isn't live: " + ", ".join(files[:5]) + " and 2 more"
+
+
+@pytest.mark.parametrize("teams", [True, False])
+def test_a_team_file_no_start_has_taken_in_is_named(tmp_path, monkeypatch, teams):
+    case = _in_use(tmp_path, monkeypatch) if teams else _computer(tmp_path, monkeypatch)
+    review = _command(case, tmp_path, monkeypatch).data["review"]
+    waiting = case.root / "local/other/fleet.yaml"
+    waiting.parent.mkdir(parents=True)
+    waiting.write_bytes(_file(case, "other"))
+    before = _state(case)
+    for start in (None, review):
+        with pytest.raises(CommandFailure, match="no start has taken in: ") as caught:
+            _command(case, tmp_path, monkeypatch, start=start)
+        assert str(waiting) in caught.value.error.message and caught.value.data["reason"] == "team_file_waiting"
+    assert _state(case) == before
+    waiting.unlink()  # moved somewhere else: the same plan holds again
+    waiting.parent.rmdir()
+    assert _command(case, tmp_path, monkeypatch, start=review).lines[-1].startswith("Started.")
 
 
 def test_a_team_the_registry_lost_refuses_the_start_before_anything_stops(tmp_path, monkeypatch):

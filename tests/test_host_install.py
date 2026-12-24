@@ -1,6 +1,8 @@
 """Bounded preinstall protocol and real disposable Git/child fixtures."""
 import ast
+import base64
 import builtins
+import gzip
 import hashlib
 import json
 import os
@@ -834,17 +836,14 @@ def test_status_never_reports_absent_beside_setup_state(tmp_path, monkeypatch):
 
 
 def test_the_installer_sent_as_one_argument_stays_within_the_websites_margin():
-    # The website's carrier sends the installer as one exec argument:
-    # [/bin/]sh -c '<installer, each single quote escaped>' host-install <verb>.
-    # Linux refuses one argument over 131072 bytes (MAX_ARG_STRLEN, counting the
-    # terminating NUL). The website's own test keeps a 4096-byte margin; the same
+    # The website's carrier sends the installer as one exec argument, compressed (packedCommand
+    # in its tsconnect patch). Linux refuses one argument over 131072 bytes (MAX_ARG_STRLEN,
+    # counting the terminating NUL). The website's own test keeps a 4096-byte margin; the same
     # bound here makes a change that would fail there fail in this repository first.
-    escaped = SCRIPT.read_bytes().replace(b"'", b"'\\''")
-    longest = max(len(prefix + b"sh -c '" + escaped + b"' host-install " + verb) + 1
-                  for verb in (b"prepare", b"status", b"update-status", b"update", b"update-continue",
-                               b"start-again-status", b"start-again")
-                  for prefix in (b"", b"/bin/"))
-    assert longest <= 131072 - 4096, f"installer command is {longest} bytes; the bound is {131072 - 4096}"
+    packed = base64.b64encode(gzip.compress(SCRIPT.read_bytes(), 9))
+    command = (b"sh -c 'claudlobby_script=$(PATH=/usr/bin:/bin; printf %s " + packed
+               + b" | base64 -d | gzip -dc) || exit 6; eval \"$claudlobby_script\"' host-install start-again-status")
+    assert len(command) + 1 <= 131072 - 4096, f"installer command is {len(command)} bytes; the bound is {131072 - 4096}"
 
 
 def test_darwin_policy_embeddings_and_existing_python_selector_are_exact():

@@ -2313,7 +2313,7 @@ def update_main(action, fd=0):
 START_AGAIN_ACTIONS = {"start-again-status": "host-start-again-status-v1", "start-again": "host-start-again-v1"}
 # A held preparation lock answers busy (preparation_in_progress); any other failure is unavailable.
 START_AGAIN_REFUSALS = {"account_changed", "already_current", "identity_changed", "started", "in_use",
-                        "unknown_content", "first_team_not_empty"}
+                        "unknown_content", "team_files", "first_team_not_empty"}
 # Moved into family/start-again in this order, install last: while install/ is in place the
 # computer still reads as prepared, and a run that stopped part way is finished by the next.
 START_AGAIN_ORDER = ("data", "staging", "provider-profile", "provider-bin", "host-policy", "install")
@@ -2326,11 +2326,11 @@ LAYOUT = {
     "bin": ({"claudlobby": "f", "claudlobby-update": "f"}, ((r"\.launcher-.+", "f"),)),
     "cache": ({"bootstrap-wheels": "wheels", "bootstrap-requirements.lock": "f"}, ((r"\.update-.+", "f"),)),
     "wheels": ({}, ((r".+\.whl", "f"),)),
-    "data": ({".env": "f", "state": "state"}, ()),
+    "data": ({".env": "f", ".env.lock": "f", "state": "state"}, ((r"\.env\.tmp-claudlobby-.+", "f"),)),
     "state": ({"runtime-use.lock": "f", "update.lock": "f", "setup-preview.lock": "f", "provider-signin.lock": "f",
                "host-uid": "f", "owner": "owner", "plane": "plane", "provider-signin": "signin"},
               ((r"\.host-uid\..+\.tmp", "f"),)),
-    "owner": ({"owner.sock": "s", "owner.sock.lock": "f"}, ()),
+    "owner": ({"owner.sock": "s", "owner.sock.lock": "f", "owner.sock.guide": "f", "owner.sock.guide-stop": "f"}, ()),
     "plane": ({"owner-access.db": "f", "owner-access.db-wal": "f", "owner-access.db-shm": "f",
                "owner-access.db-journal": "f"}, ((r"\.owner-access-.+", "f"),)),
     "signin": ({}, ((r"claude-signin-" + UUID.pattern, "attempt"),)),
@@ -2340,8 +2340,7 @@ LAYOUT = {
 }
 COMPONENTS = {"install": "install", "data": "data", "staging": "t", "host-policy": "host-policy",
               "provider-bin": "provider-bin", "provider-profile": "t"}
-# Any of these means a team was started: refused as `started`, before anything is removed.
-STARTED_DATA = {"runtime", "local"}
+# Any of these, or data/runtime, means a team was started: refused as `started`, before anything is removed.
 STARTED_STATE = {"config.json", "selected-release.json", "migrations", "activations", "update.json",
                  "update-work", "releases", "config-plans"}
 STARTED_STATE_PREFIXES = ("restored-backup", "setup-finish-")
@@ -2349,7 +2348,8 @@ STARTED_UPDATER_JOB = "com.claudlobby.update."
 LINUX_UNIT_SUFFIXES = (".service", ".timer", ".socket", ".path", ".target", ".mount", ".slice")
 # The locks held after install/preparation.lock, relative to data/, when the file exists.
 START_AGAIN_LOCKS = ("state/runtime-use.lock", "state/update.lock", "state/owner/owner.sock.lock",
-                     "state/setup-preview.lock", "state/provider-signin.lock")
+                     "state/setup-preview.lock", "state/provider-signin.lock", "state/owner/owner.sock.guide",
+                     ".env.lock")
 
 
 def _listing(path):
@@ -2436,7 +2436,7 @@ def _owned_tree(root, device):
 
 
 def _recorded_ref(install, pin):
-    # Only the receipt's revision: equal to the pin, there is nothing to start again.
+    # Only the receipt's revision: finished and equal to the pin, there is nothing to start again.
     try:
         recorded = read_json(install / "preparation.json")
         ref = recorded.get("ref") if isinstance(recorded, dict) else None
@@ -2445,7 +2445,7 @@ def _recorded_ref(install, pin):
         found = False
     if not found:
         raise Refusal("identity_changed")
-    if ref == pin:
+    if ref == pin and recorded.get("complete") is not False:
         raise Refusal("already_current")
     return ref
 
@@ -2472,9 +2472,8 @@ def _owned_receipt(install, data, python, ref):
 
 def _started_check(family, home):
     data = family / "data"
-    for name in _listing(data):
-        if name in STARTED_DATA:
-            raise Refusal("started")
+    if "runtime" in _listing(data):
+        raise Refusal("started")
     for name in _listing(data / "state"):
         if name in STARTED_STATE or name.startswith(STARTED_STATE_PREFIXES):
             raise Refusal("started")
@@ -2487,6 +2486,9 @@ def _started_check(family, home):
         if (name.startswith(("com.claudlobby.", "claudlobby-")) if platform.system() == "Darwin"
                 else name.startswith("claudlobby") or name.endswith(LINUX_UNIT_SUFFIXES)):
             raise Refusal("started")
+    # Teams somebody wrote, on a computer that shows no other sign of a start: theirs, never removed.
+    if {"local", "fleet.yaml"} & set(_listing(data)):
+        raise Refusal("team_files")
 
 
 def _first_team_check(home):
