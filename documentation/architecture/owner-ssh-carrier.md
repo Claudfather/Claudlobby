@@ -617,6 +617,10 @@ null.
 - `blocked`: what is there cannot be used, or an install that was cut off cannot go on.
   `fault` says why.
 
+After `incomplete` with `other`, and after `blocked`, the client asks [`start-again-status`](#starting-again-on-a-computer-that-never-started)
+before it says anything: a removal that was cut off reads here as `blocked` with `unknown_content`, and
+only `start-again-status` says `eligible` for it.
+
 `fault` is one of:
 
 - `identity_changed`: a part of the install is missing or not as setup left it.

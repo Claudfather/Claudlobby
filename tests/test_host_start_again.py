@@ -23,7 +23,7 @@ import pytest
 from tests.conftest import constructed_env
 from tests.test_host_install import (  # noqa: F401  (local_install_source is a fixture)
     REVISION, SCRIPT, _commit, _darwin_policy_fixture, add_setup_state, frame, invoke_fixture,
-    local_install_source, payload, profile, snapshot)
+    invoke_update, local_install_source, payload, profile, snapshot, update_frame)
 
 OLD, NEW = "b" * 40, "c" * 40
 FAMILY = ".local/share/claudlobby-browser"
@@ -832,6 +832,13 @@ class Renames:
 ORDER = ["data", "staging", "provider-profile", "provider-bin", "host-policy", "install"]
 
 
+def cut_off(family, moved):
+    """What a removal leaves that stopped after it moved that many folders."""
+    (family / "start-again").mkdir(mode=0o700)
+    for name in ORDER[:moved]:
+        (family / name).rename(family / "start-again" / name)
+
+
 def test_the_folders_move_in_the_planned_order_install_last(tmp_path, monkeypatch):
     module, home, family, outer = world(tmp_path, monkeypatch)
     renames = Renames(monkeypatch)
@@ -864,6 +871,18 @@ def test_a_crash_after_each_rename_is_finished_by_a_second_press(tmp_path, monke
         assert call(module, "start-again") == {"state": "removed", "next": "prepare"}
     assert os.listdir(family) == [] and beyond(home) == before
     assert call(module, "start-again") == {"state": "absent", "next": "prepare"}
+
+
+@pytest.mark.parametrize("moved", [1, 6])
+def test_a_removal_that_was_cut_off_blocks_the_look_and_is_eligible_here(tmp_path, monkeypatch, moved):
+    """Why a page asks this verb after `blocked`: the look alone would call the computer unusable."""
+    module, home, family, outer = world(tmp_path, monkeypatch)
+    cut_off(family, moved)
+    result, look, _children = invoke_update(tmp_path, home, "update-status", update_frame(compare_revision=NEW, detail_version=1))
+    assert (result.returncode, look["state"], look["fault"]) == (0, "blocked", "unknown_content")
+    request = frame(source_revision=NEW, expected_uid=os.geteuid())
+    answers = [invoke_start(tmp_path, home, verb, request, commits=False)[1] for verb in VERBS]
+    assert [answer["state"] for answer in answers] == ["eligible", "removed"] and os.listdir(family) == []
 
 
 def test_the_crash_after_install_moved_is_not_answered_absent(tmp_path, monkeypatch):
