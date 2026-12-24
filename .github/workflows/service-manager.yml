@@ -1,0 +1,56 @@
+name: service-manager
+
+# Scripts that need a real systemd: each drives its own throwaway units on a fresh
+# Ubuntu machine, which is thrown away afterwards. No secret, account or bot.
+# Weekly, by hand, and for a pull request that changes a script or the code that
+# starts, stops, installs or removes units. Never for every push.
+
+on:
+  schedule:
+    - cron: "41 6 * * 1"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/service-manager.yml
+      - harness/job-switch-canary.py
+      - claudlobby/update_services.py
+      - claudlobby/_runtime_scripts/supervisor.sh
+
+permissions:
+  contents: read
+
+concurrency:
+  group: service-manager-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    name: ${{ matrix.script }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        script:
+          - harness/job-switch-canary.py
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install isolated package
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install -e .
+      - name: Start this account's own service manager
+        run: |
+          sudo loginctl enable-linger "$(id -un)"
+          sudo systemctl start "user@$(id -u).service"
+          echo "XDG_RUNTIME_DIR=/run/user/$(id -u)" >> "$GITHUB_ENV"
+          echo "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus" >> "$GITHUB_ENV"
+      - name: Run the script
+        env:
+          SCRIPT: ${{ matrix.script }}
+        run: .venv/bin/python "$SCRIPT"

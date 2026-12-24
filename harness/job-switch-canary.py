@@ -19,8 +19,8 @@ On Linux, three things more that only a real systemd can show:
     the same timer, started with its old stamp, does run at once: so the check before this one can fail
 
 For a machine that is thrown away afterwards, and no other: it writes to this account's own unit folder and restarts
-its service manager. It refuses anywhere but on a machine of GitHub's own. Linux runs it by hand or from a workflow,
-and a Mac in tests/test_macos_supervision.py.
+its service manager. It refuses anywhere but on a machine of GitHub's own. Linux runs it in
+.github/workflows/service-manager.yml, and a Mac in tests/test_macos_supervision.py.
 """
 from __future__ import annotations
 
