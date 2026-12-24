@@ -335,8 +335,9 @@ def _not_done(changes, done: str) -> tuple[str, ...]:
 
 def _outcome(change) -> str:
     whose = _whose(change)
-    return (f"{change.name} already had this value for {whose}, in {change.path}, so nothing was saved." if change.kept
-            else f"{change.name} is saved for {whose}, in {change.path}." if change.action == "set"
+    return (f"{change.name} already {change.already} for {whose}, in {change.path}, so nothing was saved." if change.kept
+            else f"{change.name} is saved for {whose}, in {change.path}." + (
+                f" The bots read the copy of your file at {change.value}." if change.copies_to else "") if change.action == "set"
             else f"{change.name} is removed for {whose}, from {change.path}.")
 
 
@@ -359,13 +360,19 @@ def _how_it_stands(change) -> tuple[list[str], list[dict]]:
     elif keep is not None:
         # What the look did, and no more: another place can have the key, and only a person knows of that.
         lines += [f"The old {change.name} was not found. This looked at the variables of every running bot in the teams of this "
-                  "installation and, for the key as plain text outside a comment, at:",
+                  "installation and, for the key as plain text outside a comment" + (
+                      " and for the path of its old file" if change.files else "") + ", at:",
                   "  - the files that their bots start from: each .env, their bot.conf and .mcp.json, Claude's settings and account "
-                  "files, secret files and Telegram folders.",
+                  "files, secret files and Telegram folders; and this account's settings for a GitHub App.",
                   *([f"  - the files that it found named there: {', '.join(map(str, change.looked_in))}."] if change.looked_in else []),
                   *(["It could not look at:", *(f"  - {one}." for one in change.skipped)] if change.skipped else []),
                   ("If it is in none of that and" if change.skipped else "If") + " nothing else uses it, you can delete it at its "
                   "provider."]
+    if old := change.old_files:
+        them = _s(old, "it", "them")
+        lines.append(f"Older {_s(old, 'file', 'files')} of {change.name}, still there: {', '.join(old)}. " + (
+            f"Delete {them} too once nothing uses {them}" if keep == [] else
+            f"Leave {them} there until no bot and no other program reads {them}") + ": no file is deleted here.")
     return lines, rows
 
 
@@ -437,7 +444,8 @@ def _data(changes, done: str, bots: dict[str, list[dict]] | None = None, more: C
         "keys": [{"key": one.name, done: one.changed_at is not None, **more(one),
                   "test": [{name: asdict(group)[name] for name in fields} for group in one.answers], "untested": one.untested,
                   "bots": (bots or {}).get(one.name, []), "keep_the_old_one": None if bots is None else one.keep,
-                  "not_looked_in": [] if bots is None else one.skipped, "gaps": one.gaps} for one in changes.keys]}
+                  "not_looked_in": [] if bots is None else one.skipped, "older_files": [] if bots is None else [*one.old_files],
+                  "gaps": one.gaps} for one in changes.keys]}
 
 
 def finish(terminal, changes, done: str, write: Callable, data: Callable) -> CommandOutput:

@@ -29,9 +29,11 @@ documentation/env-file-grammar.md is its definition.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
+from datetime import datetime
 import errno
 import fcntl
+from itertools import count
 import logging
 import os
 import re
@@ -565,7 +567,7 @@ def _with_line(before: bytes, name: str, line: str, path: Path) -> bytes:
 # Keys that are files
 # ----------------------------------------------------------------------
 
-#: Where keys that are files live, under the data root: ``<fleet>/<NAME>``, or ``<fleet>/<bot>/<NAME>``.
+#: Where keys that are files live, under the data root: ``<fleet>/<NAME>.<date>-<time>``, or in the folder ``<bot>`` there.
 KEY_FILES = "state/keys"
 _FOLDER = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 
@@ -573,9 +575,9 @@ _FOLDER = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 def set_key_file(root: Path, fleet: str, name: str, content: bytes, *, bot: str | None = None) -> Path:
     """Save a key that is a file, for the fleet or for one ``bot``, and return its path.
 
-    0600 in 0700 folders, replaced in one step as ``set_key`` replaces a line. A service whose own
-    program finds its file through a variable also needs that variable saved once, with this path,
-    through ``set_key``.
+    Each save has a path of its own, and no older file is touched: so the variable that a bot runs with
+    says which file it started with. 0600 in 0700 folders, and there whole or not at all. The bots get it
+    once the variable that their program finds it through has this path (``set_key``).
     """
     if not _NAME.fullmatch(name):
         raise CommandFailure("invalid_argument", name_refusal(name))
@@ -591,7 +593,9 @@ def set_key_file(root: Path, fleet: str, name: str, content: bytes, *, bot: str 
         if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid():
             raise CommandFailure("conflict", f"conflict: {private} is not a folder this account owns; nothing was saved")
         private.chmod(0o700)
-    path = folder.joinpath(*owners, name)
-    refuse_unsafe_destination(path)
-    _write_config(path, content, replace=True, prefix=".tmp-")
-    return path
+    now = datetime.now().strftime("%Y-%m-%d-%H%M%S")
+    for at in count(1):
+        path = folder.joinpath(*owners, f"{name}.{now}" + f"-{at}" * (at > 1))
+        with suppress(CommandFailure):  # something has that name, by a save in the same second or a clock set back
+            _write_config(path, content, replace=False, prefix=".tmp-")
+            return path

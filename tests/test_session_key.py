@@ -503,7 +503,8 @@ def test_every_file_a_bot_starts_from_is_looked_in(tmp_path, monkeypatch):
     from tests.fixtures.fake_provider import bot
 
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    for name in ("CLAUDE_CONFIG_DIR", "CLAUDLOBBY_GITHUB_APP_CONF"):
+        monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(connector_changes, "managed_settings_path", lambda: tmp_path / "computer/managed-settings.json")
     ada = bot("ada", telegram=True, handle="ada_bot", secret_files={"BANK_FILE": "secrets/bank"})
     ada.account = "work"
@@ -513,10 +514,13 @@ def test_every_file_a_bot_starts_from_is_looked_in(tmp_path, monkeypatch):
                         fleet_pulse=SimpleNamespace(escalation_state_dir="~/alerts"))
     (tmp_path / "computer/managed-settings.d").mkdir(parents=True)
     (tmp_path / "computer/managed-settings.d/10-ours.json").touch()
-    assert {str(path.relative_to(tmp_path)) for path in start_files([SimpleNamespace(paths=paths, fleet=fleet)])} == {
-        "home/.env", "root/.env", "crew/.env", "ada/.env", "ada/bot.conf", "ada/.mcp.json", "ada/.claude/settings.json",
+    teams = [SimpleNamespace(paths=paths, fleet=fleet)]
+    assert {str(path.relative_to(tmp_path)) for path in start_files(teams)} == {
+        "home/.config/claudlobby/github-app.conf", "home/.env", "root/.env", "crew/.env", "ada/.env", "ada/bot.conf", "ada/.mcp.json", "ada/.claude/settings.json",
         "ada/.claude/settings.local.json", "work/settings.json", "work/.claude.json", "work/.config.json",
         "computer/managed-settings.json", "computer/managed-mcp.json", "computer/managed-settings.d/10-ours.json", "home/.claude/channels/telegram-ada_bot/.env", "crew/secrets/bank", "home/alerts/.env"}
+    monkeypatch.setenv("CLAUDLOBBY_GITHUB_APP_CONF", str(tmp_path / "an-app.conf"))
+    assert tmp_path / "an-app.conf" in start_files(teams) and Path.home() / ".config/claudlobby/github-app.conf" not in start_files(teams)
 
 
 @pytest.mark.parametrize("name, declared, is_key", [

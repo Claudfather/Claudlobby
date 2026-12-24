@@ -30,6 +30,10 @@ file with a value for the name wins over the session, so that bot has a value of
 its own. A connector file can give a connector a value the session does not have
 either: the search for the old key in the files a bot starts from covers it.
 
+A key can be a file, and what the bots get is its path (``KeyFileChange``). Each
+file that is saved here has a path of its own, so the path that a running bot has
+says which file it started with, whatever the clock of either says.
+
 A value is held in memory only: no result, error, record or argument carries any
 part of it, its length or its hash.
 """
@@ -56,8 +60,8 @@ from urllib.parse import unquote
 from . import dotenv, env_tiers, key_problems, session_environment, stop_request
 from .command_result import CommandFailure
 from .config import TELEGRAM_PLUGIN_TOKEN_VAR, telegram_channel_rel, telegram_handle
-from .credentials import DeclarationsUnreadable, declared_and_resolved, unset
-from .key_checks import (_ALIKE, CHANNEL_TOKEN_FILE, Answer, FleetCheck, _gh_token, _may_set, _may_set_at_all,
+from .credentials import DeclarationsUnreadable, declared_and_resolved, shown_ending, unset
+from .key_checks import (_ALIKE, _HOME, CHANNEL_TOKEN_FILE, Answer, FleetCheck, _gh_token, _may_set, _may_set_at_all,
                          _set_unseen, ask, channel_token, plan_fleet)
 from .operation_context import resolve_operation_scope
 from .paths import managed_settings_path
@@ -167,15 +171,27 @@ class Seen:
     old_in: tuple[str, ...] = ()
 
 
-def what_it_has(variables: dict[str, str], name: str, value: str, old, is_key: bool, own: str | None = None) -> Seen:
+def what_it_has(variables: dict[str, str], name: str, value: str, old, is_key: bool, own: str | None = None,
+                files=frozenset()) -> Seen:
     """What a session with ``variables`` has of ``name``, of which ``value`` is the new one and ``own`` what the bot's
     own file gives. Only a key is looked for under every other name too: another value, such as a number, can be the
-    same there by chance."""
-    old_in = tuple(sorted(one for one, text in variables.items()
-                          if text and (is_key or one == name) and _has_one(old, text, is_key)))
+    same there by chance. ``files`` are those that an old key is in, and naming one is having it."""
+    old_in = tuple(sorted(one for one, text in variables.items() if text and (is_key or one == name)
+                          and (_has_one(old, text, is_key) or _names_one(files, text))))
     has = variables.get(name)
     return Seen(NONE if not has else NEW if has == value else OLD if name in old_in else OWN if has == own else ANOTHER,
                 old_in)
+
+
+def _names_one(files, text: str) -> bool:
+    """Whether ``text`` names one of ``files``, which are whole paths without a link in them."""
+    return bool(files) and any(os.path.realpath(path) in files for path in _paths(text))
+
+
+def _line_naming(by: Path, path: Path) -> int:
+    """The number of the first line of ``by``, a file that names ``path``, which does so."""
+    file = {os.path.realpath(path)}
+    return next((at for at, line in enumerate(_text(by).split("\n"), 1) if _names_one(file, line)), 1)
 
 
 def _lines_with(old, text: str, is_key: bool) -> list[int]:
@@ -207,8 +223,13 @@ def _lines_with(old, text: str, is_key: bool) -> list[int]:
 
 
 def _text(path: Path, longest: int = _A_START_FILE) -> str:
-    """The text of a plain file, also behind a link, as a shell takes it. What else stands there, such as a pipe, raises
-    ``OSError`` and is not waited for."""
+    """The text of a plain file, as a shell takes it."""
+    return read_file(path, longest).decode(errors="replace")
+
+
+def read_file(path: Path, longest: int = _A_NAMED_FILE) -> bytes:
+    """What is in a plain file, also behind a link. What else stands there, such as a pipe, raises ``OSError`` and is not
+    waited for."""
     def fits(found: os.stat_result) -> None:
         if not stat.S_ISREG(found.st_mode):
             raise OSError(errno.EINVAL, "it is no plain file")
@@ -218,7 +239,7 @@ def _text(path: Path, longest: int = _A_START_FILE) -> str:
     fits(os.stat(path))  # first, since a device can do something when it is opened
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC), "rb") as stream:
         fits(os.fstat(stream.fileno()))
-        return stream.read(longest).decode(errors="replace")
+        return stream.read(longest)
 
 
 def written_in(files, old, is_key: bool, longest: int = _A_START_FILE) -> tuple[list[tuple[Path, int]], list[Path]]:
@@ -442,8 +463,9 @@ def _settings_env(path: Path) -> dict:
 def start_files(contexts) -> list[Path]:
     """Every file the bots of these teams start from that can hold a key: the ``.env`` levels, ``bot.conf``, the
     files that `secret_files:` hands to a bot, the folder of a Telegram channel, that of the one who sends the alerts, and
-    the files of Claude's that can give a connector a variable."""
-    found = {}
+    the files of Claude's that can give a connector a variable. And this account's settings of a GitHub App
+    (``github_app_conf_path`` in ``lib-common.sh``), which name the file of its key for what runs without a bot's variables."""
+    found = {Path(os.environ.get("CLAUDLOBBY_GITHUB_APP_CONF") or Path.home() / ".config/claudlobby/github-app.conf"): None}
     for context in contexts:
         pulse = context.fleet.fleet_pulse
         found |= dict.fromkeys(path for bot in context.fleet.bots for path in _files_of(context, bot))
@@ -637,6 +659,45 @@ class KeyChange:
         return self.old - self.given
 
     @property
+    def sought(self) -> set[str]:
+        """What an old key is as text, to look for it with."""
+        return self.others
+
+    #: The files that an old key is in, by whole paths without a link: a key that is a value is in none.
+    files = frozenset()
+
+    def _is_old(self, text: str) -> bool:
+        return _has_one(self.sought, text, self.is_key) or _names_one(self.files, text)
+
+    @property
+    def tried(self) -> str:
+        """What stands for the new value in its test, before it is saved."""
+        return self.value
+
+    def read_back(self) -> None:
+        """See, after its test, whether that was about what is saved then. It was, for a value that was typed."""
+
+    def put(self) -> None:
+        """Save what the new value names, and say in it where that is. A value that is the key itself names nothing."""
+
+    def take_back(self) -> None:
+        """Take that away again, when the new value was not saved."""
+
+    #: The folder that a copy of the new file goes in, the bots that could not open it there with all they run, the old files
+    #: that are still there, since none is deleted, and whether the new one is among those. A key that is a value has none.
+    copies_to, shut_out, old_files, is_read = None, (), (), False
+
+    @property
+    def shown(self) -> str:
+        """What a person's own terminal shows of the new value. What was chosen is the provider's own answer, and no key."""
+        return f"{self.value}: {self.chosen}" if self.chosen else shown_ending(self.value)
+
+    @property
+    def already(self) -> str:
+        """That the bots had the new value before, in words."""
+        return "had this value"
+
+    @property
     def keep(self) -> list[str] | None:
         """Why the key before this one has to stay valid at its provider, as one phrase each, as of the last look.
         Empty when nothing here needs it, and None when no other key was there."""
@@ -644,7 +705,7 @@ class KeyChange:
         if not self.is_key or not (self.others or unclear or self.old and not self.kept):
             return None
         if not unclear and (not self.others or any(
-                _has_one((one,), new, True) or _has_one((new,), one, True) for one in self.others for new in self.given)):
+                _has_one((one,), new, True) or _has_one((new,), one, True) for one in self.sought for new in self.given)):
             return [f"{self.this} looks like the same key"]
         why = [*self._held(), *self._written()]
         if unclear and unclear not in self.unreadable:
@@ -660,7 +721,8 @@ class KeyChange:
             who = bot if ours else f"{bot} of {team}"
             if one.old_in:
                 names = "" if ours and one.old_in == (self.name,) else f", as {' and '.join(one.old_in)}"
-                why.append(f"{who} runs with it{names}" + (self.unused(bot) if ours else "") + (
+                why.append((self._runs_with_it(bot) if ours else f"{who} runs with it") + names + (
+                    self.unused(bot) if ours else "") + (
                     f", until it restarts: {restart_command(team, bot)}" if not ours else "" if self.late(bot) else
                     ", and a file named below may give it that at each start: change that one first, then restart it: "
                     + self.restart_command(bot) if self._gives_again(bot) else
@@ -677,6 +739,9 @@ class KeyChange:
         if not self.seen:
             why.append("whether a bot of another team runs with it is not known: no running bot could be looked at")
         return why + ["this computer's GitHub sign-in is the same token, so sign `gh` in with another one first"] * self.signed_in
+
+    def _runs_with_it(self, bot: str) -> str:
+        return f"{bot} runs with it"
 
     def unused(self, bot: str) -> str:
         """What to add when nothing that ``bot``, one of this fleet's, declares uses the old key that it has."""
@@ -699,15 +764,21 @@ class KeyChange:
         why = []
         for path in dict.fromkeys(path for path, _at in self.written):
             at = [str(at) for one, at in self.written if one == path]
-            made = path.name in ("bot.conf", ".mcp.json")
-            why.append(f"{path} has it, in {'line' if len(at) == 1 else 'lines'} {', '.join(at)}, " + (
-                "and other bots read it there, so give them another one first" if path in self.shared else
-                "so replace or delete it first in the fleet's own files, which that one is made from" if made else
-                "so replace or delete it there first, and restart the bots that start from it" if path.name in _CLAUDES else
-                "so replace or delete it there first"))
-        return [*why, *(f"{path} has it too, and a file that the bots start from names that one, so give it another one first"
-                        for path in self.named),
+            why.append(f"{path} has it, in {'line' if len(at) == 1 else 'lines'} {', '.join(at)}, "
+                       + self._first(path, "replace or delete it"))
+        return [*why, *(one for path in self.named for one in self._still_named(path)),
                 *(f"{path} could not be read, and may have it" for path in self.unreadable)]
+
+    def _first(self, path: Path, do: str) -> str:
+        """What to do with a start file before an old key can go."""
+        return ("and other bots read it there, so give them another one first" if path in self.shared else
+                f"so {do} first in the fleet's own files, which that one is made from" if path.name in ("bot.conf", ".mcp.json")
+                else f"so {do} there first, and restart the bots that start from it" if path.name in _CLAUDES else
+                f"so {do} there first")
+
+    def _still_named(self, path: Path) -> list[str]:
+        """The same for a file that has an old key and that start files name."""
+        return [f"{path} has it too, and a file that the bots start from names that one, so give it another one first"]
 
     #: What the bots have instead of an old key, as `keep` calls it.
     this = "this one"
@@ -758,7 +829,7 @@ class KeyChange:
             # A bot with a value of its own, or that may have one, says nothing of the one that is saved here.
             self.old |= {(look.had.get((self.fleet, bot)) or {}).get(self.name, "") for bot in (*self.bots, *self.blank)
                          if not self._own_unseen(bot)} - {""}
-        old = self.others
+        old = self.sought
         contexts = look.contexts or (self.context,)
         files = start_files(contexts)
         self.written, self.unreadable = written_in(files, old, self.is_key)
@@ -768,7 +839,7 @@ class KeyChange:
         for who, missed in look.missed().items():
             bot = who[1] if who[0] == self.fleet else None
             one = Seen(missed) if missed else what_it_has(look.had[who], self.name, self.due(bot), old, self.is_key,
-                                                          self.own_values.get(bot))
+                                                          self.own_values.get(bot), self.files)
             if not missed and self.source.get(bot) == SETTINGS and one.has != OLD:
                 # Claude puts that file's value over the session's, which so does not show what a connector gets.
                 one = Seen(OWN if bot in self.own else NONE, one.old_in)
@@ -806,7 +877,8 @@ class KeyChange:
             named = {path: by for path, by in named.items() if not path.is_relative_to(program.directory)}
         found, unreadable = written_in(named, old, True, _A_NAMED_FILE)
         self.looked_in = [path for path in named if path not in unreadable]
-        self.named = {path: named[path] for path, _at in found}
+        self.named = {path: by for path, by in named.items() if any(path == one for one, _at in found) or (
+            os.path.realpath(path) in self.files)}
         self.skipped += [f"{path}, which is too large or could not be read" for path in unreadable
                          if not _is_a_large_program(path)]
         if any(len(_bare(one)) < _FINDABLE for one in old):
@@ -829,7 +901,7 @@ class KeyChange:
             return self.is_key and bool(self.saw(bot).old_in) and not self._gives_again(bot)
         if bot in self.own:
             own = self.own_values.get(bot)
-            return has == NONE or has in (OLD, ANOTHER) and own is not None and not _has_one(self.others, own, self.is_key)
+            return has == NONE or has in (OLD, ANOTHER) and own is not None and not self._is_old(own)
         return has in (OLD, ANOTHER) or bot in self.bots and has in (NONE, UNSEEN)
 
     @property
@@ -898,6 +970,157 @@ class KeyChange:
         return restart_command(self.fleet, bot)
 
 
+@dataclass
+class KeyFileChange(KeyChange):
+    """A key that is a file: the bots get its path. An old key is in an old file, which is the one that the bots had until now
+    and each older copy of this level. It is looked for by that file's path, wherever one stands, and by what is in it. A bot
+    that has the path may have the key in memory, whatever is in the file by now, and only a restart ends that.
+
+    Until there is a new file to read this is a value like any other, since a ``_PATH`` can be a folder's too."""
+
+    #: The file that the bots had until now, where that can be told.
+    now: str | None = None
+    #: The new file, and what is in it as text.
+    file: Path | None = None
+    text: str = field(default="", repr=False)
+    #: The same as it is, when a copy of that file is what the bots get.
+    copied: bytes | None = field(default=None, repr=False)
+    #: What was in each old file when it was first looked at, or None when it could not be read, and whether that is this key.
+    had: dict[str, tuple[str | None, bool]] = field(default_factory=dict, repr=False)
+
+    def take(self, value: str) -> None:
+        super().take(value)
+        with suppress(OSError, ValueError):
+            self._is_in(Path(value), read_file(Path(value)))
+
+    def take_copy(self, file: Path, content: bytes) -> None:
+        """Make a copy of ``file``, which has ``content`` in it, the one to save. When the bots get such a copy already,
+        there is nothing to save."""
+        self._is_in(file, content)
+        self.copied, self.value, self.kept = content, "", False
+        here = _plain_path(self.lines[-1]) if self.lines else None
+        with suppress(OSError, ValueError):
+            if here and Path(here).is_relative_to(self.folder) and read_file(Path(here)) == content:
+                super().take(here)
+
+    def _is_in(self, file: Path, content: bytes) -> None:
+        self.file, self.text, self.what = file, content.decode(errors="replace").strip(), "key"
+        with suppress(FileNotFoundError):
+            self.old |= {str(one) for one in self.folder.iterdir() if one.name.startswith(f"{self.name}.")}
+        self.had.clear()
+        for path in self.old:  # now, since a person may move one away while a question is open
+            self._was_in(path)
+
+    def _was_in(self, path: str) -> tuple[str | None, bool]:
+        if path not in self.had:
+            was = None
+            with suppress(OSError, ValueError):
+                was = read_file(Path(path)).decode(errors="replace").strip() or None
+            self.had[path] = was, was is not None and (
+                _has_one((was,), self.text, True) or _has_one((self.text,), was, True))
+        return self.had[path]
+
+    @property
+    def folder(self) -> Path:
+        """Where the copies of this level's files are."""
+        return self.context.paths.root.joinpath(dotenv.KEY_FILES, *filter(None, (self.fleet, self.bot)))
+
+    @property
+    def copies_to(self) -> Path | None:
+        return self.folder if self.copied is not None and not self.kept else None
+
+    @property
+    def tried(self) -> str:
+        return str(self.file) if self.copied is not None else self.value
+
+    def read_back(self) -> None:
+        if self.copied is None:
+            return
+        with suppress(OSError):
+            if read_file(self.file) == self.copied:
+                return
+        self.check, self.untested = None, "the file changed while it was tested, and what it had before is what is saved"
+
+    def put(self) -> None:
+        if self.copied is not None:
+            self.value = str(dotenv.set_key_file(self.context.paths.root, self.fleet, self.name, self.copied, bot=self.bot))
+
+    def take_back(self) -> None:
+        if self.copied is not None and self.value and not self._holds(self.value):
+            Path(self.value).unlink(missing_ok=True)
+
+    @property
+    def shown(self) -> str:
+        return f"the one in {self.file}" if self.is_key else super().shown
+
+    @property
+    def already(self) -> str:
+        return "named a file with this key" if self.is_key else super().already
+
+    @property
+    def others(self) -> set[str]:
+        """The old files, but for those with this same key in them: such a one is another place for it."""
+        return {path for path in super().others if not (self.is_key and self._was_in(path)[1])}
+
+    @property
+    def sought(self) -> set[str]:
+        return {was for path in self.others if (was := self._was_in(path)[0])} if self.is_key else super().sought
+
+    @property
+    def files(self) -> frozenset[str]:
+        return frozenset(map(os.path.realpath, self.others)) if self.is_key else frozenset()
+
+    @property
+    def old_files(self) -> list[str]:
+        return [path for path in sorted(super().others) if os.path.lexists(path)] if self.is_key else []
+
+    @property
+    def is_read(self) -> bool:
+        """Whether the new file, as it was given, is itself one that the bots have or had."""
+        return os.path.realpath(self.file) in map(os.path.realpath, (self.value, *self.old_files))
+
+    @property
+    def keep(self) -> list[str] | None:
+        """The same, but never empty for the key that the bots had already: that is not one to delete."""
+        again = self.is_key and self.now is not None and (self.now in self.given or self._was_in(self.now)[1])
+        if again and not self.kept:
+            return [f"{self.this} looks like the same key"]
+        keep = super().keep
+        return None if again and not keep else keep
+
+    def _look_beyond(self, files, given, old) -> None:
+        super()._look_beyond(files, given, old)
+        if self.changed_at is None and not self.kept:  # its own line still names the old one, which is what changes
+            self.named = {path: by - {self.path} for path, by in self.named.items() if by != {self.path}}
+        if any(not _private_keys(one) and len(one.split()) > 1 for one in old):
+            self.skipped.append("a text with only a part of the old file in it, since which part of it is the key cannot be told")
+
+    def _runs_with_it(self, bot: str) -> str:
+        since = bot in self.bots and self.late(bot) and not self.is_back(bot)
+        return f"{bot} was started before the new file was saved, and runs with the old one" if since else (
+            super()._runs_with_it(bot))
+
+    def _written(self) -> list[str]:
+        return [*super()._written(), *(f"the old file, {path}, could not be read, so what its key was cannot be told"
+                                       for path in sorted(self.others) if self._was_in(path)[0] is None)]
+
+    def _still_named(self, path: Path) -> list[str]:
+        if os.path.realpath(path) not in self.files:
+            return super()._still_named(path)
+        if not self.named[path]:
+            return [f"{self.context.paths.fleet_yaml.name} still names the old file, {path}, so change that first"]
+        return [f"{by} still names the old file, {path}, in line {_line_naming(by, path)}, {self._first(by, 'change that')}"
+                for by in sorted(self.named[path])]
+
+    @property
+    def shut_out(self) -> list[str]:
+        """The bots whose own shell cannot open a copy that is saved here: their isolation denies the folder, and a sandbox
+        holds what a shell starts to that. A connector's program is in no sandbox."""
+        bots = self.context.fleet.bots
+        return [bot for bot in self.bots if self.copied is not None and bots[bot].isolation.shared_config
+                and bots[bot].sandbox.enabled]
+
+
 class KeyChanges:
     """The keys that change at one level on one yes, each a ``KeyChange``. New values are tested together, as the bots will
     have them. One look says what the bots have, one write puts all in the file, and a bot restarts once for all of them."""
@@ -940,7 +1163,7 @@ class KeyChanges:
             if theirs := [one for one in self.keys if bot in one.bots]:
                 values = copy.copy(values)
                 for one in theirs:
-                    values[one.name] = env_tiers.Resolution(one.name, one.value, one.level, None)
+                    values[one.name] = env_tiers.Resolution(one.name, one.tried, one.level, None)
             proposed[bot] = needs, values
         return plan_fleet(self.context.paths, self.context.fleet, declared=proposed)
 
@@ -977,6 +1200,7 @@ class KeyChanges:
             ask([target for one in plans for target in one.targets])
             for one, its in zip(self.keys, plans):
                 one.check, one.untested = its.run(), None
+                one.read_back()
         except Exception as exc:  # noqa: BLE001 - a test that breaks never stops the change
             for one in self.keys:
                 one.check, one.untested = None, f"the test could not run ({type(exc).__name__})"
@@ -1071,8 +1295,17 @@ class KeyChanges:
             for one in self.keys:
                 one.same_lines("saved")
 
-        self.write(lambda: dotenv.set_keys(self.path, {one.name: one.value for one in new}, last_check=the_same),
-                   lambda: all(one._holds(one.value) for one in new), "saved")
+        def put() -> None:
+            for one in new:
+                one.put()
+
+        try:
+            self.write(lambda: (put(), dotenv.set_keys(self.path, {one.name: one.value for one in new}, last_check=the_same)),
+                       lambda: all(one._holds(one.value) for one in new), "saved")
+        except BaseException:
+            for one in new:
+                one.take_back()
+            raise
 
     def write(self, write, is_done, done: str) -> None:
         """``write`` the file, which ``is_done`` can tell of afterwards, and say in each change when that was."""
@@ -1219,6 +1452,15 @@ def _plainly(line: str) -> str | None:
     """What ``line`` gives its name, or None when shells may read it in more than one way."""
     alike = _ALIKE.fullmatch(line.partition("=")[2])
     return next((one for one in alike.groups() if one is not None), None) if alike else None
+
+
+def _plain_path(line: str) -> str | None:
+    """The same for the path of a key's file, which may begin with the home folder, as in ``_bot_value``."""
+    raw = line.partition("=")[2]
+    if not (home := _HOME.match(raw)):
+        return _plainly(line)
+    rest = _plainly(f"={home[1] or ''}{raw[home.end():]}")
+    return None if rest is None else str(Path.home() / rest)
 
 
 def _own_line(context, bot: str, name: str, found, level: str) -> tuple[str, str, str | None] | None:
@@ -1414,12 +1656,15 @@ def _set_change(reading: Reading, name: str, by: str = "that name") -> KeyChange
     here, before = at.pop(level.tier, None), list(at.values())
     was = here or (before[-1] if before else None)
     was = None if was is None or was.empty else was
-    old, unclear = {was and _told(was), *tokens.values()} - {"", None}, None
-    if was and _told(was) is None:
+    is_file = name.endswith("_PATH") and bool(needs) and all(need.secret for need in needs)
+    plainly = _plain_path if is_file else _plainly
+    told = was and plainly(dotenv.written(was.path).get(name, ""))
+    old, unclear = {told, *tokens.values()} - {"", None}, None
+    if was and told is None:
         unclear = was.path, _bare(was.value)
     # Each line goes, and a bot can have started before the last one was written. No bot settles what an earlier one gave.
     lines = dotenv.lines_for(level.path, name)
-    gave = [_plainly(line) for line in lines]
+    gave = [plainly(line) for line in lines]
     old |= {*gave} - {"", None}
     if None in gave[:-1]:
         unclear = level.path, None
@@ -1430,12 +1675,13 @@ def _set_change(reading: Reading, name: str, by: str = "that name") -> KeyChange
     stops = _shell_stops_at(level.path, name)
     if stops is not None and at:  # an empty line hides nothing, but a shell takes it like any other
         raise _unread(level.path, name, stops, list(at)[-1])
-    return KeyChange(
+    return (KeyFileChange if is_file else KeyChange)(
         context, name, level.path, bots, **own_lines(at_bot), channel=channels(targets, name), reads=reads, old=old,
         unclear=unclear, level=level.tier, bot=bot, also=reading.also(name), provider=plan.session,
         shared=tuple(tier.path for tier in wider if bot), lines=lines,
         hides=tuple(tier for tier, found in at.items() if not found.empty),
-        replaces=bool(here and not here.empty), what="key" if _names_a_key(name, needs) else "value")
+        replaces=bool(here and not here.empty), what="key" if _names_a_key(name, needs) else "value",
+        **({"now": told} if is_file else {}))
 
 
 def channels(targets, name: str) -> frozenset[str]:

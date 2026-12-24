@@ -29,7 +29,7 @@ def ask_and_save(args) -> CommandOutput:
         refuse_words(args, names, "names of keys, and only --bot, --stdin, --file and --json besides", why)
     if read and (len(names) > 1 or args.stdin and args.file is not None):
         refuse_words(args, (), "one key's name with --stdin or --file, and one of those two", KEY_TYPED)
-    return at_a_terminal(args, partial(begin_set, names=names), partial(_save, read=read), piped=args.stdin,
+    return at_a_terminal(args, partial(begin_set, names=names), partial(_save, read=read, file=args.file), piped=args.stdin,
                          again="run the command again with the same value to see it")
 
 
@@ -56,23 +56,38 @@ def _from_stdin(terminal, name: str) -> str:
 
 def _from_file(path: str, _terminal, name: str) -> str:
     """The path is not repeated: it can be a key, typed where the path goes."""
-    from ..connector_changes import _LONGEST, _text
+    from ..connector_changes import _LONGEST
 
     if name.endswith("_PATH"):
         raise CommandFailure(
-            "invalid_argument", f"{name} is a file's path, and --file gives what a file has in it; nothing was changed",
-            hint="leave --file out, and type the whole path of the file that the bots are to use")
+            "invalid_argument", f"{name} is the path of something that is no key, and --file gives what a file has in it; "
+                                "nothing was changed", hint="leave --file out, and type the whole path that the bots are to use")
+    return _one_value(name, _read(path, _LONGEST)[1].decode(errors="replace"), "the file", "the text in the file")
+
+
+def _read(path: str, *longest: int) -> tuple[Path, bytes]:
+    from ..connector_changes import read_file
+
     try:
-        text = _text(Path(path).expanduser(), _LONGEST)
-    except OSError as exc:
+        file = Path(os.path.abspath(Path(path).expanduser()))
+        return file, read_file(file, *longest)
+    except (OSError, ValueError) as exc:
         raise _unreadable("the file", exc) from exc
     except RuntimeError as exc:  # a home folder that is nobody's
         raise CommandFailure("invalid_argument", "the file has no such folder to be in; nothing was changed") from exc
-    return _one_value(name, text, "the file", "the text in the file")
 
 
-def _unreadable(what: str, exc: OSError) -> CommandFailure:
-    return CommandFailure("unavailable", f"{what} could not be read ({exc.strerror or type(exc).__name__}); nothing was changed")
+def _take_the_file(change, path: str) -> None:
+    """Take the file at ``path`` itself for a key that is one."""
+    file, content = _read(path)
+    if not content.strip():
+        raise CommandFailure("invalid_argument", "the file has nothing in it; nothing was changed")
+    change.take_copy(file, content)
+
+
+def _unreadable(what: str, exc: OSError | ValueError) -> CommandFailure:
+    return CommandFailure("unavailable", f"{what} could not be read ({getattr(exc, 'strerror', None) or type(exc).__name__}); "
+                                         "nothing was changed")
 
 
 def _one_value(name: str, text: str, where: str, what: str) -> str:
@@ -110,11 +125,16 @@ def _before(change) -> list[str]:
     return [*lines, *_also(change)]
 
 
-def _save(terminal, changes, read) -> CommandOutput:
+def _save(terminal, changes, read, file: str | None) -> CommandOutput:
+    from ..connector_changes import KeyFileChange
+
     data = partial(_data, changes, "saved", more=lambda change: {"already_saved": change.kept})
     asked = list(changes.keys)
     for change in asked:
         terminal.say(*_before(change))
+        if file is not None and isinstance(change, KeyFileChange):
+            _take_the_file(change, file)
+            continue
         value = read(terminal, change.name) if read else _typed(
             terminal, change.name, "change nothing" if len(asked) == 1 else "leave it as it is")
         if value:
@@ -142,8 +162,8 @@ def _save(terminal, changes, read) -> CommandOutput:
     elif terminal.ask(f"Save {_s(new, 'it', 'them')}? Type yes, or press Enter to change nothing: ").lower() not in ("yes", "y"):
         return CommandOutput(data(), lines=("Nothing was changed.",))
     done = finish(terminal, changes, "saved", changes.save, data)
-    if read and read is not _from_stdin:
-        done = replace(done, lines=(*done.lines, f"The file that you gave still has the {changes.keys[0].what} in it."))
+    if file is not None and not asked[0].is_read:
+        done = replace(done, lines=(*done.lines, f"The file that you gave still has the {asked[0].what} in it."))
     return done
 
 
@@ -198,14 +218,16 @@ def _summary(changes) -> list[str]:
 
 def _one_key(change) -> list[str]:
     from ..connector_changes import OLD
-    from ..credentials import shown_ending
     from ..key_listing import in_words
 
-    # What was chosen is the provider's own answer, and no key.
-    value = f"{change.value}: {change.chosen}" if change.chosen else shown_ending(change.value)
-    lines = [f"  Key        {change.name}, {value}",
+    lines = [f"  Key        {change.name}, {change.shown}",
              f"  Saved in   {change.path}" + (", which has this value already" if change.kept else
                                               ", in place of the value there" if change.replaces else "")]
+    if change.copies_to:
+        lines.append(f"  Copied to  {change.copies_to}, for your user only. The bots read that copy, not the file you gave")
+    if change.shut_out:
+        lines.append(f"  Not for    the shell of {_names(change.shut_out)}: with isolation and the sandbox on, what it starts, such as "
+                     "git, cannot open that copy. If it has to, leave --file out and type the path of a file elsewhere")
     if change.chosen:  # so nobody was told yet who gets it
         lines += _before(change)[1:]
         if other := [bot for bot in change.bots if change.saw(bot).has == OLD]:

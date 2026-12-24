@@ -47,7 +47,8 @@ REPO = Path(__file__).resolve().parents[1]
 CAN_GO = "you can delete it at its provider"
 LOOKED = (f"The old {KEY} was not found. This looked at the variables of every running bot in the teams of this installation and, for "
           "the key as plain text outside a comment, at:\n  - the files that their bots start from: each .env, their bot.conf and "
-          ".mcp.json, Claude's settings and account files, secret files and Telegram folders.\n")
+          ".mcp.json, Claude's settings and account files, secret files and Telegram folders; and this account's settings for a "
+          "GitHub App.\n")
 #: The ends of what it says when it saw the old key nowhere: with nothing left out, and with what it could not look at.
 NOWHERE = f"{LOOKED}If nothing else uses it, you can delete it at its provider.\n"
 NOT_ALL = LOOKED + ("It could not look at:\n{}If it is in none of that and nothing else uses it, you can delete it at its provider.\n")
