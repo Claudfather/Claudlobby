@@ -3337,14 +3337,9 @@ def test_a_notice_that_hangs_is_stopped_at_its_limit_and_leaves_no_token_behind(
                                                                                 carrier):
     """#2702, #2715: the notice's time limit holds, and stopping it leaves no token-bearing file.
 
-    The real tg-post.sh writes its curl config, which holds the token, into
-    lib-common's scratch directory, which its EXIT trap removes; a SIGKILL skips
-    that trap. macOS's mktemp puts that directory where it likes, whatever TMPDIR
-    says, and so does the stand-in here, so no private TMPDIR can catch it. The
-    door gets SIGTERM first, and SIGKILL after a grace for whatever ignores it.
-    A carrier that ignores SIGTERM is promised only that it ends: the bash
-    waiting on it may run its trap only once it ends, which on macOS's bash 3.2
-    was after the SIGKILL.
+    The real tg-post.sh hands curl the address, which holds the token, through a
+    pipe, so there is no file to leave. The door gets SIGTERM first, and SIGKILL
+    after a grace for whatever ignores it.
     """
     from claudlobby import git_update as updater
     installation, _ = _notice_job(update, monkeypatch, FINISHED_UNHEALTHY, real_carrier=True)
@@ -3353,25 +3348,20 @@ def test_a_notice_that_hangs_is_stopped_at_its_limit_and_leaves_no_token_behind(
     (fake / "curl").write_text(
         "#!/bin/bash\n"
         "while [ $# -gt 0 ]; do\n"
-        '  case "$1" in --config) printf "%s\\n" "$2" > "$CLAUDLOBBY_ROOT/curl-config"; shift 2 ;; *) shift ;; esac\n'
+        '  case "$1" in --config) [ -p "$2" ] && echo pipe > "$CLAUDLOBBY_ROOT/curl-config"; shift 2 ;; *) shift ;; esac\n'
         "done\n"
         'printf "%s\\n" "$$" > "$CLAUDLOBBY_ROOT/curl-pid"\n'
         + ("trap '' TERM\n" if carrier == "stalls_ignoring_sigterm" else "")
         + "exec sleep 60\n")
     (fake / "curl").chmod(0o755)
-    (fake / "mktemp").write_text('#!/bin/bash\nunset TMPDIR\nPATH=/usr/bin:/bin exec mktemp "$@"\n')
-    (fake / "mktemp").chmod(0o755)
     monkeypatch.setattr(updater, "_NOTICE_PATH", f"{fake}:{updater._NOTICE_PATH}")
     monkeypatch.setattr(updater, "_NOTICE_TIMEOUT", 8)  # the door gets as far as its carrier on a busy computer too
     monkeypatch.setattr(updater, "_NOTICE_GRACE", 1)
     started = time.monotonic()
     updater._run_native_update(installation)
     elapsed = time.monotonic() - started
-    config = Path((installation.data_root / "curl-config").read_text().strip())
-    left = config.exists()
-    if left:  # remove what a kill leaves, the fixture's token included
-        shutil.rmtree(config.parent, ignore_errors=True)
-    assert not left or carrier == "stalls_ignoring_sigterm", "the token-bearing curl config outlived the notice"
+    config = installation.data_root / "curl-config"
+    assert config.exists() and config.read_text() == "pipe\n", "the carrier got the token in a file"
     assert elapsed < 30
     assert "nobody was told that this update did not finish: failed: no answer within 8 s" in capsys.readouterr().err
     pid, deadline = int((installation.data_root / "curl-pid").read_text()), time.monotonic() + 10
@@ -5450,6 +5440,26 @@ def test_progress_evidence_is_bound_to_dispatch_outcome_and_health():
     assert display["unhealthy_units"] == 1 and "sample.timer" not in json.dumps(display)
     record["job_outcome"]["attempt"] = 1
     assert _frame(record, "inactive")["state"] == "unknown"
+
+
+def test_the_progress_line_opens_with_what_is_down_after_a_killed_run_too(monkeypatch):
+    """A run that was killed saved no outcome, and `status` finds that out by looking at its process."""
+    from claudlobby import git_update as updater
+    record = _progress_record()
+    record["runner_progress"].pop("wait")
+    record["phase"] = record["runner_progress"]["phase"] = "done"
+    for row in record["consumers"].values():
+        row.update(stop="done", restore="done")
+    record["consumers"]["sample.timer"]["restore_error"] = "PRIVATE"
+    record.update(health_errors={"sample.timer": "PRIVATE"}, config_committed=True, git_complete=True)
+    frame = _frame(record, "inactive", repeated=True)
+    assert (frame["state"], frame["next"]) == ("health_issues", "repair")
+    monkeypatch.setattr(updater, "read_update", lambda _installation: record)
+    monkeypatch.setattr(updater, "job_now", lambda _installation, _record: {"stopped": updater._ended_silently(record)})
+    updater._add_now(None, frame)
+    line = updater._progress_text(frame)
+    assert line.startswith("The timed job sample of team studio is off: ") and "The last run stopped too" in line
+    assert line.count("host update continue") == 1 and "PRIVATE" not in line
 
 
 def test_progress_coverage_follows_one_entry_without_claiming_work(monkeypatch):

@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import select
+import shlex
 import shutil
 import signal
 import subprocess
@@ -83,6 +84,8 @@ def fleet(test_cli, request):
                           expected_error=expected_error)
 
         call.fixture_id = identifier
+        call.removal = fixture["remove"]
+        call.own_down = lambda **expected: result(fixture["cli"], env, "canary", "down", identifier, **expected)
 
         def exercise(action, *options):
             return result(test_cli, outer, "canary", action, identifier, *options)
@@ -179,7 +182,7 @@ def subreaper_pair(bot, log):
     return ()
 
 
-def test_full_fleet_boots_cold_ready(fleet):
+def test_full_fleet_boots_cold_ready(fleet, test_cli):
     bots = roster(fleet)
     assert bots.keys() == {"worker", "manager"}
     assert fleet("fleet", "uptime", "--window", "24h")["bots"].keys() == bots.keys()
@@ -194,6 +197,12 @@ def test_full_fleet_boots_cold_ready(fleet):
         assert len(processes) == 2 * len(bots)
     assert not fleet("event", "list", "--type", "bot_subreaper_unavailable")["items"]
     assert not fleet("event", "list", "--type", "rc_timeout")["items"]
+    # Its own CLI cannot remove it. It names the one that can, and has stopped nothing.
+    servers = fleet.exercise("servers")["servers"]
+    fleet.own_down(expected_error=(4, "conflict", "Nothing was stopped", f"Run: {fleet.removal}"))
+    assert shlex.split(fleet.removal) == [str(test_cli), "canary", "down", fleet.fixture_id]
+    assert fleet.exercise("servers")["servers"] == servers and roster(fleet).keys() == bots.keys()
+    assert all(row["state"] == "healthy" and row["session"] == "ready" for row in roster(fleet).values())
 
 
 def bot_events(fleet, bot, event):
