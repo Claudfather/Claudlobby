@@ -212,13 +212,13 @@ TABLE_DESKTOP=' 4080   960 22:00:00 512000 chromium
  4086   960 22:00:00 512000 chromium
   970   960 1-00:00:00   9000 bot-subreaper
   960     1 6-09:00:00   7952 systemd'
-proc_of 4080 app-org.chromium.Chromium-4080.scope HOME=/home/someone LANG=C
-proc_of 4081 app-org.chromium.Chromium-4080.scope HOME=/home/someone LANG=C
-proc_of 4082 app-org.chromium.Chromium-4082.scope HOME=/home/someone BOT_DIR=/srv/f/runtime/bots/w1
+proc_of 4080 app-org.chromium.Chromium-4080.scope HOME=/home/user LANG=C
+proc_of 4081 app-org.chromium.Chromium-4080.scope HOME=/home/user LANG=C
+proc_of 4082 app-org.chromium.Chromium-4082.scope HOME=/home/user BOT_DIR=/srv/f/runtime/bots/w1
 proc_of 4083 app-org.chromium.Chromium-4083.scope
-proc_of 4084 session-c2.scope HOME=/home/someone
+proc_of 4084 session-c2.scope HOME=/home/user
 proc_of 4085 app-org.chromium.Chromium-4085.scope
-proc_of 4086 app-chromium@autostart.service HOME=/home/someone
+proc_of 4086 app-chromium@autostart.service HOME=/home/user
 out=$(run_case "$TABLE_DESKTOP")
 assert_eq "a desktop app's own browser is NOT selected"      no  "$(selected "$out" 4080)"
 assert_eq "nor is a child of it"                             no  "$(selected "$out" 4081)"
