@@ -77,6 +77,7 @@
             {
               "alias": "web-app",
               "uid": "fleet_00000000000000000000000000000001",
+              "display_name": "Büro am Markt",
               "bots": 3,
               "provisional": 0,
               "presence": {
@@ -161,6 +162,7 @@
             {
               "alias": "web-app",
               "uid": "fleet_00000000000000000000000000000006",
+              "display_name": "Büro am Markt",
               "bots": 3,
               "provisional": 0,
               "presence": {
