@@ -43,6 +43,7 @@ _FIELDS = {
     "start": {"profile", "expected_uid", "source_revision", "binding_sha256", "finish_setup"},
     "submit_pairing": {"challenge"}, "submit_workspace": {"nonce"},
     "decide": {"proposal_id", "digest", "approve"}, "cancel": set(),
+    "submit_code": {"code"}, "new_code": set(),
 }
 
 
@@ -50,8 +51,9 @@ class StdioRefused(Exception):
     """Finite redacted refusal, never raw input, configuration or child output.
 
     ``data`` is the computer run's ``start_failed`` (core's line and the record's
-    request id) and its project run's ``project_in_use`` (the open work's task
-    title) only, sent in the error frame beside the code."""
+    request id), its project run's ``project_in_use`` (the open work's task
+    title) and a run's own Claude sign-in (whether a code was sent) only, sent in
+    the error frame beside the code."""
     def __init__(self, code="invalid_request", *, data=None):
         self.code = code
         self.data = dict(data or {})
@@ -180,7 +182,8 @@ class OwnerStdio:
         """``computer``: the computer run's start, which also carries ``update_record``:
         null, or the request id and target of the update record the client read; and at
         most one intent: the link intent, ``link_claude``, which is ``true``, or ``"replace"``
-        when the person asked for a new sign-in in place of the saved one, or
+        when the person asked for a new sign-in in place of the saved one, or ``"signin"`` and
+        ``"signin_replace"`` for the same two with the sign-in over this run (``link_signin.py``), or
         the answer intent, ``answer``: ``{"permission_id", "decision"}``, one request's answer;
         or the team intent, ``start_team``: ``{"goal": ...}`` (1 to 2000 code points, well
         formed, no NUL) to start a team, or ``{}``, which starts a team with no goal or
@@ -211,7 +214,8 @@ class OwnerStdio:
         if computer:
             known = value["update_record"]
             intents = {"link_claude", "start_team", "answer", "project"} & value.keys()
-            if (value["finish_setup"] is not None or not (value.get("link_claude", True) is True or value["link_claude"] == "replace")
+            if (value["finish_setup"] is not None or not (value.get("link_claude", True) is True
+                                                             or value["link_claude"] in ("replace", "signin", "signin_replace"))
                     or len(intents) > 1
                     or "start_team" in value and not _team_intent(value["start_team"])
                     or "answer" in value and not _answer_intent(value["answer"])
@@ -278,9 +282,19 @@ class OwnerStdio:
 
     def check_cancel(self):
         """Serving has no admission timer; only EOF/cancel may arrive here."""
+        self._arrived(set(), 0)
+
+    def signin_line(self, wait):
+        """What the page sent a run's own sign-in within ``wait`` seconds, a ``submit_code`` or ``new_code`` frame,
+        or None. A cancel, a broken line and any other frame end the session, as everywhere."""
+        if b"\n" in self._buffer:  # what was sent before a line broke still counts
+            return self._read({"submit_code", "new_code"}, admission=False)
+        return self._arrived({"submit_code", "new_code"}, wait)
+
+    def _arrived(self, allowed, wait):
         if self._buffer and self._partial_since is None:
             self._partial_since = time.monotonic()
-        if select.select([self.incoming], [], [], 0)[0]:
+        if select.select([self.incoming], [], [], wait)[0]:
             part = os.read(self.incoming, min(4096, FRAME_BYTES - len(self._buffer)))
             if not part:
                 raise StdioRefused("disconnected")
@@ -288,7 +302,7 @@ class OwnerStdio:
             if self._partial_since is None:
                 self._partial_since = time.monotonic()
         if b"\n" in self._buffer:
-            self._read(set(), admission=False)
+            return self._read(allowed, admission=False)
         if len(self._buffer) >= FRAME_BYTES or self._partial_since is not None and time.monotonic() - self._partial_since > 5:
             raise StdioRefused()
 
@@ -472,7 +486,8 @@ def dispatch(args):
                 configured.update_record = request["update_record"]
                 configured.intent_first = request["binding_sha256"] is None
                 configured.link_claude = "link_claude" in request
-                configured.replace_claude = request.get("link_claude") == "replace"
+                configured.replace_claude = request.get("link_claude") in ("replace", "signin_replace")
+                configured.link_signin = request.get("link_claude") in ("signin", "signin_replace")
                 configured.start_team = request.get("start_team")
                 configured.answer = request.get("answer")
                 configured.project = request.get("project")

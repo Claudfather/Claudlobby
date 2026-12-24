@@ -45,6 +45,7 @@ from claudlobby.plane.ids import ensure_host_uid, mint, mint_msg_id
 from claudlobby.plane.owner_access import OwnerAccess
 from claudlobby.plane.owner_setup import managed_setup
 from claudlobby.plane.owner_source import bind_source
+from claudlobby.plane.provider_signin import LinkStore, ProviderSignin
 from claudlobby.report_payload import ReportPayload
 from claudlobby.stdio_json import wire as frame_bytes
 from claudlobby.stop_record import write_stop
@@ -63,7 +64,7 @@ from tests.plane_setup import initialize_plane
 from tests.test_plane_delivery import _nbytes, _sha
 from tests.test_host_install import local_install_source  # noqa: F401
 from tests.test_plane_owner_connected_actions_http import active, cold, connected_actions, gateway, tmp_path  # noqa: F401
-from tests.test_plane_owner_setup import _signin_ended, _signin_until, link_signin, setup_authority  # noqa: F401
+from tests.test_plane_owner_setup import _link_provider, _signin_ended, _signin_until, link_signin, setup_authority  # noqa: F401
 from tests.test_plane_owner_setup_http import full_package  # noqa: F401
 from tests.test_plane_owner_workspace_http import HOST, OWNER
 from tests.test_plane_workspace_assertion import profile  # noqa: F401
@@ -943,13 +944,14 @@ def ran(samples, file, case, asked, seen, run):
 class Guide(OwnerStdio):
     """The computer guide's real channel, with a page at the other end that asks for ``intent`` and says yes.
 
-    ``frames`` is every line of it in order, by who sent it.
+    ``frames`` is every line of it in order, by who sent it. ``presses`` are what the person does next, in order: the
+    state each waits for, and the line it sends.
     """
 
     def __init__(self, **intent):
         (incoming, self._page), (heard, outgoing) = os.pipe(), os.pipe()
         super().__init__(incoming, outgoing)
-        self._heard, self._intent, self.frames = os.fdopen(heard), intent, []
+        self._heard, self._intent, self.frames, self.presses = os.fdopen(heard), intent, [], []
 
     def emit(self, kind, **body):
         super().emit(kind, **body)
@@ -960,10 +962,12 @@ class Guide(OwnerStdio):
                     "binding_sha256": None, "finish_setup": None, "update_record": None, **self._intent}
         elif kind == "proposal":
             says = {"type": "decide", "proposal_id": frame["proposal_id"], "digest": frame["digest"], "approve": True,
-                    "actor_alias": frame["proposal"]["scope"]["alias"]}
+                    **({"actor_alias": frame["proposal"]["scope"]["alias"]} if "alias" in frame["proposal"]["scope"] else {})}
+        elif self.presses and frame.get("state") == self.presses[0][0]:
+            says = dict(self.presses.pop(0)[1])
         else:
             return
-        says.update(version=1, seq=len(self.frames) // 2 + 1, session_id=frame["session_id"])
+        says.update(version=1, seq=sum("page" in line for line in self.frames) + 1, session_id=frame["session_id"])
         self.frames.append({"page": says})
         os.write(self._page, frame_bytes(says))
 
@@ -1079,6 +1083,67 @@ def link(tmp_path, monkeypatch):  # noqa: F811
 
     again("said-no-to-a-replacement", decline={"link_provider"})
     again("said-yes-to-a-replacement")
+    return samples
+
+
+@pytest.fixture
+def link_over_run(tmp_path, monkeypatch):  # noqa: F811
+    """Claude's sign-in over the run itself, from the start to its result: only the page and Claude are stand-ins."""
+    samples = Samples()
+    link = link_run.LinkComputer(tmp_path, monkeypatch)
+    computer, root = link.computer, link.computer.case.root
+    samples.say(root.resolve(), DATA)
+    samples.say(tmp_path.resolve() / "home", "/home/claudlobby")
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setattr(computer.access, "_clock", lambda: float(NOW))
+    scope, program, _, env = _link_provider(computer.access, monkeypatch, tmp_path)
+    computer.profile.provider.write_bytes(program.read_bytes())
+
+    def run(case, word, *presses):
+        channel = Guide(link_claude=word, binding_sha256="b" * 64)
+        channel.presses = [(state, {"type": kind, **body}) for state, kind, body in presses]
+        with monkeypatch.context() as clock:
+            clock.setattr(owner_stdio, "time", SimpleNamespace(time=lambda: float(NOW), monotonic=time.monotonic))
+            channel.hello()
+            asked = channel.start(computer=True)["link_claude"]
+            try:
+                channel.emit("result", **guide.run_computer(
+                    SimpleNamespace(update_record=None, link_claude=True, replace_claude=asked == "signin_replace", link_signin=True),
+                    computer.paths(), computer.access, consent=StdioGuideConsent(channel), profile=computer.profile).data)
+            except StdioRefused as refused:  # both as owner_stdio.dispatch sends them
+                channel.emit("error", code=refused.code, state="stopped", retry=False, **refused.data)
+        assert not channel.presses, channel.frames
+        channel.close()
+        samples.add("runs/signin", case, request={"link_claude": asked}, frames=channel.frames)
+
+    run("the-person-stops-before-a-code", "signin", ("signin_waiting", "cancel", {}))
+    with monkeypatch.context() as short:
+        short.setattr(provider_signin, "SECONDS", provider_signin.CODE_MARGIN + 2)
+        run("a-link-that-ran-out-and-another", "signin", ("signin_ended", "new_code", {}), ("signin_waiting", "cancel", {}))
+    links = LinkStore(computer.access)
+    elsewhere, attempt = ProviderSignin(links), str(uuid4())
+    approval = approve_signin(links, scope, over_run=True)
+    elsewhere.begin(None, approval, attempt)
+    end = time.monotonic() + 15
+    while elsewhere.status(None, approval, attempt)["state"] != "waiting":
+        assert time.monotonic() < end, "the other run's sign-in never waited for a code"
+        time.sleep(0.02)
+
+    def code_sent(sent):
+        with computer.access._connection(write=True) as conn:
+            conn.execute("UPDATE setup_provider SET code_delivered=? WHERE attempt_id=?", (sent, attempt))
+    code_sent(1)
+    run("another-one-is-being-checked", "signin")
+    code_sent(0)
+    run("a-yes-ends-one-that-waits-for-its-code", "signin", ("signin_waiting", "cancel", {}))
+    elsewhere.shutdown()
+    run("every-frame-of-a-sign-in", "signin", ("signin_waiting", "submit_code", {"code": "only-a-part"}),
+        ("signin_code_refused", "submit_code", {"code": CODE}))
+    assert "CLAUDE_CODE_OAUTH_TOKEN=" in env.read_text()
+    run("signed-in-already", "signin")
+    with computer.access._connection(write=True) as conn:  # as a run that was killed while Claude checked its code
+        conn.execute("UPDATE setup_provider SET state='waiting', reason=NULL WHERE retired=0")
+    run("nobody-knows-how-the-last-one-ended", "signin_replace", ("signin_waiting", "cancel", {}))
     return samples
 
 
@@ -1291,8 +1356,8 @@ def updates(local_install_source, tmp_path):  # noqa: F811
     return samples
 
 
-WORLDS = ("reads", "actions", "setup", "projects", "signin", "replacement", "team", "link", "first_setup", "root", "project", "answers",
-          "question_answers", "updates")
+WORLDS = ("reads", "actions", "setup", "projects", "signin", "replacement", "team", "link", "link_over_run", "first_setup", "root", "project",
+          "answers", "question_answers", "updates")
 
 
 @pytest.mark.parametrize("world", WORLDS)

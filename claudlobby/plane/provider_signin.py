@@ -86,6 +86,9 @@ CODE_MARGIN = 20
 # The longest a replacing sign-in's trial may take. It is held back from the code window as well,
 # so a late code leaves time to try the new sign-in and save it.
 TRIAL_SECONDS = 60
+# For a sign-in over the run that asked (LinkApproval.over_run), the longest the check and the save may take
+# after its code was handed to Claude. The run ends with them, also when its line broke or an update waits for it.
+FINISH_SECONDS = 120
 # A begin needs at least this long for a code inside the approval's remaining time,
 # or it would only spend an attempt (and its executable copy).
 MIN_CODE_WINDOW = 30
@@ -730,6 +733,7 @@ LINK_UNUSED_SECONDS = 900  # the window in which a first sign-in must begin (beg
 LINK_SECONDS = 1500  # the whole approval: a sign-in begun at the end of that window keeps its full time
 _LINK_FIELDS = frozenset({"generation", "binding_snapshot", "installation", "source_revision", "provider_signin",
                           "created_at", "unused_until", "expires_at"})
+_LINK_MARKS = frozenset({"replaces", "over_run"})  # in the record only when true
 _TEAM_TABLES = frozenset({"setup_metadata", "setup_grant", "setup_previews"})
 
 
@@ -746,6 +750,7 @@ class LinkApproval:
     unused_until: float
     expires_at: float
     replaces: bool = False  # the card said a saved sign-in is replaced, and the person said yes to that
+    over_run: bool = False  # for the run that asked alone: no session can use, see or cancel its sign-ins
 
 
 def _names(conn):
@@ -768,8 +773,9 @@ def team_retained(access, conn):
 
 def link_snapshot(approval):
     value = asdict(approval)
-    if not approval.replaces:
-        del value["replaces"]  # an ordinary approval's record is what it always was
+    for mark in _LINK_MARKS:
+        if not value[mark]:
+            del value[mark]  # an ordinary approval's record is what it always was
     return json.dumps(value, sort_keys=True, separators=(",", ":"))
 
 
@@ -780,7 +786,8 @@ def link_approval(snapshot):
         value = json.loads(snapshot)
     except (TypeError, ValueError):
         raise AccessUnavailable() from None
-    if not isinstance(value, dict) or set(value) - {"replaces"} != _LINK_FIELDS or value.get("replaces", True) is not True:
+    if (not isinstance(value, dict) or set(value) - _LINK_MARKS != _LINK_FIELDS
+            or any(value.get(mark, True) is not True for mark in _LINK_MARKS)):
         raise AccessUnavailable()
     times = (value["created_at"], value["unused_until"], value["expires_at"])
     if (not _uuid(value["generation"]) or not isinstance(value["binding_snapshot"], str)
@@ -817,11 +824,14 @@ class LinkStore:
         with self.access._connection() as conn:
             return self.connected.standing(conn)
 
-    def write(self, scope, *, under, replaces=False):
+    def write(self, scope, *, under, replaces=False, over_run=False, ends=None):
         """Record one link approval for ``scope`` (``approved_scope``'s answer) and return it.
 
         ``under``: ``standing`` from before the first card was shown; another connection since refuses.
-        ``replaces``: the card told the person that the saved sign-in is replaced.
+        ``replaces``: the card told the person that the saved sign-in is replaced. ``over_run``: the sign-ins are
+        this run's alone. ``ends``: the attempt of another such run that the card named. This write ends it, and only
+        while no code was handed to Claude under it: ``_mark_delivered`` reads this row in a write transaction of its
+        own, so exactly one of the two comes first and the other refuses.
 
         Called only by the computer run with the link intent, after the person's yes. One write
         transaction; its checks run in this order, and a refusal writes nothing. It never touches a
@@ -839,7 +849,12 @@ class LinkStore:
                 raise AccessDenied("use_full_guide")
             if start_state(self.access.root, package.installation) not in STARTED:  # L5
                 raise AccessDenied("not_started")
-            if signin_running(self.access.root):  # L6: a sign-in may be live
+            if ends is not None:
+                before, current = self._read(conn), ProviderSignin._current(conn)[0]
+                if (before is None or not before.over_run or current is None or current["attempt_id"] != ends
+                        or current["generation"] != before.generation or current["code_delivered"] != 0):
+                    raise AccessDenied("signin_live")
+            elif signin_running(self.access.root):  # L6: a sign-in may be live
                 current = ProviderSignin._current(conn)[0] if "setup_provider" in _names(conn) else None
                 # L6b: held over an ended row, in practice a child whose reap went unproven and whose
                 # worker keeps the lease until its process exits. Not a live sign-in to resume. A lease
@@ -853,13 +868,45 @@ class LinkStore:
             now = self.access._now()
             approval = LinkApproval(str(uuid4()), under[1], str(package.installation.directory),
                                     package.source_revision, scope, now, now + LINK_UNUSED_SECONDS, now + LINK_SECONDS,
-                                    replaces)
+                                    replaces, over_run)
             snapshot = link_snapshot(approval)
             if link_approval(snapshot) != approval:
                 raise AccessUnavailable()
             conn.execute("CREATE TABLE IF NOT EXISTS setup_link(singleton INTEGER PRIMARY KEY CHECK(singleton=1),snapshot TEXT NOT NULL)")
             conn.execute("INSERT OR REPLACE INTO setup_link VALUES(1,?)", (snapshot,))
         return approval
+
+    def earlier(self):
+        """The current attempt of the last approval for a run's own sign-in, for the next run's card; None without
+        one, or once that approval's time is over. Its row says what is known: one whose process is gone before
+        it wrote an ending reads ``unknown``."""
+        with self.access._connection() as conn:
+            try:
+                approval = self._read(conn)
+            except AccessUnavailable:
+                return None  # a record this version can't read: the next yes takes its place
+            if approval is None or not approval.over_run or "setup_provider" not in _names(conn):
+                return None
+            row, _ = ProviderSignin._current(conn)
+        if row is None or row["generation"] != approval.generation or self.access._now() >= approval.expires_at:
+            return None
+        state, reason = row["state"], row["reason"]
+        if state not in _TERMINAL and not signin_running(self.access.root):
+            state, reason = "unknown", "interrupted"
+        return {"attempt_id": row["attempt_id"], "state": state, "reason": reason, "code_sent": row["code_delivered"] == 1}
+
+    def stands(self, conn, approval):
+        """Refuse unless a run's own approval still stands, in the caller's transaction: it is the stored one, for
+        exactly the owner and workspace link its card named, in its time, and no team was set up since."""
+        from .owner_source import source_host_uid
+        stored = self._read(conn)
+        if stored != approval or not approval.over_run:
+            raise AccessDenied("setup_denied" if stored is None else "continued_elsewhere")
+        if (self.connected.standing(conn)[1] != approval.binding_snapshot
+                or json.loads(approval.binding_snapshot)["owner"]["host_uid"] != source_host_uid(self.access.root)
+                or not approval.created_at <= self.access._now() < approval.expires_at
+                or team_retained(self.access, conn)):
+            raise AccessDenied("setup_denied")
 
     def authorize(self, reader, *, expected=None, effects=False):
         """Admit a call under the link approval, with the team approval's fences; returns it.
@@ -877,7 +924,8 @@ class LinkStore:
             approval = self._read(conn)  # A3: a row that does not read raises
             if approval is None:  # A2
                 raise AccessDenied("setup_not_allowed")
-            if (approval.binding_snapshot != OwnerConnected._snapshot(admission.binding)  # A4
+            if (approval.over_run  # a run's own: no session has a part in it
+                    or approval.binding_snapshot != OwnerConnected._snapshot(admission.binding)  # A4
                     or not approval.created_at <= self.access._now() < approval.expires_at
                     or expected is not None and approval != expected):
                 raise AccessDenied("setup_denied")
@@ -900,6 +948,7 @@ class ProviderSignin:
         self._attempt = None
         self._url = None
         self._closed = False  # set by shutdown: this process starts no successor
+        self._finishing = False  # a run's own sign-in handed its code over: the check and the save go first
         self._expires_at = None  # whole host-clock seconds: the last moment a code is taken
         self._code_until = None  # the same cutoff on the monotonic clock, which code() enforces
         self.link = LinkStore(store.access)
@@ -979,6 +1028,7 @@ class ProviderSignin:
         # exist, and no restart can read this attempt as one whose code was never sent.
         with self.store.access._connection(write=True) as conn:
             self._row(conn,grant,attempt)
+            if self._over_run(grant): self.link.stands(conn,grant)  # another run's yes may have ended this one
             if not self._schema(conn): raise AccessUnavailable()
             conn.execute("UPDATE setup_provider SET code_delivered=1 WHERE attempt_id=?", (attempt,))
 
@@ -1014,8 +1064,18 @@ class ProviderSignin:
             thread.join(timeout=1)
         return thread is None or not thread.is_alive()
 
+    @staticmethod
+    def _over_run(grant):
+        """Is this the approval of a run that signs in itself? Then no session is asked for: the run's own line is it."""
+        return type(grant) is LinkApproval and grant.over_run
+
     def _admit(self, reader, grant, *, native=True):
-        self.store_for(grant).authorize(reader,expected=grant,effects=True)
+        if self._over_run(grant):
+            with self.store.access._connection() as conn: self.link.stands(conn,grant)
+            # An update that only waits for this run stops nothing once a code was handed over: it can't change
+            # anything while this process holds the computer's runtime lock.
+            native=native and not self._finishing
+        else: self.store_for(grant).authorize(reader,expected=grant,effects=True)
         from .owner_setup import managed_setup
         package=managed_setup(self.store.access.root,grant)
         from ..installation import _check_maintenance
@@ -1023,12 +1083,12 @@ class ProviderSignin:
 
     @contextmanager
     def _runtime(self,reader,grant):
-        from ..installation import _native_lock, _check_maintenance, Installation
+        from ..installation import _native_lock, _runtime_lock, _check_maintenance, Installation
         installation=Installation(Path(grant.installation),self.store.access.root)
-        fd=_native_lock(installation)
+        fd=(_runtime_lock if self._finishing else _native_lock)(installation)
         try:
             self._admit(reader,grant)
-            _check_maintenance(installation,native=True)
+            _check_maintenance(installation,native=not self._finishing)
             yield
         finally: os.close(fd)
 
@@ -1055,6 +1115,7 @@ class ProviderSignin:
                         # event would stop the new worker at once. Nothing of its link or code carries over.
                         self._cancel = threading.Event()
                         self._code = self._url = self._expires_at = self._code_until = None
+                    self._finishing = False
                     self._attempt = attempt
                     self._thread = threading.Thread(target=self._run,args=(reader,grant,attempt),
                                                     kwargs={"lease":lease} if lease is not None else {},daemon=False)
@@ -1189,6 +1250,22 @@ class ProviderSignin:
         self._join(thread)
         return self.status(reader,grant,attempt)
 
+    def outcome(self, grant, attempt):
+        """Where an attempt of this process stands, asking for nothing: for the run that began it, which waits for
+        its end and says it. Never a link or a code."""
+        with self._lock, self.store.access._connection() as conn:
+            row=self._row(conn,grant,attempt)
+            state,reason=row['state'],row['reason']
+            if state not in _TERMINAL and (self._thread is None or not self._thread.is_alive()): state,reason="unknown","interrupted"
+        return {"state":state,"reason":reason,"code_sent":row['code_delivered']==1}
+
+    def stop(self):
+        """The person's Stop on a run's own sign-in: ends it wherever it is and waits for that. What was saved stays."""
+        with self._lock:
+            self._cancel.set()
+            thread=self._thread
+        self._join(thread)
+
     def shutdown(self):
         # The same lock orders cancellation against both effect admissions.
         # Never hold it while joining: the worker needs it to finish/drain.
@@ -1282,6 +1359,9 @@ class ProviderSignin:
                         self._admit(reader,grant)
                         self._mark_delivered(grant,attempt)  # before any code byte reaches the CLI
                         delivered=True
+                        if self._over_run(grant):
+                            self._finishing=True
+                            deadline=min(deadline,time.monotonic()+FINISH_SECONDS)
                         code,self._code=self._code,None
                         os.write(master,code.encode('ascii'))
                         code=None; enter_at=time.monotonic()+ENTER_DELAY

@@ -469,28 +469,30 @@ def test_a_replacing_run_still_refuses_settings_it_cannot_read(tmp_path, monkeyp
     assert channel.cards == [] and _link_rows(computer.access) == []
 
 
-@pytest.mark.parametrize("value, admitted", [("replace", True), ("Replace", False), (["replace"], False)])
-def test_the_start_takes_the_word_replace(pipes, value, admitted):  # noqa: F811
+@pytest.mark.parametrize("value, admitted", [("replace", True), ("signin", True), ("signin_replace", True), ("Replace", False),
+                                             (["replace"], False), ("signin ", False)])
+def test_the_start_takes_only_its_own_words(pipes, value, admitted):  # noqa: F811
     from claudlobby.commands.owner_stdio import OwnerStdio
     console = OwnerStdio(pipes[0], pipes[1])
     console.hello()
     hello = read_frame(pipes[3])
     os.write(pipes[2], wire(start(hello["session_id"], update_record=None, link_claude=value)))
     if admitted:
-        assert console.start(computer=True)["link_claude"] == "replace"
+        assert console.start(computer=True)["link_claude"] == value
         return
     with pytest.raises(StdioRefused, match="invalid_request"):
         console.start(computer=True)
 
 
-@pytest.mark.parametrize("sent, replaces", [(True, False), ("replace", True)])
-def test_only_the_word_reaches_the_run_as_a_replacement(fixed_profile, monkeypatch, sent, replaces):  # noqa: F811
+@pytest.mark.parametrize("sent, replaces, signs_in", [(True, False, False), ("replace", True, False),
+                                                      ("signin", False, True), ("signin_replace", True, True)])
+def test_only_its_word_reaches_the_run(fixed_profile, monkeypatch, sent, replaces, signs_in):  # noqa: F811
     from claudlobby.command_result import CommandOutput
     seen = []
 
     def run_computer(args, admitted, store, *, consent, profile):
-        seen.append((args.link_claude, args.replace_claude))
+        seen.append((args.link_claude, args.replace_claude, args.link_signin))
         return CommandOutput({"state": "link_ready", "generation": str(uuid4())})
     code, _ = _dispatch_computer(fixed_profile, monkeypatch,
                                  dict(fixed_profile[1], update_record=None, link_claude=sent), run_computer)
-    assert code == 0 and seen == [(True, replaces)]
+    assert code == 0 and seen == [(True, replaces, signs_in)]
