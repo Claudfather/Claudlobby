@@ -253,7 +253,9 @@ def _start(canary, adapter, native, *, bots=BOTS):
     files = tuple(native.files(canary))
     _, file, target, endpoint = files[-1]
     source = canary.install.data_root / "runtime/_host/timers" / file.name
-    adapter.read("svc_bot_enroll_exact", source, file, target)
+    enrolled = adapter.bot_enroll(source, file, target)
+    if not enrolled.attempted or enrolled.returncode:
+        raise CanaryError("canary recorder enrollment was not confirmed")
     deadline = time.monotonic() + 30
     while True:
         info = probe_daemon_info(endpoint)
@@ -701,7 +703,8 @@ def _stop_worker_server(canary, adapter, files):
     # Hold both from the first live observation through the adapter effect.
     with _operation_lock(canary.install.data_root, "canary server stop"):
         _, binding = _servers(canary, adapter, files, require_current=True)
-        if adapter.read("svc_activation_stop_private_server", *binding) != "effect-attempted\n":
+        stopped = adapter.stop_private_server(*binding)
+        if not stopped.attempted or stopped.returncode:
             raise CanaryError("private server stop was not confirmed")
 
 

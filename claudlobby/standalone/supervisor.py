@@ -9,7 +9,10 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-from typing import Literal, NamedTuple, Protocol
+from typing import TYPE_CHECKING, Literal, NamedTuple, Protocol
+
+if TYPE_CHECKING:
+    from .supervisor_lifecycle import PrivateServer
 
 from . import supervisor_caller
 from .supervision_inventory import InventoryError
@@ -49,6 +52,7 @@ class ActivationResult:
     """A successful manager call does not establish application readiness."""
     attempted: bool
     returncode: int
+    refusal: str | None = None
 
 
 class StartCause(NamedTuple):
@@ -185,6 +189,11 @@ def caller_results(read: Read, caller: str, checks: list[Caller | tuple[str, str
 
 
 class Supervisor(Protocol):
+    def bot_enroll(self, source: Path, unit: UnitRef, note: StartCause) -> ActivationResult: ...
+    def bot_disenroll(self, source: Path, unit: UnitRef, server: PrivateServer) -> ActivationResult: ...
+    def stop_private_server(self, server: PrivateServer) -> ActivationResult: ...
+    def activation_pause(self, unit: UnitRef, saved: UnitState, caller: str, owner: str,
+                         server: PrivateServer | None) -> ActivationResult: ...
     def activation_start(self, unit: UnitRef, note: StartCause) -> ActivationResult: ...
     def activation_resume(self, unit: UnitRef, saved: UnitState, note: StartCause) -> ActivationResult: ...
     def reload_manager(self) -> ManagerReload: ...

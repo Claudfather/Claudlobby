@@ -71,12 +71,9 @@ class Adapter:
     """
 
     _FUNCTIONS = frozenset({
-        "svc_activation_pause",
-        "svc_activation_clear_runtime_mask",
         "svc_activation_bot_fence",
         "svc_activation_bot_ready", "svc_activation_handoff", "svc_bot_native_session",
-        "svc_activation_stop_private_server",
-        "svc_bot_enroll_exact", "svc_bot_disenroll_exact", "svc_bot_session_observe",
+        "svc_bot_session_observe",
         "svc_bot_control_exact", "svc_stop_look",
         "svc_job_witness", "svc_job_stop_exact",
         "svc_activation_retire",
@@ -204,14 +201,14 @@ class Adapter:
         budget = self.read_timeout if timeout is None else timeout
         deadline = None if budget is None else time.monotonic() + budget
 
-        def run(argv, *, limit=None):
+        def run(argv, *, limit=None, tmux_tmpdir=None):
             remaining = None if deadline is None else deadline - time.monotonic()
             if limit is not None:
                 remaining = limit if remaining is None else min(limit, remaining)
             try:
                 if remaining is not None and remaining <= 0:
                     raise subprocess.TimeoutExpired(argv, budget)
-                return self._invoke(argv, remaining, text=not raw)
+                return self._invoke(argv, remaining, text=not raw, tmux_tmpdir=tmux_tmpdir)
             except (OSError, subprocess.TimeoutExpired) as exc:
                 if raw or timeout is not None:
                     raise
@@ -299,6 +296,42 @@ class Adapter:
         from .supervisor import UnitRef
         return self._supervisor("updater ExecStart").update_job_exec(UnitRef(str(file), target))
 
+    def bot_enroll(self, source, file, target, bot_dir="", cause="", *, timeout=30):
+        from .supervisor import StartCause, UnitRef
+        return self._supervisor("bot enrollment", timeout=timeout).bot_enroll(
+            Path(source), UnitRef(str(file), target), StartCause(str(bot_dir), cause))
+
+    def bot_disenroll(self, source, file, target, bot_dir, label, tmpdir, *, timeout=30):
+        from .supervisor import UnitRef
+        from .supervisor_lifecycle import PrivateServer
+        return self._supervisor("bot removal", timeout=timeout).bot_disenroll(
+            Path(source), UnitRef(str(file), target), PrivateServer(Path(bot_dir), label, str(tmpdir)))
+
+    def stop_private_server(self, bot_dir, label, tmpdir, *, timeout=30):
+        from .supervisor_lifecycle import PrivateServer
+        return self._supervisor("private server stop", timeout=timeout).stop_private_server(
+            PrivateServer(Path(bot_dir), label, str(tmpdir)))
+
+    @staticmethod
+    def _saved(saved):
+        from .supervisor import SupervisorRefused, UnitState
+        parts = saved.split()
+        if len(parts) != 3 or parts[2] not in ("active", "inactive"):
+            raise SupervisorRefused("invalid saved state")
+        return UnitState(*parts)
+
+    def activation_pause(self, file, target, saved, caller, owner="", *binding, timeout=30):
+        from .supervisor import SupervisorRefused, UnitRef
+        from .supervisor_lifecycle import PrivateServer
+        server = None
+        if owner == "bot-owned" and len(binding) == 3:
+            directory, label, tmpdir = binding
+            server = PrivateServer(Path(directory), label, str(tmpdir))
+        elif owner not in ("", "timer-owned") or binding:
+            raise SupervisorRefused("invalid pause capability")
+        return self._supervisor("activation pause", timeout=timeout).activation_pause(
+            UnitRef(str(file), target), self._saved(saved), caller, owner, server)
+
     def activation_start(self, file: str | Path, target: str, bot_dir="", cause="", *, timeout=30):
         from .supervisor import StartCause, SupervisorRefused, UnitRef
         if not Path(file).is_file():
@@ -307,12 +340,11 @@ class Adapter:
             UnitRef(str(file), target), StartCause(bot_dir, cause))
 
     def activation_resume(self, file: str | Path, target: str, saved: str, bot_dir="", cause="", *, timeout=30):
-        from .supervisor import StartCause, SupervisorRefused, UnitRef, UnitState
-        parts = saved.split()
-        if not Path(file).is_file() or len(parts) != 3 or parts[2] not in ("active", "inactive"):
-            raise SupervisorRefused("missing installed unit or invalid saved state")
+        from .supervisor import StartCause, SupervisorRefused, UnitRef
+        if not Path(file).is_file():
+            raise SupervisorRefused("missing installed unit")
         return self._supervisor("activation resume", timeout=timeout).activation_resume(
-            UnitRef(str(file), target), UnitState(*parts), StartCause(bot_dir, cause))
+            UnitRef(str(file), target), self._saved(saved), StartCause(bot_dir, cause))
 
     def activation_snapshot(self, file: str | Path, target: str):
         """Only an installed definition with a restorable file state can be journaled."""

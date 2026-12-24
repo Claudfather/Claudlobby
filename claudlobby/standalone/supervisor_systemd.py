@@ -3,15 +3,17 @@
 import json
 import os
 import stat
+import sys
 from pathlib import Path
 from typing import NamedTuple
 import re
 import time
 
 from .supervision_inventory import InventoryError, _SYSTEMD_NAME, _key_values, _show_blocks, runtime_mask, runtime_unit_directory
+from .supervisor_lifecycle import Lifecycle, PrivateServer, definition
 from .supervisor import (
     ActivationResult, Caller, Catalog, ExecStart, FailedUnits, JobEffect, ManagerReload, PropertyRead,
-    Quiet, Read, ServiceStatus, StartCause, SupervisorRefused, UnitObservation, UnitRef, UnitState, caller_results,
+    Quiet, ServiceStatus, StartCause, SupervisorRefused, UnitObservation, UnitRef, UnitState, caller_results,
 )
 
 
@@ -23,7 +25,11 @@ _CGROUP_ROOT = Path("/sys/fs/cgroup")
 
 
 def _member_count(group: str) -> int:
-    """Count processes in this cgroup v2 subtree. A collected group is empty."""
+    return len(_members(group))
+
+
+def _members(group: str) -> list[str]:
+    """Read processes in this cgroup v2 subtree. A collected group is empty."""
     if not group.startswith("/") or not group.strip("/") or ".." in group or "\n" in group:
         raise SupervisorRefused("invalid cgroup path")
     if not os.access(_CGROUP_ROOT / "cgroup.controllers", os.R_OK):
@@ -34,7 +40,7 @@ def _member_count(group: str) -> int:
         if not isinstance(error, FileNotFoundError):
             raise error
 
-    count = 0
+    members = []
     try:
         for root, _, files in os.walk(tree, onerror=failed):
             procs = Path(root) / "cgroup.procs"
@@ -44,13 +50,18 @@ def _member_count(group: str) -> int:
                 continue
             try:
                 with procs.open("rb") as stream:
-                    count += sum(bool(line.rstrip(b"\n")) for line in stream)
+                    for line in stream:
+                        pid = line.strip()
+                        if pid:
+                            if not pid.isdigit():
+                                raise SupervisorRefused("unreadable cgroup PID")
+                            members.append(pid.decode("ascii"))
             except FileNotFoundError:
                 if Path(root).exists():
                     raise
     except OSError as exc:
         raise SupervisorRefused("cannot verify cgroup membership") from exc
-    return count
+    return members
 
 
 class _Observation(NamedTuple):
@@ -60,10 +71,27 @@ class _Observation(NamedTuple):
     main_pid: str
     control_pid: str
 
+    def stopped_members(self, known: str) -> list[str]:
+        if known and self.group and known != self.group:
+            raise SupervisorRefused("stopped unit changed cgroup")
+        group = known or self.group
+        return _members(group) if group else []
 
-class Systemd:
-    def __init__(self, read: Read):
-        self.read = read
+    def caller_check(self, target: str):
+        active = self.state.active
+        if self.group:
+            return "cgroup", self.group
+        if not target.endswith(".service"):
+            return Caller.EXTERNAL
+        if ((active == "failed" or (active == "activating" and self.substate == "auto-restart"))
+                and self.main_pid == self.control_pid == "0"):
+            return "unit", target
+        if active in ("active", "activating", "deactivating"):
+            return Caller.UNKNOWN
+        return Caller.EXTERNAL
+
+
+class Systemd(Lifecycle):
 
     def reload_manager(self) -> ManagerReload:
         try:
@@ -110,13 +138,18 @@ class Systemd:
             return ActivationResult(True, 3)
         return self._start(unit, note)
 
-    def activation_resume(self, unit: UnitRef, saved: UnitState, note: StartCause) -> ActivationResult:
+    @staticmethod
+    def _validate_saved(saved: UnitState) -> None:
         masked = saved.file_state in ("masked", "masked-runtime")
         if masked:
             if saved.load != "masked" or saved.active != "inactive":
                 raise SupervisorRefused("invalid saved mask")
         elif saved.load != "loaded" or saved.file_state not in ("enabled", "enabled-runtime", "disabled", "static"):
             raise SupervisorRefused("invalid saved systemd state")
+
+    def activation_resume(self, unit: UnitRef, saved: UnitState, note: StartCause) -> ActivationResult:
+        self._validate_saved(saved)
+        masked = saved.load == "masked"
         self.state(unit)
         if not masked:
             unmask = self.read.run(["systemctl", "--user", "unmask", "--runtime", unit.target])
@@ -137,6 +170,156 @@ class Systemd:
                 raise
             return ActivationResult(True, 3)
         return ActivationResult(not masked, 0)
+
+    def _manage(self, *args) -> int:
+        return self.read.run(["systemctl", "--user", *args]).returncode
+
+    def bot_enroll(self, source: Path, unit: UnitRef, note: StartCause) -> ActivationResult:
+        self._validate(unit)
+        target = unit.target
+        if not target.endswith(".service"):
+            raise SupervisorRefused("bot definition must be a service")
+        definition(source, unit, install=True)
+        if rc := self._manage("daemon-reload"):
+            return ActivationResult(True, rc)
+        try:
+            state = self.state(unit)
+        except SupervisorRefused:
+            return ActivationResult(True, 3)
+        if state.load != "loaded" or state.active not in ("active", "inactive", "failed"):
+            return ActivationResult(True, 3)
+        if state.active == "active":
+            if rc := self._manage("enable", target):
+                return ActivationResult(True, rc)
+            action = ["restart"]
+        else:
+            if state.active == "failed" and (rc := self._manage("reset-failed", target)):
+                return ActivationResult(True, rc)
+            action = ["enable", "--now"]
+        command = ["systemctl", "--user", *action, target]
+        return ActivationResult(True, self.read.noted_start(command, note, self._boot_id))
+
+    def _external(self, unit, caller):
+        observed = self._observe(unit)
+        verdict, = caller_results(self.read, caller, [observed.caller_check(unit.target)])
+        if verdict == Caller.UNKNOWN:
+            raise SupervisorRefused("unknown caller ancestry")
+        return observed, verdict
+
+    @staticmethod
+    def _wants(unit):
+        link = Path(unit.file).parent / "default.target.wants" / unit.target
+        if (link.is_symlink() or link.exists()) and (
+                not link.is_symlink() or os.readlink(link) not in (unit.file, "../" + unit.target)):
+            raise SupervisorRefused("foreign service enablement link")
+        return link
+
+    def bot_disenroll(self, source: Path, unit: UnitRef, server: PrivateServer) -> ActivationResult:
+        definition(source, unit)
+        observed, caller = self._external(unit, str(os.getpid()))
+        if caller != Caller.EXTERNAL or observed.state.load != "loaded" or not unit.target.endswith(".service"):
+            raise SupervisorRefused("cannot stop this service")
+        self._wants(unit)
+        if rc := self._manage("disable", "--now", unit.target):
+            return ActivationResult(True, rc)
+        result = self._settle_stopped(unit, observed.group, server)
+        if result.returncode:
+            return result
+        try:
+            definition(source, unit)
+            link = self._wants(unit)
+        except SupervisorRefused:
+            return ActivationResult(True, 3)
+        Path(unit.file).unlink()
+        link.unlink(missing_ok=True)
+        if rc := self._manage("daemon-reload"):
+            return ActivationResult(True, rc)
+        return server.finish(self.read)
+
+    def _settle_stopped(self, unit, group, server):
+        # A failed service may never have run ExecStop. End its exact private
+        # session before checking the original cgroup and clearing the failure.
+        deadline = time.monotonic() + 10
+        ended = False
+        while True:
+            why = "its state cannot be read"
+            try:
+                current = self._observe(unit)
+                if current.state.active == "inactive":
+                    return ActivationResult(True, 0)
+                why = f"it reads {current.state.active}"
+                if current.state.active == "failed":
+                    why = "its tmux server cannot be ended"
+                    if not ended:
+                        ended = not server.stop(self.read, retired=True, if_present=True).returncode
+                    if ended:
+                        why = "its processes cannot be read"
+                        pids = [current.main_pid, current.control_pid, *current.stopped_members(group)]
+                        remaining = " ".join(dict.fromkeys(pid for pid in pids if pid != "0"))
+                        if not remaining:
+                            return ActivationResult(True, self._manage("reset-failed", unit.target))
+                        why = f"it still has processes: {remaining}"
+            except SupervisorRefused:
+                pass
+            if time.monotonic() >= deadline:
+                return ActivationResult(True, 3, f"{unit.target} was stopped, but 10 s later {why}; its unit file is kept")
+            time.sleep(0.25)
+
+    def activation_pause(self, unit: UnitRef, saved: UnitState, caller: str, owner: str,
+                         server: PrivateServer | None) -> ActivationResult:
+        self._validate_saved(saved)
+        target = unit.target
+        if (owner == "timer-owned" and not target.endswith(".service")
+                or server and target != server.label + ".service"):
+            raise SupervisorRefused("pause capability does not match unit")
+        before, verdict = self._external(unit, caller)
+        if verdict == Caller.MEMBER:
+            return ActivationResult(False, 1)
+        attempted = saved.load != "masked"
+        if attempted and (rc := self._manage("mask", "--runtime", target)):
+            return ActivationResult(True, rc)
+        try:
+            if self.state(unit).load != "masked":
+                raise SupervisorRefused("runtime mask did not take precedence")
+            if server and server.stop(self.read, retired=True).returncode:
+                return ActivationResult(True, 3)
+            attempted = True
+            if rc := self._manage("stop", target):
+                return ActivationResult(True, rc)
+            if rc := self._settle_paused(unit, owner, before.group):
+                return ActivationResult(True, rc)
+            if self.state(unit)[1:] != ("masked", "inactive"):
+                raise SupervisorRefused("unit did not remain parked")
+        except SupervisorRefused:
+            if not attempted:
+                raise
+            return ActivationResult(True, 3)
+        return ActivationResult(True, 0)
+
+    def _settle_paused(self, unit, owner, group):
+        remaining, reset = 20, False
+        while True:
+            observed = self._observe(unit)
+            if observed.state[1:] == ("masked", "inactive"):
+                return 0
+            # Parking the trigger service can fail its timer. A failed service
+            # needs frozen ownership and no remaining process witnesses.
+            if not reset and observed.state[1:] == ("masked", "failed") and (
+                    unit.target.endswith(".timer") or
+                    (owner and observed.main_pid == observed.control_pid == "0")):
+                if owner:
+                    print(f"activation parking: {unit.target} raw state masked failed MainPID=0 ControlPID=0",
+                          file=sys.stderr)
+                    if owner == "bot-owned" and observed.stopped_members(group):
+                        raise SupervisorRefused("failed unit has remaining cgroup members")
+                if rc := self._manage("reset-failed", unit.target):
+                    return rc
+                reset = True
+                continue
+            if not remaining:
+                raise SupervisorRefused("unit did not settle after stop")
+            remaining -= 1
+            time.sleep(0.1)
 
     def run_host_job(self, unit: UnitRef) -> JobEffect:
         if not unit.target.endswith(".service"):
@@ -341,18 +524,7 @@ class Systemd:
             except SupervisorRefused:
                 checks.append(Caller.UNKNOWN)
                 continue
-            active = observed.state.active
-            if observed.group:
-                checks.append(("cgroup", observed.group))
-            elif not unit.target.endswith(".service"):
-                checks.append(Caller.EXTERNAL)
-            elif ((active == "failed" or (active == "activating" and observed.substate == "auto-restart"))
-                  and observed.main_pid == observed.control_pid == "0"):
-                checks.append(("unit", unit.target))
-            elif active in ("active", "activating", "deactivating"):
-                checks.append(Caller.UNKNOWN)
-            else:
-                checks.append(Caller.EXTERNAL)
+            checks.append(observed.caller_check(unit.target))
         return caller_results(self.read, caller, checks)
 
     def failed_units(self) -> FailedUnits:

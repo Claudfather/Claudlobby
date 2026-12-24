@@ -121,11 +121,12 @@ def test_server_fault_excludes_private_cli_replacement_through_stop(fixture, mon
         return {}, binding
 
     class Adapter:
-        def read(self, verb, *args):
+        def stop_private_server(self, *args):
+            from claudlobby.standalone.supervisor import ActivationResult
             assert args == binding
             competing_restart()  # after verification, at the effect boundary
-            calls.append(verb)
-            return "effect-attempted\n"
+            calls.append("stop_private_server")
+            return ActivationResult(True, 0)
 
     monkeypatch.setattr(canary, "Adapter", lambda _: Adapter())
     monkeypatch.setattr(canary, "_published", lambda *_: (None, [], {}))
@@ -134,7 +135,7 @@ def test_server_fault_excludes_private_cli_replacement_through_stop(fixture, mon
         canary.exercise(fixture.id, "crash", server=True)
     assert not calls
     canary.exercise(fixture.id, "crash", server=True)
-    assert calls == ["verified", "svc_activation_stop_private_server"]
+    assert calls == ["verified", "stop_private_server"]
     with _operation_lock(root, "bot start"):
         pass  # released after the single effect
 

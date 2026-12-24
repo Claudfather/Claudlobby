@@ -4,11 +4,13 @@ import os
 from pathlib import Path
 import re
 import shutil
+import time
 
 from .supervision_inventory import InventoryError, _darwin_disabled, _launchd_header, _launchd_row
+from .supervisor_lifecycle import Lifecycle, PrivateServer, definition
 from .supervisor import (
     ActivationResult, Caller, Catalog, FailedUnits, JobEffect, ManagerReload, PropertyRead,
-    Quiet, Read, ServiceStatus, StartCause, SupervisorRefused, UnitObservation, UnitRef, UnitState, caller_results,
+    Quiet, ServiceStatus, StartCause, SupervisorRefused, UnitObservation, UnitRef, UnitState, caller_results,
 )
 
 
@@ -20,9 +22,7 @@ def as_user(uid: int, argv: list[str]) -> list[str]:
     return ["/bin/launchctl", "asuser", str(uid), *argv]
 
 
-class Launchd:
-    def __init__(self, read: Read):
-        self.read = read
+class Launchd(Lifecycle):
 
     def reload_manager(self) -> ManagerReload:
         raise SupervisorRefused("reload is Linux-only")
@@ -44,10 +44,14 @@ class Launchd:
         command = ["launchctl", "kickstart", unit.target]
         return ActivationResult(True, self.read.noted_start(command, note, self._boot_id))
 
-    def activation_resume(self, unit: UnitRef, saved: UnitState, note: StartCause) -> ActivationResult:
+    @staticmethod
+    def _validate_saved(saved: UnitState) -> None:
         if (saved.file_state != "unchanged" or saved.load not in ("loaded", "unloaded")
                 or saved.load == "unloaded" and saved.active != "inactive"):
             raise SupervisorRefused("invalid saved launchd state")
+
+    def activation_resume(self, unit: UnitRef, saved: UnitState, note: StartCause) -> ActivationResult:
+        self._validate_saved(saved)
         state = self.state(unit)
         bootstrap = saved.load == "loaded" and state.load == "unloaded"
         if bootstrap:
@@ -63,6 +67,86 @@ class Launchd:
                 raise
             return ActivationResult(True, 3)
         return ActivationResult(bootstrap, 0)
+
+    def bot_enroll(self, source: Path, unit: UnitRef, note: StartCause) -> ActivationResult:
+        label = self._label(unit)
+        installed = definition(source, unit, install=True)
+        try:
+            state, _, _ = self._listed_job(label)
+        except SupervisorRefused:
+            if not installed:
+                raise
+            return ActivationResult(True, 3)
+        if state.load == "unloaded":
+            return self._bootstrap(unit, note)
+        command = ["launchctl", "kickstart", "-k", unit.target]
+        return ActivationResult(True, self.read.noted_start(command, note, self._boot_id))
+
+    def _bootout(self, unit):
+        printed = self.read.run(["launchctl", "print", unit.target])
+        timeout = re.search(r"(?m)^[ \t]*exit timeout = ([1-9][0-9]{0,2})$", printed.stdout)
+        remaining = (int(timeout[1]) + 1) * 10 if not printed.returncode and timeout else 20
+        result = self.read.run(["launchctl", "bootout", unit.target])
+        if result.returncode:
+            return result.returncode
+        while self.state(unit)[1:] != ("unloaded", "inactive"):
+            if not remaining:
+                raise SupervisorRefused("job did not unload after bootout")
+            remaining -= 1
+            time.sleep(0.1)
+        return 0
+
+    def _external(self, unit, caller, *, removing=False):
+        state, selected, pids = self._observe(unit)
+        # Bot-stop admission already excludes the caller's own bot. Only
+        # disenrollment of a job without a process can skip kernel ancestry.
+        if removing and state.active == "inactive":
+            return state, Caller.EXTERNAL
+        check = ("launchd", selected + ": " + " ".join(pids))
+        verdict, = caller_results(self.read, caller, [check])
+        if verdict == Caller.UNKNOWN:
+            raise SupervisorRefused("unknown caller ancestry")
+        return state, verdict
+
+    def bot_disenroll(self, source: Path, unit: UnitRef, server: PrivateServer) -> ActivationResult:
+        definition(source, unit)
+        state, caller = self._external(unit, str(os.getpid()), removing=True)
+        if caller != Caller.EXTERNAL:
+            raise SupervisorRefused("cannot stop caller's own job")
+        if state.load == "loaded":
+            try:
+                if rc := self._bootout(unit):
+                    return ActivationResult(True, rc)
+                definition(source, unit)
+            except SupervisorRefused:
+                return ActivationResult(True, 3)
+        Path(unit.file).unlink()
+        return server.finish(self.read)
+
+    def activation_pause(self, unit: UnitRef, saved: UnitState, caller: str, owner: str,
+                         server: PrivateServer | None) -> ActivationResult:
+        self._validate_saved(saved)
+        if owner == "timer-owned" or server and unit.target.rpartition("/")[2] != server.label:
+            raise SupervisorRefused("pause capability does not match job")
+        state, verdict = self._external(unit, caller)
+        if verdict == Caller.MEMBER:
+            return ActivationResult(False, 1)
+        attempted = state.load == "loaded"
+        try:
+            if attempted and (rc := self._bootout(unit)):
+                return ActivationResult(True, rc)
+            if server:
+                result = server.stop(self.read, retired=True)
+                if result.returncode:
+                    return result
+                attempted |= result.attempted
+            if self.state(unit)[1:] != ("unloaded", "inactive"):
+                raise SupervisorRefused("job did not remain unloaded")
+        except SupervisorRefused:
+            if not attempted:
+                raise
+            return ActivationResult(True, 3)
+        return ActivationResult(attempted, 0)
 
     def _updater_state(self, unit: UnitRef) -> UnitState:
         domain, _, label = unit.target.rpartition("/")
@@ -192,13 +276,19 @@ class Launchd:
                 checks.append(Caller.UNKNOWN)
         return caller_results(self.read, caller, checks)
 
-    def _observe(self, unit: UnitRef) -> tuple[UnitState, str, list[str]]:
+    def _label(self, unit: UnitRef) -> str:
         domain, _, label = unit.target.rpartition("/")
         if (not os.path.isabs(unit.file) or os.path.basename(unit.file) != label + ".plist"
                 or not re.fullmatch(r"[a-zA-Z0-9_.-]+", label)):
             raise SupervisorRefused("invalid launchd job or installed path")
         if domain != self._domain():
             raise SupervisorRefused("launchd domain differs from target")
+        return label
+
+    def _observe(self, unit: UnitRef) -> tuple[UnitState, str, list[str]]:
+        return self._listed_job(self._label(unit))
+
+    def _listed_job(self, label: str) -> tuple[UnitState, str, list[str]]:
         lines = self.read(["launchctl", "list"]).rstrip("\n").split("\n")
         if not _launchd_header(lines[0]):
             raise SupervisorRefused("invalid launchctl list header")

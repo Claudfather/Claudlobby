@@ -21,7 +21,7 @@ import time
 
 import pytest
 
-from claudlobby.standalone.supervisor import UnitState
+from claudlobby.standalone.supervisor import ActivationResult, SupervisorRefused, UnitState
 from claudlobby import bot_operations, context, active_config, handoff_file, native_session, stop_request
 from claudlobby.__main__ import main
 from claudlobby.standalone.supervision_runtime import RuntimeEvidenceError
@@ -122,6 +122,33 @@ bot_tmux() {
         result = subprocess.run(["/bin/bash", "-c", '. "$1"; svc_activation_stop_private_server "$2" worker.socket "$3" "$4"',
                                  "stop", str(native), str(tmp_path / "bot"), str(tmp_path), mode],
                                 env=env, capture_output=True, text=True, timeout=5)
+        if listener is not None and mode == "retired" and message in ("no server running on", "missing endpoint"):
+            # Drain the shell probe. A full one-slot queue on macOS returns
+            # ECONNREFUSED to the second client even while the server listens.
+            listener.settimeout(1)
+            listener.accept()[0].close()
+        if mode != "retired-purge":  # purge belongs to the shell-only teardown tool
+            from claudlobby.standalone.supervisor import Read
+            from claudlobby.standalone.supervisor_lifecycle import PrivateServer
+
+            directory = tmp_path / "bot"
+            directory.mkdir()
+            (directory / "bot.conf").write_text("BOT_SERVICE=worker.socket\n")
+            server = PrivateServer(directory, "worker.socket", str(tmp_path))
+
+            def unavailable(argv, **kwargs):
+                assert argv[3] == "list-sessions"
+                message = f"{env['FAILURE']} {env['SOCKET_ROOT']}/{endpoint_path.parent.name}/worker.socket"
+                if env["FAILURE"] == "missing endpoint":
+                    message = f"error connecting to {endpoint_path} (No such file or directory)"
+                return subprocess.CompletedProcess(argv, 1, "", message + "\n")
+
+            try:
+                stopped = server.stop(Read(unavailable, "stop"), retired=mode == "retired")
+            except SupervisorRefused:
+                assert expected_rc == 3
+            else:
+                assert stopped.returncode == expected_rc == 0 and not stopped.attempted
     finally:
         if listener is not None:
             listener.close()
@@ -130,20 +157,19 @@ bot_tmux() {
         assert "liveness is unverified" in result.stderr
 
 
-@pytest.mark.parametrize("stdout, attempted", [("", False), ("effect-attempted\n", True)])
-def test_disenroll_native_phase_is_reported_honestly(stdout, attempted, tmp_path, monkeypatch):
+@pytest.mark.parametrize("attempted", [False, True])
+def test_disenroll_native_phase_is_reported_honestly(attempted, tmp_path, monkeypatch):
     from claudlobby import bot_stop
     from claudlobby.command_result import CommandFailure
     from claudlobby.commands import bot_runtime
 
-    class Native:
-        def call(self, function, *args, timeout=30):
-            assert function == "svc_bot_disenroll_exact"
-            return subprocess.CompletedProcess([function], 3, stdout,
-                                               "activation supervision unknown: caller ancestry")
+    def disenroll(*args, timeout=30):
+        if not attempted:
+            raise SupervisorRefused("unknown caller ancestry")
+        return ActivationResult(True, 3)
 
     with pytest.raises(bot_operations.BotLifecycleError) as error:
-        bot_operations._native(Native(), "svc_bot_disenroll_exact", "source", "installed")
+        bot_operations._bot_effect(disenroll, "svc_bot_disenroll_exact", "source", "installed")
     assert error.value.effect_attempted is attempted
     assert ("after beginning" if attempted else "before a native effect") in str(error.value)
 

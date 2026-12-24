@@ -1828,7 +1828,7 @@ def test_a_bot_left_paused_keeps_the_update_pending_until_it_runs_or_its_stop_is
     assert done["phase"] == "done" and done["health_errors"] == {}
     assert done["consumers"][bot["target"]]["outcome"] == services._PAUSED + (
         "; the bot's stop is recorded" if decision == "stop" else "; the bot runs again")
-    effects = {"svc_activation_pause", "svc_activation_resume", "svc_activation_start", "svc_activation_clear_runtime_mask"}
+    effects = {"svc_activation_pause", "svc_activation_resume", "svc_activation_start"}
     assert not [name for name, args in adapter.calls if name in effects and args[1] == bot["target"]]
 
 

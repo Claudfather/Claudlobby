@@ -1125,22 +1125,31 @@ def _observed(root, declarations, adapter, target, installed):
     return unit
 
 
+def _bot_effect(operation, function, *args, timeout=30):
+    try:
+        result = operation(*args, timeout=timeout)
+    except InventoryError as exc:
+        raise BotLifecycleError(f"{function} refused before a native effect (rc 3)",
+                                unavailable=True) from exc
+    except (OSError, subprocess.SubprocessError) as exc:
+        # A lost response cannot authorize clearing the stop record.
+        raise BotLifecycleError(f"{function} native observation is unavailable",
+                                effect_attempted=True, unavailable=True) from exc
+    if result.returncode:
+        detail = "failed after beginning a native effect" if result.attempted else "refused before a native effect"
+        raise BotLifecycleError(result.refusal or f"{function} {detail} (rc {result.returncode})",
+                                effect_attempted=result.attempted, unavailable=True,
+                                stop_refused=bool(result.refusal))
+
+
 def _native(adapter, function, *args, timeout=30):
-    effect = function in {"svc_bot_enroll_exact", "svc_bot_disenroll_exact"}
     try:
         result = adapter.call(function, *args, timeout=timeout)
     except (OSError, subprocess.SubprocessError) as exc:
-        raise BotLifecycleError(f"{function} native observation is unavailable",
-                                effect_attempted=effect, unavailable=True) from exc
+        raise BotLifecycleError(f"{function} native observation is unavailable", unavailable=True) from exc
     if result.returncode:
-        refused = None
-        if function == "svc_bot_disenroll_exact":
-            effect = result.stdout.startswith("effect-attempted\n")
-            refused = re.search(r"^refused: (.+)$", result.stdout, re.MULTILINE)
-        detail = (f"{function} failed after beginning a native effect"
-                  if effect else f"{function} refused before a native effect")
-        raise BotLifecycleError(refused[1] if refused else f"{detail} (rc {result.returncode})",
-                                effect_attempted=effect, unavailable=True, stop_refused=bool(refused))
+        raise BotLifecycleError(f"{function} refused before a native effect (rc {result.returncode})",
+                                unavailable=True)
     return result.stdout.strip()
 
 
@@ -1713,7 +1722,7 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
                 if unit.installed:
                     effect_begun = False
                     try:
-                        _native(adapter, "svc_bot_disenroll_exact", declaration.source, installed,
+                        _bot_effect(adapter.bot_disenroll, "svc_bot_disenroll_exact", declaration.source, installed,
                                 entry["target"], spec.bot_dir, spec.label,
                                 spec.environment["TMUX_TMPDIR"])
                         effect_begun = True
@@ -1909,7 +1918,7 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
                 # fails after this leaves the bot reported down, never meant stopped.
                 stopping = False
                 try:
-                    _native(adapter, "svc_bot_disenroll_exact", declaration.source, installed,
+                    _bot_effect(adapter.bot_disenroll, "svc_bot_disenroll_exact", declaration.source, installed,
                             entry["target"], spec.bot_dir, spec.label,
                             spec.environment["TMUX_TMPDIR"])
                     stopping = True
@@ -1950,7 +1959,7 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
             # call fails, so a refusal above leaves no note.
             cause = os.environ.get("CLAUDLOBBY_START_CAUSE") or "operator"
             try:
-                _native(adapter, "svc_bot_enroll_exact", declaration.source, installed, entry["target"],
+                _bot_effect(adapter.bot_enroll, "svc_bot_enroll_exact", declaration.source, installed, entry["target"],
                         spec.bot_dir, cause, timeout=enroll_budget)
                 _observed(root, declarations, adapter, entry["target"], installed)
                 readiness = _native(adapter, "svc_activation_bot_ready", root, spec.bot_dir,

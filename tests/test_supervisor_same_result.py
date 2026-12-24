@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -471,6 +472,110 @@ def test_activation(tmp_path, monkeypatch, manager, initial, saved):
     assert trace(tmp_path) == expected["argv"]
     assert attempted == any(arg in ("daemon-reload", "unmask", "start", "bootstrap", "kickstart")
                             for call in expected["argv"] for arg in call)
+
+
+@pytest.mark.parametrize("manager,initial", [
+    ("Linux", "inactive"), ("Linux", "failed"), ("Linux", "active"),
+    ("Darwin", "unloaded"), ("Darwin", "inactive"), ("Darwin", "active"),
+])
+def test_bot_lifecycle(tmp_path, monkeypatch, manager, initial):
+    """Use the same definition and manager replies for both implementations."""
+    for command in ("cp", "cmp", "rm", "id", "readlink"):
+        (tmp_path / command).symlink_to(shutil.which(command))
+    file = tmp_path / ("worker.service" if manager == "Linux" else "worker.plist")
+    source = tmp_path / "source" / file.name
+    source.parent.mkdir()
+    source.write_text("selected definition")
+    bot = tmp_path / "worker"
+    bot.mkdir()
+    if manager == "Linux":
+        target = file.name
+        shown = SHOWN.replace(SERVICE[0], str(file))
+        inactive = shown.replace("=active", "=inactive").replace("MainPID=42", "MainPID=0")
+        state = {"daemon-reload": "", "enable": "", "restart": "", "reset-failed": "",
+                 "show": shown if initial == "active" else inactive.replace("=inactive", "=" + initial)}
+        stopped = {"show": inactive, "disable": "", "daemon-reload": ""}
+    else:
+        target = JOB[1]
+        header = "PID Status Label\n"
+        unloaded = {**GUI, "list": header}
+        stopped = {**GUI, "list": header + "- 0 worker\n", "print": "", "bootout": "", "after_bootout": header}
+        state = {**{"active": GUI, "inactive": stopped, "unloaded": unloaded}[initial],
+                 "bootstrap": "", "kickstart": ""}
+    enroll = (str(source), str(file), target)
+    remove = (*enroll, str(bot), "worker", str(tmp_path))
+    started = record_shell(tmp_path, manager, state, "svc_bot_enroll_exact", *enroll)
+    assert started["status"] == 0 and file.read_bytes() == source.read_bytes()
+    ended = record_shell(tmp_path, manager, stopped, "svc_bot_disenroll_exact", *remove)
+    assert ended["status"] == 0 and not file.exists()
+
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setattr(sys, "platform", manager.lower())
+    adapter = Adapter(tmp_path)
+    setup_manager(tmp_path, state)
+    result = adapter.bot_enroll(*enroll)
+    assert result.attempted and result.returncode == 0 and file.read_bytes() == source.read_bytes()
+    assert trace(tmp_path) == started["argv"]
+    setup_manager(tmp_path, stopped)
+    file.write_text("foreign")
+    with pytest.raises(SupervisorRefused):
+        adapter.bot_disenroll(*remove)
+    assert trace(tmp_path) == [] and file.read_text() == "foreign"
+    file.write_bytes(source.read_bytes())
+    (bot / ".tmux-env").touch()
+    result = adapter.bot_disenroll(*remove)
+    assert result.attempted and result.returncode == 0
+    assert not file.exists() and not (bot / ".tmux-env").exists()
+    expected = ended["argv"]
+    if manager == "Linux":
+        # The direct adapter uses the initial observation for caller identity.
+        assert expected[0] == expected[1] and "show" in expected[0]
+        expected = expected[1:]
+    assert trace(tmp_path) == expected
+
+
+@pytest.mark.parametrize("manager", ["Linux", "Darwin"])
+def test_pause_only_stops_an_external_callers_frozen_bot(tmp_path, monkeypatch, manager):
+    bot = tmp_path / "worker"
+    bot.mkdir()
+    (bot / "bot.conf").write_text('export TMUX_SOCKET="worker"\n')
+    binding = (bot, "worker", str(tmp_path))
+    if manager == "Linux":
+        file, target, saved = tmp_path / "worker.service", SERVICE[1], "enabled loaded active"
+        active = SHOWN.replace(SERVICE[0], str(file)).replace("ControlGroup=", "ControlGroup=/worker")
+        masked = active.replace("loaded", "masked").replace("enabled", "masked-runtime").replace(str(file), "/dev/null")
+        state = {"show": active, "mask": "", "after_mask": masked, "stop": "",
+                 "after_stop": masked.replace("=active", "=inactive").replace("MainPID=42", "MainPID=0")}
+        expected = ["mask", "list-sessions", "kill-server", "stop"]
+    else:
+        file, target, saved = tmp_path / "worker.plist", JOB[1], "unchanged loaded active"
+        state = {**GUI, "print": "", "bootout": "", "after_bootout": "PID Status Label\n"}
+        expected = ["bootout", "list-sessions", "kill-server"]
+    setup_manager(tmp_path, state)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setenv("TMUX_BIN", "tmux")
+    monkeypatch.setattr(sys, "platform", manager.lower())
+    calls = []
+
+    def run(argv, **kwargs):
+        if argv[0] == "tmux":
+            assert argv[1:3] == ["-L", "worker"] and kwargs["env"]["TMUX_TMPDIR"] == str(tmp_path)
+            calls.append(argv[3])
+            return subprocess.CompletedProcess(argv, 0, "worker\n", "")
+        action = argv[2 if manager == "Linux" else 1]
+        if action in expected:
+            calls.append(action)
+        return Adapter._run(argv, **kwargs)
+
+    adapter = Adapter(tmp_path, runner=run)
+    verdict = 1
+    monkeypatch.setattr("claudlobby.standalone.supervisor_caller.each", lambda *a, **kw: [verdict])
+    args = (file, target, saved, "88", "bot-owned", *binding)
+    refused = adapter.activation_pause(*args)
+    assert not refused.attempted and refused.returncode == 1 and not calls
+    verdict = 0
+    result = adapter.activation_pause(*args)
+    assert result.attempted and result.returncode == 0 and calls == expected
 
 
 if __name__ == "__main__":

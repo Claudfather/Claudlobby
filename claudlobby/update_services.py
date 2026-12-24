@@ -268,7 +268,7 @@ def _in_groups(adapter):
         return adapter
     adapter = copy(adapter)
     adapter.batch_launchd = True
-    return adapter.one_pass(adapter.read("svc_inventory_catalog"))
+    return adapter.one_pass(adapter.catalog())
 
 
 def freeze_service_intent(current_snapshot, adapter, install_directory, *, candidate_snapshot=None, rendered=None, baseline=None):
@@ -446,12 +446,16 @@ def _activate(adapter, row, file, *, saved=None, starts=False, timeout=30):
     """The caller journals pending before requesting a start and owns readiness."""
     target = row["target"]
     note = _start_cause(row, starts)
-    operation = "svc_activation_start" if saved is None else "svc_activation_resume"
+    if saved is None:
+        _activation_effect("svc_activation_start", target, adapter.activation_start, file, target, *note, timeout=timeout)
+    else:
+        _activation_effect("svc_activation_resume", target, adapter.activation_resume, file, target, saved,
+                           *note, timeout=timeout)
+
+
+def _activation_effect(operation, target, action, *args, timeout):
     try:
-        if saved is None:
-            result = adapter.activation_start(file, target, *note, timeout=timeout)
-        else:
-            result = adapter.activation_resume(file, target, saved, *note, timeout=timeout)
+        result = action(*args, timeout=timeout)
     except InventoryError as exc:
         raise RuntimeEvidenceError(operation, target, "native refusal (3)") from exc
     except (OSError, subprocess.SubprocessError) as exc:
@@ -921,8 +925,8 @@ def quiesce_consumer(store, key, adapter):
             capability = ("bot-owned", *row["bot_binding"])
         elif row["manager"] == "Linux" and row["scheduled"]:
             capability = ("timer-owned",)
-        _native(adapter, row, "svc_activation_pause", _file(row), key, row["restore_native"],
-                str(os.getpid()), *capability, timeout=120)
+        _activation_effect("svc_activation_pause", key, adapter.activation_pause, _file(row), key,
+                           row["restore_native"], str(os.getpid()), *capability, timeout=120)
     observe_quiet(store, key, adapter)
     # observe_quiet reloads the same record; preserve its fresh receipt.
     record, progress, row = _row(store, key)
@@ -968,8 +972,7 @@ def _started_since(store, record, progress, row, adapter, installed, observed):
     """
     if observed.split()[1] != "loaded" or not _bot_runs(adapter, row, installed, row["target"])[0]:
         return False
-    # On Linux the installed file hides a mask that the update's own pause left (supervisor.sh,
-    # svc_activation_clear_runtime_mask). This takes it away, and starts nothing that runs.
+    # Resume clears the runtime mask hidden by the installed Linux file.
     _activate(adapter, row, installed, saved=observed)
     progress.update(restore="done", outcome=STARTED_SINCE)
     store.save(record)
@@ -1005,8 +1008,8 @@ def _turn_off(store, record, progress, row, adapter):
     store.save(record)
     if row["manager"] == "Darwin" and observe_unit_state(adapter, installed, row["target"]).load == "loaded":
         # A restart since the stop loaded it again.
-        _native(adapter, row, "svc_activation_pause", installed, row["target"], row["restore_native"],
-                str(os.getpid()), timeout=120)
+        _activation_effect("svc_activation_pause", row["target"], adapter.activation_pause, installed,
+                           row["target"], row["restore_native"], str(os.getpid()), timeout=120)
     _native(adapter, row, "svc_activation_retire", installed, row["target"])
     progress.update(restore="done", outcome="turned off")
     store.save(record)

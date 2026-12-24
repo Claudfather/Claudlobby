@@ -741,7 +741,7 @@ except SystemExit as result:
                 assert saved == "unchanged loaded inactive"
                 assert jobs.observe_update_job(install, adapter, native.directory) == {
                     "target": job.target, "state": "inactive"}
-                adapter.read("svc_activation_pause", job.installed, job.target, saved)
+                assert adapter.activation_pause(job.installed, job.target, saved, str(os.getpid())).returncode == 0
                 assert jobs.observe_update_job(install, adapter, native.directory)["state"] == "unloaded"
             elif state != "unloaded":
                 assert adapter.read("svc_job_stop_exact", job.source, job.installed, job.target, "0").endswith("stopped\n")
