@@ -36,7 +36,7 @@ from pathlib import Path
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
-from .resources import PackageResources
+from .standalone.resources import PackageResources
 
 if TYPE_CHECKING:
     from .env_tiers import EnvTier, Resolution

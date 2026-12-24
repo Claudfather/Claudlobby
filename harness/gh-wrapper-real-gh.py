@@ -48,7 +48,7 @@ sys.path.insert(0, str(REPO))
 from claudlobby import composer  # noqa: E402
 from claudlobby.config import BotConfig, FleetConfig  # noqa: E402
 from claudlobby.paths import Paths  # noqa: E402
-from claudlobby.resources import PackageResources  # noqa: E402
+from claudlobby.standalone.resources import PackageResources  # noqa: E402
 
 NO_NETWORK = "(version 1)\n(allow default)\n(deny network-outbound (remote ip))\n"
 TEXT = ("Ready for @laura and @someone, cc @octoteam.\n\nKeep `@inline` and this block:\n\n"

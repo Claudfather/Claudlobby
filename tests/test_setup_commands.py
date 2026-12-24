@@ -76,7 +76,7 @@ def test_team_template_materializes_exact_scope_and_preserves_policy():
 
 
 def test_team_template_missing_resource_refuses_without_checkout_fallback(tmp_path, monkeypatch):
-    from claudlobby import resources
+    from claudlobby.standalone import resources
 
     monkeypatch.setattr(resources, "get_resources", lambda: SimpleNamespace(seeds=tmp_path))
     with pytest.raises(CommandFailure, match="installed team template"):
@@ -104,8 +104,9 @@ def test_setup_parser_requires_one_source():
 @pytest.fixture
 def team_setup(tmp_path, monkeypatch):
     from copy import deepcopy
-    from claudlobby import git_update, resources
-    from claudlobby.installation import Installation
+    from claudlobby import git_update
+    from claudlobby.standalone import resources
+    from claudlobby.standalone.installation import Installation
 
     root = tmp_path / "data"
     root.mkdir()
@@ -211,7 +212,7 @@ def test_first_setup_dispatch_refuses_replacement_operation(team_setup, monkeypa
 @pytest.mark.parametrize("fail_before_record", [False, True])
 def test_first_setup_holds_real_update_lock_through_copy_and_preparation(team_setup, monkeypatch, fail_before_record):
     from claudlobby import git_update
-    from claudlobby.resources import get_resources
+    from claudlobby.standalone.resources import get_resources
     args, root, effects = team_setup
     args.plan_only = True
     installation = get_resources().installation
@@ -440,7 +441,8 @@ def test_fleet_setup_refuses_retained_state_before_reading_authored_input(team_s
 
 @pytest.fixture
 def host_git_setup(tmp_path, monkeypatch):
-    from claudlobby import resources, supervision_inventory
+    from claudlobby import supervision_inventory
+    from claudlobby.standalone import resources
     root = tmp_path / "new-data"
     monkeypatch.setattr(resources, "get_resources", lambda: SimpleNamespace())
     monkeypatch.setattr(supervision_inventory, "Adapter", lambda _: SimpleNamespace(read=lambda _: (
@@ -579,9 +581,9 @@ def git_preparation(tmp_path, monkeypatch):
     from claudlobby import bootstrap, git_update
 
     remote = tmp_path / 'trusted-source'
-    (remote / 'claudlobby').mkdir(parents=True)
+    (remote / 'claudlobby/standalone').mkdir(parents=True)
     package = Path(bootstrap.__file__).parent
-    for name in ('installation.py', 'git_update.py'):
+    for name in ('standalone/installation.py', 'git_update.py'):
         shutil.copyfile(package / name, remote / 'claudlobby' / name)
     (remote / 'requirements-runtime.lock').write_text('example==1.0 --hash=sha256:' + 'a' * 64 + '\n')
 
@@ -804,7 +806,7 @@ def test_full_commit_preparation_refuses_different_recorded_revision_without_eff
 def test_unresolved_preparation_refuses_retained_progress_before_writes_or_git(
         git_preparation, monkeypatch, progress):
     import json
-    from claudlobby import installation
+    from claudlobby.standalone import installation
     bootstrap, directory, data, kwargs, _git, _revision, calls = git_preparation
     _interrupt_preparation_after_fetch(git_preparation, monkeypatch)
     receipt_path = directory / 'preparation.json'
@@ -840,7 +842,7 @@ def test_git_preparation_uses_final_paths_without_activation_and_verifies_retry(
     assert '--require-hashes' in calls[1] and '--no-deps' in calls[1]
     assert calls[2][1] == directory / 'env/bin/python'
     assert (directory / 'bin/claudlobby').read_bytes() == (
-        f"#!{kwargs['interpreter']}\n".encode() + (directory / 'src/claudlobby/installation.py').read_bytes())
+        f"#!{kwargs['interpreter']}\n".encode() + (directory / 'src/claudlobby/standalone/installation.py').read_bytes())
     assert not (data / 'state/config.json').exists()
     assert not (data / 'state/update.json').exists()
     before = len(calls)

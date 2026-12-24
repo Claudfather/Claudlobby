@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from claudlobby.__main__ import main
-from claudlobby import resources
+from claudlobby.standalone import resources
 from claudlobby.config_plan import ConfigPlanBuilder
 from tests.test_activation_state import write_activation, write_selection
 from tests.test_cli_loading import _run, PARSE

@@ -22,7 +22,7 @@ import pytest
 
 from claudlobby import bot_operations, context, active_config, handoff_file, native_session, stop_request
 from claudlobby.__main__ import main
-from claudlobby.supervision_runtime import RuntimeEvidenceError
+from claudlobby.standalone.supervision_runtime import RuntimeEvidenceError
 from claudlobby.config_plan import ConfigPlanBuilder
 from claudlobby.config_units import current_git_declarations
 from tests.conftest import constructed_env, fake_tmux_input_box

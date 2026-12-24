@@ -8,7 +8,8 @@ from uuid import uuid4
 import pytest
 import yaml
 
-from claudlobby import mission_edit as edit, mission_texts, resources
+from claudlobby import mission_edit as edit, mission_texts
+from claudlobby.standalone import resources
 from tests.no_team_start import REPO, Case
 
 FAMILY = "Plan trips for a family 👨‍👩‍👧 with no\u00a0rush"

@@ -16,8 +16,8 @@ from pathlib import Path
 import plistlib
 import tempfile
 
-from .git_update import UpdateError, _sync, read_update
-from .installation import read_installation, unit_systemd_command
+from . import UpdateError
+from .installation import _sync_directory, read_installation, unit_systemd_command
 from .supervision_inventory import (
     _catalog, _properties, _darwin_print, _darwin_binding, _darwin_disabled,
 )
@@ -137,7 +137,7 @@ def _publish_missing(path, content):
             os.link(temporary, path)  # create-only; never replace a foreign node
         except FileExistsError:
             _check_file(path, content)
-        _sync(path.parent)
+        _sync_directory(path.parent)
     finally:
         temporary.unlink(missing_ok=True)
 
@@ -261,9 +261,8 @@ def prepare_update_job(installation, adapter, install_directory):
     return {"target": job.target, "state": _observe(job, installation, adapter)}
 
 
-def run_update_job(installation, adapter, install_directory, *, native_target=None):
+def run_update_job(installation, adapter, install_directory, *, record, native_target=None):
     """Start/resume only the current prepared operation; attach if already active."""
-    record = read_update(installation)
     if (record is None or record["phase"] == "prepare" or not record.get("finalized", True)
             or record["phase"] == "done" and not record.get("health_errors")):
         raise UpdateError("no prepared update requires the independent job")

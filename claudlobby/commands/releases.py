@@ -39,7 +39,7 @@ def _host_root(args, *, allow_fleet: bool = False) -> Path:
 
 def _executing_release(root: Path) -> str | None:
     from ..releases import ReleaseError, read_release
-    from ..resources import selected_cli
+    from ..standalone.resources import selected_cli
 
     try:
         cli = selected_cli()
@@ -255,7 +255,7 @@ def _review_lines(data) -> tuple[str, ...]:
 
 def _config_diff(args, root: Path) -> CommandOutput:
     from ..config_plan import PlanError, read_rendered
-    from ..resources import get_resources
+    from ..standalone.resources import get_resources
     if args.bot:
         raise CommandFailure("invalid_argument", "invalid argument: --bot applies only to committed drift")
     if not re.fullmatch(r"[0-9a-f]{64}", args.fingerprint):
@@ -277,7 +277,7 @@ def _config_current_drift(args) -> CommandOutput:
     from types import SimpleNamespace
     from ..active_config import read_current_config, load_active_context, runtime_read_stamp
     from ..config_plan import ConfigChange, PlanError, path_state
-    from ..resources import get_resources
+    from ..standalone.resources import get_resources
     if args.seed:
         raise CommandFailure("invalid_argument", "committed configuration does not use --seed")
     try:

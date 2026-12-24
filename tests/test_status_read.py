@@ -177,7 +177,7 @@ def test_git_native_status_uses_exact_inventory_placement_and_preserves_unknown(
     from dataclasses import replace
     import os
     from claudlobby import active_config, config_units, status, supervision_inventory
-    from claudlobby.installation import Installation
+    from claudlobby.standalone.installation import Installation
     from tests.package_fixtures import source_package
     installation = Installation(tmp_path / "installation", tmp_path / "data")
     package = replace(source_package(), installation=installation, source_revision="a" * 40)

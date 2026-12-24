@@ -895,7 +895,7 @@ def test_a_retry_takes_a_bot_that_somebody_started_as_it_runs(tmp_path, monkeypa
 def test_a_start_that_is_cut_off_leaves_nothing_of_what_the_try_before_it_read(tmp_path, monkeypatch):
     """#2737: the unit is loaded and starting by then, so it is no longer true that its service is not back."""
     from claudlobby import git_update, update_operation
-    from claudlobby.installation import bots_not_put_back
+    from claudlobby.standalone.installation import bots_not_put_back
 
     class Cut(BaseException):
         pass
@@ -1059,7 +1059,7 @@ def test_freeze_new_consumer_binds_absence_and_persistent_enablement(tmp_path, l
 
 @pytest.mark.parametrize("drift", ["domain", "directory", "template"])
 def test_independent_absence_rejects_changed_native_witnesses(tmp_path, drift):
-    from claudlobby.supervision_runtime import assert_native_absent, RuntimeEvidenceError
+    from claudlobby.standalone.supervision_runtime import assert_native_absent, RuntimeEvidenceError
     directory = tmp_path / "native"
     directory.mkdir()
     target = "example@.service" if drift == "template" else "example.service"
@@ -1099,7 +1099,7 @@ def _absence_witnesses(directories, state, *, manager="Linux", domain=""):
     ("Darwin", "gui/501", "gui/501/example", "example.plist", "unchanged unloaded inactive"),
 ])
 def test_independent_absence_accepts_a_link_on_the_search_list(tmp_path, manager, domain, target, name, state):
-    from claudlobby.supervision_runtime import assert_native_absent
+    from claudlobby.standalone.supervision_runtime import assert_native_absent
     directory, shared, link = _linked_search_list(tmp_path)
     directories = [directory, link, shared]
     evidence = assert_native_absent(_absence_witnesses(directories, state, manager=manager, domain=domain),
@@ -1114,7 +1114,7 @@ def test_independent_absence_accepts_a_link_on_the_search_list(tmp_path, manager
     ("only the manager sees it", "disabled loaded inactive", "absence is unproved"),
 ])
 def test_independent_absence_sees_a_unit_behind_a_linked_directory(tmp_path, unit, state, refusal):
-    from claudlobby.supervision_runtime import assert_native_absent, RuntimeEvidenceError
+    from claudlobby.standalone.supervision_runtime import assert_native_absent, RuntimeEvidenceError
     directory, shared, link = _linked_search_list(tmp_path)
     if unit == "file":
         (shared / "example.service").write_text("[Service]\nExecStart=/bin/true\n")
@@ -1129,7 +1129,7 @@ def test_independent_absence_sees_a_unit_behind_a_linked_directory(tmp_path, uni
 
 @pytest.mark.parametrize("placement", ["link", "under a link", "relative entry"])
 def test_independent_absence_refuses_a_bad_placement(tmp_path, placement):
-    from claudlobby.supervision_runtime import assert_native_absent, RuntimeEvidenceError
+    from claudlobby.standalone.supervision_runtime import assert_native_absent, RuntimeEvidenceError
     directory, shared, link = _linked_search_list(tmp_path)
     (shared / "user").mkdir()
     directories = {"link": [link], "under a link": [link / "user"],
@@ -1144,7 +1144,7 @@ def test_independent_absence_refuses_a_bad_placement(tmp_path, placement):
 import signal
 import socket
 import subprocess
-from claudlobby import supervision_runtime as runtime
+from claudlobby.standalone import supervision_runtime as runtime
 from claudlobby.supervision_inventory import Adapter as NativeAdapter
 
 NATIVE = Path(__file__).resolve().parents[1] / "claudlobby/_runtime_scripts"
@@ -1513,7 +1513,7 @@ def test_darwin_bot_pause_binds_private_server_and_pending_retry_never_resends(t
             raise UpdateError("private socket still accepts")
     monkeypatch.setattr(services, "observe_quiet", quiet)
     if interrupted:
-        from claudlobby.supervision_runtime import RuntimeEvidenceError
+        from claudlobby.standalone.supervision_runtime import RuntimeEvidenceError
         with pytest.raises(RuntimeEvidenceError, match="native observation failed or timed out"):
             services.quiesce_consumer(store, row["target"], native)
         with pytest.raises(UpdateError, match="private socket"):

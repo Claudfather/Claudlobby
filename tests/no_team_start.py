@@ -36,7 +36,7 @@ from claudlobby import (
 from claudlobby.active_config import read_current_config
 from claudlobby.config_plan import read_rendered
 from claudlobby.git_update import UpdateStore, read_update
-from claudlobby.installation import install_launcher, install_updater
+from claudlobby.standalone.installation import install_launcher, install_updater
 from tests.package_fixtures import source_package
 from tests.test_package_resources import _run, _source_installation
 
@@ -182,7 +182,7 @@ def _commit(installation, message):
 
 def _family_installation(family, tmp_path):
     """tests/test_package_resources.py's tiny checkout, at the preparation script's paths."""
-    from claudlobby.installation import Installation, write_installation
+    from claudlobby.standalone.installation import Installation, write_installation
 
     fixture = _source_installation(tmp_path / "layout")
     installation = Installation(family / "install", family / "data")
@@ -218,10 +218,6 @@ class Case:
         shutil.copy2(
             REPO / "claudlobby/runtime_versions.py",
             source / "claudlobby/runtime_versions.py",
-        )
-        shutil.copy2(
-            REPO / "claudlobby/supervision_runtime.py",
-            source / "claudlobby/supervision_runtime.py",
         )
         (source / "claudlobby/_runtime_scripts/supervisor.sh").write_text(
             "# fixture native support\n"
@@ -491,7 +487,7 @@ class Case:
     def _job(self, store):
         directory = Path(store.load()["native_install_directory"])
         if self.real_job:
-            from claudlobby.update_job import update_job_definition
+            from claudlobby.standalone.update_job import update_job_definition
 
             return update_job_definition(
                 self.installation, manager="Linux", domain="", install_directory=directory
@@ -517,7 +513,7 @@ class Case:
         def prepare(*_args):
             if self.real_job:
                 # update_job.prepare_update_job's two writes; enrollment is native.
-                from claudlobby.update_job import _publish_missing
+                from claudlobby.standalone.update_job import _publish_missing
 
                 _publish_missing(job.source, job.content)
                 _publish_missing(job.installed, job.content)

@@ -379,7 +379,8 @@ def _native(tmp_path, monkeypatch, system):
     native.mkdir()
     for name in ("supervisor.sh", "bot-unit-owner.py"):
         shutil.copy2(NATIVE / name, native / name)
-    (native / "supervisor-caller.py").write_text(CALLER)
+    (native.parent / "standalone").mkdir()
+    (native.parent / "standalone/supervisor_caller.py").write_text(CALLER)
     tools = tmp_path / "tools"
     tools.mkdir()
     for name, text in (("systemctl", SYSTEMCTL), ("launchctl", LAUNCHCTL), ("uname", f"#!/bin/sh\necho {system}\n")):
@@ -617,7 +618,7 @@ def test_forecast_never_retries_bad_kernel_answers_as_successful_singles(tmp_pat
     from claudlobby.commands.operator_context import _external_statuses
 
     adapter, directory = _native(tmp_path, monkeypatch, "Darwin")
-    (adapter.package.native / "supervisor-caller.py").write_text(
+    (adapter.package.native.parent / "standalone/supervisor_caller.py").write_text(
         f"import sys\nif sys.argv[1] == 'each':\n    sys.stdout.write({output!r})\n    sys.exit({code})\n")
     gate = Adapter(adapter.package, batch_launchd=True).one_pass(adapter.read("svc_inventory_catalog"))
     gate.read("svc_inventory_catalog")
@@ -633,12 +634,12 @@ def test_forecast_never_retries_bad_kernel_answers_as_successful_singles(tmp_pat
     assert (directory / "calls").read_text().splitlines().count("launchctl list") == 1
 
 
-# The kernel layer: supervisor-caller.py's each answers each predicate as main does.
+# The kernel layer: supervisor_caller.py's each answers each predicate as main does.
 
 def _caller_module():
-    """supervisor-caller.py's functions, sharing one namespace a test can patch."""
+    """supervisor_caller.py's functions, sharing one namespace a test can patch."""
     namespace = {"__name__": "supervisor_caller"}
-    path = NATIVE / "supervisor-caller.py"
+    path = NATIVE.parent / "standalone/supervisor_caller.py"
     exec(compile(path.read_bytes(), str(path), "exec"), namespace)
     return namespace
 
@@ -690,7 +691,7 @@ def test_each_kernel_predicate_is_unknown_when_the_ancestry_moves_or_cannot_be_r
 
 
 def test_the_kernel_check_prints_one_status_per_predicate():
-    script = str(NATIVE / "supervisor-caller.py")
+    script = str(NATIVE.parent / "standalone/supervisor_caller.py")
     result = subprocess.run([sys.executable, script, "each", "1", "launchd", "600:600", "unit", "x.service"],
                             capture_output=True, text=True, check=False)
     assert (result.returncode, result.stdout) == (0, "3\n3\n")  # pid 1 is no ordinary caller

@@ -548,7 +548,7 @@ def _record_refused(root, context, label, reason):
 def entry(args):
     """Private short-lived CLI entry; no update lock or model/tool invocation."""
     import sys
-    from .resources import get_resources
+    from .standalone.resources import get_resources
     from .supervision_inventory import Adapter
     context = None
     try:

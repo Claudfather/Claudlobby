@@ -38,7 +38,8 @@ from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 sys.path.insert(0, {str(REPO)!r})
-from claudlobby import resources, update_entry
+from claudlobby import update_entry
+from claudlobby.standalone import resources
 from claudlobby.git_update import read_update
 from tests.package_fixtures import source_package
 update_entry.__file__ = sys.argv[1] + "/claudlobby/update_entry.py"
@@ -282,7 +283,8 @@ def test_a_copy_s_reason_is_redacted_wherever_it_goes_and_readable_in_any_encodi
 def test_a_browser_set_up_mac_s_stage_finds_npm_on_the_daily_job_s_path(tmp_path, monkeypatch):
     """That computer's updater gives its stages the managed tools' own PATH, which holds no npm. The daily
     job's units, launchd's and systemd's, carry the PATH the stage takes, and doctor's cache check looks there."""
-    from claudlobby import composer, doctor, installation as policy
+    from claudlobby import composer, doctor
+    from claudlobby.standalone import installation as policy
     from claudlobby.paths import Paths
     computer = Computer(tmp_path, monkeypatch, alpha=["good"])
     computer.declare("alpha", ["later"])
@@ -368,7 +370,7 @@ def killed(store, record):
 UpdateStore.save = killed
 """}[when]
     return _stage(before="import os\nfrom claudlobby import mcp_direct\n"
-                         "from claudlobby.installation import read_installation\n"
+                         "from claudlobby.standalone.installation import read_installation\n"
                          "flag = read_installation(Path(sys.argv[2])).data_root / 'killed'\n" + patch)
 
 

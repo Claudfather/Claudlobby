@@ -37,7 +37,7 @@ def _refused(code, call, *args):
 
 
 def _command(case, tmp_path, monkeypatch, start=None, fleet="web-app", **changes):
-    from claudlobby import resources
+    from claudlobby.standalone import resources
     source = tmp_path / "new-bot.yaml"
     source.write_bytes(_file(**changes))
     monkeypatch.setattr(resources, "get_resources", lambda **_: case.package(case.target))

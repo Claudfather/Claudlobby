@@ -3,8 +3,8 @@
 from pathlib import Path
 from dataclasses import replace
 
-from claudlobby.installation import Installation
-from claudlobby.resources import PackageResources
+from claudlobby.standalone.installation import Installation
+from claudlobby.standalone.resources import PackageResources
 
 
 def source_package() -> PackageResources:

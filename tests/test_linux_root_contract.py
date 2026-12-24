@@ -899,7 +899,7 @@ UNRESOLVED = {
     # gh, as the bot's wrapper found it, and the installed plane-emit.sh and public-write-guard.sh
     "claudlobby/github_signature.py": 4,
     "claudlobby/host_update_operations.py": 1, "claudlobby/infra/spec.py": 2,
-    "claudlobby/installation.py": 8,  # inspection reads through the same Git supplied by the card
+    "claudlobby/standalone/installation.py": 8,  # inspection reads through the same Git supplied by the card
     # openssl, found on a fixed search path, and gh, as check_fleet is handed it
     "claudlobby/key_checks.py": 2,
     "claudlobby/mcp_packages.py": 1,

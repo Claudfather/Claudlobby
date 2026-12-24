@@ -130,7 +130,7 @@ class FixedOwnerProfile:
             self.runtime = None
             self.installation = installation
             if sys.platform == "darwin":
-                from ..installation import managed_browser_runtime
+                from ..standalone.installation import managed_browser_runtime
                 self.runtime = managed_browser_runtime(installation)
                 if (self.runtime is None or self.runtime.uid != uid
                         or self.runtime.account != self.account_name or self.runtime.home != self.home
@@ -211,7 +211,7 @@ class FixedOwnerProfile:
         # first-fleet setup refuses under that harness exemption (#2611,
         # registry_emit.activation_scan_refusal). No guide step records by itself.
         if self.runtime is not None:
-            from ..installation import managed_browser_environment
+            from ..standalone.installation import managed_browser_environment
             managed = managed_browser_environment(self.installation)
             if managed is None:
                 raise StdioRefused("installation_changed")

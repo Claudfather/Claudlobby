@@ -9,15 +9,20 @@ The [website boundary](website-boundary.md) says what the website owns (every sc
 
 ```
 claudlobby/
-  installation.py    — Explicit Git installation/data-root binding and stable stdlib launcher outside src/env; current native/CLI admission observes maintenance before importing application code.
+  standalone/ — Standard-library support copied and verified as a package before the checkout changes.
+  standalone/resources.py — Installed resource paths and selected CLI.
+  standalone/supervisor_caller.py — Kernel ancestry checks for the native adapter.
+  standalone/supervision_inventory.py — Native adapter and parsing shared with the independent updater.
+  supervision_inventory.py — Enrollment and reconciliation against the application configuration.
+  standalone/installation.py    — Explicit Git installation/data-root binding and stable stdlib launcher outside src/env; current native/CLI admission observes maintenance before importing application code.
   darwin_runtime.py — Pure-stdlib managed Apple Silicon macOS 15+ runtime for the fixed Python/Git/tmux/jq tool profile; account-derived paths, exact-artifact readmission, sealed components and original-request staging/discard, reused through exact embeds. No provider, service or fleet authority.
   git_update.py      — One locked current-update record, frozen Git/dependency preparation, supervised dispatch and resumable fast-forward/environment cutover; installed status inspection survives unavailable application code.
   update_operation.py — Application half of the shared Git updater: rendered scope, context-preserving lifecycle, configuration publication and post-start health. First-team setup uses this same operation.
   update_services.py — Exact native inventory, parking, quiet observation and restoration; timers retain their schedules rather than firing every job on update.
-  update_job.py — The short-lived native updater job, independent of the owner server process group, with its original request binding.
+  standalone/update_job.py — The short-lived native updater job, independent of the owner server process group, with its original request binding.
   activation_state.py — Shared lifecycle errors and strict read-only historical activation/selection evidence; no legacy execution or journal mutation.
   migration_apply.py — Read-only historical migration receipts and shared SQLite backup/digest primitives; no sealed migration coordinator.
-  supervision_runtime.py — Shared native quiet evidence and start-budget primitives, independent of release/activation journals. Callers own scope, lifecycle ordering and readiness.
+  standalone/supervision_runtime.py — Shared native quiet evidence and start-budget primitives, independent of release/activation journals. Callers own scope, lifecycle ordering and readiness.
   native_session.py — Exact process-bound Claude SessionStart metadata, account/cwd/session binding and bounded transcript continuation proof; no model requests or newest-transcript discovery.
   active_config.py   — Exact committed Git fleet inputs, native placement, canonical identities and generated-output ownership. Current reads use this snapshot; a failed consumer does not invalidate other configuration reads.
   config_evidence.py — Private experiment comparing fleet job schedules and policy digests from independently identified snapshot generations. No writer or update admission.

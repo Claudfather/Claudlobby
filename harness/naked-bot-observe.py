@@ -537,7 +537,7 @@ def _assert_compositor(root: Path, python: Path, cli: Path, package: Path,
     script = """import json
 import claudlobby
 from claudlobby import defaults
-from claudlobby.resources import get_resources, selected_cli
+from claudlobby.standalone.resources import get_resources, selected_cli
 r = get_resources()
 print(json.dumps({'module': claudlobby.__file__, 'cli': str(selected_cli()),
     'artifact_id': r.artifact_id,

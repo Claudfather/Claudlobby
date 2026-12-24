@@ -118,7 +118,7 @@ def _boots_again(case):
 
 def test_a_team_is_added_to_a_started_computer(tmp_path, monkeypatch):
     """From a process holding the reader lease: the record before the team file, then every stage to DONE."""
-    from claudlobby.installation import _runtime_lock
+    from claudlobby.standalone.installation import _runtime_lock
     case = _computer(tmp_path, monkeypatch, owner="on")
     before = read_current_config(case.root, installation=case.installation)
     lease = _runtime_lock(case.installation)  # the team run's reader lease

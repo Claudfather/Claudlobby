@@ -396,7 +396,7 @@ def test_state_refuses_a_wrong_origin_binding_or_computer(setup_http,monkeypatch
 
 
 def test_state_refuses_a_computer_with_no_installation(setup_http,monkeypatch):
-    from claudlobby import resources
+    from claudlobby.standalone import resources
     app,*_=setup_http
     with TestClient(app,base_url=HOST) as client:
         token=session(client,setup_http)['token']
@@ -726,7 +726,7 @@ def _starter(answer):
 def full_package(monkeypatch):
     """The setup fixture's package names only its installation and seeds; the starter team reads the library too."""
     from dataclasses import replace
-    from claudlobby import resources
+    from claudlobby.standalone import resources
     from tests.package_fixtures import source_package
     thin=resources.get_resources()
     full=replace(source_package(),installation=thin.installation,source_revision=thin.source_revision)

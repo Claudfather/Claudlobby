@@ -612,7 +612,7 @@ def test_task_action_runtime_fields_reject_partial_or_mixed_provenance(value):
 def test_task_action_runtime_fields_accept_canonical_current_objects():
     from pathlib import Path
     from claudlobby.active_config import RuntimeReadStamp
-    from claudlobby.installation import Installation
+    from claudlobby.standalone.installation import Installation
     from claudlobby.runtime_admission import GitCurrentRuntime
     wire = {'release_id': None, 'source_revision': 'a' * 40, 'config_fingerprint': 'b' * 64}
     current = GitCurrentRuntime(Installation(Path('/synthetic/install'), Path('/synthetic/root')),

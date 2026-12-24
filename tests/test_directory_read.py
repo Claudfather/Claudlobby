@@ -659,7 +659,7 @@ def test_gui_probe_resolves_tmux_before_launchctl(tmp_path, monkeypatch, overrid
         assert path == "/usr/bin:/usr/local/bin:/opt/homebrew/bin"
         return fallback
 
-    monkeypatch.setattr("claudlobby.supervision_inventory.shutil.which", lookup)
+    monkeypatch.setattr("claudlobby.standalone.supervision_inventory.shutil.which", lookup)
     runner = Mock(return_value=subprocess.CompletedProcess([], 0, "0:123\n", ""))
     gui = Adapter(SimpleNamespace(), runner=runner).in_selected_gui(f"gui/{os.getuid()}/svc-xray")
     with TemporaryDirectory() as directory, socket.socket(socket.AF_UNIX) as server:

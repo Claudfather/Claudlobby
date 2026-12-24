@@ -516,7 +516,7 @@ esac
 def test_fixture_dependencies_survive_export_removal(scratch_plane_env):
     from pathlib import Path
     from claudlobby.canary_fixture import install_fixture
-    from claudlobby.installation import Installation
+    from claudlobby.standalone.installation import Installation
 
     base = scratch_plane_env.socket_dir().resolve()
     install = Installation(base / "install", base / "data")

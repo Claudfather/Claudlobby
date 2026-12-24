@@ -135,7 +135,7 @@ def _browser_environment(installation):
     family = home / ".local/share/claudlobby-browser"
     if installation.directory != family / "install" or installation.data_root != family / "data":
         raise BundleError("browser preparation requires the fixed account paths")
-    from .installation import managed_browser_environment
+    from .standalone.installation import managed_browser_environment
     managed = managed_browser_environment(installation)
     if managed is not None:
         return {**managed, "PIP_CONFIG_FILE": os.devnull, "PIP_NO_INPUT": "1",
@@ -212,7 +212,7 @@ def prepare_git_installation(directory: Path, data_root: Path, *, remote: str, r
     """
     import fcntl
     import runpy
-    from .installation import Installation, write_installation, managed_browser_runtime, _managed_git_flags
+    from .standalone.installation import Installation, write_installation, managed_browser_runtime, _managed_git_flags
     from .git_update import (_write, validate_dependency_lock, run_dependency_command,
                              install_locked_dependencies, verify_locked_dependencies)
 
@@ -441,11 +441,11 @@ def prepare_git_installation(directory: Path, data_root: Path, *, remote: str, r
         else:
             verify_locked_dependencies(python, lock, wheels if wheels.is_dir() else None)
         preflight()
-        for name in ('installation.py', 'git_update.py'):
+        for name in ('standalone/installation.py', 'git_update.py'):
             target = source / 'claudlobby' / name
             if target.is_symlink() or target.read_bytes() != git('show', revision + ':claudlobby/' + name).stdout:
                 raise BundleError("stable entry source differs from the frozen target commit")
-        entries = {'claudlobby': source / 'claudlobby/installation.py',
+        entries = {'claudlobby': source / 'claudlobby/standalone/installation.py',
                    'claudlobby-update': source / 'claudlobby/git_update.py'}
         if installation.bin.is_symlink() or installation.bin.resolve() != installation.bin:
             raise BundleError("stable entry directory is redirected")
@@ -468,7 +468,7 @@ def prepare_git_installation(directory: Path, data_root: Path, *, remote: str, r
                     'source_revision': revision, 'cli': str(installation.cli), 'prepared': True, 'activated': False}
         if isolated:
             _browser_data_preflight(installation.data_root)
-        namespace = runpy.run_path(str(source / 'claudlobby/installation.py'), run_name='_prepared_installation')
+        namespace = runpy.run_path(str(source / 'claudlobby/standalone/installation.py'), run_name='_prepared_installation')
         target_installation = namespace['Installation'](installation.directory, installation.data_root)
         namespace['install_launcher'](target_installation, interpreter=interpreter)
         namespace['install_updater'](target_installation, interpreter=interpreter)

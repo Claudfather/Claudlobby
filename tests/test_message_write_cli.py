@@ -903,7 +903,7 @@ def test_git_send_retains_original_unknown_request_without_resend(active, monkey
 @pytest.mark.parametrize("defect", ["revision", "config_fingerprint", "installation", "sealed_env", "artifact_env"])
 def test_git_send_rejects_mixed_or_changed_route_before_effect(active, monkeypatch, capsys, defect):
     from claudlobby import message_context
-    from claudlobby.installation import Installation
+    from claudlobby.standalone.installation import Installation
     root, package, snapshot = _git_generated(active, monkeypatch)
     original = message_context.resolve_message_route
     def changed(*args, **kwargs):

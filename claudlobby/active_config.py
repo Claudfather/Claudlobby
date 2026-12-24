@@ -19,8 +19,8 @@ from typing import NamedTuple
 from .config_plan import RenderedConfiguration, PlanError
 from .context import BotNotFoundError, Context, resolve_paths
 from .paths import Paths
-from .resources import PackageResources, get_resources
-from .installation import Installation
+from .standalone.resources import PackageResources, get_resources
+from .standalone.installation import Installation
 
 
 def _snapshot_path(root: Path) -> Path:

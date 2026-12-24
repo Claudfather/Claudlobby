@@ -17,7 +17,7 @@ import time
 from .git_update import (MissionConflict, UpdateError, UpdateStore, _head, _verify_inherited_lock, _candidate_revision,
                          _initialization_scope, _check_initialization_intent, _pending, _plain,
                          added_bot, closing_update, unconsented_candidate, unfinalized_addition)
-from .installation import read_installation
+from .standalone.installation import read_installation
 
 
 def _retire_completed_render(store):
@@ -365,7 +365,7 @@ def _switches(argv):
     levels now (config_staging.changed_switches). It takes no lock and names a changed switch's file alone."""
     from .config_plan import read_rendered
     from .config_staging import changed_switches
-    from .resources import get_resources
+    from .standalone.resources import get_resources
 
     directory, _, fingerprint = argv
     installation = read_installation(Path(directory))
@@ -432,7 +432,7 @@ def main(argv=None):
             if args.runtime_fd is None:
                 raise UpdateError("application stage requires inherited runtime EX")
             _verify_inherited_lock(store.state / "runtime-use.lock", args.runtime_fd)
-        from .resources import get_resources
+        from .standalone.resources import get_resources
         if args.stage == "authorize":
             package = get_resources(limit=None, installation=installation)
             print(json.dumps(_authorize(store, installation, package, record, proposed, args)))

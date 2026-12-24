@@ -49,7 +49,7 @@ def test_owner_service_keeps_literal_arguments_and_operator_environment(tmp_path
            "workspace_origin": "https://plane.example.test"}
     out = _compose(tmp_path, monkeypatch, {"plane-owner": cfg})
     doc = plistlib.loads((out / "claudlobby-plane-owner.plist").read_bytes())
-    from claudlobby.installation import parse_git_unit_argv
+    from claudlobby.standalone.installation import parse_git_unit_argv
     argv = parse_git_unit_argv(doc["ProgramArguments"]).command
     assert list(argv[1:6]) == ["--root", str(tmp_path), "host", "owner", "serve"]
     assert argv[argv.index("--tailscale") + 1] == str(binary)
@@ -93,7 +93,7 @@ def test_armed_service_composes_service_and_plist_no_timer(tmp_path, monkeypatch
     assignments = " ".join(line.partition("=")[2] for line in body.splitlines()
                            if line.startswith("Environment="))
     assert _environment(assignments)["CLAUDLOBBY_ROOT"] == str(tmp_path)
-    from claudlobby.installation import parse_git_unit_argv
+    from claudlobby.standalone.installation import parse_git_unit_argv
     definition = plistlib.loads(plist.read_bytes())
     command = parse_git_unit_argv(definition["ProgramArguments"]).command
     assert list(command[1:]) == ["--root", str(tmp_path), "plane", "serve"]
@@ -371,7 +371,7 @@ def test_launcher_requires_explicit_absolute_data_root(tmp_path, root, script):
 ])
 @pytest.mark.parametrize("declared_options", [False, True])
 def test_resident_native_cli_uses_only_declared_environment_options(tmp_path, monkeypatch, name, verb, options, declared_options):
-    from claudlobby.installation import parse_git_unit_argv
+    from claudlobby.standalone.installation import parse_git_unit_argv
     original = composer_mod.native_environment
     if declared_options:
         monkeypatch.setattr(composer_mod, "native_environment", lambda paths: {**original(paths), **options})

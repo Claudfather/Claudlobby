@@ -15,7 +15,7 @@ from types import SimpleNamespace
 import pytest
 
 from claudlobby import activation_state, active_config, config_plan, config_units
-from claudlobby.installation import Installation
+from claudlobby.standalone.installation import Installation
 import os
 from claudlobby.failed_units import read_failed_units
 from claudlobby.supervision_inventory import InventoryError, UnitDeclaration

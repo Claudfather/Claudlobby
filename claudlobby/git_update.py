@@ -39,8 +39,11 @@ _SHA = re.compile(r"[0-9a-f]{64}")
 _COMMIT = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 
 
-class UpdateError(ValueError):
-    """Current operation is unavailable, changed, or not admitted for cutover."""
+if __package__:
+    from .standalone import UpdateError
+else:
+    class UpdateError(ValueError):
+        """The installed single-file updater has no application imports."""
 
 
 # Older mission records describe only the engineer. Keep their on-disk shape.
@@ -173,7 +176,7 @@ def _plain(path: Path) -> Path:
 def _installation_policy():
     # The copied updater must also work without mutable src/env or a package.
     if __package__:
-        return importlib.import_module(__package__ + ".installation")
+        return importlib.import_module(__package__ + ".standalone.installation")
     return types.SimpleNamespace(**runpy.run_path(
         str(Path(__file__).absolute().parent / "claudlobby"), run_name="_stable_installation_policy"))
 
@@ -2028,33 +2031,62 @@ def prepare_application_operation(store, *, install_directory, interpreter):
     return record
 
 
+def _retain_file(source, destination):
+    if source.is_symlink() or not source.is_file():
+        raise UpdateError("canonical independent updater support is unavailable")
+    content = source.read_bytes()
+    destination = _plain(destination)
+    if destination.exists() and destination.read_bytes() != content:
+        raise UpdateError("retained updater support changed")
+    _write(destination, content)
+    return _digest(content)
+
+
+def _support_paths(store, record):
+    root = _plain(store.work / ("quiet-" + record["request_id"]))
+    # The commit stage replaces the installed updater before restoration.
+    # A request already in progress can therefore own the old flat snapshot.
+    if "supervision_runtime.py" in record.get("quiet_support", {}):
+        return root, root
+    return _plain(root / "_runtime_scripts"), _plain(root / "standalone")
+
+
 def _prepare_quiet_support(store):
     record = store.load()
     if record.get("quiet_support") is not None:
         return
     if record["phase"] != "quiesce" or _head(store.installation) != record["before"]:
         raise UpdateError("resume lacks retained native quiet support; no cutover attempted")
-    files = {"supervisor.sh": store.installation.source / "claudlobby/_runtime_scripts/supervisor.sh",
-             "supervision_runtime.py": store.installation.source / "claudlobby/supervision_runtime.py"}
-    directory = _plain(store.work / ("quiet-" + record["request_id"]))
-    directory.mkdir(mode=0o700, exist_ok=True)
-    hashes = {}
-    for name, source in files.items():
-        if source.is_symlink() or not source.is_file():
-            raise UpdateError("current native quiet implementation is unavailable")
-        content = source.read_bytes()
-        destination = _plain(directory / name)
-        if destination.exists() and destination.read_bytes() != content:
-            raise UpdateError("retained native quiet support changed")
-        _write(destination, content)
-        hashes[name] = _digest(content)
-    notice = _retain_notice_support(store, directory)
+    native, package = _support_paths(store, record)
+    native.parent.mkdir(mode=0o700, exist_ok=True)
+    native.mkdir(mode=0o700, exist_ok=True)
+    package.mkdir(mode=0o700, exist_ok=True)
+    source = _plain(store.installation.source / "claudlobby/standalone")
+    hashes = {
+        "supervisor.sh": _retain_file(store.installation.native / "supervisor.sh", native / "supervisor.sh"),
+        "standalone/supervision_runtime.py": _retain_file(
+            source / "supervision_runtime.py", package / "supervision_runtime.py"),
+    }
+    notice = _retain_notice_support(store, native)
     if _head(store.installation) != record["before"]:
         raise UpdateError("source changed while retaining native quiet support")
     record["quiet_support"] = hashes
     if notice is not None:
         record["notice_support"] = notice
     store.save(record)
+
+
+def _verify_quiet(store, record):
+    native, package = _support_paths(store, record)
+    runtime = "supervision_runtime.py" if native == package else "standalone/supervision_runtime.py"
+    support = record.get("quiet_support", {})
+    if set(support) != {"supervisor.sh", runtime}:
+        raise UpdateError("retained native quiet implementation is unavailable")
+    for name, path in (("supervisor.sh", native / "supervisor.sh"),
+                       (runtime, package / "supervision_runtime.py")):
+        if not _plain(path).is_file() or _digest(path.read_bytes()) != support[name]:
+            raise UpdateError("retained native quiet implementation changed")
+    return native, package
 
 
 def _retain_notice_support(store, directory):
@@ -2098,18 +2130,13 @@ def _independent_quiet(store):
     """Reobserve quiet even with no usable mutable source/environment."""
     record = store.load()
     consumers = _frozen_consumers(record)
-    directory = _plain(store.work / ("quiet-" + record["request_id"]))
-    support = record.get("quiet_support", {})
-    if set(support) != {"supervisor.sh", "supervision_runtime.py"}:
-        raise UpdateError("retained native quiet implementation is unavailable")
-    for name, digest in support.items():
-        path = _plain(directory / name)
-        if _digest(path.read_bytes()) != digest:
-            raise UpdateError("retained native quiet implementation changed")
-    specification = importlib.util.spec_from_file_location("_update_quiet_runtime", directory / "supervision_runtime.py")
+    directory, package = _verify_quiet(store, record)
+    specification = importlib.util.spec_from_file_location("_update_quiet_runtime", package / "supervision_runtime.py")
     module = importlib.util.module_from_spec(specification)
     sys.modules[specification.name] = module
-    specification.loader.exec_module(module)
+    # Execute the checked source without reading or writing a bytecode cache.
+    exec(compile(Path(specification.origin).read_bytes(), specification.origin, "exec"), module.__dict__)
+
     class QuietAdapter:
         def call(self, function, *args, timeout=None):
             if function not in {"svc_activation_quiet", "svc_inventory_catalog", "svc_inventory_state"}:
@@ -2583,32 +2610,25 @@ def _remove_candidate_checkout(store, record):
     # worktrees or force removal of a dirty/unrecognized checkout.
 
 
-_JOB_SUPPORT = ("update_job.py", "supervision_inventory.py", "resources.py", "installation.py",
-                "supervisor-caller.py")
-
-
 def _prepare_job_support(store):
-    """Retain canonical stdlib observation/membership owners before native effects."""
+    """Retain the whole stdlib package from the previous checkout before native effects."""
     _prepare_quiet_support(store)
     record = store.load()
     if record.get("job_support") is not None:
         return _retained_job(store)
     if _head(store.installation) != record["before"]:
         raise UpdateError("independent job support requires the unchanged previous checkout")
-    directory = _plain(store.work / ("quiet-" + record["request_id"]))
+    native, package = _verify_quiet(store, record)
+    if native == package:
+        raise UpdateError("independent updater support is incomplete")
+    source = _plain(store.installation.source / "claudlobby/standalone")
     hashes = {}
-    for name in _JOB_SUPPORT:
-        source = store.installation.source / "claudlobby" / name
-        if name == "supervisor-caller.py":
-            source = store.installation.source / "claudlobby/_runtime_scripts" / name
-        if source.is_symlink() or not source.is_file():
-            raise UpdateError("canonical independent updater support is unavailable")
-        content = source.read_bytes()
-        destination = _plain(directory / name)
-        if destination.exists() and destination.read_bytes() != content:
-            raise UpdateError("retained updater support changed")
-        _write(destination, content)
-        hashes[name] = _digest(content)
+    for path in sorted(source.iterdir()):
+        if path.name == "__pycache__":
+            continue
+        if path.suffix != ".py":
+            raise UpdateError("unexpected file in independent updater support")
+        hashes[path.name] = _retain_file(path, package / path.name)
     if _head(store.installation) != record["before"]:
         raise UpdateError("source changed while retaining updater support")
     record["job_support"] = hashes
@@ -2619,12 +2639,20 @@ def _prepare_job_support(store):
 def _retained_job(store, *, deadline=None):
     """Load a fixed verified stdlib support package, never the mutable application."""
     record = store.load()
-    directory = _plain(store.work / ("quiet-" + record["request_id"]))
+    native, directory = _verify_quiet(store, record)
     hashes = record.get("job_support", {})
-    quiet = record.get("quiet_support", {})
-    if set(hashes) != set(_JOB_SUPPORT) or set(quiet) != {"supervisor.sh", "supervision_runtime.py"}:
+    legacy = native == directory
+    if legacy:
+        # Only for jobs frozen before the package move. Never rebuild an old snapshot.
+        expected = {"update_job.py", "supervision_inventory.py", "resources.py", "installation.py",
+                    "supervisor-caller.py"}
+    else:
+        expected = {path.name for path in directory.iterdir()}
+        if "__init__.py" not in expected or any(not name.endswith(".py") for name in expected):
+            raise UpdateError("independent updater support is incomplete")
+    if set(hashes) != expected:
         raise UpdateError("independent updater support is incomplete")
-    for name, digest in {**hashes, **quiet}.items():
+    for name, digest in hashes.items():
         path = _plain(directory / name)
         if not path.is_file() or _digest(path.read_bytes()) != digest:
             raise UpdateError("retained independent updater support changed")
@@ -2636,8 +2664,11 @@ def _retained_job(store, *, deadline=None):
             del sys.modules[key]
     package = types.ModuleType(name)
     package.__path__ = [str(directory)]
+    # Share exception identity with the running updater, including its single-file entry.
+    package.UpdateError = UpdateError
     sys.modules[name] = package
-    sys.modules[name + ".git_update"] = sys.modules[__name__]
+    if legacy:
+        sys.modules[name + ".git_update"] = sys.modules[__name__]
     previous = sys.dont_write_bytecode
     sys.dont_write_bytecode = True
     try:
@@ -2647,7 +2678,7 @@ def _retained_job(store, *, deadline=None):
     finally:
         sys.dont_write_bytecode = previous
     installation = locations.read_installation(store.installation.directory)
-    adapter = inventory.Adapter(types.SimpleNamespace(native=directory))
+    adapter = inventory.Adapter(types.SimpleNamespace(native=native))
     if deadline is not None:
         # Includes the domain check below. The canonical adapter reaps its own
         # read subprocess on timeout, without touching the supervised job.
@@ -3437,7 +3468,10 @@ def _run_dispatched(installation, dispatch, dispatched_request_id):
     # The native job may acquire update.lock immediately. Never hold it while
     # starting or waiting for the manager's acknowledgement.
     jobs, independent, adapter, directory, native_target = dispatch
-    outcome = jobs.run_update_job(independent, adapter, directory, native_target=native_target)
+    current = read_update(installation)
+    _require_expected_request(current, dispatched_request_id)
+    options = {} if "supervision_runtime.py" in current.get("quiet_support", {}) else {"record": current}
+    outcome = jobs.run_update_job(independent, adapter, directory, native_target=native_target, **options)
     latest = read_update(installation)
     _require_expected_request(latest, dispatched_request_id)
     return {"update": latest, "job": outcome}
@@ -3915,7 +3949,7 @@ def _notice_door(store, record):
     if retained is None:
         return store.installation.native, None
     try:
-        directory = _plain(store.work / ("quiet-" + record["request_id"]))
+        directory, _ = _support_paths(store, record)
         expected = {**retained, "supervisor.sh": record["quiet_support"]["supervisor.sh"]}
         if set(retained) == set(_NOTICE_SUPPORT) and all(
                 _digest((directory / name).read_bytes()) == digest for name, digest in expected.items()):

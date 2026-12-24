@@ -866,7 +866,7 @@ exec(probe)
 def test_managed_context_propagates_without_changing_provider_precedence(tmp_path, monkeypatch):
     import plistlib
     import claudlobby.composer as composer
-    import claudlobby.installation as installation
+    import claudlobby.standalone.installation as installation
     from claudlobby.config import BotConfig, FleetConfig
     from claudlobby.paths import Paths
     from tests.package_fixtures import git_package
@@ -903,7 +903,7 @@ def test_managed_context_propagates_without_changing_provider_precedence(tmp_pat
 
 def test_managed_current_reentry_keeps_python_and_installed_cli(tmp_path, monkeypatch):
     import claudlobby.active_config as active
-    import claudlobby.installation as policy
+    import claudlobby.standalone.installation as policy
     import claudlobby.runtime_admission as admission
     from claudlobby.context import native_environment
     from claudlobby.paths import Paths
@@ -935,7 +935,7 @@ def test_managed_tools_do_not_select_runtime_emission_policy(tmp_path, monkeypat
     from claudlobby.context import native_environment
     from claudlobby.paths import Paths
     from tests.package_fixtures import git_package
-    monkeypatch.setattr("claudlobby.installation.managed_browser_environment",
+    monkeypatch.setattr("claudlobby.standalone.installation.managed_browser_environment",
                         lambda installation: {"PLANE_EMIT_DISABLED": "1", "TMUX_BIN": "/fixed/tmux"})
     env = native_environment(Paths(tmp_path, package=git_package(tmp_path)))
     assert env["TMUX_BIN"] == "/fixed/tmux"
@@ -950,7 +950,7 @@ def test_the_python_door_measures_a_browser_installations_pinned_provider(
     exists. The browser installation's pin is found from the installation the
     paths carry, and a claude on that launch PATH is never measured instead."""
     from claudlobby import claude_version
-    from claudlobby.installation import Installation
+    from claudlobby.standalone.installation import Installation
     from claudlobby.paths import Paths
     from tests.package_fixtures import source_package
 

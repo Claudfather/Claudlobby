@@ -14,10 +14,10 @@ import sys
 from typing import TYPE_CHECKING
 
 from .activation_state import ActivationError
-from .installation import unit_systemd_command
+from .standalone.installation import unit_systemd_command
 
 if TYPE_CHECKING:
-    from .installation import Installation
+    from .standalone.installation import Installation
 
 RESIDENT_UNIT_PHASES = {"plane-daemon": "ingest"}
 
@@ -25,7 +25,7 @@ RESIDENT_UNIT_PHASES = {"plane-daemon": "ingest"}
 def wrap_unit_argv(environment: dict[str, str], *, unit: str, phase: str,
                    mode: str, argv: tuple[str, ...] | list[str]) -> tuple[str, ...]:
     """Bind every generated native command to the stable Git admission entry."""
-    from .installation import parse_git_unit_argv
+    from .standalone.installation import parse_git_unit_argv
     if (not environment.get("CLAUDLOBBY_INSTALLATION")
             or any(key in environment for key in ("CLAUDLOBBY_RELEASE_ID", "CLAUDLOBBY_ARTIFACT_ID"))):
         raise ActivationError("native unit generation requires a managed Git installation")
@@ -80,7 +80,7 @@ class RuntimeIdentity:
 
     @classmethod
     def current(cls) -> RuntimeIdentity:
-        from .resources import get_resources, selected_cli
+        from .standalone.resources import get_resources, selected_cli
         package = get_resources()
         installation = package.installation
         if installation is not None:
@@ -148,7 +148,7 @@ def runtime_route_matches(current, route, *, package=None):
 def _git_mutation_admission(root: Path, identity: RuntimeIdentity | None, expected_release):
     from .active_config import read_current_config
     from .config_plan import PlanError
-    from .installation import InstallationError, read_installation, _runtime_lock, _check_maintenance
+    from .standalone.installation import InstallationError, read_installation, _runtime_lock, _check_maintenance
 
     if expected_release is not None or any(key in os.environ for key in ("CLAUDLOBBY_RELEASE_ID", "CLAUDLOBBY_ARTIFACT_ID")):
         raise ActivationError("Git runtime cannot admit a sealed release expectation")

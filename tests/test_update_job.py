@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from claudlobby import update_job as jobs
+from claudlobby.standalone import update_job as jobs
 from claudlobby.git_update import UpdateError
 from tests.test_package_resources import _source_installation
 from tests.conftest import constructed_env
@@ -124,14 +124,14 @@ def test_foreign_file_or_native_override_is_preserved(fixture):
 def test_run_attaches_same_request_and_unknown_state_does_not_launch(fixture, monkeypatch):
     installation, directory, native = fixture
     jobs.prepare_update_job(installation, native, directory)
-    monkeypatch.setattr(jobs, "read_update", lambda _: {"phase": "quiesce", "finalized": True, "request_id": "original"})
-    first = jobs.run_update_job(installation, native, directory)
+    record = {"phase": "quiesce", "finalized": True, "request_id": "original"}
+    first = jobs.run_update_job(installation, native, directory, record=record)
     assert first["request_id"] == "original" and first["state"] == "running"
-    jobs.run_update_job(installation, native, directory)
+    jobs.run_update_job(installation, native, directory, record=record)
     assert native.calls.count("svc_update_job_run_exact") == 1
     native.fail = True
     with pytest.raises(UpdateError, match="unavailable"):
-        jobs.run_update_job(installation, native, directory)
+        jobs.run_update_job(installation, native, directory, record=record)
     assert native.calls.count("svc_update_job_run_exact") == 1
 
 
@@ -150,7 +150,7 @@ def test_run_attaches_same_request_and_unknown_state_does_not_launch(fixture, mo
 def test_only_acknowledged_forward_start_can_settle(fixture, monkeypatch, samples, expected):
     installation, directory, native = fixture
     jobs.prepare_update_job(installation, native, directory)
-    monkeypatch.setattr(jobs, "read_update", lambda _: {"phase": "quiesce", "request_id": "original"})
+    record = {"phase": "quiesce", "request_id": "original"}
     read = native.read
     observations = iter(samples)
 
@@ -165,11 +165,11 @@ def test_only_acknowledged_forward_start_can_settle(fixture, monkeypatch, sample
 
     monkeypatch.setattr(native, "read", moving)
     if expected:
-        outcome = jobs.run_update_job(installation, native, directory)
+        outcome = jobs.run_update_job(installation, native, directory, record=record)
         assert outcome["state"] == expected and outcome["request_id"] == "original"
     else:
         with pytest.raises(UpdateError):
-            jobs.run_update_job(installation, native, directory)
+            jobs.run_update_job(installation, native, directory, record=record)
     assert not list(observations)
     assert native.calls == ["svc_update_job_enroll_exact", "svc_update_job_run_exact"]
 
@@ -177,12 +177,12 @@ def test_only_acknowledged_forward_start_can_settle(fixture, monkeypatch, sample
 def test_forward_movement_before_start_never_licenses_a_launch(fixture, monkeypatch):
     installation, directory, native = fixture
     jobs.prepare_update_job(installation, native, directory)
-    monkeypatch.setattr(jobs, "read_update", lambda _: {"phase": "quiesce", "request_id": "original"})
+    record = {"phase": "quiesce", "request_id": "original"}
     read = native.read
     monkeypatch.setattr(native, "read", lambda fn, *args: (
         "static loaded active" if fn == "svc_inventory_state" else read(fn, *args)))
     with pytest.raises(UpdateError):
-        jobs.run_update_job(installation, native, directory)
+        jobs.run_update_job(installation, native, directory, record=record)
     assert native.calls == ["svc_update_job_enroll_exact"]
 
 
@@ -344,7 +344,7 @@ def test_systemd_working_directory_is_a_literal_native_path(fixture, name):
     This field is one native path, not an ExecStart argument or shell word.
     Native unit-file whitespace/continuation handling precedes specifier expansion.
     """
-    from claudlobby.installation import Installation
+    from claudlobby.standalone.installation import Installation
     original, directory, _ = fixture
     moved = original.directory.with_name(name)
     original.directory.rename(moved)
@@ -373,7 +373,7 @@ def _published(installation, *directories):
 
 def test_an_installation_that_differs_from_its_record_is_refused(fixture, tmp_path):
     """installation.json names the data root; a caller that names another one is refused, not re-pointed."""
-    from claudlobby.installation import Installation
+    from claudlobby.standalone.installation import Installation
     installation, directory, native = fixture
     other = Installation(installation.directory, tmp_path / "other-data")
     with pytest.raises(UpdateError, match="installation record differs"):
@@ -407,7 +407,7 @@ def test_an_updater_that_cannot_execute_is_never_enrolled(fixture):
 def test_a_line_break_in_the_installation_path_never_reaches_a_unit_file(fixture, separator):
     """The path is written into WorkingDirectory= and ExecStart=. A newline there would end the line,
     and the rest of this name would be read as a directive of its own: Environment=INJECTED=1."""
-    from claudlobby.installation import Installation
+    from claudlobby.standalone.installation import Installation
     original, directory, _ = fixture
     moved = original.directory.with_name("managed" + separator + "Environment=INJECTED=1")
     original.directory.rename(moved)
@@ -479,9 +479,9 @@ def test_a_definition_with_another_mode_is_never_launched(fixture, monkeypatch):
     installation, directory, native = fixture
     jobs.prepare_update_job(installation, native, directory)
     jobs._definition(installation, native, directory).installed.chmod(0o666)
-    monkeypatch.setattr(jobs, "read_update", lambda _: {"phase": "quiesce", "finalized": True, "request_id": "original"})
+    record = {"phase": "quiesce", "finalized": True, "request_id": "original"}
     with pytest.raises(UpdateError, match="definition differs from the fixed installation job"):
-        jobs.run_update_job(installation, native, directory)
+        jobs.run_update_job(installation, native, directory, record=record)
     assert native.calls == ["svc_update_job_enroll_exact"]
 
 
@@ -496,9 +496,9 @@ def test_a_symlinked_definition_is_never_launched(fixture, tmp_path, monkeypatch
     copy.chmod(0o644)
     job.installed.unlink()
     job.installed.symlink_to(copy)
-    monkeypatch.setattr(jobs, "read_update", lambda _: {"phase": "quiesce", "finalized": True, "request_id": "original"})
+    record = {"phase": "quiesce", "finalized": True, "request_id": "original"}
     with pytest.raises(UpdateError, match="definition differs from the fixed installation job"):
-        jobs.run_update_job(installation, native, directory)
+        jobs.run_update_job(installation, native, directory, record=record)
     assert native.calls == ["svc_update_job_enroll_exact"]
 
 
@@ -507,9 +507,9 @@ def test_run_refuses_an_operation_still_in_preparation(fixture, monkeypatch):
     update lock, so it can meet that state. The job never starts for an operation still being prepared."""
     installation, directory, native = fixture
     jobs.prepare_update_job(installation, native, directory)
-    monkeypatch.setattr(jobs, "read_update", lambda _: {"phase": "prepare", "finalized": True, "request_id": "original"})
+    record = {"phase": "prepare", "finalized": True, "request_id": "original"}
     with pytest.raises(UpdateError, match="no prepared update requires the independent job"):
-        jobs.run_update_job(installation, native, directory)
+        jobs.run_update_job(installation, native, directory, record=record)
     assert native.calls == ["svc_update_job_enroll_exact"]
 
 
@@ -591,10 +591,10 @@ def test_installed_progress_observes_one_real_blocked_updater(tmp_path, monkeypa
     from claudlobby import git_update as updater
     from claudlobby.canary import Native as Placement
     from claudlobby.canary_fixture import install_fixture
-    from claudlobby.installation import Installation, install_updater
-    from claudlobby.resources import get_resources
+    from claudlobby.standalone.installation import Installation, install_updater
+    from claudlobby.standalone.resources import get_resources
     from claudlobby.supervision_inventory import Adapter, InventoryError
-    from claudlobby.supervision_runtime import assert_native_absent
+    from claudlobby.standalone.supervision_runtime import assert_native_absent
 
     resources = get_resources()
     base = tmp_path.resolve()
@@ -672,7 +672,7 @@ except SystemExit as result:
             with updater.UpdateStore(install) as locked:
                 jobs.bind_update_job(locked, adapter, native.directory)
                 assert updater._dispatch_update_job(locked)[1] is not None
-            jobs.run_update_job(install, adapter, native.directory)
+            jobs.run_update_job(install, adapter, native.directory, record=updater.read_update(install))
             wait_for(lambda: store.load().get("runner_progress", {}).get("wait"))
             command = [install.cli, "--root", install.data_root, "host", "update", "status",
                        "--progress", "--expected-request", request, "--json"]

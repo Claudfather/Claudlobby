@@ -21,7 +21,7 @@ from tempfile import TemporaryDirectory
 from time import perf_counter_ns
 
 from claudlobby.host_directory import load_hosts, validate_host_label
-from claudlobby.installation import read_installation
+from claudlobby.standalone.installation import read_installation
 from claudlobby.operator_protocol import OUTPUT_LIMIT
 from claudlobby.stdio_json import unique_object
 

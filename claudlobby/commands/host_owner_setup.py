@@ -1021,7 +1021,7 @@ def computer_can_finish(root):
     try:
         if platform.system() not in COMPUTER_FINISH_MANAGERS:
             return False
-        from .. import installation as module
+        from ..standalone import installation as module
         from ..plane.owner_setup import managed_setup
         installation = managed_setup(Path(root)).installation
         if module.managed_browser_runtime(installation) is not None:
@@ -1082,7 +1082,7 @@ def _start_waiter(paths, data):
     failing. Already held (another waiter for this Launch alive) is False."""
     fd = alive = None
     try:
-        from ..installation import setup_handoff_argv
+        from ..standalone.installation import setup_handoff_argv
         from .host_owner import _GENERATED
         environment = dict(os.environ)
         if any(key in environment for key in (*_GENERATED, *_STARTER_REFUSED)):
@@ -1192,7 +1192,7 @@ def computer_finish_failed(store, binding):
     like the others: it grants, sends and decides nothing, and the page's finish takes the same lock and
     once-only record. Never raises."""
     try:
-        from ..installation import _setup_binding
+        from ..standalone.installation import _setup_binding
         from ..plane.team_start import named_start
         generation, request_id = _setup_binding(binding)[:2]
         card = named_start(store, binding)
@@ -1296,7 +1296,7 @@ def _completed(args, paths, store, terminal, retained, record, package, *, conse
     any output or write."""
     from ..plane.owner_setup import OwnerSetup
     from ..git_update import healthy_done
-    from ..installation import _setup_binding
+    from ..standalone.installation import _setup_binding
     from .host_owner import _setup_messages
     grant = retained.grant
     if unattended and (consent is not None or terminal is not None or grant is None or grant.messages is None):
@@ -1330,7 +1330,7 @@ def _team_finished(binding, paths, store, card, record, package, *, by):
     addition healthy DONE at the installed revision, carrying exactly the card's team file. It applies
     only what the card showed (``_card_messages``), and an unattended one is refused anything else."""
     from ..git_update import healthy_done
-    from ..installation import _setup_binding
+    from ..standalone.installation import _setup_binding
     scope = record.get("addition_scope")
     if (_setup_binding(binding) != (card.plan_id, record["request_id"], record["config_fingerprint"],
                                               record["target"])
@@ -1645,7 +1645,7 @@ def _link_claude(paths, store, package, state, *, consent, profile, ssh, replace
     """
     from .operator_context import require_operator_context
     from .owner_stdio import StdioRefused
-    from ..installation import InstallationError, _check_maintenance
+    from ..standalone.installation import InstallationError, _check_maintenance
     from ..plane.owner_access import AccessDenied
     from ..plane.owner_setup import _linux
     from ..plane.owner_source import STARTED

@@ -12,9 +12,9 @@ from claudlobby.directory_observations import observe_bots
 from claudlobby.active_config import publish_current_config, snapshot_from_plan
 from claudlobby.canary_fixture import install_fixture
 from claudlobby.config_plan import ConfigPlanBuilder
-from claudlobby.installation import Installation
+from claudlobby.standalone.installation import Installation
 from claudlobby.plane.ids import ensure_host_uid
-from claudlobby.resources import get_resources
+from claudlobby.standalone.resources import get_resources
 from harness import cost_inventory as bench
 from harness.cost_inventory_trace import Timings, _read_only
 from tests.conftest import constructed_env

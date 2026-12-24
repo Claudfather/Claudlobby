@@ -77,8 +77,9 @@ class Mac:
         for name in ("tools", "native", "print", "refused"):
             (self.path / name).mkdir(parents=True)
         native = REPO / "claudlobby/_runtime_scripts"
-        for name in ("bot-unit-owner.py", "supervisor-caller.py"):
-            shutil.copy2(native / name, self.path / "native" / name)
+        shutil.copy2(native / "bot-unit-owner.py", self.path / "native/bot-unit-owner.py")
+        (self.path / "standalone").mkdir()
+        shutil.copy2(native.parent / "standalone/supervisor_caller.py", self.path / "standalone")
         script = (native / "supervisor.sh").read_text()
         shared = "/Library/LaunchAgents /System/Library/LaunchAgents"
         assert script.count(shared) == 1  # this computer's own jobs stay out of the test
@@ -343,7 +344,7 @@ def test_a_mac_that_never_holds_still_is_named_with_what_moved_and_what_to_do(ma
     assert mac.hint == "services or apps kept starting or stopping during the check (4 reads): run the command again"
 
 
-@pytest.mark.parametrize("function", ["svc_inventory_catalog", "svc_inventory_launchd_batch", "supervisor-caller.py"])
+@pytest.mark.parametrize("function", ["svc_inventory_catalog", "svc_inventory_launchd_batch", "supervisor_caller.py"])
 def test_a_call_that_runs_into_its_limit_is_a_refusal(mac, monkeypatch, function):
     real = Adapter._run
 
@@ -370,7 +371,8 @@ def test_only_the_named_readers_and_only_on_a_mac_read_in_groups(mac, monkeypatc
     assert Adapter(mac.obs.package).batch_launchd is False
     users = {path.relative_to(REPO).as_posix() for path in (REPO / "claudlobby").rglob("*.py")
              if "batch_launchd" in path.read_text()}
-    assert users == {"claudlobby/supervision_inventory.py", "claudlobby/update_plan.py",
+    assert users == {"claudlobby/supervision_inventory.py",
+                     "claudlobby/standalone/supervision_inventory.py", "claudlobby/update_plan.py",
                      "claudlobby/update_services.py", "claudlobby/commands/operator_context.py"}
 
     read = []

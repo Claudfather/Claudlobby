@@ -23,7 +23,7 @@ from .supervision_inventory import (
     FileSnapshot, UnobservableLoadedJobs, collect_enrollment, is_unit_template, read_observed, validate_darwin_unit,
     _environment, _darwin_source, _catalog, _wanted_by, _enablement,
 )
-from .supervision_runtime import (_call, assert_quiescent, assert_native_absent, unit_start_budget,
+from .standalone.supervision_runtime import (_call, assert_quiescent, assert_native_absent, unit_start_budget,
                                   assert_private_endpoint_quiet, RuntimeEvidenceError)
 
 

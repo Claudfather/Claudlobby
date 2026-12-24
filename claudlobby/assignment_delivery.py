@@ -23,7 +23,7 @@ from .plane.ids import mint_event_id, mint_msg_id
 from .request_facts import expected_fact, reconcile_facts
 from .request_receipts import (ReceiptConflict, RequestIntent, StagePlan,
                                locked_request, same_native_route, semantic_digest)
-from .resources import PackageResources
+from .standalone.resources import PackageResources
 from .task_operations import (TaskConflictError, TaskOperationContext,
                               TaskRecordingError, _identities, _locked_task, _reader)
 from .task_queries import show_assignment

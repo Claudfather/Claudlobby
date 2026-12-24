@@ -25,10 +25,10 @@ import time
 
 from .canary_agent import MANAGER_CONTROLS, WORKER_EXIT, WORKER_IDLE
 from .canary_fixture import BOTS, FLEET, prepare
-from .installation import Installation, native_start_fence
-from .resources import get_resources
+from .standalone.installation import Installation, native_start_fence
+from .standalone.resources import get_resources
 from .supervision_inventory import Adapter, InventoryError, _catalog
-from .supervision_runtime import assert_native_absent, assert_quiescent
+from .standalone.supervision_runtime import assert_native_absent, assert_quiescent
 
 
 class CanaryError(RuntimeError):
@@ -633,7 +633,7 @@ def _register_linux_bots(manager, files):
 
 def _worker_endpoint(files):
     """Report the pre-sweep socket separately from systemd's retained active state."""
-    from .supervision_runtime import RuntimeEvidenceError, assert_private_endpoint_quiet
+    from .standalone.supervision_runtime import RuntimeEvidenceError, assert_private_endpoint_quiet
 
     _, _, target, socket = next(row for row in files if row[0] == "worker")
     try:

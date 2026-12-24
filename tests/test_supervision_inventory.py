@@ -164,7 +164,7 @@ def test_nonstandard_apple_xml_remains_raw_and_classifies_foreign(tmp_path, monk
     foreign.write_bytes(raw)
     if sys.platform != "darwin":
         normalized = plistlib.dumps({"Label": "com.apple.foreign", "Program": "/System/Library/foreign"})
-        monkeypatch.setattr(inventory.sys, "platform", "darwin")
+        monkeypatch.setattr(sys, "platform", "darwin")
         monkeypatch.setattr(inventory.subprocess, "run", lambda *_, **__: subprocess.CompletedProcess([], 0, normalized, b""))
     observed = collect_enrollment(obs.root, (), package=obs.package, runner=obs.runner,
                                   bootstrap_empty=True).require_complete()
@@ -187,7 +187,7 @@ def test_native_plist_conversion_uses_the_remaining_inspection_budget(tmp_path, 
         timeouts.append(timeout)
         return subprocess.CompletedProcess(command, 0, normalized, b"")
 
-    monkeypatch.setattr(inventory.sys, "platform", "darwin")
+    monkeypatch.setattr(sys, "platform", "darwin")
     monkeypatch.setattr(inventory.subprocess, "run", convert)
     adapter = inventory.Adapter(obs.package, runner=obs.runner, remaining=lambda: 0.25)
     collect_enrollment(obs.root, (), adapter=adapter, bootstrap_empty=True).require_complete()
@@ -198,7 +198,7 @@ def test_native_plist_normalization_cannot_erase_duplicate_keys(monkeypatch):
     raw = _apple_xml(duplicate=True)
     if sys.platform != "darwin":
         normalized = plistlib.dumps({"Label": "shadow", "Program": "/System/Library/foreign"})
-        monkeypatch.setattr(inventory.sys, "platform", "darwin")
+        monkeypatch.setattr(sys, "platform", "darwin")
         monkeypatch.setattr(inventory.subprocess, "run", lambda *_, **__: subprocess.CompletedProcess([], 0, normalized, b""))
     with pytest.raises(InventoryError, match="lost keys"):
         _darwin_source(raw)
@@ -393,7 +393,7 @@ def test_selected_adapter_ownership_uses_its_interpreter_not_path_python(tmp_pat
     assert not invoked.exists()
 
     with monkeypatch.context() as patch:
-        patch.setattr(inventory.sys, "executable", str(tmp_path / "missing-selected-python"))
+        patch.setattr(sys, "executable", str(tmp_path / "missing-selected-python"))
         result = adapter.call("svc_bot_unit_owned_by", unit, bot)
     assert result.returncode == 3
     assert not invoked.exists()
@@ -538,7 +538,7 @@ class Observations:
 
 @pytest.mark.parametrize("manager", ["Linux", "Darwin"])
 def test_git_inventory_keeps_exact_native_ownership_without_sealed_identity(tmp_path, manager):
-    from claudlobby.installation import Installation
+    from claudlobby.standalone.installation import Installation
     obs = Observations(tmp_path)
     installation = Installation(tmp_path / "installation", obs.root)
     obs.package = replace(obs.package, installation=installation)
@@ -1287,8 +1287,8 @@ launchctl() {{
 def _git_inventory_with_independent_updater(tmp_path, manager, *, job_domain=None):
     """Existing native capture grammar plus the fixed job owner's definition."""
     import os
-    from claudlobby.installation import Installation, write_installation
-    from claudlobby.update_job import update_job_definition
+    from claudlobby.standalone.installation import Installation, write_installation
+    from claudlobby.standalone.update_job import update_job_definition
     obs = Observations(tmp_path)
     installation = Installation(tmp_path / "installation", obs.root)
     write_installation(installation)
@@ -1386,7 +1386,7 @@ def test_gui_inventory_verifies_exact_user_domain_updater_without_quieting_it(tm
     assert str(job.installed) in result.foreign
     assert job.target not in {unit.target for unit in result.units}
     assert len(result.units) == 1
-    from claudlobby.update_job import observe_update_job
+    from claudlobby.standalone.update_job import observe_update_job
     with pytest.raises(InventoryError, match="svc_inventory_state failed"):
         observe_update_job(obs.package.installation, Adapter(obs.package, runner=runner),
                            obs.installed, native_target=job.target)

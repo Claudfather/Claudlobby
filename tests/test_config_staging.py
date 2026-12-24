@@ -22,7 +22,7 @@ from claudlobby.config_plan import (ConfigInputChanged, ConfigPlanBuilder, Level
                                     read_rendered)
 from claudlobby.active_config import _fingerprint, snapshot_from_plan
 from claudlobby.config_evidence import _compare_staged_policy
-from claudlobby.installation import Installation
+from claudlobby.standalone.installation import Installation
 from claudlobby.config_units import _compare_staged_git_units, current_git_declarations, staged_git_declarations
 from claudlobby.paths import Paths
 from tests.package_fixtures import source_package

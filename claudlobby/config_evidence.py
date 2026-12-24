@@ -20,7 +20,7 @@ from .active_config import _fingerprint, _validate_snapshot, snapshot_from_plan
 from .composer import LEAF_MANAGER_GATED_JOBS, _claude_flags, _resolve_timer_schedule
 from .config_plan import PlanError, RenderedConfiguration, _digest, _json
 from .context import Context
-from .installation import Installation, InstallationError, checkout_revision
+from .standalone.installation import Installation, InstallationError, checkout_revision
 from .known_values import is_known_model
 from .stdio_json import unique_object
 

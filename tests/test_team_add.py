@@ -40,7 +40,7 @@ def _refused(code, call, *args):
 
 def _command(case, tmp_path, monkeypatch, start=None, content=None):
     """The command as a person types it."""
-    from claudlobby import resources
+    from claudlobby.standalone import resources
     source = tmp_path / "new-team.yaml"
     source.write_bytes(content if content is not None else _file(case))
     monkeypatch.setattr(resources, "get_resources", lambda **_: _package(case))

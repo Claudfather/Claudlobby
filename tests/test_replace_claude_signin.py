@@ -323,7 +323,7 @@ def test_a_trial_stops_when_the_computer_no_longer_allows_it(replacing, change):
 
 
 def test_a_replacement_during_an_update_is_refused_and_starts_nothing(replacing):
-    from claudlobby.installation import InstallationError
+    from claudlobby.standalone.installation import InstallationError
     before = replacing.env.read_bytes()
     (replacing.engine.root / "state/update.json").write_text(UPDATING)
     with pytest.raises(InstallationError):

@@ -26,7 +26,7 @@ from .config_plan import ConfigInputChanged, ConfigPlanBuilder, LevelUnopened, P
 from .config_units import job_units, unit_family
 from .context import Context
 from .paths import Paths, _iter_fleet_dirs
-from .resources import selected_cli
+from .standalone.resources import selected_cli
 from .runtime_admission import RESIDENT_UNIT_PHASES
 from .validator import validate
 

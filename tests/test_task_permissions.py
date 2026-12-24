@@ -369,7 +369,7 @@ def _git_cli(active, monkeypatch):
     import sys
     from types import SimpleNamespace
     from claudlobby import context, runtime_admission
-    from claudlobby.installation import write_installation, install_launcher
+    from claudlobby.standalone.installation import write_installation, install_launcher
     from tests.test_task_read_cli import _use_git_current
     root, _ = active
     root, package, snapshot = _use_git_current((root, SimpleNamespace(package=context.get_resources())), monkeypatch)

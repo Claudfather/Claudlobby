@@ -13,7 +13,8 @@ from tests.package_fixtures import git_package
 
 
 def _cold(tmp_path, monkeypatch):
-    from claudlobby import resources, supervision_inventory
+    from claudlobby import supervision_inventory
+    from claudlobby.standalone import resources
 
     observations = Observations(tmp_path)
     observations.package = git_package(observations.root)

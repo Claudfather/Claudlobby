@@ -17,7 +17,7 @@ import time
 
 from .config import FLEET_PULSE_TIMEOUT_RANGE
 from .context import native_environment
-from .installation import UNIT_STARTED_ENV, bots_not_put_back, job_descriptor
+from .standalone.installation import UNIT_STARTED_ENV, bots_not_put_back, job_descriptor
 from .operation_context import resolve_operation_scope
 from .runtime_admission import mutation_admission, runtime_release_id, runtime_provenance, bound_runtime_release
 
@@ -83,7 +83,7 @@ def unit_time_limit(configured: int | None) -> int:
 def _run_started() -> float:
     """When this run started on the monotonic clock: its unit's start, which the
     native unit entry passes to the command it becomes, this very process
-    (claudlobby/installation.py _exec_git_unit), else now."""
+    (claudlobby/standalone/installation.py _exec_git_unit), else now."""
     now = time.monotonic()
     pid, _, started = os.environ.get(UNIT_STARTED_ENV, "").partition(" ")
     with contextlib.suppress(ValueError):

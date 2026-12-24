@@ -30,7 +30,7 @@ from uuid import uuid4
 
 from . import handoff_file, planned_restart, stop_request
 from .supervision_inventory import _target
-from .supervision_runtime import RuntimeEvidenceError, assert_quiescent, unit_start_budget
+from .standalone.supervision_runtime import RuntimeEvidenceError, assert_quiescent, unit_start_budget
 from .config_plan import path_state
 from .config_units import current_git_declarations
 from .loader import parse_frontmatter

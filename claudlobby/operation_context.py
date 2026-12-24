@@ -25,7 +25,7 @@ from .plane.db import connect_ro, db_file
 from .plane.ids import ID_PATTERNS, derive_uid, read_host_uid
 from .plane.registry_read import current_entities
 from .plane.schema_state import require_current_schema
-from .resources import PackageResources
+from .standalone.resources import PackageResources
 from .task_queries import TaskQueryError
 
 if TYPE_CHECKING:

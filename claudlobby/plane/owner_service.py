@@ -149,7 +149,7 @@ def admitted_action(method):
         from ..config_units import current_git_declarations
         from ..command_result import CommandFailure
         from ..runtime_admission import GitCurrentRuntime, mutation_admission
-        from ..installation import parse_git_unit_argv
+        from ..standalone.installation import parse_git_unit_argv
         from ..supervision_inventory import Adapter, FileSnapshot, InventoryError, _catalog, collect_enrollment
         from .owner_access import AccessDenied
 

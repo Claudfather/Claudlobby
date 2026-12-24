@@ -26,7 +26,7 @@ from .config_units import UnitDriftError
 from .git_update import (MissionConflict, UpdateError, _git, _head, _reason, _sync, added_bot, changed_words, failed_words,
                          record_progress_wait, assert_conversion_retired, record_coverage, replaced_record,
                          this_run, unconsented_candidate, undivided)
-from .installation import install_launcher, install_updater
+from .standalone.installation import install_launcher, install_updater
 from .plane.db import db_file, connect_ro
 from .runtime_versions import SQL_SCHEMA_VERSION
 from .supervision_inventory import _catalog
@@ -691,7 +691,7 @@ def _initialize_identities(store, rendered, *, current=None):
 
     ``current`` is the committed configuration an addition builds on: only the new teams are
     registered, and every other team must keep exactly the identities it has."""
-    from .resources import get_resources
+    from .standalone.resources import get_resources
     from .plane.registry_emit import RegistryScanError
     from .plane.ids import ensure_host_uid
     record = store.load()

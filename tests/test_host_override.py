@@ -234,7 +234,7 @@ def test_git_host_job_uses_committed_family_and_exact_installed_service(tmp_path
     from dataclasses import replace
     import plistlib
     from claudlobby.config_units import unit_family
-    from claudlobby.installation import Installation
+    from claudlobby.standalone.installation import Installation
     from claudlobby.runtime_admission import GitCurrentRuntime, wrap_unit_argv, unit_systemd_command, unit_systemd_environment
     from claudlobby.supervision_inventory import FileSnapshot
 
@@ -381,7 +381,7 @@ def _stop_family(tmp_path, monkeypatch, *, manager="Linux", name="log-rotation",
     from dataclasses import replace
     from claudlobby import job_operations as jobs
     from claudlobby.config_units import unit_family
-    from claudlobby.installation import Installation
+    from claudlobby.standalone.installation import Installation
     from claudlobby.runtime_admission import GitCurrentRuntime, wrap_unit_argv, unit_systemd_command, unit_systemd_environment
     from claudlobby.supervision_inventory import FileSnapshot
     root, directory = tmp_path / "data", tmp_path / "units"

@@ -16,8 +16,8 @@ import pytest
 
 from claudlobby import git_update as updater, planned_restart
 from claudlobby import update_operation as operation, update_services as services
-from claudlobby.installation import bots_not_put_back
-from claudlobby.supervision_runtime import RuntimeEvidenceError
+from claudlobby.standalone.installation import bots_not_put_back
+from claudlobby.standalone.supervision_runtime import RuntimeEvidenceError
 from claudlobby.update_services import NoTelegramToken, service_is_back
 from tests.prepared_computer import saved_copies_unchanged  # noqa: F401
 from tests.test_add_team_or_bot import _in_use, _second

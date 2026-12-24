@@ -175,12 +175,12 @@ def create_backup(root: Path, destination: Path, *, package=None) -> dict:
     root, destination = Path(root).resolve(), Path(destination).absolute()
     if destination.resolve() != destination or destination.is_relative_to(root):
         raise ActivationRefusal("backup destination must be outside the host root and contain no links")
-    from .resources import get_resources
+    from .standalone.resources import get_resources
     package = package if package is not None else get_resources()
     if package.installation is not None:
         from .active_config import read_current_config
         from .git_update import read_update
-        from .installation import _runtime_lock
+        from .standalone.installation import _runtime_lock
         from .runtime_versions import SQL_SCHEMA_VERSION
 
         installation = package.installation
@@ -227,7 +227,7 @@ def _inspect_git_evidence(bundle, manifest):
     """Archived evidence grants no authority and never reads its former host."""
     from .active_config import _fingerprint
     from .git_update import _validate
-    from .installation import Installation
+    from .standalone.installation import Installation
 
     try:
         config = json.loads((bundle / "recovery/config.json").read_bytes())

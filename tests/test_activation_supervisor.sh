@@ -570,7 +570,7 @@ unset -f _svc_cgroup_members; COLLECTED=""; SHOWS=""
 # Exercise the actual membership predicates with observed-data fixtures; only
 # kernel reads are replaced. No real process ownership or service is queried.
 unset -f python3
-python3 - "$TEST_DIR/../claudlobby/_runtime_scripts/supervisor-caller.py" <<'PY'
+python3 - "$TEST_DIR/../claudlobby/standalone/supervisor_caller.py" <<'PY'
 import importlib.util
 from pathlib import Path
 import sys

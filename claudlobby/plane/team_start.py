@@ -472,7 +472,7 @@ class StartCard:
 
 def named_start(access, values):
     """The team start a finish's binding names (plan id, request id, configuration, revision), or None."""
-    from ..installation import InstallationError, _setup_binding
+    from ..standalone.installation import InstallationError, _setup_binding
     try:
         plan_id, request_id = _setup_binding(list(values))[:2]
     except (InstallationError, TypeError):

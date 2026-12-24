@@ -1180,7 +1180,7 @@ svc_activation_snapshot() {
 
 # _svc_activation_external_check <file> <target> [shown]
 # What svc_activation_assert_external asks about one unit, from its state:
-# SVC_ACT_CHECK is the supervisor-caller.py predicate (cgroup, unit or
+# SVC_ACT_CHECK is the supervisor_caller.py predicate (cgroup, unit or
 # launchd) and SVC_ACT_CHECK_ARG its argument, or SVC_ACT_CHECK=rc and the
 # status itself. A state that cannot be read says so and returns 3, with
 # SVC_ACT_CHECK=unread.
@@ -1231,7 +1231,7 @@ svc_activation_assert_external() {
     rc="$SVC_ACT_CHECK_ARG"
     if [ "$SVC_ACT_CHECK" != rc ]; then
         rc=0
-        "$python" "$_SUPERVISOR_LIB_DIR/supervisor-caller.py" "$SVC_ACT_CHECK" "$caller" "$SVC_ACT_CHECK_ARG" || rc=$?
+        "$python" "$_SUPERVISOR_LIB_DIR/../standalone/supervisor_caller.py" "$SVC_ACT_CHECK" "$caller" "$SVC_ACT_CHECK_ARG" || rc=$?
     fi
     _svc_activation_external_verdict "$target" "$rc"
 }
@@ -1241,7 +1241,7 @@ svc_activation_assert_external() {
 # unit, in order, holding the status that verb returns for it (0, 1 or 3),
 # with its messages. On Linux one show reads every unit when every target
 # passes the single read's name checks and the show answers one block per
-# target; otherwise each unit is read alone. One supervisor-caller.py answers
+# target; otherwise each unit is read alone. One supervisor_caller.py answers
 # every unit that needs a kernel ancestry check, reading that ancestry once.
 svc_activation_assert_external_each() {
     local caller="${1:-}" python="${CLAUDLOBBY_NATIVE_PYTHON-python3}" nl=$'\n'
@@ -1300,7 +1300,7 @@ EOF
         # A checker that fails gives each predicate its exit status, as it
         # would give one; one that answers other than one status per
         # predicate leaves each unknown.
-        if output=$("$python" "$_SUPERVISOR_LIB_DIR/supervisor-caller.py" each "$caller" "${args[@]}"); then
+        if output=$("$python" "$_SUPERVISOR_LIB_DIR/../standalone/supervisor_caller.py" each "$caller" "${args[@]}"); then
             while IFS= read -r line; do
                 asked[${#asked[@]}]="$line"
             done <<EOF

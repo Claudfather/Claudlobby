@@ -201,7 +201,7 @@ class OwnerStdio:
                                   or re.fullmatch(r"[0-9a-f]{64}", value["binding_sha256"]) is None)):
             raise StdioRefused()
         if value["finish_setup"] is not None:
-            from ..installation import _setup_binding, InstallationError
+            from ..standalone.installation import _setup_binding, InstallationError
             try:
                 if type(value["finish_setup"]) is not list:
                     raise InstallationError("invalid completion")

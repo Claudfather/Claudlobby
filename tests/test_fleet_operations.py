@@ -13,7 +13,7 @@ from claudlobby import fleet_operations as fleet
 from claudlobby import fleet_pulse
 from claudlobby.bot_operations import BotLifecycleError, BotLifecycleResult
 from claudlobby.config import FleetPulseConfig
-from claudlobby.installation import Installation
+from claudlobby.standalone.installation import Installation
 from claudlobby.runtime_admission import GitCurrentRuntime
 from tests.ingest_listener import short_socket_dir
 

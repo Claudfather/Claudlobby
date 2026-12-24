@@ -113,7 +113,7 @@ def start_scope(paths, *, directory, manager, owner_plan=None) -> dict:
     """
     from ..composer import _host_job_armed
     from ..config import host_override_path, host_unit_name
-    from ..update_job import update_job_label
+    from ..standalone.update_job import update_job_label
     from .db import db_file
 
     installation = paths.package.installation

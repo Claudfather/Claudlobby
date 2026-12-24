@@ -15,7 +15,7 @@ def git_backup_host(current_runtime, monkeypatch):
     """Existing private DB and snapshot, with a real isolated runtime-use lock."""
     from uuid import uuid4
     from claudlobby import host_backup
-    from claudlobby.installation import write_installation, install_launcher
+    from claudlobby.standalone.installation import write_installation, install_launcher
     root, _, _, host = current_runtime
     package, snapshot = host.package, host.snapshot
     write_installation(package.installation)
@@ -119,7 +119,7 @@ def test_git_backup_refuses_changes_during_sqlite_copy(git_backup_host, tmp_path
 def test_restored_legacy_snapshot_cannot_satisfy_required_evidence(git_backup_host, tmp_path):
     from claudlobby import config_evidence as evidence, host_backup
     from claudlobby.config_plan import PlanError
-    from claudlobby.installation import Installation
+    from claudlobby.standalone.installation import Installation
 
     root, package, snapshot, _ = git_backup_host
     old = evidence._Generation("legacy", package.source_revision, snapshot["fingerprint"])

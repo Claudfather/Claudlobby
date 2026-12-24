@@ -84,7 +84,7 @@ def _terminal(root):
     if not sys.stdin.isatty():
         raise CommandFailure("conflict", "owner changes require an interactive operator terminal")
     from .operator_context import require_operator_context
-    from ..resources import get_resources
+    from ..standalone.resources import get_resources
     package = get_resources()
     if package.installation is not None and not os.path.lexists(root / "state/config.json"):
         # Cold ancestry has no declared consumers; positively prove the fresh
@@ -313,7 +313,7 @@ def _setup_messages(paths, store, terminal, fleet, *, consent=None):
 
 
 def _post_setup_handoff(paths, result):
-    from ..installation import setup_handoff_argv, InstallationError
+    from ..standalone.installation import setup_handoff_argv, InstallationError
     try:
         argv = setup_handoff_argv(paths.package.installation, result.data)
         for line in result.lines:

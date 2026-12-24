@@ -22,7 +22,7 @@ import venv
 
 def private_installation(root, tree, resources, package, *, native=None):
     """Prepare executable private Git paths; never enroll a native service."""
-    from claudlobby.installation import Installation, write_installation, install_launcher
+    from claudlobby.standalone.installation import Installation, write_installation, install_launcher
     installation = Installation(root.parent / (".harness-installation-" + root.name), root)
     if not installation.source.exists():
         installation.source.mkdir(parents=True)
@@ -66,7 +66,7 @@ def publish_fixture(installation, fleet, *, bot=None):
     Like tests/fixtures/current_runtime.py, this prepares a data-only runtime:
     no generated service is enrolled and no service manager is invoked.
     """
-    from claudlobby.resources import get_resources
+    from claudlobby.standalone.resources import get_resources
     from claudlobby.config import load_fleet
     from claudlobby.config_plan import ConfigPlanBuilder
     from claudlobby.active_config import snapshot_from_plan, publish_current_config
@@ -186,7 +186,7 @@ def main(argv: list[str] | None = None) -> int:
     else:
         os.environ["PLANE_EMIT_DISABLED"] = "1"
     import claudlobby
-    from claudlobby.resources import get_resources
+    from claudlobby.standalone.resources import get_resources
 
     origin = Path(claudlobby.__file__).resolve().parent
     try:

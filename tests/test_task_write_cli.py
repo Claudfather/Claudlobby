@@ -679,7 +679,7 @@ def test_git_generated_task_writes_use_current_provenance_and_same_request(activ
     from types import SimpleNamespace
     from tests.test_message_write_cli import _git_generated
     root, release = active
-    from claudlobby.resources import get_resources
+    from claudlobby.standalone.resources import get_resources
     from claudlobby.active_config import read_current_config
     host = SimpleNamespace(installation=release, package=get_resources(installation=release),
         snapshot=read_current_config(root, installation=release, revision=release.preflight()))

@@ -54,7 +54,7 @@ from ..git_projects import merge_scope, parse_merge_target
 from ..planned_restart import held_message_ids
 from .health import staged_summary
 from ..paths import Paths, load_lib_module, tmux_socket_for_bot
-from ..resources import PackageResources
+from ..standalone.resources import PackageResources
 from ..task_state import TASK_EMITTER, TaskStateError, read_tasks
 from ..report_payload import decode_report_body
 from ..message_payload import MESSAGE_EMITTER

@@ -22,7 +22,7 @@ from .caller_markers import ANY_FLEET_SETTING, carries
 from .host_job_operations import job_effect_lock, _bind_git_job
 from .runtime_admission import RuntimeIdentity, mutation_admission
 from .supervision_inventory import Adapter, FileSnapshot, _darwin_print
-from .supervision_runtime import assert_native_absent, assert_private_endpoint_quiet, assert_quiescent
+from .standalone.supervision_runtime import assert_native_absent, assert_private_endpoint_quiet, assert_quiescent
 
 
 class JobStopError(RuntimeError):
@@ -185,7 +185,7 @@ def _check_links(links):
 
 
 def _owner_socket(current, service, admission):
-    from .installation import parse_git_unit_argv
+    from .standalone.installation import parse_git_unit_argv
     from .plane.owner_service import service_command, unit_socket
 
     installation = current.installation
