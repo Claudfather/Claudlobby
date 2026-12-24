@@ -57,14 +57,14 @@ def read_failed_units(root: Path, *, adapter: Adapter | None = None) -> dict:
     placement = snapshot.get("supervision")
     if placement is None:
         raise InventoryError("failed-unit observation requires committed native placement")
-    manager, domain, directories, _, _ = _catalog(adapter.read("svc_inventory_catalog"))
+    manager, domain, directories, _, _ = _catalog(adapter.catalog())
     if (manager == "Darwin" and placement["domain"] == f"gui/{os.getuid()}"
             and domain == f"user/{os.getuid()}"):
         names = [Path(item["source"]).stem for item in snapshot["units"] if item["platform"] == manager]
         if not names or not hasattr(adapter, "in_selected_gui"):
             raise InventoryError("committed GUI native adapter is unavailable")
         adapter = adapter.in_selected_gui(f"{placement['domain']}/{names[0]}")
-        manager, domain, directories, _, _ = _catalog(adapter.read("svc_inventory_catalog"))
+        manager, domain, directories, _, _ = _catalog(adapter.catalog())
     if (manager != placement["manager"] or domain != placement["domain"]
             or Path(placement["directory"]) not in directories):
         raise InventoryError("failed-unit adapter differs from committed native placement")

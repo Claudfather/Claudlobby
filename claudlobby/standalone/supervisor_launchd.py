@@ -4,23 +4,42 @@ import os
 import re
 
 from .supervision_inventory import InventoryError, _launchd_header, _launchd_row
-from .supervisor import FailedUnits, Read, SupervisorRefused, UnitObservation, UnitRef, UnitState
+from .supervisor import Catalog, FailedUnits, Read, SupervisorRefused, UnitObservation, UnitRef, UnitState
+
+
+_SHARED_DIRECTORIES = ("/Library/LaunchAgents", "/System/Library/LaunchAgents")
 
 
 class Launchd:
     def __init__(self, read: Read):
         self.read = read
 
+    def _domain(self) -> str:
+        uid = self.read(["launchctl", "manageruid"]).rstrip("\n")
+        if not re.fullmatch("[0-9]+", uid):
+            raise SupervisorRefused("unknown launchd manager UID")
+        manager = self.read(["launchctl", "managername"]).rstrip("\n")
+        if manager == "Aqua":
+            return f"gui/{uid}"
+        if manager == "Background":
+            return f"user/{uid}"
+        raise SupervisorRefused("unknown launchd manager")
+
+    def catalog(self, names: tuple[str, ...]) -> Catalog:
+        # The service filters are for systemd. launchctl lists the whole selected domain.
+        domain = self._domain()
+        directories = (os.environ["HOME"] + "/Library/LaunchAgents", *_SHARED_DIRECTORIES)
+        jobs = self.read(["launchctl", "list"]).rstrip("\n")
+        if "\r" in jobs:
+            raise SupervisorRefused("ambiguous launchd list rows")
+        return Catalog("Darwin", directories, domain=domain, jobs=jobs)
+
     def state(self, unit: UnitRef) -> UnitState:
         domain, _, label = unit.target.rpartition("/")
         if (not os.path.isabs(unit.file) or os.path.basename(unit.file) != label + ".plist"
                 or not re.fullmatch(r"[a-zA-Z0-9_.-]+", label)):
             raise SupervisorRefused("invalid launchd job or installed path")
-        uid = self.read(["launchctl", "manageruid"]).rstrip("\n")
-        if not re.fullmatch("[0-9]+", uid):
-            raise SupervisorRefused("unknown launchd manager UID")
-        manager = self.read(["launchctl", "managername"]).rstrip("\n")
-        if (domain, manager) not in ((f"gui/{uid}", "Aqua"), (f"user/{uid}", "Background")):
+        if domain != self._domain():
             raise SupervisorRefused("launchd domain differs from target")
         lines = self.read(["launchctl", "list"]).rstrip("\n").split("\n")
         if not _launchd_header(lines[0]):

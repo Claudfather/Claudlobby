@@ -776,7 +776,7 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
             return reader.owner_status(Path(saved.path), saved.content, str(directory)) == 0
         return adapter.call("svc_bot_unit_owned_by", path, directory).returncode == 0
 
-    catalog = adapter.read("svc_inventory_catalog")
+    catalog = adapter.catalog()
     forecast = only_names is None and getattr(adapter, "batch_launchd", False)
     opening_jobs = {} if forecast else None
     manager, domain, directories, names, loaded = _catalog(catalog, launchd_jobs=opening_jobs, declared=expected)
@@ -1164,7 +1164,7 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
                                  tuple(sorted(foreign)), tuple(issues), bootstrap_empty, legacy_source)
     try:
         result.check_files(only_names=only_names, max_unit_bytes=max_unit_bytes)
-        updated = adapter.read("svc_inventory_catalog")
+        updated = adapter.catalog()
         if manager == "Darwin":
             next_manager, next_domain, next_directories, next_names, next_loaded = (
                 forecast_catalog(updated) if forecast else _catalog(updated))
@@ -1181,7 +1181,7 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
             for name in sorted(set(next_loaded) - set(loaded)):
                 try:
                     if observe_darwin(name) is None:
-                        fresh_loaded = _catalog(adapter.read("svc_inventory_catalog"))[4]
+                        fresh_loaded = _catalog(adapter.catalog())[4]
                         if name in fresh_loaded:
                             issues.append(_UnobservableJob(f"{name}: new loaded ownership is unobservable"))
                 except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as exc:

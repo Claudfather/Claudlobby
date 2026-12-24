@@ -27,6 +27,30 @@ class FailedUnits:
     units: tuple[UnitObservation, ...]
 
 
+@dataclass(frozen=True)
+class Catalog:
+    """Ordered native observations. Keep every search path and both Linux listings."""
+    manager: Literal["Linux", "Darwin"]
+    directories: tuple[str, ...]
+    installed: tuple[str, ...] = ()
+    loaded: tuple[str, ...] = ()
+    domain: str = ""
+    jobs: str = ""
+
+    def record(self) -> str:
+        """Preserve the exact catalog included in enrollment receipts and their digests."""
+        rows = ["manager\t" + self.manager]
+        if self.domain:
+            rows.append("domain\t" + self.domain)
+        rows.extend("directory\t" + path for path in self.directories)
+        if self.manager == "Darwin":
+            rows.append(self.jobs)
+        else:
+            rows.extend("installed\t" + name for name in self.installed)
+            rows.extend("loaded\t" + name for name in self.loaded)
+        return "\n".join(rows) + "\n"
+
+
 class UnitRef(NamedTuple):
     file: str
     target: str
@@ -43,6 +67,7 @@ class UnitState(NamedTuple):
 
 
 class Supervisor(Protocol):
+    def catalog(self, names: tuple[str, ...]) -> Catalog: ...
     def state(self, unit: UnitRef) -> UnitState: ...
     def failed_units(self) -> FailedUnits: ...
 

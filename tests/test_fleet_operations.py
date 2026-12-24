@@ -295,8 +295,7 @@ def test_reconcile_keeps_enrollment_and_private_session_distinct(tmp_path, monke
         require_complete=lambda: SimpleNamespace(units=units)))
     class Native:
         package = destination.paths.package
-        def read(self, function):
-            assert function == "svc_inventory_catalog"
+        def catalog(self):
             return f"manager\tLinux\ndirectory\t{tmp_path}\n"
         def call(self, function, bot_dir, label, tmux_dir, installed, target):
             assert function == "svc_bot_session_observe" and bot_dir == tmp_path
@@ -344,8 +343,7 @@ def test_reconcile_reads_a_cleanly_stopped_session_absent_only_by_the_quiet_proo
     class Native:
         package = destination.paths.package
 
-        def read(self, function):
-            assert function == "svc_inventory_catalog"
+        def catalog(self):
             return f"manager\tLinux\ndirectory\t{tmp_path}\n"
 
         def call(self, function, *args, timeout=30):
@@ -407,7 +405,7 @@ def test_reconcile_reads_a_recorded_stop_as_stopped(tmp_path, monkeypatch):
         require_complete=lambda: SimpleNamespace(units=units)))
     class Native:
         package = destination.paths.package
-        def read(self, function):
+        def catalog(self):
             return f"manager\tLinux\ndirectory\t{tmp_path}\n"
         def call(self, function, *args, timeout=30):
             if function == "svc_activation_quiet":
@@ -480,6 +478,9 @@ class _GitStoppedNative:
     def __init__(self, case):
         self.package, self.directory, self.calls = case.adapter.package, case.directory, []
         self.foreign = False
+
+    def catalog(self):
+        return self.read("svc_inventory_catalog")
 
     def read(self, function, *args):
         self.calls.append((function, args))
@@ -596,7 +597,7 @@ def test_reconcile_reads_a_bot_an_update_is_bringing_back_as_restarting(tmp_path
 
     class Native:
         package = destination.paths.package
-        def read(self, function):
+        def catalog(self):
             return f"manager\tLinux\ndirectory\t{tmp_path}\n"
         def call(self, function, *args):
             return subprocess.CompletedProcess([], 0, next(sessions) + "\n", "")

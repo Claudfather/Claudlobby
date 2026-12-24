@@ -280,7 +280,7 @@ def freeze_service_intent(current_snapshot, adapter, install_directory, *, candi
     if baseline is not None:
         if current_snapshot is not None or baseline.install_directory != install_directory or baseline.manager != manager:
             raise UpdateError('sealed conversion native placement differs')
-        observed_manager, observed_domain, _, _, _ = _catalog(adapter.read("svc_inventory_catalog"))
+        observed_manager, observed_domain, _, _, _ = _catalog(adapter.catalog())
         if (observed_manager, observed_domain) != (baseline.manager, baseline.domain):
             raise UpdateError("sealed conversion requires its original native manager domain")
         inventory = read_whole_inventory(lambda: collect_enrollment(
@@ -1319,7 +1319,7 @@ def _release_held_start(adapter, row, source, held, store, record):
 
 def observe_added_absence(row, adapter):
     """Prove an approved new target is absent; no saved state is invented."""
-    manager, domain, directories, names, loaded = _catalog(adapter.read("svc_inventory_catalog"))
+    manager, domain, directories, names, loaded = _catalog(adapter.catalog())
     source = Path(row["declaration"]["source"])
     installed = Path(row["destination"])
     if manager != row["manager"] or installed.parent not in directories:
@@ -1346,7 +1346,7 @@ def _freeze_added(snapshot, adapter, directory, declaration, item, content, pair
     import plistlib
 
     source = declaration.source
-    manager, domain, directories, _, _ = _catalog(adapter.read("svc_inventory_catalog"))
+    manager, domain, directories, _, _ = _catalog(adapter.catalog())
     placement = snapshot.get("supervision")
     if (placement is None or placement != {"manager": manager, "domain": domain, "directory": str(directory)}
             or directory not in directories or not directory.is_dir() or directory.stat().st_uid != os.getuid()

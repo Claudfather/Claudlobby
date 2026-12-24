@@ -2733,13 +2733,19 @@ def _retained_job(store, *, deadline=None):
         if not isinstance(target, str) or target not in {f"{domain}/{label}" for domain in domains}:
             raise UpdateError("retained updater target differs from its installation or current user")
         selected = target.rsplit("/", 1)[0]
+
+        def placement(reader):
+            # The previous updater may have frozen a module that predates catalog().
+            text = reader.catalog() if hasattr(reader, "catalog") else reader.read("svc_inventory_catalog")
+            return inventory._catalog(text)
+
         try:
-            manager, domain, _, _, _ = inventory._catalog(adapter.read("svc_inventory_catalog"))
+            manager, domain, _, _, _ = placement(adapter)
             if manager == "Darwin" and selected == f"gui/{os.getuid()}" and domain == f"user/{os.getuid()}":
                 # Only the original bound GUI target licenses the existing same-UID
                 # pivot. A new installation still selects its observed domain.
                 adapter = adapter.in_selected_gui(target)
-                manager, domain, _, _, _ = inventory._catalog(adapter.read("svc_inventory_catalog"))
+                manager, domain, _, _, _ = placement(adapter)
         except inventory.InventoryError as exc:
             raise UpdateError("retained updater native domain cannot be verified") from exc
         if manager != "Darwin" or domain != selected:

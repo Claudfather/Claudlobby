@@ -27,6 +27,8 @@ from tests.test_status import _land_heartbeats
 @pytest.fixture
 def published(current_runtime, monkeypatch):
     root, _, _, host = current_runtime
+    from claudlobby.standalone.supervisor_systemd import Systemd
+    monkeypatch.setattr("claudlobby.standalone.supervisor.select", Systemd)
     ctx = load_active_context(root, "example", package=host.package)
     published = SimpleNamespace(contexts=(ctx,), snapshot=host.snapshot, check=Mock())
     native = SimpleNamespace(calls=[], scratch_by_bot={},
@@ -34,12 +36,14 @@ def published(current_runtime, monkeypatch):
     # This private installation has no enrolled units. Model a clean stop
     # and a session that remained alive after de-enrollment.
     def run(command, *, timeout, **kwargs):
+        assert 0 < timeout <= directory.LOCAL_SECONDS
+        if command[0] == "systemctl":
+            operation = command[2]
+            native.calls.append((operation, command[6:] if operation == "list-unit-files" else command[7:]))
+            return subprocess.CompletedProcess(command, 0, str(host.directory).encode() if operation == "show" else b"", b"")
         function, *args = command[5:]
         native.calls.append((function, args))
-        assert 0 < timeout <= directory.LOCAL_SECONDS
-        if function == "svc_inventory_catalog":
-            out = f"manager\tLinux\ndirectory\t{host.directory}\n"
-        elif function == "svc_inventory_properties":
+        if function == "svc_inventory_properties":
             out = "\n".join(f"Id={name}\nLoadState=not-found\nActiveState=inactive\n"
                             "UnitFileState=\nFragmentPath=\nDropInPaths=\nNeedDaemonReload=no\n"
                             "Triggers=\nTriggeredBy=\nWorkingDirectory=\nEnvironment=\n" for name in args)
@@ -107,7 +111,7 @@ def test_direct_session_observations_survive_missing_plane_and_keep_orphans(publ
     assert not db_file(root).exists()
     # One stable catalog pair and one exact properties read for both bots.
     names = ["com.example.manager.service", "com.example.worker.service"]
-    assert [sorted(a) for f, a in native.calls if f == "svc_inventory_catalog"] == [names, names]
+    assert [sorted(a) for f, a in native.calls if f in {"list-units", "list-unit-files"}] == [names] * 4
     assert [sorted(a) for f, a in native.calls if f == "svc_inventory_properties"] == [names]
     assert not any(f == "svc_bot_unit_owned_by" for f, _ in native.calls)
     selected.check.assert_called_once_with()
@@ -285,12 +289,12 @@ def test_slow_stopped_unit_preserves_ready_peer(published, monkeypatch):
     quiet = []
 
     def stalled(command, **kwargs):
-        if command[5] == "svc_activation_quiet":
+        if command[0] != "systemctl" and command[5] == "svc_activation_quiet":
             quiet.append(command[7])
             return _run_child(["/bin/sleep", "30"], **kwargs)
         result = run(command, **kwargs)
-        if command[5] == "svc_inventory_catalog":
-            result.stdout += "loaded\tcom.example.worker.service\n"
+        if command[2] == "list-units":
+            result.stdout += b"com.example.worker.service loaded inactive dead\n"
         return result
 
     monkeypatch.setattr(Adapter, "_run", staticmethod(stalled))
@@ -342,7 +346,7 @@ def test_hung_catalog_keeps_recorded_activity(published, monkeypatch):
     _land_heartbeats(root, "example", "manager", ["IDLE"])
 
     def slow(command, **kwargs):
-        assert command[5] == "svc_inventory_catalog"
+        assert command[2] == "show"
         return _run_child(["/bin/sleep", "30"], **kwargs)
 
     monkeypatch.setattr(Adapter, "_run", staticmethod(slow))
@@ -569,7 +573,7 @@ def test_bad_properties_batch_is_retried_individually(published, monkeypatch, fa
     run = Adapter._run
 
     def mixed(command, **kwargs):
-        if command[5] == "svc_inventory_properties" and len(command) == 8:
+        if command[0] != "systemctl" and command[5] == "svc_inventory_properties" and len(command) == 8:
             if failure == "timeout":
                 assert kwargs["timeout"] <= 1.0
                 raise subprocess.TimeoutExpired(command, kwargs["timeout"])

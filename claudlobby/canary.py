@@ -213,7 +213,7 @@ class Native:
 
     @classmethod
     def observe(cls, adapter):
-        manager, domain, directories, _, _ = _catalog(adapter.read("svc_inventory_catalog"))
+        manager, domain, directories, _, _ = _catalog(adapter.catalog())
         if manager == "Darwin":
             directory = Path.home() / "Library/LaunchAgents"
         else:

@@ -575,13 +575,10 @@ class AddedNative(Native):
         self.state = "not-found not-found inactive"
         self.fail_start = False
 
-    def read(self, function, *args):
-        assert function == "svc_inventory_catalog"
+    def catalog(self):
         return "".join(["manager\tLinux\n", *(f"directory\t{item}\n" for item in (self.directory, *self.others))])
 
     def call(self, function, *args, timeout=30):
-        if function == "svc_inventory_catalog":
-            return SimpleNamespace(returncode=0, stdout=self.read(function), stderr="")
         if function == "svc_activation_start":
             self.calls.append((function, args))
             if self.fail_start:
@@ -1076,7 +1073,7 @@ def test_independent_absence_rejects_changed_native_witnesses(tmp_path, drift):
         lines += f"directory\t{tmp_path / 'other'}\n"
     if drift == "template":
         lines += "loaded\texample@worker.service\n"
-    native = SimpleNamespace(call=lambda *_args, **_kwargs: SimpleNamespace(returncode=0, stdout=lines, stderr=""))
+    native = SimpleNamespace(catalog=lambda: lines)
     with pytest.raises(RuntimeEvidenceError):
         assert_native_absent(native, manager="Linux", domain="user/123" if drift == "domain" else "",
                              target=target, installed_file=directory / target, search_directories=[directory])
@@ -1096,10 +1093,7 @@ def _absence_witnesses(directories, state, *, manager="Linux", domain=""):
     catalog = "".join([f"manager\t{manager}\n", f"domain\t{domain}\n" if domain else "",
                        *(f"directory\t{item}\n" for item in directories)])
 
-    def call(function, *_args, **_kwargs):
-        assert function == "svc_inventory_catalog"
-        return SimpleNamespace(returncode=0, stdout=catalog, stderr="")
-    return SimpleNamespace(call=call, unit_state=lambda *_: UnitState(*state.split()))
+    return SimpleNamespace(catalog=lambda: catalog, unit_state=lambda *_: UnitState(*state.split()))
 
 
 @pytest.mark.parametrize("manager,domain,target,name,state", [
@@ -1482,7 +1476,7 @@ def test_conversion_refuses_cross_domain_or_retargeted_inventory_before_freezing
                                placements=({"source": "/generated/example.plist", "target": "gui/123/example"},))
     monkeypatch.setattr(services.platform, "system", lambda: "Darwin")
     monkeypatch.setattr(services, "_catalog", lambda _: ("Darwin", "user/123" if defect == "domain" else "gui/123", [], [], []))
-    adapter = SimpleNamespace(read=lambda _: "catalog")
+    adapter = SimpleNamespace(catalog=lambda: "catalog")
     calls = []
     def collect(*args, **kwargs):
         calls.append("inventory")
@@ -1709,7 +1703,7 @@ def _paused_bot(tmp_path, monkeypatch, active="inactive"):
                 return SimpleNamespace(returncode=0, stdout="inactive\tno-cgroup-witness", stderr="")
             return super().call(function, *args, timeout=timeout)
     adapter = QuietMask()
-    adapter.read = lambda *_: "catalog"
+    adapter.catalog = lambda: "catalog"
     adapter.state = "masked-runtime masked " + active
     frozen, = services.freeze_service_intent(None, adapter, tmp_path, baseline=baseline)
     return SimpleNamespace(frozen=frozen, adapter=adapter, calls=calls, parked=parked, installed=installed,
@@ -1915,7 +1909,7 @@ def test_completed_old_producer_pause_restores_original_intent(tmp_path, monkeyp
                 self.calls.append((function, args))
                 return SimpleNamespace(returncode=0, stdout="inactive\tno-cgroup-witness", stderr="")
             return super().call(function, *args, timeout=timeout)
-    adapter = Paused(); adapter.read = lambda *_: "catalog"; adapter.state = "masked-runtime masked inactive"
+    adapter = Paused(); adapter.catalog = lambda: "catalog"; adapter.state = "masked-runtime masked inactive"
     frozen = next(item for item in services.freeze_service_intent(None, adapter, tmp_path, baseline=baseline)
                   if item["target"] == row["target"])
     if kind == "preexisting_mask":

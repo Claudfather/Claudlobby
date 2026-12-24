@@ -80,10 +80,10 @@ class Mac:
         shutil.copy2(native / "bot-unit-owner.py", self.path / "native/bot-unit-owner.py")
         (self.path / "standalone").mkdir()
         shutil.copy2(native.parent / "standalone/supervisor_caller.py", self.path / "standalone")
-        script = (native / "supervisor.sh").read_text()
-        shared = "/Library/LaunchAgents /System/Library/LaunchAgents"
-        assert script.count(shared) == 1  # this computer's own jobs stay out of the test
-        (self.path / "native/supervisor.sh").write_text(script.replace(shared, str(self.path / "shared")))
+        from claudlobby.standalone import supervisor_launchd
+        monkeypatch.setattr("claudlobby.standalone.supervisor.select", supervisor_launchd.Launchd)
+        monkeypatch.setattr(supervisor_launchd, "_SHARED_DIRECTORIES", (str(self.path / "shared"),))
+        shutil.copy2(native / "supervisor.sh", self.path / "native/supervisor.sh")
         for name, text in (("launchctl", LAUNCHCTL), ("ps", PS), ("uname", "#!/bin/sh\necho Darwin\n")):
             (self.path / "tools" / name).write_text(text)
             (self.path / "tools" / name).chmod(0o755)
@@ -297,8 +297,8 @@ def ask_python(mac, rows, pairs, opening=None):
     readable = {key: value for key, value in rows.items() if value is None or value == "-" or value.isdigit()}
     mac.jobs(**(readable if opening is None else opening))
     adapter = Adapter(mac.obs.package, batch_launchd=True)
-    group = adapter.one_pass(adapter.read("svc_inventory_catalog"))
-    group.read("svc_inventory_catalog")
+    group = adapter.one_pass(adapter.catalog())
+    group.catalog()
     mac.jobs(**rows)
     try:
         answer = group.call("svc_activation_assert_external_each", str(ME), *pairs)
@@ -312,8 +312,8 @@ def ask_python(mac, rows, pairs, opening=None):
 def test_a_changed_mac_gets_no_answer_about_the_caller(mac, monkeypatch, change):
     pairs = [str(mac.obs.installed / "alpha.worker0.plist"), "gui/501/alpha.worker0"]
     adapter = Adapter(mac.obs.package, batch_launchd=True)
-    group = adapter.one_pass(adapter.read("svc_inventory_catalog"))
-    group.read("svc_inventory_catalog")
+    group = adapter.one_pass(adapter.catalog())
+    group.catalog()
     if change == "another session":
         mac.manager("Background")
     elif change == "a list that fails":
@@ -344,7 +344,7 @@ def test_a_mac_that_never_holds_still_is_named_with_what_moved_and_what_to_do(ma
     assert mac.hint == "services or apps kept starting or stopping during the check (4 reads): run the command again"
 
 
-@pytest.mark.parametrize("function", ["svc_inventory_catalog", "svc_inventory_launchd_batch", "supervisor_caller.py"])
+@pytest.mark.parametrize("function", ["manageruid", "svc_inventory_launchd_batch", "supervisor_caller.py"])
 def test_a_call_that_runs_into_its_limit_is_a_refusal(mac, monkeypatch, function):
     real = Adapter._run
 
@@ -378,7 +378,7 @@ def test_only_the_named_readers_and_only_on_a_mac_read_in_groups(mac, monkeypatc
     read = []
 
     class Linux(Adapter):
-        def read(self, function, *args):
+        def catalog(self):
             return "manager\tLinux\ndirectory\t/units\n"
 
     def collect(_root, _declarations, *, adapter):

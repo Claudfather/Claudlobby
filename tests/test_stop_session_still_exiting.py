@@ -385,8 +385,7 @@ class _Observations(Observations):
 
     def collect(self, **kwargs):
         """The inventory as the lifecycle doors read it: with their stop check."""
-        return collect_enrollment(self.root, tuple(self.declarations), package=self.package,
-                                  runner=self.runner, stop_recorded=bot_operations._stop_recorded,
+        return collect_enrollment(self.root, tuple(self.declarations), adapter=self.adapter(), stop_recorded=bot_operations._stop_recorded,
                                   **kwargs)
 
 
@@ -477,8 +476,7 @@ def test_a_reader_without_the_doors_stop_check_keeps_the_old_refusal(tmp_path): 
     declaration = _stopped(obs, name)
     write_stop(declaration.working_directory, by="operator", reason=None, request_id=str(uuid4()))
     obs.members[name] = (0, "3\n")
-    inventory = collect_enrollment(obs.root, tuple(obs.declarations), package=obs.package,
-                                   runner=obs.runner)
+    inventory = collect_enrollment(obs.root, tuple(obs.declarations), adapter=obs.adapter())
     with pytest.raises(InventoryError, match=f"{name}: {OLD}") as raised:
         inventory.require_complete()
     assert not isinstance(raised.value, SessionExiting)

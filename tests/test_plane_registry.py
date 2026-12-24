@@ -1130,7 +1130,7 @@ def test_removing_the_line_clears_the_refusal_of_a_first_fleet_update(staging_ca
 
     def prepare():  # the update's prepare stage, on the render it retained
         update_operation.prepare_operation(store, read_rendered(case.root, plan.fingerprint),
-                                           SimpleNamespace(package=case.package, read=catalog), case.root / "units",
+                                           SimpleNamespace(package=case.package, catalog=catalog), case.root / "units",
                                            Path("/python"), "rid", initialize=True)
 
     with pytest.raises(ActivationRefusal, match="remove that line, then run host update continue"):

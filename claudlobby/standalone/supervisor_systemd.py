@@ -4,7 +4,7 @@ import os
 import re
 
 from .supervision_inventory import InventoryError, _SYSTEMD_NAME, _key_values, _show_blocks, runtime_mask
-from .supervisor import FailedUnits, Read, SupervisorRefused, UnitObservation, UnitRef, UnitState
+from .supervisor import Catalog, FailedUnits, Read, SupervisorRefused, UnitObservation, UnitRef, UnitState
 
 
 _UNIT = ("Id", "LoadState", "ActiveState", "SubState", "UnitFileState", "FragmentPath")
@@ -14,6 +14,22 @@ _SERVICE = ("ControlGroup", "MainPID", "ControlPID")
 class Systemd:
     def __init__(self, read: Read):
         self.read = read
+
+    def catalog(self, names: tuple[str, ...]) -> Catalog:
+        # UnitPath belongs to the running manager, not to the caller's XDG environment.
+        paths = self.read(["systemctl", "--user", "show", "--property=UnitPath", "--value"]).rstrip("\n")
+        directories = tuple(path for path in paths.split(" ") if path)
+        if (not directories or re.search(r"[\r\n\t\\]", paths)
+                or not all(os.path.isabs(path) for path in directories)):
+            raise SupervisorRefused("unknown systemd search path")
+        if not all(re.fullmatch(r"[a-zA-Z0-9_.][a-zA-Z0-9_.@:-]*\.service", name) for name in names):
+            raise SupervisorRefused("invalid systemd service filter")
+
+        def listing(*args):
+            output = self.read(["systemctl", "--user", *args, "--no-legend", "--no-pager", "--plain", *names])
+            return tuple(line.split()[0] for line in output.split("\n") if line.strip())
+
+        return Catalog("Linux", directories, listing("list-unit-files"), listing("list-units", "--all"))
 
     def state(self, unit: UnitRef) -> UnitState:
         file, target = unit

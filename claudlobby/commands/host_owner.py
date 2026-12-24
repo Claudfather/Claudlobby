@@ -494,7 +494,7 @@ def _allow_setup(args, paths, store, terminal, *, expected_retained=None, consen
     managed_setup(paths.root)
     # Native search-path observation only; no enrollment or start.
     from ..supervision_inventory import Adapter, _catalog
-    _, _, directories, _, _ = _catalog(Adapter(paths.package).read("svc_inventory_catalog"))
+    _, _, directories, _, _ = _catalog(Adapter(paths.package).catalog())
     directory = args.install_directory
     if directory not in directories:
         raise CommandFailure("invalid_argument", "setup directory is not an observed native search path")

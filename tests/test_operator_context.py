@@ -36,8 +36,7 @@ def test_current_bot_ancestry_refuses_even_without_bot_environment(monkeypatch, 
         def __init__(self, _package):
             self.package = _package
 
-        def read(self, function):
-            assert function == "svc_inventory_catalog"
+        def catalog(self):
             return "catalog"
 
         def call(self, function, pid, file, target, timeout=30):
@@ -95,8 +94,7 @@ def test_the_update_actions_environment_reaches_the_user_manager_for_the_operato
     inventory.require_complete = lambda: inventory
     monkeypatch.setattr(supervision_inventory, "collect_enrollment", lambda *_args, **_kwargs: inventory)
     adapter = supervision_inventory.Adapter
-    monkeypatch.setattr(supervision_inventory.Adapter, "read", lambda self, function: (
-        "catalog" if function == "svc_inventory_catalog" else pytest.fail(function)))
+    monkeypatch.setattr(supervision_inventory.Adapter, "catalog", lambda self: "catalog")
     assert supervision_inventory.Adapter is adapter  # the real call to supervisor.sh
 
     script = payload()
@@ -147,7 +145,7 @@ def _gate_stand_ins(monkeypatch, tmp_path, answers):
         def __init__(self, _package):
             pass
 
-        def read(self, function):
+        def catalog(self):
             return "catalog"
 
         def call(self, function, pid, file, target, timeout=30):

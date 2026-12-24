@@ -109,8 +109,7 @@ class Native:
         self.states = {}
         self.calls = []
 
-    def read(self, function, *args):
-        assert function == "svc_inventory_catalog", function
+    def catalog(self):
         return f"manager\tLinux\ndirectory\t{self.directory}\n"
 
     def unit_state(self, installed, target):
@@ -128,9 +127,7 @@ class Native:
     def call(self, function, *args, timeout=30):
         self.calls.append((function, args))
         output = ""
-        if function == "svc_inventory_catalog":
-            output = self.read(function)
-        elif function == "svc_activation_start":
+        if function == "svc_activation_start":
             self.states[args[1]] = "enabled loaded active"
         elif function == "svc_activation_pause":
             self.states[args[1]] = "masked-runtime masked inactive"

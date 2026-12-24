@@ -24,6 +24,9 @@ class Native:
         self.foreign_override = False
         self.fail = False
 
+    def catalog(self):
+        return self.read("svc_inventory_catalog")
+
     def unit_state(self, file, target):
         return UnitState("static", "loaded", self.active)
 

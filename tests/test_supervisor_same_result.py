@@ -43,7 +43,7 @@ def record_shell(root, manager, state, verb="svc_inventory_failed", *args):
     setup_manager(root, state)
     run = subprocess.run(["/bin/bash", "-c", '_OS=$1; . "$2" || exit 99; shift 2; "$@"',
                           "baseline", manager, str(SHELL), verb, *args], text=True, capture_output=True,
-                         env={"PATH": str(root), "LC_ALL": "C"}, timeout=30)
+                         env={"PATH": str(root), "LC_ALL": "C", "HOME": "/fixture"}, timeout=30)
     assert json.loads((root / "state.json").read_text()) == state
     return {"status": run.returncode, "stdout": run.stdout, "argv": trace(root)}
 
@@ -127,6 +127,42 @@ def test_unit_state(tmp_path, monkeypatch, case):
     assert json.loads((tmp_path / "state.json").read_text()) == state
 
 
+CATALOG_RECORD = FIXTURE / "catalog.json"
+PATHS = {"show": "/units /other\n", "list-unit-files": "a.service enabled\nb.timer static\n",
+         "list-units": "a.service loaded active\nc.service loaded failed\n"}
+CATALOG_CASES = {
+    "linux": ("Linux", PATHS, ()),
+    "filtered": ("Linux", {**PATHS, "list-unit-files": "", "list-units": ""}, ("a.service", "b.service")),
+    "pattern": ("Linux", PATHS, ("*.service",)),
+    "path": ("Linux", {"show": "/units relative\n"}, ()),
+    "incomplete": ("Linux", {**PATHS, "fail": "list-units"}, ()),
+    "gui": ("Darwin", GUI, ()),
+    "user": ("Darwin", {**GUI, "managername": "Background"}, ()),
+    "unsupported": ("Darwin", {**GUI, "managername": "LoginWindow"}, ()),
+    "ambiguous": ("Darwin", {**GUI, "list": GUI["list"] + "1 0 a\rb\n"}, ()),
+}
+
+
+@pytest.mark.parametrize("case", CATALOG_CASES)
+def test_catalog(tmp_path, monkeypatch, case):
+    manager, state, filters = CATALOG_CASES[case]
+    expected = json.loads(CATALOG_RECORD.read_text())[case]
+    assert record_shell(tmp_path, manager, state, "svc_inventory_catalog", *filters) == expected
+    setup_manager(tmp_path, state)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setenv("HOME", "/fixture")
+    monkeypatch.setattr(sys, "platform", manager.lower())
+    adapter = Adapter(package=tmp_path)
+    if expected["status"] == 3:
+        with pytest.raises(SupervisorRefused):
+            adapter.catalog(*filters)
+    else:
+        assert expected["status"] == 0
+        assert adapter.catalog(*filters) == expected["stdout"]
+    assert trace(tmp_path) == expected["argv"]
+    assert json.loads((tmp_path / "state.json").read_text()) == state
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as directory:
         records = {case: record_shell(Path(directory), *args) for case, args in CASES.items()}
@@ -134,3 +170,6 @@ if __name__ == "__main__":
         states = {case: record_shell(Path(directory), manager, state, "svc_inventory_state", *unit)
                   for case, (manager, state, unit) in STATE_CASES.items()}
         STATE_RECORD.write_text(json.dumps(states, indent=2) + "\n")
+        catalogs = {case: record_shell(Path(directory), manager, state, "svc_inventory_catalog", *filters)
+                    for case, (manager, state, filters) in CATALOG_CASES.items()}
+        CATALOG_RECORD.write_text(json.dumps(catalogs, indent=2) + "\n")

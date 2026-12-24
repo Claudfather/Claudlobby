@@ -445,7 +445,7 @@ def host_git_setup(tmp_path, monkeypatch):
     from claudlobby.standalone import resources
     root = tmp_path / "new-data"
     monkeypatch.setattr(resources, "get_resources", lambda: SimpleNamespace())
-    monkeypatch.setattr(supervision_inventory, "Adapter", lambda _: SimpleNamespace(read=lambda _: (
+    monkeypatch.setattr(supervision_inventory, "Adapter", lambda _: SimpleNamespace(catalog=lambda: (
         f"manager\tLinux\ndirectory\t{tmp_path / 'native'}\n")))
     monkeypatch.setattr(setup.shutil, "which", lambda _: "/fixture/bin")
     args = SimpleNamespace(public_command="host.setup", root=str(root), fleet=None, seed=False,

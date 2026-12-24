@@ -185,7 +185,7 @@ def admitted_action(method):
                 raise AccessDenied('generated_context_refused')
             with mutation_admission(self.root, identity=identity) as current:
                 adapter = Adapter(self.package)
-                manager = _catalog(adapter.read('svc_inventory_catalog'))[0]
+                manager = _catalog(adapter.catalog())[0]
                 if not isinstance(current, GitCurrentRuntime) or current.installation != installation:
                     raise AccessDenied('generated_context_refused')
                 metadata = {item['source']: item for item in current.snapshot['units']}

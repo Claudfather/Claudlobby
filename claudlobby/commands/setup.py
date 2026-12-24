@@ -37,7 +37,7 @@ def _host_setup(args) -> CommandOutput:
 
     try:
         package = get_resources()
-        manager, domain, directories, _, _ = _catalog(Adapter(package).read("svc_inventory_catalog"))
+        manager, domain, directories, _, _ = _catalog(Adapter(package).catalog())
     except (RuntimeError, InventoryError, OSError) as exc:
         raise CommandFailure("unavailable", "unavailable: installed package or native user manager") from exc
     # Bot startup silently skips consent pre-acceptance and trust seeding without jq.

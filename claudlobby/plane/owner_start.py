@@ -100,7 +100,7 @@ def _planned_jobs(owner_plan):
 def _catalog(paths):
     from ..supervision_inventory import Adapter, _catalog
 
-    manager, _domain, directories, _names, _loaded = _catalog(Adapter(paths.package).read("svc_inventory_catalog"))
+    manager, _domain, directories, _names, _loaded = _catalog(Adapter(paths.package).catalog())
     return manager, tuple(directories)
 
 

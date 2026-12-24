@@ -1,0 +1,190 @@
+{
+  "linux": {
+    "status": 0,
+    "stdout": "manager\tLinux\ndirectory\t/units\ndirectory\t/other\ninstalled\ta.service\ninstalled\tb.timer\nloaded\ta.service\nloaded\tc.service\n",
+    "argv": [
+      [
+        "systemctl",
+        "--user",
+        "show",
+        "--property=UnitPath",
+        "--value"
+      ],
+      [
+        "systemctl",
+        "--user",
+        "list-unit-files",
+        "--no-legend",
+        "--no-pager",
+        "--plain"
+      ],
+      [
+        "systemctl",
+        "--user",
+        "list-units",
+        "--all",
+        "--no-legend",
+        "--no-pager",
+        "--plain"
+      ]
+    ]
+  },
+  "filtered": {
+    "status": 0,
+    "stdout": "manager\tLinux\ndirectory\t/units\ndirectory\t/other\n",
+    "argv": [
+      [
+        "systemctl",
+        "--user",
+        "show",
+        "--property=UnitPath",
+        "--value"
+      ],
+      [
+        "systemctl",
+        "--user",
+        "list-unit-files",
+        "--no-legend",
+        "--no-pager",
+        "--plain",
+        "a.service",
+        "b.service"
+      ],
+      [
+        "systemctl",
+        "--user",
+        "list-units",
+        "--all",
+        "--no-legend",
+        "--no-pager",
+        "--plain",
+        "a.service",
+        "b.service"
+      ]
+    ]
+  },
+  "pattern": {
+    "status": 3,
+    "stdout": "manager\tLinux\ndirectory\t/units\ndirectory\t/other\n",
+    "argv": [
+      [
+        "systemctl",
+        "--user",
+        "show",
+        "--property=UnitPath",
+        "--value"
+      ]
+    ]
+  },
+  "path": {
+    "status": 3,
+    "stdout": "manager\tLinux\n",
+    "argv": [
+      [
+        "systemctl",
+        "--user",
+        "show",
+        "--property=UnitPath",
+        "--value"
+      ]
+    ]
+  },
+  "incomplete": {
+    "status": 3,
+    "stdout": "manager\tLinux\ndirectory\t/units\ndirectory\t/other\ninstalled\ta.service\ninstalled\tb.timer\n",
+    "argv": [
+      [
+        "systemctl",
+        "--user",
+        "show",
+        "--property=UnitPath",
+        "--value"
+      ],
+      [
+        "systemctl",
+        "--user",
+        "list-unit-files",
+        "--no-legend",
+        "--no-pager",
+        "--plain"
+      ],
+      [
+        "systemctl",
+        "--user",
+        "list-units",
+        "--all",
+        "--no-legend",
+        "--no-pager",
+        "--plain"
+      ]
+    ]
+  },
+  "gui": {
+    "status": 0,
+    "stdout": "manager\tDarwin\ndomain\tgui/501\ndirectory\t/fixture/Library/LaunchAgents\ndirectory\t/Library/LaunchAgents\ndirectory\t/System/Library/LaunchAgents\nPID\tStatus\tLabel\n42\t0\tworker\n",
+    "argv": [
+      [
+        "launchctl",
+        "manageruid"
+      ],
+      [
+        "launchctl",
+        "managername"
+      ],
+      [
+        "launchctl",
+        "list"
+      ]
+    ]
+  },
+  "user": {
+    "status": 0,
+    "stdout": "manager\tDarwin\ndomain\tuser/501\ndirectory\t/fixture/Library/LaunchAgents\ndirectory\t/Library/LaunchAgents\ndirectory\t/System/Library/LaunchAgents\nPID\tStatus\tLabel\n42\t0\tworker\n",
+    "argv": [
+      [
+        "launchctl",
+        "manageruid"
+      ],
+      [
+        "launchctl",
+        "managername"
+      ],
+      [
+        "launchctl",
+        "list"
+      ]
+    ]
+  },
+  "unsupported": {
+    "status": 3,
+    "stdout": "manager\tDarwin\n",
+    "argv": [
+      [
+        "launchctl",
+        "manageruid"
+      ],
+      [
+        "launchctl",
+        "managername"
+      ]
+    ]
+  },
+  "ambiguous": {
+    "status": 3,
+    "stdout": "manager\tDarwin\ndomain\tgui/501\ndirectory\t/fixture/Library/LaunchAgents\ndirectory\t/Library/LaunchAgents\ndirectory\t/System/Library/LaunchAgents\n",
+    "argv": [
+      [
+        "launchctl",
+        "manageruid"
+      ],
+      [
+        "launchctl",
+        "managername"
+      ],
+      [
+        "launchctl",
+        "list"
+      ]
+    ]
+  }
+}

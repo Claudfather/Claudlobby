@@ -172,7 +172,10 @@ def assert_native_absent(adapter, *, manager: str, domain: str, target: str, ins
             or any(not item.is_absolute() for item in directories)
             or file.parent.resolve() != file.parent):
         raise RuntimeEvidenceError("absence", target, "invalid frozen native placement")
-    catalog = _call(adapter, "svc_inventory_catalog", target)
+    try:
+        catalog = adapter.catalog()
+    except (InventoryError, OSError, subprocess.SubprocessError) as exc:
+        raise RuntimeEvidenceError("svc_inventory_catalog", target, "native catalog unverified") from exc
     lines = catalog.splitlines()
     expected_domain = target.rsplit("/", 1)[0] if manager == "Darwin" else ""
     if domain != expected_domain:

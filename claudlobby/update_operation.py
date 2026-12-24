@@ -293,7 +293,7 @@ def prepare_operation(store, rendered, adapter, install_directory, interpreter, 
     else:
         current = read_current_config(store.root, installation=store.installation)
         identities = read_registry_identity_bindings(rendered, package=adapter.package)
-    manager, domain, directories, _, _ = _catalog(adapter.read("svc_inventory_catalog"))
+    manager, domain, directories, _, _ = _catalog(adapter.catalog())
     if manager != platform.system():
         raise UpdateError("native manager differs from current host")
     placement = {'manager': manager, 'domain': baseline.domain if baseline is not None else domain,

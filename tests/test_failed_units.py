@@ -35,6 +35,9 @@ DARWIN = (_declared("com.t.creds-check.plist", "fleet", "F"), _declared("claudlo
 
 
 class FakeAdapter:
+    def catalog(self):
+        return self.read("svc_inventory_catalog")
+
     def __init__(self, text="", error=None):
         self.text, self.error, self.calls = text, error, []
 

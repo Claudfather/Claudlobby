@@ -770,7 +770,7 @@ def test_initialize_prepares_null_previous_without_creating_schema_or_identities
                                check_inputs=lambda: events.append("inputs"))
     context = SimpleNamespace(paths="frozen", fleet="example")
     package = SimpleNamespace()
-    adapter = SimpleNamespace(package=package, read=lambda *_: "catalog")
+    adapter = SimpleNamespace(package=package, catalog=lambda: "catalog")
     monkeypatch.setattr(operation.platform, "system", lambda: "Linux")
     shell_config = home / "shell-config"
     monkeypatch.setenv("XDG_CONFIG_HOME", str(shell_config))
@@ -936,7 +936,7 @@ def test_existing_update_includes_added_native_consumer_in_original_scope(initia
     previous = {"fingerprint": "previous", "identities": {}, "units": [], "supervision": placement}
     candidate = {**previous, "fingerprint": "candidate", "units": [{"source": "new.service"}]}
     rendered = SimpleNamespace(revision="target", fingerprint="render", check_inputs=lambda: None)
-    adapter = SimpleNamespace(package=None, read=lambda *_: "catalog")
+    adapter = SimpleNamespace(package=None, catalog=lambda: "catalog")
     monkeypatch.setattr(operation.platform, "system", lambda: "Linux")
     monkeypatch.setattr(operation, "_catalog", lambda *_: ("Linux", "", (), set(), {}))
     monkeypatch.setattr(operation, "read_current_config", lambda *_a, **_k: previous)
@@ -2066,9 +2066,8 @@ def test_plan_rechecks_catalog_and_never_retries_stable_denial(tmp_path, monkeyp
             assert batch_launchd and 0 < remaining() <= 5
             self.package = package
 
-        def read(self, function):
-            assert function == "svc_inventory_catalog"
-            reads.append(function)
+        def catalog(self):
+            reads.append(catalog)
             return catalog
 
         def call(self, function, *_args, **_kwargs):

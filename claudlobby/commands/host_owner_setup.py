@@ -49,7 +49,7 @@ def _say(terminal, text):
 
 def _native_directories(paths):
     from ..supervision_inventory import Adapter, _catalog
-    return tuple(_catalog(Adapter(paths.package).read("svc_inventory_catalog"))[2])
+    return tuple(_catalog(Adapter(paths.package).catalog())[2])
 
 
 def _default_install_directory(directories):

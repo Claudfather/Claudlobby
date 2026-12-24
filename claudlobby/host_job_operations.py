@@ -50,7 +50,7 @@ def _bind_git_job(current: GitCurrentRuntime, name: str, adapter: Adapter | None
     if (adapter.package.installation != installation or adapter.package.native != installation.native
             or adapter.package.source_revision != current.revision):
         raise HostJobError("host job adapter differs from the current installation")
-    manager, domain, directories, _, _ = _catalog(adapter.read("svc_inventory_catalog"))
+    manager, domain, directories, _, _ = _catalog(adapter.catalog())
     placement = current.snapshot.get("supervision")
     if placement is None:
         raise HostJobError("host job requires committed native placement")
@@ -92,7 +92,7 @@ def _bind_git_job(current: GitCurrentRuntime, name: str, adapter: Adapter | None
         if not hasattr(adapter, "in_selected_gui"):
             raise HostJobError("committed GUI host job adapter is unavailable")
         adapter = adapter.in_selected_gui(f"{placement['domain']}/{stem}")
-        manager, domain, directories, _, _ = _catalog(adapter.read("svc_inventory_catalog"))
+        manager, domain, directories, _, _ = _catalog(adapter.catalog())
     if (manager != placement["manager"] or domain != placement["domain"]
             or Path(placement["directory"]) not in directories):
         raise HostJobError("host job adapter differs from committed native placement")

@@ -594,7 +594,7 @@ def test_local_approval_uses_managed_source_and_observed_directory(setup_authori
         project=tmp_path/"project"; project.mkdir()
         grant=store.candidate(OWNER,template="local-project",fleet="shop",repository=None,
             project_directory=str(project),install_directory=grant.install_directory)
-    monkeypatch.setattr(supervision_inventory,"Adapter",lambda _:SimpleNamespace(read=lambda _:f"manager\tLinux\ndirectory\t{grant.install_directory}\n"))
+    monkeypatch.setattr(supervision_inventory,"Adapter",lambda _:SimpleNamespace(catalog=lambda:f"manager\tLinux\ndirectory\t{grant.install_directory}\n"))
     flags=["--root",str(access.root),"host","owner","allow-setup","--template",grant.template,
         "--target-fleet",grant.fleet,"--install-directory",grant.install_directory,
         *(["--project-directory",grant.project_directory] if local else ["--repository",grant.repository])]
@@ -2034,7 +2034,7 @@ def test_provider_signin_local_approval_is_separate_and_inert(synthetic_signin,m
     from tests.test_host_owner import terminal
     engine,old,_,program,*_=synthetic_signin
     engine.store.revoke(old)
-    monkeypatch.setattr(supervision_inventory,'Adapter',lambda _:SimpleNamespace(read=lambda _:f'manager\tLinux\ndirectory\t{old.install_directory}\n'))
+    monkeypatch.setattr(supervision_inventory,'Adapter',lambda _:SimpleNamespace(catalog=lambda:f'manager\tLinux\ndirectory\t{old.install_directory}\n'))
     args=SimpleNamespace(template=old.template,target_fleet=old.fleet,repository=old.repository,
         project_directory=old.project_directory,account_directory=old.account_directory,
         install_directory=Path(old.install_directory),provider_signin=old.provider_signin)
@@ -3091,7 +3091,7 @@ def test_the_guide_wire_keeps_todays_frames_and_the_marked_team_card_answer_name
     units = home / ".config/systemd/user"
     monkeypatch.setattr(guide, "_native_directories", lambda _paths: (units,))
     monkeypatch.setattr(supervision_inventory, "Adapter", lambda _package: SimpleNamespace(
-        read=lambda _function: f"manager\tLinux\ndirectory\t{units}\n"))
+        catalog=lambda: f"manager\tLinux\ndirectory\t{units}\n"))
     monkeypatch.setattr(operator_context, "require_operator_context", lambda root=None: None)
     monkeypatch.setattr(guide, "LINUX_TAILSCALE", Path(sys.executable))
     monkeypatch.setattr(guide, "_WORKSPACE_ORIGINS", (ISSUER, ORIGIN))

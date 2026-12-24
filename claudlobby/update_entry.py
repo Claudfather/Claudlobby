@@ -176,7 +176,7 @@ def _authorize_initialization(store, scope, package):
         if not path.is_file():
             raise UpdateError("initialization manifest is not an existing authored file")
     directory = _plain(Path(scope["directory"]))
-    manager, _, directories, _, _ = _catalog(Adapter(package).read("svc_inventory_catalog"))
+    manager, _, directories, _, _ = _catalog(Adapter(package).catalog())
     if manager != platform.system() or directory not in directories:
         raise UpdateError("initial native directory is not observed in this host manager catalog")
     return {"directory": str(directory), "revision": package.source_revision}
@@ -194,7 +194,7 @@ def _authorize_conversion(store, package):
     baseline = (conversion_baseline(store, package) if record is not None and record.get('conversion_scope')
                 else read_sealed_baseline(store.root, package=package))
     adapter = Adapter(package)
-    manager, domain, _, _, _ = _catalog(adapter.read("svc_inventory_catalog"))
+    manager, domain, _, _, _ = _catalog(adapter.catalog())
     if (manager, domain) != (baseline.manager, baseline.domain):
         raise UpdateError("sealed conversion requires its original native manager domain")
     inventory = read_whole_inventory(lambda: collect_enrollment(

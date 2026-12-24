@@ -123,8 +123,8 @@ def _fixture(tmp_path, case, manager="Linux", bots=1):
 
 def _inventory(obs, one_pass, *, batch_launchd=False):
     """The gate's native reads up to its ancestry questions: its catalog read, then the inventory."""
-    adapter = Adapter(obs.package, runner=obs.runner, batch_launchd=batch_launchd)
-    catalog = adapter.read("svc_inventory_catalog")
+    adapter = obs.adapter(batch_launchd=batch_launchd)
+    catalog = adapter.catalog()
     if one_pass:
         adapter = adapter.one_pass(catalog)
     obs.spawns.clear()
@@ -225,7 +225,7 @@ def test_forecast_rejects_another_running_pid_in_a_declared_print(tmp_path):
     ("Darwin", 2, "pid"), ("Darwin", 3, "status"), ("Linux", 2, "arrival"),
 ])
 def test_forecast_rejects_movement_seen_only_by_the_independent_updater(tmp_path, monkeypatch, manager, read, change):
-    obs, job, _, fixture = _git_inventory_with_independent_updater(tmp_path, manager)
+    obs, job, _, fixture = _git_inventory_with_independent_updater(tmp_path, manager, monkeypatch)
     opening = obs.catalog()
     if change == "arrival":
         moved = opening + ("loaded\tnew.service\n" if manager == "Linux" else "-\t0\tnew\n")
@@ -235,13 +235,13 @@ def test_forecast_rejects_movement_seen_only_by_the_independent_updater(tmp_path
     assert moved != opening
 
     def runner(command, **kwargs):
-        if command[5] == "svc_inventory_launchd_batch":
+        if command[0] == "/bin/bash" and command[5] == "svc_inventory_launchd_batch":
             return _launchd_batch(command, fixture, **kwargs)
         return fixture(command, **kwargs)
 
     def observe():
-        adapter = Adapter(obs.package, runner=runner, batch_launchd=True)
-        gate = adapter.one_pass(adapter.read("svc_inventory_catalog"))
+        adapter = obs.adapter(runner, batch_launchd=True)
+        gate = adapter.one_pass(adapter.catalog())
         return collect_enrollment(obs.root, tuple(obs.declarations), adapter=gate).require_complete()
 
     # The installed updater's definition reads the catalog between the normal
@@ -272,10 +272,10 @@ def test_one_pass_inventory_asks_one_property_read_and_runs_no_owner_process(tmp
 
 def test_one_pass_answers_each_unit_property_read_once_and_then_asks_again(tmp_path):
     obs = _fixture(tmp_path, "complete")
-    adapter = Adapter(obs.package, runner=obs.runner).one_pass("opening catalog")
+    adapter = obs.adapter().one_pass("opening catalog")
     adapter.prefetch_properties(["owner.service", "alpha.watch.service"])
-    assert adapter.read("svc_inventory_catalog") == "opening catalog"
-    assert adapter.read("svc_inventory_catalog") == obs.catalog()  # the closing read is fresh
+    assert adapter.catalog() == "opening catalog"
+    assert adapter.catalog() == obs.catalog()  # the closing read is fresh
     obs.properties["owner.service"]["ActiveState"] = "inactive"
     assert "ActiveState=active\n" in adapter.read("svc_inventory_properties", "owner.service")
     assert "ActiveState=inactive\n" in adapter.read("svc_inventory_properties", "owner.service")
@@ -297,7 +297,7 @@ def test_a_batch_block_that_is_no_whole_unit_read_leaves_that_unit_to_be_read_al
             obs.spawns.append("batch")
             return subprocess.CompletedProcess(command, 0, whole + "\n" + forged, "")
         return obs.runner(command, **kwargs)
-    adapter = Adapter(obs.package, runner=runner).one_pass("catalog")
+    adapter = obs.adapter(runner).one_pass("catalog")
     adapter.prefetch_properties(["owner.service", "alpha.watch.service"])
     assert adapter.read("svc_inventory_properties", "owner.service") == whole
     assert adapter.read("svc_inventory_properties", "alpha.watch.service") == "".join(
@@ -375,6 +375,9 @@ def _show(target, fragment, *, load="loaded", active="active", sub="running", st
 
 
 def _native(tmp_path, monkeypatch, system):
+    from claudlobby.standalone.supervisor_launchd import Launchd
+    from claudlobby.standalone.supervisor_systemd import Systemd
+    monkeypatch.setattr("claudlobby.standalone.supervisor.select", Launchd if system == "Darwin" else Systemd)
     native = tmp_path / "native"
     native.mkdir()
     for name in ("supervisor.sh", "bot-unit-owner.py"):
@@ -593,8 +596,8 @@ def test_forecast_asks_one_fresh_launchd_list_for_all_caller_predicates(tmp_path
     adapter, units = _native(tmp_path, monkeypatch, "Darwin")
     (tmp_path / "answers.json").write_text(json.dumps({
         "launchd 600: 600 700": 1, "launchd -: 600 700": 0}))
-    gate = Adapter(adapter.package, batch_launchd=True).one_pass(adapter.read("svc_inventory_catalog"))
-    gate.read("svc_inventory_catalog")
+    gate = Adapter(adapter.package, batch_launchd=True).one_pass(adapter.catalog())
+    gate.catalog()
     pairs = [(str(units / f"com.example.{name}.plist"), f"gui/501/com.example.{name}") for name in "abc"]
     actual, _, calls = _compare(gate, units, pairs)
     assert actual == [1, 0, 0] and calls.count("launchctl list") == 1
@@ -620,8 +623,8 @@ def test_forecast_never_retries_bad_kernel_answers_as_successful_singles(tmp_pat
     adapter, directory = _native(tmp_path, monkeypatch, "Darwin")
     (adapter.package.native.parent / "standalone/supervisor_caller.py").write_text(
         f"import sys\nif sys.argv[1] == 'each':\n    sys.stdout.write({output!r})\n    sys.exit({code})\n")
-    gate = Adapter(adapter.package, batch_launchd=True).one_pass(adapter.read("svc_inventory_catalog"))
-    gate.read("svc_inventory_catalog")
+    gate = Adapter(adapter.package, batch_launchd=True).one_pass(adapter.catalog())
+    gate.catalog()
     units = [SimpleNamespace(installed=[SimpleNamespace(path=directory / (label + ".plist"))],
                              target="gui/501/" + label) for label in ("com.example.a", "com.example.b")]
     (directory / "calls").write_text("")
@@ -707,7 +710,7 @@ def _gate(monkeypatch, obs, *, one_pass):
     monkeypatch.setattr(context, "resolve_paths", lambda **_: SimpleNamespace(package=package))
     monkeypatch.setattr(active_config, "read_current_config", lambda *_a, **_k: {})
     monkeypatch.setattr(config_units, "current_git_declarations", lambda *_: tuple(obs.declarations))
-    monkeypatch.setattr(inventory, "Adapter", lambda _package: Adapter(obs.package, runner=obs.runner))
+    monkeypatch.setattr(inventory, "Adapter", lambda _package: obs.adapter())
     if not one_pass:
         monkeypatch.delattr(Adapter, "one_pass")
     for name in ("BOT_ID", "BOT_NAME", "BOT_DIR", "BOT_SERVICE"):

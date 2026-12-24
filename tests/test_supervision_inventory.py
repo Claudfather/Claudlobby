@@ -92,8 +92,7 @@ def test_a_bot_job_launchd_waits_to_relaunch_reads_activating_in_the_inventory(t
                                          installed)
 
     def collect():
-        return collect_enrollment(obs.root, tuple(obs.declarations), package=obs.package,
-                                  runner=obs.runner, only_names=frozenset({name})).require_complete()
+        return collect_enrollment(obs.root, tuple(obs.declarations), adapter=obs.adapter(), only_names=frozenset({name})).require_complete()
     obs.launchd_active[name] = False
     (unit,) = collect().units
     assert dict(unit.properties)["ActiveState"] == "activating"
@@ -146,7 +145,7 @@ def test_added_timer_restore_observes_its_real_service_binding(tmp_path, monkeyp
             return subprocess.CompletedProcess(command, 0, "enabled loaded active", "")
         return obs.runner(command, **kwargs)
 
-    adapter = Adapter(obs.package, runner=runner)
+    adapter = obs.adapter(runner)
     adapter.unit_state = lambda *_: UnitState("enabled", "loaded", "active")
     if fault:
         with pytest.raises(InventoryError):
@@ -169,7 +168,7 @@ def test_nonstandard_apple_xml_remains_raw_and_classifies_foreign(tmp_path, monk
         normalized = plistlib.dumps({"Label": "com.apple.foreign", "Program": "/System/Library/foreign"})
         monkeypatch.setattr(sys, "platform", "darwin")
         monkeypatch.setattr(inventory.subprocess, "run", lambda *_, **__: subprocess.CompletedProcess([], 0, normalized, b""))
-    observed = collect_enrollment(obs.root, (), package=obs.package, runner=obs.runner,
+    observed = collect_enrollment(obs.root, (), adapter=obs.adapter(),
                                   bootstrap_empty=True).require_complete()
     assert observed.foreign == (str(foreign),)
     assert observed.observed_files[0].content == raw
@@ -192,7 +191,7 @@ def test_native_plist_conversion_uses_the_remaining_inspection_budget(tmp_path, 
 
     monkeypatch.setattr(sys, "platform", "darwin")
     monkeypatch.setattr(inventory.subprocess, "run", convert)
-    adapter = inventory.Adapter(obs.package, runner=obs.runner, remaining=lambda: 0.25)
+    adapter = obs.adapter(remaining=lambda: 0.25)
     collect_enrollment(obs.root, (), adapter=adapter, bootstrap_empty=True).require_complete()
     assert timeouts == [0.25]
 
@@ -242,8 +241,7 @@ def test_foreign_launchd_jobs_use_bounded_identity_and_ignore_pid_churn(tmp_path
             return subprocess.CompletedProcess(command, 0, text, "")
         return obs.runner(command, **kwargs)
 
-    result = collect_enrollment(obs.root, tuple(obs.declarations), package=obs.package,
-                                runner=runner).require_complete()
+    result = collect_enrollment(obs.root, tuple(obs.declarations), adapter=obs.adapter(runner)).require_complete()
     assert str(foreign) in result.foreign
     assert str(external) in result.foreign
     assert not any(function == "svc_bot_unit_owned_by" and args[0] == str(foreign)
@@ -256,8 +254,7 @@ def test_foreign_launchd_jobs_use_bounded_identity_and_ignore_pid_churn(tmp_path
     obs.launchd["application.fixture.plist"] = obs.launchd["application.fixture.plist"].replace(
         "/Applications/Foreign", str(obs.root / "private-program"))
     with pytest.raises(InventoryError, match="reviewed root or release"):
-        collect_enrollment(obs.root, tuple(obs.declarations), package=obs.package,
-                           runner=runner).require_complete()
+        collect_enrollment(obs.root, tuple(obs.declarations), adapter=obs.adapter(runner)).require_complete()
 
 
 def test_exact_bot_inventory_ignores_unrelated_timer_activity_but_refuses_target_drift(tmp_path):
@@ -275,8 +272,7 @@ def test_exact_bot_inventory_ignores_unrelated_timer_activity_but_refuses_target
         obs.collect().require_complete()
     before = len(obs.calls)
     exact = frozenset({bot_name})
-    observed = collect_enrollment(obs.root, tuple(obs.declarations), package=obs.package,
-                                  runner=obs.runner, only_names=exact).require_complete()
+    observed = collect_enrollment(obs.root, tuple(obs.declarations), adapter=obs.adapter(), only_names=exact).require_complete()
     assert len(observed.units) == 1 and observed.units[0].installed[0].path == str(bot_installed)
     assert not any(function == "svc_inventory_properties" and "keepalive" in " ".join(args)
                    for function, args in obs.calls[before:])
@@ -285,8 +281,7 @@ def test_exact_bot_inventory_ignores_unrelated_timer_activity_but_refuses_target
     obs.launchd[bot_name] = observed_print("gui/501/com.fixture.worker", bot_source,
                                            bot_installed, active=False)
     with pytest.raises(InventoryError, match="launchd list/print activity changed"):
-        collect_enrollment(obs.root, tuple(obs.declarations), package=obs.package,
-                           runner=obs.runner, only_names=exact).require_complete()
+        collect_enrollment(obs.root, tuple(obs.declarations), adapter=obs.adapter(), only_names=exact).require_complete()
 
 
 def test_transient_foreign_names_need_fresh_absence_or_bounded_new_identity(tmp_path):
@@ -314,14 +309,12 @@ def test_transient_foreign_names_need_fresh_absence_or_bounded_new_identity(tmp_
             return subprocess.CompletedProcess(command, 113, "", 'Could not find service "com.fixture.arrived"')
         return obs.runner(command, **kwargs)
 
-    collect_enrollment(obs.root, tuple(obs.declarations), package=obs.package,
-                       runner=runner).require_complete()
+    collect_enrollment(obs.root, tuple(obs.declarations), adapter=obs.adapter(runner)).require_complete()
     obs.launchd["com.fixture.arrived.plist"] = obs.launchd["com.fixture.arrived.plist"].replace(
         "/Applications/Foreign/XPC", str(obs.root / "owned"))
     reads = 0
     with pytest.raises(InventoryError, match="new loaded ownership is unknown"):
-        collect_enrollment(obs.root, tuple(obs.declarations), package=obs.package,
-                           runner=runner).require_complete()
+        collect_enrollment(obs.root, tuple(obs.declarations), adapter=obs.adapter(runner)).require_complete()
 
 
 @pytest.mark.parametrize("listed_first", [True, False], ids=["listed", "appears"])
@@ -434,7 +427,22 @@ def _launchd_batch(command, reader, **kwargs):
         "".join(item.stderr + "\0" for item in replies))
 
 
+class RecordedAdapter(Adapter):
+    """Feed the in-memory enrollment observations through their existing call log."""
+
+    def __init__(self, package, *, runner, **options):
+        super().__init__(package, runner=runner, **options)
+
+    def catalog(self, *names):
+        return self._invoke(["fixture", "read", "", "", str(self.package.native),
+                             "svc_inventory_catalog", *names], 30).stdout
+
+
 class Observations:
+    def adapter(self, runner=None, **options):
+        return RecordedAdapter(self.package, runner=runner or self.runner, **options)
+
+
     def __init__(self, tmp_path):
         self.root = tmp_path / "data"
         self.root.mkdir()
@@ -508,7 +516,7 @@ class Observations:
         return "\n".join(lines) + "\n"
 
     def runner(self, command, **kwargs):
-        assert command[:2] == ["/bin/bash", "-c"]
+        assert command[:2] in (["/bin/bash", "-c"], ["fixture", "read"])
         assert command[4] == str(self.package.native)
         function, args = command[5], command[6:]
         if function == "svc_inventory_launchd_batch":
@@ -536,7 +544,7 @@ class Observations:
         return subprocess.CompletedProcess(command, rc, output, "")
 
     def collect(self):
-        return collect_enrollment(self.root, tuple(self.declarations), package=self.package, runner=self.runner)
+        return collect_enrollment(self.root, tuple(self.declarations), adapter=self.adapter())
 
 
 @pytest.mark.parametrize("manager", ["Linux", "Darwin"])
@@ -602,7 +610,7 @@ def test_explicit_empty_bootstrap_proves_full_catalog_with_foreign_units(tmp_pat
     original = foreign.read_bytes()
     with pytest.raises(InventoryError, match="empty generated manifest"):
         obs.collect()
-    inventory = collect_enrollment(obs.root, (), package=obs.package, runner=obs.runner,
+    inventory = collect_enrollment(obs.root, (), adapter=obs.adapter(),
                                    bootstrap_empty=True).require_complete()
     assert inventory.bootstrap_empty is True and inventory.units == ()
     assert inventory.foreign == (str(foreign),) and inventory.observed_files[0].content == original
@@ -611,7 +619,7 @@ def test_explicit_empty_bootstrap_proves_full_catalog_with_foreign_units(tmp_pat
     assert foreign.read_bytes() == original
     if manager == "Darwin":
         obs.launchd.clear()  # installed but unloaded foreign jobs still coexist
-        collect_enrollment(obs.root, (), package=obs.package, runner=obs.runner,
+        collect_enrollment(obs.root, (), adapter=obs.adapter(),
                            bootstrap_empty=True).require_complete()
     with pytest.raises(InventoryError, match="incomplete"):
         replace(inventory, bootstrap_empty=False).require_complete()
@@ -621,7 +629,7 @@ def test_explicit_empty_bootstrap_proves_full_catalog_with_foreign_units(tmp_pat
     if manager == "Darwin":
         obs.launchd.clear()  # no loaded definition to reveal this owned bot
     with pytest.raises(InventoryError, match="owned consumer"):
-        collect_enrollment(obs.root, (), package=obs.package, runner=obs.runner,
+        collect_enrollment(obs.root, (), adapter=obs.adapter(),
                            bootstrap_empty=True).require_complete()
 
 
@@ -653,7 +661,7 @@ def test_linux_bootstrap_classifies_stock_alias_mask_and_shadowed_vendor_units(t
     obs.properties[override.name].update(WorkingDirectory="", Environment="", ExecStart="/usr/bin/true",
                                           DropInPaths=str(tmp_path / "override.conf"))
 
-    inventory = collect_enrollment(obs.root, (), package=obs.package, runner=obs.runner,
+    inventory = collect_enrollment(obs.root, (), adapter=obs.adapter(),
                                    bootstrap_empty=True).require_complete()
     assert set(inventory.foreign) == {str(stock), str(alias), str(masked), str(override),
                                       str(vendor / override.name)}
@@ -664,7 +672,7 @@ def test_linux_bootstrap_classifies_stock_alias_mask_and_shadowed_vendor_units(t
     stock.write_text(stock.read_text().replace("ExecStart=/usr/bin/true",
                                                f"ExecStart={obs.root}/owned"))
     with pytest.raises(InventoryError, match="owned consumer"):
-        collect_enrollment(obs.root, (), package=obs.package, runner=obs.runner,
+        collect_enrollment(obs.root, (), adapter=obs.adapter(),
                            bootstrap_empty=True).require_complete()
 
 
@@ -682,13 +690,13 @@ def test_linux_runtime_mask_reporting_its_own_link_is_exact_owned_only(tmp_path,
     obs.properties[unit.name].update(LoadState="masked", UnitFileState="masked-runtime",
                                      FragmentPath=str(link), WorkingDirectory="",
                                      Environment="", ExecStart="")
-    inventory = collect_enrollment(obs.root, (), package=obs.package, runner=obs.runner,
+    inventory = collect_enrollment(obs.root, (), adapter=obs.adapter(),
                                    bootstrap_empty=True).require_complete()
     assert str(link) in inventory.foreign
     # The same link outside this user's runtime directory is not an owned mask.
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path / "other-runtime"))
     with pytest.raises(InventoryError, match="masked installed ownership is unknown"):
-        collect_enrollment(obs.root, (), package=obs.package, runner=obs.runner,
+        collect_enrollment(obs.root, (), adapter=obs.adapter(),
                            bootstrap_empty=True).require_complete()
 
 
@@ -728,7 +736,7 @@ def test_linux_bootstrap_classifies_pi_ghost_special_template_and_continued_unit
     obs.properties[story.name].update(blank, ExecStart="{ path=/usr/bin/python3 ; }")
 
     def bootstrap():
-        return collect_enrollment(obs.root, (), package=obs.package, runner=obs.runner,
+        return collect_enrollment(obs.root, (), adapter=obs.adapter(),
                                   bootstrap_empty=True).require_complete()
 
     inventory = bootstrap()
@@ -781,8 +789,7 @@ def test_declared_bot_deenrolled_by_stop_reads_absent_without_execstart(tmp_path
     inventory = obs.collect().require_complete()
     (unit,) = inventory.units
     assert unit.installed == () and dict(unit.properties)["ExecStart"] == ""
-    only = collect_enrollment(obs.root, tuple(obs.declarations), package=obs.package,
-                              runner=obs.runner, only_names=frozenset({name})).require_complete()
+    only = collect_enrollment(obs.root, tuple(obs.declarations), adapter=obs.adapter(), only_names=frozenset({name})).require_complete()
     assert only.units[0].installed == ()
 
     # Missing execution identity is never normalized for a present or bound unit.
@@ -837,8 +844,7 @@ def test_a_unit_listed_only_through_a_dangling_wants_link_reads_absent_when_quie
         # Every read and bot start's own (only_names) read it as a bot that is down.
         for only_names in (None, frozenset({name})):
             obs.calls.clear()
-            inventory = collect_enrollment(obs.root, tuple(obs.declarations), package=obs.package,
-                                           runner=obs.runner, only_names=only_names).require_complete()
+            inventory = collect_enrollment(obs.root, tuple(obs.declarations), adapter=obs.adapter(), only_names=only_names).require_complete()
             (unit,) = inventory.units
             assert unit.installed == () and dict(unit.properties)["LoadState"] == "not-found"
             (asked,) = [args for function, args in obs.calls if function == "svc_activation_quiet"]
@@ -880,13 +886,13 @@ def test_empty_bootstrap_refuses_unknown_catalog_and_prior_selection(tmp_path):
     obs.properties[foreign.name]["Environment"] = ""
     del obs.properties[foreign.name]["Id"]
     with pytest.raises(InventoryError, match="cannot observe"):
-        collect_enrollment(obs.root, (), package=obs.package, runner=obs.runner,
+        collect_enrollment(obs.root, (), adapter=obs.adapter(),
                            bootstrap_empty=True).require_complete()
     obs.root.joinpath("state").mkdir()
     obs.root.joinpath("state/selected-release.json").write_text(json.dumps(
         {"schema": 1, "activation_id": "prior", "release_id": "prior", "plan_id": "prior"}))
     with pytest.raises(InventoryError, match="prior release selection"):
-        collect_enrollment(obs.root, (), package=obs.package, runner=obs.runner, bootstrap_empty=True)
+        collect_enrollment(obs.root, (), adapter=obs.adapter(), bootstrap_empty=True)
 
 
 def test_unsealed_darwin_source_keeps_exact_unit_ownership_without_release_claim(tmp_path):
@@ -897,8 +903,7 @@ def test_unsealed_darwin_source_keeps_exact_unit_ownership_without_release_claim
     obs.declarations[0] = replace(obs.declarations[0], release_id="")
     with pytest.raises(InventoryError, match="incomplete declaration"):
         obs.collect()
-    inventory = collect_enrollment(obs.root, tuple(obs.declarations), package=obs.package,
-                                   runner=obs.runner, legacy_source=True).require_complete()
+    inventory = collect_enrollment(obs.root, tuple(obs.declarations), adapter=obs.adapter(), legacy_source=True).require_complete()
     assert inventory.legacy_source is True
     assert inventory.units[0].installed[0].content == installed.read_bytes()
     installed_source = plistlib.loads(installed.read_bytes())
@@ -912,14 +917,12 @@ def test_unsealed_darwin_source_keeps_exact_unit_ownership_without_release_claim
     with pytest.raises(InventoryError, match="installed bytes differ"):
         collect_enrollment(obs.root, (replace(obs.declarations[0], release_id="reviewed-release",
                                               environment=tuple(sealed_env.items())),),
-                           package=obs.package, runner=obs.runner).require_complete()
-    inventory = collect_enrollment(obs.root, tuple(obs.declarations), package=obs.package,
-                                   runner=obs.runner, legacy_source=True).require_complete()
+                           adapter=obs.adapter()).require_complete()
+    inventory = collect_enrollment(obs.root, tuple(obs.declarations), adapter=obs.adapter(), legacy_source=True).require_complete()
     assert inventory.units[0].generated.content != inventory.units[0].installed[0].content
     obs.launchd[installed.name] = obs.launchd[installed.name].replace("/reviewed/legacy/bin", "/other/bin")
     with pytest.raises(InventoryError, match="loaded launchd definition differs"):
-        collect_enrollment(obs.root, tuple(obs.declarations), package=obs.package,
-                           runner=obs.runner, legacy_source=True).require_complete()
+        collect_enrollment(obs.root, tuple(obs.declarations), adapter=obs.adapter(), legacy_source=True).require_complete()
     installed.write_bytes(installed.read_bytes() + b"\n")
     with pytest.raises(InventoryError, match="enrollment file changed"):
         inventory.check_files()
@@ -1079,61 +1082,41 @@ def test_disabled_capture_uses_observed_enums_and_refuses_duplicate_or_unknown_r
         _darwin_disabled('\tdisabled services = {\n\t\t"duplicate" => enabled\n\t\t"duplicate" => disabled\n\t}\n')
 
 
-def test_selected_adapter_catalog_uses_recording_native_functions(tmp_path):
-    # Exercise the real shared shell adapter without installing fake executables
-    # or giving any code a chance to call the host's supervisor.
-    trace = tmp_path / "calls"
-    package = source_package()
-    prologue = f'''
-uname() {{ printf 'Linux\\n'; }}
-systemd-analyze() {{ return 98; }}
-systemctl() {{
-    printf '%s\\n' "$*" >> {shlex.quote(str(trace))}
-    case "$2" in
-        show) printf '%s\\n' {shlex.quote(str(tmp_path))} ;;
-        list-unit-files) printf 'worker.service enabled enabled\\n' ;;
-        list-units) printf 'worker.service loaded active running Fixture\\n' ;;
-        *) return 99 ;;
-    esac
-}}
-'''
+def test_selected_adapter_catalog_uses_recording_native_functions(tmp_path, monkeypatch):
+    from claudlobby.standalone.supervisor_systemd import Systemd
+    monkeypatch.setattr("claudlobby.standalone.supervisor.select", Systemd)
+    trace = []
 
     def recording(command, **kwargs):
-        command[2] = prologue + command[2]
-        return subprocess.run(command, **kwargs)
+        trace.append(command)
+        assert kwargs["text"] is False
+        output = {"show": str(tmp_path), "list-unit-files": "worker.service enabled enabled",
+                  "list-units": "worker.service loaded active running Fixture"}
+        return subprocess.CompletedProcess(command, 0, output[command[2]].encode(), b"")
 
-    adapter = Adapter(package, runner=recording)
-    assert adapter.read("svc_inventory_catalog") == (
+    adapter = Adapter(source_package(), runner=recording)
+    assert adapter.catalog() == (
         f"manager\tLinux\ndirectory\t{tmp_path}\ninstalled\tworker.service\nloaded\tworker.service\n")
-    assert trace.read_text().splitlines() == [
-        "--user show --property=UnitPath --value",
-        "--user list-unit-files --no-legend --no-pager --plain",
-        "--user list-units --all --no-legend --no-pager --plain"]
+    assert [cmd[2] for cmd in trace] == ["show", "list-unit-files", "list-units"]
     with pytest.raises(InventoryError, match="unsupported"):
-        adapter.call("arbitrary_shell")
+        adapter.call("svc_inventory_catalog")
 
 
 @pytest.mark.parametrize("xdg", [None, "/usr/share:/var/lib/snapd/desktop"])
 def test_linux_catalog_uses_running_manager_paths_not_caller_xdg(tmp_path, monkeypatch, xdg):
+    from claudlobby.standalone.supervisor_systemd import Systemd
+    monkeypatch.setattr("claudlobby.standalone.supervisor.select", Systemd)
     if xdg is None:
         monkeypatch.delenv("XDG_DATA_DIRS", raising=False)
     else:
         monkeypatch.setenv("XDG_DATA_DIRS", xdg)
-    prologue = r'''
-uname() { printf 'Linux\n'; }
-systemd-analyze() { printf '/caller/%s\n' "${XDG_DATA_DIRS:-scrubbed}"; }
-systemctl() {
-    case "$2" in
-        show) printf '/manager/config /manager/data\n' ;;
-        list-unit-files|list-units) : ;;
-        *) return 99 ;;
-    esac
-}
-'''
+
     def recording(command, **kwargs):
-        command[2] = prologue + command[2]
-        return subprocess.run(command, **kwargs)
-    assert Adapter(source_package(), runner=recording).read("svc_inventory_catalog") == (
+        assert command[:2] == ["systemctl", "--user"]
+        text = {"show": b"/manager/config /manager/data\n", "list-unit-files": b"", "list-units": b""}
+        return subprocess.CompletedProcess(command, 0, text[command[2]], b"")
+
+    assert Adapter(source_package(), runner=recording).catalog() == (
         "manager\tLinux\ndirectory\t/manager/config\ndirectory\t/manager/data\n")
 
 
@@ -1142,16 +1125,15 @@ systemctl() {
     ("/valid\n/other", 0), ("/valid\t/other", 0),
     (r"/escaped\x20path", 0), ("/valid", 1),
 ])
-def test_linux_catalog_refuses_unavailable_or_malformed_manager_paths(tmp_path, value, rc):
-    prologue = f'''
-uname() {{ printf 'Linux\\n'; }}
-systemctl() {{ [ "$2" = show ] || return 99; printf '%s' {shlex.quote(value)}; return {rc}; }}
-'''
+def test_linux_catalog_refuses_unavailable_or_malformed_manager_paths(tmp_path, monkeypatch, value, rc):
+    from claudlobby.standalone.supervisor_systemd import Systemd
+    monkeypatch.setattr("claudlobby.standalone.supervisor.select", Systemd)
     def recording(command, **kwargs):
-        command[2] = prologue + command[2]
-        return subprocess.run(command, **kwargs)
+        assert command[2] == "show"
+        return subprocess.CompletedProcess(command, rc, value.encode(), b"")
+
     with pytest.raises(InventoryError, match="svc_inventory_catalog failed"):
-        Adapter(source_package(), runner=recording).read("svc_inventory_catalog")
+        Adapter(source_package(), runner=recording).catalog()
 
 
 def test_linux_catalog_keeps_escaped_services_but_skips_non_consumers(tmp_path):
@@ -1191,7 +1173,7 @@ def test_linux_reread_ignores_units_the_inventory_never_reads(tmp_path):
         f"loaded\t{name}\n" for name in ("tmux-spawn-0a1b.scope", "run-credentials-x.mount", "app.slice",
                                         r"sys-devices-virtual-net-x\x2d1.device", "timers.target"))
                                       + "installed\tbackground.target\n")
-    collect_enrollment(obs.root, tuple(obs.declarations), package=obs.package, runner=runner).require_complete()
+    collect_enrollment(obs.root, tuple(obs.declarations), adapter=obs.adapter(runner)).require_complete()
     assert len(reads) == 2
 
 
@@ -1204,8 +1186,7 @@ def test_linux_catalog_change_names_the_units_that_appeared_and_went(tmp_path):
     runner, _ = _second_catalog(obs, lambda text: text.replace("loaded\talpha.watch.service\n", "")
                                 + "".join(f"loaded\t{name}\n" for name in added) + "installed\tnew.timer\n")
     with pytest.raises(inventory.CatalogChanged) as changed:
-        collect_enrollment(obs.root, tuple(obs.declarations), package=obs.package,
-                           runner=runner).require_complete()
+        collect_enrollment(obs.root, tuple(obs.declarations), adapter=obs.adapter(runner)).require_complete()
     assert str(changed.value) == (
         "incomplete enrollment inventory: installed/loaded catalog changed during inventory: "
         "appeared installed new.timer; appeared loaded " + ", ".join(added[:5]) + ", 2 more; "
@@ -1219,8 +1200,7 @@ def test_linux_catalog_change_of_search_paths_names_no_path(tmp_path):
     runner, _ = _second_catalog(obs, lambda text: text.replace(
         f"directory\t{obs.installed}\n", f"directory\t{tmp_path / 'other'}\ndirectory\t{obs.installed}\n"))
     with pytest.raises(inventory.CatalogChanged, match="catalog changed during inventory: search paths changed$"):
-        collect_enrollment(obs.root, tuple(obs.declarations), package=obs.package,
-                           runner=runner).require_complete()
+        collect_enrollment(obs.root, tuple(obs.declarations), adapter=obs.adapter(runner)).require_complete()
 
 
 def test_linux_native_properties_accepts_only_complete_systemd_escapes():
@@ -1360,8 +1340,7 @@ def _git_inventory_with_independent_updater(tmp_path, manager, monkeypatch, *, j
 @pytest.mark.parametrize("manager", ["Linux", "Darwin"])
 def test_exact_independent_updater_is_foreign_never_a_fleet_consumer(tmp_path, monkeypatch, manager):
     obs, job, _, runner = _git_inventory_with_independent_updater(tmp_path, manager, monkeypatch)
-    result = collect_enrollment(obs.root, tuple(obs.declarations), package=obs.package,
-                                runner=runner).require_complete()
+    result = collect_enrollment(obs.root, tuple(obs.declarations), adapter=obs.adapter(runner)).require_complete()
     assert str(job.installed) in result.foreign
     assert job.target not in {unit.target for unit in result.units}
     assert len(result.units) == 1
@@ -1379,7 +1358,7 @@ def test_independent_updater_mismatch_remains_an_issue(tmp_path, monkeypatch, ma
         native_argv[1].append("--foreign")
     else:
         obs.launchd[job.installed.name] = obs.launchd[job.installed.name].replace("_run", "_foreign")
-    result = collect_enrollment(obs.root, tuple(obs.declarations), package=obs.package, runner=runner)
+    result = collect_enrollment(obs.root, tuple(obs.declarations), adapter=obs.adapter(runner))
     assert result.issues
     with pytest.raises(InventoryError):
         result.require_complete()
@@ -1390,14 +1369,13 @@ def test_gui_inventory_verifies_exact_user_domain_updater_without_quieting_it(tm
     import os
     obs, job, _, runner = _git_inventory_with_independent_updater(
         tmp_path, "Darwin", monkeypatch, job_domain=f"user/{os.getuid()}")
-    result = collect_enrollment(obs.root, tuple(obs.declarations), package=obs.package,
-                                runner=runner).require_complete()
+    result = collect_enrollment(obs.root, tuple(obs.declarations), adapter=obs.adapter(runner)).require_complete()
     assert str(job.installed) in result.foreign
     assert job.target not in {unit.target for unit in result.units}
     assert len(result.units) == 1
     from claudlobby.standalone.update_job import observe_update_job
     with pytest.raises(InventoryError, match="launchd domain differs"):
-        observe_update_job(obs.package.installation, Adapter(obs.package, runner=runner),
+        observe_update_job(obs.package.installation, obs.adapter(runner),
                            obs.installed, native_target=job.target)
 
 
@@ -1581,7 +1559,7 @@ def test_a_declared_launchd_job_that_moves_during_the_read_is_a_catalog_change(t
     printed = f"{name}: cannot observe effective definition: launchd list/print activity changed"
     changed = f"{name}: declared launchd activity changed during inventory"
     with pytest.raises(inventory.CatalogChanged) as moved:
-        collect_enrollment(obs.root, tuple(obs.declarations), package=obs.package, runner=runner,
+        collect_enrollment(obs.root, tuple(obs.declarations), adapter=obs.adapter(runner),
                            only_names=frozenset({name})).require_complete()
     assert changed in str(moved.value) if seen == "second-list" else printed in str(moved.value)
     if seen == "both":

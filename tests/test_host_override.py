@@ -276,8 +276,7 @@ def test_git_host_job_uses_committed_family_and_exact_installed_service(tmp_path
     class Native:
         response = subprocess.CompletedProcess([], 0, "invoking\nrun-requested\n", "")
         def __init__(self): self.package = package
-        def read(self, function):
-            assert function == "svc_inventory_catalog"
+        def catalog(self):
             return (f"manager\t{platform}\ndomain\t{domain}\ndirectory\t{directory}\n"
                     + ("PID\tStatus\tLabel\n" if platform == "Darwin" else ""))
         def call(self, function, *args, **kwargs):
@@ -422,6 +421,9 @@ def _stop_family(tmp_path, monkeypatch, *, manager="Linux", name="log-rotation",
     class Native:
         package = None
         failure = None
+        def catalog(self):
+            return self.read("svc_inventory_catalog")
+
         def read(self, function, *args):
             if function == "svc_inventory_catalog":
                 return (f"manager\t{manager}\ndomain\t{domain}\ndirectory\t{directory}\n"

@@ -730,6 +730,9 @@ def _worker_cli(cold, monkeypatch, capsys, *, exec_start_pre=None):
                                                value + "\n",
                                                self.handoff_stderr if function == "svc_activation_handoff" else "")
 
+        def catalog(self):
+            return self.read("svc_inventory_catalog")
+
         def unit_state(self, file, target):
             self.calls.append("svc_inventory_state")
             return UnitState(*host.states.get(target, "not-found not-found inactive").split())
@@ -1987,7 +1990,7 @@ def git_bot_binding(candidate, monkeypatch):
     current = GitCurrentRuntime(installation, snapshot["revision"], snapshot["fingerprint"], deepcopy(snapshot))
     monkeypatch.setattr(active_config, "read_current_config", lambda *_args, **_kwargs: snapshot)
     destination = SimpleNamespace(paths=paths, fleet=fleet)
-    adapter = SimpleNamespace(package=paths.package, read=lambda function:
+    adapter = SimpleNamespace(package=paths.package, catalog=lambda:
         f"manager\tLinux\ndirectory\t{directory}\n")
     return SimpleNamespace(root=installation.data_root, current=current, snapshot=snapshot,
                            destination=destination, adapter=adapter, directory=directory,
@@ -2086,8 +2089,7 @@ def test_git_bot_binding_uses_exact_committed_darwin_domain(git_bot_binding, com
         package = case.adapter.package
         def __init__(self, domain):
             self.domain = domain
-        def read(self, function):
-            assert function == "svc_inventory_catalog"
+        def catalog(self):
             return (f"manager\tDarwin\ndomain\t{self.domain}\ndirectory\t{case.directory}\n"
                     "PID\tStatus\tLabel\n")
         def in_selected_gui(self, target):
@@ -2105,7 +2107,7 @@ def test_git_bot_binding_refuses_gui_caller_for_committed_user_domain(git_bot_bi
     uid = os.getuid()
     case.snapshot["supervision"].update(manager="Darwin", domain=f"user/{uid}")
     current = replace(case.current, snapshot=deepcopy(case.snapshot))
-    adapter = SimpleNamespace(package=case.adapter.package, read=lambda _:
+    adapter = SimpleNamespace(package=case.adapter.package, catalog=lambda:
         f"manager\tDarwin\ndomain\tgui/{uid}\ndirectory\t{case.directory}\nPID\tStatus\tLabel\n",
         in_selected_gui=lambda _: pytest.fail("committed user target silently changed to GUI"))
     with pytest.raises(bot_operations.BotLifecycleError, match="domain differs"):

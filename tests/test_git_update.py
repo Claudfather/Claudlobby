@@ -860,7 +860,7 @@ def test_application_preparation_finalizes_the_original_staged_target(update, mo
     with UpdateStore(installation) as store:
         staged = store.prepare_target(target, request_id="00000000-0000-4000-8000-000000000001")
         result = update_operation.prepare_operation(
-            store, rendered, SimpleNamespace(package=None, read=lambda *_: "catalog"), installation.data_root,
+            store, rendered, SimpleNamespace(package=None, catalog=lambda: "catalog"), installation.data_root,
             Path(sys.executable), staged["request_id"])
         assert result["request_id"] == staged["request_id"]
         assert result["finalized"] and result["phase"] == "quiesce"
@@ -977,6 +977,8 @@ def _retained_systemd(monkeypatch, installation, *, masked=False):
     monkeypatch.setenv("PATH", str(installation.bin) + os.pathsep + os.environ["PATH"])
     _write_exec(installation.bin / "systemctl", f"""#!/bin/sh
 set -eu
+if [ "$3" = --property=UnitPath ]; then echo {shlex.quote(str(installation.data_root / "units"))}; exit; fi
+case "$2" in list-unit-files|list-units) exit 0 ;; esac
 [ "$2" = show ] && [ "$4" = example.service ] || exit 3
 {"" if masked else "sleep 1.5"}
 echo "Id=example.service
@@ -1000,9 +1002,7 @@ def test_independent_quiet_rechecks_added_consumer_absence(update, monkeypatch, 
     units = installation.data_root / "units"
     units.mkdir()
     package = installation.source / "claudlobby"
-    catalog = "manager\tLinux\ndirectory\t" + str(units)
     (package / "_runtime_scripts/supervisor.sh").write_text(
-        "svc_inventory_catalog() { printf '%s\\n' " + shlex.quote(catalog) + "; }\n"
         "svc_activation_quiet() { return 99; }\n")
     target = commit("Retained read-only absence observer")
     _retained_systemd(monkeypatch, installation)
@@ -3527,9 +3527,7 @@ def _fixture_native_runner(installation):
     properties = "\n".join(f"{key}={value}" for key, value in values.items())
     typed = json.dumps({"type": "a(sasbttttuii)", "data": [[str(installation.bin / "claudlobby-update"),
         [str(installation.bin / "claudlobby-update"), "_run"], False, 0, 0, 0, 0, 0, 0, 0]]})
-    catalog = f"manager\tLinux\ndirectory\t{directory}\n"
     fixture_native = (
-        "svc_inventory_catalog() { printf '%s' " + shlex.quote(catalog) + "; }\n"
         "svc_inventory_properties() { printf '%s' " + shlex.quote(properties) + "; }\n"
         "svc_update_job_exec() { printf '%s' " + shlex.quote(typed) + "; }\n"
         "svc_activation_assert_external() { return 1; }\n")
@@ -3537,8 +3535,11 @@ def _fixture_native_runner(installation):
     # The copied runner starts in its own interpreter, even on a Mac. Freeze
     # its Linux job state beside the other fixture observations.
     with (installation.source / "claudlobby/standalone/supervisor.py").open("a") as fixture:
-        fixture.write("""
+        fixture.write(f"""
 class FixtureManager:
+    def catalog(self, names):
+        return Catalog("Linux", ({str(directory)!r},))
+
     def state(self, unit):
         return UnitState("static", "loaded", "active")
 
@@ -4158,10 +4159,10 @@ def test_initial_authority_uses_cold_operator_gate_and_observed_native_placement
                             events.append(("operator", root)))
     monkeypatch.setattr(platform, "system", lambda: "Linux")
     observed = directory if defect != "unobserved-directory" else directory.parent / "other-native"
-    def read(function):
-        events.append(function)
+    def catalog():
+        events.append("svc_inventory_catalog")
         return f"manager\tLinux\ndirectory\t{observed}\n"
-    monkeypatch.setattr(supervision_inventory, "Adapter", lambda _: SimpleNamespace(read=read))
+    monkeypatch.setattr(supervision_inventory, "Adapter", lambda _: SimpleNamespace(catalog=catalog))
     with UpdateStore(installation) as store:
         if defect == "active-config":
             (store.state / "config.json").write_text("unrelated active evidence")
@@ -4929,14 +4930,16 @@ def test_retained_job_uses_only_its_frozen_same_uid_gui_domain_without_applicati
         calls = []
         def native_runner(argv, **kwargs):
             # Exercise the real Adapter's command construction; no native binary runs.
-            assert argv[-1] == "svc_inventory_catalog"
             selected = argv[:3] == ["/bin/launchctl", "asuser", str(os.getuid())]
-            calls.append(selected)
-            if selected and case == "unknown_gui":
-                return subprocess.CompletedProcess(argv, 3, "", "unavailable")
-            observed = "gui" if selected or case == "background_from_gui" else "user"
-            output = f"manager\tDarwin\ndomain\t{observed}/{os.getuid()}\ndirectory\t{native_directory}\nPID\tStatus\tLabel\n"
-            return subprocess.CompletedProcess(argv, 0, output, "")
+            assert argv[-2] == "launchctl"
+            if argv[-1] == "manageruid":
+                calls.append(selected)
+                if selected and case == "unknown_gui":
+                    return subprocess.CompletedProcess(argv, 3, b"", b"unavailable")
+            manager = "Aqua" if selected or case == "background_from_gui" else "Background"
+            output = {"manageruid": str(os.getuid()), "managername": manager, "list": "PID\tStatus\tLabel\n"}
+            return subprocess.CompletedProcess(argv, 0, output[argv[-1]].encode(), b"")
+        monkeypatch.setattr(sys, "platform", "darwin")
         import_module = updater.importlib.import_module
         def copied_module(name, *args, **kwargs):
             module = import_module(name, *args, **kwargs)

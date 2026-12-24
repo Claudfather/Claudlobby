@@ -1028,7 +1028,7 @@ def _current_bot_binding(root, current, destination, bot, adapter=None):
     snapshot = read_current_config(root, installation=current.installation, revision=current.revision)
     if snapshot != current.snapshot:
         raise BotLifecycleError("committed bot configuration changed before operation")
-    catalog = _catalog(adapter.read("svc_inventory_catalog"))
+    catalog = _catalog(adapter.catalog())
     return _bind_committed_target(root, snapshot, destination, bot, adapter, catalog)
 
 
@@ -1060,7 +1060,7 @@ def _bind_committed_target(root, snapshot, destination, bot, adapter, catalog, d
                 if not hasattr(adapter, "in_selected_gui"):
                     raise BotLifecycleError("selected GUI native adapter is unavailable", unavailable=True)
                 adapter = adapter.in_selected_gui(target)
-                actual_manager, domain, directories, _, _ = _catalog(adapter.read("svc_inventory_catalog"))
+                actual_manager, domain, directories, _, _ = _catalog(adapter.catalog())
                 if actual_manager != manager:
                     raise BotLifecycleError("selected native manager changed")
         if domain != selected_domain:

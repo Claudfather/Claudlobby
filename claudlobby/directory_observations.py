@@ -72,16 +72,18 @@ class _InventoryStart:
         self.package = adapter.package
         self.call = adapter.call
         self._read = adapter.read
+        self._catalog = adapter.catalog
         self._initial = initial
         self._filters = filters
         self._properties = None
 
+    def catalog(self):
+        if self._initial is None:
+            return self._catalog(*self._filters)
+        initial, self._initial = self._initial, None
+        return initial
+
     def read(self, function, *args):
-        if function == "svc_inventory_catalog":
-            if self._initial is None:
-                return self._read(function, *self._filters)
-            initial, self._initial = self._initial, None
-            return initial
         if function == "svc_inventory_properties" and len(self._filters) > 1:
             if self._properties is None:
                 self._properties = {}
@@ -109,7 +111,7 @@ def _sessions(directory, targets, deadline, pool):
         filters = tuple(Path(item["source"]).name for item in snapshot["units"]
                         if item["scope"] == "bot" and item["fleet"] in selected
                         and item["platform"] == "Linux" and item["enroll"])
-        initial = adapter.read("svc_inventory_catalog", *filters)
+        initial = adapter.catalog(*filters)
         catalog = _catalog(initial)
         if catalog[0] != "Linux":
             filters = ()

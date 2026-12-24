@@ -66,7 +66,7 @@ class Adapter:
     """
 
     _FUNCTIONS = frozenset({
-        "svc_inventory_catalog", "svc_inventory_properties", "svc_inventory_disabled", "svc_bot_unit_owned_by",
+        "svc_inventory_properties", "svc_inventory_disabled", "svc_bot_unit_owned_by",
         "svc_inventory_launchd_batch",
         "svc_activation_snapshot", "svc_activation_assert_external", "svc_activation_assert_external_each",
         "svc_activation_pause", "svc_activation_resume", "svc_activation_reload",
@@ -175,7 +175,7 @@ class Adapter:
         found = re.fullmatch(r"0:([1-9][0-9]*)\n?", result.stdout)
         return int(found[1]) if found and not result.returncode else 0
 
-    def _invoke(self, argv, timeout, *, tmux_tmpdir=None):
+    def _invoke(self, argv, timeout, *, tmux_tmpdir=None, text=True):
         # Inherited shell functions must not replace uname or the manager.
         env = {key: value for key, value in os.environ.items()
                if key not in ("BASH_ENV", "ENV") and not key.startswith("BASH_FUNC_")}
@@ -189,7 +189,7 @@ class Adapter:
         if self._selected_gui_uid is not None:
             argv = ["/bin/launchctl", "asuser", str(self._selected_gui_uid), *argv]
         return self.runner(argv,
-                           capture_output=True, text=True, timeout=timeout, env=env)
+                           capture_output=True, text=text, timeout=timeout, env=env)
 
     def read(self, function, *args) -> str:
         result = self.call(function, *args)
@@ -197,7 +197,7 @@ class Adapter:
             raise InventoryError(f"{function} failed ({result.returncode}): {result.stderr.strip()}")
         return result.stdout
 
-    def _supervisor(self, operation):
+    def _supervisor(self, operation, *, raw=False):
         """Share one read deadline, selected GUI, environment and process-group cleanup."""
         from .supervisor import SupervisorRefused, select
         deadline = None if self.read_timeout is None else time.monotonic() + self.read_timeout
@@ -207,14 +207,29 @@ class Adapter:
             if remaining is not None and remaining <= 0:
                 raise SupervisorRefused(f"{operation} timed out")
             try:
-                result = self._invoke(argv, remaining)
+                result = self._invoke(argv, remaining, text=not raw)
             except (OSError, subprocess.TimeoutExpired) as exc:
+                if raw:
+                    raise
                 raise SupervisorRefused(f"{operation} unavailable: {exc}") from exc
             if result.returncode:
                 raise SupervisorRefused(f"{operation} failed: {result.stderr.strip()}")
+            if isinstance(result.stdout, bytes):
+                try:
+                    return result.stdout.decode()
+                except UnicodeDecodeError as exc:
+                    raise SupervisorRefused(f"{operation} returned invalid text") from exc
             return result.stdout
 
         return select(read)
+
+    def catalog(self, *names: str) -> str:
+        # A universal-newline conversion could turn a carriage return into a second job.
+        from .supervisor import SupervisorRefused
+        try:
+            return self._supervisor("catalog", raw=True).catalog(names).record()
+        except SupervisorRefused as exc:
+            raise SupervisorRefused(f"svc_inventory_catalog failed (3): {exc}") from exc
 
     def failed_units(self):
         return self._supervisor("failed-unit observation").failed_units()
@@ -267,14 +282,17 @@ class OnePassAdapter:
     def __getattr__(self, name):
         return getattr(self._adapter, name)
 
-    def read(self, function, *args) -> str:
-        if function == "svc_inventory_catalog" and not args and self._catalog is not None:
+    def catalog(self, *names: str) -> str:
+        if not names and self._catalog is not None:
             catalog, self._catalog = self._catalog, None
             if self._adapter.batch_launchd:
                 manager, domain, _, _, _ = _catalog(catalog, launchd_jobs=self._opening_jobs)
                 if manager == "Darwin":
                     self._launchd_domain = domain
             return catalog
+        return self._adapter.catalog(*names)
+
+    def read(self, function, *args) -> str:
         if function == "svc_inventory_properties" and len(args) == 1 and args[0] in self._properties:
             return self._properties.pop(args[0])
         return self._adapter.read(function, *args)
@@ -315,7 +333,7 @@ class OnePassAdapter:
 
     def _launchd_callers(self, caller, *pairs, timeout=30):
         """One fresh native list for all predicates, independent of the property scan."""
-        catalog = self._adapter.read("svc_inventory_catalog")
+        catalog = self._adapter.catalog()
         jobs = {}
         manager, domain, _, _, _ = _catalog(catalog, launchd_jobs=jobs)
         if manager != "Darwin" or domain != self._launchd_domain or not pairs or len(pairs) % 2:

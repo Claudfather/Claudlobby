@@ -102,7 +102,7 @@ def _read_operator_context(root, *, adapter=None):
         own = adapter is None
         if own:
             adapter = Adapter(package)
-        catalog = adapter.read("svc_inventory_catalog")
+        catalog = adapter.catalog()
         manager, _, _, _, _ = _catalog(catalog)
         one_pass = getattr(adapter, "one_pass", None)
         if one_pass is not None:
