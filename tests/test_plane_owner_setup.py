@@ -11,6 +11,7 @@ from claudlobby.command_result import CommandFailure
 from claudlobby.plane.owner_access import OwnerAccess, AccessDenied, AccessUnavailable, VerifiedReader
 from claudlobby.plane.owner_setup import OwnerSetup, SetupEngine
 from claudlobby.plane.ids import ensure_host_uid
+from tests.connected_session import CHANGES, approve_signin, change_connection
 from tests.test_plane_owner_workspace import OWNER, proposed
 from tests.test_plane_owner_connected import evidence
 from tests.test_setup_commands import team_setup
@@ -3890,7 +3891,7 @@ def link_signin(setup_authority,monkeypatch,tmp_path):
     monkeypatch.setattr(owner_source,'start_state',lambda root,installation:'started')
     scope,program,token,env=_link_provider(access,monkeypatch,tmp_path)
     engine=SetupEngine(access)
-    approval=engine.signin.link.write(scope)
+    approval=approve_signin(engine.signin.link,scope)
     try:
         yield SimpleNamespace(engine=engine,approval=approval,reader=reader,program=program,token=token,env=env,
                               scope=scope,clock=clock,access=access,team=grant,args=args)
@@ -3960,9 +3961,9 @@ def test_link_signin_refused_without_link_approval(setup_authority,monkeypatch,t
         assert not (access.root/'state/provider-signin.lock').exists() and not (access.root/'state/provider-signin').exists()
     try:
         refused(str(uuid4()),AccessUnavailable)  # no link approval: today's team call, which has no team tables to read
-        first=LinkStore(access).write(scope)
+        first=approve_signin(LinkStore(access),scope)
         refused(team.generation,'setup_denied')  # a team approval's generation (never allowed here)
-        second=LinkStore(access).write(scope)
+        second=approve_signin(LinkStore(access),scope)
         assert second.generation!=first.generation
         refused(first.generation,'setup_denied')  # a link approval that a later yes replaced
         aged={**json.loads(_link_row(access))}  # the same approval, made LINK_SECONDS ago: its end is now
@@ -3993,6 +3994,23 @@ def test_link_approval_cannot_preview_or_launch(link_signin,team_tables):
     assert link.access.path.read_bytes()==before and not link.args.dispatches and not (link.access.root/'local').exists()
 
 
+@pytest.mark.parametrize('change',CHANGES)
+def test_a_signin_card_shown_before_the_connection_changed_is_asked_again(link_signin,change):
+    from claudlobby.plane.provider_signin import LinkStore
+    link=link_signin; links=LinkStore(link.access); before=_link_row(link.access)
+    under=links.standing()
+    assert link.engine.state(link.reader)['provider']['signin']['generation']==link.approval.generation
+    now=change_connection(link.access,change)
+    with pytest.raises(AccessDenied) as raised: links.write(link.scope,under=under)
+    assert raised.value.code=='setup_denied' and _link_row(link.access)==before
+    if now is None: return
+    # The page offers Link Claude again, not the sign-in of the connection before; a new card's yes counts.
+    assert 'signin' not in link.engine.state(now.reader)['provider']
+    fresh=approve_signin(links,link.scope)
+    assert link.engine.state(now.reader)['provider']['signin']['generation']==fresh.generation
+    assert link.engine.signin.link.authorize(now.reader)==fresh
+
+
 def test_link_begin_refused_after_update(link_signin,monkeypatch):
     from claudlobby import resources
     link=link_signin
@@ -4016,7 +4034,7 @@ def test_link_write_refused_while_signin_live(link_signin):
     link.engine.signin_begin(link.reader,link.approval.generation,attempt)
     _signin_until(link.engine,link.approval,link.reader,attempt,'waiting')
     before=_link_row(link.access)
-    with pytest.raises(AccessDenied) as raised: LinkStore(link.access).write(link.scope)
+    with pytest.raises(AccessDenied) as raised: approve_signin(LinkStore(link.access),link.scope)
     assert raised.value.code=='signin_live' and _link_row(link.access)==before
     assert _signin_until(link.engine,link.approval,link.reader,attempt,'waiting')['url']
 
@@ -4034,7 +4052,7 @@ def test_second_link_request_during_live_signin_resumes_and_replaces_nothing_acr
         'from claudlobby.plane.provider_signin import signin_running;print(signin_running(Path(sys.argv[1])))',
         str(link.access.root)],capture_output=True,text=True,timeout=60)
     assert probe.returncode==0 and probe.stdout.strip()=='True',probe.stderr
-    with pytest.raises(AccessDenied) as raised: _second_process(link).write(link.scope)  # the guide's run, its own store
+    with pytest.raises(AccessDenied) as raised: approve_signin(_second_process(link),link.scope)  # the guide's run, its own store
     assert raised.value.code=='signin_live'
     assert _link_row(link.access)==before, 'the approval in use is byte-identical'
     engine.signin.link.authorize(link.reader,expected=link.approval)  # process 1's next expected= check
@@ -4055,11 +4073,11 @@ def test_stale_lease_after_crash_does_not_block(link_signin):
     try:
         assert holder.stdout.readline().strip()=='held'
         assert _lease(link.access) is True
-        with pytest.raises(AccessDenied,match='signin_live'): _second_process(link).write(link.scope)
+        with pytest.raises(AccessDenied,match='signin_live'): approve_signin(_second_process(link),link.scope)
     finally:
         holder.send_signal(signal.SIGKILL); holder.wait(timeout=30); holder.stdout.close()
     assert path.is_file() and _lease(link.access) is False, 'the file stays and reads as free'
-    approval=_second_process(link).write(link.scope)  # a new link write succeeds
+    approval=approve_signin(_second_process(link),link.scope)  # a new link write succeeds
     attempt=str(uuid4())
     assert link.engine.signin_begin(link.reader,approval.generation,attempt)['attempt_id']==attempt  # and a new begin
     _signin_until(link.engine,approval,link.reader,attempt,'waiting')
@@ -4088,14 +4106,14 @@ def test_quiet_child_keeps_lease_until_process_exit(link_signin,monkeypatch):
         assert (ended['state'],ended['reason'])==('unknown','child_quiet_unproven')
         assert _lease(link.access) is True and len(engine.signin._kept)==1, 'its worker keeps the lease'
         before=_link_row(link.access)
-        with pytest.raises(AccessDenied) as raised: _second_process(link).write(link.scope)
+        with pytest.raises(AccessDenied) as raised: approve_signin(_second_process(link),link.scope)
         assert raised.value.code=='signin_unconfirmed' and _link_row(link.access)==before  # not a live sign-in to resume
         with pytest.raises(AccessDenied) as raised: engine.signin_begin(link.reader,link.approval.generation,str(uuid4()))
         assert raised.value.code=='signin_unconfirmed' and len(_attempts(link.access))==1  # and begin, before its retry rule
         for fd in engine.signin._kept: os.close(fd)  # process 1 exits: the system closes its files
         engine.signin._kept.clear()
         assert _lease(link.access) is False
-        assert _second_process(link).write(link.scope).generation!=link.approval.generation
+        assert approve_signin(_second_process(link),link.scope).generation!=link.approval.generation
     finally:
         for child in children:
             try: os.killpg(child.pid,signal.SIGKILL)
@@ -4111,7 +4129,7 @@ def test_begin_takes_lease_inside_transaction(link_signin,monkeypatch):
     admit=engine.signin._admit; landed=[]
     def admit_then_write(reader,grant,**kwargs):
         admit(reader,grant,**kwargs)
-        if not landed: landed.append(LinkStore(link.access).write(link.scope))
+        if not landed: landed.append(approve_signin(LinkStore(link.access),link.scope))
     monkeypatch.setattr(engine.signin,'_admit',admit_then_write)
     with pytest.raises(AccessDenied) as raised: engine.signin_begin(link.reader,link.approval.generation,str(uuid4()))
     assert raised.value.code=='setup_denied' and landed and _attempts(link.access)==[]
@@ -4128,7 +4146,7 @@ def test_begin_takes_lease_inside_transaction(link_signin,monkeypatch):
     monkeypatch.setattr(engine.signin,'_begin',observed)
     engine.signin_begin(link.reader,approval.generation,attempt)
     assert seen==[(True,['starting'])], 'committed with the lease already held'
-    with pytest.raises(AccessDenied,match='signin_live'): LinkStore(link.access).write(link.scope)
+    with pytest.raises(AccessDenied,match='signin_live'): approve_signin(LinkStore(link.access),link.scope)
     assert _link_row(link.access)==provider_snapshot(approval)
 
 
@@ -4152,7 +4170,7 @@ def test_lease_file_not_private_refuses(link_signin,monkeypatch,kind):
         if kind=='owner':
             uid=os.geteuid(); patch.setattr(provider_signin.os,'geteuid',lambda:uid+1)
         for call in (lambda:provider_signin.signin_running(link.access.root),lambda:provider_signin.take_lease(link.access.root,str(uuid4())),
-                     lambda:_second_process(link).write(link.scope),
+                     lambda:approve_signin(_second_process(link),link.scope),
                      lambda:link.engine.signin_begin(link.reader,link.approval.generation,str(uuid4()))):
             with pytest.raises(AccessUnavailable): call()
     assert _attempts(link.access)==[] and link.engine.signin._thread is None
@@ -4171,7 +4189,7 @@ def test_link_worker_loop_reads_no_start_state(link_signin,monkeypatch):
     engine.signin_code(link.reader,link.approval.generation,attempt,'accepted#'+'b'*32)
     assert _signin_until(engine,link.approval,link.reader,attempt,'connected')['state']=='connected'
     assert link.env.read_text()=='export ROUTE=private\n'+f"export CLAUDE_CODE_OAUTH_TOKEN='{link.token}'\n"
-    with pytest.raises(AssertionError,match='start_state'): _second_process(link).write(link.scope)  # the write reads it
+    with pytest.raises(AssertionError,match='start_state'): approve_signin(_second_process(link),link.scope)  # the write reads it
 
 
 def _bad_rows():
@@ -4226,6 +4244,7 @@ def test_link_refusal_order_writer(link_signin,monkeypatch,row):
     from claudlobby.plane.provider_signin import LinkStore, ProviderSignin, take_lease
     link=link_signin; access=OwnerAccess(link.access.root,clock=link.access._clock)
     before=_link_row(link.access); held=None
+    links=LinkStore(access); under=links.standing()  # from before the card, as the run reads it
     log=[]
     def wrap(name,owner,attribute,replace=None,static=False):
         original=getattr(owner,attribute)
@@ -4233,7 +4252,7 @@ def test_link_refusal_order_writer(link_signin,monkeypatch,row):
             if name not in log: log.append(name)  # each check by its first run (a check may read through another)
             return (replace or original)(*args,**kwargs)
         monkeypatch.setattr(owner,attribute,staticmethod(step) if static else step)
-    expected={'L1':'setup_denied','L2':'workspace_binding_required','L3':'setup_source_changed','L4':'use_full_guide',
+    expected={'L1':'setup_denied','L2':'setup_denied','L3':'setup_source_changed','L4':'use_full_guide',
               'L5':'not_started','L6':'signin_live','L6b':'signin_unconfirmed'}.get(row)
     if row=='L4':
         OwnerSetup(link.access).allow(link.team)
@@ -4249,7 +4268,7 @@ def test_link_refusal_order_writer(link_signin,monkeypatch,row):
             conn.execute('INSERT INTO setup_provider VALUES(?,?,?,?,?,?,NULL)',(str(uuid4()),link.approval.generation,'waiting',None,0,0))
     rows_before=_attempts(link.access)
     wrap('L1',access,'_grant',(lambda conn:None) if row=='L1' else None)
-    wrap('L2',OwnerWorkspace,'_active_binding',_refuse('workspace_binding_required') if row=='L2' else None)
+    wrap('L2',OwnerWorkspace,'_state',(lambda binding,owner:'revoked') if row=='L2' else None,static=True)
     wrap('L3',owner_setup,'managed_setup',_refuse('setup_source_changed') if row=='L3' else None)
     wrap('L4',provider_signin,'team_retained')
     wrap('L5',owner_source,'start_state',(lambda root,installation:'fresh') if row=='L5' else None)
@@ -4257,10 +4276,10 @@ def test_link_refusal_order_writer(link_signin,monkeypatch,row):
     wrap('L7',ProviderSignin,'initialize',static=True)
     try:
         if expected is None:
-            assert LinkStore(access).write(link.scope).generation!=link.approval.generation
+            assert links.write(link.scope,under=under).generation!=link.approval.generation
             assert log==L_STEPS and _attempts(link.access)==rows_before, 'the ended row is left as it is'
             return
-        with pytest.raises(AccessDenied) as raised: LinkStore(access).write(link.scope)
+        with pytest.raises(AccessDenied) as raised: links.write(link.scope,under=under)
         assert raised.value.code==expected
         upto=L_STEPS.index(row[:2])+1
         assert log==L_STEPS[:upto], 'every earlier check ran and passed, none after it'
@@ -4483,7 +4502,7 @@ def test_link_new_approval_after_each_kind_of_ending(link_signin,kind):
 
 def LinkStore_write(link):
     from claudlobby.plane.provider_signin import LinkStore
-    return LinkStore(link.access).write(link.scope)
+    return approve_signin(LinkStore(link.access),link.scope)
 
 
 def test_link_child_quiet_unproven_same_process_refused(link_signin,monkeypatch):
@@ -4713,7 +4732,7 @@ def test_lease_released_after_the_last_row_reads_ended(link_signin,monkeypatch,d
         clock=_ProbeClock(lambda count: release() if released and count==3 else None)
         monkeypatch.setattr(provider_signin,'time',clock)
         def act():
-            if door=='writer': return _second_process(link).write(link.scope)
+            if door=='writer': return approve_signin(_second_process(link),link.scope)
             return engine.signin_begin(link.reader,approval.generation,str(uuid4()))
         if released:
             answer=act()
@@ -4734,7 +4753,7 @@ def test_quiet_child_lease_is_not_probed_again(link_signin,monkeypatch):
     with _held_elsewhere(link.access.root):
         clock=_ProbeClock(lambda count: None)
         monkeypatch.setattr(provider_signin,'time',clock)
-        with pytest.raises(AccessDenied,match='signin_unconfirmed'): _second_process(link).write(link.scope)
+        with pytest.raises(AccessDenied,match='signin_unconfirmed'): approve_signin(_second_process(link),link.scope)
         assert clock.sleeps==0
         assert held_refusal(link.access.root,None)=='signin_live' and clock.sleeps==0
 

@@ -40,7 +40,7 @@ Once it has been stopped `fleet_pulse.stopped_remind_days` days (default 3, `0` 
 
 ## Active Notifications (push)
 
-Reading events at decision points is the default, but silent stalls — the reason `activity_stuck` exists — are exactly the case where a manager *can't* rely on remembering to poll. So `fleet-pulse.sh` also **pushes** a one-line note into your tmux session for the findings that need you (`crash_loop`, `session_missing`, `service_down`, `unit_missing`, `bridge_down`, `input_held`, `usage_limit_held`, `activity_stuck`, `pane_unknown`, `overdue_dispatch`, `browser_outside_render` once per browser, `bot_subreaper_missing` unless the bot's `OBSERVABILITY_SUBREAPER_PUSH=0` turns it off, and `worker_unassigned` where `OBSERVABILITY_UNASSIGNED_CHECK=1` arms it), debounced to once per episode:
+Reading events at decision points is the default, but silent stalls — the reason `activity_stuck` exists — are exactly the case where a manager *can't* rely on remembering to poll. So `fleet-pulse.sh` also **pushes** a one-line note into your tmux session for the findings that need you (`crash_loop`, `session_missing`, `service_down`, `unit_missing`, `bridge_down`, `input_held`, `usage_limit_held`, `activity_stuck`, `pane_unknown`, `overdue_dispatch`, `turn_failed` once per failed turn, `browser_outside_render` once per browser, `bot_subreaper_missing` unless the bot's `OBSERVABILITY_SUBREAPER_PUSH=0` turns it off, and `worker_unassigned` where `OBSERVABILITY_UNASSIGNED_CHECK=1` arms it), debounced to once per episode:
 
 ```
 [FLEET-PULSE] <bot> activity_stuck — no tool calls for 11400s while not idle (likely hung mid-task)

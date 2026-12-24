@@ -103,11 +103,7 @@ class WorkspaceBootstrapHTTP:
 
     async def _admit_owner(self, scope, deadline):
         principal = await self._principal(scope, deadline)
-        owner = await self._blocking(self.access.current_grant)
-        if (owner is None or not owner.active or owner.principal != principal or principal.namespace != "tailscale:controlplane.tailscale.com"
-                or not principal.subject.isascii() or not principal.subject.isdecimal()
-                or int(principal.subject) <= 0 or str(int(principal.subject)) != principal.subject):
-            raise AccessDenied("workspace_bootstrap_denied")
+        await self._blocking(self.workspace.admit_asker, principal)
         await self._blocking(self._setup_source)
         return principal
 
