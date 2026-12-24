@@ -67,6 +67,27 @@ def test_finished_since_a_moment_lists_the_newest_end_first_with_its_words(activ
         assert error["code"] == "invalid_argument" and any(word in error["message"] for word in ("zone", "states", "50"))
 
 
+@pytest.mark.parametrize("command", [("list", "--state", "all"), ("list", "--state", "completed", "--since", "2026-09-11T00:00:00Z"),
+                                     ("show", "wi_odd")])
+def test_a_title_is_shown_with_its_control_characters_written_out(active, capsys, command):
+    root, host = active
+    from claudlobby.activation_identity import read_current_identity_bindings
+    bindings = read_current_identity_bindings(root, "example", package=host.package)
+    worker, fleet_uid = bindings["bots"]["worker"], bindings["fleet_uid"]
+    title = "Paint\x1b[2J\nthe \u202edoor"
+    with sqlite3.connect(db_file(root)) as conn:
+        _task(conn, "wi_odd", fleet_uid=fleet_uid)
+        _assignment(conn, "asg_odd", "wi_odd", fleet_uid=fleet_uid)
+        _event(conn, "wi_odd", "asg_odd", "completed", fleet_uid=fleet_uid, actor_uid=worker,
+               detail=json.dumps({"summary": "Done."}))
+        conn.execute("UPDATE assignments SET assignee_uid=?", (worker,))
+        conn.execute("UPDATE work_items SET title=?", (title,))
+        conn.execute("UPDATE events SET occurred_at='2026-09-12T08:00:00+00:00'")
+    assert main(["--root", str(root), "task", *command]) == 0
+    assert "\tPaint\\u001b[2J\\nthe \\u202edoor" in capsys.readouterr().out
+    assert json.dumps(title) in json.dumps(_call(capsys, root, "task", *command)["data"])
+
+
 def test_list_show_assignment_and_scoped_reference_hints_are_read_only(active, capsys):
     root, host = active
     from claudlobby.activation_identity import read_current_identity_bindings

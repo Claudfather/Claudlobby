@@ -8,6 +8,7 @@ import shlex
 import sqlite3
 
 from ..command_result import CommandFailure, CommandOutput
+from ..plain_words import visible
 from ..reference_hints import note_prefix
 
 _PR_STATE_LABELS = {"closed_unmerged": "closed without merging"}
@@ -129,7 +130,7 @@ def _read(args) -> CommandOutput:
                 data = {"fleet": destination.fleet.name, "manager": bindings["manager"], "bot": args.bot,
                         "since": args.since, "items": list(page.items), "next_cursor": page.next_cursor,
                         "unread": list(page.unread)}
-                lines = tuple("\t".join((item["finished_at"], item["task_id"], " ".join(item["task_title"].split()),
+                lines = tuple("\t".join((item["finished_at"], item["task_id"], visible(item["task_title"]),
                                          " ".join((item["summary"] or f"(result {item['summary_state']})").split())))
                               for item in page.items)
                 if page.unread:
@@ -142,7 +143,7 @@ def _read(args) -> CommandOutput:
                 data = {"fleet": destination.fleet.name, "manager": bindings["manager"],
                         "bot": args.bot, **_task_page(page.items),
                         "next_cursor": page.next_cursor, "issues": [asdict(issue) for issue in page.issues]}
-                lines = tuple(f"{item.task_id}\t{item.state or 'unresolved'}\t{item.title}"
+                lines = tuple(f"{item.task_id}\t{item.state or 'unresolved'}\t{visible(item.title)}"
                               for item in page.items)
                 if page.next_cursor:
                     lines += (f"next_cursor: {page.next_cursor}",)
@@ -152,7 +153,7 @@ def _read(args) -> CommandOutput:
                 pr_urls = task_report_pr_urls(conn, task.task_id, bindings["fleet_uid"])
                 data = {"fleet": destination.fleet.name, "manager": bindings["manager"],
                         "task": _task_record(task), "events": _event_ledger(task)}
-                lines = note_prefix(data, (f"{task.task_id}\t{task.state or 'unresolved'}\t{task.title}",),
+                lines = note_prefix(data, (f"{task.task_id}\t{task.state or 'unresolved'}\t{visible(task.title)}",),
                                     args.task_id, task.task_id)
             else:
                 view = show_assignment(conn, args.assignment_id, fleet_uid=bindings["fleet_uid"], prefix=True)
