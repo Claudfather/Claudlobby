@@ -188,6 +188,7 @@ def _authorize_conversion(store, package):
     from .update_conversion import read_sealed_baseline
     from .update_operation import conversion_baseline
     from .supervision_inventory import Adapter, collect_enrollment, is_unit_template, _catalog
+    from .update_services import read_whole_inventory
     require_operator_context()
     record = store.load()
     baseline = (conversion_baseline(store, package) if record is not None and record.get('conversion_scope')
@@ -196,9 +197,9 @@ def _authorize_conversion(store, package):
     manager, domain, _, _, _ = _catalog(adapter.read("svc_inventory_catalog"))
     if (manager, domain) != (baseline.manager, baseline.domain):
         raise UpdateError("sealed conversion requires its original native manager domain")
-    inventory = collect_enrollment(store.root, baseline.declarations, adapter=adapter,
-                                   historical_release=baseline.release,
-                                   **({"historical_parked": baseline.parked} if getattr(baseline, "parked", None) else {})).require_complete()
+    inventory = read_whole_inventory(lambda: collect_enrollment(
+        store.root, baseline.declarations, adapter=adapter, historical_release=baseline.release,
+        **({"historical_parked": baseline.parked} if getattr(baseline, "parked", None) else {})).require_complete())
     checked = 0
     for unit in inventory.units:
         parked = next((row for row in getattr(baseline, "parked", {}).values() if row["target"] == unit.target), None)
