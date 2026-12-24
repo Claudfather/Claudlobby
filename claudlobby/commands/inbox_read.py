@@ -16,7 +16,11 @@ _ON_ITS_WAY = {False: "{bot} does not have it yet, and it goes out once {bot} is
                "menu": "{bot} has a menu or a question on its screen, and the answer goes out once that is closed",
                "input_box": "{bot} shows no input box. It may be starting, or waiting for a sign-in or an answer",
                "typed_text": "text is waiting in {bot}'s input box, and the answer goes out once that is sent or cleared",
-               "cannot_send": "it can't be sent to {bot} any more, so send the team a message instead"}
+               "cannot_send": "it can't be sent to {bot} any more, so send the team a message instead",
+               "access_removed": "it was not sent, because the permission it was given under was removed"}
+
+_START_FIRST = "\tto answer it, start the team first"
+
 
 def dispatch(args) -> CommandOutput:
     from ..activation_identity import read_current_identity_bindings
@@ -31,6 +35,7 @@ def dispatch(args) -> CommandOutput:
                                      resolve_operation_scope)
     from ..paths import InvalidPathSelector
     from ..plane.migrations import DowngradeError
+    from ..plane.question_reads import answerable_now
     from ..plane.schema_state import PendingMigrationError, require_current_schema
     from ..releases import ReleaseError
     from ..task_queries import TaskQueryError
@@ -95,6 +100,8 @@ def dispatch(args) -> CommandOutput:
             page = project_inbox(session.conn, session.pr, root=destination.paths.root, fleet=destination.fleet.name,
                                  fleet_uid=bindings["fleet_uid"], viewer_uids=entry["uids"],
                                  scope=scope, limit=args.limit, cursor=args.cursor)
+            questions = answerable_now(session.conn, destination.paths.root, destination.fleet.name,
+                                       bindings["fleet_uid"], page.recorded_escalations)
             from ..workstreams import blocked_waits
             waits = blocked_waits(session.pr.workstream_registry(
                 session.conn, destination.fleet.name,
@@ -121,7 +128,7 @@ def dispatch(args) -> CommandOutput:
                 "reports": {"items": reports, "ack_cursor": None,
                             "read_position": {"acked_through_seq": page.prior_seq,
                                               "ack_event_seq": page.prior_ack_seq}},
-                "attention": {"recorded_escalations": list(page.recorded_escalations),
+                "attention": {"recorded_escalations": questions,
                               "answers_on_their_way": on_their_way,
                               "blocked_workstream_waits": waits,
                               "escalation_observation": "currently_open_task_escalations_including_queued_work",
@@ -135,7 +142,7 @@ def dispatch(args) -> CommandOutput:
                 "next_cursor": page.next_cursor}
         lines = (f"Fleet {destination.fleet.name}; report/alert view for {viewer} ({selected_by})",
                  f"Open work on this page: {len(page.work)}; unseen reports on this page: {len(reports)}; "
-                 f"currently open task escalations (including queued work): {len(page.recorded_escalations)}; "
+                 f"currently open task escalations (including queued work): {len(questions)}; "
                  f"critical alerts in last {ALERT_WINDOW_H}h: "
                  f"{'unavailable' if alert_omitted else len(alerts)}")
         lines += tuple(f"task {task.task_id}\t{task.state or 'unresolved'}\t{visible(task.title)}"
@@ -155,7 +162,8 @@ def dispatch(args) -> CommandOutput:
         lines += tuple(
             f"task escalation {row['task_id']}\tassignment={row['assignment_id'] or '-'}"
             f"\tevent={row['event_id']}\tquestion={visible(row['question'])}"
-            for row in page.recorded_escalations)
+            f"{_START_FIRST if row['cannot_answer'] == 'start_team_first' else ''}"
+            for row in questions)
         lines += tuple(f"answer to {row['question_id']}\ttask={row['task_id']}\tsaved; "
                        + _ON_ITS_WAY.get(row["waits_for"], _ON_ITS_WAY[row["notified"]]).format(bot=row["bot"]) for row in on_their_way)
         lines += tuple(f"workstream wait {row['id']}\ton={row['waiting_on'] or 'unknown'}"
