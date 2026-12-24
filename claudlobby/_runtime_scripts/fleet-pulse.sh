@@ -432,7 +432,8 @@ _emit_new_orphans() {
 # _check_overdue <bot_dir> <bot_id>
 # Check 6: one page per overdue assignment (#2457). Every overdue row is
 # recorded on the plane each sweep (overdue_dispatch), and an assignment pages
-# its manager once: the page names it, and its id goes into
+# its manager once. The row and the page both name the assignment and its task
+# (#2115), and the assignment's id goes into
 # <fleet>.<bot>.dispatch_alerted. The id stays while the reader lists the
 # assignment past due, whatever the verdict (overdue, or deferred: orphaned,
 # progress_grace, max_age_cap), and goes when the reader stops listing it:
@@ -458,7 +459,7 @@ _check_overdue() {
         [ -n "${_tid:-}" ] || continue
         if [ "$_verdict" = overdue ]; then
             emit_fleet_event "overdue_dispatch" "pulse" \
-                '{"dispatched_at":'"$_da"',"expected_by":'"$_exp"',"elapsed_seconds":'"$_elapsed"',"task_id":"'"$_tid"'"}' "$_c_dir" "$_c_bot"
+                '{"dispatched_at":'"$_da"',"expected_by":'"$_exp"',"elapsed_seconds":'"$_elapsed"',"assignment_id":"'"$_asg"'","task_id":"'"$_tid"'"}' "$_c_dir" "$_c_bot"
         fi
         case "$_nl$_old" in
             *"$_nl$_asg$_nl"*) _keep="$_keep$_asg$_nl" ;;
