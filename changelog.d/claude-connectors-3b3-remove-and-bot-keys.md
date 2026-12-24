@@ -6,7 +6,8 @@ computer, which it tests first, or nothing, and then what stops working. Where i
 and why. It removes the key only when you type `yes` at your own terminal. Only the lines for that name go, from that one
 file. Then it offers the restarts, as `connector keys set` does, and says that you can delete the old key at its provider
 only when no bot that uses it still has it, in any team of this installation, no file they start from has it, and what they
-have instead is known to work. Where it cannot tell one of these, it says what it could not tell, and to keep the old key. When there is nothing to remove, it says so and changes nothing.
+have instead is known to work. Where it cannot tell one of these, it says what it could not tell, and to keep the old key.
+When there is nothing to remove, it says so and changes nothing.
 
 `--bot BOT` does the same for one bot's own value, and the bot gets the team's back. `connector keys set NAME --bot BOT`
 saves a key for one bot alone, and says that it hides the team's for that bot.

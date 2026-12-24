@@ -224,7 +224,8 @@ def _answers(change, groups, in_its_place=()) -> list[str]:
         return [f"  Test       not known: {change.untested}"]
     if not change.bots:
         return ["  Test       not tested: no bot reads it from here"]
-    return [f"  Test       {which(group.key, group.label)}{_tested(group)}" for group in groups] or ["  Test       not tested: nothing checks this value"]
+    return [f"  Test       {which(group.key, group.label)}{_tested(group)}" for group in groups] or [
+        "  Test       not tested: nothing checks this value"]
 
 
 def _summary(change, value: str, groups) -> list[str]:
