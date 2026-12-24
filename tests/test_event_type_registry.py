@@ -96,6 +96,7 @@ LOCAL_WRAPPERS = {
     RS + "credential-echo-guard.sh": {"_event": 1},
     RS + "signal-guard.sh": {"_event": 1},
     RS + "vault-git-guard.sh": {"_event": 1},
+    RS + "keepalive.sh": {"_compact_carry_end": 1},
 }
 # A writer call whose type is a variable, keyed (file, writer, the argument as
 # written): the pattern that reads, from the script itself, every value the
@@ -119,6 +120,7 @@ FORWARDED_TYPES = {
     (RS + "credential-echo-guard.sh", "emit_fleet_event", '"$1"'): ("_event",),
     (RS + "signal-guard.sh", "emit_fleet_event", '"$1"'): ("_event",),
     (RS + "vault-git-guard.sh", "emit_fleet_event", '"$1"'): ("_event",),
+    (RS + "keepalive.sh", "emit_fleet_event", '"$1"'): ("_compact_carry_end",),
 }
 
 FENCE = re.compile(r"^[ \t]*```[^\n]*\n(.*?)^[ \t]*```", re.M | re.S)
@@ -211,7 +213,7 @@ def test_the_shell_scan_finds_the_writers():
     for t in ("bridge_down", "keepalive_restart", "disk_high", "orphan_browser_reaped",
               "source_behind", "vault_guard_denied", "auth_mint_failed", "audit_completed"):
         assert t in found, t
-    assert {name for _w, _l, name, _word in sites} == set(SHELL_WRITERS) | {"_event"}
+    assert {name for _w, _l, name, _word in sites} == set(SHELL_WRITERS).union(*LOCAL_WRAPPERS.values())
     assert any(p.parent != LIB for p in _runtime_shell_scripts())  # the walk is recursive
 
 

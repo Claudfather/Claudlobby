@@ -847,6 +847,7 @@ def test_new_then_remove_a_project_on_one_card_each(running):
     done = computer.case.run_job()
     assert done["phase"] == "done" and not done.get("health_errors")
     assert _declared(computer) == ["first-project", "notes"]
+    assert done["registry_scans"] == {"web-app": "recorded"}  # `plane registry` shows the change at once (#3768)
     # No grant was read or written: the owner's records are as they were.
     assert _owner_rows(computer) == owners
     # A second New of the same name is already added; then the Remove.

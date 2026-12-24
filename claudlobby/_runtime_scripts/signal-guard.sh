@@ -85,8 +85,9 @@ _event() { # <event> <data_json> — count a refusal
 }
 
 _deny() { # <reason> — print the refusal; the caller then records it and exits
-    jq -nc --arg r "$1" \
-        '{hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:$r}}'
+    # --rawfile and not -Rs, which can split a character between two of its blocks.
+    _feed "$1" jq -nc --rawfile r /dev/stdin \
+        '{hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:($r|rtrimstr("\n"))}}'
 }
 
 _feed() { # <text> <command...> — the command reads the text through a pipe; its own status counts
@@ -110,13 +111,14 @@ verdict="$(_feed "$cmd" "$PY_BIN" "$DECIDER" 2>/dev/null)" || _bail "decider fai
 rest="$verdict"$'\t\t'
 kind="${rest%%$'\t'*}"; rest="${rest#*$'\t'}"
 kinds="${rest%%$'\t'*}"; rest="${rest#*$'\t'}"
-reason="${rest%%$'\t'*}"
+# What is left is the reason and the tabs added above. They go from the end, in one pass.
+reason="${rest%$'\t'}"; reason="${reason%$'\t'}"
 
 case "$kind" in
 allow) _allow ;;
 deny)
     [ -n "$reason" ] || _bail "decider returned no reason"
-    _deny "$reason"
+    _deny "$reason" || _bail "answer not built"
     # The record names the kinds of target refused, never the command.
     _event signal_guard_refused "$(jq -nc --arg k "$kinds" '{kinds: ($k | split(","))}' 2>/dev/null || echo '{}')"
     exit 0
