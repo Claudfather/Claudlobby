@@ -3701,6 +3701,18 @@ def _job_name(key, intent):
             f"the {'timed job' if timed else 'service'} {name.removeprefix('claudlobby-')}")
 
 
+def own_setting(source):
+    """The setting in a team's file that makes this job, `sweep` or `briefing`; None for a job under `defaults.jobs`,
+    which has `enroll`. Without its setting such a job is not generated at all, where the others stay, turned off.
+    It goes by the name alone, so a team's own job under `defaults.jobs` with such a name counts as well."""
+    job = Path(source).stem.rpartition(".")[2]
+    return "sweep" if job == "code-audit-sweep" else "briefing" if job.startswith("briefing-") else None
+
+
+_TURN_ON = {None: "set enroll: true for it in the team's file", "sweep": "turn on sweep in the team's file",
+            "briefing": "add its slot to the bot's briefing in the team's file"}
+
+
 def switched_words(record):
     """Which of the teams' jobs this update turns off or on because the team's file says so, and which it leaves
     off, in sentences; "" for none. A job that could not be turned on or off is in `failed_words` instead."""
@@ -3725,9 +3737,9 @@ def switched_words(record):
         elif over and not done:
             continue
         else:
+            way = _TURN_ON[own_setting(units[0][1]["intent"]["declaration"]["source"])]
             said.append(f"This update {'turned' if done else 'turns'} {switch} {job}"
-                        + (": it is off in the team's settings. To have it on, set enroll: true for it in the team's file "
-                           "and update again."
+                        + (f": it is off in the team's settings. To have it on, {way} and update again."
                            if switch == "off" else "."))
     return " ".join(said)
 

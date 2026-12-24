@@ -147,6 +147,7 @@ One line per script, for routing; operators use the public CLI. **Before changin
 - `credential-echo-decide.py` — the decision half of `credential-echo-guard.sh`
 - `signal-guard.sh` — PreToolUse hook: refuses a signal to a process the caller did not start: pkill/killall, a pid not from `$!`, a job spec or a pid file (#1069)
 - `signal-decide.py` — the decision half of `signal-guard.sh`
+- `guard-json.py` — reads the request and writes the answer for these four guards on a computer without `jq`
 - `heavy-slot-guard.sh` — PreToolUse hook: queues heavy Bash commands (suites, installs, builds) on the host's heavy-job slot (opt-in)
 - `heavy-slot.py` — the heavy-job slot: `hook` finds heavy commands, `run` holds a slot or queues a ticket, `run --profile render` gates and watches a render, `status` names holders and the queue
 - `heavy-slot-managed.py` — private Chromium and script execution for a declared render page

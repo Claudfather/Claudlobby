@@ -241,9 +241,7 @@ def _carrier_lines(sw: Switch) -> tuple[str, str]:
     key = sw.config or f"defaults.jobs.{sw.job}.enroll"
     extra = f" (plus {sw.config_extra})" if sw.config_extra else ""
     return (f"{key}: true in fleet.yaml{extra}, then claudlobby --root <data-root> host update apply FULL_COMMIT_SHA",
-            f"{key}: false in fleet.yaml, then claudlobby --root <data-root> host update apply FULL_COMMIT_SHA"
-            if sw.job else  # its unit leaves the render with it, and an update refuses that
-            f"{key}: false in fleet.yaml; an update that would remove its timer is currently refused")
+            f"{key}: false in fleet.yaml, then claudlobby --root <data-root> host update apply FULL_COMMIT_SHA")
 
 
 #: Every switch the shipped system has. Adding a door with a knob means adding

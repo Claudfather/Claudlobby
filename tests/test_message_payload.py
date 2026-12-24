@@ -64,12 +64,12 @@ def test_text_and_file_inputs_share_one_raw_utf8_cap_and_digest():
     assert text.authored_sha256 == "sha256:" + hashlib.sha256(authored.encode("utf-8")).hexdigest()
     cap = cap_for("communication", "body")
     assert MessageBody.from_input("é" * (cap // 2)).byte_count == cap
-    for invalid in ("", " \n\t ", "\0hidden", b"\xff", "\ud800", "x" * (cap + 1),
-                    "é" * (cap // 2 + 1), None):
-        with pytest.raises(MessagePayloadError):
+    over = f"over the limit of {cap} bytes"
+    for invalid, says in (("", "is empty"), (" \n\t ", "is empty"), ("\0hidden", "null byte"),
+                          (b"\xff", "file must be UTF-8"), ("\ud800", "must be valid UTF-8"), ("x" * (cap + 1), over),
+                          ("é" * (cap // 2 + 1), over), (None, "must be text"), ("\x1b[31m\x1b[0m", "capturable")):
+        with pytest.raises(MessagePayloadError, match=says):
             MessageBody.from_input(invalid)
-    with pytest.raises(MessagePayloadError, match="capturable"):
-        MessageBody.from_input("\x1b[31m\x1b[0m")
 
 
 def test_send_kind_and_capture_keep_authored_hash_distinct_from_stored_projection(tmp_path):

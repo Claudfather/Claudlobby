@@ -128,6 +128,53 @@ def test_inventory_rolls_up_bots_projects_and_library_in_use(tmp_path):
                              "library_in_use": 4}
 
 
+def _team(manager, alias=FLEET, scan="s1"):
+    return {"event_type": "registry_snapshot", "emitter": "t", "fleet": alias,
+            "payload": {"entity_type": "fleet", "entity_alias": alias,
+                        "cause": "generate", "scan_id": scan,
+                        "payload": {"alias": alias, "service_prefix": "com.t",
+                                    "manager": manager, "mission": None,
+                                    "mission_file": None, "groups": [],
+                                    "org_edges": [], "roster": [],
+                                    "defaults_summary": {"model": "opus", "effort": None,
+                                                         "account": "default",
+                                                         "list_tier_hashes": {}},
+                                    "env_keys": [], "jobs": [],
+                                    "plugins_additional": [], "vault_binding": {},
+                                    "telegram": {}, "declared_hash": "d",
+                                    "schema_version": "1"}}}
+
+
+def test_every_bot_says_who_its_own_team_names_as_manager(tmp_path):
+    """`reports_to` is optional: it is null for the manager and for a bot whose
+    file says nothing, so on its own it can't say who leads. Two teams may both
+    have an `erlich`; each row has its own team's manager. A team whose record
+    is missing or names nobody has null, never another team's."""
+    root = _root(tmp_path)
+    _seed(root)
+
+    def of(fleet, *events):
+        return [{**event, "fleet": fleet} for event in (*events, _done(f"{fleet}1"))]
+    emit_batch(root, [
+        _team("erlich"), _bot(f"bot:{FLEET}/jian", skills=()),
+        *of("g", _team("gwart", "g", "g1"), _bot("bot:g/erlich", skills=(), scan="g1"), _bot("bot:g/gwart", skills=(), scan="g1")),
+        *of("unnamed", _team("", "unnamed", "unnamed1"), _bot("bot:unnamed/ada", skills=(), scan="unnamed1")),
+        *of("unrecorded", _bot("bot:unrecorded/ada", skills=(), scan="unrecorded1")),
+    ])
+    conn = connect(db_path(root))
+    try:
+        one, every = fleet_inventory(conn, FLEET), fleet_inventory(conn, None)
+        alone = {bot["alias"]: bot_equipment(conn, bot["alias"])["manager"] for bot in every["bots"]}
+    finally:
+        conn.close()
+    assert {b["short"]: (b["reports_to"], b["manager"]) for b in one["bots"]} == {
+        "dinesh": ("erlich", "erlich"), "erlich": (None, "erlich"), "jian": (None, "erlich")}
+    said = {b["alias"]: b["manager"] for b in every["bots"]}
+    assert said == alone == {
+        f"bot:{FLEET}/dinesh": "erlich", f"bot:{FLEET}/erlich": "erlich", f"bot:{FLEET}/jian": "erlich",
+        "bot:g/erlich": "gwart", "bot:g/gwart": "gwart", "bot:unnamed/ada": None, "bot:unrecorded/ada": None}
+
+
 def test_a_tombstoned_bot_leaves_the_inventory(tmp_path):
     """F11: the inventory reads the validated current set — a bot
     tombstoned by a COMPLETE scan is gone."""
