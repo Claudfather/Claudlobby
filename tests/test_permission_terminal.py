@@ -322,9 +322,29 @@ def test_nothing_a_team_writes_takes_the_request_off_the_screen(team):
     end = next(at for at, line in enumerate(last) if asked["permission_id"] in line)
     assert last[end + 1:end + 4] == ["", "manager asks: may I delete this?",
                                      "A yes is for exactly this. It does nothing by itself: the bot goes on with it."]
-    shown = len(lines) - 2  # the count and the question itself
-    assert last[end + 4] == f"These are {shown} lines and your window shows 24: scroll up and read them from the top first."
+    shown = len(lines) - 2 + sum(len(line) > 80 for line in lines[:-2])  # but the count and the question itself
+    assert last[end + 4] == f"That was {shown} lines and your window shows 24: scroll up and read them from the top first."
+    assert "  For the task, the first 300 characters (each line break is written as \\n)\n" in screen
     assert "Limits (each line break is written as \\n)" in screen and "\\n" * 30 in screen
+
+
+@pytest.mark.parametrize("height, told", [(20, True), (21, False)])
+def test_the_count_says_what_the_window_can_not_hold(team, monkeypatch, height, told):
+    """Our own long lines take two rows of the window, and count as two."""
+    monkeypatch.setattr(person, "_size", lambda _terminal: (40, height))
+    team.asks("Tidy", reason="Now", target="old/", constraints="none")
+    _code, screen, _out, _err = team.types(*APPROVE, answers=["no"])
+    rows = sum(max(1, -(-len(line) // 40)) for line in screen.split("Type APPROVE")[0].splitlines() if "your window" not in line)
+    assert rows == 20 and ("That was 20 lines and your window shows 20: scroll up" in screen) is told
+
+
+def test_a_list_says_what_looks_the_same_and_how_long_it_is(team):
+    for limits in ("at most 5", "at most 500"):
+        team.asks("Pay", task=None, action="spend", target="x\t" * 500, constraints=limits)
+    _code, screen, _out, _err = team.types(*APPROVE, answers=["0"])
+    assert screen.count("This looks the same as 1. Their limits or reasons may differ.") == 1
+    assert "...\n" in screen and len(max(screen.splitlines(), key=len)) < 100 and len(screen.splitlines()) < 30
+    assert "x\\tx\\t" in screen and "\t" not in screen
 
 
 @pytest.mark.parametrize("columns", [1, 8, 26, 80])
@@ -339,15 +359,6 @@ def test_a_reason_that_can_not_be_recorded_is_refused_before_anything_is_shown(t
     team.asks()
     code, screen, _out, _err = team.types(*APPROVE, "--reason", reason)
     assert code != 0 and not screen and team.opened == 0 and team.decisions() == 0
-
-
-def test_the_command_to_repeat_names_a_root_only_where_it_is_needed(team):
-    permission = SimpleNamespace(permission_id="perm_1", scope=SimpleNamespace(digest="d"))
-    for root, words in ((None, ["--fleet"]), ("/srv/a b", ["--root", "/srv/a b", "--fleet"])):
-        screen = Screen()
-        person.say_how_to_repeat(screen, "approve", "example", permission, reason="Yes", request_id="r", root=root)
-        again = next(line for line in screen.getvalue().splitlines() if line.startswith("  claudlobby "))
-        assert shlex.split(again)[1:1 + len(words)] == words
 
 
 def test_a_terminal_that_closes_is_not_a_wrong_word(team):

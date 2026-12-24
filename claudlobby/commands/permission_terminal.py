@@ -42,16 +42,27 @@ def _spelled(text):
     return visible(text.replace("\\", "\\\\")).encode("ascii", "backslashreplace").decode()
 
 
-def _short(text):
-    return text if len(text) <= SHORT else text[:SHORT] + "…"
-
-
 def _size(terminal):
     try:
         size = os.get_terminal_size(terminal.fileno())
     except (OSError, ValueError):  # a synthetic terminal, or one that does not say
         return 80, 24
     return size.columns or 80, size.lines or 24
+
+
+def _write(terminal, lines):
+    """All of ``lines``; when the window can't hold them and the question, the last thing said is how many."""
+    columns, height = _size(terminal)
+    rows = sum(max(1, -(-len(line) // columns)) for line in lines)  # a long line of ours takes several
+    if rows >= height:
+        lines = [*lines, f"That was {rows} lines and your window shows {height}: scroll up and read them from the top first."]
+    terminal.write("\n".join(lines) + "\n")
+
+
+def _start(text):
+    """What fits in a list of a text, with everything written out that ``_seen`` writes out."""
+    shown = _seen(text)
+    return shown if len(shown) <= SHORT else shown[:SHORT] + "..."
 
 
 def _quoted(columns, text, indent="    ", one_line=False):
@@ -102,16 +113,20 @@ def choose(terminal, verb, fleet, rows, more, unread):
     if len(can) == 1:
         return can[0]
     columns, _ = _size(terminal)
-    terminal.write(f"{len(can)} requests are waiting in the team {fleet}. Lines marked > are the team's own words.\n\n")
+    lines, known = [f"{len(can)} requests are waiting in the team {fleet}. Lines marked > are the team's own words.", ""], {}
     for number, row in enumerate(can, 1):
         moved_on = "" if row["open"] else " (the work has ended or moved on)"
-        terminal.write("\n".join([
-            f"  {number}. {_seen(row['asked_by'])} asks: may I {row['kind']}?{moved_on} Asked {_when(row['asked_at'])}",
-            *_quoted(columns, _short(row["target"]), "     ", one_line=True), "     for the task",
-            *_quoted(columns, _short(row["task_title"]), "     ", one_line=True), ""]))
+        lines.append(f"  {number}. {_seen(row['asked_by'])} asks: may I {row['kind']}?{moved_on} Asked {_when(row['asked_at'])}")
+        lines.extend(_quoted(columns, _start(row["target"]), "     "))
+        lines.append("     for the task")
+        lines.extend(_quoted(columns, _start(row["task_title"]), "     "))
+        twin = known.setdefault((row["kind"], row["target"], row["task_title"]), number)
+        if twin != number:
+            lines.append(f"     This looks the same as {twin}. Their limits or reasons may differ.")
+    _write(terminal, [*lines, ""])
     try:
         drop_typed_ahead(terminal)
-        terminal.write(f"\nWhich one do you want to {verb}? You see it in full first. Type its number: ")
+        terminal.write(f"Which one do you want to {verb}? You see it in full first. Type its number: ")
         terminal.flush()
         answer = terminal.readline(-1).strip()
     except (OSError, UnicodeDecodeError, KeyboardInterrupt):
@@ -133,12 +148,13 @@ def confirm(terminal, verb, fleet, permission, *, title, still_open, asked_at):
                                           "It belongs to work that has ended or moved on, so nobody can approve it.")
                              + " It can only be declined.")
     scope, bot = permission.scope, _bot(permission.requester.alias)
-    columns, height = _size(terminal)
+    columns, _ = _size(terminal)
     asked = "" if asked_at is None else f"Asked {_when(asked_at)}. "
     lines = [
         "", f"{bot}, a bot of the team {fleet}, needs your answer. Lines marked > are the team's own words.", "",
         *(["  Its task could not be read."] if title is None else
-          _part(columns, "For the task", _short(title), common=_COMMON)),
+          _part(columns, "For the task" + (f", the first {SHORT} characters" if len(title) > SHORT else ""),
+                title[:SHORT], common=_COMMON)),
         *_part(columns, "Why", permission.reason, common=_COMMON),
         *_part(columns, "Limits", scope.constraints),
         *_part(columns, f"What it wants to {scope.action}", scope.target, one_line=True),
@@ -146,9 +162,7 @@ def confirm(terminal, verb, fleet, permission, *, title, still_open, asked_at):
         f"{bot} asks: may I {scope.action} this?"]
     if verb == "approve":
         lines.append("A yes is for exactly this. It does nothing by itself: the bot goes on with it.")
-    if len(lines) + 1 > height:
-        lines.append(f"These are {len(lines)} lines and your window shows {height}: scroll up and read them from the top first.")
-    terminal.write("\n".join(lines) + "\n")
+    _write(terminal, lines)
     try:
         approve(terminal, verb.upper())
     except (CommandFailure, UnicodeDecodeError, KeyboardInterrupt) as exc:
@@ -157,12 +171,10 @@ def confirm(terminal, verb, fleet, permission, *, title, still_open, asked_at):
                              f"You did not type {verb.upper()}, so nothing was decided.") from exc
 
 
-def say_how_to_repeat(terminal, verb, fleet, permission, *, reason, request_id, root=None):
-    """Before anything is recorded: the call that gives the same answer again, never a second one. ``root`` is
-    given when the command would not find the same records by itself."""
-    again = shlex.join(["claudlobby", *(["--root", str(root)] if root else []), "--fleet", fleet, "task", "permission",
-                        verb, permission.permission_id, "--scope-sha256", permission.scope.digest,
-                        "--reason", reason, "--request-id", request_id])
+def say_how_to_repeat(terminal, verb, fleet, permission, *, reason, request_id):
+    """Before anything is recorded: the call that gives the same answer again, never a second one."""
+    again = shlex.join(["claudlobby", "--fleet", fleet, "task", "permission", verb, permission.permission_id,
+                        "--scope-sha256", permission.scope.digest, "--reason", reason, "--request-id", request_id])
     terminal.write(f"\nRecording your answer. If no result shows, run this. It never decides twice:\n  {again}\n\n")
 
 

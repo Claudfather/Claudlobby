@@ -159,10 +159,8 @@ def dispatch(args):
                     if asked:
                         person.confirm(terminal, verb, selected.fleet.name, preview, title=title,
                                        still_open=still_open, asked_at=asked_at)
-                        # An installed command finds its own root; another one was told which.
-                        person.say_how_to_repeat(terminal, verb, selected.fleet.name, preview, reason=args.reason,
-                                                 request_id=args.request_id,
-                                                 root=None if selected.paths.package.installation else root)
+                        person.say_how_to_repeat(terminal, verb, selected.fleet.name, preview,
+                                                 reason=args.reason, request_id=args.request_id)
                     else:
                         terminal.write(json.dumps(preview.as_dict(), ensure_ascii=True, indent=2) + "\n")
                         _approve(terminal, verb.upper())
