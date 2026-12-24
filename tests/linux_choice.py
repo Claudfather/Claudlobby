@@ -5,7 +5,8 @@ a recorded time. A slower test runs when
 
 - its file is one the change touches, or a test file of a changed file: by name, or because it
   uses that file (tests/macos_choice.py: candidates), or
-- it is marked `every_push`, with the reason (tests/quarantine_policy.py).
+- it is marked `every_push`, with the reason (tests/quarantine_policy.py), or `pin`: a pinned list
+  holds what many changes must refresh.
 
 Everything runs for a change to the test setup itself (SETUP), and for a changed file for which no
 test is found. Two parts have a rule of their own:
@@ -19,7 +20,7 @@ test is found. Two parts have a rule of their own:
 Main's Linux runs and release runs always hold everything.
 
     python3 tests/linux_choice.py choose            the job `choose` of test.yml
-    python3 tests/linux_choice.py shards RESULTS N  the gate of the N shards
+    python3 tests/linux_choice.py shards RESULTS N  the gate of the N shards, with `choose`'s answer in EVERYTHING
     python3 tests/linux_choice.py check RESULTS     the gate of a change to documents
     pytest -p tests.linux_choice                    leaves out the slow tests of every file but SLOW_TESTS_OF
 
@@ -125,7 +126,7 @@ def readers(paths):
 
 def _test_files_of(path):
     """The test files of a changed file, or None when they can't be told. Where macos_choice finds none, a
-    module has those named after its first word and those of the modules that import it, and a fixture or a text those that say its name
+    module has those of the modules that import it, a command's parsers also those named after its first word, and a fixture or a text those that say its name
     without its ending. A helper of the tests also has those of the helpers that use it."""
     rule = macos_choice._test_local()
     found, seen, todo = set(), set(), [path]
@@ -148,8 +149,9 @@ def _test_files_of(path):
             if not mine:
                 todo += _importers(each)
                 # `_task_write_parsers` says what the task commands take: test_task_*.py run them.
-                first = macos_choice._word(each).split("_")[0]
-                mine = set(macos_choice.own_test_files(first, filter(rule._is_test_file, _texts("tests"))))
+                if each.endswith("_parsers.py"):
+                    first = macos_choice._word(each).split("_")[0]
+                    mine = set(macos_choice.own_test_files(first, filter(rule._is_test_file, _texts("tests"))))
         elif each.startswith("tests/") or not mine:
             users = _saying(rule._called(each), "tests") or _saying(_called_without_ending(each), "tests")
             mine |= set(filter(rule._is_test_file, users))
@@ -236,7 +238,8 @@ def pytest_collection_modifyitems(config, items):
     left_out, kept = [], []
     for item in items:
         slow = recorded.get(item.nodeid, 0) > SLOW_SECONDS and item.nodeid.split("::")[0] not in files
-        (left_out if slow and not item.get_closest_marker("every_push") else kept).append(item)
+        always = item.get_closest_marker("every_push") or item.get_closest_marker("pin")
+        (left_out if slow and not always else kept).append(item)
     items[:] = kept
     config.hook.pytest_deselected(items=left_out)
     if config.option.collectonly:
@@ -244,15 +247,17 @@ def pytest_collection_modifyitems(config, items):
         LEFT_OUT.write_text("".join(f"{node}\n" for node in said), encoding="utf-8")
 
 
-def check_shards(results, machines):
+def check_shards(results, machines, everything):
     """What a pull request's shards ran and what they left out, as lines for the log."""
     lines = ci_shards.check(results, SUITE_LANE, machines, [])
     listing = next(results.iterdir()) / LEFT_OUT  # the same in each: they collected the same tests
-    left = len(listing.read_text(encoding="utf-8").splitlines()) if listing.exists() else 0
+    if not everything and not listing.exists():
+        raise ci_shards.ShardError("The shards were to leave slow tests out, and don't say which they left out")
+    left = 0 if everything else len(listing.read_text(encoding="utf-8").splitlines())
     lines.append(f"{left} slow tests not run (over {SLOW_SECONDS} seconds, and none belongs to this change). Main runs them "
                  "within about an hour of the merge." if left else "No test was left out for being slow.")
     recorded = _recorded()
-    slow = {test: taken for test, taken in ci_shards.merge_durations(results).items()
+    slow = {test: taken for test, taken in ci_shards.measured_times(results).items()
             if taken > SLOW_SECONDS and test not in recorded}
     if slow:
         lines.append(f"::notice::{len(slow)} test(s) without a recorded time took more than {SLOW_SECONDS} seconds. They run on every "
@@ -272,7 +277,7 @@ def main(argv):
                              f"slow={' '.join(choice['slow'])}\nmachines={choice['machines']}\n"
                              f"groups={json.dumps(list(range(1, choice['machines'] + 1)))}\n")
         elif len(argv) == 3 and argv[0] == "shards":
-            print("\n".join(check_shards(Path(argv[1]), int(argv[2]))))
+            print("\n".join(check_shards(Path(argv[1]), int(argv[2]), os.environ["EVERYTHING"] != "false")))
         elif len(argv) == 2 and argv[0] == "check":
             print("\n".join(ci_shards.check(Path(argv[1]), LANE, 1, [], whole=False)))
         else:

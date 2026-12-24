@@ -328,14 +328,11 @@ def _publishable(nodeid: str) -> bool:
     return not _content_check().layer1(nodeid)
 
 
-def merge_durations(root: Path) -> dict[str, float]:
+def measured_times(root: Path) -> dict[str, float]:
     """The time of every test the shards ran, from their JUnit reports: its
     setup, call and teardown, as pytest-split counts them. Each shard ran its
     tests in parallel, which pytest-split cannot store times under, and a test
-    beside others takes longer than alone, but only the proportions matter.
-
-    A name the content check's generic patterns refuse is left out (_publishable).
-    Its test still runs, at the average time."""
+    beside others takes longer than alone, but only the proportions matter."""
     merged, untimed = {}, set()
     for path in sorted(p for p in root.iterdir() if p.is_dir()):
         nodeids = {junit_key(nodeid): nodeid for nodeid in _read(path / "collected.txt").splitlines()}
@@ -347,11 +344,19 @@ def merge_durations(root: Path) -> dict[str, float]:
     untimed -= merged.keys()
     if untimed:
         raise ShardError(f"no time for {len(untimed)} collected test(s):{_listed(sorted(untimed))}")
+    return merged
+
+
+def merge_durations(root: Path) -> dict[str, float]:
+    """The measured times as .test_durations holds them.
+
+    A name the content check's generic patterns refuse is left out (_publishable).
+    Its test still runs, at the average time."""
     # The report rounds to a millisecond. The floor keeps every time above zero,
     # so that a test timed at under half of one still weighs something.
     return {
         nodeid: max(secs, 0.0001)
-        for nodeid, secs in sorted(merged.items())
+        for nodeid, secs in sorted(measured_times(root).items())
         if _publishable(nodeid)
     }
 

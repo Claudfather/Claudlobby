@@ -47,7 +47,7 @@ setup are retained as historical evidence: the [intentional failure run](https:/
 failed on the injected assertion, and the [restored run](https://github.com/Claudfather/Claudlobby/actions/runs/36313493053)
 passed all three lanes at `6ff6ddff4133e2d7dda01a69e3003f6e9dcf037d`.
 The historical mutation driver remains available in that commit; it is not
-part of recurring CI. Each current checkout still runs the complete suite,
+part of recurring CI. Main's runs and release runs still hold the complete suite,
 including native cleanup regressions and the seven-case JUnit gate, across its
 shards, each within its job's limit.
 

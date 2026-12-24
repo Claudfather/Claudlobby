@@ -75,6 +75,7 @@ def _code_of(name):
     return tuple(map(reached, starts))
 
 
+@pytest.mark.every_push(reason="it reads the whole repository, and a forgotten file would leave the harness out")
 def test_a_file_that_only_the_harness_tests_name_is_on_its_list():
     """So a new fixture or script of the harness can't be forgotten. A new test file needs no
     list: its marker says that it holds harness tests. The harness's own scripts count
@@ -184,7 +185,7 @@ def test_another_files_slow_tests_stay_out(monkeypatch):
 
 @pytest.mark.parametrize("path", [
     *linux_choice.SETUP, "tests/quarantine_policy.py",  # tests/conftest.py loads it
-    "claudlobby/__init__.py", "library/never_named_anywhere.xyz"])
+    "claudlobby/__init__.py", "claudlobby/commands/config_never_named.py", "library/never_named_anywhere.xyz"])
 def test_a_change_to_the_test_setup_or_one_no_test_names_runs_everything(path):
     choice = linux_choice.choose(["bin/changelog.py", path])
     assert choice["everything_for"] == [path] and choice["machines"] == linux_choice.MACHINES and choice["slow"] == []
@@ -214,6 +215,8 @@ def test_cases(n): pass
 def test_untimed(): pass
 @pytest.mark.every_push(reason="a guard")
 def test_guard(): pass
+@pytest.mark.pin("a list", steps="here")
+def test_pinned(): pass
 @pytest.mark.quarantine(issue=1)
 def test_flaky(): pass
 """
@@ -232,7 +235,7 @@ def suite(tmp_path):
     (tmp_path / "suite").mkdir()
     for name in ("test_x.py", "test_y.py"):
         (tmp_path / "suite" / name).write_text(SUITE)
-    times = {"test_fast": 0.1, "test_limit": 3, "test_slow": 3.1, "test_cases[1]": 9, "test_cases[2]": 1, "test_guard": 60, "test_flaky": 60}
+    times = {"test_fast": 0.1, "test_limit": 3, "test_slow": 3.1, "test_cases[1]": 9, "test_cases[2]": 1, "test_guard": 60, "test_pinned": 60, "test_flaky": 60}
     (tmp_path / ".test_durations").write_text(json.dumps(
         {f"suite/{name}::{test}": taken for name in ("test_x.py", "test_y.py") for test, taken in times.items()}))
     return tmp_path
@@ -242,9 +245,9 @@ def test_a_shard_leaves_out_the_slow_tests_of_other_files_by_their_exact_ids(sui
     listed = _shard(suite, "--collect-only", "--verbosity=-1", slow_of="suite/test_y.py")
     assert listed.returncode == 0, listed.stdout + listed.stderr
     ids = ci_shards.collected_ids(listed.stdout)
-    x = ["test_fast", "test_limit", "test_cases[2]", "test_untimed", "test_guard"]
+    x = ["test_fast", "test_limit", "test_cases[2]", "test_untimed", "test_guard", "test_pinned"]
     assert [node.split("::")[1] for node in ids if "test_x" in node] == x
-    assert len([node for node in ids if "test_y" in node]) == 7  # its slow ones too
+    assert len([node for node in ids if "test_y" in node]) == 8  # its slow ones too
     assert (suite / "left-out.txt").read_text().splitlines() == ["suite/test_x.py::test_slow", "suite/test_x.py::test_cases[1]"]
 
 
@@ -257,7 +260,7 @@ def test_the_shards_of_a_change_share_exactly_what_they_listed(suite):
         assert done.returncode == 0, done.stdout + done.stderr
         ran += re.findall(r"^(suite/\S+) PASSED", done.stdout, re.M)
     listed = ci_shards.collected_ids(_shard(suite, "--collect-only", "--verbosity=-1").stdout)
-    assert sorted(ran) == sorted(listed) and len(listed) == 10
+    assert sorted(ran) == sorted(listed) and len(listed) == 12
 
 
 def _uploaded(tmp_path, times, left_out=None):
@@ -273,6 +276,7 @@ def _uploaded(tmp_path, times, left_out=None):
 
 def test_the_gate_says_what_was_left_out_and_which_new_tests_are_slow(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(linux_choice, "_recorded", lambda: {"tests/test_x.py::test_known": 1})
+    monkeypatch.setenv("EVERYTHING", "false")
     _uploaded(tmp_path, {"tests/test_x.py::test_known": 9, "tests/test_x.py::test_new": 12.4, "tests/test_x.py::test_small": 1}, ["a", "b"])
     assert linux_choice.main(["shards", str(tmp_path), "1"]) == 0
     said = capsys.readouterr().out
@@ -284,9 +288,12 @@ def test_the_gate_says_what_was_left_out_and_which_new_tests_are_slow(tmp_path, 
 def test_the_gate_of_a_change_that_ran_everything_says_so(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(linux_choice, "_recorded", lambda: {})
     _uploaded(tmp_path, {"tests/test_x.py::test_a": 1})
+    monkeypatch.setenv("EVERYTHING", "")  # `choose` failed
     assert linux_choice.main(["shards", str(tmp_path), "1"]) == 0
     assert "No test was left out for being slow." in capsys.readouterr().out
     assert linux_choice.main(["shards", str(tmp_path), "2"]) == 1  # a shard is missing
+    monkeypatch.setenv("EVERYTHING", "false")
+    assert linux_choice.main(["shards", str(tmp_path), "1"]) == 1  # and here the list of what was left out
 
 
 # --- the commands -----------------------------------------------------------------------------------

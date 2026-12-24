@@ -196,7 +196,7 @@ The check is called `pull request tests (ubuntu-latest, py3.10)`, never `support
 of everything, on main and in release runs. A green PR can therefore still turn main red.
 
 A slow test that must run on every push whatever changed, such as one that guards a security boundary or that reads the
-whole package, carries `@pytest.mark.every_push(reason="...")`. Each one makes every push slower, so keep them few. Don't mark a test as slow by
+whole package, carries `@pytest.mark.every_push(reason="...")`. A `pin` test runs on every push too. Each one makes every push slower, so keep them few. Don't mark a test as slow by
 hand: its recorded time decides. When a new test takes more than three seconds, the check's log names it, and it runs on every
 push until `.test_durations` has its time (below).
 
@@ -298,7 +298,8 @@ status, not the other checks on the commit: those pass without these tests.
 
 **Which merge turned main red.** `gh workflow run find-merge.yml --ref main -f run=<id of the red run>` runs that run's failed tests, and no
 others, on the last commit with a green run and on each merge after it (`tests/find_merge.py`). One machine does it, in a few
-minutes for each merge. The summary names the merge for each test, or says that the test does not always fail.
+minutes for each merge. Before it blames a merge, it runs the test on that merge and the one before it again. The summary names
+the merge for each test, or says that the test does not always fail.
 
 A failed run does not hold up the next one. A run marked `cancelled` ran into a time limit, or
 somebody stopped it, so open it. It counts as finished and red, and is not started again by itself:

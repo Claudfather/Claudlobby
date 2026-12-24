@@ -474,6 +474,7 @@ jobs:
         if: github.event_name == 'pull_request' && needs.choose.outputs.suite != 'false'
         env:
           SPLITS: ${{ needs.choose.outputs.machines || '6' }}
+          EVERYTHING: ${{ needs.choose.outputs.everything }}
         shell: bash # With pipefail, so that tee does not hide a failure.
         run: python3 tests/linux_choice.py shards shards "$SPLITS" | tee -a "$GITHUB_STEP_SUMMARY"
       # The times the Linux shards measured, merged, refresh .test_durations
