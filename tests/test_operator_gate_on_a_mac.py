@@ -204,9 +204,10 @@ CASES = {
     "a name that Python would read as two jobs": (lambda mac: (
         mac.chain(999), mac.foreign("x"), mac.foreign("y"), mac.jobs(**{"x\v999\t0\ty": "5"})),
         "unknown launchctl list row"),
-    "a name with a carriage return, which reads as two jobs": (lambda mac: (
-        mac.chain(999), mac.jobs(**{"x\r999\t0\ty": "5"})), "x.plist: cannot observe effective definition"),
-    "no list": (lambda mac: mac.jobs(text=""), "unproved launchd domain"),
+    "a name with a carriage return": (lambda mac: (
+        mac.chain(999), mac.foreign("x"), mac.foreign("y"), mac.jobs(**{"x\r999\t0\ty": "5"})),
+        "svc_inventory_catalog failed (3)"),
+    "no list": (lambda mac: mac.jobs(text=""), "malformed adapter catalog"),
     "an unknown session": (lambda mac: mac.manager("LoginWindow"), "svc_inventory_catalog failed (3)"),
     # what one job answers
     "a job that may not be read": (lambda mac: ((mac.path / "print/gui_501_com.example.agent").unlink(),
