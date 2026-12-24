@@ -123,6 +123,7 @@ def _bot_row(ent: dict, managers: dict[str, str]) -> dict:
     return {
         "alias": ent["entity_alias"],
         "short": _short(ent["entity_alias"]),
+        "display_name": p.get("display_name"),
         "model": p.get("model"),
         "account": p.get("account"),
         "mission": org.get("mission"),
