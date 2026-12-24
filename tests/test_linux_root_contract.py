@@ -848,7 +848,7 @@ TOOLS = {
         "ln", "locale", "ls", "md5sum", "mkdir", "mktemp", "mv", "od", "openssl", "pgrep", "ps", "python3",
         "readlink", "rm", "rmdir", "sed", "seq", "sha256sum", "sleep", "sort", "stat", "sysctl", "systemctl",
         "systemd-run", "tail", "tee", "touch", "tr", "uname", "uniq", "uptime", "wc")},
-    **{name: "darwin" for name in ("/bin/launchctl", "/usr/bin/plutil", "/usr/sbin/lsof", "gtimeout", "launchctl",
+    **{name: "darwin" for name in ("/bin/launchctl", "/usr/bin/plutil", "/usr/bin/xcode-select", "/usr/sbin/lsof", "gtimeout", "launchctl",
                                    "md5", "pagesize", "shasum", "sw_vers", "vm_stat")},
     **{name: "user" for name in ("claude", "claudron", "npm", "uv")},
     "bwrap": "refuses",
@@ -906,7 +906,10 @@ UNRESOLVED = {
     "claudlobby/plane/owner_ingress.py": 1,
     # Claude's own staged program: the sign-in, and the one question that tries the new one
     "claudlobby/plane/provider_signin.py": 2,
-    "claudlobby/plane/sampler.py": 1, "claudlobby/repo_pull_operations.py": 1,
+    "claudlobby/plane/sampler.py": 1,
+    # this Python on the scan's own file, and git, found on the absolute entries of PATH
+    "claudlobby/project_folder.py": 1, "claudlobby/project_folder_scan.py": 2,
+    "claudlobby/repo_pull_operations.py": 1,
     "claudlobby/setup_observations.py": 1,
     "claudlobby/validator.py": 1,  # a declared tool's name, looked up on this computer and never run
 }
