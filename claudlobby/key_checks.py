@@ -936,9 +936,15 @@ def _telegram_chat(session: _Session, token: str, chat: str) -> Answer:
 
 
 def _gh_sign_in(session: _Session) -> Answer:
-    """``gh auth token``, tested as a personal token. A signed-out ``gh``
-    is ``missing``; a sign-in a scheduled job cannot read, such as one in a
-    locked Mac keychain, is ``unknown`` and says so."""
+    """``_gh_token``, tested as a personal token."""
+    token = _gh_token(session)
+    return token if isinstance(token, Answer) else _github_token(session, token)
+
+
+def _gh_token(session: _Session) -> str | Answer:
+    """What ``gh auth token`` prints. A signed-out ``gh`` is ``missing``; a
+    sign-in a scheduled job cannot read, such as one in a locked Mac
+    keychain, is ``unknown`` and says so."""
     try:
         proc = subprocess.run([session.gh, "auth", "token", "--hostname", "github.com"],
                               capture_output=True, text=True, timeout=TIMEOUT_S, check=False,
@@ -947,7 +953,7 @@ def _gh_sign_in(session: _Session) -> Answer:
         return Answer("unknown", f"gh could not be run ({type(exc).__name__})")
     token = proc.stdout.strip()
     if proc.returncode == 0 and token:
-        return _github_token(session, token)
+        return token
     said = proc.stderr.lower()
     if "not logged" in said or "no oauth token" in said or "gh auth login" in said:
         return Answer("missing", "gh is signed out on this computer; `gh auth login` signs it in")
@@ -977,6 +983,8 @@ class _Target:
     hosts: tuple[str, ...] = ()
     #: The other values its check reads, set or not.
     reads: tuple[str, ...] = ()
+    #: Those of them that it can do without.
+    optional: tuple[str, ...] = ()
 
     @property
     def pending(self) -> bool:
@@ -1011,8 +1019,8 @@ _OTHERWISE = (("[\x00-\x1f]", "holds a control character, such as a carriage ret
               ("", "is written in a form a shell may read otherwise"))
 
 
-#: A level line that sets at most the one name it begins with.
-_PLAIN = re.compile(r"[ \t]*(?:#.*|(?:export +)?[A-Za-z_][A-Za-z0-9_]*=.*|export(?: +[A-Za-z_][A-Za-z0-9_]*)+[ \t]*"
+#: A level line that sets at most the one name it begins with. With a space before ``=`` it sets none.
+_PLAIN = re.compile(r"[ \t]*(?:#.*|(?:export +)?[A-Za-z_][A-Za-z0-9_]*[ \t]*=.*|export(?: +[A-Za-z_][A-Za-z0-9_]*)+[ \t]*"
                     r"|set [-+].*)?\r?")
 
 
@@ -1169,8 +1177,9 @@ def _service_target(session: _Session, bot_id: str, decl, row: Row,
                     reads: list[tuple[str, str]], values: dict) -> _Target:
     """The target for one declared key with a row."""
     res = values.get(decl.name)
+    optional = tuple(_optional(row))
     target = _Target(bot_id, decl.name, row.service, _level(res),
-                     reads=(*(name for name, _short in reads), *_optional(row)))
+                     reads=(*(name for name, _short in reads), *optional), optional=optional)
     key = _bot_value(session, values, decl.name)
     if isinstance(key, Answer) and key.result == "missing":
         detail = key.detail

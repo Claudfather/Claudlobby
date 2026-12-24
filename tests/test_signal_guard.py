@@ -33,11 +33,14 @@ from tests.test_credential_echo_guard import (
     LONGER,
     QUOTED,
     SHORT_AND_LONG,
+    TEXT,
     _beside_a_quick_decider,
+    _breadcrumbs,
     _decision,
     _env_with_a_failing,
     _env_with_no_temp_folder,
     _file_size_limit_zero,
+    _path_with_a_jq_that_fails_on,
 )
 from tests.test_plane_events_door import _serving
 
@@ -377,6 +380,21 @@ def test_an_answer_counts_when_its_input_was_not_read_to_the_end(tmp_path):
     lone = _beside_a_quick_decider(tmp_path, GUARD, "signal-decide.py", "deny\tname\twhy")
     p = _run("pkill -f watcher" + LONGER, guard=lone)
     assert p.returncode == 0 and _decision(p) == ("deny", "why"), (p.returncode, p.stdout, p.stderr)
+
+
+def test_an_answer_that_is_not_built_leaves_a_breadcrumb(tmp_path):
+    lone = _beside_a_quick_decider(tmp_path, GUARD, "signal-decide.py", "deny\tname\twhy")
+    log, path = _breadcrumbs(tmp_path), _path_with_a_jq_that_fails_on("permissionDecisionReason", tmp_path)
+    p = _run("pkill -f watcher", env=constructed_env(PATH=path), guard=lone)
+    assert (p.returncode, p.stdout) == (0, ""), p.stderr
+    assert "answer not built" in log.read_text()
+
+
+def test_the_reason_reaches_jq_through_the_pipe(tmp_path):
+    lone = _beside_a_quick_decider(tmp_path, GUARD, "signal-decide.py", "deny\tname\t" + TEXT)
+    p = _run("pkill -f watcher", guard=lone)
+    assert p.returncode == 0 and p.stdout, (p.returncode, p.stderr)
+    assert _decision(p) == ("deny", TEXT)
 
 
 @pytest.mark.parametrize(

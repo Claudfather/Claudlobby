@@ -55,7 +55,8 @@ WORKERS = 3  # one per core of GitHub's macOS runner, as macos-changes.yml start
 DOCS = ("documentation/**", "README.md", "CHANGELOG.md", "changelog.d/**")
 SWITCH_TEST = "tests/test_macos_supervision.py::test_native_launchd_follows_the_switch_of_a_teams_job"
 # The tests that no Linux job runs, each with its seconds on GitHub's Mac (the nightly and 3850's job of
-# 2026-12-24): .test_durations holds only what Linux timed. A new one goes here too, with its time.
+# 2026-12-24; SWITCH_TEST: the slowest of that day's five with 026bf8bee, before which it took longer):
+# .test_durations holds only what Linux timed. A new one goes here too, with its time.
 MAC_ONLY = {
     "tests/test_connector_keys.py::test_a_bot_is_told_as_its_own_shell_read_the_files[zsh]": 0.3,
     "tests/test_connector_keys.py::test_an_old_key_written_in_a_form_that_only_a_shell_reads_is_known_from_the_bots"
@@ -70,7 +71,7 @@ MAC_ONLY = {
     "tests/test_env_writer.py::test_only_the_keys_own_rows_change[zsh]": 0.1,
     "tests/test_heavy_slot_render.py::test_refused_where_there_is_no_systemd": 0.1,
     "tests/test_macos_supervision.py::test_launchctl_is_reachable": 0.1,
-    SWITCH_TEST: 285,
+    SWITCH_TEST: 182,
     "tests/test_macos_supervision.py::test_native_launchd_scratch_lifecycle[assertion-failure]": 0.3,
     "tests/test_macos_supervision.py::test_native_launchd_scratch_lifecycle[success]": 0.2,
     "tests/test_macos_supervision.py::test_native_plutil_accepts_composed_plist": 0.1,
@@ -389,11 +390,13 @@ def described(choice):
 
 
 def selected(choice):
-    """The choice as pytest takes it, without a test that another entry holds."""
+    """The choice as pytest takes it, without a test that another entry holds. What holds SWITCH_TEST comes
+    first: as the last to start, it ran for minutes while the other workers had nothing left to do."""
     whole = [*choice["changed"], *choice["named"], *choice["parts"]]
     left_out = [f"--deselect={test}" for test in MAC_ONLY if test not in choice["mac_only"] and test.split("::")[0] in whole]
-    return sorted(whole) + left_out + [
+    tests = sorted(whole) + left_out + [
         test for test in choice["mac_only"] if not {test.split("::")[0], test.split("[")[0]} & set(whole)]
+    return sorted(tests, key=lambda test: test not in (SWITCH_TEST, SWITCH_TEST.split("::")[0]))
 
 
 def _skips_allowed(commit):

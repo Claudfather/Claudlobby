@@ -26,7 +26,7 @@ from tests.test_plane_owner_workspace import USER, WORKSPACE, local, proposed  #
 NEW = {"subject": "00000000-0000-4000-8000-00000000000a", "workspace_id": "00000000-0000-4000-8000-00000000000b"}
 FLEET = "fleet_" + "a" * 32
 GRANTS = {"message": "allow_messages", "nudge": "allow_nudges", "feedback": "allow_feedback",
-          "permission": "allow_permissions", "mission": "allow_mission"}
+          "answer": "allow_answers", "permission": "allow_permissions", "mission": "allow_mission"}
 
 
 def reads(access, reader):
