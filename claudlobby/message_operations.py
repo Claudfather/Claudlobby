@@ -38,7 +38,7 @@ from .recording_alerts import (ChannelOutcome, RecordingAlertOutcome,
 from .request_facts import expected_fact, reconcile_facts
 from .request_receipts import (ReceiptConflict, RequestIntent, RequestReceipt, RequestStore, StagePlan,
                                TransportObservation, locked_request, same_native_route, semantic_digest)
-from .report_payload import ReportPayload, encode_report_facts
+from .report_payload import ReportPayload, encode_report_facts, refuse_bot_folder_artifacts
 from .resources import PackageResources
 
 
@@ -553,6 +553,8 @@ def send_message(route: MessageRoute, package: PackageResources, body: MessageBo
             if len(event_ids) != (2 if _report is not None else 1):
                 raise ReceiptConflict("frozen message fact count differs from operation")
         else:
+            if _report is not None:
+                refuse_bot_folder_artifacts(_report)
             message_id = mint_msg_id()
             event_ids = (mint_event_id(), mint_event_id()) if _report is not None else (mint_event_id(),)
         frozen_route = existing.intent.route if existing is not None else route.receipt_binding()
