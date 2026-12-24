@@ -16,6 +16,7 @@ from claudlobby.message_queries import MessageIdentity, ReceiptObservation
 from claudlobby.message_transport import TransportOutcome
 from claudlobby.plane.db import db_file
 from claudlobby.plane.ids import mint_msg_id
+from claudlobby.plane.registries import cap_for
 from claudlobby.recording_alerts import ChannelOutcome, RecordingAlertOutcome
 from tests.fixtures.current_runtime import current_runtime as cold, tmp_path  # noqa: F401 — short private committed runtime root
 from tests.test_task_read_cli import active  # noqa: F401 — active private Plane fixture
@@ -526,6 +527,21 @@ def test_bad_context_release_and_file_refuse_before_native(active, monkeypatch, 
     wrong = _call(capsys, root, "--to", "worker", "--text", "Valid",
                   "--request-id", str(uuid4()), expected=7)
     assert wrong["error"]["code"] == "release_mismatch" and calls == []
+
+
+def test_a_refused_body_names_its_own_cause(active, monkeypatch, capsys, tmp_path):  # noqa: F811
+    root, host = active
+    calls = []
+    _native(monkeypatch, calls)
+    _generated(monkeypatch, root, host.installation)
+    cap, message = cap_for("communication", "body"), tmp_path / "message.txt"
+    # A file is read one byte past the limit. In the last one that is inside a character.
+    for raw, says in ((b" \n", "message body is empty"), (b"\xff", "message file must be UTF-8"),
+                      ("é".encode() * cap, f"message body is over the limit of {cap} bytes")):
+        message.write_bytes(raw)
+        refused = _call(capsys, root, "--to", "worker", "--file", str(message), "--request-id", str(uuid4()), expected=2)
+        assert refused["error"]["message"].startswith(says)
+    assert calls == []
 
 
 def test_unlinked_report_routes_to_own_manager_without_task_effect(active, monkeypatch, capsys):

@@ -241,7 +241,9 @@ def _carrier_lines(sw: Switch) -> tuple[str, str]:
     key = sw.config or f"defaults.jobs.{sw.job}.enroll"
     extra = f" (plus {sw.config_extra})" if sw.config_extra else ""
     return (f"{key}: true in fleet.yaml{extra}, then claudlobby --root <data-root> host update apply FULL_COMMIT_SHA",
-            f"{key}: false in fleet.yaml, then claudlobby --root <data-root> host update apply FULL_COMMIT_SHA")
+            f"{key}: false in fleet.yaml, then claudlobby --root <data-root> host update apply FULL_COMMIT_SHA"
+            if sw.job else  # its unit leaves the render with it, and an update refuses that
+            f"{key}: false in fleet.yaml; an update that would remove its timer is currently refused")
 
 
 #: Every switch the shipped system has. Adding a door with a knob means adding
@@ -1128,6 +1130,11 @@ def format_table(states: list[SwitchState], *, plane_only: bool = False) -> str:
            " deletes data, spends money, mutates operator source, or sends"
            " outbound at scale; each row states its own below)")
     render(rest, "on by default", "")
+    if any(s.on and not s.unknown and s.switch.scope == FLEET_JOB and s.switch.job for s in rows):
+        out += ["  A fleet job's \"on\" is its setting. One that somebody removed by hand on this computer stays",
+                "  removed: to have it back, set defaults.jobs.<name>.enroll: false in fleet.yaml, update, set it to true,",
+                "  update again.",
+                ""]
     n_off = sum(1 for s in rest if not s.on and not s.unknown)
     n_unknown = sum(1 for s in rows if s.unknown)
     tail = (f"  {len(rows)} shipped · {_opt_in_summary(opt_in)}"

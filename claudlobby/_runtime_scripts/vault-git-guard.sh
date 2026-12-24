@@ -19,7 +19,7 @@
 # decider answers "does this git invocation point inside the vault" first, and
 # anything that does not is allowed without its verb ever being read.
 #
-# FAILS OPEN, LOUDLY. Missing jq or python3, an unparseable payload, or a
+# FAILS OPEN, LOUDLY. A missing python3, an unparseable payload, or a
 # decider that cannot answer allows the call and leaves a breadcrumb. Blocking
 # every git command fleet-wide is a worse outage than the hazard this guards.
 #
@@ -52,7 +52,7 @@ case "$payload" in
 *) _allow ;;
 esac
 
-_bail() { # <reason> — fail open, but leave a breadcrumb
+_record() { # <message> — leave a breadcrumb
     # lib-common is sourced HERE, not at the top: it is thousands of lines of
     # bash and every tool call whose payload merely CONTAINS "git" would
     # otherwise pay to parse it. And in a subshell: an `exit` inside it ends the
@@ -60,17 +60,22 @@ _bail() { # <reason> — fail open, but leave a breadcrumb
     (
         # shellcheck source=lib-common.sh
         . "$LIB_DIR/lib-common.sh" &&
-            emit_script_error "" "vault-git-guard.sh" 1 \
-                "$1 — vault git-state guard INACTIVE"
+            emit_script_error "" "vault-git-guard.sh" 1 "$1"
     ) >/dev/null 2>&1 || true
+}
+
+_bail() { # <reason> — fail open, but leave a breadcrumb
+    _record "$1 — vault git-state guard INACTIVE"
     _allow
 }
 
 _event() { # <event> <detail> — count a fail-open or a denial on the plane
     # The door is <type> <source> <data_json>: the source names this script,
-    # and the detail is data, built by jq because a detail can carry quotes.
+    # and the detail is data, built as JSON because a detail can carry quotes.
+    # Its first 2,000 characters: the plane stores a record of that size whole.
     local data
-    data=$(jq -nc --arg detail "$2" '{detail: $detail}' 2>/dev/null) || data='{}'
+    data=$(_feed "$2" "${JQ[@]}" -nc --rawfile detail /dev/stdin \
+        '{detail: ($detail|rtrimstr("\n")|.[:2000])}' 2>/dev/null) || data='{}'
     # A subshell, as in _bail.
     (
         # shellcheck source=lib-common.sh
@@ -80,8 +85,9 @@ _event() { # <event> <detail> — count a fail-open or a denial on the plane
 }
 
 _deny() { # <reason> — print the refusal; the caller then records it and exits
-    jq -nc --arg r "$1" \
-        '{hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:$r}}'
+    # --rawfile and not -Rs, which can split a character between two of its blocks.
+    _feed "$1" "${JQ[@]}" -nc --rawfile r /dev/stdin \
+        '{hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:($r|rtrimstr("\n"))}}'
 }
 
 _feed() { # <text> <command...> — the command reads the text through a pipe; its own status counts
@@ -92,23 +98,30 @@ _feed() { # <text> <command...> — the command reads the text through a pipe; i
 # --- the vault must exist for this hook to have a subject -------------------
 [ -n "${CLAUDRON_VAULT_PATH:-}" ] || _allow
 
-command -v jq >/dev/null 2>&1 || _bail "jq not available"
 PY_BIN="$(command -v python3 || true)"
 [ -n "$PY_BIN" ] || _bail "python3 not available"
+# Without jq, python3 reads the request and writes the answer: slower, the same answer.
+JQ=(jq)
+command -v jq >/dev/null 2>&1 || {
+    JQ=("$PY_BIN" "$LIB_DIR/guard-json.py")
+    [ -r "${JQ[1]}" ] || _bail "jq not available and guard-json.py missing"
+    # Recorded as the hook ends: the answer never waits for its record.
+    trap 'LIB_COMMON_NO_SCRATCH=1 _record "jq not available — python3 does its work, so this only slows the vault git-state guard, and does not switch it off; install jq"' EXIT
+}
 DECIDER="$LIB_DIR/vault-git-decide.py"
 [ -r "$DECIDER" ] || _bail "vault-git-decide.py missing"
 
-tool="$(_feed "$payload" jq -r '.tool_name // empty' 2>/dev/null)" || _bail "unparseable hook payload"
+tool="$(_feed "$payload" "${JQ[@]}" -r '.tool_name // empty' 2>/dev/null)" || _bail "unparseable hook payload"
 case "$tool" in
 Bash) ;;
 *) _allow ;;
 esac
 
-cmd="$(_feed "$payload" jq -r '.tool_input.command // empty' 2>/dev/null)" || _bail "unparseable hook payload"
+cmd="$(_feed "$payload" "${JQ[@]}" -r '.tool_input.command // empty' 2>/dev/null)" || _bail "unparseable hook payload"
 [ -n "$cmd" ] || _allow
-cwd="$(_feed "$payload" jq -r '.cwd // empty' 2>/dev/null)" || _bail "unparseable hook payload"
+cwd="$(_feed "$payload" "${JQ[@]}" -r '.cwd // empty' 2>/dev/null)" || _bail "unparseable hook payload"
 
-verdict="$("$PY_BIN" "$DECIDER" --vault "$CLAUDRON_VAULT_PATH" --cwd "$cwd" --command "$cmd" 2>/dev/null)" \
+verdict="$(_feed "$cmd" "$PY_BIN" "$DECIDER" --vault "$CLAUDRON_VAULT_PATH" --cwd "$cwd" 2>/dev/null)" \
     || _bail "decider failed"
 detail="${verdict#*$'\t'}"
 verdict="${verdict%%$'\t'*}"
@@ -122,7 +135,7 @@ unresolved)
     _allow
     ;;
 deny)
-    _deny "git ${detail} inside the vault is refused by the vault git-state guardrail: the vault clone stays on its default branch and is only ever fast-forwarded. Branch, rebase and reset in a projects/ checkout, and use \`claudron sync\` to move the vault. If the vault looks wedged, do NOT abort or reset it — report it. Ask the operator if you believe this is wrong."
+    _deny "git ${detail} inside the vault is refused by the vault git-state guardrail: the vault clone stays on its default branch and is only ever fast-forwarded. Branch, rebase and reset in a projects/ checkout, and use \`claudron sync\` to move the vault. If the vault looks wedged, do NOT abort or reset it — report it. Ask the operator if you believe this is wrong." || _bail "answer not built"
     _event vault_guard_denied "$detail"
     exit 0
     ;;

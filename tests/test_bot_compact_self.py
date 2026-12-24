@@ -10,6 +10,7 @@ import json
 
 import pytest
 
+from claudlobby.compact_request import CLOSE_BY, record_own_compaction
 from claudlobby.plane import emit_api
 from claudlobby.plane.ids import derive_hex
 from tests.fixtures.current_runtime import current_runtime as cold, tmp_path  # noqa: F401
@@ -83,6 +84,72 @@ def test_a_bots_compact_on_itself_records_one_request_and_types_nothing(worker):
         assert (again["outcome"], again["request"], again["recording"]) == ("pending", saved, None)
     assert _record(worker) == saved and len(worker.rows) == 1
     assert worker.native.calls == []
+
+
+def test_carry_on_is_a_field_of_the_request_and_of_its_row(worker):
+    plain = worker.call("bot", "compact", "worker", "--request-id", RID1, use_root=False)["data"]
+    assert "carry_on" not in plain["request"] and "carry_on" not in _record(worker)
+    worker.call("bot", "compact", "worker", "--cancel", "--request-id", RID3, use_root=False)
+    data = worker.call("bot", "compact", "worker", "--request-id", RID2, "--carry-on", use_root=False)["data"]
+    assert data["outcome"] == "requested" and data["request"]["carry_on"] is True
+    assert _record(worker) == data["request"] == worker.rows[-1]["payload"]["data"]["data"]
+    assert worker.native.calls == []
+
+
+@pytest.mark.parametrize("by", [None, CLOSE_BY + "asg_1"], ids=["its-own", "a-closes"])
+def test_carry_on_is_added_to_the_request_that_is_pending(worker, by):
+    """A close asks by itself and knows nothing of the bot's other work, so the bot adds the line in one call."""
+    record_own_compaction(worker.root, fleet="example", bot="worker", bot_dir=worker.root / "runtime/bots/worker",
+                          request_id=RID1, cancel=False, context=dict, by=by)
+    before = _record(worker)
+    data = worker.call("bot", "compact", "worker", "--request-id", RID2, "--carry-on", use_root=False)["data"]
+    assert (data["outcome"], data["recording"]) == ("pending", None)
+    assert _record(worker) == data["request"] == {**before, "carry_on": True}
+    # Asked once more without the flag: the line stays.
+    worker.call("bot", "compact", "worker", "--request-id", RID3, use_root=False)
+    assert _record(worker)["carry_on"] is True
+    assert len(worker.rows) == 1 and worker.native.calls == []
+
+
+def test_a_pending_request_that_cannot_be_read_stays_as_it_is(worker):
+    path = worker.root / "runtime/bots/worker/data/.compact-request"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("{")
+    data = worker.call("bot", "compact", "worker", "--request-id", RID1, "--carry-on", use_root=False)["data"]
+    assert (data["outcome"], data["request"]) == ("pending", {}) and path.read_text() == "{"
+
+
+def test_carry_on_for_another_bot_is_refused_in_plain_words(worker, monkeypatch):
+    _as(monkeypatch, worker, "manager")
+    refused = worker.call("bot", "compact", "worker", "--carry-on", expected=4, use_root=False)
+    assert "--carry-on" in refused["error"]["message"] and "own compaction" in refused["error"]["message"]
+    assert "svc_bot_control_exact" not in worker.native.calls
+    assert _record(worker) is None and worker.rows == []
+
+
+def test_carry_on_does_not_go_with_cancel(worker):
+    worker.call("bot", "compact", "worker", "--request-id", RID1, "--carry-on", use_root=False)
+    with pytest.raises(SystemExit) as refused:
+        worker.call("bot", "compact", "worker", "--request-id", RID3, "--carry-on", "--cancel", use_root=False)
+    assert refused.value.code == 2 and _record(worker)["request_id"] == RID1
+
+
+@pytest.mark.parametrize("outcome,carry_on,said", [
+    ("requested", True, "then sends you one line to carry on"),
+    ("requested", None, "you then stay idle until somebody writes to you"),
+    ("pending", True, "is already pending, with --carry-on"),
+    ("pending", None, "is already pending, without --carry-on"),
+])
+def test_the_answer_says_what_follows_the_compaction(outcome, carry_on, said):
+    """Whether the line follows is said of the request that stands, not of the call."""
+    from types import SimpleNamespace
+
+    from claudlobby.commands.bot_runtime import own_compaction_lines
+
+    request = {"request_id": RID1, **({"carry_on": carry_on} if carry_on else {})}
+    (line,) = own_compaction_lines(SimpleNamespace(fleet="example", bot="worker", outcome=outcome,
+                                                   request=request, recording="committed"))
+    assert said in line and RID1 in line
 
 
 def test_cancel_withdraws_the_pending_request_with_its_own_row(worker):
