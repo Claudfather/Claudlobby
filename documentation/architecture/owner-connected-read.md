@@ -91,8 +91,9 @@ send where the person allowed it, and it is over 12 hours after its sign-in.
 - **The statement:** the 14 claims above plus `endpoint_origin`, the address the website has
   saved for this computer. Its purpose is `claudfather-workspace-host-lent-session-v1`. The
   host accepts it only when `endpoint_origin` is exactly its own configured address:
-  lower case, and a port only when it isn't 443. The statement decides the kind, not the
-  challenge. The website can't widen what the session may do: the lists are the host's.
+  lower case, and a port only when it isn't 443. The challenge and the statement have to name
+  the same kind: a session is always of the kind that was asked for. The website can't widen
+  what the session may do: the lists are the host's.
 - **Reads:** overview, fleets, waiting, finished, presence, tasks, tasks/wi_ID, channel,
   inventory, org and equipment.
 - **Actions:** context, send and receipt, for a message and for an answer to a bot's question,
@@ -101,8 +102,8 @@ send where the person allowed it, and it is over 12 hours after its sign-in.
   closed to such a session until it is opened to one by name.
 - **Its end:** renewal keeps the kind and stops 15 minutes before the 12 hours are over, so the
   last token ends with them, by the computer's clock. The answers to issue, status and renew carry `"session":"lent"`.
-- **Stored** in the same table, under `lent:` and the token's digest. An older version finds no
-  session there and refuses.
+- **Stored** in the same tables, the challenge and the session each under `lent:` and its
+  digest. An older version finds neither there and refuses.
 
 ## Canonical reads and loss
 
