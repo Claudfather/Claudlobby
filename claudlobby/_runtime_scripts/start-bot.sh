@@ -269,8 +269,9 @@ case "$_native_session_id" in ''|*[!a-f0-9-]*) exit 3 ;; esac
 CLAUDE_FLAGS="${CLAUDE_FLAGS:-} $_native_flag $_native_session_id --system-prompt-snapshot off"
 
 # A fresh session's first input is this start's own: the resume command, then the startup
-# prompt, once Telegram is up. Until both are in, this file has the message door wait, for
-# as long as the process it names is running (message_transport.py, _await_start).
+# prompt, once Telegram is up. Until both are in, this file has the message door and
+# keepalive's line after a compaction wait, for as long as the process it names is running
+# (turn_marks.py, still_starting).
 _starting="$CLAUDLOBBY_ROOT/state/pane-send/$TMUX_SOCKET--$TMUX_SESSION.starting"
 [ "$_native_mode" = resume ] ||
     { mkdir -p "${_starting%/*}" && printf '%s\n' "$$" >"$_starting"; } 2>/dev/null || true

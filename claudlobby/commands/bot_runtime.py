@@ -150,11 +150,14 @@ def own_compaction_lines(result) -> tuple[str, ...]:
     """What a bot's `compact` on itself recorded (#1053). It never types."""
     who = f"{result.fleet}/{result.bot}"
     request_id = (result.request or {}).get("request_id")
+    carry_on = (result.request or {}).get("carry_on") is True
     line = {
-        "requested": f"{who}: compaction requested (request {request_id}); nothing was typed, "
-                     "and nothing acts on a request yet.",
-        "pending": f"{who}: a compaction request is already pending (request {request_id}); "
-                   "nothing new was recorded.",
+        "requested": f"{who}: compaction requested (request {request_id}); nothing was typed. keepalive "
+                     "types /compact once you are idle" + (
+                         ", then sends you one line to carry on." if carry_on
+                         else "; you then stay idle until somebody writes to you."),
+        "pending": f"{who}: a compaction request is already pending, {'with' if carry_on else 'without'} "
+                   f"--carry-on (request {request_id}); no second one was recorded.",
         "replayed": f"{who}: this request ID was already recorded; nothing new was recorded.",
         "cancelled": f"{who}: compaction request {request_id} cancelled.",
         "none_pending": f"{who}: no compaction request is pending; nothing was cancelled.",
@@ -222,7 +225,8 @@ def _dispatch(args) -> CommandOutput:
             result = handoff_bot(root=root, fleet=args.fleet, bot=args.bot_id)
         elif action in {"interrupt", "compact"}:
             result = control_bot(root=root, fleet=args.fleet, bot=args.bot_id, control=action,
-                                 request_id=request_id, cancel=cancel)
+                                 request_id=request_id, cancel=cancel,
+                                 carry_on=getattr(args, "carry_on", False))
         elif action == "stop":
             result = (cancel_stop(root=root, fleet=args.fleet, bot=args.bot_id) if cancel
                       else carry_out(root=root, fleet=args.fleet, bot=args.bot_id) if args.carry_out

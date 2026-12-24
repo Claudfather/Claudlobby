@@ -334,7 +334,7 @@ enforcement mechanism — and even which value counts as the default — is
 
 | Scope / shape | Default when `enroll` is absent | Where the dormancy is enforced | Mechanism |
 |---|---|---|---|
-| Fleet job (`defaults.jobs`, e.g. `weekly-worker-restart`) | enrolled (`enroll` defaults to `True`) | compose-time listing **and** enrollment skip | The unit files ARE written; the job's basename is additionally added to a `DORMANT` manifest sidecar in the fleet's `runtime/fleet/timers/`. Native enrollment skips a dormant job, and `reconcile-fleet.sh`'s job-drift audit uses `unit_is_dormant()` (`lib-common.sh`) to avoid flagging it. A fleet opts a dormant job in with `defaults: { jobs: { <name>: { enroll: true } } }` in its own `fleet.yaml` — see [`fleet-yaml-schema.md`'s `fleet.defaults.jobs.<name>.enroll`](fleet-yaml-schema.md#fleetdefaultsjobsnameenroll). |
+| Fleet job (`defaults.jobs`, e.g. `weekly-worker-restart`) | enrolled (`enroll` defaults to `True`) | compose-time listing **and** enrollment skip | The unit files ARE written; the job's basename is additionally added to a `DORMANT` manifest sidecar in the fleet's `runtime/fleet/timers/`. The next Git update removes an installed job that is dormant now, and enrolls one that the fleet turned on ([how](fleet-update-lifecycle.md#a-teams-timed-job-turned-off-or-on)); `reconcile-fleet.sh`'s job-drift audit uses `unit_is_dormant()` (`lib-common.sh`) to avoid flagging it. A fleet opts a dormant job in with `defaults: { jobs: { <name>: { enroll: true } } }` in its own `fleet.yaml` — see [`fleet-yaml-schema.md`'s `fleet.defaults.jobs.<name>.enroll`](fleet-yaml-schema.md#fleetdefaultsjobsnameenroll). |
 | Host service (`host.jobs`, `unit: service`, e.g. `plane-daemon`) | **dormant** unless `enroll` is exactly `true` | composition and Git publication | A dormant service emits no unit. An armed service is enrolled by the Git updater. Removing an existing native consumer is currently refused. |
 | Host timer (`host.jobs`, e.g. `update-siblings`) | enrolled | composition and Git publication | `enroll: false` emits no unit. Host overrides belong in this host’s `system.yaml`, not `fleet.yaml`. The Git updater enrolls declared units and refuses removal of existing native consumers; there is no current `setup-system` walk-back. |
 
@@ -564,7 +564,8 @@ Output locations:
 
 - **Host jobs** compose to the installation's host-unit set, one per
   host. **Fleet jobs** compose with their selected fleet. The Git update
-  (`host update apply FULL_COMMIT`) records both and enrolls declared units (removal is currently refused)
+  (`host update apply FULL_COMMIT`) records both, enrolls declared units and turns off a fleet job that `fleet.yaml`
+  turned off (removing a host job or service is currently refused)
   through the native owner; it is effectful, not a preview ([Managed Git delivery](fleet-update-lifecycle.md#managed-git-delivery)).
   `config diff` compares published output with current disk state; it does not
   preview edited authored source, and `config diff FINGERPRINT` reads a
@@ -596,10 +597,10 @@ used throughout the codebase, and it's worth keeping them distinct:
    `PLANE_PRUNE_ENABLED`, `SPINDOWN_RECEIPT_ENABLED` all run unless a tier
    says exactly `0`, and say so loudly when it does. No opt-in self-gate
    remains among the composed hooks. clauDNA's model-spending `CLAUDNA_*` gates
-   are composed from `bots.<name>.claudna`. `PLANE_EMIT_ENABLED` still
-   reaches only the registry scan required by first-fleet initialization: a `0`
-   refuses that initialization before its effects. Ordinary updates reuse the
-   existing registry identities;
+   are composed from `bots.<name>.claudna`. `PLANE_EMIT_ENABLED`
+   reaches only the registry scan: a `0` refuses a new team or bot before
+   anything starts, and turns off the scan at the end of an update for a team
+   that is there already;
    `PLANE_EMIT_DISABLED=1` is the one silencer for every runtime door.
    Remember the carrier split: a **timer** unit sources no `.env`, so the
    composer stamps the tier's resolved value as an `Environment=` line — which
