@@ -35,6 +35,17 @@ TEAMS = {
         "designer": ("adviser", "opus", "job-designer"),
         "growth": ("engineer", "sonnet", "job-growth"),
     },
+    "data-platform": {
+        "lead": ("lead", "opus", "job-data-lead"),
+        "analytics-engineer": ("engineer", "sonnet", "job-metrics"),
+        "analyst": ("engineer", "sonnet", "job-analyst"),
+        "data-engineer": ("engineer", "sonnet", "job-data-engineer"),
+        "pipeline-engineer": ("engineer", "sonnet", "job-pipelines"),
+        "model-reviewer": ("reviewer", "sonnet", "job-model-reviewer"),
+        "warehouse-reviewer": ("reviewer", "sonnet", "job-warehouse-reviewer"),
+        "docs-scribe": ("engineer", "haiku", "job-record-keeper"),
+        "alerts-watcher": ("adviser", "sonnet", "job-lookout"),
+    },
 }
 
 #: The new teams' own promises: losing one of these from the library fails here. Every other line is
@@ -45,6 +56,8 @@ PROMISES = {
         "never admit or complete a task, and record a blocker when you are stuck",
         "Never edit, commit, push or merge.",
         "verdict starts with `APPROVE draft` or `CHANGES draft`",
+        "Before you answer from the project, run `git fetch origin` and read the files as they are on `origin/main`",
+        "Fetching doesn't change the files you see: export that commit as the reviewer does, and read it there.",
         "An assignment reaches you as one line, without its line breaks.",
         "is not permission to do it",
         "never sign in or connect anything yourself",
@@ -59,7 +72,40 @@ PROMISES = {
         "If it isn't merged yet, start your report with \"Hold until merged\"",
     ],
     "job-data-engineer": [
-        "dropping or overwriting data is a deletion: both wait for the owner",
+        "Running one against data people use is a deployment, and dropping or overwriting data is a deletion: both wait for the owner",
+    ],
+    "job-analyst": [
+        "Your queries only read. Never change, load or delete data to answer a question.",
+        "Never fill a gap with a guess.",
+        "If a fault changes the answer, give the number both ways",
+        "Queries and write-ups are the only files you change.",
+    ],
+    "job-pipelines": [
+        "Never drop a row silently.",
+        "Name each key or sign-in a step needs, never its value.",
+        "Running it on live data, loading old data again or changing when it runs is a deployment: it waits for the owner.",
+    ],
+    "job-metrics": ["Never pick one quietly."],
+    "job-data-lead": ["Review: `job-model-reviewer` for models, definitions, pipeline steps, saved queries and notes."],
+    "job-model-reviewer": [
+        "and any other change your assignment gives you",
+        "Check that a test would fail if the number were wrong.",
+        "For a renamed or removed column, search the project for everything that uses it.",
+    ],
+    "job-warehouse-reviewer": [
+        "can't be undone",
+        "Never give a cost as measured if you didn't measure it.",
+        "What can't be measured here is no reason to refuse",
+    ],
+    "job-record-keeper": [
+        "Change notes only, never code, queries, settings or data.",
+        "only list it and change nothing",
+        "leave it as it is and ask",
+    ],
+    "job-lookout": [
+        "You never repair it.",
+        "You propose the work; the lead decides who does it.",
+        "Never say that all is well with something you can't see.",
     ],
     "job-evidence-reviewer": [
         "Never repeat another bot's result as your own.",
