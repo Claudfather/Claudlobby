@@ -699,7 +699,7 @@ def _stop_worker_server(canary, adapter, files):
     # The fixture lock excludes sweeps and other canary operations. The
     # private CLI uses the bot lifecycle lock for starts, stops and restarts.
     # Hold both from the first live observation through the adapter effect.
-    with _operation_lock(canary.install.data_root):
+    with _operation_lock(canary.install.data_root, "canary server stop"):
         _, binding = _servers(canary, adapter, files, require_current=True)
         if adapter.read("svc_activation_stop_private_server", *binding) != "effect-attempted\n":
             raise CanaryError("private server stop was not confirmed")

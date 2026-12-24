@@ -8,7 +8,7 @@ the contract. Every key is made up.
 
 from __future__ import annotations
 
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager, nullcontext, suppress
 from dataclasses import replace
 from functools import partial
 import io
@@ -33,6 +33,7 @@ from claudlobby import connector_changes, key_problems
 from claudlobby.commands import connector_keys
 from claudlobby.commands.operator_context import require_operator_context
 from claudlobby.config import FleetPulseConfig
+from claudlobby.connector_changes import KEY_TYPED
 from claudlobby.dotenv import key_line, read
 from claudlobby.key_checks import FleetCheck, KeyResult
 from claudlobby.plane.registries import SYSTEM_EVENT_SEVERITY
@@ -76,7 +77,7 @@ def at_a_terminal(crew, monkeypatch, capsys):
 
     def run(verb, *answers, words=(KEY,), as_json=False):
         shown: list[str] = []
-        monkeypatch.setattr(connector_keys, "open_terminal", lambda: scripted(answers, shown))
+        monkeypatch.setattr(connector_keys, "open_terminal", lambda piped: scripted(answers, shown))
         status = main(["--root", str(crew.root), "--fleet", FLEET, "connector", "keys", verb, *words,
                        *(["--json"] if as_json else [])])
         out = capsys.readouterr()
@@ -315,9 +316,9 @@ def test_a_bot_that_began_before_its_own_line_has_the_old_key_and_is_offered_a_r
     assert "runs with the old key" in _line(out, "tester") and "bot restart tester" in _line(out, "tester")
     assert out.splitlines()[-1].endswith("tester runs with it.")
     # Saved now, so nobody can say which key it was, but it is still not the bot's own.
-    result = json.loads(set_key(NEW_KEY, "", as_json=True)[1])["data"]
+    result = json.loads(set_key(NEW_KEY, "", as_json=True)[1])["data"]["keys"][0]
     assert (result["bots"][0]["runs_with"], result["keep_the_old_one"]) == ("another", None)
-    row = json.loads(set_key(NEW_KEY, "yes", as_json=True)[1])["data"]["bots"][0]
+    row = json.loads(set_key(NEW_KEY, "yes", as_json=True)[1])["data"]["keys"][0]["bots"][0]
     assert (row["bot"], row["reads"], row["runs_with"], row["may_use_the_old_one"]) == ("tester", "own_value", "own", False)
 
 
@@ -365,11 +366,12 @@ def test_the_key_of_one_bot_is_replaced_and_no_other_one_is_let_go(crew, set_key
     crew.started("writer")
     status, out, shown = set_key(NEW_KEY, "yes", "yes", words=(KEY, "--bot", "writer"), as_json=True)
     data = json.loads(out)["data"]
+    (its,) = data["keys"]
     assert status == 0 and own.read_text() == f"# its own\n{key_line(KEY, NEW_KEY)}\n"
     assert f"{own}, in place of the value there\n" in shown
     assert "  Hides      the values of this computer and the team, for writer alone\n" in shown
-    assert (data["level"], data["bot"], data["saved"], data["keep_the_old_one"]) == ("bot", "writer", True, [])
-    assert [(row["bot"], row["reads"], row["runs_with"]) for row in data["bots"]] == [("writer", "bot", "new")]
+    assert (data["level"], data["bot"], its["saved"], its["keep_the_old_one"]) == ("bot", "writer", True, [])
+    assert [(row["bot"], row["reads"], row["runs_with"]) for row in its["bots"]] == [("writer", "bot", "new")]
 
 
 def test_a_bot_that_has_the_key_from_fleet_yaml_gets_none_from_its_own_file(crew, set_key, fake):  # noqa: F811
@@ -463,7 +465,7 @@ def test_a_bot_that_declares_no_use_of_the_key_has_it_too_and_only_a_yes_restart
 def test_a_bot_that_declares_no_use_of_the_key_and_was_not_seen_keeps_it(crew, set_key):
     crew.unseen("lead")
     status, out, _shown = set_key(NEW_KEY, "yes", "yes", as_json=True)
-    data = json.loads(out)["data"]
+    (data,) = json.loads(out)["data"]["keys"]
     assert status == 0 and crew.restarts == ["tester", "writer"] and [row["bot"] for row in data["bots"]] == ["tester", "writer"]
     assert (data["keep_the_old_one"], data["not_looked_in"]) == ([
         "what lead runs with could not be seen, so restart it: claudlobby --fleet crew bot restart lead"], [])
@@ -733,13 +735,16 @@ def test_what_the_channel_of_another_teams_bot_read_at_its_start_is_said_not_to_
 
 @pytest.mark.parametrize("token, said", [(TOKEN, True), (OLD_KEY, False)])
 def test_so_is_what_the_channel_of_a_bot_of_this_team_read(crew, at_a_terminal, token, said):
-    crew.fleet.bots["lead"] = bot("lead", telegram=True, handle="lead")
+    """One that was restarted here read what its folder has now."""
+    for name in ("lead", "writer"):
+        crew.fleet.bots[name] = bot(name, telegram=True, handle=name)
     crew.level.write_text(key_line(KEY, NEW_KEY) + "\n")
     (crew.paths.bot_runtime("writer") / ".env").write_text(f"{KEY}={token}\n")
     for name in crew.needs:
         crew.started(name)
     out = at_a_terminal("remove", "yes", "yes", words=(KEY, "--bot", "writer"))[1]
     assert crew.restarts == ["writer"] and (CHANNEL.format("lead") in out) == said and CAN_GO in out
+    assert CHANNEL.format("writer") not in out
 
 
 @BOTH
@@ -1128,7 +1133,7 @@ def test_a_save_that_fails_says_that_nothing_was_saved(crew, set_key, monkeypatc
         if not kwargs.get("check_only"):
             raise OSError(28, "No space left on device")
 
-    monkeypatch.setattr("claudlobby.dotenv.set_key", full)
+    monkeypatch.setattr("claudlobby.dotenv.set_keys", full)
     status, out, _shown = set_key(NEW_KEY, "yes")
     assert status == 6 and "not saved" in out and "No space left" in out
     assert crew.level.read_text() == BEFORE and not _events(crew, "key_changed") and crew.restarts == []
@@ -1148,14 +1153,14 @@ def test_ctrl_c_while_the_provider_is_asked_changes_nothing(crew, set_key, monke
 def test_ctrl_c_just_after_the_file_was_replaced_does_not_say_nothing_changed(crew, set_key, monkeypatch):
     from claudlobby import dotenv
 
-    save = dotenv.set_key
+    save = dotenv.set_keys
 
     def interrupted_after(*args, **kwargs):
         save(*args, **kwargs)
         if not kwargs.get("check_only"):
             raise KeyboardInterrupt
 
-    monkeypatch.setattr(dotenv, "set_key", interrupted_after)
+    monkeypatch.setattr(dotenv, "set_keys", interrupted_after)
     status, out, _shown = set_key(NEW_KEY, "yes", "")
     assert status == 0 and out.startswith(f"{KEY} is saved") and _events(crew, "key_changed")
 
@@ -1193,7 +1198,7 @@ def test_a_terminal_that_goes_away_after_the_yes_loses_neither_record(crew, monk
             return "yes"
 
     @contextmanager
-    def opened():
+    def opened(_piped):
         with open(its, "r+b", buffering=0) as raw:
             yield Leaves(io.TextIOWrapper(raw, line_buffering=True))
 
@@ -1212,19 +1217,19 @@ def test_ctrl_c_during_a_restart_still_ends_with_where_each_bot_stands(crew, set
 
 @pytest.mark.parametrize("typed, saved", [((NEW_KEY, "yes"), True), ((OLD_KEY,), False)])
 def test_ctrl_c_after_the_restarts_does_not_say_nothing_changed(crew, set_key, monkeypatch, typed, saved):
-    look = connector_changes.KeyChange.look
+    look = connector_changes.KeyChanges.look
 
     def interrupted(*_args):
         raise KeyboardInterrupt
 
-    monkeypatch.setattr(connector_changes.KeyChange, "look", lambda self: (interrupted if crew.restarts else look)(self))
+    monkeypatch.setattr(connector_changes.KeyChanges, "look", lambda self: (interrupted if crew.restarts else look)(self))
     if not saved:
         for name in ("writer", "tester"):
             crew.started(name, **{KEY: "lin-made-up-earlier-key"})
     status, out, _shown = set_key(*typed, "tester")
     assert status == 0 and ("is saved for crew" in out) == saved and ("nothing was saved" in out) != saved
     assert all("could not be looked at" in _line(out, name) for name in ("writer", "tester")) and CAN_GO not in out
-    monkeypatch.setattr(connector_changes.KeyChange, "look", look)
+    monkeypatch.setattr(connector_changes.KeyChanges, "look", look)
     monkeypatch.setattr(connector_keys, "_after", interrupted)
     crew.level.write_text(BEFORE)
     status, out, _shown = set_key(*typed, "writer")
@@ -1278,7 +1283,7 @@ def test_a_stopping_bot_counts_as_on_the_old_key_and_is_not_offered_a_restart(cr
 
 def test_a_stopping_bot_is_told_apart_in_the_json(crew, set_key):
     crew.stop("tester")
-    rows = json.loads(set_key(NEW_KEY, "yes", "yes", as_json=True)[1])["data"]["bots"]
+    rows = json.loads(set_key(NEW_KEY, "yes", "yes", as_json=True)[1])["data"]["keys"][0]["bots"]
     assert [(row["bot"], row["runs_with"], row["stopping"]) for row in rows] == [
         ("tester", "old", True), ("writer", "new", False)]
 
@@ -1339,14 +1344,14 @@ def test_a_stop_that_came_after_the_offer_leaves_the_bot_to_stop(crew, set_key):
 
 
 def test_a_stop_that_came_just_before_the_restart_refuses_it_and_is_told(crew, set_key, monkeypatch):
-    restart = connector_changes.KeyChange.restart
+    restart = connector_changes.KeyChanges.restart
 
     def stopped_first(change, name):
         if name == "tester":
             crew.stop(name)
         restart(change, name)
 
-    monkeypatch.setattr(connector_changes.KeyChange, "restart", stopped_first)
+    monkeypatch.setattr(connector_changes.KeyChanges, "restart", stopped_first)
     out = set_key(NEW_KEY, "yes", "yes")[1]
     assert crew.restarts == ["lead", "writer"] and "is stopping" in _line(out, "tester") and "bot start tester" in out
 
@@ -1369,15 +1374,18 @@ def test_an_answer_that_names_no_bot_offered_restarts_none_and_is_asked_again(cr
 # --- who, and what may be typed ----------------------------------------------
 
 
-@pytest.mark.parametrize("words", [(KEY, NEW_KEY), (f"{KEY}={NEW_KEY}",), (NEW_KEY,), ("AKIA0MADEUPKEY00",), (KEY, "--" + NEW_KEY)])
+@pytest.mark.parametrize("words, says", [
+    ((KEY, NEW_KEY), KEY_TYPED), ((f"{KEY}={NEW_KEY}",), f"it asks for each value, which then stays out of this shell's history and "
+                                  f"the computer's process list. {KEY_TYPED}"),
+    ((NEW_KEY,), KEY_TYPED), (("AKIA0MADEUPKEY00",), "no bot of crew reads a key by that name"), ((KEY, "--" + NEW_KEY), "")])
 @pytest.mark.parametrize("as_json", [False, True])
-def test_a_value_on_the_command_line_is_refused_and_not_repeated(crew, set_key, words, as_json, capsys):
+def test_a_value_on_the_command_line_is_refused_and_not_repeated(crew, set_key, words, says, as_json, capsys):
     try:
         status, out, shown = set_key(words=words, as_json=as_json)
     except SystemExit as usage:  # argparse's own refusal of an option
         captured = capsys.readouterr()
         status, out, shown = usage.code, captured.out + captured.err, ""
-    assert status in (2, 3) and "New value" not in shown and crew.level.read_text() == BEFORE
+    assert status in (2, 3) and says in out and "New value" not in shown and crew.level.read_text() == BEFORE
     assert not any(word.removeprefix(KEY).strip("=-") in out + shown for word in words if word != KEY)
 
 
@@ -1386,9 +1394,11 @@ def test_a_name_no_bot_reads_is_refused_with_the_names_they_do(crew, set_key):
     assert status == 3 and "LINEAR_API_KEYS_" not in out and KEY in out and "New value" not in shown
 
 
-def test_a_value_no_line_can_hold_is_refused_without_it(crew, set_key):
-    status, out, shown = set_key("lin-made-up'quote")
-    assert status == 2 and "single quote" in out and "made-up" not in out + shown and crew.level.read_text() == BEFORE
+@pytest.mark.parametrize("typed, why", [("lin-made-up'quote", "holds a single quote"), ("lin-made-up\u00e9", "an accented letter")])
+def test_a_value_no_line_can_hold_is_asked_for_again_without_it(crew, set_key, fake, typed, why):  # noqa: F811
+    status, out, shown = set_key(typed, NEW_KEY, "yes", "")
+    assert status == 0 and why in shown and typed[:11] not in out + shown and read(crew.level)[KEY] == NEW_KEY
+    assert [seen.headers["authorization"] for seen in fake.seen] == [NEW_KEY]
 
 
 def test_a_bot_is_refused_before_anything_is_read(crew, set_key, monkeypatch):
@@ -1422,9 +1432,10 @@ def test_without_a_terminal_it_says_so_and_changes_nothing(crew, capsys):
 def test_only_the_terminal_shows_the_last_four_characters(crew, set_key):
     status, out, shown = set_key(NEW_KEY, "yes", "", as_json=True)
     result = json.loads(out)  # and so nothing else: what a person is told is on the terminal alone
-    assert status == 0 and result["ok"] and result["data"]["saved"]
+    (its,) = result["data"]["keys"]
+    assert status == 0 and result["ok"] and its["saved"]
     assert "Checking this computer's services" in shown and "Checking" not in out
-    assert [row["runs_with"] for row in result["data"]["bots"]] == ["old", "old"]
+    assert [row["runs_with"] for row in its["bots"]] == ["old", "old"]
     assert NEW_KEY[-4:] in shown and NEW_KEY not in shown and NEW_KEY[-4:] not in out
     crew.level.write_text(BEFORE)
     assert "7q9z" not in set_key("short7q9z", "")[2]
@@ -1588,10 +1599,10 @@ class Person:
         finally:
             over.set()
             typist.join()
-        os.set_blocking(self.mine, False)
-        with suppress(BlockingIOError):
-            shown += os.read(self.mine, 1024)
-        os.set_blocking(self.mine, True)
+            os.set_blocking(self.mine, False)  # what is left on screen, which would hold up the terminal's next change
+            with suppress(BlockingIOError):
+                shown += os.read(self.mine, 1024)
+            os.set_blocking(self.mine, True)
         return value, shown.decode()
 
 
@@ -1617,7 +1628,6 @@ def person():
     ([b"made-up\xc3\xa9\x08\r"], "made-up"),
     ([b"\x7fmade-up\r"], "made-up"),
     ([b"wrong\x15made-up\r"], "made-up"),              # Ctrl-U
-    ([b"made-up\x03"], ""),                            # Ctrl-C
     ([b"made-up\x04"], ""),                            # Ctrl-D
     ([b"made\x1a-up\r"], "made-up"),                   # Ctrl-Z
     ([b"made\t-up\r"], "made\t-up"),                   # anything else stays, to be refused and not changed
@@ -1633,10 +1643,28 @@ def test_the_value_is_read_as_it_is_typed_and_never_shown(person, typed, value):
     assert [signal.getsignal(one) for one in connector_keys._ENDS] == meant
 
 
+def test_ctrl_c_ends_it_where_a_value_is_typed_too(person):
+    with pytest.raises(KeyboardInterrupt):
+        person.types(b"made-up\x03")
+    assert person.off() == {"ECHO", "ICANON", "ISIG"}
+    person.terminal.show()  # as `open_terminal` does whatever ends it
+    assert termios.tcgetattr(person.mine) == person.before
+
+
+@pytest.mark.parametrize("ends", [False, True])
+def test_ctrl_c_at_a_question_is_enter_unless_that_would_go_on(person, monkeypatch, ends):
+    def interrupted() -> str:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(person.terminal._stream, "readline", interrupted)
+    with pytest.raises(KeyboardInterrupt) if ends else nullcontext():
+        assert person.terminal.ask("Which one? ", ends=ends) == ""
+
+
 @pytest.mark.parametrize("script, code", [
     ([("not shown as you type: ", NEW_KEY), ("to change nothing: ", "")], 0),
-    ([("not shown as you type: ", b"made-up\x03")], 0),
-    ([("not shown as you type: ", "made-up'quote")], 2),                      # an error
+    ([("not shown as you type: ", b"made-up\x03")], 4),
+    ([("not shown as you type: ", "made-up'quote"), ("not shown as you type: ", "")], 0),
     ([("not shown as you type: ", signal.SIGTERM)], 128 + signal.SIGTERM),
     ([("not shown as you type: ", signal.SIGHUP)], 128 + signal.SIGHUP),
     ([("not shown as you type: ", "slow"), ("Asking its provider...", signal.SIGTERM)], 128 + signal.SIGTERM),
@@ -1653,25 +1681,28 @@ def test_the_terminal_is_left_as_it_was_found(tmp_path, crew, fake, script, code
 
 
 def _in_a_terminal(folder: Path, base: str, name: str, script: list[tuple], opened: list[int] | None = None,
-                   shell: str = "", verb: str = "set") -> tuple[int, str]:
-    """Run `connector keys set NAME`, or another ``verb``, on a new terminal, typing each answer when its prompt ends: text and Enter, bytes
-    as they are, or a signal, which the command gets instead. An answer of None closes the terminal there. ``opened``
-    is given the terminal, to type on at any time. With ``shell``, a shell runs it, says whether the terminal is as it
-    was, and then does that."""
+                   shell: str = "", verb: str = "set", words: tuple[str, ...] = (), piped: bytes | None = None) -> tuple[int, str]:
+    """Run `connector keys set NAME`, or another ``verb`` and with more ``words``, on a new terminal, typing each answer when its
+    prompt ends: text and Enter, bytes as they are, or a signal, which the command gets instead. An answer of None closes the
+    terminal there. ``opened`` is given the terminal, to type on at any time. With ``shell``, a shell runs it, says whether the
+    terminal is as it was, and then does that. ``piped`` is what comes on standard input, which so is not the terminal."""
     import fcntl
 
     mine, its = os.openpty()
     if opened is not None:
         opened.append(mine)
-    command = [sys.executable, "-m", "tests.fixtures.key_crew", str(folder), base, "connector", "keys", verb, name]
+    command = [sys.executable, "-m", "tests.fixtures.key_crew", str(folder), base, "connector", "keys", verb, name, *words]
     if shell:
-        then = ('trap : INT QUIT; before=$(stty -g); "$@"; code=$?; [ "$before" = "$(stty -g)" ] && echo "the terminal is '
+        then = ('trap : INT QUIT; before=$(stty -g <&2); "$@"; code=$?; [ "$before" = "$(stty -g <&2)" ] && echo "the terminal is '
                 f'as it was"; {shell}; exit $code')
         command = ["bash", "-c", then, "_", *command]
     child = subprocess.Popen(
-        command, stdin=its, stdout=its, stderr=its, cwd=REPO, start_new_session=True,
-        preexec_fn=lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0), env=constructed_env())
+        command, stdin=its if piped is None else subprocess.PIPE, stdout=its, stderr=its, cwd=REPO, start_new_session=True,
+        preexec_fn=lambda: fcntl.ioctl(1, termios.TIOCSCTTY, 0), env=constructed_env())
     os.close(its)
+    if piped is not None:
+        with child.stdin:
+            child.stdin.write(piped)
     shown = b""
     try:
         for prompt, answer in [*script, (None, None)]:

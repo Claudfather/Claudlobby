@@ -20,7 +20,7 @@ import pytest
 
 from claudlobby import connector_changes, dotenv, session_environment
 from claudlobby.commands import connector_keys
-from claudlobby.connector_changes import (ANOTHER, NEW, NONE, OLD, OWN, SETTINGS, STOPPED, UNSEEN, KeyChange, Reader, Seen,
+from claudlobby.connector_changes import (ANOTHER, NEW, NONE, OLD, OWN, SETTINGS, STOPPED, UNSEEN, KeyChange, KeyChanges, Reader, Seen,
                                           _names_a_key, _processes, _told, named_in, start_files, what_it_has, written_in)
 from claudlobby.env_tiers import Resolution
 from claudlobby.key_checks import FleetCheck, KeyResult
@@ -237,7 +237,7 @@ def test_no_text_of_a_file_is_ever_said_or_kept(tmp_path, old, name, line):
     written, unreadable = written_in([path], {old}, True)
     assert (written, unreadable) == ([(path, 2)], [])
     change = _change(old={old}, written=written)
-    lines, rows = connector_keys._after(change)
+    lines, rows = connector_keys._after(KeyChanges([change]))
     said = "\n".join((*lines, repr(rows), repr(change.keep), repr(change), repr(written)))
     assert f"{path} has it, in line 2, so replace or delete it " in said
     assert _shows(said.replace(str(path), ""), old, NEW_KEY, "HUSHNAME", "hushword") == []
@@ -305,6 +305,8 @@ def test_a_large_file_is_looked_in_without_a_wait(tmp_path):
             settings.write_text(json.dumps({"mcpServers": {"bank": {"args": ["-c", f"{begins}{text}"], "env": {"A_PATH": text}}}}))
             began = time.monotonic()
             assert written_in([path, settings], {OLD_KEY}, True) == ([], []) and named_in([path, settings])[0] == {}
+            path.write_text(f"{begins}{text}{OLD_KEY}\n")  # and in a line that has it, which is taken apart
+            assert written_in([path], {OLD_KEY}, True)[0]
             assert time.monotonic() - began < 20
     assert connector_changes._whole("/a" * 5000) is None  # which no system opens, and each part of it would be looked for
 
@@ -644,7 +646,7 @@ AT_ADA = dict(bots=("ben",), own={"ada": str(ADAS_FILE)}, own_values={"ada": "ma
 def test_an_old_key_can_go_only_when_nothing_here_has_it_or_may_have_it(fields, says):
     change = _change(**fields)
     assert change.keep == says
-    text = "\n".join(connector_keys._after(change)[0])
+    text = "\n".join(connector_keys._after(KeyChanges([change]))[0])
     assert ("you can delete it" in text) == (says == []) and (f"Keep the old {KEY} valid" in text) == bool(says)
     assert all(why in text for why in says or ()) and OLD_KEY not in text and NEW_KEY not in text + repr(change)
 
@@ -660,9 +662,9 @@ def test_an_old_key_can_go_only_when_nothing_here_has_it_or_may_have_it(fields, 
     (Seen(UNSEEN), {"cleo": None}, False, "was restarted and could not be looked at, so what it runs with is not known."),
 ])
 def test_a_bot_that_declares_no_use_of_the_key_is_told_of_the_old_one_all_the_same(seen, restarted, late, says):
-    change = _change(seen=_with(*CLEO, has=seen.has, old_in=seen.old_in), restarted=restarted)
+    change = _change(seen=_with(*CLEO, has=seen.has, old_in=seen.old_in), restarted=restarted, had_it={"cleo"})
     assert (change.late("cleo"), change.holders) == (late, ["cleo"] if late else [])
-    assert f"\n  cleo {says}\n" in "\n".join(connector_keys._after(change)[0])
+    assert f"\n  cleo {says}\n" in "\n".join(connector_keys._after(KeyChanges([change]))[0])
 
 
 def test_a_bot_that_declares_no_use_of_a_number_is_not_told_of_an_old_one():
@@ -750,7 +752,7 @@ def look(tmp_path, monkeypatch):
         monkeypatch.setattr(connector_changes, "start_files", lambda _contexts: [])
         monkeypatch.setattr(session_environment, "read", lambda _process: {"PATH": "/bin", **variables})
         change = _change(context=SimpleNamespace(paths=paths, fleet=SimpleNamespace(name="crew", bots={})), **fields)
-        change.look()
+        KeyChanges([change]).look()
         return change
     return run
 

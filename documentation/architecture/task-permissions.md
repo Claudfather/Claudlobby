@@ -23,9 +23,32 @@ credentials. These fields and the reason are retained in the host's Plane.
 The scope digest covers all three fields; it is not a bearer credential.
 
 `task permission list` lists the requests still waiting for a decision in the selected fleet (permission id, kind, who asked, task and its title, target; `--json` adds when it was asked and, for a merge, its project and branch). A request whose task has ended or gone to another assignment can only be declined: it comes after all the others and says so (`"open": false` in `--json`), and the workspace's list leaves it out. When some requests could not be read, it says that more may be waiting than are listed (`unread` in `--json`). It reads the same records as the workspace's request list and, like `show`, may be run by a bot or an operator; it has no expiry column because requests do not expire. `task permission show PERMISSION_ID` reads the original scope, requester, task,
-assignment and latest decision. A local operator uses
-`task permission approve|decline|revoke PERMISSION_ID --scope-sha256 DIGEST
---reason TEXT --request-id UUID`. The CLI previews the complete record and
+assignment and latest decision.
+
+A person answers at the computer's own terminal:
+
+```bash
+claudlobby --fleet TEAM task permission approve
+```
+
+or `decline`. With one request waiting it shows that one, with several it lists
+them and asks which. It shows who asks, the task's title (its start, when it is
+very long), and in full the reason, every limit, the target and the action, with
+the last two right above the question. Each line that a team wrote starts with
+`>`. Characters that draw nothing are written out, and so are the line breaks of
+a target and of any text of more than 20 lines. When a letter may not be the one
+it looks like, the text is there a second time in plain letters. A request with
+more lines than the window says so. Only the typed word (`APPROVE` or `DECLINE`)
+decides, and the decision holds for exactly what was shown: a request that
+changed meanwhile is refused. Before it records the answer it prints the
+complete command, which gives the same answer again if the result was lost and
+never a second one. Without `--reason TEXT` it records "Decided at the terminal
+on this computer." An identifier or a digest that is given has to match.
+
+The complete form is `task permission approve|decline|revoke PERMISSION_ID
+--scope-sha256 DIGEST --reason TEXT --request-id UUID`. `revoke` always takes it,
+and so does every call with `--json` or without a terminal. It previews the
+complete record as JSON and
 requires confirmation through the operator terminal. Generated bot and timer
 contexts cannot use this door: it refuses their selectors and, on an activated
 host, refuses before the terminal opens when the process runs inside a managed

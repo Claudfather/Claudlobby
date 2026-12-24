@@ -34,7 +34,7 @@ from uuid import uuid4
 
 import pytest
 
-from claudlobby import assignment_delivery, message_operations, message_queries, message_transport
+from claudlobby import assignment_delivery, message_operations, message_queries, message_transport, task_operations
 from claudlobby.__main__ import main
 from claudlobby.message_queries import MessageIdentity, ReceiptObservation
 from claudlobby.message_transport import TransportOutcome
@@ -255,6 +255,27 @@ def test_an_unlinked_report_retry_types_nothing_into_a_busy_pane(active, monkeyp
     assert sent["data"]["message_id"] == first["data"]["message_id"] and len(pane.sends) == 2
     assert _attempts(capsys, root, request_id) == [("failed", _MENU), ("failed", _BUSY), ("submitted", None)]
     assert pane.idle_only == [False, True], "only the retry's native send refuses a turn under the lock"
+
+
+def test_a_recorded_report_that_names_a_bots_own_file_is_still_sent_again(active, monkeypatch, capsys):
+    """An older version took a file in a bot's own folder as --artifact; a new report is refused with it. The recorded
+    one keeps its retry, linked or not: nobody else would tell the manager."""
+    root, host = active
+    assignment = _worker_assignment(monkeypatch, root, host)
+    pane = _Pane(monkeypatch, _REFUSED, _REFUSED, _SUBMITTED, _SUBMITTED)
+    pane.native(monkeypatch, message_operations, "send_committed_native_attempt")
+    pane.native(monkeypatch, message_operations, "send_unlinked_report", **_QUIET)
+    report = ("--summary", "Finished", "--artifact", "file:///srv/example/runtime/bots/worker/data/notes.md",
+              "--request-id")
+    commands = [(*words, *report, str(uuid4())) for words in (
+        ("assignment", "complete", assignment), ("fleet", "reports", "submit", "--status", "completed"))]
+    with monkeypatch.context() as older:
+        for owner in (task_operations, message_operations):
+            older.setattr(owner, "refuse_bot_folder_artifacts", lambda report: None, raising=False)
+        first = [_run(capsys, root, *command, expected=5)["data"]["message_id"] for command in commands]
+    again = [_run(capsys, root, *command, "--retry-uncertain", expected=0)["data"]["message_id"]
+             for command in commands]
+    assert again == first and pane.sends == first * 2
 
 
 def test_no_other_send_asks_whether_a_turn_runs(active, monkeypatch, capsys, tmp_path):  # noqa: F811
