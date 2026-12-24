@@ -1161,6 +1161,14 @@ class TestAsTheShellReadsIt:
         estate.sourced("manager", f"export MANAGER_TG='{TG}'\n")
         assert one(estate.check(), "MANAGER_TG").result == "works"
 
+    def test_a_line_with_a_space_before_its_sign_sets_nothing_else(self, estate, fake):
+        """To a shell it is a command with that name, so it neither gives the name a value nor any other one."""
+        telegram(fake, {TG: "acme_manager_bot"})
+        estate.add("manager", telegram=True, token_env="MANAGER_TG")
+        for text, result in ((f"MANAGER_TG='{TG}'\nOTHER = MANAGER_TG\n", "works"), ("OTHER = MANAGER_TG\n", "missing")):
+            estate.sourced("manager", text)
+            assert one(estate.check(), "MANAGER_TG").result == result
+
     def test_a_token_env_token_without_export_is_tested(self, estate, fake):
         """The session's own shell reads the variable token_env names."""
         token = f"{TG}|x"

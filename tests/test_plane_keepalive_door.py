@@ -333,6 +333,26 @@ def test_pid_guard_honors_fresh_claims_and_ignores_stale_ones(tmp_path, *, scrat
         holder.kill()
 
 
+@pytest.mark.parametrize("timeout, claim_age, emits", [("01750", 1100, False), ("090", 110, True)])
+def test_a_leading_zero_in_the_emit_timeout_is_read_in_base_10(
+    tmp_path, timeout, claim_age, emits, *, scratch_plane_env
+):
+    """A running emit's claim holds for the timeout plus 10 s; a tick that emits takes it over."""
+    import os
+    libdir, bot, env = _rig(tmp_path, scratch_plane_env=scratch_plane_env)
+    env["KEEPALIVE_EMIT_TIMEOUT_S"] = timeout
+    holder = subprocess.Popen(["sleep", "300"])
+    try:
+        pidf = bot / "data" / ".plane-presence.pid"
+        pidf.write_text(str(holder.pid))
+        os.utime(pidf, (time.time() - claim_age,) * 2)
+        r = _tick(libdir, bot, env)
+        assert r.returncode == 0, r.stderr
+        assert (pidf.read_text() != str(holder.pid)) is emits
+    finally:
+        holder.kill()
+
+
 def test_wedged_emit_is_reaped_at_the_timeout(tmp_path, *, scratch_plane_env):
     """Retro round: under a PERMANENTLY wedged rung the unbounded emit
     made pileup a rate, not a ceiling (~720 stuck procs/day on the

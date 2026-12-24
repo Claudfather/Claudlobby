@@ -119,6 +119,17 @@ def test_a_turn_that_only_just_ended_is_given_its_moment(look):
     assert time.monotonic() - started > 1
 
 
+@pytest.mark.parametrize("settle, ago", [("0120", 100), ("090", 60)])
+def test_a_leading_zero_in_the_settle_time_is_read_in_base_10(look, settle, ago):
+    slept = look.dir / "slept"
+    sleep = look.dir / "bin" / "sleep"
+    sleep.write_text(f'#!/bin/bash\nprintf "%s\\n" "$1" >> "{slept}"\n')
+    sleep.chmod(0o755)
+    assert look(_screen(""), marks={".turn-ended": ago}, COMPACT_TURN_SETTLE_S=settle) == "none"
+    assert slept.exists(), "no wait for the turn that had just ended"
+    assert 0 < int(slept.read_text().split()[0]) <= int(settle) - ago
+
+
 def test_a_background_command_is_named_by_its_program_and_never_by_its_arguments(look):
     (look.dir / "args").write_text(
         "  100     1 bash start-bot.sh\n  101   100 claude --resume x\n"
