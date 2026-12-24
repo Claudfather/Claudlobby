@@ -374,6 +374,7 @@ def merge(tmp_path, monkeypatch):
     rule = macos_choice._test_local()
     monkeypatch.setattr(macos_choice, "_test_local", lambda: rule)
     monkeypatch.setattr(macos_choice, "REPO", repo)
+    make.git = git
     return make
 
 
@@ -388,15 +389,25 @@ def test_a_test_merge_into_an_old_base_adds_none_of_mains_changes(merge):
     assert macos_choice.changed_paths(*merge({"src.py": "new"}, stale=True)) == ["src.py"]
 
 
-def test_a_pull_request_that_has_landed_still_has_its_changes(merge):
+@pytest.mark.parametrize("state", ["landed", "gone"])
+def test_the_test_merges_own_base_counts_when_the_branch_cannot_tell(merge, state):
     shas = merge({"src.py": "new"})
-    macos_choice._git("update-ref", "refs/remotes/origin/main", "HEAD")
+    merge.git("update-ref", *(["refs/remotes/origin/main", "HEAD"] if state == "landed" else ["-d", "refs/remotes/origin/main"]))
     assert macos_choice.changed_paths(*shas) == ["src.py"]
+
+
+def test_two_merge_bases_with_the_branch_leave_the_test_merges_own(merge):
+    """The pull request has main's newest commit, and its own first commit has landed by itself."""
+    commit, head, branch = merge({"src.py": "new"}, stale=True)
+    landed = merge.git("commit-tree", f"{head}^{{tree}}", "-p", f"{head}^2", "-p", f"{head}^1", "-m", "the first lands")
+    merge.git("update-ref", "refs/remotes/origin/main", landed)
+    assert len(merge.git("merge-base", "--all", head, landed).split()) == 2
+    assert macos_choice.changed_paths(commit, head, branch) == ["other.py", "src.py"]
 
 
 def test_changes_that_cannot_be_told_are_refused(merge):
     commit, head, branch = merge({"src.py": "new"})
-    for shas in (("0" * 40, head, branch), (commit, "0" * 40, branch), (commit, head, "gone")):
+    for shas in (("0" * 40, head, branch), (commit, "0" * 40, branch)):
         with pytest.raises(macos_choice.ChoiceError, match="can't be told"):
             macos_choice.changed_paths(*shas)
 

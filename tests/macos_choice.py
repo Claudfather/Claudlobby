@@ -115,11 +115,14 @@ def changed_paths(merge, head, branch):
             raise ValueError("the checkout is not the pull request's test merge")
         if _git("rev-parse", "--is-shallow-repository").strip() != b"false":
             raise ValueError("the checkout holds no full history")
-        # From the merge base, so that an edit also made on the base branch counts. GitHub may have merged into a
-        # base weeks old, so the branch as it is now counts too, unless the pull request has landed in it.
-        live = f"refs/remotes/origin/{branch}"
-        landed = _git("merge-base", tip, live).decode("ascii").strip() == tip
-        fork, = _git("merge-base", "--all", tip, base, *([] if landed else [live])).decode("ascii").split()
+        # From the merge base, so that an edit also made on the base branch counts. With the branch as it is now,
+        # since GitHub may have merged into a base weeks old. The test merge's own base counts where that can't
+        # tell: the branch is gone, the pull request has landed in it, or they have several merge bases.
+        live = _git("for-each-ref", "--format=%(objectname)", f"refs/remotes/origin/{branch}").decode("ascii").split()
+        forks = _git("merge-base", "--all", tip, *live).decode("ascii").split() if live else []
+        if len(forks) != 1 or forks == [tip]:
+            forks = _git("merge-base", "--all", tip, base).decode("ascii").split()
+        fork, = forks
         paths = os.fsdecode(_git("diff", "--name-only", "--no-renames", "-z", fork, tip)).split("\0")[:-1]
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         raise ChoiceError(f"The changed files can't be told: {error}") from error
