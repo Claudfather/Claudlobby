@@ -1200,7 +1200,7 @@ def _drop_ins(adapter, row, unit):
 
 
 def _hold_properties(unit, block):
-    from .supervision_inventory import _key_values
+    from .standalone.supervision_inventory import _key_values
     props = _key_values(block.splitlines())
     if props.get("Id") != unit or "DropInPaths" not in props:
         raise UpdateError("held unit properties are not exact")

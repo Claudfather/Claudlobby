@@ -13,6 +13,7 @@ import signal
 import stat
 import subprocess
 import sys
+import time
 from xml.parsers.expat import ExpatError
 
 from .resources import PackageResources, get_resources
@@ -49,7 +50,7 @@ class Adapter:
 
     _FUNCTIONS = frozenset({
         "svc_inventory_catalog", "svc_inventory_properties", "svc_inventory_disabled", "svc_inventory_state", "svc_bot_unit_owned_by",
-        "svc_inventory_failed", "svc_inventory_launchd_batch",
+        "svc_inventory_launchd_batch",
         "svc_activation_snapshot", "svc_activation_assert_external", "svc_activation_assert_external_each",
         "svc_activation_pause", "svc_activation_resume", "svc_activation_reload",
         "svc_activation_clear_runtime_mask",
@@ -175,6 +176,25 @@ class Adapter:
         if result.returncode:
             raise InventoryError(f"{function} failed ({result.returncode}): {result.stderr.strip()}")
         return result.stdout
+
+    def failed_units(self):
+        """Share one read deadline, selected GUI, environment and process-group cleanup."""
+        from .supervisor import SupervisorRefused, select
+        deadline = time.monotonic() + 30
+
+        def read(argv):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise SupervisorRefused("failed-unit observation timed out")
+            try:
+                result = self._invoke(argv, remaining)
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                raise SupervisorRefused(f"failed-unit observation unavailable: {exc}") from exc
+            if result.returncode:
+                raise SupervisorRefused(f"failed-unit observation failed: {result.stderr.strip()}")
+            return result.stdout
+
+        return select(read).failed_units()
 
     def one_pass(self, catalog: str) -> OnePassAdapter:
         """This adapter for one whole read that has just read ``catalog`` (the operator gate's)."""
@@ -478,6 +498,12 @@ def _key_values(lines) -> dict[str, str]:
 _SHOWN_PROPERTIES = frozenset({"Id", "LoadState", "ActiveState", "UnitFileState", "FragmentPath",
                                "DropInPaths", "NeedDaemonReload", "Triggers", "TriggeredBy"})
 _SHOWN_SERVICE_PROPERTIES = frozenset({"WorkingDirectory", "Environment", "ExecStart"})
+
+
+def _show_blocks(text):
+    for block in text.split("\n\n"):
+        if block.strip():
+            yield block, _key_values(block.splitlines())
 
 
 def _properties(text, *, foreign=False, parked=False):

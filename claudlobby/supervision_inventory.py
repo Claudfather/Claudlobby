@@ -32,9 +32,10 @@ import time
 from .standalone.resources import PackageResources
 
 from .standalone.supervision_inventory import (
-    Adapter, CatalogChanged, InventoryError, _LAUNCHD_WORKERS, _LISTED, _NAME, _SUFFIXES, _SYSTEMD_NAME, _catalog, _darwin_binding, _darwin_disabled, _darwin_print,
-    _darwin_source, _key_values, _launchd_change, _launchd_header, _launchd_missing, _launchd_row,
-    _linux_consumer, _properties, _some_names, _user_job,
+    Adapter, CatalogChanged, InventoryError, _LAUNCHD_WORKERS, _LISTED, _NAME, _SUFFIXES,
+    _SYSTEMD_NAME, _catalog, _darwin_binding, _darwin_disabled, _darwin_print, _darwin_source,
+    _launchd_change, _launchd_missing, _linux_consumer, _properties, _show_blocks, _some_names,
+    _user_job,
 )
 
 
@@ -465,15 +466,6 @@ def _require_no_selection(data_root):
         raise InventoryError(f"bootstrap selection cannot be proved absent: {exc}") from exc
 
 
-def launchd_list_rows(text: str) -> list[list[str]]:
-    """Every row of a launchctl list output after its header, in the catalog's grammar."""
-    lines = text.splitlines()
-    # A later header could hide earlier failed jobs and close their incidents.
-    if not lines or not _launchd_header(lines[0]):
-        raise InventoryError("launchctl list printed no header at the start")
-    return [_launchd_row(row) for row in lines[1:]]
-
-
 def _consumer_rows(text):
     """A Linux catalog's rows as ``_catalog`` reads them, as (key, value) pairs in order: without
     the units ``_linux_consumer`` leaves out."""
@@ -496,23 +488,12 @@ def _catalog_change(old, new):
     return "; ".join(parts) or "the same units, listed in another order"
 
 
-def _show_blocks(text):
-    for block in text.split("\n\n"):
-        if block.strip():
-            yield block, _key_values(block.splitlines())
-
-
 def exact_systemd_blocks(text: str, names: tuple[str, ...]) -> dict[str, str]:
     """Retain raw property blocks only for a complete, ordered set of exact units."""
     blocks = list(_show_blocks(text))
     if tuple(values.get("Id") for _, values in blocks) != names or len(set(names)) != len(names):
         raise InventoryError("incomplete native properties batch")
     return {values["Id"]: raw for raw, values in blocks}
-
-
-def systemd_show_blocks(text: str) -> list[dict[str, str]]:
-    """`systemctl show` of several units: one dict per blank-line-separated block."""
-    return [values for _, values in _show_blocks(text)]
 
 
 def _environment(text):
