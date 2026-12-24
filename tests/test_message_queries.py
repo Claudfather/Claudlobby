@@ -309,6 +309,40 @@ def test_message_list_operator_scope_and_pending_receipt(estate, monkeypatch):
     assert row["received_at"] is None
 
 
+def test_message_list_asks_the_exact_time_only_near_its_window(estate, monkeypatch):
+    """The exact instant of a message is a call into Python, so a list asks it only of rows whose own
+    day lies near the window, and leaves out none that the instant would keep: an offset can put a
+    message's day one before the window or one after it."""
+    ctx, conn = estate
+    operator = replace(ctx, caller=ACTORS["human:operator"], caller_fleet_uid=None)
+    # listed_messages asks for the day from 2026-09-27T01:00:00Z on
+    kept = {"2026-09-27T01:00:00Z", "2026-09-26T02:00:00-23:00", "2026-09-28T00:59:59.5Z", "2026-09-29T00:58:00+23:59",
+            "2026-09-27 12:00:00+00:00"}
+    left_out = {"2026-09-27T00:59:59Z", "2026-09-26T01:59:59-23:00", "2026-09-28T01:00:00+00:00",
+                "2026-09-29T00:59:00+23:59"}
+    far = {"2026-08-01T00:00:00Z", "2026-09-25T23:59:59Z", "2026-09-30T00:00:00Z", "2027-01-01T00:00:00Z"}
+    if sys.version_info >= (3, 11):                                  # older ones read no other form
+        kept.add("20260927T120000Z")
+        left_out.add("20260801T000000Z")
+    sent = {communication(conn, number, occurred_at=at): at
+            for number, at in enumerate(sorted(kept | left_out | far), 1)}
+    asked, exact = set(), q._utc_key
+    monkeypatch.setattr(q, "_utc_key", lambda value: asked.add(value) or exact(value))
+
+    assert {sent[message_id] for message_id in listed_messages(operator)} == kept
+    assert asked & set(sent.values()) == kept | left_out
+
+
+@pytest.mark.parametrize("instant, by, day", [
+    ("2026-03-01T00:00:00.000000+00:00", -1, "2026-02-28"),
+    ("2026-12-31T23:59:59.999999+00:00", 1, "2027-01-01"),
+    ("0001-01-01T00:00:00.000000+00:00", -1, "0001-01-01"),
+    ("9999-12-31T23:59:59.999999+00:00", 1, "9999-12-31"),
+], ids=["month", "year", "first", "last"])
+def test_the_day_to_spare_stops_at_either_end_of_the_calendar(instant, by, day):
+    assert q._day(instant, by) == day
+
+
 @contextmanager
 def ingest_daemon(monkeypatch, *, answer=DAEMON_ANSWER):
     """Where the receipt check probes the ingest daemon, a real listener on a
