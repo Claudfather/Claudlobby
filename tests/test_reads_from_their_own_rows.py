@@ -42,7 +42,9 @@ def _record(root, raws) -> None:
 
 
 def _counted(conn, read):
-    """What *read* gives, and how many steps SQLite took for it."""
+    """What *read* gives, and how many steps SQLite took for it. The first, uncounted read prepares the statements:
+    newer versions of SQLite count that as well, and Python keeps them prepared for the next read."""
+    read()
     steps: list[None] = []
     conn.set_progress_handler(lambda: steps.append(None), 1)
     try:
