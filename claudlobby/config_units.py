@@ -195,14 +195,20 @@ def validate_git_units(units: list[dict], installation) -> None:
               "enroll", "admission", "service", "platform", "sha256", "mode"}
     if not isinstance(units, list):
         raise PlanError("effective configuration native units are invalid")
-    seen = set()
+    expected = {"CLAUDLOBBY_ROOT": str(installation.data_root),
+                "CLAUDLOBBY_INSTALLATION": str(installation.directory),
+                "CLAUDLOBBY_CLI": str(installation.cli), "CLAUDLOBBY_NATIVE_DIR": str(installation.native),
+                "CLAUDLOBBY_LIBRARY_DIR": str(installation.source / "library")}
+    by_source = {}
     for item in units:
         if not isinstance(item, dict) or set(item) != fields:
             raise PlanError("effective configuration native unit fields are invalid")
         source, directory, env = item["source"], item["working_directory"], item["environment"]
-        if (not isinstance(source, str) or not Path(source).is_absolute() or ".." in Path(source).parts
-                or source in seen or not isinstance(directory, str) or not Path(directory).is_absolute()
-                or ".." in Path(directory).parts or item["platform"] not in {"Linux", "Darwin"}
+        path = Path(source) if isinstance(source, str) else None
+        working = Path(directory) if isinstance(directory, str) else None
+        if (path is None or not path.is_absolute() or ".." in path.parts
+                or source in by_source or working is None or not working.is_absolute()
+                or ".." in working.parts or item["platform"] not in {"Linux", "Darwin"}
                 or item["scope"] not in {"host", "fleet", "bot"}
                 or item["phase"] not in {"bots", "ingest", "producers"}
                 or (item["scope"] == "bot") != (item["phase"] == "bots")
@@ -212,11 +218,7 @@ def validate_git_units(units: list[dict], installation) -> None:
                 or not isinstance(env, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in env.items())
                 or any(key in env for key in ("CLAUDLOBBY_RELEASE_ID", "CLAUDLOBBY_ARTIFACT_ID"))):
             raise PlanError("effective configuration native unit identity is invalid")
-        seen.add(source)
-        expected = {"CLAUDLOBBY_ROOT": str(installation.data_root),
-                    "CLAUDLOBBY_INSTALLATION": str(installation.directory),
-                    "CLAUDLOBBY_CLI": str(installation.cli), "CLAUDLOBBY_NATIVE_DIR": str(installation.native),
-                    "CLAUDLOBBY_LIBRARY_DIR": str(installation.source / "library")}
+        by_source[source] = item
         if any(env.get(key) != value for key, value in expected.items()):
             raise PlanError("effective native unit belongs to another installation")
         if ((item["scope"] in {"fleet", "bot"} and not isinstance(item["fleet"], str))
@@ -225,14 +227,14 @@ def validate_git_units(units: list[dict], installation) -> None:
             raise PlanError("effective native unit fleet/bot binding is invalid")
         suffix = ".plist" if item["platform"] == "Darwin" else ".service"
         admission = item["admission"]
-        if Path(source).suffix == ".timer":
-            if item["platform"] != "Linux" or admission is not None or item["service"] != Path(source).stem + ".service":
+        if path.suffix == ".timer":
+            if item["platform"] != "Linux" or admission is not None or item["service"] != path.stem + ".service":
                 raise PlanError("effective timer has an invalid service binding")
-        elif is_unit_template(Path(source).name):
+        elif is_unit_template(path.name):
             if item["platform"] != "Linux" or admission is not None or item["service"] is not None:
                 raise PlanError("effective native template is invalid")
         else:
-            if (Path(source).suffix != suffix or item["service"] is not None
+            if (path.suffix != suffix or item["service"] is not None
                     or not isinstance(admission, dict)
                     or set(admission) != {"kind", "unit", "mode", "argv", "command"}
                     or admission["kind"] != "git-native-v1"):
@@ -242,13 +244,13 @@ def validate_git_units(units: list[dict], installation) -> None:
             except ValueError as exc:
                 raise PlanError("effective native unit has an invalid Git entry") from exc
             if (parsed.argv[0] != str(installation.cli) or parsed.root != installation.data_root
-                    or parsed.unit != Path(source).stem or parsed.phase != item["phase"]
+                    or parsed.unit != path.stem or parsed.phase != item["phase"]
                     or parsed.unit != admission["unit"] or parsed.mode != admission["mode"]
                     or list(parsed.command) != admission["command"]):
                 raise PlanError("effective native command differs from its Git entry")
     for timer in (item for item in units if item["service"] is not None):
-        matches = [item for item in units if item["source"] == str(Path(timer["source"]).with_name(timer["service"]))]
-        if (len(matches) != 1 or any(timer[key] != matches[0][key] for key in
+        service = by_source.get(str(Path(timer["source"]).with_name(timer["service"])))
+        if (service is None or any(timer[key] != service[key] for key in
                 ("scope", "phase", "fleet", "bot", "working_directory", "environment", "enroll"))):
             raise PlanError("effective timer has no matching native service")
 
