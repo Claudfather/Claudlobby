@@ -290,8 +290,8 @@ bots:
 ```
 
 These are emitted as `export MY_CUSTOM_VAR="value"` in `bot.conf`. `config validate` refuses a few names, here and
-in `secret_files:`, and names the bot and the key: `CLAUDNA_STATE_DIR` and `CLAUDLOBBY_NATIVE_DIR`, names that start
-with `PUBLIC_WRITE_GUARD_`, for a team with projects names that start with `PROJECT_TIER_` or `PROJECT_REPOS_`, and
+in `secret_files:`, and names the bot and the key: `CLAUDLOBBY_ROOT`, `CLAUDLOBBY_NATIVE_DIR` and `CLAUDNA_STATE_DIR`,
+names that start with `PUBLIC_WRITE_GUARD_` or `GH_MENTION_`, for a team with projects names that start with `PROJECT_TIER_` or `PROJECT_REPOS_`, and
 for a bot that has the public-write guard [those that it needs](fleet-yaml-schema.md#botsnamepublic_write_guard--fleetdefaultspublic_write_guard).
 
 ### Bot-Specific Secret Files

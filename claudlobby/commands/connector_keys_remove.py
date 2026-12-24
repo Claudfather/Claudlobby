@@ -1,21 +1,26 @@
 """`connector keys remove`: take one key away from a team, or from one bot, at a person's terminal (#3401).
 
 The operation is `key_removal`, and the terminal, the restarts and how each bot stands afterwards are those of
-`connector keys set`. As there, only the terminal is shown the end of a key.
+`connector_keys`. Only the terminal is shown the end of a key.
 """
 
 from __future__ import annotations
 
+from functools import partial
+
 from ..command_result import CommandOutput
-from .connector_keys import _also, _answers, _data, _names, _s, _tests, _to_restart, _whose, at_a_terminal, finish
+from .connector_keys import (_also, _answers, _data, _names, _s, _several, _to_restart, _whose, at_a_terminal, finish,
+                             refuse_words)
 
 
 def remove(args) -> CommandOutput:
+    from ..connector_changes import KEY_TYPED
     from ..key_removal import begin_remove
 
-    return at_a_terminal(
-        args, begin_remove, _ask_and_remove, again="`connector keys list` says what each bot has now",
-        why="it takes no value. If a key was in what you just typed, create another one at its provider and save that")
+    if args.extra or "=" in args.name:
+        refuse_words(args, args.extra, "one key's name, and only --bot and --json after it", f"it takes no value. {KEY_TYPED}")
+    return at_a_terminal(args, partial(begin_remove, name=args.name), _ask_and_remove,
+                         again="`connector keys list` says what each bot has now")
 
 
 def _by(bots, what: dict) -> list[tuple[object, list[str]]]:
@@ -60,10 +65,6 @@ def _instead(change) -> list[str]:
     return said
 
 
-def _several(label: str, texts: list[str]) -> list[str]:
-    return [f"  {'' if at else label:<9}  {text}" for at, text in enumerate(texts)]
-
-
 def _own(change) -> list[str]:
     return [*(f"  Unchanged  {bot} gets its own token by this name too, from {key}" for bot, key in change.own_token.items()),
             *(f"  Unchanged  {bot} keeps a value of its own, in {path}" for bot, path in change.own.items()),
@@ -71,7 +72,7 @@ def _own(change) -> list[str]:
               for bot, path in change.blank.items())]
 
 
-def _summary(change, groups) -> list[str]:
+def _summary(changes, change) -> list[str]:
     """What there is to say yes to, what it takes away first."""
     from ..credentials import shown_ending
     from ..key_listing import in_words
@@ -84,12 +85,12 @@ def _summary(change, groups) -> list[str]:
              f"  From       {in_words(change.level, change.bot or '')}: {change.path}", *_several("Instead", _instead(change))]
     if change.left.still or any(source.level and source.set is not False for source in change.then.values()):
         # With nothing instead, or what is not known, there is nothing to test.
-        lines += _answers(change, groups, change.left.enough.values())
-    if told := {bot for group in groups if group.state == "failing" for bot in group.affected}:
+        lines += _answers(change, change.left.enough.values())
+    if told := {bot for group in change.answers if group.state == "failing" for bot in group.affected}:
         told = sorted(told - {change.context.fleet.manager})
         lines.append(f"  Message    {_names(['the manager', 'the alert chat', *told])} are told of this key problem, unless "
                      "they were before")
-    running, stopping, stopped = _to_restart(change)
+    running, stopping, stopped = _to_restart(changes)
     keeps = [bot for bot in running if change.saw(bot).old_in]
     if keeps:
         lines.append(f"  Restart    {_names(keeps)} {_s(keeps, 'keeps', 'keep')} the old {change.what} until "
@@ -128,18 +129,15 @@ def _nothing_there(change) -> tuple[str, ...]:
     return f"{said}, so there is nothing to remove. Nothing was changed.", *now, *_own(change)
 
 
-def _ask_and_remove(terminal, change) -> CommandOutput:
-    data = _data(change, "removed") | {"instead": _instead_data(change)}
+def _ask_and_remove(terminal, changes) -> CommandOutput:
+    change, data = changes.keys[0], partial(_data, changes, "removed", more=lambda change: {"instead": _instead_data(change)})
     if not change.there:
-        return CommandOutput(data, lines=_nothing_there(change))
+        return CommandOutput(data(), lines=_nothing_there(change))
     terminal.say(f"{change.name}, for {_whose(change) if change.bot else f'the whole of {change.fleet}'}")
     if change.gets_another or change.left.still:
         terminal.say("  Asking the provider about what applies instead...")
-    groups = change.test()
-    data |= _tests(change, groups)
-    terminal.say(*_summary(change, groups))
+    changes.test(change.instead)
+    terminal.say(*_summary(changes, change))
     if terminal.ask("Remove it? Type yes, or press Enter to change nothing: ").lower() not in ("yes", "y"):
-        return CommandOutput(data, lines=("Nothing was changed.",))
-    done = finish(terminal, change, data, "removed", change.remove)
-    data["instead"] = _instead_data(change)  # as it was read again after that
-    return done
+        return CommandOutput(data(), lines=("Nothing was changed.",))
+    return finish(terminal, changes, "removed", lambda: changes.write(change.remove, change.is_gone, "removed"), data)

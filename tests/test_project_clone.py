@@ -10,6 +10,7 @@ import subprocess
 import pytest
 
 from claudlobby import git_projects as gp
+from claudlobby.project_folder_scan import CACHES
 from tests.conftest import constructed_env
 from tests.test_project_create import git
 
@@ -127,6 +128,99 @@ def test_an_interrupted_clone_never_passes_for_a_copy(project, tmp_path):
     assert _clone_step(bot_dir, f"shop={bare}") == ["rc=0"]
     assert sorted(p.name for p in (bot_dir / "projects").iterdir()) == ["shop"]
     assert (bot_dir / "projects/shop/.gitignore").read_text() == gp.STARTING_GITIGNORE
+
+
+#: The Finder's picture file, whose name ends in a line break, never gets into a bot's copy.
+LEFT_OUT = sorted({*CACHES} - {"Icon\r"})
+
+
+def _project_with(tmp_path, *names, **environment):
+    """A shared project that has only these files, and a bot's new copy of it."""
+    work, bare, bot_dir = tmp_path / "work", tmp_path / "shop.git", tmp_path / "engineer"
+    git("init", "-q", "-b", "main", str(work))
+    for name in names:
+        _write(work / name)
+    git("add", "-Af", cwd=work)
+    git("commit", "-qm", "start", cwd=work)
+    git("clone", "-q", "--bare", str(work), str(bare))
+    (bot_dir / "logs").mkdir(parents=True)
+    assert _clone_step(bot_dir, f"shop={bare}", **environment) == ["rc=0"]
+    copy = bot_dir / "projects/shop"
+    assert git("status", "--porcelain", cwd=copy).stdout == ""  # the list itself is no change to the project
+    return copy
+
+
+def _write(path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("x")
+
+
+def _added(copy):
+    """What "add everything" takes in, once packages and caches lie at the top and in a folder."""
+    for name in LEFT_OUT:
+        for place in ("", "web/"):
+            _write(copy / f"{place}{name}{'' if name == '.DS_Store' else '/new'}")
+    _write(copy / "page.html")
+    git("add", "-A", cwd=copy)
+    return git("diff", "--cached", "--name-only", cwd=copy).stdout.split()
+
+
+def test_a_copy_of_a_project_without_an_ignore_list_leaves_packages_and_caches_out(tmp_path):
+    assert _added(_project_with(tmp_path, "index.html")) == ["page.html"]
+
+
+@pytest.mark.parametrize("kept", ["lib/node_modules/one.js", "Node_Modules/one.js", "lib/node_modules"])
+def test_a_name_the_project_has_files_under_is_not_left_out(tmp_path, kept):
+    added = [name.lower() for name in _added(_project_with(tmp_path, kept))]  # a Mac keeps the project's spelling
+    assert added == ["node_modules/new", "page.html", "web/node_modules/new"]
+
+
+def test_a_project_with_its_own_ignore_list_decides_for_itself(tmp_path):
+    copy = _project_with(tmp_path, ".gitignore")
+    assert {f"{name}/new" for name in LEFT_OUT if name != ".DS_Store"} < set(_added(copy))
+
+
+def test_a_file_that_git_would_overwrite_unasked_stays_in_sight(tmp_path):
+    copy = _project_with(tmp_path, "index.html")
+    _write(copy / ".env")
+    assert git("status", "--porcelain", cwd=copy).stdout == "?? .env\n"
+
+
+@pytest.mark.parametrize("template", ["no folder", "no line break", "a link", "a linked folder"])
+def test_the_list_a_git_template_brings(tmp_path, template):
+    """`git init` settings of a person may bring a list, or a link to the one they use everywhere."""
+    folder, mine = tmp_path / "template", tmp_path / "mine"
+    _write(mine / "exclude")
+    folder.mkdir()
+    if template == "no line break":
+        shutil.copytree(mine, folder / "info")
+    elif template == "a link":
+        (folder / "info").mkdir()
+        (folder / "info/exclude").symlink_to(mine / "exclude")
+    elif template == "a linked folder":
+        (folder / "info").symlink_to(mine)
+    copy = _project_with(tmp_path, "index.html", GIT_TEMPLATE_DIR=folder)
+    assert (mine / "exclude").read_text() == "x"
+    linked = template.startswith("a link")
+    assert ("node_modules/new" in _added(copy)) is linked
+    if template == "no line break":
+        assert (copy / ".git/info/exclude").read_text().startswith("x\n")
+
+
+def test_nothing_is_left_out_when_it_is_not_known_what_the_project_has(tmp_path):
+    stub = tmp_path / "stub"
+    stub.mkdir()
+    (stub / "git").write_text(f'#!/bin/sh\n[ "$3" != ls-files ] || exit 1\nexec {shutil.which("git")} "$@"\n')
+    (stub / "git").chmod(0o755)
+    copy = _project_with(tmp_path, "index.html", PATH=f"{stub}{os.pathsep}{os.environ['PATH']}")
+    assert "node_modules/new" in _added(copy)
+
+
+def test_a_copy_that_was_there_before_gets_no_list(tmp_path):
+    copy = _project_with(tmp_path, "index.html")
+    (copy / ".git/info/exclude").write_text("mine\n")
+    assert _clone_step(copy.parent.parent, f"shop={tmp_path / 'shop.git'}") == ["rc=0"]
+    assert (copy / ".git/info/exclude").read_text() == "mine\n"
 
 
 def test_bots_without_projects_are_unchanged(tmp_path):

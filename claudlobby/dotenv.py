@@ -5,11 +5,12 @@ files, not the full POSIX env-var grammar. Helpers:
 
   - read(path)               → parse to dict, strips `export ` prefix and quotes
   - written(path)            → each name's last line as the file holds it
-  - set_key, remove_key      → change one key's lines and no other byte
+  - set_key, set_keys, remove_key
+                             → change a key's lines, or several keys' in one
+                               step, and no other byte
   - lines_for(path, name)    → the lines that remove_key takes out
-  - edit(path, change)       → what set_key, remove_key and a render's empty
-                               lines go through: one lock, one private atomic
-                               write
+  - edit(path, change)       → what these and a render's empty lines go
+                               through: one lock, one private atomic write
   - set_key_file(...)        → save a key that is a file, under state/keys/
   - _write_config(...)       → the one private writer: 0600 temp file, fsync,
                                read back, atomic replace (shared with fleet
@@ -253,13 +254,13 @@ def name_refusal(name: str) -> str | None:
     return None
 
 
-def _value_refusal(name: str, value: str) -> str | None:
-    """Why ``value`` cannot be written, without any part of it, or None."""
+def value_refusal(value: str) -> str | None:
+    """Why ``value`` cannot be written, to follow a word for it and without any part of it, or None."""
     if "'" in value:
-        return (f"the value for {name} holds a single quote ('), which a .env line cannot hold: "
+        return ("holds a single quote ('), which a .env line cannot hold: "
                 "create another key at the provider and save that one")
     if not _VALUE.fullmatch(value):
-        return (f"the value for {name} holds something other than plain printable characters, such as a line "
+        return ("holds something other than plain printable characters, such as a line "
                 "break, a tab or an accented letter: copy it again, or create another key at the provider")
     return None
 
@@ -269,20 +270,25 @@ def key_line(name: str, value: str) -> str:
     return f"export {name}='{value}'"
 
 
-def set_key(path: Path, name: str, value: str, *, check_only: bool = False,
-            last_check: Callable[[], None] | None = None, waiting: Callable[[str], None] | None = None) -> None:
-    """Replace every assignment of ``name`` with one line, or append it.
+def set_key(path: Path, name: str, value: str, **how) -> None:
+    """``set_keys`` for one name, with the same ``how``."""
+    set_keys(path, {name: value}, **how)
+
+
+def set_keys(path: Path, values: dict[str, str], *, check_only: bool = False,
+             last_check: Callable[[], None] | None = None, waiting: Callable[[str], None] | None = None) -> None:
+    """Replace every assignment of each name in ``values`` with one line, or append it.
 
     Keeps every other byte of the file, its comments and order, and creates a missing file. A new
     line goes last; when the file does not end in a newline it gets one first. An empty ``value``
     is an assignment too: it hides one from a level above. Refuses, as a ``CommandFailure``, a
-    reserved name, a name or value outside the grammar, and a file whose lines for ``name`` it
+    reserved name, a name or value outside the grammar, and a file whose lines for a name it
     cannot replace whole (:func:`_with_line`), naming the rule or the line and never the value.
 
-    Replacing is one step. The new file is written beside the old one, 0600, synced and read back
-    before one rename puts it in place, so when any of these fails the caller gets the error and the
-    file still holds the old key. When this returns, the file holds the new one. A file that is a
-    link, or that changed since it was read, is refused.
+    Replacing is one step for all the names. The new file is written beside the old one, 0600, synced
+    and read back before one rename puts it in place, so when any of these fails the caller gets the
+    error and the file still holds every old key. When this returns, the file holds the new ones. A
+    file that is a link, or that changed since it was read, is refused.
 
     ``last_check`` is a caller's own check. It runs under the file's lock, right before the rename
     (or before returning, when the line is already there). Whatever it raises reaches the caller,
@@ -293,12 +299,21 @@ def set_key(path: Path, name: str, value: str, *, check_only: bool = False,
     with a line that names that process, then with "". The wait has no limit of its own, and
     whatever ``waiting`` raises ends it with nothing written. Without one, the line goes to stderr.
     """
-    refusal = name_refusal(name) or _value_refusal(name, value)
-    if refusal is not None:
-        raise CommandFailure("invalid_argument", refusal)
-    line = key_line(name, value) + "\n"
-    edit(path, lambda before: _with_line(before, name, line, path), check_only=check_only, last_check=last_check,
-         waiting=waiting)
+    for name, value in values.items():
+        if refusal := name_refusal(name):
+            raise CommandFailure("invalid_argument", refusal)
+        if refusal := value_refusal(value):
+            raise CommandFailure("invalid_argument", f"the value for {name} {refusal}")
+
+    def change(before: bytes) -> bytes:
+        after = before
+        for name, value in values.items():
+            line = key_line(name, value) + "\n"
+            _with_line(before, name, line, path)  # so that a refusal gives the row that the file on disk has
+            after = _with_line(after, name, line, path)
+        return after
+
+    edit(path, change, check_only=check_only, last_check=last_check, waiting=waiting)
 
 
 def remove_key(path: Path, name: str, *, check_only: bool = False, last_check: Callable[[], None] | None = None,
@@ -306,7 +321,7 @@ def remove_key(path: Path, name: str, *, check_only: bool = False, last_check: C
     """Remove every assignment of ``name``, and no other byte of the file. Returns whether there was one.
 
     A name that is not there, or a missing file, is nothing to do. A reserved name can be removed:
-    its line may be what stops a bot. ``check_only``, ``last_check`` and ``waiting`` are ``set_key``'s.
+    its line may be what stops a bot. ``check_only``, ``last_check`` and ``waiting`` are ``set_keys``'s.
     """
     if not _NAME.fullmatch(name):
         raise CommandFailure("invalid_argument", name_refusal(name))
@@ -325,7 +340,7 @@ def edit(path: Path, change: Callable[[bytes], bytes], *, check_only: bool = Fal
     process at work and stays: removing a lock file races with a process opening it. An editor takes
     no such turn, so the file is read again right before the rename, and one that changed is
     refused. Unchanged bytes are not written again, and the file's mode is still made private.
-    ``last_check``, ``check_only`` and ``waiting`` are ``set_key``'s.
+    ``last_check``, ``check_only`` and ``waiting`` are ``set_keys``'s.
     """
     refuse_unsafe_destination(path)
     if not os.access(path.parent, os.W_OK | os.X_OK):

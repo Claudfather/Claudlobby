@@ -25,7 +25,7 @@ import pytest
 
 from claudlobby import boot, composer, context, dotenv
 from claudlobby.command_result import CommandFailure
-from claudlobby.dotenv import read, remove_key, set_key, set_key_file
+from claudlobby.dotenv import read, remove_key, set_key, set_key_file, set_keys
 from claudlobby.known_values import HEADLESS_TRIM_VARS
 from tests.conftest import constructed_env
 
@@ -99,6 +99,36 @@ def test_a_new_key_goes_last_and_can_be_taken_out_again(tmp_path, before):
     assert stat.S_IMODE(env.stat().st_mode) == 0o600
     remove_key(env, "KEY")
     assert env.read_bytes() == kept
+
+
+def test_several_keys_land_in_one_step(tmp_path, monkeypatch):
+    env = _env(tmp_path, f"# team\nexport KEY='{OLD}'\nA=1\n KEY = fake\nEMPTY=fake")
+    renames, checks, rename = [], [], os.replace
+
+    def replace(source, target):
+        renames.append(target)
+        rename(source, target)
+
+    monkeypatch.setattr(os, "replace", replace)
+    set_keys(env, {"SECOND": "fake-second", "KEY": NEW, "EMPTY": ""}, last_check=lambda: checks.append(env.read_bytes()))
+    assert env.read_text() == f"# team\nexport KEY='{NEW}'\nA=1\nexport EMPTY=''\nexport SECOND='fake-second'\n"
+    assert len(renames) == 1 and len(checks) == 1 and OLD.encode() in checks[0]
+
+
+@pytest.mark.parametrize("values, says", [
+    ({"KEY": NEW, "SECOND": "fake\nfake"}, "the value for SECOND holds something other than plain printable characters"),
+    ({"KEY": NEW, "SECOND": "it's fake"}, "the value for SECOND holds a single quote"),
+    ({"KEY": NEW, "PATH": "/fake"}, "PATH"),
+    ({"KEY": NEW, "THIRD": "fake-third"}, "line 5 of "),  # the row in the file, not in what the first name leaves of it
+    ({"THIRD": "fake-third", "KEY": NEW}, "line 5 of "),
+])
+def test_one_key_that_cannot_be_written_leaves_every_key_as_it_was(tmp_path, values, says):
+    env = _env(tmp_path, "KEY=fake\nA=1\nKEY=fake\nB=2\nTHIRD=fake; true\n")
+    before = env.read_bytes()
+    for only in (True, False):
+        message = _refusal(set_keys, env, values, check_only=only)
+        assert says in message and "fake" not in message.replace(str(env), "")
+    assert env.read_bytes() == before
 
 
 def test_removing_what_is_not_there_changes_nothing(tmp_path):
@@ -284,7 +314,7 @@ def test_a_new_key_never_follows_a_line_that_is_not_finished(tmp_path, content, 
 @pytest.mark.parametrize("many", [" ", "#", "${#", "?", " ?", "'", '"', "\\", "a"])
 def test_a_long_line_for_the_key_is_read_without_a_wait(tmp_path, many):
     """Whether it can go or is refused."""
-    env = _env(tmp_path, f"KEY={many * (100_000 // len(many))}x y\n")
+    env = _env(tmp_path, f"KEY={many * (200_000 // len(many))}x y\n")
     began = time.monotonic()
     with suppress(CommandFailure):
         remove_key(env, "KEY")
@@ -982,7 +1012,7 @@ def test_only_these_functions_write_a_env_file():
     through, private, others = set(), set(), set()
     for where, function in _functions():
         names = {name for name, _ in _calls(function)}
-        if names & {"set_key", "remove_key"} or "dotenv.edit(" in ast.unparse(function):
+        if names & {"set_key", "set_keys", "remove_key"} or "dotenv.edit(" in ast.unparse(function):
             through.add(where)
         if "_write_config" in names:
             private.add(where)
@@ -995,8 +1025,8 @@ def test_only_these_functions_write_a_env_file():
         "composer.py:_scaffold_env_merge",             # a render: the empty lines of missing keys
         "canary_fixture.py:_env_tiers",                # the canary's made-up keys
         "plane/provider_signin.py:store_token",        # Claude's sign-in, the first one or a new one in its place
-        "connector_changes.py:begin_set",              # connector keys set: could the file take the key, unasked
-        "connector_changes.py:test",                   # could it take this value; neither of these two writes
+        "dotenv.py:set_key",                           # one name of `set_keys`
+        "connector_changes.py:_set_change",            # connector keys set: could the file take the key, unasked
         "connector_changes.py:save",                   # the save itself, on the owner's yes
         "key_removal.py:begin_remove",                 # connector keys remove: could its lines be taken out, unasked
         "key_removal.py:remove",                       # the removal itself, on the owner's yes

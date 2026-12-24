@@ -3014,9 +3014,9 @@ class TestTheValidatorFixtureRefusesDeadWiring:
         """Armed with the REAL shipped armer rather than a synthetic
         directory: `conftest.equip_grammar` plants a one-file `claudlobby/_runtime_scripts/` for the
         modules that need the package grammar, and its own docstring records
-        that thirteen helpers key on `(root / "lib").exists()` — so a partial
-        `claudlobby/_runtime_scripts/` makes that check answer yes, skip, and run the test against
-        doors it cannot read. A module that equips the grammar and then calls
+        that helpers linked the real tree only when `root / "lib"` did not exist
+        — so a partial one made them skip, and run the test against doors it
+        could not read. A module that equips the grammar and then calls
         this helper is the live pairing, and it must be repaired, not skipped.
         """
         from tests.conftest import equip_grammar

@@ -122,7 +122,9 @@ def dispatch(args) -> CommandOutput:
         message = str(exc)
         # A stopped bot's session still exiting holds the sweep up for now (#2981).
         exiting = isinstance(exc.__cause__, (SessionExiting, SessionStillExiting))
-        if isinstance(exc.__cause__, (InventoryError, OSError, SessionStillExiting)):
+        # So does another bot command, on any team of this computer: its refusal names it (#2228).
+        busy = getattr(exc.__cause__, "busy", False)
+        if busy or isinstance(exc.__cause__, (InventoryError, OSError, SessionStillExiting)):
             # A bot's native read failed inside the sweep or the reconciliation, which
             # wrap the failure: name it, as bot start, stop and restart do (#2487). A
             # stopped session still exiting is named too: its text is fixed words and a count.
@@ -144,8 +146,9 @@ def dispatch(args) -> CommandOutput:
                 f"bot status {exc.bot} says what it waits for") if exc.bot else None
         raise CommandFailure("unavailable" if exc.effect_attempted or exc.unavailable else "conflict",
                              message, data=data, release_id=exc.release_id,
-                             retryable=exiting or getattr(exc.__cause__, "held", True) is False,
-                             hint=exiting_hint("the sweep") if exiting else hint) from exc
+                             retryable=exiting or busy or getattr(exc.__cause__, "held", True) is False,
+                             hint=exiting_hint("the sweep") if exiting else
+                             "retry after the running bot lifecycle operation finishes" if busy else hint) from exc
     except InvalidPathSelector as exc:
         raise CommandFailure("invalid_argument", "invalid fleet root or selector", data=data) from exc
     except ReleaseError as exc:

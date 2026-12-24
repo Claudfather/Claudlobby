@@ -54,6 +54,7 @@
               "account": "default",
               "mission": "Write the code.",
               "reports_to": "lead",
+              "manager": "lead",
               "manages": [],
               "group": null,
               "permissions_mode": "acceptEdits",
@@ -81,6 +82,7 @@
               "account": "default",
               "mission": "Plan the work and check it.",
               "reports_to": null,
+              "manager": "lead",
               "manages": [
                 "engineer",
                 "reviewer"
@@ -111,6 +113,7 @@
               "account": "default",
               "mission": "Check every change.",
               "reports_to": "lead",
+              "manager": "lead",
               "manages": [],
               "group": null,
               "permissions_mode": "acceptEdits",
