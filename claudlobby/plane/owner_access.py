@@ -708,16 +708,21 @@ class OwnerAccess:
             return self._action_grant(conn, owner, fleet_uid, action)
 
     def _revoke_action(self, action, expected_owner, fleet_uid, expected_grant):
+        with self._connection(write=True) as conn:
+            self._revoke_action_in(conn, action, expected_owner, fleet_uid, expected_grant)
+
+    def _revoke_action_in(self, conn, action, expected_owner, fleet_uid, expected_grant):
+        """Shared canonical grant remover, gives how many ended; the caller owns the transaction."""
         fleet_uid = _canonical_uid(fleet_uid, "fleet", action=action)
         table, _ = _ACTION_GRANTS[action]
-        with self._connection(write=True) as conn:
-            owner = self._expected_owner(conn, expected_owner)
-            if expected_grant is not None and self._action_grant(conn, owner, fleet_uid, action) != expected_grant:
-                raise AccessDenied(f"{action}_binding_changed")
-            if self._has_grants(conn, action):
-                self._prepare_grants(conn, action)
-                conn.execute(f"DELETE FROM {table} WHERE owner_revision = ? AND fleet_uid = ?",
-                             (owner.revision, fleet_uid))
+        owner = self._expected_owner(conn, expected_owner)
+        if expected_grant is not None and self._action_grant(conn, owner, fleet_uid, action) != expected_grant:
+            raise AccessDenied(f"{action}_binding_changed")
+        if self._has_grants(conn, action):
+            self._prepare_grants(conn, action)
+            return conn.execute(f"DELETE FROM {table} WHERE owner_revision = ? AND fleet_uid = ?",
+                                (owner.revision, fleet_uid)).rowcount
+        return 0
 
     def allow_messages(self, *, expected_owner: OwnerGrant, fleet_uid: str,
                        actor_uid: str, actor_alias: str) -> OwnerMessageGrant:
@@ -730,9 +735,18 @@ class OwnerAccess:
         return self._current_action("message", expected_owner, fleet_uid)
 
     def revoke_messages(self, *, expected_owner: OwnerGrant, fleet_uid: str,
-                        expected_grant: OwnerMessageGrant | None = None) -> None:
-        """Locally remove a grant; an exact preview fences replacement."""
-        self._revoke_action("message", expected_owner, fleet_uid, expected_grant)
+                        expected_grant: OwnerMessageGrant | None = None,
+                        expected_answers: OwnerAnswerGrant | None = None) -> None:
+        """Locally end writing to a team, and answering its questions with it: one yes gives both.
+
+        Both end in one write or neither does. With ``expected_grant``, what was shown must still stand:
+        that grant, and ``expected_answers`` or no permission to answer.
+        """
+        with self._connection(write=True) as conn:
+            self._revoke_action_in(conn, "message", expected_owner, fleet_uid, expected_grant)
+            ended = self._revoke_action_in(conn, "answer", expected_owner, fleet_uid, expected_answers)
+            if ended and expected_grant is not None and expected_answers is None:
+                raise AccessDenied("answer_binding_changed")
 
     def allow_nudges(self, *, expected_owner: OwnerGrant, fleet_uid: str,
                      actor_uid: str, actor_alias: str) -> OwnerNudgeGrant:

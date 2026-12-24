@@ -6,7 +6,7 @@ that account this computer's only connection, in one write (``owner_replacement`
 the command can be run again after any end. No bot is stopped or restarted, and the settings file is never written.
 
 The computer's password is asked for before every new connection, also when nothing needs root: a person has it, a program
-doesn't. Which teams the connected person may also write to is a question of its own, without the password.
+doesn't. Which teams the connected person may also write to and answer is asked after that, without the password.
 """
 from __future__ import annotations
 
@@ -504,27 +504,38 @@ def _writing(store, seen, connection, terminal) -> tuple[str, ...]:
 
 
 def _may_write(store, seen, connection, terminal) -> tuple[str, ...]:
-    """Ask which teams this person may also write to, and under which name. Gives what is stored after a yes, and nothing
-    after a no or without a question."""
+    """Ask which teams this person may also write to and whose questions they may answer, and under which name. Gives what
+    is stored after a yes, and nothing after a no or without a question. Every answer is in before anything is stored."""
     held = writes.names(store, connection, seen.teams)
-    used = set(filter(None, held.values()))
+    used = set(filter(None, sum(held.values(), ())))
     if used:
         terminal.write(_written(held) + "\n")
     name = used.pop() if len(used) == 1 else None
     if name is not None and not _usable(store, name):
         name = None
-    missing = [team for team in seen.teams if held[team] is None]
-    chosen = _which_teams(terminal, missing, name) if missing else []
-    if not chosen:
-        return ()
-    name = name or _which_name(store, terminal)
+    missing = [team for team in seen.teams if held[team][0] is None]
+    chosen = _which_teams(terminal, missing, _WRITE, f"Allow it for all of these{f', as {name}' if name else ''}?") if missing else []
+    if chosen:
+        name = name or _which_name(store, terminal)
+    unanswered = [team for team in seen.teams if held[team][0] and not held[team][1]]
+    try:
+        more = _which_teams(terminal, unanswered, _ANSWER, "Allow answering their questions too?") if unanswered else []
+    except _ENDS as exc:
+        if chosen:
+            raise AddressRefused(f"{_why(exc)} Nothing new was allowed.") from exc
+        raise
     why = ()
-    for team in chosen:
+    for team in (*chosen, *more):
         try:
-            writes.allow(store, connection, team, name)
+            if team in more:
+                writes.allow(store, connection, team, held[team][0], actions=("answer",))
+            else:  # a name that may answer already stays as it is
+                writes.allow(store, connection, team, name, actions=("message",) if held[team][1] else ("message", "answer"))
         except _ENDS as exc:
             why = (f"{plain(team)}: {_why(exc)} Run `claudlobby host owner connect` again to go on.",)
             break
+    if not chosen and not more:
+        return ()
     try:
         return (_written(writes.names(store, connection, seen.teams)), *why)
     except _ENDS as exc:
@@ -532,33 +543,49 @@ def _may_write(store, seen, connection, terminal) -> tuple[str, ...]:
 
 
 def _written(held) -> str:
-    under = {}
-    for team, name in held.items():
-        if name:
+    """``held`` as ``writes.names`` gives it, in sentences that name every team with what it may be told."""
+    said = []
+    for what, teams in (
+            ("write to {}, and answer {} questions", {team: write for team, (write, answer) in held.items() if write and write == answer}),
+            ("write to {}, but not answer {} questions", {team: write for team, (write, answer) in held.items() if write and not answer}),
+            ("write to {}", {team: write for team, (write, answer) in held.items() if write and answer and write != answer}),
+            ("answer what the bots ask in {}", {team: answer for team, (write, answer) in held.items() if answer and write != answer})):
+        under = {}
+        for team, name in teams.items():
             under.setdefault(name, []).append(team)
-    if not under:
-        return "The website can only read."
-    return plain("From the website you can write to " + "; ".join(f"{', '.join(teams)} as {name}"
-                                                                  for name, teams in under.items())) + "."
+        if under:
+            named = "; ".join(f"{', '.join(of)} as {name}" for name, of in under.items())
+            said.append(f"{'You can' if said else 'From the website you can'} "
+                        + what.format(named, "its" if len(teams) == 1 else "their") + ".")
+    return plain(" ".join(said)) or "The website can only read."
 
 
-def _which_teams(terminal, missing, name) -> list[str]:
-    """``name`` is what the bots call this person already, or None when that is still to be asked."""
-    terminal.write("\nYou can also write to your teams from the website. Your bots take what is\n"
-                   "written there as your own words, and as your yes when they ask you something in a\n"
-                   "message, for example whether to send a mail. Writing there never answers a request\n"
-                   f"that waits for your approval, such as a merge.\n\n  Teams  {plain(', '.join(missing))}\n\n")
-    question = f"Allow it for all of these{f', as {name}' if name else ''}? [y/N, or the names of some] "
+_WRITE = """
+You can also write to your teams from the website, and answer what your bots
+ask you. Your bots take what is written there as your own words, and as your
+yes when they ask you something, for example whether to send a mail. None of
+it answers a request that waits for your approval, such as a merge.
+"""
+_ANSWER = """
+Your bots also ask questions. With a yes here you can answer those from the
+website, too. They take an answer as your own words, and as your yes to what
+they asked. It answers no request that waits for your approval, such as a merge.
+"""
+
+
+def _which_teams(terminal, teams, what, question) -> list[str]:
+    terminal.write(f"{what}\n  Teams  {plain(', '.join(teams))}\n\n")
+    question += " [y/N, or the names of some] "
     said = ""
     for _ in range(TRIES):
         words = _line(terminal, said + question, ANSWER_SECONDS).replace(",", " ").split()
         if not words or [word.lower() for word in words] in (["n"], ["no"]):
             return []
         if [word.lower() for word in words] in (["y"], ["yes"]):
-            return missing
-        if set(words) <= set(missing):
-            return [team for team in missing if team in words]
-        said = "Type y, n, or names from that list. "
+            return teams
+        if set(words) <= set(teams):
+            return [team for team in teams if team in words]
+        said = "Type y, n, or names from that list.\n"
     raise AddressRefused(f"That was {TRIES} times.")
 
 
