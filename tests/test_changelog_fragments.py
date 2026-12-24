@@ -380,6 +380,32 @@ def test_a_stacked_pr_is_judged_against_the_live_tip_of_its_base(cl, repo):
     assert problems == [_not_its_fragment("changelog.d/claude-a.md", "claude/a-followup")]
 
 
+@pytest.mark.parametrize("moved", [False, True])
+def test_a_queued_check_follows_a_retarget_only_for_the_same_head(repo, tmp_path, moved):
+    """Run the workflow step with the PR API reply on disk. The original base
+    would count the integration branch's entry against its follow-up."""
+    old = repo.commit("checker", {"bin/changelog.py": SCRIPT.read_text(encoding="utf-8")})
+    tip = _integration(repo)
+    _sub_pr(repo, "docs/next", "codex/int", {"src.txt": "two\n"})
+    event = _event(repo, "docs/next", "main", old)
+    live = _event(repo, "docs/next", "codex/int", tip)["pull_request"]
+    live["body"] = "Changelog: none — spelling only"
+    if moved:
+        live["head"]["sha"] = repo.commit("later push", {"src.txt": "three\n"})
+    (tmp_path / "reply.json").write_text(json.dumps(live), encoding="utf-8")
+    path = tmp_path / "event.json"
+    path.write_text(json.dumps(event), encoding="utf-8")
+    step = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["fragment"]["steps"][-1]["run"]
+    env = constructed_env(RUNNER_TEMP=tmp_path, GITHUB_EVENT_PATH=path, DEFAULT_BRANCH="main",
+                          REPO="example/repo", PR=1)
+    run = subprocess.run(["bash", "-ec", 'gh() { cat "$RUNNER_TEMP/reply.json"; }\n' + step],
+                         env=git_isolation_env(os.devnull, base=env), cwd=repo.path, capture_output=True, text=True)
+    if moved:
+        assert run.returncode == 1 and "codex-int.md" in run.stdout, run
+    else:
+        assert run.returncode == 0 and "spelling only" in run.stdout, run
+
+
 def test_an_integration_pr_carries_the_fragments_of_the_prs_merged_into_it(cl, repo):
     """An integration branch collects reviewed sub-PRs with GitHub's merge commits (#2950).
     Each sub-PR's fragment is named after its own head branch, and its merge commit added it."""
@@ -632,9 +658,8 @@ def test_the_workflow_runs_mains_checker_read_only_with_a_timeout():
     assert checkout["with"]["fetch-depth"] == 0
     script = "\n".join(s.get("run", "") for s in job["steps"])
     assert 'git show "origin/$DEFAULT_BRANCH:bin/changelog.py" > "$RUNNER_TEMP/changelog.py"' in script
-    # The description is read live: a re-run replays the original event.
-    assert 'gh api "repos/$REPO/pulls/$PR" --jq \'.body // ""\' > "$RUNNER_TEMP/body.md"' in script
-    assert 'python3 "$RUNNER_TEMP/changelog.py" check --body "$RUNNER_TEMP/body.md"' in script
+    assert 'gh api "repos/$REPO/pulls/$PR" > "$RUNNER_TEMP/live.json"' in script
+    assert 'python3 "$RUNNER_TEMP/changelog.py" check --event "$RUNNER_TEMP/check.json"' in script
     # The PR's own copy runs only where the default branch lacks this workflow too.
     assert 'elif ! git cat-file -e "origin/$DEFAULT_BRANCH:.github/workflows/changelog.yml"' in script
     assert "exit 1" in script
