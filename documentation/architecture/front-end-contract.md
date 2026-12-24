@@ -187,7 +187,7 @@ to setup too, needs the session's token and the headers `Content-Type: applicati
 | `nudge` | `context`, `prepare`, `send`, `receipt` | the lead, about an open task, still with the same bot or with nobody | **no** |
 | `feedback` | the same four | the lead, about any task still with the same bot, finished ones too | **no** |
 
-1. `context` takes the team as `room`, and for a nudge or feedback its `kind` too. It says who can get one and gives `scope`. Send `scope` back exactly as it came.
+1. `context` takes the team as `room`, and for a nudge or feedback its `kind` too. It says who can get one and gives `scope`. Send `scope` back exactly as it came. For a message it also says who is asking: `viewer_alias` is the name their own messages carry as `sender_alias` in `channel`.
 2. For a nudge or feedback, `target` also names the task and its `assignment_id` (null when nobody has it), and repeats the release fields as `context` gave them: a `release_id` alone, or a null one with `source_revision` and `config_fingerprint`. `prepare` gives `semantic_sha256`, which the next two steps carry.
 3. `send` takes 1 to 2,000 characters, not only blanks, and a `request_id` you make, a lower-case UUID. Make one for each press and keep it. Give `submitted_at` with its time zone. Allow 45 seconds; every other step has 15.
 4. `receipt` takes the same fields without the words, and can be asked again and again.
