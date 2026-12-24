@@ -1,0 +1,335 @@
+"""The computer run's team intent with a team a person put together: one card, one start, and what is refused.
+
+The computer and the run are tests/test_team_run.py's; the function that makes the team file is stood in for
+(tests/team_from_choices_stand_in.py).
+"""
+
+from __future__ import annotations
+
+import ast
+from contextlib import closing
+import inspect
+import json
+import os
+import sqlite3
+import subprocess
+import threading
+import time
+from types import SimpleNamespace
+
+import pytest
+import yaml
+
+from claudlobby import team_choices
+from claudlobby.commands import owner_stdio
+from claudlobby.commands.owner_stdio import StdioRefused
+from claudlobby.commands.message_write import _opening_body
+from claudlobby.commands.setup import kickoff
+from claudlobby.git_update import read_update
+from claudlobby.plane import team_start
+from claudlobby.plane.db import connect, db_file
+from claudlobby.plane.identity import resolve_fleet
+from claudlobby.plane.owner_source import source_host_uid
+from claudlobby.plane.owner_access import AccessDenied, AccessUnavailable
+from tests import team_from_choices_stand_in as stand_in
+from tests.connected_session import CHANGES, change_connection
+from tests.test_plane_owner_setup import ALIAS
+from tests.test_team_run import Channel, _goal_unsent, _linux, _plans, _run
+from tests.test_team_start import GOAL, Started, _stopped
+
+ID, OTHER = "5b0c6f1e-6f2a-4f5e-9d6e-0a1b2c3d4e5f", "11111111-2222-4333-8444-555555555555"
+
+
+def bot(mark, place, name, **more):
+    return {"id": mark, "from": place, "name": name, "voice": None, "model": "sonnet", "job": "", **more}
+
+
+def choices(**more):
+    return {"form": 1, "from": None, "name": "Online store", "mission": "Sell our tea.", "lead": "b1",
+            "bots": [bot("b1", "lead", "Dee"), bot("b2", "builder", "Zoë"), bot("b3", "checker", "Rhea")], "projects": [], **more}
+
+
+def asks(team_id=ID, **more):
+    return {"choices": choices(**more), "team_id": team_id}
+
+
+ALONE = {"lead": None, "bots": [bot("b1", "own", "Nova", job="Water the plants.")]}
+
+
+@pytest.fixture
+def computer(tmp_path, monkeypatch):
+    computer = Started(tmp_path, monkeypatch)
+    _linux(monkeypatch)
+    stand_in.installed(monkeypatch)
+    return computer
+
+
+def _refusal(computer, intent, channel=None):
+    channel = channel or Channel()
+    with pytest.raises(StdioRefused) as refused:
+        _run(computer, intent, channel)
+    return refused.value.code, refused.value.data, channel.cards
+
+
+def _row(computer):
+    with sqlite3.connect(computer.access.path) as conn:
+        return json.loads(conn.execute("SELECT payload FROM team_starts ORDER BY created_at DESC").fetchone()[0])
+
+
+def _file(computer, team="online-store"):
+    return yaml.safe_load((computer.root / "local" / team / "fleet.yaml").read_bytes())["fleet"]
+
+
+def test_a_team_from_choices_starts_on_one_card_and_nothing_is_sent(computer):
+    channel = Channel()
+    result = _run(computer, asks(), channel)
+    record = read_update(computer.case.installation)
+    assert result == {"state": "team_starting", "request_id": record["request_id"], "team_id": ID, "team": "online-store"}
+    [card] = channel.scopes
+    assert channel.cards == ["start_team"] and channel.long and _plans(computer) == []
+    assert card["team"] == {"name": "online-store", "shown": "Online store"} and card["mission"] == "Sell our tea."
+    assert card["restart"] == [] and card["project"] == "online-store"
+    file, row = _file(computer), _row(computer)
+    assert file["display_name"] == "Online store" and file["mission"] == "Sell our tea."
+    assert (row["goal"], row["mission"], row["team_id"], row["fleet"]) == (None, "Sell our tea.", ID, "online-store")
+    assert (computer.projects / "online-store.git").is_dir() and not (computer.projects / "first-project.git").exists()
+    computer.case.run_job()
+    ids = {"plan_id": card["plan_id"], "request_id": record["request_id"],
+           "config_fingerprint": record["config_fingerprint"], "target": record["target"]}
+    assert computer.finish(ids, unattended=True)["messages"]["goal"] == {"state": "none"}
+    assert computer.card.sent == [] and computer.team()["state"] == "running"
+    assert team_start.goalless_start(computer.access, "online-store")["request_id"] == record["request_id"], "its lead may greet"
+
+
+def test_one_bot_alone_starts_without_a_project(computer):
+    channel = Channel()
+    _run(computer, asks(**ALONE), channel)
+    assert channel.scopes[0]["project"] is None and _row(computer)["project"] is None
+    assert not computer.projects.exists() or not list(computer.projects.iterdir())
+    assert "You work alone" in _file(computer)["bots"]["lead"]["startup_prompt"]
+
+
+def test_the_choices_that_cannot_be_taken_are_refused_before_a_card(computer):
+    before = read_update(computer.case.installation)
+    bots = choices()["bots"]
+    assert _refusal(computer, asks(name="x" * 61)) == ("too_long", {"field": "name"}, [])
+    assert _refusal(computer, asks(bots=[*bots[:2], bot("b3", "checker", "Owner")])) == (
+        "name_reads_as_person", {"field": "name", "bot": "b3"}, [])
+    assert _refusal(computer, asks(form=2))[0] == "choices_form"
+    assert _refusal(computer, asks(name="\ud800"))[0] == "hidden_text"
+    computer.take("shop")
+    assert _refusal(computer, asks(projects=["shop"])) == ("project_exists", {"field": "projects"}, [])
+    assert read_update(computer.case.installation) == before and computer.rows() == [] and _plans(computer) == []
+
+
+def test_a_taken_name_gives_the_team_and_its_project_the_next_one(computer):
+    computer.take("online-store")
+    (computer.root / "local/online-store-2").mkdir(parents=True)
+    odd = computer.take("online-store-3")
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(odd)], check=True)  # the person's own, never looked into
+    with closing(connect(db_file(computer.root))) as conn, conn:
+        resolve_fleet(conn, "online-store-4", "2026-12-24T00:00:00+00:00", source_host_uid(computer.root))
+    channel = Channel(decline=True)
+    assert _refusal(computer, asks(), channel)[0] == "declined"
+    assert channel.scopes[0]["team"]["name"] == channel.scopes[0]["project"] == "online-store-5"
+
+
+def test_records_that_cannot_be_read_start_nothing(computer, monkeypatch):
+    def held(conn, kind):
+        raise sqlite3.OperationalError("database is locked")
+    monkeypatch.setattr("claudlobby.plane.identity.aliases_of_kind", held)
+    with pytest.raises(AccessUnavailable):  # the page reads `unavailable`
+        _run(computer, asks())
+    assert computer.rows() == [] and _plans(computer) == []
+
+
+@pytest.mark.parametrize("change", CHANGES)
+def test_a_connection_that_changes_while_the_card_is_open_starts_nothing(computer, change):
+    code = "setup_denied" if change == "ended" else "preview_lapsed"
+    channel = Channel(during=lambda: change_connection(computer.access, change))
+    assert _refusal(computer, asks(), channel)[0] == code
+    assert computer.rows() == [] and _plans(computer) == []
+
+
+@pytest.mark.parametrize("change", ["name", "project", "card", "settings", "account"])
+def test_anything_that_changed_while_the_card_was_open_starts_nothing(computer, monkeypatch, change):
+    before = read_update(computer.case.installation)
+
+    def changed():
+        if change == "name":
+            (computer.root / "local/online-store").mkdir(parents=True)
+        elif change == "project":
+            computer.take("online-store")
+        elif change == "card":
+            made = stand_in.make
+            import claudlobby.team_from_choices as module
+            def other(*args, **kwargs):
+                result = made(*args, **kwargs)
+                result.card["can"].append("Something else.")
+                return result
+            monkeypatch.setattr(module, "make", other)
+        elif change == "settings":
+            path = computer.case.root / "changed.yaml"
+            path.write_text("{}\n")
+            monkeypatch.setattr("claudlobby.config.host_override_path", lambda: path)
+        else:
+            from claudlobby.plane import starter_team
+            monkeypatch.setattr(starter_team, "folders", lambda: (computer.projects, computer.home / "another"))
+    channel = Channel(during=changed)
+    assert _refusal(computer, asks(), channel)[0] == "preview_lapsed" and channel.cards == ["start_team"]
+    assert read_update(computer.case.installation) == before and computer.rows() == [] and _plans(computer) == []
+
+
+def test_the_yes_is_for_these_choices_and_this_id(computer):
+    plan = team_start.plan_choices(computer.access, asks())
+    for asked in (asks(OTHER), asks(mission="Sell coffee."), None):
+        with pytest.raises(AccessDenied, match="^preview_lapsed$"):
+            team_start.start_team(computer.access, plan["plan_id"], plan["fingerprint"], None, ALIAS, plan["project"], asked)
+    assert computer.rows() == []
+
+
+def test_the_same_yes_again_gives_the_first_start_and_a_new_request_says_it_started(computer):
+    plan = team_start.plan_choices(computer.access, asks())
+    yes = (computer.access, plan["plan_id"], plan["fingerprint"], None, ALIAS, plan["project"], asks())
+    first = team_start.start_team(*yes)
+    assert team_start.start_team(*yes) == {"plan_id": plan["plan_id"], "request_id": first["request_id"]}
+    assert len(computer.rows()) == 1
+    assert _refusal(computer, asks()) == ("already_started", {"team": "online-store", "start": "launching"}, [])
+    assert _refusal(computer, asks(OTHER)) == ("busy", {}, [])
+    computer.case.run_job()
+    assert _refusal(computer, asks()) == ("already_started", {"team": "online-store", "start": "unfinished"}, [])
+    assert _refusal(computer, asks(OTHER)) == ("earlier_start_unfinished", {"team": "online-store"}, [])
+    computer.finish(first, unattended=True)
+    assert _refusal(computer, asks()) == ("already_started", {"team": "online-store", "start": "running"}, [])
+    assert _refusal(computer, asks(OTHER)) == ("team_exists", {}, [])
+
+
+def test_an_earlier_start_that_waits_for_its_finish_is_named_and_never_finished(computer):
+    _goal_unsent(computer)
+    assert _refusal(computer, asks()) == ("earlier_start_unfinished", {"team": "web-app"}, [])
+    assert computer.card.sent == [] and computer.team()["state"] == "goal_unsent"
+
+
+def test_a_start_that_was_cleared_does_not_count_and_its_project_is_used_again(computer, monkeypatch):
+    make = team_start._make_project
+
+    def stops(path, name):
+        make(path, name)
+        raise team_start.ProjectUnavailable()
+    plan = team_start.plan_choices(computer.access, asks())
+    monkeypatch.setattr(team_start, "_make_project", stops)
+    yes = (computer.access, plan["plan_id"], plan["fingerprint"], None, ALIAS, plan["project"], asks())
+    with pytest.raises(AccessDenied, match="^project_unavailable$"):
+        team_start.start_team(*yes)
+    assert [state for _, state in computer.rows()] == ["cleared"] and (computer.projects / "online-store.git").is_dir()
+    with pytest.raises(AccessDenied, match="^preview_lapsed$"):
+        team_start.start_team(*yes)
+    monkeypatch.setattr(team_start, "_make_project", make)
+    channel = Channel()
+    assert _run(computer, asks(), channel)["team"] == channel.scopes[0]["project"] == "online-store"
+
+
+def _wire(run):
+    """``run(console, answer, read)`` over the run's real channel."""
+    (incoming, client), (observer, outgoing) = os.pipe(), os.pipe()
+    heard = os.fdopen(observer)
+    try:
+        console = owner_stdio.OwnerStdio(incoming, outgoing)
+        console.hello()
+        return run(console, client, lambda: heard.readline())
+    finally:
+        heard.close()
+        for fd in (incoming, client, outgoing):
+            os.close(fd)
+
+
+def _start(console, client, **intent):
+    from tests.test_owner_stdio import start, wire
+    line = wire(start(console.session_id, update_record=None, **intent))
+    writer = threading.Thread(target=os.write, args=(client, line), daemon=True)
+    writer.start()
+    try:
+        return len(line), console.start(computer=True)
+    finally:
+        os.set_blocking(client, False)
+
+
+def largest():
+    face = "\U0001F600"
+    return choices(name=face * 60, mission=face * 500, projects=["a" * 40], bots=[
+        bot(f"b{number}", "own", f"{face * 37}{number:03}", job=face * 300, voice="calm-incident-commander")
+        for number in range(1, 16)] + [bot("b16", "checker", face * 40)])
+
+
+def test_the_largest_team_goes_there_and_its_card_comes_back(computer):
+    asked = {"choices": largest(), "team_id": ID}
+    plan = team_start.plan_choices(computer.access, asked)
+    scope = {**plan["card"], "plan_id": plan["plan_id"], "expires_at": plan["expires_at"]}
+    assert plan["expires_at"] - time.time() > owner_stdio.ADMISSION_SECONDS - 60
+
+    def run(console, client, read):
+        read()
+        size, start = _start(console, client, start_team=asked)
+        assert owner_stdio.START_BYTES < size < owner_stdio.CHOICES_BYTES and start["start_team"] == asked
+        answers, lines = [], []
+
+        def page():
+            lines.append(read())
+            card = json.loads(lines[0])
+            os.write(client, owner_stdio.wire({"version": 1, "type": "decide", "seq": 2, "session_id": console.session_id,
+                "proposal_id": card["proposal_id"], "digest": card["digest"], "approve": True, "actor_alias": ALIAS}))
+        thread = threading.Thread(target=page)
+        thread.start()
+        answers.append(console.approve("start_team", scope, expires_at=plan["expires_at"], long=True))
+        thread.join(5)
+        proposal = json.loads(lines[0])["proposal"]
+        assert answers == [ALIAS] and proposal["scope"] == scope and len(lines[0]) < owner_stdio.CHOICES_BYTES
+        assert proposal["expires_at"] - time.time() > owner_stdio.IDLE_SECONDS, "there is time to read it"
+    _wire(run)
+
+
+def test_only_a_team_from_choices_may_be_that_long(monkeypatch):
+    monkeypatch.setattr(owner_stdio, "START_BYTES", 100)  # no goal reaches the real one
+
+    def run(console, client, read):
+        with pytest.raises(StdioRefused, match="^invalid_request$"):
+            _start(console, client, start_team={"goal": GOAL})
+    _wire(run)
+    monkeypatch.undo()
+    _wire(lambda console, client, read: _start(console, client, start_team={"goal": GOAL}))
+    with pytest.raises(StdioRefused, match="^output_limit$"):
+        owner_stdio.OwnerStdio(0, 1).emit("state", state="x" * owner_stdio.OUTPUT_BYTES)
+
+
+@pytest.mark.parametrize("intent", [
+    {"choices": {}}, {"team_id": ID}, {**asks(), "goal": GOAL}, {"choices": [], "team_id": ID}, asks("x"), asks(ID.upper()), asks(None)])
+def test_a_request_of_another_shape_is_refused(intent):
+    assert not owner_stdio._team_intent(intent)
+    assert owner_stdio._team_intent(asks()) and owner_stdio._team_intent({}) and owner_stdio._team_intent({"goal": GOAL})
+
+
+@pytest.mark.parametrize("name", ["{{ bot_id }}", "{% raw %}", "{# a #}", "a } b", "{{{", "Zoë's shop", "علی\u200cرضا", "Zoë\u0378"])
+def test_the_greeting_has_the_typed_names_as_they_are(name):
+    from claudlobby.composer import _render_startup_prompt
+    config = SimpleNamespace(bot_id="lead", name="lead", telegram=None, telegram_group_chat_id=None)
+    said = _render_startup_prompt(kickoff(name, name, "", False), config, config)
+    assert f'Your person calls you "{name}". You lead the team "{name}".' in said and "no mission yet" in said
+    assert _opening_body(f"Hello, I am {name}.").text, "the lead may say its name"
+
+
+def test_the_greeting_fits_the_team():
+    assert 'You work alone, as the team "Tea".' in kickoff("Tea", "Nova", "", True)
+    assert "{" not in kickoff("Tea", "Nova", "Sell {tea}.", False), "the mission stands in the lead's instructions"
+
+
+def _codes(module):
+    """Every code that ``module`` refuses choices with."""
+    calls = [node for node in ast.walk(ast.parse(inspect.getsource(module))) if isinstance(node, ast.Call)
+             and getattr(node.func, "id", None) in ("ChoicesRefused", "refused")]
+    return {node.args[0].value for node in calls if isinstance(node.args[0], ast.Constant)}
+
+
+def test_the_website_has_every_code_and_no_other():
+    from tests.front_end_contract import load
+    listed = load("runs/choices")["cases"]["every-code"]["codes"]
+    assert set(listed) == _codes(team_choices) and all(listed.values())

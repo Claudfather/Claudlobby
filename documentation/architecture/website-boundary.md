@@ -235,7 +235,8 @@ The computer run asks for it only with its team intent
 never sent it. It never comes with `link_claude`. The goal is 1 to 2000 code
 points, well formed and with no NUL, so this one start may be up to 32,768
 bytes, and the relay's input limit must admit it; every other input frame stays
-at 16,384. The prelude's `start_team: true` is advisory: core acts on the
+at 16,384. A start with a person's own team (`choices` and `team_id`), and the card
+that answers it, may each be up to 131,072 bytes. The prelude's `start_team: true` is advisory: core acts on the
 start's intent alone, so a rule that a connection may not start teams belongs to
 the relay. A team run sends only the hello,
 one card (`start_team` with a goal, `finish_team` without), the result

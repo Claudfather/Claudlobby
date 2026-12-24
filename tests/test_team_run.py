@@ -42,7 +42,8 @@ class Channel:
         self.answer, self.decline, self.during = answer, decline, during
         self.cards, self.scopes, self.expiries = [], [], []
 
-    def approve(self, action, scope, *, original=True, expires_at=None):
+    def approve(self, action, scope, *, original=True, expires_at=None, long=False):
+        self.long = long
         self.cards.append(action)
         self.scopes.append(scope)
         self.expiries.append(expires_at)

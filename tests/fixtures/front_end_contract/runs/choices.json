@@ -1,0 +1,808 @@
+{
+  "door": "The website's `team` run for a team a person put together: the computer guide with `start_team`",
+  "about": "`cards` are the questions the computer put to the person, in order, as `action` and `scope`; `answer` is what the run came to. A stand-in for the page took the cards and answered, and a stand-in made the team file, so the sentences and the bots' jobs on the card are not the real ones; every field is. It starts the first team, and never finishes an earlier start.",
+  "command_line": "None yet.",
+  "guesses": {},
+  "cases": {
+    "every-code": {
+      "about": "Every code the choices themselves can be refused with, and what it means. A test holds the list against the code. The other refusals are the ones in runs/team, and `earlier_start_unfinished`.",
+      "by_hand": "The list of codes, not an answer.",
+      "codes": {
+        "choices_form": "The team is in a form this computer can't read. Offer the update.",
+        "choices_broken": "The team didn't arrive whole: a field too many or too few, or of the wrong kind.",
+        "too_long": "A name, the mission or a job is longer than it may be. `field` says which.",
+        "too_many_bots": "More than 16 bots.",
+        "unknown_bot": "This computer doesn't know what the bot is made from. Offer the update.",
+        "unknown_voice": "This computer doesn't know the bot's voice. Another voice or the update solves it.",
+        "unknown_model": "This computer doesn't know the bot's model. Another one solves it.",
+        "no_lead": "Two bots or more, and nobody leads.",
+        "no_reviewer": "Two bots or more, and nobody checks the work.",
+        "no_job": "The bot's own job is empty.",
+        "job_not_allowed": "The bot already has a job and was given another one.",
+        "hidden_text": "A name, the mission or a job has a character that can't be seen.",
+        "same_name": "Two bots have the same name. `bot` is the second one.",
+        "name_reads_as_person": "The bot's name would look like the person or the system in a room.",
+        "no_project_needed": "This bot works without a project when it is alone, and one was named.",
+        "too_many_projects": "A new team starts with one project.",
+        "project_exists": "The project's name is taken. The person chooses another one.",
+        "no_free_name": "The first 20 names of this team are all taken.",
+        "already_started": "This very team was started here before. `team` is its name on the computer; `start` says where that is, in `team.start.state`'s words."
+      }
+    },
+    "a-name-that-is-too-long": {
+      "about": "Refused with no card. `field` says what, and `bot` which bot, by the mark the choices gave it. The text itself is never repeated.",
+      "world": "choices",
+      "request": {
+        "start_team": {
+          "choices": {
+            "form": 1,
+            "from": null,
+            "name": "Online store Online store Online store Online store Online store ",
+            "mission": "Sell our tea.",
+            "lead": "b1",
+            "bots": [
+              {
+                "id": "b1",
+                "from": "lead",
+                "name": "Dee",
+                "voice": null,
+                "model": "sonnet",
+                "job": ""
+              },
+              {
+                "id": "b2",
+                "from": "builder",
+                "name": "Zoë",
+                "voice": null,
+                "model": "sonnet",
+                "job": ""
+              },
+              {
+                "id": "b3",
+                "from": "checker",
+                "name": "Rhea",
+                "voice": null,
+                "model": "sonnet",
+                "job": ""
+              }
+            ],
+            "projects": []
+          },
+          "team_id": "00000000-0000-4000-8000-000000000001"
+        }
+      },
+      "cards": [],
+      "refused": {
+        "code": "too_long",
+        "data": {
+          "field": "name"
+        }
+      }
+    },
+    "a-bot-with-a-persons-name": {
+      "about": "A bot can't be called Owner.",
+      "world": "choices",
+      "request": {
+        "start_team": {
+          "choices": {
+            "form": 1,
+            "from": null,
+            "name": "Online store",
+            "mission": "Sell our tea.",
+            "lead": "b1",
+            "bots": [
+              {
+                "id": "b1",
+                "from": "lead",
+                "name": "Dee",
+                "voice": null,
+                "model": "sonnet",
+                "job": ""
+              },
+              {
+                "id": "b2",
+                "from": "builder",
+                "name": "Zoë",
+                "voice": null,
+                "model": "sonnet",
+                "job": ""
+              },
+              {
+                "id": "b3",
+                "from": "checker",
+                "name": "Owner",
+                "voice": null,
+                "model": "sonnet",
+                "job": ""
+              }
+            ],
+            "projects": []
+          },
+          "team_id": "00000000-0000-4000-8000-000000000001"
+        }
+      },
+      "cards": [],
+      "refused": {
+        "code": "name_reads_as_person",
+        "data": {
+          "field": "name",
+          "bot": "b3"
+        }
+      }
+    },
+    "a-newer-form": {
+      "about": "The page is newer than the computer. `team.choices` in setup/state says beforehand which form the computer knows.",
+      "world": "choices",
+      "request": {
+        "start_team": {
+          "choices": {
+            "form": 2,
+            "from": null,
+            "name": "Online store",
+            "mission": "Sell our tea.",
+            "lead": "b1",
+            "bots": [
+              {
+                "id": "b1",
+                "from": "lead",
+                "name": "Dee",
+                "voice": null,
+                "model": "sonnet",
+                "job": ""
+              },
+              {
+                "id": "b2",
+                "from": "builder",
+                "name": "Zoë",
+                "voice": null,
+                "model": "sonnet",
+                "job": ""
+              },
+              {
+                "id": "b3",
+                "from": "checker",
+                "name": "Rhea",
+                "voice": null,
+                "model": "sonnet",
+                "job": ""
+              }
+            ],
+            "projects": []
+          },
+          "team_id": "00000000-0000-4000-8000-000000000001"
+        }
+      },
+      "cards": [],
+      "refused": {
+        "code": "choices_form",
+        "data": {
+          "field": "form"
+        }
+      }
+    },
+    "a-project-name-that-is-taken": {
+      "about": "A name the person chose for the project is never changed. Without one the project gets the team's name.",
+      "world": "choices",
+      "request": {
+        "start_team": {
+          "choices": {
+            "form": 1,
+            "from": null,
+            "name": "Online store",
+            "mission": "Sell our tea.",
+            "lead": "b1",
+            "bots": [
+              {
+                "id": "b1",
+                "from": "lead",
+                "name": "Dee",
+                "voice": null,
+                "model": "sonnet",
+                "job": ""
+              },
+              {
+                "id": "b2",
+                "from": "builder",
+                "name": "Zoë",
+                "voice": null,
+                "model": "sonnet",
+                "job": ""
+              },
+              {
+                "id": "b3",
+                "from": "checker",
+                "name": "Rhea",
+                "voice": null,
+                "model": "sonnet",
+                "job": ""
+              }
+            ],
+            "projects": [
+              "shop"
+            ]
+          },
+          "team_id": "00000000-0000-4000-8000-000000000001"
+        }
+      },
+      "cards": [],
+      "refused": {
+        "code": "project_exists",
+        "data": {
+          "field": "projects"
+        }
+      }
+    },
+    "one-bot-alone": {
+      "about": "The card of a bot that works alone and needs no project. Said no; nothing changed.",
+      "world": "choices",
+      "request": {
+        "start_team": {
+          "choices": {
+            "form": 1,
+            "from": null,
+            "name": "Online store",
+            "mission": "Sell our tea.",
+            "lead": null,
+            "bots": [
+              {
+                "id": "b1",
+                "from": "own",
+                "name": "Nova",
+                "voice": null,
+                "model": "sonnet",
+                "job": "Water the plants."
+              }
+            ],
+            "projects": []
+          },
+          "team_id": "00000000-0000-4000-8000-000000000001"
+        }
+      },
+      "cards": [
+        {
+          "action": "start_team",
+          "scope": {
+            "team": {
+              "name": "online-store",
+              "shown": "Online store"
+            },
+            "mission": "Sell our tea.",
+            "lead": {
+              "name": "nova",
+              "may": [
+                "Hands out the work and talks to you."
+              ]
+            },
+            "bots": [
+              {
+                "name": "nova",
+                "shown": "Nova",
+                "from": "own",
+                "job": "Water the plants.",
+                "own_job": true,
+                "model": "sonnet",
+                "voice": null,
+                "does": "looks"
+              }
+            ],
+            "project": null,
+            "can": [
+              "Run commands on this computer under your account."
+            ],
+            "asks_first": [
+              "adding work to your project"
+            ],
+            "connected": "No inbox, calendar, shop or account is connected for them.",
+            "nobody_checks": true,
+            "nobody_changes": true,
+            "gaps": [],
+            "restart": [],
+            "plan_id": "00000000-0000-4000-8000-000000000002",
+            "expires_at": 1800001800.0
+          }
+        }
+      ],
+      "refused": {
+        "code": "declined",
+        "data": {}
+      }
+    },
+    "the-computer-changed-while-the-card-was-open": {
+      "about": "The yes is for exactly what the card showed. Nothing was started; ask again for a new card.",
+      "world": "choices",
+      "request": {
+        "start_team": {
+          "choices": {
+            "form": 1,
+            "from": null,
+            "name": "Online store",
+            "mission": "Sell our tea.",
+            "lead": "b1",
+            "bots": [
+              {
+                "id": "b1",
+                "from": "lead",
+                "name": "Dee",
+                "voice": null,
+                "model": "sonnet",
+                "job": ""
+              },
+              {
+                "id": "b2",
+                "from": "builder",
+                "name": "Zoë",
+                "voice": null,
+                "model": "sonnet",
+                "job": ""
+              },
+              {
+                "id": "b3",
+                "from": "checker",
+                "name": "Rhea",
+                "voice": null,
+                "model": "sonnet",
+                "job": ""
+              }
+            ],
+            "projects": []
+          },
+          "team_id": "00000000-0000-4000-8000-000000000001"
+        }
+      },
+      "cards": [
+        {
+          "action": "start_team",
+          "scope": {
+            "team": {
+              "name": "online-store",
+              "shown": "Online store"
+            },
+            "mission": "Sell our tea.",
+            "lead": {
+              "name": "dee",
+              "may": [
+                "Hands out the work and talks to you."
+              ]
+            },
+            "bots": [
+              {
+                "name": "dee",
+                "shown": "Dee",
+                "from": "lead",
+                "job": "Its job in one line.",
+                "own_job": false,
+                "model": "sonnet",
+                "voice": null,
+                "does": "looks"
+              },
+              {
+                "name": "zoe",
+                "shown": "Zoë",
+                "from": "builder",
+                "job": "Its job in one line.",
+                "own_job": false,
+                "model": "sonnet",
+                "voice": null,
+                "does": "changes"
+              },
+              {
+                "name": "rhea",
+                "shown": "Rhea",
+                "from": "checker",
+                "job": "Its job in one line.",
+                "own_job": false,
+                "model": "sonnet",
+                "voice": null,
+                "does": "checks"
+              }
+            ],
+            "project": "online-store",
+            "can": [
+              "Run commands on this computer under your account."
+            ],
+            "asks_first": [
+              "adding work to your project"
+            ],
+            "connected": "No inbox, calendar, shop or account is connected for them.",
+            "nobody_checks": false,
+            "nobody_changes": false,
+            "gaps": [],
+            "restart": [],
+            "plan_id": "00000000-0000-4000-8000-000000000003",
+            "expires_at": 1800001800.0
+          }
+        }
+      ],
+      "refused": {
+        "code": "preview_lapsed",
+        "data": {}
+      }
+    },
+    "said-yes": {
+      "about": "The card has the names the person typed (`shown`) and what the computer calls them (`name`). The card stays open as long as the run may, 30 minutes. `team_id` is the website's own id for the team.",
+      "world": "choices",
+      "request": {
+        "start_team": {
+          "choices": {
+            "form": 1,
+            "from": null,
+            "name": "Online store",
+            "mission": "Sell our tea.",
+            "lead": "b1",
+            "bots": [
+              {
+                "id": "b1",
+                "from": "lead",
+                "name": "Dee",
+                "voice": null,
+                "model": "sonnet",
+                "job": ""
+              },
+              {
+                "id": "b2",
+                "from": "builder",
+                "name": "Zoë",
+                "voice": null,
+                "model": "sonnet",
+                "job": ""
+              },
+              {
+                "id": "b3",
+                "from": "checker",
+                "name": "Rhea",
+                "voice": null,
+                "model": "sonnet",
+                "job": ""
+              }
+            ],
+            "projects": []
+          },
+          "team_id": "00000000-0000-4000-8000-000000000001"
+        }
+      },
+      "cards": [
+        {
+          "action": "start_team",
+          "scope": {
+            "team": {
+              "name": "online-store",
+              "shown": "Online store"
+            },
+            "mission": "Sell our tea.",
+            "lead": {
+              "name": "dee",
+              "may": [
+                "Hands out the work and talks to you."
+              ]
+            },
+            "bots": [
+              {
+                "name": "dee",
+                "shown": "Dee",
+                "from": "lead",
+                "job": "Its job in one line.",
+                "own_job": false,
+                "model": "sonnet",
+                "voice": null,
+                "does": "looks"
+              },
+              {
+                "name": "zoe",
+                "shown": "Zoë",
+                "from": "builder",
+                "job": "Its job in one line.",
+                "own_job": false,
+                "model": "sonnet",
+                "voice": null,
+                "does": "changes"
+              },
+              {
+                "name": "rhea",
+                "shown": "Rhea",
+                "from": "checker",
+                "job": "Its job in one line.",
+                "own_job": false,
+                "model": "sonnet",
+                "voice": null,
+                "does": "checks"
+              }
+            ],
+            "project": "online-store",
+            "can": [
+              "Run commands on this computer under your account."
+            ],
+            "asks_first": [
+              "adding work to your project"
+            ],
+            "connected": "No inbox, calendar, shop or account is connected for them.",
+            "nobody_checks": false,
+            "nobody_changes": false,
+            "gaps": [],
+            "restart": [],
+            "plan_id": "00000000-0000-4000-8000-000000000004",
+            "expires_at": 1800001800.0
+          }
+        }
+      ],
+      "answer": {
+        "state": "team_starting",
+        "request_id": "00000000-0000-4000-8000-000000000005",
+        "team_id": "00000000-0000-4000-8000-000000000001",
+        "team": "online-store"
+      }
+    },
+    "asked-for-again-while-it-starts": {
+      "about": "The same `team_id` again, after a lost answer for example. Take the person to that team.",
+      "world": "choices",
+      "request": {
+        "start_team": {
+          "choices": {
+            "form": 1,
+            "from": null,
+            "name": "Online store",
+            "mission": "Sell our tea.",
+            "lead": "b1",
+            "bots": [
+              {
+                "id": "b1",
+                "from": "lead",
+                "name": "Dee",
+                "voice": null,
+                "model": "sonnet",
+                "job": ""
+              },
+              {
+                "id": "b2",
+                "from": "builder",
+                "name": "Zoë",
+                "voice": null,
+                "model": "sonnet",
+                "job": ""
+              },
+              {
+                "id": "b3",
+                "from": "checker",
+                "name": "Rhea",
+                "voice": null,
+                "model": "sonnet",
+                "job": ""
+              }
+            ],
+            "projects": []
+          },
+          "team_id": "00000000-0000-4000-8000-000000000001"
+        }
+      },
+      "cards": [],
+      "refused": {
+        "code": "already_started",
+        "data": {
+          "team": "online-store",
+          "start": "launching"
+        }
+      }
+    },
+    "asked-for-again-before-it-is-finished": {
+      "about": "The same `team_id` while the start waits for its finish. `{}` finishes it.",
+      "world": "choices",
+      "request": {
+        "start_team": {
+          "choices": {
+            "form": 1,
+            "from": null,
+            "name": "Online store",
+            "mission": "Sell our tea.",
+            "lead": "b1",
+            "bots": [
+              {
+                "id": "b1",
+                "from": "lead",
+                "name": "Dee",
+                "voice": null,
+                "model": "sonnet",
+                "job": ""
+              },
+              {
+                "id": "b2",
+                "from": "builder",
+                "name": "Zoë",
+                "voice": null,
+                "model": "sonnet",
+                "job": ""
+              },
+              {
+                "id": "b3",
+                "from": "checker",
+                "name": "Rhea",
+                "voice": null,
+                "model": "sonnet",
+                "job": ""
+              }
+            ],
+            "projects": []
+          },
+          "team_id": "00000000-0000-4000-8000-000000000001"
+        }
+      },
+      "cards": [],
+      "refused": {
+        "code": "already_started",
+        "data": {
+          "team": "online-store",
+          "start": "unfinished"
+        }
+      }
+    },
+    "another-team-before-the-first-is-finished": {
+      "about": "The first team was started and nobody finished the start. `{}` finishes it.",
+      "world": "choices",
+      "request": {
+        "start_team": {
+          "choices": {
+            "form": 1,
+            "from": null,
+            "name": "Online store",
+            "mission": "Sell our tea.",
+            "lead": "b1",
+            "bots": [
+              {
+                "id": "b1",
+                "from": "lead",
+                "name": "Dee",
+                "voice": null,
+                "model": "sonnet",
+                "job": ""
+              },
+              {
+                "id": "b2",
+                "from": "builder",
+                "name": "Zoë",
+                "voice": null,
+                "model": "sonnet",
+                "job": ""
+              },
+              {
+                "id": "b3",
+                "from": "checker",
+                "name": "Rhea",
+                "voice": null,
+                "model": "sonnet",
+                "job": ""
+              }
+            ],
+            "projects": []
+          },
+          "team_id": "00000000-0000-4000-8000-000000000006"
+        }
+      },
+      "cards": [],
+      "refused": {
+        "code": "earlier_start_unfinished",
+        "data": {
+          "team": "online-store"
+        }
+      }
+    },
+    "finished-by-hand": {
+      "about": "`{}` finishes the start of a team from choices too. Nothing is sent: `goal` is null.",
+      "world": "choices",
+      "request": {
+        "start_team": {}
+      },
+      "cards": [
+        {
+          "action": "finish_team",
+          "scope": {
+            "request_id": "00000000-0000-4000-8000-000000000005",
+            "fleet": "online-store",
+            "goal": null,
+            "alias": "human:sam"
+          }
+        }
+      ],
+      "answer": {
+        "state": "team_running",
+        "request_id": "00000000-0000-4000-8000-000000000005"
+      }
+    },
+    "asked-for-again-once-it-runs": {
+      "about": "The same `team_id` once more.",
+      "world": "choices",
+      "request": {
+        "start_team": {
+          "choices": {
+            "form": 1,
+            "from": null,
+            "name": "Online store",
+            "mission": "Sell our tea.",
+            "lead": "b1",
+            "bots": [
+              {
+                "id": "b1",
+                "from": "lead",
+                "name": "Dee",
+                "voice": null,
+                "model": "sonnet",
+                "job": ""
+              },
+              {
+                "id": "b2",
+                "from": "builder",
+                "name": "Zoë",
+                "voice": null,
+                "model": "sonnet",
+                "job": ""
+              },
+              {
+                "id": "b3",
+                "from": "checker",
+                "name": "Rhea",
+                "voice": null,
+                "model": "sonnet",
+                "job": ""
+              }
+            ],
+            "projects": []
+          },
+          "team_id": "00000000-0000-4000-8000-000000000001"
+        }
+      },
+      "cards": [],
+      "refused": {
+        "code": "already_started",
+        "data": {
+          "team": "online-store",
+          "start": "running"
+        }
+      }
+    },
+    "another-team-once-there-is-one": {
+      "about": "This run starts only the first team.",
+      "world": "choices",
+      "request": {
+        "start_team": {
+          "choices": {
+            "form": 1,
+            "from": null,
+            "name": "Online store",
+            "mission": "Sell our tea.",
+            "lead": "b1",
+            "bots": [
+              {
+                "id": "b1",
+                "from": "lead",
+                "name": "Dee",
+                "voice": null,
+                "model": "sonnet",
+                "job": ""
+              },
+              {
+                "id": "b2",
+                "from": "builder",
+                "name": "Zoë",
+                "voice": null,
+                "model": "sonnet",
+                "job": ""
+              },
+              {
+                "id": "b3",
+                "from": "checker",
+                "name": "Rhea",
+                "voice": null,
+                "model": "sonnet",
+                "job": ""
+              }
+            ],
+            "projects": []
+          },
+          "team_id": "00000000-0000-4000-8000-000000000006"
+        }
+      },
+      "cards": [],
+      "refused": {
+        "code": "team_exists",
+        "data": {}
+      }
+    }
+  }
+}
