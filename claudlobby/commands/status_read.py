@@ -85,7 +85,7 @@ def _coverage_line(plane, window_s, family=None) -> str:
     shape `brief` uses for a matcher older than its caller.
     """
     try:
-        first, last, rows = plane.pr.coverage(plane.conn, family)
+        first, last, rows = plane.pr.coverage(plane.conn, family, count=window_s is None)
         return plane.pr.coverage_line(first, last, rows, window_s)
     except AttributeError:
         return ("coverage: unknown — the readers installed at this root predate"

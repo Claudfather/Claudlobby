@@ -10,6 +10,7 @@ from itertools import takewhile
 import sys
 
 from ..command_result import CommandOutput
+from ..reference_hints import APPLY_SETTINGS
 from .connector_keys import _names, _s, _tested, reading
 
 #: The page with the steps for a key that is missing or refused.
@@ -106,7 +107,7 @@ def _to_set(listing, row, bots: list[str], by_bot: bool) -> str:
     delete = f"Delete {_s(own, 'that line', 'those lines')}"
     if any(line.level in IN_FLEET_YAML for line in own):
         delete += ", which a person applies with" if by_bot else " and apply that with"
-        delete += " `claudlobby host update apply`"
+        delete += f" `{APPLY_SETTINGS}`"
     behind = next(iter(source.lines[len(own):]), None)
     if behind is None or behind.empty:
         return f"{empty} {_s(own, 'gives', 'give')} it no value. {delete}, then set it for the team: {command}"

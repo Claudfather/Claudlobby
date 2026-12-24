@@ -101,6 +101,10 @@ class Samples:
         assert case not in cases, (file, case)
         cases[case] = self._tidy(answer)
 
+    def texts(self, file, case, texts):
+        """The words of each file a hash in the case is of, as ``texts``: a hash is only counted, the words are compared."""
+        self.files[file][case]["texts"] = self._tidy(texts)
+
     def http(self, file, case, response, request, short=None):
         """One answer of an HTTP door, as its status and body (``text`` and its ``type`` for one that is not JSON).
 

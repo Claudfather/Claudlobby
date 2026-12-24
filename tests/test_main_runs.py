@@ -1,4 +1,4 @@
-"""Main's Linux runs start one after another, and each commit says what was tested.
+"""Main's Linux runs start one after another, at most one an hour, and each commit says what was tested.
 
 `Hub` stands in for GitHub: it keeps main, its runs and its statuses, and lets a merge
 land before any single call that a look makes. Looks run one at a time and none is
@@ -8,15 +8,17 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 import json
+from pathlib import Path
 import subprocess
 
 import pytest
+import yaml
 
 from tests import main_runs
 
 
-def _run(number, sha, conclusion="success", event="workflow_dispatch"):
-    return {"id": number, "head_sha": sha, "event": event, "html_url": f"run/{number}",
+def _run(number, sha, conclusion="success", event="workflow_dispatch", created="2026-12-24T00:00:00Z"):
+    return {"run_started_at": created, "id": number, "head_sha": sha, "event": event, "html_url": f"run/{number}",
             "status": "completed" if conclusion else "in_progress", "conclusion": conclusion, "run_attempt": 1}
 
 
@@ -36,6 +38,7 @@ class Hub:
         self.merges, self.results = sorted(merges), list(results)
         self.looks, self.calls, self.later, self.asked = [None], 0, [], set()
         self.nightlies, self.time = [], datetime(2026, 12, 24, 2, tzinfo=timezone.utc)
+        self.began = []  # when each run started
         self.nightlies.append(_nightly("2026-12-23T03:10:00Z"))  # last night's
 
     def _call(self):
@@ -54,6 +57,13 @@ class Hub:
     def wait(self):
         self._call()
         assert self.calls < 500, "it waits for ever"
+
+    def wait_until(self, moment):
+        """Main can move and runs can start or end meanwhile. It takes longer than GitHub's list needs."""
+        for _ in range(2 * self.LIST_LAG):
+            self._call()
+        assert timedelta() < moment - self.time <= main_runs.PART
+        self.time = moment
 
     def run(self, number):
         self._call()
@@ -91,7 +101,12 @@ class Hub:
         self._call()
         assert all(run["status"] == "completed" for run in self.real), "two runs at once"
         assert self.main[0] not in {run["head_sha"] for run in self.real}, "tested twice"
-        run = _run(len(self.real) + 1, self.main[0], None)
+        assert all(self.time >= began + main_runs.APART for began in self.began), "two runs within an hour"
+        self.by_hand()
+
+    def by_hand(self):
+        self.began.append(self.time)
+        run = _run(len(self.real) + 1, self.main[0], None, created=self.time.strftime("%Y-%m-%dT%H:%M:%SZ"))
         self.real.append(run)
         self.later.append((self.calls + self.LIST_LAG, lambda: self.listed.append(dict(run))))
 
@@ -167,6 +182,120 @@ def test_the_moments_tried_include_one_while_the_last_job_ends():
     assert len(hub.real) == 1 and hub.colours() == {"c0": "pending", "c1": "pending"}
     main_runs.look(hub, hub.looks.pop(0))
     assert [run["head_sha"] for run in hub.real] == ["c0", "c1"]
+
+
+def _after_a_run():
+    """A hub whose first run has ended, 20 minutes after its start, and whose end's look is still to come."""
+    hub = Hub()
+    main_runs.look(hub)
+    hub.end(hub.real[0])
+    hub.time += timedelta(minutes=20)
+    return hub
+
+
+def _during_the_wait(hub, events):
+    """Let each of these happen in the wait's part of that number, from 1. The list has the parts."""
+    wait, waits = hub.wait_until, []
+
+    def waiting(moment):
+        waits.append(moment)
+        events.get(len(waits), lambda: None)()
+        wait(moment)
+
+    hub.wait_until = waiting
+    return waits
+
+
+def test_the_last_merge_of_a_burst_gets_its_run_when_the_hour_is_up():
+    hub = _after_a_run()
+    began = hub.time - timedelta(minutes=20)
+    hub.merge()
+    hub.merge()
+    hub.looks = hub.looks[:1]  # the run's end alone looks: no merge follows, and no timer
+    hub.play()
+    assert [run["head_sha"] for run in hub.real] == ["c0", "c2"] and hub.began == [began, began + main_runs.APART]
+    assert hub.colours() == dict.fromkeys(["c0", "c1", "c2"], "success")
+
+
+def test_a_merge_during_the_wait_is_in_the_run_that_follows():
+    hub = _after_a_run()
+    hub.merge()
+    hub.looks = [1]
+    waits = _during_the_wait(hub, {3: hub.merge})
+    hub.play()
+    assert [run["head_sha"] for run in hub.real] == ["c0", "c2"] and len(waits) == 8  # 40 minutes in parts
+
+
+def test_nothing_else_waits_for_the_hour():
+    """The ended run's result, a nightly that falls due and the result of a run started by hand."""
+    hub = _after_a_run()
+    hub.merge()
+    hub.looks = []
+    seen = []
+    _during_the_wait(hub, {n: lambda: seen.append((dict(hub.colours()), len(hub.nightlies))) for n in range(1, 30)})
+    hub.time = datetime(2026, 12, 24, 2, 40, tzinfo=timezone.utc)
+    hub.real[0]["run_started_at"] = "2026-12-24T02:20:00Z"
+    hub.began = [datetime(2026, 12, 24, 2, 20, tzinfo=timezone.utc)]
+    main_runs.look(hub, 1)
+    assert seen[1] == ({"c0": "success", "c1": "pending"}, 1)  # 02:45
+    assert seen[-1][1] == 2  # before the run at 03:20
+    assert hub.began[-1] == datetime(2026, 12, 24, 3, 20, tzinfo=timezone.utc)
+
+
+def test_a_run_started_by_hand_during_the_wait_is_not_joined_by_another():
+    """It starts at once, whatever the hour says, and the look that waited starts none beside it."""
+    hub = _after_a_run()
+    hub.merge()
+    waits = _during_the_wait(hub, {2: hub.by_hand})
+    main_runs.look(hub, 1)
+    assert [run["head_sha"] for run in hub.real] == ["c0", "c1"] and len(waits) == 2
+
+
+def test_the_hour_counts_from_a_run_by_hand_that_ended_during_the_wait():
+    hub = _after_a_run()
+    began = hub.began[0]
+    hub.merge()
+
+    def ended_by_hand():
+        hub.by_hand()
+        for runs in (hub.real, hub.listed):
+            runs[1:] = [_run(2, "c1", created=hub.time.strftime("%Y-%m-%dT%H:%M:%SZ"))]
+        hub.merge()
+
+    _during_the_wait(hub, {2: ended_by_hand})
+    main_runs.look(hub, 1)
+    assert [run["head_sha"] for run in hub.real] == ["c0", "c1", "c2"]
+    assert [at - began for at in hub.began] == [timedelta(), timedelta(minutes=25), timedelta(minutes=85)]
+
+
+def test_a_re_run_counts_towards_the_hour():
+    began = "2026-12-24T01:00:00Z"
+    assert main_runs.next_start([_run(1, "a", created=began)]) == datetime(2026, 12, 24, 2, tzinfo=timezone.utc)
+    assert main_runs.next_start([]) < datetime(2026, 1, 1, tzinfo=timezone.utc)
+
+
+def test_an_answer_that_fails_after_the_wait_does_not_lose_the_run():
+    hub = _after_a_run()
+    hub.merge()
+    commits, failing = hub.commits, []
+    _during_the_wait(hub, {8: lambda: failing.extend([1, 1, 1])})
+    hub.commits = lambda: (failing.pop(), _error()) if failing else commits()
+    main_runs.look(hub, 1)
+    assert [run["head_sha"] for run in hub.real] == ["c0", "c1"] and not failing
+
+
+def test_a_status_that_cannot_be_written_does_not_end_the_wait():
+    hub = _after_a_run()
+    hub.merge()
+    hub.set_status = lambda *_: _error()
+    with pytest.raises(subprocess.CalledProcessError):
+        main_runs.look(hub, 1)
+    assert [run["head_sha"] for run in hub.real] == ["c0", "c1"]
+
+
+def test_the_wait_fits_in_the_jobs_time_limit():
+    job, = yaml.safe_load((Path(__file__).parents[1] / ".github/workflows/main-tests.yml").read_text())["jobs"].values()
+    assert job["timeout-minutes"] >= 2 * main_runs.APART.total_seconds() / 60 + 15
 
 
 def _error():

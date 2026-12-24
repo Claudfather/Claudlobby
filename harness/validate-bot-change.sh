@@ -1010,6 +1010,8 @@ if [ -n "$_rcev" ]; then
     printf '%s' "$_rcev" | python3 -c "import sys,json; e=json.loads(sys.stdin.readline()); sys.exit(0 if e['type']=='rc_timeout' and e['ts'] else 1)" 2>/dev/null && r=yes || r=no
 else r=no; fi
 harness_check "rc_timeout event is valid JSON with ts+type (fleet-pulse-readable)" "$r"
+[ -z "$(val_events "$RB_ROOT" "$FLEET" valrb script_error)" ] && r=yes || r=no
+harness_check "  ...and neither this start nor one before it recorded a script_error (#1707)" "$r"
 
 # --- #1358: a host-global MCP auth-cache skip must be VISIBLE at TIMEOUT ------
 # The TIMEOUT above is accurate and tells an operator nothing. When Claude Code

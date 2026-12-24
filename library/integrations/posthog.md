@@ -109,7 +109,7 @@ layer 2 into one all-tunnelling grant).
    ```
 
 5. **Wire the MCP** — add `posthog` to a bot's `mcp:` list, then the
-   operator applies the reviewed change with `claudlobby host update apply FULL_COMMIT`
+   operator applies the reviewed change with `claudlobby host update apply`
    (see *Equipping a bot*). Run `claudlobby host cache warm` once: it installs
    `mcp-remote`, so the first bot use isn't slow.
 6. **Verify it's connected *and* capturing.** These are two different questions —
@@ -215,7 +215,7 @@ POSTHOG_HOST=mcp.posthog.com
 POSTHOG_PROJECT_ID=12345
 ```
 
-Then the operator applies the reviewed change with `claudlobby host update apply FULL_COMMIT`
+Then the operator applies the reviewed change with `claudlobby host update apply`
 from a shell outside any bot session. The 13 read-only tools compose in as auto-allowed
 `mcp__posthog__*` reads (no write tools, so nothing prompts unattended).
 `claudlobby host doctor` flags any of the three `.env` vars if missing.
