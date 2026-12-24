@@ -29,10 +29,12 @@ from tests.test_config_staging import staging_case  # noqa: F401
 from claudlobby.paths import Paths
 from claudlobby.plane.contracts import (
     ContractViolation,
+    FleetPayload,
     validate_request,
 )
 from claudlobby.plane.emit_api import emit_batch
-from claudlobby.plane.registry_emit import bot_payload, run_generate_scan
+from claudlobby.plane.registry_read import shown_fleet_names
+from claudlobby.plane.registry_emit import bot_payload, fleet_payload, run_generate_scan
 
 
 @pytest.fixture(autouse=True)
@@ -538,6 +540,27 @@ def test_bot_payload_names_the_agent_cli_only_when_it_says_something(tmp_path):
     codex = bot_payload(paths, fleet, replace(bot, agent_cli="codex"), "v1")
     assert codex["agent_cli"] == "codex"
     assert codex["declared_hash"] != claude["declared_hash"]
+
+
+def test_a_shown_name_is_recorded_only_when_set(tmp_path, *, scratch_plane_env):
+    """A team without one keeps the keyframe an older daemon accepts."""
+    root = _fleet_root(tmp_path)
+    fleet, _ = load_fleet(root / "fleet.yaml")
+    paths = Paths(root=root, package=source_package())
+    assert "display_name" not in fleet_payload(paths, fleet, "v1")
+    manifest = root / "fleet.yaml"
+    manifest.write_text(manifest.read_text().replace("fleet:\n", "fleet:\n  display_name: Büro 🏢\n", 1))
+    fleet, _ = load_fleet(manifest)
+    fleet.bots["lead"].display_name = "Zoë"
+    payload = fleet_payload(paths, fleet, "v1")
+    assert payload["display_name"] == "Büro 🏢"
+    FleetPayload.model_validate(payload)
+    assert bot_payload(paths, fleet, fleet.bots["lead"], "v1")["display_name"] == "Zoë"
+    _scan(root, scratch_plane_env=scratch_plane_env)
+    assert shown_fleet_names(_db(root)) == {"test-fleet": "Büro 🏢"}
+    manifest.write_text(manifest.read_text().replace("  display_name: Büro 🏢\n", ""))
+    _scan(root, scratch_plane_env=scratch_plane_env)
+    assert shown_fleet_names(_db(root)) == {"test-fleet": None}
 
 
 def test_scan_completed_names_scope_and_counts(tmp_path, *, scratch_plane_env):

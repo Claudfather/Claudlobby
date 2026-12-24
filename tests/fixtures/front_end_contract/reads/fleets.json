@@ -44,6 +44,7 @@
             {
               "alias": "web-app",
               "uid": "fleet_00000000000000000000000000000006",
+              "display_name": "Büro am Markt",
               "first_seen": "2027-01-12T08:00:00+00:00",
               "last_seen": "2027-01-15T07:59:00.123456+00:00",
               "bots": 3,
