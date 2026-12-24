@@ -19,7 +19,8 @@ CHALLENGE_SECONDS = 120
 # Renewals stop this long after the sign-in; then the website signs for the person again.
 SESSION_LIMIT_SECONDS = 30 * 24 * 60 * 60
 # A session for a connection over the website's page (a lent one) is over this long after its sign-in, renewals
-# included. It is kept under its digest with this in front: a version that doesn't know the kind finds no session.
+# included. It is kept under its digest with this in front, and so is the challenge that asked for one: a version
+# that doesn't know the kind finds neither.
 LENT_LIMIT_SECONDS = 12 * 60 * 60
 _LENT = "lent:"
 #: What a lent session may do to a team, where the person allowed it there.
@@ -42,6 +43,7 @@ class ConnectedChallenge:
     owner_revision: int
     created_at: float
     expires_at: float
+    lent: bool = False
 
 
 @dataclass(frozen=True)
@@ -70,6 +72,14 @@ def _times(row, lifetime, renewed_for=0):
 
 def _key(token, lent):
     return (_LENT if lent else "") + _digest(token)
+
+
+def _kept(conn, table, token):
+    """A token's row, of either kind, and whether it is a lent one's."""
+    row = conn.execute(f"SELECT * FROM {table} WHERE digest IN (?,?)", (_key(token, False), _key(token, True))).fetchone()
+    if row is None:
+        raise AccessDenied("connected_session_denied")
+    return row, row["digest"] == _key(token, True)
 
 
 def _renewable(lent):
@@ -166,7 +176,8 @@ class OwnerConnected:
                      "OR binding_revision!=? OR binding_generation!=? OR binding_snapshot!=?",
                      (now, now + lifetime, owner.revision, binding.revision, binding.generation, OwnerConnected._snapshot(binding)))
 
-    def begin(self, principal):
+    def begin(self, principal, *, lent=False):
+        """A challenge for one session, of the kind it names: ``issue`` gives it no other."""
         with self.access._connection(write=True) as conn:
             owner, binding = self._context(conn, principal)
             now = self._now()
@@ -177,20 +188,18 @@ class OwnerConnected:
             nonce = secrets.token_urlsafe(32)
             expires = now + CHALLENGE_SECONDS
             conn.execute("INSERT INTO connected_challenges VALUES(?,?,?,?,?,?,?)",
-                         (_digest(nonce), owner.revision, binding.revision, binding.generation, self._snapshot(binding), now, expires))
-            return ConnectedChallenge(self._expected(nonce, binding), owner.revision, now, expires)
+                         (_key(nonce, lent), owner.revision, binding.revision, binding.generation, self._snapshot(binding), now, expires))
+            return ConnectedChallenge(self._expected(nonce, binding), owner.revision, now, expires, lent)
 
     def _challenge(self, conn, nonce, principal):
         if not _canonical_32_bytes(nonce):
             raise AccessDenied("connected_session_denied")
         owner, binding = self._context(conn, principal)
-        row = conn.execute("SELECT * FROM connected_challenges WHERE digest=?", (_digest(nonce),)).fetchone()
-        if row is None:
-            raise AccessDenied("connected_session_denied")
+        row, lent = _kept(conn, "connected_challenges", nonce)
         start, end = _times(row, CHALLENGE_SECONDS)
         if not self._matches(row, owner, binding) or not start <= self._now() < end:
             raise AccessDenied("connected_session_denied")
-        return ConnectedChallenge(self._expected(nonce, binding), owner.revision, start, end), owner, binding
+        return ConnectedChallenge(self._expected(nonce, binding), owner.revision, start, end, lent), owner, binding
 
     def expected(self, nonce, principal):
         with self.access._connection() as conn:
@@ -222,7 +231,7 @@ class OwnerConnected:
         with self.access._connection(write=True) as conn:
             challenge, owner, binding = self._challenge(conn, attestation.expected.nonce, principal)
             now = self._now()
-            if (challenge.expected != attestation.expected
+            if (challenge.expected != attestation.expected or attestation.lent is not challenge.lent
                     or type(attestation.issued_at) is not int or type(attestation.expires_at) is not int
                     or not 0 < attestation.expires_at - attestation.issued_at <= CHALLENGE_SECONDS):
                 raise AccessDenied("connected_session_denied")
@@ -232,8 +241,8 @@ class OwnerConnected:
             valid_until = min(challenge.expires_at, attestation.expires_at)
             if not valid_from <= now < valid_until:
                 raise AccessDenied("connected_session_denied")
-            session = self._issue(conn, owner, binding, now, valid_from, valid_until, lent=attestation.lent)
-            conn.execute("DELETE FROM connected_challenges WHERE digest=?", (_digest(challenge.expected.nonce),))
+            session = self._issue(conn, owner, binding, now, valid_from, valid_until, lent=challenge.lent)
+            conn.execute("DELETE FROM connected_challenges WHERE digest=?", (_key(challenge.expected.nonce, challenge.lent),))
             return session
 
     def _admit(self, conn, token, principal, host_uid, operational_origin, *, lent=False):
@@ -242,11 +251,7 @@ class OwnerConnected:
         if not _canonical_32_bytes(token):
             raise AccessDenied("connected_session_denied")
         owner, binding = self._context(conn, principal)
-        row = conn.execute("SELECT * FROM connected_sessions WHERE digest IN (?,?)",
-                           (_key(token, False), _key(token, True))).fetchone()
-        if row is None:
-            raise AccessDenied("connected_session_denied")
-        is_lent = row["digest"] == _key(token, True)
+        row, is_lent = _kept(conn, "connected_sessions", token)
         if is_lent and not lent:
             raise AccessDenied("connected_session_denied")
         start, end = _times(row, SESSION_SECONDS, _renewable(is_lent))

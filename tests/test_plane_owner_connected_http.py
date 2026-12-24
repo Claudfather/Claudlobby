@@ -171,6 +171,11 @@ def test_a_statement_for_another_address_opens_nothing(connected_http):
         for claims in ({"endpoint_origin": "https://other.example.test"}, {"endpoint_origin": HOST + ":8443"},
                        {"purpose": PURPOSE}):
             assert lent_login(client, connected_http, **claims).status_code == 403
+        # Nor does a statement for the other kind of session than the challenge asked for.
+        for asked, claims in (({}, {"purpose": LENT_PURPOSE, "endpoint_origin": HOST}), ({"session": "lent"}, {})):
+            c = post(client, "challenge", asked).json()
+            body = {"nonce": c["nonce"], "assertion": assertion(connected_http, c, **claims)}
+            assert post(client, "issue", body).status_code == 403
         with sqlite3.connect(access.path) as conn:
             assert conn.execute("SELECT count(*) FROM connected_sessions").fetchone() == (0,)
 
@@ -462,10 +467,10 @@ def test_started_work_retains_capacity_after_timeout_until_drained(connected_htt
     consumer = connected_http[0].connected_reads
     entered, release = threading.Event(), threading.Event()
     original = consumer.connected.begin
-    def held(principal):
+    def held(principal, **kind):
         entered.set()
         assert release.wait(3), "waited 3 s for the scenario to release begin"
-        return original(principal)
+        return original(principal, **kind)
     monkeypatch.setattr(consumer.connected, "begin", held)
     async def scenario():
         advance, paused = move_clock(monkeypatch, module)
