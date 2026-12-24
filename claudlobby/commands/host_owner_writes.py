@@ -1,8 +1,10 @@
-"""Which teams the connected person may write to from the website, and under which name: what ``host owner connect`` reads
-and stores for its last question. ``host owner allow-messages`` stores the same for one team.
+"""Which teams the connected person may write to from the website, whose questions they may answer, and under which name:
+what ``host owner connect`` reads and stores for its last questions. ``host owner allow-actions`` stores the same for one
+team.
 
-A permission belongs to one owner grant, one team and one name, and is for ordinary messages only. ``connect`` and
-``disconnect`` end it with the connection; ``host owner revoke-messages`` ends it alone.
+A permission belongs to one owner grant, one team and one name, and is for ordinary messages or for answers. ``connect``
+and ``disconnect`` end both with the connection; ``host owner revoke-messages`` ends both for one team, and
+``host owner revoke-answers`` only the one for answers.
 """
 from __future__ import annotations
 
@@ -23,7 +25,7 @@ def _in_words():
     from ..command_result import CommandFailure
     from .host_owner import _grant_errors
     try:
-        with _grant_errors("message"):
+        with _grant_errors("actions"):
             yield
     except CommandFailure as exc:
         said = exc.error.message
@@ -40,13 +42,17 @@ def stands(store, connection) -> None:
         raise AccessDenied("connection_changed")
 
 
-def names(store, connection, teams) -> dict[str, str | None]:
-    """Each team with the name under which the person of ``connection`` may write to it, or None."""
+def names(store, connection, teams) -> dict[str, tuple[str | None, str | None]]:
+    """Each team with the names under which the person of ``connection`` may write to it and answer its questions, or
+    None for what they may not."""
     from ..activation_identity import read_current_identity_bindings
-    held = {grant.fleet_uid: grant.actor_alias.removeprefix("human:") for grant in store.local_status()[1]}
+    status = store.local_action_status()
+    write, answer = ({grant.fleet_uid: grant.actor_alias.removeprefix("human:") for grant in grants}
+                     for grants in (status.message_grants, status.answer_grants))
     stands(store, connection)
     with _in_words():
-        return {team: held.get(read_current_identity_bindings(store.root, team)["fleet_uid"]) for team in teams}
+        uids = {team: read_current_identity_bindings(store.root, team)["fleet_uid"] for team in teams}
+    return {team: (write.get(uid), answer.get(uid)) for team, uid in uids.items()}
 
 
 def refused(name: str) -> bool:
@@ -68,9 +74,9 @@ def known(store, name: str) -> str | None:
     return None if not has else "person" if has == {"human:" + name} else "other"
 
 
-def allow(store, connection, team: str, name: str) -> None:
-    """After the person's yes: let the person of ``connection`` write to ``team`` as ``name``, which is recorded if it
-    is new."""
+def allow(store, connection, team: str, name: str, *, actions=("message", "answer")) -> None:
+    """After the person's yes: let the person of ``connection`` write to ``team`` and answer its questions as ``name``,
+    which is recorded if it is new. With ``actions`` only what that yes was for."""
     from ..context import resolve_paths
     from ..runtime_admission import RuntimeIdentity, mutation_admission
     from .host_owner import _approved_action_context, _grant_preview, _register_actor
@@ -86,5 +92,5 @@ def allow(store, connection, team: str, name: str) -> None:
                                 expected_release=preview.get("release")) as release:
             ctx = _approved_action_context(SimpleNamespace(target_fleet=team, actor=alias), paths, store, preview, release)
             stands(store, connection)
-            store.allow_messages(expected_owner=connection.owner, fleet_uid=ctx.fleet_uid, actor_uid=ctx.caller.uid,
-                                 actor_alias=ctx.caller.alias)
+            store.allow_actions(actions=actions, expected_owner=connection.owner, fleet_uid=ctx.fleet_uid,
+                                actor_uid=ctx.caller.uid, actor_alias=ctx.caller.alias)

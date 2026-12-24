@@ -2533,6 +2533,8 @@ def _finish(store):
     status says that it is still there, why, and what removes it (#3529)."""
     if left := unhealthy_words(store.load()):
         _say(f"claudlobby update: {left}")
+    if said := _not_recorded(store.load()):
+        _say(f"claudlobby update: {said}")
     try:
         _drop_replaced(store)
         return cleanup_candidate(store)
@@ -2556,6 +2558,17 @@ def _candidate_kept(record):
             + (f": {reason}. The next update refuses for the same reason until the folder is gone. To remove it with all "
                f"that is in it: git -C {shlex.quote(record['installation'] + '/src')} worktree remove --force "
                f"{shlex.quote(source)}" if reason else ". The next update removes it first."))
+
+
+def _not_recorded(record):
+    """What status says of a finished update when a team's change could not go into the plane registry, or None."""
+    failed = {fleet: said for fleet, said in sorted((record.get("registry_scans") or {}).items())
+              if said not in ("recorded", "switched off")}
+    if not failed or not healthy_done(record):
+        return None
+    return ("The update is done and its bots are back, but `claudlobby plane registry` was not brought up to date for "
+            f"{', '.join(failed)}: {'; '.join(dict.fromkeys(failed.values()))}. What it shows there is from before the "
+            "update; the bots run as updated. The next update tries again.")
 
 
 def _remove_candidate_checkout(store, record):
@@ -4357,7 +4370,7 @@ _LEGACY_FIELDS = frozenset("""
     addition_scope initialization initialize candidate_source candidate_python candidate_render candidate_config
     candidate_cleaned previous_config sql_schema consumers publication render_retirement host_interpreter
     native_install_directory updater_job quiet_support notice_support job_support job_dispatch job_clock job_outcome
-    stage_error runtime_wait runtime_waits config_committed health_errors restarted_notified connectors
+    stage_error runtime_wait runtime_waits config_committed health_errors restarted_notified connectors registry_scans
 """.split())
 
 
@@ -4382,7 +4395,7 @@ def status_view(record, *, action="status", written_at=None, closing=None):
     """
     if record is None:
         return {"read_only": True, "update": None}
-    kept = _candidate_kept(record) if record.get("job_outcome") else None
+    finished = " ".join(filter(None, (_candidate_kept(record), _not_recorded(record)))) if record.get("job_outcome") else ""
     stopped = _closing_view(closing) if closing is not None else stopped_view(record)
     record = _legacy_record(record)
     update = {"phase": record["phase"], "target": record["target"]}
@@ -4412,8 +4425,8 @@ def status_view(record, *, action="status", written_at=None, closing=None):
     elif team_preparation(record) and record["phase"] == "quiesce" and record.get("job_dispatch") is None:
         view["prepared"] = {"message": BOT_PREPARED if added_bot(record) else TEAM_PREPARED,
                             "next": "claudlobby host update continue"}
-    if kept:
-        view["finished"] = {"message": kept}
+    if finished:
+        view["finished"] = {"message": finished}
     view["read_only"] = True
     return view
 

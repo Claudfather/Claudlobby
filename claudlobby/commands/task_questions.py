@@ -17,12 +17,13 @@ _TOLD = {True: "Your answer is saved, and {bot} has it.",
          "held": "Your answer is saved. {bot} is restarting for an update and gets it when it is back.",
          "unknown": "Your answer is saved. Nothing confirms yet that {bot} got it.",
          "cannot_send": "Your answer is saved, but it can't be sent to {bot} any more. Send the team a message instead.",
+         "access_removed": "Your answer is saved. It was not sent, because the permission it was given under was removed.",
          "task_ended": "Your answer is saved. The task has ended, so it is not sent to {bot}."}
 #: Nothing but this command can send the answer: the team's records keep no words, or no note could be written.
 _ONLY_HERE = "Your answer is saved, but {bot} did not get it. Start {bot}, then run the same command again."
 _LOGGED = {True: "received", False: "not sent, tried again", "held": "held for an update's restart",
            "unknown": "sent, not confirmed", "cannot_send": "can't be sent any more",
-           "task_ended": "not sent, its task has ended", "unread": "not looked at now, tried again"}
+           "access_removed": "not sent, its permission was removed", "task_ended": "not sent, its task has ended", "unread": "not looked at now, tried again"}
 _NOT_CONFIRMED = "You did not type ANSWER, so nothing was recorded."
 
 
@@ -42,11 +43,6 @@ def _lines(question):
     if question.state == "answered":
         lines.append("The answer's words are not kept." if question.end.withheld else visible(question.end.text))
     return tuple(lines)
-
-
-def _runs(selected, bot):
-    from ..status import _check_tmux_sessions
-    return bot in _check_tmux_sessions(selected.fleet, selected.paths, bots=(bot,))
 
 
 def _words(args):
@@ -91,7 +87,7 @@ def _send_waiting(args):
 def dispatch(args):
     from ..activation_identity import read_current_identity_bindings
     from ..active_config import runtime_read_stamp
-    from ..application_questions import answer_and_tell, answer_reached, bot_for
+    from ..application_questions import answer_and_tell, answer_reached, bot_for, runs
     from ..config_plan import PlanError
     from ..operation_context import (OperationContextError, resolve_operation_scope,
                                      resolve_task_mutation_context)
@@ -174,7 +170,7 @@ def dispatch(args):
                 notified, line = None, "The question is taken back."
             else:
                 keep = keeps_words(ctx)
-                if not keep and question.state == "waiting" and not _runs(selected, bot := bot_for(ctx, question)):
+                if not keep and question.state == "waiting" and not runs(selected, bot := bot_for(ctx, question)):
                     raise CommandFailure("conflict", f"Start the team first. This team's records keep no words, so "
                                          f"an answer can't wait for {bot}. Nothing was recorded.")
                 result, bot, notified, later = answer_and_tell(ctx, package, args.request_id, question,

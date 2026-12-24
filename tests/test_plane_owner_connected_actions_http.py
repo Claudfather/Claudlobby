@@ -42,7 +42,7 @@ def post(fixture, operation, payload, **extra):
 
 def allow(fixture,kind):
     _,_,_,ctx,_,access,owner,*_=fixture
-    return getattr(access,"allow_"+{"message":"messages","nudge":"nudges","feedback":"feedback","mission":"mission"}[kind])(
+    return getattr(access,"allow_"+{"message":"messages","nudge":"nudges","feedback":"feedback","answer":"answers","mission":"mission"}[kind])(
         expected_owner=owner,fleet_uid=ctx.fleet_uid,actor_uid=ctx.caller.uid,actor_alias=ctx.caller.alias)
 
 
@@ -155,7 +155,7 @@ def test_website_roads_carry_no_permission_actions_even_with_a_grant(connected_a
         assert response.json() == {"state": "denied", **({"effect": "not_started"} if operation == "send" else {})}
     for kind in ("mission", "Permission", "", None, 7):
         assert post(fixture, "context", {**task, "kind": kind}).status_code == 403
-    # The SSH carrier compiles ordinary messages only; a permission payload never reaches the app.
+    # The SSH carrier compiles messages and answers only; a permission payload never reaches the app.
     for operation in ("action-context", "action-send", "action-receipt"):
         with pytest.raises(ValueError):
             operation_request(operation, {**proposal, "room": "example"} if operation == "action-context"
@@ -446,3 +446,26 @@ def test_a_send_logs_where_its_time_went_by_step_names_and_milliseconds_only(
         assert step in steps, steps
     for private in (r["request_id"], "Timing example text", f[3].caller.uid, f[8]):
         assert private not in lines[0]
+
+
+def test_the_ssh_road_carries_an_answer_and_no_other_shape_of_one(connected_actions, monkeypatch):
+    from claudlobby.commands.owner_api_stdio import operation_request
+
+    room = {"room": "example", "kind": "answer"}
+    assert ssh(connected_actions, monkeypatch, "context", room).json()["state"] == "denied"
+    allow(connected_actions, "answer")
+    told = ssh(connected_actions, monkeypatch, "context", room).json()
+    assert told["actions"] == ["answer"]
+    press = {"request_id": str(uuid4()), "kind": "answer", "scope": told["scope"], "submitted_at": "2027-01-15T08:00:00Z",
+             "target": {"recipient": "actor_" + "1" * 32, "task_id": "wi_" + "1" * 32, "question_id": "ev_" + "1" * 32}}
+    assert ssh(connected_actions, monkeypatch, "send", {**press, "body": "Yes."}).json()["status"] == "not_found"
+    assert ssh(connected_actions, monkeypatch, "send", {**press, "body": "a" * 4001}).json()["code"] == "answer_too_long"
+    assert ssh(connected_actions, monkeypatch, "receipt", press).json()["status"] == "unknown"
+    for wrong in ({**press, "kind": "message"}, {**press, "kind": "nudge"},
+                  *({**press, "target": {**press["target"], **change}} for change in (
+                      {"task_id": None}, {"question_id": "ev_1"}, {"question_id": None}, {"more": "x"}))):
+        with pytest.raises(ValueError):
+            operation_request("action-receipt", wrong, "A" * 43, None)
+    for kind in ("message", "nudge", "feedback", "permission"):
+        with pytest.raises(ValueError):
+            operation_request("action-context", {**room, "kind": kind}, "A" * 43, None)

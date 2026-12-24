@@ -166,10 +166,10 @@ The host doesn't learn of a website sign-out or a removed computer by itself. A 
 it still admits can renew within its 30 days during an outage of the website while
 the local binding stands, so the client must end it when it sees the change.
 
-**What a connection may send.** Messages, with a message grant the person has approved
-on that computer (`action-context`, `action-send`, `action-receipt`). Over the SSH
-carrier only messages are carried; the HTTPS connection also carries nudges and task
-feedback when the person has approved them. Instruction edits and permission answers
+**What a connection may send.** Messages, and answers to bots' questions, each with a grant
+of its own that the person has approved on that computer (`action-context`, `action-send`,
+`action-receipt`). Over the SSH carrier only these two are carried; the HTTPS connection also
+carries nudges and task feedback when the person has approved them. Instruction edits and permission answers
 are refused on these connections even with a grant. Both stay on the computer's
 own command line; a permission can also be answered through a computer run the
 person confirms ([front-end contract](front-end-contract.md)).

@@ -265,7 +265,7 @@ def test_detail_explicit_projections_and_consistent_actor_labels(tmp_path):
         "resolved", "current_assignment", "assignments", "history", "terminal_event", "issues",
         "display_ids", "history_window", "assignments_window", "issues_window", "display_ids_window",
         "attention", "attention_reason", "attention_since", "attention_question", "attention_by",
-        "attention_act_reason", "delivery", "report_threads", "reports_window",
+        "attention_act_reason", "delivery", "report_threads", "reports_window", "questions", "questions_window",
         "permission_pending", "permission_incomplete"}
     assignment = task["assignments"][0]
     assert set(assignment) == {"assignment_id", "task_id", "assignee_uid", "assigned_by_uid", "expected_by",
