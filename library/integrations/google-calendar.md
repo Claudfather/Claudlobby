@@ -13,10 +13,11 @@ Claude's **native Google Calendar connector** — tools under the `mcp__claude_a
 
 ## Availability vs grant
 
-Two independent conditions must both hold for a Calendar tool to return data headless:
+Three conditions must hold for a Calendar tool to return data headless:
 
 1. **Grant** — equipping `integrations: [google-calendar]` composes the `mcp__claude_ai_Google_Calendar__*` allowlist entry into `settings.local.json`.
 2. **Availability** — the connector must actually be enabled and reachable for the running session. A grant on an unreachable connector yields a permanently empty result, not an error. Verify reachability in a real headless session before building a briefing section on it.
+3. **Not turned off** — `account_connectors: false`, on the bot or under `fleet.defaults`, turns off every connection of the Claude account. `config validate` refuses this integration on such a bot.
 
 ## Common ops
 

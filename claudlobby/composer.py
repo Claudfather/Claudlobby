@@ -3586,6 +3586,10 @@ def compose_settings_local(
     if mcp_server_names:
         settings["enabledMcpjsonServers"] = sorted(mcp_server_names)
 
+    # Claude Code obeys a true from any settings file, so only a true is written.
+    if bot.account_connectors is False:
+        settings["disableClaudeAiConnectors"] = True
+
     # Headless UX defaults (fleet.yaml-overridable per bot): silence the spinner
     # tip lines, disable the notification prompts, and prefer reduced motion — safe
     # now that keepalive liveness is marker-based rather than spinner-based.
