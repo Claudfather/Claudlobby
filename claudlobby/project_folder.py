@@ -43,6 +43,34 @@ SENTENCES = {
     "no_answer": "Looking at this folder took too long. Choose a smaller one, or try again.",
     "moving": "Files in this folder changed while we looked. Try again.",
     "not_the_same": "This folder changed. Look again.",
+    "moved_on": "Something changed since that review. Look again.",
+    "full": "This computer's disk is full. Free some space, then try again.",
+    "old_git": "This needs git 2.38 or newer. Update git on this computer, then try again.",
+    "other_branch": "The team got this project's branch {names}. Switch to it first.",
+    "rewritten": "Your project's history was rewritten. Bring the result back first, then start the team's copy again "
+                 "from your folder.",
+    "team_unreadable": "Claudlobby couldn't read the team's version of this project.",
+    "team_moved": "The team's version holds something that didn't come from a merge you approved, or a merge was cut "
+                  "off. Ask the team's lead to look at it first.",
+    "team_names": "The team's version has file names this computer can't store: {names}. Ask the team's lead to rename "
+                  "them.",
+    "team_same_name": "Two names in the team's version differ only in capital letters or accents: {names}. Ask the "
+                      "team's lead to rename one.",
+    "team_inner_git": "There is another git project inside the team's version: {names}. Ask the team's lead to take it "
+                      "out.",
+    "team_link_outside": "These links in the team's version lead outside the project: {names}. Ask the team's lead to "
+                         "take them out.",
+    "team_filter": "The team's version uses large-file storage or another git filter. That isn't supported yet.",
+    "beside_blocked": "This computer didn't let Claudlobby make a folder beside yours.",
+    "beside_silent": "This computer didn't answer when Claudlobby asked to make a folder beside yours.",
+    "beside_closed": "Claudlobby can't make a folder beside yours, because your account can't write there. Change that, "
+                     "then try again.",
+    "no_room_beside": "There isn't enough room on this computer for the result. Free some space, then try again.",
+    "beside_unsupported": "Results can't be made on this kind of disk yet.",
+    "made_already": "The result is there, but Claudlobby was cut off before it could say so. Look in the folder beside "
+                    "yours: {names}.",
+    "gone": "Your folder isn't where it was. Put it back, then try again.",
+    "result_failed": "The result couldn't be made. Your folder is as it was. Try again.",
     "no_git": "Git isn't installed on this computer. Install it first.",
     "git_unreadable": "Git couldn't read this folder.",
     "git_unsupported": "This folder's git settings aren't supported yet.",
@@ -71,20 +99,34 @@ SENTENCES = {
 }
 
 
+#: The same reasons, once a team has its copy: nobody is choosing a folder any more.
+_LATER = {
+    "settings": "This folder can't be used any more: it holds settings or keys for this computer.",
+    "no_answer": "Looking at your folder took too long. Try again.",
+    "key_in_git": "Your newer commits hold key files: {names}. So nothing was given to the team. Take them out of those "
+                  "commits themselves; a new commit that deletes them isn't enough.",
+    "too_many": f"Your folder has more than {scan.MAX_FILES:,} files now, and the team's copy can't have more. Take some "
+                "out, then try again.",
+    "too_large": f"Your folder is larger than {scan.MAX_BYTES // 1_000_000} MB now, and the team's copy can't be larger. "
+                 "Take something out, then try again.",
+}
+
+
 class FolderRefused(Exception):
     """A folder that can't be given. ``answer`` is all that may leave the computer."""
 
     def __init__(self, reason: str, *, names=(), count: int = 0, team: str | None = None, command: str | None = None,
-                 silent: bool = False):
+                 silent: str | None = None, later: bool = False):
         if reason not in SENTENCES:  # a reason this version doesn't know says nothing more
             reason, names, count = "git_unreadable", (), 0
-        listed = ", ".join(names) + (f" and {count - len(names)} more" if count > len(names) else "")
+        listed = scan.named(names, count)
         # The reason stays the same: what to do about it is.
-        self.reason, self.sentence = reason, SENTENCES["silent" if silent else reason].format(
+        sentence = _LATER.get(reason) if later else None
+        self.reason, self.sentence = reason, (sentence or SENTENCES[silent or reason]).format(
             names=listed, team=team, of=f": {listed}" if listed else "")
         message = self.sentence
         self.answer = {"state": "refused", "reason": reason, "names": list(names)}
-        if reason == "key_in_git":
+        if reason == "key_in_git" and not later:
             self.answer["choice"] = "without_history"
         if command is not None:
             self.answer["command"] = command
@@ -94,17 +136,32 @@ class FolderRefused(Exception):
 
 
 def look(folder: str, *, history: bool = True, bots: int = 1, taken=(), private=(), helper=None,
-         open_seconds: float = OPEN_SECONDS, look_seconds: float = LOOK_SECONDS, copy: dict | None = None) -> dict:
+         open_seconds: float = OPEN_SECONDS, look_seconds: float = LOOK_SECONDS, more: dict | None = None,
+         hold=()) -> dict:
     """What *folder* is; ``FolderRefused`` when it can't be given.
 
     *taken* are ``(team, folder)`` pairs of folders teams already work in, *private* the folders of Claudlobby itself.
-    *helper* is the command that scans, for tests, and *copy* is what ``copy_in`` adds.
+    *helper* is the command that scans, for tests, and *more* is what a copy asks for as well.
     """
     if not 1 <= bots <= 100:
         raise ValueError("bots")
+    asked = settle(folder, private)
+    with tempfile.TemporaryDirectory(prefix="claudlobby-look-", ignore_cleanup_errors=True) as scratch:
+        found = _ask(helper or [sys.executable, "-I", scan.__file__],
+                     {**asked, "taken": list(taken), "history": history, "scratch": scratch,
+                      "seconds": int(open_seconds + look_seconds) + 5, **(more or {})}, open_seconds, look_seconds, hold=hold)
+    # One copy for each bot, and the shared one they all send their work to.
+    found = {"state": "ready", **found, "bots": bots, "bytes_for_all": found["bytes"] * (bots + 1)}
+    if found["bytes_for_all"] > shutil.disk_usage(asked["home"]).free:
+        raise FolderRefused("no_room")
+    return found
+
+
+def settle(folder: str, private=()) -> dict:
+    """The full path of *folder*, the home folder and Claudlobby's own; refused when no folder there is ever given."""
     given_home = os.path.normpath(Path.home())
     home = os.path.realpath(given_home)  # it may be a link itself
-    path = home + folder[1:] if folder == "~" or folder.startswith("~/") else folder
+    path = scan.tilde(folder, home)
     # Characters that can't be seen could disguise the command a refusal shows. Joined emoji need two of them.
     hidden = any(unicodedata.category(char) in ("Cc", "Cf", "Cs", "Zl", "Zp") and char not in "\u200c\u200d" for char in path)
     if not path.startswith("/") or hidden or len(path) > 4096:
@@ -115,35 +172,43 @@ def look(folder: str, *, history: bool = True, bots: int = 1, taken=(), private=
     private = [os.path.realpath(entry) for entry in private]
     if reason := scan.place(path, home, private):
         raise FolderRefused(reason)
-    with tempfile.TemporaryDirectory(prefix="claudlobby-look-", ignore_cleanup_errors=True) as scratch:
-        found = _ask(helper or [sys.executable, "-I", scan.__file__],
-                     {"path": path, "home": home, "private": private, "taken": list(taken), "history": history,
-                      "scratch": scratch, "seconds": int(open_seconds + look_seconds) + 5, **(copy or {})}, open_seconds, look_seconds)
-    # One copy for each bot, and the shared one they all send their work to.
-    found = {"state": "ready", **found, "bots": bots, "bytes_for_all": found["bytes"] * (bots + 1)}
-    if found["bytes_for_all"] > shutil.disk_usage(home).free:
-        raise FolderRefused("no_room")
-    return found
+    return {"path": path, "home": home, "private": private}
 
 
-def copy_in(folder: str, name: str, shared: Path, *, expect: str, **looked) -> dict:
+def copy_in(folder: str, name: str, shared: Path, *, root: Path, expect: str, **looked) -> dict:
     """Make the shared repository *shared* from *folder*, exactly as the look with fingerprint *expect* showed it.
 
     *looked* are that look's own arguments. The repository appears whole or not at all: it is made beside its place
     and renamed. Its `main` is the only branch, and moves as in every project here (``git_projects``). The answer's
-    ``copied`` is the commit `main` holds.
+    ``copied`` is the commit `main` holds, and *root* remembers which folder it came from (``project_latest``).
     """
-    from . import git_projects
+    from . import project_latest
+
+    with project_latest.alone(root, name) as record:
+        return _copy_in(folder, name, shared, record, expect, looked, project_latest.last_recorded(root))
+
+
+def _copy_in(folder: str, name: str, shared: Path, record, expect: str, looked: dict, merges_after: int) -> dict:
+    from . import git_projects, project_latest
 
     if os.path.lexists(shared):
         raise git_projects.ProjectGitError("project_exists", "a project with that name already exists on this computer")
     shared.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    # What a run that was killed left. We hold the lock, and its helper would still hold it if it lived.
+    for left in shared.parent.glob(f".{name}-????????"):
+        if not left.is_symlink() and left.is_dir() and {entry.name for entry in left.iterdir()} <= {"new.git"}:
+            shutil.rmtree(left, ignore_errors=True)
     making = Path(tempfile.mkdtemp(prefix=f".{name}-", dir=shared.parent))
     try:
         into = making / "new.git"
-        found = look(folder, look_seconds=COPY_SECONDS,
-                     copy={"into": str(into), "expect": expect, "title": f"Start {name}"}, **looked)
+        found = look(folder, look_seconds=COPY_SECONDS, hold=(record.held,),
+                     more={"into": str(into), "expect": expect, "title": f"Start {name}"}, **looked)
         git_projects.adopt_copy(into, found["copied"], f"Copied in {name}")
+        # Before the repository appears: one without its record could never take the folder's latest.
+        record.write({"folder": settle(folder)["path"], "shared": str(shared), "branch": found.get("branch"),
+                      "history": found.get("history", False), "taken": found["copied"], "mains": [found["copied"]],
+                      "merges_after": merges_after,
+                      "behind": project_latest.left_behind(found)})
         try:
             os.rename(into, shared)  # a folder with something in it is never replaced
         except OSError:
@@ -154,12 +219,12 @@ def copy_in(folder: str, name: str, shared: Path, *, expect: str, **looked) -> d
         shutil.rmtree(making, ignore_errors=True)
 
 
-def _ask(command: list[str], asked: dict, open_seconds: float, look_seconds: float) -> dict:
-    """Run the helper, and stop it when the computer doesn't answer."""
+def _ask(command: list[str], asked: dict, open_seconds: float, look_seconds: float, *, hold=()) -> dict:
+    """Run the helper, and stop it when the computer doesn't answer. It keeps the locks in *hold* while it lives."""
     began, opened, text = time.monotonic(), False, b""
     # Its own group, so that stopping it stops its git too; from "/", so that nothing here holds a folder open.
     child = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                             cwd="/", start_new_session=True)
+                             cwd="/", start_new_session=True, pass_fds=hold)
     try:
         try:
             child.stdin.write(json.dumps(asked).encode())
@@ -171,7 +236,7 @@ def _ask(command: list[str], asked: dict, open_seconds: float, look_seconds: flo
             while len(text) <= _ANSWER_LIMIT:
                 left = began + (look_seconds if opened else open_seconds) - time.monotonic()
                 if left <= 0 or not waiting.select(left):
-                    raise _refusal("no_answer", asked) if opened else _refusal("blocked", asked, silent=True)
+                    raise _refusal("no_answer", asked) if opened else _silent(asked)
                 if not (block := os.read(child.stdout.fileno(), 65536)):
                     break
                 text += block
@@ -196,9 +261,19 @@ def _ask(command: list[str], asked: dict, open_seconds: float, look_seconds: flo
             pass  # stuck in the system on the folder: it ends when that call does, and nobody waits for it
 
 
+def _silent(asked: dict) -> FolderRefused:
+    if asked.get("making"):
+        return _refusal("beside_blocked", asked, silent="beside_silent")
+    return _refusal("blocked", asked, silent="silent")
+
+
 def _refusal(reason: str, asked: dict, **facts) -> FolderRefused:
     command = None
-    if reason == "blocked":
+    if reason in ("not_found", "leads_away") and "again" in asked:
+        reason = "gone"  # nobody is choosing a folder now
+    if reason in ("blocked", "beside_blocked") and "again" in asked:
+        command = asked["again"]
+    elif reason == "blocked":
         command = "claudlobby project look ~/" + shlex.quote(asked["path"][len(asked["home"].rstrip("/")) + 1:])
         command += "" if asked["history"] else " --without-history"
-    return FolderRefused(reason, command=command, **facts)
+    return FolderRefused(reason, command=command, later="again" in asked, **facts)

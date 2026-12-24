@@ -1,4 +1,5 @@
-"""Read one folder a person wants to give a team, and copy it when asked; the helper process of ``project_folder``.
+"""Read one folder a person gives a team, and copy it or its latest when asked; the helper process of
+``project_folder`` and ``project_latest``. ``project_result_scan`` uses its parts.
 
 Standard library only: ``project_folder`` runs this file by its path, in a process it can stop, because opening a
 folder can block for as long as a computer waits for somebody to answer its question about it.
@@ -26,7 +27,8 @@ MAX_FILES, MAX_BYTES, MAX_FILE_BYTES = 20_000, 500_000_000, 100_000_000
 #: At most this many names in an accepted answer's lists, and in a refusal.
 LISTED, REFUSED_NAMES = 50, 3
 #: Left behind from a folder without git, whatever its `.gitignore` says. `dist` and `build` can be real work there.
-CACHES = ("node_modules", ".venv", "__pycache__", ".pytest_cache", ".DS_Store")
+#: The Finder keeps a folder's own picture in a file called `Icon` and a carriage return, which nobody sees.
+CACHES = ("node_modules", ".venv", "__pycache__", ".pytest_cache", ".DS_Store", "Icon\r")
 #: Folders that hold keys, whatever is in them.
 _KEY_FOLDERS = (".ssh", ".gnupg", ".kube", ".env")
 #: How a file that surely holds keys is named, and one that may. Compared in lower case, without spaces around.
@@ -53,7 +55,7 @@ class Refused(Exception):
 
     def __init__(self, reason: str, names=(), **facts):
         super().__init__(reason)
-        names = list(names)
+        self.names = names = list(names)
         self.answer = {"reason": reason, "names": [shown(name) for name in names[:REFUSED_NAMES]],
                        "count": len(names), **facts}
 
@@ -67,6 +69,23 @@ def shown(name: str) -> str:
 def folded(name: str) -> str:
     """One spelling for names a Mac takes for the same file."""
     return unicodedata.normalize("NFC", unicodedata.normalize("NFC", name).casefold())
+
+
+def named(names, count: int) -> str:
+    """A few names as part of a sentence. *count* is how many there are."""
+    names = names[:REFUSED_NAMES]
+    return ", ".join(names) + (f" and {count - len(names)} more" if count > len(names) else "")
+
+
+def tilde(path: str, home: str) -> str:
+    return home + path[1:] if path == "~" or path.startswith("~/") else path
+
+
+def own_files(home: str, name: str) -> list[str]:
+    """The places where the person's own git keeps its `config` or its `ignore` list."""
+    other, only = os.environ.get("XDG_CONFIG_HOME", ""), os.environ.get("GIT_CONFIG_GLOBAL", "")
+    return [f"{home}/.config/git/{name}", *([f"{other}/git/{name}"] if os.path.isabs(other) else []),
+            *([only] if name == "config" and os.path.isabs(only) and only != os.devnull else [])]
 
 
 def within(path: str, folder: str) -> bool:
@@ -160,9 +179,15 @@ class Git:
         with open(f"{self.dir}/config", "a", encoding="utf-8") as config:
             config.write("[core]\n" + "".join(f"\t{key} = {value}\n" for key, value in settings))
 
-    def _done(self, args, env, cwd, given: bytes | None = None) -> bytes:
+    def borrow(self, *git_dirs: str) -> None:
+        """Read the objects of these repositories and no others. git may put a new date on a borrowed object when it
+        writes the same one again, so nothing is written while a person's folder is among them."""
+        with open(f"{self.dir}/objects/info/alternates", "wb") as file:
+            file.write(b"".join(os.fsencode(f"{git_dir}/objects") + b"\n" for git_dir in git_dirs))
+
+    def _done(self, args, env, cwd, given: bytes | None = None, fine=()) -> bytes:
         done = subprocess.run([self.program, *args], env=env, cwd=cwd, input=given or b"", capture_output=True)
-        self._heard(done.stderr, done.returncode)
+        self._heard(done.stderr, done.returncode not in (0, *fine))
         return done.stdout
 
     @staticmethod
@@ -171,6 +196,8 @@ class Git:
         # A folder that git may not open has been seen already: `_walk` names it, or refuses.
         ends = {line.rpartition(b": ")[2].strip() for line in complaints.splitlines()
                 if failed or not line.startswith(b"warning: could not open directory")}
+        if b"No space left on device" in ends:
+            raise Refused("full")
         if b"Operation not permitted" in ends:
             raise Refused("blocked")
         if b"Permission denied" in ends:
@@ -186,9 +213,22 @@ class Git:
         includes followed; never for a folder's."""
         env = {**self.plain, "HOME": home} if home else self.plain
         includes = "--includes" if home else "--no-includes"
-        rows = self._done(["config", "--file", path, includes, "-z", "--list"], env, "/")
-        pairs = (row.partition("\n") for row in os.fsdecode(rows).split("\0") if row)
-        return {key.lower(): value.lower() if equals else "true" for key, equals, value in pairs}
+        rows = self.pairs(self._done(["config", "--file", path, includes, "-z", "--list"], env, "/"))
+        return {key: "true" if value is None else value.lower() for key, value in rows}
+
+    @staticmethod
+    def pairs(listed: bytes) -> list[tuple[str, str | None]]:
+        """What `git config -z --list` said. A setting that is only named has no value."""
+        rows = (row.partition("\n") for row in os.fsdecode(listed).split("\0") if row)
+        return [(key.lower(), value if equals else None) for key, equals, value in rows]
+
+    def changes(self, before: str, after: str) -> dict[str, list[str]]:
+        """The files that are added, changed and removed from one commit or tree to the other."""
+        found: dict[str, list[str]] = {"added": [], "changed": [], "removed": []}
+        rows = self.names("diff-tree", "-r", "-z", "--no-renames", "--name-status", before, after)
+        for mark, name in zip(rows, rows):
+            found[{"A": "added", "D": "removed"}.get(mark, "changed")].append(name)
+        return found
 
     def names(self, *args, feed=(), index: str | None = None):
         """The NUL-separated answers of one git command, as they come."""
@@ -230,6 +270,11 @@ def _real_folders(root: str, name: str, known: set) -> bool:
 
 def _away(info) -> bool:
     return bool(getattr(info, "st_flags", 0) & _DATALESS)
+
+
+def _readable(info, limit: int = 1_000_000) -> bool:
+    """A plain file of a sensible size that is on this computer: reading it can't wait for anything."""
+    return stat.S_ISREG(info.st_mode) and info.st_size <= limit and not _away(info)
 
 
 def _regular(root: str, name: str, limit: int = 1_000_000) -> bytes | None:
@@ -310,7 +355,7 @@ def _borrow(git: Git, git_dir: str, home: str) -> int:
             or object_format not in ("sha1", "sha256")):
         raise Refused("git_unsupported")
     # How the person's own git reads line endings decides whether a file counts as changed. Only these two words.
-    for path in (f"{home}/.gitconfig", f"{home}/.config/git/config"):
+    for path in (f"{home}/.gitconfig", *own_files(home, "config")):
         if os.path.isfile(path):
             try:
                 own = git.settings(path, home)
@@ -321,8 +366,7 @@ def _borrow(git: Git, git_dir: str, home: str) -> int:
                     values.setdefault(key, own[key])
     git.start(object_format, [(key, values["core." + key]) for key, allowed in _CORE.items()
                               if values.get("core." + key) in allowed])
-    with open(f"{git.dir}/objects/info/alternates", "wb") as file:
-        file.write(os.fsencode(f"{git_dir}/objects") + b"\n")
+    git.borrow(git_dir)
     for name in ("info/exclude", "info/attributes"):
         if (text := _regular(git_dir, name)) is not None:
             with open(f"{git.dir}/{name}", "wb") as file:
@@ -356,12 +400,16 @@ def _measure(root: str, names) -> int:
     return total
 
 
-def _links(root: str, names) -> list[str]:
+def _targets(root: str, names) -> dict[str, str]:
+    return {name: os.readlink(f"{root}/{name}") for name in names if os.path.islink(f"{root}/{name}")}
+
+
+def _links(names, targets: dict[str, str]) -> list[str]:
     """The links that would lead nowhere in a copy of *names*. Refuses one that leads outside.
 
     Worked out from the links' own text, so that following one never reads anything outside the folder.
     """
-    links = {folded(name): os.readlink(f"{root}/{name}") for name in names if os.path.islink(f"{root}/{name}")}
+    links = {folded(name): target for name, target in targets.items()}
     files, folders = {folded(name) for name in names}, {""}
     for name in files:
         parts = name.split("/")
@@ -420,6 +468,10 @@ def _split(names) -> tuple[list[str], set[str], list[str]]:
     return kept, keys, maybe
 
 
+def _astray(name: str) -> bool:
+    return any(part in ("", ".", "..") or folded(part) == ".git" for part in name.split("/"))
+
+
 def _saved(git: Git, root: str, commit: str) -> dict[str, str]:
     """The files of *commit*, each with its mode and content id, all of them there as plain files inside *root*."""
     saved = {}
@@ -428,7 +480,7 @@ def _saved(git: Git, root: str, commit: str) -> dict[str, str]:
         mode, _, content = facts.split(" ")
         saved[name] = f"{mode} {content}"
     # git's records can name any place at all: nothing is looked up until every name is known to stay inside.
-    if any(part in ("", ".", "..") or folded(part) == ".git" for name in saved for part in name.split("/")):
+    if any(map(_astray, saved)):
         raise Refused("git_unsupported")
     if inner := [name for name, facts in saved.items() if facts.startswith("160000")]:
         raise Refused("inner_git", inner)
@@ -446,9 +498,22 @@ def _saved(git: Git, root: str, commit: str) -> dict[str, str]:
 
 def _staged(git: Git, git_dir: str, saved: dict[str, str]) -> None:
     """What was added but not saved is only in the folder's own index, so that one is read too, from a copy."""
+    staged = _index(git, git_dir)
+    if staged is None:
+        return
+    if changed := sorted(name for name in {*saved, *staged} if saved.get(name) != staged.get(name)):
+        raise Refused("changed", changed)
+
+
+def _filtered(git: Git, names, *how: str) -> bool:
+    answers = git.names("check-attr", *how, "--stdin", "-z", "filter", feed=names)
+    return any(value not in ("unspecified", "unset") for _, _, value in zip(answers, answers, answers))
+
+
+def _index(git: Git, git_dir: str) -> dict[str, str] | None:
     index = _regular(git_dir, "index", 100_000_000)
     if index is None:
-        return
+        return None
     for name in ["index", *(name for name in os.listdir(git_dir) if name.startswith("sharedindex."))]:
         with open(f"{git.dir}/{'theirs' if name == 'index' else name}", "wb") as file:
             file.write(index if name == "index" else _regular(git_dir, name, 100_000_000) or b"")
@@ -456,8 +521,7 @@ def _staged(git: Git, git_dir: str, saved: dict[str, str]) -> None:
     for row in git.names("ls-files", "-s", "-z", index=f"{git.dir}/theirs"):
         facts, name = row.split("\t", 1)
         staged[name] = facts.rpartition(" ")[0]
-    if changed := sorted(name for name in {*saved, *staged} if saved.get(name) != staged.get(name)):
-        raise Refused("changed", changed)
+    return staged
 
 
 def _walk(root: str, skip=()) -> dict[str, str]:
@@ -517,8 +581,7 @@ def _git_folder(git: Git, root: str, home: str, history: bool) -> dict:
         file.write(commit + "\n")
     saved = _saved(git, root, commit)
     size = _measure(root, saved)
-    answers = git.names("check-attr", "--stdin", "-z", "filter", feed=saved)
-    if any(value not in ("unspecified", "unset") for _, _, value in zip(answers, answers, answers)):
+    if _filtered(git, saved):
         raise Refused("filter")
     _staged(git, git_dir, saved)
     git.run("read-tree", commit)
@@ -544,7 +607,7 @@ def _git_folder(git: Git, root: str, home: str, history: bool) -> dict:
         maybe, size = [*maybe, *old_maybe], size + past
     return {"kind": "git", "branch": shown(branch), "commit": commit, "history": history, "files": len(kept),
             "bytes": size, "behind": behind + [(name, "key") for name in keys], "maybe": set(maybe),
-            "nowhere": _links(root, kept), "kept": kept}
+            "nowhere": _links(kept, _targets(root, kept)), "kept": kept}
 
 
 def _plain_folder(git: Git, root: str) -> dict:
@@ -569,7 +632,7 @@ def _plain_folder(git: Git, root: str) -> dict:
         raise Refused("empty")
     _same_names(kept)
     return {"kind": "folder", "files": len(kept), "bytes": _measure(root, kept), "behind": list(behind.items()),
-            "maybe": set(maybe), "nowhere": _links(root, kept), "kept": kept}
+            "maybe": set(maybe), "nowhere": _links(kept, _targets(root, kept)), "kept": kept}
 
 
 def _seen(root: str, kept) -> str:
@@ -581,15 +644,15 @@ def _seen(root: str, kept) -> str:
     return said.hexdigest()
 
 
-def _commit_of_files(git: Git, root: str, kept, title: str) -> str:
-    """One commit of a folder without git: each file's own bytes, whatever its `.gitattributes` asks for."""
+def _tree_of_files(git: Git, root: str, kept) -> str:
+    """The files of a folder without git: each one's own bytes, whatever its `.gitattributes` asks for."""
     rows, plain = [], []
     for name in kept:
         info = os.lstat(f"{root}/{name}")
         if stat.S_ISLNK(info.st_mode):
             content = git.run("hash-object", "-w", "--stdin", given=os.fsencode(os.readlink(f"{root}/{name}")))
             rows.append(("120000", content.decode().strip(), name))
-        elif "\n" in name:  # the list below holds one name on a line
+        elif "\n" in name or name.endswith("\r"):  # the list below holds one name on a line, and git drops a last \r
             with open(f"{root}/{name}", "rb") as file:
                 rows.append((_mode(info), git.run("hash-object", "-w", "--stdin", given=file.read()).decode().strip(), name))
         else:
@@ -597,7 +660,7 @@ def _commit_of_files(git: Git, root: str, kept, title: str) -> str:
     listed = b"".join(os.fsencode(f"{root}/{name}") + b"\n" for _, name in plain)
     contents = git.run("hash-object", "-w", "--no-filters", "--stdin-paths", given=listed).decode().split()
     rows += [(mode, content, name) for (mode, name), content in zip(plain, contents, strict=True)]
-    return _commit_of_rows(git, rows, title)
+    return _tree_of_rows(git, rows)
 
 
 _BY = {f"GIT_{who}_{what}": value for who in ("AUTHOR", "COMMITTER")
@@ -608,42 +671,147 @@ def _mode(info) -> str:
     return "100755" if info.st_mode & stat.S_IXUSR else "100644"
 
 
-def _commit_of_rows(git: Git, rows, title: str) -> str:
+def _tree_of_rows(git: Git, rows) -> str:
     index = f"{git.dir}/given"
     git.run("update-index", "-z", "--index-info", GIT_INDEX_FILE=index, given=b"".join(
         f"{mode} {content}\t".encode() + os.fsencode(name) + b"\0" for mode, content, name in rows))
-    tree = git.run("write-tree", GIT_INDEX_FILE=index).decode().strip()
-    return git.run("commit-tree", tree, "-m", title, **_BY).decode().strip()
+    return git.run("write-tree", GIT_INDEX_FILE=index).decode().strip()
+
+
+def _commit(git: Git, tree: str, title: str, *parents: str) -> str:
+    after = [word for parent in parents for word in ("-p", parent)]
+    return git.run("commit-tree", tree, *after, "-m", title, **_BY).decode().strip()
+
+
+def _todays_files(git: Git, root: str, found: dict, *team: str) -> str:
+    """The tree of the files a team gets when it gets no history. From here on only *team* is borrowed from."""
+    if found["kind"] == "folder":
+        return _tree_of_files(git, root, found["kept"])
+    kept = set(found["kept"])
+    rows = [(*facts.split(" ")[::2], name) for facts, name in (
+        row.split("\t", 1) for row in git.names("ls-tree", "-r", "-z", "--full-tree", found["commit"])) if name in kept]
+    _pack(git, "".join(content + "\n" for content in {content for _, content, _ in rows}), git.env, whole=False)
+    git.borrow(*team)
+    return _tree_of_rows(git, rows)
+
+
+def _pack(git: Git, wanted: str, env: dict, *, whole: bool = True) -> None:
+    """Carry the objects *wanted* names, and with *whole* all they need, from our repository to the one of *env*."""
+    pack = f"{git.dir}/given.pack"
+    with open(pack, "w+b") as file:
+        made = subprocess.run([git.program, "pack-objects", *(["--revs"] if whole else []), "--stdout", "-q"], env=git.env,
+                              cwd="/", input=wanted.encode(), stdout=file, stderr=subprocess.PIPE)
+        git._heard(made.stderr, made.returncode)
+        file.seek(0)
+        taken = subprocess.run([git.program, "index-pack", "--stdin"], env=env, cwd="/", stdin=file,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        git._heard(taken.stderr, taken.returncode)
 
 
 def _copy(git: Git, root: str, found: dict, into: str, title: str) -> str:
     """Put what was found in the new bare repository *into*, and answer its commit. It gets no ref here."""
-    if found["kind"] == "folder":
-        commit = _commit_of_files(git, root, found["kept"], title)
-    elif found["history"]:
-        commit = found["commit"]
-    else:
-        kept = set(found["kept"])
-        rows = [(*facts.split(" ")[::2], name) for facts, name in
-                (row.split("\t", 1) for row in git.names("ls-tree", "-r", "-z", "--full-tree", found["commit"])) if name in kept]
-        commit = _commit_of_rows(git, rows, title)
+    commit = found["commit"] if found.get("history") else _commit(git, _todays_files(git, root, found), title)
     object_format = "sha256" if len(commit) == 64 else "sha1"
     git._done(["init", "-q", "--bare", "--template=", "--initial-branch=main", f"--object-format={object_format}", into],
               git.plain, "/")
-    pack = f"{git.dir}/given.pack"
-    with open(pack, "wb") as file:
-        done = subprocess.run([git.program, "pack-objects", "--revs", "--stdout", "-q"], env=git.env, cwd="/",
-                              input=commit.encode() + b"\n", stdout=file, stderr=subprocess.DEVNULL)
-    if done.returncode:
-        raise Refused("git_unreadable")
     env = {**git.plain, "GIT_DIR": into}
-    with open(pack, "rb") as file:
-        done = subprocess.run([git.program, "index-pack", "--stdin"], env=env, cwd="/", stdin=file,
-                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    if done.returncode:
-        raise Refused("git_unreadable")
+    _pack(git, commit + "\n", env)
     git._done(["rev-list", "--objects", "--quiet", commit], env, "/")  # everything it needs came along
     return commit
+
+
+def _team_version(team: dict) -> str:
+    """The commit of the team's `main`, read as a folder's is: none of the shared repository's settings apply.
+
+    It must be one Claudlobby put there or merged after a yes: anybody with this account can write in that folder."""
+    shared = team["shared"]
+    try:
+        _objects(shared)
+        if any(os.path.lexists(f"{shared}/{name}") for name in ("commondir", "shallow", "objects/info/alternates")):
+            raise Refused("team_unreadable")
+        branch, commit = _tip(shared)
+    except (Refused, OSError):
+        raise Refused("team_unreadable") from None
+    if branch != "main":
+        raise Refused("team_unreadable")
+    if commit not in team["approved"]:
+        raise Refused("team_moved")
+    return commit
+
+
+def _merged(git: Git, ours: str, theirs: str, *how: str) -> tuple[str, list[str]]:
+    """The tree of both together, and the files where they don't fit."""
+    version = re.search(rb"(\d+)\.(\d+)", git._done(["version"], git.plain, "/"))
+    if version is None or tuple(map(int, version.groups())) < (2, 38):
+        raise Refused("old_git")
+    # As in the shared repository: without a work tree, so that no attribute of today's files decides.
+    said = git._done([*how, "-c", "core.bare=true", "merge-tree", "--write-tree", "-z", "--name-only", "--no-messages",
+                      ours, theirs], {**git.plain, "GIT_DIR": git.dir}, "/", fine=(1,))
+    tree, *names = os.fsdecode(said).split("\0")
+    return tree, [name for name in names if name]
+
+
+def _latest(git: Git, root: str, found: dict, team: dict) -> dict:
+    """What the team's version becomes with this folder's latest, worked out in our own repository.
+
+    ``team["taken"]`` is the commit that was taken last. A folder's files without their history are one more commit on
+    top of it, so that git can tell what the person changed since from what the team did.
+    """
+    shared, taken = team["shared"], team["taken"]
+    main = _team_version(team)
+    git.borrow(*([f"{root}/.git"] if found["kind"] == "git" else []), shared)
+    if team["branch"] is not None and found.get("branch") != team["branch"]:
+        raise Refused("other_branch", [team["branch"]])
+    if found.get("history", False) != team["history"] or len(taken) != len(found.get("commit", "0" * 40)):
+        raise Refused("rewritten")
+
+    def without(commit: str, other: str) -> bool:
+        return bool(git.run("rev-list", "--max-count=1", commit, f"^{other}"))
+
+    if team["history"]:
+        latest = found["commit"]
+        if without(taken, latest):
+            raise Refused("rewritten")
+    else:
+        tree = _todays_files(git, root, found, shared)
+        same = tree == git.run("rev-parse", f"{taken}^{{tree}}").decode().strip()
+        latest = taken if same else _commit(git, tree, team["title"], taken)
+    answer = {"before": main, "latest": latest, "after": main, "conflicts": [], "added": [], "changed": [], "removed": []}
+    if without(latest, main):
+        if team["history"]:
+            _pack(git, f"{latest}\n^{main}\n", git.env)
+            git.borrow(shared)
+        after, conflicts = latest, []
+        if without(main, latest):
+            tree, conflicts = _merged(git, main, latest)
+            if not conflicts:
+                after = _commit(git, tree, team["title"], main, latest)
+        if not conflicts:
+            try:
+                _same_names(git.names("ls-tree", "-r", "-z", "--name-only", "--full-tree", after))
+            except Refused as twins:  # each side has one of them
+                conflicts = twins.answer["names"]
+        if conflicts:
+            answer["conflicts"] = conflicts
+        else:
+            answer["after"] = after
+            answer.update(git.changes(main, after))
+    whole = json.dumps([found["fingerprint"], main, taken, answer["conflicts"]])
+    answer["fingerprint"] = hashlib.sha256(whole.encode()).hexdigest()
+    return answer
+
+
+def _give(git: Git, shared: str, latest: dict) -> None:
+    """Put the new commits in the team's shared repository. No ref moves here."""
+    commit = latest["latest"] if latest["conflicts"] else latest["after"]
+    # Only the folder of objects is theirs: the repository git works in, and its settings, stay ours.
+    env = {**git.plain, "GIT_DIR": git.dir, "GIT_OBJECT_DIRECTORY": f"{shared}/objects"}
+    _pack(git, f"{commit}\n^{latest['before']}\n", env)
+    git._done(["rev-list", "--objects", "--quiet", commit, f"^{latest['before']}"], env, "/")
+
+
+def _some(names) -> dict:
+    return {"names": [shown(name) for name in names[:LISTED]], "count": len(names)}
 
 
 def scan(asked: dict, opened) -> dict:
@@ -687,6 +855,16 @@ def scan(asked: dict, opened) -> dict:
         found["copied"] = _copy(git, root, found, asked["into"], asked["title"])
         if found["kind"] == "folder" and _seen(root, found["kept"]) != seen:
             raise Refused("moving")
+    if team := asked.get("team"):
+        latest = _latest(git, root, found, team)
+        if "expect" in asked and asked["expect"] != latest["fingerprint"]:
+            raise Refused("moved_on")
+        if found["kind"] == "folder" and _seen(root, found["kept"]) != seen:
+            raise Refused("moving")
+        if "expect" in asked and (latest["conflicts"] or latest["after"] != latest["before"]):
+            _give(git, team["shared"], latest)
+        found["fingerprint"] = latest.pop("fingerprint")
+        found["team"] = {key: _some(value) if isinstance(value, list) else value for key, value in latest.items()}
     del found["kept"]
     return {**found, "stays_behind": [{"name": shown(name), "why": why} for name, why in behind[:LISTED]],
             "stays_behind_count": len(behind), "maybe_keys": [shown(name) for name in maybe[:LISTED]],
@@ -694,7 +872,7 @@ def scan(asked: dict, opened) -> dict:
             "broken_links_count": len(nowhere)}
 
 
-def main() -> None:
+def main(work=scan) -> None:
     def say(answer: dict) -> None:
         print(json.dumps(answer), flush=True)
 
@@ -703,13 +881,14 @@ def main() -> None:
         # Whoever asked may be gone, and git with nobody to stop it. This process leads a group of its own.
         signal.signal(signal.SIGALRM, lambda *_: os.killpg(0, signal.SIGKILL))
         signal.alarm(asked["seconds"])
-        say({"found": scan(asked, lambda: say({"opened": True}))})
+        say({"found": work(asked, lambda: say({"opened": True}))})
     except Refused as refused:
         say({"refused": refused.answer})
     except OSError as error:
         # A file that went away while we read is a folder somebody is working in.
-        gone = error.errno in (errno.ENOENT, errno.ENOTDIR)
-        say({"refused": {"reason": "moving" if gone else open_reason(error), "names": [], "count": 0}})
+        reason = ("moving" if error.errno in (errno.ENOENT, errno.ENOTDIR) else
+                  "full" if error.errno in (errno.ENOSPC, errno.EDQUOT) else open_reason(error))
+        say({"refused": {"reason": reason, "names": [], "count": 0}})
 
 
 if __name__ == "__main__":

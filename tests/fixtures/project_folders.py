@@ -7,6 +7,8 @@ import subprocess
 
 import pytest
 
+from claudlobby import git_projects, project_folder, project_latest
+
 ENV = {**{key: value for key, value in os.environ.items() if not key.startswith("GIT_")},
        "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": "A", "GIT_AUTHOR_EMAIL": "a.invalid",
        "GIT_COMMITTER_NAME": "A", "GIT_COMMITTER_EMAIL": "a.invalid"}
@@ -52,3 +54,43 @@ def commit(folder, message="Work"):
 def picture(folder):
     return {path: (path.lstat().st_mtime_ns, path.lstat().st_ctime_ns, path.lstat().st_size)
             for path in [folder, *folder.rglob("*")]}
+
+
+def out(folder, *args):
+    return subprocess.run(["git", *args], cwd=folder, env=ENV, check=True, capture_output=True, text=True).stdout.strip()
+
+
+#: The merges a person approved, as Claudlobby's own record would answer them.
+MERGED: list[tuple[str, str]] = []
+
+
+@pytest.fixture
+def give(home, monkeypatch):
+    """Give a folder to the team, and answer its shared repository."""
+    MERGED.clear()
+    monkeypatch.setattr(project_latest, "_merges", lambda *asked: list(MERGED))
+
+    def give(folder, **looked):
+        shared = home / "claudfather-projects/shop.git"
+        found = project_folder.look(str(folder), **looked)
+        project_folder.copy_in(str(folder), "shop", shared, root=home / "data", expect=found["fingerprint"], **looked)
+        return shared
+    return give
+
+
+def team(shared, tmp_path, new=(), gone=(), approved=True):
+    """The team's work, merged as the lead's command merges it."""
+    clone = tmp_path / "clone"
+    if not clone.exists():
+        git(tmp_path, "clone", "-q", str(shared), "clone")
+    git(clone, "pull", "-q", "origin", "main")
+    for name in gone:
+        (clone / name).unlink()
+    files(clone, dict(new))
+    git(clone, "add", "-A", "-f")
+    git(clone, "commit", "-q", "-m", "Team")
+    git(clone, "push", "-q", "origin", "HEAD:refs/heads/work")
+    merged = git_projects.merge_into_main(shared, out(clone, "rev-parse", "HEAD"), message="Merge", reflog="Merge",
+                                          identity=("L", "l.invalid"))
+    if approved:
+        MERGED.append(merged)

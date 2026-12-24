@@ -174,6 +174,27 @@ def adopt_copy(path: Path, commit: str, message: str) -> None:
     _git(path, "update-ref", "--create-reflog", "-m", message, _MAIN, commit, "", identity=_STARTER)
 
 
+def move_main(path: Path, before: str, after: str, message: str) -> None:
+    """Move `main` from *before* to *after*, or refuse when it isn't at *before* any more."""
+    if _run(path, "update-ref", "--create-reflog", "-m", message, _MAIN, after, before, identity=_STARTER).returncode:
+        raise ProjectGitError("main_moved", "the team's version changed meanwhile, so nothing was given; look again")
+
+
+def keep_branch(path: Path, branch: str, commit: str, message: str) -> str:
+    """Have a branch that holds *commit*, and answer its name: *branch*, or with a number when that one holds other work.
+    One that holds it already stays as it is: a bot may have worked on it since."""
+    number, name = 1, branch
+    # Asked without looking whether what it names is there: a branch that can't be read holds nothing of ours.
+    while (tip := _run(path, "rev-parse", "--verify", "--quiet", f"refs/heads/{name}")).returncode == 0:
+        if _run(path, "merge-base", "--is-ancestor", commit, tip.stdout.strip()).returncode == 0:
+            return name
+        number += 1
+        name = f"{branch}-{number}"
+    _git(path, "update-ref", "--create-reflog", "-m", message, f"refs/heads/{name}", commit, "",
+         identity=_STARTER)
+    return name
+
+
 def _guard(path: Path) -> None:
     """Set the repository's guards and its hook refusing pushes to `main` (idempotent)."""
     from .composer import _write_atomic

@@ -16,7 +16,7 @@ from tests.fixtures.project_folders import (  # noqa: F401  (home, plain and rep
 def _copy(folder, home, **looked):
     shared = home / "claudfather-projects/shop.git"
     found = pf.look(str(folder), **looked)
-    return shared, pf.copy_in(str(folder), "shop", shared, expect=found["fingerprint"], **looked)
+    return shared, pf.copy_in(str(folder), "shop", shared, root=home / "data", expect=found["fingerprint"], **looked)
 
 
 def _out(folder, *args):
@@ -55,7 +55,9 @@ def test_without_history_the_key_files_and_the_past_stay_behind(repo, home, tmp_
     (repo / "run.sh").chmod(0o755)
     (repo / "link").symlink_to("index.html")
     _commit(repo)
+    before = _picture(repo)
     shared, found = _copy(repo, home, history=False)
+    assert _picture(repo) == before  # not even a date in its .git
     assert _out(shared, "log", "--format=%s %an", "main") == "Start shop Claudlobby\n"
     everything = _out(shared, "cat-file", "--batch-all-objects", "--batch-check=%(objectname)").split()
     assert not any("secret-value" in _out(shared, "cat-file", "-p", name) for name in everything)
@@ -95,7 +97,7 @@ def test_a_folder_that_changed_since_the_look_is_not_copied(plain, home, change)
     _files(plain, {"new.txt" if change == "file" else ".env": "x"})
     shared = home / "claudfather-projects/shop.git"
     with pytest.raises(pf.FolderRefused) as refused:
-        pf.copy_in(str(plain), "shop", shared, expect=found["fingerprint"])
+        pf.copy_in(str(plain), "shop", shared, root=home / "data", expect=found["fingerprint"])
     assert refused.value.reason == "not_the_same" and list(shared.parent.iterdir()) == []
 
 
@@ -108,6 +110,22 @@ def test_a_project_that_is_there_is_never_replaced(plain, home, monkeypatch):
             real = os.path.lexists
             monkeypatch.setattr(pf.os.path, "lexists", lambda path: False if Path(path) == shared else real(path))
         with pytest.raises(git_projects.ProjectGitError) as refused:
-            pf.copy_in(str(plain), "shop", shared, expect=found["fingerprint"])
+            pf.copy_in(str(plain), "shop", shared, root=home / "data", expect=found["fingerprint"])
         assert refused.value.reason == "project_exists"
     assert _picture(shared) == kept and [path.name for path in shared.parent.iterdir()] == ["shop.git"]
+
+
+def test_a_folder_with_its_own_picture(plain, home):
+    _files(plain, {"Icon\r": "", "odd\r": "x"})
+    shared, _ = _copy(plain, home)
+    # As bytes: read as text, a last \r would come back as a new line.
+    listed = subprocess.run(["git", "-C", str(shared), "ls-tree", "-r", "-z", "--name-only", "main"],
+                            check=True, capture_output=True).stdout
+    assert set(listed.split(b"\0")[:-1]) == {b"index.html", b"src/app.js", b"odd\r"}
+
+
+def test_what_a_killed_run_left_is_removed_and_nothing_else(plain, home):
+    projects = home / "claudfather-projects"
+    _files(projects, {".shop-abcd1234/new.git/HEAD": "", ".shop-abcd5678/mine.txt": "mine", ".shop-other-abcd1234/new.git/HEAD": ""})
+    _copy(plain, home)
+    assert {path.name for path in projects.iterdir()} == {"shop.git", ".shop-abcd5678", ".shop-other-abcd1234"}
