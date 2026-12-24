@@ -1102,6 +1102,10 @@ for bot_dir in "$BOTS_DIR"/*/; do
     fi
 
     # --- Check 3: pane stuck (>5 min unchanged) ---
+    # Its row is written after Check 5's readings: a held box, a usage limit and a
+    # pane keepalive cannot read are named there, and each rules out the restart
+    # that this row's remedy allows (#2081).
+    _pane_stuck=""
     if [ -n "$_pane_buf" ]; then
         pane_content=$(echo "$_pane_buf" | tail -5)
         if [ -n "$pane_content" ]; then
@@ -1114,7 +1118,18 @@ for bot_dir in "$BOTS_DIR"/*/; do
                 if [ "$current_hash" = "$prev_hash" ] && [ -f "$ts_file" ]; then
                     prev_ts=$(cat "$ts_file")
                     now_epoch=$(date +%s)
-                    elapsed=$(( now_epoch - prev_ts ))
+                    # Time without activity, not time since a sweep last saw a
+                    # change (#3502): a turn that begins and ends between two
+                    # sweeps can leave these five lines as they were. So it runs
+                    # from the latest of that change, the last tool call, the last
+                    # turn's end, keepalive's last tick with no turn running and
+                    # the session's start.
+                    quiet_since=$prev_ts
+                    for _mark in .last-tool-call .turn-ended .last-no-turn .spawn; do
+                        _since=$(stat_mtime "$bot_dir/data/$_mark" 2>/dev/null || echo 0)
+                        if [ "$_since" -gt "$quiet_since" ]; then quiet_since=$_since; fi
+                    done
+                    elapsed=$(( now_epoch - quiet_since ))
                     pane_stuck_threshold=$(bot_conf_get "$bot_dir" OBSERVABILITY_PANE_STUCK_THRESHOLD 300)
                     # Fire only when the pane has been static past the threshold AND
                     # the bot shows NO sign of life by any liveness signal (mirrors
@@ -1127,13 +1142,17 @@ for bot_dir in "$BOTS_DIR"/*/; do
                     #   - active turn: pane_is_busy sees one in the whole pane, by
                     #     its interrupt hint or its activity line (a long tool call,
                     #     a subagent, or a long-thinking turn whose timer ticks
-                    #     above the five lines hashed here).
+                    #     above the five lines hashed here); or
+                    #   - at its prompt: pane_compact_ready reads the whole screen
+                    #     as idle with an empty box, whether or not keepalive left
+                    #     its idle marker.
                     # Any of these means busy/idle, NOT stuck.
                     if [ "$elapsed" -ge "$pane_stuck_threshold" ] \
                         && ! marker_is_newer "$bot_dir/data/.idle" "$bot_dir/data/.last-tool-call" \
                         && ! marker_age_within "$bot_dir/data/.last-tool-call" "${KEEPALIVE_ACTIVE_WINDOW_S:-$_ACTIVE_WINDOW_DEFAULT}" \
-                        && ! pane_is_busy "$_pane_buf"; then
-                        emit_fleet_event "pane_stuck" "pulse" '{"unchanged_since_epoch":'"$prev_ts"',"elapsed_seconds":'"$elapsed"'}' "$bot_dir" "$bot_id"
+                        && ! pane_is_busy "$_pane_buf" \
+                        && ! pane_compact_ready "$_pane_buf" >/dev/null; then
+                        _pane_stuck='{"unchanged_since_epoch":'"$prev_ts"',"quiet_since_epoch":'"$quiet_since"',"elapsed_seconds":'"$elapsed"'}'
                     fi
                 else
                     # Hash changed — update timestamp
@@ -1188,16 +1207,20 @@ for bot_dir in "$BOTS_DIR"/*/; do
     # a hang (an Enter submits the text, a restart discards it), so it keeps
     # activity_stuck quiet, page or no page; a running turn is still judged.
     held_marker="$bot_dir/data/.held"
-    # A bot stopped on purpose, with no session, has no turn to be stuck in: its
-    # markers stopped at the stop, and reading them would call the stop a hang.
+    # A bot with no session that was stopped on purpose, or that the checks above
+    # report as down (no unit, a down unit, a crash loop), has no turn to be stuck
+    # in: its markers stopped with the session, and reading them would call the
+    # stop, or the outage, a hang as well (#2704).
     _no_turn=0
-    if [ "$_stopped" -eq 1 ] && [ "$_session_alive" -eq 0 ]; then _no_turn=1; fi
+    if [ "$_session_alive" -eq 0 ] \
+        && [ $(( _stopped + _unit_missing + _svc_down + _svc_crashloop )) -gt 0 ]; then _no_turn=1; fi
     _held_turn=""
     if [ "$_no_turn" -eq 0 ] && marker_age_within "$held_marker" "$_HELD_FRESH_S"; then
         _held_turn=none
         [ ! -f "$bot_dir/data/.held-turn" ] || _held_turn=running
     fi
     if [ -n "$_held_turn" ]; then
+        _pane_stuck=""
         [ "$_held_turn" = running ] || _clear_current_bot "activity_alerted"
         held_threshold=$(bot_conf_get "$bot_dir" OBSERVABILITY_INPUT_HELD_THRESHOLD 300)
         case "$held_threshold" in ''|*[!0-9]*) held_threshold=300 ;; esac
@@ -1238,6 +1261,7 @@ for bot_dir in "$BOTS_DIR"/*/; do
         _limited=1
     fi
     if [ "$_limited" = 1 ]; then
+        _pane_stuck=""
         _clear_current_bot "activity_alerted"
         _l_first="" _l_reset="" _l_screen="" _l_name="" _l_text=""
         { read -r _l_first _l_reset _l_screen _; read -r _l_name; read -r _l_text; } 2>/dev/null < "$limit_marker" || true
@@ -1298,6 +1322,7 @@ for bot_dir in "$BOTS_DIR"/*/; do
         case "$unknown_threshold" in ''|*[!0-9]*) unknown_threshold=1800 ;; esac
         unknown_for=$(( now_epoch - unknown_since ))
         if [ "$unknown_for" -ge "$unknown_threshold" ]; then
+            _pane_stuck=""
             emit_fleet_event "pane_unknown" "pulse" \
                 '{"unknown_since_epoch":'"$unknown_since"',"unknown_seconds":'"$unknown_for"'}' "$bot_dir" "$bot_id"
             _alert_current_bot "unknown_alerted" pane_unknown \
@@ -1305,6 +1330,9 @@ for bot_dir in "$BOTS_DIR"/*/; do
         fi
     else
         _clear_current_bot "unknown_alerted"
+    fi
+    if [ -n "$_pane_stuck" ]; then # Check 3's row, when none of the above spoke
+        emit_fleet_event "pane_stuck" "pulse" "$_pane_stuck" "$bot_dir" "$bot_id"
     fi
     # #2862: activity_stuck reads the absence of keepalive's .idle stamp as a
     # running turn, so it is judged only while keepalive watches the bot: its
