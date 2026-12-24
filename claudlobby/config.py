@@ -953,6 +953,9 @@ class BotConfig:
     manages: list[str] | None = None  # bot_ids this bot manages
     scope: ScopeConfig | None = None
     display_name: str | None = None  # the name a person gave it, any script; only shown
+    # Which offered bot a person chose it as, so that a screen keeps its face. Never a source of a rule, a
+    # permission or a job: those are in the team file itself.
+    made_from: str | None = None
     # org -> env var NAME; see _parse_git_credentials
     git_credentials: dict[str, str] = field(default_factory=dict)
     # GitHub App git-auth routing (App-auth P3 #1273, fork F8: a dedicated
@@ -2358,6 +2361,19 @@ def _display_name(where: str, raw: Any, most: int) -> str | None:
     return text
 
 
+#: The mark of an offered bot, such as ``cast.kay``.
+MADE_FROM_RE = re.compile(r"[a-z][a-z0-9.-]{0,39}")
+
+
+def _made_from(raw: Any, *, bot: str) -> str | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, str) or not MADE_FROM_RE.fullmatch(raw):
+        raise ValueError(f"bot '{bot}': made_from must be 1 to 40 lowercase letters, digits, dots or hyphens, "
+                         "the first a letter (e.g. cast.kay)")
+    return raw
+
+
 def _bot_role(raw: Any, *, bot: str) -> str | None:
     """A bot's own ``role`` line. It ends up in public text, on one line of it."""
     role = _shaped(f"bot '{bot}': role", raw, str, "reviewer").strip()
@@ -2420,6 +2436,7 @@ def _coerce_bot(name: str, raw: dict[str, Any], defaults: dict[str, Any]) -> Bot
             _as_list(defaults.get("expertise")), _as_list(expertise_raw)
         ),
         display_name=_display_name(f"bot '{name}'", raw.get("display_name"), BOT_SHOWN_MAX),
+        made_from=_made_from(raw.get("made_from"), bot=name),
         role=_bot_role(raw.get("role"), bot=name),
         voice=raw.get("voice"),
         mission=raw.get("mission") or defaults.get("mission"),
@@ -2940,7 +2957,7 @@ _EXPLAIN_BOT_INHERITED_SCALARS = frozenset({
     "preferred_notif_channel", "prefers_reduced_motion", "auto_compact_window",
     "account_connectors",
 })
-_EXPLAIN_BOT_LOCAL_SCALARS = frozenset({"name", "display_name", "role", "voice", "reports_to", "startup_prompt"})
+_EXPLAIN_BOT_LOCAL_SCALARS = frozenset({"name", "display_name", "made_from", "role", "voice", "reports_to", "startup_prompt"})
 # Inherited scalars whose built-in default follows the bot's role, which
 # `fleet.manager` decides (FleetConfig.__post_init__).
 _EXPLAIN_BOT_ROLE_DEFAULTS = frozenset({"remote_control"})
