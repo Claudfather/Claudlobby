@@ -421,17 +421,21 @@ connection. These are the six in the website's `lib/workspace-runs.ts`. It runs 
 and every code the choices can be refused with.
 
 - **Offer Start only while `state` has `team.choices`,** and it is at least the `form` you send. A computer that leaves it
-  out is older: offer its update instead.
+  out is older: offer its update instead. The number is the highest form it can start, so it can start every form up to
+  that one, and a later form needs no new key.
 - **The computer checks everything again** and never puts something else in place. A refusal has `code` and, where it can
   name them, `field`, `bot` (the mark from the choices) and `team`. It never repeats what the person typed.
 - **The card is the finished team,** made from its file. Show all of it. `name` is what the computer calls something, `shown`
   what the person typed. The yes covers the card, the file and what the computer was like; when anything of that changed, the
-  run ends as `preview_lapsed` and a new press brings a new card. On the computer it stays open for as long as the run may
+  run ends as `preview_lapsed` and a new press brings a new card. (Every first start says `preview_lapsed`; a team or a bot
+  added later says `plan_changed` for the same thing.) On the computer it stays open for as long as the run may
   last, 30 minutes; the website's page has to leave it open that long too.
 - **The mission is not a message.** Nothing is sent for the person. The lead greets them and asks what to do first.
-- **Asked twice:** the same `team_id` ends as `already_started`, with the `team` and where its `start` is: `launching`, `running`,
-  or `unfinished`. `earlier_start_unfinished` means that another first team is unfinished. A `team` run with `{}` finishes
-  either. A start that failed ends as `team_start_failed`, whoever asks.
+- **Asked twice:** a `team_id` whose start still stands ends as `already_started`, before the choices are looked at. So the same
+  id with other choices says it too, and nothing is written. It has the `team` and where its `start` is: `launching`,
+  `running` or `unfinished`. With a new `team_id`, another first team answers `busy` while it launches, `team_exists` once it
+  runs, and `earlier_start_unfinished` when it waits for its finish. A `team` run with `{}` finishes either. A start that
+  failed ends as `team_start_failed`, whoever asks.
 - **Longer lines:** this start and this card may each be 131,072 bytes. The largest team is about 74,000, so the website's page has to take more than it does today.
 
 ### Claude's sign-in over the run

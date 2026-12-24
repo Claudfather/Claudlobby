@@ -200,6 +200,11 @@ def test_the_same_yes_again_gives_the_first_start_and_a_new_request_says_it_star
     assert _refusal(computer, asks()) == ("already_started", {"team": "online-store", "start": "unfinished"}, [])
     assert _refusal(computer, asks(OTHER)) == ("earlier_start_unfinished", {"team": "online-store"}, [])
     computer.finish(first, unattended=True)
+    kept, updated = _row(computer), read_update(computer.case.installation)
+    for changed in (asks(name="Tea room"), asks(form=2)):  # the id decides, before the choices are looked at
+        assert _refusal(computer, changed) == ("already_started", {"team": "online-store", "start": "running"}, [])
+    assert (_row(computer), read_update(computer.case.installation), len(computer.rows())) == (kept, updated, 1)
+    assert _plans(computer) == [] and not (computer.root / "local/tea-room").exists()
     assert _refusal(computer, asks()) == ("already_started", {"team": "online-store", "start": "running"}, [])
     assert _refusal(computer, asks(OTHER)) == ("team_exists", {}, [])
 
@@ -261,7 +266,8 @@ def largest():
         for number in range(1, 16)] + [bot("b16", "checker", face * 40)])
 
 
-def test_the_largest_team_goes_there_and_its_card_comes_back(computer):
+def test_the_largest_team_goes_the_whole_way(computer):
+    """The request, the card and the yes over the real channel, then the start and its records."""
     asked = {"choices": largest(), "team_id": ID}
     plan = team_start.plan_choices(computer.access, asked)
     scope = {**plan["card"], "plan_id": plan["plan_id"], "expires_at": plan["expires_at"]}
@@ -285,7 +291,13 @@ def test_the_largest_team_goes_there_and_its_card_comes_back(computer):
         proposal = json.loads(lines[0])["proposal"]
         assert answers == [ALIAS] and proposal["scope"] == scope and len(lines[0]) < owner_stdio.CHOICES_BYTES
         assert proposal["expires_at"] - time.time() > owner_stdio.IDLE_SECONDS, "there is time to read it"
-    _wire(run)
+        return start["start_team"], answers[0]
+    sent, alias = _wire(run)
+    team_start.start_team(computer.access, plan["plan_id"], plan["fingerprint"], None, alias, plan["project"], sent)
+    row, file = _row(computer), _file(computer, plan["team"])
+    assert row["mission"] == file["mission"] == largest()["mission"] and file["display_name"] == largest()["name"]
+    computer.case.run_job()
+    assert read_update(computer.case.installation)["phase"] == "done" and computer.team()["state"] == "unfinished"
 
 
 def test_only_a_team_from_choices_may_be_that_long(monkeypatch):
