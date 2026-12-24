@@ -37,14 +37,18 @@
 #                         for one that starts with the session. The user manager
 #                         is such an app's parent from the start, or once its
 #                         launcher ends, just as it is that of a browser left
-#                         behind. An app's own browser is left alone, unless
-#                         something ties it to a bot: BOT_DIR
-#                         in its environment, or the bot's own subreaper as its
+#                         behind. A browser in such a unit is left alone, unless
+#                         its command line has an automation flag
+#                         (AUTOMATION_FLAG below), or a bot's own subreaper is its
 #                         parent. The unit alone does not settle it, because
 #                         Chromium moves itself into a scope wherever it reaches
-#                         the session bus, a bot's session included. fleet-pulse
-#                         names a browser that no bot started
-#                         (browser_outside_render); a person closes it.
+#                         the session bus, a bot's session included. BOT_DIR
+#                         cannot settle it either: there, Chromium clears what
+#                         /proc shows of its environment. So in such a unit, a
+#                         browser that a bot started without such a flag, and
+#                         whose subreaper is gone, is left alone too. fleet-pulse
+#                         names every browser left here (browser_outside_render);
+#                         a person closes it.
 #
 # Descendants of a reaped root go with it: the 18 processes were one tree whose
 # children point at the browser, not at init, so root-only reaping would reclaim
@@ -229,10 +233,21 @@ select_doomed() {
         '
 }
 
-# Whose each orphaned browser is (5 above): the last part of its cgroup path, and
-# the bot its environment names, "-" when it names none or cannot be read.
+# Whose each orphaned browser is (5 above): the last part of its cgroup path, the
+# automation flag in its command line and, for the log alone, the bot that its
+# environment names. The log says "-" for each that is not there or not readable.
 PROC="${BROWSER_SCAN_PROC:-/proc}"   # the test seam fleet-pulse's browser check has
+# Playwright and Puppeteer start a browser with at least one of these unless they
+# are told not to, and one opened from the desktop has none. Port 0 lets the
+# system pick a free one.
+AUTOMATION_FLAG=' (--(headless|enable-automation|remote-debugging-pipe)(=[^ ]*)?|--remote-debugging-port=0) '
 browser_unit() { sed -n 's|^0::.*/||p' "$PROC/$1/cgroup" 2>/dev/null || true; }
+browser_flag() {
+    local line
+    # Chromium rewrites its line as one string, with blanks between its parts.
+    line=$(tr '\0' ' ' 2>/dev/null <"$PROC/$1/cmdline") || line=""
+    if [[ " $line " =~ $AUTOMATION_FLAG ]]; then printf '%s' "${BASH_REMATCH[1]}"; fi
+}
 browser_owner() {
     local dir
     dir=$(tr '\0' '\n' 2>/dev/null <"$PROC/$1/environ" | sed -n 's/^BOT_DIR=//p') || dir=""
@@ -243,18 +258,19 @@ ROOTS=""
 while IFS=$'\t' read -r pid parent; do
     [ -n "$pid" ] || continue
     unit=$(browser_unit "$pid")
+    flag=$(browser_flag "$pid")
     owner=$(browser_owner "$pid")
     case "$unit" in
         app-*.scope|app-*.service)
-            if [ -z "$owner" ] && [ "$parent" != bot-subreaper ]; then
+            if [ -z "$flag" ] && [ "$parent" != bot-subreaper ]; then
                 LEFT="$LEFT,$pid"
-                printf '%s LEFT — browser %s is a desktop app of its own (%s), and nothing ties it to a bot\n' \
-                    "$TS" "$pid" "$unit" >>"$LOG"
+                printf "%s LEFT — browser %s is in a desktop app's unit (%s): no automation flag found, parent %s, bot %s\n" \
+                    "$TS" "$pid" "$unit" "${parent:--}" "${owner:--}" >>"$LOG"
                 continue
             fi
             ;;
     esac
-    ROOTS="$ROOTS  root $pid: parent ${parent:--}, unit ${unit:--}, bot ${owner:--}"$'\n'
+    ROOTS="$ROOTS  root $pid: parent ${parent:--}, unit ${unit:--}, flag ${flag:--}, bot ${owner:--}"$'\n'
 done < <(select_doomed roots || true)
 
 DOOMED=$(select_doomed || true)

@@ -72,13 +72,16 @@ run_case() {
     cat "$LOG"
 }
 
-# proc_of <pid> <unit> [NAME=VALUE...]: the process's cgroup, and its environment
-# when one is given (none = a process whose environment cannot be read).
+# proc_of <pid> <unit> <command line> [NAME=VALUE...]: what /proc shows of a browser.
+# Its cgroup; its command line, the one string that Chromium makes of it ("" = it
+# cannot be read); and its environment, only NUL bytes when none is given, as
+# Chromium leaves it where it reaches the session bus.
 proc_of() {
-    local dir="$T/proc/$1" unit="$2"; shift 2
+    local dir="$T/proc/$1" unit="$2" line="$3"; shift 3
     mkdir -p "$dir"
     printf '0::/user.slice/user-1000.slice/user@1000.service/app.slice/%s\n' "$unit" > "$dir/cgroup"
-    [ $# -eq 0 ] || printf '%s\0' "$@" > "$dir/environ"
+    [ -z "$line" ] || printf '%s\0' "$line" > "$dir/cmdline"
+    if [ $# -gt 0 ]; then printf '%s\0' "$@"; else head -c 64 /dev/zero; fi > "$dir/environ"
 }
 
 # selected <log> <pid> -> "yes"/"no"
@@ -196,13 +199,16 @@ assert_eq "pid 1 is never selected" no "$(selected "$out" 1)"
 
 # --- 8b. a desktop app's own browser is a person's (#2678) -------------------
 # The user manager adopts a desktop app whose launcher ended, as it adopts a browser
-# left behind.
-# 4080 (with its child 4081) is a person's: an app scope, and an environment that
-# names no bot. 4082 sits in such a scope too, where Chromium puts itself wherever
-# it reaches the session bus, but a bot started it. 4083 lost its session, and the
-# bot's subreaper adopted it. 4084 is in no app unit. 4085's environment cannot be
-# read, so nothing ties it to a bot. 4086 starts with the desktop session, in a
-# service, whose parent is the user manager from the start.
+# left behind, and Chromium puts itself into an app scope wherever it reaches the
+# session bus.
+# 4080 (with its child 4081) is a person's. 4082 is an automation's: its line has a
+# flag, here as separate parts, and its environment can be read. 4083 lost its
+# session, and the bot's subreaper adopted it. 4084 is in no app unit. 4085 has no
+# flag, and the bot that its environment names is for the log alone. 4086 starts
+# with the desktop session, in a service, whose parent is the user manager from the
+# start. 4087's command line cannot be read. 4088 is a person's too: its debugging
+# port was set by hand, and only the address of its page names a flag. 4090 to 4094
+# have one flag each and nothing else to go by.
 TABLE_DESKTOP=' 4080   960 22:00:00 512000 chromium
  4081  4080 22:00:00 512000 chromium
  4082   960 22:00:00 512000 chromium
@@ -210,27 +216,49 @@ TABLE_DESKTOP=' 4080   960 22:00:00 512000 chromium
  4084   960 22:00:00 512000 chromium
  4085   960 22:00:00 512000 chromium
  4086   960 22:00:00 512000 chromium
+ 4087   960 22:00:00 512000 chromium
+ 4088   960 22:00:00 512000 chromium
+ 4090   960 22:00:00 512000 chromium
+ 4091   960 22:00:00 512000 chromium
+ 4092   960 22:00:00 512000 chromium
+ 4093   960 22:00:00 512000 chromium
+ 4094   960 22:00:00 512000 chromium
   970   960 1-00:00:00   9000 bot-subreaper
   960     1 6-09:00:00   7952 systemd'
-proc_of 4080 app-org.chromium.Chromium-4080.scope HOME=/home/user LANG=C
-proc_of 4081 app-org.chromium.Chromium-4080.scope HOME=/home/user LANG=C
-proc_of 4082 app-org.chromium.Chromium-4082.scope HOME=/home/user BOT_DIR=/srv/f/runtime/bots/w1
-proc_of 4083 app-org.chromium.Chromium-4083.scope
-proc_of 4084 session-c2.scope HOME=/home/user
-proc_of 4085 app-org.chromium.Chromium-4085.scope
-proc_of 4086 app-chromium@autostart.service HOME=/home/user
+PLAIN='/usr/lib/chromium/chromium --no-default-browser-check --ozone-platform=wayland'
+proc_of 4080 app-org.chromium.Chromium-4080.scope "$PLAIN"
+proc_of 4081 app-org.chromium.Chromium-4080.scope "$PLAIN --type=renderer"
+proc_of 4082 app-org.chromium.Chromium-4082.scope "" HOME=/home/user BOT_DIR=/srv/f/runtime/bots/w1
+printf '%s\0' /usr/lib/chromium/chromium --headless=new about:blank > "$T/proc/4082/cmdline"
+proc_of 4083 app-org.chromium.Chromium-4083.scope "$PLAIN"
+proc_of 4084 session-c2.scope "$PLAIN"
+proc_of 4085 app-org.chromium.Chromium-4085.scope "$PLAIN" HOME=/home/user BOT_DIR=/srv/f/runtime/bots/w1
+proc_of 4086 app-chromium@autostart.service "$PLAIN"
+proc_of 4087 app-org.chromium.Chromium-4087.scope ""
+proc_of 4088 app-org.chromium.Chromium-4088.scope "$PLAIN --remote-debugging-port=9222 https://example.com/?q=--headless"
+FLAGS=(--headless --headless=new --enable-automation --remote-debugging-pipe --remote-debugging-port=0)
+for i in 0 1 2 3 4; do
+    proc_of "409$i" "app-org.chromium.Chromium-409$i.scope" "$PLAIN ${FLAGS[$i]} about:blank"
+done
 out=$(run_case "$TABLE_DESKTOP")
 assert_eq "a desktop app's own browser is NOT selected"      no  "$(selected "$out" 4080)"
 assert_eq "nor is a child of it"                             no  "$(selected "$out" 4081)"
 assert_eq "nor one that starts with the desktop session"     no  "$(selected "$out" 4086)"
-assert_eq "one a bot started IS, in an app scope or not"     yes "$(selected "$out" 4082)"
-assert_eq "one a bot's subreaper adopted IS"                 yes "$(selected "$out" 4083)"
-assert_eq "one outside an app unit IS"                       yes "$(selected "$out" 4084)"
-assert_eq "one whose environment cannot be read is NOT"      no  "$(selected "$out" 4085)"
+assert_eq "nor one with a debugging port set by hand"        no  "$(selected "$out" 4088)"
+assert_eq "nor one whose command line cannot be read"        no  "$(selected "$out" 4087)"
+assert_eq "nor one that only its environment ties to a bot"  no  "$(selected "$out" 4085)"
+assert_eq "one with an automation flag among its parts IS"   yes "$(selected "$out" 4082)"
+for i in 0 1 2 3 4; do
+    assert_eq "one with ${FLAGS[$i]} and a blank environment IS" yes "$(selected "$out" "409$i")"
+done
+assert_eq "one a bot's subreaper adopted IS, flag or not"    yes "$(selected "$out" 4083)"
+assert_eq "one outside an app unit IS, flag or not"          yes "$(selected "$out" 4084)"
 assert_eq "the log says which browser was left, and why" 1 \
-    "$(grep -c 'LEFT — browser 4080 .*(app-org.chromium.Chromium-4080.scope), and nothing ties it to a bot' <<<"$out")"
-assert_eq "the log names a reaped root's parent, unit and bot" 1 \
-    "$(grep -c 'root 4082: parent systemd, unit app-org.chromium.Chromium-4082.scope, bot w1$' <<<"$out")"
+    "$(grep -c "LEFT — browser 4080 .*(app-org.chromium.Chromium-4080.scope): no automation flag found, parent systemd, bot -$" <<<"$out")"
+assert_eq "and its bot where the environment names one" 1 \
+    "$(grep -c "LEFT — browser 4085 .*, bot w1$" <<<"$out")"
+assert_eq "the log names a reaped root's parent, unit, flag and bot" 1 \
+    "$(grep -c 'root 4082: parent systemd, unit app-org.chromium.Chromium-4082.scope, flag --headless=new, bot w1$' <<<"$out")"
 
 # --- 9. dry-run emits nothing beyond the log --------------------------------
 out=$(run_case "$TABLE_ORPHANS")
