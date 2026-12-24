@@ -6438,6 +6438,8 @@ _unit_start_facts() {
     # "not starting" for every unit in every state. Name-keyed parsing cannot
     # drift that way, and an absent property simply leaves its var empty — the
     # fifth -p (NRestarts, #1769) was added under exactly that protection.
+    # `trap - ERR`: a user manager that cannot be asked leaves them all empty, and
+    # that is an answer here, not a script_error at every start.
     while IFS='=' read -r _k _v; do
         case "$_k" in
         ActiveState) _USF_ACTIVE=$_v ;;
@@ -6447,7 +6449,7 @@ _unit_start_facts() {
         NRestarts) _USF_NRESTARTS=$_v ;;
         esac
     done <<EOF
-$(systemctl --user show -p ActiveState -p SubState \
+$(trap - ERR; systemctl --user show -p ActiveState -p SubState \
     -p InactiveExitTimestampMonotonic -p ExecMainStartTimestampMonotonic \
     -p NRestarts "$1" 2>/dev/null | tr -d '\r')
 EOF
