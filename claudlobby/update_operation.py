@@ -939,6 +939,8 @@ def restore_operation(store, adapter):
         return record
     def order(key):
         row = record["consumers"][key]["intent"]
+        if row.get("switch") == "off":  # once all that runs is back, and a timer before the service it starts
+            return 5 if key.endswith(".timer") else 6, key
         return (4 if _schedule(row) else 3 if row["bot_binding"] else 0 if _recorder(row)
                 else 1 if _owner(row) else 2, key)
     for key in sorted(record["consumers"], key=order):

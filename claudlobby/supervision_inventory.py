@@ -251,7 +251,7 @@ class Adapter:
         "svc_inventory_failed", "svc_inventory_launchd_batch",
         "svc_activation_snapshot", "svc_activation_assert_external", "svc_activation_assert_external_each",
         "svc_activation_pause", "svc_activation_resume", "svc_activation_reload",
-        "svc_activation_clear_runtime_mask",
+        "svc_activation_clear_runtime_mask", "svc_activation_retire",
         "svc_activation_start", "svc_activation_quiet", "svc_activation_cgroup_members",
         "svc_activation_bot_fence",
         "svc_activation_bot_ready", "svc_activation_handoff", "svc_bot_native_session",
