@@ -18,6 +18,12 @@ from .workspace_assertion import LEEWAY_SECONDS, _canonical_32_bytes
 CHALLENGE_SECONDS = 120
 # Renewals stop this long after the sign-in; then the website signs for the person again.
 SESSION_LIMIT_SECONDS = 30 * 24 * 60 * 60
+# A session for a connection over the website's page (a lent one) is over this long after its sign-in, renewals
+# included. It is kept under its digest with this in front: a version that doesn't know the kind finds no session.
+LENT_LIMIT_SECONDS = 12 * 60 * 60
+_LENT = "lent:"
+#: What a lent session may do to a team, where the person allowed it there.
+LENT_ACTIONS = frozenset({"message", "answer"})
 _SCHEMA = (
     "CREATE TABLE connected_metadata(singleton INTEGER PRIMARY KEY CHECK(singleton=1),version INTEGER NOT NULL)",
     "INSERT INTO connected_metadata VALUES(1,1)",
@@ -44,6 +50,7 @@ class ConnectedAdmission:
     binding: WorkspaceBinding
     created_at: float
     expires_at: float
+    lent: bool = False
 
 
 @dataclass(frozen=True)
@@ -59,6 +66,15 @@ def _times(row, lifetime, renewed_for=0):
             or not lifetime <= end - start <= lifetime + renewed_for):
         raise AccessUnavailable()
     return start, end
+
+
+def _key(token, lent):
+    return (_LENT if lent else "") + _digest(token)
+
+
+def _renewable(lent):
+    """How long after the sign-in a session may still be renewed."""
+    return LENT_LIMIT_SECONDS - SESSION_SECONDS if lent else SESSION_LIMIT_SECONDS
 
 
 class OwnerConnected:
@@ -187,7 +203,7 @@ class OwnerConnected:
             if self._challenge(conn, challenge.expected.nonce, principal)[0] != challenge:
                 raise AccessDenied("connected_session_denied")
 
-    def _issue(self, conn, owner, binding, now, valid_from, valid_until, signed_in=None):
+    def _issue(self, conn, owner, binding, now, valid_from, valid_until, *, lent, signed_in=None):
         self._cleanup(conn, "connected_sessions", now, SESSION_SECONDS, owner, binding)
         if conn.execute("SELECT count(*) FROM connected_sessions").fetchone()[0] >= MAX_SESSIONS:
             raise AccessUnavailable()
@@ -197,8 +213,8 @@ class OwnerConnected:
         token = secrets.token_urlsafe(32)
         start, end = now if signed_in is None else signed_in, now + SESSION_SECONDS
         conn.execute("INSERT INTO connected_sessions VALUES(?,?,?,?,?,?,?)",
-                     (_digest(token), owner.revision, binding.revision, binding.generation, self._snapshot(binding), start, end))
-        return ConnectedSession(token, ConnectedAdmission(owner, binding, start, end))
+                     (_key(token, lent), owner.revision, binding.revision, binding.generation, self._snapshot(binding), start, end))
+        return ConnectedSession(token, ConnectedAdmission(owner, binding, start, end, lent))
 
     def issue(self, attestation, principal):
         if type(attestation) is not SessionAttestation:
@@ -216,27 +232,33 @@ class OwnerConnected:
             valid_until = min(challenge.expires_at, attestation.expires_at)
             if not valid_from <= now < valid_until:
                 raise AccessDenied("connected_session_denied")
-            session = self._issue(conn, owner, binding, now, valid_from, valid_until)
+            session = self._issue(conn, owner, binding, now, valid_from, valid_until, lent=attestation.lent)
             conn.execute("DELETE FROM connected_challenges WHERE digest=?", (_digest(challenge.expected.nonce),))
             return session
 
-    def _admit(self, conn, token, principal, host_uid, operational_origin):
+    def _admit(self, conn, token, principal, host_uid, operational_origin, *, lent=False):
+        """``lent``: this use is open to a lent session too. Without it such a session is refused, so whatever
+        doesn't say so, setup among it, stays closed to one."""
         if not _canonical_32_bytes(token):
             raise AccessDenied("connected_session_denied")
         owner, binding = self._context(conn, principal)
-        row = conn.execute("SELECT * FROM connected_sessions WHERE digest=?", (_digest(token),)).fetchone()
+        row = conn.execute("SELECT * FROM connected_sessions WHERE digest IN (?,?)",
+                           (_key(token, False), _key(token, True))).fetchone()
         if row is None:
             raise AccessDenied("connected_session_denied")
-        start, end = _times(row, SESSION_SECONDS, SESSION_LIMIT_SECONDS)
+        is_lent = row["digest"] == _key(token, True)
+        if is_lent and not lent:
+            raise AccessDenied("connected_session_denied")
+        start, end = _times(row, SESSION_SECONDS, _renewable(is_lent))
         now = self._now()
         if (not self._matches(row, owner, binding) or not start <= now < end <= now + SESSION_SECONDS
                 or host_uid != owner.host_uid or operational_origin != binding.operational_origin):
             raise AccessDenied("connected_session_denied")
-        return ConnectedAdmission(owner, binding, start, end)
+        return ConnectedAdmission(owner, binding, start, end, is_lent)
 
-    def authorize(self, token, principal, *, host_uid, operational_origin):
+    def authorize(self, token, principal, *, host_uid, operational_origin, lent=False):
         with self.access._connection() as conn:
-            return self._admit(conn, token, principal, host_uid, operational_origin)
+            return self._admit(conn, token, principal, host_uid, operational_origin, lent=lent)
 
     def authorize_action(self, kind, token, principal, *, host_uid, fleet_uid, operational_origin):
         """Connected session AND explicit local grant in one read snapshot.
@@ -248,19 +270,19 @@ class OwnerConnected:
             raise AccessDenied("unsupported_owner_action")
         fleet_uid = _canonical_uid(fleet_uid, "fleet", action=kind)
         with self.access._connection() as conn:
-            admission = self._admit(conn, token, principal, host_uid, operational_origin)
+            admission = self._admit(conn, token, principal, host_uid, operational_origin, lent=kind in LENT_ACTIONS)
             grant = self.access._action_grant(conn, admission.owner, fleet_uid, kind)
             return admission, grant
 
     def renew(self, token, principal, *, host_uid, operational_origin):
         with self.access._connection(write=True) as conn:
-            admission = self._admit(conn, token, principal, host_uid, operational_origin)
-            until = min(admission.expires_at, admission.created_at + SESSION_LIMIT_SECONDS)
-            conn.execute("DELETE FROM connected_sessions WHERE digest=?", (_digest(token),))
+            admission = self._admit(conn, token, principal, host_uid, operational_origin, lent=True)
+            until = min(admission.expires_at, admission.created_at + _renewable(admission.lent))
+            conn.execute("DELETE FROM connected_sessions WHERE digest=?", (_key(token, admission.lent),))
             return self._issue(conn, admission.owner, admission.binding, self._now(),
-                               admission.expires_at - SESSION_SECONDS, until, signed_in=admission.created_at)
+                               admission.expires_at - SESSION_SECONDS, until, lent=admission.lent, signed_in=admission.created_at)
 
     def end(self, token, principal, *, host_uid, operational_origin):
         with self.access._connection(write=True) as conn:
-            self._admit(conn, token, principal, host_uid, operational_origin)
-            conn.execute("DELETE FROM connected_sessions WHERE digest=?", (_digest(token),))
+            admission = self._admit(conn, token, principal, host_uid, operational_origin, lent=True)
+            conn.execute("DELETE FROM connected_sessions WHERE digest=?", (_key(token, admission.lent),))
