@@ -582,7 +582,7 @@ SWITCHES: tuple[Switch, ...] = (
                    "force on every bot at publication, and this door types into "
                    "a bot's pane, so one armed bot is the only canary",
         what="once a usage limit's printed reset has passed, confirm the limit "
-             "menu's \"Stop and wait for limit to reset\" by its label if the "
+             "menu's wait option by its exact label if the "
              "menu is up, then submit one resume prompt: one action per limit "
              "(#996). Off, keepalive still names the stop (LIMIT) and "
              "fleet-pulse pages usage_limit_held after the reset",
