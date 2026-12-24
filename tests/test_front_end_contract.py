@@ -1333,8 +1333,26 @@ def updates(local_install_source, tmp_path):  # noqa: F811
     (bare / "account").mkdir(parents=True, mode=0o700)
     (bare / "account").chmod(0o700)
     run("check", "nothing-installed", bare, bare / "account", "update-status", compare_revision=revision)
+    looks = {"compare_revision": revision, "detail_version": 1}  # as setup looks at a computer
+    run("check", "setup-looks-at-a-new-computer", bare, bare / "account", "update-status", **looks)
     run("update", "nothing-to-update", bare, bare / "account", "update", expected_installed_revision="a" * 40,
         target_revision="b" * 40)
+    cut = tmp_path / "cut"
+    cut.mkdir()
+    home = cut / "account"
+    home.mkdir(mode=0o700)
+    host.invoke_fixture(cut, home, local_install_source, "prepare", fail_download=True)
+    run("check", "an-install-was-cut-off", cut, home, "update-status", **looks)
+    run("check", "an-install-of-another-version-was-cut-off", cut, home, "update-status",
+        **{**looks, "compare_revision": "f" * 40})
+    host.invoke_fixture(cut, home, local_install_source, "prepare")
+    family = home / ".local/share/claudlobby-browser"
+    record = host._record(home, revision, "start")
+    run("check", "a-start-never-handed-over", cut, home, "update-status", **looks)
+    run("update", "a-start-goes-on", cut, home, "update-continue", {"continue": [0, host._outcome(record)]},
+        request_id=record["request_id"])
+    (family / "notes").mkdir(mode=0o700)
+    run("check", "setups-folder-holds-something-else", cut, home, "update-status", **looks)
     home, family = host._prepared(tmp_path, local_install_source, setup="started")
     later, _ = host._commit(family / "install/src", "HEAD")
     pair = {"expected_installed_revision": revision, "target_revision": later}
