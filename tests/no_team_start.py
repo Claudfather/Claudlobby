@@ -132,6 +132,10 @@ class Native:
             self.states[args[1]] = "masked-runtime masked inactive"
         elif function == "svc_activation_resume":
             self.states[args[1]] = args[2]
+        elif function == "svc_activation_retire":
+            if os.path.lexists(args[0]):
+                return SimpleNamespace(returncode=3, stdout="", stderr="still has a definition")
+            self.states.pop(args[1], None)
         elif function in {"svc_inventory_state", "svc_activation_snapshot"}:
             output = self.state(args[0], args[1])
         elif function == "svc_activation_quiet":
