@@ -78,7 +78,8 @@ claudlobby host spec  # the host's facts with their sources, and what its OS can
 claudlobby host credentials reconcile  # declared vs stored vs equipped credentials
 claudlobby --fleet F connector keys list [--bot BOT]  # where each key comes from, its last test and the running bots without it
 claudlobby --fleet F connector keys test [NAME]  # test the saved keys now, or one of them, and record the answers
-claudlobby --fleet F connector keys set NAME  # ask for a key at your terminal, test it, save it for the team and offer the restarts
+claudlobby --fleet F connector keys set NAME [--bot BOT]  # ask for a key at your terminal, test it, save it for the team or one bot and offer the restarts
+claudlobby --fleet F connector keys remove NAME [--bot BOT]  # say what the bots get instead of a key, remove it on your yes and offer the restarts
 claudlobby config validate --runtime  # self-containment audit (--strict, --bot)
 claudlobby host supervision reap-orphans --dry-run  # stale supervision units; --apply removes
 claudlobby fleet reports list [--since <RFC3339>]  # the fleet's reports, from the plane
@@ -113,6 +114,31 @@ claudlobby --fleet F migration workstream-backfill [--apply --request-id UUID]  
 ```
 
 ## A team's keys
+
+`connector keys set` and `connector keys remove` change one key at one level: the team's, in the team's `.env`, or with
+`--bot BOT` that bot's own, in the `.env` of its folder. They ask at a person's terminal and are refused to a bot. Both say
+what would happen, change the file only on your `yes`, and then look at the key each running bot really has. They offer
+to restart the bots that still have the old one, and restart only those you name.
+
+- **For one bot.** A bot's own value wins over the team's, this installation's and this computer's. `set` says which of
+  them it will hide, for that bot alone. `remove --bot BOT` gives the bot the nearest of them back.
+- **What a removal does.** Before the question, `remove` says what each bot needs the key for, which level and file it goes
+  from, and what each bot gets instead: the value of another level, which is tested first, or nothing, and then what stops
+  working. A key that a connector needs can be removed all the same. Only the lines for that name go, at that level. When
+  that level has no value, the command says so and what the bots have now, and changes nothing. An empty line that hides
+  another level's value can be removed too.
+- **What it leaves to you.** A `.env` that is a link, and a line that sets more than this one name, are refused with the
+  reason. So are Claude's own sign-in variables: `connector keys list` says which bots use one, and you delete its line
+  yourself. A value in fleet.yaml, a Claude settings file or a Telegram channel's folder stays, and the command says which
+  bots keep it.
+- **When the old key can go.** A running bot keeps the old key until it restarts. The command says that you can delete it at
+  its provider only when no bot that uses it still has it, in any team of this computer, no file they start from has it, and
+  what they have instead works. A bot that uses it and is stopped or could not be seen is named, and then the old key has
+  to stay valid. After a removal that leaves the bots with nothing, there is no other key that has to work.
+
+With `--json`, `remove` has `level`, `bot`, `file` and `removed` in `data`, and in `instead[]` for each `bot` the `level` it
+gets a value from, whether that is `set` (null when it cannot be told, with the `problem`), and the key it has
+`in_its_place`. No field has any part of a value.
 
 `connector keys list` reads only: it asks no provider and changes nothing. It has one block per key and place, by name.
 Two bots for which it differs have a block each. It says:

@@ -189,6 +189,17 @@ def test_a_problem_no_bot_uses_any_more_is_closed_once_and_its_bots_are_told(run
         assert kp.open_problems(conn, FLEET) == []
 
 
+@pytest.mark.parametrize("result, told", [("missing", ["writer"]), ("no_answer", ["worker", "writer"])])
+def test_a_bot_whose_next_value_fails_too_is_not_told_to_take_up_the_work(run, result, told):
+    """Its key was removed at one level, and what it has from another one works no better."""
+    run(check(row(result="rejected"), row(bot="writer", result="rejected")), at())
+    run.delivered.clear()
+    run(check(row(level="" if result == "missing" else "host", result=result), row(bot="writer", level="bot")), at(hours=1))
+    ended = [bot for bot, text in run.delivered if "Take up the work" in text]
+    assert ended == told and ("worker" in [bot for bot, text in run.delivered if "Pause" in text]) == (result == "missing")
+    assert run.events()[-1] == "key_problem_recovered"  # the manager is told of both
+
+
 def test_a_closed_problem_is_not_told_to_a_bot_the_fleet_no_longer_has(run):
     run(check(row(bot="gone-bot", result="rejected")), at())
     run(check(), at(hours=1))
@@ -314,14 +325,21 @@ def test_another_value_at_fault_opens_a_problem_naming_it(run):
 
 
 @pytest.mark.parametrize("level, where", [
-    ("host", "host"), ("root", "root"), ("bot", "bot worker"), ("fleet", None), ("", None)])
+    ("host", "host"), ("root", "root"), ("bot", None), ("fleet", None), ("", None)])
 def test_the_fix_names_the_level_the_key_is_kept_at(run, level, where):
     """The command saves for one fleet, so it cannot mend a key that others read from a wider level."""
     run(check(row(level=level, result="missing" if level == "" else "rejected")), at())
     text = run.sent[0][1]
     if where:
         assert f"set LINEAR_API_KEY in the {where} .env" in text and "host credentials check`" in text
-    assert ("a person runs `claudlobby --fleet f connector keys set LINEAR_API_KEY`" in text) == (where is None)
+    command = "connector keys set LINEAR_API_KEY" + " --bot worker" * (level == "bot")
+    assert (f"a person runs `claudlobby --fleet f {command}`" in text) == (where is None)
+
+
+def test_another_value_at_fault_beside_a_bots_own_key_is_not_set_for_that_bot(run):
+    """It may be the whole team's, which a new one for the bot would only hide."""
+    run(check(row(level="bot", result="works", at_fault="LINEAR_TEAM")), at())
+    assert "To fix: correct LINEAR_TEAM in the bot worker .env" in run.sent[0][1]
 
 
 @pytest.mark.parametrize("level, at_fault, fix", [
@@ -346,7 +364,7 @@ def test_the_fix_of_a_telegram_token_names_the_place_it_is_read_from(run):
     # The channel's folder is read for TELEGRAM_BOT_TOKEN alone, and after a token with a name of its own.
     assert "connector keys set WRITER_TG`" in said["WRITER_TG"]
     assert "set TELEGRAM_BOT_TOKEN in the channel .env" in said["TELEGRAM_BOT_TOKEN"]
-    assert "set LEAD_TG in the bot lead .env" in said["LEAD_TG"]
+    assert "connector keys set LEAD_TG --bot lead`" in said["LEAD_TG"]
 
 
 def test_every_answer_is_a_sample_with_names_and_never_a_value(run):

@@ -87,7 +87,7 @@ class Crew:
         stand_in("claudlobby.credentials.declared_by_bot", lambda name, *_a, **_k: copy(self.needs[name]))
         for module in ("connector_changes", "key_listing", "credential_check"):
             stand_in(f"claudlobby.{module}.resolve_operation_scope", lambda **_k: (self.contexts[0], None))
-        for module in ("connector_changes", "key_listing", "key_checks"):
+        for module in ("connector_changes", "key_listing", "key_removal", "key_checks"):
             stand_in(f"claudlobby.{module}.plan_fleet", plan)
         stand_in("claudlobby.credential_check.mutation_admission", lambda *_a, **_k: nullcontext(SimpleNamespace(
             snapshot={"fleets": {}}, release_id="r-made-up")))

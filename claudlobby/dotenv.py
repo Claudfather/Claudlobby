@@ -6,6 +6,7 @@ files, not the full POSIX env-var grammar. Helpers:
   - read(path)               → parse to dict, strips `export ` prefix and quotes
   - written(path)            → each name's last line as the file holds it
   - set_key, remove_key      → change one key's lines and no other byte
+  - lines_for(path, name)    → the lines that remove_key takes out
   - edit(path, change)       → what set_key, remove_key and a render's empty
                                lines go through: one lock, one private atomic
                                write
@@ -300,16 +301,17 @@ def set_key(path: Path, name: str, value: str, *, check_only: bool = False,
          waiting=waiting)
 
 
-def remove_key(path: Path, name: str, *, check_only: bool = False,
-               waiting: Callable[[str], None] | None = None) -> None:
-    """Remove every assignment of ``name``, and no other byte of the file.
+def remove_key(path: Path, name: str, *, check_only: bool = False, last_check: Callable[[], None] | None = None,
+               waiting: Callable[[str], None] | None = None) -> bool:
+    """Remove every assignment of ``name``, and no other byte of the file. Returns whether there was one.
 
     A name that is not there, or a missing file, is nothing to do. A reserved name can be removed:
-    its line may be what stops a bot. ``check_only`` and ``waiting`` are ``set_key``'s.
+    its line may be what stops a bot. ``check_only``, ``last_check`` and ``waiting`` are ``set_key``'s.
     """
     if not _NAME.fullmatch(name):
         raise CommandFailure("invalid_argument", name_refusal(name))
-    edit(path, lambda before: _with_line(before, name, "", path), check_only=check_only, waiting=waiting)
+    return edit(path, lambda before: _with_line(before, name, "", path), check_only=check_only, last_check=last_check,
+                waiting=waiting)
 
 
 def edit(path: Path, change: Callable[[bytes], bytes], *, check_only: bool = False,
@@ -460,6 +462,17 @@ _OPENS = re.compile(r"case|for|if|select|until|while|(?:\S*\(\))?\{")
 _CLOSES = frozenset({"done", "esac", "fi", "}"})
 
 
+def _begins(name: str) -> re.Pattern[str]:
+    """What a line for ``name`` begins with, as any reader takes it."""
+    return re.compile(rf"\s*(?:export\s+)?{name}\s*=")
+
+
+def lines_for(path: Path, name: str) -> list[str]:
+    """The lines of ``path`` for ``name``, without their ends: those that ``remove_key`` takes out when it refuses none."""
+    begins = _begins(name)
+    return [line for line in _present(path).decode("utf-8", "surrogateescape").split("\n") if begins.match(line)]
+
+
 def _with_line(before: bytes, name: str, line: str, path: Path) -> bytes:
     """``before`` with ``line`` in place of the first line that sets ``name``, without its other lines.
 
@@ -487,7 +500,7 @@ def _with_line(before: bytes, name: str, line: str, path: Path) -> bytes:
         return refusal(row, what + above, f"make it one, with quotes around a value that has spaces, or take {name} out "
                                           "of it, or delete the line")
 
-    begins = re.compile(rf"\s*(?:export\s+)?{name}\s*=")
+    begins = _begins(name)
     whole = re.compile(begins.pattern + _ONE_VALUE)
     address = re.compile(begins.pattern + r"[^\s&'\"]*\?(?!\S*&&)[^&]*&")
     sets = re.compile(rf"(?:^|\$\{{){name}(?:\[[^]]*\])?[:+]?=")

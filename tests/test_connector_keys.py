@@ -9,6 +9,7 @@ the contract. Every key is made up.
 from __future__ import annotations
 
 from contextlib import contextmanager, suppress
+from functools import partial
 import io
 import json
 import os
@@ -55,18 +56,23 @@ def crew(tmp_path, fake, monkeypatch):  # noqa: F811
 
 
 @pytest.fixture
-def set_key(crew, monkeypatch, capsys):
-    """Run the command with a script of answers: its status, its output and what the terminal showed."""
+def at_a_terminal(crew, monkeypatch, capsys):
+    """Run a command with a script of answers: its status, its output and what the terminal showed."""
     from claudlobby.__main__ import main
 
-    def run(*answers, words=(KEY,), as_json=False):
+    def run(verb, *answers, words=(KEY,), as_json=False):
         shown: list[str] = []
         monkeypatch.setattr(connector_keys, "open_terminal", lambda: scripted(answers, shown))
-        status = main(["--root", str(crew.root), "--fleet", FLEET, "connector", "keys", "set", *words,
+        status = main(["--root", str(crew.root), "--fleet", FLEET, "connector", "keys", verb, *words,
                        *(["--json"] if as_json else [])])
         out = capsys.readouterr()
         return status, out.out + out.err, "\n".join(shown)
     return run
+
+
+@pytest.fixture
+def set_key(at_a_terminal):
+    return partial(at_a_terminal, "set")
 
 
 def _events(crew, *names) -> list[tuple[str, dict]]:
@@ -316,6 +322,56 @@ def test_a_line_taken_out_after_its_bot_began_leaves_a_bot_to_restart(crew, set_
     assert out.splitlines()[-1] == "Keep the old key valid at its provider: tester runs with it."
 
 
+# --- for one bot -------------------------------------------------------------
+
+
+def test_a_key_for_one_bot_is_saved_in_its_own_file_and_hides_the_teams(crew, set_key, fake):  # noqa: F811
+    own = crew.paths.bot_runtime("writer") / ".env"
+    status, out, shown = set_key(NEW_KEY, "yes", "yes", words=(KEY, "--bot", "writer"))
+    assert status == 0 and own.read_text() == key_line(KEY, NEW_KEY) + "\n" and crew.level.read_text() == BEFORE
+    assert f"{KEY}, for writer alone\n  Used by    writer\n" in shown
+    assert (f"  Saved in   {own}\n  Test       works: HTTP 200 from {fake.base[7:]}\n"
+            "  Hides      the value of the team, for writer alone\n") in shown
+    # The other bot of the team has nothing to do with it.
+    assert crew.restarts == ["writer"] and "tester" not in shown
+    assert out.splitlines()[:2] == [f"{KEY} is saved for writer alone, in {own}.",
+                                    "  writer was restarted and runs with the new key."]
+    assert f"\n  - {crew.level} has it, in line 3, so replace or delete it there first." in out and CAN_GO not in out
+    assert "  - tester runs with it.\n" in out
+    assert [seen.headers["authorization"] for seen in fake.seen] == [NEW_KEY]
+    assert _events(crew, "key_changed") == [
+        ("key_changed", {"key": KEY, "level": "bot", "bot": "writer", "action": "set", "by": "terminal"})]
+
+
+def test_the_key_of_one_bot_is_replaced_and_no_other_one_is_let_go(crew, set_key):
+    own = crew.paths.bot_runtime("writer") / ".env"
+    own.write_text(f"# its own\n{key_line(KEY, 'lin-made-up-third-key')}\n")
+    (crew.home / ".env").write_text(key_line(KEY, "lin-made-up-host-key") + "\n")
+    crew.started("writer")
+    status, out, shown = set_key(NEW_KEY, "yes", "yes", words=(KEY, "--bot", "writer"), as_json=True)
+    data = json.loads(out)["data"]
+    assert status == 0 and own.read_text() == f"# its own\n{key_line(KEY, NEW_KEY)}\n"
+    assert f"{own}, in place of the value there\n" in shown
+    assert "  Hides      the values of this computer and the team, for writer alone\n" in shown
+    assert (data["level"], data["bot"], data["saved"], data["keep_the_old_one"]) == ("bot", "writer", True, [])
+    assert [(row["bot"], row["reads"], row["runs_with"]) for row in data["bots"]] == [("writer", "bot", "new")]
+
+
+def test_a_bot_that_has_the_key_from_fleet_yaml_gets_none_from_its_own_file(crew, set_key, fake):  # noqa: F811
+    crew.fleet.bots["writer"].env[KEY] = "lin-made-up-third-key"
+    status, out, shown = set_key(NEW_KEY, "", words=(KEY, "--bot", "writer"))
+    assert status == 0 and "Used by    no bot from here" in shown and fake.seen == []
+    assert "Unchanged  writer keeps a value of its own, in the env: of writer in" in shown
+
+
+@pytest.mark.parametrize("verb", ["set", "remove"])
+@pytest.mark.parametrize("bot, why", [("lead", "lead reads no key by that name"), ("AKIA0MADEUP", "crew has no bot by that name")])
+def test_a_bot_that_is_not_the_teams_or_does_not_use_the_key_is_refused_first(crew, at_a_terminal, verb, bot, why):
+    status, out, shown = at_a_terminal(verb, words=(KEY, "--bot", bot))
+    assert status == 3 and why in out and "AKIA" not in out + shown and len(shown.splitlines()) == 1
+    assert not (crew.paths.bot_runtime("lead") / ".env").exists() and crew.level.read_text() == BEFORE
+
+
 SHELLS = [shell for shell in ("bash", "zsh") if shutil.which(shell)]
 
 
@@ -425,7 +481,7 @@ def test_the_last_of_claudes_settings_files_is_the_one_that_wins(crew):
     for path in (crew.home / ".claude/settings.json", folder / "settings.json", folder / "settings.local.json",
                  crew.home / "managed-settings.json"):
         path.write_text(json.dumps({"env": {KEY: f"made-up, of {path}"}}))
-        assert connector_changes._own_line(crew.contexts[0], "tester", KEY, None) == (
+        assert connector_changes._own_line(crew.contexts[0], "tester", KEY, None, "fleet") == (
             connector_changes.SETTINGS, str(path), f"made-up, of {path}")
 
 
@@ -496,7 +552,7 @@ def test_an_old_key_the_whole_computer_has_is_not_let_go(crew, set_key):
     (crew.home / ".env").write_text(key_line(KEY, OLD_KEY) + "\n")
     crew.level.write_text("")
     _status, out, shown = set_key(NEW_KEY, "yes", "yes")
-    assert re.search(r"Hides .*host level", shown) and OLD_KEY[-4:] not in out
+    assert "  Hides      the value of this computer, for this team alone\n" in shown and OLD_KEY[-4:] not in out
     assert f"Keep the old key valid at its provider: {crew.home / '.env'} has it, in line 1," in out.splitlines()[-1]
     # Another key there is not the old one, and says nothing about it.
     (crew.home / ".env").write_text(key_line(KEY, "lin-made-up-host-key") + "\n")

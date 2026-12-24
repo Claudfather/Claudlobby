@@ -1,0 +1,436 @@
+"""`connector keys remove NAME [--bot BOT]` from start to end (#3401): what the bots get instead is told before the yes,
+only that name's lines go, and an old key can be deleted at its provider once no bot of this computer has it.
+
+The team is that of ``tests/fixtures/key_crew.py``, as for `connector keys set`. Every key is made up.
+"""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from functools import partial
+import json
+import os
+
+import pytest
+
+from claudlobby.command_result import CommandFailure
+from claudlobby.commands.operator_context import require_operator_context
+from claudlobby.dotenv import key_line
+from claudlobby.key_removal import begin_remove
+from tests.fixtures.fake_provider import decl, fake  # noqa: F401 - a fixture
+from tests.fixtures.key_crew import BEFORE, FLEET, KEY, NEW_KEY, OLD_KEY
+from tests.test_connector_keys import (  # noqa: F401 - fixtures
+    CAN_GO, _events, _line, _problem, _samples, _telegram_writer, at_a_terminal, crew)
+
+LINE = key_line(KEY, OLD_KEY) + "\n"
+WRITERS = (KEY, "--bot", "writer")
+ASKED = "Remove it?"
+
+
+@pytest.fixture
+def remove(at_a_terminal):  # noqa: F811
+    return partial(at_a_terminal, "remove")
+
+
+@pytest.fixture
+def own(crew):  # noqa: F811
+    """``writer`` has a key of its own, which works, and the team has another one."""
+    path = crew.paths.bot_runtime("writer") / ".env"
+    path.write_text(f"# its own\n{key_line(KEY, NEW_KEY)}\nA=1\n")
+    crew.started("writer")
+    return path
+
+
+def _untouched(crew, *before) -> bool:  # noqa: F811
+    return not _events(crew, "key_changed") and crew.restarts == [] and all(path.read_bytes() == was for path, was in before)
+
+
+# --- start to end ------------------------------------------------------------
+
+
+def test_a_teams_key_goes_and_what_stops_is_said_before_the_yes(crew, remove, fake):  # noqa: F811
+    status, out, shown = remove("yes", "writer")
+    assert status == 0
+    assert shown[:shown.index(ASKED)] == f"""Checking this computer's services first. This can take some seconds.
+{KEY}, for the whole of crew
+
+  Needed by  tester and writer, for linear
+  Removes    {KEY}, ending in 0001
+  From       the team: {crew.level}
+  Instead    tester and writer get nothing, so linear stops working for them
+  Restart    tester and writer keep the old key until they restart, which is offered next
+
+"""
+    assert out == f"""{KEY} is removed for crew, from {crew.level}.
+  tester runs with the old key. It reads no key when it is restarted: claudlobby --fleet crew bot restart tester
+  writer was restarted and runs without {KEY}.
+Keep the old key valid at its provider: tester runs with it.
+"""
+    assert crew.level.read_text() == BEFORE.replace(LINE, "") and crew.restarts == ["writer"] and fake.seen == []
+    assert _events(crew, "key_changed") == [
+        ("key_changed", {"key": KEY, "level": "fleet", "action": "removed", "by": "terminal"})]
+    # As the hourly check would: the bots still say that they need it.
+    assert [data["bots"] for _event, data in _events(crew, "key_problem_opened")] == [["tester", "writer"]]
+    # Again, with nothing there: nothing is asked, changed or recorded.
+    samples = _samples(crew)
+    status, out, shown = remove()
+    assert status == 0 and out.startswith(f"{KEY} is not set at the level of the team: {crew.level}, so there is nothing")
+    assert "\n  Now        tester and writer get nothing, so linear does not work for them\n" in out
+    assert len(_events(crew, "key_changed")) == 1 and _samples(crew) == samples and len(shown.splitlines()) == 1
+
+
+def test_a_bots_own_key_goes_and_it_gets_the_teams(crew, own, remove, fake):  # noqa: F811
+    status, out, shown = remove("yes", "yes", words=WRITERS)
+    assert status == 0 and own.read_text() == "# its own\nA=1\n" and crew.level.read_text() == BEFORE
+    summary = shown[:shown.index(ASKED)]
+    assert f"""
+  Needed by  writer, for linear
+  Removes    {KEY}, ending in {NEW_KEY[-4:]}
+  From       writer itself: {own}
+  Instead    writer gets the key of the team: {crew.level}
+  Test       works: HTTP 200 from {fake.base[7:]}
+  Restart    writer keeps the old key until it restarts, which is offered next
+""" in summary and f"{KEY}, for writer alone\n" in summary and "tester" not in summary
+    assert [seen.headers["authorization"] for seen in fake.seen] == [OLD_KEY]  # what it gets, and not what goes
+    assert out.startswith(f"{KEY} is removed for writer alone, from {own}.\n  writer was restarted and runs with the key of the "
+                          "team.\nNo bot that uses it still runs with the old key") and CAN_GO in out
+    assert _events(crew, "key_changed") == [
+        ("key_changed", {"key": KEY, "level": "bot", "bot": "writer", "action": "removed", "by": "terminal"})]
+
+
+@pytest.mark.parametrize("answer", ["", "no", "remove", KeyboardInterrupt()])
+def test_anything_but_yes_changes_nothing(crew, own, remove, answer):  # noqa: F811
+    before, samples = own.read_bytes(), _samples(crew)
+    status, out, _shown = remove(answer, words=WRITERS)
+    assert status == (4 if isinstance(answer, KeyboardInterrupt) else 0) and "othing was changed" in out
+    assert _untouched(crew, (own, before)) and _samples(crew) == samples and crew.told == []
+
+
+# --- only that name, at that level -------------------------------------------
+
+
+def test_every_other_byte_and_level_stays(crew, remove):  # noqa: F811
+    """Its lines go in each form that a shell takes. A comment with the name, and a name that contains it, are no lines."""
+    others = (f"# {KEY}='in a comment'\r\n".encode(), f"MY_{KEY}=x\n{KEY}_2=y\n".encode(), b"A='two\nrows'\n",
+              b"\xffnot text\n", b"  export B=1   # kept", )
+    lines = (f"{KEY}=first\n", f"  export  {KEY} = \"{OLD_KEY}\"  # its comment\n", f"export\t{KEY}='{OLD_KEY}'\n")
+    crew.level.write_bytes(b"".join(part for pair in zip(others, (*map(str.encode, lines), b"", b"")) for part in pair))
+    elsewhere = {crew.home / ".env": b"HOST=1\n", crew.root / ".env": b"ROOT=1",
+                 crew.paths.bot_runtime("tester") / ".env": b"BOT=1\n"}
+    for path, text in elsewhere.items():
+        path.write_bytes(text)
+    status, _out, shown = remove("yes", "")
+    assert status == 0 and f"  Removes    {KEY}, ending in 0001, and 2 more for it above that\n" in shown
+    assert crew.level.read_bytes() == b"".join(others)
+    assert {path: path.read_bytes() for path in elsewhere} == elsewhere
+
+
+@pytest.mark.parametrize("text, said", [
+    (None, "is not set at the level of"), ("A=1\n", "is not set at the level of"),
+    (f"# {KEY}=lin-made-up\n", "is not set at the level of"), (f"export {KEY}=\n", "is empty already")])
+def test_nothing_to_remove_changes_and_asks_nothing(crew, remove, fake, text, said):  # noqa: F811
+    crew.level.write_text(text) if text else crew.level.unlink()
+    status, out, shown = remove()
+    assert status == 0 and said in out and "there is nothing to remove. Nothing was changed." in out and ASKED not in shown
+    assert (crew.level.read_text() == text) if text else not crew.level.exists()
+    assert _untouched(crew) and fake.seen == []
+
+
+def test_a_bot_with_no_line_of_its_own_is_told_what_it_has(crew, remove):  # noqa: F811
+    crew.fleet.bots["tester"].env[KEY] = "lin-made-up-third-key"
+    out = remove(words=WRITERS)[1]
+    assert "at the level of writer itself: " in out and f"\n  Now        writer gets the key of the team: {crew.level}\n" in out
+    assert "\n  Unchanged  tester keeps a value of its own, in the env: of tester in" in remove(words=(KEY, "--bot", "tester"))[1]
+
+
+def test_an_empty_line_that_hides_the_teams_key_can_go(crew, own, remove):  # noqa: F811
+    own.write_text(f"export {KEY}=\n")
+    crew.started("writer")
+    status, out, shown = remove("yes", "yes", words=WRITERS)
+    assert status == 0 and own.read_text() == "" and f"  Removes    {KEY}, an empty line\n" in shown
+    assert "  Restart    writer reads the change only at a restart, which is offered next\n" in shown
+    assert "writer was restarted and runs with the key of the team." in out and "at its provider" not in out
+
+
+@pytest.mark.parametrize("words", [(KEY,), WRITERS])
+def test_a_linked_file_is_refused_before_anything_is_asked(crew, own, remove, tmp_path, words):  # noqa: F811
+    path, real = own if "--bot" in words else crew.level, tmp_path / "elsewhere.env"
+    path.rename(real)
+    path.symlink_to(real)
+    before = real.read_bytes()
+    status, out, shown = remove(words=words)
+    assert status == 4 and "symlink" in out and len(shown.splitlines()) == 1 and _untouched(crew, (real, before))
+
+
+def test_a_line_with_more_than_the_key_in_it_is_refused(crew, remove):  # noqa: F811
+    crew.level.write_text(f"A=1\n{KEY}={OLD_KEY} OTHER=2\n")
+    status, out, _shown = remove()
+    assert status == 4 and "line 2 of" in out and "OTHER" in out and OLD_KEY not in out and _untouched(crew)
+
+
+def test_a_team_in_the_installations_own_folder_has_one_file_for_two_levels(crew, at_a_terminal):  # noqa: F811
+    """What goes there does not come back from the level behind it, which is the same file."""
+    crew.contexts[0].paths = paths = replace(crew.paths, fleet_dir=None)
+    crew.level.unlink()
+    (crew.root / ".env").write_text(LINE)
+    for name in crew.needs:
+        (paths.bot_runtime(name) / "data").mkdir(parents=True)
+        crew.started(name)
+    assert "Hides" not in at_a_terminal("set", NEW_KEY, "")[2]
+    out, shown = at_a_terminal("remove", "yes", "")[1:]
+    assert f"  From       the team: {crew.root / '.env'}\n  Instead    tester and writer get nothing, so linear stops" in shown
+    assert "It reads no key when it is restarted" in out and (crew.root / ".env").read_bytes() == b""
+
+
+# --- what applies instead ----------------------------------------------------
+
+
+def test_the_nearest_of_the_wider_levels_applies_and_its_answer_is_shown(crew, own, remove, fake):  # noqa: F811
+    """The computer's key, which its provider refuses. So the one that is removed is still worth something."""
+    crew.level.write_text("A=1\n")
+    (crew.home / ".env").write_text(key_line(KEY, "lin-made-up-refused") + "\n")
+    out, shown = remove("yes", "yes", words=WRITERS)[1:]
+    assert f"  Instead    writer gets the key of this computer: {crew.home / '.env'}\n  Test       the provider refuses" in shown
+    assert [seen.headers["authorization"] for seen in fake.seen] == ["lin-made-up-refused"]
+    assert "writer was restarted and runs with the key of this computer." in out
+    assert out.splitlines()[-1] == "Keep the old key valid at its provider: the one that applies instead is not known to work."
+    # An empty line on the way there is what applies then.
+    own.write_text(key_line(KEY, NEW_KEY) + "\n")
+    crew.level.write_text(f"{KEY}=\n")
+    out, shown = remove("yes", "yes", words=WRITERS)[1:]
+    assert f"writer gets nothing (the line for it in {crew.level} is empty), so linear stops working for it\n" in shown
+    assert "  Test " not in shown and f"writer was restarted and runs without {KEY}." in out
+
+
+def test_the_same_key_at_the_wider_level_is_not_let_go(crew, own, remove):  # noqa: F811
+    own.write_text(LINE)
+    crew.started("writer")
+    out, shown = remove("yes", words=WRITERS)[1:]
+    assert "Restart" not in shown and "  writer runs with the key of the team.\n" in out
+    assert out.splitlines()[-1] == "Keep the old key valid at its provider: the one that applies instead looks like the same key."
+
+
+def test_a_bot_that_keeps_a_value_of_its_own_loses_nothing(crew, own, remove):  # noqa: F811
+    (crew.paths.bot_runtime("tester") / ".env").write_text(f"{KEY}=\n")
+    crew.started("tester")
+    out, shown = remove("yes")[1:]
+    assert "  Needed by  no bot from here: each one that uses it has a line of its own for it\n" in shown
+    assert f"  Unchanged  writer keeps a value of its own, in {own}\n" in shown and "Instead" not in shown
+    assert f"  No key     tester: an empty line in {crew.paths.bot_runtime('tester') / '.env'} gives it none, whatever" in shown
+    assert f"  writer runs with the value of its own in {own}.\n" in out and "Delete that line" not in out
+    assert crew.told == [] and crew.restarts == [] and CAN_GO in out
+
+
+def test_the_other_key_of_a_pair_is_named_when_a_bot_has_it(crew, remove):  # noqa: F811
+    path, key = "SNOWFLAKE_PRIVATE_KEY_PATH", "SNOWFLAKE_PRIVATE_KEY"
+    crew.needs["writer"] = [decl(path, "mcp/snowflake"), decl(key, "mcp/snowflake")]
+    crew.level.write_text(f"{path}=/home/example/none.pem\n{key}=made-up-private-key\n")
+    crew.started("writer")
+    out, shown = remove("", words=(path,))[1:]
+    assert f"  Instead    writer gets nothing, and has {key} in its place\n" in shown and "stops" not in shown
+
+
+@pytest.mark.parametrize("folder_has_one", [True, False])
+def test_a_telegram_bot_falls_back_to_its_channels_folder(crew, remove, fake, folder_has_one):  # noqa: F811
+    path = _telegram_writer(crew, fake)
+    if not folder_has_one:
+        path.unlink()
+    crew.level.write_text("WRITER_TG=made-up-own-token\n")
+    crew.started("writer")
+    out, shown = remove("yes", "", words=("WRITER_TG",))[1:]
+    assert "  Instead    writer gets " + (
+        f"the key of the Telegram channel of writer: {path}\n  Test       works: " if folder_has_one else
+        "nothing, so Telegram stops working for it\n") in shown
+    assert "- writer runs with it, as TELEGRAM_BOT_TOKEN and WRITER_TG" in out or (
+        "writer runs with it, as TELEGRAM_BOT_TOKEN and WRITER_TG" in out.splitlines()[-1])
+
+
+def test_a_place_that_cannot_be_read_is_not_called_nothing(crew, own, remove):  # noqa: F811
+    crew.level.write_text(f"true; {KEY}={OLD_KEY}\n")
+    shown = remove("", words=WRITERS)[2]
+    assert f"  Instead    what writer gets is not known: a line in {crew.level} may set {KEY} in a form" in shown
+    crew.level.write_text(f"OTHER='{OLD_KEY}'\n{KEY}=$OTHER\n")
+    out, shown = remove("yes", "yes", words=WRITERS)[1:]
+    assert f"writer gets the key of the team: {crew.level}. Whether that is a value is not known: {KEY} names" in shown
+    assert "is not known to work" in out and CAN_GO not in out
+
+
+# --- a name that no bot uses --------------------------------------------------
+
+
+def test_a_key_that_nothing_declares_any_more_can_go(crew, remove, fake):  # noqa: F811
+    """Its connector may be gone, and `set` would refuse the name."""
+    crew.level.write_text(BEFORE + key_line("RETIRED_KEY", NEW_KEY) + "\n")
+    crew.started("lead")
+    (crew.home / ".env").write_text("RETIRED_KEY=made-up-of-the-computer\n")
+    status, out, shown = remove("yes", words=("RETIRED_KEY",))
+    assert status == 0 and crew.level.read_text() == BEFORE and fake.seen == []
+    assert "  Needed by  not known: no bot of crew declares it, but something else may read it\n" in shown
+    assert f"  Instead    the key of this computer: {crew.home / '.env'}\n" in shown and "Restart" not in shown
+    assert CAN_GO in out and "lead still has it too, until its next start, though nothing it declares uses it." in out
+
+
+@pytest.mark.parametrize("words", [("AKIA0MADEUPKEY00",), (KEY, NEW_KEY), (f"{KEY}={NEW_KEY}",), (NEW_KEY,)])
+@pytest.mark.parametrize("as_json", [False, True])
+def test_a_value_on_the_command_line_is_refused_and_not_repeated(crew, remove, words, as_json):  # noqa: F811
+    status, out, shown = remove(words=words, as_json=as_json)
+    assert status in (2, 3) and _untouched(crew, (crew.level, BEFORE.encode())) and ASKED not in shown
+    assert not any(word.removeprefix(KEY).strip("=") in out + shown for word in words if word != KEY)
+
+
+@pytest.mark.parametrize("name", ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"])
+def test_what_claude_signs_in_with_is_left_to_a_person(crew, remove, name):  # noqa: F811
+    crew.needs["writer"].append(decl(name, "mcp/linear"))
+    crew.level.write_text(before := f"{name}=made-up-sign-in\n")
+    status, out, _shown = remove(words=(name,))
+    assert status == 4 and "connector keys list" in out and f"delete its line in {crew.level} yourself" in out
+    assert _untouched(crew, (crew.level, before.encode()))
+
+
+# --- who still has it ---------------------------------------------------------
+
+
+@pytest.mark.parametrize("which, why", [
+    ("another team's", "dan of others runs with it, as THIRD"), ("not running", "tester is not running, so what it gets"),
+    ("not seen", "what tester runs with could not be seen"), ("a file", "has it, in line 1, so replace or delete it there")])
+def test_the_old_key_is_let_go_only_when_no_bot_of_the_computer_has_it(crew, remove, which, why):  # noqa: F811
+    if which == "another team's":
+        crew.another_team("dan")
+        crew.started("dan", team="others", THIRD=OLD_KEY)
+    elif which == "not running":
+        crew.down("tester")
+    elif which == "a file":
+        (crew.home / ".env").write_text(f"SECOND={OLD_KEY}\n")
+    restarted = crew._restart
+
+    def restart(change, bot):
+        restarted(root=crew.root, fleet=FLEET, bot=bot, running=True, restart=True)
+        if which == "not seen":
+            crew.unseen("tester")
+
+    crew._restart = restart
+    if which == "not seen":
+        crew.unseen("tester")
+    out, shown = remove("yes", "writer" if which == "not seen" else "yes")[1:]
+    assert why in out.splitlines()[-1] and out.count("Keep the old key valid") == 1 and CAN_GO not in out
+    if which == "not running":
+        assert "  Stopped    tester reads the change when started\n" in shown and crew.restarts == ["writer"]
+
+
+def test_a_stopping_bot_is_not_offered_a_restart(crew, remove):  # noqa: F811
+    crew.stop("tester")
+    out, shown = remove("yes", "yes")[1:]
+    assert "  Stopping   tester reads the change at the next start after the stop\n" in shown and crew.restarts == ["writer"]
+    assert "tester runs with the old key, and is stopping. It reads no key at its next start." in out
+
+
+def test_a_bot_that_gets_it_from_another_file_after_its_restart_is_named(crew, remove):  # noqa: F811
+    conf = crew.paths.bot_runtime("writer") / "bot.conf"
+    conf.write_text(f"export {KEY}='{OLD_KEY}'\n")
+    crew.started("writer")
+    out = remove("yes", "yes")[1]
+    assert "writer was restarted and runs with the old key, so something in the files it starts from still gives it that." in out
+    assert f"- {conf} has it, in line 1," in out and CAN_GO not in out
+
+
+# --- the write, and after it --------------------------------------------------
+
+
+@pytest.mark.parametrize("how", ["disk full", "Ctrl-C", "a new line meanwhile"])
+def test_a_removal_that_is_cut_off_leaves_the_file_whole(crew, remove, monkeypatch, how):  # noqa: F811
+    replace, before = os.replace, crew.level.read_bytes()
+
+    def cut_off(source, target):
+        if str(target) != str(crew.level):
+            return replace(source, target)
+        raise OSError(28, "No space left on device") if how == "disk full" else KeyboardInterrupt
+
+    def answer():
+        nonlocal before
+        if how == "a new line meanwhile":
+            before = before.replace(OLD_KEY.encode(), NEW_KEY.encode())
+            crew.level.write_bytes(before)
+        else:
+            monkeypatch.setattr(os, "replace", cut_off)
+        return "yes"
+
+    status, out, shown = remove(answer)
+    assert status == {"disk full": 6, "Ctrl-C": 4, "a new line meanwhile": 4}[how] and "Removed." not in shown
+    assert {"disk full": "was not removed (No space left", "Ctrl-C": "nothing was changed",
+            "a new line meanwhile": "changed after you were asked; nothing was removed"}[how] in out
+    assert _untouched(crew, (crew.level, before)) and not list(crew.level.parent.glob(".env.tmp*"))
+
+
+def test_ctrl_c_just_after_the_file_was_replaced_does_not_say_nothing_changed(crew, remove, monkeypatch):  # noqa: F811
+    from claudlobby import dotenv
+
+    take_out = dotenv.remove_key
+
+    def interrupted_after(*args, **kwargs):
+        done = take_out(*args, **kwargs)
+        if not kwargs.get("check_only"):
+            raise KeyboardInterrupt
+        return done
+
+    monkeypatch.setattr(dotenv, "remove_key", interrupted_after)
+    status, out, _shown = remove("yes", "")
+    assert status == 0 and out.startswith(f"{KEY} is removed for crew") and _events(crew, "key_changed")
+
+
+def test_a_bot_that_paused_for_a_refused_key_is_not_told_to_go_on_without_one(crew, own, remove):  # noqa: F811
+    _problem(crew, bots=("tester",))
+    remove("yes", "")
+    assert [text for name, text in crew.told if name == "tester"] and not any(
+        "Take up the work" in text for name, text in crew.told if name == "tester")
+    assert {name for name, _text in crew.told} == {"key_problem_opened", "key_problem_recovered", "tester"}
+    # One that gets a working key instead goes on with that, from its next start.
+    _problem(crew, bots=("writer",))
+    crew.level.write_text(BEFORE)
+    remove("yes", "", words=WRITERS)
+    assert [text for name, text in crew.told if name == "writer" and "Take up the work" in text]
+
+
+# --- who may do it, and what leaves the terminal ------------------------------
+
+
+@pytest.mark.parametrize("terminal", [True, False])
+def test_a_bot_is_refused_with_or_without_a_terminal(crew, remove, monkeypatch, capsys, terminal):  # noqa: F811
+    from claudlobby.__main__ import main
+
+    monkeypatch.setattr("claudlobby.commands.operator_context.require_operator_context", require_operator_context)
+    monkeypatch.setenv("BOT_ID", "writer")
+    if terminal:
+        status, out, shown = remove()
+        assert KEY not in shown
+    else:
+        status = main(["--root", str(crew.root), "--fleet", FLEET, "connector", "keys", "remove", KEY])
+        out = capsys.readouterr().err
+    assert status == 4 and "generated bot context" in out and _untouched(crew, (crew.level, BEFORE.encode()))
+
+
+def test_without_a_terminal_nothing_is_removed(crew, capsys):  # noqa: F811
+    from claudlobby.__main__ import main
+
+    assert main(["--root", str(crew.root), "--fleet", FLEET, "connector", "keys", "remove", KEY]) == 2
+    assert "terminal" in capsys.readouterr().err and _untouched(crew, (crew.level, BEFORE.encode()))
+
+
+def test_only_the_terminal_shows_the_last_four_characters(crew, own, remove):  # noqa: F811
+    status, out, shown = remove("yes", "yes", words=WRITERS, as_json=True)
+    data = json.loads(out)["data"]
+    assert status == 0 and NEW_KEY[-4:] in shown and not any(end in out for end in (NEW_KEY[-4:], OLD_KEY[-4:]))
+    assert NEW_KEY not in shown and OLD_KEY not in shown and str(len(NEW_KEY)) not in shown
+    assert {name: data[name] for name in ("level", "bot", "file", "removed", "keep_the_old_one", "instead")} == {
+        "level": "bot", "bot": "writer", "file": str(own), "removed": True, "keep_the_old_one": [], "instead": [
+            {"bot": "writer", "level": "fleet", "set": True, "problem": None, "in_its_place": None}]}
+    assert [(row["bot"], row["reads"], row["runs_with"]) for row in data["bots"]] == [("writer", "fleet", "new")]
+    own.write_text(f"{KEY}=short-7q9z\n")
+    assert f"  Removes    {KEY}, set\n" in remove("", words=WRITERS)[2]
+
+
+def test_a_part_that_fails_says_no_part_of_a_value(crew, own):  # noqa: F811
+    own.write_text(f"{KEY}='{NEW_KEY}\nB=2\n")
+    with pytest.raises(CommandFailure) as refused:
+        begin_remove(root=crew.root, fleet=FLEET, name=KEY, bot="writer")
+    change = begin_remove(root=crew.root, fleet=FLEET, name=KEY)
+    assert NEW_KEY[:12] not in f"{refused.value.error}" and OLD_KEY not in repr(change)

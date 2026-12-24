@@ -986,6 +986,8 @@ def test_only_these_functions_write_a_env_file():
         "connector_changes.py:begin_set",              # connector keys set: could the file take the key, unasked
         "connector_changes.py:test",                   # could it take this value; neither of these two writes
         "connector_changes.py:save",                   # the save itself, on the owner's yes
+        "key_removal.py:begin_remove",                 # connector keys remove: could its lines be taken out, unasked
+        "key_removal.py:remove",                       # the removal itself, on the owner's yes
     }
     assert private == {
         "dotenv.py:edit", "dotenv.py:set_key_file",

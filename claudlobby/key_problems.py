@@ -189,12 +189,14 @@ def _fix(group: Group, fleet: str) -> str:
         file = f"replace the file that {group.where} names for {key}, or " if group.level == YAML_FILE else ""
         return (f"{file}{'correct' if group.at_fault or file else 'set'} {key} under {group.where}, which a person applies "
                 f"with `claudlobby host update apply`, then {again}")
-    if group.level in ("host", "root", "bot") or key == TELEGRAM_PLUGIN_TOKEN_VAR:
+    # Another value at fault may stand at another level than the bot's own, where a new one would only hide it.
+    alone = group.bots[0] if group.level == "bot" and not group.at_fault and group.bots else ""
+    if group.level in ("host", "root", "bot") and not alone or key == TELEGRAM_PLUGIN_TOKEN_VAR:
         what = f"correct {key}" if group.at_fault else f"set {key}"
         return f"{what} in the {group.where if group.level else 'channel'} .env, then {again}"
     # The bots read this too, and the command refuses them.
-    return (f"a person runs `claudlobby --fleet {fleet} connector keys set {key}` in a terminal on this computer; "
-            "it asks for the value, tests it and saves it")
+    return (f"a person runs `claudlobby --fleet {fleet} connector keys set {key}{alone and f' --bot {alone}'}` in a "
+            "terminal on this computer; it asks for the value, tests it and saves it")
 
 
 def _names(bots: tuple[str, ...]) -> str:
@@ -251,14 +253,15 @@ def decide(groups: list[Group], record: Record, now: datetime, fleet: str, *,
                                       f"Not verified since {_when(since)} ({_days(days)}): "
                                       f"{g.named}. "
                                       f"{g.detail}. No answer is no evidence the key is dead."))
-    checked = {g.problem for g in groups}
+    checked, failing = {g.problem for g in groups}, {(bot, g.key) for g in groups for bot in g.affected}
     for identity, problem in sorted(record.problems.items()):
         if problem.open and identity not in checked and may_end(problem.data) and not may_be_used(problem.data):
             # No bot uses the key at this level any more: it was removed, or
             # moved to another level, which is a problem identity of its own.
             # Its problem ends here, or it would read as open for good.
+            # A bot whose value from elsewhere fails too was told so above, and takes up nothing yet.
             gone = _gone(identity, problem.data)
-            paused = tuple(b for b in problem.data.get("bots") or () if isinstance(b, str))
+            paused = tuple(b for b in problem.data.get("bots") or () if isinstance(b, str) and (b, gone.key) not in failing)
             notices.append(Notice(RECOVERED, gone, problem.since, problem.reminders,
                                   f"Key problem closed: {gone.named} is no longer "
                                   f"used by any bot at that level. It was open since "

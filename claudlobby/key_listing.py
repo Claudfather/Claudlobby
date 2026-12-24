@@ -22,9 +22,10 @@ from .claude_signin import refused_session, signed_out
 from .command_result import CommandFailure
 from .config import TELEGRAM_PLUGIN_TOKEN_VAR
 from .connector_changes import (ANOTHER, NEW, NONE, SETTINGS, UNSEEN, Line, Look, _channel_file, _is_stopping,
-                                _shell_stops_at, in_settings, lines_giving, restart_command, what_it_has)
+                                _shell_stops_at, in_settings, lines_giving, refuse_another_teams_bot, restart_command,
+                                what_it_has)
 from .credentials import declared_and_resolved, unset
-from .env_tiers import IN_FLEET_YAML
+from .env_tiers import IN_FLEET_YAML, place
 from .key_checks import (SIGN_IN, TOOL_FILE, Answer, _bot_value, channel_token, plan_fleet, runs_without_token,
                          without_value)
 from .key_problems import RecordUnusable, group_results, last_run
@@ -163,6 +164,14 @@ class Listing:
         return restart_command(self.fleet, user.bot) if wants else None
 
 
+def in_words(level: str, owner: str = "", file: object = "fleet.yaml") -> str:
+    """Where a value comes from, by the level of a listing or of the key check: "the team", or "writer itself"."""
+    if level in IN_FLEET_YAML:
+        return f"the {place(level, owner, file)}"
+    return {"host": "this computer", "root": "this installation", "fleet": "the team", "bot": f"{owner} itself",
+            CHANNEL: f"the Telegram channel of {owner}", SETTINGS: "a Claude settings file"}[level]
+
+
 def read_listing(*, root: Path, fleet: str | None, bot: str | None = None) -> Listing:
     """The keys of the fleet's bots, or of ``bot`` alone. Raises ``credentials.DeclarationsUnreadable`` or
     ``env_tiers.ResolverUnavailable`` when it cannot tell which keys there are; any other part that cannot be read
@@ -171,9 +180,7 @@ def read_listing(*, root: Path, fleet: str | None, bot: str | None = None) -> Li
     paths, config = context.paths, context.fleet
     if origin is not None and origin.fleet.name != config.name:
         raise CommandFailure("conflict", "a bot can list the keys of its own fleet only")
-    if bot is not None and bot not in config.bots:
-        raise CommandFailure("not_found", f"{config.name} has no bot by that name",
-                             hint=f"its bots are {', '.join(sorted(config.bots))}")
+    refuse_another_teams_bot(config, bot)
     bots = sorted(config.bots) if bot is None else [bot]
     # The order of `KeyChange.look`: the stops, the sessions, the files, and the sessions again.
     stopping = {one for one in bots if _is_stopping(paths.root, paths.bot_runtime(one))}

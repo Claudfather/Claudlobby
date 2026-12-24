@@ -26,7 +26,7 @@ from claudlobby.doctor import DoctorReport, check_credentials
 from claudlobby.key_checks import SIGN_IN, FleetCheck, FleetPlan, KeyResult
 from tests.fixtures.fake_provider import decl, fake  # noqa: F401 - a fixture
 from tests.fixtures.key_crew import BEFORE, FLEET, KEY, NEW_KEY, OLD_KEY, like
-from tests.test_connector_keys import _events, _problem, _samples, crew, set_key  # noqa: F401 - fixtures
+from tests.test_connector_keys import _events, _problem, _samples, at_a_terminal, crew, set_key  # noqa: F401
 
 AT = datetime(2026, 12, 23, 9, 17, tzinfo=timezone.utc)
 SET = f"claudlobby --fleet crew connector keys set {KEY}"
@@ -699,7 +699,7 @@ def test_a_tool_that_cannot_be_read_is_named_and_the_rest_listed(crew, listed, s
     assert [row["key"] for row in found["keys"]] == [KEY]
     assert found["unread"] == [{"bot": "writer", "tool": "report", "problem": "tool 'report' not in any library/tools/"}]
     assert ("The keys that writer's tool report reads are not listed, because it cannot be read: "
-            "tool 'report' not in any library/tools/\nUntil it can be read, `connector keys set` saves no key for this team."
+            "tool 'report' not in any library/tools/\nUntil it can be read, `connector keys` sets and removes no key of this team."
             ) in screen.values()
     assert "tool 'report' not in any library/tools/" in set_key()[1]
 
