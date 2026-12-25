@@ -7,6 +7,7 @@ owns every screen and needs only what is here.
 - **The examples:** [`tests/fixtures/front_end_contract/`](../../tests/fixtures/front_end_contract/), one JSON file for each thing you can ask.
 - **What keeps them true:** [`tests/test_front_end_contract.py`](../../tests/test_front_end_contract.py) asks the real handlers and fails when an answer stops matching its example.
 - **Getting a session:** connecting, renewing and signing out are in [Connected read sessions](owner-connected-read.md) and are not repeated here.
+- **Over the website's page:** a device that isn't on Tailscale gets a session that can do less. It has the reads `overview`, `fleets`, `waiting`, `finished`, `presence`, `tasks`, one task, `channel`, `inventory`, `org` and `equipment`, and the steps of a message and of an answer to a question. Everything else answers 403, setup too, and it is over 12 hours after its sign-in ([what it may do](owner-connected-read.md#a-session-for-a-connection-over-the-websites-page)). Such a screen doesn't offer the rest.
 
 ## Read an example
 
