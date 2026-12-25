@@ -27,6 +27,12 @@ _READS = {
     "search": ("q", "fleet", "limit"), "grid": ("fleet", "focus"),
     "presence": ("fleet",), "trust": (), "stream": ("cursor", "once"),
 }
+#: What a session for a connection over the website's page may read, and one task (``tasks/<id>``): what the app
+#: shows. A new read isn't open to one until it is named here.
+_LENT_READS = frozenset({"overview", "fleets", "waiting", "finished", "presence", "tasks", "channel", "inventory",
+                         "org", "equipment"})
+#: What the app sends with a challenge to ask for such a session. A version without them takes only ``{}``.
+_LENT = {"session": "lent"}
 
 
 def _token(scope):
@@ -90,12 +96,14 @@ class ConnectedReadHTTP(WorkspaceBootstrapHTTP):
 
     async def _admit_reader(self, scope, reader, host_uid):
         token = _DEADLINE.set(time.monotonic() + READ_SECONDS)
+        read = scope["path"].removeprefix("/api/")
         try:
             principal = await self._read_principal(scope)
             if principal != reader.principal:
                 raise AccessDenied("connected_session_denied")
             admission = await self._blocking(self.connected.authorize, reader.token, principal,
-                host_uid=host_uid, operational_origin=self.config.operational_origin)
+                host_uid=host_uid, operational_origin=self.config.operational_origin,
+                lent=read in _LENT_READS or read.startswith("tasks/"))
             self._binding_config(admission.binding)
         except asyncio.TimeoutError:
             raise AccessUnavailable() from None
@@ -119,7 +127,7 @@ class ConnectedReadHTTP(WorkspaceBootstrapHTTP):
         # A fresh source preflight precedes any session mutation.
         host_uid = await self._blocking(self._session_source,principal)
         admission = await self._blocking(self.connected.authorize, token, principal,
-            host_uid=host_uid, operational_origin=self.config.operational_origin)
+            host_uid=host_uid, operational_origin=self.config.operational_origin, lent=True)
         self._binding_config(admission.binding)
         return admission
 
@@ -136,7 +144,7 @@ class ConnectedReadHTTP(WorkspaceBootstrapHTTP):
             if self._session_source(admission.owner.principal) != admission.owner.host_uid:
                 raise AccessDenied("connected_session_denied")
             setup_only=True
-        return {"version": 1, "state": "setup_only" if setup_only else "ready",
+        return {"version": 1, "state": "setup_only" if setup_only else "ready", **(_LENT if admission.lent else {}),
             "expires_in": max(0, math.floor(admission.expires_at - now)),
             ("setup_profile" if setup_only else "read_profile"): (
                 {"version": 2, "profile": "first-team-setup-v2", "host_uid": admission.owner.host_uid}
@@ -174,16 +182,16 @@ class ConnectedReadHTTP(WorkspaceBootstrapHTTP):
                         or not isinstance(payload["assertion"], str) or not payload["assertion"].isascii()
                         or not 1 <= len(payload["assertion"]) <= 8192):
                     raise InvalidRequest
-            elif payload:
+            elif payload and not (action == "challenge" and payload == _LENT):
                 raise InvalidRequest
         if action == "challenge":
-            challenge = await self._blocking(self.connected.begin, principal)
+            challenge = await self._blocking(self.connected.begin, principal, lent=payload == _LENT)
             e = challenge.expected
             self._binding_config(e)
             body = {"version": 1, "state": "awaiting_session_assertion", "nonce": e.nonce,
                 "issuer": e.issuer, "host_uid": e.host_uid, "operational_origin": e.operational_origin,
                 "binding_revision": e.binding_revision, "binding_generation": e.binding_generation,
-                "expires_at": math.floor(challenge.expires_at)}
+                "expires_at": math.floor(challenge.expires_at), **payload}
             principal = await self._principal(scope, deadline)
             await self._blocking(self._session_source, principal)
             await self._blocking(self.connected.admit_challenge, challenge, principal)
@@ -192,7 +200,8 @@ class ConnectedReadHTTP(WorkspaceBootstrapHTTP):
             expected = await self._blocking(self.connected.expected, payload["nonce"], principal)
             self._binding_config(expected)
             keys = await self.keys.get(payload["assertion"])
-            attestation = await self._blocking(verify_session_assertion, payload["assertion"], keys, expected=expected)
+            attestation = await self._blocking(verify_session_assertion, payload["assertion"], keys,
+                expected=expected, endpoint_origin="https://" + self.authority)
             principal = await self._principal(scope, deadline)
             await self._blocking(self._session_source, principal)
             session = await self._blocking(self.connected.issue, attestation, principal)

@@ -24,7 +24,7 @@
 # One knob arms it, in that host's own system.yaml:
 #     host: { jobs: { vault-sync: { enroll: true } } }
 # then have the operator apply it:
-#     claudlobby --root <data-root> host update apply FULL_COMMIT_SHA
+#     claudlobby host update apply
 set -euo pipefail
 
 LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

@@ -1662,7 +1662,9 @@ _task_escalations() {
             _msg="NEEDS YOU ($fleet): task $_tid escalated by $_by (question not recorded - ask them)"
         fi
         _esc_rc=0
-        _esc_err=$(TELEGRAM_GROUP_CHAT_ID="$_ESCALATION_CHAT_ID" \
+        # `trap - ERR`: a send that fails is recorded below, and bash 3.2 would fire
+        # the inherited trap in here too.
+        _esc_err=$(trap - ERR; TELEGRAM_GROUP_CHAT_ID="$_ESCALATION_CHAT_ID" \
             TELEGRAM_STATE_DIR="${_ESCALATION_STATE_DIR:-}" \
             TELEGRAM_BOT_TOKEN="${_ESCALATION_TOKEN:-}" \
             "$LIB_DIR/tg-post.sh" "$_msg" 2>&1) || _esc_rc=$?
@@ -1831,7 +1833,8 @@ if [ -n "$_ESCALATION_CHAT_ID" ]; then
         if [ -n "$_esc_fire_types" ]; then
             _msg="FLEET ALERT: ${_esc_fire_parts}. Check ${fleet} fleet health immediately."
             _esc_rc=0
-            _esc_err=$(TELEGRAM_GROUP_CHAT_ID="$_ESCALATION_CHAT_ID" \
+            # `trap - ERR` as at the page of a raised task above.
+            _esc_err=$(trap - ERR; TELEGRAM_GROUP_CHAT_ID="$_ESCALATION_CHAT_ID" \
             TELEGRAM_STATE_DIR="${_ESCALATION_STATE_DIR:-}" \
             TELEGRAM_BOT_TOKEN="${_ESCALATION_TOKEN:-}" \
                 "$LIB_DIR/tg-post.sh" "$_msg" 2>&1) || _esc_rc=$?

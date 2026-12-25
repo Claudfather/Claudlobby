@@ -4,6 +4,7 @@ from dataclasses import asdict, replace
 from pathlib import Path
 
 from ..command_result import CommandFailure, CommandOutput
+from ..reference_hints import APPLY_SETTINGS
 
 
 def lead_line(result) -> str:
@@ -269,7 +270,7 @@ def _dispatch(args) -> CommandOutput:
                 hint=(f"in {exc.env_file}, give the token to the variable that telegram.token_env names "
                       f"for {args.bot_id} in fleet.yaml, in place of its empty line if there is one "
                       "(with no token_env there, choose a name for it, and once the token is in place add it "
-                      "to fleet.yaml and use host update apply); then run "
+                      f"to fleet.yaml and run {APPLY_SETTINGS}); then run "
                       f"bot stop {args.bot_id} --now and bot start {args.bot_id}")) from exc
         if exc.effect_attempted:
             data["native_outcome"] = "unknown"

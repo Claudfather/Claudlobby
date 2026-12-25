@@ -130,7 +130,7 @@ revoked key vs clock skew) with a key-fingerprint recipe.
 3. **MCP** — the App-token GitHub server: add `github-app` to a bot's `mcp:` list
    (`mcp: [github-app]`). See [`../../library/integrations/github-app.md`](../../library/integrations/github-app.md).
 
-4. Apply the reviewed commit with `host update apply FULL_COMMIT` from an operator shell, using the stable installation CLI, and inspect it with `host update status` ([Managed Git delivery](../fleet-update-lifecycle.md#managed-git-delivery)). The composed `.gitconfig`,
+4. Apply the change with `claudlobby host update apply` from an operator shell, using the stable installation CLI, and inspect it with `host update status` ([Managed Git delivery](../fleet-update-lifecycle.md#managed-git-delivery)). The composed `.gitconfig`,
    `bot.conf`, and the `tools/gh` wrapper reach a running bot only at its next restart.
 
 ## Choosing the identity: App, operator, or both
@@ -255,10 +255,13 @@ The App private key never expires, so rotate it deliberately (annually, or after
 leak). GitHub supports **overlapping keys**, so there is no downtime:
 
 1. Generate a NEW private key in App settings (both are now valid).
-2. Copy it to the host, `chmod 600`, and point `GITHUB_APP_PRIVATE_KEY_PATH` (fleet `.env`
-   and the setup config file) at it; re-run `claudlobby host github-app setup` to validate.
-3. Apply the reviewed configuration with `host update apply FULL_COMMIT`; the updater owns the required restarts.
-4. **Delete the OLD key** in App settings once every bot is on the new one.
+2. Copy it to the host and run `claudlobby --fleet FLEET connector keys set GITHUB_APP_PRIVATE_KEY_PATH
+   --file NEW.pem`. It tests the key with GitHub, saves a copy for the bots on your `yes`, and offers
+   the restarts. Do this for each fleet that uses the App.
+3. Re-run `claudlobby host github-app setup` as in Step 3 of this page, with the path of the copy, which
+   the command names once it is saved, as `--private-key`: so the setup config file names the new key too.
+4. **Delete the OLD key** in App settings once every reason to keep it in the command's last lines is done
+   ([how to read them](replace-a-key.md#5-read-whether-the-old-key-can-go)). Then delete the old files.
 
 To revoke access entirely, uninstall the App from the org (immediate) or delete the App.
 

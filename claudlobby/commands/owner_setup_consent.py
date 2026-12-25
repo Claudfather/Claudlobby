@@ -4,6 +4,7 @@ The caller admits the local operator before constructing this adapter. Storage
 policy and canonical transactions remain in the existing owner modules.
 """
 from contextlib import contextmanager
+from dataclasses import asdict
 import asyncio
 import hashlib
 import json
@@ -357,14 +358,16 @@ class FixedOwnerProfile:
 
 
 def workspace_card_scope(proposal):
-    """The card's detail rows for a workspace link: flat, plain values only.
+    """The card's detail rows for a workspace link: whose computer it is, and what it is linked to.
 
-    The page draws one row per key and shows a nested value as raw JSON, so
-    nothing nested is sent. Times are epoch seconds; the page shows them in the
-    person's own time zone.
+    `principal` and `host_uid` are the owner's, as `pair_owner` has them, and the
+    only nested value is `principal`. Times are epoch seconds; the page shows them
+    in the person's own time zone.
     """
     a = proposal.attestation
     scope = {
+        "principal": asdict(proposal.owner.principal),
+        "host_uid": proposal.owner.host_uid,
         "workspace_id": a.workspace_id,
         "app_user_id": a.subject,
         "issuer": a.issuer,
@@ -401,6 +404,9 @@ class StdioGuideConsent(TrustedWorkspacePresenter):
 
     def check_cancel(self):
         self.channel.check_cancel()
+
+    def signin_line(self, wait):
+        return self.channel.signin_line(wait)
 
     def install_provider(self, operation):
         return self.channel.install_provider(operation)

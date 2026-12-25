@@ -18,7 +18,8 @@ def register_connector_subparsers(sub):
     set_.add_argument("--stdin", action="store_true",
                       help="Read the value of one key from standard input, such as from a password manager's command. One line "
                            "break at its end is left out, and a value with any other is refused")
-    set_.add_argument("--file", metavar="PATH", action=SingleSelector, help="Read it from a file, by the same rule")
+    set_.add_argument("--file", metavar="PATH", action=SingleSelector,
+                      help="Read it from a file, by the same rule. For a key that is a file, save a copy of this one")
     set_.set_defaults(func=lazy(".connector_keys"), public_command="connector.keys.set", extra=[])
     remove = actions.add_parser(
         "remove", help="Say what the bots get instead of one key, remove it on a yes and offer the restarts")

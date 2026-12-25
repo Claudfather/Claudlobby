@@ -838,8 +838,9 @@ def _unique_update_fields(pairs):
     return fields
 
 
-def read_update(installation, *, reader=None):
-    """Source/environment-independent metadata read; creates no files or locks."""
+def read_update(installation, *, reader=None, written=None):
+    """Source/environment-independent metadata read; creates no files or locks. `written` is what
+    `UpdateStore.save` keeps of its own last write: the same bytes are not parsed and checked again."""
     state = _plain(installation.data_root / "state")
     path = state / "update.json"
     try:
@@ -851,6 +852,8 @@ def read_update(installation, *, reader=None):
                 raw = stream.read()
         else:
             raw = reader(path)
+        if written is not None and raw == written[0]:
+            return written[1]
         return _validate(installation, json.loads(raw, object_pairs_hook=_unique_update_fields))
     except FileNotFoundError:
         return None
@@ -923,6 +926,10 @@ def settled_update(record):
             and (error is None or isinstance(error, dict) and error.get("stage") in {"render", "prepare"}))
 
 
+#: The parts of the record that can be large. No check of `UpdateStore.save` compares one with the record on disk.
+_LARGE = {"candidate_config", "consumers", "publication"}
+
+
 class UpdateStore:
     """One process lock and current operation; native proof belongs to its caller."""
     def __init__(self, installation, *, wait=False):
@@ -933,6 +940,7 @@ class UpdateStore:
         self.work = _plain(self.state / "update-work")
         self._fd = None
         self._runner_entry = None
+        self._written = None
 
     def __enter__(self):
         self.state.mkdir(parents=True, exist_ok=True)
@@ -949,6 +957,7 @@ class UpdateStore:
         return self
 
     def __exit__(self, *_):
+        self._written = None
         if self._fd is not None:
             os.close(self._fd)
             self._fd = None
@@ -964,7 +973,8 @@ class UpdateStore:
         """Persist application-owned progress; frozen consent cannot be replaced."""
         self._assert_locked()
         _validate(self.installation, record)
-        current = self.load()
+        # A run saves hundreds of times. When the file holds what this lock wrote last, `current` lacks only `_LARGE`.
+        current = read_update(self.installation, written=self._written)
         if current is not None and current["phase"] == "done" and record["phase"] == "prepare" and current.get("health_errors"):
             raise UpdateError("prior consumer health/unknown-effect evidence must be reconciled")
         if current is not None and not (current["phase"] == "done" and record["phase"] == "prepare"):
@@ -993,7 +1003,19 @@ class UpdateStore:
             history.mkdir(mode=0o700, exist_ok=True)
             _write(_plain(history / (current["request_id"] + ".json")), json.dumps(mission_outcome(current)).encode())
         # Compact separators: lib-common.sh's bot_planned_restart matches "request_id":"…" and "phase":"done".
-        _write(self.state / "update.json", json.dumps(record, sort_keys=True, separators=(",", ":")).encode())
+        content = json.dumps(record, sort_keys=True, separators=(",", ":")).encode()
+        kept = self._kept(content, record)
+        _write(self.state / "update.json", content)
+        self._written = kept
+
+    def _kept(self, content, record):
+        """What the next save needs of these bytes: the rest of the record as a read of the file would give it, or
+        None when that read would refuse it."""
+        rest = json.dumps({key: value for key, value in record.items() if key not in _LARGE}, sort_keys=True)
+        try:
+            return content, _validate(self.installation, json.loads(rest, object_pairs_hook=_unique_update_fields))
+        except (ValueError, UpdateError):
+            return None
 
     def prepare(self, target_commit, *, config_fingerprint, scope, request_id,
                 lock_path="requirements-runtime.lock"):
