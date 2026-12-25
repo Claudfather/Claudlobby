@@ -177,6 +177,11 @@ it never imports user code, supervises bots, or changes or removes any other acc
 Native/cold qualification remains open. The existing bot/lifecycle adapter policy is
 unchanged. Tests fence this exception, `useradd` included, in
 `tests/test_supervisor_ratchet.py`.
+One second, narrower exception is not root: `start-again` in
+`claudlobby/preinstall/host-install-v1.sh` calls `systemctl --user` itself, on one line and
+only with show, stop, start, disable, reset-failed and daemon-reload, for the units that a
+computer's own unfinished first start recorded, because it has to work when the installed
+version, its `supervisor.sh` included, does not.
 
 ## Repository Hygiene — MANDATORY
 
@@ -242,16 +247,7 @@ How Claude Code and Codex load these files is in [`documentation/instruction-fil
 
 ### Adding library content
 
-Each library category has its own format. Check the category's `README.md` for specifics. General rules:
-
-1. Create the file in the appropriate `library/<category>/` directory
-2. Use YAML frontmatter with `title:` and `description:` fields
-3. Add an H1 heading (`# Title`) matching the frontmatter title — the loader strips it to avoid duplication in composed output
-4. Use `{{BOT_NAME}}`, `{{FLEET_NAME}}`, `{{CLAUDLOBBY_ROOT}}` Jinja2 placeholders where appropriate
-5. In an independent canary installation, inspect the bot's rendered CLAUDE.md before starting it.
-6. Commit to a branch, PR, review
-
-**Heading levels matter.** The template renders library content inside `##`/`###` sections. The loader runs `_demote_headings` to shift all headings down. An H1 (`#`) in your file becomes H2 in the output. If you start with H3, it becomes H4 — which may be too deep.
+The steps are in [`library/CLAUDE.md`](library/CLAUDE.md).
 
 ### Adding compositor features
 
