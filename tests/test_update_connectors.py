@@ -51,9 +51,10 @@ _RUNS = "    code=update_entry.main(sys.argv[2:])\n"
 
 
 def _stage(before="", after=""):
-    """STAGE with code of a test's own right before its work, or right after it."""
-    assert STAGE.count("try:\n" + _RUNS) == 1
-    return STAGE.replace("try:\n" + _RUNS, f"{before}try:\n{_RUNS}" + (f"    {after}\n" if after else ""))
+    """Keep the stage's preflight and inject failures around its work."""
+    assert STAGE.count(_RUNS) == 1
+    stage = STAGE.replace("try:\n", before + "try:\n", 1)
+    return stage.replace(_RUNS, _RUNS + f"    {after}\n") if after else stage
 
 
 NPM = """#!/bin/bash

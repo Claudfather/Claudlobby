@@ -2621,16 +2621,15 @@ def _finish(store):
     status says that it is still there, why, and what removes it (#3529)."""
     record = store.load()
     installation = store.installation
-    package = installation.source / "claudlobby"
-    if healthy_done(record) and (package / "installation.py").is_file():
+    if healthy_done(record) and (installation.source / "claudlobby/installation.py").is_file():
         # A revert can hand off to the flat reader only once no continuation
         # needs the original snapshot. Use the published launcher's atomic writer.
         if _head(installation) != record["target"]:
             raise UpdateError("updater handoff requires the exact restored checkout")
         policy = _installation_policy()
         bound = policy.Installation(installation.directory, installation.data_root)
-        policy._install_entry(bound, Path(record["host_interpreter"]), _plain(package / "git_update.py"),
-                              installation.bin / "claudlobby-update")
+        updater = _plain(installation.source / "claudlobby/git_update.py")
+        policy._install_entry(bound, Path(record["host_interpreter"]), updater, installation.bin / "claudlobby-update")
     if left := unhealthy_words(record):
         _say(f"claudlobby update: {left}")
     if said := _not_recorded(record):
