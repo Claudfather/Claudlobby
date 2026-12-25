@@ -232,11 +232,12 @@ def test_an_update_whose_replaced_record_was_not_kept_waits_as_before(monkeypatc
 
 def test_a_unit_that_cannot_be_paused_closes_the_update_and_nothing_is_said_twice(monkeypatch):
     case, before, later = _cut_off(monkeypatch)
-    timer = next(unit for unit in before["consumers"] if unit.endswith(".timer"))
+    timer = next(unit for unit, row in before["consumers"].items()
+                 if unit.endswith(".timer") and not row["intent"]["declaration"]["bot"])
     case.native.states[timer] = "enabled loaded failed"
     assert _refused(case) == _words(later, (
-        f"{timer} has failed and was given up. Look at why, and start it again with systemctl --user restart {timer}. "
-        f"To leave it off instead, run systemctl --user reset-failed {timer}. The update then leaves it off too")) + AGAIN
+        f"{timer} has failed and was given up. Look at why, and start it again with systemctl --user restart {timer}. To "
+        f"leave it off instead, run systemctl --user reset-failed {timer}. The update then leaves it off too")) + AGAIN
     _closed(case, before)
 
 
