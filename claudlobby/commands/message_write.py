@@ -274,9 +274,10 @@ def _answer(result) -> CommandOutput:
     data = result.data
     if data.get("delivery") == "held":
         # Its recipient is restarting for an update, or is not free (--when-idle). The framework delivers this once.
+        more = "" if data.get("held_for") == "idle" else " Do not resend it or escalate."
         return CommandOutput(data, release_id=result.release_id,
                              lines=(f"{data['message_id']}\trecording={data['recording']}\tdelivery=held",
-                                    f"{data['delivery_note']}. Do not resend it or escalate."))
+                                    f"{data['delivery_note']}.{more}"))
     return CommandOutput(data, release_id=result.release_id,
                          lines=(f"{data['message_id']}\trecording={data['recording']}\t"
                                 "delivery=received",))

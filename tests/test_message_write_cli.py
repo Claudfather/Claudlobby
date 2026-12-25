@@ -436,7 +436,7 @@ def test_a_reply_to_a_human_has_no_receipt_or_carrier_and_send_stays_refused(act
 
 def test_a_message_that_waits_is_kept_shown_and_sent_by_the_minute_job(active, monkeypatch, capsys):  # noqa: F811
     """The whole way of `--when-idle` (#3578) over the command line. No bot runs here, so no receipt comes and the sender
-    is told to read it."""
+    gets the command that reads it."""
     root, host = active
     _generated(monkeypatch, root, host.installation)
     calls, notices = [], []
@@ -466,6 +466,8 @@ def test_a_message_that_waits_is_kept_shown_and_sent_by_the_minute_job(active, m
     waits = _call(capsys, root, *argv, expected=0)["data"]
     assert (waits["delivery"], waits["held_for"], waits["waiting_before"], calls) == ("held", "idle", 0, [])
     said, sent = {key: waits[key] for key in ("held_for", "held_until", "waiting_before")}, waits["message_id"]
+    assert main(["--root", str(root), "message", "send", *argv]) == 0 and calls == [], "the same command, in words"
+    assert capsys.readouterr().out == f"{sent}\trecording=committed\tdelivery=held\n{waits['delivery_note']}.\n"
     receipt = read("message", "receipt", sent, "--destination", "example/worker", expected=9)  # no bot here has confirmed one
     assert receipt["data"]["waiting"] == said and "waits until its recipient is free" in receipt["error"]["message"]
     assert read("request", "show", request_id, expected=0)["data"]["waiting"] == said

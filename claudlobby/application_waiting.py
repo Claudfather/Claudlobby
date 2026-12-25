@@ -202,7 +202,7 @@ def _take(selected, path: Path, item: dict, ended: str | None) -> str:
     seen = receipt(bind_task_context(route.selected, origin=route.origin), item["message_id"], destination=route.peer.alias)
     if seen.integrity_verdict != "delivered":
         _tell(selected, item, f"Your message {item['message_id']} to {to} was typed, but nothing shows yet that it "
-                              "arrived. It is not typed again. Read its receipt before you send anything twice: claudlobby "
+                              "arrived. It is not typed again. Its receipt says whether it arrived: claudlobby "
                               f"--json message receipt {item['message_id']} --destination {to}")
     path.unlink(missing_ok=True)
     return "in" if seen.integrity_verdict == "delivered" else "unclear"

@@ -91,7 +91,7 @@ def waits_answer(route, data) -> ApplicationOutcome:
     from .planned_restart import bot_of
     from .waiting_messages import FOLDER, standing
 
-    data = {**data, "transport": "not_attempted", "delivery": "held"}
+    data = {**data, "transport": "not_attempted", "delivery": "held", "held_for": "idle"}
     team, bot = route.peer_context.fleet.name, bot_of(route.peer.alias)
     waits = standing(route.selected.paths.root, data["message_id"])
     if waits is None:  # the framework took it up just now

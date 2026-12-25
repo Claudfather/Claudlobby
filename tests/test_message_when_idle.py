@@ -230,7 +230,7 @@ def test_a_process_killed_before_it_typed_leaves_the_message_waiting(desk, monke
 
 @pytest.mark.parametrize("arrives", [True, False])
 def test_after_an_attempt_that_may_have_typed_it_is_never_typed_again(desk, arrives):
-    """The process was killed in the middle. The receipt says what came of it, else the sender is told to read it."""
+    """The process was killed in the middle. The receipt says what came of it, else the sender gets the command for it."""
     desk.answers, desk.arrives = [KeyboardInterrupt()], arrives
     with pytest.raises(KeyboardInterrupt):
         desk.send()
@@ -238,7 +238,8 @@ def test_after_an_attempt_that_may_have_typed_it_is_never_typed_again(desk, arri
     assert desk.copies() == ["the order"]
     said, = desk.minute()
     assert said.endswith("in" if arrives else "unclear") and desk.typed == ["half of it"] and desk.copies() == []
-    assert ["Read its receipt" in text for _bot, text in desk.notices] == ([] if arrives else [True])
+    assert ["Its receipt says whether it arrived: claudlobby " in text for _bot, text in desk.notices] == (
+        [] if arrives else [True])
     assert desk.minute() == [] and desk.typed == ["half of it"]
 
 
