@@ -3042,6 +3042,11 @@ def untouched_update(record, *, dispatched=True):
                                     "session_gone", "restore")))
 
 
+def stops_begun(record):
+    """Whether this update has stopped anything, or has begun to."""
+    return any(item.get("stop") for item in record["consumers"].values())
+
+
 def changed_words(record):
     """What a person reads when a file changed after an untouched update was prepared, with both ways out;
     None for any other record. The stage that looks (``note_changed_input``) keeps the file on the record."""
@@ -3078,6 +3083,11 @@ def waited_words(record):
     back = (f" {', '.join(down)} went down since, and only this update starts {'it' if len(down) == 1 else 'them'} again."
             if down else "")
     return f"{_still_at_work(out)} Nothing was stopped.{back} Run claudlobby host update continue to go on with it."
+
+
+def _ran_out(record):
+    """An untouched update whose wait for the bots ran out, and that nobody has to go on with: it closes by itself."""
+    return untouched_update(record) and bool((record.get("waited_out") or {}).get("can_close"))
 
 
 def _still_at_work(out):
@@ -3145,7 +3155,7 @@ def close_untouched_update(store):
     record = store.load()
     if closing_update(store, record) is None:
         changed, adds = record.get("changed_input"), record.get("addition_scope") is not None
-        by_itself = untouched_update(record) and bool((record.get("waited_out") or {}).get("can_close"))
+        by_itself = _ran_out(record)
         if never_dispatched_start(store, record):
             file, reason = None, "This start stopped before anything of it ran, and the start was cleared."
         elif by_itself:
@@ -3158,11 +3168,13 @@ def close_untouched_update(store):
             reason = (_changed_since(record, changed["path"]) + " No bot was stopped, and "
                       + ("the start was cleared." if adds else "the update was closed."))
         path = _closed_path(store.state, record["request_id"])
+        stands = json.loads(replaced_record(store, record["request_id"]).read_bytes())
         path.parent.mkdir(mode=0o700, exist_ok=True)
         _sync(store.state)
         _write(path, json.dumps({
             "request_id": record["request_id"], "target": record["target"], "addition": adds, "at": _epoch(),
-            "file": file, "reason": reason, "by_itself": by_itself}, sort_keys=True).encode())
+            "file": file, "reason": reason, "by_itself": by_itself,
+            "stands": stands and stands["request_id"]}, sort_keys=True).encode())
     _application_stage(store, "retire-render")  # the marks on the bots, then the render
     _discard_candidate_checkout(store, record)
     kept = _clear_team_files(record)
@@ -3182,11 +3194,12 @@ def clear_unfinalized_addition(store, *, admitted=False, own_starts=()):
     the next entry. A team start whose request id no longer names the record was cleared; its own row
     is its caller's. An addition whose preparation finished is cleared only when it is a team's start that was
     never dispatched and its request id is one of ``own_starts``, the caller's own: the person plans it again.
-    An update whose closing stopped part way (``close_untouched_update``) is closed to the end first.
+    An update whose closing stopped part way (``close_untouched_update``) is closed to the end first, and so is one
+    whose wait ran out and whose job was cut off before it closed it: the lock says that no job is at work.
     """
     store._assert_locked()
     record = store.load()
-    if (closing_update(store, record) is not None
+    if (closing_update(store, record) is not None or _ran_out(record)
             or record is not None and record["request_id"] in own_starts and never_dispatched_start(store, record)):
         if not admitted:
             _authorize_operator(store)
@@ -3975,7 +3988,7 @@ def stopped_view(record):
     view = {"message": f"The update stopped during {during}{at}"
             + (f": {reason}" if reason else ". That run kept no reason.") + _bring_back(record, reason)}
     if _continues(record):
-        view["next"] = _CONTINUE
+        view["next"] = "claudlobby host update apply" if _ran_out(record) else _CONTINUE
     return view
 
 
@@ -4359,23 +4372,24 @@ def _record_outcome(store, *, returned, entered, proven, failure):
 def _close_waited_out(store):
     """The job's last act for an ordinary update whose wait for the bots ran out. It touched nothing, so it closes by
     itself: standing on, it would hold every timed job back and wait for somebody to finish it. Its notice and its
-    Plane event are out by now. Whatever goes wrong here, the next entry goes on from there."""
+    Plane event are out by now. Whatever goes wrong here, the next entry closes it (``clear_unfinalized_addition``)."""
     try:
-        if ((store.load() or {}).get("waited_out") or {}).get("can_close"):
+        if _ran_out(store.load()):
             close_untouched_update(store)
     except Exception as exc:
         _say(f"claudlobby update: this update was not closed: {type(exc).__name__}: {_reason({}, exc)}")
 
 
 def _closed_since(store, record):
-    """What became of an update that closed itself after the one on record had ended: nobody was there to read it,
+    """What became of an update that closed itself and left the one on record standing: nobody was there to read it,
     and that older one reads as done. None when there is none, and from the next update on."""
     if _pending(record):
         return None
-    ended = ((record or {}).get("job_outcome") or {}).get("at", 0)
+    stands = None if record is None else record["request_id"]
     kept = [_read_closed(store.state, path.stem) for path in (store.state / "closed-updates").glob("*.json")]
-    last = max((closed for closed in kept if closed is not None), key=lambda closed: closed["at"], default=None)
-    if last is None or not last.get("by_itself") or last["at"] < ended:
+    last = max((closed for closed in kept if closed is not None and closed.get("stands", "") == stands),
+               key=lambda closed: closed["at"], default=None)
+    if last is None or not last["by_itself"]:
         return None
     return f"A later update was closed at {_utc(last['at'])}: {_closed_words(last)}"
 
@@ -4857,9 +4871,10 @@ def _wait_view(record, wait, now):
     result = {"reason": reason, "seconds": elapsed, "limit_s": wait["limit_s"]}
     if reason == "native_idle":
         item = record["consumers"][wait["unit"]]
-        if (record["phase"] != "quiesce" or item.get("checkpoint_state") != "waiting_for_native_idle"
-                or item.get("checkpoint_operation") != record["request_id"] or item.get("stop") is not None
-                or not item["intent"]["bot_binding"]):
+        # The wait at a bot's own stop has asked for its checkpoint. The one for every bot comes before any stop.
+        asked = (item.get("checkpoint_state") == "waiting_for_native_idle"
+                 and item.get("checkpoint_operation") == record["request_id"] and item.get("stop") is None)
+        if record["phase"] != "quiesce" or not (asked or not stops_begun(record)) or not item["intent"]["bot_binding"]:
             raise UpdateError("checkpoint observation changed")
         for name in ("fleet", "bot"):
             value = item["intent"]["declaration"][name]

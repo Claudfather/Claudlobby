@@ -13,11 +13,12 @@ from types import SimpleNamespace
 import pytest
 
 from claudlobby import bot_operations, git_update as updater, update_operation as operation, update_services
-from claudlobby.git_update import UpdateError, read_update
+from claudlobby.git_update import UpdateError, UpdateStore, read_update
 from claudlobby.installation import FencedError, _check_maintenance
 from claudlobby.planned_restart import marker_path
 from tests.prepared_computer import saved_copies_unchanged  # noqa: F401
 from tests.test_add_team_or_bot import BOTS, _add, _bots, _in_use
+from tests.test_git_update import _frame, _progress_record
 from tests.test_update_operation import Store, _two_bots
 
 NEAR = ("An update is about to restart your team. Finish the step you are in, commit, start nothing new, and tell your "
@@ -125,7 +126,27 @@ def test_no_bot_stops_before_one_look_finds_every_bot_idle(scene):
     assert [(wait["reason"], wait["unit"], wait["limit_s"], wait["started"]["monotonic"]) for wait in waits] == [
         ("native_idle", "a-worker", 900, 0), ("native_idle", "bot", 900, 0)]
     assert "wait" not in scene.store.record["runner_progress"]
-    assert scene.leads == [("example", "restart_near_original", NEAR)]
+    assert scene.leads == [("example", "restart_near_original_1", NEAR)]
+
+
+def test_a_watch_names_the_bot_that_the_update_waits_for(monkeypatch, clock):
+    """The bot has not been asked for its checkpoint yet, unlike at the wait at its own stop."""
+    record = _progress_record()
+    bot = record["consumers"]["lead.service"]
+    for row in record["consumers"].values():
+        row.pop("stop", None)
+    for key in ("checkpoint_state", "checkpoint_operation"):
+        bot.pop(key)
+    bot["intent"]["disposition"] = "running"
+    record["scope"] = operation.consumer_scope([row["intent"] for row in record["consumers"].values()])
+    store, sessions, frames, clock.now = Store(record), Sessions(), [], 10
+    monkeypatch.setattr(operation, "_epoch", lambda: 90 + clock.now)
+    monkeypatch.setattr(operation, "_fleets", lambda *_args: {})
+    sessions.busy.add("lead")
+    clock.then = {40: lambda: frames.append(_frame(store.load(), second=130)), 50: sessions.busy.clear}
+    assert operation._wait_for_all(store, sessions)
+    assert (frames[0]["state"], frames[0]["worker"], frames[0]["next"]) == ("waiting", "running", "wait")
+    assert "Waiting 30s for studio/lead to finish its turn." in updater._progress_text(frames[0])
 
 
 def test_a_lead_reads_a_projects_change_by_its_name(scene):
@@ -152,6 +173,57 @@ def test_a_bot_that_cannot_be_looked_at_refuses_before_the_first_stop(scene):
     assert (scene.stops, _marked(scene), scene.leads) == ([], [], [])
 
 
+@pytest.mark.parametrize("comes_back", [True, False])
+def test_a_look_that_fails_during_the_wait_does_not_end_it(scene, comes_back):
+    """A slow computer fails one look among hundreds. Only the last one has to be sure."""
+    scene.sessions.busy.add("worker")
+
+    def back():
+        scene.sessions.unreadable.clear()
+        scene.sessions.busy.clear()
+    scene.clock.then = {30: lambda: scene.sessions.unreadable.add("worker"), **({60: back} if comes_back else {})}
+    if comes_back:
+        scene.quiesce()
+        assert {at for _, at in scene.stops} == {60}
+        return
+    with pytest.raises(UpdateError, match="^example/worker could not be looked at, and nothing was stopped: "):
+        scene.quiesce()
+    assert scene.clock.now == 900 and scene.stops == [] and [words for _, _, words in scene.leads] == [NEAR, OFF]
+
+
+@pytest.mark.parametrize("begun", [False, True])
+def test_the_leads_hear_of_an_update_that_ends_after_the_wait_and_before_the_first_stop(scene, monkeypatch, begun):
+    scene.sessions.busy.add("worker")
+    scene.clock.then = {30: scene.sessions.busy.clear}
+
+    def refused(store, key, _adapter):
+        if begun:
+            current = store.load()
+            current["consumers"][key]["stop"] = "pending"
+            store.save(current)
+        raise UpdateError("native state drifted before stop")
+    monkeypatch.setattr(operation, "quiesce_consumer", refused)
+    with pytest.raises(UpdateError, match="drifted before stop"):
+        scene.quiesce()
+    assert [words for _, _, words in scene.leads] == ([NEAR] if begun else [NEAR, OFF])
+
+
+def test_everybody_at_work_at_the_end_is_named(scene):
+    scene.sessions.busy.add("worker")
+    scene.clock.then = {30: lambda: scene.sessions.busy.add("lead")}
+    with pytest.raises(UpdateError, match="^example/worker and example/lead were still at work after 15 minutes[.]"):
+        scene.quiesce()
+
+
+def test_a_projects_change_whose_wait_ran_out_stays_open_for_continue(scene):
+    """A person approved it, as they do an addition."""
+    scene.store.record["mission_edit"] = {"kind": "projects", "fleet": "example"}
+    scene.sessions.busy.add("worker")
+    with pytest.raises(UpdateError, match="Nothing was stopped. Run claudlobby host update continue to go on with it"):
+        scene.quiesce()
+    assert not updater._ran_out(scene.store.record) and scene.stops == []
+
+
 def test_a_wait_that_ran_out_stops_nobody_and_a_later_try_tells_the_leads_again(scene):
     scene.sessions.busy.add("worker")
     said = ("example/worker was still at work after 15 minutes. Nothing was stopped. Run claudlobby host update apply "
@@ -164,21 +236,27 @@ def test_a_wait_that_ran_out_stops_nobody_and_a_later_try_tells_the_leads_again(
     assert record["consumers"]["a-worker"]["times"] == {"waited_s": 900} and "times" not in record["consumers"]["bot"]
     assert [words for _, _, words in scene.leads] == [NEAR, OFF]
     # The same update again, as after `continue`: the wait of both tries counts.
+    scene.store.record["job_dispatch"]["attempt"] = 2
     updater._begin_progress(scene.store.record, entering=False)
     assert "waited_out" not in scene.store.record
     scene.clock.then = {960: scene.sessions.busy.clear}
     scene.quiesce()
     assert {at for _, at in scene.stops} == {960} and _marked(scene) == ["lead", "worker"]
     assert scene.store.record["consumers"]["a-worker"]["times"]["waited_s"] == 960
-    assert [words for _, _, words in scene.leads] == [NEAR, OFF, NEAR]
+    # Of the same words under the same name, a lead's session gets only the first within some hours.
+    assert [(event, words) for _, event, words in scene.leads] == [
+        ("restart_near_original_1", NEAR), ("restart_off_original_1", OFF), ("restart_near_original_2", NEAR)]
 
 
 def test_a_failed_notice_does_not_hide_why_the_update_stopped(scene, monkeypatch, capsys):
     scene.sessions.busy.add("worker")
 
-    def full(_store, _adapter, *, off=False):
+    tell = operation._tell_leads
+
+    def full(store, adapter, *, off=False):
         if off:
             raise OSError("no space left on device")
+        tell(store, adapter)
     monkeypatch.setattr(operation, "_tell_leads", full)
     with pytest.raises(UpdateError, match="was still at work after 15 minutes"):
         scene.quiesce()
@@ -299,8 +377,8 @@ def test_an_update_whose_wait_ran_out_has_changed_nothing_at_all(computer):
     assert _check_maintenance(case.installation, native=True)["phase"] == "done"
     assert updater.apply_or_continue(case.installation)["dispatch"] == "nothing_pending"
     # Everybody hears of it: the leads, the person's phone, the Plane, and whoever asks later.
-    assert case.leads == [("web-app", f"restart_near_{stood.replace('-', '_')}", NEAR),
-                          ("web-app", f"restart_off_{stood.replace('-', '_')}", OFF)]
+    assert case.leads == [("web-app", f"restart_near_{stood.replace('-', '_')}_1", NEAR),
+                          ("web-app", f"restart_off_{stood.replace('-', '_')}_1", OFF)]
     assert len(case.told) == 1 and case.told[0].endswith(f"phase quiesce): {said}")
     assert [event for event, _ in case.events] == ["host_update_stopped"] and RAN_OUT in case.events[0][1]
     view = updater._status(case.installation, "status")
@@ -317,6 +395,31 @@ def test_an_update_whose_wait_ran_out_has_changed_nothing_at_all(computer):
     done = read_update(case.installation)
     assert (done["phase"], done["target"], done["health_errors"]) == ("done", later, {}) and done["request_id"] != stood
     assert "closed" not in updater._status(case.installation, "status") and len(case.told) == 1
+    del done["job_outcome"]  # as while its job still cleans up
+    assert updater._closed_since(UpdateStore(case.installation), done) is None
+
+
+@pytest.mark.parametrize("way", ["apply", "continue"])
+def test_an_update_whose_job_was_cut_off_before_it_closed_it_is_closed_by_the_next_entry(computer, monkeypatch, way):
+    """The computer went down while the notice was on its way, say."""
+    case, before = computer, read_update(computer.installation)
+    later = case.add_target()
+    updater.apply_or_continue(case.installation, target=later)
+    stood = read_update(case.installation)["request_id"]
+    with monkeypatch.context() as cut:
+        cut.setattr(updater, "_close_waited_out", lambda _store: None)
+        _run(case)
+    assert read_update(case.installation)["request_id"] == stood
+    stopped = updater._status(case.installation, "status")["stopped"]
+    assert RAN_OUT in stopped["message"] and stopped["next"] == "claudlobby host update apply"
+    if way == "continue":
+        assert updater.apply_or_continue(case.installation)["dispatch"] == "nothing_pending"
+        assert read_update(case.installation)["request_id"] == before["request_id"]
+    else:
+        newest = case.add_target("Newer source")
+        updater.apply_or_continue(case.installation, target=newest)
+        assert read_update(case.installation)["target"] == newest != later
+    assert RAN_OUT in updater._read_closed(case.root / "state", stood)["reason"]
 
 
 def test_a_watch_of_an_update_that_closed_itself_says_why(computer, capsys):

@@ -14,7 +14,6 @@ import pytest
 from claudlobby import update_operation as operation
 from claudlobby import bot_operations, env_tiers
 from claudlobby.git_update import UpdateError
-from claudlobby.supervision_runtime import RuntimeEvidenceError
 from tests.test_config_staging import FAKE_KEY, _env, _write
 from tests.test_update_connectors import STAGE, _real_stage
 
@@ -282,7 +281,7 @@ def test_a_socket_path_that_is_a_regular_file_is_not_marked_and_refuses_before_a
 def test_a_failing_session_observer_raises_and_marks_nothing(monkeypatch, private_dir):
     store, adapter = Store(_bound_record(private_dir)), FailingObserver()
     events, run = _quiesce_with(monkeypatch, store, adapter, _no_checkpoint)
-    with pytest.raises(RuntimeEvidenceError):
+    with pytest.raises(UpdateError, match="could not be looked at, and nothing was stopped"):
         run()
     assert "session_gone" not in store.load()["consumers"]["bot"]
     assert [name for name, _ in adapter.calls] == ["svc_bot_native_session", "svc_bot_session_observe"]
