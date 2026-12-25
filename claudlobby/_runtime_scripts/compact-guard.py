@@ -88,6 +88,7 @@ from typing import Optional
 
 MAX_AGE_S = 7200          # a request 2 hours old or more expires unsent
 VERSION_TIMEOUT_S = 5.0   # the engine's `version`, read once per request
+DAY_S = 86400             # what a clock set back may take from the time a message landed
 FIXED_ENGINE = (0, 10, 0)  # Claudron's hook stopped refusing in 0.10.0
 CACHE_NAME = ".compact-guard-cache"
 HERE = os.path.dirname(os.path.realpath(__file__))
@@ -159,11 +160,19 @@ def deliveries_since(root: str, fleet: str, bot: str, since: int) -> list:
         if entry is None:  # no identity: nothing was ever recorded to the bot
             return []
         uids = entry["uids"]
-        sql = ("SELECT msg_id, occurred_at FROM communications"
-               " WHERE assignment_id IS NOT NULL AND command_type = 'task' AND occurred_at > ?"
+        # Only the messages to the fleet that landed since a day before the request, back
+        # from the newest by the index on them: a message lands after it was written. No
+        # index serves the conditions below, and by them alone this read, which runs once
+        # a minute while a request waits, went through every message on record.
+        sql = ("SELECT msg_id, occurred_at FROM communications INDEXED BY idx_intents_recipient_fleet"
+               " WHERE recipient_fleet = ? AND ingest_seq > COALESCE(("
+               "SELECT ingest_seq FROM communications INDEXED BY idx_intents_recipient_fleet"
+               " WHERE recipient_fleet = ? AND ingested_at < ? ORDER BY ingest_seq DESC LIMIT 1), 0)"
+               " AND assignment_id IS NOT NULL AND command_type = 'task' AND occurred_at > ?"
                " AND recipient_uid IN (" + ",".join("?" * len(uids)) + ")"
                " ORDER BY occurred_at LIMIT 5")
-        rows = conn.execute(sql, (readers.since_form(_iso(since)), *uids)).fetchall()
+        rows = conn.execute(sql, (fleet, fleet, readers.since_form(_iso(since - DAY_S)),
+                                  readers.since_form(_iso(since)), *uids)).fetchall()
     finally:
         conn.close()
     return [{"msg_id": msg, "occurred_at": at} for msg, at in rows]

@@ -1,0 +1,51 @@
+# Package-owned team: Chief of staff. `fleet setup --template chief-of-staff` starts one
+# bot that works without a project, on what its owner writes and pastes.
+fleet:
+  name: chief-of-staff
+  manager: chief-of-staff
+  service_prefix: com.example.chief-of-staff
+  # No mission here: `fleet setup --goal` writes the goal. The working rules live in
+  # library/expertise/chief-of-staff.md, not project-team.md: there is no project to
+  # merge into and no second bot to review.
+  accounts:
+    default: ~/.claude
+  # Default plugins stay off, as in project-team.
+  plugins:
+    include_defaults: false
+    additional: []
+    startup_policy: verify-existing
+  defaults:
+    account: default
+    model: sonnet
+    channels: []
+    # Nothing is connected: no email, no calendar. The rules tell the bot to say so.
+    mcp: []
+    # The bot doesn't use the connections of the person's own Claude account.
+    account_connectors: false
+    remote_control: false
+    permission_mode: auto
+    dangerously_skip_permissions: false
+    # No task-scoped-effects: it is about asking to merge, deploy or spend, and this bot does none of them.
+    guardrails: [pii-protection, no-fabrication, confirm-before-send]
+    protocols: [context-management]
+    # Setup also denies the owner's GitHub sign-in files.
+    tool_permissions:
+      deny: ["Bash(gh auth *)"]
+    jobs:
+      # No timer gives this bot work: it answers when the owner writes.
+      manager-checkin: { enroll: false }
+      task-recheck: { enroll: false }
+      reload-fleet: { enroll: false }
+  teams:
+    chief:
+      manager: chief-of-staff
+      workers: []
+  bots:
+    chief-of-staff:
+      expertise: [chief-of-staff]
+      startup_prompt: "Read current CLAUDE.md and /fleet-ops, confirm context and read your brief once. Wait for an explicit delivered human request. Do not admit work from a mission or seek work."
+      protocols: [inbound-acknowledgment]
+      # It reads and answers: no file tool that writes, no timer, no message of its own.
+      tool_permissions:
+        deny: [Edit, Write, NotebookEdit, CronCreate, ScheduleWakeup, "Bash(claudlobby message send *)", "Bash(claudlobby * message send *)"]
+      mission: "Help the owner plan the day, sort what they paste, and draft what they need to write."

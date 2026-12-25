@@ -65,7 +65,7 @@ fixtures that run subprocesses include `test_cli`, `built_test_cli` and
 `rsa_key`.
 
 - Ambient inherited environments: guarded at session and function scope.
-  `setup_system_dry_run` is the emission-capable session subprocess fixture;
+  `setup_system_dry_run` was the emission-capable session subprocess fixture;
   the other session subprocess (`rsa_key`) runs only openssl. An AST walk of
   subprocess calls found no module-import subprocess execution.
 - Shared replacement environments: `constructed_env` and `_scrubbed_env` are

@@ -7,6 +7,7 @@ owns every screen and needs only what is here.
 - **The examples:** [`tests/fixtures/front_end_contract/`](../../tests/fixtures/front_end_contract/), one JSON file for each thing you can ask.
 - **What keeps them true:** [`tests/test_front_end_contract.py`](../../tests/test_front_end_contract.py) asks the real handlers and fails when an answer stops matching its example.
 - **Getting a session:** connecting, renewing and signing out are in [Connected read sessions](owner-connected-read.md) and are not repeated here.
+- **Over the website's page:** a device that isn't on Tailscale gets a session that can do less. It has the reads `overview`, `fleets`, `waiting`, `finished`, `presence`, `tasks`, one task, `channel`, `inventory`, `org` and `equipment`, and the steps of a message and of an answer to a question. Everything else answers 403, setup too, and it is over 12 hours after its sign-in ([what it may do](owner-connected-read.md#a-session-for-a-connection-over-the-websites-page)). Such a screen doesn't offer the rest.
 
 ## Read an example
 
@@ -376,7 +377,10 @@ is nothing.
 **After a start that was cut off,** `team.start` says what to offer. `none` with a `line`: Start, which clears the
 old one. `failed` with `kept_file`: "Start again", a team run with `again: true`; the person's changed file stays, and
 the card names it. `failed` without it: only setup's `update-continue`, with the start's `request_id`, goes on with
-it (14 under [Handlers that look wrong](#handlers-that-look-wrong)).
+it (14 under [Handlers that look wrong](#handlers-that-look-wrong)). `failed` always has `bots`, the ones that the
+start recorded as not up, each with a `why`: name them on the card. Once that is put right, `update-continue` tries
+them again, and the list stays as it is until then. An empty list doesn't mean that all bots are up, or that none
+is: the start stopped before it could tell, or something other than a bot is down. `line` says what is known.
 
 **After a yes, watch `state`.** `team.start.state` goes from `launching` to `running`: the computer allows messages
 and sends the goal, if there is one, by itself. `running` only says that this is over. `team.start.goal.state` says
@@ -583,6 +587,7 @@ too. `body_words`, `delivery_state` and every `line` are text to show, not value
 | `team.state` in `setup/state` | `none`, `launch_unfinished` (a team is being set up, or that stopped before its end or can't be read), *`approved`* (the older guided setup only). A project change doesn't alter it. |
 | `team.state` in `setup/team` | `not_started`; `team` is null once a team is being started, or an older guided setup has a plan |
 | `team.start.state` | `none`, `planning`, `planned`, `launching`, `goal_unsent`, `unfinished`, `running`, `failed`, `unknown` (it can't be read) |
+| `team.start.bots[].why` | `waits_at_a_question` (one that Claude asks before its first use; a person answers it on that computer, and `line` says how), *`signed_out`* (Claude refused the sign-in: sign in again), `not_started`, *`other`* |
 | `team.start.live` | `up`, `down` (also for a team stopped on purpose), *`sampling`*, *`unknown`* |
 | `team.start.down` | the names of the bots found down (also those stopped on purpose), or *null* when nobody can say. A bot nobody has looked at yet, or whose folder can't be read, is not named, so an empty list doesn't say that all are up |
 | `team.start.goal.state` | `sent`, `none`, *`not_sent`*, *`unknown`*; the last two carry a `reason` |

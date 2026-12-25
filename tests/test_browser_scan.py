@@ -24,6 +24,8 @@ LIB_COMMON = REPO / "claudlobby/_runtime_scripts/lib-common.sh"
 UPTIME = 100000.0
 TICK = os.sysconf("SC_CLK_TCK")
 APP = "/user.slice/user-1000.slice/user@1000.service/app.slice"
+#: Playwright's headless browser, as its older builds name it and as its newer ones do.
+SHELLS = ["headless_shell", "chrome-headless-shell"]
 
 
 def _pattern() -> str:
@@ -87,14 +89,25 @@ def test_a_browser_younger_than_the_floor_is_not_reported(tmp_path):
     assert len(_scan(proc.root, "--min-age", "0")) == 1
 
 
+@pytest.mark.parametrize("shell", SHELLS)
+def test_playwrights_headless_browser_is_reported_outside_a_render_scope(tmp_path, shell):
+    proc = FakeProc(tmp_path / "proc")
+    parent, unit = _bot_session(proc), f"{APP}/com.example.alpha.service"
+    proc.add(1000, parent, f"/home/user/.cache/ms-playwright/{shell}", unit, age=1800)
+    proc.add(1001, 1000, f"/home/user/.cache/ms-playwright/{shell}", unit, age=1800)
+    rows = _scan(proc.root, "--unit", "com.example.alpha=alpha")
+    assert [(row[0], row[3], row[5], row[7]) for row in rows] == [("1000", "2", "alpha", shell)]
+
+
+@pytest.mark.parametrize("shell", SHELLS)
 @pytest.mark.parametrize("where", ["own", "ancestor"])
-def test_a_browser_in_a_render_scope_is_not_reported(tmp_path, where):
+def test_a_browser_in_a_render_scope_is_not_reported(tmp_path, where, shell):
     proc = FakeProc(tmp_path / "proc")
     render = f"{APP}/heavy-render-alpha-render-1760000000-4242.scope"
     proc.add(800, 1, "/usr/bin/node", render, comm="node")
     # a browser that moved itself into a scope of its own is still its render's
     cgroup = render if where == "own" else f"{APP}/app-org.chromium.Chromium-1000.scope"
-    proc.add(1000, 800, "/usr/lib/chromium/headless_shell", cgroup, age=1800)
+    proc.add(1000, 800, f"/usr/lib/chromium/{shell}", cgroup, age=1800)
     assert _scan(proc.root) == []
 
 

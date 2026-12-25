@@ -9,7 +9,7 @@ Claudlobby installs as **one managed Git installation per host**: `INSTALL/src` 
 | macOS launchd | `$HOME/Library/LaunchAgents` | The current user domain owns the LaunchAgents. |
 | Linux systemd user | `$HOME/.config/systemd/user` | Enable user lingering through the host administrator if jobs must survive logout. |
 
-Use the exact install directory reported by `host setup`; do not guess a replacement if the manager is unavailable. Direct unit installers are private native primitives, not an alternative deployment path.
+The install directory is `$HOME/.config/systemd/user` on Linux and `$HOME/Library/LaunchAgents` on macOS; check that `host setup` reports it, and do not guess a replacement if the manager is unavailable. Direct unit installers are private native primitives, not an alternative deployment path.
 
 ## Existing hosts
 

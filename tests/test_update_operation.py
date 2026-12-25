@@ -14,7 +14,6 @@ import pytest
 from claudlobby import update_operation as operation
 from claudlobby import bot_operations, env_tiers
 from claudlobby.git_update import UpdateError
-from claudlobby.supervision_runtime import RuntimeEvidenceError
 from tests.test_config_staging import FAKE_KEY, _env, _write
 from tests.test_update_connectors import STAGE, _real_stage
 
@@ -122,6 +121,8 @@ class SessionAdapter:
         if function == "svc_bot_session_observe":
             self.calls.append((function, args))
             return SimpleNamespace(returncode=0, stdout=self.answer, stderr="")
+        if function == "svc_bot_native_session" and self.inner is None:  # a ready session has no turn to end here
+            return SimpleNamespace(returncode=0 if self.answer == "ready" else 3, stdout="11\t22\tidle", stderr="")
         return self.inner.call(function, *args, timeout=timeout)
 
 
@@ -150,7 +151,7 @@ def _bind(private_dir, listening):
     sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     sock.bind(str(private_dir / f"tmux-{os.getuid()}" / "bot"))
     if listening:
-        sock.listen(1)
+        sock.listen(8)
         return sock
     sock.close()
 
@@ -158,7 +159,8 @@ def _bind(private_dir, listening):
 def _bound_record(private_dir):
     """The bot's binding points at the test's private directory."""
     data = _gone_record()
-    data["consumers"]["bot"]["intent"]["bot_binding"] = ["/data/bot", "bot", str(private_dir)]
+    data["consumers"]["bot"]["intent"].update(bot_binding=["/data/bot", "bot", str(private_dir)],
+                                              declaration={"scope": "bot", "fleet": "example", "bot": "lead"})
     data["scope"] = _scope(data["consumers"])
     return data
 
@@ -201,7 +203,7 @@ def test_a_bot_whose_server_exited_leaving_a_refusing_socket_is_marked_and_stopp
     run()
     assert store.load()["consumers"]["bot"]["session_gone"] is True
     assert events == ["timer", "job", "bot", "owner", "recorder"]
-    assert [call[1] for call in adapter.calls] == _bot_binding(private_dir)
+    assert [call[1] for call in adapter.calls] == _bot_binding(private_dir) * 2  # before any stop, and before its own
 
 
 def test_a_bot_whose_socket_is_missing_is_marked_and_stopped_without_a_checkpoint(monkeypatch, private_dir):
@@ -210,7 +212,7 @@ def test_a_bot_whose_socket_is_missing_is_marked_and_stopped_without_a_checkpoin
     run()
     assert store.load()["consumers"]["bot"]["session_gone"] is True
     assert events == ["timer", "job", "bot", "owner", "recorder"]
-    assert [call[1] for call in adapter.calls] == _bot_binding(private_dir)
+    assert [call[1] for call in adapter.calls] == _bot_binding(private_dir) * 2  # before any stop, and before its own
 
 
 @pytest.mark.parametrize("redispatch", [True, False])
@@ -252,41 +254,39 @@ def test_a_frozen_running_bot_with_a_ready_session_is_checkpointed_not_marked(mo
         server.close()
 
 
-def test_a_server_that_still_accepts_keeps_its_checkpoint_attempt_and_is_not_marked(monkeypatch, private_dir):
+def test_a_server_that_still_accepts_is_not_marked_and_refuses_before_any_stop(monkeypatch, private_dir):
     server = _bind(private_dir, listening=True)
     try:
         store, adapter = Store(_bound_record(private_dir)), SessionAdapter("unknown")
-        def refuse(*_args, **_kwargs):
-            raise bot_operations.BotLifecycleError("no live session")
-        events, run = _quiesce_with(monkeypatch, store, adapter, refuse)
-        with pytest.raises(bot_operations.BotLifecycleError, match="no live session"):
+        events, run = _quiesce_with(monkeypatch, store, adapter, _no_checkpoint)
+        with pytest.raises(UpdateError, match="could not be looked at: .* Nothing was stopped[.]"):
             run()
         assert "session_gone" not in store.load()["consumers"]["bot"]
-        assert "bot" not in events
+        assert events == []
     finally:
         server.close()
 
 
-def test_a_socket_path_that_is_a_regular_file_keeps_its_checkpoint_attempt_and_is_not_marked(
+def test_a_socket_path_that_is_a_regular_file_is_not_marked_and_refuses_before_any_stop(
         monkeypatch, private_dir):
     (private_dir / f"tmux-{os.getuid()}" / "bot").write_text("not a socket")
     store, adapter = Store(_bound_record(private_dir)), SessionAdapter("unknown")
-    def refuse(*_args, **_kwargs):
-        raise bot_operations.BotLifecycleError("no live session")
-    events, run = _quiesce_with(monkeypatch, store, adapter, refuse)
-    with pytest.raises(bot_operations.BotLifecycleError, match="no live session"):
+    events, run = _quiesce_with(monkeypatch, store, adapter, _no_checkpoint)
+    with pytest.raises(UpdateError, match="could not be looked at: .* Nothing was stopped[.]"):
         run()
     assert "session_gone" not in store.load()["consumers"]["bot"]
-    assert "bot" not in events
+    assert events == []
 
 
 def test_a_failing_session_observer_raises_and_marks_nothing(monkeypatch, private_dir):
     store, adapter = Store(_bound_record(private_dir)), FailingObserver()
     events, run = _quiesce_with(monkeypatch, store, adapter, _no_checkpoint)
-    with pytest.raises(RuntimeEvidenceError):
+    with pytest.raises(UpdateError, match="could not be looked at: .* Nothing was stopped[.]"):
         run()
     assert "session_gone" not in store.load()["consumers"]["bot"]
-    assert len(adapter.calls) == 1 and "bot" not in events
+    # The look at the bot, and then the one that decides whether the update may close itself.
+    assert [name for name, _ in adapter.calls] == ["svc_bot_native_session", *["svc_bot_session_observe"] * 2]
+    assert events == []  # it is found before the first stop
 
 
 def test_a_bot_frozen_stopped_is_never_read_for_a_gone_session(monkeypatch):
@@ -356,7 +356,7 @@ def test_resume_before_stop_rechecks_original_native_identity_without_replaying(
         raise bot_operations.BotLifecycleError("native process differs from retained identity")
     monkeypatch.setattr(bot_operations, "save_planned_checkpoint", recheck)
     monkeypatch.setattr(operation, "quiesce_consumer", lambda *_: pytest.fail("must not stop on changed native identity"))
-    with pytest.raises(bot_operations.BotLifecycleError, match="native process differs"):
+    with pytest.raises(UpdateError, match="^bot did not stop: native process differs"):
         operation.quiesce_operation(store, SessionAdapter())
     assert events == ["original"]
     assert store.load()["consumers"]["bot"].get("stop") is None
@@ -889,6 +889,79 @@ def test_initial_unit_directory_leaves_unsafe_or_unrelated_placements_untouched(
     assert not units.exists() and list(outside.iterdir()) == []
     if placement in {"unobserved", "nonpersistent", "outside-home", "relative-xdg", "darwin", "other-owner"}:
         assert list(home.iterdir()) == []
+
+
+MACS_OWN = (Path("/Library/LaunchAgents"), Path("/System/Library/LaunchAgents"))
+
+
+@pytest.mark.parametrize("missing", ["LaunchAgents", "Library"])
+def test_a_new_mac_account_gets_its_folder_for_services(tmp_path, monkeypatch, missing):
+    """Such an account has no LaunchAgents folder, though its service manager names one."""
+    home = tmp_path / "operator"
+    agents = home / "Library/LaunchAgents"
+    home.mkdir(mode=0o700)
+    if missing == "LaunchAgents":
+        agents.parent.mkdir(mode=0o700)
+    monkeypatch.setattr("pwd.getpwuid", lambda _: SimpleNamespace(pw_dir=str(home)))
+
+    operation._prepare_initial_unit_directory(agents, "Darwin", (agents, *MACS_OWN))
+
+    assert [path.relative_to(home).as_posix() for path in sorted(home.rglob("*"))] == ["Library", "Library/LaunchAgents"]
+    assert agents.stat().st_mode & 0o777 == agents.parent.stat().st_mode & 0o777 == 0o700
+
+
+@pytest.mark.parametrize("unsafe", ["link to Library", "link to nowhere", "writable Library", "writable home", "other owner"])
+def test_a_mac_folder_for_services_is_not_made_in_an_unsafe_place(tmp_path, monkeypatch, unsafe):
+    home, outside = tmp_path / "operator", tmp_path / "outside"
+    agents = home / "Library/LaunchAgents"
+    for directory in (home, outside):
+        directory.mkdir(mode=0o700)
+    if unsafe == "link to Library":
+        agents.parent.symlink_to(outside, target_is_directory=True)
+    else:
+        agents.parent.mkdir(mode=0o700)
+    if unsafe == "link to nowhere":
+        agents.symlink_to(outside / "gone", target_is_directory=True)
+    if unsafe.startswith("writable"):
+        (home if unsafe == "writable home" else agents.parent).chmod(0o770)
+    if unsafe == "other owner":
+        uid = os.getuid()
+        monkeypatch.setattr(operation.os, "getuid", lambda: uid + 1)
+    monkeypatch.setattr("pwd.getpwuid", lambda _: SimpleNamespace(pw_dir=str(home)))
+
+    with pytest.raises(UpdateError, match="initial native directory"):
+        operation._prepare_initial_unit_directory(agents, "Darwin", (agents, *MACS_OWN))
+
+    assert not agents.exists() and list(outside.iterdir()) == []
+
+
+@pytest.mark.parametrize("place", ["another home's", "not named by the catalog", "a Linux one", "another folder at home"])
+def test_no_other_mac_folder_is_made(tmp_path, monkeypatch, place):
+    home, other = tmp_path / "operator", tmp_path / "other"
+    for directory in (home, other):
+        directory.mkdir(mode=0o700)
+    agents = home / "Library/LaunchAgents"
+    asked = {"another home's": other / "Library/LaunchAgents", "not named by the catalog": agents,
+             "a Linux one": home / ".config/systemd/user", "another folder at home": home / "LaunchAgents"}[place]
+    named = MACS_OWN if place == "not named by the catalog" else (asked, *MACS_OWN)
+    monkeypatch.setattr("pwd.getpwuid", lambda _: SimpleNamespace(pw_dir=str(home)))
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+
+    operation._prepare_initial_unit_directory(asked, "Darwin", named)
+
+    assert list(home.iterdir()) == list(other.iterdir()) == []
+
+
+def test_a_mac_folder_for_services_that_is_there_keeps_its_rights(tmp_path, monkeypatch):
+    home = tmp_path / "operator"
+    agents = home / "Library/LaunchAgents"
+    agents.mkdir(parents=True)
+    agents.chmod(0o775)
+    monkeypatch.setattr("pwd.getpwuid", lambda _: SimpleNamespace(pw_dir=str(home)))
+
+    operation._prepare_initial_unit_directory(agents, "Darwin", (agents, *MACS_OWN))
+
+    assert agents.stat().st_mode & 0o777 == 0o775
 
 
 @pytest.mark.parametrize("writable", [".config", ".config/systemd/user"])

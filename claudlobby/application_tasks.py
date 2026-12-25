@@ -251,8 +251,9 @@ def task_outcome(result, *, fleet_name, release_id, notification_data=None, prov
     if notification_data is not None:
         data.update(notification_data)
         if data["notification"] != "received" or data["request_persisted"] is not True:
+            from .application_messages import _repeat_hint
             raise CommandFailure(_notification_code(data),
                                  "task recording committed; manager notification is unverified; "
                                  "inspect the request and message receipt",
-                                 data=data, release_id=release_id)
+                                 data=data, release_id=release_id, hint=_repeat_hint(data))
     return ApplicationOutcome(data, release_id=release_id)
