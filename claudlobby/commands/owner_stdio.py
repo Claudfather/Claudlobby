@@ -454,17 +454,16 @@ def _status(paths, store, *, profile=None):
 
 
 def _updater_at_work(root):
-    """Whether the updater works on an update of this computer right now: the record is unfinished and the update lock
-    is held. The updater holds it for its whole run, and it is free as soon as that run ends in any way, so an update
-    that stopped part way is not at work. False when either can't be read."""
+    """Whether an update of this computer is being worked on right now: the update lock is held and the record is not
+    over. The updater holds the lock for its whole run, so an update that stopped part way is not at work. A command
+    that takes the same lock for a moment counts too. False when either can't be read."""
     from pathlib import Path
-    from ..context import resolve_paths
-    from ..git_update import read_update
+    from ..git_update import _pending, read_update
     from ..plane.owner_setup import lease_held
+    from ..resources import _installation
     try:
-        record = read_update(resolve_paths(root=root).package.installation)
-        return (record is not None and record["phase"] != "done"
-                and lease_held(Path(root) / "state/update.lock") is True)
+        # Not by resolve_paths: that asks Git, and the updater may be moving the checkout just now.
+        return lease_held(Path(root) / "state/update.lock") is True and _pending(read_update(_installation(None)))
     except Exception:  # It only chooses the word of a refusal that stands.
         return False
 

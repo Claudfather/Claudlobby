@@ -1321,13 +1321,15 @@ def test_dispatch_runs_the_computer_run_for_its_flag(fixed_profile, monkeypatch,
     ("quiesce", "held", "unavailable", "busy"), ("restore", "held", "unavailable", "busy"),
     ("quiesce", "free", "unavailable", "unavailable"),  # an update that stopped part way
     ("quiesce", "absent", "unavailable", "unavailable"), ("done", "held", "unavailable", "unavailable"),
+    ("done, a bot is down", "held", "unavailable", "busy"),  # continued, to start that bot again
+    ("done, a bot is down", "free", "unavailable", "unavailable"),
     (None, "held", "unavailable", "unavailable"), ("unreadable", "held", "unavailable", "unavailable"),
     ("quiesce", "held", "conflict", "conflict"),
 ])
 def test_a_run_that_meets_the_updater_at_work_reads_busy(fixed_profile, monkeypatch, record, lock, refusal, said):
     """The gate can't verify services that the updater is just stopping. Only while it works is that `busy`."""
     import fcntl
-    from claudlobby import context, git_update
+    from claudlobby import git_update, resources
     from claudlobby.command_result import CommandFailure
     paths, request, *_ = fixed_profile
 
@@ -1335,12 +1337,15 @@ def test_a_run_that_meets_the_updater_at_work_reads_busy(fixed_profile, monkeypa
         assert installation is paths.package.installation
         if record == "unreadable":
             raise git_update.UpdateError("current update record cannot be read")
-        return None if record is None else {"phase": record}
+        if record is None:
+            return None
+        phase, _, down = record.partition(", ")
+        return {"phase": phase, **({"health_errors": {"bot": down} if down else {}} if phase == "done" else {})}
 
     def refused(*_args, **_kwargs):
         raise CommandFailure(refusal, "operator ancestry could not be verified")
 
-    monkeypatch.setattr(context, "resolve_paths", lambda *, root: paths)
+    monkeypatch.setattr(resources, "_installation", lambda explicit: paths.package.installation)
     monkeypatch.setattr(git_update, "read_update", read)
     (paths.root / "state").mkdir(exist_ok=True)
     path = paths.root / "state/update.lock"

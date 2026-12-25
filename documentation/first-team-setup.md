@@ -60,7 +60,7 @@ The computer run asks for a team start only with its team intent, `start_team`. 
 
 Before any card the run refuses, in this order: the run's own admission (`revision_differs`, `installation_changed`, `use_full_guide`), then `not_here` (not Linux, or over SSH: Linux first), `not_started`, and `team_start_failed` when the parts read's `team.start` is `failed`. A failed start goes on by its request (`host update continue --expected-request REQUEST_ID`), except one that was cleared and left only the team file somebody had changed (`kept_file` in `team.start`): `"again": true` passes over that one. The file stays where it is, and the card names it in `kept_file`.
 
-While the updater works, a computer run can end earlier, with `busy`: the run's admission can't verify services that are just being stopped or started. Try again when the update is done. An update that stopped part way isn't at work, so then such a refusal stays `unavailable`.
+While the updater works, a computer run can end earlier, with `busy`: the check of who asks can't verify services that are just being stopped or started. Try again when the update is done. An update that stopped part way isn't at work, so then such a refusal stays `unavailable`.
 
 A start that was cut off before it was handed to the updater is no failed start: `team.start` is `none` with a `line`, and the next start clears it, whatever its preparation had reached.
 
