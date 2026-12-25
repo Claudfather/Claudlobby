@@ -363,11 +363,11 @@ def test_a_file_is_found_from_the_home_folder_and_behind_a_link(crew, set_key, t
     assert set_key("yes", "", words=(KEY, "--file=~/a-link"))[0] == 0 and read(crew.level)[KEY] == NEW_KEY
 
 
-def test_the_path_of_a_key_file_is_typed_and_not_read_from_one(crew, set_key, tmp_path):  # noqa: F811
-    crew.needs["writer"] = [decl("APP_KEY_PATH", "integration/none")]
-    (file := tmp_path / "app.pem").write_text("made-up private text")
-    status, out, _shown = set_key(words=("APP_KEY_PATH", "--file", str(file)))
-    assert status == 2 and "APP_KEY_PATH is a file's path" in out and "type the whole path of the file" in out
+def test_the_path_of_what_is_no_key_is_typed_and_not_read_from_a_file(crew, set_key, tmp_path):  # noqa: F811
+    crew.needs["writer"] = [decl("PICTURES_PATH", "integration/none", secret=False)]
+    (file := tmp_path / "a-file").write_text("made-up private text")
+    status, out, _shown = set_key(words=("PICTURES_PATH", "--file", str(file)))
+    assert status == 2 and "PICTURES_PATH is the path of something that is no key" in out and "type the whole path" in out
     assert str(file) not in out and "private text" not in out and crew.level.read_text() == BEFORE
 
 

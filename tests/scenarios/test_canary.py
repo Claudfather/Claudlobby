@@ -266,9 +266,9 @@ def check_static_panes(fleet, *, shorten=None):
     assert fleet.exercise("servers")["servers"] == before
     manager = bot_events(fleet, "manager", "pane_stuck")
     worker = bot_events(fleet, "worker", "pane_stuck")
-    # The same sweep must always report the static manager, even when
-    # the worker's independent sign of life suppresses its own alert.
-    assert len(manager) == 1
+    # The manager waits at its prompt, so no sweep calls it stuck, with or
+    # without an idle marker (#3502).
+    assert not manager
     for bot, rows in (("manager", manager), ("worker", worker)):
         for row in rows:
             assert row["fleet"] == "canary" and row["bot"] == bot and row["source"] == "pulse"
@@ -339,13 +339,12 @@ def test_pane_stuck_spares_busy_worker(fleet, activity):
     assert sample["state"] == "BUSY"
     if activity == "tool":
         assert 0 <= sample["marker_age_s"] < 180
-        # A BUSY tick must not leave an idle exemption on the empty
-        # prompt. Age only the tool activity for one pulse (#7, #611).
+        # The BUSY tick left no idle marker. Age only the tool activity for
+        # one pulse (#7, #611): the empty prompt alone spares the worker (#3502).
         assert fleet.pulse()["tick"] == "completed"
         assert not bot_events(fleet, "worker", "pane_stuck")
         assert fleet.pulse(shorten="KEEPALIVE_ACTIVE_WINDOW_S")["tick"] == "completed"
-        stuck, = bot_events(fleet, "worker", "pane_stuck")
-        assert stuck["source"] == "pulse"
+        assert not bot_events(fleet, "worker", "pane_stuck")
         assert bot_log(fleet, "worker", "canary-input.log") == worker_input
     else:
         assert "marker_age_s" not in sample

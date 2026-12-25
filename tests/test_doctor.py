@@ -345,6 +345,63 @@ class TestCheckEnvModes:
                     "env-tiers.sh exited 1")
 
 
+class TestCheckJq:
+    """The hooks need jq 1.6 or newer, so an older one on the PATH that a bot's start builds is named."""
+
+    @staticmethod
+    def _rows(tmp_path, monkeypatch, *, says: str | None, callers: str | None = None):
+        """The check's rows with `says`, a stand-in jq's answer, on the bots' PATH, and `callers` first
+        on the caller's."""
+        for name, answer in (("bots-bin", says), ("callers-bin", callers)):
+            (tmp_path / name).mkdir()
+            if answer is not None:
+                (tmp_path / name / "jq").write_text(f"#!/bin/sh\necho '{answer}'\n")
+                (tmp_path / name / "jq").chmod(0o755)
+        bots = tmp_path / "bots-bin"
+        monkeypatch.setattr("claudlobby.composer._scheduler_tool_path", lambda paths=None: str(bots))
+        monkeypatch.setenv("PATH", f"{tmp_path / 'callers-bin'}{os.pathsep}{bots}")
+        report = DoctorReport()
+        doctor_module.check_jq(None, report)
+        return [(row.name, row.status, row.detail) for row in report.checks], bots / "jq"
+
+    @pytest.mark.parametrize("says,version", [("jq-1.5", "1.5"), ("jq-1.5-1-a5b5cbe", "1.5")])
+    def test_an_older_jq_is_named(self, tmp_path, monkeypatch, says, version):
+        rows, jq = self._rows(tmp_path, monkeypatch, says=says)
+        assert rows == [("jq", "warn", f"jq {version} at {jq}: the hooks need jq 1.6 or newer")]
+
+    @pytest.mark.parametrize("says,version", [("jq-1.6", "1.6"), ("jq-1.7.1-apple", "1.7"),
+                                              ("jq-1.10", "1.10")])
+    def test_a_new_enough_jq_passes(self, tmp_path, monkeypatch, says, version):
+        rows, jq = self._rows(tmp_path, monkeypatch, says=says)
+        assert rows == [("jq", "pass", f"jq {version} at {jq}")]
+
+    def test_a_version_it_cannot_read_is_said(self, tmp_path, monkeypatch):
+        rows, jq = self._rows(tmp_path, monkeypatch, says="not a version")
+        assert rows == [("jq", "warn", f"the version of {jq} could not be read; "
+                                       "the hooks need jq 1.6 or newer")]
+
+    def test_a_newer_jq_on_the_callers_path_hides_none_of_the_bots(self, tmp_path, monkeypatch):
+        rows, jq = self._rows(tmp_path, monkeypatch, says="jq-1.5", callers="jq-1.7.1")
+        assert rows == [("jq", "warn", f"jq 1.5 at {jq}: the hooks need jq 1.6 or newer")]
+
+    def test_no_jq_on_the_bots_path_adds_no_line(self, tmp_path, monkeypatch):
+        rows, _ = self._rows(tmp_path, monkeypatch, says=None, callers="jq-1.7.1")
+        assert rows == []
+
+    def test_the_whole_run_has_the_line(self, doctor_fleet, tmp_path, monkeypatch):
+        _, fleet, paths = doctor_fleet
+        TestCheckEnvVars._home(tmp_path, monkeypatch)
+        monkeypatch.delenv("FLEET_NAME", raising=False)
+        TestCheckClaudron._stub_cli(tmp_path, monkeypatch, body="#!/bin/sh\nexit 0\n")
+        jq = tmp_path / "bin" / "jq"
+        jq.write_text("#!/bin/sh\necho jq-1.5\n")
+        jq.chmod(0o755)
+        monkeypatch.setattr("claudlobby.composer._scheduler_tool_path",
+                            lambda paths=None: f"{tmp_path / 'bin'}{os.pathsep}/usr/bin{os.pathsep}/bin")
+        report = run_doctor(fleet, paths)
+        assert ("jq", "warn") in [(row.name, row.status) for row in report.checks]
+
+
 class TestCheckMcpConfigs:
     def test_pass_when_fragments_exist(self, doctor_fleet):
         _, fleet, paths = doctor_fleet
@@ -1892,7 +1949,7 @@ class TestCoRequisiteCrossReference:
         that order for both surfaces."""
         detail = _doctor_rungs(tmp_path, monkeypatch, _fleet_yaml())["ignition"].detail
         assert detail.index("co-requisite") < detail.index("Cheapest to arm:")
-        assert detail.rstrip().endswith("host update apply FULL_COMMIT_SHA"), detail
+        assert detail.rstrip().endswith("claudlobby host update apply"), detail
 
 
 class TestIgnitionGapIsTheRungsOwnPredicate:

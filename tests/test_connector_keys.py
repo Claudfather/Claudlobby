@@ -45,9 +45,10 @@ from tests.plane_fixtures import plane_root, ro
 
 REPO = Path(__file__).resolve().parents[1]
 CAN_GO = "you can delete it at its provider"
-LOOKED = (f"The old {KEY} was not found. This looked at the variables of every running bot in the teams of this installation and, for "
-          "the key as plain text outside a comment, at:\n  - the files that their bots start from: each .env, their bot.conf and "
-          ".mcp.json, Claude's settings and account files, secret files and Telegram folders.\n")
+LOOKED = (f"The old {KEY} was not found. This looked at the variables of every running bot in the teams of this installation and, "
+          "for the key as plain text outside a comment, at:\n  - the files that their bots start from: "
+          "each .env, their bot.conf and .mcp.json, Claude's settings and account files, secret files and Telegram folders; and this "
+          "account's settings for a GitHub App.\n")
 #: The ends of what it says when it saw the old key nowhere: with nothing left out, and with what it could not look at.
 NOWHERE = f"{LOOKED}If nothing else uses it, you can delete it at its provider.\n"
 NOT_ALL = LOOKED + ("It could not look at:\n{}If it is in none of that and nothing else uses it, you can delete it at its provider.\n")
@@ -548,8 +549,11 @@ def test_the_file_that_a_start_file_names_is_looked_in_and_nothing_else_of_it_is
     for name in ("lead", "tester", "writer"):
         crew.started(name)
     out, shown = at_a_terminal(verb, *typed, "yes", "yes")[1:]
-    if holds and where == "this team":  # and that bot has the old key, which its start file may read there
-        assert out.endswith(f"\n  - lead runs with it, though it declares no use of it{AGAIN.format('lead')}\n{NAMES.format(path)}\n")
+    if holds and where != "another team":  # and that bot has the old key, which it may be given again from there
+        names = " and ".join(sorted((KEY, line.partition("=")[0].removeprefix("export "))))
+        also = f", as {names}, from {path}" if "=" in line and where == "this team" else ""  # its variable leads there too
+        assert out.endswith(
+            f"\n  - lead runs with it{also}, though it declares no use of it{AGAIN.format('lead')}\n{NAMES.format(path)}\n")
         assert crew.restarts == ["tester", "writer"]
     else:
         assert out.endswith(f"\nKeep the old {KEY} valid at its provider:{NAMES[3:].format(path)}\n" if holds else
@@ -642,6 +646,20 @@ def test_the_files_that_it_found_named_and_looked_in_are_listed(crew, at_a_termi
 
 
 @BOTH
+@pytest.mark.parametrize("there", [True, False])
+def test_a_file_that_a_running_bots_variable_names_is_looked_in(crew, at_a_terminal, verb, typed, there):
+    """Whatever the files say that the bot started from: they can have changed since."""
+    (path := crew.home / "made-up.conf").write_text(f"token {OLD_KEY}\n")
+    path.chmod(0o600 if there else 0)
+    crew.another_team("dan")
+    crew.started("dan", "others", ITS_CONF=str(path))
+    out = at_a_terminal(verb, *typed, "yes", "yes")[1]
+    assert (f"valid at its provider: dan of others runs with it, as ITS_CONF, from {path}, until it restarts: claudlobby --fleet "
+            "others bot restart dan.\n" in out) if there else out.endswith(NOT_ALL.format(
+                f"  - {path}, which is too large or could not be read.\n")) or os.geteuid() == 0
+
+
+@BOTH
 def test_a_named_file_in_a_closed_folder_is_said_not_to_be_looked_at_and_a_large_program_is_none(crew, at_a_terminal, verb, typed):
     folder, program = crew.home / "closed", crew.home / "a-program"
     folder.mkdir()
@@ -690,7 +708,7 @@ def test_nothing_that_stands_behind_a_path_in_a_closed_folder_is_said(  # noqa: 
 
 @BOTH
 def test_a_private_key_is_known_in_a_session_whose_file_had_it_in_one_line(crew, at_a_terminal, verb, typed):
-    pem = "-----BEGIN PRIVATE KEY-----\nTUFERS1VUC1PTkU=\n-----END PRIVATE KEY-----"
+    pem = "-----BEGIN PRIVATE KEY-----\nTUFERS1VUC1PTkUxTUFERS1VUC1PTkUxTUFERS1VUC1PTkU=\n-----END PRIVATE KEY-----"
     line = pem.replace("\n", "\\n")
     crew.level.write_text(f"{KEY}='{line}'\n")
     for name in crew.needs:

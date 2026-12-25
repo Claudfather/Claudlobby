@@ -142,7 +142,7 @@ def test_committed_feedback_and_submission_are_not_delivery(gateway, monkeypatch
     calls, repairs = receiver(monkeypatch, received=received, altered=altered)
     with pytest.raises(CommandFailure) as failed:
         invoke(gateway)
-    assert failed.value.error.code == "notification_failed"
+    assert failed.value.error.code == ("notification_failed" if altered else "notification_unverified")
     assert failed.value.data["recording"] == "committed"
     assert failed.value.data["notification"] != "received"
     observed = adapter.inspect(reader, **options)

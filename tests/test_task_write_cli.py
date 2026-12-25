@@ -17,6 +17,7 @@ from claudlobby.__main__ import main
 from claudlobby.message_transport import TransportOutcome
 from claudlobby.plane.db import db_file
 from claudlobby.plane.emit_api import emit_batch
+from claudlobby.plane.registries import FIELD_POLICY
 from claudlobby.request_receipts import RequestStore, locked_request
 from tests.package_fixtures import source_package
 from tests.conftest import load_lib_module
@@ -130,6 +131,12 @@ def test_bad_inputs_and_wrong_executable_refuse_before_identity_or_task_writes(a
     invalid.write_bytes(b"\xff")
     _call(capsys, root, "task", "admit", "--title", "Valid", "--body-file", str(invalid),
           "--request-id", str(uuid4()), expected=2)
+    # The file is read one byte past the limit, and that byte is half a character here.
+    cap, long = FIELD_POLICY[("work_item", "body")]["cap"], tmp_path / "long.txt"
+    long.write_bytes("é".encode() * cap)
+    refused = _call(capsys, root, "task", "admit", "--title", "Valid", "--body-file", str(long),
+                    "--request-id", str(uuid4()), expected=2)
+    assert refused["error"]["message"].startswith(f"task body is over the limit of {cap} bytes")
     assert _counts(root) == before
 
     monkeypatch.setattr(runtime_admission.RuntimeIdentity, "current", classmethod(lambda cls:
@@ -357,7 +364,7 @@ def test_linked_reports_commit_before_notification_and_replay_never_resends(acti
                 "--issue", "https://example.org/issue", "--skill", "review",
                 "--request-id", report_id)
     first = _call(capsys, root, *progress, expected=5)
-    assert first["error"]["code"] == "notification_failed"
+    assert first["error"]["code"] == "notification_unverified"
     assert first["data"]["task_id"] == task and first["data"]["assignment_id"] == assignment
     assert first["data"]["state"] == "active" and first["data"]["recording"] == "committed"
     assert first["data"]["notification"] == first["data"]["transport"] == "submitted"
@@ -460,7 +467,7 @@ def test_nudge_queued_and_assigned_work_records_before_send_without_replay(activ
     argv = ("task", "nudge", task_id, "--reason", reason,
             "--by", "bot:example/worker", "--request-id", request_id)
     first = _call(capsys, root, *argv, expected=5)
-    assert first["error"]["code"] == "notification_failed"
+    assert first["error"]["code"] == "notification_unverified"
     assert first["release_id"] == None
     assert first["data"]["task_id"] == task_id and first["data"]["assignment_id"] is None
     assert first["data"]["recording"] == "committed" and first["data"]["transport"] == "submitted"
