@@ -284,7 +284,8 @@ def test_a_failing_session_observer_raises_and_marks_nothing(monkeypatch, privat
     with pytest.raises(UpdateError, match="could not be looked at: .* Nothing was stopped[.]"):
         run()
     assert "session_gone" not in store.load()["consumers"]["bot"]
-    assert [name for name, _ in adapter.calls] == ["svc_bot_native_session", "svc_bot_session_observe"]
+    # The look at the bot, and then the one that decides whether the update may close itself.
+    assert [name for name, _ in adapter.calls] == ["svc_bot_native_session", *["svc_bot_session_observe"] * 2]
     assert events == []  # it is found before the first stop
 
 
