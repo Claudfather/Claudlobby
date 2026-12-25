@@ -9,4 +9,5 @@ The guides that sign in to Claude also say to open `claude` once afterwards. A b
 the text style and the security notes, so no bot gets ready until a person has been past them.
 
 Getting started also says which of the offered folders for the services to take, the one in your own home, and where the
-team's file goes when you add bots to it with `bot create` first: `$DATA/local/<fleet>/fleet.yaml`.
+team's file goes when you add bots to it with `bot create` first: `$DATA/local/<fleet>/fleet.yaml`. It says that
+`host update apply` works without a commit, too.
