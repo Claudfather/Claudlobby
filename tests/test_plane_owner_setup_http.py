@@ -69,6 +69,27 @@ def test_setup_only_real_session_no_read_or_action_handle_and_no_http_grant_repa
         assert 'set-cookie' not in context.headers and 'access-control-allow-credentials' not in context.headers
 
 
+def test_a_lent_session_opens_no_part_of_setup_even_under_an_approval(setup_http):
+    from claudlobby.plane.owner_setup_http import OPERATIONS
+    from claudlobby.plane.session_assertion import LENT_PURPOSE
+    from tests.test_plane_owner_connected_http import post as connected
+    app,access,_,_,_,grant=setup_http
+    app.connected_setup.engine.store.allow(grant)
+    with TestClient(app,base_url=HOST) as client:
+        c=connected(client,'challenge',{'session':'lent'}).json()
+        lent=connected(client,'issue',{'nonce':c['nonce'],'assertion':assertion(setup_http[:5],c,sub=USER,
+            workspace_id=WORKSPACE,purpose=LENT_PURPOSE,endpoint_origin=HOST)}).json()
+        assert lent['session']=='lent'
+        full=session(client,setup_http)['token']
+        assert post(client,'context',full).status_code==200 and post(client,'state',full).status_code==200
+        ids={'generation':grant.generation,'attempt_id':str(uuid4())}
+        launch={'generation':grant.generation,'request_id':str(uuid4()),'config_fingerprint':'0'*64,'source_revision':'0'*40}
+        bodies={'preview':{'generation':grant.generation,'goal':'Improve checkout tests'},'launch':launch,'receipt':launch,
+            'instructions':{'bot':'lead'},'signin-begin':ids,'signin-status':ids,'signin-cancel':ids,'signin-code':{**ids,'code':'x'}}
+        assert {op:post(client,op,lent['token'],bodies.get(op)).status_code for op in OPERATIONS}==dict.fromkeys(OPERATIONS,403)
+        assert not (access.root/'local').exists()
+
+
 def test_http_plan_exact_launch_pure_original_receipt_and_partial_source_transition(setup_http,monkeypatch):
     from claudlobby import git_update
     from claudlobby.plane.db import db_file
