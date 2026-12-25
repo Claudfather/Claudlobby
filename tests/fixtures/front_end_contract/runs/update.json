@@ -172,6 +172,26 @@
         "current": "It has this version already. Nothing was changed.",
         "updated": "It has this version, by this update."
       }
+    },
+    "a-start-goes-on": {
+      "about": "A first start that was never handed over goes on, by its `request_id`.",
+      "world": "updates",
+      "request": {
+        "action": "update-continue",
+        "input": {
+          "schema_version": 1,
+          "expected_uid": 1000,
+          "request_id": "00000000-0000-4000-8000-000000000001"
+        }
+      },
+      "exit": 0,
+      "answer": {
+        "operation": "host-update-continue-v1",
+        "request_id": "00000000-0000-4000-8000-000000000001",
+        "schema_version": 1,
+        "state": "updating",
+        "target": "0000000000000000000000000000000000000003"
+      }
     }
   }
 }
