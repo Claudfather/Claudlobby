@@ -25,7 +25,7 @@ library/skills/
 ---
 name: status
 description: "Use when the human asks a manager what's the latest, what moved, or what is waiting on them. Manager readout for the human: what moved, and what is waiting on their decision."
-argument-hint: "[24h|7d|since <ISO>]"
+argument-hint: "[<N>h|7d|since <ISO>]"
 ---
 
 # Status
