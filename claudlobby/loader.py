@@ -418,6 +418,30 @@ def _read_skill_grants(
     return _read_tool_grants(skill_dir / "SKILL.md", key, source)
 
 
+def skill_copy_lacks(paths, skill_dir: Path) -> dict[str, list[str]]:
+    """What a fleet's own copy of a shared skill leaves out of the shared one's lists, by list (#2686).
+
+    The copy replaces the shared skill whole, so an entry that it does not repeat
+    reaches no bot: a grant is missing, or a rule of ``ask_grants`` or
+    ``deny_grants`` restricts nothing. Empty for a skill that is no such copy. A
+    list that does not read is left out here: it is an error of its own.
+    """
+    own = paths.overlay_library / "skills"
+    if not skill_dir.is_relative_to(own):
+        return {}
+    shared = paths.base_skills / skill_dir.relative_to(own)
+    lacks = {}
+    for key in ("tool_grants", *_RULE_LISTS):
+        try:
+            kept = _read_skill_grants(skill_dir, key)
+            lost = [entry for entry in _read_skill_grants(shared, key) if entry not in kept]
+        except ValueError:
+            continue
+        if lost:
+            lacks[key] = lost
+    return lacks
+
+
 def integration_tool_grants(paths, name: str) -> list[str]:
     """Read a single integration's additive ``tool_grants`` list (F2) from ``<name>.md``.
 
