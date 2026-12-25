@@ -129,14 +129,6 @@ def test_exactly_the_categories_that_ship_off():
                       # pages a human with no rate guard beyond the debounce
                       # — outbound-to-people-at-scale's risk, not its volume
                       "worker-unassigned",
-                      # DELETES DATA — the original category, and the sharper
-                      # version of it: unlike the sample lane beside it, this
-                      # one could delete a RECORD. `selfstart-snapshot.sh`'s
-                      # boot gate fails closed on an unreachable receipt read
-                      # but reads an ABSENT receipt as a certain no-receipt,
-                      # so a wrongly-pruned type breaks a boot-integrity gate
-                      # without touching it. Hence an allowlist, and hence off.
-                      "plane-prune-system-events",
                       # standing per-session cost pending the #1102 R3
                       # ratification — an unratified spend, not a new category
                       "boot-brief",
@@ -712,10 +704,10 @@ def test_the_composer_arming_tables_are_derived_not_listed():
     assert FLEET_JOB_ARMING == sw.jobs_with_env(sw.FLEET_JOB)
     # DOOR is in the host list because a DOOR-scoped switch that NAMES a job
     # is a lane inside that job, and the job's script reads the flag by name.
-    # Excluding it left `PLANE_PRUNE_SYSTEM_EVENTS_ENABLED` unstampable and so
-    # unreachable from the timer's closed environment (#1383's shape, caught in
-    # review of #1659). The property this test exists for is unchanged: the
-    # table is DERIVED from the registry, never hand-listed.
+    # Excluding it would leave such a flag unstampable and so unreachable from
+    # the timer's closed environment (#1383's shape). The property this test
+    # exists for is unchanged: the table is DERIVED from the registry, never
+    # hand-listed.
     assert HOST_JOB_ARMING == sw.jobs_with_env(
         sw.HOST_JOB, sw.HOST_SERVICE, sw.DOOR)
     # claude-update (#1768): the staged mode is a DOOR lane inside that timer,
