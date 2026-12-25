@@ -51,7 +51,7 @@ from claudlobby.stdio_json import wire as frame_bytes
 from claudlobby.stop_record import write_stop
 from claudlobby.task_queries import list_task_escalations
 from claudlobby.update_job import update_job_label
-from tests import (test_host_install as host, test_linux_system_preinstall as root_steps, test_owner_computer_run as link_run,
+from tests import (test_host_install as host, test_host_start_again as again, test_linux_system_preinstall as root_steps, test_owner_computer_run as link_run,
                    test_plane_owner_connected_actions_http as actions_door,
                    test_plane_owner_connected_http as reads_door, test_plane_owner_setup_http as setup_door,
                    test_projects_read as projects_read, test_team_answer as answer_run,
@@ -993,9 +993,9 @@ def message_context(samples, computer, profile):  # noqa: F811
 
 def setup_reads(samples, access, profile):  # noqa: F811
     """The setup door of a computer the run fixtures set up, asked by its paired owner; ``live`` is the look at terminals."""
-    def read(case, operation="state", live="up"):
+    def read(case, operation="state", live="up", down=()):
         with setup_session(samples, access, [float(NOW)], profile, None) as (ask, app):
-            app.connected_setup.engine.live = lambda fleet: live
+            app.connected_setup.engine.live = lambda fleet: {"live": live, "down": list(down)}
             ask(operation, case, operation)
     return read
 
@@ -1034,7 +1034,8 @@ def team(owner_clock, profile, tmp_path, monkeypatch):  # noqa: F811
     messages("the-team-is-up-and-its-start-is-not-finished")
     run(computer, "sends-the-goal", {})
     state("a-team-is-running")
-    state("a-team-that-stopped", live="down")
+    state("a-team-with-a-bot-that-is-down", down=["reviewer"])
+    state("a-team-that-stopped", live="down", down=["lead", "engineer", "reviewer"])
     with team_start._broken(computer.root / "state/update.json"):
         state("the-last-start-cannot-be-read")
     run(computer, "there-is-a-team-already", goal)
@@ -1052,9 +1053,19 @@ def team(owner_clock, profile, tmp_path, monkeypatch):  # noqa: F811
     run(quiet, "finishes-a-start-with-no-goal", {})
     state("a-team-with-no-goal-is-running")
     failed = another("failed")
-    team_start._stopped(failed, monkeypatch, "after finalizing")
+    team_start._stopped(failed, monkeypatch, "after dispatch")
+    team_start._saved(failed, job_clock={"pending_at": 1})  # and then the computer restarted
     setup_reads(samples, failed.access, profile)("a-start-that-failed")
     run(failed, "the-last-start-failed", goal)
+    cut = another("cut")
+    team_start._stopped(cut, monkeypatch, "after finalizing")
+    setup_reads(samples, cut.access, profile)("a-start-that-never-began")
+    run(cut, "starts-after-one-that-never-began", goal)
+    changed = another("changed")
+    team_run._changed_and_cleared(changed, monkeypatch)
+    samples.say(str(changed.root.resolve()), DATA.replace("/home/claudlobby", "~"))  # as a person's own folder shows
+    setup_reads(samples, changed.access, profile)("a-start-that-left-a-changed-file")
+    run(changed, "starts-again-past-a-changed-file", {**goal, "again": True})
     return samples
 
 
@@ -1333,8 +1344,26 @@ def updates(local_install_source, tmp_path):  # noqa: F811
     (bare / "account").mkdir(parents=True, mode=0o700)
     (bare / "account").chmod(0o700)
     run("check", "nothing-installed", bare, bare / "account", "update-status", compare_revision=revision)
+    looks = {"compare_revision": revision, "detail_version": 1}  # as setup looks at a computer
+    run("check", "setup-looks-at-a-new-computer", bare, bare / "account", "update-status", **looks)
     run("update", "nothing-to-update", bare, bare / "account", "update", expected_installed_revision="a" * 40,
         target_revision="b" * 40)
+    cut = tmp_path / "cut"
+    cut.mkdir()
+    home = cut / "account"
+    home.mkdir(mode=0o700)
+    host.invoke_fixture(cut, home, local_install_source, "prepare", fail_download=True)
+    run("check", "an-install-was-cut-off", cut, home, "update-status", **looks)
+    run("check", "an-install-of-another-version-was-cut-off", cut, home, "update-status",
+        **{**looks, "compare_revision": "f" * 40})
+    host.invoke_fixture(cut, home, local_install_source, "prepare")
+    family = home / ".local/share/claudlobby-browser"
+    record = host._record(home, revision, "start")
+    run("check", "a-start-never-handed-over", cut, home, "update-status", **looks)
+    run("update", "a-start-goes-on", cut, home, "update-continue", {"continue": [0, host._outcome(record)]},
+        request_id=record["request_id"])
+    (family / "notes").mkdir(mode=0o700)
+    run("check", "setups-folder-holds-something-else", cut, home, "update-status", **looks)
     home, family = host._prepared(tmp_path, local_install_source, setup="started")
     later, _ = host._commit(family / "install/src", "HEAD")
     pair = {"expected_installed_revision": revision, "target_revision": later}
@@ -1363,8 +1392,56 @@ def updates(local_install_source, tmp_path):  # noqa: F811
     return samples
 
 
+@pytest.fixture
+def start_again(tmp_path, monkeypatch):  # noqa: F811
+    """A computer that was prepared and never started, as the test of its removal stages one."""
+    samples = Samples()
+    before = os.umask(0o077)
+
+    def run(case, at, home, action):
+        code, answer = again.invoke_start(at, home, action, host.frame(source_revision=again.NEW, expected_uid=os.geteuid()), commits=False)
+        samples.add("runs/start-again", case, exit=code, answer=answer, request={
+            "action": action, "input": {"schema_version": 1, "expected_uid": 1000, "source_revision": again.NEW}})
+
+    def computer(name):
+        at = tmp_path / name
+        at.mkdir()
+        with monkeypatch.context() as patch:
+            _, home, family, _ = again.world(at, patch)
+        return at, home, family
+
+    try:
+        at, home, family = computer("prepared")
+        run("it-can-start-again", at, home, "start-again-status")
+        run("cleared", at, home, "start-again")
+        run("nothing-left-to-clear", at, home, "start-again")
+        at, home, family = computer("cut-off")
+        again.cut_off(family, 1)
+        look = {"compare_revision": again.NEW, "detail_version": 1}
+        result, answer, _ = host.invoke_update(at, home, "update-status", host.update_frame(**look))
+        samples.add("runs/check", "a-removal-was-cut-off", exit=result.returncode, answer=answer, request={
+            "action": "update-status", "input": {"schema_version": 1, "expected_uid": 1000, **look}})
+        run("a-removal-was-cut-off", at, home, "start-again-status")
+        run("the-second-press-finishes-it", at, home, "start-again")
+        at, home, family = computer("cut-off-start")
+        again.written_start(family)
+        run("a-start-was-never-handed-over", at, home, "start-again-status")
+        at, home, family = computer("handed-over")
+        again.written_start(family, job_dispatch={"state": "finished", "attempt": 1})
+        run("a-start-was-handed-over", at, home, "start-again-status")
+        at, home, family = computer("started")
+        again.put(family / "data/state/config.json", b"{}")
+        run("a-team-was-started", at, home, "start-again-status")
+        at, home, family = computer("written")
+        again.put(family / "data/fleet.yaml", b"bots: {}\n")
+        run("somebody-wrote-a-team", at, home, "start-again-status")
+    finally:
+        os.umask(before)
+    return samples
+
+
 WORLDS = ("reads", "actions", "setup", "projects", "signin", "replacement", "team", "link", "link_over_run", "first_setup", "root", "project",
-          "answers", "question_answers", "updates")
+          "answers", "question_answers", "updates", "start_again")
 
 
 @pytest.mark.parametrize("world", WORLDS)

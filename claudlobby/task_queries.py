@@ -285,9 +285,13 @@ def task_board_candidate_pages(conn: sqlite3.Connection, *, fleet_uids) -> dict:
 def list_task_escalations(conn: sqlite3.Connection, *, fleet_uid: str) -> TaskEscalations:
     """Current fleet-owned raises, oldest event first, with unresolved issues.
 
-    Assignment creation alone does not answer a work-level raise. A later
-    event on that assignment remains an answer after it closes, but its own
-    raise and any post-closure stale event cannot hold current attention.
+    A raise that ``stays`` is current until its task ends, so one task can have
+    several. Whether it was answered is not read here: ``task_questions`` proves that.
+
+    An older one is current only while it is the newest word. Assignment
+    creation alone does not answer a work-level raise. A later event on that
+    assignment remains an answer after it closes, but its own raise and any
+    post-closure stale event cannot hold current attention.
     """
     _scope(fleet_uid)
     return task_escalations_from_snapshot(read_tasks(conn, fleet_uid=fleet_uid))
@@ -299,12 +303,18 @@ def task_escalations_from_snapshot(snapshot: TaskSnapshot) -> TaskEscalations:
     for task in snapshot.tasks:
         if not task.open or task.blockers:
             continue
+        for event in task.history:
+            if event.event == "escalated" and (detail := _raise_detail(event)).get("stays") is True:
+                rows.append((event.ingest_seq, _escalation(task, event, detail)))
         assignment_id = task.current_assignment.assignment_id if task.current_assignment else None
         relevant = (event for event in task.history
                     if event.assignment_id in (None, assignment_id)
                     and event.event not in ESCALATION_IGNORED)
         newest = max(relevant, key=lambda event: event.ingest_seq, default=None)
         if newest is None or newest.event != "escalated":
+            continue
+        detail = _raise_detail(newest)
+        if detail.get("stays") is True:
             continue
         if newest.assignment_id is None and any(
             event.assignment_id == assignment.assignment_id
@@ -314,19 +324,23 @@ def task_escalations_from_snapshot(snapshot: TaskSnapshot) -> TaskEscalations:
             for event in assignment.history
         ):
             continue
-        try:
-            detail = json.loads(newest.detail) if newest.detail else None
-        except (ValueError, TypeError):
-            detail = None
-        detail = detail if isinstance(detail, dict) else {}
-        by = detail.get("by")
-        question = detail.get("question")
-        rows.append((newest.ingest_seq, TaskEscalation(
-            task.task_id, newest.assignment_id, newest.event_id, newest.actor_uid,
-            newest.occurred_at, by if isinstance(by, str) else None,
-            question if isinstance(question, str) else None)))
+        rows.append((newest.ingest_seq, _escalation(task, newest, detail)))
     items = tuple(row for _, row in sorted(rows, key=lambda pair: (pair[0], pair[1].task_id)))
     return TaskEscalations(snapshot.schema_version, snapshot.fleet_uid, items, snapshot.issues)
+
+
+def _raise_detail(event) -> dict:
+    try:
+        detail = json.loads(event.detail) if event.detail else None
+    except (ValueError, TypeError):
+        detail = None
+    return detail if isinstance(detail, dict) else {}
+
+
+def _escalation(task: Task, event, detail: dict) -> TaskEscalation:
+    by, question = detail.get("by"), detail.get("question")
+    return TaskEscalation(task.task_id, event.assignment_id, event.event_id, event.actor_uid, event.occurred_at,
+                          by if isinstance(by, str) else None, question if isinstance(question, str) else None)
 
 
 def _prefix_tag(reference: str) -> str | None:
@@ -395,11 +409,27 @@ def _not_canonical(snapshot: TaskSnapshot, reference: str, kind: str, prefix: bo
     raise WrongTaskReferenceError(f"wrong reference: {reference}; inspect the scoped canonical object", hint=hint)
 
 
-def _lookup_snapshot(conn: sqlite3.Connection, fleet_uid: str, reference: str) -> TaskSnapshot:
+def _check_reference(fleet_uid: str, reference: str) -> None:
     _scope(fleet_uid)
     if not isinstance(reference, str) or not reference:
         raise TaskQueryError("a canonical ID is required")
-    return read_tasks(conn, fleet_uid=fleet_uid)
+
+
+#: An event names another task's assignment, or one that is gone: rows of other
+#: tasks decide whether that still blocks.
+_DECIDED_ELSEWHERE = {"mismatched_task_event", "dangling_task_event"}
+
+
+def _task_alone(conn: sqlite3.Connection, fleet_uid: str, task_id: str) -> Task | None:
+    """One task from its own rows, which cost the same however many tasks the fleet has.
+
+    None where only the fleet's read can answer: the ID is no task of this fleet,
+    or other tasks' rows decide one of its issues.
+    """
+    task = read_tasks(conn, fleet_uid=fleet_uid, task_ids=(task_id,)).get(task_id)
+    if task and any(issue.code in _DECIDED_ELSEWHERE for issue in task.issues):
+        return None
+    return task
 
 
 def show_task(conn: sqlite3.Connection, task_id: str, *, fleet_uid: str, prefix: bool = False) -> Task:
@@ -408,7 +438,11 @@ def show_task(conn: sqlite3.Connection, task_id: str, *, fleet_uid: str, prefix:
     With `prefix` (the public read door, #2380), a prefix that only one of the
     fleet's tasks starts with also resolves. Mutations never pass it.
     """
-    snapshot = _lookup_snapshot(conn, fleet_uid, task_id)
+    _check_reference(fleet_uid, task_id)
+    task = _task_alone(conn, fleet_uid, task_id)
+    if task is not None:
+        return task
+    snapshot = read_tasks(conn, fleet_uid=fleet_uid)
     task = snapshot.get(task_id)
     if task is None and prefix and _prefix_tag(task_id) == "wi_":
         matches = [task for task in snapshot.tasks if task.task_id.startswith(task_id)]
@@ -428,7 +462,13 @@ def show_assignment(conn: sqlite3.Connection, assignment_id: str, *, fleet_uid: 
     With `prefix` (the public read door, #2380), the one assignment of the
     fleet that a prefix names also resolves. Mutations never pass it.
     """
-    snapshot = _lookup_snapshot(conn, fleet_uid, assignment_id)
+    _check_reference(fleet_uid, assignment_id)
+    row = conn.execute("SELECT work_item_id FROM assignments WHERE assignment_id = ?", (assignment_id,)).fetchone()
+    task = _task_alone(conn, fleet_uid, row[0]) if row else None
+    for assignment in task.assignments if task else ():
+        if assignment.assignment_id == assignment_id and assignment.fleet_uid == fleet_uid:
+            return AssignmentView(assignment, task)
+    snapshot = read_tasks(conn, fleet_uid=fleet_uid)
     own = prefix and _prefix_tag(assignment_id) == "asg_"
     matches = []
     for task in snapshot.tasks:

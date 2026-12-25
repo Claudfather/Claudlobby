@@ -42,13 +42,13 @@ def pair(access: OwnerAccess, principal: PrincipalRef = OWNER):
     return access.confirm_pairing(challenge.token, expected_principal=principal)
 
 
-def issue(access: OwnerAccess, principal: PrincipalRef = OWNER) -> VerifiedReader:
-    """One more session for the workspace already linked."""
+def issue(access: OwnerAccess, principal: PrincipalRef = OWNER, *, lent=False) -> VerifiedReader:
+    """One more session for the workspace already linked; ``lent``: for a connection over the website's page."""
     store = access.connected()
-    challenge = store.begin(principal)
+    challenge = store.begin(principal, lent=lent)
     # Signed by the clock `issue` checks, after the challenge exists, as the website signs.
     now = int(access._now())
-    attestation = SessionAttestation(challenge.expected, now, now + 120, str(uuid4()))
+    attestation = SessionAttestation(challenge.expected, now, now + 120, str(uuid4()), lent)
     return VerifiedReader(principal, store.issue(attestation, principal).token)
 
 

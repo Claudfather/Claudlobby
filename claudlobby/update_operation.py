@@ -34,7 +34,7 @@ from .update_services import (
     bots_that_went_down,
     freeze_service_intent, bind_native_parking, consumer_scope, validate_candidate_consumers,
     quiesce_consumer, mark_session_gone, observe_quiet, restore_consumer, native_state_matches,
-    NoTelegramToken, service_is_back, STARTED_SINCE,
+    NoTelegramToken, WaitsAtFirstUse, service_is_back, STARTED_SINCE,
 )
 
 
@@ -568,8 +568,9 @@ def quiesce_operation(store, adapter):
     if not any(item.get("stop") for item in record["consumers"].values()):
         changed = note_changed_input(store, adapter)
         if changed is not None:
-            words = changed_words(store.load())
-            raise UpdateError(words) from changed if words else changed
+            if words := changed_words(store.load()):
+                raise UpdateError(words) from changed
+            raise changed
     managers = {fleet: context.fleet.manager
                 for fleet, context in _fleets(store.root, record, getattr(adapter, "package", None)).items()}
     # Every running bot is told before any stops: a send that finds a
@@ -918,13 +919,16 @@ def _restore_one(store, key, adapter, current, progress):
             retire_planned_checkpoint(Path(progress["intent"]["bot_binding"][0]), proof)
     except (OSError, ValueError, RuntimeError) as exc:
         latest = store.load()
-        # What a person is told is made from these two, and never from the error's text (git_update.failed_words).
+        # What a person is told is made from these three, and never from the error's text (git_update.failed_words).
+        # The folder is left out: a path goes into no alert, so `own_account` only says that there is one.
+        seen = exc.seen if isinstance(exc, WaitsAtFirstUse) else None
         latest["consumers"][key].update(restore_error=str(exc), no_token=isinstance(exc, NoTelegramToken),
+                                        first_use=seen and {"screen": seen.screen, "own_account": bool(seen.folder)},
                                         service_back=service_is_back(adapter, latest["consumers"][key]))
         _save_tried(store, latest, key)
     else:
         latest = store.load()
-        for said in ("restore_error", "no_token", "service_back"):
+        for said in ("restore_error", "no_token", "first_use", "service_back"):
             latest["consumers"][key].pop(said, None)
         _save_tried(store, latest, key)
 

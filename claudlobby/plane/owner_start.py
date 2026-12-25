@@ -20,6 +20,7 @@ from pathlib import Path
 import tempfile
 
 from ..command_result import CommandFailure
+from ..paths import waiting_team_file
 
 WORD = "START-WORKSPACE"
 ACTION = "start_workspace"
@@ -279,6 +280,8 @@ def start(paths, store, terminal, *, consent=None, owner_plan=None, directory=No
         return _progress(paths.root, installation)
     if state != "fresh":
         raise CommandFailure("conflict", "only a fresh computer can be started; nothing was changed")
+    if line := waiting_team_file(paths.root):
+        raise CommandFailure("conflict", line)
     binding = _admit(store, owner_plan)
     manager, directories = _catalog(paths)
     selected = _directory(directory, directories)

@@ -269,7 +269,8 @@ def check_shards(results, machines, everything):
 def main(argv):
     try:
         if argv == ["choose"]:
-            choice = choose(macos_choice.changed_paths(os.environ["GITHUB_SHA"], os.environ["PR_HEAD"]))
+            event = (os.environ[name] for name in ("GITHUB_SHA", "PR_HEAD", "GITHUB_BASE_REF"))
+            choice = choose(macos_choice.changed_paths(*event))
             print("\n".join(described(choice)))
             with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
                 output.write(f"suite={json.dumps(choice['suite'])}\nharness={json.dumps(bool(choice['harness']))}\n"

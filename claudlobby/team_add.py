@@ -25,10 +25,10 @@ import yaml
 from .active_config import read_current_config
 from .claude_signin import signed_out
 from .config import host_override_path, load_fleet_snapshot
-from .config_plan import PlanError
+from .config_plan import FINDER, PlanError
 from .git_update import (AdditionLapsed, UpdateError, UpdateStore, _digest, changed_words, closing_update, read_update,
                          start_addition, unfinalized_addition)
-from .paths import Paths
+from .paths import Paths, waiting_team_file
 from .published_state import ChangesNotLive, _read, require_live
 from .stop_record import read_stop
 from .stop_request import StopRequest, on_record
@@ -39,7 +39,6 @@ NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
 OWN = {".env": stat.S_ISREG, "library": stat.S_ISDIR, "projects.yaml": stat.S_ISREG}
 #: Plain files that may be there too, and that set nothing: the copy `bot create` leaves, the lock that
 #: ``dotenv.edit`` leaves, and the Finder's, which comes and changes when somebody looks into the folder.
-FINDER = ".DS_Store"
 PASSED_OVER = ("fleet.yaml.bak", ".env.lock", FINDER)
 #: As lib-common.sh's _HELD_FRESH_S: an older limit marker means the limit is no longer on the screen.
 LIMIT_FRESH_S = 300
@@ -202,6 +201,9 @@ def _at_rest(package):
 def _ready(package, current, *, live):
     """Nothing here waits: no bot for its usage limit or a sign-in, and with ``live`` no edit for its own update.
     Returns the digest of the host settings file, None for absent."""
+    if line := waiting_team_file(package.installation.data_root,
+                                 [item["manifest"] for item in current["fleets"].values()]):
+        raise TeamAddRefused("team_file_waiting", line)
     held = waiting_bots(current)
     if held:
         raise TeamAddRefused("bot_waiting", "At a Claude usage limit: " + ", ".join(held)
