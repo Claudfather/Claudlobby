@@ -836,7 +836,9 @@ for bot_dir in "$BOTS_DIR"/*/; do
     _session_alive=0
     if check_tmux_session "$session_name" "$_bot_socket"; then
         _session_alive=1
-        _pane_buf=$(bot_tmux "$_bot_socket" capture-pane -t "=${session_name}:" -p 2>/dev/null) || _member_observed=0
+        # Not the plain capture: Check 3 asks whether the input box is empty, and a
+        # hint whose words no list holds would read as typed text there.
+        _pane_buf=$(pane_capture "$_bot_socket" "=${session_name}:" 2>/dev/null) || _member_observed=0
     fi
 
     # --- No installed unit: stopped on purpose, or a unit gone missing (#2243) ---
@@ -1145,15 +1147,15 @@ for bot_dir in "$BOTS_DIR"/*/; do
                     #     its interrupt hint or its activity line (a long tool call,
                     #     a subagent, or a long-thinking turn whose timer ticks
                     #     above the five lines hashed here); or
-                    #   - at its prompt: pane_compact_ready reads the whole screen
-                    #     as idle with an empty box, whether or not keepalive left
-                    #     its idle marker.
+                    #   - at its prompt: pane_at_rest reads the whole screen as
+                    #     idle with an empty box, or one that only holds a
+                    #     suggestion, whether or not keepalive left its idle marker.
                     # Any of these means busy/idle, NOT stuck.
                     if [ "$elapsed" -ge "$pane_stuck_threshold" ] \
                         && ! marker_is_newer "$bot_dir/data/.idle" "$bot_dir/data/.last-tool-call" \
                         && ! marker_age_within "$bot_dir/data/.last-tool-call" "${KEEPALIVE_ACTIVE_WINDOW_S:-$_ACTIVE_WINDOW_DEFAULT}" \
                         && ! pane_is_busy "$_pane_buf" \
-                        && ! pane_compact_ready "$_pane_buf" >/dev/null; then
+                        && ! pane_at_rest "$_pane_buf"; then
                         _pane_stuck='{"unchanged_since_epoch":'"$prev_ts"',"quiet_since_epoch":'"$quiet_since"',"elapsed_seconds":'"$elapsed"'}'
                     fi
                 else
@@ -1209,13 +1211,12 @@ for bot_dir in "$BOTS_DIR"/*/; do
     # a hang (an Enter submits the text, a restart discards it), so it keeps
     # activity_stuck quiet, page or no page; a running turn is still judged.
     held_marker="$bot_dir/data/.held"
-    # A bot with no session that was stopped on purpose, or that the checks above
-    # report as down (no unit, a down unit, a crash loop), has no turn to be stuck
-    # in: its markers stopped with the session, and reading them would call the
-    # stop, or the outage, a hang as well (#2704).
+    # A bot that names a service and has no session has no turn to be stuck in:
+    # its markers stopped with the session, and reading them would call the stop,
+    # or the outage that the checks above report, a hang as well (#2704). One that
+    # names none is judged by its markers alone.
     _no_turn=0
-    if [ "$_session_alive" -eq 0 ] \
-        && [ $(( _stopped + _unit_missing + _svc_down + _svc_crashloop )) -gt 0 ]; then _no_turn=1; fi
+    if [ "$_session_alive" -eq 0 ] && [ -n "$BOT_SERVICE" ]; then _no_turn=1; fi
     _held_turn=""
     if [ "$_no_turn" -eq 0 ] && marker_age_within "$held_marker" "$_HELD_FRESH_S"; then
         _held_turn=none
