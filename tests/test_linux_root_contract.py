@@ -942,7 +942,7 @@ SHELL_VARIABLES = {
     "claudlobby/_runtime_scripts/pre-stop-handoff.sh": ["$CLAUDLOBBY_CLI"],
     "claudlobby/_runtime_scripts/reconcile-fleet.sh": ["$_TMUX_BIN"],
     "claudlobby/_runtime_scripts/reload-fleet.sh": ["$@", "$CLAUDLOBBY_CLI", "$_claude"],
-    "claudlobby/_runtime_scripts/runtime-admission.sh": ["$CLAUDLOBBY_CLI"],
+    "claudlobby/_runtime_scripts/runtime-admission.sh": ["$CLAUDLOBBY_CLI", "$_NATIVE_ADMISSION_PYTHON"],
     "claudlobby/_runtime_scripts/selfstart-snapshot.sh": ["$r_cmp"],
     "claudlobby/_runtime_scripts/setup-github-app.sh": ["$MINT", "$dep"],
     "claudlobby/_runtime_scripts/signal-guard.sh": ["$JQ"],

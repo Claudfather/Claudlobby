@@ -303,6 +303,170 @@
         "unapproved": "Tailscale asked for an approval of its own, and it was not given.",
         "failed": "Everything else: a computer that isn't Linux, an answer the page can't use, a step that ran out of time, and THE COMPUTER DOES NOT ANSWER: no connection within 60 seconds though Tailscale says it is online."
       }
+    },
+    "setup-looks-at-a-new-computer": {
+      "about": "Setup asks with `detail_version`: nothing is installed. `fault` and `left_off` come with it.",
+      "world": "updates",
+      "request": {
+        "action": "update-status",
+        "input": {
+          "schema_version": 1,
+          "expected_uid": 1000,
+          "compare_revision": "0000000000000000000000000000000000000003",
+          "detail_version": 1
+        }
+      },
+      "exit": 0,
+      "answer": {
+        "binding_sha256": null,
+        "fault": null,
+        "installed_revision": null,
+        "interpreter": null,
+        "left_off": null,
+        "operation": "host-update-status-v1",
+        "receipt_is_ancestor": null,
+        "recorded_revision": null,
+        "relation": null,
+        "schema_version": 1,
+        "setup": null,
+        "state": "absent",
+        "update": null
+      }
+    },
+    "an-install-was-cut-off": {
+      "about": "An install stopped part way at the page's own version (`relation: same`): installing again goes on with it.",
+      "world": "updates",
+      "request": {
+        "action": "update-status",
+        "input": {
+          "schema_version": 1,
+          "expected_uid": 1000,
+          "compare_revision": "0000000000000000000000000000000000000003",
+          "detail_version": 1
+        }
+      },
+      "exit": 0,
+      "answer": {
+        "binding_sha256": null,
+        "fault": null,
+        "installed_revision": null,
+        "interpreter": null,
+        "left_off": null,
+        "operation": "host-update-status-v1",
+        "receipt_is_ancestor": null,
+        "recorded_revision": "0000000000000000000000000000000000000003",
+        "relation": "same",
+        "schema_version": 1,
+        "setup": null,
+        "state": "incomplete",
+        "update": null
+      }
+    },
+    "an-install-of-another-version-was-cut-off": {
+      "about": "The same, but at another version (`relation: other`): installing the page's version can't go on with it.",
+      "world": "updates",
+      "request": {
+        "action": "update-status",
+        "input": {
+          "schema_version": 1,
+          "expected_uid": 1000,
+          "compare_revision": "ffffffffffffffffffffffffffffffffffffffff",
+          "detail_version": 1
+        }
+      },
+      "exit": 0,
+      "answer": {
+        "binding_sha256": null,
+        "fault": null,
+        "installed_revision": null,
+        "interpreter": null,
+        "left_off": null,
+        "operation": "host-update-status-v1",
+        "receipt_is_ancestor": null,
+        "recorded_revision": "0000000000000000000000000000000000000003",
+        "relation": "other",
+        "schema_version": 1,
+        "setup": null,
+        "state": "incomplete",
+        "update": null
+      }
+    },
+    "a-start-never-handed-over": {
+      "about": "The first start was written down and never began (`left_off`): `update-continue` with its `request_id` goes on.",
+      "world": "updates",
+      "request": {
+        "action": "update-status",
+        "input": {
+          "schema_version": 1,
+          "expected_uid": 1000,
+          "compare_revision": "0000000000000000000000000000000000000003",
+          "detail_version": 1
+        }
+      },
+      "exit": 0,
+      "answer": {
+        "binding_sha256": "0000000000000000000000000000000000000000000000000000000000000002",
+        "fault": null,
+        "installed_revision": "0000000000000000000000000000000000000003",
+        "interpreter": "same",
+        "left_off": true,
+        "operation": "host-update-status-v1",
+        "receipt_is_ancestor": true,
+        "recorded_revision": "0000000000000000000000000000000000000003",
+        "relation": "same",
+        "schema_version": 1,
+        "setup": "in_use",
+        "state": "recorded",
+        "update": {
+          "dispatched": false,
+          "entered_seconds": null,
+          "failed": false,
+          "health_errors": [],
+          "kind": "start",
+          "maintenance": false,
+          "outcome": null,
+          "pending_seconds": null,
+          "phase": "quiesce",
+          "refused_edit": false,
+          "request_id": "00000000-0000-4000-8000-000000000001",
+          "runner": "none",
+          "runtime_busy": false,
+          "stage": null,
+          "target": "0000000000000000000000000000000000000003",
+          "unhealthy_units": 0,
+          "units": null,
+          "waiting": false
+        }
+      }
+    },
+    "setups-folder-holds-something-else": {
+      "about": "`blocked`: something in setup's folder isn't from setup. `fault` names the kind; nothing is removed.",
+      "world": "updates",
+      "request": {
+        "action": "update-status",
+        "input": {
+          "schema_version": 1,
+          "expected_uid": 1000,
+          "compare_revision": "0000000000000000000000000000000000000003",
+          "detail_version": 1
+        }
+      },
+      "exit": 0,
+      "answer": {
+        "binding_sha256": null,
+        "fault": "unknown_content",
+        "installed_revision": null,
+        "interpreter": null,
+        "left_off": null,
+        "operation": "host-update-status-v1",
+        "receipt_is_ancestor": null,
+        "recorded_revision": null,
+        "relation": null,
+        "schema_version": 1,
+        "setup": null,
+        "state": "blocked",
+        "update": null
+      }
     }
   }
 }
