@@ -94,6 +94,14 @@ FILES = {"restore": "files"}
      ["The page that shows the teams' work (plane-view) of this computer could not start: its service does not run."]),
     ([unit("claudlobby-example.service", **READY)],
      ["The service example of this computer could not start: its service does not run."]),
+    # A first start's own services, which it asks once more at its end.
+    ([unit(RECORDER, restore="done")],
+     ["The recorder (plane-daemon) of this computer was started, but it does not answer and may keep stopping."]),
+    ([unit(RECORDER, restore="done"), unit("claudlobby-plane-owner.service", restore="done")],
+     ["The recorder (plane-daemon) and the service behind the workspace chat (plane-owner) of this computer were started, "
+      "but they do not answer and may keep stopping."]),
+    ([unit("com.example.acme.keepalive.timer", team="acme", restore="done")],
+     ["The watchdog (keepalive) of team acme is off: the reason is in claudlobby host update status --full."]),
     # A timed job: on Linux a service and its timer, which is one job, and on a Mac one unit.
     ([unit("com.example.acme.keepalive.service", team="acme", scheduled=True, **FILES),
       unit("com.example.acme.keepalive.timer", team="acme", **FILES)],

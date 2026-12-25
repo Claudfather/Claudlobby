@@ -317,7 +317,7 @@ def test_a_failed_start_is_reported_with_cores_line_and_continued_only_by_its_re
     assert refused.value.code == "start_failed"
     assert refused.value.data["request_id"] == first.data["request_id"]
     line = refused.value.data["line"]
-    assert "The recorder (plane-daemon) of this computer could not start: " in line
+    assert "The recorder (plane-daemon) of this computer was started, but it does not answer" in line
     assert f"claudlobby host update continue --expected-request {first.data['request_id']} " in line
     assert computer.channel.cards == [] and case.dispatches == [first.data["request_id"]]
     # Continued over the account channel by its own request id, never by a guide run.
