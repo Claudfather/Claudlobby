@@ -184,10 +184,24 @@ def _current_service_observations(fleet, paths, bots):
             state = props.get("ActiveState")
             if state not in {"active", "inactive", "failed", "activating", "deactivating"}:
                 continue
+            if props.get("LoadState") == "unloaded":
+                state = "unloaded"  # launchd does not have the job, which is not a job whose launcher ended
             result[bot] = (state == "active", state, bool(unit.installed))
         return result
     except (OSError, ValueError, RuntimeError):
         return unknown
+
+
+def service_running(observed: tuple, live: bool) -> bool:
+    """Whether one bot's service runs, from its ``_current_service_observations`` answer and
+    whether its session is live: the one rule of ``fleet status``, ``bot status`` and ``host doctor``.
+
+    launchd's launcher may end while the bot's private session goes on, so on a Mac an enrolled,
+    loaded job that reads inactive runs as long as its session does. The lifecycle owner's
+    ``_confirm_running`` accepts the same case.
+    """
+    active, state, enrolled = observed
+    return active or bool(enrolled and live and state == "inactive" and platform.system() == "Darwin")
 
 
 def _check_tmux_sessions(fleet, paths, bots=None) -> set[str]:
@@ -553,7 +567,8 @@ def collect_fleet_status(
         # names the unit after (com.<fleet>.<bot>), not the bare bot id.
         label = _read_service_label(bot_dir) if current_services is None else ""
         if current_services is not None:
-            bs.service_active, bs.service_sub, _ = current_services[bot_id]
+            bs.service_sub = current_services[bot_id][1]
+            bs.service_active = service_running(current_services[bot_id], bs.tmux_alive)
         elif is_linux:
             bs.service_active, bs.service_sub = _check_systemd_service(bot_id, label)
         elif label:
@@ -998,7 +1013,9 @@ def format_bot_detail(bs: BotStatus) -> str:
     if bs.first_use:
         lines.append(f"  Claude:     {bs.first_use}, and does not get past it by itself:")
         lines.append(f"              {bs.first_use_do}")
-    lines.append(f"  Service:    {_service_display(bs)} ({bs.service_sub})")
+    ended = bs.service_active and bs.service_sub == "inactive"
+    lines.append(f"  Service:    {_service_display(bs)} "
+                 f"({'its launcher has ended, the session goes on' if ended else bs.service_sub})")
     lines.append(f"  Tmux:       {_tmux_display(bs)}")
     lines.append(f"  Heartbeat:  {_heartbeat_display(bs)}"
                  + (f" (plane unreachable: {bs.plane_unreachable})" if bs.plane_unreachable else ""))
@@ -1038,6 +1055,8 @@ def format_json(statuses: list[BotStatus], fleet_name: str,
                 "name": bs.name,
                 "state": bs.state,
                 "service_active": bs.service_active,
+                # the native word: "inactive" beside a true service_active is a Mac
+                # launcher that has ended while its session goes on
                 "service_sub": bs.service_sub,
                 # Explicit: the obvious scripted read is `if not
                 # service_active`, which is the same collapse this fixes.

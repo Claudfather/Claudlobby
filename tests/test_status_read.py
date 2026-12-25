@@ -172,7 +172,7 @@ def test_uptime_joins_only_the_current_fleet_monitors(active, monkeypatch, manag
 
 
 @pytest.mark.parametrize("manager", ["Linux", "Darwin"])
-@pytest.mark.parametrize("evidence", ["complete", "unknown", "wrong_placement"])
+@pytest.mark.parametrize("evidence", ["complete", "unknown", "wrong_placement", "unloaded"])
 def test_git_native_status_uses_exact_inventory_placement_and_preserves_unknown(tmp_path, monkeypatch, manager, evidence):
     from dataclasses import replace
     import os
@@ -191,7 +191,9 @@ def test_git_native_status_uses_exact_inventory_placement_and_preserves_unknown(
     monkeypatch.setattr(config_units, "current_git_declarations", lambda *args: (declaration,))
     unit = SimpleNamespace(declaration=declaration, installed=(SimpleNamespace(path=str(directory / source.name)),),
                            target=domain + "/bot" if domain else source.name,
-                           properties=(("ActiveState", "active"),))
+                           properties=(("LoadState", "loaded"), ("ActiveState", "active")))
+    if evidence == "unloaded":  # only launchd's reading has the word, and always beside inactive
+        unit.properties = (("LoadState", "unloaded"), ("ActiveState", "inactive"))
     if evidence == "wrong_placement":
         if manager == "Darwin":
             unit.target = f"gui/{os.getuid()}/bot"
@@ -205,7 +207,8 @@ def test_git_native_status_uses_exact_inventory_placement_and_preserves_unknown(
         return SimpleNamespace(require_complete=lambda: inventory)
     monkeypatch.setattr(supervision_inventory, "collect_enrollment", collect)
     observed = status._current_service_observations(SimpleNamespace(name="test"), paths, ["worker"])
-    assert observed["worker"] == ((True, "active", True) if evidence == "complete" else (False, status._SVC_UNDETERMINED, None))
+    assert observed["worker"] == {"complete": (True, "active", True), "unloaded": (False, "unloaded", True)}.get(
+        evidence, (False, status._SVC_UNDETERMINED, None))
 
 from tests.fixtures.current_runtime import current_runtime as cold, tmp_path  # noqa: F401 — private selected root
 from tests.test_releases import installed  # noqa: F401 — cold dependency
@@ -300,25 +303,52 @@ def test_git_status_stop_record_requires_observed_deenrollment_and_no_live_sessi
         assert (row.stopped_since, row.stopped_by, row.stop_reason) == (None, None, None)
 
 
-@pytest.mark.parametrize("manager, state, live, healthy", [
-    ("Linux", "active", True, True), ("Linux", "inactive", True, False),
-    ("Darwin", "active", True, True), ("Darwin", "inactive", True, True),
-    ("Darwin", "inactive", False, False),
+_RUNNING = pytest.mark.parametrize("manager, state, enrolled, live, runs", [
+    ("Linux", "active", True, True, True), ("Linux", "inactive", True, True, False),
+    ("Darwin", "active", True, True, True), ("Darwin", "inactive", True, True, True),
+    ("Darwin", "inactive", True, False, False), ("Darwin", "inactive", False, True, False),
+    ("Darwin", "failed", True, True, False), ("Darwin", "unloaded", True, True, False),
 ])
-def test_git_doctor_accepts_only_live_darwin_exited_launcher(monkeypatch, manager, state, live, healthy):
+
+
+@_RUNNING
+def test_git_doctor_accepts_only_live_darwin_exited_launcher(monkeypatch, manager, state, enrolled, live, runs):
     import platform
     from claudlobby import doctor, status
     paths = SimpleNamespace(package=SimpleNamespace(installation=object()))
     fleet = SimpleNamespace(bots={"worker": object()})
     monkeypatch.setattr(platform, "system", lambda: manager)
     monkeypatch.setattr(status, "_current_service_observations", lambda *args:
-                        {"worker": (state == "active", state, True)})
+                        {"worker": (state == "active", state, enrolled)})
     monkeypatch.setattr(status, "_check_tmux_sessions", lambda *args: {"worker"} if live else set())
     report = doctor.DoctorReport()
     doctor.check_services(fleet, paths, report)
-    assert bool(report.passed) is healthy
-    assert report.has_failures is not healthy
-    assert not report.warnings
+    assert bool(report.passed) is runs
+    assert report.has_failures is (enrolled and not runs)
+    assert bool(report.warnings) is not enrolled
+
+
+@_RUNNING
+def test_git_status_says_of_a_service_what_doctor_says(active, monkeypatch, manager, state, enrolled, live, runs):
+    import json
+    import platform
+    from claudlobby import active_config, brief, status
+    from tests.test_task_read_cli import _use_git_current
+    root, package, _ = _use_git_current(active, monkeypatch)
+    context = active_config.load_active_context(root, "example", package=package)
+    monkeypatch.setattr(platform, "system", lambda: manager)
+    monkeypatch.setattr(status, "_current_service_observations", lambda *args:
+                        {"worker": (state == "active", state, enrolled)})
+    monkeypatch.setattr(status, "_check_tmux_sessions", lambda *args: {"worker"} if live else set())
+    monkeypatch.setattr(status, "_live_context", lambda *args: None)
+    monkeypatch.setattr(brief, "plane_session", lambda *args: (None, "not observed in this test"))
+    rows = status.collect_fleet_status(context.fleet, context.paths, only="worker")
+    data = json.loads(status.format_json(rows, "example"))["bots"][0]
+    assert (data["service_active"], data["service_sub"], data["service_undetermined"]) == (runs, state, False)
+    assert f"{int(runs)}/1 up" in status.format_table(rows, "example")
+    detail = status.format_bot_detail(rows[0])
+    word = "its launcher has ended, the session goes on" if runs and state == "inactive" else state
+    assert f"  Service:    {'up' if runs else 'down'} ({word})\n" in detail
 
 
 def test_git_status_refuses_current_config_change_during_native_read(active, monkeypatch):
