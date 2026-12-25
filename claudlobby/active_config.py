@@ -339,6 +339,10 @@ def config_absent(root: Path) -> bool:
     return False
 
 
+class NothingCommitted(PlanError):
+    """There is no committed configuration at all: no team of this installation has started yet."""
+
+
 class _Passed(NamedTuple):
     """One committed file this process saw pass its check, and what the check asked the computer."""
     file: tuple  # the hash of its bytes, the installation, the home folder
@@ -398,7 +402,8 @@ def _read_published(root: Path, installation: Installation, revision: str | None
     except (OSError, ValueError, TypeError, KeyError) as exc:
         if isinstance(exc, PlanError):
             raise
-        raise PlanError("effective configuration is missing or invalid") from exc
+        raise (NothingCommitted if config_absent(root) else PlanError)(
+            "effective configuration is missing or invalid") from exc
 
 
 def read_current_config(root: Path, *, installation: Installation, revision: str | None = None,
