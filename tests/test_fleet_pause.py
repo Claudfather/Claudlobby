@@ -22,8 +22,11 @@ from tests.test_releases import installed  # noqa: F401 — cold fixture depende
 from tests.test_task_write_cli import _call, active  # noqa: F401 — real selected activation fixture
 
 DENIED = "only a person at this computer or this fleet's manager may pause or resume it"
-HOLDS = ("The check-in beat starts no new work until `fleet resume`. No bot is stopped: running "
-         "work goes on, and alerts, the overdue digest and messages still come.")
+KEPT = "a person asked for this pause, so a bot cannot take it back"
+HOLDS = ["The check-in beat starts no new work until `fleet resume`. No bot is stopped: running "
+         "work goes on, and alerts, the overdue digest and messages still come. Only a worker's "
+         "report that could not be typed into the manager's box waits in `brief` until then.",
+         "Other timers keep running: the health check, and the audit sweep where it is on."]
 UNREADABLE = ("Paused: the pause record cannot be read. The check-in beat holds, but for one "
               "check-in every six hours by default; `fleet resume` removes the record.")
 
@@ -51,6 +54,16 @@ def _generated(monkeypatch, root, release):
 def _as_bot(monkeypatch, root, bot):
     monkeypatch.setenv("BOT_ID", bot)
     monkeypatch.setenv("BOT_DIR", str(root / "runtime/bots" / bot))
+
+
+def _manager(monkeypatch, capsys, root, release):
+    """Runs a `fleet` command as the fleet's manager; around it, a person at this computer asks."""
+    def run(*argv, **options):
+        with monkeypatch.context() as env:
+            _generated(env, root, release)
+            _as_bot(env, root, "manager")
+            return _call(capsys, root, "fleet", *argv, **options)
+    return run
 
 
 def _line(**changes):
@@ -140,7 +153,7 @@ def test_a_second_pause_or_resume_changes_nothing(active, capsys):  # noqa: F811
     first = _say(capsys, root, "fleet", "pause", "--reason", "hold everything")
     record = json.loads(_record(root).read_text())
     since = f"since {record['since']}, by operator, because hold everything"
-    assert first == [f"example: paused {since}", HOLDS]
+    assert first == [f"example: paused {since}", *HOLDS]
     assert stat.S_IMODE(_record(root).parent.stat().st_mode) == 0o700
     assert stat.S_IMODE(_record(root).stat().st_mode) == 0o600
     assert _say(capsys, root, "fleet", "pause", "--reason", "again") == [
@@ -180,6 +193,44 @@ def test_a_worker_is_refused_and_the_manager_is_recorded_by_name(active, monkeyp
 
     _as_bot(monkeypatch, root, "manager")
     assert _call(capsys, root, "fleet", "resume")["data"]["changed"] is True
+
+
+def test_a_manager_may_end_its_own_pause(active, monkeypatch, capsys):  # noqa: F811
+    root, release = active
+    manager = _manager(monkeypatch, capsys, root, release)
+    manager("pause", "--reason", "mine")
+    assert manager("resume")["data"]["pause"]["by"] == "bot:example/manager"
+    assert not _record(root).exists() and len(_events(root)) == 2
+
+
+def test_a_manager_cannot_end_a_persons_pause(active, monkeypatch, capsys):  # noqa: F811
+    root, release = active
+    manager = _manager(monkeypatch, capsys, root, release)
+    _call(capsys, root, "fleet", "pause", "--reason", "hold")
+    record = _record(root).read_text()
+    assert manager("resume", expected=4)["error"]["message"] == KEPT
+    assert manager("pause", "--reason", "mine")["data"]["changed"] is False
+    assert _record(root).read_text() == record and len(_events(root)) == 1
+
+
+def test_a_persons_pause_takes_over_a_managers(active, monkeypatch, capsys):  # noqa: F811
+    """Otherwise the person's own "hold" would last only as long as the manager wants."""
+    root, release = active
+    manager = _manager(monkeypatch, capsys, root, release)
+    manager("pause", "--reason", "mine")
+    taken = _call(capsys, root, "fleet", "pause", "--reason", "hold")["data"]
+    assert (taken["changed"], taken["pause"]["by"], taken["pause"]["reason"]) == (True, "operator", "hold")
+    assert manager("resume", expected=4)["error"]["message"] == KEPT
+    assert [event["data"]["by"] for event in _events(root)] == ["bot:example/manager", "operator"]
+    assert _call(capsys, root, "fleet", "resume")["data"]["changed"] is True
+
+
+def test_a_manager_may_remove_a_record_that_cannot_be_read(active, monkeypatch, capsys):  # noqa: F811
+    """It names nobody."""
+    root, release = active
+    _spoil(root, "damaged")
+    removed = _manager(monkeypatch, capsys, root, release)("resume")["data"]
+    assert removed["pause"] == {"state": "unreadable"} and not _record(root).exists()
 
 
 def test_a_timer_is_refused(active, monkeypatch, capsys):  # noqa: F811
@@ -262,10 +313,11 @@ def test_the_brief_says_the_pause_and_the_boot_view_clips_the_reason(active, mon
     assert _call(capsys, root, "brief")["data"]["brief"]["pause"]["reason"] == reason
     text = _say(capsys, root, "brief")
     header = next(i for i, line in enumerate(text) if line.startswith("BRIEF — "))
-    assert text[header + 1] == f"  {start}{reason}"
+    assert text[header + 1] == f"  {start}{reason}; start no new work"
     boot = _say(capsys, root, "brief", "--boot")
-    assert boot[1] == f"{start}{'x' * 80}…"
+    assert boot[1] == f"{start}{'x' * 80}…; start no new work"
     assert len("\n".join(boot)) <= BOOT_CHAR_BUDGET
+    assert pause_record.brief_pause_line({"state": "unreadable"}) == f"{UNREADABLE} Start no new work."
 
 
 @pytest.mark.parametrize("reason", ["", "  ", "two\nlines", "x" * 2001])
@@ -282,7 +334,8 @@ def test_the_help_says_what_a_pause_leaves_alone_and_the_reason_is_required(caps
     said = " ".join(capsys.readouterr().out.split())
     for words in ("until `fleet resume`", "restart or an update", "No bot is stopped",
                   "running work goes on", "alerts", "the overdue digest and messages still come",
-                  "Other timers keep running", "--reason TEXT"):
+                  "waits in `brief` until then", "Other timers keep running: the health check",
+                  "--reason TEXT"):
         assert words in said, words
     with pytest.raises(SystemExit) as refused:
         main(["fleet", "pause"])

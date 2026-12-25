@@ -84,7 +84,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from .paths import Paths, load_lib_module
-from .pause_record import pause_line, read_pause
+from .pause_record import brief_pause_line, read_pause
 from .source_state import (
     SOURCE_ABSENT,
     SOURCE_OK,
@@ -937,7 +937,7 @@ def format_brief(brief: dict) -> str:
         f"BRIEF — {brief['bot']} @ {brief['fleet']}   {_short(brief['generated_at'])}"
     )
     if brief.get("pause"):
-        out.append(f"  {pause_line(brief['pause'])}")
+        out.append(f"  {brief_pause_line(brief['pause'])}")
     if deg:
         out.append(f"  ! {len(deg)} degraded field(s) — see DEGRADED below")
     out.append("")
@@ -1269,7 +1269,7 @@ def format_boot_brief(brief: dict, prov: dict) -> str:
     work = brief.get("work")
     exempt: list[str] = [header]
     if brief.get("pause"):
-        exempt.append(pause_line(brief["pause"], limit=BOOT_PAUSE_REASON_LIMIT))
+        exempt.append(brief_pause_line(brief["pause"], limit=BOOT_PAUSE_REASON_LIMIT))
     detail: list[str] = []
 
     if not work:

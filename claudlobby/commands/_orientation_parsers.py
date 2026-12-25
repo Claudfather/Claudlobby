@@ -133,14 +133,17 @@ def register_orientation_subparsers(sub, *, list_only=None):
                 "pause", help="Hold this fleet's check-in beat until `fleet resume`; no bot is stopped",
                 description="Pause this fleet: the check-in beat starts no new work until `fleet resume`, "
                             "also after a restart or an update. No bot is stopped: running work goes on, "
-                            "and alerts, the overdue digest and messages still come. Other timers keep "
-                            "running.")
+                            "and alerts, the overdue digest and messages still come. Only a worker's "
+                            "report that could not be typed into the manager's box waits in `brief` until "
+                            "then. Other timers keep running: the health check, and the audit sweep where "
+                            "it is on.")
             pause.add_argument("--reason", required=True, metavar="TEXT", help="Why, in one line")
             pause.add_argument("--json", action="store_true", help="One schema-1 result object")
             pause.set_defaults(func=_fleet_pause_dispatch, public_command="fleet.pause")
             resume = children.add_parser("resume", help="End this fleet's pause",
                                          description="End this fleet's pause: the check-in beat starts "
-                                                     "work again.")
+                                                     "work again. The fleet's manager can end its own "
+                                                     "pause, but not one that a person asked for.")
             resume.add_argument("--json", action="store_true", help="One schema-1 result object")
             resume.set_defaults(func=_fleet_pause_dispatch, public_command="fleet.resume")
             logs = children.add_parser("logs", help="Read bounded selected-fleet bot log tails")

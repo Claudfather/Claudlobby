@@ -37,10 +37,10 @@
 #
 # A PAUSE HOLDS THE BEAT (#2065): while state/fleet-pause/<fleet>.json is there,
 # no manager of the fleet gets a beat, an early one included. It is read before
-# any session, queue or Plane read, and `fleet resume` removes it. A record that
-# cannot be read holds too, since somebody paused, but not for good: as under a
-# usage limit, one beat still goes out each time the newest is --max-quiet-s old;
-# at 0 none does. See ck_read_pause.
+# any session, queue or Plane read and again just before the send, and `fleet
+# resume` removes it. A record that cannot be read holds too, since somebody
+# paused, but not for good: as under a usage limit, one beat still goes out each
+# time the newest is --max-quiet-s old; at 0 none does. See ck_read_pause.
 set -euo pipefail
 
 LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -412,6 +412,10 @@ while IFS="$(printf '\t')" read -r bot bot_fleet bot_dir; do
     fi
     if bot_is_busy "$socket" "$bot" "$bot_dir"; then # re-check: the plane read sat between the gate and the send
         ck_skip "$bot_dir" "$bot_id" busy "mid-turn"; continue
+    fi
+    ck_read_pause # as well: `fleet pause` may have answered since the first look
+    if [ "$CK_PAUSE" = paused ]; then
+        ck_skip_once "$bot_dir" "$bot_id" "$CK_PAUSE" "$CK_PAUSE_NOTE"; continue
     fi
     if "$LIB_DIR/dispatch.sh" "$bot" "/checkin" </dev/null; then
         if [ -n "$CK_EARLY" ]; then

@@ -16,6 +16,7 @@ import time
 
 import pytest
 
+from tests import test_manager_checkin as checkin
 from tests.plane_fixtures import _checkin_decision, _checkin_triggered, _receipt_history
 from tests.test_manager_checkin import (_beat_log_tail, _dispatched, _events, _held, _log,
                                         _other_work, _plane_argv, _quiet_tick, _real_plane, _run)
@@ -62,6 +63,21 @@ def test_a_paused_fleet_gets_no_beat_and_nothing_else_is_asked(tmp_path, *, scra
     assert _beat(tmp_path, scratch_plane_env, STUB_PLANE_SKIPPED=row) == ""
     assert len(_events(tmp_path)) == 1
     assert _log(tmp_path).count(note) == 2
+
+
+def test_a_pause_that_comes_while_a_beat_is_on_its_way_holds_it(tmp_path, monkeypatch, *, scratch_plane_env):
+    """`fleet pause` answers between the first look and the send: the stand-in for the Plane's reader puts the
+    record there, and it is asked in between."""
+    record, ready = _record(tmp_path), tmp_path / "ready.json"
+    ready.write_text(_line(), encoding="utf-8")
+    puts = (f"import os\nif os.path.exists({str(ready)!r}):\n"
+            f"    os.replace({str(ready)!r}, {str(record)!r})\n")
+    monkeypatch.setattr(checkin, "STUB_PLANE_LOOKUP",
+                        checkin.STUB_PLANE_LOOKUP.replace("import os\n", puts, 1))
+    assert _beat(tmp_path, scratch_plane_env) == ""
+    assert record.exists() and _plane_argv(tmp_path) != []
+    assert _held(tmp_path) == [("checkin_skipped", "paused", "mgr")]
+    assert f"SKIP f/mgr -- fleet paused since {SINCE}, by operator, not firing" in _log(tmp_path)
 
 
 def test_end_to_end_a_quiet_fleet_is_held_and_fires_once_resumed(tmp_path, monkeypatch, *, scratch_plane_env):

@@ -84,6 +84,12 @@ def pause_line(pause: dict, *, limit: int | None = None) -> str:
     return f"Paused since {pause['since']}, by {pause['by']}, because {reason}"
 
 
+def brief_pause_line(pause: dict, *, limit: int | None = None) -> str:
+    """``pause_line`` for the reader of a brief, who is about to work: it ends with what to do."""
+    return pause_line(pause, limit=limit) + (
+        " Start no new work." if pause["state"] == "unreadable" else "; start no new work")
+
+
 def write_pause(root: Path, fleet: str, *, by: str, reason: str, request_id: str,
                 now: float | None = None) -> dict:
     """Write (or replace) the record, atomically, and return what it holds. Nobody is

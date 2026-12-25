@@ -2,7 +2,8 @@
 
 The two operations; the record itself is ``pause_record.py``. The Plane's
 ``fleet_paused`` and ``fleet_resumed`` events are the audit trail, and neither a pause
-nor a resume waits for them. No bot is stopped.
+nor a resume waits for them. No bot is stopped. As with a stop, a person's word outranks a
+bot's: a person's pause takes over a manager's, and a manager cannot end a person's.
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ from .plane.emit_api import emit_batch
 from .plane.fleet_events import fleet_event_request
 from .runtime_admission import (RuntimeIdentity, bound_runtime_release, mutation_admission,
                                 runtime_provenance, runtime_release_id)
+from .stop_request import _is_bot
 
 
 @contextmanager
@@ -119,7 +121,8 @@ def pause_fleet(*, root: Path | None, fleet: str | None, reason: str,
         request_id = str(uuid4())
         with _locked(path) as was_closed:
             standing = dict(_UNREADABLE) if was_closed else read_pause(data_root, name)
-            changed = standing is None or standing == _UNREADABLE
+            changed = (standing is None or standing == _UNREADABLE
+                       or _is_bot(standing["by"]) and not _is_bot(by))
             if changed:
                 if standing and path.is_dir() and not path.is_symlink():
                     _remove(path)
@@ -143,6 +146,9 @@ def resume_fleet(*, root: Path | None, fleet: str | None,
         if read_pause(data_root, name) is not None:  # resuming no pause creates nothing
             with _locked(path) as was_closed:
                 standing = dict(_UNREADABLE) if was_closed else read_pause(data_root, name)
+                # An unreadable record names nobody, so it may be anyone's to remove.
+                if standing and _is_bot(by) and not _is_bot(standing.get("by", by)):
+                    raise FleetPauseError("a person asked for this pause, so a bot cannot take it back")
                 if standing:
                     _remove(path)
         recording = "not_requested"
