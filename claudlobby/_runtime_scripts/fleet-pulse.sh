@@ -643,12 +643,13 @@ _wip_payload() {   # <state_dir> <bot_id> <repo_name> <porcelain-text>
 
     # THE BOUND IS STATED, never implied (#1742 estate-wide): paths_shown beside
     # paths_total, so a capped list can never read as the whole of the dirt.
+    # The loop can stop before the text ends, hence `|| true`, as in pane_is_idle.
     while IFS= read -r line; do
         [ "$shown" -lt "$max" ] || break
         [ -z "$paths" ] || paths="$paths,"
         paths="$paths\"$(json_escape "$line")\""
         shown=$(( shown + 1 ))
-    done < <(printf '%s\n' "$porcelain")
+    done < <(printf '%s\n' "$porcelain" 2>/dev/null || true)
 
     # How long this EXACT state has been true, by the hash+timestamp idiom
     # check 3 already uses for pane_stuck -- one idiom in this file, not two.
