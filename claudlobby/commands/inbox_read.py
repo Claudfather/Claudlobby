@@ -105,7 +105,8 @@ def dispatch(args) -> CommandOutput:
             from ..workstreams import blocked_waits
             waits = blocked_waits(session.pr.workstream_registry(
                 session.conn, destination.fleet.name,
-                lease_days=destination.fleet.workstreams.lease_days)["workstreams"],
+                lease_days=destination.fleet.workstreams.lease_days,
+                tasks=page.snapshot.tasks)["workstreams"],
                 int(datetime.now(timezone.utc).timestamp()))
             degraded = []
             on_their_way = answers_on_their_way(

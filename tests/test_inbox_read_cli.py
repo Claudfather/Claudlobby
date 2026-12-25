@@ -15,7 +15,7 @@ from tests.fixtures.current_runtime import current_runtime as cold, tmp_path  # 
 from tests.test_releases import installed  # noqa: F401 — cold fixture dependency
 from tests.test_task_read_cli import active  # noqa: F401 — selected private release
 from tests.test_task_read_cli import TASK_HEX, _check_page, _event_plane, _events_printed
-from tests.test_task_state import _assignment, _event, _task
+from tests.test_task_state import _assignment, _event, _insert, _task
 
 
 def test_inbox_keeps_fleet_work_and_viewer_reports_separate(active, monkeypatch, capsys):  # noqa: F811
@@ -117,6 +117,36 @@ def test_inbox_keeps_fleet_work_and_viewer_reports_separate(active, monkeypatch,
     assert operator["viewer_selection"] == "manager_default"
     assert [item["task_id"] for item in operator["work"]["items"]] == ["wi_inbox"]
     assert counts() == before  # reads never register a human or ACK a report
+
+
+def test_inbox_loads_the_tasks_of_the_fleet_once(active, monkeypatch, capsys):  # noqa: F811
+    """The open work, the waiting questions and the blocked workstreams come from one read of the fleet's tasks."""
+    root, host = active
+    fleet = read_current_identity_bindings(root, "example", package=host.package)["fleet_uid"]
+    with sqlite3.connect(db_file(root)) as conn:
+        for tid, wid, event in (("wi_asked", "ws_waits", "escalated"), ("wi_ended", "ws_ended", "cancelled")):
+            _insert(conn, "workstreams", workstream_id=wid, title=wid, opened_by_uid="actor_manager", fleet_uid=fleet)
+            _insert(conn, "events", kind="workstream", workstream_id=wid, event="blocked", fleet_uid=fleet)
+            _task(conn, tid, fleet_uid=fleet)
+            conn.execute("UPDATE work_items SET workstream_id=? WHERE work_item_id=?", (wid, tid))
+            _event(conn, tid, None, event, fleet_uid=fleet)
+    doors, loads = load_lib_module(source_package().native, "dispatch-overdue.py"), []
+    open_plane = doors.open_plane
+
+    def watched(**scope):
+        session = open_plane(**scope)
+        session.conn.set_trace_callback(lambda sql: loads.append(sql) if sql.startswith("SELECT * FROM work_items") else None)
+        return session
+
+    monkeypatch.setattr(doors, "open_plane", watched)
+    monkeypatch.setattr(brief, "load_dispatch_doors", lambda paths: doors)
+    assert main(["--root", str(root), "--json", "fleet", "inbox"]) == 0
+    data = json.loads(capsys.readouterr().out)["data"]
+    assert [item["task_id"] for item in data["work"]["items"]] == ["wi_asked"]
+    assert [row["task_id"] for row in data["attention"]["recorded_escalations"]] == ["wi_asked"]
+    # Both workstreams were blocked; the other one ended with its only task.
+    assert [row["id"] for row in data["attention"]["blocked_workstream_waits"]] == ["ws_waits"]
+    assert len(loads) == 1
 
 
 def test_git_inbox_cursor_binds_committed_config_not_null_release(active, monkeypatch, capsys):
