@@ -16,6 +16,7 @@ from pathlib import Path
 import yaml
 
 from .commands.setup import OPENING_RULE, _template_content, kickoff
+from .composer import WORKER_SUDO_DENY
 from .plane import starter_team, team_words
 from .team_choices import Bot, Choices, Names, Place, names, read
 
@@ -49,7 +50,7 @@ WITHOUT = {
     "job-analyst": "answers questions about your data", "job-pipelines": "builds the steps that bring data in",
     "job-record-keeper": "keeps the project's notes true", "job-lookout": "sorts alerts and logs",
     "job-seo": "helps people find your pages in a search", "job-content": "drafts posts and email campaigns",
-    "job-site-copy": "writes product pages", "job-ads": "plans ad tests", "job-customer-care": "drafts answers to customers",
+    "job-writer": "writes pages, emails and posts", "job-site-copy": "writes product pages", "job-ads": "plans ad tests", "job-customer-care": "drafts answers to customers",
     "job-chief-of-staff": "plans your day", "job-evidence-reviewer": "runs the work to check each claim",
     "job-model-reviewer": "checks whether the numbers in a change are right",
     "job-warehouse-reviewer": "checks what a change costs to run", "job-reviewer": "tries to break each change",
@@ -104,6 +105,10 @@ def _seats(shipped: Mapping[str, dict]) -> dict[str, Seat]:
     return seats
 
 
+def _lead(choices: Choices) -> Bot:
+    return next(bot for bot in choices.bots if bot.mark == choices.lead)
+
+
 def _mission(bot: Bot, seat: Seat, leads: bool) -> str:
     if seat.place.own_job:
         return bot.job
@@ -125,7 +130,7 @@ def _team_bots(shipped: Mapping[str, dict], choices: Choices, named: Names, seat
     """Two bots or more. The website team's three bots show what each role may do."""
     lead_shape, engineer, reviewer = (shipped[WEBSITE]["bots"][name] for name in ("lead", "engineer", "reviewer"))
     shapes = {"engineer": engineer, "reviewer": reviewer, "adviser": {**reviewer, "role": "adviser"}}
-    website = choices.bots[[bot.mark for bot in choices.bots].index(choices.lead)].place == f"{WEBSITE}.lead" and (
+    website = _lead(choices).place == f"{WEBSITE}.lead" and (
         sorted(bot.place for bot in choices.bots) == sorted(f"{WEBSITE}.{name}" for name in shipped[WEBSITE]["bots"]))
     others = [named.bots[bot.mark] for bot in choices.bots if bot.mark != choices.lead]
     bots = {}
@@ -148,7 +153,8 @@ def _team_bots(shipped: Mapping[str, dict], choices: Choices, named: Names, seat
 
 
 def _alone(body: dict, choices: Choices, named: Names, seats: Mapping[str, Seat], project_team: dict) -> dict:
-    """One bot. ``body`` is the chief of staff's file: no timers, and no tool that writes files."""
+    """One bot. ``body`` is the chief of staff's file: no timers, and no tool that writes files. Its defaults
+    get the project here, for a bot that changes one."""
     bot, = choices.bots
     seat, (shape,) = seats[bot.place], body["bots"].values()
     if seat.job == CHIEF_JOB:
@@ -163,6 +169,9 @@ def _alone(body: dict, choices: Choices, named: Names, seats: Mapping[str, Seat]
         reader = project_team["bots"]["reviewer"]["tool_permissions"]["deny"]
         shape = {**shape, "tool_permissions": {"allow": engineer["allow"], "deny": [
             rule for rule in shape["tool_permissions"]["deny"] if rule not in reader]}}
+    # A manager may raise its own privileges, and a bot alone is one. This one does the work, so it may not.
+    rules = shape["tool_permissions"]
+    shape = {**shape, "tool_permissions": {**rules, "deny": [*rules["deny"], *WORKER_SUDO_DENY]}}
     return {named.bots[bot.mark]: _entry(shape, bot, expertise, _mission(bot, seat, False))}
 
 
@@ -201,7 +210,7 @@ def _job_line(bot, seat: Seat, hands_out: bool, check) -> str:
 
 def _gaps(choices: Choices, shipped: Mapping[str, dict], seats: Mapping[str, Seat], missing_roles: set[str]) -> list[str]:
     """What nobody on this team does, because of who leads or who was taken off."""
-    lead = next(bot for bot in choices.bots if bot.mark == choices.lead)
+    lead = _lead(choices)
     if len(choices.bots) == 1:
         return ["Nobody to lead yet."] if seats[lead.place].place.role == "lead" else []
     here = {seats[bot.place].job for bot in choices.bots if bot is not lead}
@@ -221,9 +230,11 @@ def _card(choices: Choices, named: Names, content: bytes, package, shipped, seat
     fleet, _ = load_fleet_snapshot(package.seeds / f"examples/teams/{WEBSITE}/fleet.yaml", content, None)
     root = package.installation.data_root  # nothing is read there: the team has no folder yet
     paths = Paths(root=root, fleet_dir=root / "local" / named.team, package=package)
-    check, alone = starter_team._checker(fleet, paths), len(choices.bots) == 1
     rules = {name: starter_team._rules(bot, paths) for name, bot in fleet.bots.items()}
-    lead = fleet.bots[fleet.manager]
+    lead, alone = fleet.bots[fleet.manager], len(choices.bots) == 1
+
+    def check(rule):
+        return starter_team.holds(rule, fleet, paths, list(rules.values()))
 
     def does(name, bot):
         if any(rule.startswith("Edit(./projects/") for rule in rules[name][0]):
@@ -242,17 +253,23 @@ def _card(choices: Choices, named: Names, content: bytes, package, shipped, seat
     allow, _ = rules[fleet.manager]
     told = starter_team._told(lead, paths)
     may = ["Takes your requests and does the work itself." if alone else "Hands out the work and talks to you."]
-    if "Bash(claudlobby --json project merge *)" in allow:
+    if changes and "Bash(claudlobby --json project merge *)" in allow:
         may.append("Asks for your OK before a change goes into the project.")
     if "you never edit or commit in the project yourself" in told:
         may.append("Is told to change no files in the project.")
+    if yaml.safe_load(content)["fleet"]["defaults"]["jobs"]["manager-checkin"]["enroll"]:
+        may.append("Looks after open work from time to time, without being asked.")
+    if "nothing you have can send, book, pay, buy, cancel or delete for them." in told:
+        may.append("Is told to send, book, pay, buy and delete nothing itself.")
     held = _holding(team_words.CAN, check)
     can = ["Run commands on this computer under your account."]
-    can += [line for line in ("Look things up on the web.",) if line in held]
+    if "Look things up on the web." in held:
+        can.append("Look things up on the web.")
     if changes:
         can.append("Change files in its own copy of the project, on branches of its own." if alone
                    else "Change files in their own copies of the project, on branches of their own.")
-        can += [line for line in ("Install what the project needs, and run its tests and build.",) if line in held]
+        if "Install what the project needs, and run its tests and build." in held:
+            can.append("Install what the project needs, and run its tests and build.")
     if not alone:
         can.append("Write to each other and hand work on.")
     can.append("Send you one first message, asking what to do first.")

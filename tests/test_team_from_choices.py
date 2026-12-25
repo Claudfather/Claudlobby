@@ -11,7 +11,7 @@ import pytest
 import yaml
 
 from claudlobby.commands.setup import OPENING_RULE, _template_content
-from claudlobby.composer import _render_startup_prompt, compose_claude_md, compose_settings_local
+from claudlobby.composer import WORKER_SUDO_DENY, _render_startup_prompt, compose_claude_md, compose_settings_local
 from claudlobby.config import load_fleet_snapshot
 from claudlobby.paths import Paths
 from claudlobby.plane import starter_team, team_words
@@ -102,13 +102,16 @@ def _check_team(it, fleet, paths, choices):
     """What holds for every team of two bots or more."""
     lead = it.names.bots[choices["lead"]]
     assert fleet.manager == lead and fleet.bots[lead].startup_prompt.count("greet the person") == 1
-    website = all(bot.expertise[0] == "project-team" and "specialist-team" not in bot.expertise for bot in fleet.bots.values())
+    marks = [bot["from"] for bot in choices["bots"]]
+    website = sorted(marks) == sorted(_marks("project-team")) and next(
+        bot["from"] for bot in choices["bots"] if bot["id"] == choices["lead"]) == "project-team.lead"
     for raw in choices["bots"]:
         name = it.names.bots[raw["id"]]
         bot, (allow, deny) = fleet.bots[name], map(set, starter_team._rules(fleet.bots[name], paths))
         leads, role = name == lead, SEATS[raw["from"]].place.role
         assert (MERGE in allow) == leads
         assert ("project-team-lead" in bot.expertise) == leads
+        assert ("specialist-team" in bot.expertise) != website
         assert ("specialist-team-lead" in bot.expertise) == (leads and not website)
         assert (OPENING_RULE in allow) == leads
         assert ("job-" in " ".join(set(bot.expertise) & set(ROUTING.values()))) == (leads and choices["from"] in ROUTING)
@@ -134,9 +137,12 @@ def test_anyone_may_lead_and_anyone_may_be_taken_off(made, team):
         it, fleet, paths = made(choices)
         _check_team(it, fleet, paths, choices)
         job = SEATS[marks[off]].job
-        if len(marks) > 4 and job in WITHOUT and SEATS[marks[off]].place.role != "lead" and marks[off] != f"{team}.reviewer":
-            twins = [seat for mark, seat in SEATS.items() if mark in marks and mark != marks[off] and seat.job in {job, *ALSO.get(job, ())}]
-            assert (f"Nobody here {WITHOUT[job]}." in it.card["gaps"]) == (not twins)
+        # The card says it once: that nobody changes files or checks stands in a field of its own.
+        said = it.card["nobody_changes"] if SEATS[marks[off]].place.role == "engineer" else (
+            it.card["nobody_checks"] if SEATS[marks[off]].place.role == "reviewer" else False)
+        twins = [mark for mark in marks if mark != marks[off] and SEATS[mark].job in {job, *ALSO.get(job, ())}]
+        if job in WITHOUT and not (off == 0 and len(marks) == 3):
+            assert (f"Nobody here {WITHOUT[job]}." in it.card["gaps"]) == (not twins and not said), marks[off]
 
 
 #: Asking first, for a bot on a team and for one alone.
@@ -171,6 +177,7 @@ def test_each_bot_as_a_member_as_the_lead_and_alone(made, mark):
     assert ("Edit(./projects/**)" in allow) == changes == (MERGE in allow) == (card["project"] is not None)
     assert (WRITES <= deny) == (not changes) and not allow & {"Bash", "Agent", "WebFetch", *WRITES}
     assert {"CronCreate", "ScheduleWakeup", "Bash(claudlobby message send *)"} <= deny and OPENING_RULE in allow
+    assert chief or set(WORKER_SUDO_DENY) <= deny
     assert not any(job.get("enroll") for job in yaml.safe_load(it.content)["fleet"]["defaults"]["jobs"].values())
     assert not [words for words in ASKS["chief" if chief else "alone"] if words not in told]
     assert "always draft, never auto-send" in told.replace("*", "").lower()
@@ -200,6 +207,7 @@ def test_the_words_a_person_typed_grant_nothing_and_arrive_exactly(made):
         for ours, theirs in called.items():
             after = [{re.sub(rf"\b{re.escape(ours)}\b", theirs, rule) for rule in rules} for rules in after]
         assert list(before) == after
+    assert not validate(other, paths).errors
     helper, lead = other.bots[two.names.bots["b2"]], other.bots[two.names.bots["b0"]]
     assert (other.mission, helper.mission, other.display_name) == (odd, odd, odd[:60].strip())
     assert [other.bots[two.names.bots[bot["id"]]].display_name for bot in hostile["bots"]] == [bot["name"] for bot in hostile["bots"]]
@@ -222,7 +230,13 @@ def test_the_card_says_what_the_file_holds(made):
     assert [bot["does"] for bot in card["bots"]] == ["looks", *["changes"] * 3, "looks", "changes", "checks", "looks"]
     assert card["lead"] == {"name": "pat0", "may": [
         "Hands out the work and talks to you.", "Asks for your OK before a change goes into the project.",
-        "Is told to change no files in the project."]}
+        "Is told to change no files in the project.", "Looks after open work from time to time, without being asked."]}
+    assert card["connected"] == "No inbox, calendar, shop or account is connected for them."
+    assert card["can"] == [
+        "Run commands on this computer under your account.", "Look things up on the web.",
+        "Change files in their own copies of the project, on branches of their own.",
+        "Install what the project needs, and run its tests and build.", "Write to each other and hand work on.",
+        "Send you one first message, asking what to do first."]
     assert (card["nobody_checks"], card["nobody_changes"], card["gaps"]) == (False, False, [])
     assert card["asks_first"] == ["adding work to your project", "deploying", "spending money", "deleting data",
                                   "sending a message to anyone outside the team"]
@@ -234,13 +248,22 @@ def test_the_card_says_what_the_file_holds(made):
     (["cast.rhea", "cast.ivo"], 0, False, True, []),
     (["cast.ivo", "cast.rhea"], 0, True, False, []),
     (["cast.ivo", "cast.cara", "cast.rhea"], 0, True, True, ["Nobody here builds features or fixes faults."]),
+    (["cast.cara", "cast.ivo", "cast.rhea"], 0, True, True, ["Nobody here writes pages, emails and posts."]),
     (["cast.max", "cast.kay"], 0, False, False, []),
     (["cast.milo", "cast.dee"], 1, False, True, [])])
 def test_the_card_says_what_nobody_does(made, marks, lead, checks, changes, gaps):
     it, _, _ = made(_choices(marks, lead=lead))
     assert (not it.card["nobody_checks"], not it.card["nobody_changes"], it.card["gaps"]) == (checks, changes, gaps)
     said = any(line.startswith("Change files") for line in it.card["can"])
-    assert said == changes
+    assert said == changes == ("Asks for your OK before a change goes into the project." in it.card["lead"]["may"])
+
+
+@pytest.mark.parametrize("text", ["/water the plants", "~", "~/x", "~abc", "/"])
+def test_a_text_that_starts_like_a_path_is_only_a_text(made, text):
+    value = _choices(["cast.nova"], lead=None, name=text, mission=text)
+    value["bots"][0].update(name=text, job=text)
+    _, fleet, paths = made(value)
+    assert not validate(fleet, paths).errors
 
 
 def test_a_lead_that_was_made_to_build_or_check_is_shown_as_a_lead(made):
@@ -277,5 +300,6 @@ def test_every_bot_the_app_offers_is_here():
     """The marks, roles and usual models are the app's too (its lists of ready-made teams and single bots)."""
     assert sorted(CAST) == [f"cast.{name}" for name in ("cara", "dee", "ivo", "jo", "kay", "max", "milo", "nova", "oz", "remy", "rhea", "sol")]
     assert {mark.partition(".")[2] for mark in CAST if SEATS[mark].place.role == "engineer"} == {"ivo", "cara", "jo", "milo"}
+    assert {seat.job for seat in SEATS.values()} - set(WITHOUT) == {"job-own", "job-planner"}
     assert not {seat.job for seat in SEATS.values()} - {name for kind, name in team_words.PARTS if kind == "expertise"}
     assert all((Path(source_package().library) / "expertise" / f"{seat.job}.md").is_file() for seat in SEATS.values())

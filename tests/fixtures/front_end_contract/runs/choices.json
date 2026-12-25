@@ -367,7 +367,8 @@
               "may": [
                 "Hands out the work and talks to you.",
                 "Asks for your OK before a change goes into the project.",
-                "Is told to change no files in the project."
+                "Is told to change no files in the project.",
+                "Looks after open work from time to time, without being asked."
               ]
             },
             "bots": [
@@ -489,7 +490,8 @@
               "may": [
                 "Hands out the work and talks to you.",
                 "Asks for your OK before a change goes into the project.",
-                "Is told to change no files in the project."
+                "Is told to change no files in the project.",
+                "Looks after open work from time to time, without being asked."
               ]
             },
             "bots": [

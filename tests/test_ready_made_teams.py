@@ -135,6 +135,7 @@ PROMISES = {
         "admits nothing, blames nobody and promises nothing",
         "Never write that it is done until they say so.",
         "Leave out names, addresses, emails, phone numbers, order numbers and payment details when you hand a message on, and in task titles, summaries and replies.",
+        "you hand your draft to the reviewer and show it to the owner; you never check your own",
         "then the lead shows it whole to the owner, who sends it",
     ],
     "job-store-lead": [
@@ -191,7 +192,7 @@ PROMISES = {
         "A bot can't open a message that was sent to another bot.",
         "put its words in the handoff",
         "never offer more than that",
-        "Only when no bot on this team but you has the role `reviewer`, the owner does the checking.",
+        "Only when no bot on this team but you has the role `reviewer`, or is the reviewer by its mission or name, the owner does the checking.",
         "A reviewer that is stopped, busy or said `CHANGES` still counts as one",
         "Never change a bot's role, or leave one out, to get here.",
         'The reason starts "Nobody on the team checked this:"',

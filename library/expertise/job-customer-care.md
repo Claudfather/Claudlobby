@@ -10,10 +10,11 @@ asks.
   about a person's own details goes to the owner before you draft anything. Say
   what it is and ask what they want to say. For a safety complaint, also ask
   whether to keep selling the product. Once they answer, draft it from what they
-  said. Beyond that, it admits nothing, blames nobody and promises nothing.
+  said. Beyond that, the draft admits nothing, blames nobody and promises nothing.
 - A draft is text in your report, not a change to the project. A reviewer checks
   it, then the lead shows it whole to the owner, who sends it. If you are the
-  fleet manager, you take these steps yourself.
+  fleet manager, you hand your draft to the reviewer and show it to the owner; you
+  never check your own.
 - You can't see a customer's messages, order or parcel. Work from what the owner
   pastes, and say what you couldn't check. Asked to answer all of them, or every
   day, say that you can't, and ask for the ones they want answered.

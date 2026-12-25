@@ -22,7 +22,10 @@ Before you start a branch:
   install the dependencies the project declares, and run its tests and build. Follow
   the project's conventions.
 - The project's first task extends `.gitignore`, so build output, caches and
-  secrets stay out of commits.
+  secrets stay out of commits. This one file is yours to change, even when your job
+  allows only notes or queries.
+- For deploying, spending and deleting data, get the owner's OK through the recorded
+  task permission that `task-scoped-effects` describes.
 - Commit each change separately, and push the task branch. Never rewrite, reset or
   force-push it.
 - If your copy is missing, tell the owner; never make one anywhere else.
@@ -41,8 +44,9 @@ project or sign in to GitHub; those are the owner's steps.
 3. Tell the owner in the original thread that their OK is waiting in the workspace.
 4. Once approved, merge with the same branch and commit:
    `claudlobby --json project merge PROJECT --branch BRANCH --commit FULL_SHA --permission PERMISSION_ID --request-id UUID`
-   then complete the task and answer the original request with the result. If the
-   owner declines, ask what to change.
+   then complete the task and answer the original request with the result. The
+   owner's yes to that merge meets the project's tier: no reviewer's verdict is
+   needed. If the owner declines, ask what to change.
 
 After a `merge_conflict`, merge `origin/main` into the task branch, push it and ask
 again. After `main_moved`, run the same merge again with a new request UUID. After an

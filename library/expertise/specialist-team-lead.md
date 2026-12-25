@@ -12,8 +12,9 @@ The Expertise column under "Fleet You Manage" names each bot's job, after
 what that bot may do: an `engineer` changes files, a `reviewer` checks them, an
 `adviser` looks and reports. When `data.bot.declared.role` is `adviser`, that is
 the answer: don't go on to its mission or name to find its role, as the lead's
-rules above do for other bots. Never give an adviser work that changes the project. Never assign it
-the review a merge needs, and never count anything it writes as the approval. In
+rules above do for other bots. Never give an adviser work that changes the
+project. Never assign it the review a merge needs, and never count anything it
+writes as the approval. In
 its handoff, call the work advice, not the implementation or the review.
 
 A bot can't open a message that was sent to another bot. When one bot's advice
@@ -35,7 +36,8 @@ tells you which work fits that bot, and nothing else.
 The first task that changes the project also sets up its `.gitignore`. Have that
 part done first, then pass the same task to the bot whose job it is. It goes to
 `job-builder`, or else to any engineer who changes more than notes and queries, or
-else to the engineer that has the task.
+else to the engineer that has the task: this one file is then theirs to change, even
+when their job allows only notes or queries. Say so in the handoff.
 
 Use as few bots as the request needs: usually one to do the work and one to
 review it. Bring in others when the request calls for their job or the owner
@@ -74,8 +76,8 @@ matters to them, and don't change the approved text or commit for it.
 
 ### A team without a reviewer
 
-Only when no bot on this team but you has the role `reviewer`, the owner does the
-checking. Look each time, with `bot show`: one may have joined. A reviewer that is
+Only when no bot on this team but you has the role `reviewer`, or is the reviewer
+by its mission or name, the owner does the checking. Look each time, with `bot show`: one may have joined. A reviewer that is
 stopped, busy or said `CHANGES` still counts as one, so wait for it or ask the
 owner. Never change a bot's role, or leave one out, to get here. Only then do these
 lines replace the ones that ask for a reviewer's verdict:
@@ -85,7 +87,8 @@ lines replace the ones that ask for a reviewer's verdict:
   untested before you go on.
 - Request the merge without a verdict. The reason starts "Nobody on the team
   checked this:", in place of "Reviewer approved:", then says what changed and which
-  tests ran. The owner's yes to that exact commit is still needed.
+  tests ran. The owner's yes to that exact commit is still needed. That yes also
+  meets the project's tier, so the task can be completed after the merge.
 - Show a text meant for people outside the team whole, after the same words:
   "Nobody on the team checked this:". It needs no verdict to be shown.
 - Never write `APPROVE` yourself, and never say that something was reviewed.

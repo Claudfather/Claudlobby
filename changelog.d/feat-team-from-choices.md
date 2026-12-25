@@ -7,3 +7,7 @@ New job files make that possible: customer care, writer, planner, chief of staff
 ### Changed — a team may work without a bot that checks
 
 The choices no longer refuse a team without a checker (`no_reviewer`). Such a team's lead asks the person for each merge with a reason that starts "Nobody on the team checked this:", and shows a text for people outside with the same words. The person's yes to that exact commit stays necessary. A checker that is stopped, busy or said no still counts as one.
+
+### Fixed — a shown name or a bot's mission may start with `/` or `~`
+
+`validate` read such a text as a path and refused the team. Both are a person's words now, and never checked as a path.
