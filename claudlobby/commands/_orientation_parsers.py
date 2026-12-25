@@ -151,7 +151,19 @@ def register_orientation_subparsers(sub, *, list_only=None):
                               help="Lines per file (1–200; default 20)")
             logs.add_argument("--json", action="store_true", help="One schema-1 result object")
             logs.set_defaults(func=_runtime_read_dispatch, public_command="fleet.logs")
-            utilization = children.add_parser("utilization", help="Read observed fleet busy/idle time with coverage")
+            utilization = children.add_parser(
+                "utilization", help="Read who got this fleet's work and how busy each bot was",
+                description="Who got this fleet's work, and how busy each bot was: the last 7 days here, "
+                            "the last 24 hours too with --json. GOT counts every time somebody else gave "
+                            "the bot a task. NO OPEN WORK is the time the bot had no open task. FINISHED "
+                            "goes to the last bot that had the task before the manager closed it: when an "
+                            "engineer's task goes on to a reviewer and the manager then closes it, the "
+                            "reviewer finished it and the engineer passed it on. A task given back, failed "
+                            "or taken back (cancelled, expired, or taken over and not finished) is in "
+                            "--json. MEDIAN runs from the assignment to its end, with the wait before the "
+                            "bot accepted it. It is not working time: a bot can have several tasks at once. "
+                            "Work that came without a task shows only in the busy share. What the record "
+                            "can't answer reads unknown, never 0.")
             utilization.add_argument("--json", action="store_true", help="One schema-1 result object")
             utilization.set_defaults(func=_status_dispatch, public_command="fleet.utilization")
             status = children.add_parser("status", help="Read fleet session, native and recorded status")

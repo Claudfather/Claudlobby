@@ -2,10 +2,23 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from datetime import datetime, timedelta, timezone
 
-from .task_state import _ACTIVITY, TaskIssue, read_tasks
+from .plane.queries import TERMINAL_TASK_EVENTS
+from .task_state import _ACTIVITY, TASK_EMITTER, Task, TaskIssue, TaskSnapshot, read_tasks
+
+#: The bots' assignments that no end before ``floor`` closed. An end of a producer the reducer doesn't know
+#: closes nothing there, so it hides nothing here either.
+_TOUCHING_SQL = (
+    "SELECT a.assignment_id, a.work_item_id FROM assignments a INDEXED BY idx_assignments_assignee"
+    " WHERE a.assignee_uid IN (SELECT value FROM json_each(:bots)) AND a.fleet_uid = :fleet"
+    " AND NOT EXISTS (SELECT 1 FROM events t INDEXED BY idx_events_task_assignment"
+    " WHERE t.kind = 'task' AND t.assignment_id = a.assignment_id AND t.occurred_at < :floor"
+    " AND t.event IN (SELECT value FROM json_each(:ends))"
+    " AND (t.emitter = :tasks OR substr(t.emitter, 1, 17) <> 'claudlobby.tasks.'))")
 
 
 @dataclass(frozen=True)
@@ -27,6 +40,9 @@ class BotWork:
     assignments: tuple[CurrentWork, ...] = ()
     last_completed: str | None = None
     unavailable: str = ""
+    #: The bot's one identity in the record and when it was first seen there; None while ``unavailable`` says why.
+    actor_uid: str | None = None
+    first_seen: str | None = None
 
     @property
     def current_task(self) -> str | None:
@@ -50,29 +66,49 @@ class BotWork:
 class FleetWork:
     bots: dict[str, BotWork]
     issues: tuple[TaskIssue, ...]
+    tasks: tuple[Task, ...] = ()
+
+
+def _read_since(conn: sqlite3.Connection, *, fleet_uid: str, bot_uids: set[str], since: datetime) -> TaskSnapshot:
+    """Only the tasks with an assignment of these bots that was open after ``since``."""
+    # Rows keep the offset they were written with, and an offset is always less than a day.
+    floor = (since - timedelta(days=1)).astimezone(timezone.utc).isoformat()[:19]
+    rows = conn.execute(_TOUCHING_SQL, {"bots": json.dumps(sorted(bot_uids)), "fleet": fleet_uid, "floor": floor,
+                                        "ends": json.dumps(TERMINAL_TASK_EVENTS), "tasks": TASK_EMITTER}).fetchall()
+    snapshot = read_tasks(conn, fleet_uid=fleet_uid, task_ids={task_id for _, task_id in rows})
+    known = {task.task_id for task in snapshot.tasks}
+    lost = tuple(TaskIssue("dangling_assignment", task_id, assignment_id)
+                 for assignment_id, task_id in rows if task_id not in known)
+    return replace(snapshot, issues=snapshot.issues + lost)
 
 
 def read_fleet_work(conn: sqlite3.Connection, *, fleet_uid: str, fleet: str,
-                    bot_names: list[str]) -> FleetWork:
-    """Reduce once; resolve roster aliases without minting identities or owners."""
+                    bot_names: list[str], since: datetime | None = None) -> FleetWork:
+    """Reduce once; resolve roster aliases without minting identities or owners.
+
+    With *since* only the tasks these bots had open after that moment are read: the ones still open and the ones
+    that ended since. A broken link in any other task is then not looked for. None reads the fleet's whole work.
+    """
     own_snapshot = not conn.in_transaction
     if own_snapshot:
         conn.execute("BEGIN")
+    uids: dict[str, set[str]] = {name.lower(): set() for name in bot_names}
+    first_seen: dict[str, str] = {}
+    prefix = f"bot:{fleet}/"
     try:
-        snapshot = read_tasks(conn, fleet_uid=fleet_uid)
-        aliases = conn.execute(
-            "SELECT uid, alias FROM identity_registry WHERE kind='actor'",
-        ).fetchall()
+        for uid, alias, seen in conn.execute(
+            "SELECT uid, alias, first_seen FROM identity_registry WHERE kind='actor'",
+        ).fetchall():
+            if alias.startswith(prefix):
+                name = alias[len(prefix):].lower()
+                if name in uids:
+                    uids[name].add(uid)
+                    first_seen[uid] = seen
+        snapshot = (read_tasks(conn, fleet_uid=fleet_uid) if since is None else
+                    _read_since(conn, fleet_uid=fleet_uid, bot_uids=set().union(*uids.values()), since=since))
     finally:
         if own_snapshot:
             conn.rollback()
-    uids: dict[str, set[str]] = {name.lower(): set() for name in bot_names}
-    prefix = f"bot:{fleet}/"
-    for uid, alias in aliases:
-        if alias.startswith(prefix):
-            name = alias[len(prefix):].lower()
-            if name in uids:
-                uids[name].add(uid)
     current: dict[str, list[tuple[tuple, CurrentWork]]] = {name: [] for name in bot_names}
     completed: dict[str, list[tuple[int, str, str]]] = {name: [] for name in bot_names}
     for task in snapshot.tasks:
@@ -114,6 +150,7 @@ def read_fleet_work(conn: sqlite3.Connection, *, fleet_uid: str, fleet: str,
             f"multiple actor identities for bot:{fleet}/{name}" if identity_count > 1 else
             "Task snapshot has unresolved blocking issues" if snapshot.blockers else ""
         )
+        uid = next(iter(uids[name.lower()])) if not unavailable else None
         bots[name] = BotWork(ordered, recent[2] if recent and not unavailable else None,
-                             unavailable)
-    return FleetWork(bots, snapshot.issues)
+                             unavailable, uid, first_seen.get(uid))
+    return FleetWork(bots, snapshot.issues, snapshot.tasks)

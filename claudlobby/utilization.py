@@ -3,8 +3,11 @@
 The busy/idle series is the plane's ``bot.heartbeat`` samples (F18 closure
 R2b: ``claudlobby.plane.utilization.heartbeat_series`` is the ONE reader,
 shared with the plane's utilization read; keepalive.log is gone), joined with
-the canonical Task snapshot for current assignments. No new data
+the canonical Tasks of the last 7 days and the open ones. No new data
 collection — pure aggregation of recorded samples.
+
+Beside it stands who got the work (``claudlobby.work_shares``): what each bot
+was given, how that ended and how long it had no open work.
 
 `fleet utilization` and the status/Plane views recompute from the same reader.
 No cached JSON registry or second writer is maintained.
@@ -13,13 +16,14 @@ No cached JSON registry or second writer is maintained.
 from __future__ import annotations
 
 import logging
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from .paths import Paths
 from .task_work_queries import BotWork, CurrentWork, read_fleet_work
 from .uptime import _MAX_INTERVAL_SECS, _fmt_duration
+from .work_shares import LONGEST, WorkShare, work_shares
 
 log = logging.getLogger("claudlobby.utilization")
 
@@ -67,6 +71,8 @@ class BotUtilization:
     work_assignments: tuple[CurrentWork, ...] = ()
     work_issues: tuple[dict, ...] = ()
     work_unavailable: str = ""
+    #: Who got the work, by window ("24h", "7d").
+    work: dict[str, WorkShare] = field(default_factory=dict)
 
     @property
     def work_unresolved(self) -> bool:
@@ -224,7 +230,8 @@ def compute_fleet_utilization(
     try:
         series = fleet_heartbeat_series(plane.conn, plane.fleet, now)
         work = read_fleet_work(plane.conn, fleet_uid=plane.pr.fleet_uid(plane.conn, plane.fleet),
-                               fleet=plane.fleet, bot_names=bot_names)
+                               fleet=plane.fleet, bot_names=bot_names, since=now - LONGEST)
+        shares = work_shares(work, now)
     except Exception as exc:                          # a schema the reader cannot use: refuse
         raise PlaneUnreachable(f"the plane could not answer: {exc}") from exc
     finally:
@@ -235,6 +242,7 @@ def compute_fleet_utilization(
         util = compute_bot_utilization(name, series.get(name.lower(), []),
                                        work.bots[name], now=now)
         util.work_issues = tuple(asdict(issue) for issue in work.issues)
+        util.work = shares[name]
         results.append(util)
 
     return results
@@ -255,6 +263,47 @@ def format_utilization_summary(results: list[BotUtilization]) -> str:
         else:
             parts.append(f"{u.name} {int(u.busy_pct_24h)}% busy")
     return "team utilization: " + ", ".join(parts) if parts else "no bots"
+
+
+def got_nothing(results: list[BotUtilization], manager: str | None, window: str = "7d") -> tuple[list[str], list[str]]:
+    """The bots that got no task in *window*, and those the record can't answer for. The manager hands the
+    work out, so it is in neither list."""
+    shares = {u.name: u.work[window].got for u in results if u.name != manager}
+    return ([name for name, got in shares.items() if got == 0],
+            [name for name, got in shares.items() if got is None])
+
+
+def format_work_table(results: list[BotUtilization], manager: str | None) -> list[str]:
+    """The last 7 days, one line per bot and at most 100 columns wide, then who got nothing."""
+    width = min(24, max(3, *(len(u.name) for u in results))) if results else 3
+
+    def row(name, *cells):
+        name = name if len(name) <= width else name[:width - 1] + "…"
+        return "  ".join([f"{name:<{width}}", *(f"{cell:>{size}}" for cell, size in zip(cells, (7, 12, 8, 9, 7, 7, 12)))])
+
+    lines = ["The last 7 days (the last 24 hours: --json)",
+             row("BOT", "GOT", "NO OPEN WORK", "FINISHED", "PASSED ON", "OPEN", "MEDIAN", "BUSY OF SEEN")]
+    for u in results:
+        share = u.work["7d"]
+        busy = f"{u.busy_pct_7d:.0f}% of {u.observed_secs_7d / 3600:.0f}h" if u.observed_secs_7d else "unknown"
+        if share.got is None:
+            lines.append(row(u.name, *["unknown"] * 6, busy))
+            continue
+        lines.append(row(
+            u.name, share.got, f"{share.secs_without_open_work / 3600:.0f}h of {share.secs_counted / 3600:.0f}h",
+            share.finished, share.passed_on, u.open_assignments,
+            "-" if share.median_secs_to_end is None else _fmt_duration(share.median_secs_to_end), busy))
+    nothing, unknown = got_nothing(results, manager)
+    if nothing:
+        lines.append(f"Got nothing in the last 7 days: {', '.join(nothing)}.")
+    elif any(u.name != manager for u in results) and not unknown:
+        lines.append("Every bot got work in the last 7 days.")
+    if unknown:
+        lines.append(f"Unknown, the record could not answer: {', '.join(unknown)}.")
+    own = [f"{u.name} {u.work['7d'].own}" for u in results if u.work["7d"].own]
+    if own:
+        lines.append(f"Tasks a bot gave itself are not in GOT: {', '.join(own)}.")
+    return lines
 
 
 # Public names for the ONE definition of busy/idle math, so the plane's

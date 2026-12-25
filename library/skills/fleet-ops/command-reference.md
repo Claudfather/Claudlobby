@@ -47,8 +47,13 @@ the selected private session and native enrollment; it does not inspect another
 process by name. Use `claudlobby --json bot logs BOT` or the manager's
 `claudlobby --json fleet logs` for bounded file tails.
 
-`claudlobby --json fleet utilization` reports busy share and observed seconds from
-Plane heartbeat samples alongside canonical task assignments.
+`claudlobby --json fleet utilization` says who got the fleet's work: for each bot,
+over the last 24 hours and the last 7 days, the tasks it got, how they ended, the
+median time to that end and the time it had no open task, beside its busy share and
+observed seconds from Plane heartbeat samples. A manager reads it before handing out
+several tasks, and once a week: `got_nothing` names the bots that got no task, and
+`secs_without_open_work` who had room. `work_meaning` says what each count is; null is
+unknown, never 0.
 
 `claudlobby --json fleet reconcile` reads declared, enrolled, and session state
 separately without repairing it.
