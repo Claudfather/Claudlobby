@@ -581,6 +581,8 @@ case "$_wait_rc" in
             # remedy differs: this one usually means the outgoing session never
             # released the slot, not that bring-up failed.
             echo "$(ts_iso) TIMEOUT — ${_elapsed}s elapsed (wall clock), a Telegram poller is up but owned by another session (not ours), proceeding anyway" >> "$LOG"
+        elif [ "$_bstate" = first_use ] && _first_use="$(trap - ERR; first_use_note "$TMUX_SOCKET" "$TMUX_SESSION")"; then
+            echo "$(ts_iso) $_first_use" >> "$LOG"
         else
             echo "$(ts_iso) TIMEOUT — ${_elapsed}s elapsed (wall clock), last bridge_state=${_bstate}, proceeding anyway" >> "$LOG"
         fi
