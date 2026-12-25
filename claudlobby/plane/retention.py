@@ -1,11 +1,10 @@
-"""Metric-sample retention (chunk 3a; spec §F20/§10 mutation surface).
+"""Retention: metric samples and old system events (spec §F20/§10 mutation surface).
 
-The one aggressive-retention lane: raw ``metric_samples`` are the 30-day
-incident-join window, and past it they age out. The ruling's hard edges,
-enforced here:
+Raw ``metric_samples`` are the 30-day incident-join window, and past it they
+age out. The ruling's hard edges, enforced here:
 
-  - **Family-scoped, and there are now TWO lanes (#1659).** This one
-    DELETEs ``metric_samples``. The second DELETEs a NAMED, ALLOWLISTED
+  - **Family-scoped, and there are TWO lanes (#1659).** One DELETEs
+    ``metric_samples``. The second DELETEs a NAMED, ALLOWLISTED
     set of ``system`` events and nothing else — see
     :data:`PRUNABLE_SYSTEM_EVENTS`. Deletion for retention is not
     mutation of history (spec §10).
@@ -51,8 +50,12 @@ plateaus rather than growing — disclosed, not reclaimed.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from time import monotonic
+
+from .time import first_ledger_row
 
 DEFAULT_RETENTION_DAYS = 30
 
@@ -74,12 +77,12 @@ class RetentionResult:
 #: set names what may go, and the complement is everything else, proved by
 #: construction rather than by enumerating what was checked.
 #:
-#: **Both entries are emit-only: nothing reads them back from the plane.**
-#: Verified rather than assumed — no query under `claudlobby/` selects either
-#: (`tool_call`'s only other consumers are the severity registry, CLI help
-#: text, and `fleet-pulse.sh`, which reads the `data/.last-tool-call` FILE's
-#: mtime, not a plane row). That is the discriminator between a sample-like
-#: event and one that IS the record: whether a door reads it.
+#: **No door decides anything by them.** They are shown where every event is
+#: shown (`event list`, `event show`, `plane-lookup.py --events`) and counted
+#: by two reads of the local page; `fleet-pulse.sh` reads the
+#: `data/.last-tool-call` FILE's mtime, not a plane row. That is the
+#: discriminator between a sample-like event and one that IS the record:
+#: whether a door acts on it.
 #:
 #: **And they are 98% of the volume**, measured on the one complete day this
 #: host's post-cutover record holds (2026-09-21): 12,963 `tool_call` and 2,163
@@ -91,68 +94,156 @@ PRUNABLE_SYSTEM_EVENTS = frozenset({
 })
 
 
-def prune_system_events(conn, *, now=None, days: int = DEFAULT_RETENTION_DAYS,
-                        events: frozenset[str] | None = None) -> int:
-    """Age out the allowlisted system events. Returns rows deleted.
+#: How the lane of system events deletes: this many rows a statement, and as many
+#: statements a step as fit into this much write lock. A read, which locks
+#: nobody out, looks at this many rows.
+_GROUP = 100
+_LOCK_S = 0.2
+_LOOK = 5000
+
+#: The row of `prune_watermarks` in which that lane notes how far it is done, as
+#: a place in the ledger. No event has this family, so it explains no absence.
+_DONE = "system-events-done"
+
+_IN_LANE = f"kind = 'system' AND event IN ({','.join('?' for _ in PRUNABLE_SYSTEM_EVENTS)})"
+
+
+def pruned_before(conn, family: str = "system") -> str | None:
+    """The cutoff behind which rows of this family are gone; None when none ever went."""
+    row = conn.execute("SELECT pruned_before FROM prune_watermarks WHERE family = ?", (family,)).fetchone()
+    return row[0] if row else None
+
+
+def _done(conn) -> int | None:
+    place = pruned_before(conn, _DONE)
+    return int(place) if place else None
+
+
+def first_pass_complete(conn) -> bool:
+    """Whether the lane has been through the whole record once."""
+    return _done(conn) is not None
+
+
+def newest_row(conn) -> str:
+    """When the ledger's last row was written; "" when it has none."""
+    row = conn.execute("SELECT ingested_at FROM ingest_ledger ORDER BY ingest_seq DESC LIMIT 1").fetchone()
+    return row[0] if row else ""
+
+
+def _places(conn, cutoff: str, through: int | None) -> tuple[int, int]:
+    """Where in the ledger a pass begins, and the first row behind it.
+
+    The first pass looks at every row, up to the last one that a saved copy
+    holds. It trusts no order of dates: behind a row from a clock that ran
+    ahead, old ones would count as young, and go later without a copy."""
+    done = _done(conn)
+    if done is None:
+        stop = conn.execute("SELECT COALESCE(MAX(ingest_seq), 0) + 1 FROM ingest_ledger").fetchone()[0]
+    else:
+        stop = first_ledger_row(conn, lambda written: written >= cutoff)
+    return done or 1, stop if through is None else min(stop, through + 1)
+
+
+def old_system_rows(conn, *, now, days: int = DEFAULT_RETENTION_DAYS,
+                    through: int | None = None, most: int = -1) -> int:
+    """How many rows the next pass would delete, counted up to `most` (-1: all of them)."""
+    cutoff = _cutoff_iso(now, days)
+    return conn.execute(
+        f"SELECT COUNT(*) FROM (SELECT 1 FROM events WHERE {_IN_LANE} AND ingest_seq >= ?"
+        " AND ingest_seq < ? AND ingested_at < ? LIMIT ?)",
+        (*PRUNABLE_SYSTEM_EVENTS, *_places(conn, cutoff, through), cutoff, most)).fetchone()[0]
+
+
+def prune_system_events(conn, *, now=None, days: int = DEFAULT_RETENTION_DAYS, through: int | None = None,
+                        backlog: int = DEFAULT_RETENTION_DAYS) -> Iterator[int]:
+    """Age out the allowlisted system events in small steps; yields the rows each one deleted.
 
     Same two hard edges as the sample lane and for the same reasons: the
     ``ingest_ledger`` is NEVER touched (it is the dedupe horizon, and shrinking
     it would let a replayed old event re-ingest as new), and rows age by
-    ``ingested_at`` rather than ``occurred_at``.
+    ``ingested_at`` rather than ``occurred_at``. A caller cannot widen the
+    lane: the allowlist is the contract, not a default.
 
     Because the ledger is untouched, this reclaims the event rows and not their
     ledger rows — so it bounds the family that grows fastest without changing
     the dedupe window. That is a deliberate half-measure: the alternative
     trades a disk bound for a correctness hazard.
+
+    A step is one short transaction with its own watermark. Between two steps
+    nothing is locked or half done, so the caller may pause there, or stop for
+    good: the next pass goes on. One that runs to its end notes where, and the
+    next begins there instead of walking through everything that is kept.
+
+    ``through``: the last ledger row that a saved copy holds. No row behind it
+    goes, and with 0 none does: such a pass only notes that there was no backlog.
+    ``backlog``: what is older than this many days has to be gone before a first
+    pass counts. One with a wider window sees less of it, so it notes its end
+    only when it leaves no row of the lane behind.
     """
-    allow = PRUNABLE_SYSTEM_EVENTS if events is None else frozenset(events)
-    if not allow:
-        return 0
-    unknown = allow - PRUNABLE_SYSTEM_EVENTS
-    if unknown:
-        # A caller cannot widen the lane by passing a set: the allowlist is the
-        # contract, not a default. Refusing is the only answer that keeps the
-        # complement proof true for every call site.
-        raise ValueError(
-            f"not allowlisted for retention: {sorted(unknown)} — add it to "
-            "PRUNABLE_SYSTEM_EVENTS with its justification, or keep it"
-        )
     at = now or datetime.now(timezone.utc)
     cutoff = _cutoff_iso(at, days)
-    marks = ",".join("?" for _ in allow)
-    cur = conn.execute(
-        f"DELETE FROM events WHERE kind = 'system' AND event IN ({marks})"
-        " AND ingested_at < ?",
-        (*sorted(allow), cutoff),
+    counts = days <= backlog or first_pass_complete(conn)
+    place, stop = _places(conn, cutoff, through)
+    done = max(place, stop)
+    while rows := conn.execute(
+            f"SELECT ingest_seq, ingested_at FROM events WHERE {_IN_LANE} AND ingest_seq >= ?"
+            " AND ingest_seq < ? ORDER BY ingest_seq LIMIT ?",
+            (*PRUNABLE_SYSTEM_EVENTS, place, stop, _LOOK)).fetchall():
+        place = rows[-1][0] + 1
+        # A row from a clock that ran ahead is not old yet: the next pass begins with it.
+        done = min([done, *(seq for seq, date in rows if date >= cutoff)])
+        old = [seq for seq, date in rows if date < cutoff]
+        while old:
+            deleted = 0
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                until = monotonic() + _LOCK_S
+                while True:
+                    group, old = old[:_GROUP], old[_GROUP:]
+                    deleted += conn.execute(
+                        f"DELETE FROM events WHERE ingest_seq IN ({','.join('?' * len(group))})"
+                        f" AND {_IN_LANE} AND ingested_at < ?",
+                        (*group, *PRUNABLE_SYSTEM_EVENTS, cutoff)).rowcount
+                    if not old or monotonic() >= until:
+                        break
+                _record_prune(conn, "system", cutoff, at)
+                conn.commit()
+            except BaseException:
+                conn.rollback()
+                raise
+            yield deleted
+    if counts or done == stop:
+        conn.execute("INSERT OR REPLACE INTO prune_watermarks (family, pruned_before, pruned_at) VALUES (?, ?, ?)",
+                     (_DONE, str(done), at.isoformat()))
+        conn.commit()
+
+
+def _record_prune(conn, family: str, cutoff: str, at: datetime) -> None:
+    """RECORD THE PRUNE so the duplicate verifier can tell a pruned row from a
+    corrupted one (#1659 review). Without this, replaying a pruned event
+    reaches `_verify_duplicates` with a ledger row and no family row and is
+    refused as integrity damage -- taking every other event in that batch
+    with it.
+
+    A WATERMARK, not a row per pruned event: the latter would store as much
+    as the prune deleted. The cost is a real and bounded loss of coverage,
+    stated rather than hidden: for a row of the family older than the watermark,
+    a genuinely absent family row now classifies as pruned rather than
+    corrupt. That is strictly tighter than teaching the verifier to accept
+    any absent family row for a prunable type, which would hold forever and
+    for new rows too; here it holds only behind a cutoff a lane actually
+    ran, and only for the family it ran on.
+
+    `MAX` so a re-run with a longer window cannot walk the watermark
+    backwards and re-expose rows it already explained."""
+    conn.execute(
+        "INSERT INTO prune_watermarks (family, pruned_before, pruned_at)"
+        " VALUES (?, ?, ?)"
+        " ON CONFLICT(family) DO UPDATE SET"
+        "   pruned_before = MAX(pruned_before, excluded.pruned_before),"
+        "   pruned_at = excluded.pruned_at",
+        (family, cutoff, at.isoformat()),
     )
-    deleted = cur.rowcount or 0
-    # RECORD THE PRUNE so the duplicate verifier can tell a pruned row from a
-    # corrupted one (#1659 review). Without this, replaying a pruned event
-    # reaches `_verify_duplicates` with a ledger row and no family row and is
-    # refused as integrity damage -- taking every other event in that batch
-    # with it.
-    #
-    # A WATERMARK, not a row per pruned event: the latter would store as much
-    # as the prune deleted. The cost is a real and bounded loss of coverage,
-    # stated rather than hidden: for a `system` row older than the watermark,
-    # a genuinely absent family row now classifies as pruned rather than
-    # corrupt. That is strictly tighter than teaching the verifier to accept
-    # any absent family row for a prunable type, which would hold forever and
-    # for new rows too; here it holds only behind a cutoff this lane actually
-    # ran, and only for the family it ran on.
-    #
-    # `MAX` so a re-run with a longer window cannot walk the watermark
-    # backwards and re-expose rows it already explained.
-    if deleted:
-        conn.execute(
-            "INSERT INTO prune_watermarks (family, pruned_before, pruned_at)"
-            " VALUES ('system', ?, ?)"
-            " ON CONFLICT(family) DO UPDATE SET"
-            "   pruned_before = MAX(pruned_before, excluded.pruned_before),"
-            "   pruned_at = excluded.pruned_at",
-            (cutoff, at.isoformat()),
-        )
-    return deleted
 
 
 def _cutoff_iso(now: datetime, days: int) -> str:
@@ -186,15 +277,7 @@ def prune_metric_samples(conn, *, now=None, days: int = DEFAULT_RETENTION_DAYS,
         "DELETE FROM metric_samples WHERE ingested_at < ?", (cutoff,))
     deleted = cur.rowcount
 
-    # Record the prune: the watermark comment in prune_system_events applies (#1751).
     if deleted:
-        conn.execute(
-            "INSERT INTO prune_watermarks (family, pruned_before, pruned_at)"
-            " VALUES ('metric_sample', ?, ?)"
-            " ON CONFLICT(family) DO UPDATE SET"
-            "   pruned_before = MAX(pruned_before, excluded.pruned_before),"
-            "   pruned_at = excluded.pruned_at",
-            (cutoff, now.isoformat()),
-        )
+        _record_prune(conn, "metric_sample", cutoff, now)
     return RetentionResult(cutoff=cutoff, candidates=candidates,
                            deleted=deleted, dry_run=False)

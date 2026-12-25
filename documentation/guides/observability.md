@@ -161,7 +161,7 @@ Readers: claudlobby event list / fleet reports list / fleet uptime / fleet statu
 | Path | Content | Retention |
 |------|---------|-----------|
 | `runtime/bots/<bot>/keepalive.log` | Plaintext keepalive state log | Rotated by log-rotate.sh (500 lines) |
-| `state/plane/plane.db` | The plane: every event, dispatch, report and heartbeat sample (F18 closure — the per-bot and fleet-root event files are gone); read with `claudlobby event list` / `fleet reports list` / `fleet uptime` / `brief` | Append-only; metric samples aged by `plane prune` (30d) |
+| `state/plane/plane.db` | The plane: every event, dispatch, report and heartbeat sample (F18 closure — the per-bot and fleet-root event files are gone); read with `claudlobby event list` / `fleet reports list` / `fleet uptime` / `brief` | Append-only; metric samples and old `tool_call` and `wip_uncommitted` events go after 30 days (`plane prune`) |
 | `runtime/bots/<bot>/data/.spawn` | Spawn marker — rewritten by start-bot.sh once it spawns a session; readers use its mtime. It holds the host's boot ID, which the next start compares for equality to tell a start after a reboot. | Transient (current state only) |
 | `runtime/bots/<bot>/data/.start-cause` | Why the next start happens, and the boot ID it was written under — written by the supervisor verb just before its call that starts the bot's unit, and removed if that call fails; read and removed by start-bot.sh. | Until the next start |
 | `runtime/bots/<bot>/data/.idle` | Idle marker — touched by keepalive.sh on IDLE, cleared on BUSY. Fleet-pulse reads mtime. | Transient (current state only) |
