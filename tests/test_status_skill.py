@@ -74,6 +74,25 @@ def test_degraded_procedure_covers_BOTH_modes_with_worked_examples() -> None:
     assert "fleet utilization" in text, "the omitted example does not say where the figure is"
 
 
+def test_a_window_in_hours_is_answered_from_the_record() -> None:
+    """`/status 3h` and the plain question: the form is found, and each source is named."""
+    fm = _frontmatter(STATUS)
+    assert "<N>h" in fm["argument-hint"]
+    assert "last 3 hours" in fm["description"]
+    text = STATUS.read_text()
+    assert "generated_at" in text, "the window has no stated start"
+    for source in (
+        "claudlobby --json task list --state completed --since",
+        "claudlobby --json task list --state failed --since",
+        "data.next_cursor",
+        'gh pr list --repo "<org>/<repo>" --state merged',
+        'issue-intake.py" list --repo "<org>/<repo>" --state all',
+    ):
+        assert source in text, source
+    assert "one line per piece of work" in text
+    assert "fleet reports list" not in text, "every report of a window is far more to read than its tasks"
+
+
 def test_the_degraded_check_is_reachable_from_the_list_building_steps() -> None:
     """It used to live only under 'Non-negotiables', structurally disconnected from
     the steps that build the output. An agent could follow Steps 1-3 faithfully and
