@@ -311,7 +311,6 @@ _post_manager_alert() {
 # session holding that task id is gone, so it can never be echoed and the row
 # would alarm every cycle until it aged out.
 _overdue_cache=$(safe_mktemp)
-_orphan_cache=$(safe_mktemp)
 # The overdue reader's rc and stderr are KEPT (chunk 5): once the reader is
 # flipped to the plane, a refusal (rc 3 -- the plane unreachable, or holding no
 # bot of this fleet) leaves the cache EMPTY, and an empty cache reads as "nothing
@@ -322,10 +321,11 @@ _overdue_reader_err=$(safe_mktemp)
 # The matcher reads the plane of THIS fleet (F18 R2a): no ledger paths, no
 # file-exists gate — a gate on the retired file once switched the whole
 # pre-sweep OFF on a host whose files were gone (found by the R1 harness port).
+# One run answers both questions: a row's verdict says whether it is overdue
+# (_check_overdue) or orphaned (_emit_new_orphans).
 python3 "$LIB_DIR/dispatch-overdue.py" --all --fleet "$fleet" \
-    --bots-dir "$BOTS_DIR" 2>"$_overdue_reader_err" > "$_overdue_cache" || _overdue_reader_rc=$?
-python3 "$LIB_DIR/dispatch-overdue.py" --orphans --fleet "$fleet" \
-    --bots-dir "$BOTS_DIR" 2>/dev/null > "$_orphan_cache" || unset CLAUDLOBBY_JOB_FD
+    --bots-dir "$BOTS_DIR" 2>"$_overdue_reader_err" > "$_overdue_cache" ||
+    { _overdue_reader_rc=$?; unset CLAUDLOBBY_JOB_FD; }
 
 # --- Pre-sweep: compactions (#2206), once, not per bot ---
 # Each bot's Claude Code compactions go onto the plane as `compaction` events,
@@ -417,16 +417,17 @@ _overdue_reader_guard() {
 # Recorded to the event ledger only; deliberately no manager push, because the
 # whole point is that these are not the operator's emergency.
 _emit_new_orphans() {
-    local _o_dir="$1" _o_bot="$2" _seen="$state_dir/${2}.orphaned" _tid
-    [ -s "$_orphan_cache" ] || return 0
-    while read -r _ob _oda _oexp _oel _tid; do
+    local _o_dir="$1" _o_bot="$2" _seen="$state_dir/${2}.orphaned" _oasg _overdict _tid
+    [ -s "$_overdue_cache" ] || return 0
+    while read -r _ob _oda _oexp _oel _oasg _overdict _tid; do
+        [ "$_overdict" = orphaned ] || continue
         [ "${_tid:--}" != "-" ] || continue
         grep -qxF "$_tid" "$_seen" 2>/dev/null && continue
         printf '%s\n' "$_tid" >> "$_seen"
         emit_fleet_event "dispatch_orphaned" "pulse" \
             '{"dispatched_at":'"$_oda"',"expected_by":'"$_oexp"',"task_id":"'"$_tid"'","reason":"worker respawned after dispatch"}' \
             "$_o_dir" "$_o_bot"
-    done < <(grep "^${_o_bot} " "$_orphan_cache" || true)
+    done < <(grep "^${_o_bot} " "$_overdue_cache" || true)
 }
 
 # _check_overdue <bot_dir> <bot_id>
