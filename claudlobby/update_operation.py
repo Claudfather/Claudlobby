@@ -10,6 +10,7 @@ from __future__ import annotations
 import ast
 import hashlib
 import os
+import socket
 import stat
 import subprocess
 import sys
@@ -41,7 +42,7 @@ from .update_services import (
     bots_that_went_down, past_finishing,
     freeze_service_intent, bind_native_parking, consumer_scope, validate_candidate_consumers,
     quiesce_consumer, mark_session_gone, session_gone, observe_quiet, restore_consumer, native_state_matches,
-    NoTelegramToken, WaitsAtFirstUse, service_is_back, STARTED_SINCE,
+    NoTelegramToken, WaitsAtFirstUse, added_is_down, service_is_back, STARTED_SINCE,
 )
 
 
@@ -1312,7 +1313,104 @@ def _restore_one(store, key, adapter, current, progress):
         for said in ("restore_error", "no_token", "first_use", "service_back"):
             latest["consumers"][key].pop(said, None)
         _note_start(latest["consumers"][key], progress, starting, ready)
+        if latest.get("phase") == "done" and _is_asked(latest, progress["intent"]):  # It has not answered yet.
+            latest["consumers"][key]["restore_error"] = _SILENT
         _save_tried(store, latest, key)
+
+
+#: How long a service gets to answer after a first start. One that keeps stopping is down for 5 seconds each time.
+ANSWER_SECONDS = 15
+_SILENT = "it was started, but it does not answer"
+
+
+def _is_asked(record, row):
+    """Whether `_ask_first_services` asks this unit: the recorder or the owner service, added by a computer's own first
+    start on Linux. A start with a team and one on a Mac are left out: "Start again" doesn't remove those, and no update
+    goes past a health error."""
+    scope = record.get("initialization_scope")
+    return (scope is not None and not scope["manifests"] and row["manager"] == "Linux"
+            and row.get("kind") == "added" and row["enroll"] and row["enabled"] and (_recorder(row) or _owner(row)))
+
+
+def _not_asked_yet(store):
+    """Before a finished first start is tried again: what is asked counts as silent until all have answered, so that a
+    try that is cut off never reads as finished."""
+    record = store.load()
+    for item in record["consumers"].values():
+        if item.get("restore") == "done" and _is_asked(record, item["intent"]):
+            item["restore_error"] = _SILENT
+            item["tried"] = this_run(record)
+    record["health_errors"] = _restore_errors(record)
+    store.save(record)
+
+
+def _owner_answers(service):
+    from .commands.host_owner_setup import _ready
+    settings, path = service
+    if settings.get("origin"):
+        return _ready(path, settings["origin"])
+    try:  # It takes its address from Tailscale, and listens once it has one.
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+            connection.settimeout(0.2)
+            connection.connect(str(path))
+            return True
+    except OSError:
+        return False
+
+
+def _ask_first_services(store, adapter, current):
+    """The end of a computer's own first start: do the recorder and the owner service answer?
+
+    The service manager calls a service started before it can answer, also one that ends right after and is started
+    again and again. One without an answer is a health error, and only its answer takes that back. An owner service
+    without an address in its settings waits for this computer's name on Tailscale before it listens. That is no
+    error while it keeps running.
+    """
+    from .plane.daemon import probe_daemon, socket_path
+    from .plane.owner_service import enrolled
+    record = store.load()
+    asked = {key: item["intent"] for key, item in record["consumers"].items()
+             if item.get("restore") == "done" and _is_asked(record, item["intent"])}
+    if not asked:
+        return
+    silent, wrong, service = set(asked), {}, None
+    for key in filter(lambda key: _owner(asked[key]), asked):
+        try:
+            service = enrolled(current, "Linux")
+            if service is None:
+                raise UpdateError("the committed configuration has no owner service")
+        except (OSError, ValueError, RuntimeError) as exc:
+            silent.remove(key)
+            wrong[key] = f"it was started, but its settings can't be read: {exc}"
+    waits = service is not None and not service[0].get("origin")
+    ran = stopped = down = False
+    deadline = time.monotonic() + ANSWER_SECONDS
+    while True:
+        for key in sorted(silent):
+            if _recorder(asked[key]):
+                answers = probe_daemon(socket_path(store.root))
+            else:
+                answers = _owner_answers(service)
+                if waits and not answers:
+                    down = added_is_down(adapter, asked[key])
+                    ran, stopped = ran or not down, stopped or ran and down
+            if answers:
+                silent.remove(key)
+        if not silent or time.monotonic() >= deadline:
+            break
+        time.sleep(0.25)
+    record = store.load()
+    for key, row in asked.items():
+        item = record["consumers"][key]
+        item["tried"] = this_run(record)
+        item.pop("restore_error", None)
+        if key in silent and (_recorder(row) or not waits or stopped or down):
+            item["restore_error"] = _SILENT
+        elif key in wrong:
+            item["restore_error"] = wrong[key]
+    if record["phase"] == "done":
+        record["health_errors"] = _restore_errors(record)
+    store.save(record)
 
 
 def _record_changed_teams(store, record, current):
@@ -1372,6 +1470,8 @@ def restore_operation(store, adapter):
         raise UpdateError("restore requires the exact committed configuration")
     if record["phase"] == "done" and not record.get("health_errors"):
         return record
+    if record["phase"] == "done":
+        _not_asked_yet(store)
     def order(key):
         row = record["consumers"][key]["intent"]
         if row.get("switch") == "off":  # once all that runs is back, and a timer before the service it starts
@@ -1382,9 +1482,12 @@ def restore_operation(store, adapter):
         progress = store.load()["consumers"][key]
         if progress.get("restore") == "done" and not progress.get("restore_error"):
             continue
+        if progress.get("restore") == "done" and _is_asked(record, progress["intent"]):
+            continue  # below
         with undivided():
             _asked_to_stop(store, key, getattr(adapter, "package", None))
             _restore_one(store, key, adapter, current, progress)
+    _ask_first_services(store, adapter, current)
     record = store.load()
     record["health_errors"] = _restore_errors(record)
     if not record.get("restarted_notified"):
