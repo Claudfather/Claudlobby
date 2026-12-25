@@ -9,6 +9,7 @@ again at a later revision and a real preparation after it.
 import fcntl
 import json
 import os
+import shutil
 import socket
 import stat
 import subprocess
@@ -254,7 +255,7 @@ STARTED = {
     "data/runtime": "dir",
     "data/state/config.json": "file", "data/state/selected-release.json": "file",
     "data/state/migrations": "dir", "data/state/activations": "dir", "data/state/update.json": "file",
-    "data/state/update-work": "dir", "data/state/releases": "dir", "data/state/config-plans": "dir",
+    "data/state/releases": "dir", "data/state/config-plans": "dir",
     "data/state/restored-backup.json": "file", "data/state/restored-backup": "dir",
     "data/state/restored-backup-1": "dir",
     "data/state/setup-finish-3f1c2b1e-5d3a-4c2e-9d11-2c8a8c7a9e10.lock": "file",
@@ -279,6 +280,127 @@ def test_each_sign_a_team_was_started_refuses_with_nothing_removed(tmp_path, mon
     refuses_both(module, home, "started")
 
 
+def start_record(family, **changes):
+    """The record of the computer's own start, written down and prepared, and not handed over."""
+    return {"schema": 1, "installation": str(family / "install"), "data_root": str(family / "data"),
+            "request_id": "00000000-0000-4000-8000-000000000001", "before": OLD, "target": OLD, "phase": "quiesce",
+            "maintenance": False, "git_complete": False,
+            "initialization_scope": {"directory": "/units", "manifests": []}, **changes}
+
+
+def written_start(family, **changes):
+    """That record and the folder it works in, as a start leaves them that was cut off there."""
+    work = family / "data/state/update-work"
+    put(family / "data/state/update.json", json.dumps(start_record(family, **changes)).encode())
+    put(work / "dependencies-before.lock")
+    put(work / "candidate-x1/claudlobby/a.py", b"a", 0o644)
+    put(work / "render/files/unit.service")
+    for folder in (work, work / "render"):
+        folder.chmod(0o700)
+
+
+@pytest.mark.parametrize("phase", ["prepare", "quiesce"])
+def test_a_start_that_was_never_handed_over_is_removed(tmp_path, monkeypatch, phase):
+    module, home, family, outer = world(tmp_path, monkeypatch)
+    written_start(family, phase=phase, job_dispatch=None, updater_job=None)
+    put(family / "data/state/.update-x1", b"half a rec")
+    refuses_both(module, home, "already_current", revision=OLD)
+    held = hold(family / "data/state/update.lock", fcntl.LOCK_EX)
+    try:
+        refuses_both(module, home, "in_use")
+    finally:
+        os.close(held)
+    removed_cleanly(module, home, family, outer)
+
+
+@pytest.mark.parametrize("changes", [
+    {"job_dispatch": {"state": "pending", "attempt": 1}}, {"updater_job": {"target": "x.service"}}, {"phase": "done"},
+    {"phase": "publish"}, {"maintenance": True}, {"git_complete": True}, {"schema": 2}, {"request_id": "x"},
+    {"initialization_scope": None}, {"initialization_scope": {"directory": "/units", "manifests": ["/a/fleet.yaml"]}},
+    {"initialization_scope": {"directory": "/units"}}, {"addition_scope": {"manifests": {}}}, {"conversion_scope": {}},
+    {"mission_edit": {}}, {"installation": "/elsewhere"}, {"data_root": "/elsewhere"}], ids=str)
+def test_any_other_record_still_means_started(tmp_path, monkeypatch, changes):
+    module, home, family, outer = world(tmp_path, monkeypatch)
+    written_start(family, **changes)
+    refuses_both(module, home, "started")
+
+
+def test_a_start_with_any_other_sign_beside_it_still_means_started(tmp_path, monkeypatch):
+    module, home, family, outer = world(tmp_path, monkeypatch)
+    written_start(family)
+    for name in sorted(set(STARTED) - {"data/state/update.json"}):
+        make(family / name, STARTED[name])
+        refuses_both(module, home, "started")
+        (family / name).rmdir() if STARTED[name] == "dir" else (family / name).unlink()
+    unit = put(home / ".config/systemd/user/claudlobby-plane-owner.service")
+    refuses_both(module, home, "started")
+    unit.unlink()
+    record = family / "data/state/update.json"
+    for spoil in (lambda: record.write_bytes(b"{"), lambda: record.write_bytes(b"[" * 100_000), lambda: record.chmod(0o666)):
+        kept = record.read_bytes()
+        spoil()
+        refuses_both(module, home, "started")
+        put(record, kept)
+    team = put(family / "data/local/web-app/fleet.yaml", b"a person's own team")
+    refuses_both(module, home, "team_files")
+    team.rename(home / "kept.yaml")
+    shutil.rmtree(family / "data/local")
+    removed_cleanly(module, home, family, outer)
+
+
+def test_a_start_cut_off_before_its_record_was_written_is_removed(tmp_path, monkeypatch):
+    module, home, family, outer = world(tmp_path, monkeypatch)
+    written_start(family)
+    (family / "data/state/update.json").unlink()
+    removed_cleanly(module, home, family, outer)
+
+
+@pytest.mark.parametrize("half_deleted", [False, True])
+def test_a_removal_of_a_start_that_was_cut_off_is_finished(tmp_path, monkeypatch, half_deleted):
+    module, home, family, outer = world(tmp_path, monkeypatch)
+    written_start(family)
+    with monkeypatch.context() as patch:
+        Renames(patch, crash_after=1)
+        with pytest.raises(Crash):
+            call(module, "start-again")
+    assert os.listdir(family / "start-again") == ["data"]
+    if half_deleted:
+        shutil.rmtree(family / "start-again/data/state/update-work/candidate-x1")
+        (family / "start-again/data/state/update.json").unlink()
+    removed_cleanly(module, home, family, outer)
+
+
+@pytest.mark.parametrize("step, clears", [("prepare_candidate_render", True), ("prepare_application_operation", True),
+                                          ("_dispatch_locked", True), ("_dispatch_update_job", False), (None, False)])
+def test_what_the_real_start_leaves_at_each_step(tmp_path, monkeypatch, step, clears):
+    """The updater's own stages, cut off: up to the hand-over there is the record and its work folder, no more.
+    From the updater's own job on, there is a service, and nothing is cleared."""
+    from claudlobby import git_update
+    from tests.test_plane_owner_start import Consent, _computer, _start
+    home = tmp_path / "home"
+    home.mkdir(mode=0o700)
+    case, paths = _computer(tmp_path, monkeypatch, home=home, owner="off", real_job=True)
+    family, module = home / FAMILY, payload()
+    before = set(os.listdir(family / "data/state"))
+    if step is None:
+        _start(case, paths, Consent())
+    else:
+        def dies(*_args, **_kwargs):
+            raise Crash
+        monkeypatch.setattr(git_update, step, dies)
+        with pytest.raises(Crash):
+            _start(case, paths, Consent())
+    assert set(os.listdir(family / "data/state")) - before <= {"update.json", "update-work", "update.lock"}
+    assert module._never_handed_over(family) is clears and bool(list(case.directory.iterdir())) is not clears
+    if clears:
+        module._started_check(family, home)
+        for name in ("data", "install"):
+            module._member(family / name, name, family.lstat().st_dev)
+    else:
+        with pytest.raises(module.Refusal, match="started"):
+            module._started_check(family, home)
+
+
 @pytest.mark.parametrize("name", ["data/local/web-app/fleet.yaml", "data/local/notes.txt", "data/fleet.yaml"])
 def test_teams_somebody_wrote_are_named_and_never_removed(tmp_path, monkeypatch, name):
     module, home, family, outer = world(tmp_path, monkeypatch)
@@ -291,7 +413,6 @@ def test_teams_somebody_wrote_are_named_and_never_removed(tmp_path, monkeypatch,
     # Moved somewhere else, setup can go on.
     (family / name).rename(home / "kept.yaml")
     if "local" in name:
-        import shutil
         shutil.rmtree(family / "data/local")
     removed_cleanly(module, home, family, outer)
 
@@ -683,6 +804,7 @@ def test_every_crash_leftover_and_guide_name_is_removed(tmp_path, monkeypatch):
 
 def test_the_allow_list_and_the_guide_fixture_name_the_same_files(tmp_path, monkeypatch):
     module, home, family, outer = world(tmp_path, monkeypatch)
+    written_start(family)
     # Every literal name the installer allows appears in the fixture; the fixture's names
     # are all accepted (the full removal above); and nothing else is listed.
     literal = {(layout, name) for layout, (names, _patterns) in module.LAYOUT.items() for name in names}
@@ -695,7 +817,7 @@ def test_the_allow_list_and_the_guide_fixture_name_the_same_files(tmp_path, monk
         ("owner", "owner.sock.guide-stop"),
         ("state", "runtime-use.lock"), ("state", "update.lock"), ("state", "setup-preview.lock"),
         ("state", "provider-signin.lock"), ("state", "host-uid"), ("state", "owner"), ("state", "plane"),
-        ("state", "provider-signin"), ("owner", "owner.sock"), ("owner", "owner.sock.lock"),
+        ("state", "provider-signin"), ("state", "update.json"), ("state", "update-work"), ("owner", "owner.sock"), ("owner", "owner.sock.lock"),
         ("plane", "owner-access.db"), ("plane", "owner-access.db-wal"), ("plane", "owner-access.db-shm"),
         ("plane", "owner-access.db-journal"), ("attempt", "claude"),
         ("host-policy", "system.yaml"), ("provider-bin", "claude")}
@@ -1151,6 +1273,11 @@ def test_a_real_preparation_is_started_again_at_a_later_revision_and_prepared_ag
             assert invoke_start(tmp_path, home, verb, request)[1]["code"] == "unknown_content"
         assert snapshot(home) == kept
         undo()
+    assert invoke_start(tmp_path, home, "start-again-status", request)[1]["state"] == "eligible"
+    # With a start that was cut off as well, whose checkout of the target is a worktree of this one.
+    written_start(family, before=first, target=first)
+    subprocess.run(["git", "-C", str(checkout), "worktree", "add", "--quiet", "--detach",
+                    str(family / "data/state/update-work/candidate-x2"), first], check=True)
     assert invoke_start(tmp_path, home, "start-again-status", request)[1]["state"] == "eligible"
     assert invoke_start(tmp_path, home, "start-again", request) == (0, {
         "schema_version": 1, "operation": "host-start-again-v1", "state": "removed", "next": "prepare"})

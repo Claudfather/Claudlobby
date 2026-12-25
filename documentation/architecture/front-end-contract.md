@@ -69,7 +69,7 @@ services and Tailscale are invented, and only the step that looks at them is rea
 | A bot that finishes its step and then stops | `a-bot-that-is-stopping` in `reads/presence` |
 | A bot whose waiting stop can't be read | `a-bot-whose-stop-cannot-be-read` in `reads/presence` |
 | A bot or a team stopped on purpose | `a-team-stopped-on-purpose` in `reads/presence` |
-| A bot or a team that isn't running and wasn't stopped | the reviewer in `a-team-at-work`, and `a-team-that-crashed`, in `reads/presence`; `a-team-that-stopped` in `setup/state` |
+| A bot or a team that isn't running and wasn't stopped | the reviewer in `a-team-at-work`, and `a-team-that-crashed`, in `reads/presence`; `a-team-with-a-bot-that-is-down` and `a-team-that-stopped` in `setup/state` |
 | A waiting question | `a-team-at-work` in `reads/waiting`; `question` in `reads/task`; "List the shop's opening hours" in `reads/tasks` |
 | A question somebody answered | `what-a-person-answered` in `reads/channel`; `an-answer-that-waits` in `reads/task`; `already-answered` in `actions/answer` |
 | A question nobody can answer now | `a-team-that-keeps-no-words-is-stopped` in `reads/waiting`; `not-proven` and `start-the-team-first` in `actions/answer` |
@@ -100,7 +100,7 @@ out of range becomes the nearest one allowed. The website's road to a computer i
 | `tasks` | `fleet`, `cursor` | 200 on a page, then `task_page.next_cursor`; each card's last 5 assignments; 50 issues beside the cards | `task list --state all`, 100 on a page |
 | `waiting` | `fleet` | 100, oldest first, then `more`; no next page | `task permission list` for the requests and `inbox` for the questions, one team at a time |
 | `finished` | `since`, required; `state`, `completed` unless it says `failed` or `cancelled`; `fleet`, `cursor` | 50, newest first, then `next_cursor` | `task list --state completed --since TIME`, one team at a time |
-| `tasks/ID` (`wi_` and 32 hex digits) | `fleet`, one team, required, up to 240 characters | 100 assignments with 100 events each, 500 events, 100 issues, the newest 50 questions, 8 report messages; past 2 MiB the oldest questions go first, then the oldest reports, then `report_threads` and `reports_window` are missing; a task over 2 MiB without them is `unavailable` | `task show ID`; `task question show` for a question |
+| `tasks/ID` (`wi_` and 32 hex digits) | `fleet`, one team, required, up to 240 characters | 100 assignments with 100 events each, 500 events, 100 issues, 50 questions (all that wait, then the newest), 8 report messages; past 2 MiB the oldest questions that no longer wait go first, then the oldest reports, then `report_threads` and `reports_window` are missing; a task over 2 MiB without them is `unavailable` | `task show ID`; `task question show` for a question |
 | `identities` | `fleet` | 200, last seen first, no next page | none; `plane registry` comes nearest |
 | `inventory` | `fleet` | none | `plane registry --type bot`, `project` or `library_item`; `--show TEAM` for `manager` |
 | `equipment` | `alias`, required | one bot | `plane registry --show ALIAS`, `--history ALIAS` |
@@ -124,7 +124,7 @@ approve by. A title longer than 300 characters and a question longer than 2,000 
 request is proven. For a question `asked_by_uid` and `asked_by_alias` are the name the bot gave; `asker_uid` and
 `asker_alias` are who is proven to have asked, and the bot an answer goes to, or null.
 A question's `question_id` names it for an answer (`event_id` is the same value). It leaves the list once a person
-answers it or a bot takes it back, once the task moves on without an answer, or once its task ends. `cannot_answer` is
+answers it, a bot takes it back or its task ends; a question asked before questions stayed also once the task moves on. `cannot_answer` is
 null, or says why nobody can answer it: `not_proven` when nothing on the computer proves which bot asked, or when what
 was recorded about it later can't be read; `start_team_first` when the team keeps no words and its bot is not running.
 Only such a team has to be started first. For any other, the answer is kept and goes out later.
@@ -136,12 +136,14 @@ the older ones was never answered, even if its task has ended. A request from a 
 though it can't be approved. Showing a request does not mean that this road can answer it: an approval needs an answer
 run, and a question the [`answer` action](#answering-a-question).
 
-**Questions and answers read back.** `tasks/ID` has the task's `questions`, oldest first, each with its `state` and, once
+**Questions and answers read back.** A question waits until it is answered, the bots take it back or its task ends;
+progress on the task does not end it. So one task can have up to 10 waiting: `waiting` has a row for each, and a card's
+`attention_question` is the one that has waited longest. `tasks/ID` has the task's `questions`, oldest first, each with its `state` and, once
 answered, its `answer`. `channel` has `answers` for one team, newest first, each with the bot's `question`, so a room needs no
 second read; asked for the whole computer, it leaves the field out. An `answer` says who gave it, when, on which road
 (`via`) and how far it got: `bot`, `notified`, `waits_for` and `later`, as under [Answering a question](#answering-a-question).
 - `text` is null with `withheld: true` when the team keeps no words.
-- `questions_window` and `answers_window` go with them. `truncated` means there are older ones. `unread` means that one of
+- `questions_window` and `answers_window` go with them. `truncated` means that some are left out. `unread` means that one of
   them can't be read, so an empty list does not prove that there is none.
 - The message that carries an answer to its bot is in `threads` as well. `answers_question` on a message in `channel` is
   then the `question_id`, for one team and for the whole computer. When that answer is in `answers`, show the message as
@@ -266,7 +268,7 @@ bot once. It approves nothing.
 | --- | --- | --- | --- |
 | `answered` | `bot`, `notified`, `waits_for`, `later` | yes | This press is the answer. |
 | `already_answered` | `answer`, with `text`, `withheld`, `by`, `at`, `via` | the first one stays | Somebody was faster. Show their words. |
-| `closed` | `why`: `withdrawn`, `passed` or `task_ended` | no | The bot took the question back, the task moved on, or it ended. |
+| `closed` | `why`: `withdrawn`, `passed` or `task_ended` | no | The bot took the question back, the task moved on (older questions only), or it ended. |
 | `not_found` | | no | No such question in this team. |
 | `not_proven` | | no | Nothing proves which bot asked. Offer a message instead. |
 | `start_team_first` | | no | The team keeps no words and its bot is not running. |
@@ -382,9 +384,9 @@ is: the start stopped before it could tell, or something other than a bot is dow
 
 **After a yes, watch `state`.** `team.start.state` goes from `launching` to `running`: the computer allows messages
 and sends the goal, if there is one, by itself. `running` only says that this is over. `team.start.goal.state` says
-what became of the goal, `team.start.live` whether any bot is up, and the message `context` whether a person can
-write. `goal_unsent`, or `unfinished` when there was no goal, means that the bots were started and nobody is
-finishing the start. Offer one more team run then, **with no `goal`**: its card sends the goal the computer kept, and
+what became of the goal, `team.start.live` whether any bot is up, `team.start.down` which bots were found down, and
+the message `context` whether a person can write. `goal_unsent`, or `unfinished` when there was no goal, means that
+the bots were started and nobody is finishing the start. Offer one more team run then, **with no `goal`**: its card sends the goal the computer kept, and
 a goal in that run is refused as `team_exists`. That works after later updates too. `goal_unsendable` means that
 the goal still waits: offer the run again when no update is running. When it keeps coming back, the last update ended
 unhealthy, the computer's owner or its link changed since the start, or the team moved to another team file; after
@@ -419,7 +421,7 @@ connection. These are the six in the website's `lib/workspace-runs.ts`. It runs 
 - **Not on Linux,** the page stops with `failed` before any of the six. The computer's own guide says `not_here`.
 - **Tried again by itself:** only a press the page sent straight to the guide, once, when the computer refuses before its card because the page has to look at it first.
 - **Setup can ask with `detail_version`** and learn more: `an-install-was-cut-off`, `an-install-of-another-version-was-cut-off`, `a-start-never-handed-over` and `setups-folder-holds-something-else` in `runs/check`. Every value and what comes next: [Asking for the details](owner-ssh-carrier.md#asking-for-the-details).
-- **Setting a computer up again.** After `incomplete` with the relation `other`, and after `blocked`, setup asks `start-again-status`, and offers it only on `eligible`: the cases of `runs/start-again`. A removal that was cut off is `a-removal-was-cut-off` in both files: `blocked` in `runs/check`, `eligible` in `runs/start-again`, and one more press finishes it. Every code: [what start again answers](owner-ssh-carrier.md#starting-again-on-a-computer-that-never-started).
+- **Setting a computer up again.** After `incomplete` with the relation `other`, after `blocked`, and after a first start that `update-continue` can't finish, setup asks `start-again-status`, and offers it only on `eligible`: the cases of `runs/start-again`. A removal that was cut off is `a-removal-was-cut-off` in both files: `blocked` in `runs/check`, `eligible` in `runs/start-again`, and one more press finishes it. A first start that keeps failing before anything of it runs is `a-start-was-never-handed-over`, `eligible` for a page with another version; `a-start-was-handed-over` is not, and has [a sentence of its own](owner-ssh-carrier.md#starting-again-on-a-computer-that-never-started). Every code: [what start again answers](owner-ssh-carrier.md#starting-again-on-a-computer-that-never-started).
 - **Before an update** the website looks first, and starts it only when nothing else has to come first: `an-update-can-start` and `setup-has-to-come-first` in `runs/check` show both, with every field it goes by. It follows an update that already runs only when that goes to its own version.
 - **An update or a check** has a screen of its own on the website's page. `what-the-page-shows` in `runs/update` lists its states. After an update starts, the page looks again after 2, 4, 8 and 16 seconds, then every 5, and stops looking by itself after 10 minutes.
 - **On the command line:** `host update status`, `host update apply` and `host update continue` match `check` and `update`, `fleet setup` starts a team, and `task permission approve` or `decline` answers an approval (`task permission show` gives what they need). No command matches `link` or `project`.
@@ -455,7 +457,7 @@ or are one look at something that moves. Every example file lists its own under 
 | Field | What it really is |
 | --- | --- |
 | `presence`, and the counts made from it | The last heartbeat, a look at the terminal, what Claude answered the bot last and, for a bot that isn't running, the computer's record of a stop. |
-| `team.start.live` | A look at the terminals: `up` when one of the team's is. `team.start.state: running` only means the start finished. |
+| `team.start.live` | A look at the terminals: `up` when one of the team's is. `team.start.down` names the bots found down, also then. A look that timed out reads the same as a bot that is down. `team.start.state: running` only means the start finished. |
 | `provider.state` | `linked`: a sign-in line is saved, and the computer knows of no bot that started with it and was refused. Claude may still turn it down at the next message, and a team folder nobody can open hides every refusal here. `signed_out`: a bot that started with it was refused, and no other bot's running session has used a tool on it since; a stopped bot counts too. `signed_out_since` says when. It reads `linked` again once a new one is saved, or while another bot's running session has used a tool on this one since; it can read `signed_out` again after that bot restarts, until its next tool call. Here `signed_out_since` is left out in every other state; in `presence` it is null. |
 | `attention`, `attention_reason`, `stale_tier`, `overdue` | Rules over times. Only `escalated` and `permission_pending` wait for the person. A request nobody can approve any more, because its task ended or moved on, no longer counts. |
 | `default` team | The one with the newest message, or the first by name. Nobody chose it. |
@@ -552,7 +554,7 @@ too. `body_words`, `delivery_state` and every `line` are text to show, not value
 | `attention_reason`, for the person | `escalated` (a question), `permission_pending` (an approval) |
 | `attention_reason`, for information | `overdue`, `blocked_waiting`, *`permission_unavailable`* (not every approval can be read), *`send_failed`*, *`never_activated`* (sent, and the bot didn't start), *`nudged`* (pushed, and still quiet), *`stale_task`* (no word for hours) |
 | a question's `cannot_answer` | null, `start_team_first`, *`not_proven`* (offer to send the bot a message instead) |
-| a question's `state` in `tasks/ID` | `waiting`, `answered`, *`withdrawn`* (by `withdrawn_by`), *`passed`* (the task moved on), *`task_ended`* |
+| a question's `state` in `tasks/ID` | `waiting`, `answered`, *`withdrawn`* (by `withdrawn_by`), *`passed`* (the task moved on; only a question asked before questions stayed), *`task_ended`* |
 | an answer's `status` | `answered`, `already_answered`, `closed`, `not_found`, `not_proven`, `start_team_first`, `busy`, `unknown` |
 | an answer's `notified` | true, false, `held`, `unknown`, `task_ended`, `cannot_send`, `access_removed` |
 | an answer's `waits_for` | null, `bot`, `menu`, *`sign_in`*, *`input_box`*, *`typed_text`* |
@@ -587,6 +589,7 @@ too. `body_words`, `delivery_state` and every `line` are text to show, not value
 | `team.start.state` | `none`, `planning`, `planned`, `launching`, `goal_unsent`, `unfinished`, `running`, `failed`, `unknown` (it can't be read) |
 | `team.start.bots[].why` | `waits_at_a_question` (one that Claude asks before its first use; a person answers it on that computer, and `line` says how), *`signed_out`* (Claude refused the sign-in: sign in again), `not_started`, *`other`* |
 | `team.start.live` | `up`, `down` (also for a team stopped on purpose), *`sampling`*, *`unknown`* |
+| `team.start.down` | the names of the bots found down (also those stopped on purpose), or *null* when nobody can say. A bot nobody has looked at yet, or whose folder can't be read, is not named, so an empty list doesn't say that all are up |
 | `team.start.goal.state` | `sent`, `none`, *`not_sent`*, *`unknown`*; the last two carry a `reason` |
 | a project change's `state` | `none` (null in `setup/state`), `changing`, `done`, *`failed`*, *`refused`*, *`unknown`* (it can't be read) |
 | a project's `copies` | `made`, `missing`, `other`, `waiting` (a change is still making it), *`unknown`* |
