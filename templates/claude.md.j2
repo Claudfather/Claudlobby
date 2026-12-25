@@ -49,7 +49,7 @@ Reconsult `/fleet-ops` when needed; use the `claudlobby` CLI with the generated 
 
 ## Fleet Mission
 
-{{ fleet.mission | trim }}
+{{ fleet.mission | trim | own_words }}
 {% if fleet_mission_extra %}
 {{ fleet_mission_extra | trim }}
 {% endif -%}
@@ -59,7 +59,7 @@ Reconsult `/fleet-ops` when needed; use the `claudlobby` CLI with the generated 
 
 ## Mission
 
-{{ bot.mission | trim }}
+{{ bot.mission | trim | own_words }}
 {% endif -%}
 
 {%- if bot.autonomous_runner %}

@@ -215,10 +215,11 @@ def _review_inputs(package, fleet):
 def _renders_mission(proposed, mission, probe, name, paths):
     if probe is None:
         return mission in proposed
-    from .composer import compose_claude_md
+    from .composer import _own_words, compose_claude_md
 
     marker, team = probe
     marked = compose_claude_md(team.bots[name], team, paths)
+    proposed = proposed.replace(_own_words(mission), mission)  # the probe has no signs, so it stands in no block
     if len(marked) != len(proposed) or marked == proposed:
         return False
     # Only substitute where the two renders differ. Literal copies of the probe
