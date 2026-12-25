@@ -25,7 +25,7 @@ import yaml
 from .active_config import read_current_config
 from .claude_signin import signed_out
 from .config import host_override_path, load_fleet_snapshot
-from .config_plan import PlanError
+from .config_plan import FINDER, PlanError
 from .git_update import (AdditionLapsed, UpdateError, UpdateStore, _digest, changed_words, closing_update, read_update,
                          start_addition, unfinalized_addition)
 from .paths import Paths
@@ -39,7 +39,6 @@ NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
 OWN = {".env": stat.S_ISREG, "library": stat.S_ISDIR, "projects.yaml": stat.S_ISREG}
 #: Plain files that may be there too, and that set nothing: the copy `bot create` leaves, the lock that
 #: ``dotenv.edit`` leaves, and the Finder's, which comes and changes when somebody looks into the folder.
-FINDER = ".DS_Store"
 PASSED_OVER = ("fleet.yaml.bak", ".env.lock", FINDER)
 #: As lib-common.sh's _HELD_FRESH_S: an older limit marker means the limit is no longer on the screen.
 LIMIT_FRESH_S = 300

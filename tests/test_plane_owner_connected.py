@@ -6,7 +6,7 @@ import sqlite3
 
 import pytest
 
-from claudlobby.plane.owner_access import AccessDenied, AccessUnavailable, OwnerAccess, _digest
+from claudlobby.plane.owner_access import ACTION_DENIALS, AccessDenied, AccessUnavailable, OwnerAccess, _digest
 from claudlobby.plane.session_assertion import SessionAttestation
 from tests.connected_session import pair
 from tests.test_plane_owner_workspace import local, proposed, OWNER, OTHER, USER, ORIGIN, call, _LOCAL_OPERATOR_FIXTURE
@@ -29,6 +29,92 @@ def evidence(store, clock, challenge=None):
 
 def admit(store, token, binding, principal=OWNER):
     return store.authorize(token, principal, host_uid=binding.owner.host_uid, operational_origin=ORIGIN)
+
+
+def lent_session(store, clock):
+    return store.issue(replace(evidence(store, clock, store.begin(OWNER, lent=True)), lent=True), OWNER)
+
+
+def renew(store, token, binding):
+    return store.renew(token, OWNER, host_uid=binding.owner.host_uid, operational_origin=ORIGIN)
+
+
+@pytest.mark.parametrize("asked", [True, False])
+def test_a_session_is_always_of_the_kind_that_was_asked_for(connected, asked):
+    store, access, _, binding, clock = connected
+    challenge = store.begin(OWNER, lent=asked)
+    with sqlite3.connect(access.path) as conn:
+        kept = conn.execute("SELECT digest FROM connected_challenges").fetchall()
+    assert kept == [("lent:" * asked + _digest(challenge.expected.nonce),)]
+    said = evidence(store, clock, challenge)
+    with pytest.raises(AccessDenied, match="connected_session_denied"):
+        store.issue(replace(said, lent=not asked), OWNER)
+    session = store.issue(replace(said, lent=asked), OWNER)  # the refusal used nothing up
+    assert session.admission.lent is asked
+    with pytest.raises(AccessDenied):
+        store.expected(challenge.expected.nonce, OWNER)  # each challenge opens one session
+
+
+def test_a_lent_session_is_refused_wherever_nobody_said_it_may(connected):
+    store, access, _, binding, clock = connected
+    session = lent_session(store, clock)
+    target = dict(host_uid=binding.owner.host_uid, operational_origin=ORIGIN)
+    with pytest.raises(AccessDenied, match="connected_session_denied"):
+        admit(store, session.token, binding)
+    assert store.authorize(session.token, OWNER, lent=True, **target) == session.admission
+    assert session.admission.lent
+    fleet = "fleet_" + "1" * 32
+    for kind, refusal in ACTION_DENIALS.items():
+        with pytest.raises(AccessDenied) as refused:
+            store.authorize_action(kind, session.token, OWNER, fleet_uid=fleet, **target)
+        # Of the two it may do, the refusal is the person's missing permission; the rest it may not ask for.
+        assert refused.value.code == (refusal if kind in {"message", "answer"} else "connected_session_denied")
+
+
+def test_a_lent_session_keeps_its_kind_and_is_over_after_twelve_hours(connected):
+    store, _, _, binding, clock = connected
+    session, start = lent_session(store, clock), clock[0]
+    while clock[0] < start + 12 * 60 * 60 - 900 - 600:
+        clock[0] += 600
+        session = renew(store, session.token, binding)
+        assert session.admission.lent and session.admission.created_at == start
+        with pytest.raises(AccessDenied):
+            admit(store, session.token, binding)
+    clock[0] = start + 12 * 60 * 60 - 901
+    session = renew(store, session.token, binding)
+    assert session.admission.expires_at == start + 12 * 60 * 60 - 1
+    clock[0] += 1
+    with pytest.raises(AccessDenied):
+        renew(store, session.token, binding)
+    where = dict(host_uid=binding.owner.host_uid, operational_origin=ORIGIN, lent=True)
+    assert store.authorize(session.token, OWNER, **where)  # a refused renewal leaves the last one to its own end
+    clock[0] = start + 12 * 60 * 60 - 1
+    with pytest.raises(AccessDenied):
+        store.authorize(session.token, OWNER, **where)
+
+
+def test_a_lent_row_that_lasts_past_twelve_hours_is_unavailable(connected):
+    store, access, _, binding, clock = connected
+    session = lent_session(store, clock)
+    with sqlite3.connect(access.path) as conn:
+        conn.execute("UPDATE connected_sessions SET created_at=?,expires_at=?",
+                     (clock[0] - 12 * 60 * 60, clock[0] + 1))
+    with pytest.raises(AccessUnavailable):
+        store.authorize(session.token, OWNER, host_uid=binding.owner.host_uid, operational_origin=ORIGIN, lent=True)
+
+
+def test_an_older_version_finds_no_lent_session_and_its_sign_out_removes_it(connected):
+    store, access, _, binding, clock = connected
+    session, other = lent_session(store, clock), store.issue(evidence(store, clock), OWNER)
+    with sqlite3.connect(access.path) as conn:
+        kept = {row[0] for row in conn.execute("SELECT digest FROM connected_sessions")}
+        # What every version before this one asks for.
+        assert not conn.execute("SELECT * FROM connected_sessions WHERE digest=?", (_digest(session.token),)).fetchall()
+    assert kept == {"lent:" + _digest(session.token), _digest(other.token)}
+    store.end(session.token, OWNER, host_uid=binding.owner.host_uid, operational_origin=ORIGIN)
+    with sqlite3.connect(access.path) as conn:
+        assert conn.execute("SELECT digest FROM connected_sessions").fetchall() == [(_digest(other.token),)]
+    assert admit(store, other.token, binding) == other.admission
 
 
 def test_what_stands_is_the_active_owner_and_their_active_link(connected):
@@ -379,12 +465,12 @@ def test_real_private_terminal_initialization_and_refusal(local):
 def test_a_new_ask_replaces_the_oldest_one_and_no_session(connected):
     store, _, _, binding, clock = connected
     session = store.issue(evidence(store, clock), OWNER)
-    asks = [store.begin(OWNER) for _ in range(33)]
+    asks = [store.begin(OWNER, lent=bool(number % 2)) for number in range(33)]  # both kinds share the room
     with pytest.raises(AccessDenied):
         store.expected(asks[0].expected.nonce, OWNER)
     for ask in asks[1:]:
         assert store.expected(ask.expected.nonce, OWNER) == ask.expected
-    store.issue(evidence(store, clock, asks[1]), OWNER)
+    store.issue(evidence(store, clock, asks[2]), OWNER)
     admit(store, session.token, binding)
 
 
