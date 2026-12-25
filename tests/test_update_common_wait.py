@@ -413,7 +413,8 @@ def test_an_update_whose_job_was_cut_off_before_it_closed_it_is_closed_by_the_ne
     stopped = updater._status(case.installation, "status")["stopped"]
     assert RAN_OUT in stopped["message"] and stopped["next"] == "claudlobby host update apply"
     if way == "continue":
-        assert updater.apply_or_continue(case.installation)["dispatch"] == "nothing_pending"
+        answer = updater.apply_or_continue(case.installation)
+        assert answer["dispatch"] == "closed" and RAN_OUT in answer["message"]
         assert read_update(case.installation)["request_id"] == before["request_id"]
     else:
         newest = case.add_target("Newer source")
