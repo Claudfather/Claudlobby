@@ -38,6 +38,8 @@ ID_MAX = 30
 TRIES = 20
 _MARK = re.compile(r"[a-z][a-z0-9.-]{0,39}")
 _BOT_MARK = re.compile(r"b[0-9]{1,4}")
+#: An ``@`` at the start of a word, which a name can't have.
+_AT_WORD = re.compile(r"(?<!\w)@(?=\S)")
 _TEAM_FIELDS = {"form", "from", "name", "mission", "lead", "bots", "projects"}
 _BOT_FIELDS = {"id", "from", "name", "voice", "model", "job"}
 
@@ -142,6 +144,14 @@ def _words(value, most: int, what: str, field: str, bot: str | None = None, *, n
     return text if seen else ""
 
 
+def _name(value, most: int, what: str, bot: str | None = None) -> str:
+    name = _words(value, most, what, "name", bot, needed=True)
+    if _AT_WORD.search(name):
+        raise ChoicesRefused("name_has_at_sign", f"{what} can't have an @ at the start of a word. Take the @ out.",
+                             field="name", bot=bot)
+    return name
+
+
 def _letters(text: str) -> str:
     """Without accents, and a wide or styled letter as the plain one."""
     return "".join(char for char in unicodedata.normalize("NFKD", text) if not unicodedata.combining(char))
@@ -175,7 +185,7 @@ def _whole_bot(value) -> dict:
 
 def _bot(raw: dict, places: Mapping[str, Place]) -> Bot:
     mark, place, voice, model = raw["id"], raw["from"], raw["voice"], raw["model"]
-    name = _words(raw["name"], BOT_SHOWN_MAX, "A bot's name", "name", mark, needed=True)
+    name = _name(raw["name"], BOT_SHOWN_MAX, "A bot's name", mark)
 
     def refused(code, message, field):
         return ChoicesRefused(code, message, field=field, bot=mark)
@@ -221,7 +231,7 @@ def read(value, places: Mapping[str, Place]) -> Choices:
     marks = [_whole_bot(one)["id"] for one in raw["bots"]]
     if any(len(set(some)) != len(some) for some in (projects, marks)) or lead is not None and lead not in marks:
         raise _broken()
-    name = _words(raw["name"], TEAM_SHOWN_MAX, "The team's name", "name", needed=True)
+    name = _name(raw["name"], TEAM_SHOWN_MAX, "The team's name")
     mission = _words(raw["mission"], MISSION_MAX, "The mission", "mission")
 
     bots = tuple(_bot(one, places) for one in raw["bots"])
@@ -236,9 +246,6 @@ def read(value, places: Mapping[str, Place]) -> Choices:
         if not alone:
             raise ChoicesRefused("no_lead", "Nobody leads this team. Choose who does.", field="lead")
         lead = marks[0]
-    # A checker that leads hands out the work, so it no longer counts as one.
-    if not alone and not any(places[bot.place].role == "reviewer" and bot.mark != lead for bot in bots):
-        raise ChoicesRefused("no_reviewer", "Nobody on this team checks the work. Add a Checker.", field="bots")
     needs_project = not alone or places[bots[0].place].role == "engineer"
     if projects and not needs_project:
         raise ChoicesRefused("no_project_needed", f"{bots[0].name} works without a project when alone. "

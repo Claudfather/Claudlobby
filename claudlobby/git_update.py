@@ -3953,6 +3953,7 @@ _WHY_DOWN = {
     "files": ("its {0} could not be put back", "their {0}s could not be put back"),
     "load": ("its {0} was not loaded again", "their {0}s were not loaded again"),
     "run": ("its {0} does not run", "their {0}s do not run"),
+    "answer": ("it does not answer and may keep stopping", "they do not answer and may keep stopping"),
     "ready": ("it did not report ready after its start", "they did not report ready after their start"),
     "token": ("no Telegram bot token is set",) * 2,
     # In first_use.py's words, which this file cannot import: it runs on its own too.
@@ -4047,7 +4048,8 @@ def _down_unit(key, item):
         status = f"claudlobby --fleet {team} bot status BOT"
         unit = status if seen["screen"] == "trust-folder" else "claude" if not seen["own_account"] else (
             f"claude on the account the bot uses ({status} shows the command)")
-    why = ("unknown" if not intent or state == "done" and not bot
+    why = ("unknown" if not intent else "answer" if state == "done" and not bot and not timed
+           else "unknown" if state == "done" and not bot
            else "paused" if intent.get("preserved_mask") else "session" if state == "done"
            else "token" if item.get("no_token") else seen["screen"] if seen else "files" if state != "pending"
            else "unknown" if back is None else "load" if not back else "ready" if bot else "run")
@@ -4055,7 +4057,7 @@ def _down_unit(key, item):
         does = ("paused" if why == "paused" else "back" if why == "session" else
                 "start" if intent.get("disposition") == "running" and not item.get("stop_asked") else "stopped")
         return ("bot", team, does, unit, why), declaration.get("bot") or Path(bot[0]).name
-    does = "off" if timed else "start"
+    does = "silent" if why == "answer" else "off" if timed else "start"
     return ("job" if timed else "service", team, does, unit, why), _job_name(key, intent)
 
 
@@ -4083,7 +4085,8 @@ def failed_words(record, *, team=None):
             who += f" (team {fleet})" if fleet else ""
         else:
             who = who[0].upper() + who[1:] + (f" of team {fleet}" if fleet else " of this computer")
-        verb = {"start": "could not start:", "off": f"{'are' if many else 'is'} off:",
+        verb = {"start": "could not start:", "silent": f"{'were' if many else 'was'} started, but",
+                "off": f"{'are' if many else 'is'} off:",
                 "again": "may start again:", "held": "may still run until this computer restarts:",
                 "back": f"{'are' if many else 'is'} back, but",
                 "paused": f"{'are' if many else 'is'} still paused:",

@@ -1441,6 +1441,199 @@ def test_a_computer_starts_with_no_team(tmp_path, monkeypatch, owner):
     assert {path.name for path in case.directory.iterdir() if path.is_file()} == set(result["consumers"])
 
 
+OWNER, RECORDER = "claudlobby-plane-owner.service", "claudlobby-plane-daemon.service"
+
+
+class _Clock:
+    """The time of the look alone, which costs no test any."""
+
+    def __init__(self, monkeypatch):
+        self.now, self.at = 0, {}
+        monkeypatch.setattr(operation, "time", self)
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+        self.at.pop(self.now, lambda: None)()
+
+
+def _first_start(tmp_path, monkeypatch, *, named=True, state=None, **answers):
+    """A computer whose owner service reads as *state* once every service was started."""
+    from tests.no_team_start import Case
+    case = Case(tmp_path, monkeypatch, owner="on")
+    if not named:
+        case.settings.write_text("".join(line for line in case.settings.read_text().splitlines(True) if "origin: https://host" not in line))
+    vars(case).update(answers)
+    call = case.native.call
+
+    def crashes(name, *args, **kwargs):
+        result = call(name, *args, **kwargs)
+        if state and name == "svc_activation_start" and args[1].endswith(".timer"):
+            case.native.states[OWNER] = f"enabled loaded {state}"
+        return result
+    monkeypatch.setattr(case.native, "call", crashes)
+    return case, _Clock(monkeypatch)
+
+
+def _try_again(case):
+    from claudlobby import git_update as updater
+    updater.apply_or_continue(case.installation)
+    return case.run_job()
+
+
+SILENT_RECORDER, SILENT_OWNER = {"recorder_answers": False}, {"owner_answers": False}
+
+
+@pytest.mark.parametrize("silent, named, state, down, seconds", [
+    ({}, True, "active", set(), 0),
+    (SILENT_RECORDER, True, "active", {RECORDER}, 15),
+    (SILENT_OWNER, True, "activating", {OWNER}, 15),
+    # With its address in the settings it has nothing to wait for.
+    (SILENT_OWNER, True, "active", {OWNER}, 15),
+    # Without one it runs all the time and only waits for this computer's name on Tailscale.
+    (SILENT_OWNER, False, "active", set(), 15),
+    (SILENT_OWNER, False, "activating", {OWNER}, 15),
+    (SILENT_OWNER, False, "failed", {OWNER}, 15),
+    ({**SILENT_RECORDER, **SILENT_OWNER}, True, "activating", {RECORDER, OWNER}, 15),
+])
+def test_a_first_start_asks_its_own_services_once_more(tmp_path, monkeypatch, silent, named, state, down, seconds):
+    case, clock = _first_start(tmp_path, monkeypatch, named=named, state=state, **silent)
+    result = case.start()
+    assert result["phase"] == "done" and set(result["health_errors"]) == down and clock.now == seconds
+    assert all(item["restore"] == "done" for item in result["consumers"].values())
+    if not down:
+        return
+    # "Try again" asks both again, and starts nothing.
+    started = [args for name, args in case.native.calls if name == "svc_activation_start"]
+    assert set(_try_again(case)["health_errors"]) == down
+    vars(case).update(recorder_answers=True, owner_answers=True)
+    well = _try_again(case)
+    assert well["phase"] == "done" and well["health_errors"] == {}
+    assert [args for name, args in case.native.calls if name == "svc_activation_start"] == started
+
+
+def test_a_service_that_answers_late_answers(tmp_path, monkeypatch):
+    case, clock = _first_start(tmp_path, monkeypatch, **SILENT_RECORDER, **SILENT_OWNER)
+    clock.at = {3: lambda: vars(case).update(owner_answers=True), 9: lambda: vars(case).update(recorder_answers=True)}
+    assert case.start()["health_errors"] == {} and clock.now == 9
+
+
+@pytest.mark.parametrize("first, then, last, down", [
+    ("activating", "active", "active", set()),     # one end before it began to wait
+    ("active", "activating", "active", {OWNER}),   # it ran, stopped and was started again
+    ("active", "active", "activating", {OWNER}),
+])
+def test_a_service_that_keeps_stopping_is_told_from_one_that_waits(tmp_path, monkeypatch, first, then, last, down):
+    case, clock = _first_start(tmp_path, monkeypatch, named=False, state=first, **SILENT_OWNER)
+
+    def reads(state):
+        return lambda: case.native.states.update({OWNER: f"enabled loaded {state}"})
+    clock.at = {5: reads(then), 10: reads(last)}
+    assert set(case.start()["health_errors"]) == down
+
+
+@pytest.mark.parametrize("change, asked", [
+    ({}, True), ({"enroll": False}, False), ({"enabled": False}, False), ({"kind": "installed"}, False),
+    ({"phase": "health"}, False), ({"manager": "Darwin"}, False), ({"initialization_scope": None}, False),
+    ({"initialization_scope": {"manifests": ["local/a-team/fleet.yaml"]}}, False),
+])
+def test_only_a_service_that_a_first_start_without_a_team_started_is_asked(change, asked):
+    row = {"kind": "added", "enroll": True, "enabled": True, "phase": "ingest", "bot_binding": None, "scheduled": False,
+           "manager": "Linux"}
+    record = {"initialization_scope": {"manifests": []}, **change}
+    assert operation._is_asked(record, {**row, **{key: change[key] for key in change if key in row}}) is asked
+
+
+@pytest.mark.parametrize("other", [None, OWNER, "another"])
+def test_a_try_again_that_is_cut_off_never_reads_as_finished(tmp_path, monkeypatch, other):
+    """Also when the only error was that of a unit which this try brought back."""
+    from claudlobby.git_update import UpdateStore, read_update
+    case, _ = _first_start(tmp_path, monkeypatch, **SILENT_RECORDER)
+    assert set(case.start()["health_errors"]) == {RECORDER}
+    if other:
+        with UpdateStore(case.installation) as store:
+            record = store.load()
+            key = OWNER if other == OWNER else next(key for key in record["consumers"] if "plane-view" in key)
+            record["consumers"][RECORDER].pop("restore_error")
+            record["consumers"][key].update(restore="pending", restore_error="it did not start")
+            record["health_errors"] = {key: "it did not start"}
+            store.save(record)
+    case.recorder_answers = True
+    with monkeypatch.context() as patch:
+        def cut(*_args):
+            assert read_update(case.installation)["health_errors"]
+            raise InterruptedError("cut off before the look")
+        patch.setattr(operation, "_ask_first_services", cut)
+        with pytest.raises(InterruptedError):
+            _try_again(case)
+    assert {RECORDER, OWNER} <= set(read_update(case.installation)["health_errors"])
+    assert _try_again(case)["health_errors"] == {}
+
+
+def test_an_owner_service_whose_settings_cannot_be_read_is_named(tmp_path, monkeypatch):
+    from claudlobby.plane import owner_service
+
+    def drifted(*_args):
+        raise ValueError("a generated file was edited")
+    case, clock = _first_start(tmp_path, monkeypatch)
+    monkeypatch.setattr(owner_service, "enrolled", drifted)
+    assert case.start()["health_errors"] == {
+        OWNER: "it was started, but its settings can't be read: a generated file was edited"} and clock.now == 0
+
+
+@pytest.mark.parametrize("step", ["_ask_first_services", "_record_changed_teams"])
+def test_a_first_start_that_is_cut_off_before_its_end_asks_again(tmp_path, monkeypatch, step):
+    from claudlobby.git_update import read_update
+    case, _ = _first_start(tmp_path, monkeypatch, **SILENT_RECORDER)
+    with monkeypatch.context() as patch:
+        def cut(*_args):
+            if step == "_ask_first_services":  # nothing is wrong so far, so nothing says so
+                assert not any("restore_error" in item for item in read_update(case.installation)["consumers"].values())
+            raise InterruptedError("cut off")
+        patch.setattr(operation, step, cut)
+        with pytest.raises(InterruptedError):
+            case.start()
+    assert read_update(case.installation)["phase"] == "restore"
+    assert set(case.run_job()["health_errors"]) == {RECORDER}
+
+
+@pytest.mark.parametrize("owner", [None, "off"])
+def test_a_first_start_asks_no_owner_service_that_is_off(tmp_path, monkeypatch, owner):
+    from tests.no_team_start import Case
+    case = Case(tmp_path, monkeypatch, owner=owner)
+    case.owner_answers = False
+    assert case.start()["health_errors"] == {}
+
+
+def test_an_ordinary_update_asks_no_service_again(tmp_path, monkeypatch):
+    case, _ = _first_start(tmp_path, monkeypatch)
+    assert case.start()["health_errors"] == {}
+    vars(case).update(**SILENT_RECORDER, **SILENT_OWNER)
+    assert case.update(case.add_target())["health_errors"] == {}
+
+
+@pytest.mark.parametrize("origin", [None, "https://computer.example.ts.net"])
+def test_an_owner_service_answers_on_its_own_socket(monkeypatch, origin):
+    import socket
+    import tempfile
+    from claudlobby.commands import host_owner_setup
+    asked = []
+    monkeypatch.setattr(host_owner_setup, "_ready", lambda *args: asked.append(args) or True)
+    with tempfile.TemporaryDirectory(dir="/tmp") as folder:  # a socket's path has to be short
+        path, settings = Path(folder) / "owner.sock", {"origin": origin} if origin else {}
+        if origin:
+            assert operation._owner_answers((settings, path)) and asked == [(path, origin)]
+            return
+        assert not operation._owner_answers((settings, path))
+        with socket.socket(socket.AF_UNIX) as listener:
+            listener.bind(str(path))
+            assert not operation._owner_answers((settings, path))
+            listener.listen()
+            assert operation._owner_answers((settings, path)) and asked == []
+
+
 def test_an_ordinary_update_of_a_computer_started_with_no_team_reaches_done(tmp_path, monkeypatch):
     """The ground phase 2 stands on: a started computer with no team is updated from one revision to the next."""
     from claudlobby.active_config import read_current_config

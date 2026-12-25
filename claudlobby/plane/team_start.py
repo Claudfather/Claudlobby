@@ -14,6 +14,10 @@ card between the two entry points:
   reads ``cleared``. A team file the person changed meanwhile is kept beside its place, and the next
   card names it (``kept_file``).
 
+``plan_choices`` is ``plan_team`` for a team a person put together (``team_choices.py``): the same admission, row and
+start, with the team, its file and its card from ``team_from_choices.make``. Its mission is in the team file, and
+it has no goal, so nothing is sent on the person's behalf and its lead greets them.
+
 The finish (``host_owner_setup._card_messages``, through ``StartCard``) applies only what the card
 showed: messages on for this team under the card's name, and the goal sent once to its lead. A start
 with no goal (the workspace's Start team) sends nothing on the person's behalf: its team file has no
@@ -221,19 +225,87 @@ def _shown_path(name):
 def _inputs(access, package, goal, name, project):
     """The team file's exact bytes, and everything a plan binds: those bytes' digest and every input
     they were made from (the goal, the folders, the revision, the committed configuration, the settings)."""
-    from ..active_config import read_current_config
-    from ..config import host_override_path
     from .starter_team import compose, first_team_source
     content = compose(goal, package, name)
+    return content, {"goal": goal, "project": {"name": name, "path": str(project)},
+                     **_bound(access, package, first_team_source()["fleet"], content)}
+
+
+def _bound(access, package, fleet, content):
+    """What every plan binds of ``fleet``'s file and of the computer it goes to."""
+    from ..active_config import read_current_config
+    from ..config import host_override_path
     try:
         settings = _digest(host_override_path().read_bytes())
     except FileNotFoundError:
         settings = None
-    path = access.root / "local" / first_team_source()["fleet"] / "fleet.yaml"
-    return content, {"goal": goal, "project": {"name": name, "path": str(project)}, "path": str(path),
-                     "sha256": _digest(content), "revision": package.source_revision,
-                     "config": read_current_config(access.root, installation=package.installation)["fingerprint"],
-                     "settings": settings}
+    return {"path": str(access.root / "local" / fleet / "fleet.yaml"),
+            "sha256": _digest(content), "revision": package.source_revision,
+            "config": read_current_config(access.root, installation=package.installation)["fingerprint"],
+            "settings": settings}
+
+
+def _taken_teams(access, package):
+    """Every name a new team can't have: a team here, a folder under ``local/``, and a team in the records, whose
+    tasks and messages would mix with the new one's."""
+    from contextlib import closing
+    import sqlite3
+    from .db import connect_ro, db_file
+    from .identity import aliases_of_kind
+    from .schema_state import require_current_schema
+    local = access.root / "local"
+    with access._connection() as conn:
+        cleared = [start for start in _starts(conn) if start["state"] == "cleared"]
+    folders, kept = {Path(start["payload"]["path"]).parent for start in cleared}, {_kept_file(start) for start in cleared}
+
+    def left(folder):  # a cleared start's own, with nothing in it but changed team files kept there: a free name again
+        return folder in folders and not folder.is_symlink() and folder.is_dir() and set(folder.iterdir()) <= kept
+    here = {item.name for item in local.iterdir() if not left(item)} if local.is_dir() else set()
+    taken = _committed(access.root, package.installation) | here
+    try:
+        with closing(connect_ro(db_file(access.root))) as conn:
+            conn.execute("BEGIN")
+            require_current_schema(conn)
+            return taken | set(aliases_of_kind(conn, "fleet"))
+    except (sqlite3.Error, RuntimeError) as exc:  # held by another write, or of another version
+        raise AccessUnavailable("the records cannot be read") from exc
+
+
+def _taken_projects(access):
+    """Every project's name in the projects folder, but one that a start here which stopped left behind, still fresh.
+    Only such a one is looked into: no other repository of the person's can slow a start or stop it."""
+    from ..git_projects import PROJECTS_FOLDER, ProjectGitError, is_fresh_project, git_timeout
+    folder = Path.home().resolve() / PROJECTS_FOLDER
+    with access._connection() as conn:
+        left = {start["payload"]["project"]["name"] for start in _starts(conn)
+                if start["state"] == "cleared" and start["payload"].get("project")}
+    taken = {path.stem for path in folder.glob("*.git")} if folder.is_dir() else set()
+    for name in left & taken:
+        try:
+            with git_timeout(GIT_SECONDS):
+                if is_fresh_project(folder / f"{name}.git", name):
+                    taken.remove(name)
+        except ProjectGitError:
+            raise AccessDenied("project_unavailable") from None
+    return taken
+
+
+def _choice_inputs(access, package, asked):
+    """``_inputs`` for a team a person put together (``asked``: ``{"choices", "team_id"}``). It also binds the card
+    as shown, the website's id for the team and the Claude account folder. Raises ``ChoicesRefused``."""
+    from ..team_from_choices import make
+    from ..git_projects import PROJECTS_FOLDER
+    from .starter_team import folders
+    account = folders()[1]
+    made = make(asked["choices"], package, account_directory=account,
+                projects_directory=Path.home().resolve() / PROJECTS_FOLDER,
+                taken_teams=_taken_teams(access, package), taken_projects=_taken_projects(access))
+    name = made.names.project
+    project = None if name is None else {"name": name, "path": str(_project(name))}
+    # A first team has no bot beside it, so none restarts.
+    return made.content, {"goal": None, **asked, "mission": made.choices.mission, "fleet": made.names.team,
+                          "card": {**made.card, "restart": []}, "account": str(account), "project": project,
+                          **_bound(access, package, made.names.team, made.content)}
 
 
 def _fingerprint(inputs):
@@ -269,7 +341,7 @@ def plan_team(access, goal=None):
     """
     from ..commands import operator_context
     from .owner_setup import PLAN_SECONDS, managed_setup
-    from .starter_team import _plain_home, composed_team, first_team_source, written_goal
+    from .starter_team import composed_team, first_team_source, written_goal
     root = access.root
     operator_context.require_operator_context(root)
     source = first_team_source()
@@ -285,18 +357,40 @@ def plan_team(access, goal=None):
                 "team": {key: team[key] for key in ("owner", "can", "asks_first", "members")}}
         if card["goal"] != goal:
             raise AccessDenied("setup_denied")
-        plan_id, fingerprint = str(uuid4()), _fingerprint(inputs)
-        with access._connection(write=True) as conn:
-            now = access._now()
-            if (last := _starts(conn)[:1]) and (kept := _kept_file(last[0])) is not None:
-                card["kept_file"] = _plain_home(str(kept))
-            conn.execute(_PLANS)
-            conn.execute("DELETE FROM team_plans")
-            conn.execute("INSERT INTO team_plans VALUES(?,?,?,?)", (plan_id, now, now + PLAN_SECONDS, json.dumps(
-                {**inputs, "fingerprint": fingerprint, "content": content.decode("utf-8"),
-                 "owner_revision": owner_revision, "binding_snapshot": binding})))
-    return {"plan_id": plan_id, "fingerprint": fingerprint, "expires_at": now + PLAN_SECONDS, "card": card,
-            "project": name}
+        return {**_keep_plan(access, content, inputs, card, owner_revision, binding, PLAN_SECONDS), "project": name}
+
+
+def _keep_plan(access, content, inputs, card, owner_revision, binding, seconds):
+    """The one kept plan, in place of any other, for ``seconds``, with its card. ``kept_file`` is on the card when the
+    last start left a team file the person had changed; it is no part of what the yes binds."""
+    from .starter_team import _plain_home
+    plan_id, fingerprint = str(uuid4()), _fingerprint(inputs)
+    with access._connection(write=True) as conn:
+        now = access._now()
+        if (last := _starts(conn)[:1]) and (kept := _kept_file(last[0])) is not None:
+            card = {**card, "kept_file": _plain_home(str(kept))}
+        conn.execute(_PLANS)
+        conn.execute("DELETE FROM team_plans")
+        conn.execute("INSERT INTO team_plans VALUES(?,?,?,?)", (plan_id, now, now + seconds, json.dumps(
+            {**inputs, "fingerprint": fingerprint, "content": content.decode("utf-8"),
+             "owner_revision": owner_revision, "binding_snapshot": binding})))
+    return {"plan_id": plan_id, "fingerprint": fingerprint, "expires_at": now + seconds, "card": card}
+
+
+def plan_choices(access, asked):
+    """``plan_team`` for a team a person put together (``asked``: ``{"choices", "team_id"}``): the same gate, clearing
+    and refusals, then ``ChoicesRefused`` for what the computer can't take. The card is ``make``'s, and the plan
+    is kept as long as a run may last: such a card takes a while to read."""
+    from ..commands import operator_context
+    from ..commands.owner_stdio import ADMISSION_SECONDS
+    from .owner_setup import managed_setup
+    operator_context.require_operator_context(access.root)
+    package = managed_setup(access.root)
+    with _planning(access.root):
+        under = _admitted(access, package, _clear(access, package.installation))
+        content, inputs = _choice_inputs(access, package, asked)
+        return {**_keep_plan(access, content, inputs, inputs["card"], *under, ADMISSION_SECONDS),
+                "team": inputs["fleet"], "project": (inputs["project"] or {}).get("name")}
 
 
 def discard_plan(access, plan_id):
@@ -310,7 +404,15 @@ def discard_plan(access, plan_id):
         pass
 
 
-def start_team(access, plan_id, plan_fingerprint, goal, name, project):
+def _started_before(access, plan_id, plan_fingerprint):
+    """The ids of the start this very plan became, or None. A start that was cleared doesn't count."""
+    with access._connection() as conn:
+        return next(({"plan_id": plan_id, "request_id": start["request_id"]} for start in _starts(conn)
+                     if start["plan_id"] == plan_id and start["state"] != "cleared"
+                     and start["payload"]["plan_fingerprint"] == plan_fingerprint), None)
+
+
+def start_team(access, plan_id, plan_fingerprint, goal, name, project, asked=None):
     """The start, after the card's yes under ``name`` (the messages mark): the kept plan, unexpired,
     with that fingerprint, that goal (None for a start with none) and ``project`` (the plan's project
     name) and unchanged inputs; then
@@ -323,6 +425,9 @@ def start_team(access, plan_id, plan_fingerprint, goal, name, project):
     project name that is not the plan's and a project repository taken since the plan. A computer that
     cannot make the repository (git or the folder failing) refuses ``project_unavailable``. Either clears
     the addition, so nothing is left but the cleared start's row.
+
+    ``asked`` is what ``plan_choices`` planned, with ``project`` None for a team without one. Its yes given a
+    second time answers with the ids of the start it already became.
     """
     from ..commands import operator_context
     from ..commands.host_owner_setup import start_finish
@@ -330,38 +435,47 @@ def start_team(access, plan_id, plan_fingerprint, goal, name, project):
     from ..paths import Paths
     from .owner_setup import _uuid, managed_setup, messages_shape
     from ..config import PROJECT_NAME_RE
+    from ..team_choices import ChoicesRefused
     from .starter_team import first_team_source
     root = access.root
     operator_context.require_operator_context(root)
-    if not isinstance(project, str) or not PROJECT_NAME_RE.fullmatch(project):
+    if not (asked and project is None) and (not isinstance(project, str) or not PROJECT_NAME_RE.fullmatch(project)):
         raise AccessDenied("setup_denied")
     if not messages_shape({"alias": name}) or not _uuid(plan_id):
         raise AccessDenied("setup_denied")
+    if asked and (before := _started_before(access, plan_id, plan_fingerprint)):
+        return before
     package = managed_setup(root)
     with access._connection() as conn:
         row = (conn.execute("SELECT * FROM team_plans WHERE plan_id=?", (plan_id,)).fetchone()
                if "team_plans" in _names(conn) else None)
         now = access._now()
     plan = json.loads(row["payload"]) if row is not None and row["created_at"] <= now < row["expires_at"] else None
-    if plan is None or plan["fingerprint"] != plan_fingerprint or plan["goal"] != goal:
+    if (plan is None or plan["fingerprint"] != plan_fingerprint or plan["goal"] != goal
+            or {key: plan[key] for key in ("choices", "team_id") if key in plan} != (asked or {})):
         raise AccessDenied("preview_lapsed")
     planned = plan.get("project")  # read only after the fingerprint check: a plan from before has no name
-    if not isinstance(planned, dict) or planned.get("name") != project:
+    if (planned["name"] if isinstance(planned, dict) else None) != project:
         raise AccessDenied("preview_lapsed")
     under = _admitted(access, package, _clear(access, package.installation))
     if under != (plan.get("owner_revision"), plan.get("binding_snapshot")):
         raise AccessDenied("preview_lapsed")
     try:
-        folder = _project(project)
+        if asked:
+            content, inputs = _choice_inputs(access, package, asked)
+        else:
+            content, inputs = _inputs(access, package, goal, project, _project(project))
+    except ChoicesRefused:  # what the plan could take, this computer no longer can
+        raise AccessDenied("preview_lapsed") from None
     except AccessDenied as exc:  # taken since the plan: the plan no longer holds
         raise AccessDenied("preview_lapsed" if exc.code == "project_exists" else exc.code) from None
-    content, inputs = _inputs(access, package, goal, project, folder)
     if _fingerprint(inputs) != plan["fingerprint"]:  # the inputs bind the team file's sha256 too
         raise AccessDenied("preview_lapsed")
-    start = {"plan_fingerprint": plan_fingerprint, "fleet": first_team_source()["fleet"], "path": inputs["path"],
-             "sha256": inputs["sha256"], "goal": goal, "alias": name,
-             "project": {"name": project, "path": _shown_path(project)}, "binding_snapshot": under[1],
-             "owner_revision": under[0]}
+    start = {"plan_fingerprint": plan_fingerprint, "fleet": inputs.get("fleet", first_team_source()["fleet"]),
+             "path": inputs["path"], "sha256": inputs["sha256"], "goal": goal, "alias": name,
+             "project": None if project is None else {"name": project, "path": _shown_path(project)},
+             "binding_snapshot": under[1], "owner_revision": under[0],
+             **({"team_id": asked["team_id"], "mission": inputs["mission"]} if asked else {})}
     request = []
 
     def stands(conn):
@@ -380,7 +494,8 @@ def start_team(access, plan_id, plan_fingerprint, goal, name, project):
                          (record["request_id"], plan_id, access._now(), "prepared", json.dumps(start)))
 
     def checked():
-        _make_project(folder, project)
+        if project is not None:
+            _make_project(Path(inputs["project"]["path"]), project)
         with access._connection() as conn:
             stands(conn)
     try:

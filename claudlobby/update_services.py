@@ -552,6 +552,14 @@ def service_is_back(adapter, progress):
         return None
 
 
+def added_is_down(adapter, row):
+    """Whether the service manager has a unit that a first start added as anything but running; False when it can't tell."""
+    try:
+        return not _native(adapter, row, "svc_inventory_state", row["destination"], row["target"]).endswith(" active")
+    except (OSError, ValueError, RuntimeError):
+        return False
+
+
 def _start_past_first_use(store, record, progress, row, adapter, root, source, installed):
     """Start a bot again that the last try found at one of Claude's first-use screens, if it still waits there. Its
     process never learns that a person has been past them since, and no work of its own is lost with it. The start gets

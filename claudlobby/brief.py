@@ -92,6 +92,7 @@ from .source_state import (
     probe_dir,
     probe_source,
 )
+from .usage_reading import reading_line, usage_readings
 
 SCHEMA_VERSION = 2
 
@@ -723,6 +724,20 @@ def _key_problems_section(fleet, bot_id: str, degraded: list[Degradation], plane
     return [p for p in problems if manager or bot_id in p.get("bots", ())]
 
 
+def _usage_readings_section(fleet, bot_id: str, now: int, degraded: list[Degradation], plane) -> list[dict]:
+    """The weekly-limit readings a person wrote down (#2461), for the fleet's manager, who hands out the work."""
+    import sqlite3
+
+    if not _manages_fleet(fleet, bot_id):
+        return []
+    try:
+        return usage_readings(plane.conn, datetime.fromtimestamp(now, timezone.utc))
+    except (sqlite3.Error, RuntimeError) as exc:
+        degraded.append(Degradation(field="usage_readings", mode="omitted", issue="#2461",
+                                    reason=f"the plane cannot answer: {exc}"))
+        return []
+
+
 def _emit_losses_label(paths: Paths, now: int, degraded: list[Degradation]) -> None:
     """#2165: the emits this host did NOT record label `alerts`.
 
@@ -789,11 +804,12 @@ def build_brief(fleet, paths: Paths, bot_id: str, now: int, *,
     # cannot answer omits every plane-served section, each field named.
     plane, note = plane_session(paths, fleet.name)
     if plane is None:
-        for field in ("work", "workstreams", "reports", "alerts", "key_problems"):
+        for field in ("work", "workstreams", "reports", "alerts", "key_problems", "usage_readings"):
             degraded.append(Degradation(field=field, mode="omitted", issue="#1467",
                                         reason=f"the plane cannot answer: {note} — no state is"
                                                " served rather than a wrong one"))
-        sections = {"work": {}, "workstreams": {}, "reports": {}, "alerts": [], "key_problems": []}
+        sections = {"work": {}, "workstreams": {}, "reports": {}, "alerts": [], "key_problems": [],
+                    "usage_readings": []}
     else:
         with plane:
             # The native adapter caches a roster before entering the context.
@@ -814,6 +830,7 @@ def build_brief(fleet, paths: Paths, bot_id: str, now: int, *,
                                             manager=_manages_fleet(fleet, bot_id)),
                 "alerts": _alerts_section(paths, bot_id, now, degraded, plane=plane),
                 "key_problems": _key_problems_section(fleet, bot_id, degraded, plane),
+                "usage_readings": _usage_readings_section(fleet, bot_id, now, degraded, plane),
             }
     brief = {
         "schema": SCHEMA_VERSION,
@@ -938,6 +955,7 @@ def format_brief(brief: dict) -> str:
     )
     if brief.get("pause"):
         out.append(f"  {brief_pause_line(brief['pause'])}")
+    out.extend(f"  {reading_line(reading)}" for reading in brief.get("usage_readings", ()))
     if deg:
         out.append(f"  ! {len(deg)} degraded field(s) — see DEGRADED below")
     out.append("")

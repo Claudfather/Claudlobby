@@ -62,6 +62,12 @@ def team(tmp_path, monkeypatch, scratch_plane_env, capsys):
                            kept=host.root / "state/mission-texts")
 
 
+def _own_template(team):
+    folder = team.paths.overlay_templates
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "claude.md.j2").write_bytes((REPO / "templates/claude.md.j2").read_bytes())
+
+
 def test_every_earlier_mission_can_be_put_back(team):
     declared, composed = yaml.safe_load(team.paths.fleet_yaml.read_text()), team.instructions()
     assert team.cli("history")["texts"] == []
@@ -92,9 +98,7 @@ def test_every_earlier_mission_can_be_put_back(team):
 @pytest.mark.parametrize("own_template", [False, True])
 def test_a_member_can_go_back_to_none_or_to_several_paragraphs(team, target, started, own_template):
     if own_template:
-        folder = team.paths.overlay_templates
-        folder.mkdir(parents=True, exist_ok=True)
-        (folder / "claude.md.j2").write_bytes((REPO / "templates/claude.md.j2").read_bytes())
+        _own_template(team)
     source = team.paths.fleet_yaml
     package, preview = resources.get_resources(), edit.preview_mission
     composed = team.instructions()
@@ -113,6 +117,16 @@ def test_a_member_can_go_back_to_none_or_to_several_paragraphs(team, target, sta
     assert yaml.safe_load(source.read_text())["fleet"]["bots"][target[4:]]["mission"] == started
     # The team's own list never shows a member's.
     assert "Lead the sample" not in json.dumps(team.cli("history"))
+
+
+@pytest.mark.parametrize("target", ["team", "bot:sample-worker"])
+@pytest.mark.parametrize("own_template", [False, True])
+def test_a_mission_may_have_any_signs(team, target, own_template):
+    if own_template:
+        _own_template(team)
+    text = "Meet people at Tea@Home"
+    shown = edit.preview_mission(resources.get_resources(), "sample", text, target=target)
+    assert (shown["new"], shown["changed"]) == (text, True)
 
 
 def test_a_text_written_in_the_team_file_is_kept_and_shown_as_such(team):

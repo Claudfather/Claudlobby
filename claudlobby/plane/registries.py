@@ -489,6 +489,9 @@ SYSTEM_EVENT_SEVERITY: dict[str, str] = {
     # value or anything about it. Kept for good, as the record of when each
     # key changed.
     "key_changed": "notice",
+    # A person wrote down how much of the week's limit is used (usage_reading, #2461). An event of no team,
+    # because all teams on the computer can use the same login. Kept for good.
+    "usage_reading": "notice",
 }
 
 # ---------------------------------------------------------------------------
