@@ -791,13 +791,14 @@ with a walk that never follows a link and refuses to cross a device. Every lock 
 through the last rename. A second press finishes an interrupted removal, or runs every check
 again if `install/` is still in place.
 
-**What a page says.** For a first start that didn't finish, `update-status` answers `recorded`, and
-`update-continue` comes first ("Try again"). When it fails and the page has another version, it asks
-`start-again-status`: `left_off` alone doesn't say what that answers. On `eligible` it offers to set the computer up
+**What a page says.** For a first start that didn't finish, `update-status` answers `recorded`. If that start is of
+the page's own version, `update-continue` comes first ("Try again"). If it is of another version, the page asks
+`start-again-status` straight away and never sends `update-continue`: a removal that stopped halfway can't be told
+from a failed start on another page or device. `left_off` alone doesn't say what that answers. On `eligible` it offers to set the computer up
 again, and says that the approvals and the saved Claude sign-in go with it. On `started` there is no way to do
-that from the page yet. Say after `recorded`: "This computer's first start began and didn't finish. Parts of it may
-be running, so it can't be set up again from here yet. Try again goes on with that start." In every other case, and
-on a Mac: "Something on this computer shows that a start was made here, so it can't be set up again from here yet."
+that from the page yet. Say after `recorded`, for a start of the page's own version: "This computer's first start began and didn't finish.
+Parts of it may be running, so it can't be set up again from here yet. Try again goes on with that start." In every
+other case, and on a Mac: "Something on this computer shows that a start was made here, so it can't be set up again from here yet."
 
 What is kept: the first-team folder, units, the Mac `runtime/` (Mac only), and on Linux the
 team account, linger, System tools, the Serve route and root receipts.

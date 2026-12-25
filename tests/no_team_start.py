@@ -198,6 +198,9 @@ def _family_installation(family, tmp_path):
 class Case:
     """One paired, fresh computer: a managed checkout at `before`, with `target` ahead of it."""
 
+    #: What the end of a first start hears from the recorder and the owner service.
+    recorder_answers = owner_answers = True
+
     def __init__(
         self, tmp_path, monkeypatch, *, owner=None, real_job=False, stub_extras=True, home=None
     ):
@@ -483,7 +486,13 @@ class Case:
         elif stage == "publish":
             update_operation.publish_operation(store)
         elif stage == "restore":
-            update_operation.restore_operation(store, self.native)
+            from claudlobby.plane.daemon import socket_path
+
+            # Nothing runs behind these native answers, so the services answer here.
+            with (patch("claudlobby.plane.daemon.probe_daemon",
+                        lambda path: path == socket_path(self.root) and self.recorder_answers),
+                  patch.object(update_operation, "_owner_answers", lambda _service: self.owner_answers)):
+                update_operation.restore_operation(store, self.native)
         else:
             raise AssertionError(stage)
         return store.load()
