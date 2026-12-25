@@ -236,9 +236,6 @@ def read(value, places: Mapping[str, Place]) -> Choices:
         if not alone:
             raise ChoicesRefused("no_lead", "Nobody leads this team. Choose who does.", field="lead")
         lead = marks[0]
-    # A checker that leads hands out the work, so it no longer counts as one.
-    if not alone and not any(places[bot.place].role == "reviewer" and bot.mark != lead for bot in bots):
-        raise ChoicesRefused("no_reviewer", "Nobody on this team checks the work. Add a Checker.", field="bots")
     needs_project = not alone or places[bots[0].place].role == "engineer"
     if projects and not needs_project:
         raise ChoicesRefused("no_project_needed", f"{bots[0].name} works without a project when alone. "

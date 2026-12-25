@@ -43,7 +43,7 @@ def _host_setup(args) -> CommandOutput:
         manager, domain, directories, _, _ = _catalog(Adapter(package).read("svc_inventory_catalog"))
     except (RuntimeError, InventoryError, OSError) as exc:
         raise CommandFailure("unavailable", "unavailable: installed package or native user manager") from exc
-    # Bot startup silently skips consent pre-acceptance and trust seeding without jq.
+    # Without jq, a start does not enter the first-run answers of a browser installation, and says nothing of it.
     missing = [binary for binary in RUNTIME_EXECUTABLES if shutil.which(binary) is None]
     if missing:
         raise CommandFailure("unavailable", "unavailable: required bot runtime executable: " + ", ".join(missing))
@@ -179,20 +179,42 @@ def one_paragraph_goal(goal: object) -> bool:
             and not any(ord(char) < 32 or ord(char) == 127 for char in goal))
 
 
+#: How a greeting goes out, and what its answer is. No braces: a first prompt is rendered as a template.
+_OPENING = (
+    "Send it with "
+    "claudlobby --json message open --text TEXT --wait 540 (Bash tool timeout 600000 ms), where TEXT is your "
+    "greeting on one line, under 500 characters, in single quotes, with no apostrophes or quote marks inside it "
+    "(write what is, not the short form). If the command answers opening_format, rewrite the greeting by that rule "
+    "and run it once more. If a message from them has already reached "
+    "you, or the command answers already_opened or not_a_goalless_start, skip this. Their answer reaches you as "
+    "an explicit delivered human request; acknowledge it and admit only what they ask for, as your ")
 #: The lead's first prompt, added for a team started with no goal (``_template_content``). No braces: it
 #: is rendered as a startup prompt (composer ``_render_startup_prompt``).
 #: The lead writes the greeting itself; ``message open`` records it once, and only to the person who holds
 #: this team's message grant, so a later start of the lead finds it already sent.
 TEAM_KICKOFF = (
     "This team started without a goal. Before you wait, once: greet the person who started it in one or two "
-    "short, plain sentences in your own words, and ask one question: what should the team work on? Send it with "
-    "claudlobby --json message open --text TEXT --wait 540 (Bash tool timeout 600000 ms), where TEXT is your "
-    "greeting on one line, under 500 characters, in single quotes, with no apostrophes or quote marks inside it "
-    "(write what is, not the short form). If the command answers opening_format, rewrite the greeting by that rule "
-    "and run it once more. If a message from them has already reached "
-    "you, or the command answers already_opened or not_a_goalless_start, skip this. Their answer reaches you as "
-    "an explicit delivered human request; acknowledge it and admit only what they ask for, as your "
-    "project-team rules say.")
+    "short, plain sentences in your own words, and ask one question: what should the team work on? "
+    + _OPENING + "project-team rules say.")
+
+
+def kickoff(shown_team: str, shown_lead: str, mission: str, alone: bool) -> str:
+    """The first prompt's greeting for the lead of a team made from a person's choices, by the names they typed.
+
+    ``mission`` only decides the wording: its text stands in the lead's instructions, not here. ``alone``: one
+    bot, with nobody to lead. The names are the person's text and arrive as typed: the prompt is rendered as a
+    template, so each opening brace is written as one that a template prints.
+    """
+    team, lead = (name.replace("{", "{{ '{' }}") for name in (shown_team, shown_lead))
+    you = f'You work alone, as the team "{team}".' if alone else f'You lead the team "{team}".'
+    asks = ("Its mission is in your instructions. Do not start on it by yourself." if mission
+            else "It has no mission yet.")
+    return (f'Your person calls you "{lead}". ' f"{you} {asks} Before you wait, once: greet the person who started the team "
+            "in one or two short, plain sentences in your own words. Say who you are, name the team, and ask them what "
+            f"they want {'you' if alone else 'the team'} to do first. If a name has an apostrophe or a quote mark, "
+            "leave that mark out. " + _OPENING + ("rules say." if alone else "team rules say."))
+
+
 #: The one tool rule that lets the lead run ``message open``: the text form only (the command takes no file).
 OPENING_RULE = "Bash(claudlobby --json message open --text *)"
 

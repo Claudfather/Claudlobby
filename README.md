@@ -18,7 +18,7 @@ The [setup walkthrough](documentation/getting-started.md) prepares one managed G
 | Authored manifests, committed configuration, update receipts and Plane state | The separate data root, including `local/` and `state/` | `fleet setup --plan-only`, `host update continue`, and runtime owners |
 | Bot services, fleet timers and host jobs running as the installation user | The observed user-unit directory | The updater through the native supervisor adapter |
 | Claude Code plugins at user level | The installation user’s Claude plugin configuration and cache (default `~/.claude/plugins/`) | `plugin_ensure` in `claudlobby/_runtime_scripts/lib-common.sh`, used by bot startup under the default plugin policy. Other sessions sharing that configuration can also be affected |
-| Your Claude Code consent settings | `~/.claude/settings.json`, or the selected Claude config directory | The headless consent block in `claudlobby/_runtime_scripts/start-bot.sh` sets `skipAutoPermissionPrompt` and `skipDangerousModePermissionPrompt`; malformed JSON is replaced with those keys |
+| Your Claude Code consent settings | `~/.claude/settings.json`, or the selected Claude config directory | Each start (`seed_permission_consent` in `claudlobby/_runtime_scripts/lib-common.sh`) sets `skipAutoPermissionPrompt` and `skipDangerousModePermissionPrompt`; malformed JSON is replaced with those keys, and a copy stays beside it as `settings.json.unreadable-…` |
 | Configured Telegram channel access list | `~/.claude/channels/telegram-<handle>/access.json` under the installation user’s home | The staged configuration reconciles existing entries and publishes a mode 0600 file |
 | Optional managed channel approvals | `/etc/claude-code/managed-settings.json`, or `/Library/Application Support/ClaudeCode/managed-settings.json` | Explicit operator `host channels approve`; preserves existing keys, requires pre-existing administrative write access and never invokes `sudo` |
 | MCP package downloads | `state/mcp/` in the data root, and npm's and uv's cache directories | The updater, a daily job and an explicit `host cache warm`; the first MCP launch may otherwise download packages |
@@ -97,7 +97,7 @@ For a later reviewed change, `"$CLI" --root "$DATA" host update apply FULL_COMMI
 
 ## What this repo gives you
 
-- `library/` includes 47 expertise profiles, 54 skills, 16 MCP fragments, 29 guardrails and 41 protocols.
+- `library/` includes 54 expertise profiles, 54 skills, 16 MCP fragments, 29 guardrails and 41 protocols.
 - `claudlobby` is the installed CLI and compositor. `claudlobby/_runtime_scripts/` provides the supervised runtime, and `harness/` holds development and measurement instruments.
 - `fleet.yaml.example` shows how to declare roles, capabilities and optional integrations.
 

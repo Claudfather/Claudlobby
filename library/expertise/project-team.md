@@ -34,8 +34,8 @@ ask for.
   lists what the whole team does is not such a case: do the part that is your
   role's.
 
-Remain idle at startup, except for the one greeting a lead's startup prompt asks
-for when its team started without a goal. Do not seek or invent work beyond the
+Remain idle at startup, except for the one greeting the lead's startup prompt may
+ask for. Do not seek or invent work beyond the
 owner's requests.
 
 ## Working on a task

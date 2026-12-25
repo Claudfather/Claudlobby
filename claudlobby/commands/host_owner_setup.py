@@ -1763,38 +1763,69 @@ def _team_run(paths, store, package, state, team, *, consent, ssh):
     will do: on ``goal_unsent`` or ``unfinished`` the finish of a team that runs (``_finish_team``); otherwise the same
     refusals and the same ``start_team`` card for a team with no goal (its ``goal`` null), whose team
     file has no mission and whose lead asks the person what to work on. That start sends
-    nothing on the person's behalf."""
+    nothing on the person's behalf.
+
+    With ``choices`` and the website's ``team_id`` (``again`` means the same here) it starts the team a person put
+    together (``team_start.plan_choices``), and never finishes an earlier start: another that waits for its finish refuses
+    ``earlier_start_unfinished``. A start of this very ``team_id`` that still stands refuses ``already_started``
+    with the ``team`` it is here and where its ``start`` is: ``launching``, ``unfinished`` or ``running``. A refusal of the choices is
+    ``team_choices.py``'s code, with its ``field``, ``bot`` and ``team`` where it names them. The answer
+    also carries the ``team_id`` and the ``team``."""
     from .owner_stdio import StdioRefused
     from ..plane import team_start
     from ..plane.owner_setup import _linux
     from ..plane.owner_source import STARTED
+    from ..team_choices import ChoicesRefused
     if ssh is not None or not _linux():
         raise StdioRefused("not_here")
     if state not in STARTED:
         raise StdioRefused("not_started")
+    asked = {key: team[key] for key in ("choices", "team_id")} if "choices" in team else None
     try:
         current = team_start.team_state(store, package.installation)
         if current["state"] == "failed" and not ("kept_file" in current and team.get("again")):
             raise StdioRefused("team_start_failed")
-        if "goal" not in team and current["state"] in ("goal_unsent", "unfinished"):
+        if not asked and "goal" not in team and current["state"] in ("goal_unsent", "unfinished"):
             return _finish_team(paths, store, package, current, consent=consent)
+        if asked and current["state"] != "failed":  # one that failed and is passed over doesn't stand any more
+            _not_yet_started(store, current, asked["team_id"])
         if current["state"] == "launching":
             raise StdioRefused("busy")
         if state == "team_added" or current["state"] in ("goal_unsent", "unfinished", "running"):
             raise StdioRefused("team_exists")
         goal = team.get("goal")
-        plan = team_start.plan_team(store, goal)
+        plan = team_start.plan_choices(store, asked) if asked else team_start.plan_team(store, goal)
         try:
             alias = consent.approve("start_team", {**plan["card"], "plan_id": plan["plan_id"],
-                                                   "expires_at": plan["expires_at"]}, expires_at=plan["expires_at"])
+                                                   "expires_at": plan["expires_at"]}, expires_at=plan["expires_at"],
+                                    **({"long": True} if asked else {}))
             consent.check_cancel()
-            ids = team_start.start_team(store, plan["plan_id"], plan["fingerprint"], goal, alias, plan["project"])
+            ids = team_start.start_team(store, plan["plan_id"], plan["fingerprint"], goal, alias, plan["project"],
+                                        **({"asked": asked} if asked else {}))
         except BaseException:  # no yes, or a start that refused: nothing started, so no plan is kept
             team_start.discard_plan(store, plan["plan_id"])
             raise
+    except ChoicesRefused as exc:
+        raise StdioRefused(exc.code, data={key: value for key in ("field", "bot", "team")
+                                           if (value := getattr(exc, key)) is not None}) from None
     except AccessDenied as exc:
         raise StdioRefused(exc.code) from None
-    return CommandOutput({"state": "team_starting", "request_id": ids["request_id"]})
+    return CommandOutput({"state": "team_starting", "request_id": ids["request_id"],
+                          **({"team_id": asked["team_id"], "team": plan["team"]} if asked else {})})
+
+
+def _not_yet_started(store, current, team_id):
+    """Refuses a team made from choices when the computer's start (``current``, ``team_state``'s) is this very team's,
+    or still waits for its finish."""
+    from .owner_stdio import StdioRefused
+    from ..plane import team_start
+    card = team_start.recorded_start(store, current["request_id"]) if "request_id" in current else None
+    if card is None:
+        return
+    if card.start.get("team_id") == team_id:
+        raise StdioRefused("already_started", data={"team": card.fleet, "start": current["state"]})
+    if current["state"] in ("goal_unsent", "unfinished"):
+        raise StdioRefused("earlier_start_unfinished", data={"team": card.fleet})
 
 
 def _can_finish(store, package, card, record):
