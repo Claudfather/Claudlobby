@@ -229,7 +229,7 @@ def test_an_unbound_sweep_refuses_before_any_read_or_effect(host):
 
 
 @pytest.mark.parametrize("refused", [None, "--escalation", "--escalated", "missing_conf", "all_stopped", "unknown_stop", "service_read",
-                                       "route", "window", "no_route", "pane", "blank", "socket", "session", "peer", "--orphans"])
+                                       "route", "window", "no_route", "pane", "blank", "socket", "session", "peer", "--all"])
 def test_pulse_completion_requires_managed_members_and_readers(host, refused):
     """A dark reader still pages and exits cleanly, but cannot verify work."""
     directory, suffix = (("Library/LaunchAgents", "plist") if platform.system() == "Darwin"
@@ -271,10 +271,13 @@ def test_pulse_completion_requires_managed_members_and_readers(host, refused):
             for sock in sockets:
                 host.tmux_cmd("-L", sock, "kill-server")
         return
-    if refused == "--orphans":
-        (host.lib / "dispatch-overdue.py").write_text("import sys\nsys.exit(3 if '--orphans' in sys.argv else 0)\n")
+    if refused == "--all":
+        # The one read of the work past its deadline. Without it the members' lines are withheld too.
+        (host.lib / "dispatch-overdue.py").write_text(
+            "import sys\nprint('the plane is UNREACHABLE (stub)', file=sys.stderr)\n"
+            "sys.exit(3 if '--all' in sys.argv else 0)\n")
         host.sweep("F")
-        assert "done" not in observed.read_text().splitlines()
+        assert observed.read_text() == ""
         return
     if refused in ("pane", "blank", "socket", "session"):
         host.sweep("F")
