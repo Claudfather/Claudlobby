@@ -22,3 +22,16 @@ commands), `mcp/` (wire-config fragments, `${ENV_VAR}` placeholders only), `guar
 **Placement test** (one line): does it *wire or operate* the fleet? → stays. Is it *true about
 the world*? → vault. Is it *how to engineer*? → clauDNA. Full algorithm: Claudron repo,
 `documentation/decisions/005-claudfather-boundary-separation.md` §10.3.
+
+## Adding library content
+
+Each library category has its own format. Check the category's `README.md` for specifics. General rules:
+
+1. Create the file in the appropriate `library/<category>/` directory
+2. Use YAML frontmatter with `title:` and `description:` fields
+3. Add an H1 heading (`# Title`) matching the frontmatter title — the loader strips it to avoid duplication in composed output
+4. Use `{{BOT_NAME}}`, `{{FLEET_NAME}}`, `{{CLAUDLOBBY_ROOT}}` Jinja2 placeholders where appropriate
+5. In an independent canary installation, inspect the bot's rendered CLAUDE.md before starting it.
+6. Commit to a branch, PR, review
+
+**Heading levels matter.** The template renders library content inside `##`/`###` sections. The loader runs `_demote_headings` to shift all headings down. An H1 (`#`) in your file becomes H2 in the output. If you start with H3, it becomes H4 — which may be too deep.
