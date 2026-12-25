@@ -561,7 +561,7 @@ def test_the_folder_keepalive_never_reads_is_refused_and_the_right_one_taken(tea
     """systemd lists user.control first, so whoever takes the first folder gets it. Keepalive does not read
     XDG_CONFIG_HOME, so the right folder is the same with it."""
     args, root, effects = team_setup
-    monkeypatch.setattr(setup, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(setup, "sys", SimpleNamespace(platform="linux"), raising=False)
     monkeypatch.setenv("HOME", str(root.parent))
     monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
     if xdg:
