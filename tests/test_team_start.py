@@ -91,6 +91,11 @@ class Started:
         return guide.run(SimpleNamespace(finish_setup=binding, target_fleet=None), self.computer.paths(),
                          self.access, None, **kwargs).data
 
+    def kept(self, request_id, team="web-app"):
+        """How a card and the start's own read name the changed team file kept beside its place."""
+        from claudlobby.plane.starter_team import _plain_home
+        return _plain_home(str(updater.set_aside_path(self.root / "local" / team / "fleet.yaml", request_id)))
+
     def rows(self):
         with sqlite3.connect(self.access.path) as conn:
             if "team_starts" not in _names(conn):
@@ -494,10 +499,11 @@ STOPS = {
 }
 
 
-def _stopped(computer, monkeypatch, stop):
-    """A start that dies at `stop`: nothing it would have undone is undone. Returns its plan id."""
+def _stopped(computer, monkeypatch, stop, begin=None):
+    """A start that dies at `stop`: nothing it would have undone is undone. Returns its plan id, or None for
+    another start than the one with a goal (`begin`)."""
     module, name, when = STOPS[stop]
-    plan = computer.plan()
+    plan = computer.plan() if begin is None else None
     with monkeypatch.context() as patch:
         patch.setattr(updater, "_clear_quietly", lambda store: None)
         patch.setattr(team_start, "_cleared", lambda *_args: None)
@@ -509,8 +515,8 @@ def _stopped(computer, monkeypatch, stop):
             _interrupt()
         patch.setattr(module, name, dying)
         with pytest.raises(KeyboardInterrupt):
-            computer.start(plan)
-    return plan["plan_id"]
+            computer.start(plan) if begin is None else begin()
+    return plan and plan["plan_id"]
 
 
 @pytest.mark.parametrize("stop", list(STOPS)[:4])
@@ -522,7 +528,7 @@ def test_a_start_stopped_before_finalizing_is_cleared_and_never_counts(tmp_path,
     _stopped(computer, monkeypatch, stop)
     record = read_update(case.installation)
     assert updater.unfinalized_addition(record) and computer.rows() == [(record["request_id"], "prepared")]
-    assert computer.state() == "started" and computer.team() == {"state": "none"}
+    assert computer.state() == "started" and computer.team() == {"state": "none", "line": team_start.NEVER_BEGAN}
     assert team_start.team_added(computer.root, case.installation, record) is False
     assert _nothing_pending(case)
     assert not (computer.root / "local/web-app").exists()
@@ -541,9 +547,9 @@ def test_a_start_stopped_before_finalizing_is_cleared_and_never_counts(tmp_path,
 
 @pytest.mark.parametrize("stop", list(STOPS)[4:])
 def test_a_start_stopped_after_finalizing_goes_on_and_sends_its_goal_once(tmp_path, monkeypatch, stop):
-    """Finalized means approved: never cleared. Undispatched, it reads started and failed with core's
-    line until a plain continue dispatches it; dispatched, it reads team_added. Either way the team
-    runs, a later update renders, and the finish sends the goal once."""
+    """Finalized means approved. Undispatched, it reads started and as no start until a plain continue at
+    the terminal dispatches it; dispatched, it reads team_added. Either way the team runs, a later
+    update renders, and the finish sends the goal once."""
     computer = Started(tmp_path, monkeypatch)
     case = computer.case
     plan_id = _stopped(computer, monkeypatch, stop)
@@ -552,9 +558,7 @@ def test_a_start_stopped_after_finalizing_goes_on_and_sends_its_goal_once(tmp_pa
     if stop == "after finalizing":
         assert record.get("job_dispatch") is None and computer.state() == "started"
         assert team_start.team_added(computer.root, case.installation, record) is False
-        assert computer.team()["state"] == "failed"
-        with pytest.raises(AccessDenied, match="busy"):
-            computer.plan()
+        assert computer.team() == {"state": "none", "line": team_start.NEVER_BEGAN}
         updater.apply_or_continue(case.installation)
     else:
         assert computer.state() == "team_added"
@@ -572,6 +576,196 @@ def test_a_start_stopped_after_finalizing_goes_on_and_sends_its_goal_once(tmp_pa
     # (read with such a record: the fixture's native layer cannot run an update over bot units).
     later = {**{key: value for key, value in done.items() if key != "addition_scope"}, "request_id": str(uuid4())}
     assert team_start.team_added(computer.root, case.installation, later) is True
+
+
+def _edited(computer):
+    """The person changes the new team's file."""
+    path = computer.root / "local/web-app/fleet.yaml"
+    content = path.read_bytes() + b"# mine\n"
+    path.write_bytes(content)
+    return path, content
+
+
+@pytest.mark.parametrize("changed", [False, True], ids=["as it was", "its file changed"])
+def test_a_prepared_start_that_was_never_handed_over_is_cleared_by_the_next_one(tmp_path, monkeypatch, changed):
+    """Prepared to the end and then cut off: nothing is running, so the next plan clears it and shows a card.
+    A team file the person changed stays beside its place, the card names it, and it holds nothing up."""
+    computer = Started(tmp_path, monkeypatch)
+    case, before = computer.case, read_update(computer.case.installation)["request_id"]
+    _stopped(computer, monkeypatch, "after finalizing")
+    request_id = read_update(case.installation)["request_id"]
+    aside = kept = None
+    if changed:
+        path, content = _edited(computer)
+        aside = updater.set_aside_path(path, request_id)
+        kept = computer.kept(request_id)
+    # While somebody holds the update lock, the start is still being worked on.
+    with updater.UpdateStore(case.installation):
+        assert computer.team() == {"state": "launching", "request_id": request_id}
+        with pytest.raises(AccessDenied, match="busy"):
+            computer.plan()
+    assert computer.team() == {"state": "none", "line": team_start.NEVER_BEGAN}
+    seen, runs = _swept_under_the_lock(computer, monkeypatch), len(case.dispatches)
+    plan = computer.plan()
+    assert seen and all(seen) and plan["card"].get("kept_file") == kept
+    assert computer.rows() == [(request_id, "cleared")] and len(case.dispatches) == runs
+    record = read_update(case.installation)
+    assert (record["request_id"], record["phase"]) == (before, "done")
+    assert not (case.root / "state/update-work/render").exists()
+    assert is_fresh_project(computer.project, "first-project")
+    # A cleared start is over, whatever is left beside its place.
+    assert computer.team() == {"state": "planned"}
+    team_start.discard_plan(computer.access, plan["plan_id"])
+    assert computer.team() == {"state": "none"} and computer.state() == "started"
+    # The old request can never be handed over any more, and a new start runs to its end.
+    with pytest.raises(updater.UpdateError, match="This start stopped before anything of it ran"):
+        updater.apply_or_continue(case.installation, expected_request_id=request_id)
+    ids = computer.start()
+    case.run_job()
+    computer.finish(ids, unattended=True)
+    _sent_once(computer)
+    assert computer.fleets() == {"web-app"} and computer.team()["state"] == "running"
+    if changed:
+        assert aside.read_bytes() == content
+
+
+@pytest.mark.parametrize("cut", [(updater, "_write"), (updater, "_application_stage"),
+                                 (updater, "_discard_candidate_checkout"), (updater, "_clear_team_files")],
+                         ids=lambda cut: cut[1])
+def test_a_clearing_that_is_cut_off_is_finished_and_never_hands_the_start_over(tmp_path, monkeypatch, cut):
+    computer = Started(tmp_path, monkeypatch)
+    case = computer.case
+    _stopped(computer, monkeypatch, "after finalizing")
+    request_id, runs = read_update(case.installation)["request_id"], len(case.dispatches)
+    _edited(computer)
+    owner, name = cut
+    real = getattr(owner, name)
+
+    def dying(*args, **kwargs):
+        result = real(*args, **kwargs)
+        if name != "_application_stage" or args[1] == "retire-render":
+            _interrupt()
+        return result
+    with monkeypatch.context() as patch:
+        patch.setattr(owner, name, dying)
+        with pytest.raises(KeyboardInterrupt):
+            computer.plan()
+    assert read_update(case.installation)["request_id"] == request_id
+    assert computer.team() == {"state": "none", "line": team_start.NEVER_BEGAN}
+    # A plain continue at the terminal finishes the clearing; it hands nothing over.
+    assert updater.apply_or_continue(case.installation)["dispatch"] == "closed" and len(case.dispatches) == runs
+    # Cleared by somebody else, its changed file is what is left of it (the test below); or by the next plan.
+    assert computer.team()["state"] == "failed" and "kept_file" in computer.team()
+    assert computer.plan()["card"]["kept_file"] == computer.kept(request_id)
+    assert computer.rows() == [(request_id, "cleared")]
+
+
+def test_a_prepared_addition_that_no_start_here_made_is_never_cleared(tmp_path, monkeypatch):
+    """`fleet add` at the terminal prepares the same kind of record; only its own command goes on with it."""
+    computer = Started(tmp_path, monkeypatch)
+    _stopped(computer, monkeypatch, "after finalizing")
+    record = read_update(computer.case.installation)
+    with sqlite3.connect(computer.access.path) as conn:
+        conn.execute("DELETE FROM team_starts")
+    with pytest.raises(AccessDenied, match="busy"):
+        computer.plan()
+    assert read_update(computer.case.installation) == record
+
+
+def test_a_prepared_start_that_cannot_be_cleared_names_the_one_way_on(tmp_path, monkeypatch):
+    """The record it replaced is gone, so nothing could stand in its place: Start is not offered."""
+    computer = Started(tmp_path, monkeypatch)
+    _stopped(computer, monkeypatch, "after finalizing")
+    request_id = read_update(computer.case.installation)["request_id"]
+    (computer.root / f"state/update-before-{request_id}.json").unlink()
+    assert computer.team() == {"state": "failed", "request_id": request_id, "line": team_start.ONLY_CONTINUES}
+    with pytest.raises(AccessDenied, match="busy"):
+        computer.plan()
+    updater.apply_or_continue(computer.case.installation)
+    assert computer.case.run_job()["phase"] == "done" and computer.fleets() == {"web-app"}
+
+
+def _saved(computer, **changes):
+    """The update record with ``changes``, as the updater would have left it."""
+    with updater.UpdateStore(computer.case.installation) as store:
+        record = {**store.load(), **changes}
+        store.save(record)
+    return record
+
+
+def _began(computer):
+    """The updater's job began and its process is gone. Returns the record."""
+    import subprocess
+    import sys
+    gone = subprocess.Popen([sys.executable, "-c", ""])
+    gone.wait()
+    with updater.UpdateStore(computer.case.installation) as store:
+        record = store.load()
+        record["job_dispatch"] = {**record["job_dispatch"], "state": "entered"}
+        updater._begin_progress(record, entering=True)
+        record["runner_progress"].update(pid=gone.pid, birth="synthetic")
+        store.save(record)
+    return record
+
+
+@pytest.mark.parametrize("ended", ["killed", "never came", "restarted"])
+def test_a_start_whose_job_is_gone_reads_failed_and_goes_on_by_its_request(tmp_path, monkeypatch, ended):
+    """Killed while it ran, or the computer restarted before it began: failed, and one press goes on."""
+    computer = Started(tmp_path, monkeypatch)
+    case = computer.case
+    plan_id = _stopped(computer, monkeypatch, "after its mark")
+    request_id = read_update(case.installation)["request_id"]
+    launching = {"state": "launching", "request_id": request_id}
+    assert computer.team() == launching
+    if ended == "killed":
+        monkeypatch.setattr(updater, "_process_rows", lambda: {})
+        _began(computer)
+    elif ended == "restarted":  # and its number now belongs to a program that is as old as the job would be
+        gone = _began(computer)["runner_progress"]["pid"]
+        monkeypatch.setattr(updater, "_process_rows", lambda: {gone: (1, 10**9, "python3", False)})
+        assert computer.team() == launching
+        _saved(computer, job_clock={"pending_at": 1, "entered_at": 1})
+    else:
+        _saved(computer, job_clock={"pending_at": 1})  # long before this computer last started
+    with updater.UpdateStore(case.installation):  # somebody is at work after all
+        assert computer.team() == launching
+    assert computer.team() == {"state": "failed", "request_id": request_id, "line": team_start.JOB_OVER}
+    assert updater.apply_or_continue(case.installation, expected_request_id=request_id)["job"] == {"dispatch": "started"}
+    assert computer.team() == launching, "handed over again, a moment ago"
+    ids = _ids(case.run_job(), plan_id)
+    computer.finish(ids, unattended=True)
+    _sent_once(computer)
+
+
+def test_a_start_that_may_still_come_or_cannot_be_asked_for_is_launching(tmp_path, monkeypatch):
+    """Handed over a moment ago, with the lock free and no job to be seen yet: launching. So is a start whose
+    job cannot be asked for. The job is only asked for once the lock is free."""
+    computer = Started(tmp_path, monkeypatch)
+    case = computer.case
+    _stopped(computer, monkeypatch, "after its mark")
+    launching = {"state": "launching", "request_id": read_update(case.installation)["request_id"]}
+    for native in ("inactive", "failed"):  # what the service manager says before the job runs, or after an earlier one
+        case.job_state = native
+        assert computer.team() == launching
+    _saved(computer, job_clock={})  # a record that does not say when
+    assert computer.team() == launching
+    _began(computer)
+    asked = []
+
+    def unreadable():
+        asked.append(True)
+        raise OSError("synthetic")
+    monkeypatch.setattr(updater, "_process_rows", unreadable)
+    with updater.UpdateStore(case.installation):
+        assert computer.team() == launching and not asked
+    assert computer.team() == launching and asked
+    monkeypatch.setattr(updater, "_process_rows", lambda: None)
+    assert computer.team() == launching
+    # The lock itself cannot be read: nobody can say that nobody works on it.
+    monkeypatch.setattr(updater, "_process_rows", lambda: {})
+    lock = case.root / "state/update.lock"
+    os.link(lock, lock.with_name("another-name"))
+    assert computer.team() == launching
 
 
 def test_today_s_guide_refuses_preview_and_launch_on_a_started_computer(tmp_path, monkeypatch):
@@ -650,21 +844,16 @@ def _swept_under_the_lock(computer, monkeypatch):
 
 
 def test_a_second_entry_never_clears_a_start_in_flight(tmp_path, monkeypatch):
-    """Rows are swept to cleared under the update lock, and never the standing record's own: a second
-    device's entry leaves a finalized start alone, so it still reads team_added after its update."""
+    """Rows are never swept to cleared while the record that stands is their own and was handed over: a second
+    device's entry leaves that start alone, so it still reads team_added after its update."""
     computer = Started(tmp_path, monkeypatch)
     case = computer.case
-    plan_id = _stopped(computer, monkeypatch, "after finalizing")
+    plan_id = _stopped(computer, monkeypatch, "after dispatch")
     record = read_update(case.installation)
     assert computer.rows() == [(record["request_id"], "prepared")]
-    seen = _swept_under_the_lock(computer, monkeypatch)
-    with pytest.raises(AccessDenied, match="busy"):
+    with pytest.raises(AccessDenied, match="team_exists"):
         computer.plan()
-    with pytest.raises(AccessDenied, match="busy"):
-        computer.start()
-    assert seen and all(seen)
     assert computer.rows() == [(record["request_id"], "prepared")]
-    updater.apply_or_continue(case.installation)
     done = case.run_job()
     assert computer.state() == "team_added"
     later = {**{key: value for key, value in done.items() if key != "addition_scope"}, "request_id": str(uuid4())}
@@ -863,7 +1052,7 @@ def test_a_start_that_cannot_be_read_is_unknown_and_nothing_acts_on_it(tmp_path,
     unknown()
     lease.unlink()
     _stopped(computer, monkeypatch, list(STOPS)[0])  # reserved, and never handed to the updater
-    assert shown() == {"state": "none"}
+    assert shown() == {"state": "none", "line": team_start.NEVER_BEGAN}
     with _broken(record, "gone"):  # with no record, only the configuration says whether its team was added
         assert shown() == {"state": "none"}
         with _broken(config, "damaged"):

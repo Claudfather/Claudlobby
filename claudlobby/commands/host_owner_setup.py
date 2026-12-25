@@ -27,6 +27,7 @@ from types import SimpleNamespace
 from urllib.parse import urlsplit
 
 from ..command_result import CommandFailure, CommandOutput
+from ..paths import waiting_team_file
 from ..plane.owner_access import AccessDenied, AccessUnavailable
 from ..plane.owner_setup import OwnerSetup
 
@@ -1752,7 +1753,9 @@ def _team_run(paths, store, package, state, team, *, consent, ssh):
 
     Reached only after the run's own admission, as the link intent is. Refused first ``not_here`` (not
     Linux, or over SSH), ``not_started``, then ``team_start_failed`` when ``team_state`` reads
-    ``failed``: that start needs help this run cannot give. With a goal, a start launching refuses
+    ``failed``: that start needs help this run cannot give. Only when all that is left of it is the team
+    file the person had changed (``kept_file``), ``again`` in the intent passes over it: the plan marks that
+    start cleared, the file stays, and the card names it. With a goal, a start launching refuses
     ``busy`` and a team already added or running ``team_exists``, before any plan (whose clearing writes);
     then ``plan_team``'s refusals follow in its order (``not_started``, ``not_linked``, ``team_exists``,
     ``busy``, ``use_full_guide``, ``setup_denied``, ``goal_format``, ``project_exists``: no free project
@@ -1768,8 +1771,8 @@ def _team_run(paths, store, package, state, team, *, consent, ssh):
     file has no mission and whose lead asks the person what to work on. That start sends
     nothing on the person's behalf.
 
-    With ``choices`` and the website's ``team_id`` it starts the team a person put together
-    (``team_start.plan_choices``), and never finishes an earlier start: another that waits for its finish refuses
+    With ``choices`` and the website's ``team_id`` (``again`` means the same here) it starts the team a person put
+    together (``team_start.plan_choices``), and never finishes an earlier start: another that waits for its finish refuses
     ``earlier_start_unfinished``. A start of this very ``team_id`` that still stands refuses ``already_started``
     with the ``team`` it is here and where its ``start`` is: ``launching``, ``unfinished`` or ``running``. A refusal of the choices is
     ``team_choices.py``'s code, with its ``field``, ``bot`` and ``team`` where it names them. The answer
@@ -1783,14 +1786,14 @@ def _team_run(paths, store, package, state, team, *, consent, ssh):
         raise StdioRefused("not_here")
     if state not in STARTED:
         raise StdioRefused("not_started")
-    asked = team if "choices" in team else None
+    asked = {key: team[key] for key in ("choices", "team_id")} if "choices" in team else None
     try:
         current = team_start.team_state(store, package.installation)
-        if current["state"] == "failed":
+        if current["state"] == "failed" and not ("kept_file" in current and team.get("again")):
             raise StdioRefused("team_start_failed")
-        if not team and current["state"] in ("goal_unsent", "unfinished"):
+        if not asked and "goal" not in team and current["state"] in ("goal_unsent", "unfinished"):
             return _finish_team(paths, store, package, current, consent=consent)
-        if asked:
+        if asked and current["state"] != "failed":  # one that failed and is passed over doesn't stand any more
             _not_yet_started(store, current, asked["team_id"])
         if current["state"] == "launching":
             raise StdioRefused("busy")
@@ -2086,6 +2089,8 @@ def run_computer(args, paths, store, *, consent, profile, ssh=None):
         if outcome == "started":  # Finished since it was read; this run dispatched nothing.
             return _computer_ready(paths, installation, profile, ssh, carrier, consent)
         return _computer_handoff(outcome, ids)
+    if line := waiting_team_file(paths.root):  # Before any card: the start would refuse after the last one.
+        raise StdioRefused("start_failed", data={"line": line, "request_id": None})
     typed = {"consent": consent}
     profile.prepare_directories(consent, paths, **({"ssh_policy": True} if ssh is not None else {}))
     if ssh is not None:

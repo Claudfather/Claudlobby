@@ -831,6 +831,169 @@
         "code": "team_exists",
         "data": {}
       }
+    },
+    "the-last-start-left-a-changed-file": {
+      "about": "The last start was cut off, and `team.start` in setup/state is `failed` with `kept_file`. Offer \"Start again\": the same request with `again`.",
+      "world": "choices",
+      "request": {
+        "start_team": {
+          "choices": {
+            "form": 1,
+            "from": null,
+            "name": "Online store",
+            "mission": "Sell our tea.",
+            "lead": "b1",
+            "bots": [
+              {
+                "id": "b1",
+                "from": "lead",
+                "name": "Dee",
+                "voice": null,
+                "model": "sonnet",
+                "job": ""
+              },
+              {
+                "id": "b2",
+                "from": "builder",
+                "name": "Zoë",
+                "voice": null,
+                "model": "sonnet",
+                "job": ""
+              },
+              {
+                "id": "b3",
+                "from": "checker",
+                "name": "Rhea",
+                "voice": null,
+                "model": "sonnet",
+                "job": ""
+              }
+            ],
+            "projects": []
+          },
+          "team_id": "00000000-0000-4000-8000-000000000001"
+        }
+      },
+      "cards": [],
+      "refused": {
+        "code": "team_start_failed",
+        "data": {}
+      }
+    },
+    "starts-again-past-a-changed-file": {
+      "about": "`again` passes over that start, and the `team_id` may be the same. The file stays where it is: say \"Your changed file stays at\" and the card's `kept_file`.",
+      "world": "choices",
+      "request": {
+        "start_team": {
+          "choices": {
+            "form": 1,
+            "from": null,
+            "name": "Online store",
+            "mission": "Sell our tea.",
+            "lead": "b1",
+            "bots": [
+              {
+                "id": "b1",
+                "from": "lead",
+                "name": "Dee",
+                "voice": null,
+                "model": "sonnet",
+                "job": ""
+              },
+              {
+                "id": "b2",
+                "from": "builder",
+                "name": "Zoë",
+                "voice": null,
+                "model": "sonnet",
+                "job": ""
+              },
+              {
+                "id": "b3",
+                "from": "checker",
+                "name": "Rhea",
+                "voice": null,
+                "model": "sonnet",
+                "job": ""
+              }
+            ],
+            "projects": []
+          },
+          "team_id": "00000000-0000-4000-8000-000000000001",
+          "again": true
+        }
+      },
+      "cards": [
+        {
+          "action": "start_team",
+          "scope": {
+            "team": {
+              "name": "online-store",
+              "shown": "Online store"
+            },
+            "mission": "Sell our tea.",
+            "lead": {
+              "name": "dee",
+              "may": [
+                "Hands out the work and talks to you."
+              ]
+            },
+            "bots": [
+              {
+                "name": "dee",
+                "shown": "Dee",
+                "from": "lead",
+                "job": "Its job in one line.",
+                "own_job": false,
+                "model": "sonnet",
+                "voice": null,
+                "does": "looks"
+              },
+              {
+                "name": "zoe",
+                "shown": "Zoë",
+                "from": "builder",
+                "job": "Its job in one line.",
+                "own_job": false,
+                "model": "sonnet",
+                "voice": null,
+                "does": "changes"
+              },
+              {
+                "name": "rhea",
+                "shown": "Rhea",
+                "from": "checker",
+                "job": "Its job in one line.",
+                "own_job": false,
+                "model": "sonnet",
+                "voice": null,
+                "does": "checks"
+              }
+            ],
+            "project": "online-store",
+            "can": [
+              "Run commands on this computer under your account."
+            ],
+            "asks_first": [
+              "adding work to your project"
+            ],
+            "connected": "No inbox, calendar, shop or account is connected for them.",
+            "nobody_checks": false,
+            "nobody_changes": false,
+            "gaps": [],
+            "restart": [],
+            "kept_file": "~/.local/share/claudlobby-browser/data/local/online-store/fleet.yaml.set-aside-00000000-0000-4000-8000-000000000007",
+            "plan_id": "00000000-0000-4000-8000-000000000008",
+            "expires_at": 1800001800.0
+          }
+        }
+      ],
+      "answer": {
+        "state": "team_starting",
+        "request_id": "00000000-0000-4000-8000-000000000009",
+        "team_id": "00000000-0000-4000-8000-000000000001",
+        "team": "online-store"
+      }
     }
   }
 }

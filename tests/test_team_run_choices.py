@@ -20,7 +20,7 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
-from claudlobby import team_choices, team_from_choices
+from claudlobby import git_update, team_choices, team_from_choices
 from claudlobby.commands import owner_stdio
 from claudlobby.commands.owner_stdio import StdioRefused
 from claudlobby.commands.message_write import _opening_body
@@ -232,6 +232,79 @@ def test_a_start_that_was_cleared_does_not_count_and_its_project_is_used_again(c
     assert _run(computer, asks(), channel)["team"] == channel.scopes[0]["project"] == "online-store"
 
 
+def _cut_off(computer, monkeypatch, stop):
+    """The shop's start, cut off at ``stop`` after its yes. Returns its request id."""
+    _stopped(computer, monkeypatch, stop, lambda: _run(computer, asks(), Channel()))
+    assert computer.team() == {"state": "none", "line": team_start.NEVER_BEGAN}
+    return read_update(computer.case.installation)["request_id"]
+
+
+def _changed(computer):
+    """The person's own words in the shop's new team file."""
+    path = computer.root / "local/online-store/fleet.yaml"
+    path.write_bytes(path.read_bytes() + b"# mine\n")
+
+
+def _starts_as_the_first_did(computer, intent):
+    """The next press starts the shop under its own name and project, to the end. Returns its card."""
+    channel = Channel()
+    result = _run(computer, intent, channel)
+    assert (result["state"], result["team"], channel.cards) == ("team_starting", "online-store", ["start_team"])
+    assert channel.scopes[0]["project"] == "online-store" and channel.long
+    assert [state for _request, state in computer.rows()] == ["cleared", "dispatched"]
+    computer.case.run_job()
+    assert computer.fleets() == {"online-store"} and computer.team()["state"] == "unfinished"
+    return channel.scopes[0]
+
+
+@pytest.mark.parametrize("team_id", [ID, OTHER], ids=["the same id", "a new id"])
+@pytest.mark.parametrize("stop", ["after the team file", "after finalizing"])
+def test_a_start_that_was_cut_off_is_cleared_by_the_next_one(computer, monkeypatch, stop, team_id):
+    _cut_off(computer, monkeypatch, stop)
+    assert "kept_file" not in _starts_as_the_first_did(computer, asks(team_id))
+
+
+@pytest.mark.parametrize("stop", ["after the team file", "after finalizing"])
+def test_a_file_changed_after_a_start_was_cut_off_is_kept_and_named_on_the_next_card(computer, monkeypatch, stop):
+    request_id = _cut_off(computer, monkeypatch, stop)
+    _changed(computer)
+    assert _starts_as_the_first_did(computer, asks())["kept_file"] == computer.kept(request_id, "online-store")
+    [kept] = (computer.root / "local/online-store").glob("fleet.yaml.set-aside-*")
+    assert kept.read_bytes().endswith(b"# mine\n") and not (computer.root / "local/online-store/fleet.yaml").read_bytes().endswith(b"# mine\n")
+
+
+@pytest.mark.parametrize("team_id", [ID, OTHER], ids=["the same id", "a new id"])
+def test_a_start_that_left_a_changed_file_is_started_again(computer, monkeypatch, team_id):
+    """Cleared by `host update continue`, it reads failed: only ``again`` passes over it, with any id."""
+    request_id = _cut_off(computer, monkeypatch, "after the team file")
+    _changed(computer)
+    assert git_update.apply_or_continue(computer.case.installation)["dispatch"] == "nothing_pending"
+    kept = computer.kept(request_id, "online-store")
+    assert computer.team()["state"] == "failed" and computer.team()["kept_file"] == kept
+    assert _refusal(computer, asks(team_id)) == ("team_start_failed", {}, [])
+    # A no leaves no failed start behind, and the next card still says where the file is.
+    assert _refusal(computer, {**asks(team_id), "again": True}, Channel(decline=True))[0] == "declined"
+    assert computer.team() == {"state": "none"}
+    assert _starts_as_the_first_did(computer, {**asks(team_id), "again": True})["kept_file"] == kept
+
+
+def test_a_kept_file_that_was_moved_away_leaves_the_name_free(computer, monkeypatch):
+    _cut_off(computer, monkeypatch, "after the team file")
+    _changed(computer)
+    name = team_start.plan_choices(computer.access, asks())["card"]["team"]["name"]
+    [kept] = (computer.root / "local/online-store").glob("fleet.yaml.set-aside-*")
+    kept.unlink()
+    assert name == "online-store" and "kept_file" not in _starts_as_the_first_did(computer, asks())
+
+
+def test_a_folder_that_holds_anything_else_keeps_its_name(computer, monkeypatch):
+    _cut_off(computer, monkeypatch, "after the team file")
+    _changed(computer)
+    (computer.root / "local/online-store/notes.md").write_text("mine\n")
+    channel = Channel()
+    assert _run(computer, asks(), channel)["team"] == "online-store-2" and "kept_file" in channel.scopes[0]
+
+
 def _wire(run):
     """``run(console, answer, read)`` over the run's real channel."""
     (incoming, client), (observer, outgoing) = os.pipe(), os.pipe()
@@ -312,9 +385,11 @@ def test_only_a_team_from_choices_may_be_that_long(monkeypatch):
 
 
 @pytest.mark.parametrize("intent", [
-    {"choices": {}}, {"team_id": ID}, {**asks(), "goal": GOAL}, {"choices": [], "team_id": ID}, asks("x"), asks(ID.upper()), asks(None)])
+    {"choices": {}}, {"team_id": ID}, {**asks(), "goal": GOAL}, {"choices": [], "team_id": ID}, asks("x"), asks(ID.upper()), asks(None),
+    {**asks(), "again": False}, {**asks(), "again": "true"}, {"choices": {}, "again": True}])
 def test_a_request_of_another_shape_is_refused(intent):
     assert not owner_stdio._team_intent(intent)
+    assert owner_stdio._team_intent({**asks(), "again": True})
     assert owner_stdio._team_intent(asks()) and owner_stdio._team_intent({}) and owner_stdio._team_intent({"goal": GOAL})
 
 

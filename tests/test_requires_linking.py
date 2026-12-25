@@ -457,6 +457,8 @@ class TestGrantUnion:
                 "Bash(claudlobby --json task reassign *)",
                 "Bash(claudlobby --json assignment reschedule *)",
                 "Bash(claudlobby --json task escalate *)",
+                "Bash(claudlobby --json task question show *)",
+                "Bash(claudlobby --json task question withdraw *)",
                 "Bash(claudlobby --json task nudge *)",
                 "Bash(claudlobby --json task move *)",
                 "Bash(claudlobby --json workstream open *)",
@@ -493,6 +495,10 @@ class TestGrantUnion:
         forms = _fleet_ops_texts()[1]["Task lifecycle"]
         assert "The manager records a request for human guidance" in forms and "`task escalate TASK_ID" in forms
         assert "The manager records a nudge on an open task" in forms and "task nudge TASK_ID" in forms
+        for verb in ("show", "withdraw"):  # a question it asked: read it, and take it back
+            grant = f"Bash(claudlobby --json task question {verb} *)"
+            assert f"claudlobby --json task question {verb} QUESTION_ID" in forms
+            assert grant in grants["lead"] and grant not in grants["worker-1"], verb
         for place in (para, forms):
             assert ", use `task escalate" not in place and ", use `claudlobby --json task nudge" not in place
         assert "Fleet-ops grants both commands only to the manager" in para and "granted neither" not in para
@@ -769,6 +775,8 @@ def test_a_fleet_with_no_requires_composes_exactly_the_declared_grants(fleet_dir
         "Bash(claudlobby task withdraw --help)",
         "Bash(claudlobby task reassign --help)",
         "Bash(claudlobby task escalate --help)",
+        "Bash(claudlobby task question show --help)",
+        "Bash(claudlobby task question withdraw --help)",
         "Bash(claudlobby task nudge --help)",
         "Bash(claudlobby workstream --help)",
         "Bash(claudlobby bot status --help)",
@@ -882,6 +890,8 @@ def test_a_fleet_with_no_requires_composes_exactly_the_declared_grants(fleet_dir
         "Bash(claudlobby --json task reassign *)",
         "Bash(claudlobby --json assignment reschedule *)",
         "Bash(claudlobby --json task escalate *)",
+        "Bash(claudlobby --json task question show *)",
+        "Bash(claudlobby --json task question withdraw *)",
         "Bash(claudlobby --json task nudge *)",
         "Bash(claudlobby --json task move *)",
         "Bash(claudlobby --json workstream open *)",
