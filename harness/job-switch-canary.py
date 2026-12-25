@@ -259,7 +259,7 @@ def check_leftover_link(computer):
     try:
         computer.update(False, True)
     except services.UpdateError as exc:
-        assert f"Remove {link}, run systemctl --user daemon-reload" in str(exc), exc
+        assert f"Remove {link}, then run systemctl --user daemon-reload" in str(exc), exc
     else:
         raise AssertionError("a job with a link from its earlier install was turned on")
     link.unlink()
