@@ -14,6 +14,7 @@ import time
 from urllib.parse import urlsplit
 
 from . import review_rules
+from .plane.time import first_ledger_row
 from .report_payload import decode_report_body
 from .task_state import TASK_EMITTER, Task, TaskEvent
 
@@ -413,10 +414,12 @@ def verdict_links(payload: dict, rows: list[dict], repo: str) -> tuple[dict, dic
 # select the reviewed reports; a role absent from older rows is unknown, never
 # reviewed. A report's --artifact URLs are content, so they live only in its own
 # communication body, joined here by the companion's ref and sender (#1537).
-# Only rows from `:since` on are read (first_answering_row). No index holds an
-# event's name or ref, so a marker is found through its message: every report
-# door writes the two in one batch, the message first, and the marker is among
-# the next hundred rows.
+# Only rows from `:since` on are read (first_answering_row). INDEXED BY keeps the
+# reports on a task there: with the statistics that a newer SQLite collects, the
+# planner may start from the names, and walk through every task event of each
+# bot. No index holds an event's name or ref, so a marker is found through its
+# message: every report door writes the two in one batch, the message first, and
+# the marker is among the next hundred rows.
 _REPORT_BODY = (
     " LEFT JOIN communications c ON c.msg_id = substr(e.source_ref, instr(e.source_ref, ':') + 1)"
     " AND c.source_ref = e.source_ref AND c.sender_uid = i.uid AND c.message_class = 'report'"
@@ -424,7 +427,7 @@ _REPORT_BODY = (
 REVIEW_ROWS_SQL = (
     "SELECT e.occurred_at, i.alias, e.event, e.detail, e.work_item_id, e.assignment_id,"
     " c.msg_id, c.body, c.privacy, c.truncated"
-    " FROM events e JOIN identity_registry i ON i.uid = e.actor_uid" + _REPORT_BODY +
+    " FROM events e INDEXED BY idx_events_kind_seq JOIN identity_registry i ON i.uid = e.actor_uid" + _REPORT_BODY +
     " WHERE e.kind = 'task' AND e.ingest_seq >= :since AND e.detail_truncated = 0"
     " AND (e.source_ref LIKE 'report:%' OR e.source_ref LIKE 'report-back:%')"
     " AND json_extract(e.detail, '$.pr_role') = 'reviewed'"
@@ -473,22 +476,11 @@ def first_answering_row(conn: sqlite3.Connection, payloads: list[dict]) -> int:
 
     A report names, or follows, something that stands on GitHub already, so none
     was written before the oldest of them. When one of them has no readable time,
-    the whole record is read. The ledger has no index by time, but its times grow
-    with its key, so halving finds the row in a few dozen reads, however long the
-    record is.
+    the whole record is read.
     """
     first = min((parse_ts(event["ts"]) or 0 for payload in payloads
                  for event in review_rules.events_from_payload(payload)), default=float("inf"))
-    low, high = 1, conn.execute("SELECT COALESCE(MAX(ingest_seq), 0) + 1 FROM ingest_ledger").fetchone()[0]
-    while low < high:
-        middle = (low + high) // 2
-        seq, written = conn.execute("SELECT ingest_seq, ingested_at FROM ingest_ledger WHERE ingest_seq >= ?"
-                                    " ORDER BY ingest_seq LIMIT 1", (middle,)).fetchone()
-        if (parse_ts(written) or 0) < first - _CLOCK_SPARE_S:
-            low = seq + 1
-        else:
-            high = middle
-    return low
+    return first_ledger_row(conn, lambda written: (parse_ts(written) or 0) >= first - _CLOCK_SPARE_S)
 
 
 def load_review_rows(conn: sqlite3.Connection, since: int) -> list[dict]:
@@ -577,13 +569,12 @@ def newest_review(task: Task, reviewer_uid: str) -> dict | None:
 
 
 def plane_epoch(conn: sqlite3.Connection) -> str | None:
-    """When the Plane's first event happened, whether or not it cites a PR.
+    """When the Plane took in its first row, whatever that was.
 
-    The first row, not the smallest date: no index holds every event's date, so
-    the smallest one takes a walk through the whole record, and as text it need
-    not be the earliest, because the dates carry different offsets.
+    From the ledger, which keeps the line of every row: the event itself may be
+    one of those that go after 30 days (`plane/retention.py`).
     """
-    row = conn.execute("SELECT occurred_at FROM events ORDER BY ingest_seq LIMIT 1").fetchone()
+    row = conn.execute("SELECT ingested_at FROM ingest_ledger ORDER BY ingest_seq LIMIT 1").fetchone()
     return row[0] if row else None
 
 

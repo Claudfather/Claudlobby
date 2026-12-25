@@ -465,7 +465,7 @@ def main(argv=None):
         elif args.stage == "conversion-check":
             update_operation.check_conversion_before_retirement(store, Adapter(get_resources(limit=None, installation=installation)))
         elif args.stage == "check-inputs":
-            update_operation.note_changed_input(store, Adapter(get_resources(limit=None, installation=installation)))
+            update_operation.look_again(store, Adapter(get_resources(limit=None, installation=installation)))
         elif args.stage == "quiesce":
             update_operation.quiesce_operation(store, Adapter(get_resources(limit=None, installation=installation)))
         elif args.stage == "quiet":

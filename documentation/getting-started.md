@@ -49,7 +49,7 @@ CLI="$INSTALL/bin/claudlobby"
   --remote "$REMOTE" --ref "$REF" --interpreter "$PYTHON" --json
 ```
 
-This is the same preparation helper, plus the public host prerequisite/native catalog check. Choose the native installation directory from its observed `install_directories`; do not guess a replacement if the manager is unavailable. Take the one in your own home: `~/Library/LaunchAgents` on macOS, `~/.config/systemd/user` on Linux. Preparing the first fleet creates it when it is missing.
+This is the same preparation helper, plus the public host prerequisite/native catalog check. The native installation directory is `$HOME/.config/systemd/user` on Linux and `$HOME/Library/LaunchAgents` on macOS. Check that the observed `install_directories` name it; do not guess a replacement if the manager is unavailable. The first folder in systemd's list is another one, `user.control`. Keepalive never looks there, and `fleet setup` refuses it. Preparing the first fleet makes the installation directory when it is missing.
 
 On macOS, also retain the observed native domain. A logged-in desktop terminal and an SSH/background session can select different domains (`gui/UID` and `user/UID`). Prepare new updates from the original domain. Continuing an interrupted update keeps its recorded domain, including when continuing a GUI-bound operation from a background session; it never moves the services implicitly. Preparation does not prove the agents will be available after a reboot: verify that separately in the intended login/session arrangement.
 
@@ -57,10 +57,10 @@ On macOS, also retain the observed native domain. A logged-in desktop terminal a
 
 ## 2. Prepare the first fleet
 
-Provide an authored `fleet.yaml` whose `fleet.name` matches `--fleet`. See the [schema](fleet-yaml-schema.md). Set `NATIVE_DIRECTORY` to the exact observed directory and `CONFIG` to your reviewed authored file. To add more bots to that file with `bot create` before the fleet starts, put it at `$DATA/local/<fleet>/fleet.yaml`, here `$DATA/local/example/fleet.yaml`: that is where the command looks for it.
+Provide an authored `fleet.yaml` whose `fleet.name` matches `--fleet`. See the [schema](fleet-yaml-schema.md). Set `NATIVE_DIRECTORY` to the native installation directory from step 1 and `CONFIG` to your reviewed authored file. To add more bots to that file with `bot create` before the fleet starts, put it at `$DATA/local/<fleet>/fleet.yaml`, here `$DATA/local/example/fleet.yaml`: that is where the command looks for it.
 
 ```bash
-NATIVE_DIRECTORY="/absolute/observed/user-unit-directory"
+NATIVE_DIRECTORY="$HOME/.config/systemd/user"  # macOS: "$HOME/Library/LaunchAgents"
 CONFIG="/absolute/private/fleet.yaml"
 "$CLI" --root "$DATA" --fleet example fleet setup --config "$CONFIG" \
   --install-directory "$NATIVE_DIRECTORY" --plan-only --json

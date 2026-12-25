@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.conftest import read_fleet_events
+from tests.conftest import constructed_env, read_fleet_events
 from tests.fixtures.channel_mcp_log import capture, write_log
 from tests.plane_fixtures import F, plane_root
 from tests.test_plane_events_door import _door_env, _serving
@@ -128,6 +128,42 @@ def test_dark_poller_alert_matches_the_heal_setting(tmp_path, scratch_plane_env,
     else:
         assert "dark until restart" in reason
         assert "keepalive will" not in reason
+
+
+BRIDGE_HEAL_OFF = "keepalive does NOT heal this one: bridge_heal is off, so inbound stays dark until a restart"
+CACHE_UNKNOWN = (". No restart helps if the auth cache is armed, which could NOT be determined:"
+                 " see the AUTH_CACHE_UNKNOWN line above")
+HEAL_ON = "export OBSERVABILITY_BRIDGE_HEAL=1"
+
+
+@pytest.mark.parametrize("verdict, conf, given, says", [
+    ("no_bridge", HEAL_ON, {}, "keepalive owns heal"),
+    ("no_bridge", "export OBSERVABILITY_BRIDGE_HEAL=0", {}, BRIDGE_HEAL_OFF),
+    ("no_bridge", "", {}, BRIDGE_HEAL_OFF),
+    ("no_bridge", "", {"OBSERVABILITY_BRIDGE_HEAL": "1"}, BRIDGE_HEAL_OFF),
+    ("not_mine", HEAL_ON, {}, "keepalive does NOT heal this one yet: another session holds the poller, and keepalive"
+                              " restarts this bot once that one exits"),
+    ("not_mine", "", {}, "keepalive does NOT heal this one: bridge_heal is off, so inbound stays dark until the session"
+                         " that holds the poller exits and this bot is restarted"),
+    ("no_bridge", HEAL_ON, {"_first_use": "FIRST_USE — its window waits"},
+     "keepalive CANNOT heal this one: see the FIRST_USE line above"),
+    ("no_bridge", HEAL_ON, {"_auth_cache_armed": "null"}, "keepalive owns heal" + CACHE_UNKNOWN),
+    ("no_bridge", "", {"_auth_cache_armed": "null"}, BRIDGE_HEAL_OFF + CACHE_UNKNOWN),
+    ("no_bridge", HEAL_ON, {"_auth_cache_armed": "true"},
+     "keepalive CANNOT heal this one: see the AUTH_CACHE_ARMED line above"),
+], ids=["on", "off", "unset", "only-in-an-env-file", "not-mine", "not-mine-off", "first-use", "on-cache-unknown",
+        "unset-cache-unknown", "cache-armed"])
+def test_the_start_log_promises_only_a_heal_that_keepalive_makes(tmp_path, verdict, conf, given, says):
+    """start-bot.sh's own lines for the verdict (#1613): keepalive's _bridge_heal reads the same gate, from bot.conf
+    alone. The start has read the .env files too, so a value there is in its environment."""
+    lines = LIB_COMMON.with_name("start-bot.sh").read_text().split("IFS=$'\\t' read -r _bridge_verdict ")[1]
+    log = tmp_path / "startup.log"
+    (tmp_path / "bot.conf").write_text(f"{conf}\n")
+    env = constructed_env(LOG=log, BOT_DIR=tmp_path, _bridge_out=f"missing:{verdict}", **given)
+    script = "set -euo pipefail\n. \"$1\"\nts_iso() { echo NOW; }\nIFS=$'\\t' read -r _bridge_verdict "
+    script += lines.split("\nesac\n")[0] + "\nesac\n"
+    subprocess.run(["bash", "-c", script, "_", LIB_COMMON], env=env, check=True, timeout=30)
+    assert log.read_text() == f"NOW BRIDGE_MISSING {verdict} — escalated tmux-first; {says}\n"
 
 
 def test_no_token_escalates_without_marker(tmp_path):

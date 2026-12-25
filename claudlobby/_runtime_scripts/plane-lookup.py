@@ -258,6 +258,10 @@ _QUIET_CHANGES = (
      " AND ingest_seq > :mark AND fleet_uid = :fleet_uid"),
     ("alerts", "SELECT COUNT(*) FROM events WHERE kind = 'system' AND ingest_seq > :mark"
      " AND fleet_uid = :fleet_uid AND severity = 'critical'"),
+    # `fleet resume` ended a pause (#2065): the beat it held fires, also when
+    # nothing else moved.
+    ("resumed", "SELECT COUNT(*) FROM events WHERE kind = 'system' AND ingest_seq > :mark"
+     " AND fleet_uid = :fleet_uid AND event = 'fleet_resumed'"),
     # A message sent in, to or from the fleet by anyone but this manager: a
     # report, a request, a question, an answer, a person's message. The two
     # arms are counted apart so each seeks its own index.
@@ -296,16 +300,17 @@ def _checkin_quiet(a) -> int:
       so the check-in it started never finished), or the first kind of row
       found since the beat, detail its count: `tasks` (work items),
       `assignments`, `task_events`, `workstream_events`, `alerts` (a
-      critical system event) or `messages` (a communication in, to or from
-      the fleet that B did not send).
+      critical system event), `resumed` (a `fleet_resumed` event: a pause of
+      the fleet ended) or `messages` (a communication in, to or from the fleet
+      that B did not send).
 
     The watermark is the ledger, not the trigger's own row: the check-in reads
     only after the beat sent `/checkin`, so a row ingested after that send is
     one it may not have shown. A trigger that reached the Plane late (staged
     through an outage) walks the ledger back to its stamp, so rows ingested
     between the send and the late trigger still count. Heartbeats, metric
-    samples, delivery transmissions, non-critical system events (the beat's
-    own rows among them) and B's own messages never count. rc 0 either way,
+    samples, delivery transmissions, other non-critical system events (the
+    beat's own rows among them) and B's own messages never count. rc 0 either way,
     3 unreachable, 2 usage: the caller skips only on `unchanged` and fires on
     anything else, its read failing included."""
     def say(*fields) -> int:

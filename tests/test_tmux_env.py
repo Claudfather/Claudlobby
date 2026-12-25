@@ -117,16 +117,16 @@ def _compose_bot(
 def _build_tmux_env(bot_dir: Path, env_files: list[Path] | None = None) -> Path:
     """Build a .tmux-env file mirroring start-bot.sh's logic.
 
-    Writes source directives for .env tier files, then sources bot.conf
-    with set -a (auto-export), matching the production code path.
+    Sources the .env tier files, then bot.conf, each with set -a
+    (auto-export), matching the production code path.
     """
     tmux_env = bot_dir / ".tmux-env"
     lines: list[str] = []
 
-    # Tier 1-3: .env source directives
+    # Tier 1-3: .env source directives, each under set -a
     for env_file in env_files or []:
         if env_file.is_file():
-            lines.append(f". '{env_file}'")
+            lines += ["set -a", f". '{env_file}'", "set +a"]
 
     # bot.conf — auto-export all assignments (matches start-bot.sh lines 111-113)
     lines.append("set -a")

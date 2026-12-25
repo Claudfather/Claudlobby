@@ -8,6 +8,6 @@ command writes.
 The guides that sign in to Claude also say to open `claude` once afterwards. A bot can't answer Claude's own first screens,
 the text style and the security notes, so no bot gets ready until a person has been past them.
 
-Getting started also says which of the offered folders for the services to take, the one in your own home, and where the
-team's file goes when you add bots to it with `bot create` first: `$DATA/local/<fleet>/fleet.yaml`. It says that
-`host update apply` works without a commit, too.
+Getting started also says that preparing the first team makes the services folder when it is missing, and where the team's
+file goes when you add bots to it with `bot create` first: `$DATA/local/<fleet>/fleet.yaml`. It says that `host update apply`
+works without a commit, too.

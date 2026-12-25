@@ -15,6 +15,7 @@ terminal to recognise; nothing is decided by it.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import ipaddress
 import json
 import os
@@ -189,9 +190,16 @@ class NativePrincipalResolver:
         io_complete = False
         try:
             options = (self.socket_option,) if self.socket_option is not None else ()
-            proc = await asyncio.create_subprocess_exec(self.binary, *options, *args,
+            starting = asyncio.ensure_future(asyncio.create_subprocess_exec(self.binary, *options, *args,
                 stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE, env=_ENV.copy(), start_new_session=True)
+                stderr=asyncio.subprocess.PIPE, env=_ENV.copy(), start_new_session=True))
+            try:
+                proc = await asyncio.shield(starting)
+            except asyncio.CancelledError:
+                # The start is let end, so that there is a process to end below; then the cancel goes on.
+                with contextlib.suppress(OSError):
+                    proc = await starting
+                raise
             tasks = [asyncio.create_task(_bounded_read(proc.stdout, _MAX_OUTPUT)),
                      asyncio.create_task(_bounded_read(proc.stderr, _MAX_STDERR)),
                      asyncio.create_task(proc.wait())]

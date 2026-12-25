@@ -268,6 +268,7 @@ class TestComputeFleetUtilization:
         assert worker.current_task == "Canonical rollup work" and worker.state == "working"
         assert not worker.work_unavailable
         assert worker.work_assignments[0].task_id == "wi_rollup"
+        assert (worker.work["7d"].got, worker.work["7d"].own) == (0, 1)     # it gave itself the task
         _insert(conn, "events", fleet_uid=fleet_uid, kind="task", work_item_id="wi_rollup",
                 assignment_id="asg_rollup", event="returned_blocked")
         returned = compute_fleet_utilization(bots_dir, paths, now=now, fleet="f")
@@ -335,7 +336,7 @@ class TestComputeFleetUtilization:
         _land_heartbeats(tmp_path, "f", "other", [(now - timedelta(minutes=1), "IDLE")])
         paths = replace(self._paths(tmp_path), package=git_package(tmp_path))
         monkeypatch.setattr(orientation, "_context", lambda args: SimpleNamespace(
-            paths=paths, fleet=SimpleNamespace(name="f", bots={"worker": object()})))
+            paths=paths, fleet=SimpleNamespace(name="f", manager="lead", bots={"worker": object()})))
         stamp = active_config.RuntimeReadStamp("git", source_revision=paths.package.source_revision,
                                                config_fingerprint="b" * 64)
         monkeypatch.setattr(active_config, "runtime_read_stamp", lambda *args, **kwargs: stamp)
@@ -348,6 +349,13 @@ class TestComputeFleetUtilization:
         assert worker["observed_secs_24h"] == 0
         assert worker["busy_pct_24h"] is None and worker["busy_pct_7d"] is None
         assert "worker unknown" in result["data"]["summary"]
+        # The record has never seen the worker: its work is unknown, not zero.
+        assert set(worker["work"]) == {"24h", "7d"} and set(worker["work"]["7d"].values()) == {None}
+        assert result["data"]["got_nothing"] == {"24h": [], "7d": []}
+        assert result["data"]["work_unknown"] == ["worker"]
+
+        assert main(["--root", str(tmp_path), "fleet", "utilization"]) == 0
+        assert "Unknown, the record could not answer: worker." in capsys.readouterr().out
 
 
 # ── format_utilization_summary ───────────────────────────────────────────────

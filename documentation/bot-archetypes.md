@@ -78,7 +78,7 @@ Gmail and Google Calendar have no `library/mcp/` fragment: equip `integrations: 
 | `/fleet-status` | Health check across all bots (alive/dead, reported context-degraded state, idle/working) |
 | `/fleet-pulse` | Actionable fleet health — restart dead workers, flag stuck panes, protect WIP |
 | `/prs` | PR activity across repos: authored, review requests, CI status |
-| `/status` | Readout for the human: what moved, and what is waiting on their decision. Consumes `claudlobby brief`; adds the PR surface brief lacks |
+| `/status` | Readout for the human: what moved, and what is waiting on their decision. Consumes `claudlobby brief`; adds a window's finished tasks, pull requests and issues |
 | `/selfcheck` | Self-diagnostic — session health, MCP connectivity, own-fleet state (`fleet status`), Telegram link |
 | `/sweep` | Periodic code-quality sweep across fleet repos (cron or on demand) |
 | `/restart` | Graceful self-restart |

@@ -20,7 +20,7 @@ from claudlobby.plane.db import db_file
 from claudlobby.supervision_inventory import Adapter, InventoryError
 from tests.fixtures.current_runtime import current_runtime, tmp_path  # noqa: F401
 from tests.fixtures.fake_provider import endpoints, fake, table  # noqa: F401 - one is a fixture
-from tests.test_session_key import claude, start  # noqa: F401 - fixtures
+from tests.test_session_key import WAITS, claude, start  # noqa: F401 - the last two are fixtures
 from tests.test_status import _land_heartbeats
 
 
@@ -163,7 +163,7 @@ def sessions(published, monkeypatch, claude, start):  # noqa: F811
 
     def begins(bot, **variables):
         native.observations[bot] = "ready"
-        processes[bot] = start(claude, "-c", "input()", **variables).pid
+        processes[bot] = start(claude, "-c", WAITS, **variables).pid
     return root, begins
 
 
