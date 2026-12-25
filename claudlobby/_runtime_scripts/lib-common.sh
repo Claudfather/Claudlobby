@@ -8037,8 +8037,12 @@ def remove_leftover(info):
 
 def keep_replaced():
     fd, kept = tempfile.mkstemp(prefix=os.path.basename(target) + ".unreadable-", dir=os.path.dirname(target))
-    with os.fdopen(fd, "wb") as file:
-        file.write(replaced)
+    try:
+        with os.fdopen(fd, "wb") as file:
+            file.write(replaced)
+    except BaseException:
+        os.unlink(kept)
+        raise
     say(f"{path} did not hold a JSON object and is replaced; what it held is in {kept}")
 
 
@@ -8114,6 +8118,8 @@ try:
         finally:
             if ours():
                 os.rmdir(lock)
+        if not written and time.monotonic() >= deadline:
+            give_up(f"somebody else took {lock} over each time")
     if new is not None:
         say(f"entered in {path}")
 except NotEntered as why:
@@ -8139,8 +8145,9 @@ seed_permission_consent() {
 
 seed_workspace_trust() {
     local cwd="${1:?seed_workspace_trust: <project_cwd> required}"
-    # Claude looks for the folder with every link in its path resolved.
-    cwd="$(cd "$cwd" 2>/dev/null && pwd -P || printf '%s' "$cwd")"
+    # Claude looks for the folder under the name on disk, with every link in its
+    # path resolved. The pwd in bash keeps upper and lower case as typed.
+    cwd="$(cd "$cwd" 2>/dev/null && env pwd -P || printf '%s' "$cwd")"
     # Second arg is the config JSON FILE, not a directory — tests pass one; the
     # production call in seed_claude_profile passes ONE argument and must resolve
     # the real file through claude_config_json.

@@ -3,9 +3,9 @@
 Claude locks .claude.json and settings.json with a FOLDER named FILE.lock: made
 to take the lock, removed to give it back, taken over once older than 10 s
 (measured on 2.1.358). start-bot.sh used to lock a plain file of that name and
-leave it there, and from then on Claude could not make its folder: it saved
-without a lock, and Claudes that saved at the same time lost each other's
-entries. A bot whose trusted folder went missing that way waited at "Trust this
+leave it there, and from then on Claude could not make its folder and saved
+without a lock, so two Claudes could overwrite each other's saves. With that file
+there, a bot's trusted folder went missing, and the bot waited at "Trust this
 folder?" until its start gave up.
 
 No real Claude runs here. The holder of the lock is a folder this test makes.
@@ -205,12 +205,12 @@ def test_starts_at_the_same_time_keep_every_entry(tmp_path):
     assert _only(path)
 
 
-def _merge_with(path: Path, meddler: str) -> subprocess.CompletedProcess:
+def _merge_with(path: Path, meddler: str, *more: str) -> subprocess.CompletedProcess:
     """The script's own merge of {"a": 1}, with another process coming in between:
     a step of it is replaced, since no timing would hit the moment."""
     text = (LIB / "lib-common.sh").read_text().split("<<'PYMERGE'\n", 1)[1].split("\nPYMERGE\n", 1)[0]
     before = f"import os, tempfile\npath, lock = {str(path)!r}, {str(_lock(path))!r}\n{meddler}\n"
-    return subprocess.run(["python3", "-I", "-S", "-", "now", "1", "x", str(path), '{"a":1}'],
+    return subprocess.run(["python3", "-I", "-S", "-", "now", "1", "x", str(path), '{"a":1}', *more],
                           input=before + text, capture_output=True, text=True, timeout=60)
 
 
@@ -297,6 +297,30 @@ os.replace = full""")
     assert path.read_text() == "{}" and _only(path)
 
 
+def test_a_lock_that_is_lost_each_time_ends_the_tries(tmp_path):
+    path = _file(tmp_path, TRUST, "{}")
+    result = _merge_with(path, """real = tempfile.mkstemp
+def mkstemp(**kw):
+    os.rmdir(lock)
+    return real(**kw)
+tempfile.mkstemp = mkstemp""")
+    assert f"somebody else took {_lock(path)} over each time" in result.stderr
+    assert path.read_text() == "{}" and _only(path)
+
+
+def test_a_copy_that_cannot_be_kept_leaves_the_settings_and_no_empty_copy(tmp_path):
+    path = _file(tmp_path, CONSENT, "{oops")
+    result = _merge_with(path, """real = os.fdopen
+def fdopen(fd, mode):
+    file, name = real(fd, mode), os.path.dirname(path)
+    if any(".unreadable-" in entry for entry in os.listdir(name)):
+        file.close()  # as a full disk: the write fails
+    return file
+os.fdopen = fdopen""", "replace-unreadable")
+    assert result.returncode == 1
+    assert path.read_text() == "{oops" and _only(path)
+
+
 def test_every_other_value_and_the_files_mode_stay(tmp_path):
     """Half of an emoji is how a cut-off prompt ends in Claude's own history."""
     text = '{"id":12345678901234567890,"name":"J\u00fcrgen","cut":"\\ud83d","deep":{"b":[1,null,2.5]},"projects":null}'
@@ -353,12 +377,15 @@ def test_a_file_in_another_encoding_keeps_its_values(tmp_path, seed, raw):
 
 
 def test_the_folder_is_entered_as_claude_names_it(tmp_path):
-    """With every link in its path resolved: Claude finds no other entry (measured on 2.1.358)."""
-    (tmp_path / "real/bot").mkdir(parents=True)
-    (tmp_path / "link").symlink_to("real")
-    path = _file(tmp_path, TRUST)
-    result = _bash(tmp_path, f'seed_workspace_trust "{tmp_path}/link/bot"')
-    assert list(json.loads(path.read_text())["projects"]) == [os.path.realpath(tmp_path / "real/bot")], result.stderr
+    """Under the name on disk, with every link in its path resolved: Claude finds no other entry (measured on
+    2.1.358). A Mac opens the folder under another spelling too, where Linux has no such folder."""
+    (tmp_path / "Real/Bot").mkdir(parents=True)
+    (tmp_path / "link").symlink_to("Real")
+    typed = [name for name in ("link/Bot", "Real/Bot", "real/bot") if (tmp_path / name).exists()]
+    for name in typed:
+        path = _file(tmp_path, TRUST, "{}")
+        result = _bash(tmp_path, f'seed_workspace_trust "{tmp_path}/{name}"')
+        assert list(json.loads(path.read_text())["projects"]) == [f"{os.path.realpath(tmp_path)}/Real/Bot"], result.stderr
 
 
 def test_a_linked_claude_json_is_named_and_is_no_script_error(tmp_path):
