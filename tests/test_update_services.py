@@ -516,6 +516,28 @@ def test_an_update_does_not_begin_while_nobody_can_tell_whether_a_bot_runs(tmp_p
     assert str(refused.value) == UNCLEAR
 
 
+def test_a_conversion_says_only_what_it_did_itself(tmp_path, monkeypatch):
+    """An older update that was cut off can have paused units before it, and "bot start" is not the way there."""
+    rows = [{**_drifted_row(tmp_path, "enabled loaded failed", target=f"{name}.service"),
+             "declaration": {"bot": bot, "fleet": "example-team"}} for name, bot in (("one", None), ("two", "worker"))]
+    said = ("This older installation can't be converted while it is not clear whether these run or are stopped: one.service, "
+            "the bot worker. The conversion itself has stopped nothing.")
+    assert str(services._pause_refusal(rows, converts=True)) == said
+
+
+def test_the_refusal_of_a_conversion_is_the_one_of_its_own(tmp_path, monkeypatch):
+    freeze, source = services.freeze_service_intent, intent(tmp_path)["declaration"]["source"]
+    baseline = SimpleNamespace(
+        manager="Linux", domain="", root=tmp_path, release=None, parked={}, install_directory=tmp_path,
+        declarations=[SimpleNamespace(source=Path(source))], placements=[{"source": source, "target": "example.service"}])
+    monkeypatch.setattr(services, "_catalog", lambda _: ("Linux", "", None, None, None))
+    monkeypatch.setattr(Native, "read", lambda *_: "", raising=False)
+    monkeypatch.setattr(services, "freeze_service_intent",
+                        lambda *a, **k: freeze(None, *a[1:], **k, baseline=baseline))
+    with pytest.raises(UpdateError, match="^This older installation can't be converted .* example.service"):
+        _frozen(tmp_path, monkeypatch, "enabled loaded failed")
+
+
 def test_an_update_names_every_unit_that_it_cannot_pause(tmp_path):
     rows = [{**_drifted_row(tmp_path, "enabled loaded deactivating", target=f"{name}.service"),
              "declaration": {"bot": None}} for name in ("one", "two")]
@@ -575,7 +597,7 @@ def test_on_a_mac_a_job_that_runs_or_waits_for_its_time_stops_no_update(tmp_path
     assert freeze()["restore_native"] == f"unchanged loaded {activity}" and waits == []
 
 
-@pytest.mark.parametrize("plist,wait", [({}, 10), ({"ThrottleInterval": 3}, 3)])
+@pytest.mark.parametrize("plist,wait", [({}, 10), ({"ThrottleInterval": 3}, 3), ({"ThrottleInterval": 3600}, 60)])
 @pytest.mark.parametrize("then", ["active", "inactive"])
 def test_on_a_mac_a_job_that_is_started_again_after_a_normal_end_stops_no_update(tmp_path, monkeypatch, then, plist, wait):
     freeze, waits = _frozen_on_a_mac(tmp_path, monkeypatch, "activating", then, KeepAlive=True, **plist)

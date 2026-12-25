@@ -286,8 +286,13 @@ def _cannot_pause(row):
             and row["restore_native"].split()[2] not in ("active", "inactive"))
 
 
-def _pause_refusal(rows):
+def _pause_refusal(rows, *, converts=False):
     """What a person reads. Whoever calls the preparation adds the command that goes on."""
+    if converts:  # An older update that was cut off can have stopped some of them, and its way to start them is another.
+        names = [f"the bot {row['declaration']['bot']}" if row["declaration"]["bot"] else row["target"].rsplit("/", 1)[-1]
+                 for row in rows]
+        return UpdateError("This older installation can't be converted while it is not clear whether these run or are stopped: "
+                           f"{', '.join(names)}. The conversion itself has stopped nothing.")
     words = []
     for row in rows:
         state, key, declaration = row["restore_native"].split()[2], row["target"].rsplit("/", 1)[-1], row["declaration"]
@@ -444,12 +449,14 @@ def freeze_service_intent(current_snapshot, adapter, install_directory, *, candi
                 row[name] = row[name].removesuffix("activating") + "active"
     if refused := [row for row in rows if _cannot_pause(row)]:
         if manager == "Darwin" and not _second_look:
-            # launchd waits this long before it starts a job again, also one that ended normally.
+            # launchd waits this long before it starts a job again, also one that ended normally. A job that waits
+            # longer than a minute is refused.
             import plistlib
-            time.sleep(max(plistlib.loads(_content(row["installed"][0])).get("ThrottleInterval", 10) for row in refused))
+            time.sleep(min(60, max(plistlib.loads(_content(row["installed"][0])).get("ThrottleInterval", 10)
+                                   for row in refused)))
             return freeze_service_intent(current_snapshot, adapter, install_directory, rendered=rendered,
                                          candidate_snapshot=candidate_snapshot, baseline=baseline, _second_look=True)
-        raise _pause_refusal(refused)
+        raise _pause_refusal(refused, converts=baseline is not None)
     if candidate_snapshot is not None:
         validate_candidate_consumers(current_snapshot, candidate_snapshot, manager, baseline=baseline)
         if rendered is None:
