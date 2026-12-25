@@ -4,4 +4,4 @@
 - `bot create` writes nothing while a start is not finished that would refuse the changed file or leave the new bot out. It also writes nothing on a computer that can't make a first start as it is, in a folder that belongs to another installation than the `claudlobby` it was typed with (a checkout of the source included), and for a team whose name no start takes. Each time it says why. It looks before it asks anything, and once more before it writes.
 - When the team's file isn't where `bot create` looks, it says where that belongs: `local/TEAM/fleet.yaml` in the data root. It used to say only `fleet source cannot be loaded`.
 - With `--dry-run` it prints no commands, because nothing was written that they could start.
-- The README and the getting-started guide say that `host update apply` works without a commit.
+- The README says that `host update apply` works without a commit.
