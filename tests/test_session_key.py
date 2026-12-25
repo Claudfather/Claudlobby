@@ -294,7 +294,8 @@ def test_a_file_behind_a_linked_folder_that_is_away_is_said_not_to_be_looked_at(
 
 
 def test_a_large_file_is_looked_in_without_a_wait(tmp_path):
-    """Each of these texts has much of what a search can try over and over again."""
+    """Each of these texts has much of what a search can try over and over again. What counts is the time that this
+    process works: the clock goes on while a busy computer does other things."""
     path, settings = tmp_path / ".env", tmp_path / ".mcp.json"
     bots = [tmp_path / str(bot) for bot in range(30)]
     for folder in bots:
@@ -306,11 +307,11 @@ def test_a_large_file_is_looked_in_without_a_wait(tmp_path):
             # The old key is there, but only in a comment, so each way to find it is tried on all of the rest.
             path.write_text(f"# {OLD_KEY}\n{begins}{text}\nB=x\n")
             settings.write_text(json.dumps({"mcpServers": {"bank": {"args": ["-c", f"{begins}{text}"], "env": {"A_PATH": text}}}}))
-            began = time.monotonic()
+            began = time.process_time()
             assert written_in([path, settings], {OLD_KEY}, True) == ([], [], []) and named_in({path: bots, settings: bots})[0] == {}
             path.write_text(f"{begins}{text}{OLD_KEY}\n")  # and in a line that has it, which is taken apart
             assert written_in([path], {OLD_KEY}, True)[0]
-            assert time.monotonic() - began < 20
+            assert time.process_time() - began < 20
     assert connector_changes._whole("/a" * 5000) is None  # which no system opens, and each part of it would be looked for
 
 
