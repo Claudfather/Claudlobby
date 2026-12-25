@@ -26,5 +26,5 @@ installed, use the `neon` CLI directly; everything above is reachable that way.
 
 **Gotchas:**
 - Always branch before destructive migrations — test on the branch, then apply to prod
-- `neon` requires `--org-id` for org-scoped projects (configured per fleet in env)
+- `neon` requires `--org-id` for org-scoped projects: the id is in `NEON_ORG_ID`
 - Connection strings use `?sslmode=require` — don't strip it
