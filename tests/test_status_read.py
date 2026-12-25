@@ -307,7 +307,7 @@ _RUNNING = pytest.mark.parametrize("manager, state, enrolled, live, runs", [
     ("Linux", "active", True, True, True), ("Linux", "inactive", True, True, False),
     ("Darwin", "active", True, True, True), ("Darwin", "inactive", True, True, True),
     ("Darwin", "inactive", True, False, False), ("Darwin", "inactive", False, True, False),
-    ("Darwin", "failed", True, True, False), ("Darwin", "unloaded", True, True, False),
+    ("Darwin", "activating", True, True, False), ("Darwin", "unloaded", True, True, False),
 ])
 
 

@@ -1055,8 +1055,8 @@ def format_json(statuses: list[BotStatus], fleet_name: str,
                 "name": bs.name,
                 "state": bs.state,
                 "service_active": bs.service_active,
-                # the native word: "inactive" beside a true service_active is a Mac
-                # launcher that has ended while its session goes on
+                # "inactive" beside a true service_active: a Mac launcher that has
+                # ended while its session goes on (service_running)
                 "service_sub": bs.service_sub,
                 # Explicit: the obvious scripted read is `if not
                 # service_active`, which is the same collapse this fixes.
