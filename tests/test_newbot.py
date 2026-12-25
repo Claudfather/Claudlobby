@@ -508,7 +508,7 @@ def test_new_bot_materializes_pending_voice_only_after_confirmation(
         assert "fleet setup --config" in output.out and "config plan" not in output.out
         assert "Terse and blunt." in voice.read_text()
         assert "voice: voices/bot-a.md" in (root / "fleet.yaml").read_text()
-        assert backup.read_text() == FLEET_WITH_BOTS
+        assert backup.read_text() == FLEET_WITH_BOTS and backup.stat().st_mode & 0o777 == 0o600
         kept = "OTHER=keep\n" if mode == "confirm-existing" else ""
         try:
             assert token_file.read_text() == kept + "export TELEGRAM_TOKEN_BOT_A='fixture-token'\n"

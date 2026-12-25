@@ -139,6 +139,10 @@ def cmd_new_bot(args):
         context = load_context(paths, fleet=fleet)
     except InvalidPathSelector as exc:
         raise CommandFailure("invalid_argument", "invalid root or fleet selector") from exc
+    except FileNotFoundError as exc:  # Its words name a place and quote nothing.
+        raise CommandFailure("conflict", f"There is no team file to write the bot into: {exc}",
+                             hint="put the team's fleet.yaml at local/TEAM/fleet.yaml in the data root, where TEAM is "
+                             "the team's name, then run bot create again") from exc
     except (OSError, ValueError, yaml.YAMLError) as exc:
         raise CommandFailure("conflict", "fleet source cannot be loaded") from exc
     team = context.fleet.name
@@ -221,7 +225,7 @@ def cmd_new_bot(args):
 
     runs = _may_write(paths, team)  # Again: a person may have answered questions for a while.
     try:
-        backup.write_text(paths.fleet_yaml.read_text())
+        _write_config(backup, paths.fleet_yaml.read_bytes(), replace=True)
         if inp.voice_text:
             materialize_voice(paths, inp.name, None, inp.voice_text)
         # A temporary file beside each (created owner-only), then a rename: a reader

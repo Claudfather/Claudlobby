@@ -189,6 +189,26 @@ def test_from_a_checkout_the_installation_comes_first(tmp_path, monkeypatch, cap
     assert f"{root} belongs to another installation" in capsys.readouterr().err and file.read_bytes() == before
 
 
+@pytest.mark.parametrize("there", [".env", "nothing"])
+def test_without_the_teams_file_it_says_where_that_belongs(tmp_path, monkeypatch, capsys, there):
+    """The getting-started guide has the keys written first, and lets the team's file lie anywhere."""
+    case, _prepare = _new(tmp_path, monkeypatch)
+    _installed(case, monkeypatch)
+    file = case.root / "local/web-app/fleet.yaml"
+    team = file.read_bytes()
+    file.unlink()
+    if there == ".env":
+        (file.parent / ".env").touch()
+    else:
+        file.parent.rmdir()
+    code, answer = _create(case, capsys, "web-app")
+    assert code == 4 and str(file.parent) in answer["error"]["message"], answer
+    assert "local/TEAM/fleet.yaml in the data root" in answer["error"]["hint"] and not file.exists()
+    file.parent.mkdir(exist_ok=True)
+    file.write_bytes(team)
+    assert _create(case, capsys, "web-app")[0] == 0
+
+
 def test_what_changes_while_a_person_answers_is_seen(tmp_path, monkeypatch, capsys):
     case, _prepare = _new(tmp_path, monkeypatch)
     _installed(case, monkeypatch)
