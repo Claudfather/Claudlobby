@@ -139,6 +139,22 @@ assert_eq "chrome-notes.sh is NOT selected"  no "$(selected "$out" 4030)"
 assert_eq "playwright-tests is NOT selected" no "$(selected "$out" 4031)"
 assert_eq "not-chromium is NOT selected"     no "$(selected "$out" 4032)"
 
+# --- 4b. Playwright's headless browser has two names -------------------------
+# 4035 is an older build's. 4036 is a newer one's, chrome-headless-shell: the reaper
+# reads a process's comm, which Linux cuts at 15 characters. 4037 belongs to a task
+# that still runs. 4039 has lost its launcher at 46 minutes, which is the limit that
+# systemd sets on a render's scope by default.
+TABLE_SHELLS=' 4035     1 22:00:00 512000 headless_shell
+ 4036     1 22:00:00 512000 chrome-headless
+ 4037  4038 22:00:00 512000 chrome-headless
+ 4038     1 22:00:00  20000 node
+ 4039     1    46:00 512000 chrome-headless'
+out=$(run_case "$TABLE_SHELLS")
+assert_eq "headless_shell is selected"                    yes "$(selected "$out" 4035)"
+assert_eq "chrome-headless-shell is, by its cut name"     yes "$(selected "$out" 4036)"
+assert_eq "one with a live parent is NOT selected"        no  "$(selected "$out" 4037)"
+assert_eq "nor is one that is 46 minutes old"             no  "$(selected "$out" 4039)"
+
 # --- 5. launchd ancestry cannot prove a browser is orphaned ------------------
 # On the real host, the former ppid=1 rule selected desktop Google Chrome,
 # ChatGPT for Chrome and crashpad helpers. Even --pattern must not re-arm it.
