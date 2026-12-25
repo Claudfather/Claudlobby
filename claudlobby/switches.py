@@ -107,6 +107,8 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass
 from typing import TYPE_CHECKING
 
+from .reference_hints import APPLY_SETTINGS
+
 if TYPE_CHECKING:  # pragma: no cover — typing only
     from .config import FleetConfig
     from .paths import Paths
@@ -143,7 +145,7 @@ FLEET_SCOPED_CARRIERS = frozenset({ENV_FLEET, BOT_CONF, ENROLL_FLEET, COMPOSE_BO
 _ENV_WHERE = {
     ENV_FLEET: "the fleet-tier .env",
     ENV_HOST: "the host or root .env",
-    BOT_CONF: ("fleet.yaml bots.NAME.env: (then host update apply FULL_COMMIT_SHA; the bot reads it at"
+    BOT_CONF: (f"fleet.yaml bots.NAME.env: (then {APPLY_SETTINGS}; the bot reads it at"
                " its next start — a .env tier does NOT reach a session)"),
 }
 
@@ -179,11 +181,10 @@ class Switch:
     #: an opt-out whose off value Git update REFUSES, before it stops any bot:
     #: its disarm line names that refusal instead of offering the value
     off_refused: bool = False
-    #: COMPOSE_BOT only: what to run after setting the key, and when what it
-    #: composes takes effect. The defaults are the deny-rule shape #1665 set;
+    #: COMPOSE_BOT only: when what the key composes takes effect, once the
+    #: setting is applied. The defaults are the deny-rule shape #1665 set;
     #: a key whose file is read at SESSION START (#1604's .mcp.json) must say
     #: restart, or the arm line promises something the key cannot do.
-    compose_steps: str = ("claudlobby --root <data-root> host update apply FULL_COMMIT_SHA")
     takes_effect: str = "Git update can restart enrolled bots; the deny then binds on the next tool call"
     takes_effect_off: str = "Git update can restart enrolled bots; the deny is removed for the next tool call"
 
@@ -224,24 +225,24 @@ def _carrier_lines(sw: Switch) -> tuple[str, str]:
     if sw.carrier == COMPOSE_BOT:
         return (
             f"bots.<bot>.{sw.config}: true in fleet.yaml on an independent canary root with ONE armed bot first, then"
-            f" {sw.compose_steps} ({sw.takes_effect}); widen to"
+            f" that installation's own claudlobby --root CANARY_DATA host update apply ({sw.takes_effect}); widen to"
             f" defaults.{sw.config} once it has run clean",
             f"{sw.config}: false at bots.<bot> or defaults in fleet.yaml, then"
-            f" {sw.compose_steps} ({sw.takes_effect_off})",
+            f" {APPLY_SETTINGS} ({sw.takes_effect_off})",
         )
     if sw.carrier == ENROLL_HOST:
         key = sw.config or f"host.jobs.{sw.job}.enroll"
         extra = f" (plus {sw.config_extra})" if sw.config_extra else ""
         return (
             f"{key}: true in this host's override, ~/.config/claudlobby/system.yaml"
-            f" (host jobs bypass the fleet merge){extra}, then host update apply FULL_COMMIT_SHA",
+            f" (host jobs bypass the fleet merge){extra}, then {APPLY_SETTINGS}",
             f"{key}: false in this host's override, ~/.config/claudlobby/system.yaml"
             "; removing an existing native consumer is currently refused by Git update",
         )
     key = sw.config or f"defaults.jobs.{sw.job}.enroll"
     extra = f" (plus {sw.config_extra})" if sw.config_extra else ""
-    return (f"{key}: true in fleet.yaml{extra}, then claudlobby --root <data-root> host update apply FULL_COMMIT_SHA",
-            f"{key}: false in fleet.yaml, then claudlobby --root <data-root> host update apply FULL_COMMIT_SHA")
+    return (f"{key}: true in fleet.yaml{extra}, then {APPLY_SETTINGS}",
+            f"{key}: false in fleet.yaml, then {APPLY_SETTINGS}")
 
 
 #: Every switch the shipped system has. Adding a door with a knob means adding
@@ -256,7 +257,6 @@ SWITCHES: tuple[Switch, ...] = (
            config="claudna.session_summary",
            why_opt_in="model spend (one Haiku call per sealed segment, in the background of the bot's session)",
            what="let clauDNA summarize this bot's sealed segments; session-export carries the journey to the plane",
-           compose_steps="host update apply FULL_COMMIT_SHA",
            takes_effect="recorded when the bot's next session opens: bot.conf is read at session start",
            takes_effect_off="from the next session on, sealed segments export as skipped: disabled"),
     Switch(key="claudna-harvest", scope=DOOR, polarity=OPT_IN, carrier=COMPOSE_BOT,
@@ -264,7 +264,6 @@ SWITCHES: tuple[Switch, ...] = (
            why_opt_in="model spend (summaries) and draft-note writes through claudron capture",
            what="opt this bot into clauDNA harvest: composition arms summaries too; typed blocks become unverified "
                 "drafts in CLAUDRON_VAULT_PATH; needs Claudron >= 0.8.0 on the host (PR 6a)",
-           compose_steps="host update apply FULL_COMMIT_SHA",
            takes_effect="recorded when the bot's next session opens: bot.conf is read at session start",
            takes_effect_off="no harvest from the bot's next session on"),
     Switch(key="claudna-precompact-reflect", scope=DOOR, polarity=OPT_IN, carrier=COMPOSE_BOT,
@@ -272,7 +271,6 @@ SWITCHES: tuple[Switch, ...] = (
            why_opt_in="it blocks: clauDNA's PreCompact hook refuses every other compaction until"
                       " /claudna:capture runs, and nobody at a bot's pane runs it (#941)",
            what="let clauDNA's PreCompact hook ask this bot for a capture before it compacts",
-           compose_steps="host update apply FULL_COMMIT_SHA",
            takes_effect="from the bot's next session: bot.conf is read at session start",
            takes_effect_off="from the bot's next session, compactions pass without the prompt"),
     Switch(
@@ -582,7 +580,7 @@ SWITCHES: tuple[Switch, ...] = (
                    "force on every bot at publication, and this door types into "
                    "a bot's pane, so one armed bot is the only canary",
         what="once a usage limit's printed reset has passed, confirm the limit "
-             "menu's \"Stop and wait for limit to reset\" by its label if the "
+             "menu's wait option by its exact label if the "
              "menu is up, then submit one resume prompt: one action per limit "
              "(#996). Off, keepalive still names the stop (LIMIT) and "
              "fleet-pulse pages usage_limit_held after the reset",
@@ -1058,7 +1056,7 @@ def resolve(
             detail = (f"{extra} does not import in this install — no unit is"
                       " composed (a supervised unit that cannot start is a"
                       " crash loop, not an honest failure)")
-            arm_override = extra_install_line(extra) + ", then host update apply FULL_COMMIT_SHA"
+            arm_override = extra_install_line(extra) + f", then {APPLY_SETTINGS} with the full commit that has it"
 
         rows.append(
             SwitchState(

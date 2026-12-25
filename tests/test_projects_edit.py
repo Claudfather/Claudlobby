@@ -635,6 +635,7 @@ def test_a_switch_changed_after_the_approval_never_refuses_the_edit(tmp_path, mo
     assert "first-project" not in _projects_line(paths, "sample-manager")
 
 
+@pytest.mark.every_push(reason="it guards who may approve")
 def test_an_approval_label_meets_the_operator_gate_never_the_owner_process(tmp_path, monkeypatch, scratch_plane_env):
     from claudlobby import git_update as updater
     from claudlobby.git_update import UpdateError, read_update

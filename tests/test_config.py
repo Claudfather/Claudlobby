@@ -477,6 +477,28 @@ class TestCoerceBot:
         with pytest.raises(ValueError, match="bot 'worker': role"):
             _coerce_bot("worker", {"expertise": ["eng"], "role": role}, {})
 
+    def test_a_shown_name_takes_any_script(self):
+        for name in ("Zoë", "李雷", "Team\u00a0Lead 👩\u200d💻", "نرم\u200cافزار", "x" * 40):
+            assert _coerce_bot("worker", {"expertise": ["eng"], "display_name": f" {name} "}, {}).display_name == name
+        # Its own line only, and `name` keeps its meaning.
+        bot = _coerce_bot("worker", {"expertise": ["eng"]}, {"display_name": "Everybody"})
+        assert (bot.display_name, bot.name) == (None, "worker")
+
+    @pytest.mark.parametrize("name", ["", "  ", 7, ["Zoë"], "x" * 41, "Zoë\nLead", "Zo\u202eë", "Zo\u200bë",
+                                      "Zoë\u200c", "\u3164", "\u2800", "\u200d\ufe0f", "\u0301", "Zoë\U000e0041"])
+    def test_a_shown_name_is_one_line_that_can_be_seen(self, name):
+        with pytest.raises(ValueError, match="bot 'worker': display_name"):
+            _coerce_bot("worker", {"expertise": ["eng"], "display_name": name}, {})
+
+    def test_what_a_bot_was_made_from(self):
+        assert _coerce_bot("worker", {"expertise": ["eng"], "made_from": "cast.kay"}, {}).made_from == "cast.kay"
+        assert _coerce_bot("worker", {"expertise": ["eng"]}, {"made_from": "cast.kay"}).made_from is None
+
+    @pytest.mark.parametrize("mark", ["", "Cast.kay", "../kay", "cast kay", "kay\n", "x" * 41, 7, ["cast.kay"]])
+    def test_a_mark_has_one_form(self, mark):
+        with pytest.raises(ValueError, match="bot 'worker': made_from"):
+            _coerce_bot("worker", {"expertise": ["eng"], "made_from": mark}, {})
+
     def test_reports_to(self):
         bot = _coerce_bot("worker", {"expertise": ["eng"], "reports_to": "lead"}, {})
         assert bot.reports_to == "lead"

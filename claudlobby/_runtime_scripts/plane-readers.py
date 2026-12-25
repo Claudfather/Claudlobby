@@ -208,17 +208,29 @@ COVERAGE_SQL = (
     "SELECT MIN(ingested_at), MAX(ingested_at), COUNT(*) FROM ingest_ledger"
     " WHERE (? IS NULL OR family = ?)"
 )
+#: The whole record's first and last row, in the order the ledger wrote them:
+#: two reads by its key, however long the record is.
+LEDGER_ENDS_SQL = (
+    "SELECT (SELECT ingested_at FROM ingest_ledger ORDER BY ingest_seq LIMIT 1),"
+    " (SELECT ingested_at FROM ingest_ledger ORDER BY ingest_seq DESC LIMIT 1)"
+)
 
 
-def coverage(conn: sqlite3.Connection, family: Optional[str] = None
-             ) -> tuple[Optional[str], Optional[str], int]:
+def coverage(conn: sqlite3.Connection, family: Optional[str] = None, *,
+             count: bool = True) -> tuple[Optional[str], Optional[str], Optional[int]]:
     """``(first, last, rows)`` of the plane's record, optionally per family.
 
     ``(None, None, 0)`` for a plane that holds nothing -- which is a real and
     legitimate state (a fleet that has not recorded yet) and NOT the same as a
     plane that cannot be reached. Reachability is the caller's `connect` to
     answer; this only ever describes a plane it already opened.
+
+    ``count=False`` is for a line that names a window, which prints no count:
+    the whole record is then not walked, and ``rows`` is None.
     """
+    if family is None and not count:
+        first, last = conn.execute(LEDGER_ENDS_SQL).fetchone()
+        return first, last, None
     row = conn.execute(COVERAGE_SQL, (family, family)).fetchone()
     if row is None:
         return None, None, 0
@@ -232,7 +244,7 @@ def _span_days(first: Optional[str], last: Optional[str]) -> Optional[float]:
     return max(b - a, 0) / 86400.0
 
 
-def coverage_line(first: Optional[str], last: Optional[str], rows: int,
+def coverage_line(first: Optional[str], last: Optional[str], rows: Optional[int],
                   window_s: Optional[float]) -> str:
     """The one wording every windowed door prints (#1658).
 
@@ -256,7 +268,7 @@ def coverage_line(first: Optional[str], last: Optional[str], rows: int,
     span = _span_days(first, last)
     start = first[:16].replace("T", " ") + "Z"
     if window_s is None or span is None:
-        return f"coverage: record starts {start} ({rows} row(s))"
+        return f"coverage: record starts {start}" + ("" if rows is None else f" ({rows} row(s))")
     win_d = window_s / 86400.0
     if span + 1e-9 >= win_d:
         return f"coverage: full {_fmt_days(win_d)} window (record starts {start})"
@@ -286,8 +298,9 @@ ROSTER_SQL = "SELECT alias, uid, kind FROM identity_registry WHERE alias LIKE ?"
 # bot has three uids, and for the marker half at two: `+e.kind` keeps the task
 # half off it, and INDEXED BY keeps the marker half on idx_events_subject. No
 # index holds the event name, so the task half still reads every event the bot
-# acted and the marker half every system event about the bot; `past_due_rows`
-# reads this only for a row that needs it. Params: (*uids, at, *uids, at).
+# acted and the marker half every system event about the bot. The brief shows
+# the time it finds; `past_due_rows` needs only the grace, and asks
+# RECENT_PROGRESS_SQL. Params: (*uids, at, *uids, at).
 LAST_PROGRESS_SQL = (
     "SELECT MAX(t) FROM ("
     "SELECT e.occurred_at AS t FROM events e WHERE +e.kind = 'task' AND e.event = 'progress'"
@@ -296,6 +309,20 @@ LAST_PROGRESS_SQL = (
     " SELECT e.occurred_at FROM events e INDEXED BY idx_events_subject"
     " WHERE e.kind = 'system' AND e.event = 'report_status'"
     " AND e.subject_uid IN (%s) AND json_extract(e.detail, '$.status') = 'progress' AND e.occurred_at <= ?)"
+)
+# The same two halves inside one window, all that the grace asks about. The
+# task half seeks it in the bot's own events, the marker half in the
+# system events of its fleet, under which its report landed: `+e.subject_uid`
+# keeps it off idx_events_subject, which stands in landing order and not by
+# instant. Params: (*uids, since, at, fleet_uid, since, at, *uids).
+RECENT_PROGRESS_SQL = (
+    "SELECT MAX(t) FROM ("
+    "SELECT e.occurred_at AS t FROM events e WHERE +e.kind = 'task' AND e.event = 'progress'"
+    " AND e.actor_uid IN (%s) AND e.occurred_at BETWEEN ? AND ?"
+    " UNION ALL"
+    " SELECT e.occurred_at FROM events e WHERE e.kind = 'system' AND e.fleet_uid = ?"
+    " AND e.occurred_at BETWEEN ? AND ? AND e.event = 'report_status' AND +e.subject_uid IN (%s)"
+    " AND json_extract(e.detail, '$.status') = 'progress')"
 )
 DISPATCH = "dispatch-log:"
 IDLESS = DISPATCH + "sha:"
@@ -475,6 +502,22 @@ def last_progress_epoch(conn: sqlite3.Connection, uids: list[str], now: int) -> 
     return _epoch(row[0]) if row and row[0] else None
 
 
+def recent_progress_epoch(conn: sqlite3.Connection, fleet: str, uids: list[str], now: int,
+                          within: int) -> Optional[int]:
+    """``last_progress_epoch`` when it is at most *within* seconds old, else None, read from that
+    window alone. Every report is stamped in UTC, so the window's ends compare as text."""
+    if not uids:
+        return None
+    since = datetime.fromtimestamp(now - within, timezone.utc).isoformat()
+    at = datetime.fromtimestamp(now, timezone.utc).replace(microsecond=999999).isoformat()
+    marks = ",".join("?" * len(uids))
+    # no identity: the fleet itself recorded nothing yet, so no marker either
+    own = conn.execute(FLEET_UID_SQL, (fleet,)).fetchone() or (None,)
+    row = conn.execute(RECENT_PROGRESS_SQL % (marks, marks),
+                       (*uids, since, at, own[0], since, at, *uids)).fetchone()
+    return _epoch(row[0]) if row and row[0] else None
+
+
 def deadline_status(now: int, dispatched_at: int, expected_by: Optional[int],
                     last_progress: Optional[int], max_age: int, progress_grace: int,
                     deadline_set_at: Optional[int] = None) -> str:
@@ -517,10 +560,11 @@ def past_due_rows(conn: sqlite3.Connection, fleet: str, bot: str, *, now: int, m
     # The progress decides only the grace, which `deadline_status` reaches
     # after the deadline and the cap: a row it calls anything but overdue
     # without the progress gets the same verdict with it. So the progress is
-    # read for the first row it could defer, and never for a bot with none (#2549).
+    # read for the first row it could defer, and never for a bot with none
+    # (#2549), and no further back than the grace reaches.
     @functools.cache
     def progress() -> Optional[int]:
-        return last_progress_epoch(conn, uids, now)
+        return recent_progress_epoch(conn, fleet, uids, now, progress_grace)
 
     out: list[tuple[int, int, int, Optional[str], str, str]] = []
     for occurred_at, source_ref, asg, expected_by, set_at in open_assignments(conn, fleet, bot, at, entry=entry):
@@ -1195,14 +1239,15 @@ def unassigned_rows(conn: sqlite3.Connection, fleet: str, *, now: int, idle_thre
 # back with UTC `ts` and the original wall clock in `ts_local`; other
 # legacy row fields retain their contract. The door stamps occurred_at in UTC (`+00:00` once stored),
 # so `since` — normalised to that form by since_form — compares lexically on
-# the indexed column. The filters ride in the SQL: brief asks for one bot's day.
+# the indexed column. fleet_events adds that bound only when it has one: written
+# as `? IS NULL OR …`, no index serves it, and every row of the fleet is read.
+# The filters ride in the SQL: brief asks for one bot's day.
 FLEET_UID_SQL = "SELECT uid FROM identity_registry WHERE kind = 'fleet' AND alias = ? LIMIT 1"
 FLEET_EVENTS_PREFIX = "fleet-events:"
 FLEET_EVENTS_SQL = (
     "SELECT e.occurred_at, e.event, e.severity, e.subject_kind, e.subject_alias,"
     " e.detail, e.detail_truncated, e.event_id, e.ingest_seq FROM events e"
     " WHERE e.kind = 'system' AND e.fleet_uid = ? AND e.source_ref LIKE ?"
-    " AND (? IS NULL OR e.occurred_at >= ?)"
     " AND (? IS NULL OR e.event = ?)"
     " AND (? IS NULL OR lower(e.subject_alias) = lower(?))"
     " AND (? IS NULL OR e.event_id = ?)"
@@ -1300,8 +1345,10 @@ def fleet_events(conn: sqlite3.Connection, fleet: str, *, since: Optional[str] =
     alias = f"bot:{fleet}/{bot}" if bot and bot != "fleet" else None
     since = since_form(since)
     sql = FLEET_EVENTS_SQL
-    params = [uid, FLEET_EVENTS_PREFIX + "%", since, since,
-              event_type, event_type, alias, alias, event_id, event_id]
+    params = [uid, FLEET_EVENTS_PREFIX + "%", event_type, event_type, alias, alias, event_id, event_id]
+    if since is not None:
+        sql += " AND e.occurred_at >= ?"
+        params.append(since)
     if bot == "fleet":
         sql += " AND e.subject_kind = 'fleet'"
     if source is not None:
@@ -1401,7 +1448,7 @@ def _newest_task_sql(ignore: tuple) -> str:
 MENU_NEWEST_SQL = _newest_task_sql(NEWEST_TASK_IGNORED)     # the nudge's window
 MENU_ANSWER_SQL = _newest_task_sql(ESCALATION_IGNORED)      # the escalation's
 # Last progress ON THIS ROW. Deliberately not the bot's own newest progress
-# (`LAST_PROGRESS_SQL`, which the watchdog's grace uses): that one spans every
+# (`RECENT_PROGRESS_SQL`, which the watchdog's grace uses): that one spans every
 # uid of the bot and answers "is this worker alive", and borrowing it here would
 # report movement on a row nobody has touched — the menu's whole question.
 MENU_PROGRESS_SQL = (

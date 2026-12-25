@@ -3,7 +3,7 @@
 For the person who looks after a team. It says what to do, in order, when:
 
 - [you want another key, or the one you have ends soon](#replace-a-key);
-- [a provider refuses a key](#when-a-key-stops-working), or you have to end one at once;
+- [a provider refuses a key, or a key is missing](#when-a-key-stops-working), or you have to end one at once;
 - [a team or a bot no longer needs a key](#take-a-key-away);
 - [the computer was set up again](#a-computer-that-was-set-up-again), also from a backup.
 
@@ -135,15 +135,33 @@ bots of other teams that get the new key too.
 
 ### A key that is a file
 
-A name that ends in `_PATH` has the whole path of a file as its value, and the file has the key.
+A name that ends in `_PATH` has the whole path of a file as its value, and the file has the key. Follow the steps above, and
+in step 3 give the command the new file, as you got it from the provider:
 
-1. Find the old file: its path is in the line for NAME, in the `.env` that `From` names. Save the new file beside it,
-   under another name, and run `chmod 600` on it.
-2. Run `connector keys set NAME`, with `--bot BOT` when `From` says BOT itself, and give the new file's whole path. Read
-   the `Test` line as in step 3, and restart the bots that the command offers.
-3. No command says when the old key can go. Delete it at its provider only when all of this is so: `test` says `works` or
-   you have seen a bot use the new one, those bots have restarted, no other bot, team or program reads the old file, and
-   no copy of the old key is in use anywhere. Then delete the old file.
+```bash
+claudlobby --fleet TEAM connector keys set NAME --file NEW_FILE
+```
+
+Add `--bot BOT` when `From` says BOT itself. On your `yes`, the command saves a copy of the file in the installation, for
+your user only. The bots read that copy from their next start. What is different from a key that is a value:
+
+- **A bot that was started before the save** counts as having the old key until it restarts, whatever is in the old file by
+  then. The program that uses the key may have read it already. So don't put the new key into the old file yourself:
+  nothing can tell then which of the two a running bot has.
+- **`Not for the shell of BOT`** comes when a bot has both isolation and the sandbox on. Its connectors can read the copy,
+  but what its shell starts, such as `git`, can't. If it has to, leave `--file` out and type the whole path of a file in
+  another folder. That file is then the one that the bots read, so leave it there.
+- **No file is deleted.** The last lines name the older files of this key that are still there, and say when the file that
+  you gave still has the new key in it. Once step 5 lets the old key go, delete it at its provider, and then those files.
+- **`whether this one is the same key cannot be told`** comes when `openssl` can't open one of the two files, as with a
+  passphrase. Look for yourself: `openssl pkey -in FILE -pubout` prints the part of a private key that is no secret. If one of
+  the files begins with `BEGIN OPENSSH PRIVATE KEY`, use `ssh-keygen -y -f FILE` on both instead, and compare only the long
+  text after the first word, since a comment can stand behind it. It reads only a file that no other user can read: `chmod
+  600 FILE`. When both files give the same, they have the same key: get a new one from the provider before you delete
+  anything there.
+
+When you run the command again with the same file, nothing is saved. It still knows the older copies that it made, but no
+longer a file of your own that the bots had before that. So copy the last lines, as step 5 says.
 
 ### A key in another place
 
@@ -172,8 +190,9 @@ what puts it right. The bots that use the key are told to pause the work that ne
 1. **Only a permission is missing:** add it at the provider and run `connector keys test NAME`. You are done when it says
    `works`.
 2. **The key is refused:** make a new one at the provider. **It is missing:** use the one you have, or make one.
-3. **Save it where the message says,** and restart the bots, as in steps 3 and 4 above. In the message, "the root .env" is
-   this installation's file and "the host .env" this computer's: [every team reads those](#a-key-that-every-team-reads).
+3. **Save it where the message says,** or the key's block in `connector keys list`, and restart the bots, as in steps 3
+   and 4 above. In the message, "the root .env" is this installation's file and "the host .env" this computer's:
+   [every team reads those](#a-key-that-every-team-reads).
    When the new key works, the bots and the lead are told that the problem has ended, also when you didn't wait for the
    next hourly check.
 4. **Change the places that still have the old key.** It is refused already, so there is nothing to keep valid. But what
@@ -203,7 +222,9 @@ away by hand:
 
 Before the question, `remove` says what each bot needs the key for and what it gets instead. That can be the key of
 another place, which it tests, or nothing, and then it says what stops working. It changes the file only on your `yes`,
-offers the restarts, and ends as in [step 5](#5-read-whether-the-old-key-can-go).
+offers the restarts, and ends as in [step 5](#5-read-whether-the-old-key-can-go). For a key that is a file it takes only the
+path away, and says nothing of the file or its key: delete that key at its provider, and then the file, only when no bot, no
+file and no other program uses it any more.
 
 Do the bots get no other key, and still have the service in fleet.yaml? Then the hourly check reports the key as missing.
 Take the service out there too, and run `claudlobby host update apply`. That also takes the newest tested version of
