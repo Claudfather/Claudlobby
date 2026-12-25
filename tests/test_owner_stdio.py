@@ -1317,6 +1317,42 @@ def test_dispatch_runs_the_computer_run_for_its_flag(fixed_profile, monkeypatch,
             "type": "error", "code": "start_failed", "line": "core's line", "request_id": "id"}
 
 
+@pytest.mark.parametrize("record, lock, refusal, said", [
+    ("quiesce", "held", "unavailable", "busy"), ("restore", "held", "unavailable", "busy"),
+    ("quiesce", "free", "unavailable", "unavailable"),  # an update that stopped part way
+    ("quiesce", "absent", "unavailable", "unavailable"), ("done", "held", "unavailable", "unavailable"),
+    (None, "held", "unavailable", "unavailable"), ("unreadable", "held", "unavailable", "unavailable"),
+    ("quiesce", "held", "conflict", "conflict"),
+])
+def test_a_run_that_meets_the_updater_at_work_reads_busy(fixed_profile, monkeypatch, record, lock, refusal, said):
+    """The gate can't verify services that the updater is just stopping. Only while it works is that `busy`."""
+    import fcntl
+    from claudlobby import context, git_update
+    from claudlobby.command_result import CommandFailure
+    paths, request, *_ = fixed_profile
+
+    def read(installation):
+        assert installation is paths.package.installation
+        if record == "unreadable":
+            raise git_update.UpdateError("current update record cannot be read")
+        return None if record is None else {"phase": record}
+
+    def refused(*_args, **_kwargs):
+        raise CommandFailure(refusal, "operator ancestry could not be verified")
+
+    monkeypatch.setattr(context, "resolve_paths", lambda *, root: paths)
+    monkeypatch.setattr(git_update, "read_update", read)
+    (paths.root / "state").mkdir(exist_ok=True)
+    path = paths.root / "state/update.lock"
+    if lock != "absent":
+        path.touch(mode=0o600)
+    with open(path if lock != "absent" else os.devnull) as holder:
+        if lock == "held":
+            fcntl.flock(holder, fcntl.LOCK_EX)
+        code, frames = _dispatch_computer(fixed_profile, monkeypatch, request, refused, admit=refused)
+    assert code == 4 and frames[-1]["type"] == "error" and frames[-1]["code"] == said
+
+
 @pytest.mark.parametrize("refusal, extra", [
     ("declined", []), ("source_mismatch", []), ("provider_install_failed", ["next"]),
     ("interrupted_unknown", ["next"]), ("conflict", []),
@@ -1490,13 +1526,13 @@ def test_stdio_proposes_the_link_card(pipes):
     assert not thread.is_alive() and outcome == ["approved"]
 
 
-def _dispatch_computer(fixed_profile, monkeypatch, request, run_computer):
+def _dispatch_computer(fixed_profile, monkeypatch, request, run_computer, *, admit=None):
     from claudlobby.commands import host_owner_setup, owner_stdio
     paths = fixed_profile[0]
     monkeypatch.setattr(host_owner_setup, "run", lambda *a, **k: pytest.fail("ran today's guide"))
     monkeypatch.setattr(host_owner_setup, "run_computer", run_computer)
     monkeypatch.setattr(owner_stdio, "_selectors", lambda args: None)
-    monkeypatch.setattr(owner_stdio, "_admit", lambda args, value: paths)
+    monkeypatch.setattr(owner_stdio, "_admit", admit or (lambda args, value: paths))
     incoming, client = os.pipe()
     observer, outgoing = os.pipe()
 
