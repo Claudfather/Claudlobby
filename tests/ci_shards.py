@@ -59,12 +59,15 @@ import xml.etree.ElementTree as ET
 #
 # A new test that skips on Linux because it needs a Mac also goes into
 # MAC_ONLY in tests/macos_choice.py: no pull request runs it otherwise.
-_LINUX_SKIPS = 34
+_LINUX_SKIPS = 35
 SKIP_CEILINGS = {
-    # 34: 17, +16 Darwin-only BSD-stat/Bash-3.2 cases (8 + 3 + 4 + 1), and +1
+    # 35: 17, +16 Darwin-only BSD-stat/Bash-3.2 cases (8 + 3 + 4 + 1), and +1
     # from #2977: the zsh case in tests/test_telegram_token_env_name.py needs zsh,
-    # which the Ubuntu runner image does not install; the macOS lane runs it.
+    # which the Ubuntu runner image does not install; the macOS lane runs it. +1: the switch of a
+    # team's job on a real launchd (tests/test_macos_supervision.py); Linux has its own workflow for it.
     "supported (ubuntu-latest, py3.10)": _LINUX_SKIPS,
+    # Without most slow tests (tests/linux_choice.py). A skipped test takes no time, so these skips are all there.
+    "pull request tests (ubuntu-latest, py3.10)": _LINUX_SKIPS,
     "pytest": _LINUX_SKIPS,  # Linux 3.11, in release runs only
     # 145 from #2930: three tests in tests/test_stand_in_fixtures.py read a
     # running stand-in's Linux /proc name, and macOS keeps copies. 146 from
@@ -88,7 +91,9 @@ SKIP_CEILINGS = {
     # Mac's Python has from 3.13, and the sign-in they test runs on Linux only.
     # 209 from #3728: twelve cases in tests/test_bridge_state.py read a live
     # bridge's owner from /proc; its token half has a test that runs on macOS too.
-    "supported (macos-latest, py3.11)": 209,
+    # 211 from #3829: two cases in tests/test_fleet_pulse_stopped.py, a file that
+    # drives the systemd branch and so runs on Linux only.
+    "supported (macos-latest, py3.11)": 211,
     # The heavy-slot render case that needs a sandboxed Chromium, which the Ubuntu
     # runner image does not allow.
     "harness": 1,
@@ -323,14 +328,11 @@ def _publishable(nodeid: str) -> bool:
     return not _content_check().layer1(nodeid)
 
 
-def merge_durations(root: Path) -> dict[str, float]:
+def measured_times(root: Path) -> dict[str, float]:
     """The time of every test the shards ran, from their JUnit reports: its
     setup, call and teardown, as pytest-split counts them. Each shard ran its
     tests in parallel, which pytest-split cannot store times under, and a test
-    beside others takes longer than alone, but only the proportions matter.
-
-    A name the content check's generic patterns refuse is left out (_publishable).
-    Its test still runs, at the average time."""
+    beside others takes longer than alone, but only the proportions matter."""
     merged, untimed = {}, set()
     for path in sorted(p for p in root.iterdir() if p.is_dir()):
         nodeids = {junit_key(nodeid): nodeid for nodeid in _read(path / "collected.txt").splitlines()}
@@ -342,11 +344,19 @@ def merge_durations(root: Path) -> dict[str, float]:
     untimed -= merged.keys()
     if untimed:
         raise ShardError(f"no time for {len(untimed)} collected test(s):{_listed(sorted(untimed))}")
+    return merged
+
+
+def merge_durations(root: Path) -> dict[str, float]:
+    """The measured times as .test_durations holds them.
+
+    A name the content check's generic patterns refuse is left out (_publishable).
+    Its test still runs, at the average time."""
     # The report rounds to a millisecond. The floor keeps every time above zero,
     # so that a test timed at under half of one still weighs something.
     return {
         nodeid: max(secs, 0.0001)
-        for nodeid, secs in sorted(merged.items())
+        for nodeid, secs in sorted(measured_times(root).items())
         if _publishable(nodeid)
     }
 

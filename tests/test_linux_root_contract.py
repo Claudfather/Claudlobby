@@ -848,7 +848,7 @@ TOOLS = {
         "ln", "locale", "ls", "md5sum", "mkdir", "mktemp", "mv", "od", "openssl", "pgrep", "ps", "python3",
         "readlink", "rm", "rmdir", "sed", "seq", "sha256sum", "sleep", "sort", "stat", "sysctl", "systemctl",
         "systemd-run", "tail", "tee", "touch", "tr", "uname", "uniq", "uptime", "wc")},
-    **{name: "darwin" for name in ("/bin/launchctl", "/usr/bin/plutil", "/usr/sbin/lsof", "gtimeout", "launchctl",
+    **{name: "darwin" for name in ("/bin/launchctl", "/usr/bin/plutil", "/usr/bin/xcode-select", "/usr/sbin/lsof", "gtimeout", "launchctl",
                                    "md5", "pagesize", "shasum", "sw_vers", "vm_stat")},
     **{name: "user" for name in ("claude", "claudron", "npm", "uv")},
     "bwrap": "refuses",
@@ -903,10 +903,16 @@ UNRESOLVED = {
     # openssl, found on a fixed search path, and gh, as check_fleet is handed it
     "claudlobby/key_checks.py": 2,
     "claudlobby/mcp_packages.py": 1,
+    # the root steps of `host owner connect`, through sudo and timeout, and its looks: systemctl, install, rm and
+    # loginctl, which systemd and coreutils bring, and tailscale, which the command refuses to start without
+    "claudlobby/owner_address.py": 2,
     "claudlobby/plane/owner_ingress.py": 1,
     # Claude's own staged program: the sign-in, and the one question that tries the new one
     "claudlobby/plane/provider_signin.py": 2,
-    "claudlobby/plane/sampler.py": 1, "claudlobby/repo_pull_operations.py": 1,
+    "claudlobby/plane/sampler.py": 1,
+    # this Python on the scan's own file, and git, found on the absolute entries of PATH
+    "claudlobby/project_folder.py": 1, "claudlobby/project_folder_scan.py": 4, "claudlobby/project_result.py": 1,
+    "claudlobby/repo_pull_operations.py": 1,
     "claudlobby/setup_observations.py": 1,
     "claudlobby/validator.py": 1,  # a declared tool's name, looked up on this computer and never run
 }
@@ -914,6 +920,8 @@ UNRESOLVED = {
 # a tool, or set elsewhere: the caller's, or $@ in a wrapper), by script. Exact, as
 # above. A quoted word that is not one variable alone is not read at all.
 SHELL_VARIABLES = {
+    # $JQ, in two guards: jq, or the Python that they already run.
+    "claudlobby/_runtime_scripts/credential-echo-guard.sh": ["$JQ"],
     "claudlobby/_runtime_scripts/fleet-pulse.sh": ["$_summary_tmp", "$limit_marker"],
     # $_gh: the gh the bot's wrapper found, run when the signer fails.
     "claudlobby/_runtime_scripts/gh-post.sh": ["$_gh"],
@@ -934,9 +942,10 @@ SHELL_VARIABLES = {
     "claudlobby/_runtime_scripts/pre-stop-handoff.sh": ["$CLAUDLOBBY_CLI"],
     "claudlobby/_runtime_scripts/reconcile-fleet.sh": ["$_TMUX_BIN"],
     "claudlobby/_runtime_scripts/reload-fleet.sh": ["$@", "$CLAUDLOBBY_CLI", "$_claude"],
-    "claudlobby/_runtime_scripts/runtime-admission.sh": ["$CLAUDLOBBY_CLI"],
+    "claudlobby/_runtime_scripts/runtime-admission.sh": ["$CLAUDLOBBY_CLI", "$_NATIVE_ADMISSION_PYTHON"],
     "claudlobby/_runtime_scripts/selfstart-snapshot.sh": ["$r_cmp"],
     "claudlobby/_runtime_scripts/setup-github-app.sh": ["$MINT", "$dep"],
+    "claudlobby/_runtime_scripts/signal-guard.sh": ["$JQ"],
     "claudlobby/_runtime_scripts/start-bot.sh": ["$CLAUDE", "$CLAUDLOBBY_CLI", "$_NATIVE_ADMISSION_PYTHON"],
     # $@: _svc_noted_start runs its caller's start call; WRAPPERS reads that call where it is made.
     "claudlobby/_runtime_scripts/supervisor.sh": ["$@", "$before_action", "$cli", "$launchctl_command", "$logger"],

@@ -33,6 +33,7 @@ from .known_values import (
 )
 from .host_directory import validate_host_label
 from .path_audit import ExternalDecl, parse_external_decls
+from .shown_text import has_hidden, something_to_see
 
 log = logging.getLogger(__name__)
 
@@ -943,7 +944,7 @@ DEFAULT_AUTO_COMPACT_WINDOW = 700_000
 @dataclass
 class BotConfig:
     bot_id: str  # dict key — immutable system slug
-    name: str  # display name (defaults to bot_id)
+    name: str  # what it signs and is addressed as: letters, digits, - and _ (defaults to bot_id)
     expertise: list[str]  # list of library/expertise/<name>.md
     role: str | None = None  # what it does: signs its GitHub posts, and its instructions may name it; its fleet sets "manager" or "worker" when unset
     voice: str | None = None
@@ -951,6 +952,10 @@ class BotConfig:
     reports_to: str | None = None  # bot_id this bot reports to
     manages: list[str] | None = None  # bot_ids this bot manages
     scope: ScopeConfig | None = None
+    display_name: str | None = None  # the name a person gave it, any script; only shown
+    # Which offered bot a person chose it as, so that a screen keeps its face. Never a source of a rule, a
+    # permission or a job: those are in the team file itself.
+    made_from: str | None = None
     # org -> env var NAME; see _parse_git_credentials
     git_credentials: dict[str, str] = field(default_factory=dict)
     # GitHub App git-auth routing (App-auth P3 #1273, fork F8: a dedicated
@@ -1186,6 +1191,7 @@ class FleetConfig:
     plugins: PluginsConfig = field(default_factory=PluginsConfig)
     system_defaults: SystemDefaultsConfig = field(default_factory=SystemDefaultsConfig)
     defaults: dict[str, Any] = field(default_factory=dict)
+    display_name: str | None = None  # the name a person gave the team, any script; only shown
     teams: dict[str, TeamConfig] = field(default_factory=dict)
     bots: dict[str, BotConfig] = field(default_factory=dict)
     sweep: SweepConfig | None = None
@@ -2008,15 +2014,22 @@ def _coerce_briefing(raw: dict | None) -> BriefingConfig | None:
             "briefing.slots must declare at least one slot "
             "(e.g. slots: {morning: '*-*-* 08:30:00'})"
         )
-    slots: dict[str, str] = {}
-    for name, expr in slots_raw.items():
-        name = str(name)
+    sections_raw = _shaped(
+        "briefing.sections",
+        raw.get("sections"),
+        dict,
+        "sections: {morning: [overnight]}",
+    )
+    for name in map(str, [*slots_raw, *sections_raw]):
         if not SHELL_IDENT_RE.match(name):
             raise ValueError(
                 f"briefing slot name {name!r} is not a shell identifier "
                 "([A-Za-z_][A-Za-z0-9_]*) — it becomes the BRIEFING_SECTIONS_<SLOT> "
                 "env-var suffix"
             )
+    slots: dict[str, str] = {}
+    for name, expr in slots_raw.items():
+        name = str(name)
         expr = _shaped(f"briefing.slots.{name}", expr, str, "'*-*-* 08:30:00'")
         if len(expr.split()) == 5:
             raise ValueError(
@@ -2024,12 +2037,6 @@ def _coerce_briefing(raw: dict | None) -> BriefingConfig | None:
                 "use a systemd OnCalendar expression (e.g. '*-*-* 08:30:00')"
             )
         slots[name] = expr
-    sections_raw = _shaped(
-        "briefing.sections",
-        raw.get("sections"),
-        dict,
-        "sections: {morning: [overnight]}",
-    )
     sections = {
         str(k): [
             str(s) for s in _shaped(f"briefing.sections.{k}", v, list, "[overnight]")
@@ -2339,6 +2346,34 @@ def _check_claudna(cfg: ClaudnaConfig, where: str) -> ClaudnaConfig:
     return cfg
 
 
+#: The longest shown name of a team and of a bot, in characters.
+TEAM_SHOWN_MAX = 60
+BOT_SHOWN_MAX = 40
+
+
+def _display_name(where: str, raw: Any, most: int) -> str | None:
+    """``display_name``: the name a person gave, in any script. Only shown, never a key, a path or a command."""
+    if raw is None:
+        return None
+    text = _shaped(f"{where}: display_name", raw, str, "Zoë").strip()
+    if len(text) > most or has_hidden(text) or not something_to_see(text):
+        raise ValueError(f"{where}: display_name must be one line of 1 to {most} characters that can be seen")
+    return text
+
+
+#: The mark of an offered bot, such as ``cast.kay``.
+MADE_FROM_RE = re.compile(r"[a-z][a-z0-9.-]{0,39}")
+
+
+def _made_from(raw: Any, *, bot: str) -> str | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, str) or not MADE_FROM_RE.fullmatch(raw):
+        raise ValueError(f"bot '{bot}': made_from must be 1 to 40 lowercase letters, digits, dots or hyphens, "
+                         "the first a letter (e.g. cast.kay)")
+    return raw
+
+
 def _bot_role(raw: Any, *, bot: str) -> str | None:
     """A bot's own ``role`` line. It ends up in public text, on one line of it."""
     role = _shaped(f"bot '{bot}': role", raw, str, "reviewer").strip()
@@ -2400,6 +2435,8 @@ def _coerce_bot(name: str, raw: dict[str, Any], defaults: dict[str, Any]) -> Bot
         expertise=_merge_lists(
             _as_list(defaults.get("expertise")), _as_list(expertise_raw)
         ),
+        display_name=_display_name(f"bot '{name}'", raw.get("display_name"), BOT_SHOWN_MAX),
+        made_from=_made_from(raw.get("made_from"), bot=name),
         role=_bot_role(raw.get("role"), bot=name),
         voice=raw.get("voice"),
         mission=raw.get("mission") or defaults.get("mission"),
@@ -2910,7 +2947,7 @@ def load_fleet(fleet_yaml: Path, *, projects_yaml: Path | None = None) -> tuple[
 
 
 _EXPLAIN_FLEET_SCALARS = frozenset({
-    "name", "service_prefix", "manager", "telegram_group_chat_id",
+    "name", "display_name", "service_prefix", "manager", "telegram_group_chat_id",
     "human_telegram_id", "mission", "mission_file",
 })
 _EXPLAIN_BOT_INHERITED_SCALARS = frozenset({
@@ -2920,7 +2957,7 @@ _EXPLAIN_BOT_INHERITED_SCALARS = frozenset({
     "preferred_notif_channel", "prefers_reduced_motion", "auto_compact_window",
     "account_connectors",
 })
-_EXPLAIN_BOT_LOCAL_SCALARS = frozenset({"name", "role", "voice", "reports_to", "startup_prompt"})
+_EXPLAIN_BOT_LOCAL_SCALARS = frozenset({"name", "display_name", "made_from", "role", "voice", "reports_to", "startup_prompt"})
 # Inherited scalars whose built-in default follows the bot's role, which
 # `fleet.manager` decides (FleetConfig.__post_init__).
 _EXPLAIN_BOT_ROLE_DEFAULTS = frozenset({"remote_control"})
@@ -3106,5 +3143,6 @@ def _fleet_document(fleet_yaml: Path, doc, projects_reader) -> tuple[FleetConfig
         or None,
         workstreams=_coerce_workstreams(fleet.get("workstreams")),
         external_hosts=fleet.get("external_hosts", []),
+        display_name=_display_name("fleet", fleet.get("display_name"), TEAM_SHOWN_MAX),
     )
     return fleet_cfg, merged_defaults

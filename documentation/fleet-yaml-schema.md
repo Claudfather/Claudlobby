@@ -1,12 +1,13 @@
 # fleet.yaml — schema reference
 
-`fleet.yaml` is the recipe. It tells the compositor which bots to compose, which library pieces to assemble, and how to wire them up. One file at the repo root, hand-edited or, before the team first starts, authored with `claudlobby bot create`; `bot add` adds a bot to a running team. Source edits reach a host only through the managed Git update: apply the reviewed commit with `host update apply FULL_COMMIT`, inspect it with `host update status`, and continue an interrupted one with `host update continue` ([Managed Git delivery](fleet-update-lifecycle.md#managed-git-delivery)). `host update apply` is effectful, not a preview, and `config diff` reports drift of published output only, never edited authored source. First-fleet preparation (`fleet setup --plan-only`, then the original operation continues) is in [Getting started](getting-started.md).
+`fleet.yaml` is the recipe. It tells the compositor which bots to compose, which library pieces to assemble, and how to wire them up. One file at the repo root, hand-edited or, before the team first starts, authored with `claudlobby bot create`; `bot add` adds a bot to a running team. Source edits reach a host only through the managed Git update: apply them with `claudlobby host update apply`, inspect it with `host update status`, and continue an interrupted one with `host update continue` ([Managed Git delivery](fleet-update-lifecycle.md#managed-git-delivery)). It also takes the newest tested version of Claudlobby, and every running bot stops and starts again. `host update apply` is effectful, not a preview, and `config diff` reports drift of published output only, never edited authored source. First-fleet preparation (`fleet setup --plan-only`, then the original operation continues) is in [Getting started](getting-started.md).
 
 ## Top-level shape
 
 ```yaml
 fleet:
-  name: <fleet-name>                    # human-readable identifier
+  name: <fleet-name>                    # the team's id: letters, digits, - and _
+  display_name: <text>                  # OPTIONAL — the name people see, in any script
   manager: <bot-id>                     # REQUIRED — exactly one bot declared below
   service_prefix: <reverse-domain>      # e.g. "com.example.claudlobby" — used for service unit names
   telegram_group_chat_id: "<chat-id>"   # default group; bots can override per-bot
@@ -71,7 +72,9 @@ fleet:
 
   bots:                                 # REQUIRED — one entry per bot
     <bot-name>:
-      name: <display-name>              # OPTIONAL — defaults to dict key
+      name: <bot-name>                  # OPTIONAL — defaults to dict key; letters, digits, - and _
+      display_name: <text>              # OPTIONAL — the name people see, in any script
+      made_from: <mark>                 # OPTIONAL — which offered bot it was chosen as, e.g. cast.kay; only for its face
       expertise: [<list>]               # REQUIRED — area(s) of expertise from library/expertise/
       role: <string>                    # OPTIONAL — what it does; signs its GitHub posts
       voice: voices/<file>.md           # OPTIONAL — personality overlay from library/voices/
@@ -145,6 +148,23 @@ fleet:
 Cosmetic + service-unit naming + default Telegram chat. Bots may override `chat_id` per-bot.
 
 The fleet chat is also where fleet timers' alerts go. It is stamped into their units, and the runtime sends **as a bot in it** (#1771): a declared channel bot whose own chat IS the fleet chat (a bot that overrides `chat_id` is not in it). Of those, the fleet manager sends when its channel state dir holds the `.env` its token is read from; otherwise the first other one by name that holds one does, and the job's log names it and says why the manager did not (#3127). `claudlobby config validate` warns (`alert-sender`) when the configuration leaves the manager out, and doctor's `fleet-yaml` rung names that warning. A declared `fleet_pulse` pair moves only fleet-pulse's alerts and those of `fleet notify` and a failed message write (see the `fleet_pulse` block), so it does not quiet that warning for the other timers. When no bot is in the fleet chat, those alerts are **refused** and `claudlobby config validate` warns — a chat paired with a token that cannot reach it is what silenced one fleet's alerts for two months.
+
+### `fleet.display_name` / `bots.<name>.display_name`
+
+The name a person gave the team or the bot, such as `display_name: Zoë`: one line in any script, at most 60
+characters for a team and 40 for a bot. A hidden character is refused, but for the joiners that emoji and some
+scripts need. It is only shown: by `fleet show` and `bot show`, in the `--json` answers of `fleet list` and
+`bot list`, and in the [screens' reads](architecture/front-end-contract.md). Commands and folders keep using
+the team's `name` and the bot's key under `bots`; the bot signs, and is told who it is, by its own `name`.
+Without a shown name, `fleet list`, `fleet show` and `bot show` give null, and `bot list` gives the bot's
+`name`.
+
+### `bots.<name>.made_from`
+
+Which offered bot a person chose this one as, such as `made_from: cast.kay`: 1 to 40 lowercase letters, digits, dots or
+hyphens, the first a letter. A screen uses it to keep the bot's face. It is never where a rule, a permission or a job comes
+from: those are what the file itself says. `bot show --json` and the [screens' reads](architecture/front-end-contract.md)
+give it back. Any mark of that form is taken; nothing checks that such a bot is offered.
 
 ### `fleet.external_hosts`
 
@@ -248,7 +268,7 @@ Applied to every bot. Merge rules by type:
 
 #### `fleet.defaults.jobs.<name>.enroll`
 
-System jobs flagged `enroll: false` are **composed-but-dormant**: their units are listed in the timers/ `DORMANT` manifest, but native enrollment does not enroll them and reconcile's job-drift audit ignores them. Opt a fleet in per job:
+Whether a timed job under `defaults.jobs` runs for this fleet. A job with `enroll: false` is off: its units are still composed and listed in the timers/ `DORMANT` manifest, but they are not installed, and reconcile's job-drift audit ignores them. Turn a job on:
 
 ```yaml
 fleet:
@@ -257,7 +277,9 @@ fleet:
       weekly-worker-restart: { enroll: true }
 ```
 
-Opt a fleet **out** of an on-by-default job the same way, with `enroll: false`.
+Turn off a job that is on by default the same way, with `enroll: false`.
+
+Either edit takes effect at the next `claudlobby host update apply`, which says what it turns off or on before anything stops. A job that is off here is turned off even when somebody installed it by hand, so set `enroll: true` for each such job that you want to keep. A job that is on here and that somebody removed by hand stays removed: to have it back, turn it off, update, turn it on and update again. See [A team's timed job, turned off or on](fleet-update-lifecycle.md#a-teams-timed-job-turned-off-or-on).
 
 #### Defaults: what a fleet gets without asking
 
@@ -268,25 +290,25 @@ Opt a fleet **out** of an on-by-default job the same way, with `enroll: false`.
 
 | Switch | Ships | Scope | Carrier | Flip it with |
 |---|---|---|---|---|
-| `boot-brief` | **off** — standing context per session; rollout operator-held pending ratified cost | door | fleet.yaml | bots.<bot>.brief.on_start: true in fleet.yaml, then claudlobby --root <data-root> host update apply FULL_COMMIT_SHA |
-| `boot-capture-stamp` | **off** — no deployment gate, and more sharply than boot-capture: this half has no enrollment step at all, so a root pull reaches every bot start immediately | door | fleet.yaml env: → bot.conf | BOOT_CAPTURE_ENABLED=1 in fleet.yaml bots.NAME.env: (then host update apply FULL_COMMIT_SHA; the bot reads it at its next start — a .env tier does NOT reach a session) |
-| `claudna-harvest` | **off** — model spend (summaries) and draft-note writes through claudron capture | door | fleet.yaml bots.<bot> → published composition | bots.<bot>.claudna.harvest: true in fleet.yaml on an independent canary root with ONE armed bot first, then host update apply FULL_COMMIT_SHA (recorded when the bot's next session opens: bot.conf is read at session start); widen to defaults.claudna.harvest once it has run clean |
-| `claudna-precompact-reflect` | **off** — it blocks: clauDNA's PreCompact hook refuses every other compaction until /claudna:capture runs, and nobody at a bot's pane runs it (#941) | door | fleet.yaml bots.<bot> → published composition | bots.<bot>.claudna.precompact_reflect: true in fleet.yaml on an independent canary root with ONE armed bot first, then host update apply FULL_COMMIT_SHA (from the bot's next session: bot.conf is read at session start); widen to defaults.claudna.precompact_reflect once it has run clean |
-| `claudna-session-summary` | **off** — model spend (one Haiku call per sealed segment, in the background of the bot's session) | door | fleet.yaml bots.<bot> → published composition | bots.<bot>.claudna.session_summary: true in fleet.yaml on an independent canary root with ONE armed bot first, then host update apply FULL_COMMIT_SHA (recorded when the bot's next session opens: bot.conf is read at session start); widen to defaults.claudna.session_summary once it has run clean |
-| `code-audit-sweep` | **off** — model spend + outbound GitHub issues | fleet job | fleet.yaml | sweep.enabled: true in fleet.yaml (plus owner_bot and repos), then claudlobby --root <data-root> host update apply FULL_COMMIT_SHA |
-| `heavy-slot` | **off** — no deployment gate: a composed hook is live on every bot the next generate composes it for (#1310), with no restart in between, and this one rewrites the bot's heavy commands, so the manifest is the only place one bot can go first | composition | fleet.yaml bots.<bot> → published composition | bots.<bot>.heavy_slot: true in fleet.yaml on an independent canary root with ONE armed bot first, then claudlobby --root <data-root> host update apply FULL_COMMIT_SHA (Git update can restart enrolled bots; the deny then binds on the next tool call); widen to defaults.heavy_slot once it has run clean |
-| `keepalive-limit-resume` | **off** — no deployment gate: claudlobby/_runtime_scripts/ is in force on every bot at publication, and this door types into a bot's pane, so one armed bot is the only canary | door | fleet.yaml env: → bot.conf | KEEPALIVE_LIMIT_RESUME_ENABLED=1 in fleet.yaml bots.NAME.env: (then host update apply FULL_COMMIT_SHA; the bot reads it at its next start — a .env tier does NOT reach a session) |
-| `manager-checkin` | **off** — model spend — one manager turn per idle beat — and it injects into a live session | fleet job | fleet.yaml | defaults.jobs.manager-checkin.enroll: true in fleet.yaml, then claudlobby --root <data-root> host update apply FULL_COMMIT_SHA |
+| `boot-brief` | **off** — standing context per session; rollout operator-held pending ratified cost | door | fleet.yaml | bots.<bot>.brief.on_start: true in fleet.yaml, then claudlobby host update apply |
+| `boot-capture-stamp` | **off** — no deployment gate, and more sharply than boot-capture: this half has no enrollment step at all, so a root pull reaches every bot start immediately | door | fleet.yaml env: → bot.conf | BOOT_CAPTURE_ENABLED=1 in fleet.yaml bots.NAME.env: (then claudlobby host update apply; the bot reads it at its next start — a .env tier does NOT reach a session) |
+| `claudna-harvest` | **off** — model spend (summaries) and draft-note writes through claudron capture | door | fleet.yaml bots.<bot> → published composition | bots.<bot>.claudna.harvest: true in fleet.yaml on an independent canary root with ONE armed bot first, then that installation's own claudlobby --root CANARY_DATA host update apply (recorded when the bot's next session opens: bot.conf is read at session start); widen to defaults.claudna.harvest once it has run clean |
+| `claudna-precompact-reflect` | **off** — it blocks: clauDNA's PreCompact hook refuses every other compaction until /claudna:capture runs, and nobody at a bot's pane runs it (#941) | door | fleet.yaml bots.<bot> → published composition | bots.<bot>.claudna.precompact_reflect: true in fleet.yaml on an independent canary root with ONE armed bot first, then that installation's own claudlobby --root CANARY_DATA host update apply (from the bot's next session: bot.conf is read at session start); widen to defaults.claudna.precompact_reflect once it has run clean |
+| `claudna-session-summary` | **off** — model spend (one Haiku call per sealed segment, in the background of the bot's session) | door | fleet.yaml bots.<bot> → published composition | bots.<bot>.claudna.session_summary: true in fleet.yaml on an independent canary root with ONE armed bot first, then that installation's own claudlobby --root CANARY_DATA host update apply (recorded when the bot's next session opens: bot.conf is read at session start); widen to defaults.claudna.session_summary once it has run clean |
+| `code-audit-sweep` | **off** — model spend + outbound GitHub issues | fleet job | fleet.yaml | sweep.enabled: true in fleet.yaml (plus owner_bot and repos), then claudlobby host update apply |
+| `heavy-slot` | **off** — no deployment gate: a composed hook is live on every bot the next generate composes it for (#1310), with no restart in between, and this one rewrites the bot's heavy commands, so the manifest is the only place one bot can go first | composition | fleet.yaml bots.<bot> → published composition | bots.<bot>.heavy_slot: true in fleet.yaml on an independent canary root with ONE armed bot first, then that installation's own claudlobby --root CANARY_DATA host update apply (Git update can restart enrolled bots; the deny then binds on the next tool call); widen to defaults.heavy_slot once it has run clean |
+| `keepalive-limit-resume` | **off** — no deployment gate: claudlobby/_runtime_scripts/ is in force on every bot at publication, and this door types into a bot's pane, so one armed bot is the only canary | door | fleet.yaml env: → bot.conf | KEEPALIVE_LIMIT_RESUME_ENABLED=1 in fleet.yaml bots.NAME.env: (then claudlobby host update apply; the bot reads it at its next start — a .env tier does NOT reach a session) |
+| `manager-checkin` | **off** — model spend — one manager turn per idle beat — and it injects into a live session | fleet job | fleet.yaml | defaults.jobs.manager-checkin.enroll: true in fleet.yaml, then claudlobby host update apply |
 | `mcp-package-probe` | **off** — reaches the NETWORK on a compose. Planning must stay offline and fast by default, and a registry outage must never be the reason a fleet cannot compose. The offline half of the check (is the package pinned?) is unconditional and needs no flag | composition | fleet .env | CLAUDLOBBY_MCP_PROBE_ENABLED=1 in the fleet-tier .env |
-| `public-write-guard` | **off** — no deployment gate: a composed hook is live on every bot the next generate composes it for (#1310), with no restart in between, and this one refuses GitHub writes, so the manifest is the only place one bot can go first | composition | fleet.yaml bots.<bot> → published composition | bots.<bot>.public_write_guard: true in fleet.yaml on an independent canary root with ONE armed bot first, then claudlobby --root <data-root> host update apply FULL_COMMIT_SHA (Git update can restart enrolled bots; the deny then binds on the next tool call); widen to defaults.public_write_guard once it has run clean |
-| `shared-config-isolation` | **off** — restricts access to shared host resources used by running bots; enable for one canary bot before widening the manifest default through Git update | composition | fleet.yaml bots.<bot> → published composition | bots.<bot>.isolation.shared_config: true in fleet.yaml on an independent canary root with ONE armed bot first, then claudlobby --root <data-root> host update apply FULL_COMMIT_SHA (Git update can restart enrolled bots; the deny then binds on the next tool call); widen to defaults.isolation.shared_config once it has run clean |
-| `weekly-worker-restart` | **off** — bounces live worker sessions (context is the thing this system exists to keep) | fleet job | fleet.yaml | defaults.jobs.weekly-worker-restart.enroll: true in fleet.yaml, then claudlobby --root <data-root> host update apply FULL_COMMIT_SHA |
-| `worker-unassigned` | **off** — pages the manager about the assignment loop and has no rate guard beyond the debounce | door | fleet.yaml env: → bot.conf | OBSERVABILITY_UNASSIGNED_CHECK=1 in fleet.yaml bots.NAME.env: (then host update apply FULL_COMMIT_SHA; the bot reads it at its next start — a .env tier does NOT reach a session) |
-| `pane-send-chunking` | **on** | door | fleet.yaml env: → bot.conf | PANE_SEND_CHUNK_BYTES=0 in fleet.yaml bots.NAME.env: (then host update apply FULL_COMMIT_SHA; the bot reads it at its next start — a .env tier does NOT reach a session) |
+| `public-write-guard` | **off** — no deployment gate: a composed hook is live on every bot the next generate composes it for (#1310), with no restart in between, and this one refuses GitHub writes, so the manifest is the only place one bot can go first | composition | fleet.yaml bots.<bot> → published composition | bots.<bot>.public_write_guard: true in fleet.yaml on an independent canary root with ONE armed bot first, then that installation's own claudlobby --root CANARY_DATA host update apply (Git update can restart enrolled bots; the deny then binds on the next tool call); widen to defaults.public_write_guard once it has run clean |
+| `shared-config-isolation` | **off** — restricts access to shared host resources used by running bots; enable for one canary bot before widening the manifest default through Git update | composition | fleet.yaml bots.<bot> → published composition | bots.<bot>.isolation.shared_config: true in fleet.yaml on an independent canary root with ONE armed bot first, then that installation's own claudlobby --root CANARY_DATA host update apply (Git update can restart enrolled bots; the deny then binds on the next tool call); widen to defaults.isolation.shared_config once it has run clean |
+| `weekly-worker-restart` | **off** — bounces live worker sessions (context is the thing this system exists to keep) | fleet job | fleet.yaml | defaults.jobs.weekly-worker-restart.enroll: true in fleet.yaml, then claudlobby host update apply |
+| `worker-unassigned` | **off** — pages the manager about the assignment loop and has no rate guard beyond the debounce | door | fleet.yaml env: → bot.conf | OBSERVABILITY_UNASSIGNED_CHECK=1 in fleet.yaml bots.NAME.env: (then claudlobby host update apply; the bot reads it at its next start — a .env tier does NOT reach a session) |
+| `pane-send-chunking` | **on** | door | fleet.yaml env: → bot.conf | PANE_SEND_CHUNK_BYTES=0 in fleet.yaml bots.NAME.env: (then claudlobby host update apply; the bot reads it at its next start — a .env tier does NOT reach a session) |
 | `plane-recording` | **on** | door | fleet .env | PLANE_EMIT_DISABLED=1 in the fleet-tier .env — the ruled harness exemption; silences EVERY door at once |
-| `registry-scan` | **on** | composition | fleet .env | none — first-fleet initialization refuses PLANE_EMIT_ENABLED=0 in the fleet-tier .env; ordinary updates reuse existing registry identities |
+| `registry-scan` | **on** | composition | fleet .env | none — first-fleet initialization refuses PLANE_EMIT_ENABLED=0 in the fleet-tier .env; an ordinary update with it leaves the recorded rows as they are |
 | `session-export` | **on** | fleet job | fleet .env | SESSION_EXPORT_ENABLED=0 in the fleet-tier .env |
-| `spindown-receipt` | **on** | door | fleet.yaml env: → bot.conf | SPINDOWN_RECEIPT_ENABLED=0 in fleet.yaml bots.NAME.env: (then host update apply FULL_COMMIT_SHA; the bot reads it at its next start — a .env tier does NOT reach a session) |
+| `spindown-receipt` | **on** | door | fleet.yaml env: → bot.conf | SPINDOWN_RECEIPT_ENABLED=0 in fleet.yaml bots.NAME.env: (then claudlobby host update apply; the bot reads it at its next start — a .env tier does NOT reach a session) |
 | `task-recheck` | **on** | fleet job | fleet .env | TASK_RECHECK_ENABLED=0 in the fleet-tier .env |
 
 <!-- END GENERATED: switches -->
@@ -337,7 +359,7 @@ fleet:
 
 `audit_types` takes the types the `code-audit-sweep` skill runs: `tech-debt`, `security`, `docs` and `product-enhance`. The selector rotates the list by day of year and hands the skill one entry per run; for any other name the skill runs no audit and emits `audit_failed`. `claudlobby config validate` warns on each such name, under the category `audit-type`, and names a type only when it has one: the type that replaced a name the skill's table listed before it was renamed (`security-audit` is `security`, `docs-review` is `docs`), or else the closest type when one is close. `data-model`, an audit that runs only by hand, and its old name `data-model-audit` get that said instead. It is a warning and never an error, so a manifest that names one still loads.
 
-After editing `fleet.sweep`, apply the reviewed commit with `claudlobby host update apply FULL_COMMIT` from an operator shell and inspect it with `host update status` ([Managed Git delivery](fleet-update-lifecycle.md#managed-git-delivery)). The update enrolls the declared timer on Linux or macOS. The owner bot needs the `code-audit-sweep` skill (add `code-audit-sweep` to its `skills:`). Audit events (`audit_selected`, `audit_dispatched`, `audit_completed`, …) land on the plane; read them with `claudlobby --json event list --bot <owner> --source audit` and follow `data.next_cursor` when present.
+After editing `fleet.sweep`, apply the change with `claudlobby host update apply` from an operator shell and inspect it with `host update status` ([Managed Git delivery](fleet-update-lifecycle.md#managed-git-delivery)). The update enrolls the declared timer on Linux or macOS. To turn the sweep off, set `enabled: false` or take the block out, and update: its timer is removed, also when somebody paused it by hand ([how](fleet-update-lifecycle.md#a-teams-timed-job-turned-off-or-on)). The owner bot needs the `code-audit-sweep` skill (add `code-audit-sweep` to its `skills:`). Audit events (`audit_selected`, `audit_dispatched`, `audit_completed`, …) land on the plane; read them with `claudlobby --json event list --bot <owner> --source audit` and follow `data.next_cursor` when present.
 
 ### `bots.<bot>.briefing`
 
@@ -369,7 +391,7 @@ fleet:
 - **Slot names must be shell identifiers** (`[A-Za-z_][A-Za-z0-9_]*`) — they become the `BRIEFING_SECTIONS_<SLOT>` env-var suffix. A non-identifier name (`week-end`, `9am`) is a **hard parse error**.
 - **Slot values are systemd `OnCalendar`**, the same dialect as `fleet.sweep.schedule` — not 5-field cron. A 5-field cron value (`30 8 * * *`) is a **hard parse error** (the chain has no cron-translation layer).
 - Composed into the equipped bot's `bot.conf`: `BRIEFING_SLOTS` (space-separated slot names), `BRIEFING_SOURCES`, and one `BRIEFING_SECTIONS_<SLOT>` per slot that declares sections — **`<SLOT>` is upper-cased** (shell-var convention; the skill upper-cases the dispatched slot to read it). The `/briefing` skill falls back to sensible per-slot defaults when a var is unset, so equipping with zero personalization works.
-- **Enrollment** is owned by the Git update's native step. The unit set includes each declared `<prefix>.briefing-*` timer; removing a previously declared slot is currently refused because native-consumer removal is unsupported. The updater does not disable unrelated timers.
+- **Enrollment** is owned by the Git update's native step. The unit set includes each declared `<prefix>.briefing-*` timer; taking a slot out of the file turns its timer off at the next update ([how](fleet-update-lifecycle.md#a-teams-timed-job-turned-off-or-on)). The updater does not disable unrelated timers.
 - The validator **warns** when a briefing-equipped bot has no `integrations`/`mcp` source coverage (sections that read external data would be empty).
 
 ### `fleet.workstreams`
@@ -653,7 +675,7 @@ bots:
 - **A refusal starts nothing, whatever becomes of its exit status.** `heavy-slot.py run` exits with the job's own code when the job ran, 75 when nothing started and a later try can run it, 79 when the wrapper stopped its job, 80 when the run was refused or a render could not start its job (#3280), and, once a plain run has taken the slot, 127 when its command is not found and 126 when it cannot be executed for any other reason, its release recorded either way; a direct browser or legacy script render gives 127 for a missing command, 126 for a permission error and 80 for another failure to execute it. A managed script render gives 80 if setup prevents the script from starting. Without `set -o pipefail`, `heavy-slot.py run … | tail` exits with tail's status, so a script must not read success from it. The render itself never depends on that status: the runner reads the start line in the process that would start the render, and prints its refusal on stderr as its last line.
 - **It only counts bots that opted in.** A heavy job run by a bot without the key takes no slot and is refused by none, unless that bot runs it through `heavy-slot.py run` itself, as a render does.
 
-To arm one canary bot, set the key in the manifest of an independent native canary (its own installation, data root and labels), then apply the reviewed commit there with `host update apply FULL_COMMIT` ([Managed Git delivery](fleet-update-lifecycle.md#managed-git-delivery)). An update is whole-installation; do not use a production manifest to simulate a one-bot canary. Hooks are read on demand once delivered, so the publication boundary is essential. The earlier hook mechanism was measured with a headless session on Claude 2.1.281; that is not proof of the current update path. To widen it, set `defaults.heavy_slot: true`. A bot's own `false` still opts that bot out.
+To arm one canary bot, set the key in the manifest of an independent native canary (its own installation, data root and labels), then apply it there with that installation's own `claudlobby --root CANARY_DATA host update apply` ([Managed Git delivery](fleet-update-lifecycle.md#managed-git-delivery)). An update is whole-installation; do not use a production manifest to simulate a one-bot canary. Hooks are read on demand once delivered, so the publication boundary is essential. The earlier hook mechanism was measured with a headless session on Claude 2.1.281; that is not proof of the current update path. To widen it, set `defaults.heavy_slot: true`. A bot's own `false` still opts that bot out.
 
 #### Managed script renders
 
@@ -716,9 +738,10 @@ bots:
   | a remote that is not github.com, or a repository with no remote | out of scope, allowed |
 
 - **Its ceiling.** It reads the shell as people write it. `eval`, a shell function, an alias, and a script file that runs `git` or `gh` are not followed, and an annotated tag's own message is not read. Three writes publish content that is not a word of the command, and are not read: `gh pr create --fill` (its title and body come from commits already pushed), `gh repo create --source --push` (the local history), and the asset files of `gh release create` and `upload`. It keeps accidents out of public repositories; it is not a boundary against a caller trying to get past it.
+- **What a team's file can't set.** The list and what the guard remembers belong to this computer, so no bot's `env:` or `secret_files:` can set a key that starts with `PUBLIC_WRITE_GUARD_`. A bot that has the guard also can't set `HOME`, `PYTHONHOME`, `PYTHONPATH` or `BASH_ENV`. `config validate` names the bot and the key; remove the key.
 - **The off switch**, host-wide and instant: `touch $CLAUDLOBBY_ROOT/state/public-write-guard/disabled`. It passes every call and records nothing, so `--check` names it.
 
-To arm one canary bot, write the host's list and check it with `python3 "$CLAUDLOBBY_NATIVE_DIR/public-write-guard.py" --check`, the installation's copy that a bot session exports (it prints `ok` and the pattern count, never a term, and says so when the off switch is set). Then set the key in the manifest of an independent native canary (its own installation, data root and labels) and apply the reviewed commit there with `host update apply FULL_COMMIT` ([Managed Git delivery](fleet-update-lifecycle.md#managed-git-delivery)). An update is whole-installation; do not use a production manifest to simulate a one-bot canary. Hooks are read on demand once delivered, so the publication boundary is the gate. To widen it, set `defaults.public_write_guard: true`; a bot's own `false` still opts that bot out.
+To arm one canary bot, write the host's list and check it with `python3 "$CLAUDLOBBY_NATIVE_DIR/public-write-guard.py" --check`, the installation's copy that a bot session exports (it prints `ok` and the pattern count, never a term, and says so when the off switch is set). Then set the key in the manifest of an independent native canary (its own installation, data root and labels) and apply it there with that installation's own `claudlobby --root CANARY_DATA host update apply` ([Managed Git delivery](fleet-update-lifecycle.md#managed-git-delivery)). An update is whole-installation; do not use a production manifest to simulate a one-bot canary. Hooks are read on demand once delivered, so the publication boundary is the gate. To widen it, set `defaults.public_write_guard: true`; a bot's own `false` still opts that bot out.
 
 ### `bots.<name>.mcp_direct_launch` / `fleet.defaults.mcp_direct_launch` (retired)
 
@@ -1017,6 +1040,10 @@ bots:
 Composes into `bot.conf` as `export GOOGLE_SERVICE_ACCOUNT_JSON="$FLEET_ROOT/secrets/kev-service-account.json"`
 — the path is derived and migration-safe, but the *file itself* (like any fleet secret) belongs in
 `local/<fleet>/` and is never committed. Fleet-then-bot merged, bot winning, same shape as `env:`.
+Some names can't be set here or in `env:`: `CLAUDLOBBY_ROOT`, `CLAUDLOBBY_NATIVE_DIR` and `CLAUDNA_STATE_DIR`,
+names that start with `PUBLIC_WRITE_GUARD_` or `GH_MENTION_`, for a team with projects names that start with `PROJECT_TIER_` or `PROJECT_REPOS_`,
+and for a bot that has the public-write guard
+[those that it needs](#botsnamepublic_write_guard--fleetdefaultspublic_write_guard).
 
 ### `bots.<name>.permission_mode`
 
@@ -1120,7 +1147,7 @@ String enum, `claude` (default) or `codex`. The agent CLI the bot runs under; co
 
 Boolean. Controls whether the bot runs with `--remote-control`, Claude Code's Remote Control session. Unset, it follows the bot's role: `true` for the fleet's manager (`fleet.manager`) and `false` for every other bot. An explicit value on the bot, or in `defaults:`, wins in either direction, so a worker opts in with `remote_control: true` and a fleet that wants it nowhere sets `defaults: {remote_control: false}`. `config explain bot.remote_control --bot <bot>` reports an unset value as `source: role_default`, decided by `fleet.manager`.
 
-Two behaviours change with it. While Remote Control is up, Claude Code arms neither its own automatic continue nor its usage-limit menu at a usage limit; without it, both arm, and the menu's options can come in any order, usage credits first included. keepalive chooses "Stop and wait for limit to reset" only by that label (`keepalive.sh`, #996), and no framework send types into a pane while a menu holds it (`pane_is_menu` in `lib-common.sh`). And a plain-text answer to a Telegram message reaches Telegram through Remote Control's relay (`plane-rc-relay-out.sh`), so a bot without it answers through the channel's reply tool only.
+Two behaviours change with it. While Remote Control is up, Claude Code arms neither its own automatic continue nor its usage-limit menu at a usage limit; without it, both arm, and the menu's options can come in any order, usage credits first included. keepalive chooses "Stop and wait for limit to reset", or "Wait for limit to reset", only by that exact label (`keepalive.sh`, #996), and no framework send types into a pane while a menu holds it (`pane_is_menu` in `lib-common.sh`). And a plain-text answer to a Telegram message reaches Telegram through Remote Control's relay (`plane-rc-relay-out.sh`), so a bot without it answers through the channel's reply tool only.
 
 ### `bots.<name>.account_connectors` / `fleet.defaults.account_connectors`
 
@@ -1201,7 +1228,7 @@ All sub-fields except `skill`, `cadence`, and `target_repo` are optional with se
 
 ### `bots.<name>.startup_prompt`
 
-Jinja2-templated string sent to the bot on startup. Available placeholders: `{{ bot_id }}` (the fleet.yaml key — what `claudlobby brief --bot` takes; `bot_name` is a display name and may differ), `{{ bot_name }}`, `{{ fleet_name }}`, `{{ telegram_group_chat_id }}`, `{{ telegram_handle }}`. Written to `bot.conf` as `STARTUP_PROMPT`.
+Jinja2-templated string sent to the bot on startup. Available placeholders: `{{ bot_id }}` (the fleet.yaml key — what `claudlobby brief --bot` takes; `bot_name` is its `name` and may differ), `{{ bot_name }}`, `{{ fleet_name }}`, `{{ telegram_group_chat_id }}`, `{{ telegram_handle }}`. Apart from template marks (`{{ }}`, `{% %}`, `{# #}`), it is sent exactly as written. It is sent as one line, so a line break becomes a space. Written to `bot.conf` as `STARTUP_PROMPT`.
 
 **Omit this field and a bot composes a read-then-act default instead of an idle instruction** (#1633): read `CLAUDE.md`, invoke `/fleet-ops`, confirm identity with `claudlobby --json context show`, then read `claudlobby --json brief` (or the brief already injected at session start when `brief.on_start` is armed). Act on open rows, report blockers, then idle and await messages. A refused read must be reported rather than bypassed by guessing context from environment variables. Set `startup_prompt` under `bots.<name>` only when a bot needs custom coaching; `fleet.defaults.startup_prompt` is not a supported field.
 
@@ -1452,7 +1479,7 @@ plugin startup still updates marketplace-latest. `CLAUDNA_TELEMETRY` is an opera
 `env:` knob outside this mapping.
 
 Arm one bot in an independent native canary (its own installation, data root and
-labels), apply the reviewed commit with `host update apply FULL_COMMIT`, and inspect the next sealed
-segment's `session_summary` event. The job is on by default, every 15 minutes;
+labels), apply that with its own `claudlobby --root CANARY_DATA host update apply`, and
+inspect the next sealed segment's `session_summary` event. The job is on by default, every 15 minutes;
 `SESSION_EXPORT_ENABLED=0` is its loud fleet-tier opt-out. Complete the
 [old-root cutover](runbooks/claudna-state-dir-cutover.md) after 6b.

@@ -8,7 +8,7 @@ key, provider or network is touched.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
@@ -117,6 +117,15 @@ def table(fake: Fake) -> dict:
     rows["linear"] = {"API_KEY": kc.Row("linear", "API_KEY", True, {
         "kind": "http", "request": f"GET {fake.base}/linear/viewer",
         "send": {"Authorization": "${API_KEY}"}})}
+    rows["regional"] = {"REGIONAL_KEY": kc.Row("regional", "REGIONAL_KEY", False, {
+        "kind": "http", "request": f"GET {fake.base}/linear/viewer",
+        "send": {"Authorization": "${REGIONAL_KEY}", "Region": "${REGIONAL_PLACE:-eu}"}})}
+    rows["paired"] = {name: kc.Row("paired", name, False, {
+        "kind": "http", "request": f"GET {fake.base}/linear/viewer", "send": {"Authorization": f"${{{name}}}"}}, either=other)
+        for name, other in (("PAIRED_KEY", "PAIRED_FILE"), ("PAIRED_FILE", "PAIRED_KEY"))}
+    for name, row in rows["posthog"].items():  # as it is shipped, but for the address
+        rows["posthog"][name] = replace(row, check={**row.check, "request": {
+            region: request.replace("https://", f"{fake.base}/") for region, request in row.check["request"].items()}})
     return rows
 
 

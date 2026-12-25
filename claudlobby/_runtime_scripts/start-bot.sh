@@ -269,8 +269,9 @@ case "$_native_session_id" in ''|*[!a-f0-9-]*) exit 3 ;; esac
 CLAUDE_FLAGS="${CLAUDE_FLAGS:-} $_native_flag $_native_session_id --system-prompt-snapshot off"
 
 # A fresh session's first input is this start's own: the resume command, then the startup
-# prompt, once Telegram is up. Until both are in, this file has the message door wait, for
-# as long as the process it names is running (message_transport.py, _await_start).
+# prompt, once Telegram is up. Until both are in, this file has the message door and
+# keepalive's line after a compaction wait, for as long as the process it names is running
+# (turn_marks.py, still_starting).
 _starting="$CLAUDLOBBY_ROOT/state/pane-send/$TMUX_SOCKET--$TMUX_SESSION.starting"
 [ "$_native_mode" = resume ] ||
     { mkdir -p "${_starting%/*}" && printf '%s\n' "$$" >"$_starting"; } 2>/dev/null || true
@@ -582,7 +583,10 @@ fi
 # stretching the ceiling itself (a "90s" wait once ran five minutes this way).
 # It logs nothing and never exits — every line below and the exit on a crashed
 # session are this script's own, exactly as they were when the loop was inline.
-if _bstate="$(wait_bridge_ready_state "$BOT_DIR" "$_rc_timeout_s" "$_session_pid" "$_pretoken" "$TMUX_SESSION" "$TMUX_SOCKET")"; then
+# trap - ERR as at the launch above, here and in the two reads of the bridge below: a
+# bridge that is not there is an answer, recorded as such, and bash 3.2 would add a
+# critical script_error.
+if _bstate="$(trap - ERR; wait_bridge_ready_state "$BOT_DIR" "$_rc_timeout_s" "$_session_pid" "$_pretoken" "$TMUX_SESSION" "$TMUX_SOCKET")"; then
     _wait_rc=0
 else
     _wait_rc=$?
@@ -616,6 +620,8 @@ case "$_wait_rc" in
             # remedy differs: this one usually means the outgoing session never
             # released the slot, not that bring-up failed.
             echo "$(ts_iso) TIMEOUT — ${_elapsed}s elapsed (wall clock), a Telegram poller is up but owned by another session (not ours), proceeding anyway" >> "$LOG"
+        elif [ "$_bstate" = first_use ] && _first_use="$(trap - ERR; first_use_note "$TMUX_SOCKET" "$TMUX_SESSION")"; then
+            echo "$(ts_iso) $_first_use" >> "$LOG"
         else
             echo "$(ts_iso) TIMEOUT — ${_elapsed}s elapsed (wall clock), last bridge_state=${_bstate}, proceeding anyway" >> "$LOG"
         fi
@@ -632,7 +638,7 @@ case "$_wait_rc" in
         # it and say so. A plain file read: no matching, no attribution, no causal
         # claim -- see mcp_auth_cache_note. Silence here is informative in its own
         # right, telling the operator this timeout is NOT that signature.
-        _auth_cache_note="$(mcp_auth_cache_note "$BOT_DIR" 2>/dev/null || true)"
+        _auth_cache_note="$(trap - ERR; mcp_auth_cache_note "$BOT_DIR" 2>/dev/null || true)"
         [ -z "$_auth_cache_note" ] || echo "$(ts_iso) $_auth_cache_note" >> "$LOG"
         # THREE states, because there are three answers and a boolean carries two.
         # A cache that could not be READ is not a cache that is CLEAR, and `false`
@@ -711,7 +717,7 @@ rm -f "${_starting:-}" 2>/dev/null || true
 # Code's decision in it (CHANNEL_DECISION_WAIT_S, #2423). The log can come after
 # the poller, and the decision follows the server's connect by a fraction of a
 # second; a session whose log never comes takes the whole wait.
-_bridge_out="$(bridge_bringup_verify "$BOT_DIR" "$(dirname "$BOT_DIR")" 0 "$_session_pid")"
+_bridge_out="$(trap - ERR; bridge_bringup_verify "$BOT_DIR" "$(dirname "$BOT_DIR")" 0 "$_session_pid")"
 # The channel verdicts carry their detail after a tab (#2423).
 IFS=$'\t' read -r _bridge_verdict _bridge_detail <<<"$_bridge_out"
 case "$_bridge_verdict" in

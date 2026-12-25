@@ -76,15 +76,13 @@ FLEET_YAML = ("fleet:\n  manager: w2\n  name: f\n  service_prefix: com.test\n  b
 
 
 def _paths(root):
-    """An overlay root whose claudlobby/_runtime_scripts/ IS the repo's claudlobby/_runtime_scripts/ — the matcher a door
+    """An overlay root whose package is this checkout, so the matcher a door
     loads is the install's own script, never a copy. `bots:` nests under
     `fleet:` (a top-level `bots:` parses to zero bots, silently)."""
     from tests.package_fixtures import source_package
     from claudlobby.paths import Paths
     (root / "local" / F / "runtime").mkdir(parents=True, exist_ok=True)
     (root / "local" / F / "fleet.yaml").write_text(FLEET_YAML)
-    if not (root / "lib").exists():
-        (root / "lib").symlink_to(REPO / "claudlobby/_runtime_scripts")
     return Paths(root=root, fleet_dir=root / "local" / F, package=source_package())
 
 
@@ -281,6 +279,19 @@ def _report_to(root, n, at, *, to="mgr", status="completed", sender="w1"):
          "payload": {"event": "report_status", "subject_kind": "actor",
                      "subject": f"bot:{F}/{sender}", "data": {"status": status, "msg_id": msg}}}])
     return msg
+
+
+def with_messages(facts):
+    """*facts* with the message of each report_status marker ahead of it, as every report door writes the two."""
+    batch = []
+    for fact in facts:
+        if fact["payload"].get("event") == "report_status":
+            sender = fact["payload"]["subject"]
+            batch.append({**fact, "event_type": "communication", "payload": {
+                "msg_id": fact["source_ref"].partition(":")[2], "sender": sender,
+                "recipient": sender.partition("/")[0] + "/mgr", "message_class": "report", "body": "r"}})
+        batch.append(fact)
+    return batch
 
 
 def _receipt(root, msg, dest="mgr"):

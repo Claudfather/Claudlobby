@@ -13,7 +13,7 @@ import json
 import re
 
 from .plane.ids import ID_PATTERNS, derive_uid
-from .request_receipts import semantic_digest
+from .request_receipts import ReceiptError, semantic_digest
 from .task_operations import (
     TaskActor, TaskConflictError, TaskOperationContext, TaskOperationUnavailableError, _commit, _existing,
     _identities, _locked_task, _own_fleet, _prepare, _raw, _reader,
@@ -106,39 +106,54 @@ def _canonical_fact(root, conn, row, data):
     return _fact_proof(root, conn, row, data) is True
 
 
+#: The operation whose receipt proves each fact of this owner.
+_FACT_OPERATIONS = {"permission_requested": "task.permission.request",
+                    **{"permission_" + state: "task.permission." + verb
+                       for verb, (_before, state) in _DECISIONS.items()}}
+
+
 def _fact_proof(root, conn, row, data):
-    """True when the fact's receipt proves it. False when nothing here does: it names no receipt this
-    owner could have written, one that is not there, or one of something else. So an invented fact hides
-    no other, and a request whose receipt was lost, which nobody could answer any more, is none. None when
-    its receipt is there and damaged."""
+    """``proven_intent`` of a permission fact, as True, False or None."""
+    intent = proven_intent(root, conn, row, data.get("operation_request_id"), _FACT_OPERATIONS.get(row["event"]),
+                           caller_uid=row["subject_uid"])
+    return intent and True
+
+
+def proven_intent(root, conn, row, request_id, operation, *, caller_uid=...):
+    """What ``operation`` meant to record as ``row``, from the receipt of the request the row names.
+
+    False when nothing here proves the row: it names no receipt this owner could have written, one that is not
+    there, or one of something else. So an invented fact hides no other, and a request whose receipt was lost,
+    which nobody could answer any more, is none. None when its receipt is there and damaged. ``caller_uid`` is
+    who has to have written it; left out, anybody may have. Shared with ``task_questions``."""
     from .request_facts import reconcile_facts
     from .request_queries import (_read_receipt, _scope, RequestInvalidArgumentError, RequestNotFoundError,
                                   RequestQueryError, RequestUnavailableError)
 
     try:
-        request_id = data.get("operation_request_id")
         _scope(root, row["fleet_uid"], request_id)
         receipt = _read_receipt(root, row["fleet_uid"], request_id)
     except (RequestInvalidArgumentError, RequestNotFoundError):
         return False
     except RequestUnavailableError as exc:
-        raise TaskOperationUnavailableError("permission command proof is unavailable") from exc
+        raise TaskOperationUnavailableError("command proof is unavailable") from exc
     except RequestQueryError:
         return None
     intent = receipt.intent
-    operations = {"permission_requested": "task.permission.request",
-                  **{"permission_" + state: "task.permission." + verb
-                     for verb, (_before, state) in _DECISIONS.items()}}
-    if (intent.operation != operations.get(row["event"]) or intent.host_uid != row["host_uid"]
-            or intent.caller_uid != row["subject_uid"]
+    if (intent.operation != operation or intent.host_uid != row["host_uid"]
+            or caller_uid is not ... and intent.caller_uid != caller_uid
             or tuple(stage.kind for stage in intent.stages) != ("recording",)
             or len(intent.stages[0].facts) != 1
             or intent.stages[0].facts[0].event_id != row["event_id"]):
         return False
-    if (receipt.stages[0].status not in {"unknown", "committed"}
-            or reconcile_facts(conn, intent.stages[0].facts).status != "committed"):
-        raise TaskConflictError("permission command proof is incomplete or inconsistent")
-    return True
+    try:
+        proven = (receipt.stages[0].status in {"unknown", "committed"}
+                  and reconcile_facts(conn, intent.stages[0].facts).status == "committed")
+    except ReceiptError:  # the receipt can be read, and what it says it recorded can't
+        proven = False
+    if not proven:
+        raise TaskConflictError("command proof is incomplete or inconsistent")
+    return intent
 
 
 def read_permission(conn, permission_id, *, root, host_uid, fleet_uid):

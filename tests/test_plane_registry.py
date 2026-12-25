@@ -28,14 +28,15 @@ from tests.package_fixtures import source_package
 from tests.test_config_staging import staging_case  # noqa: F401
 from claudlobby.paths import Paths
 from claudlobby.plane.contracts import (
+    BotPayload,
     ContractViolation,
+    FleetPayload,
     validate_request,
 )
 from claudlobby.plane.emit_api import emit_batch
-from claudlobby.plane.registry_emit import bot_payload, run_generate_scan
-
-
-REPO = Path(__file__).resolve().parent.parent
+from claudlobby.plane.inventory import crews
+from claudlobby.plane.registry_read import shown_fleet_names
+from claudlobby.plane.registry_emit import bot_payload, fleet_payload, run_generate_scan
 
 
 @pytest.fixture(autouse=True)
@@ -58,8 +59,6 @@ def _fleet_root(tmp_path: Path, *, armed: bool = True,
     # the estate does not use and every test passed anyway): the REAL
     # claudlobby/_runtime_scripts/env-tiers.sh resolver + a root-tier .env — exactly the estate's
     # arming surface.
-    if not (root / "lib").exists():
-        (root / "lib").symlink_to(REPO / "claudlobby/_runtime_scripts")
     # Opt-OUT since the defaults flip (chunk N): the scan runs unless a tier
     # says exactly 0. `armed=False` therefore writes the OFF value rather than
     # nothing — absence is now the ON case and has its own pin below.
@@ -543,6 +542,49 @@ def test_bot_payload_names_the_agent_cli_only_when_it_says_something(tmp_path):
     codex = bot_payload(paths, fleet, replace(bot, agent_cli="codex"), "v1")
     assert codex["agent_cli"] == "codex"
     assert codex["declared_hash"] != claude["declared_hash"]
+
+
+def test_a_shown_name_is_recorded_only_when_set(tmp_path, *, scratch_plane_env):
+    """A team without one keeps the keyframe an older daemon accepts."""
+    root = _fleet_root(tmp_path)
+    fleet, _ = load_fleet(root / "fleet.yaml")
+    paths = Paths(root=root, package=source_package())
+    assert "display_name" not in fleet_payload(paths, fleet, "v1")
+    manifest = root / "fleet.yaml"
+    manifest.write_text(manifest.read_text().replace("fleet:\n", "fleet:\n  display_name: Büro 🏢\n", 1))
+    fleet, _ = load_fleet(manifest)
+    fleet.bots["lead"].display_name = "Zoë"
+    payload = fleet_payload(paths, fleet, "v1")
+    assert payload["display_name"] == "Büro 🏢"
+    FleetPayload.model_validate(payload)
+    assert "made_from" not in bot_payload(paths, fleet, fleet.bots["lead"], "v1")
+    fleet.bots["lead"].made_from = "cast.kay"
+    payload = bot_payload(paths, fleet, fleet.bots["lead"], "v1")
+    assert (payload["display_name"], payload["made_from"]) == ("Zoë", "cast.kay")
+    BotPayload.model_validate(payload)
+    _scan(root, scratch_plane_env=scratch_plane_env)
+    assert shown_fleet_names(_db(root)) == {"test-fleet": "Büro 🏢"}
+    manifest.write_text(manifest.read_text().replace("  display_name: Büro 🏢\n", ""))
+    _scan(root, scratch_plane_env=scratch_plane_env)
+    assert shown_fleet_names(_db(root)) == {"test-fleet": None}
+
+
+def test_a_crew_is_the_bots_on_record_now(tmp_path, *, scratch_plane_env):
+    root = _fleet_root(tmp_path)
+    manifest = root / "fleet.yaml"
+    whole = manifest.read_text()
+
+    def crew(text):
+        manifest.write_text(text)
+        _scan(root, scratch_plane_env=scratch_plane_env)
+        return [(it["bot"], it["display_name"], it["made_from"]) for it in crews(_db(root))["test-fleet"]]
+
+    named = whole.replace("    worker-1:\n", "    worker-1:\n      display_name: Zoë\n      made_from: cast.ivo\n")
+    assert crew(named) == [("lead", None, None), ("worker-1", "Zoë", "cast.ivo")]
+    gone = whole.split("    worker-1:\n")[0].replace("workers: [worker-1]", "workers: []")
+    assert crew(gone) == [("lead", None, None)]
+    assert crew(named.replace("ivo", "jo").replace("      display_name: Zoë\n", "")) == [
+        ("lead", None, None), ("worker-1", None, "cast.jo")]
 
 
 def test_scan_completed_names_scope_and_counts(tmp_path, *, scratch_plane_env):

@@ -660,6 +660,17 @@ svc_bot_session_observe() (
     case "$state" in up|no_handle|no_token) printf 'ready\n' ;; *) printf 'unknown\n' ;; esac
 )
 
+# svc_bot_first_use <bot_dir> <tmpdir>
+# bot_first_use's line for a bot that runs, nothing for a window that shows none of
+# the screens. claudlobby/first_use.py asks, and only of a launch whose session has not
+# reported its start.
+svc_bot_first_use() (
+    case "$1:$2" in /*:/*) ;; *) return 3 ;; esac
+    export TMUX_TMPDIR="$2"
+    . "$_SUPERVISOR_LIB_DIR/lib-common.sh" || return 3
+    bot_first_use "$1" || return 0
+)
+
 # svc_refused <bot_dir>
 # Has Claude refused this bot's sign-in, with no tool call since? A tool call
 # means Claude answered (claudlobby/claude_signin.py reads the record the same way).
@@ -731,6 +742,7 @@ svc_stop_look() (
     # whose mark is in the future, waits for nothing.
     settle="${COMPACT_TURN_SETTLE_S:-10}"
     case "$settle" in ''|*[!0-9]*) settle=10 ;; esac
+    settle=$((10#$settle))
     ended=$(stat_mtime "$bot_dir/data/.turn-ended" 2>/dev/null) || ended=0
     wait=$(( ended + settle - $(date +%s) ))
     if [ "$wait" -gt 0 ] && [ "$wait" -le "$settle" ] && [ ! -e "$bot_dir/data/.turn-open" ]; then
@@ -938,6 +950,37 @@ svc_activation_clear_runtime_mask() {
     fi
     _svc_activation_read "$file" "$target" || return 3
     [ "$SVC_ACT_FILE_STATE $SVC_ACT_LOAD" = "$SVC_ACT_OLD_FILE $SVC_ACT_OLD_LOAD" ]
+}
+
+# svc_activation_retire FILE TARGET: end the pause of a unit whose definition the
+# caller has removed for good, and prove that nothing is left of it. On Linux it
+# removes only this user's exact runtime mask for TARGET; a restart may have
+# taken that already. It also clears what systemd keeps of a last run that failed,
+# once no process is left. It never starts or stops anything.
+svc_activation_retire() {
+    local file="$1" target="$2" link
+    [ ! -e "$file" ] && [ ! -L "$file" ] || { _svc_activation_unknown "$target still has a definition"; return 3; }
+    case "$_OS" in
+        Linux)
+            _svc_activation_linux_target "$file" "$target" || return 3
+            link="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/systemd/user/$target"
+            if [ -e "$link" ] || [ -L "$link" ]; then
+                _svc_activation_runtime_mask "$link" "$target" || { _svc_activation_unknown "$target runtime node is not a mask"; return 3; }
+                systemctl --user unmask --runtime "$target" || return $?
+            fi
+            systemctl --user daemon-reload || return $?
+            _svc_activation_read "$file" "$target" || return 3
+            # systemd keeps a failed unit after its file is gone until this command clears it.
+            if [ "$SVC_ACT_LOAD:$SVC_ACT_ACTIVE:${SVC_ACT_MAIN_PID:-0}:${SVC_ACT_CONTROL_PID:-0}:$SVC_ACT_GROUP" = not-found:failed:0:0: ]; then
+                systemctl --user reset-failed "$target" || return $?
+            fi
+            ;;
+    esac
+    _svc_activation_read "$file" "$target" || return 3
+    case "$_OS:$SVC_ACT_LOAD:$SVC_ACT_ACTIVE" in
+        Linux:not-found:inactive|Darwin:unloaded:inactive) return 0 ;;
+    esac
+    _svc_activation_unknown "$target is still there"
 }
 
 # The names a Linux activation read asks the manager about; anything else
@@ -1621,8 +1664,11 @@ svc_activation_bot_ready() (
     fi
     wait_bridge_ready "$bot_dir" "$ceiling" "$token" "$outcome" || {
         status=$?
-        # Answered, and not ready: the caller names the missing token to the person.
-        [ "$WAIT_BRIDGE_READY_OUTCOME" != no_token ] || { printf 'no-token\n'; return 0; }
+        # Answered, and not ready: the caller names the missing token or the screen to the person.
+        case "$WAIT_BRIDGE_READY_OUTCOME" in
+            no_token) printf 'no-token\n'; return 0 ;;
+            first-use*) printf '%s\n' "$WAIT_BRIDGE_READY_OUTCOME"; return 0 ;;
+        esac
         return "$status"
     }
     socket=$(tmux_socket_for_bot "$bot_dir") || return 3
@@ -1635,7 +1681,9 @@ svc_activation_bot_ready() (
         "$cli" --root "$CLAUDLOBBY_ROOT" _native-session confirm "$bot_dir" "$socket" "$tmpdir" || confirmation=$?
         case "$confirmation" in
             0) break ;;
-            75) ;; # Only a retained launch waiting for its SessionStart hook.
+            # Only a retained launch waiting for its SessionStart hook, which Claude
+            # does not run before its first-use screens are past.
+            75) ! bot_first_use "$bot_dir" || return 0 ;;
             *) return 3 ;;
         esac
         # Share the original readiness ceiling, including the bridge wait.

@@ -69,8 +69,8 @@ Names are aliases; uids are truth. `bot:<fleet>/<name>` resolves to an actor
 uid (and to a `bot_instance` uid per spawn); `fleet:<name>`, `host:<name>` and
 `session` uids likewise. Resolution mints lazily at ingest, so the first
 message from a bot the registry has not seen creates a PROVISIONAL actor that
-a registry keyframe confirms (the scan runs at first-team set-up; an ordinary
-update records none, see the doors table below); `plane doctor`
+a registry keyframe confirms (a scan runs for each new team or bot, and at the
+end of an update for what it changed, see the doors table below); `plane doctor`
 counts the provisional ones. Session uids are transcript-stable
 (`sess_` + sha256 of the platform session id — the bash copy retired with the SessionStart hook (#2145 P3); another agent CLI derives in Python only, through `ids.session_alias(id, agent_cli)` (#2145 F2)).
 
@@ -352,7 +352,9 @@ UID, actor binding and generation, without selecting active configuration or
 reading Plane. Grants belonging to earlier owner revisions are inert and are
 not listed as current authority.
 
-Revocation displays one retained grant and requires `REVOKE-MESSAGES`. Its exact
+Revocation displays one retained grant and requires `REVOKE-MESSAGES`. If answers
+are allowed for that fleet too, it names both and ends both in the same write;
+`revoke-answers` ends only that one. The exact
 fleet UID names the retained authority even if active configuration or Plane
 storage is unavailable. The existing authority transaction compares both owner
 revision, displayed actor binding and generation, refusing a replacement grant
@@ -484,7 +486,7 @@ Missing required configuration refuses planning. Without the `plane-ui` release
 extra no unit is composed, as reported by the switch table.
 
 Stop the foreground server with Ctrl-C, then apply the setting with
-`host update apply FULL_COMMIT` through the existing operator CLI. This is an
+`claudlobby host update apply` through the existing operator CLI. This is an
 explicit handover after the computer is started or after first-team setup, not
 a second server during guided launch. A foreground collision refuses activation before pausing the fleet.
 Upgrades quiesce an already-managed owner service through the normal producer
@@ -686,7 +688,7 @@ program keeps refusing.
 | `claudlobby/_runtime_scripts/tg-post.sh` | a `notice` communication + its transmission for every fleet post to Telegram (carrier `telegram-tgpost`, intent before the send, the outcome after) | `PLANE_EMIT_DISABLED=1` only — always on since F18 R1 |
 | `claudlobby/_runtime_scripts/plane-host-probe.sh` (host timer) | `host.*` metric samples (load, RAM, disk, Pi thermals) | `PLANE_EMIT_DISABLED=1` only — always on since F18 R1 |
 | `claudlobby _session-export-tick` (fleet timer) | one `session_summary` per sealed clauDNA segment on the bot actor: identity, segment volume, journey and block tally when summaries are on; `skipped_reason` otherwise; `data.session_uid` is the F2 uid | `SESSION_EXPORT_ENABLED=0` in fleet-tier `.env`; `PLANE_EMIT_DISABLED=1` |
-| `scan_registry` (`activation_identity.py`), when the host's first team is set up: at first set-up, or when it is added to a computer started with no team; an ordinary update and later teams record none | registry keyframes for every composed entity; the `scan_completed` declaration that validates its tombstones | nothing: that set-up needs the scan before it starts a bot, so `PLANE_EMIT_ENABLED=0` in a fleet's `.env` tiers (the tier cascade, not `fleet.yaml env:`), or `PLANE_EMIT_DISABLED=1` in its own environment, makes it refuse before the scan records anything |
+| `scan_registry` (`activation_identity.py`): at a first set-up for each team; for an added team, and for the team of an added bot; and at the end of any update, for the rows that no longer match what was published. A scan covers its team's own rows and those that other teams can have too (the computer, the shared library, a vault). So the team with the most rows behind is scanned first, and another one only while it still has a row that no finished scan has brought in. A team that did not change gets none | registry keyframes for every composed entity; the `scan_completed` declaration that validates its tombstones | for a new team or bot, nothing: it needs its scan before it starts, so `PLANE_EMIT_ENABLED=0` in a fleet's `.env` tiers (the tier cascade, not `fleet.yaml env:`), or `PLANE_EMIT_DISABLED=1` in its own environment, makes it refuse before the scan records anything. At the end of an update, either value in a team's `.env` tiers leaves its rows as they are; a scan that fails there stops nothing, and `host update status` says why |
 | `claudlobby workstream` mutations | workstream construct and verb events | committed recording required; inspect an uncertain request before retrying |
 | `claudlobby/_runtime_scripts/briefing-trigger.sh` | briefing communications | `PLANE_EMIT_DISABLED=1` |
 | `claudlobby plane expire` (host timer) | a terminal `expired` on assignments overdue past the horizon — a Lane-B fact through normal ingest | `PLANE_EXPIRE_ENABLED` |
@@ -746,7 +748,7 @@ disagree on the same fleet. Details: `documentation/runbooks/plane-view.md`.
   authored fleet configuration with the recorded Plane projection. Incomplete
   authored enumeration or drift is a conflict, never a match; even a match
   does not prove that the reviewed configuration was applied or is running.
-  Apply authored changes with `host update apply FULL_COMMIT`.
+  Apply authored changes with `claudlobby host update apply`.
 - **The stdlib readers** (`claudlobby/_runtime_scripts/plane-readers.py`, `claudlobby/_runtime_scripts/plane-lookup.py`) — the
   plane answered from bash doors without paying the package import: the open
   list and the overdue set (SQL pinned byte-identical to
@@ -861,8 +863,8 @@ family-scoped metric-sample retention.
 
 | Switch | Ships | Scope | Carrier | Flip it with |
 |---|---|---|---|---|
-| `manager-checkin` | **off** — model spend — one manager turn per idle beat — and it injects into a live session | fleet job | fleet.yaml | defaults.jobs.manager-checkin.enroll: true in fleet.yaml, then claudlobby --root <data-root> host update apply FULL_COMMIT_SHA |
-| `plane-owner` | **off** — private write-capable endpoint can spend model budget and mutate operator configuration | host service | system.yaml enroll | host.jobs.plane-owner.enroll: true in this host's override, ~/.config/claudlobby/system.yaml (host jobs bypass the fleet merge) (plus tailscale and optional origin, socket and workspace origins), then host update apply FULL_COMMIT_SHA |
+| `manager-checkin` | **off** — model spend — one manager turn per idle beat — and it injects into a live session | fleet job | fleet.yaml | defaults.jobs.manager-checkin.enroll: true in fleet.yaml, then claudlobby host update apply |
+| `plane-owner` | **off** — private write-capable endpoint can spend model budget and mutate operator configuration | host service | system.yaml enroll | host.jobs.plane-owner.enroll: true in this host's override, ~/.config/claudlobby/system.yaml (host jobs bypass the fleet merge) (plus tailscale and optional origin, socket and workspace origins), then claudlobby host update apply |
 | `plane-prune-system-events` | **off** — deletes data — and unlike the sample lane beside it, this one could delete a RECORD rather than a sample, which is why it is an allowlist: a wrongly-pruned type breaks selfstart-snapshot.sh's boot gate, which fails closed on an unreachable receipt read but reads an ABSENT receipt as a certain no-receipt | door | host/root .env | PLANE_PRUNE_SYSTEM_EVENTS_ENABLED=1 in the host or root .env |
 | `plane-daemon` | **on** | host service | system.yaml enroll | host.jobs.plane-daemon.enroll: false in this host's override, ~/.config/claudlobby/system.yaml; removing an existing native consumer is currently refused by Git update |
 | `plane-expire` | **on** | host job | host/root .env | PLANE_EXPIRE_ENABLED=0 in the host or root .env |
@@ -870,7 +872,7 @@ family-scoped metric-sample retention.
 | `plane-prune` | **on** | host job | host/root .env | PLANE_PRUNE_ENABLED=0 in the host or root .env |
 | `plane-recording` | **on** | door | fleet .env | PLANE_EMIT_DISABLED=1 in the fleet-tier .env — the ruled harness exemption; silences EVERY door at once |
 | `plane-view` | **on** | host service | system.yaml enroll | host.jobs.plane-view.enroll: false in this host's override, ~/.config/claudlobby/system.yaml; removing an existing native consumer is currently refused by Git update |
-| `registry-scan` | **on** | composition | fleet .env | none — first-fleet initialization refuses PLANE_EMIT_ENABLED=0 in the fleet-tier .env; ordinary updates reuse existing registry identities |
+| `registry-scan` | **on** | composition | fleet .env | none — first-fleet initialization refuses PLANE_EMIT_ENABLED=0 in the fleet-tier .env; an ordinary update with it leaves the recorded rows as they are |
 | `session-export` | **on** | fleet job | fleet .env | SESSION_EXPORT_ENABLED=0 in the fleet-tier .env |
 | `task-recheck` | **on** | fleet job | fleet .env | TASK_RECHECK_ENABLED=0 in the fleet-tier .env |
 

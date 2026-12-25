@@ -14,6 +14,7 @@ from claudlobby import context
 from claudlobby.__main__ import main
 from claudlobby.plane.db import db_file
 from tests.fixtures.current_runtime import current_runtime as cold, tmp_path  # noqa: F401 — activation and short socket root
+from tests.plane_fixtures import with_messages
 from tests.test_releases import installed  # noqa: F401 — dependency of cold
 from tests.test_task_state import _assignment, _event, _task
 
@@ -65,6 +66,32 @@ def test_finished_since_a_moment_lists_the_newest_end_first_with_its_words(activ
                     ("--state", "completed", "--since", "2026-09-11T00:00:00Z", "--limit", "51")):
         error = _call(capsys, root, "task", "list", *refused, expected=2)["error"]
         assert error["code"] == "invalid_argument" and any(word in error["message"] for word in ("zone", "states", "50"))
+
+
+@pytest.mark.parametrize("command, also, recorded", [
+    (("list", "--state", "all"), "", ()),
+    (("list", "--state", "completed", "--since", "2026-09-11T00:00:00Z"), "\tAll\\u001b[2J done. Twice.\n", ("summary",)),
+    (("show", "wi_odd"), "\nhttps://example.invalid/\\u001b[2J1\tunknown\n", ("pr_url",))])
+def test_what_people_and_bots_wrote_is_shown_with_its_control_characters_written_out(active, capsys, command, also, recorded):
+    root, host = active
+    from claudlobby.activation_identity import read_current_identity_bindings
+    bindings = read_current_identity_bindings(root, "example", package=host.package)
+    worker, fleet_uid = bindings["bots"]["worker"], bindings["fleet_uid"]
+    wrote = {"summary": "All\x1b[2J done.\nTwice.", "pr_url": "https://example.invalid/\x1b[2J1"}
+    title = "Paint\x1b[2J\nthe \u202edoor"
+    with sqlite3.connect(db_file(root)) as conn:
+        _task(conn, "wi_odd", fleet_uid=fleet_uid)
+        _assignment(conn, "asg_odd", "wi_odd", fleet_uid=fleet_uid)
+        _event(conn, "wi_odd", "asg_odd", "completed", fleet_uid=fleet_uid, actor_uid=worker,
+               detail=json.dumps(wrote))
+        conn.execute("UPDATE assignments SET assignee_uid=?", (worker,))
+        conn.execute("UPDATE work_items SET title=?", (title,))
+        conn.execute("UPDATE events SET occurred_at='2026-09-12T08:00:00+00:00', source_ref='report:odd'")
+    assert main(["--root", str(root), "task", *command]) == 0
+    plain = capsys.readouterr().out
+    assert "\tPaint\\u001b[2J\\nthe \\u202edoor" in plain and also in plain and "\x1b" not in plain
+    data = json.dumps(_call(capsys, root, "task", *command)["data"])
+    assert all(json.dumps(text) in data for text in (title, *(wrote[key] for key in recorded)))
 
 
 def test_list_show_assignment_and_scoped_reference_hints_are_read_only(active, capsys):
@@ -155,7 +182,7 @@ def test_task_reviews_reads_host_evidence_without_writing_and_refuses_plane_outa
     anchor = review_rules.parse_anchor(doc_header)
     assert anchor and review_rules.parse_header_identity(doc_header) == "alex"
     doc_head = anchor + "0" * (40 - len(anchor))
-    emit_batch(root, [
+    emit_batch(root, with_messages([
         {"event_type": "system", "emitter": "report-back", "fleet": "other",
          "source_ref": f"report-back:msg_{'8':0>32}", "occurred_at": ts,
          "payload": {"event": "report_status", "subject_kind": "actor",
@@ -175,7 +202,7 @@ def test_task_reviews_reads_host_evidence_without_writing_and_refuses_plane_outa
                      "data": {"status": "completed",
                               "pr_url": "https://github.com/org/repo/pull/1913",
                               "pr_role": "reviewed"}}},
-    ])
+    ]))
     head = "b27ffc2c16e9dc3972332a550925b33f1b6143b1"
     payload = {"number": 1046, "title": "Review", "headRefOid": head,
                "reviews": [{"submittedAt": "2026-09-02T13:59:52Z",

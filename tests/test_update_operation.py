@@ -54,7 +54,7 @@ def record():
         row = {"manager": "Linux", "bot_binding": None, "disposition": "resident", **fields}
         rows[key] = {"intent": row}
     return {"phase": "quiesce", "request_id": "original", "config_fingerprint": "render",
-            "previous_config": "previous", "candidate_config": {"fingerprint": "candidate"},
+            "previous_config": "previous", "candidate_config": {"fingerprint": "candidate", "fleets": {}},
             "target": "target", "consumers": rows, "sql_schema": 14, "scope": _scope(rows)}
 
 
@@ -567,7 +567,7 @@ def test_mission_resume_preserves_a_new_edit_after_publication(tmp_path, monkeyp
     store.root = root
     store.installation = SimpleNamespace(data_root=root)
     store.work = root / "state/update-work"
-    monkeypatch.setattr(active_config, "_validate_snapshot", lambda *_: None)
+    monkeypatch.setattr(active_config, "_validate_snapshot", lambda *_: {})
     monkeypatch.setattr(operation, "_schema", lambda *_: 14)
     monkeypatch.setattr(operation, "_head", lambda *_: plan.revision)
     monkeypatch.setattr(operation, "install_launcher", lambda *_args, **_kwargs: None)

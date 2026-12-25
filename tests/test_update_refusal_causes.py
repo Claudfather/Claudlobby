@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -31,7 +32,7 @@ from tests.test_supervision_inventory import Observations
 from tests.test_update_operation import initial_store  # noqa: F401
 
 REPO = Path(__file__).resolve().parents[1]
-APPLY = "host update apply FULL_COMMIT_SHA"
+APPLY = "claudlobby host update apply"
 
 
 # ---------------------------------------------------------------- host update names the cause
@@ -353,16 +354,23 @@ def test_of_two_anchors_of_one_length_the_same_one_is_named_whichever_comes_firs
 
 # ---------------------------------------------------------------- operator hints name the Git update door
 
-HINT_SOURCES = ("claudlobby/ignition.py", "claudlobby/doctor.py", "claudlobby/validator.py",
-                "claudlobby/commands/scaffolding.py", "claudlobby/_runtime_scripts/install-bot.sh",
-                "claudlobby/_runtime_scripts/install-bot-systemd.sh",
-                "claudlobby/_runtime_scripts/manager-checkin.sh", "claudlobby/_runtime_scripts/vault-sync.sh")
+HINT_SOURCES = ("ignition.py", "doctor.py", "validator.py", "switches.py", "commands/scaffolding.py",
+                "_runtime_scripts/install-bot.sh", "_runtime_scripts/install-bot-systemd.sh",
+                "_runtime_scripts/reconcile-fleet.sh", "_runtime_scripts/gh-mention-guard.sh")
 
 
-@pytest.mark.parametrize("source", HINT_SOURCES)
-def test_an_operator_hint_names_the_git_update_not_the_retired_activation(source):
-    text = (REPO / source).read_text()
-    assert "host activate" not in text and APPLY in text
+def test_no_hint_names_the_retired_activation_or_leaves_a_commit_to_fill_in():
+    """Whoever only edited a setting has no commit to name, and the update takes the edit in without one."""
+    texts = {path.relative_to(REPO / "claudlobby").as_posix(): path.read_text()
+             for path in (REPO / "claudlobby").rglob("*") if path.suffix in (".py", ".sh")}
+    found = {(name, old) for name, text in texts.items()
+             for old in re.findall(r"host activate|host update apply (?:<|FULL_COMMIT|COMMIT)", text)}
+    assert found == {
+        # `bot create` is for a team that hasn't started yet, whose next step is no update: a change of its own.
+        ("commands/scaffolding.py", "host update apply FULL_COMMIT"),
+        # Neither tells anybody to run it.
+        ("config_staging.py", "host activate"), ("_runtime_scripts/notify-behind.sh", "host activate")}
+    assert [name for name in HINT_SOURCES if not re.search("APPLY_SETTINGS|host update apply", texts[name])] == []
 
 
 def _provenance(tmp_path, *, record=None, changed=False):
@@ -384,7 +392,7 @@ def _provenance(tmp_path, *, record=None, changed=False):
 def test_each_manifest_provenance_warning_names_the_update_that_records_it(tmp_path, case):
     detail = _provenance(tmp_path, record={"schema": "unknown"} if case == "unknown schema" else None,
                          changed=case == "changed manifest")
-    assert f"`claudlobby --root <data-root> {APPLY}`" in detail, detail
+    assert f"`{APPLY}`" in detail, detail
     assert "config plan" not in detail and "host activate" not in detail, detail
 
 
@@ -403,7 +411,7 @@ def test_a_backup_of_an_input_changed_since_it_was_applied_names_the_git_update(
     with pytest.raises(ActivationRefusal) as refused:
         _capture_source(source, Path("fleet.yaml"), {}, expected=applied)
     assert str(refused.value) == ("backup configuration changed since it was applied; review it, then apply it "
-                                  f"with `claudlobby --root <data-root> {APPLY}` first")
+                                  f"with `{APPLY}` first")
 
 
 @pytest.mark.parametrize("schema", [1, 2])

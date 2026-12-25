@@ -4,6 +4,7 @@ from dataclasses import asdict, replace
 from pathlib import Path
 
 from ..command_result import CommandFailure, CommandOutput
+from ..reference_hints import APPLY_SETTINGS
 
 
 def lead_line(result) -> str:
@@ -150,11 +151,14 @@ def own_compaction_lines(result) -> tuple[str, ...]:
     """What a bot's `compact` on itself recorded (#1053). It never types."""
     who = f"{result.fleet}/{result.bot}"
     request_id = (result.request or {}).get("request_id")
+    carry_on = (result.request or {}).get("carry_on") is True
     line = {
-        "requested": f"{who}: compaction requested (request {request_id}); nothing was typed, "
-                     "and nothing acts on a request yet.",
-        "pending": f"{who}: a compaction request is already pending (request {request_id}); "
-                   "nothing new was recorded.",
+        "requested": f"{who}: compaction requested (request {request_id}); nothing was typed. keepalive "
+                     "types /compact once you are idle" + (
+                         ", then sends you one line to carry on." if carry_on
+                         else "; you then stay idle until somebody writes to you."),
+        "pending": f"{who}: a compaction request is already pending, {'with' if carry_on else 'without'} "
+                   f"--carry-on (request {request_id}); no second one was recorded.",
         "replayed": f"{who}: this request ID was already recorded; nothing new was recorded.",
         "cancelled": f"{who}: compaction request {request_id} cancelled.",
         "none_pending": f"{who}: no compaction request is pending; nothing was cancelled.",
@@ -179,7 +183,7 @@ def dispatch(args) -> CommandOutput:
 def _dispatch(args) -> CommandOutput:
     from ..activation_state import ActivationError
     from ..bot_operations import (BotLifecycleError, HandoffDirectoryRefused, HandoffRequestRefused,
-                                  SessionStillExiting, TelegramTokenMissing, check_handoff, control_bot, handoff_bot,
+                                  SessionStillExiting, TelegramTokenMissing, BotWaitsAtFirstUse, check_handoff, control_bot, handoff_bot,
                                   set_bot_running)
     from ..bot_stop import StopCancelResult, StopPending, cancel_stop, carry_out, stop_bot
     from ..stop_request import NOBODY_LOOKS, keep_hint
@@ -222,7 +226,8 @@ def _dispatch(args) -> CommandOutput:
             result = handoff_bot(root=root, fleet=args.fleet, bot=args.bot_id)
         elif action in {"interrupt", "compact"}:
             result = control_bot(root=root, fleet=args.fleet, bot=args.bot_id, control=action,
-                                 request_id=request_id, cancel=cancel)
+                                 request_id=request_id, cancel=cancel,
+                                 carry_on=getattr(args, "carry_on", False))
         elif action == "stop":
             result = (cancel_stop(root=root, fleet=args.fleet, bot=args.bot_id) if cancel
                       else carry_out(root=root, fleet=args.fleet, bot=args.bot_id) if args.carry_out
@@ -265,8 +270,13 @@ def _dispatch(args) -> CommandOutput:
                 hint=(f"in {exc.env_file}, give the token to the variable that telegram.token_env names "
                       f"for {args.bot_id} in fleet.yaml, in place of its empty line if there is one "
                       "(with no token_env there, choose a name for it, and once the token is in place add it "
-                      "to fleet.yaml and use host update apply); then run "
+                      f"to fleet.yaml and run {APPLY_SETTINGS}); then run "
                       f"bot stop {args.bot_id} --now and bot start {args.bot_id}")) from exc
+        if isinstance(exc, BotWaitsAtFirstUse):
+            data.update(native_outcome="unknown", release_id=exc.release_id, target=exc.target)
+            raise CommandFailure("unavailable", f"{exc}, and does not get past it by itself", data=data,
+                                 release_id=exc.release_id,
+                                 hint=exc.seen.way_on(args.bot_id, args.fleet, exc.bot_dir)) from exc
         if exc.effect_attempted:
             data["native_outcome"] = "unknown"
             data["release_id"] = exc.release_id

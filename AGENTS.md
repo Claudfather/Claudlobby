@@ -147,6 +147,7 @@ One line per script, for routing; operators use the public CLI. **Before changin
 - `credential-echo-decide.py` — the decision half of `credential-echo-guard.sh`
 - `signal-guard.sh` — PreToolUse hook: refuses a signal to a process the caller did not start: pkill/killall, a pid not from `$!`, a job spec or a pid file (#1069)
 - `signal-decide.py` — the decision half of `signal-guard.sh`
+- `guard-json.py` — reads the request and writes the answer for these four guards on a computer without `jq`
 - `heavy-slot-guard.sh` — PreToolUse hook: queues heavy Bash commands (suites, installs, builds) on the host's heavy-job slot (opt-in)
 - `heavy-slot.py` — the heavy-job slot: `hook` finds heavy commands, `run` holds a slot or queues a ticket, `run --profile render` gates and watches a render, `status` names holders and the queue
 - `heavy-slot-managed.py` — private Chromium and script execution for a declared render page
@@ -260,7 +261,7 @@ Each library category has its own format. Check the category's `README.md` for s
 4. Apply the reviewed commit with `host update apply FULL_COMMIT`; inspect status and behavior. First installation follows the getting-started guide.
 5. Commit to a branch, PR, review
 
-**Before writing or trusting a test, read [`documentation/test-suite.md`](documentation/test-suite.md).** Never test from a live fleet root; run unsandboxed; the suite can go red, so compare two separately prepared exports (before, after) on failing test **names**, the **counts** line and the **exit code**; never pipe pytest into grep; quarantine a flaky test (`@pytest.mark.quarantine(issue=<N>)`), never deselect it. Open a pull request as a draft while you iterate: a draft runs the Linux lanes only, and marking it ready starts one macOS job with the tests of what it changes (with the `macos-on-draft` label, the whole suite runs on macOS). Main runs its macOS tests at night and before a release.
+**Before writing or trusting a test, read [`documentation/test-suite.md`](documentation/test-suite.md).** Never test from a live fleet root; run unsandboxed; the suite can go red, so compare two separately prepared exports (before, after) on failing test **names**, the **counts** line and the **exit code**; never pipe pytest into grep; quarantine a flaky test (`@pytest.mark.quarantine(issue=<N>)`), never deselect it. Open a pull request as a draft while you iterate: a push runs on Linux only the tests of at most three seconds and the slower ones of what it changes, and marking it ready starts one macOS job with the tests of what it changes (with the `macos-on-draft` label, the whole suite runs on macOS). Main runs every Linux test at most once an hour after merges. Every night and before a release, every test runs on Linux and macOS.
 
 ### Adding or modifying claudlobby/_runtime_scripts/ scripts
 
@@ -279,7 +280,7 @@ Any change to **what a brand-new user is told to run** — `README.md`, `documen
 Files in `runtime/bots/<name>/` are composed by the Git updater. Hand-edits are overwritten when the updater publishes generated output. To change a bot's config:
 
 1. Edit `fleet.yaml` (fleet-level config) or `library/<category>/` (content)
-2. Review and validate authored changes in an independent canary, then operator `host update apply FULL_COMMIT`. Inspect `host update status`; continue interruptions with the original request. `config diff` checks published drift, not unapplied source.
+2. Review and validate authored changes in an independent canary, then operator `host update apply`, with FULL_COMMIT for a change in this repository. Inspect `host update status`; continue interruptions with the original request. `config diff` checks published drift, not unapplied source.
 3. If the bot drifted during a session (`claudlobby config diff --bot <name>` shows changed files), review the changes and edit their authored source in `library/`
 
 ### Every PR body: a Harness section and a Rollout check
@@ -288,7 +289,7 @@ CI's `rollout-check / Rollout check` fails a PR whose body has no `## Harness` o
 
 ### Before every push
 
-Merge `origin/main` in, commit, then run `python3 bin/test-local.py --push`, unsandboxed: in under two minutes it finds most of what GitHub would refuse. A branch that sits on another unmerged branch adds `--base <that branch>`, and its PR opens with the same base. Nothing merges before its own Linux run has passed.
+Merge `origin/main` in, commit, then run `python3 bin/test-local.py --push`, unsandboxed: in under two minutes it finds most of what GitHub would refuse, and on a slow computer `--limit SECONDS` gives its tests longer. A branch that sits on another unmerged branch adds `--base <that branch>`, and its PR opens with the same base. Nothing merges before its own Linux run, `pull request tests (ubuntu-latest, py3.10)`, has passed. That run can leave slow tests out; main's next run has them all.
 
 A throwaway or measuring branch opens no PR, and its workflow always ends green: `continue-on-error: true` on the job, the result in `$GITHUB_STEP_SUMMARY`.
 

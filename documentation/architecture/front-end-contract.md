@@ -31,6 +31,7 @@ owns every screen and needs only what is here.
 - `answer` is the whole body the handler sent. For a body that isn't JSON, `text` holds it and `type` says what it is.
 - `cut` says what was left out of a long answer, after the test checked it. Nothing else is shortened.
 - `by_hand` marks a case no handler can give, such as a computer that is off, and says why.
+- `texts` holds the words of a file that a hash in the case is of, because a hash is only counted (see below).
 - A run has `cards` (the questions the computer put to the person) and then `answer` or `refused`. An update has `exit`, its command's exit code.
 - The clock in the examples says 2027-01-15 08:00 UTC. Sam, the web-app team and its work are invented.
 
@@ -42,14 +43,16 @@ owns every screen and needs only what is here.
 - Only what has an example is compared. A new road, or an answer no example shows, can change without the test failing.
 
 **What the test stages.** The handlers are real. Some of what they look at is not: whether a bot's terminal is
-up, what Claude's own sign-in says, the proof that a terminal got a message, a slow read, the older guided
+up, what Claude's own sign-in says, the proof that a terminal got a message, what became of some answers, a slow read, the older guided
 setup's launch and the wait it causes, the card that installs Claude, whether work is open in a project, whether
 Tailscale's route and the system tools are as an update needs them, and the installer's records and its start of the work. In the test nobody finishes a team's start by itself, though
 a real computer does. In `no-answer-after-it-started` the test breaks the answer after the message arrived. In the
 runs a stand-in for the page takes the cards and answers them; only `every-frame-of-a-yes` goes through the real
 channel, and there the test sends the last line. An update's `expected_uid` is always shown as 1000. Whether the
 computer's recorder runs is staged too, and `setup/requests` reads its waiting approvals from a second test computer.
-In the setup cases that can't be read, the test damages the computer's real file.
+In the setup cases that can't be read, the test damages the computer's real file. In `runs/computer` the short-lived
+listener that hands out the two codes is a stand-in. In `setup/root` the whole computer is one: its accounts, packages,
+services and Tailscale are invented, and only the step that looks at them is real.
 
 ## The cases every screen needs
 
@@ -58,7 +61,7 @@ In the setup cases that can't be read, the test damages the computer's real file
 | Nothing yet | `no-team-yet` and `a-team-with-no-work-yet` in `reads/*`; `a-new-computer` in `setup/state` |
 | The computer doesn't answer | `the-computer-does-not-answer` in `reads/refusals`, `actions/message` and `setup/state`; `offline` and `failed` in `runs/check` |
 | The computer answers but can't read its records | `the-records-are-slow` and `the-records-cannot-be-read` in `reads/refusals`; `the-team-list-cannot-be-read` and `the-last-start-cannot-be-read` in `setup/state`; `a-team-it-cannot-read-in-full` in `reads/waiting`, `reads/finished` and `setup/requests` |
-| A message nobody can account for | `unknown` and `no-answer-after-it-started` in `actions/message` |
+| A message nobody can account for | `unknown` and `no-answer-after-it-started` in `actions/message`; `unknown` in `actions/answer` |
 | A failed task | `failed` in `reads/task`; the "Publish the site" card in `reads/tasks`; `what-failed` in `reads/finished` |
 | What got done today | `since-midnight` in `reads/finished`; `nothing-finished-yet` when there is nothing |
 | A bot Claude has signed out | `a-bot-signed-out-of-claude` in `reads/presence` |
@@ -67,6 +70,8 @@ In the setup cases that can't be read, the test damages the computer's real file
 | A bot or a team stopped on purpose | `a-team-stopped-on-purpose` in `reads/presence` |
 | A bot or a team that isn't running and wasn't stopped | the reviewer in `a-team-at-work`, and `a-team-that-crashed`, in `reads/presence`; `a-team-that-stopped` in `setup/state` |
 | A waiting question | `a-team-at-work` in `reads/waiting`; `question` in `reads/task`; "List the shop's opening hours" in `reads/tasks` |
+| A question somebody answered | `what-a-person-answered` in `reads/channel`; `an-answer-that-waits` in `reads/task`; `already-answered` in `actions/answer` |
+| A question nobody can answer now | `a-team-that-keeps-no-words-is-stopped` in `reads/waiting`; `not-proven` and `start-the-team-first` in `actions/answer` |
 | A waiting approval | `a-team-at-work` in `reads/waiting`; `two-wait` in `setup/requests`; `approval` in `reads/task`; the card in `runs/answer` |
 
 Four rules follow from them:
@@ -90,13 +95,13 @@ out of range becomes the nearest one allowed. The website's road to a computer i
 | `summary` | nothing | counts nothing: `counts` is null | none; `plane status --json` comes nearest, with counts |
 | `overview` | nothing | one row for each team | none; `fleet list` and `fleet status` come nearest |
 | `fleets` | nothing | none | none; `fleet list` comes nearest, from the saved configuration |
-| `channel` | `fleet`, `limit` | 120 messages; 1 to 500; no next page; the last 10 check-ins; replies followed 32 steps back, looking up 1,000 older messages at most | `message list --since TIME`, `message show`; `checkin list` |
+| `channel` | `fleet`, `limit` | 120 messages; 1 to 500; no next page; the last 10 check-ins; replies followed 32 steps back, looking up 1,000 older messages at most; the last 50 answers, for one team only | `message list --since TIME`, `message show`; `checkin list` |
 | `tasks` | `fleet`, `cursor` | 200 on a page, then `task_page.next_cursor`; each card's last 5 assignments; 50 issues beside the cards | `task list --state all`, 100 on a page |
 | `waiting` | `fleet` | 100, oldest first, then `more`; no next page | `task permission list` for the requests and `inbox` for the questions, one team at a time |
 | `finished` | `since`, required; `state`, `completed` unless it says `failed` or `cancelled`; `fleet`, `cursor` | 50, newest first, then `next_cursor` | `task list --state completed --since TIME`, one team at a time |
-| `tasks/ID` (`wi_` and 32 hex digits) | `fleet`, one team, required, up to 240 characters | 100 assignments with 100 events each, 500 events, 100 issues, 8 report messages; past 2 MiB the oldest reports go first, then `report_threads` and `reports_window` are missing; a task over 2 MiB without them is `unavailable` | `task show ID` |
+| `tasks/ID` (`wi_` and 32 hex digits) | `fleet`, one team, required, up to 240 characters | 100 assignments with 100 events each, 500 events, 100 issues, the newest 50 questions, 8 report messages; past 2 MiB the oldest questions go first, then the oldest reports, then `report_threads` and `reports_window` are missing; a task over 2 MiB without them is `unavailable` | `task show ID`; `task question show` for a question |
 | `identities` | `fleet` | 200, last seen first, no next page | none; `plane registry` comes nearest |
-| `inventory` | `fleet` | none | `plane registry --type bot`, `project` or `library_item` |
+| `inventory` | `fleet` | none | `plane registry --type bot`, `project` or `library_item`; `--show TEAM` for `manager` |
 | `equipment` | `alias`, required | one bot | `plane registry --show ALIAS`, `--history ALIAS` |
 | `org` | `fleet`; without it, the first team by name | one team | none; `fleet show` comes nearest, from the saved configuration |
 | `utilization` | `fleet` | 7 days | `fleet utilization` |
@@ -115,13 +120,37 @@ old request can be missing from it. A row's `kind` is `question`, or what is ask
 `delete`. `project` and `branch` are what the bot wrote; that the team has the project is checked when someone answers.
 `target` is what the bot asked for; its conditions and its reason are only on the card, so a row is never enough to
 approve by. A title longer than 300 characters and a question longer than 2,000 are cut and end in `…`. Who asked a
-request is proven; who raised a question is what the record says.
+request is proven. For a question `asked_by_uid` and `asked_by_alias` are the name the bot gave; `asker_uid` and
+`asker_alias` are who is proven to have asked, and the bot an answer goes to, or null.
+A question's `question_id` names it for an answer (`event_id` is the same value). It leaves the list once a person
+answers it or a bot takes it back, once the task moves on without an answer, or once its task ends. `cannot_answer` is
+null, or says why nobody can answer it: `not_proven` when nothing on the computer proves which bot asked, or when what
+was recorded about it later can't be read; `start_team_first` when the team keeps no words and its bot is not running.
+Only such a team has to be started first. For any other, the answer is kept and goes out later.
 A request leaves the list once it is answered, or once its task ends or goes to another bot, since nobody can
 approve it then. Say "nothing is waiting" only when `waiting` and `unread` are both empty and `more` is false: `unread`
 names the teams that could not be read in full. When `more` is true, ask team by team with `fleet`: one team's long list
 can hide another's. A team with more than 1,000 requests on record is in `unread` while one of
 the older ones was never answered, even if its task has ended. A request from a bot that has left the team is still listed,
-though it can't be approved. Showing a request does not mean that this road can answer it.
+though it can't be approved. Showing a request does not mean that this road can answer it: an approval needs an answer
+run, and a question the [`answer` action](#answering-a-question).
+
+**Questions and answers read back.** `tasks/ID` has the task's `questions`, oldest first, each with its `state` and, once
+answered, its `answer`. `channel` has `answers` for one team, newest first, each with the bot's `question`, so a room needs no
+second read; asked for the whole computer, it leaves the field out. An `answer` says who gave it, when, on which road
+(`via`) and how far it got: `bot`, `notified`, `waits_for` and `later`, as under [Answering a question](#answering-a-question).
+- `text` is null with `withheld: true` when the team keeps no words.
+- `questions_window` and `answers_window` go with them. `truncated` means there are older ones. `unread` means that one of
+  them can't be read, so an empty list does not prove that there is none.
+- The message that carries an answer to its bot is in `threads` as well. `answers_question` on a message in `channel` is
+  then the `question_id`, for one team and for the whole computer. When that answer is in `answers`, show the message as
+  part of it, never as something the person wrote besides, and take how far it got from the answer and not from the
+  message: a first try that failed may still go out by itself.
+- When it is not in `answers`, because it is older, can't be read or you asked for the whole computer, never drop the
+  message: show it, marked as an answer. `channel` with the message's `recipient_fleet` as `fleet` has the newest answers.
+- `answers_question` is null on every other message, and when the records don't prove it or can't be read. Then show the
+  message as it is. A computer that was not updated leaves the field out.
+- After a restored backup an answered question can wait again. Never say that nobody has answered it.
 
 **`finished` is the list for "done today".** The browser sends the moment the day began where the person is, as
 `since`, with its zone: `2027-01-15T00:00:00+01:00`, the plus sign written as `%2B`, or the same moment in UTC with a `Z`.
@@ -186,11 +215,14 @@ to setup too, needs the session's token and the headers `Content-Type: applicati
 | `message` | `context`, `send`, `receipt` | any bot `context` lists, 100 at most | yes |
 | `nudge` | `context`, `prepare`, `send`, `receipt` | the lead, about an open task, still with the same bot or with nobody | **no** |
 | `feedback` | the same four | the lead, about any task still with the same bot, finished ones too | **no** |
+| `answer` | `context`, `send`, `receipt` | the bot that asked the question | **no**, until the website's connection carries it |
 
-1. `context` takes the team as `room`, and for a nudge or feedback its `kind` too. It says who can get one and gives `scope`. Send `scope` back exactly as it came.
+1. `context` takes the team as `room`, and for every kind but a message its `kind` too. It says who can get one and gives `scope`. Send `scope` back exactly as it came. For a message or an answer it also says who is asking: `viewer_alias` is the name their own messages carry as `sender_alias` in `channel`.
 2. For a nudge or feedback, `target` also names the task and its `assignment_id` (null when nobody has it), and repeats the release fields as `context` gave them: a `release_id` alone, or a null one with `source_revision` and `config_fingerprint`. `prepare` gives `semantic_sha256`, which the next two steps carry.
-3. `send` takes 1 to 2,000 characters, not only blanks, and a `request_id` you make, a lower-case UUID. Make one for each press and keep it. Give `submitted_at` with its time zone. Allow 45 seconds; every other step has 15.
+3. `send` takes 1 to 2,000 characters (an answer up to 4,000 bytes), not only blanks, and a `request_id` you make, a lower-case UUID. Make one for each press and keep it. Give `submitted_at` with its time zone. Allow 45 seconds; every other step has 15.
 4. `receipt` takes the same fields without the words, and can be asked again and again.
+
+The next table and the paragraph on a refused `send` are for messages, nudges and feedback. An answer has [its own](#answering-a-question).
 
 | `status` | Say | Then |
 | --- | --- | --- |
@@ -217,9 +249,79 @@ while `team.start.state` in `setup/state` still reads `launching`, so `context` 
 team run, with no goal. With `running`, a 403 is a real no. The 409 `messages_pending` comes only from `context`,
 while an older guided setup's launch is finishing.
 
-Nudges and feedback are allowed only in the computer's terminal, with `claudlobby host owner allow-actions`.
+Nudges and feedback are allowed only in the computer's terminal, with `claudlobby host owner allow-actions`. Answers are allowed
+there, too: `claudlobby host owner connect` asks for them together with messages, and later for teams that have only messages.
 `claudlobby request show REQUEST_ID` is the receipt there;
-`message send`, `task nudge` and `task feedback` send.
+`message send`, `task nudge` and `task feedback` send, and `task question answer` answers.
+
+### Answering a question
+
+`target` is the question as `waiting` or `tasks/ID` gives it: `recipient` is its `asker_uid`, and `task_id` and `question_id` are
+its own. The words are in `body`: at most `max_bytes` from `context`, counted in UTF-8. A new line and a tab are fine; other
+control characters, and those that turn the direction of the text, are refused. An answer is recorded once and sent to the
+bot once. It approves nothing.
+
+| `status` | With it | Recorded? | Means |
+| --- | --- | --- | --- |
+| `answered` | `bot`, `notified`, `waits_for`, `later` | yes | This press is the answer. |
+| `already_answered` | `answer`, with `text`, `withheld`, `by`, `at`, `via` | the first one stays | Somebody was faster. Show their words. |
+| `closed` | `why`: `withdrawn`, `passed` or `task_ended` | no | The bot took the question back, the task moved on, or it ended. |
+| `not_found` | | no | No such question in this team. |
+| `not_proven` | | no | Nothing proves which bot asked. Offer a message instead. |
+| `start_team_first` | | no | The team keeps no words and its bot is not running. |
+| `busy` | | not yet | The task was being changed, or the same press is still on its way. Press again. |
+| `unknown` | | can't tell | Press again. If it stays so while the question still reads `waiting`, press under a new id. |
+
+**Pressing again is safe, unlike for a message.** The same `request_id` with the same words gives the first result and never
+reaches the bot twice. So send the same press again after `busy`, `start_team_first`, `unknown`, a lost reply or a 503. Under
+a new id the first answer still wins, and the second press gets `already_answered`. The same id with other words changes
+nothing and answers `unknown`. A `receipt` answers `answered`, with how it stands now, or `unknown` when no answer is
+recorded under that id.
+
+**`answered` means recorded, and `notified` whether the bot has it.**
+
+| `notified` | Means |
+| --- | --- |
+| `true` | The bot has it. |
+| `false` | Not yet. With `later: true` it goes out by itself, and `waits_for` says what is in the way. With `later: false` nothing sends it: the team keeps no words, or the computer could not note that it waits. Offer to send it as a message. |
+| `"held"` | An update is restarting the bot, which gets it afterwards. |
+| `"unknown"` | It was sent, and nobody can say whether it arrived. |
+| `"task_ended"` | The task ended first, so it is not sent. |
+| `"cannot_send"` | It can't be sent any more, for example because the bot has left the team. The person can write to the team instead. |
+| `"access_removed"` | The permission it was given under, or the link to the website, was taken back before it went out. A new permission does not send it. |
+
+`waits_for` is `bot` (not running, or not ready), `sign_in` (signed out of Claude: after a sign-in it needs a message, and the
+answer follows its reply), `menu` (a menu or a question is on its screen), `input_box` (it shows no input box) or `typed_text`
+(text waits in its input box). It is null for every other `notified`. With `false` and `later: true`, null
+means that nothing seen is in the way: say that it is on its way. The next try comes within about a minute. Treat one you don't
+know like `bot`.
+
+**"Saved" comes before "arrived".** The answer is recorded before the sending starts, but `send` returns only after the wait for
+the bot. So a page may ask for the `receipt` while its own `send` still runs: it says `answered` as soon as the answer is
+recorded, and `unknown` before that. Say "Saved" then, and the rest when the `send` returns.
+
+| What | When it comes |
+| --- | --- |
+| recorded, by the receipt | before the sending starts; 0.1 s after the press where it was measured |
+| `false` | about 0.5 s after the press, when the bot is stopped or its input box is not free |
+| `"task_ended"`, `"cannot_send"`, `"access_removed"` | without a wait, since nothing is sent |
+| `true` | as soon as the bot confirms it, about 2 s after the press for a bot that was idle, within a wait of 10 s |
+| `"unknown"` | after about 11 s: the wait, and a look whether the bot's Enter got lost |
+| a 503 | after 45 s, for example while the bot is starting or compacting; the receipt then says what is recorded |
+
+The times were measured on a Mac with a stand-in for the bot; a small computer is slower.
+- While the `send` runs, give no reason why the answer waits. A receipt can name one too early.
+- Nothing else may run beside the `send`.
+- Over SSH the receipt needs a second connection, and that is untested. A page that can't get one waits for the `send` and
+  says that it is still sending, never that it failed.
+
+**An answer that was refused** with `"effect":"not_started"`: this press recorded nothing, which says nothing about an earlier one
+with the same `request_id`. After a lost reply, look at the task's `questions` before you say that nothing was saved. The `code` is there when the person can do
+something about it: `answer_empty`, `answer_too_long`, `answer_not_allowed_characters` or `answers_not_allowed`.
+
+**Its permission is its own.** One for messages does not cover answers. `context` then refuses with 403 `denied` and the
+`code` `answers_not_allowed`: say that answering needs a yes at the computer, where `claudlobby host owner connect` asks for it.
+Taking messages back for a team takes answers back with them; answers can also be taken back alone. A 403 without a `code` is as for a message.
 
 ## Setup operations
 
@@ -269,6 +371,11 @@ out is a 403, and a started computer with no team answers `projects` with empty 
 `team.projects_change.state` is `unknown`. A 0, a `none` and a null `projects_change` mean that it looked and there
 is nothing.
 
+**After a start that was cut off,** `team.start` says what to offer. `none` with a `line`: Start, which clears the
+old one. `failed` with `kept_file`: "Start again", a team run with `again: true`; the person's changed file stays, and
+the card names it. `failed` without it: only setup's `update-continue`, with the start's `request_id`, goes on with
+it (14 under [Handlers that look wrong](#handlers-that-look-wrong)).
+
 **After a yes, watch `state`.** `team.start.state` goes from `launching` to `running`: the computer allows messages
 and sends the goal, if there is one, by itself. `running` only says that this is over. `team.start.goal.state` says
 what became of the goal, `team.start.live` whether any bot is up, and the message `context` whether a person can
@@ -278,7 +385,7 @@ a goal in that run is refused as `team_exists`. That works after later updates t
 the goal still waits: offer the run again when no update is running. When it keeps coming back, the last update ended
 unhealthy, the computer's owner or its link changed since the start, or the team moved to another team file; after
 those three the goal can only be written as a message. After a start with no goal is finished late, invite the person to write first: the
-lead may no longer open the conversation. Only `failed` is an ending, and no run from the website goes on from
+lead may no longer open the conversation. Only `failed` is an ending (what to offer then: above); no run on its own goes on from
 it: `host update continue` on the computer can. `planning` and `planned` come before the yes.
 `team.projects_change.state` goes from `changing` to `done`, `failed` or `refused`. An approval in `requests` holds
 no reason, scope or review: those are only on the card of an answer run.
@@ -293,8 +400,8 @@ connection. These are the six in the website's `lib/workspace-runs.ts`. It runs 
 
 | Run | Carries | Does | A tab may press |
 | --- | --- | --- | --- |
-| `link` | nothing; the website's page doesn't send `replace` yet | Asks to install Claude if it is missing, then to link it. `setup/signin-*` does the rest. | every 30 seconds, 3 in 10 minutes, shared with `update` and `team` |
-| `team` | `goal` (1 to 2,000 characters), or nothing | Starts the first team. With nothing, it also finishes a start the computer did not finish. The website checks the goal's length, and that it is well-formed text with no NUL; the computer refuses more than one paragraph as `goal_format`. | the same three |
+| `link` | nothing; the website's page sends neither `replace` nor `signin` yet | Asks to install Claude if it is missing, then to link it. `setup/signin-*` does the rest, or with `signin` the run itself. | every 30 seconds, 3 in 10 minutes, shared with `update` and `team` |
+| `team` | `goal` (1 to 2,000 characters), or nothing; either with `again` (`true`) | Starts the first team. With nothing, it also finishes a start the computer did not finish. The website checks the goal's length, and that it is well-formed text with no NUL; the computer refuses more than one paragraph as `goal_format`. | the same three |
 | `update` | nothing | Updates the computer, or goes on with an update that stopped. | the same three |
 | `check` | nothing | Reads how an update stands. Only the page starts it. | every 20 seconds, 10 in 10 minutes |
 | `answer` | `permission_id` (`perm_` and 32 hex digits), `decision` (`approve` or `decline`) | Records a yes or a "not yet" to one approval. | every 10 seconds, 10 in 10 minutes |
@@ -303,13 +410,38 @@ connection. These are the six in the website's `lib/workspace-runs.ts`. It runs 
 - **Asking and hearing back.** A run is asked for with the fields above and ends in one of the endings below. `what-the-page-is-asked-and-says`, in the file of each run a person can press, has them all with every reason, as the two messages the website's page trades today with the view inside it. `the-page-stops-the-run` in `runs/check` has what can stop a run before its question.
 - **Endings:** `approved`, `declined`, `timed_out`, `refused` (the only one with a `reason`) and `stopped`. `approved` means the person said yes and the computer took it, not that the work is done. For an `answer` it means the answer is recorded, and a "not yet" ends as `approved` too: keep the `decision` that was asked for. Asking for an `update` starts nothing: `stopped` means the page brought its own Update offer into view.
 - **Cards** come from the computer and say what the yes is for. Show all of it, and take the yes from a real click. A card lapses after 5 minutes, or sooner when what it asks about does. A plan's own `expires_at`, inside the card, is 10 minutes away.
-- **On the wire,** the website's page starts the computer's guide with one of `link_claude: true`, `link_claude: "replace"`, `start_team` (`{"goal": …}` or `{}`), `answer` or `project`. Each card arrives as a `proposal`, and the `decide` that answers it must repeat its `proposal_id` and `digest`. A refusal arrives as an `error` with a `code`. `every-frame-of-a-yes` in `runs/answer` is one exchange from start to end; the other examples show only what the cards say and what the run came to.
+- **On the wire,** the website's page starts the computer's guide with one of `link_claude` (`true` or `"replace"`; `"signin"` and `"signin_replace"` for [a sign-in over the run](#claudes-sign-in-over-the-run)), `start_team` (`{"goal": …}` or `{}`, either with `"again": true`), `answer` or `project`. Each card arrives as a `proposal`, and the `decide` that answers it must repeat its `proposal_id` and `digest`. A refusal arrives as an `error` with a `code`. `every-frame-of-a-yes` in `runs/answer` is one exchange from start to end; the other examples show only what the cards say and what the run came to.
 - **Time:** a press is good for 30 seconds. The page then gives 60 seconds to connect, 6 minutes to each step and to the first card, 11 minutes to Claude's install and 22 to an update.
 - **Not on Linux,** the page stops with `failed` before any of the six. The computer's own guide says `not_here`.
 - **Tried again by itself:** only a press the page sent straight to the guide, once, when the computer refuses before its card because the page has to look at it first.
+- **Setup can ask with `detail_version`** and learn more: `an-install-was-cut-off`, `an-install-of-another-version-was-cut-off`, `a-start-never-handed-over` and `setups-folder-holds-something-else` in `runs/check`. Every value and what comes next: [Asking for the details](owner-ssh-carrier.md#asking-for-the-details).
+- **Setting a computer up again.** After `incomplete` with the relation `other`, and after `blocked`, setup asks `start-again-status`, and offers it only on `eligible`: the cases of `runs/start-again`. A removal that was cut off is `a-removal-was-cut-off` in both files: `blocked` in `runs/check`, `eligible` in `runs/start-again`, and one more press finishes it. Every code: [what start again answers](owner-ssh-carrier.md#starting-again-on-a-computer-that-never-started).
 - **Before an update** the website looks first, and starts it only when nothing else has to come first: `an-update-can-start` and `setup-has-to-come-first` in `runs/check` show both, with every field it goes by. It follows an update that already runs only when that goes to its own version.
 - **An update or a check** has a screen of its own on the website's page. `what-the-page-shows` in `runs/update` lists its states. After an update starts, the page looks again after 2, 4, 8 and 16 seconds, then every 5, and stops looking by itself after 10 minutes.
 - **On the command line:** `host update status`, `host update apply` and `host update continue` match `check` and `update`, `fleet setup` starts a team, and `task permission approve` or `decline` answers an approval (`task permission show` gives what they need). No command matches `link` or `project`.
+
+### Claude's sign-in over the run
+
+A `link` run whose start says `link_claude: "signin"` needs no session: after the yes it sends Claude's link, takes the
+code and answers `claude_linked`. `signin_replace` is the same for a new sign-in in place of the saved one. `runs/signin` has
+every line of it, and the [website boundary](website-boundary.md#a-sign-in-over-the-run-itself) says what each means.
+For a screen:
+
+- **Say who it is for:** the owner, the workspace and the website user the card names. The computer doesn't check which person is
+  on the line, so promise no more.
+- **Stop is the `cancel` line,** at any moment. Closing the page stops only a sign-in that has no code yet.
+- **When the line breaks after a code,** say "Checking what the computer did" and ask with the next press:
+  `already_linked` means it worked, and otherwise the card's `earlier` says what is known.
+- **Another try** needs no new yes while the run says `signin_ended`: send `new_code`. Every other ending needs a new run.
+- **An older computer** answers `invalid_request`, or `revision_differs` where the page's own version is newer: update it first.
+
+## Before a computer has started
+
+The first setup is older than any session, so none of the doors above is open yet. The person says yes to a plan or a
+card, and every field of it says what the yes is for. Two files have them all:
+
+- `setup/root`: the plans of the system step, which runs as root. Ubuntu's package lists, the packages with the bots' account and its services, and the private Tailscale address.
+- `runs/computer`: the cards of the computer guide after it, in order: `prepare_directories`, `initialize_owner`, `pair_owner`, `initialize_link_storage`, `bind_workspace` and `start_workspace`. One that is done isn't asked again. Two stops have codes of their own: `workspace_link_differs` (the computer keeps a link that ended, that is from an earlier pairing or that belongs to another website: nothing was replaced) and `service_silent` (it is started, and its service doesn't answer: another start is no cure).
 
 ## Guesses
 
@@ -382,6 +514,27 @@ set it or the lead's setting filled it in at hand-out (24 hours unless changed);
 `workstream_id` is on record; a task gets one of its own unless it joined another or was moved there, so it seldom
 groups anything, and an old task can have none. `last_seen` in `org` is when the team's configuration was recorded, not when anybody was active.
 
+Who leads a team is `manager`, on each bot in `inventory` and once in `equipment` and `org`: the bot its own team's file names,
+which `plane registry --show TEAM` shows too. Null means that the team itself has no record that says so, and a computer that
+was not updated leaves the field out: both are "not known", and nobody leads by a guess. It is a bare name, like
+`reports_to`. Compare it with the name in the bot's `alias`, never with `short`, which is `team/name` in a read of several teams.
+
+The name a person gave a team or a bot is `display_name`: a team's in `fleets`, `overview` and `org`, a bot's in `inventory`
+and in the `crew` of `overview`. It is text to show, never an address: ask for a team or a bot by its `alias`. Null means that
+no name is on record, and a computer that was not updated leaves the field out; then show the `alias`'s own name. Two teams or
+two bots may share one.
+
+`crew` lists the bots each team has on record now, for a screen that has only `overview` open. `bot` in it is a bare name, and
+the bot's alias is `bot:TEAM/BOT`. `bots` also counts bots that were removed and those known only by a message, so don't
+compare the two; an empty `crew` means that none is on record.
+
+`made_from`, in `crew` and in `inventory`, is the offered bot that a person chose this one as: a mark to draw a face by, null
+without one. Read no rule, permission or job from it, and treat an unknown one like none.
+
+`reports_to` is only what the bot's own file says, and a file need not say it: it is null for the manager and for a bot that
+was given no line. So the manager answers to the person unless its `reports_to` names somebody, and any other bot without one
+answers to the manager, although `org` lists it among the `roots`.
+
 ## Values a screen needs words for
 
 The fields a screen is likely to branch on. How reads refuse and how a run ends are in the sections above. A
@@ -394,6 +547,13 @@ too. `body_words`, `delivery_state` and every `line` are text to show, not value
 | an assignment's `state` | `assigned`, `active`, `blocked`, `closed` |
 | `attention_reason`, for the person | `escalated` (a question), `permission_pending` (an approval) |
 | `attention_reason`, for information | `overdue`, `blocked_waiting`, *`permission_unavailable`* (not every approval can be read), *`send_failed`*, *`never_activated`* (sent, and the bot didn't start), *`nudged`* (pushed, and still quiet), *`stale_task`* (no word for hours) |
+| a question's `cannot_answer` | null, `start_team_first`, *`not_proven`* (offer to send the bot a message instead) |
+| a question's `state` in `tasks/ID` | `waiting`, `answered`, *`withdrawn`* (by `withdrawn_by`), *`passed`* (the task moved on), *`task_ended`* |
+| an answer's `status` | `answered`, `already_answered`, `closed`, `not_found`, `not_proven`, `start_team_first`, `busy`, `unknown` |
+| an answer's `notified` | true, false, `held`, `unknown`, `task_ended`, `cannot_send`, `access_removed` |
+| an answer's `waits_for` | null, `bot`, `menu`, *`sign_in`*, *`input_box`*, *`typed_text`* |
+| an answer's `via` | `website`, *`terminal`* |
+| a refused answer's `code` | `answers_not_allowed`, `answer_too_long`, *`answer_empty`*, *`answer_not_allowed_characters`* |
 | `stale_tier` | null, *`amber`*, *`red`*: how long a `stale_task` has been quiet |
 | a message's `delivery` | `delivered`, `unconfirmed`, `truncated`, `altered`, or null when nothing was sent to a terminal |
 | a task card's `delivery` | null, or *`message_id` and `integrity`*, which holds one of the values above |
@@ -441,7 +601,7 @@ too. `body_words`, `delivery_state` and every `line` are text to show, not value
 
 Nothing here was changed. Each is worth a decision before a screen depends on it.
 
-1. **Nudges and feedback don't reach the website.** The computer answers them. The website's carrier and the SSH road (`owner_api_stdio.py`) carry only `context`, `send` and `receipt`, and only for messages. The read-only connection the website opens beside a run carries no messages at all.
+1. **Nudges, feedback and answers don't reach the website yet.** The computer answers them. The website's carrier carries only `context`, `send` and `receipt`, and only for messages. The SSH road (`owner_api_stdio.py`) carries those three for messages and answers. The read-only connection the website opens beside a run carries no messages at all.
 2. **`team.start.state` stays `running` after a team stops** (see Guesses).
 3. **A slow read is HTTP 200** (see How a read says no).
 4. **Four wrong questions answer 422, not the documented 400:** `limit=ten`, a `stream` `cursor` or `once` that isn't a number, and `equipment` without `alias`.
@@ -452,9 +612,9 @@ Nothing here was changed. Each is worth a decision before a screen depends on it
 9. **Approvals are uneven on task cards.** On a card in `tasks`, `permission_pending` is missing, not 0, when there was never a request (`tasks/ID` always has it), and `attention_since` is null when only an approval waits.
 10. **Raw JSON in text fields.** A report's `body`, an event's `detail` and a search `snip` of a report. `body_words` is the readable one.
 11. **A team that is starting looks broken, then refused.** `context` answers 503 and then 403 `denied` until the start allows messages. The 409 `messages_pending`, made for this moment, is only given after the older guided setup.
-12. **`message` differs from the other two.** Its `context` refuses a `kind`, and its times may lack a time zone.
+12. **`message` differs from the other kinds.** Its `context` refuses a `kind`, and its times may lack a time zone.
 13. **A `stream` opened with no cursor while the records can't be read** starts from the first record ever written, not from now.
-14. **A failed start gives advice the website can't follow.** Its `line` says "finish it with Update this computer". The website's update run goes on with updates only, and answers `finishing`. `host update continue` on the computer works.
+14. **The website's update run doesn't go on with a failed start.** It goes on with updates only, and answers `finishing`. Setup's `update-continue`, and `host update continue` on the computer, work.
 
 ## Change an answer
 

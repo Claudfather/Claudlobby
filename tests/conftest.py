@@ -420,6 +420,11 @@ class ScratchPlaneEnv:
                 "PLANE_SOCKET": str(socket), "PLANE_EMIT_CLI": str(cli)}
 
 
+def _names_this_python(script: Path) -> bool:
+    """For a path that is long or holds a space, pip writes a `/bin/sh` launcher: it names its Python on line 2."""
+    return str(Path(sys.executable)) in "\n".join(script.read_text().splitlines()[:2])
+
+
 @pytest.fixture(scope="session")
 def test_cli(_isolate_plane_session, tmp_path_factory):
     """Refuse a globally installed CLI or an editable install of another tree."""
@@ -434,7 +439,7 @@ def test_cli(_isolate_plane_session, tmp_path_factory):
     )
     assert Path(result.stdout.strip()).resolve().parent == repo / "claudlobby"
     # The console script must use THIS interpreter, not an ambient installation.
-    assert str(Path(sys.executable)) in cli.read_text().splitlines()[0]
+    assert _names_this_python(cli)
     return cli
 
 
@@ -513,11 +518,11 @@ def equip_grammar(root: Path) -> Path:
     Opt-in, per test module, rather than a side effect of `fleet_dir`: the
     grammar is needed by the four modules that drive composition or
     warm-cache, and planting a one-file `claudlobby/_runtime_scripts/` in all 71 fixtures to serve 4
-    is what made `claudlobby/_runtime_scripts/` EXIST without being WIRED. Thirteen helpers across
-    the suite key on `(root / "lib").exists()` to decide whether to link the
-    real tree; a partial `claudlobby/_runtime_scripts/` makes that check answer yes and skip, and the
-    test then runs against doors it cannot read (#1633's ignition tests, where
-    `task-recheck` fell back to ARMED and every scenario passed vacuously).
+    is what made `claudlobby/_runtime_scripts/` EXIST without being WIRED. Helpers across the
+    suite linked the real tree only when `root / "lib"` did not exist; a partial
+    one made them skip, and the test then ran against doors it could not read
+    (#1633's ignition tests, where `task-recheck` fell back to ARMED and every
+    scenario passed vacuously). No helper asks that any more (#1689).
 
     Copied real, never stubbed: `mcp_grammar` REFUSES when it cannot load the
     grammar — a fallback would be the second copy it exists to prevent — so a

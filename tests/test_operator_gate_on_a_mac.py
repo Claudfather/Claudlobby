@@ -1,6 +1,6 @@
 """On a Mac the operator gate reads launchd's jobs in groups, and lets nobody pass whom the read job by job refuses.
 
-The cases run twice over one stand-in Mac: job by job, as every other user of the adapter reads, and in groups. The
+The cases run twice over one stand-in Mac: job by job, as the adapter reads unless it is told to, and in groups. The
 real supervisor.sh, parsers and process check answer both times; only launchctl, ps, uname and the clock are stand-ins.
 """
 
@@ -364,14 +364,14 @@ def test_a_fault_of_our_own_is_not_taken_for_a_refusal(mac, monkeypatch):
         mac.gate(monkeypatch, Adapter)
 
 
-def test_only_this_gate_and_only_on_a_mac_reads_in_groups(mac, monkeypatch):
+def test_only_the_named_readers_and_only_on_a_mac_read_in_groups(mac, monkeypatch):
     said, _, lists = mac.gate(monkeypatch, Adapter)
     assert said == "admitted" and lists == 3, "the opening list, the closing one, and one for every caller question"
     assert Adapter(mac.obs.package).batch_launchd is False
     users = {path.relative_to(REPO).as_posix() for path in (REPO / "claudlobby").rglob("*.py")
              if "batch_launchd" in path.read_text()}
     assert users == {"claudlobby/supervision_inventory.py", "claudlobby/update_plan.py",
-                     "claudlobby/commands/operator_context.py"}
+                     "claudlobby/update_services.py", "claudlobby/commands/operator_context.py"}
 
     read = []
 

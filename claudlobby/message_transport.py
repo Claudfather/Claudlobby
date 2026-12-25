@@ -41,6 +41,7 @@ from typing import Literal
 from .phase_timing import phase
 from .plane.ids import ID_PATTERNS
 from .resources import PackageResources
+from .turn_marks import still_starting
 
 
 @dataclass(frozen=True)
@@ -254,18 +255,9 @@ def _await_compaction(package: PackageResources, destination: TransportDestinati
 
 def _await_start(destination: TransportDestination, began: float) -> bool:
     """Wait while a start still has its own first input to type, the resume command and
-    the startup prompt, until _COMPACTION_WAIT_S after ``began``. False: it still has.
-
-    start-bot.sh names its process in this file from before a new session exists until
-    both are in. A start that died before it could remove the file counts for nothing."""
-    marker = destination.root / "state/pane-send" / f"{destination.socket}--{destination.session}.starting"
-
+    the startup prompt, until _COMPACTION_WAIT_S after ``began``. False: it still has."""
     def starting() -> bool:
-        try:
-            os.kill(int(marker.read_text()), 0)
-        except (OSError, ValueError):
-            return False
-        return True
+        return still_starting(destination.root, destination.socket, destination.session)
 
     if not starting():
         return True
@@ -293,6 +285,8 @@ _REFUSALS = {
         "a stop is on record for the recipient (see its bot status); nothing was sent",
     b"pane_send: recipient-menu-open; no payload or Enter was sent\n":
         "recipient pane showed a menu; nothing was sent",
+    b"pane_send: recipient-first-use; no payload or Enter was sent\n":
+        "recipient waits at one of Claude's first-use screens (see its bot status); nothing was sent",
     b"pane_send: recipient-copy-mode; no payload or Enter was sent\n":
         "recipient pane was in tmux copy mode with a client attached; nothing was sent",
     b"pane_send: recipient-mode-not-left; no payload or Enter was sent\n":
@@ -569,6 +563,28 @@ exit 0
 
 _BOX_STATES = frozenset({"empty", "held", "unknown"})
 
+# One look for a sender that tries again by itself (application_questions.py), so that it types and records nothing
+# while the screen is no place for a message. Stricter than _BOX_SCRIPT: "empty" needs Claude Code's own box on the
+# screen, a prompt line with the box's rule right under it.
+_PLACE_SCRIPT = r'''
+set -uo pipefail
+. "$1" >/dev/null 2>&1 || { printf 'box-v1\tunknown\n'; exit 3; }
+pane=$(pane_capture "$2" "=$3:" 2>/dev/null) || { printf 'box-v1\tunknown\n'; _lc_cleanup >/dev/null 2>&1; exit 3; }
+region=$(pane_input_region "$pane")
+under=${region#*$'\n'}
+if pane_is_menu "$pane"; then place=menu
+elif pane_box_end_held "$pane"; then place=held
+else
+    case "$under" in
+        ──*) if pane_is_held "$pane"; then place=held; else place=empty; fi ;;
+        *) if [[ "$region" == *$'\n'──* ]]; then place=held; else place=none; fi ;;
+    esac
+fi
+printf 'box-v1\t%s\n' "$place"
+_lc_cleanup >/dev/null 2>&1
+exit 0
+'''
+
 
 def read_box(package: PackageResources, destination: TransportDestination, *,
              timeout: float = 5, runner=None, busy: bool = False) -> str:
@@ -582,6 +598,22 @@ def read_box(package: PackageResources, destination: TransportDestination, *,
         raise ValueError("a frozen TransportDestination is required")
     if isinstance(timeout, bool) or not 0 < timeout <= 30:
         raise ValueError("box read timeout must be finite and in (0, 30]")
+    answer = _look(package, destination, _BOX_SCRIPT, *(["busy"] if busy else []), timeout=timeout, runner=runner)
+    return answer if answer in _BOX_STATES or (busy and answer == "busy") else "unknown"
+
+
+def place_for_a_message(package: PackageResources, destination: TransportDestination, *,
+                        timeout: float = 5, runner=None) -> str:
+    """What the recipient's screen offers a message: ``empty`` only for an empty input box
+    that is on it, ``held`` for one with text, ``menu`` for a menu or a question, ``none``
+    when no box is there (a start, a sign-in, a shell), ``unknown`` without a session or
+    when it could not be read. Reads only."""
+    answer = _look(package, destination, _PLACE_SCRIPT, timeout=timeout, runner=runner)
+    return answer if answer in ("empty", "held", "menu", "none") else "unknown"
+
+
+def _look(package, destination, script, *arguments, timeout, runner):
+    """The one word a script prints about the recipient's pane, or ``unknown``."""
     native = package.native / "lib-common.sh"
     if not native.is_absolute() or not native.is_file():
         return "unknown"
@@ -589,15 +621,14 @@ def read_box(package: PackageResources, destination: TransportDestination, *,
            "LC_ALL": "C", "CLAUDLOBBY_ROOT": str(destination.root),
            "FLEET_NAME": destination.fleet, "TMUX_TMPDIR": str(destination.tmux_tmpdir),
            "TMPDIR": str(destination.tmux_tmpdir), "PLANE_EMIT_DISABLED": "1"}
-    command = ["/bin/bash", "--noprofile", "--norc", "-c", _BOX_SCRIPT, "message-box-read",
-               str(native), destination.socket, destination.session, *(["busy"] if busy else [])]
+    command = ["/bin/bash", "--noprofile", "--norc", "-c", script, "message-box-read",
+               str(native), destination.socket, destination.session, *arguments]
     try:
         result = (runner or _run)(command, input=b"", env=env, timeout=timeout)
     except (subprocess.TimeoutExpired, OSError, _StartedFailure):
         return "unknown"
     found = re.fullmatch(rb"box-v1\t([a-z]+)\n", result.stdout or b"")
-    answer = found.group(1).decode() if found else "unknown"
-    return answer if answer in _BOX_STATES or (busy and answer == "busy") else "unknown"
+    return found.group(1).decode() if found else "unknown"
 
 
 def _repair_line(output: bytes | None) -> tuple[str, bool, str | None] | None:

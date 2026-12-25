@@ -9,8 +9,9 @@ their answers. ``test_the_samples_are_what_the_handlers_answer`` compares them w
 """
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import replace
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -23,7 +24,8 @@ from uuid import uuid4
 from fastapi.testclient import TestClient
 import pytest
 
-from claudlobby import application_messages, git_projects, message_operations, stop_request, task_operations as tasks
+from claudlobby import answers_to_send, application_messages, application_questions, git_projects, message_operations, message_transport
+from claudlobby import stop_request, task_operations as tasks, task_questions
 from claudlobby import task_permissions as permissions
 from claudlobby.checkin_contract import DELTA_COUNTS
 from claudlobby.checkin_operations import validate_content
@@ -32,21 +34,24 @@ from claudlobby.commands.owner_setup_consent import StdioGuideConsent
 from claudlobby.commands.owner_stdio import OwnerStdio, StdioRefused
 from claudlobby.config import BotConfig, FleetConfig, ProjectConfig, SystemDefaultsConfig
 from claudlobby.context import Context
-from claudlobby.message_transport import TransportOutcome
+from claudlobby.message_transport import SESSION_ABSENT, TransportOutcome
 from claudlobby.paths import Paths
-from claudlobby.plane import (owner_source, provider_signin, registry_emit, starter_team, team_answer, team_projects,
+from claudlobby.plane import (owner_answers, owner_source, provider_signin, registry_emit, starter_team, team_answer, team_projects,
                               view)
-from claudlobby.plane.db import connect, db_file
+from claudlobby.plane.db import connect, connect_ro, db_file
 from claudlobby.plane.emit_api import emit_batch
 from claudlobby.plane.identity import resolve, resolve_party
 from claudlobby.plane.ids import ensure_host_uid, mint, mint_msg_id
 from claudlobby.plane.owner_access import OwnerAccess
 from claudlobby.plane.owner_setup import managed_setup
 from claudlobby.plane.owner_source import bind_source
+from claudlobby.plane.provider_signin import LinkStore, ProviderSignin
 from claudlobby.report_payload import ReportPayload
 from claudlobby.stdio_json import wire as frame_bytes
 from claudlobby.stop_record import write_stop
-from tests import (test_host_install as host, test_owner_computer_run as link_run,
+from claudlobby.task_queries import list_task_escalations
+from claudlobby.update_job import update_job_label
+from tests import (test_host_install as host, test_host_start_again as again, test_linux_system_preinstall as root_steps, test_owner_computer_run as link_run,
                    test_plane_owner_connected_actions_http as actions_door,
                    test_plane_owner_connected_http as reads_door, test_plane_owner_setup_http as setup_door,
                    test_projects_read as projects_read, test_team_answer as answer_run,
@@ -59,7 +64,7 @@ from tests.plane_setup import initialize_plane
 from tests.test_plane_delivery import _nbytes, _sha
 from tests.test_host_install import local_install_source  # noqa: F401
 from tests.test_plane_owner_connected_actions_http import active, cold, connected_actions, gateway, tmp_path  # noqa: F401
-from tests.test_plane_owner_setup import _signin_ended, _signin_until, link_signin, setup_authority  # noqa: F401
+from tests.test_plane_owner_setup import _link_provider, _signin_ended, _signin_until, link_signin, setup_authority  # noqa: F401
 from tests.test_plane_owner_setup_http import full_package  # noqa: F401
 from tests.test_plane_owner_workspace_http import HOST, OWNER
 from tests.test_plane_workspace_assertion import profile  # noqa: F401
@@ -106,10 +111,10 @@ class Team:
             moment.at += 1
             alias = f"bot:{name}/{bot}"
             actors[bot] = tasks.TaskActor(resolve_party(self.conn, alias, now=moment.iso(), fleet_uid=fleet_uid), alias)
-        self.fleet = FleetConfig(name, name, "lead", mission="Build and look after the shop's website.", bots={
+        self.fleet = FleetConfig(name, name, "lead", display_name="Büro am Markt", mission="Build and look after the shop's website.", bots={
             "lead": BotConfig("lead", "lead", ["project-team"], mission="Plan the work and check it.",
                               manages=["engineer", "reviewer"], model="opus"),
-            "engineer": BotConfig("engineer", "engineer", ["project-team"], mission="Write the code.",
+            "engineer": BotConfig("engineer", "engineer", ["project-team"], display_name="Zoë", made_from="cast.ivo", mission="Write the code.",
                                   reports_to="lead", model="sonnet"),
             "reviewer": BotConfig("reviewer", "reviewer", ["project-team"], mission="Check every change.",
                                   reports_to="lead", model="sonnet")},
@@ -574,6 +579,113 @@ def actions(connected_actions, monkeypatch):  # noqa: F811
     return samples
 
 
+# --- a person's answer to a bot's question ----------------------------------------------------------------
+
+@pytest.fixture
+def question_answers(connected_actions, moment, monkeypatch):  # noqa: F811
+    samples, door = Samples(), connected_actions
+    for real, shown in (("example", FLEET), ("manager", "lead"), ("worker", "engineer")):
+        samples.name(real, shown)
+    root, ctx = door.adapter.root, door.ctx
+    samples.say(root.resolve(), DATA)
+    samples.say("fleet=example", "fleet=" + FLEET)
+    lead = replace(ctx, caller=ctx.bots["manager"], caller_fleet_uid=ctx.fleet_uid)
+    team = dict(expected_owner=door.owner, fleet_uid=ctx.fleet_uid)
+
+    def ask(case, operation, body):
+        answer = actions_door.post(door, operation, body)
+        samples.http("actions/answer", case, answer, {"post": ACTIONS + operation, "body": body})
+        return answer.json()
+
+    def read(name, case, suffix):
+        answer = door.client.get(READS + suffix, headers={
+            "Origin": actions_door.ORIGIN, "Authorization": "Bearer " + door[8]})
+        samples.http("reads/" + name, case, answer, "GET " + READS + suffix)
+
+    def question(words, title="Write the opening times page"):
+        """A new task with one question on it, and the press that answers it."""
+        moment.at += 60
+        task = tasks.admit(lead, str(uuid4()), title=title).task_id
+        done = tasks.escalate(lead, str(uuid4()), task, question=words)
+        with closing(connect_ro(db_file(root))) as conn:
+            asked = [item.event_id for item in list_task_escalations(conn, fleet_uid=ctx.fleet_uid).items
+                     if item.task_id == done.task_id]
+        return {"request_id": str(uuid4()), "kind": "answer", "scope": told["scope"], "submitted_at": moment.iso(),
+                "target": {"recipient": lead.caller.uid, "task_id": task, "question_id": asked[-1]}}
+
+    room, yes = {"room": "example", "kind": "answer"}, {"body": "Yes, until noon."}
+    actions_door.allow(door, "message")
+    ask("not-allowed", "context", room)
+    actions_door.allow(door, "answer")
+    told = ask("may-answer", "context", room)
+    with monkeypatch.context() as wire:
+        actions_door.receiver(wire)
+        first = question("Is the shop open on Sundays?")
+        ask("answered", "send", {**first, **yes})
+        ask("answered-receipt", "receipt", first)
+        ask("pressed-again", "send", {**first, **yes})
+        answers_to_send.note(root, "example", first["target"]["question_id"], "manager")
+        for case, word in (("an-update-holds-it", "held"), ("nobody-can-say-whether-it-arrived", "unknown")):
+            with monkeypatch.context() as staged:
+                staged.setattr(application_questions, "answer_reached", lambda *_, _word=word, **__: (_word, lead.caller.uid))
+                ask(case, "receipt", first)
+        answers_to_send.forget(root, "example", first["target"]["question_id"])
+        ask("the-same-press-with-other-words", "send", {**first, "body": "No."})
+        ask("already-answered", "send", {**first, "request_id": str(uuid4()), "body": "No."})
+        gone = question("Which photo goes on top?")
+        ask("too-long", "send", {**gone, "body": "a" * 4001})
+        with monkeypatch.context() as held:
+            def busy(*_, **__):
+                raise task_questions.TaskBusyError("being changed")
+            held.setattr(task_questions, "answer_question", busy)
+            ask("busy", "send", {**gone, **yes})
+        with monkeypatch.context() as broken:
+            def lost(*_, **__):
+                raise OSError("the disk went away")
+            broken.setattr(task_questions, "answer_question", lost)
+            ask("unknown", "send", {**gone, **yes})
+        with monkeypatch.context() as unproven:
+            unproven.setattr(task_questions, "_asker", lambda *_: None)
+            ask("not-proven", "send", {**gone, **yes})
+        task_questions.withdraw_question(lead, str(uuid4()), gone["target"]["question_id"])
+        ask("taken-back", "send", {**gone, **yes})
+        ask("no-such-question", "send", {**gone, "target": {**gone["target"], "question_id": "ev_" + "f" * 32}, **yes})
+    with monkeypatch.context() as wire:
+        kept = message_operations.send_message
+        wire.setattr(message_operations, "send_message", lambda *args, **more: kept(
+            *args, **more, transport=lambda *_, **__: TransportOutcome("failed", reason=SESSION_ABSENT),
+            clear=lambda *_, **__: None))
+        wire.setattr(message_operations, "read_recipient_box", lambda *_, **__: None)
+        wire.setattr(message_transport, "place_for_a_message", lambda *_, **__: "unknown")
+        waits = question("Shall the page show the holidays?")
+        ask("saved-and-the-bot-is-stopped", "send", {**waits, **yes})
+        wire.setattr(message_transport, "place_for_a_message", lambda *_, **__: "menu")
+        ask("saved-and-the-bot-shows-a-menu", "receipt", waits)
+        read("channel", "what-a-person-answered", "channel?fleet=example")
+        read("task", "an-answer-that-waits", f"tasks/{waits['target']['task_id']}?fleet=example")
+        ended = question("Shall the page have a map?")
+        actions_door.post(door, "send", {**ended, **yes})
+        tasks.withdraw(lead, str(uuid4()), ended["target"]["task_id"], reason="Not needed after all.")
+        ask("the-task-ended-first", "receipt", ended)
+        stuck = question("Shall the page show the staff?")
+        actions_door.post(door, "send", {**stuck, **yes})
+        answers_to_send.note(root, "example", stuck["target"]["question_id"], answers_to_send.STUCK)
+        ask("it-can-not-be-sent-any-more", "receipt", stuck)
+        door.access.revoke_answers(**team)
+        ask("no-longer-allowed", "send", {**waits, **yes})
+        actions_door.allow(door, "answer")
+        told = actions_door.post(door, "context", room).json()  # its own words are in "may-answer"
+        ask("saved-and-the-permission-was-removed", "receipt", {**waits, "scope": told["scope"]})
+    (root / "state/plane/capture.json").write_text(json.dumps({"*": "metadata"}))
+    with monkeypatch.context() as stopped:
+        for module in (application_questions, owner_answers):
+            stopped.setattr(module, "runs", lambda *_: False)
+        private = question("Which price do we show?")
+        ask("start-the-team-first", "send", {**private, **yes})
+        read("waiting", "a-team-that-keeps-no-words-is-stopped", "waiting?fleet=example")
+    return samples
+
+
 # --- setting a computer up -----------------------------------------------------------------------------
 
 TOKEN_LINE = "export CLAUDE_CODE_OAUTH_TOKEN='sk-ant-oat01-" + "x" * 80 + "'\n"
@@ -832,13 +944,14 @@ def ran(samples, file, case, asked, seen, run):
 class Guide(OwnerStdio):
     """The computer guide's real channel, with a page at the other end that asks for ``intent`` and says yes.
 
-    ``frames`` is every line of it in order, by who sent it.
+    ``frames`` is every line of it in order, by who sent it. ``presses`` are what the person does next, in order: the
+    state each waits for, and the line it sends or what happens then instead.
     """
 
     def __init__(self, **intent):
         (incoming, self._page), (heard, outgoing) = os.pipe(), os.pipe()
         super().__init__(incoming, outgoing)
-        self._heard, self._intent, self.frames = os.fdopen(heard), intent, []
+        self._heard, self._intent, self.frames, self.presses = os.fdopen(heard), intent, [], []
 
     def emit(self, kind, **body):
         super().emit(kind, **body)
@@ -849,10 +962,14 @@ class Guide(OwnerStdio):
                     "binding_sha256": None, "finish_setup": None, "update_record": None, **self._intent}
         elif kind == "proposal":
             says = {"type": "decide", "proposal_id": frame["proposal_id"], "digest": frame["digest"], "approve": True,
-                    "actor_alias": frame["proposal"]["scope"]["alias"]}
+                    **({"actor_alias": frame["proposal"]["scope"]["alias"]} if "alias" in frame["proposal"]["scope"] else {})}
+        elif self.presses and frame.get("state") == self.presses[0][0]:
+            says = dict(self.presses.pop(0)[1])
+            if callable(says.get("type")):
+                return says["type"]()
         else:
             return
-        says.update(version=1, seq=len(self.frames) // 2 + 1, session_id=frame["session_id"])
+        says.update(version=1, seq=sum("page" in line for line in self.frames) + 1, session_id=frame["session_id"])
         self.frames.append({"page": says})
         os.write(self._page, frame_bytes(says))
 
@@ -935,9 +1052,19 @@ def team(owner_clock, profile, tmp_path, monkeypatch):  # noqa: F811
     run(quiet, "finishes-a-start-with-no-goal", {})
     state("a-team-with-no-goal-is-running")
     failed = another("failed")
-    team_start._stopped(failed, monkeypatch, "after finalizing")
+    team_start._stopped(failed, monkeypatch, "after dispatch")
+    team_start._saved(failed, job_clock={"pending_at": 1})  # and then the computer restarted
     setup_reads(samples, failed.access, profile)("a-start-that-failed")
     run(failed, "the-last-start-failed", goal)
+    cut = another("cut")
+    team_start._stopped(cut, monkeypatch, "after finalizing")
+    setup_reads(samples, cut.access, profile)("a-start-that-never-began")
+    run(cut, "starts-after-one-that-never-began", goal)
+    changed = another("changed")
+    team_run._changed_and_cleared(changed, monkeypatch)
+    samples.say(str(changed.root.resolve()), DATA.replace("/home/claudlobby", "~"))  # as a person's own folder shows
+    setup_reads(samples, changed.access, profile)("a-start-that-left-a-changed-file")
+    run(changed, "starts-again-past-a-changed-file", {**goal, "again": True})
     return samples
 
 
@@ -968,6 +1095,155 @@ def link(tmp_path, monkeypatch):  # noqa: F811
 
     again("said-no-to-a-replacement", decline={"link_provider"})
     again("said-yes-to-a-replacement")
+    return samples
+
+
+@pytest.fixture
+def link_over_run(tmp_path, monkeypatch):  # noqa: F811
+    """Claude's sign-in over the run itself, from the start to its result: only the page and Claude are stand-ins."""
+    samples = Samples()
+    link = link_run.LinkComputer(tmp_path, monkeypatch)
+    computer, root = link.computer, link.computer.case.root
+    samples.say(root.resolve(), DATA)
+    samples.say(tmp_path.resolve() / "home", "/home/claudlobby")
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setattr(computer.access, "_clock", lambda: float(NOW))
+    scope, program, _, env = _link_provider(computer.access, monkeypatch, tmp_path)
+    computer.profile.provider.write_bytes(program.read_bytes())
+
+    def run(case, word, *presses):
+        channel = Guide(link_claude=word, binding_sha256="b" * 64)
+        channel.presses = [(state, {"type": kind, **body}) for state, kind, body in presses]
+        with monkeypatch.context() as clock:
+            clock.setattr(owner_stdio, "time", SimpleNamespace(time=lambda: float(NOW), monotonic=time.monotonic))
+            channel.hello()
+            asked = channel.start(computer=True)["link_claude"]
+            try:
+                channel.emit("result", **guide.run_computer(
+                    SimpleNamespace(update_record=None, link_claude=True, replace_claude=asked == "signin_replace", link_signin=True),
+                    computer.paths(), computer.access, consent=StdioGuideConsent(channel), profile=computer.profile).data)
+            except StdioRefused as refused:  # both as owner_stdio.dispatch sends them
+                channel.emit("error", code=refused.code, state="stopped", retry=False, **refused.data)
+        assert not channel.presses, channel.frames
+        channel.close()
+        samples.add("runs/signin", case, request={"link_claude": asked}, frames=channel.frames)
+
+    run("the-person-stops-before-a-code", "signin", ("signin_waiting", "cancel", {}))
+    with monkeypatch.context() as short:
+        short.setattr(provider_signin, "SECONDS", provider_signin.CODE_MARGIN + 2)
+        run("a-link-that-ran-out-and-another", "signin", ("signin_ended", "new_code", {}), ("signin_waiting", "cancel", {}))
+    links = LinkStore(computer.access)
+    elsewhere, attempt = ProviderSignin(links), str(uuid4())
+    approval = approve_signin(links, scope, over_run=True)
+    elsewhere.begin(None, approval, attempt)
+    end = time.monotonic() + 15
+    while elsewhere.status(None, approval, attempt)["state"] != "waiting":
+        assert time.monotonic() < end, "the other run's sign-in never waited for a code"
+        time.sleep(0.02)
+
+    def code_sent(sent):
+        with computer.access._connection(write=True) as conn:
+            conn.execute("UPDATE setup_provider SET code_delivered=? WHERE attempt_id=?", (sent, attempt))
+    code_sent(1)
+    run("another-one-is-being-checked", "signin")
+    code_sent(0)
+    run("a-yes-ends-one-that-waits-for-its-code", "signin", ("signin_waiting", "cancel", {}))
+    elsewhere.shutdown()
+    run("every-frame-of-a-sign-in", "signin", ("signin_waiting", "submit_code", {"code": "only-a-part"}),
+        ("signin_code_refused", "submit_code", {"code": CODE}))
+    assert "CLAUDE_CODE_OAUTH_TOKEN=" in env.read_text()
+    run("signed-in-already", "signin")
+    update = root / "state/update.json"
+    before = update.read_text()
+    run("an-update-ends-one-with-no-code", "signin_replace", ("signin_waiting", lambda: update.write_text(
+        json.dumps({**json.loads(before), "maintenance": False, "phase": "quiesce"})), {}))
+    update.write_text(before)
+    with computer.access._connection(write=True) as conn:  # as a run that was killed while Claude checked its code
+        conn.execute("UPDATE setup_provider SET state='waiting', reason=NULL WHERE retired=0")
+    run("nobody-knows-how-the-last-one-ended", "signin_replace", ("signin_waiting", "cancel", {}))
+    return samples
+
+
+@pytest.fixture
+def first_setup(owner_clock, tmp_path, monkeypatch):
+    """The computer guide on a computer nobody has set up yet, from its first card to its last."""
+    samples, website = Samples(), guide._WORKSPACE_ORIGINS
+    computer = link_run.Computer(tmp_path, monkeypatch)
+    case, home = computer.case, tmp_path / "home"
+    # The user's own unit folder, which a new computer doesn't have yet.
+    units = case.directory = case.native.directory = computer.profile.units = home / ".config/systemd/user"
+    case.scope["directory"] = str(units)
+    samples.say(update_job_label(case.installation), update_job_label(SimpleNamespace(directory=INSTALLED)))
+    samples.say(case.installation.directory, INSTALLED)
+    samples.say(case.root.resolve(), DATA)
+    samples.say(case.settings, str(computer.profile.policy))
+    samples.say(home, "/home/claudlobby")
+    samples.say(guide.LINUX_TAILSCALE, "/usr/bin/tailscale")
+    for stand_in, real in zip(guide._WORKSPACE_ORIGINS, website):
+        samples.say(stand_in, real)
+
+    def run(name, **ending):
+        ran(samples, "computer", name, {}, lambda: computer.channel, lambda: computer.run(**ending).data)
+
+    run("said-no-to-the-start", decline={"start_workspace"})
+    run("only-the-start-is-left")
+    written, asked = case.settings.read_text(), computer.channel.scopes[0]["settings"]
+    assert hashlib.sha256(written.encode()).hexdigest() == asked["sha256"]
+    samples.texts("runs/computer", "only-the-start-is-left", {asked["path"]: written})
+    return samples
+
+
+@pytest.fixture
+def root(tmp_path, monkeypatch):
+    """The root step on a new Ubuntu computer: what it says it will do, before anybody says yes."""
+    samples = Samples()
+    with monkeypatch.context() as patched:  # its stand-ins for root's files go before the samples are read
+        module = root_steps.payload()
+        computer = root_steps.Computer(module, patched, tmp_path)
+        patched.setattr(module.time, "time", lambda: float(NOW))
+
+        def plan(case, kind):
+            request = {"schema_version": 1, "request_id": str(uuid4()), "artifact_sha256": computer.sha, "kind": kind,
+                       "selection": {"account": "claudlobby", "uid": 1002, "node_key": root_steps.NODE_KEY}}
+            answer = module.execute("inspect", request, computer.source, computer.daemon)
+            samples.add("setup/root", case, request=request, answer=answer)
+            return answer["proposal"]
+
+        native, installed = module.native, root_steps.INSTALLED.replace("ii  gh 2.45.0-1ubuntu0.3 amd64\n", "")
+        jq, gh = root_steps.SIMULATED, "Inst gh (2.45.0-1ubuntu0.3 Ubuntu:24.04/noble [amd64])\n"
+        offered = True
+
+        def apt(argv, effect=False):
+            """The packages of this computer, and whether Ubuntu's lists have gh."""
+            if argv[0] == "/usr/bin/dpkg-query":
+                return installed
+            if argv[:2] == ["/usr/bin/apt-cache", "policy"]:
+                return "gh:\n  Installed: (none)\n  Candidate: (none)\n"
+            if "--simulate" not in argv:
+                return native(argv, effect)
+            names = argv[argv.index("--") + 1:]
+            if "gh" in names and not offered:
+                raise module.Refusal("native_inspection_failed")
+            return (jq if "jq" in names else "") + (gh if "gh" in names else "")
+
+        patched.setattr(module, "native", apt)
+        plan("read-the-package-lists-again", "index-refresh")
+        plan("prepare-the-system", "system")
+        offered = False
+        plan("prepare-the-system-without-gh", "system")
+        offered = True
+        computer.add_team(1002)
+        plan("prepare-the-system-after-the-packages-failed", "system")
+        installed = root_steps.INSTALLED + "ii  jq 1.7.1-3build1 amd64\nii  libjq1 1.7.1-3build1 amd64\n"
+        manager = module.manager_plan
+        patched.setattr(module, "manager_plan", lambda selected: {**manager(selected), "linger": True})
+        patched.setattr(module, "relay_state", lambda *_: "present")
+        relay = plan("prepare-the-system-again", "system")["relay"]
+        units = module.relay_units(1002, "claudlobby", "/home/claudlobby")
+        assert relay["units"] == {name: hashlib.sha256(text.encode()).hexdigest() for name, text in units.items()}
+        samples.texts("setup/root", "prepare-the-system-again", units)
+        computer.daemon.serve = plan("open-the-private-address", "ingress")["after"]
+        plan("open-the-private-address-again", "ingress")
     return samples
 
 
@@ -1067,8 +1343,26 @@ def updates(local_install_source, tmp_path):  # noqa: F811
     (bare / "account").mkdir(parents=True, mode=0o700)
     (bare / "account").chmod(0o700)
     run("check", "nothing-installed", bare, bare / "account", "update-status", compare_revision=revision)
+    looks = {"compare_revision": revision, "detail_version": 1}  # as setup looks at a computer
+    run("check", "setup-looks-at-a-new-computer", bare, bare / "account", "update-status", **looks)
     run("update", "nothing-to-update", bare, bare / "account", "update", expected_installed_revision="a" * 40,
         target_revision="b" * 40)
+    cut = tmp_path / "cut"
+    cut.mkdir()
+    home = cut / "account"
+    home.mkdir(mode=0o700)
+    host.invoke_fixture(cut, home, local_install_source, "prepare", fail_download=True)
+    run("check", "an-install-was-cut-off", cut, home, "update-status", **looks)
+    run("check", "an-install-of-another-version-was-cut-off", cut, home, "update-status",
+        **{**looks, "compare_revision": "f" * 40})
+    host.invoke_fixture(cut, home, local_install_source, "prepare")
+    family = home / ".local/share/claudlobby-browser"
+    record = host._record(home, revision, "start")
+    run("check", "a-start-never-handed-over", cut, home, "update-status", **looks)
+    run("update", "a-start-goes-on", cut, home, "update-continue", {"continue": [0, host._outcome(record)]},
+        request_id=record["request_id"])
+    (family / "notes").mkdir(mode=0o700)
+    run("check", "setups-folder-holds-something-else", cut, home, "update-status", **looks)
     home, family = host._prepared(tmp_path, local_install_source, setup="started")
     later, _ = host._commit(family / "install/src", "HEAD")
     pair = {"expected_installed_revision": revision, "target_revision": later}
@@ -1097,7 +1391,50 @@ def updates(local_install_source, tmp_path):  # noqa: F811
     return samples
 
 
-WORLDS = ("reads", "actions", "setup", "projects", "signin", "replacement", "team", "link", "project", "answers", "updates")
+@pytest.fixture
+def start_again(tmp_path, monkeypatch):  # noqa: F811
+    """A computer that was prepared and never started, as the test of its removal stages one."""
+    samples = Samples()
+    before = os.umask(0o077)
+
+    def run(case, at, home, action):
+        code, answer = again.invoke_start(at, home, action, host.frame(source_revision=again.NEW, expected_uid=os.geteuid()), commits=False)
+        samples.add("runs/start-again", case, exit=code, answer=answer, request={
+            "action": action, "input": {"schema_version": 1, "expected_uid": 1000, "source_revision": again.NEW}})
+
+    def computer(name):
+        at = tmp_path / name
+        at.mkdir()
+        with monkeypatch.context() as patch:
+            _, home, family, _ = again.world(at, patch)
+        return at, home, family
+
+    try:
+        at, home, family = computer("prepared")
+        run("it-can-start-again", at, home, "start-again-status")
+        run("cleared", at, home, "start-again")
+        run("nothing-left-to-clear", at, home, "start-again")
+        at, home, family = computer("cut-off")
+        again.cut_off(family, 1)
+        look = {"compare_revision": again.NEW, "detail_version": 1}
+        result, answer, _ = host.invoke_update(at, home, "update-status", host.update_frame(**look))
+        samples.add("runs/check", "a-removal-was-cut-off", exit=result.returncode, answer=answer, request={
+            "action": "update-status", "input": {"schema_version": 1, "expected_uid": 1000, **look}})
+        run("a-removal-was-cut-off", at, home, "start-again-status")
+        run("the-second-press-finishes-it", at, home, "start-again")
+        at, home, family = computer("started")
+        again.put(family / "data/state/config.json", b"{}")
+        run("a-team-was-started", at, home, "start-again-status")
+        at, home, family = computer("written")
+        again.put(family / "data/fleet.yaml", b"bots: {}\n")
+        run("somebody-wrote-a-team", at, home, "start-again-status")
+    finally:
+        os.umask(before)
+    return samples
+
+
+WORLDS = ("reads", "actions", "setup", "projects", "signin", "replacement", "team", "link", "link_over_run", "first_setup", "root", "project",
+          "answers", "question_answers", "updates", "start_again")
 
 
 @pytest.mark.parametrize("world", WORLDS)

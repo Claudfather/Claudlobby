@@ -60,6 +60,7 @@ from .known_values import (
 )
 from .mcp_resolve import required_vars as _mcp_required_vars
 from .paths import Paths, _iter_fleet_dirs, detect_vault
+from .reference_hints import APPLY_SETTINGS
 
 _CADENCE_RE = re.compile(r"^\d+[mhd]$")
 _ORG_REPO_RE = re.compile(r"^[\w.-]+/[\w.-]+$")
@@ -1885,9 +1886,9 @@ def _validate_fleet(fleet: FleetConfig, report: ValidationReport) -> None:
             )
 
 
-#: Where the public-write guard finds itself, its Python and this computer's files.
+#: Where the public-write guard finds its Python and this computer's list.
 _PUBLIC_WRITE_GUARD_NEEDS = frozenset(
-    {"BASH_ENV", "CLAUDLOBBY_NATIVE_DIR", "CLAUDLOBBY_ROOT", "HOME", "PYTHONHOME", "PYTHONPATH"})
+    {"BASH_ENV", "HOME", "PYTHONHOME", "PYTHONPATH"})
 
 
 def _validate_reserved_env(fleet: FleetConfig, report: ValidationReport) -> None:
@@ -1895,10 +1896,10 @@ def _validate_reserved_env(fleet: FleetConfig, report: ValidationReport) -> None
 
     Both blocks are emitted after everything else in bot.conf, so the same key
     there silently wins at source time (last assignment wins). Reserved, hard
-    error: the composer's invariants (``COMPOSED_INVARIANT_ENV``) and the public-write
-    guard's own names always, what that guard needs (``_PUBLIC_WRITE_GUARD_NEEDS``)
-    for a bot that has it, and the projects tier map's namespace when projects.yaml
-    composes one.
+    error: the composer's invariants (``COMPOSED_INVARIANT_ENV``), the public-write
+    guard's own names and the mention rule's (``GH_MENTION_``) always, what that
+    guard needs (``_PUBLIC_WRITE_GUARD_NEEDS``) for a bot that has it, and the
+    projects tier map's namespace when projects.yaml composes one.
     """
     from .composer import COMPOSED_INVARIANT_ENV  # local: composer imports config, not us
 
@@ -1911,6 +1912,11 @@ def _validate_reserved_env(fleet: FleetConfig, report: ValidationReport) -> None
                         f"bot '{bot_name}': {block} key '{key}' can't be set in a team's file. The list of "
                         "words to keep out of public places belongs to this computer. Remove the key"
                     )
+                elif key.startswith("GH_MENTION_"):
+                    report.errors.append(
+                        f"bot '{bot_name}': {block} key '{key}' can't be set in a team's file. To let bots "
+                        "mention somebody on GitHub, use github.mention_allowlist. Remove the key"
+                    )
                 elif bot.public_write_guard and key in _PUBLIC_WRITE_GUARD_NEEDS:
                     report.errors.append(
                         f"bot '{bot_name}': {block} key '{key}' can't be set for a bot that has "
@@ -1918,8 +1924,8 @@ def _validate_reserved_env(fleet: FleetConfig, report: ValidationReport) -> None
                     )
                 elif key in COMPOSED_INVARIANT_ENV:
                     report.errors.append(
-                        f"bot '{bot_name}': {block} key '{key}' is reserved — bot.conf "
-                        "composes it for every bot, and this entry would override it"
+                        f"bot '{bot_name}': {block} key '{key}' is reserved. Claudlobby sets "
+                        "it itself for every bot. Remove the key"
                     )
                 elif project_prefixes and key.startswith(project_prefixes):
                     report.errors.append(
@@ -2433,7 +2439,7 @@ def _validate_timers(fleet: FleetConfig, report: ValidationReport) -> None:
             "operator sends /checkin by hand. Arm it with `defaults: { "
             "jobs: { manager-checkin: { enroll: true } } }` in fleet.yaml, "
             "then ask the operator to apply it with "
-            "`claudlobby --root <data-root> host update apply FULL_COMMIT_SHA`."
+            f"`{APPLY_SETTINGS}`."
         )
 
 

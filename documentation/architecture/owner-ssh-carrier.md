@@ -321,9 +321,12 @@ answers `computer_ready` in the process that dispatched a start. Its refusals
 are `type: "error"` frames, as today's guide sends them (`code`, `state:
 "stopped"`, `retry: false`): `use_full_guide` when today's guide retains a
 first-team approval or Launch, or the computer is in any other state;
-`start_failed` when the start stopped or a started computer's lasting service
-did not answer within 15 seconds, with `line` (display text only; it can name a
+`start_failed` when the start stopped, with `line` (display text only; it can name a
 path under the account's home) and the record's `request_id`;
+`service_silent` when the computer is started and its lasting service did not answer
+within 15 seconds or is set up for another address, so that trying the start again is no cure;
+`workspace_link_differs` when this computer keeps a workspace link that ended, that is
+from an earlier pairing or that belongs to another website, which this run never replaces;
 `revision_differs`, from the prelude itself, when the installed revision is
 not the requested one. A computer part-way through today's cards, with no
 approval or Launch retained, is taken over by this run. A stopped start is continued by its request
@@ -379,7 +382,7 @@ is `invalid_request` (exit 2). Each answer is one line of at most 8192 bytes:
 
 | Action | Operation | Request keys | Answer |
 |---|---|---|---|
-| `update-status` | `host-update-status-v1` | `compare_revision` (optional), `ingress_node_key` (optional), `system_leaf_sha256` (optional, with `ingress_node_key`), `browser_status_version` (optional), `expected_update` (optional, with version 2) | `state` (`absent` or `recorded`), `recorded_revision`, `installed_revision`, `receipt_is_ancestor`, `binding_sha256`, `setup` (`untouched`, `in_use` or `started`), `interpreter` (`same` or `changed`), `update` (or `browser_status` when requested), `relation` (`same`, `ahead` or `other`) when asked, `system` (`settled`, `optional` or `unsettled`) when asked, and `ingress` (`exact`, `differs` or `unknown`) when asked |
+| `update-status` | `host-update-status-v1` | `compare_revision` (optional), `ingress_node_key` (optional), `system_leaf_sha256` (optional, with `ingress_node_key`), `browser_status_version` (optional), `expected_update` (optional, with version 2), `detail_version` (optional) | `state` (`absent` or `recorded`), `recorded_revision`, `installed_revision`, `receipt_is_ancestor`, `binding_sha256`, `setup` (`untouched`, `in_use` or `started`), `interpreter` (`same` or `changed`), `update` (or `browser_status` when requested), `relation` (`same`, `ahead` or `other`) when asked, `system` (`settled`, `optional` or `unsettled`) when asked, and `ingress` (`exact`, `differs` or `unknown`) when asked |
 | `update` | `host-update-v1` | `expected_installed_revision`, `target_revision` | `state` `updating`, `request_id`, `target` |
 | `update-continue` | `host-update-continue-v1` | `request_id` | `state` `updating`, `request_id`, `target` |
 
@@ -597,6 +600,65 @@ Python keeps its byte pin, and a runtime replaced since preparation is refused
 (exit 6). So in practice the answer is `same` or a refusal;
 `interpreter: changed` is only a defensive fallback.
 
+### Asking for the details
+
+Without `detail_version`, `update-status` answers `unavailable` for every
+installation it cannot use. Setup sends `"detail_version":1` (never beside
+`browser_status_version`) to learn what stands there and what comes next. The
+answers above stay as they are and gain `fault` and `left_off`, and three more
+states answer with exit 0. In those, every key of a finished installation is
+null.
+
+- `incomplete`: an install was cut off. `recorded_revision` is its version, and `relation`
+  compares it with `compare_revision`; both are null when it stopped before it noted one. It
+  has passed the checks `prepare` makes of what is there. Next, with `same` or null, `prepare`
+  goes on; with `other` it refuses this version.
+- `busy`: an install or another setup step is at work. Look again.
+- `blocked`: what is there cannot be used, or an install that was cut off cannot go on.
+  `fault` says why.
+
+After `incomplete` with `other`, and after `blocked`, the client asks [`start-again-status`](#starting-again-on-a-computer-that-never-started)
+before it says anything: a removal that was cut off reads here as `blocked` with `unknown_content`, and
+only `start-again-status` says `eligible` for it.
+
+`fault` is one of:
+
+- `identity_changed`: a part of the install is missing or not as setup left it.
+- `source_mismatch`: the copy of Claudlobby's source is missing or changed.
+- `source_locked`: Git left a lock or a part-written file in that copy. It is at work, or
+  was cut off. If it is still there on a later look, somebody has to look at it.
+- `unknown_content`: something is in setup's folder that setup did not put there, cannot
+  read, or finds with other permissions.
+- `home_folders`: the account's home, `.local` or `.local/share` is a link, belongs to
+  somebody else, or can be written by others.
+- `account_changed`: the account is not the one the client named, or not an ordinary one.
+- `unsupported_platform`, `prerequisite_missing`, `prerequisite_unusable`: the system, or
+  its Git or Python.
+
+`left_off` is `true` when a start or an update was written down, was never
+handed to the updater, and nobody is handing it over now: the updater's lock is
+free, and a second read still finds it so. `update-continue` with its
+`request_id` goes on with it. It is `false` in every other case (a team
+preparation too, which only its own Launch hands over) and null where nothing
+is installed or the lock cannot be read.
+
+With `ingress_node_key` the answer also has `ingress_in_way`: what the root
+card would refuse to replace when `ingress` is `differs`.
+
+- `older_address`: this account's own route under another name of this computer, alone or beside today's.
+- `another_account`: the route of a Claudlobby in another account.
+- `another_program`: anything else on port 443, or a Tailscale Serve that somebody runs
+  by hand, on any port.
+- `funnel`: the address is open to the internet.
+- `tailscale`: Tailscale isn't running, is too old, gives no certificates, or this is
+  another node than the one named.
+
+It is null when nothing is in the way or it cannot be told. A `busy` or
+`blocked` answer has none of `system`, `ingress` and `ingress_in_way`. A read
+that fails or runs out of time, a foreign `claudlobby` on the PATH and the shell's own refusals
+answer as they do without the key. `detail_version` grants nothing, and the
+actions check everything again themselves.
+
 ### Tailscale releases
 
 Every reader of the system `tailscaled` admits the same releases, from one
@@ -657,6 +719,92 @@ signed-in node (`Running`, `Self`, `CertDomains`, `CapMap`, a serve-config POST)
 is not checked. A scheduled failure opens, or comments on, an issue labelled
 `tailscale-canary`; the fix is a core change or, as a last resort, a temporary
 maximum in `native_versions.py`.
+
+## Starting again on a computer that never started
+
+`host-install-v1.sh` has two more actions for a computer that was prepared (and
+may have had setup cards approved) but whose team was never started. They take
+the same request line as `prepare` and `status`: `schema_version` 1,
+`source_revision` (the pin the client wants) and `expected_uid`. They delete
+files on the person's computer, so they refuse by default. Each answer is one
+canonical line of at most 8192 bytes.
+
+| Action | Operation | Answer |
+|---|---|---|
+| `start-again-status` | `host-start-again-status-v1` | `state` `eligible` (`next` `start_again`), `absent` (`next` `prepare`), or a refusal |
+| `start-again` | `host-start-again-v1` | `state` `removed` (`next` `prepare`), `absent`, or a refusal |
+
+A refusal is `state` `refused` with a `code` (exit 4), or `state` `busy` with
+`preparation_in_progress` (exit 4). A malformed request is `invalid_request`
+(exit 2). Anything not listed here is `state` `unavailable`, `code` `unavailable`
+(exit 6), and the client reads `start-again-status` again. Codes: `account_changed`
+(the account, or on a Mac the admitted runtime, is not this installer's),
+`already_current` (a finished install at the requested revision: nothing to clear;
+one that was cut off there is cleared like any other), `identity_changed` (the receipt, `installation.json` or the checkout's
+commit is not what this installer wrote), `started` (a sign that a team ran, below),
+`in_use` (a lock is held: a launcher, an update, the owner connection, Preview or a
+Claude sign-in), `unknown_content` (a name, kind, owner, mode or device the installer
+does not write, a link where a folder belongs, or a changed device), `team_files`
+(`data/local` or `data/fleet.yaml` is there and nothing else says that anything
+started: a team somebody wrote, which is theirs to move) and
+`first_team_not_empty` (`~/claudfather-projects/first-team` holds something, which
+the next guide would refuse). Nothing is removed on any refusal.
+
+The checks run in this order, under the locks. The account check; then a look for an
+unfinished `start-again/` folder, first, because after `install/` has moved nothing
+else shows the computer was prepared (a family folder with neither is `absent`; one
+holding other content but no `install/` is `unknown_content`). Then, in order,
+`install/preparation.lock` (the preparation), `data/state/runtime-use.lock`,
+`update.lock` (when it exists), `owner/owner.sock.lock`, `setup-preview.lock`,
+`provider-signin.lock`, `owner/owner.sock.guide` and `data/.env.lock`. These locks are opened without the preparation lock's empty-file
+rule, because some hold bytes. Then: the receipt (every binding field except the
+revision, the Linux interpreter digest exempt, `installation.json` exact, the checkout's
+`HEAD` equal to the receipt's revision; a preparation that stopped before it finished
+may lack or part-have its checkout and environment); the never-started list; the units
+folder; the first-team folder; and the exact content list. The never-started list is
+`data/runtime`, and in `data/state` `config.json`, `selected-release.json`,
+`update.json`, `update-work`, `releases`, `activations`, `migrations`, `config-plans`,
+`restored-backup*`, `setup-finish-*` and `plane/plane.db*`; the updater's job definition
+in `install/bin`; any systemd unit file (a name beginning `claudlobby`, or ending in a unit
+suffix) on Linux; a LaunchAgent named `com.claudlobby.*` or `claudlobby-*` on a Mac. Team
+files come after these. The
+content list names, for each folder, every file this product writes there, including the
+leftovers a crash can leave (`.update-*`, `.installation-*`, `.launcher-*`, `.host-uid.*.tmp`,
+`.owner-access-*`, `.env.tmp-claudlobby-*`, `owner.sock.guide-stop`, `.owner-policy-*`, `.claude-stage-*`, a sign-in attempt's folder);
+`src`, `env`, `staging` and `provider-profile` are owned trees, checked only for kinds,
+owner and device. Two of the files a person may write in are read as well, and somebody's own
+text in them answers `unknown_content`: `data/.env` may hold nothing but the Claude sign-in that
+setup saves, and the checkout of a finished install may have no edits and no added files. Removal then moves `data`, `staging`, `provider-profile`,
+`provider-bin`, `host-policy` and last `install` into `family/start-again`, syncs, and deletes
+with a walk that never follows a link and refuses to cross a device. Every lock is held
+through the last rename. A second press finishes an interrupted removal, or runs every check
+again if `install/` is still in place.
+
+What is kept: the first-team folder, units, the Mac `runtime/` (Mac only), and on Linux the
+team account, linger, System tools, the Serve route and root receipts.
+
+`start-again-status` writes nothing and takes no lock exclusively. It holds the preparation
+lock shared, and probes each other lock shared for an instant. A launcher takes
+`runtime-use.lock` shared, so a probe never disturbs it, but the status cannot see a running
+launcher: only `start-again`, which takes that lock exclusively, does. What a probe can disturb,
+for that instant, is a process that takes a lock exclusively without retrying: an owner server
+("already has a running server") and Launch ("another update is running"). Preview and the
+sign-in lease retry 50 times at 10 ms. `start-again` creates no file: a missing `update.lock`
+is skipped, and a refusal leaves the computer byte-identical. The updater command makes that file
+without the runtime lock; one that is run by hand in the middle of a removal leaves an empty
+`data/state/update.lock`, which later answers `unknown_content`.
+
+The carrier must give `start-again` a long budget of at least 130 seconds (the installer's own
+is 120); the default 20 seconds would cut a slow delete. That is safe, since a second press
+finishes it. `start-again-status` fits the short budget (the installer's own is 15 seconds).
+
+On a Mac, the guide holds no lock between its operations: close other setup tabs before
+pressing Start again. When the managed runtime is not admitted the shell answers `unavailable`
+(exit 6) for these actions, not `runtime_not_admitted`; a pin that changes the Mac runtime
+descriptor therefore makes them unreachable on a Mac, which is out of scope here. Update
+operations remain Linux only. The website carrier must admit the two actions on both systems,
+with the Mac request shape and the `/bin/` prefix; that is future work. Until then they are
+inert.
 
 ## Launch
 

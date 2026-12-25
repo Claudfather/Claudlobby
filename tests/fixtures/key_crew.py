@@ -17,6 +17,7 @@ from itertools import count
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import time
@@ -48,6 +49,11 @@ def like(target: str, fake):
 
     stands_in.__signature__ = takes  # for another one that is made like this
     return stands_in
+
+
+def tells_length(text: str, value: str) -> bool:
+    """Whether ``text`` has the length of ``value``, other than by chance in a path or an address."""
+    return str(len(value)) in re.sub(r"/\S+|\d+(?:\.\d+){3}(?::\d+)?", "", text)
 
 
 class Crew:
@@ -87,7 +93,7 @@ class Crew:
         stand_in("claudlobby.credentials.declared_by_bot", lambda name, *_a, **_k: copy(self.needs[name]))
         for module in ("connector_changes", "key_listing", "credential_check"):
             stand_in(f"claudlobby.{module}.resolve_operation_scope", lambda **_k: (self.contexts[0], None))
-        for module in ("connector_changes", "key_listing", "key_checks"):
+        for module in ("connector_changes", "key_listing", "key_removal", "key_checks"):
             stand_in(f"claudlobby.{module}.plan_fleet", plan)
         stand_in("claudlobby.credential_check.mutation_admission", lambda *_a, **_k: nullcontext(SimpleNamespace(
             snapshot={"fleets": {}}, release_id="r-made-up")))
@@ -115,21 +121,21 @@ class Crew:
         folder, bot = context.paths.bot_runtime(name), context.fleet.bots[name]
         files = [path for path in (self.home / ".env", self.root / ".env", context.paths.fleet_config_dir / ".env",
                                    folder / ".env", folder / "bot.conf") if path.is_file()]
-        if self.shell:
+        gave = {one: text for path in files for one, text in read(path).items()}
+        if self.shell:  # which gets that from start-bot.sh, and then reads the files itself
             script = "".join(f". '{path}'\n" for path in files)
             out = subprocess.run([self.shell, "-c", f"set -a\n{script}env -0"], capture_output=True, text=True, check=True,
-                                 stdin=subprocess.DEVNULL, env={"PATH": os.environ["PATH"], "HOME": str(self.home)}).stdout
+                                 stdin=subprocess.DEVNULL,
+                                 env={**gave, "PATH": os.environ["PATH"], "HOME": str(self.home)}).stdout
             gave = dict(one.split("=", 1) for one in out.split("\0") if one)
-        else:
-            gave = {one: text for path in files for one, text in read(path).items()}
         if bot.telegram.token_env and gave.get(bot.telegram.token_env):
             gave["TELEGRAM_BOT_TOKEN"] = gave[bot.telegram.token_env]
         self.sessions[team, name], self.process[team, name] = "ready", next(self._next)
         self.variables[self.process[team, name]] = {**gave, **has}
 
-    def down(self, name: str) -> None:
-        self.sessions[FLEET, name] = "absent"
-        self.process.pop((FLEET, name), None)
+    def down(self, name: str, team: str = FLEET) -> None:
+        self.sessions[team, name] = "absent"
+        self.process.pop((team, name), None)
 
     def unseen(self, name: str, team: str = FLEET) -> None:
         """Its session runs, and what it has cannot be read, as before its shell has become Claude."""
@@ -181,7 +187,7 @@ def scripted(answers, seen: list[str]):
         def show(self):
             """Everything typed here is shown."""
 
-        def ask(self, prompt):
+        def hidden(self, prompt):
             seen.append(prompt)
             answer = self.answers.pop(0)
             answer = answer() if callable(answer) else answer
@@ -189,7 +195,13 @@ def scripted(answers, seen: list[str]):
                 raise answer
             return answer
 
-        hidden = ask
+        def ask(self, prompt, *, ends=False):
+            try:
+                return self.hidden(prompt)
+            except KeyboardInterrupt:  # as the real one
+                if ends:
+                    raise
+                return ""
 
     terminal = Script()
     yield terminal

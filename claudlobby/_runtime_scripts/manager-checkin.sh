@@ -7,7 +7,7 @@
 #   not to wake is not a failure. rc 2 is the ONE refusal: a malformed call.
 #
 # ARMING is enrollment, not a flag: `defaults.jobs.manager-checkin.enroll: true`
-# in fleet.yaml, then host update apply FULL_COMMIT_SHA. The PER-BOT gate is the
+# in fleet.yaml, then claudlobby host update apply. The PER-BOT gate is the
 # composed `checkin` skill (a copy, its SKILL.md translated for the bot's
 # agent CLI, #3312) -- that excludes a worker and an
 # opted-out manager outright (bot_is_manager is false for the worker; the
@@ -76,13 +76,23 @@ esac
 case "$MAX_QUIET_S" in ''|*[!0-9]*)
     printf 'manager-checkin: --max-quiet-s takes whole seconds, got: %s\n' "$MAX_QUIET_S" >&2; exit 2 ;;
 esac
+# Both guards let a leading zero through, and $(( )) reads one as octal.
+MIN_GAP_S=$((10#$MIN_GAP_S)) MAX_QUIET_S=$((10#$MAX_QUIET_S))
 
 ROOT="${CLAUDLOBBY_ROOT:-$(cd "$LIB_DIR/.." && pwd)}"
 export CLAUDLOBBY_ROOT="$ROOT"
 LOG="${MANAGER_CHECKIN_LOG:-$ROOT/logs/manager-checkin.log}"
 setup_log_dir "$LOG"
 TS="$(ts_iso)"
-SINCE="$(epoch_to_iso_utc "$(( $(date +%s) - MIN_GAP_S ))")"
+# THE GAP RUNS FROM TICK TO TICK (#2341). A beat's checkin_triggered row is
+# written after its send, so it is a little younger than its tick, and the
+# timer's ticks stand whole beats of 900 s apart. Counted from the row, the tick
+# that should end a 2700 s gap always fell short of it by the time of the send,
+# and the beat came every 60 minutes, not every 45. So a gap of a beat or more is
+# read 120 s short, many times what a send takes.
+GAP_READ_S=$MIN_GAP_S
+[ "$MIN_GAP_S" -lt 900 ] || GAP_READ_S=$((MIN_GAP_S - 120))
+SINCE="$(epoch_to_iso_utc "$(( $(date +%s) - GAP_READ_S ))")"
 
 ck_skip() {   # <bot_dir> <bot_id> <reason> <log note>
     echo "$TS SKIP $FLEET/$2 -- $4" >> "$LOG"
@@ -224,23 +234,26 @@ ck_unchanged() {
 }
 
 # ck_skipped_in_gap <bot_id> <reason> -- rc 0 when the window already holds a
-# checkin_skipped row with this reason. A skip that can repeat for hours records
-# its row at most once a gap: one row a window says the beat is alive and why it
-# is quiet, where a row every tick would say it 96 times a day. A window read
-# that fails records the row.
+# checkin_skipped row with this reason, 1 when it holds none, 2 when the read
+# failed. A skip that can repeat for hours records its row at most once a gap:
+# one row a window says the beat is alive and why it is quiet, where a row every
+# tick would say it 96 times a day. A failed read is the caller's to decide.
 ck_skipped_in_gap() {
-    ck_rows "$1" checkin_skipped "$SINCE" && grep -qF "\"reason\":\"$2\"" "$HITS"
+    ck_rows "$1" checkin_skipped "$SINCE" || return 2
+    grep -qF "\"reason\":\"$2\"" "$HITS"
 }
 
 # ck_skip_limited <bot_dir> <bot_id> -- a beat a usage limit holds: the log line
-# every tick, its row once a gap.
+# every tick, its row once a gap. A tick that cannot read the rows writes its log
+# line only: it cannot know the gap has its row, and a hold lasts hours.
 ck_skip_limited() {
-    local note
+    local note rc=0
     note="held by a usage limit until $(epoch_to_iso_utc "$USAGE_LIMIT_UNTIL"), not firing"
-    if ck_skipped_in_gap "$2" usage_limit; then
-        echo "$TS SKIP $FLEET/$2 -- $note" >> "$LOG"
-    else
+    ck_skipped_in_gap "$2" usage_limit || rc=$?
+    if [ "$rc" = 1 ]; then
         ck_skip "$1" "$2" usage_limit "$note"
+    else
+        echo "$TS SKIP $FLEET/$2 -- $note" >> "$LOG"
     fi
 }
 

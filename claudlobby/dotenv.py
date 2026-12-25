@@ -5,10 +5,12 @@ files, not the full POSIX env-var grammar. Helpers:
 
   - read(path)               → parse to dict, strips `export ` prefix and quotes
   - written(path)            → each name's last line as the file holds it
-  - set_key, remove_key      → change one key's lines and no other byte
-  - edit(path, change)       → what set_key, remove_key and a render's empty
-                               lines go through: one lock, one private atomic
-                               write
+  - set_key, set_keys, remove_key
+                             → change a key's lines, or several keys' in one
+                               step, and no other byte
+  - lines_for(path, name)    → the lines that remove_key takes out
+  - edit(path, change)       → what these and a render's empty lines go
+                               through: one lock, one private atomic write
   - set_key_file(...)        → save a key that is a file, under state/keys/
   - _write_config(...)       → the one private writer: 0600 temp file, fsync,
                                read back, atomic replace (shared with fleet
@@ -27,9 +29,11 @@ documentation/env-file-grammar.md is its definition.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
+from datetime import datetime
 import errno
 import fcntl
+from itertools import count
 import logging
 import os
 import re
@@ -252,13 +256,13 @@ def name_refusal(name: str) -> str | None:
     return None
 
 
-def _value_refusal(name: str, value: str) -> str | None:
-    """Why ``value`` cannot be written, without any part of it, or None."""
+def value_refusal(value: str) -> str | None:
+    """Why ``value`` cannot be written, to follow a word for it and without any part of it, or None."""
     if "'" in value:
-        return (f"the value for {name} holds a single quote ('), which a .env line cannot hold: "
+        return ("holds a single quote ('), which a .env line cannot hold: "
                 "create another key at the provider and save that one")
     if not _VALUE.fullmatch(value):
-        return (f"the value for {name} holds something other than plain printable characters, such as a line "
+        return ("holds something other than plain printable characters, such as a line "
                 "break, a tab or an accented letter: copy it again, or create another key at the provider")
     return None
 
@@ -268,20 +272,25 @@ def key_line(name: str, value: str) -> str:
     return f"export {name}='{value}'"
 
 
-def set_key(path: Path, name: str, value: str, *, check_only: bool = False,
-            last_check: Callable[[], None] | None = None, waiting: Callable[[str], None] | None = None) -> None:
-    """Replace every assignment of ``name`` with one line, or append it.
+def set_key(path: Path, name: str, value: str, **how) -> None:
+    """``set_keys`` for one name, with the same ``how``."""
+    set_keys(path, {name: value}, **how)
+
+
+def set_keys(path: Path, values: dict[str, str], *, check_only: bool = False,
+             last_check: Callable[[], None] | None = None, waiting: Callable[[str], None] | None = None) -> None:
+    """Replace every assignment of each name in ``values`` with one line, or append it.
 
     Keeps every other byte of the file, its comments and order, and creates a missing file. A new
     line goes last; when the file does not end in a newline it gets one first. An empty ``value``
     is an assignment too: it hides one from a level above. Refuses, as a ``CommandFailure``, a
-    reserved name, a name or value outside the grammar, and a file whose lines for ``name`` it
+    reserved name, a name or value outside the grammar, and a file whose lines for a name it
     cannot replace whole (:func:`_with_line`), naming the rule or the line and never the value.
 
-    Replacing is one step. The new file is written beside the old one, 0600, synced and read back
-    before one rename puts it in place, so when any of these fails the caller gets the error and the
-    file still holds the old key. When this returns, the file holds the new one. A file that is a
-    link, or that changed since it was read, is refused.
+    Replacing is one step for all the names. The new file is written beside the old one, 0600, synced
+    and read back before one rename puts it in place, so when any of these fails the caller gets the
+    error and the file still holds every old key. When this returns, the file holds the new ones. A
+    file that is a link, or that changed since it was read, is refused.
 
     ``last_check`` is a caller's own check. It runs under the file's lock, right before the rename
     (or before returning, when the line is already there). Whatever it raises reaches the caller,
@@ -292,24 +301,34 @@ def set_key(path: Path, name: str, value: str, *, check_only: bool = False,
     with a line that names that process, then with "". The wait has no limit of its own, and
     whatever ``waiting`` raises ends it with nothing written. Without one, the line goes to stderr.
     """
-    refusal = name_refusal(name) or _value_refusal(name, value)
-    if refusal is not None:
-        raise CommandFailure("invalid_argument", refusal)
-    line = key_line(name, value) + "\n"
-    edit(path, lambda before: _with_line(before, name, line, path), check_only=check_only, last_check=last_check,
-         waiting=waiting)
+    for name, value in values.items():
+        if refusal := name_refusal(name):
+            raise CommandFailure("invalid_argument", refusal)
+        if refusal := value_refusal(value):
+            raise CommandFailure("invalid_argument", f"the value for {name} {refusal}")
+
+    def change(before: bytes) -> bytes:
+        after = before
+        for name, value in values.items():
+            line = key_line(name, value) + "\n"
+            _with_line(before, name, line, path)  # so that a refusal gives the row that the file on disk has
+            after = _with_line(after, name, line, path)
+        return after
+
+    edit(path, change, check_only=check_only, last_check=last_check, waiting=waiting)
 
 
-def remove_key(path: Path, name: str, *, check_only: bool = False,
-               waiting: Callable[[str], None] | None = None) -> None:
-    """Remove every assignment of ``name``, and no other byte of the file.
+def remove_key(path: Path, name: str, *, check_only: bool = False, last_check: Callable[[], None] | None = None,
+               waiting: Callable[[str], None] | None = None) -> bool:
+    """Remove every assignment of ``name``, and no other byte of the file. Returns whether there was one.
 
     A name that is not there, or a missing file, is nothing to do. A reserved name can be removed:
-    its line may be what stops a bot. ``check_only`` and ``waiting`` are ``set_key``'s.
+    its line may be what stops a bot. ``check_only``, ``last_check`` and ``waiting`` are ``set_keys``'s.
     """
     if not _NAME.fullmatch(name):
         raise CommandFailure("invalid_argument", name_refusal(name))
-    edit(path, lambda before: _with_line(before, name, "", path), check_only=check_only, waiting=waiting)
+    return edit(path, lambda before: _with_line(before, name, "", path), check_only=check_only, last_check=last_check,
+                waiting=waiting)
 
 
 def edit(path: Path, change: Callable[[bytes], bytes], *, check_only: bool = False,
@@ -323,7 +342,7 @@ def edit(path: Path, change: Callable[[bytes], bytes], *, check_only: bool = Fal
     process at work and stays: removing a lock file races with a process opening it. An editor takes
     no such turn, so the file is read again right before the rename, and one that changed is
     refused. Unchanged bytes are not written again, and the file's mode is still made private.
-    ``last_check``, ``check_only`` and ``waiting`` are ``set_key``'s.
+    ``last_check``, ``check_only`` and ``waiting`` are ``set_keys``'s.
     """
     refuse_unsafe_destination(path)
     if not os.access(path.parent, os.W_OK | os.X_OK):
@@ -451,13 +470,26 @@ def _statements(text: str) -> Iterator[tuple[int, str, list[str], str]]:
 
 
 #: After ``NAME=``: one value without a bare space, ``;``, ``|``, backtick or ``$(``, then perhaps ``;`` and a comment.
-#: In ``NAME= OTHER=x`` the space ends an empty value, and ``NAME=(`` begins a list of them.
-_ONE_VALUE = r"""(?!\s*\(|\s+\w+\+?=)\s*(?:'[^']*'|"(?:\\.|[^"\\])*"|\\.|(?!\$\()[^\s;|`'"\\])*\s*;?\s*(?:#.*)?\n?"""
+#: In ``NAME= OTHER=x`` the space ends an empty value, and ``NAME=(`` begins a list of them. No two parts here can take the
+#: same text, or a long line would take very long: so a row's first ``#`` outside quotes is where the last part begins.
+_ONE_VALUE = (r"""(?!\s*\(|\s+\w+\+?=)\s*(?:(?:'[^']*'|"(?:\\.|[^"\\])*"|\\.|(?!\$\()[^\s;|`'"\\#])+\s*)?"""
+              r"""(?:;\s*)?(?:#.*)?\n?""")
 #: A word that sets a name.
 _SETS = re.compile(r"([A-Za-z_]\w*)(?:\[[^]]*\])?\+?=")
 #: The words that open and close a block, wherever they stand.
 _OPENS = re.compile(r"case|for|if|select|until|while|(?:\S*\(\))?\{")
 _CLOSES = frozenset({"done", "esac", "fi", "}"})
+
+
+def _begins(name: str) -> re.Pattern[str]:
+    """What a line for ``name`` begins with, as any reader takes it."""
+    return re.compile(rf"\s*(?:export\s+)?{name}\s*=")
+
+
+def lines_for(path: Path, name: str) -> list[str]:
+    """The lines of ``path`` for ``name``, without their ends: those that ``remove_key`` takes out when it refuses none."""
+    begins = _begins(name)
+    return [line for line in _present(path).decode("utf-8", "surrogateescape").split("\n") if begins.match(line)]
 
 
 def _with_line(before: bytes, name: str, line: str, path: Path) -> bytes:
@@ -487,9 +519,9 @@ def _with_line(before: bytes, name: str, line: str, path: Path) -> bytes:
         return refusal(row, what + above, f"make it one, with quotes around a value that has spaces, or take {name} out "
                                           "of it, or delete the line")
 
-    begins = re.compile(rf"\s*(?:export\s+)?{name}\s*=")
+    begins = _begins(name)
     whole = re.compile(begins.pattern + _ONE_VALUE)
-    address = re.compile(begins.pattern + r"[^\s&'\"]*\?(?!\S*&&)[^&]*&")
+    address = re.compile(begins.pattern + r"[^\s&'\"?]*\?(?!\S*&&)[^&]*&")
     sets = re.compile(rf"(?:^|\$\{{){name}(?:\[[^]]*\])?[:+]?=")
     after_list = re.compile(rf"\){name}(?:\[[^]]*\])?\+?=")  # zsh reads two names in `OTHER=(a)KEY=b`
     holds = re.compile(rf"(?<!\w){name}(?!\w)")
@@ -502,7 +534,7 @@ def _with_line(before: bytes, name: str, line: str, path: Path) -> bytes:
         others = [] if several else [found for found in map(_SETS.match, words) if found and found[1] != name]
         if address.match(text):  # there `&b=2` is one more part of the value
             others = [found for found in others if _NAME.fullmatch(found[1])]
-        if whole.fullmatch(text) and not several and not others:
+        if not several and not others and whole.fullmatch(text):
             within = within or (row if blocks else 0)
             if not placed:
                 after.append(line)
@@ -535,17 +567,22 @@ def _with_line(before: bytes, name: str, line: str, path: Path) -> bytes:
 # Keys that are files
 # ----------------------------------------------------------------------
 
-#: Where keys that are files live, under the data root: ``<fleet>/<NAME>``, or ``<fleet>/<bot>/<NAME>``.
+#: Where keys that are files live, under the data root: ``<fleet>/<NAME>.<date>-<time>``, or in the folder ``<bot>`` there.
 KEY_FILES = "state/keys"
 _FOLDER = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+
+
+def key_file_copy(name: str) -> str:
+    """What the file of a key is called while it is written, up to a random end: a save that is killed can leave it there."""
+    return f".tmp-{name}-"
 
 
 def set_key_file(root: Path, fleet: str, name: str, content: bytes, *, bot: str | None = None) -> Path:
     """Save a key that is a file, for the fleet or for one ``bot``, and return its path.
 
-    0600 in 0700 folders, replaced in one step as ``set_key`` replaces a line. A service whose own
-    program finds its file through a variable also needs that variable saved once, with this path,
-    through ``set_key``.
+    Each save has a path of its own, and no older file is touched: so the variable that a bot runs with
+    says which file it started with. 0600 in 0700 folders, and there whole or not at all. The bots get it
+    once the variable that their program finds it through has this path (``set_key``).
     """
     if not _NAME.fullmatch(name):
         raise CommandFailure("invalid_argument", name_refusal(name))
@@ -561,7 +598,9 @@ def set_key_file(root: Path, fleet: str, name: str, content: bytes, *, bot: str 
         if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid():
             raise CommandFailure("conflict", f"conflict: {private} is not a folder this account owns; nothing was saved")
         private.chmod(0o700)
-    path = folder.joinpath(*owners, name)
-    refuse_unsafe_destination(path)
-    _write_config(path, content, replace=True, prefix=".tmp-")
-    return path
+    now = datetime.now().strftime("%Y-%m-%d-%H%M%S")
+    for at in count(1):
+        path = folder.joinpath(*owners, f"{name}.{now}" + f"-{at}" * (at > 1))
+        with suppress(CommandFailure):  # something has that name, by a save in the same second or a clock set back
+            _write_config(path, content, replace=False, prefix=key_file_copy(name))
+            return path

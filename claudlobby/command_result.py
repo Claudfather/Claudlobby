@@ -17,6 +17,7 @@ from .reference_hints import PrefixHint, ReferenceHint
 _EXITS = {"internal_error": 1, "selection_defect": 1, "invalid_argument": 2, "not_found": 3,
           "conflict": 4, "wrong_reference": 4, "ambiguous_reference": 4,
           "delivery_unknown": 5, "delivery_failed": 5, "notification_failed": 5,
+          "notification_unverified": 5,
           "unavailable": 6, "spooled": 6, "commit_unknown": 5,
           "total_failure": 3, "downgrade": 4, "migration_required": 7,
           "release_mismatch": 7, "timeout": 8,
@@ -60,7 +61,7 @@ _PUBLIC = {("brief",): "brief", ("host", "releases"): "host.releases", ("host", 
 _PUBLIC.update({(domain, verb): f"{domain}.{verb}" for domain, verbs in (
     ("canary", ("up", "down", "list", "servers", "crash", "clear", "tick")),
     ("context", ("show",)), ("bot", ("list", "show", "capabilities", "status", "session", "logs", "usage", "start", "stop", "restart", "handoff", "interrupt", "compact", "move", "add", "create", "remove")),
-    ("fleet", ("list", "show", "status", "logs", "uptime", "utilization", "inbox", "usage", "start", "stop", "restart", "reconcile", "reload", "pulse", "notify", "move")), ("project", ("list", "show", "merge")),
+    ("fleet", ("list", "show", "status", "logs", "uptime", "utilization", "inbox", "usage", "start", "stop", "restart", "reconcile", "reload", "pulse", "notify", "move")), ("project", ("list", "show", "merge", "look", "bring-back", "take-latest")),
     ("task", ("list", "show", "reviews", "admit", "assign", "withdraw", "reassign", "escalate", "nudge", "move", "feedback")),
     ("assignment", ("show", "deliver", "reschedule", "accept", "progress", "block", "return", "complete", "fail")),
     ("message", ("show", "receipt", "wait", "send", "reply")),
@@ -71,13 +72,15 @@ _PUBLIC.update({("bot", "automation", action): f"bot.automation.{action}"
                 for action in ("status", "pause", "resume", "record")})
 _PUBLIC.update({("task", "permission", action): f"task.permission.{action}"
                 for action in ("request", "show", "check", "approve", "decline", "revoke")})
-_PUBLIC.update({("connector", "keys", action): f"connector.keys.{action}" for action in ("set", "list", "test")})
+_PUBLIC.update({("task", "question", action): f"task.question.{action}" for action in ("show", "answer", "withdraw")})
+_PUBLIC.update({("connector", "keys", action): f"connector.keys.{action}" for action in ("set", "remove", "list", "test")})
 _PUBLIC.update({("host", "backup", action): f"host.backup.{action}"
                 for action in ("create", "inspect", "restore")})
 _PUBLIC.update({("host", "owner", action): f"host.owner.{action}"
-                for action in ("status", "initialize", "confirm", "revoke", "serve", "bind-source",
+                for action in ("status", "connect", "disconnect", "initialize", "confirm", "revoke", "serve", "bind-source",
                                "allow-messages", "revoke-messages", "allow-nudges", "revoke-nudges",
-                               "allow-feedback", "revoke-feedback", "allow-permissions", "revoke-permissions", "allow-mission", "revoke-mission")})
+                               "allow-feedback", "revoke-feedback", "allow-answers", "revoke-answers",
+                               "allow-permissions", "revoke-permissions", "allow-mission", "revoke-mission")})
 _PUBLIC.update({("plane", action): f"plane.{action}" for action in
                 ("doctor", "emit", "emit-batch", "expire", "status", "spool", "prune", "registry")})
 _PUBLIC.update({("config", "mission", action): f"config.mission.{action}"
@@ -267,6 +270,13 @@ class ResultArgumentParser(argparse.ArgumentParser):
             return super().parse_args(tokens, namespace)
         finally:
             _invocation.reset(reset)
+
+    def parse_known_args(self, args=None, namespace=None):
+        """A command with an ``extra`` gets what is left over in that, and refuses it with a reason of its own."""
+        given, rest = super().parse_known_args(args, namespace)
+        if rest and isinstance(getattr(given, "extra", None), list):
+            given.extra, rest = [*given.extra, *rest], []
+        return given, rest
 
     def error(self, message):
         command, json_output = _invocation.get()

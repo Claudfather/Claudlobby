@@ -157,9 +157,8 @@ class _ChangedIssue(str):
 #: The longest ``read_settled`` reads again, and its waits between reads: 1, 2, 4, 8, then 15 s each.
 SETTLE_S = 120
 _SETTLE_FIRST_S, _SETTLE_MOST_S = 1.0, 15.0
-#: The one clock and sleep that time every settled re-read: ``read_settled`` and the operator gate
-#: (``require_operator_context``) look them up here at each call, so a test's fake clock
-#: (``tests/settle_clock.py``) patches this pair and moves both.
+#: The one clock and sleep that time every re-read: ``read_settled`` and ``read_observed`` look them up here
+#: at each call, so a test's fake clock (``tests/settle_clock.py``) patches this pair and moves both.
 clock, sleep = time.monotonic, time.sleep
 
 
@@ -202,6 +201,55 @@ def read_settled(read, *, settle_s: float = SETTLE_S, pace_from_start: bool = Fa
             else:
                 sleep(min(wait, left))
         wait = min(wait * 2, _SETTLE_MOST_S)
+
+
+#: Re-reads, after the first, of a read refused only because loaded jobs could not be observed.
+UNOBSERVABLE_REREADS = 3
+#: Seconds, counted from the first such refusal, within which each of those re-reads
+#: starts; the waits before them add up to no more.
+UNOBSERVABLE_REREAD_S = 5.0
+#: The first wait before such a re-read; each wait after it is twice the one before,
+#: and every wait is cut to the time left.
+_UNOBSERVABLE_FIRST_WAIT_S = 1.0
+
+
+def read_observed(read, *, settle_s: float = SETTLE_S):
+    """``read_settled(read)``, also read again while it refuses only because loaded jobs could not be observed.
+
+    A Mac raises that (``UnobservableLoadedJobs``) while Spotlight indexes: its short-lived helpers are listed,
+    and gone or not to be asked a moment later. Each re-read is a whole new ``read_settled``: at most
+    ``UNOBSERVABLE_REREADS`` of them, after waits of 1 s that double, each cut to what is left of
+    ``UNOBSERVABLE_REREAD_S`` seconds counted from the first such refusal. Both kinds of re-read share
+    ``settle_s`` seconds from the start: none starts once it is spent, so the answer comes within ``settle_s``
+    plus one whole read. The last refusal then stands. Only a later complete read passes: no job is taken for
+    ours or for harmless by its name.
+    """
+    from .command_result import CommandFailure
+
+    deadline = clock() + settle_s
+    window = None
+    wait = _UNOBSERVABLE_FIRST_WAIT_S
+    rereads = 0
+    while True:
+        try:
+            return read_settled(read, settle_s=max(0.0, deadline - clock()))
+        except (CommandFailure, InventoryError) as failure:
+            if unobservable_jobs(failure) is None:
+                raise
+            now = clock()
+            if window is None:
+                window = now + UNOBSERVABLE_REREAD_S
+            left = min(window, deadline) - now
+            if rereads >= UNOBSERVABLE_REREADS or left <= 0:
+                raise
+        sleep(min(wait, left))
+        wait *= 2
+        rereads += 1
+
+
+def unobservable_jobs(failure):
+    """The ``UnobservableLoadedJobs`` that ``failure`` is, or was raised from; None for any other refusal."""
+    return next((each for each in (failure, failure.__cause__) if isinstance(each, UnobservableLoadedJobs)), None)
 
 
 def _moved(failure):
@@ -251,12 +299,12 @@ class Adapter:
         "svc_inventory_failed", "svc_inventory_launchd_batch",
         "svc_activation_snapshot", "svc_activation_assert_external", "svc_activation_assert_external_each",
         "svc_activation_pause", "svc_activation_resume", "svc_activation_reload",
-        "svc_activation_clear_runtime_mask",
+        "svc_activation_clear_runtime_mask", "svc_activation_retire",
         "svc_activation_start", "svc_activation_quiet", "svc_activation_cgroup_members",
         "svc_activation_bot_fence",
         "svc_activation_bot_ready", "svc_activation_handoff", "svc_bot_native_session",
         "svc_activation_stop_private_server",
-        "svc_bot_enroll_exact", "svc_bot_disenroll_exact", "svc_bot_session_observe",
+        "svc_bot_enroll_exact", "svc_bot_disenroll_exact", "svc_bot_session_observe", "svc_bot_first_use",
         "svc_bot_control_exact", "svc_stop_look",
         "svc_host_job_run_exact", "svc_job_witness", "svc_job_stop_exact", "svc_job_reload",
         "svc_update_job_enroll_exact", "svc_update_job_run_exact", "svc_update_job_exec",
@@ -396,7 +444,7 @@ class OnePassAdapter:
       Each block whose ``Id`` is its unit answers that unit's next property read, once;
       any other unit, or a batch that fails or does not answer one block per unit, is
       read alone, as before.
-    - With ``batch_launchd`` (the operator gate on a Mac, and the update forecast),
+    - With ``batch_launchd`` (on a Mac: the operator gate, an update's own read and its forecast),
       ``prefetch_launchd`` supplies each macOS print status and both streams once, under the
       same deadline as individual reads, and ``_launchd_callers`` asks the ancestry questions
       over one fresh job list. Movement of any job then refuses the read (``CatalogChanged``).
@@ -1881,7 +1929,7 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
                     if observe_darwin(name) is None:
                         fresh_loaded = _catalog(adapter.read("svc_inventory_catalog"))[4]
                         if name in fresh_loaded:
-                            raise InventoryError("new loaded ownership is unobservable")
+                            issues.append(_UnobservableJob(f"{name}: new loaded ownership is unobservable"))
                 except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as exc:
                     issues.append(f"{name}: new loaded ownership is unknown: {exc}")
         elif only_names is None:

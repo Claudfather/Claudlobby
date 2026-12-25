@@ -43,11 +43,6 @@ _FLEET = """\
 def _root(tmp_path: Path, env: str | None = None) -> Path:
     root = tmp_path / "r"
     root.mkdir(parents=True, exist_ok=True)
-    # The REAL resolver, not a stub: the whole reason env_tiers shells out is
-    # that a Python copy of the cascade drifts from the runtime (#1226), and a
-    # test that stubs it certifies the copy instead of the contract.
-    if not (root / "lib").exists():
-        (root / "lib").symlink_to(REPO / "claudlobby/_runtime_scripts")
     (root / "fleet.yaml").write_text(dedent(_FLEET))
     if env is not None:
         (root / ".env").write_text(env)
@@ -418,6 +413,15 @@ def test_the_table_leads_with_the_opt_ins(tmp_path):
         if s.polarity == sw.OPT_IN:
             assert s.key in text and s.arm in text
             assert s.why_opt_in in text
+
+
+def test_the_table_says_that_a_fleet_jobs_on_is_its_setting(tmp_path):
+    job = _state(_resolve(tmp_path), "task-recheck")
+    assert "removed by hand" in sw.format_table([job])
+    assert "removed by hand" not in sw.format_table([_state(_resolve(tmp_path, "TASK_RECHECK_ENABLED=0\n"), job.switch.key)])
+    # The sweep has no enroll of its own.
+    sweep = sw.SwitchState(switch=next(s for s in sw.SWITCHES if s.key == "code-audit-sweep"), on=True, source="fleet.yaml")
+    assert "removed by hand" not in sw.format_table([sweep])
 
 
 def _cli(root: Path, *argv):

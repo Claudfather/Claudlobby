@@ -19,13 +19,24 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import resource
+import shlex
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
 from tests.conftest import constructed_env, read_fleet_events
-from tests.test_credential_echo_guard import SHORT_AND_LONG, _env_with_no_temp_folder, _file_size_limit_zero
+from tests.test_credential_echo_guard import (
+    SHORT_AND_LONG,
+    TEXT,
+    _beside_a_quick_decider,
+    _breadcrumbs,
+    _env_with_no_temp_folder,
+    _file_size_limit_zero,
+    _path_with_a_jq_that_fails_on,
+)
 from tests.test_plane_events_door import _serving
 
 REPO = Path(__file__).resolve().parent.parent
@@ -52,11 +63,11 @@ def tree(tmp_path):
     return os.path.realpath(vault), os.path.realpath(proj)
 
 
-def _run(payload: dict, vault: str | None) -> tuple[int, str]:
-    env = constructed_env()
+def _run(payload: dict, vault: str | None, guard: Path = GUARD, **more: str) -> tuple[int, str]:
+    env = constructed_env(**more)
     if vault is not None:
         env["CLAUDRON_VAULT_PATH"] = vault
-    p = subprocess.run(["bash", str(GUARD)], input=json.dumps(payload),
+    p = subprocess.run(["bash", str(guard)], input=json.dumps(payload),
                        capture_output=True, text=True, env=env, timeout=60)
     return p.returncode, p.stdout
 
@@ -221,6 +232,43 @@ class TestTheHookEndToEnd:
         assert p.returncode == 0, (p.returncode, p.stderr)
         assert _decision(p.stdout) == "deny", p.stdout
 
+    def test_the_command_is_judged_from_standard_input(self, tree):
+        vault, project = tree
+        _check_bash(vault, vault, "git checkout -b x #" + TEXT, "deny")
+        _check_bash(vault, project, "git checkout -b x #" + TEXT, None)
+
+    def test_the_command_is_judged_as_typed(self, tree):
+        vault, _ = tree
+        # Bash ends a line, and so a comment, at a newline only.
+        _check_bash(vault, vault, "ls # not run:\rgit checkout -b x", None)
+        _check_bash(vault, vault, "ls # run:\ngit checkout -b x", "deny")
+
+    def test_the_reason_reaches_jq_through_the_pipe(self, tree, tmp_path):
+        vault, _ = tree
+        lone = _beside_a_quick_decider(tmp_path, GUARD, "vault-git-decide.py", "deny\t" + TEXT)
+        rc, out = _run({"tool_name": "Bash", "cwd": vault,
+                        "tool_input": {"command": "git checkout -b x"}}, vault, lone)
+        assert rc == 0 and _decision(out) == "deny"
+        reason = json.loads(out)["hookSpecificOutput"]["permissionDecisionReason"]
+        assert reason.startswith(f"git {TEXT} inside the vault") and reason.endswith("if you believe this is wrong.")
+
+    def test_an_answer_that_is_not_built_leaves_a_breadcrumb(self, tree, tmp_path):
+        vault, _ = tree
+        lone = _beside_a_quick_decider(tmp_path, GUARD, "vault-git-decide.py", "deny\tcheckout")
+        log, path = _breadcrumbs(tmp_path), _path_with_a_jq_that_fails_on("permissionDecisionReason", tmp_path)
+        assert _run({"tool_name": "Bash", "cwd": vault,
+                     "tool_input": {"command": "git checkout -b x"}}, vault, lone, PATH=path) == (0, "")
+        assert "answer not built" in log.read_text()
+
+    def test_a_decider_that_does_not_start_leaves_a_breadcrumb(self, tree, tmp_path):
+        vault, _ = tree
+        lone = _beside_a_quick_decider(tmp_path, GUARD, "vault-git-decide.py", "deny\tcheckout")
+        (tmp_path / "vault-git-decide.py").write_text("no Python here\n")
+        log = _breadcrumbs(tmp_path)
+        assert _run({"tool_name": "Bash", "cwd": vault,
+                     "tool_input": {"command": "git checkout -b x"}}, vault, lone) == (0, "")
+        assert "decider failed" in log.read_text()
+
 
 # --- the decision is recorded as data ---------------------------------------
 
@@ -233,11 +281,12 @@ class TestTheDecisionIsRecordedAsData:
 
     Read back from the plane the real door writes, under a throwaway root. The
     detail carries a double quote, so a JSON string built by hand breaks here
-    where jq's does not.
+    where jq's does not. A long detail comes back with its first 2,000 characters.
     """
 
+    @pytest.mark.parametrize("more", ["", TEXT], ids=["short", "long"])
     def test_the_source_is_the_script_and_the_detail_is_data(
-        self, tree, tmp_path, scratch_plane_env
+        self, tree, tmp_path, scratch_plane_env, more
     ):
         vault, _ = tree
         root = tmp_path / "root"
@@ -254,8 +303,13 @@ class TestTheDecisionIsRecordedAsData:
         cmd = "git '--some\"flag' checkout main"
         verdict, detail = D.decide(cmd, vault, vault)
         assert (verdict, '"' in detail) == ("deny", True), detail
+        guard = GUARD
+        if more:  # a stand-in decider gives the long detail; the door beside it is still the real one
+            detail += more
+            guard = _beside_a_quick_decider(tmp_path, GUARD, "vault-git-decide.py", f"deny\t{detail}")
+            (tmp_path / "lib-common.sh").write_text(f'. "{GUARD.parent}/lib-common.sh"\n')
         with _serving(root, scratch_plane_env) as socket:
-            p = subprocess.run(["bash", str(GUARD)],
+            p = subprocess.run(["bash", str(guard)],
                                env={**env, "PLANE_SOCKET": str(socket)},
                                capture_output=True, text=True, timeout=300,
                                input=json.dumps({"tool_name": "Bash", "cwd": vault,
@@ -265,7 +319,7 @@ class TestTheDecisionIsRecordedAsData:
         denied = [r for r in rows if r["type"] == "vault_guard_denied"]
         assert len(denied) == 1, (rows, p.stderr)
         assert denied[0]["source"] == "vault-git-guard", denied[0]
-        assert denied[0]["data"] == {"detail": detail}, denied[0]
+        assert denied[0]["data"] == {"detail": detail[:2000]}, denied[0]
 
 
 # --- the decision rule, unit level ------------------------------------------
@@ -1012,3 +1066,117 @@ class TestTheBackslashContinuationBypass:
         continuation that glues onto a genuinely dangerous verb."""
         vault, proj = tree
         assert D.decide("echo x && \\\ngit status", vault, vault)[0] == "allow"
+
+
+class TestWhereACommentStarts:
+    """bash opens a comment at a `#` only where a word starts. Inside a word it is a character
+    like any other, and what follows on the line belongs to the command."""
+
+    @pytest.mark.parametrize("line", [
+        "echo a#b; git reset --hard",
+        "curl -s host/page#part && git reset --hard",
+        "b=${r#refs/heads/}; git checkout main",
+        "[ $# -gt 0 ] || git checkout main",
+        "echo ''#b; git reset --hard",
+        "echo a\\ #b; git reset --hard",
+        "echo $(pwd)#b; git reset --hard",
+        "git commit -m fix#12 && git push --force",
+        "git commit -m fix#12 --amend",
+    ])
+    def test_a_number_sign_inside_a_word_is_part_of_it(self, tree, line):
+        vault, proj = tree
+        assert D.decide(line, vault, vault)[0] == "deny"
+        assert D.decide(line, vault, proj)[0] == "allow"
+
+    @pytest.mark.parametrize("line", [
+        "true # git reset --hard",
+        "true;# git reset --hard",
+        "# git reset --hard\ngit status",
+        "git status # don't; git reset --hard",
+        "(git status) # git reset --hard",
+    ])
+    def test_what_a_comment_names_is_not_judged(self, tree, line):
+        vault, _ = tree
+        assert D.decide(line, vault, vault)[0] == "allow"
+
+    def test_a_quoted_number_sign_opens_no_comment(self, tree):
+        vault, _ = tree
+        assert D.decide("git commit -m 'x # y' --amend", vault, vault)[0] == "deny"
+
+    def test_through_the_hook(self, tree):
+        vault, project = tree
+        _check_bash(vault, vault, "echo a#b; git checkout -b x", "deny")
+        _check_bash(vault, project, "echo a#b; git checkout -b x", None)
+
+
+class TestTheTextOfAHeredoc:
+    """It can be the input of a shell, so it is judged as before. The commands are judged without it
+    as well: an apostrophe in it leaves a quote open, and that hides none of them."""
+
+    NOTE = "cat > note.md <<'END'\n{}\nEND\n"
+
+    @pytest.mark.parametrize("command", [
+        "cd {there};git reset --hard",
+        "(cd {there} && git checkout main)",
+        "echo $(git -C {there} checkout main)",
+        "printf $'it\\'s'; (cd {there}&&git reset --hard)",
+    ])
+    def test_a_command_behind_the_heredoc_is_judged(self, tree, command):
+        vault, proj = tree
+        note = self.NOTE.format("It isn't done yet.")
+        assert D.decide(note + command.format(there=vault), vault, proj)[0] == "deny"
+        assert D.decide(note + command.format(there=proj), vault, proj)[0] == "allow"
+
+    @pytest.mark.parametrize("text", [
+        "It isn't done yet (git reset --hard).",
+        "It isn't done yet: a;git checkout main",
+        "It isn't done yet, $(git merge x)",
+        "fix#12: no git stash any more",
+    ])
+    def test_a_text_that_was_allowed_still_is(self, tree, text):
+        vault, _ = tree
+        assert D.decide(self.NOTE.format(text) + "git status", vault, vault)[0] == "allow"
+
+    def test_a_shell_that_reads_it_is_judged(self, tree):
+        vault, proj = tree
+        text = "bash <<'END'\ngit reset --hard\nEND"
+        assert D.decide(text, vault, vault)[0] == "deny"
+        assert D.decide(text, vault, proj)[0] == "allow"
+
+    @pytest.mark.parametrize("command, left", [
+        ("cat <<END\na\nEND\nb", "cat <<END\nb"),
+        ("cat <<-'END' | x\n\ta\n\tEND\nb", "cat <<-'END' | x\nb"),
+        ('cat <<"A B" <<\\C\n1\nA B\n2\nC\nb', 'cat <<"A B" <<\\C\nb'),
+        ("cat <<END\na\n END\nb", "cat <<END\na\n END\nb"),
+        ("cat <<<word\nb", "cat <<<word\nb"),
+    ], ids=["plain", "tabs", "two-quoted", "never-ends", "here-string"])
+    def test_what_is_left_without_its_heredocs(self, command, left):
+        assert D._without_heredocs(command) == left
+
+
+def _ten_seconds_of_processor_time() -> None:
+    """A `preexec_fn`: a process that needs more is ended."""
+    resource.setrlimit(resource.RLIMIT_CPU, (10, 10))
+
+
+class TestHowAWordIsGathered:
+    @pytest.mark.parametrize("text", [
+        "", " ", "a  b\n c\td", "''", "a''b \"\"", "'a b'c\"d e\"f", "a\\ b \\'c", '"a\\"b\\\\c"',
+        "a;b&&c|d>e<f(g)h", "a#b c # d\ne", "#a\nb", "\u00e9 '\u00fc \u00f6'", "a\\\nb",
+    ])
+    def test_the_words_are_those_of_shlex(self, text):
+        lex = shlex.shlex(text, posix=True, punctuation_chars=True)
+        lex.whitespace_split = True
+        assert D._shell_words(text) == list(lex)
+
+    @pytest.mark.parametrize("word", ["a" * 1_500_000, "'" + "a b " * 375_000 + "'"],
+                             ids=["plain", "quoted"])
+    def test_a_very_long_word_is_judged_in_time(self, tree, word):
+        """Its characters are joined at its end. Copied whole for each one, they would take many
+        times the limit. The limit counts processor time, so a busy computer does not decide this."""
+        vault, _ = tree
+        p = subprocess.run([sys.executable, "-B", str(GUARD.with_name("vault-git-decide.py")),
+                            "--vault", vault, "--cwd", vault],
+                           input=f"echo {word}; git reset --hard", capture_output=True, text=True,
+                           timeout=300, preexec_fn=_ten_seconds_of_processor_time)
+        assert (p.returncode, p.stdout) == (0, "deny\treset\n"), p.stderr[-500:]

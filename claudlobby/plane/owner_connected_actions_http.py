@@ -8,7 +8,7 @@ from starlette.responses import JSONResponse, Response
 
 from ..phase_timing import collecting, describe, phase
 from ..operation_context import OperationContextError, OperationContextUnavailableError
-from .owner_access import AccessDenied, AccessPending, AccessUnavailable, VerifiedReader
+from .owner_access import AccessDenied, AccessPending, AccessUnavailable, SaidRefusal, VerifiedReader
 from .owner_action_authorization import ConnectedActionAuthorization
 from .owner_actions import ActionNotStarted, OwnerActions
 from .owner_connected_http import _token
@@ -20,10 +20,16 @@ PREFIX = "/api/owner/connected/actions/"
 # them as runs the person confirms one at a time.
 _NOT_CARRIED = frozenset({"mission-read", "mission-preview", "mission-recompose", "mission-status"})
 _OPERATIONS = frozenset({"context", "prepare", "send", "receipt"}) | _NOT_CARRIED
-_KINDS = ("message", "nudge", "feedback")
+_KINDS = ("message", "nudge", "feedback", "answer")
+#: Open to a session for a connection over the website's page, for the kinds in ``LENT_ACTIONS``.
+_LENT_OPERATIONS = frozenset({"context", "send", "receipt"})
 
 
 _CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")
+
+
+def _said(exc):
+    return {"code": exc.code} if isinstance(exc, SaidRefusal) else {}
 
 
 def _log_refusal(operation, status, exc):
@@ -52,11 +58,12 @@ class ConnectedActionsHTTP(WorkspaceBootstrapHTTP):
                 or _header(scope, b"cookie") is not None or scope.get("query_string")):
             raise AccessDenied("connected_session_denied")
 
-    async def _admit(self, scope):
+    async def _admit(self, scope, operation):
         token = _token(scope)  # Reject malformed/missing bearer before native lookup.
         principal = await self._principal(scope, _DEADLINE.get())
         host = await self._blocking(self._source)
-        await self._blocking(self.actions.authorization.authorize_read, token, principal, host_uid=host)
+        await self._blocking(self.actions.authorization.authorize_read, token, principal, host_uid=host,
+                             lent=operation in _LENT_OPERATIONS)
         return VerifiedReader(principal, token)
 
     async def _perform_action(self, scope, receive, operation, progress):
@@ -78,7 +85,7 @@ class ConnectedActionsHTTP(WorkspaceBootstrapHTTP):
                 or (_header(scope, b"content-type") or "").split(";", 1)[0].lower() != "application/json"):
             raise AccessDenied("connected_session_denied")
         with phase("admit"):
-            reader = await self._admit(scope)
+            reader = await self._admit(scope, operation)
         payload = await asyncio.wait_for(_json(receive, 32768), 5)
         if type(payload) is dict and payload.get("kind", "message") not in _KINDS:
             raise AccessDenied("connected_permission_not_carried")
@@ -89,7 +96,7 @@ class ConnectedActionsHTTP(WorkspaceBootstrapHTTP):
         # This closing check is part of the owned job and original deadline.
         # A changed native principal, workspace, source or grant hides the result.
         with phase("closing admit"):
-            current = await self._admit(scope)
+            current = await self._admit(scope, operation)
             if current.principal != reader.principal:
                 raise AccessDenied("connected_session_denied")
             await self._blocking(self.actions.admit_response, operation, current, result)
@@ -111,7 +118,7 @@ class ConnectedActionsHTTP(WorkspaceBootstrapHTTP):
             body, status = await self._perform_action(scope, receive, operation, progress)
         except ActionNotStarted as exc:
             status = 503 if isinstance(exc.refusal, (AccessUnavailable, OperationContextUnavailableError)) else 403
-            body = {"state": "unavailable" if status == 503 else "denied", "effect": "not_started"}
+            body = {"state": "unavailable" if status == 503 else "denied", "effect": "not_started", **_said(exc.refusal)}
             _log_refusal(operation, status, exc)
         except AccessPending:
             # Only a message context may say "not yet"; any other operation refuses as before.
@@ -119,7 +126,7 @@ class ConnectedActionsHTTP(WorkspaceBootstrapHTTP):
                 else (403, {"state": "denied"})
         except (AccessDenied, OperationContextError, InvalidRequest) as exc:
             status = 503 if isinstance(exc, OperationContextUnavailableError) else 403
-            body = {"state": "unavailable" if status == 503 else "denied"}
+            body = {"state": "unavailable" if status == 503 else "denied", **_said(exc)}
             _log_refusal(operation, status, exc)
         except (Exception, asyncio.CancelledError) as exc:
             # Cancellation is owned by this job's timer/shutdown. _blocking has

@@ -11,6 +11,7 @@ import tempfile
 
 from ..command_result import CommandFailure, CommandOutput
 from ..dotenv import _sync_parent, _write_config  # noqa: F401  (kept importable here)
+from ..reference_hints import APPLY_SETTINGS
 from ..setup_observations import RUNTIME_EXECUTABLES
 from ._setup_parsers import PROJECT_TEAMS, TEMPLATES
 
@@ -177,8 +178,8 @@ def one_paragraph_goal(goal: object) -> bool:
             and not any(ord(char) < 32 or ord(char) == 127 for char in goal))
 
 
-#: The lead's first prompt, added for a team started with no goal (``_template_content``). ASCII only and no
-#: braces: it is rendered as a startup prompt (composer ``_render_startup_prompt``) and sourced from bot.conf.
+#: The lead's first prompt, added for a team started with no goal (``_template_content``). No braces: it
+#: is rendered as a startup prompt (composer ``_render_startup_prompt``).
 #: The lead writes the greeting itself; ``message open`` records it once, and only to the person who holds
 #: this team's message grant, so a later start of the lead finds it already sent.
 TEAM_KICKOFF = (
@@ -316,7 +317,7 @@ def _flat_destination(root: Path, fleet: str) -> Path:
     if observed not in (None, flat):
         raise CommandFailure("conflict", f"conflict: fleet {fleet} is already declared nested at {observed}; "
                              "no flat declaration written",
-                             hint=f"edit {observed / 'fleet.yaml'} in place, review the authored changes, then use host update apply")
+                             hint=f"edit {observed / 'fleet.yaml'} in place, then run {APPLY_SETTINGS}")
     return flat / "fleet.yaml"
 
 

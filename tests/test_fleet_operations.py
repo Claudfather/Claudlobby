@@ -446,6 +446,30 @@ def test_fleet_lifecycle_lines_carry_what_each_bot_start_says(tmp_path, monkeypa
     assert last == "example/worker-b: running; readiness=bridge_ready"
 
 
+def test_a_sweep_refused_by_the_lock_names_its_holder_and_may_be_tried_again(tmp_path, monkeypatch):
+    """#2228: the sweep kept the lock's own words back and called the refusal permanent."""
+    from argparse import Namespace
+
+    from claudlobby import context
+    from claudlobby.bot_operations import BotLifecycleError
+    from claudlobby.command_result import CommandFailure
+    from claudlobby.commands import fleet_runtime
+
+    held = "another bot lifecycle operation is running on this host: bot start of alpha/lead, since 05:00Z, process 7"
+
+    def refused(**_):
+        raise fleet.FleetLifecycleError("fleet lifecycle stopped at an unverified bot",
+                                        bot="worker-a") from BotLifecycleError(held, busy=True)
+    monkeypatch.setattr(context, "resolve_paths", lambda root=None: SimpleNamespace(root=tmp_path))
+    monkeypatch.setattr(fleet, "set_fleet_running", refused)
+    with pytest.raises(CommandFailure) as failed:
+        fleet_runtime.dispatch(Namespace(public_command="fleet.start", seed=False,
+                                         fleet="example", workers=True, root=str(tmp_path)))
+    error = failed.value.error
+    assert (error.code, error.retryable) == ("conflict", True) and error.message.endswith(held)
+    assert error.hint == "retry after the running bot lifecycle operation finishes"
+
+
 # Reuse the existing real generated Git unit/bot.conf fixture; native effects
 # remain explicit adapter observations and are never sent to a host manager.
 from tests.test_git_composition import candidate  # noqa: F401

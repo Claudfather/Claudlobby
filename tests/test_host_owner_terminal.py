@@ -18,13 +18,13 @@ from tests.conftest import constructed_env
 _PYTHON = sys.executable
 
 
-def _command(root, action, dialogue, *, args=(), bootstrap=None, on_prompt=None):
+def _command(root, action, dialogue, *, args=(), bootstrap=None, on_prompt=None, door=("host", "owner")):
     import pty
 
-    tail = ["--root", str(root), "host", "owner", action, *args]
+    tail = ["--root", str(root), *door, action, *args]
     argv = [_PYTHON, "-c", bootstrap, *tail] if bootstrap else [_PYTHON, "-m", "claudlobby", *tail]
     env = constructed_env()
-    if bootstrap == _RUNTIME_FIXTURE:
+    if bootstrap and "CLAUDLOBBY_INSTALLATION" in bootstrap:
         # Carry only the explicit private installation, never ambient bot/auth state.
         env['CLAUDLOBBY_INSTALLATION'] = os.environ['CLAUDLOBBY_INSTALLATION']
     pid, fd = pty.fork()
@@ -303,3 +303,16 @@ raise SystemExit(main(sys.argv[1:]))
     # Refused before the first question, and before anything was written or served.
     assert "Native Tailscale control socket" not in output and "INITIALIZE" not in output
     assert not (root / "state").exists() and not list(directory.iterdir())
+
+
+@pytest.mark.skipif(os.name != "posix", reason="owner local console requires a POSIX terminal")
+@pytest.mark.parametrize("action", ["connect", "disconnect"])
+def test_connect_and_disconnect_look_first_and_say_that_nothing_was_changed(active, action):
+    """This computer has no owner service and no connection, so both end before their first question."""
+    root, _ = active
+    code, output = _command(root, action, [], bootstrap=_RUNTIME_FIXTURE)
+    if action == "disconnect" and sys.platform == "linux":
+        assert code == 0 and "This computer isn't connected to a website." in output, output
+    else:
+        assert code == 4 and "Nothing was changed." in output, output
+    assert not OwnerAccess(root).path.exists()

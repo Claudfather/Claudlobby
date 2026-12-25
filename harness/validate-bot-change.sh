@@ -837,7 +837,7 @@ printf '{"skipAutoPermissionPrompt":true,"skipDangerousModePermissionPrompt":tru
 cat > "$RB_ROOT/bin/claude" <<STUB
 #!/bin/bash
 if [ "\${1:-}" = --version ]; then echo '2.1.281 (Claude Code)'; exit 0; fi
-exec $VAL_BOX
+exec $VAL_BOX --log "$RB_ROOT/typed.log"
 STUB
 chmod +x "$RB_ROOT/bin/claude"
 printf '%s\n' "$RB_ROOT" > "$RB_ROOT/.claudlobby-harness-root"
@@ -845,6 +845,10 @@ printf '%s\n' "$RB_ROOT" > "$RB_ROOT/.claudlobby-harness-root"
 # enrolling them. start-bot's native-session door reads those exact bindings.
 printf 'fleet:\n  name: %s\n  manager: valrb\n  service_prefix: tmux\n  bots:\n    valrb: {expertise: [testing]}\n' "$FLEET" > "$RB_ROOT/local/$FLEET/fleet.yaml"
 RB_CLI="$("$VAL_PY" "$VAL_REPO/harness/compose.py" --root "$RB_ROOT" --fleet "$FLEET" --bot valrb --prepare-runtime --record-plane)"
+# The composer's own line for a prompt with special characters and an accent.
+RB_PROMPT='ZZZ_STARTUPMARK costs $5, a ` and a ", a \ and a café'
+RB_PROMPT_LINE="$("$VAL_PY" -c 'import sys; from claudlobby.composer import _startup_prompt_line
+print(_startup_prompt_line(sys.argv[1]))' "$RB_PROMPT")"
 cat > "$RB_DIR/bot.conf" <<CONF
 CLAUDLOBBY_CLI="$RB_CLI"
 CLAUDLOBBY_INSTALLATION="$(dirname "$(dirname "$RB_CLI")")"
@@ -856,18 +860,23 @@ BOT_ID="valrb"
 BOT_LABEL="valrb"
 BOT_SERVICE="tmux.valrb"
 MANAGER_TMUX="$MGR"
-STARTUP_PROMPT="ZZZ_STARTUPMARK"
+$RB_PROMPT_LINE
 FLEET_PLUGINS_REQUIRED=""
 CONF
 RB_SESSION="$(tmux_session_name "$RB_DIR")"
-_run_startbot() {  # <fresh|stale> compatibility labels for captured evidence
+_run_startbot() {  # <fresh|stale> [<env option>...]: compatibility labels for captured evidence
+    rm -f "$RB_ROOT/typed.log"
     tmux kill-session -t "$RB_SESSION" 2>/dev/null || true
     sleep 0.3
     TMPDIR="$RB_ROOT/tmp" BOOT_LOCK_HOLD_S=0 CLAUDE_BIN="$RB_ROOT/bin/claude" \
         HOME="$RB_HOME" PATH="$RB_ROOT/bin:$PATH" CLAUDLOBBY_ROOT="$RB_ROOT" PLANE_SOCKET="$RB_PLANE_SOCKET" \
-        "$LIB_DIR/start-bot.sh" "$RB_DIR" >"$RB_ROOT/startbot.$1.out" 2>&1 || true
+        env "${@:2}" "$LIB_DIR/start-bot.sh" "$RB_DIR" >"$RB_ROOT/startbot.$1.out" 2>&1 || true
     sleep 1
-    tmux capture-pane -t "$RB_SESSION" -p 2>/dev/null || true
+    # -u and -J: every character as it is on the screen, whatever this run's locale, and a wrapped line as one.
+    tmux -u capture-pane -t "$RB_SESSION" -pJ 2>/dev/null || true
+}
+_rb_prompt_as_written() {  # <pane>: the session shows the prompt as it was written, and it was submitted so
+    grep -qF "$RB_PROMPT" <<<"$1" && [ "$(cat "$RB_ROOT/typed.log" 2>/dev/null)" = "set +H; $RB_PROMPT" ]
 }
 val_scenario "validate-bot-change: fresh native startup"
 mkdir -p "$RB_DIR/data"
@@ -878,6 +887,8 @@ harness_check "#997 start-bot.sh starts a session without the last one's pane ma
 rm -f "$RB_DIR/data/.limit"
 printf '%s' "$pane_fresh" | grep -q 'ZZZ_STARTUPMARK' && r=yes || r=no
 harness_check "fresh native session receives the authored STARTUP_PROMPT" "$r"
+_rb_prompt_as_written "$pane_fresh" && r=yes || r=no
+harness_check "  ...as it was written, with \$, a backtick, a quote, a backslash and an accent" "$r"
 # #2158: on Linux the real start-bot.sh starts the session under the bot's own
 # child subreaper, which adopts the tmux server, and leaves with the session.
 if [ "$_OS" = Linux ]; then
@@ -889,7 +900,10 @@ if [ "$_OS" = Linux ]; then
         && [ "$(ps -o ppid= -p "$_sr_srv" 2>/dev/null | tr -d ' ')" = "$_sr_pid" ]; } && r=yes || r=no
     harness_check "start-bot.sh starts the session under the bot's own subreaper (#2158)" "$r"
 fi
-pane_stale="$(_run_startbot stale)"
+# As a service may start a bot: no locale is set.
+pane_stale="$(_run_startbot stale -u LANG -u LC_ALL -u LC_CTYPE)"
+_rb_prompt_as_written "$pane_stale" && r=yes || r=no
+harness_check "  ...and as it was written with no locale set" "$r"
 if [ "$_OS" = Linux ]; then
     r=no
     if [ -n "${_sr_pid:-}" ]; then
@@ -996,6 +1010,8 @@ if [ -n "$_rcev" ]; then
     printf '%s' "$_rcev" | python3 -c "import sys,json; e=json.loads(sys.stdin.readline()); sys.exit(0 if e['type']=='rc_timeout' and e['ts'] else 1)" 2>/dev/null && r=yes || r=no
 else r=no; fi
 harness_check "rc_timeout event is valid JSON with ts+type (fleet-pulse-readable)" "$r"
+[ -z "$(val_events "$RB_ROOT" "$FLEET" valrb script_error)" ] && r=yes || r=no
+harness_check "  ...and neither this start nor one before it recorded a script_error (#1707)" "$r"
 
 # --- #1358: a host-global MCP auth-cache skip must be VISIBLE at TIMEOUT ------
 # The TIMEOUT above is accurate and tells an operator nothing. When Claude Code

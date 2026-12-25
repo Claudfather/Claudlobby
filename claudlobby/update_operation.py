@@ -14,16 +14,16 @@ import stat
 import sys
 import tempfile
 import platform
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 from .active_config import context_from_plan, read_current_config, snapshot_from_plan, publish_current_config
 from .activation_identity import (read_registry_identity_bindings, identity_bindings_from_registry,
-                                  preflight_registry_scan, require_registered, scan_registry)
+                                  preflight_registry_scan, registry_rows_behind, require_registered, scan_registry)
 from .config_install import prepare_publication, apply_publication, verify_authored_publication
 from .config_plan import ConfigInputChanged, read_rendered
 from .config_units import UnitDriftError
-from .git_update import (MissionConflict, UpdateError, _git, _head, _sync, added_bot, changed_words, failed_words,
+from .git_update import (MissionConflict, UpdateError, _git, _head, _reason, _sync, added_bot, changed_words, failed_words,
                          record_progress_wait, assert_conversion_retired, record_coverage, replaced_record,
                          this_run, unconsented_candidate, undivided)
 from .installation import install_launcher, install_updater
@@ -34,7 +34,7 @@ from .update_services import (
     bots_that_went_down,
     freeze_service_intent, bind_native_parking, consumer_scope, validate_candidate_consumers,
     quiesce_consumer, mark_session_gone, observe_quiet, restore_consumer, native_state_matches,
-    NoTelegramToken, service_is_back, STARTED_SINCE,
+    NoTelegramToken, WaitsAtFirstUse, service_is_back, STARTED_SINCE,
 )
 
 
@@ -568,8 +568,9 @@ def quiesce_operation(store, adapter):
     if not any(item.get("stop") for item in record["consumers"].values()):
         changed = note_changed_input(store, adapter)
         if changed is not None:
-            words = changed_words(store.load())
-            raise UpdateError(words) from changed if words else changed
+            if words := changed_words(store.load()):
+                raise UpdateError(words) from changed
+            raise changed
     managers = {fleet: context.fleet.manager
                 for fleet, context in _fleets(store.root, record, getattr(adapter, "package", None)).items()}
     # Every running bot is told before any stops: a send that finds a
@@ -918,15 +919,67 @@ def _restore_one(store, key, adapter, current, progress):
             retire_planned_checkpoint(Path(progress["intent"]["bot_binding"][0]), proof)
     except (OSError, ValueError, RuntimeError) as exc:
         latest = store.load()
-        # What a person is told is made from these two, and never from the error's text (git_update.failed_words).
+        # What a person is told is made from these three, and never from the error's text (git_update.failed_words).
+        # The folder is left out: a path goes into no alert, so `own_account` only says that there is one.
+        seen = exc.seen if isinstance(exc, WaitsAtFirstUse) else None
         latest["consumers"][key].update(restore_error=str(exc), no_token=isinstance(exc, NoTelegramToken),
+                                        first_use=seen and {"screen": seen.screen, "own_account": bool(seen.folder)},
                                         service_back=service_is_back(adapter, latest["consumers"][key]))
         _save_tried(store, latest, key)
     else:
         latest = store.load()
-        for said in ("restore_error", "no_token", "service_back"):
+        for said in ("restore_error", "no_token", "first_use", "service_back"):
             latest["consumers"][key].pop(said, None)
         _save_tried(store, latest, key)
+
+
+def _record_changed_teams(store, record, current):
+    """The update's last step: registry scans for the rows that it left behind.
+
+    A scan covers its team's own rows and those that other teams have too: the computer, the library, often a vault.
+    So the team with the most rows behind goes first, and another follows only for a row that no finished scan has
+    brought in.
+
+    The registry itself says what is behind, so nothing is remembered between two runs: an update that was cut
+    off and goes on finds a team it recorded up to date, and any other still behind. Nobody needs these rows to
+    work. So every service was tried before this step, and a scan that fails doesn't fail the update: `registry_scans`
+    on the record says why. (A new bot does need its row: `_initialize_identities` records it before it starts.)
+    """
+    from .resources import get_resources
+
+    def note(fleet, said):
+        record.setdefault("registry_scans", {})[fleet] = said
+        store.save(record)
+
+    @contextmanager
+    def kept(fleet):
+        try:
+            yield
+        except Exception as exc:
+            note(fleet, _reason(record, exc))
+
+    rendered = package = None
+    behind = {}
+    for fleet in sorted(current["fleets"]):
+        with kept(fleet):
+            rendered = rendered or read_rendered(store.root, record["config_fingerprint"])
+            package = package or get_resources(installation=store.installation, limit=None)
+            rows = registry_rows_behind(rendered, fleet, package=package)
+            if rows:
+                behind[fleet] = rows
+            elif rows is None:
+                note(fleet, "switched off")
+    brought_in, scanned = set(), []
+    for fleet in sorted(behind, key=lambda fleet: len(behind[fleet]), reverse=True):
+        if behind[fleet] <= brought_in:
+            continue
+        scanned.append(fleet)
+        with kept(fleet), undivided():  # cut in two, a scan can leave a removal that nothing confirms later
+            scan_registry(rendered, package=package, fleets=[fleet])
+            brought_in |= behind[fleet]
+            for each in scanned:  # also one whose own scan failed, once others have brought all its rows in
+                if behind[each] <= brought_in:
+                    note(each, "recorded")
 
 
 def restore_operation(store, adapter):
@@ -939,6 +992,8 @@ def restore_operation(store, adapter):
         return record
     def order(key):
         row = record["consumers"][key]["intent"]
+        if row.get("switch") == "off":  # once all that runs is back, and a timer before the service it starts
+            return 5 if key.endswith(".timer") else 6, key
         return (4 if _schedule(row) else 3 if row["bot_binding"] else 0 if _recorder(row)
                 else 1 if _owner(row) else 2, key)
     for key in sorted(record["consumers"], key=order):
@@ -954,6 +1009,8 @@ def restore_operation(store, adapter):
         # Once per update, before "done", so a crash here repeats only this step.
         _resume_restarted(store, record, getattr(adapter, "package", None))
         record["restarted_notified"] = True
+        store.save(record)  # the step below can be cut off as well, and they are told once
+    _record_changed_teams(store, record, current)
     record["phase"] = "done"
     store.save(record)
     return record
