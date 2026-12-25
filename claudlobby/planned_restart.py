@@ -168,8 +168,7 @@ def held_message_ids(root: Path) -> set[str]:
     return ids
 
 
-def held_record(route, *, request_id: str, message_id: str, kind: str,
-                parent_message_id: str | None, body: str, marker: dict) -> dict:
+def message_copy(route, *, request_id: str, message_id: str, kind: str, parent_message_id: str | None, body: str) -> dict:
     """What redelivery needs. The frozen parties come back from the request itself; the
     text is kept only where the fleet keeps message bodies (the caller checks)."""
     return {"request_id": request_id, "message_id": message_id, "kind": kind, "parent_message_id": parent_message_id, "body": body,
@@ -177,8 +176,25 @@ def held_record(route, *, request_id: str, message_id: str, kind: str,
             "sender_fleet": route.origin.fleet.name if route.origin is not None else None,
             "sender_bot": route.origin.bot_id if route.origin is not None else None,
             "human_alias": route.caller.alias if route.origin is None else None,
-            "recipient": route.peer.alias, "update_request_id": marker["request_id"],
-            "held_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+            "recipient": route.peer.alias, "held_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+
+
+def held_record(route, *, marker: dict, **message) -> dict:
+    """The copy of a message held for the update that restarts its recipient."""
+    return {**message_copy(route, **message), "update_request_id": marker["request_id"]}
+
+
+def route_again(root: Path, package, item: dict, *, resolve=None):
+    """The route that a kept message's request froze, resolved again. Raises when the request is another's."""
+    from .message_context import resolve_held_route
+    from .request_queries import read_request
+
+    receipt = read_request(Path(root), item["fleet_uid"], item["request_id"])
+    if receipt.message_id != item["message_id"] or receipt.route is None:
+        raise ValueError("held message differs from its request")
+    return (resolve or resolve_held_route)(
+        receipt.route, root=Path(root), package=package, selected_fleet=item["selected_fleet"],
+        sender_fleet=item.get("sender_fleet"), sender_bot=item.get("sender_bot"), human_alias=item.get("human_alias"))
 
 
 def deliver_held(root: Path, package, *, resolve=None, send=None) -> dict[str, list[str]]:
@@ -191,12 +207,9 @@ def deliver_held(root: Path, package, *, resolve=None, send=None) -> dict[str, l
     recipients, keyed by selected fleet.
     """
     from .application_messages import _alert_tiers
-    from .message_context import resolve_held_route
     from .message_operations import send_message
     from .message_payload import MessageBody
-    from .request_queries import read_request
 
-    resolve = resolve_held_route if resolve is None else resolve
     send = send_message if send is None else send
     report: dict[str, dict[str, list[str]]] = {}
     for path, item in held(root):
@@ -205,12 +218,7 @@ def deliver_held(root: Path, package, *, resolve=None, send=None) -> dict[str, l
         recipient = bot_of(str(item.get("recipient", ""))) or "a teammate"
         delivered = False
         try:
-            receipt = read_request(Path(root), item["fleet_uid"], item["request_id"])
-            if receipt.message_id != item["message_id"] or receipt.route is None:
-                raise ValueError("held message differs from its request")
-            route = resolve(receipt.route, root=Path(root), package=package,
-                            selected_fleet=item["selected_fleet"], sender_fleet=item.get("sender_fleet"),
-                            sender_bot=item.get("sender_bot"), human_alias=item.get("human_alias"))
+            route = route_again(root, package, item, resolve=resolve)
             tiers, _ = _alert_tiers(route)
             result = send(route, package, MessageBody.from_input(item["body"]),
                           request_id=item["request_id"], kind=item["kind"],

@@ -94,6 +94,7 @@ claudlobby fleet compactions record [--dry-run]  # record new compactions and fi
 claudlobby event list  # the fleet's events (rc 3 when the plane cannot answer)
 claudlobby event show EVENT_ID  # one event
 claudlobby message reply MESSAGE_ID --text TEXT --request-id UUID  # reply to a recorded message
+claudlobby message send --to BOT --text TEXT --when-idle 60 --request-id UUID  # bots only: goes in once BOT is free, within 60 minutes (120 without a number); `message reply` takes it too
 claudlobby --fleet F fleet move --system NAME  # only before the first update: move a fleet folder into a system folder
 claudlobby workstream list  # the fleet's workstream registry
 claudlobby workstream show ID  # one workstream
@@ -255,6 +256,17 @@ When a key that a bot needs is not set, or a key's last test failed, the last li
 steps](runbooks/replace-a-key.md).
 
 A bot that asks sees no part of a value, and for what only a person may do it reads that a person does it.
+
+`message send --when-idle [MINUTES]` and `message reply --when-idle [MINUTES]` are for bots. When the other bot is free, the
+message goes in at once. Otherwise the command returns with `delivery=held`, `held_for=idle`, `held_until` and
+`waiting_before`, and the framework types the message once the bot is between turns with an empty input box. It goes in once,
+behind older messages that wait for the same bot. While a menu, typed text, a usage limit or a restart has the bot, it goes on
+waiting. A message without the option goes in before it. The same command with the same request UUID says how the message
+stands and sends nothing; `message receipt` and `request show` say it under `waiting`. When the time is over, or the bot is
+stopped on purpose, nothing is typed and the sender gets one message that says why. Until then the text lies in
+`state/waiting-messages/<team>/<bot>/`, which only the user that runs the bots can read, and goes when the message is in or has
+ended. The option is refused when nothing could deliver the message later: the bot is stopped, keepalive does not look at it,
+or the team keeps no message texts.
 
 `connector keys test` is the same check as `host credentials check`, with the same record and messages. With a name it
 tests that key, and each key whose test uses that value. When a bot has neither the key nor the one that can take its

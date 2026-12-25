@@ -25,7 +25,7 @@ from .message_payload import (MESSAGE_EMITTER, PERMISSION_NOTICE_EMITTER, Messag
 from .message_queries import pending_transmission_proof
 from . import message_transport as _native_transport
 from .message_transport import COMPACTING, SESSION_ABSENT, TransportOutcome, send as native_send
-from . import planned_restart, stop_request
+from . import planned_restart, stop_request, waiting_messages
 from .planned_restart import HELD_CODE
 from .plane.capture_policy import capture_mode
 from .plane.db import connect_ro, db_file
@@ -202,6 +202,12 @@ def _refused_while_compacting(receipt: RequestReceipt | None) -> bool:
     seen = [item.observation for item in receipt.message_attempts] if receipt is not None else []
     return (all(item is not None and item.status == "failed" for item in seen)
             and any(item.reason == COMPACTING for item in seen))
+
+
+def _may_be_in(receipt: RequestReceipt | None) -> bool:
+    """Was this message ever typed, or can nobody tell? Only a recorded ``failed`` attempt typed nothing."""
+    return receipt is not None and any(item.observation is None or item.observation.status != "failed"
+                                       for item in receipt.message_attempts)
 
 
 def _retry_has_no_submission_proof(root: Path, route: MessageRoute,
@@ -462,7 +468,8 @@ def send_message(route: MessageRoute, package: PackageResources, body: MessageBo
                  parent_message_id: str | None = None,
                  require_durable_request: bool = False, replay_only: bool = False,
                  trusted_tiers: Mapping[str, str], repeatable: bool = False, idle_only: bool = False,
-                 held_copy: bool = False, transport: Callable = native_send,
+                 held_copy: bool = False, keep: Callable[[str], None] | None = None, waiting: bool = False,
+                 transport: Callable = native_send,
                  notify: Callable = notify_recording_degraded,
                  clear: Callable = clear_recording_degraded,
                  _report: ReportPayload | None = None,
@@ -486,6 +493,11 @@ def send_message(route: MessageRoute, package: PackageResources, body: MessageBo
     A message held for an update (_held_for_restart) goes out once, by the update's restore
     (``held_copy``). While its copy waits, any other run of the request sends nothing, the
     uncertain retry included, and answers ``held`` as the first one did.
+    ``keep`` makes a new message wait until its recipient is free (#3578): it is called with the
+    message's ID once the message is on record, and nothing is tried. Until its copy
+    (waiting_messages) is gone, every run of the request answers ``held`` and sends nothing, but for
+    the framework's own delivery from that copy (``waiting``). That one types only into an idle pane,
+    and never again once an attempt may have reached it.
     """
     if not isinstance(route, MessageRoute) or not isinstance(body, MessageBody):
         raise MessageConflict("frozen route and validated body required")
@@ -567,7 +579,8 @@ def send_message(route: MessageRoute, package: PackageResources, body: MessageBo
                     or old.semantic_sha256 != semantic
                     or not same_native_route(old.route, route.receipt_binding())):
                 raise ReceiptConflict("request UUID already has different message semantics or route")
-            if not existing.message_attempts and not retry_uncertain:
+            waits = not waiting and waiting_messages.find(root, old.message_id) is not None
+            if not existing.message_attempts and not retry_uncertain and not waits:
                 # An O1 invocation might have sent after a failed reservation.
                 # A prepared-only receipt therefore cannot authorize a resend.
                 raise ReceiptConflict("prepared message requires an explicit uncertain retry")
@@ -578,7 +591,7 @@ def send_message(route: MessageRoute, package: PackageResources, body: MessageBo
         else:
             if _report is not None:
                 refuse_bot_folder_artifacts(_report)
-            message_id = mint_msg_id()
+            waits, message_id = keep is not None, mint_msg_id()
             event_ids = (mint_event_id(), mint_event_id()) if _report is not None else (mint_event_id(),)
         frozen_route = existing.intent.route if existing is not None else route.receipt_binding()
         intent = RequestIntent(operation, 1, route.host_uid, route.selected_fleet_uid,
@@ -637,13 +650,23 @@ def send_message(route: MessageRoute, package: PackageResources, body: MessageBo
         else:
             receipt = None
 
+        if waits:
+            # No attempt has begun, so the request's own stages stay prepared until the delivery.
+            comm_status = _record(root, route, raw, facts, store=None, stage=None,
+                                  attempt_no=None, persistence=persistence)
+            if existing is None:
+                keep(message_id)
+            return MessageSendResult(request_id, message_id, "held", comm_status, persistence[0],
+                                     existing is not None, True, waiting_messages.CODE, 0)
+
         def copy_waits() -> bool:
             return (existing is not None and not held_copy
                     and message_id in planned_restart.held_message_ids(root))
 
         try:
             reservation = reserve_native_attempt(store, route, receipt,
-                                                 retry_uncertain=retry_uncertain and not copy_waits(),
+                                                 retry_uncertain=(retry_uncertain and not copy_waits()
+                                                                  and not (waiting and _may_be_in(receipt))),
                                                  persistence=persistence,
                                                  strict=require_durable_request)
         except OSError as exc:
@@ -665,7 +688,7 @@ def send_message(route: MessageRoute, package: PackageResources, body: MessageBo
         native = transport
         if repeatable and comm_status == "committed" and persistence[0]:
             native = partial(native, repeatable=True)
-        if idle_only and not _refused_while_compacting(receipt):
+        if waiting or idle_only and not _refused_while_compacting(receipt):
             native = _idle_only(native)
         native_result = transmit_native_attempt(route, package, intent, request_id=request_id,
                                                 reservation=reservation, envelope=envelope,
@@ -709,7 +732,7 @@ def send_message(route: MessageRoute, package: PackageResources, body: MessageBo
         # Only a fresh, clean, retained message send is held; a report never is. A replay answers so while its
         # copy waits. That is looked up again here, since the restore may have taken the copy meanwhile.
         if not degraded and delivery == "failed" and (copy_waits() or (
-                _report is None and reservation.new and store is not None
+                _report is None and not waiting and reservation.new and store is not None
                 and _held_for_restart(route, native_result, request_id=request_id, message_id=message_id,
                                       kind=kind, parent_message_id=parent_message_id, body=body,
                                       modes=modes))):

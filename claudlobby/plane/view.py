@@ -52,6 +52,7 @@ from ..context import resolve_paths
 from ..finished_tasks import PAGE as FINISHED_PAGE, list_finished, shortened
 from ..git_projects import merge_scope, parse_merge_target
 from ..planned_restart import held_message_ids
+from ..waiting_messages import message_ids as waiting_message_ids
 from .health import staged_summary
 from ..paths import Paths, load_lib_module, tmux_socket_for_bot
 from ..resources import PackageResources
@@ -512,6 +513,8 @@ _DELIVERY_PHRASE = {
 }
 # A message held while its recipient restarts for an update (planned_restart).
 HELD_PHRASE = "Waiting — teammate restarting"
+# A message whose sender asked that it waits (message send --when-idle).
+WAITS_PHRASE = "Waiting — until it is free"
 
 
 def _delivery_phrase(row: dict) -> str | None:
@@ -686,12 +689,12 @@ def _recent_checkins(conn, fleet):
             "checkins_truncated": len(rows) > limit}
 
 
-def _mark_held(channel: dict, held: frozenset[str]) -> dict:
-    """A held message's recipient is restarting for an update, which delivers it once when it is back."""
+def _mark_held(channel: dict, held: frozenset[str], phrase: str = HELD_PHRASE) -> dict:
+    """The framework delivers a held message once: when its recipient is back from an update, or free."""
     for thread in channel.get("threads", ()) if held else ():
         for message in thread["messages"]:
             if message["msg_id"] in held and message["delivery"] != "delivered":
-                message["delivery"], message["delivery_state"] = "unconfirmed", HELD_PHRASE
+                message["delivery"], message["delivery_state"] = "unconfirmed", phrase
     return channel
 
 
@@ -2419,10 +2422,11 @@ def create_app(
     def channel(limit: int = 120, fleet: str | None = None):
         limit = max(1, min(int(limit), _CHANNEL_LIMIT_MAX))
         names = _channel_names(root)
-        held = frozenset(held_message_ids(root))
+        held, waits = frozenset(held_message_ids(root)), waiting_message_ids(root)
         return JSONResponse(
             envelope(lambda c: _with_answers(c, _with_answered_questions(
-                c, _mark_held(_fetch_channel(c, names, limit, fleet), held), root), fleet, root), snapshot=True))
+                c, _mark_held(_mark_held(_fetch_channel(c, names, limit, fleet), held), waits, WAITS_PHRASE), root),
+                fleet, root), snapshot=True))
 
     @app.get("/api/tasks")
     def tasks(fleet: str | None = None, cursor: str | None = None):

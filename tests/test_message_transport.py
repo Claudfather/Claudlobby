@@ -312,7 +312,7 @@ def test_only_an_idle_only_send_asks_the_native_helper_to_refuse_a_running_turn(
                        idle_only=idle_only)
     plain, idle = seen
     assert "PANE_SEND_IDLE_ONLY" not in plain
-    assert idle == {**plain, "PANE_SEND_IDLE_ONLY": "1"}
+    assert idle == {**plain, "PANE_SEND_IDLE_ONLY": "1", "PANE_SEND_LOCK_WAIT_S": "5"}
 
 
 @pytest.mark.parametrize(("marker", "reason"), [
