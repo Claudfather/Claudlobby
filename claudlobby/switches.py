@@ -90,12 +90,11 @@ broken. So the carrier is declared and the two lines are DERIVED from it:
 
 ``.env`` tier (of the switch's own scope)
     Read at ``generate`` time, and carried by the composer onto the unit
-    (``Environment=``) and into ``bot.conf``. On its own it does NOT reach a
-    bot session: ``start-bot.sh`` sources the tiers BEFORE ``set -a``, so a
-    bare ``VAR=value`` is assigned unexported and dies with that shell.
+    (``Environment=``) and into ``bot.conf``. A bot session gets it at its
+    next start as well, and ``bot.conf`` wins over it there.
 ``fleet.yaml env:`` → ``bot.conf``
-    The session carrier, and the only one for a door that runs INSIDE a bot's
-    Claude session (the SessionEnd digest; a spin-down the bot runs itself).
+    The session carrier, for a door that runs INSIDE a bot's Claude session
+    (the SessionEnd digest; a spin-down the bot runs itself).
     Declared per bot — ``defaults.env`` is not merged into a bot's env.
 ``system.yaml enroll`` / ``fleet.yaml defaults.jobs``
     Not a flag at all: compose-time. Unarmed composes no unit, so there is
@@ -145,8 +144,7 @@ FLEET_SCOPED_CARRIERS = frozenset({ENV_FLEET, BOT_CONF, ENROLL_FLEET, COMPOSE_BO
 _ENV_WHERE = {
     ENV_FLEET: "the fleet-tier .env",
     ENV_HOST: "the host or root .env",
-    BOT_CONF: (f"fleet.yaml bots.NAME.env: (then {APPLY_SETTINGS}; the bot reads it at"
-               " its next start — a .env tier does NOT reach a session)"),
+    BOT_CONF: f"fleet.yaml bots.NAME.env: (then {APPLY_SETTINGS}; the bot reads it at its next start)",
 }
 
 
@@ -303,9 +301,9 @@ SWITCHES: tuple[Switch, ...] = (
         polarity=SILENCER,
         # The .env tier, and the composer carries the resolved value BOTH ways
         # — onto every fleet job unit (a timer sources no .env) and into
-        # bot.conf (a session sees no unexported tier assignment). Before the
-        # fold this switch reached neither: silencing a fleet left its timers
-        # recording, which is the shape of an off switch that is not one.
+        # bot.conf. Before the fold this switch reached neither: silencing a
+        # fleet left its timers recording, which is the shape of an off switch
+        # that is not one.
         carrier=ENV_FLEET,
         env="PLANE_EMIT_DISABLED",
         plane=True,
@@ -394,8 +392,7 @@ SWITCHES: tuple[Switch, ...] = (
         polarity=OPT_OUT,
         # bot.conf, for the same reason spindown-receipt use
         # it: the door runs inside a bot's own session (every dispatch, every
-        # boot, every keepalive reload), and start-bot.sh sources the .env tiers
-        # BEFORE `set -a`, so a bare tier assignment never reaches it. A
+        # boot, every keepalive reload), whose shell reads bot.conf last. A
         # host-side sender — a hand-run claudlobby/_runtime_scripts/ script, a timer's dispatch — reads
         # the host or root .env instead, which is why the `what` below names
         # both: one door, two kinds of caller.
@@ -419,9 +416,7 @@ SWITCHES: tuple[Switch, ...] = (
         key="spindown-receipt",
         scope=DOOR,
         polarity=OPT_OUT,
-        # bot.conf, not a .env tier: spin-down loads the bot's own bot.conf and
-        # is commonly run BY a bot session, where an unexported tier assignment
-        # was never in the environment to begin with.
+        # bot.conf, not a .env tier: spin-down loads the bot's own bot.conf.
         carrier=BOT_CONF,
         env="SPINDOWN_RECEIPT_ENABLED",
         what="a bot_teardown_started receipt before spin-down runs its legs, "

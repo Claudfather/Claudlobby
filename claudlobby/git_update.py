@@ -2604,19 +2604,24 @@ def _minutes(seconds):
 
 
 def away_words(record):
-    """How long a finished update kept its bots away, and which one it waited for longest, if any. None before its end,
-    and when no bot has both times: update_operation notes them, and a version before that noted none."""
+    """How long a finished update kept its bots away, and which one it waited for longest, if any. A bot that it stopped
+    and whose return it did not see is counted too: that absence may have been the longest. None before its end, and
+    when no bot has both times: update_operation notes them, and a version before that noted none."""
     if record is None or record["phase"] != "done":
         return None
-    away, waits = [], []
+    away, unknown, waits = [], 0, []
     for item in (record.get("consumers") or {}).values():
         times = item.get("times", {})
         if waited := times.get("waited_s"):
             bot = item["intent"]["declaration"]
             waits.append((waited, f"{bot['fleet']}/{bot['bot']}"))
         begun, back = times.get("stopping"), times.get("ready")
-        if begun is not None and back is not None and back >= begun:  # a clock that was set back says nothing
+        if begun is None:
+            continue
+        if back is not None and back >= begun:  # a clock that was set back says nothing
             away.append(back - begun)
+        else:
+            unknown += 1
     if not away:
         return None
     least, most = min(away), max(away)
@@ -2628,7 +2633,8 @@ def away_words(record):
         said = f"about {_minutes(most)}"
     else:
         said = f"{_minutes(least).split()[0]} to {_minutes(most)}"
-    said = f"{len(away)} bot{'s were' if len(away) != 1 else ' was'} away {said}."
+    more = f", and {unknown} more {'have' if unknown != 1 else 'has'} no time" if unknown else ""
+    said = f"{len(away)} bot{'s were' if len(away) != 1 else ' was'} away {said}{more}."
     if not waits:  # or one that was cut off with the process, so this claims nothing
         return said
     longest, bot = max(waits)
