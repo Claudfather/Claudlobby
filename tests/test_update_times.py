@@ -84,7 +84,7 @@ def test_a_row_keeps_the_whole_wait_the_first_stop_and_the_last_start(scene):
     once, and it is started twice. Nobody waits for the lead, and all that it does ends at the first try."""
     scene.busy["worker"] = [(600, bot_operations.BotLifecycleError("still waiting")), (180, None)]
     scene.stops["a-worker"] = [(30, UpdateError("not quiet yet"), {}), (30, None, {})]
-    with pytest.raises(bot_operations.BotLifecycleError):
+    with pytest.raises(UpdateError, match="^example/worker did not stop: still waiting$"):
         scene.quiesce()
     lead_stops = scene.times("bot")["stopping"]
     with pytest.raises(UpdateError, match="not quiet yet"):
@@ -150,7 +150,7 @@ def test_a_wait_that_cannot_be_saved_does_not_hide_why_it_ended(scene, monkeypat
             raise OSError("no space left on device")
         save(record)
     monkeypatch.setattr(scene.store, "save", full)
-    with pytest.raises(bot_operations.BotLifecycleError, match="still waiting"):
+    with pytest.raises(UpdateError, match="^example/worker did not stop: still waiting$"):
         scene.quiesce()
     assert capsys.readouterr().err == "claudlobby update: the wait for a-worker was not recorded: OSError\n"
 
