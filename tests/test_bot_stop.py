@@ -238,14 +238,14 @@ def test_a_bot_cannot_hurry_a_stop_that_a_person_asked_for_and_is_told_so(worker
     assert refused["error"]["retryable"] is False and "--cancel" not in refused["error"]["hint"]
     old = time.time() - 700
     os.utime(worker.dir / "data/.observed", (old, old))
-    with bot_operations._operation_lock(worker.root):
+    with bot_operations._operation_lock(worker.root, "bot start"):
         refused = worker.call("bot", "stop", "worker", "--now", expected=4, use_root=False)
     assert "a bot cannot change that" in refused["error"]["message"] and refused["data"]["nobody_looks"] is True
     assert "Tell a person" in refused["error"]["hint"]
     assert worker.call("bot", "stop", "worker", use_root=False)["data"]["stopping_fixed"] is True
     assert (worker.request().mode, worker.request().by) == ("after_step", "operator")
     worker.ask(mode="now")  # now the person wants it at once: the bot is told the same, and cannot take it back
-    with bot_operations._operation_lock(worker.root):
+    with bot_operations._operation_lock(worker.root, "bot start"):
         hint = worker.call("bot", "stop", "worker", "--now", expected=4, use_root=False)["error"]["hint"]
     assert "a bot cannot take it back" in hint and "--cancel" not in hint
 
@@ -253,7 +253,7 @@ def test_a_bot_cannot_hurry_a_stop_that_a_person_asked_for_and_is_told_so(worker
 def test_a_begun_stop_is_never_offered_a_cancel(worker):
     worker.ask()
     stop_request.begin(worker.root, LABEL, request_id="earlier", mode="after_step")
-    with bot_operations._operation_lock(worker.root):
+    with bot_operations._operation_lock(worker.root, "bot start"):
         assert worker.call("bot", "stop", "worker")["data"]["stopping_begun"] is True
         hint = worker.call("bot", "stop", "worker", "--now", expected=4)["error"]["hint"]
     assert "bot start worker" in hint and "--cancel" not in hint
@@ -307,13 +307,29 @@ def test_a_restart_gives_way_to_a_waiting_stop_even_while_it_waits_for_the_step(
     assert "worker is stopping" in refused["error"]["message"] and worker.native.actions == []
 
 
+def test_every_command_names_itself_in_the_lock(worker, monkeypatch):
+    """The command that is refused meanwhile reads it there (#2228)."""
+    commands = ("start", "restart", "handoff", "compact", "stop")
+    call, lock, held = worker.native.call, worker.root / "state/bot-lifecycle.lock", set()
+    lock.touch(0o600)
+
+    def look(*args, **kwargs):
+        held.add(lock.read_text().partition(", since")[0])
+        return call(*args, **kwargs)
+    monkeypatch.setattr(worker.native, "call", look)
+    for command in commands:
+        worker.call("--fleet", "example", "bot", command, "worker")
+    assert held - {""} == {f"bot {command} of example/worker" for command in commands}
+
+
 def test_a_stop_behind_another_command_is_on_record_and_comes_next(worker):
-    with bot_operations._operation_lock(worker.root):
+    with bot_operations._operation_lock(worker.root, "bot start", "alpha", "lead"):
         data = worker.call("bot", "stop", "worker")["data"]
         assert (data["state"], data["waits_for"]) == ("stopping", "other_command")
         # --now promises a bot that is down, so it says that it is not down yet.
         refused = worker.call("bot", "stop", "worker", "--now", expected=4)
         assert refused["data"]["state"] == "stopping" and refused["error"]["retryable"] is True
+        assert "(bot start of alpha/lead, since " in refused["error"]["message"]
         assert "nobody_looks" not in refused["data"]
         assert worker.request().waits_for == "other_command" and worker.request().looked_ns
         old = time.time() - 700

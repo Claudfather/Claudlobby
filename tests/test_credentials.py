@@ -613,12 +613,12 @@ def test_the_fix_line_a_problem_message_gives_is_a_command_that_runs(estate, mon
     monkeypatch.setattr(context, "get_resources", lambda: paths.package)
     asked = []
     monkeypatch.setattr(connector_keys, "dispatch", lambda args: (
-        asked.append((args.public_command, args.fleet, args.name)) or CommandOutput({}, lines=("asked",))))
+        asked.append((args.public_command, args.fleet, args.names)) or CommandOutput({}, lines=("asked",))))
     texts = [n.text for n in _checked(failing=True).report.notices]
     commands = [c for text in texts for c in re.findall(r"`(claudlobby [^`]+)`", text)]
     assert commands == ["claudlobby --fleet t connector keys set ACME_TOKEN"]
     assert main(["--root", str(root), *shlex.split(commands[0])[1:]]) == 0
-    assert asked == [("connector.keys.set", "t", "ACME_TOKEN")] and "asked" in capsys.readouterr().out
+    assert asked == [("connector.keys.set", "t", ["ACME_TOKEN"])] and "asked" in capsys.readouterr().out
 
 
 def test_an_unusable_record_says_where_its_message_went(estate, monkeypatch, capsys):
@@ -977,7 +977,7 @@ class TestAToolsKeysAreDeclared:
                             lambda **_k: (SimpleNamespace(paths=paths, fleet=fleet), None))
         for name in names:
             with pytest.raises(CommandFailure) as refused:
-                connector_changes.begin_set(root=paths.root, fleet="t", name=name)
+                connector_changes.begin_set(root=paths.root, fleet="t", names=[name])
             assert refused.value.error.code == ("not_found" if name == "TELEGRAM_BOT_TOKEN" else "invalid_argument")
 
     @pytest.mark.parametrize("manifest, why", [
@@ -1012,7 +1012,7 @@ class TestAToolsKeysAreDeclared:
         monkeypatch.setattr(connector_changes, "resolve_operation_scope",
                             lambda **_k: (SimpleNamespace(paths=paths, fleet=fleet), None))
         with pytest.raises(creds.DeclarationsUnreadable, match="bot worker declares cannot be read: tool 'bank'") as refused:
-            connector_changes.begin_set(root=paths.root, fleet="t", name="ACME_TOKEN")
+            connector_changes.begin_set(root=paths.root, fleet="t", names=["ACME_TOKEN"])
         for text in (rows[-1].detail, rung.detail, found[0].detail, str(refused.value)):
             assert "tool 'bank'" in text and why in text and "hushword" not in text
 

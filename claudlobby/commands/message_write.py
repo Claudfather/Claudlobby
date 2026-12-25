@@ -68,7 +68,7 @@ def _body(args):
     try:
         return MessageBody.from_input(value)
     except MessagePayloadError as exc:
-        raise CommandFailure("invalid_argument", "message body is empty, invalid or over the byte cap") from exc
+        raise CommandFailure("invalid_argument", str(exc)) from exc
 
 
 def _answer_human(selected, origin, parent, body, *, request_id, current) -> CommandOutput:
@@ -309,7 +309,7 @@ def dispatch(args, *, expected_identity=None) -> CommandOutput:
     from ..message_queries import MessageQueryError, show_message
     from ..operation_context import (bind_task_context, resolve_operation_scope,
                                      resolve_task_mutation_context)
-    from ..report_payload import ReportPayload, ReportPayloadError
+    from ..report_payload import ReportPayload, ReportPayloadError, one_pull_request
     from ..request_receipts import ReceiptBusy, ReceiptConflict, ReceiptError
     from ..runtime_admission import (RuntimeIdentity, mutation_admission,
                                      runtime_release_id, runtime_route_matches)
@@ -330,7 +330,7 @@ def dispatch(args, *, expected_identity=None) -> CommandOutput:
         body = report = None
         if is_report:
             report = ReportPayload(args.status, summary=args.summary, percent=args.percent,
-                                   pr_url=args.pr, pr_role=args.pr_role,
+                                   pr_url=one_pull_request(args.pr), pr_role=args.pr_role,
                                    artifacts=tuple(args.artifact), issues=tuple(args.issue), skill=args.skill)
         else:
             body = _body(args)

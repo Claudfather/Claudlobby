@@ -18,13 +18,13 @@ from tests.conftest import constructed_env
 _PYTHON = sys.executable
 
 
-def _command(root, action, dialogue, *, args=(), bootstrap=None, on_prompt=None):
+def _command(root, action, dialogue, *, args=(), bootstrap=None, on_prompt=None, door=("host", "owner")):
     import pty
 
-    tail = ["--root", str(root), "host", "owner", action, *args]
+    tail = ["--root", str(root), *door, action, *args]
     argv = [_PYTHON, "-c", bootstrap, *tail] if bootstrap else [_PYTHON, "-m", "claudlobby", *tail]
     env = constructed_env()
-    if bootstrap == _RUNTIME_FIXTURE:
+    if bootstrap and "CLAUDLOBBY_INSTALLATION" in bootstrap:
         # Carry only the explicit private installation, never ambient bot/auth state.
         env['CLAUDLOBBY_INSTALLATION'] = os.environ['CLAUDLOBBY_INSTALLATION']
     pid, fd = pty.fork()

@@ -1,7 +1,7 @@
 name: tests
 
 on:
-  # Main's Linux runs. main-tests.yml starts them, one after another; a merge starts none itself.
+  # Main's Linux runs. main-tests.yml starts them, at most one an hour; a merge starts none itself.
   workflow_dispatch:
   # A release run: everything, macOS too, on one exact commit (release-tests.yml).
   workflow_call:
@@ -52,8 +52,8 @@ env:
   CLAUDLOBBY_TEST_DISPOSABLE_HOST: "1"
 
 # Linux 3.10 runs on every PR, in main's Linux runs and in release runs. On a PR, `choose`
-# leaves out the harness unless the PR changes what it tests, and a PR of documents alone
-# runs only their tests (tests/linux_choice.py). The whole macOS
+# (tests/linux_choice.py) leaves out the slow tests that the PR doesn't need, and the harness
+# unless the PR changes what it tests. A PR of documents alone runs only their tests. The whole macOS
 # 3.11 suite runs in release runs, of which the nightly is one, and on PRs with the
 # macos-on-draft label. Any other PR runs only the macOS tests of what it changes, once it
 # is ready (macos-changes.yml). A release run uses three of the account's five macOS slots.
@@ -73,6 +73,10 @@ jobs:
       suite: ${{ steps.choice.outputs.suite }}
       harness: ${{ steps.choice.outputs.harness }}
       tests: ${{ steps.choice.outputs.tests }}
+      everything: ${{ steps.choice.outputs.everything }}
+      slow: ${{ steps.choice.outputs.slow }}
+      machines: ${{ steps.choice.outputs.machines }}
+      groups: ${{ steps.choice.outputs.groups }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -239,8 +243,11 @@ jobs:
   # while every shard collects the same tests in the same order, so each shard
   # first lists the suite it collected, in the step and environment it runs it
   # in. A shard that lists or runs nothing fails, and the gate below fails with it.
+  # On a pull request `choose` says which slow tests stay out and how many shards the
+  # rest needs. Its shards and gate have a name of their own, so that no result there says
+  # that the whole suite passed.
   supported-ubuntu-shard:
-    name: supported (ubuntu-latest, py3.10) shard ${{ matrix.group }}
+    name: ${{ github.event_name == 'pull_request' && 'pull request tests' || 'supported' }} (ubuntu-latest, py3.10) shard ${{ matrix.group }}
     needs: [choose]
     if: ${{ !cancelled() && needs.choose.outputs.suite != 'false' }}
     runs-on: ubuntu-latest
@@ -250,8 +257,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [1, 2, 3, 4, 5, 6]
+        group: ${{ fromJSON(needs.choose.outputs.groups || '[1, 2, 3, 4, 5, 6]') }}
     env:
+      TEST_SPLITS: ${{ needs.choose.outputs.machines || '6' }}
+      # Nothing stays out unless `choose` said so.
+      LEAVE_OUT: ${{ needs.choose.outputs.everything == 'false' && '-p tests.linux_choice' || '' }}
+      SLOW_TESTS_OF: ${{ needs.choose.outputs.slow }}
       # One collection order in every shard (a set's order follows the hash seed).
       PYTHONHASHSEED: "0"
       TEST_GROUP: ${{ matrix.group }}
@@ -305,7 +316,7 @@ jobs:
             PLANE_EMIT_DISABLED=1
           set +e
           .venv/bin/python -m pytest --collect-only --verbosity=-1 \
-            -m "not quarantine and not harness" > collection.txt 2> collection-stderr.txt
+            -m "not quarantine and not harness" $LEAVE_OUT > collection.txt 2> collection-stderr.txt
           result=$?
           if [ "$result" -eq 0 ]; then
             .venv/bin/python tests/ci_shards.py ids collection.txt collected.txt
@@ -319,7 +330,7 @@ jobs:
             # the gate reads each test's time from this shard's JUnit report.
             .venv/bin/python -m pytest -v -n 4 --basetemp "$(mktemp -d /tmp/pt.XXXX)" \
               --maxfail=20 --junitxml=pytest-results.xml \
-              -m "not quarantine and not harness" \
+              -m "not quarantine and not harness" $LEAVE_OUT \
               --splits "$TEST_SPLITS" --group "$TEST_GROUP" --splitting-algorithm least_duration \
               --durations-path .test_durations 2>&1 | tee pytest.log
             result=${PIPESTATUS[0]}
@@ -339,6 +350,7 @@ jobs:
             collection.txt
             collection-stderr.txt
             collected.txt
+            left-out.txt
           if-no-files-found: error
           # A re-run of a failed shard replaces its first attempt's files.
           overwrite: true
@@ -424,7 +436,7 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
-  # The check name the merge gate reads for Linux 3.10. It runs whatever its
+  # Main's and a release run's check for Linux 3.10, and under its own name a pull request's. It runs whatever its
   # shards did, and passes only when every shard passed and the shards ran the
   # suite they collected, each test once, skipping no more tests than
   # SKIP_CEILINGS allows. A shard that ran out of time fails it too. Only a
@@ -432,7 +444,7 @@ jobs:
   # which would read as passed (tried 2026-12-22: runs 51190691744, 51191331254).
   # For a change to documents alone, `documents` stands in for the shards.
   supported-ubuntu:
-    name: supported (ubuntu-latest, py3.10)
+    name: ${{ github.event_name == 'pull_request' && 'pull request tests' || 'supported' }} (ubuntu-latest, py3.10)
     needs: [choose, supported-ubuntu-shard, documents]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
@@ -454,19 +466,26 @@ jobs:
           pattern: pytest-ubuntu-latest-py3.10-shard-*
           path: shards
       - name: Require the shards to have run the collected suite, each test once
-        if: needs.choose.outputs.suite != 'false'
+        if: github.event_name != 'pull_request'
         run: |
           python3 tests/ci_shards.py check --lane 'supported (ubuntu-latest, py3.10)' \
             --splits "$TEST_SPLITS" shards
+      - name: Require the shards to have run every chosen test once, and say what was left out
+        if: github.event_name == 'pull_request' && needs.choose.outputs.suite != 'false'
+        env:
+          SPLITS: ${{ needs.choose.outputs.machines || '6' }}
+          EVERYTHING: ${{ needs.choose.outputs.everything }}
+        shell: bash # With pipefail, so that tee does not hide a failure.
+        run: python3 tests/linux_choice.py shards shards "$SPLITS" | tee -a "$GITHUB_STEP_SUMMARY"
       # The times the Linux shards measured, merged, refresh .test_durations
       # when the shards drift apart (documentation/test-suite.md). This gates
       # nothing, so it runs only after a passing check and fails quietly.
       - name: Merge the shards' measured times
-        if: needs.choose.outputs.suite != 'false'
+        if: needs.choose.outputs.everything != 'false'
         continue-on-error: true
         run: python3 tests/ci_shards.py durations shards merged/.test_durations
       - uses: actions/upload-artifact@v4
-        if: needs.choose.outputs.suite != 'false'
+        if: needs.choose.outputs.everything != 'false'
         continue-on-error: true
         with:
           name: test-durations

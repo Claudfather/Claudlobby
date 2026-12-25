@@ -79,8 +79,15 @@ def _run(root, env):
         capture_output=True, text=True, env=env, timeout=120)
 
 
+def _await_startup(socket):
+    """The daemon publishes its socket before its startup writes, and answers only after them. 30 s bounds a slow
+    disk, as _ANSWER_S in test_plane_daemon.py does."""
+    assert probe_daemon(socket, 30.0)
+
+
 def _run_committed(root, env, scratch_plane_env):
     with _serving(root, scratch_plane_env) as socket:
+        _await_startup(socket)
         return _run(root, {**env, "PLANE_SOCKET": str(socket)})
 
 
@@ -120,8 +127,9 @@ def test_pi_facets_present_only_on_a_pi(tmp_path, *, scratch_plane_env):
     assert json.loads(s["host.undervoltage"]["value"]) is True   # bit0 set
 
 
-def test_no_pi_facets_are_fabricated_off_a_pi(tmp_path, *, scratch_plane_env):
-    root, env = _rig(tmp_path, pi=False, scratch_plane_env=scratch_plane_env)   # no vcgencmd on PATH
+def test_no_pi_facets_are_fabricated_off_a_pi(tmp_path, sysbin_excluding, *, scratch_plane_env):
+    root, env = _rig(tmp_path, pi=False, scratch_plane_env=scratch_plane_env)
+    env["PATH"] = f"{env['PATH'].split(':')[0]}:{sysbin_excluding('vcgencmd')}"  # a Pi has it in /usr/bin
     assert _run_committed(root, env, scratch_plane_env).returncode == 0
     s = _samples(root)
     assert "host.thermal_flags" not in s   # absent, never a fabricated 0
@@ -251,8 +259,8 @@ def test_empty_hostname_never_poisons_the_whole_batch(tmp_path, *, scratch_plane
 
 def test_the_wal_size_is_recorded_once_a_plane_exists(tmp_path, *, scratch_plane_env):
     """#1905: the probe records the plane's WAL size, one stat, so a reader
-    holding a snapshot shows up as a number rather than nowhere. A missing WAL
-    beside an initialized plane reports 0; once a writer keeps the WAL on disk
+    holding a snapshot shows up as a number rather than nowhere. A missing or
+    empty WAL beside an initialized plane reports 0; once a writer keeps the WAL on disk
     the sample is its size at the probe's instant."""
     root, env = _rig(tmp_path, scratch_plane_env=scratch_plane_env)
     assert _run_committed(root, env, scratch_plane_env).returncode == 0
@@ -267,9 +275,7 @@ def test_the_wal_size_is_recorded_once_a_plane_exists(tmp_path, *, scratch_plane
         held.commit()
         wal = Path(str(db_path(root)) + "-wal")
         with _serving(root, scratch_plane_env) as socket:
-            # Socket publication precedes startup writes; a read-only reply
-            # proves those writes finished before measuring the WAL.
-            assert probe_daemon(socket)
+            _await_startup(socket)
             before = wal.stat().st_size
             assert before > 65536
             assert _run(root, {**env, "PLANE_SOCKET": str(socket)}).returncode == 0

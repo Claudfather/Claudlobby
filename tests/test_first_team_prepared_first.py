@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 from pathlib import Path
+import re
 
 import pytest
 
 from claudlobby import git_update as updater, update_operation
+from claudlobby.config_plan import ConfigInputChanged
 from claudlobby.git_update import UpdateError, UpdateStore, read_update, status_view
 from tests.no_team_start import Case
 from tests.test_update_addition import _team
@@ -88,6 +90,16 @@ def test_a_preparation_that_ended_early_is_told_before_it_can_start(tmp_path, mo
     assert status["prepared"]["next"] == CONTINUE and "stopped" not in status
     updater.apply_or_continue(case.installation)
     assert len(case.dispatches) == 1
+
+
+def test_a_first_start_whose_file_changed_names_the_file(tmp_path, monkeypatch):
+    case, prepare = _new(tmp_path, monkeypatch)
+    prepare()
+    file = case.root / "local/web-app/fleet.yaml"
+    file.write_bytes(file.read_bytes() + b"# a note\n")
+    updater.apply_or_continue(case.installation)
+    with pytest.raises(ConfigInputChanged, match=f"^configuration input changed: {re.escape(str(file))}"):
+        case.run_job()
 
 
 def test_the_reason_the_stage_kept_is_told_again(tmp_path, monkeypatch):

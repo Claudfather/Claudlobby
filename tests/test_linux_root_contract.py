@@ -920,6 +920,8 @@ UNRESOLVED = {
 # a tool, or set elsewhere: the caller's, or $@ in a wrapper), by script. Exact, as
 # above. A quoted word that is not one variable alone is not read at all.
 SHELL_VARIABLES = {
+    # $JQ, in two guards: jq, or the Python that they already run.
+    "claudlobby/_runtime_scripts/credential-echo-guard.sh": ["$JQ"],
     "claudlobby/_runtime_scripts/fleet-pulse.sh": ["$_summary_tmp", "$limit_marker"],
     # $_gh: the gh the bot's wrapper found, run when the signer fails.
     "claudlobby/_runtime_scripts/gh-post.sh": ["$_gh"],
@@ -940,9 +942,10 @@ SHELL_VARIABLES = {
     "claudlobby/_runtime_scripts/pre-stop-handoff.sh": ["$CLAUDLOBBY_CLI"],
     "claudlobby/_runtime_scripts/reconcile-fleet.sh": ["$_TMUX_BIN"],
     "claudlobby/_runtime_scripts/reload-fleet.sh": ["$@", "$CLAUDLOBBY_CLI", "$_claude"],
-    "claudlobby/_runtime_scripts/runtime-admission.sh": ["$CLAUDLOBBY_CLI"],
+    "claudlobby/_runtime_scripts/runtime-admission.sh": ["$CLAUDLOBBY_CLI", "$_NATIVE_ADMISSION_PYTHON"],
     "claudlobby/_runtime_scripts/selfstart-snapshot.sh": ["$r_cmp"],
     "claudlobby/_runtime_scripts/setup-github-app.sh": ["$MINT", "$dep"],
+    "claudlobby/_runtime_scripts/signal-guard.sh": ["$JQ"],
     "claudlobby/_runtime_scripts/start-bot.sh": ["$CLAUDE", "$CLAUDLOBBY_CLI", "$_NATIVE_ADMISSION_PYTHON"],
     # $@: _svc_noted_start runs its caller's start call; WRAPPERS reads that call where it is made.
     "claudlobby/_runtime_scripts/supervisor.sh": ["$@", "$before_action", "$cli", "$launchctl_command", "$logger"],

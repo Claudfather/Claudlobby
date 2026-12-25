@@ -46,7 +46,7 @@ UNIT_NAME="$BOT_SERVICE.service"
 UNIT_SRC="$BOT_DIR/$UNIT_NAME"
 
 if [ ! -f "$UNIT_SRC" ]; then
-    echo "install-bot-systemd.sh: expected $UNIT_SRC not found — apply the configuration with 'claudlobby --root <data-root> host update apply FULL_COMMIT_SHA'" >&2
+    echo "install-bot-systemd.sh: expected $UNIT_SRC not found — apply the configuration with 'claudlobby host update apply'" >&2
     exit 1
 fi
 

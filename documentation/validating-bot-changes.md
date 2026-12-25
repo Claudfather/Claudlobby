@@ -22,8 +22,9 @@ From a prepared disposable export with private HOME and TMPDIR, run
 user manager (a graphical launchd login or a running systemd user manager).
 The scenarios exercise an offline provider, the real supervisor and a private
 Plane recorder. The first pulse is quiet. The second raises `pane_stuck` for
-both static panes. After a watchdog sweep, the manager reads `IDLE` and
-only the worker raises it again. Other scenarios check cold readiness, a
+the worker's static pane, and not for the manager, which waits at its
+prompt. After a watchdog sweep, the manager reads `IDLE` and only the
+worker raises it again. Other scenarios check cold readiness, a
 deliberate stop across a pulse and watchdog sweep, worker loss and a
 recurring failure that clears before the next eligible sweep. Keep using the existing
 instruments for all other cases, including real provider and bridge checks.
@@ -180,9 +181,9 @@ for a simulated Read that runs the composed PreToolUse hooks. In the latter
 case confirm a single worker `tool_call` in `event list`. Run `fleet pulse`
 twice at least one second apart before the first watchdog tick. For the tool
 case, finish both pulses, the reload and the tick within 180 seconds of
-the Read. Expect one
-`pane_stuck` for the manager and none for the worker. Without either option
-both panes should trigger the alert.
+the Read. Expect no
+`pane_stuck`: the worker is busy, and the manager waits at its prompt.
+Without either option the worker's static pane should trigger the alert.
 
 All worker activity fixtures omit MCP packages and plugins. Run
 `fleet reload` after the pulses above or in a fresh canary with
@@ -199,8 +200,9 @@ and idle markers directly, run `test_busy_tick_keeps_reload_pending` in
 For the tool case, pulse again after the BUSY tick while the Read is
 still recent. Expect no worker `pane_stuck`. Wait just over two seconds
 and set `KEEPALIVE_ACTIVE_WINDOW_S=1` for the next pulse alone. Expect
-one worker `pane_stuck` from `pulse` and no new input in the worker's
-`canary-input.log`. A false idle judgment would hide that alert.
+none again, and no new input in the worker's `canary-input.log`: the Read
+no longer counts, and the empty prompt alone shows that the worker is not
+stuck, with no idle marker (#3502).
 
 For a held or stalled worker, wait another second after the tick.
 Then `fleet pulse` should report `input_held` or
