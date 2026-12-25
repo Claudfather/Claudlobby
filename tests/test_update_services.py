@@ -873,7 +873,7 @@ def test_added_collision_refuses_without_replacing_foreign_file(tmp_path, monkey
     row, native = added_intent(tmp_path, monkeypatch)
     installed = Path(row["destination"])
     installed.write_bytes(b"foreign")
-    with pytest.raises(UpdateError, match="already exists"):
+    with pytest.raises(UpdateError, match="service example.service is already there"):
         services.quiesce_consumer(Store(tmp_path, row), row["target"], native)
     assert installed.read_bytes() == b"foreign"
     assert native.calls == []
@@ -1290,6 +1290,24 @@ def test_freeze_new_consumer_binds_absence_and_persistent_enablement(tmp_path, l
     assert "saved_native" not in row and row["installed"] == []
     assert row["enablement"]["path"] == str(directory / "default.target.wants" / source.name)
     assert not Path(row["destination"]).exists()
+
+
+@pytest.mark.parametrize("found", ["definition", "loaded"])
+@pytest.mark.parametrize("manager, domain, target, name", [
+    ("Linux", "", "example-pulse.timer", "example-pulse.timer"),
+    ("Darwin", "gui/501", "gui/501/example-pulse", "example-pulse.plist"),
+])
+def test_a_new_service_whose_name_is_taken_is_named_in_the_refusal(tmp_path, monkeypatch, manager, domain, target, name, found):
+    if found == "definition":
+        (tmp_path / name).write_text("of another installation\n")
+    monkeypatch.setattr(services, "_catalog", lambda _: (
+        manager, domain, [tmp_path], set(), {name: "active"} if found == "loaded" else {}))
+    row = {"declaration": {"source": f"/generated/{name}"}, "destination": str(tmp_path / name), "manager": manager,
+           "domain": domain, "target": target, "search_directories": [str(tmp_path)], "bot_binding": None}
+    with pytest.raises(UpdateError) as refused:
+        services.observe_added_absence(row, SimpleNamespace(read=lambda _: "catalog"))
+    assert str(refused.value) == (f"the service {target.rsplit('/', 1)[-1]} is already there on this account: another "
+                                  "installation has it, or left it behind")
 
 
 @pytest.mark.parametrize("drift", ["domain", "directory", "template"])

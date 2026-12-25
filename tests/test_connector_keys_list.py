@@ -1410,3 +1410,29 @@ def test_a_seed_has_no_keys(crew, capsys):  # noqa: F811
     for words in (["list"], ["test"]):
         assert main(["--root", str(crew.root), "--seed", "connector", "keys", *words]) != 0
         assert "keeps no keys" in capsys.readouterr().err
+
+
+def test_before_the_first_start_it_says_so_and_what_comes_next(tmp_path, monkeypatch, capsys):
+    from claudlobby import context
+    from claudlobby.__main__ import main
+    from claudlobby.installation import Installation
+    from tests.package_fixtures import source_package
+
+    for name in ("FLEET_NAME", "CLAUDLOBBY_FLEET", "CLAUDLOBBY_ROOT", "FLEET_ROOT", "BOT_ID", "BOT_NAME", "BOT_DIR"):
+        monkeypatch.delenv(name, raising=False)
+    data = tmp_path / "data"
+    (data / "state").mkdir(parents=True)
+    package = replace(source_package(), installation=Installation(tmp_path / "installation", data), source_revision="a" * 40)
+    monkeypatch.setattr(context, "get_resources", lambda: package)
+
+    def told(*words):
+        assert main(["--root", str(data), *words, "connector", "keys", "list"]) == 4
+        return capsys.readouterr().err
+
+    for words in ((), ("--fleet", "crew")):
+        assert told(*words) == (
+            "no team of this installation has started yet, so no bot uses a key\n"
+            "prepare the first team with claudlobby fleet setup and its --plan-only, unless that is done, then start it with "
+            "claudlobby host update continue\n")
+    (data / "state/config.json").write_text("{")  # there, and it cannot be read: that is not the same
+    assert told() == "the selected fleet cannot be verified\neffective configuration is missing or invalid\n"
