@@ -1438,11 +1438,13 @@ def observe_added_absence(row, adapter):
         raise UpdateError("added native placement differs from observed manager/search path")
     if manager == "Darwin" and row["target"].rsplit("/", 1)[0] != domain:
         raise UpdateError("added native domain differs from observed domain")
+    taken = (f"the service {row['target'].rsplit('/', 1)[-1]} is already there on this account: another installation has it, "
+             "or left it behind")
     if any((directory / source.name).exists() or (directory / source.name).is_symlink() for directory in directories):
-        raise UpdateError("added native definition already exists")
+        raise UpdateError(taken)
     if source.name in names or source.name in loaded or (is_unit_template(source.name) and any(
             name.startswith(source.name.split("@", 1)[0] + "@") for name in loaded)):
-        raise UpdateError("added native target is already observed")
+        raise UpdateError(taken)
     if [str(item) for item in directories] != row["search_directories"]:
         raise UpdateError("added native search path changed")
     binding = row["bot_binding"]

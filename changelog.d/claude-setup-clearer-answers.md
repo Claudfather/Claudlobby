@@ -1,0 +1,4 @@
+### Changed — two refusals before a first team's start say what is wrong
+
+- **A service name that is taken.** When a new service is already there on the same account, an update stopped with `added native target is already observed` or `added native definition already exists`. It now names the service, and says that another installation has it or left it behind. When the prepare step of a first `fleet setup` refuses, the command gives that step's reason in its own answer, where it only pointed to `host update status`.
+- **`connector keys list` before a first start.** It answered `the selected fleet cannot be verified`. It now says that no team of this installation has started yet, and what comes next: `fleet setup` with `--plan-only`, then `host update continue`. When the configuration is there and cannot be read, the answer is the older one.

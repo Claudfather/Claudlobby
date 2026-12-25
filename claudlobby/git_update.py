@@ -3964,6 +3964,8 @@ _WHY_DOWN = {
     "trust-folder": tuple(f"{waits} at Claude's first-use screen (the question whether to trust the folder). host update "
                           "continue tries again; if that ends there too, {0} says what to do"
                           for waits in ("its window waits", "their windows wait")),
+    "outside-files": tuple(f"{waits} at Claude's first-use screen (the question about files outside the bot's folder). "
+                           "{0} says how to answer it" for waits in ("its window waits", "their windows wait")),
     "paused": ("the update found it paused, and nobody has started or stopped it since",
                "the update found them paused, and nobody has started or stopped them since"),
     "session": ("it is not confirmed that it went on with its earlier session",
@@ -4046,7 +4048,7 @@ def _down_unit(key, item):
     back = item.get("service_back")  # None: not known
     if seen := item.get("first_use"):
         status = f"claudlobby --fleet {team} bot status BOT"
-        unit = status if seen["screen"] == "trust-folder" else "claude" if not seen["own_account"] else (
+        unit = status if seen["screen"] in ("trust-folder", "outside-files") else "claude" if not seen["own_account"] else (
             f"claude on the account the bot uses ({status} shows the command)")
     why = ("unknown" if not intent else "answer" if state == "done" and not bot and not timed
            else "unknown" if state == "done" and not bot
