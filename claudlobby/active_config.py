@@ -6,7 +6,7 @@ Authoring/read-only declaration commands continue to use context.load_context.
 """
 
 import json
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 from dataclasses import dataclass
 import hashlib
 import os
@@ -14,6 +14,7 @@ from .activation_state import ActivationError
 from pathlib import Path
 import re
 import tempfile
+from typing import NamedTuple
 
 from .config_plan import RenderedConfiguration, PlanError
 from .context import BotNotFoundError, Context, resolve_paths
@@ -62,7 +63,22 @@ def snapshot_context(root: Path, fleet: str, item: dict, *, bot: str | None,
     return Context(paths, config, defaults, bot)
 
 
-def _validate_snapshot(snapshot: dict, installation: Installation, revision: str | None = None) -> dict[str, Context]:
+def _redirected(folder: Path, folders: set[Path]) -> bool:
+    """Does the disk lead this folder elsewhere? One look for each; ``folders`` keeps those it does not."""
+    if folder not in folders and folder.resolve() == folder:
+        folders.add(folder)
+    return folder not in folders
+
+
+def _validate_snapshot(snapshot: dict, installation: Installation, revision: str | None = None,
+                       folders: set[Path] | None = None) -> dict[str, Context]:
+    """Refuse a snapshot that is not this installation's own, whole and unredirected.
+
+    All of it is calculation over the snapshot, but for the folders it names, none of which
+    may lead elsewhere (``folders`` collects them for the caller), and the host's identity.
+    ``read_current_config`` looks at just those again for a file it has seen pass.
+    """
+    folders = set() if folders is None else folders
     if (not isinstance(snapshot, dict) or set(snapshot) - {"supervision"} != {
             "schema", "data_root", "installation", "source", "revision", "fleets", "owned_outputs", "units", "identities", "fingerprint"}
             or type(snapshot["schema"]) is not int or snapshot["schema"] != 1
@@ -85,7 +101,7 @@ def _validate_snapshot(snapshot: dict, installation: Installation, revision: str
                     f"gui/{os.getuid()}", f"user/{os.getuid()}"})):
             raise PlanError("effective native placement is invalid")
         directory = Path(placement["directory"])
-        if (not directory.is_absolute() or directory.resolve() != directory
+        if (not directory.is_absolute() or _redirected(directory, folders)
                 or directory.is_relative_to(installation.directory)
                 or directory.is_relative_to(installation.data_root)):
             raise PlanError("effective native placement is redirected or overlaps managed data")
@@ -106,15 +122,23 @@ def _validate_snapshot(snapshot: dict, installation: Installation, revision: str
     if not isinstance(outputs, list):
         raise PlanError("effective configuration ownership is invalid")
     seen = set()
-    targets = []
-    contexts = by_fleet.values()
+    by_path = {}
+    host = installation.data_root / "runtime/_host"
+    files, timers, shared = {host / "mention-allowlist", host / "bot-handles"}, {host / "timers"}, set()
     bot_dirs = {}
     access_files = set()
-    for context in contexts:
+    for context in by_fleet.values():
+        paths = context.paths
+        folders.add(paths.fleet_config_dir)  # snapshot_context has looked at it
+        files.add(paths.runtime / "composed.json")
+        timers.add(paths.runtime_fleet / "timers")
+        if paths.shared_docs is not None:
+            shared |= {paths.shared_docs / name for name in
+                       ("planning/active", "planning/completed", "decisions", "knowledge", "runbooks")}
         for bot_id, bot in context.fleet.bots.items():
             bot_dirs[context.paths.bot_runtime(bot_id)] = (context.fleet, bot_id)
             if bot.telegram is not None and bot.telegram.handle:
-                from .composer import telegram_channel_rel
+                from .config import telegram_channel_rel
                 access_files.add(Path.home() / telegram_channel_rel(bot.telegram.handle) / "access.json")
     for output in outputs:
         if (not isinstance(output, dict) or set(output) != {"target", "state"}
@@ -124,10 +148,10 @@ def _validate_snapshot(snapshot: dict, installation: Installation, revision: str
             raise PlanError("effective configuration ownership is invalid")
         seen.add(output["target"])
         target = Path(output["target"])
-        targets.append((target, output["state"]))
-        if (".." in target.parts or target.parent.resolve() != target.parent
+        by_path.setdefault(target, []).append(output["state"])
+        if (".." in target.parts or _redirected(target.parent, folders)
                 or target.is_relative_to(installation.directory)
-                or not _owned_output(target, output["state"], contexts, installation.data_root, bot_dirs, access_files)):
+                or not _owned_output(target, output["state"]["kind"], files, timers, shared, bot_dirs, access_files)):
             raise PlanError("effective configuration ownership escapes generated destinations")
     from .config_units import validate_git_units
     validate_git_units(snapshot["units"], installation)
@@ -152,12 +176,10 @@ def _validate_snapshot(snapshot: dict, installation: Installation, revision: str
                 raise PlanError("effective native unit has another fleet root")
         if source.parent != directory or unit["working_directory"] != str(working):
             raise PlanError("effective native unit escapes its declared owner")
-        states = []
-        for target, state in targets:
-            if source == target and state["kind"] == "file":
-                states.append(state)
-            elif state["kind"] == "tree" and source.is_relative_to(target):
-                item = state["files"].get(str(source.relative_to(target)))
+        states = [state for state in by_path.get(source, ()) if state["kind"] == "file"]
+        for folder in source.parents:
+            for state in by_path.get(folder, ()):
+                item = state["files"].get(str(source.relative_to(folder))) if state["kind"] == "tree" else None
                 if item is not None:
                     states.append({"kind": "file", **item})
         if states != [{"kind": "file", "mode": unit["mode"], "sha256": unit["sha256"]}]:
@@ -165,25 +187,18 @@ def _validate_snapshot(snapshot: dict, installation: Installation, revision: str
     return by_fleet
 
 
-def _owned_output(target: Path, state: dict, contexts: Iterable[Context], root: Path,
+def _owned_output(target: Path, kind: str, files: set[Path], timers: set[Path], shared: set[Path],
                   bot_dirs: dict, access_files: set[Path]) -> bool:
-    """Ownership never covers bot-authored trees, secrets or the host state store."""
-    kind = state["kind"]
-    host = root / "runtime/_host"
-    if target.is_relative_to(host / "timers") or target in {
-            host / "mention-allowlist", host / "bot-handles"}:
+    """Ownership never covers bot-authored trees, secrets or the host state store.
+
+    ``files`` and ``shared`` own exactly those paths, ``timers`` a folder and all below it.
+    """
+    above = (target, *target.parents)
+    if target in files or not timers.isdisjoint(above) or (kind == "directory" and target in shared):
         return True
-    for context in contexts:
-        paths = context.paths
-        if target == paths.runtime / "composed.json" or target.is_relative_to(paths.runtime_fleet / "timers"):
-            return True
-        if paths.shared_docs is not None and kind == "directory" and target in {
-                paths.shared_docs / name for name in
-                ("planning/active", "planning/completed", "decisions", "knowledge", "runbooks")}:
-            return True
     if target in access_files:
         return kind == "file"
-    for directory in (target, *target.parents):
+    for directory in above:
         if directory in bot_dirs:
             fleet, bot_id = bot_dirs[directory]
             relative = target.relative_to(directory)
@@ -220,9 +235,10 @@ def _valid_output_state(state) -> bool:
         if not isinstance(state["files"], dict):
             return False
         for name, item in state["files"].items():
-            if (not isinstance(name, str) or not name or name == "."
-                    or Path(name).is_absolute() or ".." in Path(name).parts
-                    or str(Path(name)) != name or "\\" in name
+            path = Path(name) if isinstance(name, str) else None
+            if (path is None or not name or name == "."
+                    or path.is_absolute() or ".." in path.parts
+                    or str(path) != name or "\\" in name
                     or not isinstance(item, dict) or set(item) != {"mode", "sha256"}
                     or not _valid_output_state({"kind": "file", **item})):
                 return False
@@ -323,16 +339,41 @@ def config_absent(root: Path) -> bool:
     return False
 
 
-def read_current_config(root: Path, *, installation: Installation, revision: str | None = None,
-                        max_bytes: int | None = None) -> dict:
-    """Read only committed effective inputs; never repair from authored sources."""
-    snapshot, _ = read_current_snapshot(root, installation=installation, revision=revision, max_bytes=max_bytes)
-    return snapshot
+class _Passed(NamedTuple):
+    """One committed file this process saw pass its check, and what the check asked the computer."""
+    file: tuple  # the hash of its bytes, the installation, the home folder
+    folders: frozenset[Path]
+    origins: tuple[str, ...]  # the folders on this computer that projects come from
+    host_uid: str | None
+
+    def still(self) -> bool:
+        """The computer still gives the answers that passed: asked again on every read."""
+        try:
+            if any(_redirected(folder, set()) for folder in self.folders):
+                return False
+            from .config import _parse_projects
+            _parse_projects([{"name": f"p{n}", "origin": {"local": origin}} for n, origin in enumerate(self.origins)], "")
+            if self.host_uid is None:
+                return True
+            from .operation_context import _host_uid
+            return _host_uid(self.file[1].data_root) == self.host_uid
+        except (OSError, ValueError, RuntimeError):
+            return False  # the whole check says which answer is missing
 
 
-def read_current_snapshot(root: Path, *, installation: Installation, revision: str | None = None,
-                          max_bytes: int | None = None) -> tuple[dict, dict[str, Context]]:
-    """Return the contexts already parsed while validating this one publication."""
+#: The last file that passed. Nothing a caller gets is kept here, so nobody can change it for another.
+_passed: _Passed | None = None
+
+
+def _read_published(root: Path, installation: Installation, revision: str | None,
+                    max_bytes: int | None, *, whole: bool) -> tuple[dict, dict[str, Context] | None]:
+    """The committed snapshot, read anew for each caller, and the contexts a whole check parses.
+
+    One command reads it several times. The check is calculation over the file's bytes, but for
+    what it asks the computer, so the same bytes that passed once pass again while those answers
+    hold (``_Passed.still``). Anything else goes through the whole check, which says what is wrong.
+    """
+    global _passed
     if Path(root) != installation.data_root:
         raise PlanError("effective configuration belongs to another data root")
     try:
@@ -343,12 +384,33 @@ def read_current_snapshot(root: Path, *, installation: Installation, revision: s
             from .supervision_inventory import read_bounded_regular
             _, raw = read_bounded_regular(path, max_bytes)
         snapshot = json.loads(raw)
-        contexts = _validate_snapshot(snapshot, installation, revision)
+        file, passed = (hashlib.sha256(raw).digest(), installation, os.path.expanduser("~")), _passed
+        if (not whole and passed is not None and passed.file == file
+                and revision in (None, snapshot.get("revision")) and passed.still()):
+            return snapshot, None
+        folders = set()
+        contexts = _validate_snapshot(snapshot, installation, revision, folders)
+        origins = tuple(project.local for context in contexts.values() for bot in context.fleet.bots.values()
+                        for project in bot.projects if project.local is not None)
+        identities = snapshot.get("identities") or {}
+        _passed = _Passed(file, frozenset(folders), origins, identities.get("host_uid"))
         return snapshot, contexts
     except (OSError, ValueError, TypeError, KeyError) as exc:
         if isinstance(exc, PlanError):
             raise
         raise PlanError("effective configuration is missing or invalid") from exc
+
+
+def read_current_config(root: Path, *, installation: Installation, revision: str | None = None,
+                        max_bytes: int | None = None) -> dict:
+    """Read only committed effective inputs; never repair from authored sources."""
+    return _read_published(root, installation, revision, max_bytes, whole=False)[0]
+
+
+def read_current_snapshot(root: Path, *, installation: Installation, revision: str | None = None,
+                          max_bytes: int | None = None) -> tuple[dict, dict[str, Context]]:
+    """Return the contexts already parsed while validating this one publication."""
+    return _read_published(root, installation, revision, max_bytes, whole=True)
 
 
 @dataclass(frozen=True)

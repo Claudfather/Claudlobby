@@ -93,8 +93,9 @@ from .owner_access import AccessUnavailable
 from .owner_source import SourceUnavailable, source_host_uid
 from .spool import oldest_spooled_at, scan_spool
 from .ingest import now_iso as _now_iso
-from .inventory import fleet_of, qualified, qualified_labels
+from .inventory import crews, fleet_of, qualified, qualified_labels
 from .inventory import short_alias as _short
+from .registry_read import shown_fleet_names
 from .presence import STALE_AFTER_S, _parse_iso, derive_presence, presence_counts
 from .sampler import PaneSampler, discover_bot_dirs
 from .queries import (
@@ -214,6 +215,7 @@ def _fetch_fleets(conn: sqlite3.Connection, actors: dict | None = None) -> dict:
     alphabetically; it is the tab a first visit opens when the viewer has
     never picked one."""
     actors = actors if actors is not None else _fleet_actors(conn)
+    names = shown_fleet_names(conn)
     fleets = []
     # fetched whole: each fleet runs two more queries (#1905, db.connect_ro)
     for uid, alias, first_seen, last_seen in conn.execute(_FLEET_ROWS_SQL).fetchall():
@@ -225,7 +227,7 @@ def _fetch_fleets(conn: sqlite3.Connection, actors: dict | None = None) -> dict:
             "SELECT occurred_at FROM communications WHERE recipient_fleet = ?"
             " ORDER BY ingest_seq DESC LIMIT 1", (alias,)).fetchall()
         fleets.append({
-            "alias": alias, "uid": uid, "first_seen": first_seen,
+            "alias": alias, "uid": uid, "display_name": names.get(alias), "first_seen": first_seen,
             "last_seen": last_seen,
             "bots": len(rows),
             "provisional": sum(1 for r in rows if r["provisional"]),
@@ -1954,6 +1956,8 @@ def _fetch_overview(conn: sqlite3.Connection, paths: Paths, live: list,
 
     * `bots` — `_fetch_fleets`'s actor count, with its unconfirmed
       (provisional) part disclosed beside it, never absorbed.
+    * `crew` — the bots on record now with their shown names, so a screen that has only the strip can
+      name one. `bots` counts more: removed ones, and those only a message named.
     * `presence` — `derive_presence` over the SAME scoped halves the
       presence panel uses; `live_poll` says whether the sampler answered.
     * `open` — the MATCHER's rule, `OPEN_ASSIGNMENTS_AT_SQL` per actor as
@@ -2009,6 +2013,7 @@ def _fetch_overview(conn: sqlite3.Connection, paths: Paths, live: list,
     actors = phase("fleet_actors", lambda: _fleet_actors(conn))
     pr = phase("reader_module", lambda: _plane_readers(paths))
     fl = phase("fleets", lambda: _fetch_fleets(conn, actors))
+    crew = phase("fleets", lambda: crews(conn))
     # Same admitted snapshot and canonical first pages; no cross-request cache.
     task_pages = phase("task_summary", lambda: task_board_candidate_pages(
         conn, fleet_uids=(f["uid"] for f in fl["fleets"])))
@@ -2100,7 +2105,8 @@ def _fetch_overview(conn: sqlite3.Connection, paths: Paths, live: list,
                     pr.unacked_rows(past, ack["seq"], pr.TERMINAL_STATUSES)))
                 acked_by, acked_at = _short(ack["by"]), ack["acked_at"]
         rows.append({
-            "alias": alias, "uid": f["uid"], "bots": f["bots"], "provisional": f["provisional"],
+            "alias": alias, "uid": f["uid"], "display_name": f["display_name"],
+            "crew": crew.get(alias, []), "bots": f["bots"], "provisional": f["provisional"],
             "presence": {"counts": presence_counts(verdicts),
                          "live_poll": live_poll},
             "open": open_n, "open_scope": "assigned_to_fleet_bots",

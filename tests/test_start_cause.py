@@ -403,6 +403,14 @@ def test_a_start_that_names_no_cause_notes_nothing(tmp_path):
     assert not (bot / "data/.start-cause").exists()
 
 
+def test_a_user_manager_that_does_not_answer_is_no_script_error(tmp_path):
+    """As in a container: the start has no count of retries, and goes on."""
+    proc = _bash(tmp_path, 'systemctl() { return 1; }; emit_script_error() { echo "$*" >&2; }; set -euo pipefail\n'
+                 'install_error_trap "$BOT"; cause="$(start_cause_take "$BOT")"; echo "$cause"',
+                 BOT=_bot(tmp_path), BOT_SERVICE="tmux.worker")
+    assert (proc.stdout, proc.stderr) == ("unattributed\n", "")
+
+
 def _start_slices() -> tuple[str, str]:
     """start-bot.sh's two pieces of this work, as it runs them: taking the
     cause at its top, and from the session spawn through bot_session_started."""

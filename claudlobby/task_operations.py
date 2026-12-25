@@ -26,7 +26,7 @@ from .message_payload import MessageBody
 from .plane.ids import ID_PATTERNS, mint_assignment_id, mint_event_id, mint_msg_id, mint_work_item_id
 from .plane.queries import checkin_event_scope_sql, fleet_alias_range, fleet_range_params
 from .plane.schema_state import PendingMigrationError, require_current_schema
-from .report_payload import ReportLink, ReportPayload, encode_report_facts
+from .report_payload import ReportLink, ReportPayload, encode_report_facts, refuse_bot_folder_artifacts
 from .request_facts import expected_fact, reconcile_facts
 from .request_receipts import (MessageRouteBinding, ReceiptConflict, RequestIntent,
                                StagePlan, locked_request, same_native_route, semantic_digest)
@@ -640,6 +640,8 @@ def _assignment_report(ctx, request_id, assignment_id, report, *, verb, status, 
     operation = "assignment." + verb
     with locked_request(ctx.root, ctx.fleet_uid, request_id) as store:
         frozen = store.load()
+        if frozen is None:
+            refuse_bot_folder_artifacts(report)
         if route is not None and frozen is not None and frozen.intent.recipient_uid != route.manager_uid:
             raise ReceiptConflict("report route differs from the frozen recipient")
         # Do not consult today's manager for an already-recorded operation.

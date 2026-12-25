@@ -8,6 +8,10 @@ from typing import Literal
 
 REMOTE_REQUEST_SHOW_EXAMPLE = "claudlobby --host HOST --fleet FLEET request show UUID"
 
+#: What takes in an edited setting, in fleet.yaml or this computer's system.yaml. Without a commit: the update keeps
+#: the installed version, or takes the newest one that passed every test. A hint that means one version names it.
+APPLY_SETTINGS = "claudlobby host update apply"
+
 #: The read doors (`task show`, `assignment show`, `message show|receipt|wait`,
 #: `request show`, `checkin show`) also take a prefix of an ID: its tag and at
 #: least this many of its hex digits, or a request UUID's first characters

@@ -442,7 +442,7 @@ def test_fleet_inventory_uses_published_generation_only(staging_case, monkeypatc
     monkeypatch.setenv("FLEET_NAME", "second")
     monkeypatch.setattr(subprocess, "Popen", lambda *a, **kw: pytest.fail("native probe"))
     data = _call(capsys, case.root, "fleet", "list")
-    assert data["items"] == [{"host": "local", "fleet": name, "manager": name + "-manager",
+    assert data["items"] == [{"host": "local", "fleet": name, "display_name": None, "manager": name + "-manager",
                              "bot_count": 2} for name in ("primary", "second")]
     assert main(["--root", str(case.root), "fleet", "list"]) == 0
     assert [line.split()[1] for line in capsys.readouterr().out.splitlines()[1:]] == ["primary", "second"]
@@ -454,6 +454,40 @@ def test_fleet_inventory_uses_published_generation_only(staging_case, monkeypatc
     assert "items" not in _call(capsys, case.root, "fleet", "list", expected=4)
     (case.root / "state/config.json").unlink()
     _call(capsys, case.root, "fleet", "list", expected=6)
+
+
+def test_the_names_people_see_are_beside_the_names_commands_use(staging_case, monkeypatch, capsys):
+    case = staging_case
+    monkeypatch.setattr(context, "get_resources", lambda: case.package)
+    doc = yaml.safe_load(case.paths.fleet_yaml.read_text())
+    doc["fleet"]["display_name"] = "Büro am Markt"
+    doc["fleet"]["bots"]["primary-worker"].update(display_name="Zoë", made_from="cast.kay")
+    case.paths.fleet_yaml.write_text(yaml.safe_dump(doc, allow_unicode=True))
+    _commit(case)
+    team, = _call(capsys, case.root, "fleet", "list")["items"]
+    assert (team["fleet"], team["display_name"]) == ("primary", "Büro am Markt")
+    assert _call(capsys, case.root, "fleet", "show")["fleet"]["display_name"] == "Büro am Markt"
+    for bot, name in (("primary-worker", "Zoë"), ("primary-manager", None)):
+        shown = _call(capsys, case.root, "bot", "show", bot)["bot"]
+        assert (shown["display_name"], shown["made_from"]) == (name, name and "cast.kay")
+        assert main(["--root", str(case.root), "bot", "show", bot]) == 0
+        assert ("Shown as: Zoë" in capsys.readouterr().out) is (name is not None)
+
+
+def test_a_shown_name_and_a_mark_change_nothing_a_bot_is_given(staging_case):
+    """What it was made from is never where its rules, permissions or job come from. Only the checksum of an
+    edited team file differs, as after any edit."""
+    fleet = context.load_context(staging_case.paths).fleet
+    bot = fleet.bots["primary-worker"]
+
+    def given():
+        files = {(one.bot_id, name): file for one in fleet.bots.values() for name, file in composer.render_bot_files(
+            one, fleet, staging_case.paths, boot_delay_s=0, cascade={}).items()}
+        return {name: file and file.content for name, file in files.items()}
+
+    before = given()
+    bot.display_name, bot.made_from = "Zoë", "store.lead"
+    assert given() == before
 
 
 def test_published_empty_host(no_team, monkeypatch, capsys):

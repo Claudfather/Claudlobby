@@ -19,7 +19,8 @@
 # Tailscale Serve already holds exactly the route the root ingress card would set;
 # with system_leaf_sha256 too, whether the root system card left its settled note
 # for that leaf (settled), for an earlier leaf this script's ledger lists as enough
-# for this revision (optional), or neither (unsettled).
+# for this revision (optional), or neither (unsettled). Asked with detail_version 1 it
+# also names what it otherwise answers as unavailable: see the owner SSH carrier document.
 operation=host-install-v1
 if [ "$#" -eq 1 ]; then
     case "$1" in
@@ -73,7 +74,7 @@ UPDATE_ACTIONS = {"update-status": "host-update-status-v1", "update": "host-upda
 # Required, then optional, request keys of each update action.
 UPDATE_KEYS = {"update-status": ({"schema_version", "expected_uid"},
                                  {"compare_revision", "ingress_node_key", "system_leaf_sha256",
-                                  "browser_status_version", "expected_update"}),
+                                  "browser_status_version", "expected_update", "detail_version"}),
                "update": ({"schema_version", "expected_uid", "expected_installed_revision", "target_revision"}, set()),
                "update-continue": ({"schema_version", "expected_uid", "request_id"}, set())}
 # The updater's exit, before any dispatch, for an undispatched team preparation:
@@ -98,8 +99,9 @@ SETUP_FAMILY = {"host-policy", "provider-bin", "provider-profile"}
 
 
 class Refusal(Exception):
-    def __init__(self, code, state="refused", next_step="stop", exit_code=4):
+    def __init__(self, code, state="refused", next_step="stop", exit_code=4, fault=None, ref=None):
         self.code, self.state, self.next_step, self.exit_code = code, state, next_step, exit_code
+        self.fault, self.ref = fault, ref  # update-status with detail_version only
 
 
 def unavailable(code="inspection_unavailable"):
@@ -168,6 +170,9 @@ def update_binding(value):
 
 
 def browser_request(value):
+    if "detail_version" in value and (type(value["detail_version"]) is not int or value["detail_version"] != 1
+                                      or "browser_status_version" in value):
+        return False
     if "browser_status_version" not in value:
         return "expected_update" not in value
     if type(value["browser_status_version"]) is not int or value["browser_status_version"] != 2:
@@ -768,7 +773,8 @@ def git(runner, env, source, *arguments, check=True):
                 count += 1
                 if (count > 10000 or path.is_symlink() or name.endswith(".lock")
                         or (Path(root).name == "pack" and name.startswith("tmp_"))):
-                    raise Refusal("existing_installation", next_step="inspect")
+                    raise Refusal("existing_installation", next_step="inspect", fault=(
+                        None if count > 10000 or path.is_symlink() else "source_locked"))
     binary, flags = git_tool()
     value = runner([str(binary), *flags, "-C", str(source), *arguments], env=env,
                    timeout=15 if arguments[0] != "fetch" else 300)
@@ -1334,7 +1340,7 @@ def installed(home, python, runner, env):
             raise Refusal("identity_changed", next_step="inspect")
         state = receipt(record, binding(install, data, value["ref"], python))
         if not state["complete"]:
-            raise Refusal("not_prepared")
+            raise Refusal("not_prepared", ref=value["ref"])
         touched = setup_started(family, data, staging, left_preparation(install, data, staging, value["ref"]))
         if touched:
             in_use_data_check(data)
@@ -1677,6 +1683,48 @@ def read_browser_status(runner, env, python, found, expected):
         raise unavailable("unavailable") from None
 
 
+# What update-status names, asked with detail_version, where it otherwise answers unavailable.
+# A lock or a part-written pack in the checkout is source_locked: git at work, or cut off.
+FAULTS = {"existing_installation": "unknown_content", **{code: code for code in (
+    "identity_changed", "source_mismatch", "account_changed", "unsupported_platform", "prerequisite_missing",
+    "prerequisite_unusable")}}
+
+
+def cut_off(value, ref, deadline):
+    # An unfinished preparation, by the checks the next prepare makes itself: only what
+    # passes them can go on. Without a receipt any revision can, so any stands in here.
+    try:
+        state = execute("status", {"expected_uid": value["expected_uid"], "source_revision": ref or "0" * 40}, deadline)[0]
+    except Refusal as error:
+        if error.code == "preparation_refused":  # a part is missing or not what it was
+            error.fault = "identity_changed"
+        raise
+    if state not in {"incomplete", "absent"}:  # finished in the meantime
+        raise unavailable("unavailable")
+    answer = {**unrecorded(value, "incomplete"), "recorded_revision": ref}
+    if ref and "compare_revision" in value:
+        answer["relation"] = "same" if ref == value["compare_revision"] else "other"
+    return answer
+
+
+def left_off(update, data):
+    # Whether a start or an update was written down and nobody is handing it over: the
+    # updater holds its lock from the one to the other. None: this read cannot tell.
+    if not unfinished(update) or update["dispatched"] or undispatched_team(update):
+        return False
+    try:
+        lock = os.open(data / "state/update.lock", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        return True
+    except BlockingIOError:
+        return False
+    finally:
+        os.close(lock)
+
+
 def ancestor(runner, env, source, older, newer):
     return git(runner, env, source, "merge-base", "--is-ancestor", older, newer, check=False).returncode == 0
 
@@ -1931,7 +1979,29 @@ def tailscale_get(endpoint, end):
         connection.close()
 
 
-def ingress(node_key, home, uid, deadline):
+def in_the_way(code, serve, target, home, uid):
+    """What the root card would refuse to replace on port 443, from what Serve holds."""
+    if code == "target_funnel_refused":
+        return "funnel"
+    if code not in {"occupied_443", "foreground_serve_refused"}:
+        return None
+    routes = {key: entry for key, entry in (serve.get("Web") or {}).items() if key.endswith(":443")}
+    found = {handler.get("Proxy") or "" for entry in routes.values()
+             for handler in (entry.get("Handlers") or {}).values()}
+    plain = (serve.get("TCP") or {}).get("443") in (None, {"HTTPS": True})
+    legacy = "/.local/share/claudlobby-browser/data/state/owner/owner.sock"
+    if code == "occupied_443" and plain and found and all(
+            re.fullmatch(r"unix:/run/claudlobby-owner-[0-9]+\.sock", route)
+            or route.startswith("unix:/") and route.endswith(legacy) for route in found):
+        mine = {"unix:/run/claudlobby-owner-" + str(uid) + ".sock", "unix:" + home + legacy}
+        if not found <= mine:
+            return "another_account"
+        if routes.keys() - {target}:
+            return "older_address"
+    return "another_program"
+
+
+def ingress(node_key, home, uid, deadline, way=None):
     """exact: Serve already holds exactly the route the root card would set for this
     account, on the node named, with the daemon as that card requires it; differs: a
     fact read is otherwise, or the card would refuse what Serve holds; unknown:
@@ -1939,7 +2009,9 @@ def ingress(node_key, home, uid, deadline):
     exact says only that the card could not change Serve, not that it would succeed:
     the card also checks what this read does not or cannot (the daemon's executable,
     the current profile, the configuration's ETag, operations pending in its store,
-    the account's shell, the shape of its home, and whether the owner relay is in place)."""
+    the account's shell, the shape of its home, and whether the owner relay is in place).
+    way: a list that gets, beside differs, what is in the way when that is known."""
+    way = [] if way is None else way
     end = min(time.monotonic() + INGRESS_SECONDS, deadline - 5)
     try:
         if platform.system() != "Linux":
@@ -1962,11 +2034,13 @@ def ingress(node_key, home, uid, deadline):
         # at or above the minimum leaves an exact route exact.
         if (state != "Running" or tun is not True or not versions["qualified"](version) or key != node_key
                 or not DNS_NAME.fullmatch(dns) or dns not in (domains or [])):
+            way.append("tailscale")
             return "differs"
         before = read("serve-config")
         try:
             after = predicate["ingress_after"](before, dns, str(home), uid)
-        except predicate["Refusal"]:
+        except predicate["Refusal"] as error:
+            way.append(in_the_way(error.code, before, dns + ":443", str(home), uid))
             return "differs"
         return "exact" if before == after else "differs"
     except Refusal:
@@ -2058,45 +2132,32 @@ def system_settled(leaf, node_key, home, uid):
         return "unsettled"
 
 
+def unrecorded(value, state, status_key="update", fault=None):
+    # An answer without a finished preparation: everything about one is null.
+    return {"state": state, "recorded_revision": None, "installed_revision": None, "receipt_is_ancestor": None,
+            "binding_sha256": None, "setup": None, "interpreter": None, status_key: None,
+            **({"relation": None} if "compare_revision" in value else {}),
+            **({"fault": fault, "left_off": None} if "detail_version" in value else {})}
+
+
 def update_execute(action, value, deadline):
-    runner = Runner(deadline)
+    runner, detail = Runner(deadline), "detail_version" in value
     try:
-        home = account_profile(value["expected_uid"])
+        try:
+            home = account_profile(value["expected_uid"])
+            if detail:
+                directory(home / ".local"), directory(home / ".local/share")
+        except Refusal as error:
+            if error.code == "existing_installation":
+                error.fault = "home_folders"
+            raise
         python = independent_python()
         foreign = shutil.which("claudlobby", path=os.environ.get("PATH", ""))
         family = home / ".local/share/claudlobby-browser"
         if foreign and Path(foreign) != family / "install/bin/claudlobby":
             raise Refusal("foreign_cli")
         reads, env = fixed_environment(home), update_environment(home)
-        found = installed(home, python, runner, reads)
-        modern = action == "update-status" and "browser_status_version" in value
-        status_key = "browser_status" if modern else "update"
-        if found is None:
-            if action != "update-status":
-                raise Refusal("not_prepared")
-            if "expected_update" in value:
-                raise unavailable("unavailable")
-            answer = {"state": "absent", "recorded_revision": None, "installed_revision": None,
-                      "receipt_is_ancestor": None, "binding_sha256": None, "setup": None, "interpreter": None,
-                      status_key: None, **({"relation": None} if "compare_revision" in value else {})}
-            if "system_leaf_sha256" in value:
-                answer["system"] = system_settled(value["system_leaf_sha256"], value["ingress_node_key"], home,
-                                                  value["expected_uid"])
-            if "ingress_node_key" in value:
-                answer["ingress"] = ingress(value["ingress_node_key"], home, value["expected_uid"], deadline)
-            return answer
-        head, source = found["head"], found["source"]
-        if action == "update-status":
-            status = (read_browser_status(runner, env, python, found, value.get("expected_update"))
-                      if modern else read_record(runner, env, python, found, confirm=True))
-            answer = {"state": "recorded", "recorded_revision": found["receipt"]["ref"], "installed_revision": head,
-                      "receipt_is_ancestor": ancestor(runner, reads, source, found["receipt"]["ref"], head),
-                      "binding_sha256": found["binding"], "setup": found["setup"],
-                      "interpreter": found["interpreter"], status_key: status}
-            if "compare_revision" in value:
-                compare = value["compare_revision"]
-                answer["relation"] = ("same" if compare == head else "ahead"
-                                      if ancestor(runner, reads, source, compare, head) else "other")
+        def native(answer):
             if "system_leaf_sha256" in value:
                 # Local files only; at most 21 bytes more (,"system":"unsettled").
                 answer["system"] = system_settled(value["system_leaf_sha256"], value["ingress_node_key"], home,
@@ -2105,8 +2166,52 @@ def update_execute(action, value, deadline):
                 # Last: everything above is read before this read's own time starts.
                 # At most 20 bytes more (,"ingress":"differs"): an answer already
                 # within 41 bytes of 8192 (with system) answers unavailable, as any longer one does.
-                answer["ingress"] = ingress(value["ingress_node_key"], home, value["expected_uid"], deadline)
+                # detail_version adds at most 80 more.
+                way = []
+                answer["ingress"] = ingress(value["ingress_node_key"], home, value["expected_uid"], deadline,
+                                            *([way] if detail else []))
+                if detail:
+                    answer["ingress_in_way"] = way[0] if way else None
             return answer
+        modern = action == "update-status" and "browser_status_version" in value
+        status_key = "browser_status" if modern else "update"
+        try:
+            found = installed(home, python, runner, reads)
+        except Refusal as error:
+            if not detail or error.code != "not_prepared":
+                raise
+            return native(cut_off(value, error.ref, deadline))
+        except FileNotFoundError:
+            raise Refusal("identity_changed") from None
+        if found is None:
+            if action != "update-status":
+                raise Refusal("not_prepared")
+            if "expected_update" in value:
+                raise unavailable("unavailable")
+            return native(unrecorded(value, "absent", status_key))
+        head, source = found["head"], found["source"]
+        if action == "update-status":
+            status = (read_browser_status(runner, env, python, found, value.get("expected_update"))
+                      if modern else read_record(runner, env, python, found, confirm=True))
+            left = None
+            if detail:
+                left = left_off(status, found["data"])
+                if left and runner.remaining() < 8:
+                    left = None  # a slow computer: this read must not cost the whole answer
+                elif left:
+                    # It may have been handed over between that read and the free lock: read it once more.
+                    status = read_record(runner, env, python, found, confirm=True)
+                    left = left_off(status, found["data"])
+            answer = {"state": "recorded", "recorded_revision": found["receipt"]["ref"], "installed_revision": head,
+                      "receipt_is_ancestor": ancestor(runner, reads, source, found["receipt"]["ref"], head),
+                      "binding_sha256": found["binding"], "setup": found["setup"],
+                      "interpreter": found["interpreter"], status_key: status,
+                      **({"fault": None, "left_off": left} if detail else {})}
+            if "compare_revision" in value:
+                compare = value["compare_revision"]
+                answer["relation"] = ("same" if compare == head else "ahead"
+                                      if ancestor(runner, reads, source, compare, head) else "other")
+            return native(answer)
         update = read_record(runner, env, python, found)
         if action == "update":
             target = value["target_revision"]
@@ -2139,8 +2244,15 @@ def update_execute(action, value, deadline):
         if continue_refusal(read_record(runner, env, python, found), request_id) == "no_such_request":
             raise Refusal("no_such_request")
         raise Refusal("unavailable", "unavailable", "inspect", 6)
-    except Refusal:
-        raise
+    except Refusal as error:
+        if not detail:
+            raise
+        if error.code == "preparation_in_progress":
+            return unrecorded(value, "busy")
+        fault = error.fault or FAULTS.get(error.code)
+        if fault is None:
+            raise
+        return unrecorded(value, "blocked", fault=fault)
     except Exception:
         raise Refusal("unavailable", "unavailable", "inspect", 6) from None
     finally:

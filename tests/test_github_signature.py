@@ -965,6 +965,14 @@ def test_without_the_list_of_bot_names_the_rule_still_runs_and_says_so(bot):
     assert "no list of bot names" in report["message"]
 
 
+def test_the_names_are_this_computers_own_whatever_a_setting_says(bot, tmp_path):
+    (tmp_path / "elsewhere").write_text("laura\nstranger\n")
+    bot.env.update(GH_MENTION_HANDLES_FILE="/dev/null", GH_MENTION_ALLOWLIST_FILE=str(tmp_path / "elsewhere"))
+    p = bot.gh("issue", "create", "-t", "T", "-b", "@laura, @stranger and @octoteam")
+    assert p.returncode == 0, p.stderr
+    assert bot.posts()[0]["body"].startswith("`laura`, `stranger` and @octoteam\n\n")
+
+
 # --- the road: straight to gh, or through the signer ----------------------------------------------
 
 

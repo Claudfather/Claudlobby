@@ -251,7 +251,8 @@ def _bot(context, bot_id, *, capabilities=False):
     # placeholder as evidence that no plugins are configured or installed.
     equipment = {key: value for key, value in projection["equipment"].items() if key != "plugins"}
     directory = paths.bot_runtime(bot_id)
-    result = {"bot_id": bot_id, "name": bot.name, "alias": projection["alias"],
+    result = {"bot_id": bot_id, "name": bot.name, "display_name": bot.display_name, "made_from": bot.made_from,
+              "alias": projection["alias"],
               "role": "manager" if bot_id == context.fleet.manager else "worker",
               "manager": context.fleet.manager,
               "declared": {"role": bot.role, "mission": bot.mission, "reports_to": bot.reports_to,
@@ -311,11 +312,13 @@ def dispatch(args) -> CommandOutput:
     if command == "context.show":
         lines.append(f"Bot: {context.bot_id or 'not selected'}. Running release: unknown.")
     elif command == "fleet.show":
-        data["fleet"] = {"name": fleet.name, "manager": fleet.manager,
+        data["fleet"] = {"name": fleet.name, "display_name": fleet.display_name, "manager": fleet.manager,
                          "workers": sorted(set(fleet.bots) - {fleet.manager}),
                          "mission": fleet.mission, "mission_file": fleet.mission_file,
                          "teams": [{"name": team.name, "manager": team.manager,
                                     "workers": list(team.workers)} for team in fleet.teams.values()]}
+        if fleet.display_name:
+            lines.append(f"Shown as: {fleet.display_name}")
         lines.append(f"Declared bots: {', '.join(sorted(fleet.bots))}.")
         if fleet.mission:
             lines.append(f"Declared mission: {fleet.mission}")
@@ -323,6 +326,8 @@ def dispatch(args) -> CommandOutput:
             lines.append(f"Mission pointer: {fleet.mission_file}")
     elif command in {"bot.show", "bot.capabilities"}:
         data["bot"] = _bot(context, context.bot_id, capabilities=command == "bot.capabilities")
+        if data["bot"]["display_name"]:
+            lines.append(f"Shown as: {data['bot']['display_name']}")
         lines.append(f"{context.bot_id}: {data['bot']['role']}; runtime permission enforcement unknown.")
         equipment = data["bot"]["effective_configuration"]["equipment"]
         lines.extend(f"Effective {kind}: {', '.join(equipment[kind]) or 'none'}"

@@ -13,6 +13,8 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
+import pytest
+
 PACKAGE = Path(__file__).resolve().parent.parent / "claudlobby"
 
 #: (module, function, name) sites that predate this test. A ratchet: the list
@@ -78,6 +80,7 @@ def _shadowing_sites() -> dict[tuple[str, str, str], int]:
     return found
 
 
+@pytest.mark.every_push(reason="it reads the whole package, so no changed file names it")
 def test_no_function_assigns_a_name_its_module_imports():
     found = _shadowing_sites()
     new = {site: line for site, line in found.items() if site not in KNOWN}
@@ -86,6 +89,7 @@ def test_no_function_assigns_a_name_its_module_imports():
         f"unusable in that whole function (#1817); rename the local: {new}")
 
 
+@pytest.mark.every_push(reason="it reads the whole package, so no changed file names it")
 def test_the_known_sites_only_shrink():
     gone = set(KNOWN) - set(_shadowing_sites())
     assert not gone, f"these sites are fixed; remove them from KNOWN: {sorted(gone)}"

@@ -219,7 +219,7 @@ def _hold(data, now, *, first, stamp=0, turn=False):
 
 def _sweep(tmp_path, root, scratch_plane_env):
     lib = tmp_path / "lib"
-    if not lib.exists():
+    if not (lib / "fleet-pulse.sh").is_symlink():  # another lib there fails in _pulse_lib, never unnoticed (#1689)
         _pulse_lib(tmp_path, tmp_path / "pages")
     p = _pulse(root, lib, scratch_plane_env=scratch_plane_env)
     assert p.returncode == 0, p.stderr

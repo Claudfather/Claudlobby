@@ -71,6 +71,7 @@
             "group": null,
             "scope_hash": null
           },
+          "manager": "lead",
           "schedule": {
             "briefings": [],
             "sprint": null

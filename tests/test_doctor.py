@@ -259,6 +259,149 @@ class TestCheckEnvVars:
                               "env-tiers.sh exited 1")
 
 
+class TestCheckEnvModes:
+    """Each `.env` the fleet's bots read as they start is for its owner only.
+    The real resolver, `env-tiers.sh`, names the host, root and fleet levels;
+    HOME is a fixture's, so the host level is never the developer's own."""
+
+    @staticmethod
+    def _env(path: Path, mode: int) -> Path:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("")
+        path.chmod(mode)
+        return path
+
+    @staticmethod
+    def _run(fleet, paths):
+        report = DoctorReport()
+        doctor_module.check_env_modes(fleet, paths, report)
+        (row,) = report.checks
+        return row
+
+    @pytest.fixture
+    def levels(self, doctor_fleet, tmp_path, monkeypatch):
+        """The fleet in a folder of its own, and the `.env` path of each level."""
+        root, fleet, _ = doctor_fleet
+        home = TestCheckEnvVars._home(tmp_path, monkeypatch)
+        paths = Paths(root=root, fleet_dir=root / "local" / "test-fleet", package=source_package())
+        files = [home / ".env", root / ".env", paths.fleet_dir / ".env",
+                 paths.bot_runtime("worker") / ".env"]
+        return fleet, paths, files
+
+    @pytest.mark.parametrize("level,mode", [(0, 0o644), (1, 0o640), (2, 0o604), (3, 0o660)],
+                             ids=["host", "root", "fleet", "bot"])
+    def test_a_file_that_group_or_others_can_use_is_named(self, levels, level, mode):
+        fleet, paths, files = levels
+        for file in files:
+            self._env(file, 0o600)
+        files[level].chmod(mode)
+        row = self._run(fleet, paths)
+        assert (row.status, row.detail) == (
+            "warn", f"1 of 4 .env file(s) not for the owner only: {files[level]} "
+                    f"(mode {mode:04o}); run `chmod 600` on each")
+
+    def test_files_for_their_owner_only_pass(self, levels):
+        fleet, paths, files = levels
+        row = self._run(fleet, paths)
+        assert (row.status, row.detail) == ("pass", "no .env file to check")
+        self._env(files[1], 0o600)
+        self._env(files[2], 0o400)
+        row = self._run(fleet, paths)
+        assert (row.status, row.detail) == ("pass", "2 .env file(s), each for its owner only")
+
+    def test_a_folder_called_env_is_not_a_file_a_start_reads(self, levels):
+        fleet, paths, files = levels
+        for file in files[:3]:
+            self._env(file, 0o600)
+        files[3].mkdir(parents=True)  # a Python environment, say
+        files[3].chmod(0o755)
+        row = self._run(fleet, paths)
+        assert (row.status, row.detail) == ("pass", "3 .env file(s), each for its owner only")
+
+    @pytest.mark.skipif(os.geteuid() == 0, reason="root searches a directory without its search bit")
+    def test_a_file_that_cannot_be_looked_at_is_said(self, levels):
+        fleet, paths, files = levels
+        self._env(files[3], 0o600)
+        files[3].parent.chmod(0)
+        try:
+            row = self._run(fleet, paths)
+        finally:
+            files[3].parent.chmod(0o700)
+        assert (row.status, row.detail) == (
+            "warn", f"1 .env file(s) could not be checked: {files[3]} (Permission denied)")
+
+    def test_levels_that_cannot_be_read_warn_and_check_nothing(self, levels, monkeypatch):
+        from claudlobby.env_tiers import ResolverUnavailable
+
+        fleet, paths, _ = levels
+
+        def unavailable(*args, **kwargs):
+            raise ResolverUnavailable("env-tiers.sh exited 1")
+
+        monkeypatch.setattr("claudlobby.env_tiers.read_tiers", unavailable)
+        row = self._run(fleet, paths)
+        assert (row.status, row.detail) == (
+            "warn", "the .env levels cannot be read, so no file mode was checked: "
+                    "env-tiers.sh exited 1")
+
+
+class TestCheckJq:
+    """The hooks need jq 1.6 or newer, so an older one on the PATH that a bot's start builds is named."""
+
+    @staticmethod
+    def _rows(tmp_path, monkeypatch, *, says: str | None, callers: str | None = None):
+        """The check's rows with `says`, a stand-in jq's answer, on the bots' PATH, and `callers` first
+        on the caller's."""
+        for name, answer in (("bots-bin", says), ("callers-bin", callers)):
+            (tmp_path / name).mkdir()
+            if answer is not None:
+                (tmp_path / name / "jq").write_text(f"#!/bin/sh\necho '{answer}'\n")
+                (tmp_path / name / "jq").chmod(0o755)
+        bots = tmp_path / "bots-bin"
+        monkeypatch.setattr("claudlobby.composer._scheduler_tool_path", lambda paths=None: str(bots))
+        monkeypatch.setenv("PATH", f"{tmp_path / 'callers-bin'}{os.pathsep}{bots}")
+        report = DoctorReport()
+        doctor_module.check_jq(None, report)
+        return [(row.name, row.status, row.detail) for row in report.checks], bots / "jq"
+
+    @pytest.mark.parametrize("says,version", [("jq-1.5", "1.5"), ("jq-1.5-1-a5b5cbe", "1.5")])
+    def test_an_older_jq_is_named(self, tmp_path, monkeypatch, says, version):
+        rows, jq = self._rows(tmp_path, monkeypatch, says=says)
+        assert rows == [("jq", "warn", f"jq {version} at {jq}: the hooks need jq 1.6 or newer")]
+
+    @pytest.mark.parametrize("says,version", [("jq-1.6", "1.6"), ("jq-1.7.1-apple", "1.7"),
+                                              ("jq-1.10", "1.10")])
+    def test_a_new_enough_jq_passes(self, tmp_path, monkeypatch, says, version):
+        rows, jq = self._rows(tmp_path, monkeypatch, says=says)
+        assert rows == [("jq", "pass", f"jq {version} at {jq}")]
+
+    def test_a_version_it_cannot_read_is_said(self, tmp_path, monkeypatch):
+        rows, jq = self._rows(tmp_path, monkeypatch, says="not a version")
+        assert rows == [("jq", "warn", f"the version of {jq} could not be read; "
+                                       "the hooks need jq 1.6 or newer")]
+
+    def test_a_newer_jq_on_the_callers_path_hides_none_of_the_bots(self, tmp_path, monkeypatch):
+        rows, jq = self._rows(tmp_path, monkeypatch, says="jq-1.5", callers="jq-1.7.1")
+        assert rows == [("jq", "warn", f"jq 1.5 at {jq}: the hooks need jq 1.6 or newer")]
+
+    def test_no_jq_on_the_bots_path_adds_no_line(self, tmp_path, monkeypatch):
+        rows, _ = self._rows(tmp_path, monkeypatch, says=None, callers="jq-1.7.1")
+        assert rows == []
+
+    def test_the_whole_run_has_the_line(self, doctor_fleet, tmp_path, monkeypatch):
+        _, fleet, paths = doctor_fleet
+        TestCheckEnvVars._home(tmp_path, monkeypatch)
+        monkeypatch.delenv("FLEET_NAME", raising=False)
+        TestCheckClaudron._stub_cli(tmp_path, monkeypatch, body="#!/bin/sh\nexit 0\n")
+        jq = tmp_path / "bin" / "jq"
+        jq.write_text("#!/bin/sh\necho jq-1.5\n")
+        jq.chmod(0o755)
+        monkeypatch.setattr("claudlobby.composer._scheduler_tool_path",
+                            lambda paths=None: f"{tmp_path / 'bin'}{os.pathsep}/usr/bin{os.pathsep}/bin")
+        report = run_doctor(fleet, paths)
+        assert ("jq", "warn") in [(row.name, row.status) for row in report.checks]
+
+
 class TestCheckMcpConfigs:
     def test_pass_when_fragments_exist(self, doctor_fleet):
         _, fleet, paths = doctor_fleet
@@ -369,6 +512,7 @@ class TestRunDoctor:
         check_names = [c.name for c in report.checks]
         assert "fleet-yaml" in check_names
         assert "env-vars" in check_names
+        assert "env-modes" in check_names
         assert "mcp-configs" in check_names
         assert "services" in check_names
         assert "credentials" in check_names
@@ -1529,6 +1673,7 @@ def _doctor_root(tmp_path: Path, fleet_yaml: str) -> Path:
     (root / "templates" / "claude.md.j2").write_text("# {{ bot.name }}\n")
     (root / "fleet.yaml").write_text(dedent(fleet_yaml))
     (root / ".env").write_text("TASK_RECHECK_ENABLED=0\n")
+    (root / ".env").chmod(0o600)  # as the product writes it
     return root
 
 
@@ -1804,7 +1949,7 @@ class TestCoRequisiteCrossReference:
         that order for both surfaces."""
         detail = _doctor_rungs(tmp_path, monkeypatch, _fleet_yaml())["ignition"].detail
         assert detail.index("co-requisite") < detail.index("Cheapest to arm:")
-        assert detail.rstrip().endswith("host update apply FULL_COMMIT_SHA"), detail
+        assert detail.rstrip().endswith("claudlobby host update apply"), detail
 
 
 class TestIgnitionGapIsTheRungsOwnPredicate:

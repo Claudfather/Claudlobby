@@ -1,0 +1,36 @@
+name: find the merge that broke main
+
+# By hand, after a red Linux run of main: runs that run's failed tests, and no others, on each
+# merge since the last green run, on one machine (tests/find_merge.py). The summary names the merge.
+on:
+  workflow_dispatch:
+    inputs:
+      run:
+        description: The id of the red run of `tests` on main.
+        type: string
+        required: true
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  find:
+    name: Run the failed tests on each merge
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+      - name: Install Linux prerequisites
+        run: sudo apt-get update && sudo apt-get install -y tmux jq strace
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ inputs.run }}
+        run: python3 tests/find_merge.py "$RUN"

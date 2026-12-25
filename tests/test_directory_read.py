@@ -14,6 +14,7 @@ import pytest
 from claudlobby import directory_observations as directory, stop_record
 from claudlobby.__main__ import main as cli
 from claudlobby.active_config import load_active_context
+from claudlobby.config import BotConfig
 from claudlobby.paths import Paths
 from claudlobby.plane.db import db_file
 from claudlobby.supervision_inventory import Adapter, InventoryError
@@ -197,13 +198,14 @@ def test_a_key_change_looks_for_the_key_in_the_sessions_of_an_installation(sessi
     begins("worker", **{LINEAR: OLD_KEY})
     begins("manager", OTHER=OLD_KEY)
     (root / ".env").write_text(f"{LINEAR}={OLD_KEY}\n")
-    change = begin_set(root=root, fleet="example", name=LINEAR)
-    change.value = NEW_KEY
-    change.look()
+    changes = begin_set(root=root, fleet="example", names=[LINEAR])
+    (change,) = changes.keys
+    change.take(NEW_KEY)
+    changes.look()
     assert (change.saw("worker").has, change.saw("worker").old_in, change.late("worker")) == (OLD, (LINEAR,), True)
     assert change.saw("manager").old_in == ("OTHER",)  # a bot that does not use it is looked at too
     begins("worker", **{LINEAR: NEW_KEY})
-    change.look()
+    changes.look()
     assert (change.saw("worker").has, change.late("worker")) == (NEW, False)
 
 
@@ -376,7 +378,7 @@ def test_latest_activity_is_scoped_by_fleet_and_does_not_prove_a_session(tmp_pat
     _land_heartbeats(tmp_path, "beta", "LEAD", ["IDLE"])
     selected = SimpleNamespace(contexts=tuple(SimpleNamespace(
         paths=Paths(root=tmp_path, package=None, fleet_dir=tmp_path / "local" / fleet),
-        fleet=SimpleNamespace(name=fleet, manager="lead", bots={"lead": SimpleNamespace(name="Lead")}))
+        fleet=SimpleNamespace(name=fleet, manager="lead", bots={"lead": BotConfig("lead", "Lead", [])}))
         for fleet in ("alpha", "beta")), check=Mock())
     monkeypatch.setattr(directory, "_sessions", lambda *a: {
         ("alpha", "lead"): Mock(result=lambda: ("unknown", False)),

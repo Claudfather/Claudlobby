@@ -17,7 +17,8 @@ Two constructs do it, and both are properties of the shell rather than of any to
 
 ## The rule
 
-- **Single-quote** any command string carrying text you did not author. If double quotes are required,
+- **Single-quote** any command string carrying text you did not author. An apostrophe in the text ends
+  the single quotes: write it as `'\''`, or pass the text in a file. If double quotes are required,
   escape every backtick as `` \` ``.
 - Better: **do not interpolate at all.** Pass the payload via a file, stdin, or an encoding flag
   (`--data-urlencode`), so the text never becomes part of a command string.

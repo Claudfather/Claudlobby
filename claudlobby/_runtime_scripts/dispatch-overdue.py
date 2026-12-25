@@ -31,8 +31,10 @@ mode and enables the respawn (orphan) split:
 
   dispatch-overdue.py --all [<now_epoch>] [--fleet F] [--root R] [--bots-dir D]
       "<bot_id> <dispatched_at> <expected_by> <elapsed_seconds> <assignment_id>
-      <verdict> <task_id>" per open row past its deadline (task_id is "-" for a
-      dispatch with no legacy id). The verdict is the watchdog's: `overdue`, or
+      <verdict> <task_id>" per open row past its deadline. task_id is the task's
+      own ID for an assignment made with `task assign` (#2115); a row of the
+      retired dispatch log keeps its legacy id, and "-" where it had none. The
+      verdict is the watchdog's: `overdue`, or
       deferred: `orphaned` (with --bots-dir: see --orphans), `progress_grace`
       or `max_age_cap`. A deferred row is listed too, so a caller can tell it
       from one that closed (#2457).
@@ -281,6 +283,15 @@ def open_dispatches(
         return p.pr.open_rows(p.conn, p.fleet, bot, entry=entry) if entry else []
 
 
+def _task_of(p: _Plane, asg: str) -> str:
+    """The task of an assignment that carries no legacy task id: its own ID, or
+    "-" for an id-less row of the retired dispatch log (a ``sha:`` ref)."""
+    row = p.pr.assignment_by_id(p.conn, asg, open_only=False) or {}
+    if (row.get("source_ref") or "").startswith(p.pr.IDLESS):
+        return "-"
+    return row.get("work_item_id") or "-"
+
+
 def _classify_all(
     now: int,
     max_age: int = DEFAULT_OVERDUE_MAX_AGE_S,
@@ -296,9 +307,9 @@ def _classify_all(
     cap), then the SAME orphan split the watchdog has always applied: an
     overdue dispatch older than the bot's `.spawn` is `orphaned`, never paged as
     overdue (#835). Each row is (dispatched_at, expected_by, elapsed,
-    assignment_id, verdict, task_id or "-"), the --all line's order. THE
-    in-process door; the contracts live on overdue_all / orphaned_all and on
-    the --all grammar.
+    assignment_id, verdict, task_id), the --all line's order, the task_id as
+    the --all grammar says. THE in-process door; the contracts live on
+    overdue_all / orphaned_all and on the --all grammar.
     """
     grace = _resolve_progress_grace()
     spawn_cache: dict[str, int | None] = {}
@@ -307,14 +318,16 @@ def _classify_all(
         for bot, entry in sorted(p.roster.items()):
             for da, exp, elapsed, tid, asg, verdict in p.pr.past_due_rows(
                     p.conn, p.fleet, bot, now=now, max_age=max_age, progress_grace=grace, entry=entry):
-                # Orphan split (#835). Only id'd rows can orphan: an id-less
-                # dispatch closes on ANY later terminal report, so a respawned
-                # worker's next report still retires it.
+                # Orphan split (#835). Only a row with a legacy id can orphan: an
+                # id-less dispatch closes on ANY later terminal report, so a
+                # respawned worker's next report still retires it, and an
+                # assignment made with `task assign` is in its worker's brief
+                # after a restart, so it stays overdue and pages (#2115).
                 if verdict == "overdue" and tid and bots_dir:
                     spawn = _cached_spawn(bots_dir, bot, spawn_cache)
                     if spawn is not None and spawn > da:
                         verdict = "orphaned"
-                out.setdefault(bot, []).append((da, exp, elapsed, asg, verdict, tid if tid else "-"))
+                out.setdefault(bot, []).append((da, exp, elapsed, asg, verdict, tid or _task_of(p, asg)))
         return out
 
 
@@ -418,9 +431,9 @@ def overdue_all(
 ) -> dict[str, list[tuple[int, int, int, str]]]:
     """Overdue dispatches for ALL bots of the fleet, one plane read.
 
-    Each entry is (dispatched_at, expected_by, elapsed_past_deadline, task_id)
-    — task_id is "-" for an id-less dispatch, so shell consumers can always
-    read a stable 4th field.
+    Each entry is (dispatched_at, expected_by, elapsed_past_deadline, task_id),
+    the task_id as the --all grammar says: "-" for an id-less dispatch, so a
+    consumer can always read a stable 4th field.
 
     Join matrix (goal-aware plan P4): an id'd dispatch is closed ONLY by a
     terminal task event on its own assignment — an id-less terminal report

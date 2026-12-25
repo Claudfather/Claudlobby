@@ -8,7 +8,7 @@ active roster, release selection, or retained actor bindings.
 
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 import atexit
 from datetime import datetime, timezone
@@ -893,8 +893,8 @@ def _schedule_self_restart(*, root: Path, fleet: str, bot: str,
             os._exit(0)
         except BaseException as exc:
             if not admitted:
-                try:
-                    os.write(admitted_write, b"0")
+                try:  # a held lock's own words, which name the holder; else a bare no
+                    os.write(admitted_write, str(exc).encode() if getattr(exc, "busy", False) else b"0")
                 except OSError:
                     pass
             try:
@@ -910,7 +910,7 @@ def _schedule_self_restart(*, root: Path, fleet: str, bot: str,
     os.close(release_read)
     os.close(log_fd)
     ready, _, _ = select.select([admitted_read], [], [], 5)
-    admitted = os.read(admitted_read, 1) if ready else b""
+    admitted = os.read(admitted_read, 1024) if ready else b""
     os.close(admitted_read)
     if admitted != b"1":
         os.close(release_write)
@@ -919,6 +919,8 @@ def _schedule_self_restart(*, root: Path, fleet: str, bot: str,
                 os.kill(pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
+        if len(admitted) > 1:
+            raise BotLifecycleError(admitted.decode("utf-8", "replace"), busy=True)
         raise BotLifecycleError("self restart completion witness was not admitted")
 
     def release_after_response() -> None:
@@ -936,8 +938,9 @@ def _schedule_self_restart(*, root: Path, fleet: str, bot: str,
 
 
 @contextmanager
-def _operation_lock(root: Path):
-    """Serialize selected bot operations after host mutation admission."""
+def _operation_lock(root: Path, operation: str, fleet: str | None = None, bot: str | None = None):
+    """Serialize selected bot operations after host mutation admission. The lock's file
+    says who holds it, so that the refusal of another command can name them (#2228)."""
     path = root / "state/bot-lifecycle.lock"
     flags = os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW
     fd = os.open(path, flags, 0o600)
@@ -955,9 +958,20 @@ def _operation_lock(root: Path):
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
-            raise BotLifecycleError("another bot lifecycle operation is running on this host",
-                                    busy=True) from exc
-        yield
+            holder = os.pread(fd, 512, 0).decode("utf-8", "replace")
+            raise BotLifecycleError("another bot lifecycle operation is running on this host"
+                                    + (f": {holder}" if holder else ""), busy=True) from exc
+        fleet = fleet or os.environ.get("FLEET_NAME")
+        whose = f" of {fleet}/{bot}" if fleet and bot else f" of {bot}" if bot else ""
+        with suppress(OSError):  # a full disk costs the name, never the operation
+            os.ftruncate(fd, 0)
+            os.pwrite(fd, f"{operation}{whose}, since {datetime.now(timezone.utc):%Y-%m-%dT%H:%M:%SZ}, "
+                          f"process {os.getpid()}".encode(errors="replace"), 0)
+        try:
+            yield
+        finally:
+            with suppress(OSError):
+                os.ftruncate(fd, 0)
     finally:
         os.close(fd)
 
@@ -1139,7 +1153,7 @@ def handoff_bot(*, root: Path, fleet: str | None, bot: str,
     identity = identity or RuntimeIdentity.current()
     with mutation_admission(root, identity=identity,
                             expected_release=os.environ.get("CLAUDLOBBY_RELEASE_ID")) as release:
-        with _operation_lock(root):
+        with _operation_lock(root, "bot handoff", fleet, bot):
             destination, origin = resolve_operation_scope(root=root, fleet=fleet)
             if origin is not None and (origin.fleet.name != destination.fleet.name
                                        or origin.bot_id == bot
@@ -1295,7 +1309,7 @@ def control_bot(*, root: Path, fleet: str | None, bot: str, control: str,
                                 "for its own compaction")
     with mutation_admission(root, identity=identity,
                             expected_release=os.environ.get("CLAUDLOBBY_RELEASE_ID")) as release:
-        with _operation_lock(root):
+        with _operation_lock(root, f"bot {control}", fleet, bot):
             destination, origin = resolve_operation_scope(root=root, fleet=fleet)
             if origin is not None and (origin.fleet.name != destination.fleet.name
                                        or origin.bot_id == bot
@@ -1622,7 +1636,7 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
     with _saying_the_stop_is_gone(lambda: kept_running and not _is_stopping(root, fleet, bot)), \
             mutation_admission(root, identity=identity,
                                expected_release=os.environ.get("CLAUDLOBBY_RELEASE_ID")) as release:
-        with _operation_lock(root):
+        with _operation_lock(root, "bot restart" if restart else "bot start" if running else "bot stop", fleet, bot):
             if (_expected_provenance is not None
                     and (_release_id(release), _provenance(release)) != _expected_provenance):
                 raise BotLifecycleError("self restart configuration changed before admission")
