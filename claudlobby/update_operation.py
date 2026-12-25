@@ -35,7 +35,7 @@ from .runtime_versions import SQL_SCHEMA_VERSION
 from .supervision_inventory import _catalog
 from .supervision_runtime import RuntimeEvidenceError
 from .update_services import (
-    bots_that_went_down,
+    bots_that_went_down, past_finishing,
     freeze_service_intent, bind_native_parking, consumer_scope, validate_candidate_consumers,
     quiesce_consumer, mark_session_gone, session_gone, observe_quiet, restore_consumer, native_state_matches,
     NoTelegramToken, WaitsAtFirstUse, service_is_back, STARTED_SINCE,
@@ -677,15 +677,16 @@ def _give_up(store, adapter, **why):
 
 
 def _may_close(store, record, adapter):
-    """Whether an update that gave up before its first stop may close itself, and the bots that went down since. Those
-    are started again only by this update, because a new one would take them as stopped. A person approved an addition
-    and a projects change, so neither goes away by itself."""
+    """Whether an update that gave up before its first stop may close itself, and the bots that went down since. While
+    only their sessions are gone, this update can start them again, and a new one would take them as stopped, so it
+    stays. Once it can't, only closing it lets them start. A person approved an addition and a projects change, so
+    neither goes away by itself."""
     try:
-        down, sure = bots_that_went_down(record, adapter), True
+        down = bots_that_went_down(record, adapter)
+        stays = bool(down) and not past_finishing(record, adapter)
     except _UNREAD:
-        down, sure = [], False
-    return {"down": down, "can_close": (sure and not down and untouched_update(record)
-                                        and record.get("addition_scope") is None
+        down, stays = [], True
+    return {"down": down, "can_close": (not stays and untouched_update(record) and record.get("addition_scope") is None
                                         and replaced_record(store, record["request_id"]).is_file())}
 
 

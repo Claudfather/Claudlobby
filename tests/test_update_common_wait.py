@@ -31,6 +31,7 @@ OFF = ("The update did not start, and nothing was restarted. Carry on with your 
 HELP = "Look at its pane, or stop it with claudlobby bot stop NAME."
 AGAIN = "Run claudlobby host update apply to start again."
 GO_ON = "Run claudlobby host update continue to go on with it."
+DOWN = "does not come up, look at it first: the next update takes a bot that is down as stopped."
 
 
 class Clock:
@@ -365,13 +366,15 @@ def computer(tmp_path, monkeypatch, clock, leads):
     session reads as gone and no stop waits for a checkpoint; at the look a bot is up when its unit is."""
     case = _in_use(tmp_path, monkeypatch)
     case.busy, case.told, case.events, case.clock, case.leads = {ENGINEER}, [], [], clock, leads
-    case.unreadable = set()
+    case.unreadable, case.gone = set(), set()
     answer, retained, went_down = case.native.call, updater._retained_job, operation.bots_that_went_down
     seconds = count(int(time.time()))
 
     def call(function, *args, timeout=30):
         if function == "svc_bot_native_session":
-            up = case.native.states[args[1] + ".service"].endswith(" active") and args[1] not in case.unreadable
+            unit = args[1] + ".service"
+            up = (case.native.states[unit].endswith(" active") and args[1] not in case.unreadable
+                  and unit not in case.gone)
             turn = "unready" if args[1] in case.busy else "idle"
             return SimpleNamespace(returncode=0 if up else 3, stdout=f"2\t3\t{turn}", stderr="")
         return answer(function, *args, timeout=timeout)
@@ -382,7 +385,7 @@ def computer(tmp_path, monkeypatch, clock, leads):
         return jobs, *rest
 
     def gone(_row, key, native):
-        return not native.states[key].endswith(" active")
+        return key in case.gone or not native.states[key].endswith(" active")
 
     def down(record, adapter):
         with monkeypatch.context() as patch:
@@ -488,31 +491,40 @@ def test_an_update_whose_job_was_cut_off_before_it_closed_it_is_closed_by_the_ne
     assert RAN_OUT in updater._read_closed(case.root / "state", stood)["reason"]
 
 
-@pytest.mark.parametrize("way", ["continue", "apply", "apply-a-newer-version"])
-def test_an_update_that_was_cut_off_with_the_computer_brings_the_bots_back(computer, monkeypatch, way):
-    """They went down with it, and none starts while the update stands. A new update would take them as stopped."""
-    case = computer
-    updater.apply_or_continue(case.installation, target=case.add_target())
+@pytest.mark.parametrize("way", ["continue", "apply"])
+def test_an_update_that_was_cut_off_with_the_computer_lets_the_bots_start(computer, monkeypatch, way):
+    """They went down with it, and none starts while the update stands. It can't finish either, as their units are down.
+    So it is closed, and nothing is prepared before they are up, because a new update takes a bot that is down as
+    stopped."""
+    case, before = computer, read_update(computer.installation)
+    first, later = case.add_target("Newer source"), case.add_target()
+    updater.apply_or_continue(case.installation, target=first)
     stood, up = read_update(case.installation)["request_id"], dict(case.native.states)
     with monkeypatch.context() as cut:
         cut.setattr(updater, "_close_waited_out", lambda _store: None)
         _run(case)
     case.busy.clear()
     bots = {str(key) for key in operation._restarting_units(read_update(case.installation))}
-    case.native.states.update({key: up[key].replace(" active", " inactive") for key in bots})
-    if way == "apply-a-newer-version":
+    case.native.states.update({key: up[key].replace(" active", " activating") for key in bots})  # tried every 5 s
+    with pytest.raises(FencedError):
+        _check_maintenance(case.installation, native=True)
+    said = (f"{RAN_OUT}, and the update was closed. engineer, lead and reviewer went down since and can start again. "
+            f"Run host update apply once they are up. If one {DOWN}")
+    if way == "continue":
+        answer = updater.apply_or_continue(case.installation)
+        assert (answer["dispatch"], answer["message"]) == ("closed", said)
+    else:
         with pytest.raises(UpdateError) as caught:
-            updater.apply_or_continue(case.installation, target=case.add_target("Newer source"))
-        assert str(caught.value) == (f"{RAN_OUT}. engineer, lead and reviewer went down since, and only this update "
-                                     f"starts them again. {GO_ON}")
-        stopped = updater._status(case.installation, "status")["stopped"]
-        assert str(caught.value) in stopped["message"] and stopped["next"] == "claudlobby host update continue"
-    assert not (case.root / "state/closed-updates").exists()
-    updater.apply_or_continue(case.installation, from_prepared_remote=way == "apply")
-    assert _run(case) is None
-    done = read_update(case.installation)
-    assert (done["request_id"], done["phase"], done["health_errors"]) == (stood, "done", {})
-    assert len(bots) == 3 and {key: case.native.states[key] for key in bots} == {key: up[key] for key in bots}
+            updater.apply_or_continue(case.installation, target=later)
+        assert str(caught.value) == said
+    _check_maintenance(case.installation, native=True)
+    assert read_update(case.installation)["request_id"] == before["request_id"]
+    assert said in updater._status(case.installation, "status")["closed"]["message"]
+    case.native.states.update({key: up[key] for key in bots})
+    updater.apply_or_continue(case.installation, target=later)
+    prepared = read_update(case.installation)
+    assert prepared["request_id"] != stood and set(map(str, operation._restarting_units(prepared))) == bots
+    assert len(bots) == 3
 
 
 @pytest.mark.parametrize("kind", ["update", "bot"])
@@ -564,18 +576,45 @@ def test_an_addition_whose_wait_ran_out_stays_open_for_continue(computer, kind):
     assert read_update(case.installation)["phase"] == "done" and len(_bots(case)) == BOTS[kind]
 
 
-def test_a_bot_that_went_down_during_the_wait_keeps_the_update_open(computer):
-    """Only this update starts it again, so it must not close."""
+def test_a_bot_whose_session_goes_during_the_wait_keeps_the_update_open(computer):
+    """Its unit still reads active. This update starts it again, and a new one would take it as stopped."""
     case, unit = computer, "com.claudlobby.web-app.reviewer.service"
-    assert unit in case.native.states
     updater.apply_or_continue(case.installation, target=case.add_target())
-    stood = read_update(case.installation)["request_id"]
-    down = case.native.states[unit].replace(" active", " inactive")
-    case.clock.then = {60: lambda: case.native.states.update({unit: down})}
+    stood, up = read_update(case.installation)["request_id"], case.native.states[unit]
+    case.clock.then = {60: lambda: case.gone.add(unit)}
+    said = f"{RAN_OUT}. Look at its pane. reviewer went down since, and only this update starts it again. {GO_ON}"
+    assert _run(case) == said and read_update(case.installation)["request_id"] == stood
+    with pytest.raises(UpdateError) as caught:
+        updater.apply_or_continue(case.installation, target=case.add_target("Newer source"))
+    assert str(caught.value) == said
+    case.busy.clear()
+    updater.apply_or_continue(case.installation)
+    assert _run(case) is None
+    done = read_update(case.installation)
+    assert (done["request_id"], done["phase"], done["health_errors"]) == (stood, "done", {})
+    assert case.native.states[unit] == up
+
+
+@pytest.mark.parametrize("session_gone", [False, True], ids=["one", "and-another-ones-session"])
+def test_a_bot_whose_unit_goes_down_during_the_wait_lets_the_update_close(computer, session_gone):
+    """No update can stop it as it was, and it can't start while this one stands. A bot whose session alone is gone is
+    then no reason to stay: the watchdog starts it again, which no update holds back any more."""
+    case, before = computer, read_update(computer.installation)
+    unit, other = (f"com.claudlobby.web-app.{bot}.service" for bot in ("reviewer", "lead"))
+    updater.apply_or_continue(case.installation, target=case.add_target())
+    down = case.native.states[unit].replace(" active", " failed")
+
+    def goes():
+        case.native.states[unit] = down
+        case.gone.update({other} if session_gone else ())
+    case.clock.then = {60: goes}
     said = _run(case)
-    assert said == (f"{RAN_OUT}. Look at its pane. reviewer went down since, and only this update starts it again. "
-                    f"{GO_ON}")
-    assert read_update(case.installation)["request_id"] == stood
+    who, up, one = ("lead and reviewer", "they are", "one") if session_gone else ("reviewer", "it is", "it")
+    assert said == (f"{RAN_OUT}. {HELP} {who} went down since and can start again. Run claudlobby host update apply "
+                    f"once {up} up. If {one} {DOWN}")
+    assert case.told[0].endswith(f"phase quiesce): {said}")
+    assert read_update(case.installation)["request_id"] == before["request_id"]
+    _check_maintenance(case.installation, native=True)  # nothing keeps either of them from starting
 
 
 def test_a_file_changed_during_the_wait_is_found_before_the_first_stop(computer):

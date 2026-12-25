@@ -3093,11 +3093,10 @@ def waited_words(record):
     if out is None:
         return None
     if out["can_close"]:
-        return (f"{_held_up(record)} Nothing was stopped. {_how_to_help(out)} "
-                "Run claudlobby host update apply to start again.")
+        return f"{_held_up(record)} Nothing was stopped.{_how_to_help(out)}{_start_again(out['down'])}"
     said, down = f"{_held_up(record)} Nothing was stopped.", out["down"]
-    if any(name.rpartition("/")[2] not in down for name in _who(out)):
-        said += f" Look at {'its pane' if len(_who(out)) == 1 else 'their panes'}."
+    if pane := _pane(out):
+        said += f" Look at {pane}."
     if down:
         said += (f" {_named(down)} went down since, and only this update starts "
                  f"{'it' if len(down) == 1 else 'them'} again.")
@@ -3123,10 +3122,25 @@ def _held_up(record):
     return f"{_named(busy)} {'were' if len(busy) > 1 else 'was'} still at work after {_minutes(out['limit_s'])}."
 
 
+def _pane(out):
+    """Whose pane says what kept the update; None when all of these bots went down since."""
+    if any(name.rpartition("/")[2] not in out["down"] for name in _who(out)):
+        return "its pane" if len(_who(out)) == 1 else "their panes"
+
+
 def _how_to_help(out):
-    """For the next update, which does not wait for a stopped bot and leaves it stopped."""
-    pane, bot = ("its pane", "it") if len(_who(out)) == 1 else ("their panes", "them")
-    return f"Look at {pane}, or stop {bot} with claudlobby bot stop NAME."
+    """What a person can do for the next update, which does not wait for a stopped bot and leaves it stopped."""
+    pane, down = _pane(out), out["down"]
+    return ((f" Look at {pane}, or stop {'it' if pane == 'its pane' else 'them'} with claudlobby bot stop NAME."
+             if pane else "") + (f" {_named(down)} went down since and can start again." if down else ""))
+
+
+def _start_again(down, command="claudlobby host update apply"):
+    if not down:
+        return f" Run {command} to start again."
+    up, one = ("it is", "it") if len(down) == 1 else ("they are", "one")
+    return (f" Run {command} once {up} up. If {one} does not come up, look at it first: the next update takes a bot "
+            "that is down as stopped.")
 
 
 def _named(bots):
@@ -3166,7 +3180,8 @@ def _read_closed(state, request_id):
 
 
 def _closed_words(closed):
-    return closed["reason"] + (" Plan it again." if closed["addition"] else " Run host update apply to start again.")
+    return closed["reason"] + (" Plan it again." if closed["addition"] else
+                               _start_again(closed.get("down"), "host update apply"))
 
 
 def closing_update(store, record):
@@ -3193,12 +3208,12 @@ def close_untouched_update(store):
     record = store.load()
     if closing_update(store, record) is None:
         changed, adds = record.get("changed_input"), record.get("addition_scope") is not None
-        by_itself = _ran_out(record)
+        by_itself, down = _ran_out(record), []
         if never_dispatched_start(store, record):
             file, reason = None, "This start stopped before anything of it ran, and the start was cleared."
         elif by_itself:
-            file = None
-            reason = (f"{_held_up(record)} Nothing was stopped, and the update was closed. "
+            file, down = None, record["waited_out"]["down"]
+            reason = (f"{_held_up(record)} Nothing was stopped, and the update was closed."
                       + _how_to_help(record["waited_out"]))
         elif changed_words(record) is None or not changed["can_close"]:
             raise UpdateError("only an update that touched nothing can be closed")
@@ -3212,7 +3227,7 @@ def close_untouched_update(store):
         _sync(store.state)
         _write(path, json.dumps({
             "request_id": record["request_id"], "target": record["target"], "addition": adds, "at": _epoch(),
-            "file": file, "reason": reason, "by_itself": by_itself,
+            "file": file, "reason": reason, "by_itself": by_itself, "down": down,
             "stands": stands and stands["request_id"]}, sort_keys=True).encode())
     _application_stage(store, "retire-render")  # the marks on the bots, then the render
     _discard_candidate_checkout(store, record)
@@ -3222,7 +3237,7 @@ def close_untouched_update(store):
     return standing
 
 
-def clear_unfinalized_addition(store, *, admitted=False, own_starts=()):
+def clear_unfinalized_addition(store, *, admitted=False, own_starts=(), goes_on=False):
     """Under the held lock, clear an addition whose preparation did not finish; returns the
     record that stands: the finished update it had replaced, or None when that was not kept.
 
@@ -3235,7 +3250,8 @@ def clear_unfinalized_addition(store, *, admitted=False, own_starts=()):
     never dispatched and its request id is one of ``own_starts``, the caller's own: the person plans it again.
     An update whose closing stopped part way (``close_untouched_update``) is closed to the end first, and so is one
     that gave up before its first stop and whose job was cut off before it closed it: the lock says that no job is at
-    work. That one stays open when a bot went down since, as it does with the computer.
+    work. When that one leaves bots down, as after a restart of the computer, the caller ends here, unless it only
+    ``goes_on`` with what stands: what it would prepare takes a bot that is down as stopped.
     """
     store._assert_locked()
     record = store.load()
@@ -3248,7 +3264,10 @@ def clear_unfinalized_addition(store, *, admitted=False, own_starts=()):
             or record is not None and record["request_id"] in own_starts and never_dispatched_start(store, record)):
         if not admitted:
             _authorize_operator(store)
-        return close_untouched_update(store)
+        stands, closed = close_untouched_update(store), closing_update(store, record) or {}
+        if closed.get("down") and not goes_on:
+            raise UpdateError(_closed_words(closed))
+        return stands
     if not unfinalized_addition(record):
         return record
     if not admitted:
@@ -3289,7 +3308,8 @@ def _prepare_update_locked(store, *, target=None, initialization=None, prepare_o
     installation = store.installation
     proposed = _initialization_scope(initialization) if initialization is not None else None
     # A one-field approval cannot clear another operation or its authored files.
-    record = store.load() if reserve_mission is not None or mission_owner else clear_unfinalized_addition(store)
+    record = store.load() if reserve_mission is not None or mission_owner else clear_unfinalized_addition(
+        store, goes_on=target is None and not from_prepared_remote)
     _require_expected_request(record, expected_request_id, store.state)
     if (_pending(record) and reserve_mission is None and not mission_owner and proposed is None
             and not convert_sealed and not prepare_only and (changed := _look_for_a_change(store, record))):
