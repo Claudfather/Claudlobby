@@ -129,7 +129,13 @@ npm install -g @anthropic-ai/claude-code
 # Authenticate
 claude auth login
 # Complete OAuth flow in browser (use SSH tunnel if headless)
+
+# Then open Claude once: keep the text style, and press Enter past the security notes.
+# If it asks whether to trust the folder, you can choose "No, exit".
+claude
 ```
+
+Don't skip opening `claude` once. A bot can't answer those first screens, so no bot gets ready until a person has.
 
 ### GitHub CLI
 
