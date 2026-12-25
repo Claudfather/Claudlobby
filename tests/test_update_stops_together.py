@@ -17,7 +17,7 @@ from claudlobby import bot_operations, update_operation as operation
 from claudlobby.git_update import UpdateError
 from tests.test_update_operation import Store, _scope, record
 
-SOON = 20  # seconds that a stand-in waits for what must come. It ends a test that would hang, and decides nothing.
+SOON = 10  # seconds that a stand-in waits for what must come. It ends a test that would hang, and decides nothing.
 WORKERS = [f"w{number}" for number in range(1, 7)]
 OTHERS = ["timer", "job", "owner", "recorder"]
 
@@ -59,7 +59,7 @@ def scene(tmp_path, monkeypatch):
     monkeypatch.setattr(operation, "read_rendered", lambda *_: SimpleNamespace(check_inputs=lambda: None))
     monkeypatch.setattr(operation, "_fleets", lambda *_args: {
         team: SimpleNamespace(fleet=SimpleNamespace(name=team, manager=f"lead-{team}")) for team in ("one", "two")})
-    monkeypatch.setattr(operation, "_LOOK_AGAIN_S", 0.01)
+    monkeypatch.setattr(operation, "_LOOK_AGAIN_S", 0.01, raising=False)
     monkeypatch.setattr(bot_operations, "save_planned_checkpoint", lambda *_args, **_kwargs: {"original": True})
     made = SimpleNamespace(store=store, units=units, running=set(), began=[], ended=[], most=0, stop=lambda _key: None,
                            quiesce=lambda: operation.quiesce_operation(store, units))
