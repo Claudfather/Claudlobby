@@ -356,7 +356,7 @@ def test_resume_before_stop_rechecks_original_native_identity_without_replaying(
         raise bot_operations.BotLifecycleError("native process differs from retained identity")
     monkeypatch.setattr(bot_operations, "save_planned_checkpoint", recheck)
     monkeypatch.setattr(operation, "quiesce_consumer", lambda *_: pytest.fail("must not stop on changed native identity"))
-    with pytest.raises(bot_operations.BotLifecycleError, match="native process differs"):
+    with pytest.raises(UpdateError, match="^bot did not stop: native process differs"):
         operation.quiesce_operation(store, SessionAdapter())
     assert events == ["original"]
     assert store.load()["consumers"]["bot"].get("stop") is None
