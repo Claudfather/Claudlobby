@@ -15,6 +15,7 @@ from uuid import uuid4
 
 import pytest
 
+from claudlobby import git_update as updater
 from claudlobby.command_result import CommandFailure
 from claudlobby.commands import host_owner_setup as guide
 from claudlobby.commands.owner_setup_consent import StdioGuideConsent
@@ -265,7 +266,7 @@ def test_a_stopped_program_that_holds_the_file_never_holds_the_person(replacing,
             if then == "the yes runs out":
                 link.clock[0] = link.approval.expires_at + 1
             elif then == "an update starts":
-                (link.engine.root / "state/update.json").write_text(UPDATING)
+                updater._write(link.engine.root / "state/update.json", UPDATING.encode())  # read by the running sign-in
             else:
                 late.set()
             link.engine.signin._thread.join(timeout=10)
@@ -311,7 +312,7 @@ def test_a_trial_stops_when_the_computer_no_longer_allows_it(replacing, change):
     before = replacing.env.read_bytes()
     _in_the_trial(replacing)
     if change == "an update starts":
-        (replacing.engine.root / "state/update.json").write_text(UPDATING)
+        updater._write(replacing.engine.root / "state/update.json", UPDATING.encode())  # read by the running trial
     else:
         replacing.clock[0] = replacing.approval.expires_at + 1
     replacing.engine.signin._thread.join(30)
