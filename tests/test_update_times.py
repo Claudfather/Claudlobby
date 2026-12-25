@@ -34,7 +34,7 @@ def scene(tmp_path, monkeypatch):
     A start has a readiness fence of its own, as from update_services.py. Without one, a step started nothing."""
     data = _two_bots(tmp_path)
     clock, store = Clock(1000), Store(data)
-    monkeypatch.setattr(operation, "_epoch", clock, raising=False)  # so that each case fails for its own reason without it
+    monkeypatch.setattr(operation, "_epoch", clock, raising=False)
     monkeypatch.setattr(operation, "read_current_config", lambda *_args, **_kwargs: (
         {"fingerprint": "previous"} if store.record["phase"] == "quiesce" else data["candidate_config"]))
     monkeypatch.setattr(operation, "read_rendered", lambda *_: SimpleNamespace(check_inputs=lambda: None))
