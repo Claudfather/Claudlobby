@@ -7,6 +7,7 @@ so many cases stay cheap; one test runs a real preparation, the guide's records,
 again at a later revision and a real preparation after it.
 """
 import fcntl
+import hashlib
 import json
 import os
 import shutil
@@ -391,14 +392,357 @@ def test_what_the_real_start_leaves_at_each_step(tmp_path, monkeypatch, step, cl
         with pytest.raises(Crash):
             _start(case, paths, Consent())
     assert set(os.listdir(family / "data/state")) - before <= {"update.json", "update-work", "update.lock"}
-    assert module._never_handed_over(family) is clears and bool(list(case.directory.iterdir())) is not clears
+    start = module._own_start(family, home, family / "data")
+    assert (start == {}) is clears and bool(list(case.directory.iterdir())) is not clears
     if clears:
-        module._started_check(family, home)
+        module._started_check(family, home, start)
         for name in ("data", "install"):
             module._member(family / name, name, family.lstat().st_dev)
-    else:
+    else:  # its units are in a folder that isn't this account's own
+        assert start is None
         with pytest.raises(module.Refusal, match="started"):
-            module._started_check(family, home)
+            module._started_check(family, home, start)
+
+
+UNITS = ".config/systemd/user"
+SERVICES = {"claudlobby-plane-daemon.service": b"daemon", "claudlobby-plane-owner.service": b"owner",
+            "claudlobby-disk-monitor.service": b"monitor", "claudlobby-disk-monitor.timer": b"timer"}
+UPDATER = "com.claudlobby.update.0123456789abcdef.service"
+
+
+class Systemd:
+    """This account's systemd, in place of the installer's runner: it knows the unit files in the folder, and what runs."""
+    def __init__(self, module, home, monkeypatch, *, running=()):
+        self.folder, self.running, self.failed, self.calls = home / UNITS, set(running), set(), []
+        self.other, self.breaks, self.on_stop, self.on_start = {}, None, None, None
+        self.known = {path.name for path in self.folder.glob("*.*") if path.suffix in (".service", ".timer")}
+        monkeypatch.setattr(module, "Runner", lambda *_args: self)
+
+    def __call__(self, arguments, *, env, timeout, stdout_limit=None):
+        assert arguments[:2] == ["/usr/bin/systemctl", "--user"] and env["XDG_RUNTIME_DIR"] == f"/run/user/{os.getuid()}"
+        verb, *names = arguments[2:]
+        self.calls.append(verb)
+        code, said = 1 if verb == self.breaks else 0, b""
+        if code:
+            pass
+        elif verb == "show":
+            said = "\n\n".join("\n".join(f"{key}={value}" for key, value in self.show(name).items()) for name in names[1:]).encode()
+        elif verb in ("stop", "start", "disable", "reset-failed"):
+            assert names and (verb == "reset-failed" or set(names) <= self.known | self.running), (verb, names)
+            if verb == "stop":
+                self.running -= set(names)
+                if self.on_stop:
+                    self.on_stop()
+            elif verb == "start":
+                if self.on_start:
+                    self.on_start()
+                self.running |= set(names)
+            elif verb == "reset-failed":
+                self.failed -= set(names)
+            else:
+                assert all((self.folder / name).is_file() for name in names)
+                for name in names:
+                    (self.folder / "default.target.wants" / name).unlink(missing_ok=True)
+        else:
+            assert (verb, names) == ("daemon-reload", [])
+            self.known = {path.name for path in self.folder.glob("*.*") if path.suffix in (".service", ".timer")}
+        return subprocess.CompletedProcess(arguments, code, said, b"")
+
+    def show(self, name):
+        state = "active" if name in self.running else "failed" if name in self.failed else "inactive"
+        known = name in self.known
+        return {"Id": name, "LoadState": "loaded" if known else "not-found", "ActiveState": state,
+                "FragmentPath": str(self.folder / name) if known else "", "DropInPaths": "", **self.other.get(name, {})}
+
+
+def handed_start(family, home, **changes):
+    """A start that the updater took on, and that brought up some of its services."""
+    units = home / UNITS
+    contents = {**SERVICES, UPDATER: b"updater"}
+    digest = {name: hashlib.sha256(content).hexdigest() for name, content in contents.items()}
+    for name, content in contents.items():
+        put(units / name, content, 0o644)
+    put(family / "install/bin" / UPDATER, contents[UPDATER], 0o644)
+    (units / "default.target.wants").mkdir(exist_ok=True)
+    (units / "default.target.wants/claudlobby-plane-daemon.service").symlink_to(units / "claudlobby-plane-daemon.service")
+    written_start(family, **{
+        "phase": "done", "git_complete": True, "job_dispatch": {"state": "entered", "attempt": 1},
+        "health_errors": {"claudlobby-plane-owner.service": "synthetic"},
+        "updater_job": {"installed": str(units / UPDATER), "sha256": digest[UPDATER]},
+        "consumers": {name: {"intent": {"absence": {"destination": str(units / name)},
+                                        "candidate": {"sha256": digest[name]}}} for name in SERVICES}, **changes})
+    data = family / "data"
+    for name in ("state/config.json", "state/plane/plane.db", "state/logs/disk-monitor.log",
+                 "runtime/_host/timers/claudlobby-disk-monitor.timer"):
+        put(data / name)
+    (data / "runtime").chmod(0o755)
+    bound_socket(data / "state/plane/ingress.sock")
+
+
+def ran(tmp_path, monkeypatch, *, running=("claudlobby-plane-daemon.service", "claudlobby-disk-monitor.timer"), **changes):
+    module, home, family, outer = world(tmp_path, monkeypatch)
+    handed_start(family, home, **changes)
+    return module, home, family, outer, Systemd(module, home, monkeypatch, running=running)
+
+
+def gone(module, home, family, outer, systemd):
+    """Pressed: the services are stopped and gone, and so is setup's folder. Nothing else changed."""
+    named = {*SERVICES, UPDATER}
+    before = {key: value for key, value in beyond(home).items() if Path(key).name not in named}
+    assert call(module, "start-again") == {"state": "removed", "next": "prepare"}
+    assert os.listdir(family) == [] and beyond(home) == before and not systemd.running and not systemd.failed
+    assert not systemd.known and (outer / "sentinel.txt").read_bytes() == b"OUTSIDE-SENTINEL"
+    assert call(module, "start-again") == {"state": "absent", "next": "prepare"}
+
+
+@pytest.mark.parametrize("changes", [
+    {}, {"phase": "quiesce", "health_errors": None, "job_dispatch": {"state": "pending", "attempt": 1},
+         "job_clock": {"pending_at": 1}},  # asked for before the computer last started
+    {"phase": "restore", "health_errors": None, "maintenance": True}], ids=["done-with-errors", "pending", "restoring"])
+def test_a_start_that_was_handed_over_is_stopped_and_removed(tmp_path, monkeypatch, changes):
+    module, home, family, outer, systemd = ran(tmp_path, monkeypatch, **changes)
+    systemd.failed.add("claudlobby-plane-owner.service")
+    before = snapshot(home)
+    # Its services hold two of the locks while they run, and the status says so to nobody.
+    held = [hold(family / "data" / name, fcntl.LOCK_SH) for name in module.SERVICE_LOCKS]
+    assert call(module, "start-again-status") == {"state": "eligible", "next": "start_again"}
+    assert systemd.calls == ["show"] and snapshot(home) == before
+    systemd.on_stop = lambda: [os.close(held.pop()) for _ in list(held)]
+    gone(module, home, family, outer, systemd)
+    assert systemd.calls[1:] == ["show", "stop", "show", "reset-failed", "disable", "daemon-reload"] or systemd.calls[1:] == [
+        "show", "show", "stop", "show", "reset-failed", "disable", "daemon-reload"]
+
+
+def test_a_start_whose_services_are_there_no_more_is_removed(tmp_path, monkeypatch):
+    module, home, family, outer = world(tmp_path, monkeypatch)
+    handed_start(family, home)
+    for name in (*SERVICES, UPDATER):
+        (home / UNITS / name).unlink()
+    (home / UNITS / "default.target.wants/claudlobby-plane-daemon.service").unlink()
+    systemd = Systemd(module, home, monkeypatch)
+    gone(module, home, family, outer, systemd)
+    assert "stop" not in systemd.calls and "disable" not in systemd.calls
+
+
+@pytest.mark.parametrize("state", ["active", "activating", "deactivating"])
+def test_while_the_updaters_job_works_nothing_is_stopped(tmp_path, monkeypatch, state):
+    """With its lock still free: the job runs a moment before it takes it."""
+    module, home, family, outer, systemd = ran(tmp_path, monkeypatch, phase="quiesce", health_errors=None)
+    systemd.other[UPDATER] = {"ActiveState": state}
+    refuses_both(module, home, "in_use")
+    assert set(systemd.calls) == {"show"} and systemd.running
+    systemd.other.clear()
+    gone(module, home, family, outer, systemd)
+
+
+@pytest.mark.parametrize("left", [{"job_outcome": {"result": "refused"}}, {"stage_error": {"stage": "job"}}],
+                         ids=["outcome", "error"])
+@pytest.mark.parametrize("clock", [{"pending_at": int(time.time())}, None], ids=["just-now", "no-clock"])
+def test_a_job_that_was_asked_for_and_is_not_to_be_seen_yet_is_waited_for(tmp_path, monkeypatch, clock, left):
+    module, home, family, outer, systemd = ran(
+        tmp_path, monkeypatch, phase="quiesce", health_errors=None, job_clock=clock,
+        job_dispatch={"state": "pending", "attempt": 1})
+    refuses_both(module, home, "in_use")
+    assert set(systemd.calls) == {"show"} and systemd.running
+    record = json.loads((family / "data/state/update.json").read_text())
+    put(family / "data/state/update.json", json.dumps({**record, **left}).encode())
+    assert call(module, "start-again-status") == {"state": "eligible", "next": "start_again"}
+
+
+def test_a_service_that_runs_without_its_file_is_stopped_too(tmp_path, monkeypatch):
+    module, home, family, outer, systemd = ran(tmp_path, monkeypatch)
+    (home / UNITS / "claudlobby-plane-daemon.service").unlink()
+    (home / UNITS / "default.target.wants/claudlobby-plane-daemon.service").unlink()
+    systemd.known.remove("claudlobby-plane-daemon.service")
+    gone(module, home, family, outer, systemd)
+
+
+@pytest.mark.parametrize("both", [True, False])
+def test_a_start_cut_off_while_the_updaters_job_was_put_in_place_is_removed(tmp_path, monkeypatch, both):
+    """The job's file is there and the record doesn't name it yet. Only that file, as the updater writes it."""
+    from claudlobby import installation as layout, update_job
+    module, home, family, outer = world(tmp_path, monkeypatch)
+    written_start(family)
+    units = home / UNITS
+    units.mkdir(parents=True, exist_ok=True)
+    computer = layout.Installation(family / "install", family / "data")
+    monkeypatch.setattr(update_job, "read_installation", lambda _path: computer)
+    put(family / "install/bin/claudlobby-update", b"#!/bin/sh\n", 0o755)
+    job = update_job.update_job_definition(computer, manager="Linux", domain="", install_directory=units)
+    assert module._updater_job(family / "install") == (job.installed.name, hashlib.sha256(job.content).hexdigest())
+    put(job.source, job.content, 0o644)
+    put(family / "install/bin/.update-job-x1", b"half", 0o600)
+    if both:
+        put(job.installed, job.content, 0o644)
+    systemd = Systemd(module, home, monkeypatch)
+    put(job.source, job.content + b"# mine", 0o644)
+    refuses_both(module, home, "started")
+    put(job.source, job.content, 0o644)
+    other = put(units / "claudlobby-plane-daemon.service")
+    refuses_both(module, home, "started")
+    other.unlink()
+    # No service of it ran, so what only services write is somebody else's.
+    for name, code in (("state/notes.txt", "unknown_content"), ("state/config.json", "started"), ("runtime/x", "started")):
+        put(family / "data" / name)
+        refuses_both(module, home, code)
+        (family / "data" / name).unlink()
+    (family / "data/runtime").rmdir()
+    assert call(module, "start-again") == {"state": "removed", "next": "prepare"}
+    assert os.listdir(family) == [] and os.listdir(units) == ["notes.txt"] and not systemd.known
+
+
+def changed_service(home, family, systemd):
+    put(home / UNITS / "claudlobby-plane-daemon.service", b"my own version", 0o644)
+
+
+def linked_service(home, family, systemd):
+    (home / UNITS / "claudlobby-disk-monitor.timer").unlink()
+    (home / UNITS / "claudlobby-disk-monitor.timer").symlink_to("/dev/null")
+
+
+def service_nobody_named(home, family, systemd):
+    put(home / UNITS / "claudlobby-something-else.service")
+
+
+def service_of_their_own(home, family, systemd):
+    put(home / UNITS / "syncthing.service")
+
+
+def added_lines(home, family, systemd):
+    systemd.other["claudlobby-plane-daemon.service"] = {"DropInPaths": "/etc/systemd/user/x.service.d/more.conf"}
+
+
+def another_file(home, family, systemd):
+    systemd.other["claudlobby-plane-daemon.service"] = {"FragmentPath": "/usr/lib/systemd/user/claudlobby-plane-daemon.service"}
+
+
+def changed_updater(home, family, systemd):
+    put(family / "install/bin" / UPDATER, b"changed", 0o644)
+
+
+def another_updater(home, family, systemd):
+    put(family / "install/bin/com.claudlobby.update.fedcba9876543210.service")
+
+
+def bots(home, family, systemd):
+    (family / "data/runtime/bots").mkdir()
+
+
+def finished_a_team(home, family, systemd):
+    put(family / "data/state/setup-finish-3f1c2b1e-5d3a-4c2e-9d11-2c8a8c7a9e10.lock")
+
+
+@pytest.mark.parametrize("change", [changed_service, linked_service, service_nobody_named, service_of_their_own, added_lines,
+                                    another_file, changed_updater, another_updater, bots, finished_a_team],
+                         ids=lambda change: change.__name__)
+def test_a_service_that_is_not_the_starts_own_means_nothing_is_stopped(tmp_path, monkeypatch, change):
+    module, home, family, outer, systemd = ran(tmp_path, monkeypatch)
+    change(home, family, systemd)
+    refuses_both(module, home, "started")
+    assert set(systemd.calls) <= {"show"} and systemd.running
+
+
+@pytest.mark.parametrize("changes", [
+    {"health_errors": {}}, {"health_errors": None}, {"consumers": None}, {"consumers": {"x.service": {}}},
+    {"updater_job": {"installed": "/elsewhere/" + UPDATER, "sha256": "a" * 64}},
+    {"updater_job": {"installed": None, "sha256": "a" * 64}},
+    {"consumers": {"x": {"intent": {"absence": {"destination": "/etc/x.service"}, "candidate": {"sha256": "a" * 64}}}}},
+    {"initialization_scope": {"directory": "/units", "manifests": ["/a/fleet.yaml"]}}, {"addition_scope": {}}], ids=str)
+def test_a_start_that_finished_or_a_record_that_does_not_name_its_services_means_started(tmp_path, monkeypatch, changes):
+    module, home, family, outer, systemd = ran(tmp_path, monkeypatch, **changes)
+    refuses_both(module, home, "started")
+    assert not systemd.calls
+
+
+def test_a_start_that_is_used_or_holds_a_team_is_left_as_it_runs(tmp_path, monkeypatch):
+    module, home, family, outer, systemd = ran(tmp_path, monkeypatch)
+    running = set(systemd.running)
+    for name in ("data/state/update.lock", "data/state/owner/owner.sock.guide"):
+        held = hold(family / name, fcntl.LOCK_EX)
+        try:
+            refuses_both(module, home, "in_use")
+        finally:
+            os.close(held)
+    refuses_both(module, home, "already_current", revision=OLD)
+    put(family / "data/notes.txt")
+    refuses_both(module, home, "unknown_content")
+    (family / "data/notes.txt").unlink()
+    team = put(family / "data/local/web-app/fleet.yaml")
+    refuses_both(module, home, "team_files")
+    assert team.is_file() and systemd.running == running and set(systemd.calls) <= {"show"}
+    shutil.rmtree(family / "data/local")
+    # A command that somebody runs still holds the runtime lock once the services are stopped: they run again.
+    for name in module.SERVICE_LOCKS:
+        held = hold(family / "data" / name, fcntl.LOCK_SH)
+        # They take the runtime lock themselves, so it is free again by then.
+        systemd.on_start = lambda: os.close(hold(family / "data/state/runtime-use.lock", fcntl.LOCK_SH))
+        try:
+            refused(module, home, "start-again", "in_use")
+        finally:
+            os.close(held)
+        assert systemd.running == running and "disable" not in systemd.calls
+    gone(module, home, family, outer, systemd)
+
+
+@pytest.mark.parametrize("verb", ["show", "stop", "disable"])
+def test_when_systemd_does_not_answer_nothing_is_removed_and_a_later_press_goes_on(tmp_path, monkeypatch, verb):
+    module, home, family, outer, systemd = ran(tmp_path, monkeypatch)
+    systemd.breaks, running = verb, set(systemd.running)
+    refused(module, home, "start-again", "unavailable", state="unavailable")
+    assert systemd.running == running  # those it had stopped run again
+    systemd.breaks = None
+    gone(module, home, family, outer, systemd)
+
+
+@pytest.mark.parametrize("after", range(7))
+def test_a_removal_of_a_handed_start_that_was_cut_off_is_finished(tmp_path, monkeypatch, after):
+    module, home, family, outer, systemd = ran(tmp_path, monkeypatch)
+    with monkeypatch.context() as patch:
+        Renames(patch, crash_after=after)
+        if after == 6:  # every folder has moved, and some of data/ is gone
+            purge = module._purge
+            patch.setattr(module, "_purge", lambda parent, name, device: (_ for _ in ()).throw(Crash))
+        with pytest.raises(Crash):
+            call(module, "start-again")
+    if after == 6:
+        module._purge = purge
+        (family / "start-again/data/state/update.json").unlink()
+        shutil.rmtree(family / "start-again/data/state/update-work")
+    assert call(module, "start-again-status") == {"state": "eligible", "next": "start_again"}
+    gone(module, home, family, outer, systemd)
+
+
+def test_the_record_of_a_real_start_names_every_service_that_it_installed(tmp_path, monkeypatch):
+    from claudlobby import update_operation
+    from tests.test_plane_owner_start import Consent, _computer, _start
+    home = tmp_path / "home"
+    home.mkdir(mode=0o700)
+    case, paths = _computer(tmp_path, monkeypatch, home=home, owner="on", real_job=True)
+    family, module = home / FAMILY, payload()
+    monkeypatch.setattr(module.platform, "system", lambda: "Linux")
+    _start(case, paths, Consent())
+    restore, tried = update_operation.restore_consumer, []
+
+    def some(store, key, adapter, current):
+        tried.append(key)
+        if len(tried) == 2:
+            raise RuntimeError("synthetic")
+        return restore(store, key, adapter, current)
+    monkeypatch.setattr(update_operation, "restore_consumer", some)
+    assert len(case.run_job()["health_errors"]) == 1
+    # The test's units are in a folder of its own: the same files where an account has them.
+    units, record = home / UNITS, family / "data/state/update.json"
+    units.mkdir(parents=True)
+    for path in case.directory.iterdir():
+        if path.is_file():
+            put(units / path.name, path.read_bytes(), 0o644)
+    put(record, record.read_bytes().replace(json.dumps(str(case.directory))[1:-1].encode(), str(units).encode()))
+    start = module._own_start(family, home, family / "data")
+    assert {path.name for path in units.iterdir()} < set(start) and len(list(units.iterdir())) > 10
+    module._started_check(family, home, start)
+    device = family.lstat().st_dev
+    module._member(family / "data", "ran", device)
+    module._member(family / "install", "install", device)
 
 
 @pytest.mark.parametrize("name", ["data/local/web-app/fleet.yaml", "data/local/notes.txt", "data/fleet.yaml"])
@@ -534,9 +878,9 @@ def test_a_file_this_account_does_not_own_is_refused(tmp_path, monkeypatch):
     real = os.geteuid()
     seen = {"tree": False}
     original = module._owned_tree
-    def flipping(root, device):
+    def flipping(*arguments):
         seen["tree"] = True
-        return original(root, device)
+        return original(*arguments)
     monkeypatch.setattr(module, "_owned_tree", flipping)
     monkeypatch.setattr(os, "geteuid", lambda: real + 1 if seen["tree"] else real)
     before = snapshot(home)
@@ -807,7 +1151,8 @@ def test_the_allow_list_and_the_guide_fixture_name_the_same_files(tmp_path, monk
     written_start(family)
     # Every literal name the installer allows appears in the fixture; the fixture's names
     # are all accepted (the full removal above); and nothing else is listed.
-    literal = {(layout, name) for layout, (names, _patterns) in module.LAYOUT.items() for name in names}
+    literal = {(layout, name) for layout, (names, _patterns) in module.LAYOUT.items() for name in names
+               if layout != "ran"}  # data/ once services ran, which has its own cases
     assert literal == {
         ("install", "preparation.lock"), ("install", "preparation.json"), ("install", "installation.json"),
         ("install", "src"), ("install", "env"), ("install", "bin"), ("install", "cache"),
