@@ -111,8 +111,8 @@ A step that fails is **recorded, never guessed around**: add its name to
    alive, observed, idle worker; the rationale names the worker and its observed
    `pane_state`. (This third door exists because `brief` carries no per-bot pane state
    — it answers what is open, not who is idle; add no fourth.)
-2. **Knowledge** — `claudron lookup --limit 5 <project>` for each project with open
-   work. Count the hits (`knowledge_hits`); read what is relevant.
+2. **Knowledge** — nothing to read yet: the vault is asked at most once, in DECIDE,
+   about the task you are about to choose.
 3. **The goal and each project's rigor** — both are already in your context, no
    call needed: the `## Fleet Mission` section of your own CLAUDE.md (the charter is
    composed in for a manager) and the `## Projects` table (Project · Title · Repos ·
@@ -172,6 +172,15 @@ weighed and passed over goes into `inputs_seen.considered` as one line, `<candid
 by what it did not pick, and a `dispatch` with an empty `considered` is refused by the
 contract.
 
+**Ask the vault about that task, once.** Before you record a `dispatch`, and only if
+your CLAUDE.md says this fleet is wired to a **Claudron knowledge vault**, run
+`claudron lookup --limit 5 "<words>"` with two to four plain words of your own about
+the task you are about to choose (not a pasted title: someone else wrote it, and it
+goes onto a command line). Read what is relevant, and do not ask again, even if your
+choice then changes. `knowledge_hits` is the number of notes that one lookup returned.
+It is `null` when you did not ask (no vault, or no `dispatch`), and `null` with
+`claudron` in `unavailable` when the lookup failed.
+
 | action | when | through |
 |---|---|---|
 | **dispatch** | an open or backlog item fits an idle worker (step 1b); you choose the worker and the rationale says why | Record the decision first. For new intake, `task admit` with its project key; for an existing queued task, use its canonical ID. Then `task assign TASK_ID --bot WORKER --checkin CHECKIN_ID` joins the assignment to this decision; finally `assignment deliver ASSIGNMENT_ID --file FILE` sends the prepared instructions. Each mutation needs its own retained request UUID. `/fleet-ops` owns the detailed command and recovery contract. |
@@ -185,17 +194,17 @@ deliverable ready, a blocker that stalls the fleet, a failure with cost)? · wha
 changed since they were last told (the delta against step 0 and the last post's
 `held`)? · has enough accumulated to be worth one message? · have two asks already
 been raised this week (step 0 — then proceed on your best tier-gated judgment or
-wait quietly, never a third)? · what Claudron says about how the operator wants to
-be engaged · the urgency floor (a `blocked` that stalls everything breaks through
+wait quietly, never a third)? · what your CLAUDE.md says about how the operator wants
+to be engaged · the urgency floor (a `blocked` that stalls everything breaks through
 regardless). Record the judgment in `raise`: `decided`, `reason` (always, in both
 directions), and what you `held`.
 
 **Degraded inputs, per input.** The plane unreachable (`checkin list` exit 6, or
 `work`/`workstreams`/`reports`/`alerts` **omitted** in `brief`, or `status`
-failing) narrows the actions to `ask | nothing` — never dispatch blind. `gh` or
-`claudron` unavailable narrows only the **source** of new work: you may still
-dispatch open, **plane-known** tasks; you may not pick fresh backlog issues you
-could not read. Record what was unavailable either way.
+failing) narrows the actions to `ask | nothing` — never dispatch blind. `gh`
+unavailable narrows only the **source** of new work: you may still dispatch open,
+**plane-known** tasks; you may not pick fresh backlog issues you could not read.
+Record what was unavailable either way. A failed vault lookup narrows nothing.
 
 ## RECORD before ACT
 

@@ -14,6 +14,7 @@ def dispatch(args) -> CommandOutput:
     from ..active_config import runtime_read_stamp, resolve_active_context
     from ..context import resolve_paths, generated_selectors
     from ..config_plan import PlanError
+    from ..pause_record import pause_line, read_pause
     from ..status import collect_fleet_status, format_bot_detail, format_json, format_table
     from .orientation import _context
 
@@ -64,6 +65,9 @@ def dispatch(args) -> CommandOutput:
         if switch_note:
             data.update(switches_state="unavailable", switches_note=switch_note)
             lines += (switch_note,)
+        pause = data["pause"] = read_pause(context.paths.root, context.fleet.name)
+        if pause:
+            lines = (pause_line(pause), *lines)
     if stamp is not None:
         stamp.check(context.paths.root, package=context.paths.package,
                     message="current configuration changed during status read")
