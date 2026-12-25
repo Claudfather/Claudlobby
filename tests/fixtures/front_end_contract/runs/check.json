@@ -148,6 +148,59 @@
         }
       }
     },
+    "an-update-closed-itself": {
+      "about": "Asked with `closed_version`: the update to the website's version was refused while it was being prepared, and closed itself. Nothing was stopped, so `update` is the one before it, finished. `why` is `refused`, or `timed_out` when its wait for the bots ran out. `closed` is there until another update is asked for; without the key the answer has no `closed`.",
+      "world": "updates",
+      "request": {
+        "action": "update-status",
+        "input": {
+          "schema_version": 1,
+          "expected_uid": 1000,
+          "compare_revision": "0000000000000000000000000000000000000004",
+          "closed_version": 1
+        }
+      },
+      "exit": 0,
+      "answer": {
+        "binding_sha256": "0000000000000000000000000000000000000000000000000000000000000001",
+        "closed": {
+          "at": 1800000000,
+          "kind": "update",
+          "request_id": "00000000-0000-4000-8000-000000000003",
+          "target": "0000000000000000000000000000000000000004",
+          "why": "refused"
+        },
+        "installed_revision": "0000000000000000000000000000000000000003",
+        "interpreter": "same",
+        "operation": "host-update-status-v1",
+        "receipt_is_ancestor": true,
+        "recorded_revision": "0000000000000000000000000000000000000003",
+        "relation": "other",
+        "schema_version": 1,
+        "setup": "started",
+        "state": "recorded",
+        "update": {
+          "dispatched": true,
+          "entered_seconds": null,
+          "failed": false,
+          "health_errors": [],
+          "kind": "update",
+          "maintenance": false,
+          "outcome": null,
+          "pending_seconds": null,
+          "phase": "done",
+          "refused_edit": false,
+          "request_id": "00000000-0000-4000-8000-000000000001",
+          "runner": "finished",
+          "runtime_busy": false,
+          "stage": null,
+          "target": "0000000000000000000000000000000000000003",
+          "unhealthy_units": 0,
+          "units": null,
+          "waiting": false
+        }
+      }
+    },
     "an-update-can-start": {
       "about": "THE FIRST LOOK BEFORE AN UPDATE. `relation: other`: the computer is behind the website's version. An update may start, because the last record is finished and healthy, `setup` is `started`, `interpreter` is `same`, `ingress` is `exact` and `system` is `settled`. Its `installed_revision` goes into the update as `expected_installed_revision`. The website asks for `ingress` and `system` only before an update, by sending the last two fields. The test sets what they find.",
       "world": "updates",
