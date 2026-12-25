@@ -122,6 +122,8 @@ class SessionAdapter:
         if function == "svc_bot_session_observe":
             self.calls.append((function, args))
             return SimpleNamespace(returncode=0, stdout=self.answer, stderr="")
+        if function == "svc_bot_native_session" and self.inner is None:  # a ready session has no turn to end here
+            return SimpleNamespace(returncode=0 if self.answer == "ready" else 3, stdout="11\t22\tidle", stderr="")
         return self.inner.call(function, *args, timeout=timeout)
 
 
@@ -201,7 +203,7 @@ def test_a_bot_whose_server_exited_leaving_a_refusing_socket_is_marked_and_stopp
     run()
     assert store.load()["consumers"]["bot"]["session_gone"] is True
     assert events == ["timer", "job", "bot", "owner", "recorder"]
-    assert [call[1] for call in adapter.calls] == _bot_binding(private_dir)
+    assert [call[1] for call in adapter.calls] == _bot_binding(private_dir) * 2  # before any stop, and before its own
 
 
 def test_a_bot_whose_socket_is_missing_is_marked_and_stopped_without_a_checkpoint(monkeypatch, private_dir):
@@ -210,7 +212,7 @@ def test_a_bot_whose_socket_is_missing_is_marked_and_stopped_without_a_checkpoin
     run()
     assert store.load()["consumers"]["bot"]["session_gone"] is True
     assert events == ["timer", "job", "bot", "owner", "recorder"]
-    assert [call[1] for call in adapter.calls] == _bot_binding(private_dir)
+    assert [call[1] for call in adapter.calls] == _bot_binding(private_dir) * 2  # before any stop, and before its own
 
 
 @pytest.mark.parametrize("redispatch", [True, False])
@@ -252,32 +254,28 @@ def test_a_frozen_running_bot_with_a_ready_session_is_checkpointed_not_marked(mo
         server.close()
 
 
-def test_a_server_that_still_accepts_keeps_its_checkpoint_attempt_and_is_not_marked(monkeypatch, private_dir):
+def test_a_server_that_still_accepts_is_not_marked_and_refuses_before_any_stop(monkeypatch, private_dir):
     server = _bind(private_dir, listening=True)
     try:
         store, adapter = Store(_bound_record(private_dir)), SessionAdapter("unknown")
-        def refuse(*_args, **_kwargs):
-            raise bot_operations.BotLifecycleError("no live session")
-        events, run = _quiesce_with(monkeypatch, store, adapter, refuse)
-        with pytest.raises(bot_operations.BotLifecycleError, match="no live session"):
+        events, run = _quiesce_with(monkeypatch, store, adapter, _no_checkpoint)
+        with pytest.raises(UpdateError, match="could not be looked at, and nothing was stopped"):
             run()
         assert "session_gone" not in store.load()["consumers"]["bot"]
-        assert "bot" not in events
+        assert events == []
     finally:
         server.close()
 
 
-def test_a_socket_path_that_is_a_regular_file_keeps_its_checkpoint_attempt_and_is_not_marked(
+def test_a_socket_path_that_is_a_regular_file_is_not_marked_and_refuses_before_any_stop(
         monkeypatch, private_dir):
     (private_dir / f"tmux-{os.getuid()}" / "bot").write_text("not a socket")
     store, adapter = Store(_bound_record(private_dir)), SessionAdapter("unknown")
-    def refuse(*_args, **_kwargs):
-        raise bot_operations.BotLifecycleError("no live session")
-    events, run = _quiesce_with(monkeypatch, store, adapter, refuse)
-    with pytest.raises(bot_operations.BotLifecycleError, match="no live session"):
+    events, run = _quiesce_with(monkeypatch, store, adapter, _no_checkpoint)
+    with pytest.raises(UpdateError, match="could not be looked at, and nothing was stopped"):
         run()
     assert "session_gone" not in store.load()["consumers"]["bot"]
-    assert "bot" not in events
+    assert events == []
 
 
 def test_a_failing_session_observer_raises_and_marks_nothing(monkeypatch, private_dir):
@@ -286,7 +284,8 @@ def test_a_failing_session_observer_raises_and_marks_nothing(monkeypatch, privat
     with pytest.raises(RuntimeEvidenceError):
         run()
     assert "session_gone" not in store.load()["consumers"]["bot"]
-    assert len(adapter.calls) == 1 and "bot" not in events
+    assert [name for name, _ in adapter.calls] == ["svc_bot_native_session", "svc_bot_session_observe"]
+    assert events == []  # it is found before the first stop
 
 
 def test_a_bot_frozen_stopped_is_never_read_for_a_gone_session(monkeypatch):

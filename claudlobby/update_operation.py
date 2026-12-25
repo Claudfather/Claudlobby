@@ -26,7 +26,7 @@ from .config_plan import ConfigInputChanged, read_rendered
 from .config_units import UnitDriftError
 from .git_update import (MissionConflict, UpdateError, _epoch, _git, _head, _reason, _sync, added_bot, changed_words,
                          failed_words, record_progress_wait, assert_conversion_retired, record_coverage, replaced_record,
-                         this_run, unconsented_candidate, undivided)
+                         this_run, unconsented_candidate, undivided, untouched_update, waited_words)
 from .installation import install_launcher, install_updater
 from .plane.db import db_file, connect_ro
 from .runtime_versions import SQL_SCHEMA_VERSION
@@ -34,7 +34,7 @@ from .supervision_inventory import _catalog
 from .update_services import (
     bots_that_went_down,
     freeze_service_intent, bind_native_parking, consumer_scope, validate_candidate_consumers,
-    quiesce_consumer, mark_session_gone, observe_quiet, restore_consumer, native_state_matches,
+    quiesce_consumer, mark_session_gone, session_gone, observe_quiet, restore_consumer, native_state_matches,
     NoTelegramToken, WaitsAtFirstUse, service_is_back, STARTED_SINCE,
 )
 
@@ -501,11 +501,15 @@ def _fleets(root, record, package):
     return managers
 
 
-def _restarting(record):
+def _restarting_units(record):
     """The bots this update stops to bring back: those running now, not ones it adds or retires."""
-    return [Path(item["intent"]["bot_binding"][0]) for item in record["consumers"].values()
+    return [key for key, item in sorted(record["consumers"].items())
             if item["intent"]["bot_binding"] and item["intent"].get("kind") != "added"
             and item["intent"]["disposition"] == "running"]
+
+
+def _restarting(record):
+    return [Path(record["consumers"][key]["intent"]["bot_binding"][0]) for key in _restarting_units(record)]
 
 
 def _mark_restarting(record):
@@ -547,7 +551,7 @@ def _resume_restarted(store, record, package):
             print(f"held-messages: the lead notice was not sent ({type(exc).__name__})", file=sys.stderr, flush=True)
 
 
-def _notify_lead(context, package, notice, request_id):
+def _notify_lead(context, package, notice, request_id, event="team_restarted"):
     """The manager's pane only: the owner's phone does not hear about a routine restart."""
     from datetime import datetime, timezone
     from .env_tiers import resolve
@@ -556,7 +560,7 @@ def _notify_lead(context, package, notice, request_id):
     manager = context.fleet.manager
     tiers = resolve(context.paths, bot_name=manager, fleet_name=context.fleet.name)
     send_fleet_notification(context, package, _transport(context, manager), message=notice,
-                            event="team_restarted", request_id=request_id, at=datetime.now(timezone.utc),
+                            event=event, request_id=request_id, at=datetime.now(timezone.utc),
                             trusted_tiers={key: tiers[key].value for key in _TIER_KEYS if key in tiers},
                             channels=("manager",))
 
@@ -581,6 +585,112 @@ def note_changed_input(store, adapter):
     return error
 
 
+def _refuse_a_change(store, adapter):
+    changed = note_changed_input(store, adapter)
+    if changed is not None:
+        if words := changed_words(store.load()):
+            raise UpdateError(words) from changed
+        raise changed
+
+
+def _settle(store, adapter):
+    """What must hold before the first stop: no file changed since the update was prepared, and nobody is at work. The
+    wait can take a while, so the files are looked at again after it: later, a change is found with every bot down."""
+    _refuse_a_change(store, adapter)
+    try:
+        if _wait_for_all(store, adapter):
+            _refuse_a_change(store, adapter)
+    except Exception:
+        _tell_leads(store, adapter, off=True)
+        raise
+
+
+def _wait_for_all(store, adapter):
+    """Wait until one look finds every bot idle that this update restarts. True when there was somebody to wait for.
+
+    Nothing has been stopped by then, and no timer touched: a scheduled job turns away by itself while the update is at
+    this phase. So a wait that runs out leaves nothing to put back. It notes who was still at work, and the job closes
+    an ordinary update for it (``git_update.waited_words``). A bot that takes up work between the last look and its own
+    stop is waited for there (``_checkpoint``)."""
+    from .bot_operations import _HANDOFF_CAPTURE_POLL_S, _HANDOFF_CAPTURE_WAIT_S as limit
+    record = store.load()
+    everybody = _restarting_units(record)
+    busy = _at_work(record, everybody, adapter)
+    if not busy:
+        return False
+    _tell_leads(store, adapter)
+    waited, shown = dict.fromkeys(everybody, 0), None
+    started_at, started = int(time.time()), time.monotonic()
+    looked = started
+    while busy and looked - started < limit:
+        if busy[0] != shown:
+            shown, record = busy[0], store.load()
+            record_progress_wait(record, "native_idle", unit=shown, limit=limit,
+                                 started={"at": started_at, "monotonic": started})
+            store.save(record)
+        time.sleep(_HANDOFF_CAPTURE_POLL_S)
+        now = time.monotonic()
+        for key in busy:
+            waited[key] += now - looked
+        looked = now
+        busy = _at_work(record, busy, adapter) or _at_work(record, everybody, adapter)
+    record = store.load()
+    for key, seconds in waited.items():
+        if seconds:
+            times = record["consumers"][key].setdefault("times", {})
+            times["waited_s"] = times.get("waited_s", 0) + round(seconds)
+    record_progress_wait(record)
+    if busy:
+        # A bot that went down meanwhile is started again only by this update, and a person approved an addition.
+        down = bots_that_went_down(record, adapter)
+        names = (record["consumers"][key]["intent"]["declaration"] for key in busy)
+        record["waited_out"] = {
+            "busy": [f"{bot['fleet']}/{bot['bot']}" for bot in names], "limit_s": limit, "down": down,
+            "can_close": (untouched_update(record) and record.get("addition_scope") is None and not down
+                          and replaced_record(store, record["request_id"]).is_file())}
+    store.save(record)
+    if busy:
+        raise UpdateError(waited_words(record))
+    return True
+
+
+def _at_work(record, units, adapter):
+    """Those of these bots whose session is not idle now. One without a session has no turn to end."""
+    from .native_session import NativeSessionError, observe
+    busy = []
+    for key in units:
+        row = record["consumers"][key]["intent"]
+        directory, label, tmpdir = row["bot_binding"]
+        try:
+            idle = observe(adapter, Path(directory), label, tmpdir)["idle"]
+        except NativeSessionError as exc:
+            if not session_gone(row, key, adapter):
+                raise UpdateError(f"{row['declaration']['fleet']}/{row['declaration']['bot']} could not be looked at, "
+                                  f"and nothing was stopped: {exc}") from exc
+        else:
+            if not idle:
+                busy.append(key)
+    return busy
+
+
+def _tell_leads(store, adapter, *, off=False):
+    """Each team's lead hears once that the restart is near, and once more if it does not come after all."""
+    from .planned_restart import lead_warning, restart_reason
+    record, package = store.load(), getattr(adapter, "package", None)
+    if bool(record.get("leads_told")) is not off:
+        return
+    record["leads_told"] = not off
+    store.save(record)
+    # The same words to the same session are sent once in some hours. The event tells this update's from the last one's.
+    event = ("restart_off_" if off else "restart_near_") + record["request_id"].replace("-", "_")
+    for fleet, context in sorted(_fleets(store.root, record, package).items()):
+        try:
+            _notify_lead(context, package, lead_warning(reason=restart_reason(record), off=off),
+                         record["request_id"], event)
+        except Exception as exc:
+            print(f"planned-restart: a lead was not told ({type(exc).__name__})", file=sys.stderr, flush=True)
+
+
 def clear_restarting_marks(store):
     """Take this update's own planned-restart marks off bots it never stopped."""
     from .planned_restart import clear_marker, marker_path
@@ -592,7 +702,7 @@ def clear_restarting_marks(store):
 
 
 def quiesce_operation(store, adapter):
-    """Schedules first; keep the recorder available until all bots save/stop."""
+    """Wait for every bot, then schedules first; keep the recorder available until all bots save/stop."""
     record = _operation(store, "quiesce")
     store.verify_dependencies()
     if record.get("initialize", False):
@@ -604,11 +714,11 @@ def quiesce_operation(store, adapter):
     elif read_current_config(store.root, installation=store.installation)["fingerprint"] != record["previous_config"]:
         raise UpdateError("effective configuration changed before quiescence")
     if not any(item.get("stop") for item in record["consumers"].values()):
-        changed = note_changed_input(store, adapter)
-        if changed is not None:
-            if words := changed_words(store.load()):
-                raise UpdateError(words) from changed
-            raise changed
+        # A first install has no bot to wait for, and a conversion's bots still run the older version.
+        if record.get("initialize", False) or record.get("conversion_scope") is not None:
+            _refuse_a_change(store, adapter)
+        else:
+            _settle(store, adapter)
     managers = {fleet: context.fleet.manager
                 for fleet, context in _fleets(store.root, record, getattr(adapter, "package", None)).items()}
     # Every running bot is told before any stops: a send that finds a

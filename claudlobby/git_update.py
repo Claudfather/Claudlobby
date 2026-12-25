@@ -1641,7 +1641,8 @@ def _begin_progress(record, *, entering):
         prior["stage"] = error.get("stage") if isinstance(error, dict) else None
     record.pop("runtime_wait", None)
     record.pop("job_outcome", None)
-    record.pop("changed_input", None)  # the run looks again
+    for noted in ("changed_input", "waited_out"):  # the run looks again
+        record.pop(noted, None)
     # A vanished session can skip the checkpoint altogether on re-entry.
     # Its old wait is over even then. Preserve the operation and any proof.
     for item in record.get("consumers", {}).values():
@@ -2270,6 +2271,8 @@ _RUNTIME_TELL = 300
 _RUNTIME_STOP = 6 * 60 * 60
 #: Holders one line of text names. The record keeps them all.
 _HOLDERS_NAMED = 3
+#: Bots at work that one line of text names. The record keeps them all.
+_BUSY_NAMED = 3
 #: Where Linux reads what each process has open, and macOS's way to ask.
 _PROC = Path("/proc")
 _LSOF = "/usr/sbin/lsof"
@@ -3057,6 +3060,27 @@ def _changed_since(record, path):
             + ("you started this." if record.get("addition_scope") is not None else "this update started."))
 
 
+def waited_words(record):
+    """What a person reads when the wait for the bots ran out before anything was stopped (``update_operation`` notes
+    it), with the way on; None for any other record."""
+    out = (record or {}).get("waited_out")
+    if out is None:
+        return None
+    if out["can_close"]:
+        return _still_at_work(out) + " Nothing was stopped. Run claudlobby host update apply to start again."
+    down = out["down"]
+    back = (f" {', '.join(down)} went down since, and only this update starts {'it' if len(down) == 1 else 'them'} again."
+            if down else "")
+    return f"{_still_at_work(out)} Nothing was stopped.{back} Run claudlobby host update continue to go on with it."
+
+
+def _still_at_work(out):
+    busy = out["busy"]
+    named = busy if len(busy) <= _BUSY_NAMED else [*busy[:_BUSY_NAMED], f"{len(busy) - _BUSY_NAMED} more"]
+    who = f"{', '.join(named[:-1])} and {named[-1]}" if len(named) > 1 else named[0]
+    return f"{who} {'were' if len(busy) > 1 else 'was'} still at work after {_minutes(out['limit_s'])}."
+
+
 def _look_for_a_change(store, record):
     """``changed_words`` from the files as they are now, for an untouched update whose job has ended and said
     how; None when nothing changed, or for any other record, which goes on as it always has."""
@@ -3103,8 +3127,9 @@ def never_dispatched_start(store, record):
 
 
 def close_untouched_update(store):
-    """Under the held lock, close an update that touched nothing because a file changed after it was prepared,
-    or a team's start that was never dispatched; returns the record that stands again: the one it had replaced.
+    """Under the held lock, close an update that touched nothing because a file changed after it was prepared or
+    because its wait for the bots ran out, or a team's start that was never dispatched; returns the record that
+    stands again: the one it had replaced.
 
     The first step is the point of no return: from then on every entry finishes the closing before its own work
     (``clear_unfinalized_addition``), whatever the files say, because the render may be gone. Each step is safe
@@ -3114,8 +3139,12 @@ def close_untouched_update(store):
     record = store.load()
     if closing_update(store, record) is None:
         changed, adds = record.get("changed_input"), record.get("addition_scope") is not None
+        by_itself = untouched_update(record) and bool((record.get("waited_out") or {}).get("can_close"))
         if never_dispatched_start(store, record):
             file, reason = None, "This start stopped before anything of it ran, and the start was cleared."
+        elif by_itself:
+            file = None
+            reason = _still_at_work(record["waited_out"]) + " Nothing was stopped, and the update was closed."
         elif changed_words(record) is None or not changed["can_close"]:
             raise UpdateError("only an update that touched nothing can be closed")
         else:
@@ -3127,7 +3156,7 @@ def close_untouched_update(store):
         _sync(store.state)
         _write(path, json.dumps({
             "request_id": record["request_id"], "target": record["target"], "addition": adds, "at": _epoch(),
-            "file": file, "reason": reason}, sort_keys=True).encode())
+            "file": file, "reason": reason, "by_itself": by_itself}, sort_keys=True).encode())
     _application_stage(store, "retire-render")  # the marks on the bots, then the render
     _discard_candidate_checkout(store, record)
     kept = _clear_team_files(record)
@@ -3962,7 +3991,7 @@ def _unfinished_text(root, record, failure):
         return None
     def clip(value, limit=300):
         return _redacted(" ".join(str(value).split()))[:limit]
-    if words := changed_words(record):  # with its own ways on, and no bot is down for it
+    if words := changed_words(record) or waited_words(record):  # with its own ways on, and no bot is down for it
         return f"FLEET ALERT: host update {record['request_id']} did not finish (root {root}, phase {record['phase']}): {words}"
     request = record["request_id"]
     pin = f" --expected-request {request}" if _canonical_request_id(request) else ""
@@ -4321,6 +4350,30 @@ def _record_outcome(store, *, returned, entered, proven, failure):
     store.save(record)
 
 
+def _close_waited_out(store):
+    """The job's last act for an ordinary update whose wait for the bots ran out. It touched nothing, so it closes by
+    itself: standing on, it would hold every timed job back and wait for somebody to finish it. Its notice and its
+    Plane event are out by now. Whatever goes wrong here, the next entry goes on from there."""
+    try:
+        if ((store.load() or {}).get("waited_out") or {}).get("can_close"):
+            close_untouched_update(store)
+    except Exception as exc:
+        _say(f"claudlobby update: this update was not closed: {type(exc).__name__}: {_reason({}, exc)}")
+
+
+def _closed_since(store, record):
+    """What became of an update that closed itself after the one on record had ended: nobody was there to read it,
+    and that older one reads as done. None when there is none, and from the next update on."""
+    if _pending(record):
+        return None
+    ended = ((record or {}).get("job_outcome") or {}).get("at", 0)
+    kept = [_read_closed(store.state, path.stem) for path in (store.state / "closed-updates").glob("*.json")]
+    last = max((closed for closed in kept if closed is not None), key=lambda closed: closed["at"], default=None)
+    if last is None or not last.get("by_itself") or last["at"] < ended:
+        return None
+    return f"A later update was closed at {_utc(last['at'])}: {_closed_words(last)}"
+
+
 def _run_native_update(installation):
     """Fixed job entry: kernel membership, then the one resumable coordinator.
 
@@ -4383,6 +4436,7 @@ def _run_native_update(installation):
                 if speaks:  # the notice first: the computer may be shutting down
                     _notify_unfinished(store, failure)
                     _record_stopped_run(store, failure)
+                    _close_waited_out(store)  # last: the record of the update before it stands again
 
 
 #: The record's collections that grow with the units and files an update touches. On one host with
@@ -5187,7 +5241,7 @@ _PROGRESS_ACTIONS = {
 def _progress_text(frame, away=None):
     def show(value):
         return "?" if value is None else str(value)
-    left = frame["stopped"] if frame["state"] == "health_issues" else None
+    left = frame["stopped"] if frame["state"] in ("health_issues", "request_changed") else None
     parts = [*filter(None, [left]), frame["observed_at"], frame["request_id"] or "No verified request",
              f'Attempt {show(frame["attempt"])} · entry {show(frame["entry_seq"])}',
              f'{frame["phase"] or "unknown phase"} · {frame["state"]} · worker {frame["worker"]}']
@@ -5309,6 +5363,8 @@ def _follow_progress(installation, args):
             except NotContinuable:
                 frame = progress_view(None, None, _point())
                 frame.update(request_id=expected, state="request_changed", next="reconnect")
+                if _read_closed(UpdateStore(installation).state, expected) is not None:
+                    frame["stopped"] = _no_longer_current(UpdateStore(installation).state, expected)
             except (*_READ_ERRORS, _ObservationExpired):
                 frame = progress_view(None, None, _point())
                 frame["request_id"] = expected
@@ -5366,6 +5422,8 @@ def _status(installation, action):
     # A closed update publishes nothing any more, and its render may be gone in part.
     if closing is not None:
         return view
+    if said := _closed_since(UpdateStore(installation), record):
+        view["closed"] = {"message": said}
     jobs = {"jobs": {"message": said}} if (said := switched_words(record)) else {}
     return {**view, **jobs, **_switches_now(installation, record, view)}
 
