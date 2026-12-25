@@ -11,12 +11,15 @@ itself is a command that writes one line. No team is installed, and no bot, Clau
               and no timer, service, link or file is left
     on, off   once more, without a cut, and with a job whose last run failed
 
-On Linux, three things more that only a real systemd can show:
+On Linux, five things more that only a real systemd can show:
 
     a job whose files were deleted by hand while the link that enabled it stayed: turning it on is refused with the
     link's name, systemd lists the job until the link is gone and a daemon-reload is done, and then it can be turned on
     a daily job with Persistent=true that is turned on again does not run at once for a time that passed
     the same timer, started with its old stamp, does run at once: so the check before this one can fail
+    four units are stopped at the same time by the pass that stops an update's bots, and each comes to its end
+    a unit whose file was moved away reads as not found once systemd reads the units again: so that pass has to wait for
+    each unit's mask before it goes on to the next
 
 For a machine that is thrown away afterwards, and no other: it writes to this account's own unit folder and restarts
 its service manager. It refuses anywhere but on a machine of GitHub's own. Linux runs it in
@@ -38,7 +41,7 @@ from types import SimpleNamespace
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 
-from claudlobby import update_services as services  # noqa: E402
+from claudlobby import update_operation as operation, update_services as services  # noqa: E402
 from claudlobby.composer import _write_timer_units  # noqa: E402
 from claudlobby.config_units import job_units  # noqa: E402
 from claudlobby.installation import Installation  # noqa: E402
@@ -71,10 +74,12 @@ class Store:
 
 
 class Computer:
-    """A data folder with one team and one timed job, and this account's real service manager."""
+    """A data folder with one team and one timed job, and this account's real service manager. `beside` names more jobs
+    with the same schedule."""
 
-    def __init__(self, folder, job, schedule, **options):
+    def __init__(self, folder, job, schedule, beside=(), **options):
         self.stem = f"com.{TEAM}.{job}"
+        self.stems = [self.stem, *(f"com.{TEAM}.{name}" for name in beside)]
         self.installation = Installation(folder / "install", folder / "data")
         source, self.root = self.installation.source, self.installation.data_root
         ignore = shutil.ignore_patterns("__pycache__")
@@ -82,6 +87,8 @@ class Computer:
             shutil.copytree(REPO / part, source / part, symlinks=True, ignore=ignore)
         self.installation.bin.mkdir()
         self.installation.cli.write_text('#!/bin/sh\necho ran >> "$CLAUDLOBBY_ROOT/runs"\n'
+                                              'if [ -e "$CLAUDLOBBY_ROOT/slow" ]; then\n'
+                                              "    trap 'sleep 5; exit 0' TERM\n    sleep 600 & wait\nfi\n"
                                               '[ ! -e "$CLAUDLOBBY_ROOT/fail" ]\n')
         self.installation.cli.chmod(0o755)
         package = PackageResources(
@@ -94,8 +101,9 @@ class Computer:
         self.units.mkdir(parents=True)
         team = self.root / "local" / TEAM
         team.mkdir(parents=True)
-        _write_timer_units(self.units, self.stem, job, schedule, "$CLAUDLOBBY_NATIVE_DIR/connector-copies.sh",
-                           "oneshot", TEAM, Paths(root=self.root, fleet_dir=team, package=package), **options)
+        for stem, name in zip(self.stems, (job, *beside)):
+            _write_timer_units(self.units, stem, name, schedule, "$CLAUDLOBBY_NATIVE_DIR/connector-copies.sh",
+                               "oneshot", TEAM, Paths(root=self.root, fleet_dir=team, package=package), **options)
         self.directory = Path.home() / (".config/systemd/user" if LINUX else "Library/LaunchAgents")
         self.directory.mkdir(parents=True, exist_ok=True)
         manager, self.domain, folders, _, _ = _catalog(self.adapter.read("svc_inventory_catalog"))
@@ -106,13 +114,14 @@ class Computer:
     def _snapshot(self, on):
         files = {path.name: (path.read_bytes(), path.stat().st_mode & 0o777) for path in self.units.iterdir()}
         if not on:
-            files["DORMANT"] = (f"{self.stem}\n".encode(), 0o644)
+            files["DORMANT"] = ("".join(f"{stem}\n" for stem in self.stems).encode(), 0o644)
         return {"installation": str(self.installation.directory), "data_root": str(self.root), "revision": REVISION,
                 "supervision": {"manager": platform.system(), "domain": self.domain, "directory": str(self.directory)},
                 "units": job_units(files, destination=self.units, scope="fleet", fleet=TEAM)}
 
-    def update(self, before, now):
-        """Prepare an update that takes the job's switch from `before` to `now`, and stop the job."""
+    def update(self, before, now, together=False):
+        """Prepare an update that takes the jobs' switch from `before` to `now`, and stop the jobs: one unit after the
+        other, or `together` as an update stops its bots."""
         old, new = self._snapshot(before), self._snapshot(now)
         blobs = {unit["sha256"]: Path(unit["source"]).read_bytes() for unit in new["units"]}
         rendered = SimpleNamespace(
@@ -126,13 +135,19 @@ class Computer:
         assert rows and all(row.get("switch") == ("on" if now else "off") for row in rows), rows
         self.store.save({"request_id": request, "phase": "restore", "quiet": {}, "scope": services.consumer_scope(rows),
                          "consumers": {row["target"]: {"intent": row} for row in rows}})
-        for key in sorted(self.store.record["consumers"], reverse=True):  # a timer before its service
+        keys = sorted(self.store.record["consumers"], key=lambda key: key.endswith(".service"))  # a timer goes first
+        if together:
+            for kind in (".timer", ".service"):
+                operation._stop_together(self.store, [key for key in keys if key.endswith(kind)], self.adapter)
+            return
+        for key in keys:
             services.quiesce_consumer(self.store, key, self.adapter)
 
     def finish(self):
         """Carry the switch out, or go on with it, as `host update continue` does."""
         off = any(item["intent"]["switch"] == "off" for item in self.store.record["consumers"].values())
-        for key in sorted(self.store.record["consumers"], reverse=off):  # off, the timer goes first; on, its service
+        # Off, the timers go first; on, the services.
+        for key in sorted(self.store.record["consumers"], key=lambda key: key.endswith(".timer"), reverse=off):
             if self.store.record["consumers"][key].get("restore") != "done":
                 services.restore_consumer(self.store, key, self.adapter, self.config)
         done = self.store.load()
@@ -297,6 +312,53 @@ def check_missed_time(computer):
     assert computer.files() == [], computer.files()
 
 
+def check_stops_together(computer):
+    names = [f"{stem}.service" for stem in computer.stems]
+    (computer.root / "slow").touch()
+    switch(computer, True)
+    end = time.monotonic() + 90
+    while user("show", "--property=ActiveState", "--value", *names).split() != ["activating"] * len(names):
+        assert time.monotonic() < end, ("the jobs never ran side by side", computer.states())
+        time.sleep(0.5)
+    stops = {}
+
+    def call(function, *args, **options):
+        began = time.monotonic()
+        try:
+            return computer.call(function, *args, **options)
+        finally:
+            if function == "svc_activation_pause" and args[1] in names:
+                stops[args[1]] = (began, time.monotonic())
+    computer.adapter.call = call
+    try:
+        computer.update(True, False, together=True)
+    finally:
+        del computer.adapter.call
+    assert sorted(stops) == sorted(names), stops
+    most = max(sum(began <= at < ended for began, ended in stops.values()) for at, _ in stops.values())
+    assert most > 1, ("no two stops ever ran at the same time", stops)
+    computer.finish()
+    (computer.root / "slow").unlink()
+    left = [path.name for path in computer.directory.rglob(f"com.{TEAM}.*")]
+    assert left == [], left
+    states = user("show", "--property=LoadState,ActiveState", "--value", *names).split()
+    assert states == ["not-found", "inactive"] * len(names), states
+    step(f"{len(names)} units stopped, up to {most} at the same time, and nothing of them is left")
+
+    switch(computer, True)
+    timer = computer.directory / f"{computer.stem}.timer"
+    aside = computer.root / timer.name
+    timer.rename(aside)
+    before = computer.states()[0]
+    user("daemon-reload")
+    after = computer.states()[0]
+    aside.rename(timer)
+    user("daemon-reload")
+    assert before.split()[1] == "loaded" and after.split()[1] == "not-found", (before, after)
+    step("a unit whose file was moved away reads as not found once systemd reads the units again")
+    switch(computer, False)
+
+
 def main():
     if os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted":
         raise SystemExit("job-switch-canary: only for a machine of GitHub's own, which is thrown away afterwards")
@@ -309,6 +371,8 @@ def main():
             hour = (time.localtime().tm_hour + 12) % 24
             check_missed_time(Computer(folder / "daily", "daily", {
                 "type": "calendar", "expression": f"*-*-* {hour:02}:00:00"}, persistent=True))
+            check_stops_together(Computer(folder / "several", "first", {
+                "type": "interval", "seconds": 10, "startup": 1}, beside=("second", "third", "fourth")))
     finally:
         if not LINUX:  # other tests of this Mac still run
             subprocess.run(["launchctl", "bootout", f"{computer.domain}/{computer.stem}"], capture_output=True)

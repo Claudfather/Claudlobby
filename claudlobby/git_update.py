@@ -225,14 +225,15 @@ def undivided():
     A service's row saved as `pending` is only looked at again, never asked for again, so a stop or a start of a service that is
     cut off leaves the service down for good. The updater waits for this too: on Linux, systemd ends every process of
     the job as soon as the updater has gone.
+    It hands the block a list that is empty until the signal comes, for one that can end early.
     """
-    if threading.current_thread() is not threading.main_thread():
-        yield
-        return
     asked = []
+    if threading.current_thread() is not threading.main_thread():
+        yield asked
+        return
     previous = signal.signal(signal.SIGTERM, lambda *_: asked.append(True))
     try:
-        yield
+        yield asked
     finally:
         signal.signal(signal.SIGTERM, previous)
         if asked:
