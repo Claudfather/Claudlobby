@@ -53,11 +53,18 @@ PARTS = {
     ("expertise", "job-lookout"): ("Sorts the problems it is shown and reports them. It never repairs them.", "knows"),
     ("expertise", "job-upkeep-lead"): ("Puts the fixes you ask for in order, and tells you what needs you.", "knows"),
     ("expertise", "job-upkeep-reviewer"): ("Checks that each fix works and that the project's notes still match.", "knows"),
-    ("expertise", "job-store-lead"): ("Drafts answers to customers for your OK. Refunds are always your decision.", "knows"),
+    ("expertise", "job-customer-care"): ("Drafts answers to customers for your OK. Refunds are always your decision.", "knows"),
+    ("expertise", "job-store-lead"): ("Knows which of the shop's jobs each request belongs to.", None),
     ("expertise", "job-seo"): ("Helps people find your pages when they search.", "knows"),
     ("expertise", "job-content"): ("Drafts posts and email campaigns in your shop's voice.", "knows"),
     ("expertise", "job-site-copy"): ("Writes your product pages from facts you gave, and never guesses one.", "knows"),
     ("expertise", "job-ads"): ("Plans ad tests and reads the results you give it. It never spends anything.", "knows"),
+    ("expertise", "job-writer"): ("Writes pages, emails and posts as drafts, and marks each fact it doesn't have.", "knows"),
+    ("expertise", "job-planner"): ("Takes a request apart: what comes first, and what could go wrong.", "knows"),
+    ("expertise", "job-chief-of-staff"): ("Plans your day, sorts what you paste and drafts what you need to write.", "knows"),
+    ("expertise", "job-own"): ("Does the job you wrote for it, and says so when something doesn't fit.", "knows"),
+    ("expertise", "solo-team"): ("Takes work only from you, and says plainly what it can't see.", "rules"),
+    ("expertise", "solo-project"): ("Knows how to work on your project alone and ask for your OK.", None),
     ("expertise", "chief-of-staff"): ("Plans your day, sorts what you paste and drafts what you need to write. You send it.", "knows"),
     ("expertise", "local-project"): ("Knows how to work inside one project folder on this computer.", "knows"),
     ("skills", "dispatch"): ("Hands work to the other bots, and follows it up.", "can"),
@@ -130,6 +137,11 @@ ASKS_FIRST = (
     ("sending a message to anyone outside the team",
      (("told", "the lead shows it to the owner in the original request thread"), ("guardrail", "confirm-before-send"))),
 )
+
+#: The same for a bot that works alone, which is told all of it in one sentence (library/expertise/solo-team.md).
+ASKS_FIRST_ALONE = tuple(
+    (line, (("told", "Sending, publishing, putting anything live, paying, buying, booking and deleting are the owner's. Ask first"),))
+    for line in ("deploying", "spending money", "deleting data", "sending a message to anyone outside the team"))
 
 #: Model families in words, every one known_values knows (tests/test_plane_bot_words.py); anything else reads "Claude".
 MODELS = (("mythos", "Claude Mythos"), ("fable", "Claude Fable"), ("opus", "Claude Opus"), ("sonnet", "Claude Sonnet"),
