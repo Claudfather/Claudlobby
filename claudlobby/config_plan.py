@@ -241,10 +241,10 @@ class _FrozenConfiguration:
             if "switches" not in self.effects and Path(path).name == ".env":
                 continue
             if not same_input(path_state(Path(path), source=recorded["follow_links"]), recorded["state"]):
-                raise ConfigInputChanged(f"configuration input changed: {path}; create a new plan", path)
+                raise ConfigInputChanged(f"configuration input changed: {path}", path)
         for change in self.changes:
             if path_state(Path(change.target)) != change.before:
-                raise ConfigInputChanged(f"generated destination changed: {change.target}; create a new plan", change.target)
+                raise ConfigInputChanged(f"generated destination changed: {change.target}", change.target)
 
 
 @dataclass(frozen=True)

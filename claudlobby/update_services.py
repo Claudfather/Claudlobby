@@ -61,8 +61,8 @@ def _bots_taken_out(old_snapshot, candidate_snapshot, candidate, gone):
     one = len(bots) == 1
     told = " ".join(f"{', '.join(names)} {'was' if len(names) == 1 else 'were'} taken out of {path}."
                     for path, names in files.items())
-    return (f"{told} Taking a bot out isn't supported yet. Put {'it' if one else 'them'} back, then run host update "
-            f"continue. To leave {'it' if one else 'one'} down, use bot stop.")
+    return (f"{told} Taking a bot out isn't supported yet. Put {'it' if one else 'them'} back. "
+            f"To leave {'it' if one else 'one'} down, use bot stop.")
 
 
 def validate_candidate_consumers(old_snapshot, candidate_snapshot, manager, *, baseline=None):
@@ -199,8 +199,7 @@ def _enabling_links(installed):
 def _assert_no_earlier_link(installed):
     if links := _enabling_links(installed):
         raise UpdateError(f"{installed.stem} is turned on in the team's file, but a link from its earlier "
-                          f"install is still there. Remove {links[0]}, run systemctl --user daemon-reload, "
-                          "then run claudlobby host update continue")
+                          f"install is still there. Remove {links[0]}, then run systemctl --user daemon-reload")
 
 
 def _follow_switches(rows, current, candidate, adapter, directory, staged, paired, manager):

@@ -16,7 +16,7 @@ import time
 
 from .git_update import (MissionConflict, UpdateError, UpdateStore, _head, _verify_inherited_lock, _candidate_revision,
                          _initialization_scope, _check_initialization_intent, _pending, _plain,
-                         added_bot, closing_update, unconsented_candidate, unfinalized_addition)
+                         added_bot, closing_update, unconsented_candidate, unfinalized_addition, unfinalized_update)
 from .installation import read_installation
 
 
@@ -32,8 +32,9 @@ def _retire_completed_render(store):
 def _retire_unconsented_render(store):
     """Retire a candidate render nothing consented to, so continuing renders it afresh.
 
-    Only for `unconsented_candidate`, never once finalized, bound or dispatched, and for an
-    addition whose preparation did not finish (`unfinalized_addition`), which is cleared whole.
+    Only for `unconsented_candidate`, never once finalized, bound or dispatched, and for a
+    preparation that did not finish and is taken away whole: an addition (`unfinalized_addition`),
+    or an ordinary update that is being closed (`unfinalized_update`).
     The frozen intent stays; only `candidate_render` and its owned files go, with
     the same recorded cleanup intent a completed render's retirement keeps, so an
     interruption resumes it. A render the record never named (the render stage
@@ -43,7 +44,8 @@ def _retire_unconsented_render(store):
     from .config_plan import _digest, _json
     store._assert_locked()
     record = store.load()
-    if not unconsented_candidate(record) and not unfinalized_addition(record):
+    closed = unfinalized_update(record) and closing_update(store, record) is not None
+    if not unconsented_candidate(record) and not unfinalized_addition(record) and not closed:
         raise UpdateError("candidate render has consent or effects; retained")
     intent = record.get("render_retirement")
     fingerprint = intent.get("fingerprint") if isinstance(intent, dict) else record.get("candidate_render")

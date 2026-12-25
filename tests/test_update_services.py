@@ -910,7 +910,7 @@ def test_a_bot_taken_out_of_its_teams_file_is_named_with_the_way_back():
         return str(caught.value)
     assert refusal(lead, writer, job) == (
         "scout was taken out of /root/local/web-app/fleet.yaml. Taking a bot out isn't supported yet. "
-        "Put it back, then run host update continue. To leave it down, use bot stop.")
+        "Put it back. To leave it down, use bot stop.")
     assert refusal(lead, job).startswith("writer was taken out of /root/local/docs-site/fleet.yaml. "
                                          "scout was taken out of /root/local/web-app/fleet.yaml. ")
     # A briefing slot and the code audit sweep can leave a team that stays. Anything else keeps the units' names:

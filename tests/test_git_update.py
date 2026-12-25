@@ -4534,7 +4534,7 @@ def _stop_after_public_target(monkeypatch):
         return {"directory": str(store.root / "native"), "interpreter": str(Path(sys.executable).resolve())}
     monkeypatch.setattr(updater, "_application_stage", application)
     def render(store, **kwargs):
-        raise UpdateError("target frozen before candidate effects")
+        raise UpdateError("target frozen before candidate effects") from InterruptedError("the test ends it here")
     monkeypatch.setattr(updater, "prepare_candidate_render", render)
     return calls
 
@@ -5299,7 +5299,7 @@ def test_an_authorize_refusal_over_a_finished_update_leaves_it_a_plain_done_reco
         return subprocess.CompletedProcess(command, 0, "", "")
 
     def candidate(store, **_kwargs):
-        raise UpdateError("the test stops at the candidate render")
+        raise UpdateError("the test stops at the candidate render") from InterruptedError("the test ends it here")
     monkeypatch.setattr(updater, "_run_stage", run_stage)
     monkeypatch.setattr(updater, "prepare_candidate_render", candidate)
     with UpdateStore(installation) as store:
