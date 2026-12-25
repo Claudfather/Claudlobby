@@ -183,6 +183,18 @@ def test_another_files_slow_tests_stay_out(monkeypatch):
     assert choice["slow"] == [] == choice["everything_for"] and choice["machines"] == 1
 
 
+@pytest.mark.every_push(reason="it reads every test file, and a new one that forgets the name would be left out unseen")
+def test_a_test_file_that_starts_the_health_check_belongs_to_it():
+    """One that starts it through harness/compose.py, or with a function of another test file, has no need of the
+    script's name. Without that name the choice can't find the file, and its slow tests first run after the merge."""
+    starts = re.compile(r'"--pulse"|\bimport (?:\([^)]*|[^\n(]*)\b_pulse\b')
+    found = {name for name, text in linux_choice._texts("tests").items()
+             if RULE._is_test_file(name) and name not in macos_choice.SAMPLES and starts.search(text)}
+    assert {"tests/test_compactions.py", "tests/test_pane_unknown.py"} <= found  # what this finds today, one each way
+    missing = sorted(found - linux_choice._test_files_of("claudlobby/_runtime_scripts/fleet-pulse.sh"))
+    assert not missing, f"These start the health check. Say fleet-pulse.sh in the first lines of each: {missing}"
+
+
 @pytest.mark.parametrize("path", [
     *linux_choice.SETUP, "tests/quarantine_policy.py",  # tests/conftest.py loads it
     "claudlobby/__init__.py", "claudlobby/commands/config_never_named.py", "library/never_named_anywhere.xyz"])

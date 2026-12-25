@@ -7,7 +7,7 @@ that had made no tool call in the threshold, hundreds of pages in one burst.
 keepalive now stamps data/.observed on every tick that settles a verdict, and
 data/.observed-since on its first such tick and on the first after a silence
 longer than OBSERVABILITY_KEEPALIVE_SILENT_THRESHOLD (600 s by default), so a
-late tick never restarts a hung turn's clock. fleet-pulse judges
+late tick never restarts a hung turn's clock. fleet-pulse.sh judges
 activity_stuck only while .observed is within the active window, times the
 stall from the latest of the last tool call, .last-no-turn, .observed-since and
 .spawn, and names every live, supervised bot it has seen unwatched past that
