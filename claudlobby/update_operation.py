@@ -13,6 +13,7 @@ import os
 import stat
 import sys
 import tempfile
+import time
 import platform
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
@@ -23,8 +24,8 @@ from .activation_identity import (read_registry_identity_bindings, identity_bind
 from .config_install import prepare_publication, apply_publication, verify_authored_publication
 from .config_plan import ConfigInputChanged, read_rendered
 from .config_units import UnitDriftError
-from .git_update import (MissionConflict, UpdateError, _git, _head, _reason, _sync, added_bot, changed_words, failed_words,
-                         record_progress_wait, assert_conversion_retired, record_coverage, replaced_record,
+from .git_update import (MissionConflict, UpdateError, _epoch, _git, _head, _reason, _sync, added_bot, changed_words,
+                         failed_words, record_progress_wait, assert_conversion_retired, record_coverage, replaced_record,
                          this_run, unconsented_candidate, undivided)
 from .installation import install_launcher, install_updater
 from .plane.db import db_file, connect_ro
@@ -401,12 +402,22 @@ def _checkpoint(store, key, adapter):
         record_progress_wait(record)
         store.save(record)
     directory, label, tmpdir = row["bot_binding"]
+    busy_since = None
 
     def on_busy(started_at, started, limit_s):
+        nonlocal busy_since
+        busy_since = started
         progress["checkpoint_state"] = "waiting_for_native_idle"
         record_progress_wait(record, "native_idle", unit=key, limit=limit_s,
                              started={"at": started_at, "monotonic": started})
         store.save(record)
+
+    def times(record):
+        """The bot's own times on this record, with what this pass has waited for it: a wait that ran out counts too."""
+        noted = record["consumers"][key].setdefault("times", {})
+        if busy_since is not None:
+            noted["waited_s"] = noted.get("waited_s", 0) + round(time.monotonic() - busy_since)
+        return noted
 
     options = {}
     if record.get("conversion_scope") is not None:
@@ -415,14 +426,38 @@ def _checkpoint(store, key, adapter):
         declaration = row["declaration"]
         options["context"] = context_from_plan(baseline.plan, declaration["fleet"],
                                                bot=declaration["bot"], package=adapter.package)
-    proof = save_planned_checkpoint(Path(directory), label, tmpdir, adapter,
-                                    operation_id=progress["checkpoint_operation"], on_busy=on_busy, **options)
+    try:
+        proof = save_planned_checkpoint(Path(directory), label, tmpdir, adapter,
+                                        operation_id=progress["checkpoint_operation"], on_busy=on_busy, **options)
+    except (OSError, ValueError, RuntimeError):
+        if busy_since is not None:
+            record = store.load()
+            times(record)
+            store.save(record)
+        raise
     # Interrupted observation resumes the same operation without model sends.
     record = store.load()
     record["consumers"][key]["checkpoint"] = proof
     record["consumers"][key]["checkpoint_state"] = "native_session_verified"
+    times(record)["stopping"] = _epoch()  # its stop is the next step
     record_progress_wait(record)
     store.save(record)
+
+
+def _note_stopped(store, key):
+    """When a bot was down. A stop that was cut off goes on in the next pass, so the first time of both ends stays."""
+    record = store.load()
+    times = record["consumers"][key].get("times", {})
+    if "stopping" in times and "stopped" not in times:
+        times["stopped"] = _epoch()
+        store.save(record)
+
+
+def _note_start(progress, times):
+    """When this update started a bot that it had stopped, and when that one was ready. The last start counts: until
+    then the bot was away."""
+    if "stopping" in progress.get("times", {}):
+        progress["times"].update(times)
 
 
 def check_conversion_before_retirement(store, adapter):
@@ -596,6 +631,8 @@ def quiesce_operation(store, adapter):
             _checkpoint(store, key, adapter)
         with undivided():
             quiesce_consumer(store, key, adapter)
+            if row["bot_binding"]:
+                _note_stopped(store, key)
     return store.load()
 
 
@@ -907,12 +944,16 @@ def _save_tried(store, record, key):
 
 
 def _restore_one(store, key, adapter, current, progress):
+    times = {}
     try:
         # A bot this update left paused stays a health error until it runs
         # again or its stop is recorded, so every pass reads it again (#2699).
         if progress.get("restore") != "done" or progress["intent"].get("preserved_mask"):
+            times = {"starting": _epoch(), "ready": None}
             restore_consumer(store, key, adapter, current)
         now, proof = store.load()["consumers"][key], progress.get("checkpoint")
+        if times and now.get("outcome") != STARTED_SINCE and not now.get("stop_asked"):
+            times["ready"] = _epoch()  # one that stays down, or that somebody else started, has no such time
         # Of a bot left down this update resumed no session; one started since may have a new one.
         resumed = now.get("outcome") != STARTED_SINCE and (not now.get("stop_asked") or (
             proof is not None and proof.get("kind") != "native-session-v1"))
@@ -927,11 +968,13 @@ def _restore_one(store, key, adapter, current, progress):
         latest["consumers"][key].update(restore_error=str(exc), no_token=isinstance(exc, NoTelegramToken),
                                         first_use=seen and {"screen": seen.screen, "own_account": bool(seen.folder)},
                                         service_back=service_is_back(adapter, latest["consumers"][key]))
+        _note_start(latest["consumers"][key], times)
         _save_tried(store, latest, key)
     else:
         latest = store.load()
         for said in ("restore_error", "no_token", "first_use", "service_back"):
             latest["consumers"][key].pop(said, None)
+        _note_start(latest["consumers"][key], times)
         _save_tried(store, latest, key)
 
 
