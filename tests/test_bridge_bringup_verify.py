@@ -131,28 +131,31 @@ def test_dark_poller_alert_matches_the_heal_setting(tmp_path, scratch_plane_env,
 
 
 BRIDGE_HEAL_OFF = "keepalive does NOT heal this one: bridge_heal is off, so inbound stays dark until a restart"
-CACHE_UNKNOWN = (". No restart helps if the auth cache is armed, which could NOT be determined: see the AUTH_CACHE_UNKNOWN"
-                 " line above")
+CACHE_UNKNOWN = (". No restart helps if the auth cache is armed, which could NOT be determined:"
+                 " see the AUTH_CACHE_UNKNOWN line above")
+HEAL_ON = {"OBSERVABILITY_BRIDGE_HEAL": "1"}
 
 
-@pytest.mark.parametrize("verdict, heal, cache, says", [
-    ("no_bridge", "1", "false", "keepalive owns heal"),
-    ("no_bridge", "0", "false", BRIDGE_HEAL_OFF),
-    ("no_bridge", None, "false", BRIDGE_HEAL_OFF),
-    ("not_mine", "1", "false", "keepalive does NOT heal this one: another session holds the poller, so inbound stays dark"
-                               " until that one exits"),
-    ("no_bridge", "1", "null", "keepalive owns heal" + CACHE_UNKNOWN),
-    ("no_bridge", None, "null", BRIDGE_HEAL_OFF + CACHE_UNKNOWN),
-    ("no_bridge", "1", "true", "keepalive CANNOT heal this one: see the AUTH_CACHE_ARMED line above"),
-], ids=["on", "off", "unset", "not-mine", "on-cache-unknown", "unset-cache-unknown", "cache-armed"])
-def test_the_start_log_promises_only_a_heal_that_keepalive_makes(tmp_path, verdict, heal, cache, says):
+@pytest.mark.parametrize("verdict, given, says", [
+    ("no_bridge", HEAL_ON, "keepalive owns heal"),
+    ("no_bridge", {"OBSERVABILITY_BRIDGE_HEAL": "0"}, BRIDGE_HEAL_OFF),
+    ("no_bridge", {}, BRIDGE_HEAL_OFF),
+    ("not_mine", HEAL_ON, "keepalive does NOT heal this one: another session holds the poller, so inbound stays dark"
+                          " until that one exits"),
+    ("no_bridge", HEAL_ON | {"_first_use": "FIRST_USE — its window waits"},
+     "keepalive CANNOT heal this one: see the FIRST_USE line above"),
+    ("no_bridge", HEAL_ON | {"_auth_cache_armed": "null"}, "keepalive owns heal" + CACHE_UNKNOWN),
+    ("no_bridge", {"_auth_cache_armed": "null"}, BRIDGE_HEAL_OFF + CACHE_UNKNOWN),
+    ("no_bridge", HEAL_ON | {"_auth_cache_armed": "true"},
+     "keepalive CANNOT heal this one: see the AUTH_CACHE_ARMED line above"),
+], ids=["on", "off", "unset", "not-mine", "first-use", "on-cache-unknown", "unset-cache-unknown", "cache-armed"])
+def test_the_start_log_promises_only_a_heal_that_keepalive_makes(tmp_path, verdict, given, says):
     """start-bot.sh's own lines for the verdict (#1613): keepalive's _bridge_heal reads the same gate."""
     lines = LIB_COMMON.with_name("start-bot.sh").read_text().split("IFS=$'\\t' read -r _bridge_verdict ")[1]
     log = tmp_path / "startup.log"
-    env = constructed_env(LOG=log, _bridge_out=f"missing:{verdict}", _auth_cache_armed=cache,
-                          **({} if heal is None else {"OBSERVABILITY_BRIDGE_HEAL": heal}))
+    env = constructed_env(LOG=log, _bridge_out=f"missing:{verdict}", **given)
     subprocess.run(["bash", "-c", "set -euo pipefail\nts_iso() { echo NOW; }\nIFS=$'\\t' read -r _bridge_verdict "
-                    + lines.split("\nesac\n")[0] + "\nesac\n"], env=env, check=True, capture_output=True, text=True, timeout=30)
+                    + lines.split("\nesac\n")[0] + "\nesac\n"], env=env, check=True, timeout=30)
     assert log.read_text() == f"NOW BRIDGE_MISSING {verdict} — escalated tmux-first; {says}\n"
 
 
