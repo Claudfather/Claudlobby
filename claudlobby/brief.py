@@ -84,6 +84,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from .paths import Paths, load_lib_module
+from .pause_record import brief_pause_line, read_pause
 from .source_state import (
     SOURCE_ABSENT,
     SOURCE_OK,
@@ -818,6 +819,8 @@ def build_brief(fleet, paths: Paths, bot_id: str, now: int, *,
         "schema": SCHEMA_VERSION,
         "bot": bot_id,
         "fleet": fleet.name,
+        # #2065: a local record, so it is read when the Plane cannot answer too.
+        "pause": read_pause(paths.root, fleet.name),
         "generated_at": _iso(now),
         "mission": _mission_section(fleet, bot, paths),
         **sections,
@@ -933,6 +936,8 @@ def format_brief(brief: dict) -> str:
     out.append(
         f"BRIEF — {brief['bot']} @ {brief['fleet']}   {_short(brief['generated_at'])}"
     )
+    if brief.get("pause"):
+        out.append(f"  {brief_pause_line(brief['pause'])}")
     if deg:
         out.append(f"  ! {len(deg)} degraded field(s) — see DEGRADED below")
     out.append("")
@@ -1168,6 +1173,9 @@ BOOT_CHAR_BUDGET = 1000
 # else), then overdue, then open oldest-first.
 BOOT_DETAIL_LIMIT = 3
 
+# The pause line is cap-exempt, so its reason is clipped as a row's title is (#2065).
+BOOT_PAUSE_REASON_LIMIT = 80
+
 # What an ORPHANED row means, said once above the rows (#2546). The session reading
 # this payload holds the assignment, and its own progress report is what clears
 # the status. Cap-exempt like the header; the 45 minutes is the matcher's
@@ -1260,6 +1268,8 @@ def format_boot_brief(brief: dict, prov: dict) -> str:
     mark = f" [degraded: {issues}]" if issues else ""
     work = brief.get("work")
     exempt: list[str] = [header]
+    if brief.get("pause"):
+        exempt.append(brief_pause_line(brief["pause"], limit=BOOT_PAUSE_REASON_LIMIT))
     detail: list[str] = []
 
     if not work:
