@@ -281,16 +281,19 @@ A team start's update is a team preparation too, so `team.state` reads
 `launch_unfinished` while one is unfinished after its dispatch, and the starter
 team read is null then. `team.start` says where a team start on this computer
 stands ([first-team setup](../first-team-setup.md#a-first-team-on-a-started-computer)):
-`none`; `planning` while a plan is being made; `planned` while an unexpired plan
-is kept and nothing started; `launching` from dispatch until the team runs and
+`none`, with a `line` when the last start was cut off before it was handed to the
+updater (nothing of it runs, and the next start clears it); `planning` while a
+plan is being made; `planned` while an unexpired plan is kept and nothing started;
+`launching` while a start is prepared, and from dispatch until the team runs and
 its finish settles; `goal_unsent` when the team runs and no finish is running or
 settled (the computer run's team intent with no goal sends it:
 [first-team setup](../first-team-setup.md#the-computer-runs-team-intent));
 `unfinished`, the same for a start with no goal (the same intent finishes it, and
 nothing is sent; both also after a later update);
-`failed` with `request_id` and core's `line` (an update that stopped, a
-start that stopped after its preparation finished, or a team file kept aside, whose line
-names where); `running` once the finish settled, with its `goal`
+`failed` with `request_id` and core's `line`: an update that stopped, or whose job
+is seen to be gone (killed, or the computer restarted), which goes on by that
+request; or a cleared start whose changed team file was kept, with `kept_file`
+naming where, which a team run with `again` passes over; `running` once the finish settled, with its `goal`
 (`state` and `reason` only; `state` is `none` for a start with no goal), `live`
 (`up`, `down`, `sampling` or `unknown`) and `down`, the names of the team's bots
 that were found down, or null when nobody can say; and

@@ -10,8 +10,9 @@ card between the two entry points:
 - ``start_team`` runs the updater's addition for that plan (``git_update.start_addition``): the
   addition's record first, then this start's row keyed on its request id, then the team file, the
   render checked against the plan, the project folder, and dispatch. It never waits for the updater.
-  A start that stops before its preparation finished is cleared by the next entry; its row then
-  reads ``cleared``.
+  A start that stops before it is handed to the updater is cleared by the next one; its row then
+  reads ``cleared``. A team file the person changed meanwhile is kept beside its place, and the next
+  card names it (``kept_file``).
 
 The finish (``host_owner_setup._card_messages``, through ``StartCard``) applies only what the card
 showed: messages on for this team under the card's name, and the goal sent once to its lead. A start
@@ -24,6 +25,7 @@ tables live in the owner's access database, created by the first write.
 import json
 import os
 from pathlib import Path
+import time
 import unicodedata
 from uuid import uuid4
 
@@ -83,27 +85,38 @@ def _planning_now(root):
     return held
 
 
+def _kept_file(start):
+    """Where clearing ``start`` kept a team file the person had changed; None when it kept none."""
+    from ..git_update import set_aside_path
+    aside = set_aside_path(Path(start["payload"]["path"]), start["request_id"])
+    return aside if os.path.lexists(aside) else None
+
+
 def _clear(access, installation):
-    """Clearing, first thing: an addition whose preparation did not finish, behind the operator
+    """Clearing, first thing: a team start that was never handed to the updater, behind the operator
     gate. Returns the update record that stands; ``busy`` while another update holds the lock.
 
     Every start row left ``prepared`` is marked cleared here, under the same lock, except the standing
     record's own and one whose team the committed configuration lists: that start was handed to the
     updater and its mark was lost, and ``_handed`` reads it as handed, even once a later update's
-    record stands. Any other was never handed over."""
+    record stands. Any other was never handed over. A start whose changed team file was kept is over
+    too, whatever its mark (``team_state`` answers ``failed`` for it until then)."""
     from ..git_update import UpdateBusyError, UpdateStore, clear_unfinalized_addition
     try:
         with UpdateStore(installation) as store:
-            record = clear_unfinalized_addition(store)
+            starts = []
             if os.path.lexists(access.path):
-                standing = None if record is None else record.get("request_id")
-                fleets = _committed(access.root, installation)
+                with access._connection() as conn:
+                    starts = [start for start in _starts(conn) if start["state"] != "cleared"]
+            record = clear_unfinalized_addition(store, own_starts={start["request_id"] for start in starts})
+            standing = None if record is None else record.get("request_id")
+            fleets = _committed(access.root, installation)
+            over = [start["request_id"] for start in starts if start["request_id"] != standing and (
+                _kept_file(start) is not None or start["state"] == "prepared" and start["payload"]["fleet"] not in fleets)]
+            if over:
                 with access._connection(write=True) as conn:
-                    if "team_starts" in _names(conn):
-                        spared = [start["request_id"] for start in _starts(conn)
-                                  if start["request_id"] == standing or start["payload"]["fleet"] in fleets]
-                        conn.execute("UPDATE team_starts SET state='cleared' WHERE state='prepared' AND request_id NOT IN "
-                                     "(" + ",".join("?" * len(spared)) + ")", spared)
+                    conn.execute("UPDATE team_starts SET state='cleared' WHERE request_id IN "
+                                 "(" + ",".join("?" * len(over)) + ")", over)
             return record
     except UpdateBusyError:
         raise AccessDenied("busy") from None
@@ -250,12 +263,13 @@ def plan_team(access, goal=None):
 
     The card is composed from the kept bytes in memory: the goal exactly as the team file carries it
     (null for a start with none, whose team file has no mission), the bots, what they
-    can do and ask first, and the project's repository. Writes only the plan row. The answer carries
-    the project's name too, which the start is given back.
+    can do and ask first, and the project's repository. ``kept_file`` is on it only when the last start's
+    team file, which the person had changed, was kept: where it is now. Writes only the plan row. The
+    answer carries the project's name too, which the start is given back.
     """
     from ..commands import operator_context
     from .owner_setup import PLAN_SECONDS, managed_setup
-    from .starter_team import composed_team, first_team_source, written_goal
+    from .starter_team import _plain_home, composed_team, first_team_source, written_goal
     root = access.root
     operator_context.require_operator_context(root)
     source = first_team_source()
@@ -274,6 +288,8 @@ def plan_team(access, goal=None):
         plan_id, fingerprint = str(uuid4()), _fingerprint(inputs)
         with access._connection(write=True) as conn:
             now = access._now()
+            if (last := _starts(conn)[:1]) and (kept := _kept_file(last[0])) is not None:
+                card["kept_file"] = _plain_home(str(kept))
             conn.execute(_PLANS)
             conn.execute("DELETE FROM team_plans")
             conn.execute("INSERT INTO team_plans VALUES(?,?,?,?)", (plan_id, now, now + PLAN_SECONDS, json.dumps(
@@ -609,17 +625,55 @@ def team_added(root, installation, record):
         return False
 
 
+def _at_rest(installation, record):
+    """Whether nobody works on this unfinished update now. Somebody does while the update lock is held, or
+    when the record moved on meanwhile; a lock that cannot be read says nothing, so it counts as held."""
+    from ..git_update import read_update
+    from .owner_setup import lease_held
+    return (lease_held(Path(installation.data_root) / "state/update.lock") is False
+            and read_update(installation) == record)
+
+
+def _job_over(installation, record):
+    """Whether the updater's job, handed an update that is unfinished and at rest, is seen to be over.
+
+    A restart of the computer ends every job. Without one, nothing tells a job that is about to come from one
+    that never will, between the hand-over and the job's first look at the record; a job that began is asked
+    for by its process. Whatever cannot be read is not seen, so it is not over."""
+    from ..git_update import _status_now
+    if record.get("job_outcome"):
+        return True
+    pending = record["job_dispatch"]["state"] == "pending"
+    last = (record.get("job_clock") or {}).get("pending_at" if pending else "entered_at")
+    # The clock that also counts while the computer sleeps, where there is one.
+    up = time.clock_gettime(getattr(time, "CLOCK_BOOTTIME", time.CLOCK_MONOTONIC))
+    if last is not None and last < time.time() - up - 1:  # the record's clock is in whole seconds
+        return True
+    return not pending and "stopped" in _status_now(installation, record)
+
+
+#: What ``none`` says after a start that was never handed to the updater, and ``failed`` after one whose job is over.
+NEVER_BEGAN = "The last start stopped before anything began. Nothing of it is running. Start the team again."
+JOB_OVER = "This team's start stopped and gave no reason. It can go on from where it was."
+#: ``failed`` for a prepared start that clearing cannot take back: the record it replaced was not kept.
+ONLY_CONTINUES = ("This team's start stopped before anything began. "
+                  "On the computer, claudlobby host update continue goes on with it.")
+
+
 def team_state(access, installation, live=None):
     """The parts read's ``team.start``: where a team start on this computer stands. Reads only.
 
-    ``none``; ``planning`` while a plan is being made; ``planned`` while an unexpired plan is kept and
-    nothing started; ``launching`` from dispatch until the team runs and its finish settles (the
-    update in flight, or the finish running); ``goal_unsent`` when the team runs and no finish is
-    running or settled (the team run's finish sends it), or ``unfinished`` for a start with no goal
-    (the same finish, which sends nothing); ``failed`` with core's line and the request
-    id; ``running`` once the finish settled, with its goal's state. A start cleared before it was
-    handed to the updater reads as nothing started, and so does a handed start whose team is no longer
-    in the committed configuration (removed or replaced since): it is over, and an older start is read.
+    ``none``, with a ``line`` when the last start stopped before it was handed to the updater (the next
+    plan clears it); ``planning`` while a plan is being made; ``planned`` while an unexpired plan is kept
+    and nothing started; ``launching`` while a start is prepared, and from dispatch until the team runs
+    and its finish settles (the update in flight, or the finish running); ``goal_unsent`` when the team
+    runs and no finish is running or settled (the team run's finish sends it), or ``unfinished`` for a
+    start with no goal (the same finish, which sends nothing); ``failed`` with core's line and the request
+    id, also once a start's job is seen to be over, and with ``kept_file`` when all that is left of the
+    start is a team file the person had changed (a team run with ``again`` passes over it); ``running``
+    once the finish settled, with its goal's state. A start cleared before it was handed to the updater
+    reads as nothing started, and so does a handed start whose team is no longer in the committed
+    configuration (removed or replaced since): it is over, and an older start is read.
 
     Raises when it cannot tell, and never answers ``none`` for that: the run that starts a team and a
     project change act on this answer. The parts read shows it as ``unknown``.
@@ -631,7 +685,8 @@ def team_state(access, installation, live=None):
     every bot folder of the team, ``down`` only the bots the team has now.
     """
     from ..active_config import config_absent
-    from ..git_update import _unfinished_text, healthy_done, read_update, set_aside_path, unfinalized_addition
+    from ..git_update import (UpdateStore, _unfinished_text, healthy_done, never_dispatched_start, read_update,
+                              unfinalized_addition)
     from ..commands.host_owner_setup import _unsettled, card_answer, finish_running
     from .starter_team import _plain_home
     root = access.root
@@ -646,21 +701,27 @@ def team_state(access, installation, live=None):
         now = access._now()
     configured = _committed(root, installation, unread=None)
     fleets = configured or frozenset()
+    never_began = {}
     for start in starts:
         request_id, value = start["request_id"], start["payload"]
-        aside = set_aside_path(Path(value["path"]), request_id)
-        if os.path.lexists(aside):
-            return {"state": "failed", "request_id": request_id,
-                    "line": "The team file was changed after its start stopped; it was kept at "
-                            + _plain_home(str(aside)) + "."}
-        if record is not None and record.get("request_id") == request_id:
-            if record.get("job_dispatch") is None:
-                if unfinalized_addition(record):
-                    continue  # never handed over: the next entry clears it
-                return {"state": "failed", "request_id": request_id,
-                        "line": "This team's start stopped before the update began; finish it with Update this computer."}
+        ours = record is not None and record.get("request_id") == request_id
+        never_handed = ours and record.get("job_dispatch") is None
+        if start["state"] != "cleared" and not never_handed and (aside := _kept_file(start)) is not None:
+            kept = _plain_home(str(aside))
+            return {"state": "failed", "request_id": request_id, "kept_file": kept,
+                    "line": f"The team file was changed after its start stopped; it was kept at {kept}."}
+        if ours:
+            if never_handed:
+                if not _at_rest(installation, record):
+                    return {"state": "launching", "request_id": request_id}
+                if not unfinalized_addition(record) and not never_dispatched_start(UpdateStore(installation), record):
+                    return {"state": "failed", "request_id": request_id, "line": ONLY_CONTINUES}
+                never_began = {"line": NEVER_BEGAN}
+                continue  # never handed over: the next plan clears it
             if not healthy_done(record):
                 if record["phase"] != "done" and record.get("stage_error") is None:
+                    if _at_rest(installation, record) and _job_over(installation, record):
+                        return {"state": "failed", "request_id": request_id, "line": JOB_OVER}
                     return {"state": "launching", "request_id": request_id}
                 return {"state": "failed", "request_id": request_id, "line": _unfinished_text(root, record, None)}
         elif not _handed(start, record, fleets):
@@ -686,4 +747,4 @@ def team_state(access, installation, live=None):
         return {"state": "unfinished" if value.get("goal") is None else "goal_unsent", "request_id": request_id}
     if any(now < row["expires_at"] for row in plans):
         return {"state": "planned"}
-    return {"state": "planning" if _planning_now(root) else "none"}
+    return {"state": "planning"} if _planning_now(root) else {"state": "none", **never_began}
