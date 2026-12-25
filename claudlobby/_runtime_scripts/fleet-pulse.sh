@@ -1210,11 +1210,12 @@ for bot_dir in "$BOTS_DIR"/*/; do
     # a hang (an Enter submits the text, a restart discards it), so it keeps
     # activity_stuck quiet, page or no page; a running turn is still judged.
     held_marker="$bot_dir/data/.held"
-    # A bot with no session has no turn to be stuck in: its markers stopped with
-    # the session, and reading them would call the stop, or the outage that the
-    # checks above report, a hang as well (#2704).
+    # A bot that names a service and has no session has no turn to be stuck in:
+    # its markers stopped with the session, and reading them would call the stop,
+    # or the outage that the checks above report, a hang as well (#2704). One that
+    # names none is judged by its markers alone.
     _no_turn=0
-    if [ "$_session_alive" -eq 0 ]; then _no_turn=1; fi
+    if [ "$_session_alive" -eq 0 ] && [ -n "$BOT_SERVICE" ]; then _no_turn=1; fi
     _held_turn=""
     if [ "$_no_turn" -eq 0 ] && marker_age_within "$held_marker" "$_HELD_FRESH_S"; then
         _held_turn=none
