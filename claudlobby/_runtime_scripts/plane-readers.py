@@ -883,7 +883,8 @@ _RECEIPT_PARTIES_SQL = (
 )
 
 RECEIPT_HISTORY_SQL = (
-    "SELECT EXISTS (SELECT 1 FROM events e WHERE" + _RECEIPT_MATCH_SQL + ")"
+    "SELECT (SELECT e.ingest_seq FROM events e WHERE" + _RECEIPT_MATCH_SQL
+    + " ORDER BY e.ingest_seq DESC LIMIT 1) IS NOT NULL"
     + _RECEIPT_PARTIES_SQL + " WHERE c.msg_id=?"
 )
 
