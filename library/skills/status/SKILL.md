@@ -58,8 +58,8 @@ each command.
 words it was ended with.
 
 ```bash
-claudlobby --json task list --state completed --since "$SINCE" --limit 50
-claudlobby --json task list --state failed --since "$SINCE" --limit 50
+claudlobby --json task list --state completed --since "$SINCE" --limit 40
+claudlobby --json task list --state failed --since "$SINCE" --limit 40
 ```
 
 Where `data.next_cursor` is not null, read one more page (`--cursor`, `--since` unchanged): two pages of each at
@@ -133,7 +133,7 @@ No critical alerts of my own, and fleet- and host-level alerts are not read here
 alone ("must not appear as a number") does not tell you what to write.
 
 ```
-No utilization figure here (#2106): `claudlobby --json fleet utilization` reports each bot's busy share and the time observed.
+No utilization figure here (#2106): `claudlobby fleet utilization` reports each bot's busy share and the time observed.
 ```
 
 **Where these lines live.** A disclosure that qualifies a line in MOVED or OPEN FOR YOU rides *on that
