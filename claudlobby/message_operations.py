@@ -462,7 +462,7 @@ def send_message(route: MessageRoute, package: PackageResources, body: MessageBo
                  parent_message_id: str | None = None,
                  require_durable_request: bool = False, replay_only: bool = False,
                  trusted_tiers: Mapping[str, str], repeatable: bool = False, idle_only: bool = False,
-                 transport: Callable = native_send,
+                 held_copy: bool = False, transport: Callable = native_send,
                  notify: Callable = notify_recording_degraded,
                  clear: Callable = clear_recording_degraded,
                  _report: ReportPayload | None = None,
@@ -483,6 +483,9 @@ def send_message(route: MessageRoute, package: PackageResources, body: MessageBo
     so does a send whose recording failed, since a retry needs that record.
     With ``idle_only`` (a report's uncertain retry) the send types only into an idle pane
     (_idle_only), unless _refused_while_compacting.
+    A message held for an update (_held_for_restart) goes out once, by the update's restore
+    (``held_copy``). While its copy waits, any other run of the request sends nothing, the
+    uncertain retry included, and answers ``held`` as the first one did.
     """
     if not isinstance(route, MessageRoute) or not isinstance(body, MessageBody):
         raise MessageConflict("frozen route and validated body required")
@@ -634,9 +637,13 @@ def send_message(route: MessageRoute, package: PackageResources, body: MessageBo
         else:
             receipt = None
 
+        def copy_waits() -> bool:
+            return (existing is not None and not held_copy
+                    and message_id in planned_restart.held_message_ids(root))
+
         try:
             reservation = reserve_native_attempt(store, route, receipt,
-                                                 retry_uncertain=retry_uncertain,
+                                                 retry_uncertain=retry_uncertain and not copy_waits(),
                                                  persistence=persistence,
                                                  strict=require_durable_request)
         except OSError as exc:
@@ -699,11 +706,13 @@ def send_message(route: MessageRoute, package: PackageResources, body: MessageBo
                 pass
         code = ("recording_degraded" if degraded else
                 "submitted" if delivery == "submitted" else "transport_" + delivery)
-        # Only a fresh, clean, retained message send is held; a report or a replay never is.
-        if (not degraded and _report is None and reservation.new and store is not None
+        # Only a fresh, clean, retained message send is held; a report never is. A replay answers so while its
+        # copy waits. That is looked up again here, since the restore may have taken the copy meanwhile.
+        if not degraded and delivery == "failed" and (copy_waits() or (
+                _report is None and reservation.new and store is not None
                 and _held_for_restart(route, native_result, request_id=request_id, message_id=message_id,
                                       kind=kind, parent_message_id=parent_message_id, body=body,
-                                      modes=modes)):
+                                      modes=modes))):
             delivery, code = "held", HELD_CODE
         accepted = not degraded and delivery in ("submitted", "held")
         return MessageSendResult(request_id, message_id, delivery, recording,

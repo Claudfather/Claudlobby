@@ -9,8 +9,9 @@ While a recipient's marker counts, a send that found its session gone, or that i
 compaction refused, is held rather than failed: the request keeps its UUID and message
 ID, and the held copy (the sender, the recipient and the text the recorded message
 already holds) waits in ``state/held-messages`` until the restore delivers it once, in
-the order held, through the ordinary send path. fleet-pulse.sh reads ``started_epoch``
-from the marker with sed.
+the order held, through the ordinary send path. Until then another run of the request
+sends nothing and answers ``held`` again. fleet-pulse.sh reads ``started_epoch`` from the
+marker with sed.
 """
 from __future__ import annotations
 
@@ -118,7 +119,8 @@ def _held_dir(root: Path, *, create: bool) -> Path:
 
 def hold(root: Path, record: dict) -> Path:
     """Keep one held send, atomically and private to this user. Names sort in held order and
-    carry the message ID, so the view reads which messages wait without opening any."""
+    carry the message ID, so the view reads which messages wait without opening any. A message
+    has one copy: a new one takes the place of one that an update which failed left behind."""
     request_id, message_id = record.get("request_id"), record.get("message_id")
     try:
         canonical = str(UUID(request_id)) == request_id
@@ -127,6 +129,8 @@ def hold(root: Path, record: dict) -> Path:
     if not canonical or not isinstance(message_id, str) or not re.fullmatch(ID_PATTERNS["msg"], message_id):
         raise ValueError("held message requires its canonical request UUID and message ID")
     directory = _held_dir(root, create=True)
+    for left in directory.glob(f"*-{request_id}-{message_id}.json"):
+        left.unlink(missing_ok=True)
     name = f"{time.time_ns():020d}-{request_id}-{message_id}.json"
     replace_json(directory, name, record)
     return directory / name
@@ -211,7 +215,7 @@ def deliver_held(root: Path, package, *, resolve=None, send=None) -> dict[str, l
             result = send(route, package, MessageBody.from_input(item["body"]),
                           request_id=item["request_id"], kind=item["kind"],
                           parent_message_id=item.get("parent_message_id"),
-                          retry_uncertain=True, trusted_tiers=tiers)
+                          retry_uncertain=True, held_copy=True, trusted_tiers=tiers)
             delivered = result.delivery == "submitted"
         except Exception as exc:  # One held message never stops the others.
             print(f"held-messages: one held message was not delivered ({type(exc).__name__})",

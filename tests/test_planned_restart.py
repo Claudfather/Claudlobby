@@ -126,6 +126,50 @@ def test_a_send_to_a_teammate_gone_for_an_update_is_held_then_delivered_once(est
     assert calls == [held.message_id]
 
 
+@pytest.mark.parametrize("again", [{}, {"retry_uncertain": True}], ids=["again", "retry"])
+@pytest.mark.parametrize("why", ["SESSION_ABSENT", "COMPACTING"])
+def test_a_second_run_of_a_held_message_answers_held_and_sends_nothing(estate, why, again):
+    """Otherwise its sender is told to send it again, and the teammate can get it twice."""
+    route, package, _ = estate
+    root = route.selected.paths.root
+    update, request_id, typed = str(uuid4()), str(uuid4()), []
+    _update(root, update)
+    planned_restart.write_marker(_worker_dir(route), request_id=update, reason="update")
+    first = _call(route, package, request_id,
+                  transport=lambda *a, **k: TransportOutcome("failed", reason=getattr(message_transport, why)))
+    def back(*args, **kwargs):
+        typed.append(kwargs["message_id"])
+        return TransportOutcome("submitted", "sha256:" + "a" * 64, 99, 0)
+    for teammate in ("away", "back"):  # back: the restore cleared the marker, and has the copy still to deliver
+        if teammate == "back":
+            planned_restart.clear_marker(_worker_dir(route))
+        second = _call(route, package, request_id, transport=back, **again)
+        assert (second.delivery, second.code, second.ok, second.exit_code, second.message_id) == (
+            "held", planned_restart.HELD_CODE, True, 0, first.message_id), teammate
+        assert [record["message_id"] for _, record in planned_restart.held(root)] == [first.message_id], teammate
+    assert typed == [] and len(_receipt(route, request_id).message_attempts) == 1
+    send = partial(messages.send_message, transport=back, notify=lambda *a, **k: None, clear=lambda *a, **k: None)
+    report = planned_restart.deliver_held(root, package, resolve=lambda *a, **k: route, send=send)
+    assert report == {"example": {"delivered": ["worker"], "undelivered": []}}, "the lead reads no warning"
+    assert typed == [first.message_id]
+
+
+def test_a_second_run_promises_nothing_when_the_restore_takes_the_copy_meanwhile(estate, monkeypatch):
+    route, package, _ = estate
+    root = route.selected.paths.root
+    update, request_id = str(uuid4()), str(uuid4())
+    _update(root, update)
+    planned_restart.write_marker(_worker_dir(route), request_id=update, reason="update")
+    assert [_call(route, package, request_id, transport=_gone).delivery for _ in range(2)] == ["held", "held"]
+    real = messages._record
+    def taken(*args, **kwargs):  # after the run has seen the copy, before it answers
+        for path, _ in planned_restart.held(root):
+            path.unlink()
+        return real(*args, **kwargs)
+    monkeypatch.setattr(messages, "_record", taken)
+    assert _call(route, package, request_id, transport=_gone).code == "transport_failed"
+
+
 def test_a_gone_session_with_no_running_update_stays_an_ordinary_failure(estate, monkeypatch):
     route, package, _ = estate
     root = route.selected.paths.root
@@ -255,5 +299,8 @@ def test_a_stranded_copy_stops_saying_its_message_waits(tmp_path):
     old = f"{time.time_ns() - (planned_restart.MAX_AGE_S + 60) * 10**9:020d}" + path.name[20:]
     path.rename(path.with_name(old))
     assert planned_restart.held_message_ids(tmp_path) == set()
+    # Held again by the next update, it still has one copy, so it is delivered once.
+    path = planned_restart.hold(tmp_path, {"request_id": path.name[21:57], "message_id": message_id})
+    assert [kept for kept, _ in planned_restart.held(tmp_path)] == [path]
     os.chmod(tmp_path / planned_restart.HELD, 0o755)
     assert planned_restart.held(tmp_path) == [], "a loose directory is not trusted"
