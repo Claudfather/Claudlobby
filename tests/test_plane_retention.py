@@ -195,7 +195,7 @@ def test_cli_prune_dry_run_and_unselected_live_refusal(tmp_path, test_cli):
     assert empty.returncode == 7
 
 
-def test_selected_maintenance_refuses_stale_release_and_prune_rolls_back(git_current, test_cli, monkeypatch):
+def test_selected_maintenance_refuses_stale_release_and_each_lane_stands_by_itself(git_current, test_cli, monkeypatch):
     from claudlobby.command_result import CommandFailure
     from claudlobby.commands.plane_maintenance import prune, spool
     from claudlobby.plane import retention
@@ -212,7 +212,6 @@ def test_selected_maintenance_refuses_stale_release_and_prune_rolls_back(git_cur
     assert dry.returncode == 0 and body["data"]["metric_samples"] == 1
     assert body["data"]["dry_run"] is True and _counts(root)[0] == 1
 
-    monkeypatch.setenv("PLANE_PRUNE_SYSTEM_EVENTS_ENABLED", "1")
     stale = "historical-identity"
     monkeypatch.setenv("CLAUDLOBBY_RELEASE_ID", stale)
     name = "ev_" + "c" * 32 + ".json"
@@ -250,10 +249,10 @@ def test_selected_maintenance_refuses_stale_release_and_prune_rolls_back(git_cur
     with pytest.raises(CommandFailure) as failure:
         prune(args)
     assert failure.value.error.code == "commit_unknown"
-    assert _counts(root)[0] == 1  # metric deletion rolled back with the failed lane
+    assert _counts(root)[0] == 0  # the samples had their own transaction before
     monkeypatch.setattr(retention, "prune_system_events", original_system_lane)
     committed = prune(args)
-    assert committed.data["metric_samples"] == 1 and _counts(root)[0] == 0
+    assert committed.data["metric_samples"] == 0 and committed.data["first_pass_complete"] is True
 
 
 def test_prune_job_ships_enrolled_and_reads_root():

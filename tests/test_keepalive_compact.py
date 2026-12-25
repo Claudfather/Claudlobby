@@ -978,3 +978,18 @@ def test_the_whole_screen_test_reads_each_real_frame_under_any_ambient_locale(na
                        env={"PATH": "/usr/bin:/bin", "LC_ALL": ambient})
     want = "rc=0" if name in READY else f"{VETO[name]} rc=1"
     assert r.stdout.strip() == want, (name, r.stdout, r.stderr)
+
+
+def test_a_box_with_a_suggestion_is_at_rest_but_takes_no_compact():
+    """pane_at_rest says yes where pane_compact_ready does, and to an empty box that holds a
+    suggestion. The queue's hint and the line after an API error ask for something: no rest."""
+    script = (f'. "{LIB}/lib-common.sh"; for f in "$1"/*.txt; do t=$(cat "$f"); '
+              'pane_compact_ready "$t" >/dev/null && echo "ready $(basename "$f" .txt)"; '
+              'pane_at_rest "$t" && echo "rest $(basename "$f" .txt)"; done; exit 0')
+    r = subprocess.run(["bash", "-c", script, "_", str(FIXTURES)], capture_output=True, text=True, timeout=120,
+                       env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"})
+    said = [line.split(" ", 1) for line in r.stdout.splitlines()]
+    ready, rest = ({name for word, name in said if word == want} for want in ("ready", "rest"))
+    assert "idle-chevron" in ready, r.stderr
+    assert rest - ready == {"idle-placeholder", "input-placeholder-hint", "signed-out-idle"}
+    assert ready <= rest and not rest & {"idle-resend-placeholder", "input-queued-hint"}

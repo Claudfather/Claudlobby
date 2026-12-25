@@ -2648,6 +2648,8 @@ def _finish(store):
         _say(f"claudlobby update: {left}")
     if said := _not_recorded(record):
         _say(f"claudlobby update: {said}")
+    if said := away_words(store.load()):
+        _say(f"claudlobby update: {said}")
     try:
         _drop_replaced(store)
         return cleanup_candidate(store)
@@ -2682,6 +2684,50 @@ def _not_recorded(record):
     return ("The update is done and its bots are back, but `claudlobby plane registry` was not brought up to date for "
             f"{', '.join(failed)}: {'; '.join(dict.fromkeys(failed.values()))}. What it shows there is from before the "
             "update; the bots run as updated. The next update tries again.")
+
+
+def _minutes(seconds):
+    count = max(1, round(seconds / 60))
+    return f"{count} minute{'s' if count != 1 else ''}"
+
+
+def away_words(record):
+    """How long a finished update kept its bots away, and which one it waited for longest, if any. A bot that it stopped
+    and whose return it did not see is counted too: that absence may have been the longest. None before its end, and
+    when no bot has both times: update_operation notes them, and a version before that noted none."""
+    if record is None or record["phase"] != "done":
+        return None
+    away, unknown, waits = [], 0, []
+    for item in (record.get("consumers") or {}).values():
+        times = item.get("times", {})
+        if waited := times.get("waited_s"):
+            bot = item["intent"]["declaration"]
+            waits.append((waited, f"{bot['fleet']}/{bot['bot']}"))
+        begun, back = times.get("stopping"), times.get("ready")
+        if begun is None:
+            continue
+        if back is not None and back >= begun:  # a clock that was set back says nothing
+            away.append(back - begun)
+        else:
+            unknown += 1
+    if not away:
+        return None
+    least, most = min(away), max(away)
+    if most < 60:
+        said = "less than a minute"
+    elif least < 60:
+        said = f"up to {_minutes(most)}"
+    elif _minutes(least) == _minutes(most):
+        said = f"about {_minutes(most)}"
+    else:
+        said = f"{_minutes(least).split()[0]} to {_minutes(most)}"
+    more = f", and {unknown} more {'have' if unknown != 1 else 'has'} no time" if unknown else ""
+    said = f"{len(away)} bot{'s were' if len(away) != 1 else ' was'} away {said}{more}."
+    if not waits:  # or one that was cut off with the process, so this claims nothing
+        return said
+    longest, bot = max(waits)
+    return (f"{said} The longest wait was {_minutes(longest) if longest >= 60 else 'less than a minute'}, "
+            f"for {bot} to finish its turn.")
 
 
 def _remove_candidate_checkout(store, record):
@@ -4608,6 +4654,8 @@ def status_view(record, *, action="status", written_at=None, closing=None):
                             "next": "claudlobby host update continue"}
     if finished:
         view["finished"] = {"message": finished}
+    if away := away_words(record):
+        view["bots_away"] = {"message": away}
     view["read_only"] = True
     return view
 
@@ -5265,7 +5313,7 @@ _PROGRESS_ACTIONS = {
 }
 
 
-def _progress_text(frame):
+def _progress_text(frame, away=None):
     def show(value):
         return "?" if value is None else str(value)
     left = frame["stopped"] if frame["state"] == "health_issues" else None
@@ -5302,6 +5350,7 @@ def _progress_text(frame):
             parts.append(f'{schedules["release_unconfirmed"]} timer hold releases unconfirmed.')
         if schedules["longest_quiet_s"] is not None:
             parts.append(f'Longest observed pause before a schedule resume was requested was {schedules["longest_quiet_s"]}s.')
+    parts.extend(filter(None, [away]))
     if frame["omitted"].get("health_errors"):
         parts.append(f'{frame["omitted"]["health_errors"]} health errors. Inspect status --full privately.')
     elif errors := frame["omitted"].get("restore_errors"):
@@ -5351,7 +5400,9 @@ def _progress_deadline():
 
 
 def _add_now(installation, frame):
-    """Add what the job runs now, or that its process is gone; after a long wait, also the command that ends it."""
+    """Add what the job runs now, or that its process is gone; after a long wait, also the command that ends it.
+
+    Returns `away_words`. That is no field of the frame: an installer accepts only the fields that it knows."""
     try:
         record = read_update(installation)
     except _READ_ERRORS:
@@ -5367,6 +5418,7 @@ def _add_now(installation, frame):
             frame["end"] = _end_command(record)
         elif frame["next"] == "investigate":
             frame["running"] += f" It goes on by itself. {_LET_IT_END}"
+    return away_words(record)
 
 
 def _follow_progress(installation, args):
@@ -5392,7 +5444,7 @@ def _follow_progress(installation, args):
             state = frame["state"]
             failures = failures + 1 if state == "unknown" else 0
             active = state in ("starting", "waiting", "running", "resolving")
-            _add_now(installation, frame)
+            away = _add_now(installation, frame)
             again = args.watch and (active or 0 < failures < 3)
             change = _progress_change(frame)
             if args.json:
@@ -5406,12 +5458,12 @@ def _follow_progress(installation, args):
                 # Refresh the entire wrapped frame, including when a wait
                 # disappears and the new observation occupies fewer lines.
                 width = max(1, shutil.get_terminal_size().columns - 1)
-                rows = textwrap.wrap(_progress_text(frame), width=width, break_on_hyphens=False)
+                rows = textwrap.wrap(_progress_text(frame, away), width=width, break_on_hyphens=False)
                 clear = f"\033[{lines}A\r\033[J" if lines else ""
                 print(clear + "\n".join(rows), flush=True)
                 lines = len(rows)
             elif not again or change != previous or time.monotonic() - printed >= 30:
-                print(_progress_text(frame), flush=True)
+                print(_progress_text(frame, away), flush=True)
                 printed = time.monotonic()
             if not again:
                 if state == "request_changed":

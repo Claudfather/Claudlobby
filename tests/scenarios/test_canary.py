@@ -339,12 +339,14 @@ def test_pane_stuck_spares_busy_worker(fleet, activity):
     assert sample["state"] == "BUSY"
     if activity == "tool":
         assert 0 <= sample["marker_age_s"] < 180
-        # The BUSY tick left no idle marker. Age only the tool activity for
-        # one pulse (#7, #611): the empty prompt alone spares the worker (#3502).
+        # The BUSY tick left no idle marker, and the pane shows no turn and no
+        # prompt, so the Read alone spares the worker. Age it for one pulse
+        # (#7, #611), and that pulse names the same pane.
         assert fleet.pulse()["tick"] == "completed"
         assert not bot_events(fleet, "worker", "pane_stuck")
         assert fleet.pulse(shorten="KEEPALIVE_ACTIVE_WINDOW_S")["tick"] == "completed"
-        assert not bot_events(fleet, "worker", "pane_stuck")
+        stuck, = bot_events(fleet, "worker", "pane_stuck")
+        assert stuck["source"] == "pulse"
         assert bot_log(fleet, "worker", "canary-input.log") == worker_input
     else:
         assert "marker_age_s" not in sample

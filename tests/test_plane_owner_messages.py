@@ -62,7 +62,7 @@ def native_receiver(monkeypatch, *, received=True, altered=False, allow_degraded
     calls = []
     original = message_operations.send_message
 
-    def transport(package, destination, *, message_id, body):
+    def transport(package, destination, *, message_id, body, repeatable=False):
         calls.append((message_id, body))
         wire = body.encode("utf-8")
         digest = "sha256:" + hashlib.sha256(wire).hexdigest()

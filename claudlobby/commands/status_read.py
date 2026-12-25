@@ -14,6 +14,7 @@ def dispatch(args) -> CommandOutput:
     from ..active_config import runtime_read_stamp, resolve_active_context
     from ..context import resolve_paths, generated_selectors
     from ..config_plan import PlanError
+    from ..pause_record import pause_line, read_pause
     from ..status import collect_fleet_status, format_bot_detail, format_json, format_table
     from .orientation import _context
 
@@ -64,6 +65,9 @@ def dispatch(args) -> CommandOutput:
         if switch_note:
             data.update(switches_state="unavailable", switches_note=switch_note)
             lines += (switch_note,)
+        pause = data["pause"] = read_pause(context.paths.root, context.fleet.name)
+        if pause:
+            lines = (pause_line(pause), *lines)
     if stamp is not None:
         stamp.check(context.paths.root, package=context.paths.package,
                     message="current configuration changed during status read")
@@ -80,18 +84,23 @@ def _coverage_line(plane, window_s, family=None) -> str:
     `claudlobby/_runtime_scripts/plane-readers.py`, beside the plane's other SQL.
 
     Degrades to a plain note rather than raising: a door must not lose its
-    answer because the sentence describing that answer could not be built. An
-    install whose readers predate this call of `coverage()` says so, which is the same
-    shape `brief` uses for a matcher older than its caller.
+    answer because the sentence describing that answer could not be built.
     """
     try:
         first, last, rows = plane.pr.coverage(plane.conn, family, count=window_s is None)
         return plane.pr.coverage_line(first, last, rows, window_s)
-    except (AttributeError, TypeError):    # no coverage() yet, or one that takes fewer arguments
+    except Exception as exc:
+        return coverage_unknown(exc)
+
+
+def coverage_unknown(exc: Exception) -> str:
+    """The note in place of the line. An install whose readers predate this call of
+    `coverage()` says so, which is the same shape `brief` uses for a matcher older
+    than its caller; any other error is named as it is."""
+    if isinstance(exc, AttributeError) or "unexpected keyword argument" in str(exc):
         return ("coverage: unknown — the readers installed at this root predate"
                 " this command's coverage line (#1658)")
-    except Exception as exc:                       # pragma: no cover - defensive
-        return f"coverage: unknown — {exc}"
+    return f"coverage: unknown — {exc}"
 
 
 def _uptime_update_stamp(installation):

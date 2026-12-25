@@ -95,7 +95,7 @@ One line per script, for routing; operators use the public CLI. **Before changin
 - `plane-socket-client.py` — stdlib socket leg of `plane-emit.sh`
 - `plane-daemon.sh` — launcher for the ingest-only plane daemon
 - `plane-view.sh` — launcher for this computer's local reads (read-only JSON on localhost)
-- `plane-prune.sh` — timer: deletes metric samples past 30 days (opt-in: also an allowlist of system events), never the ledger
+- `plane-prune.sh` — timer: deletes metric samples and two types of old events past 30 days, never the ledger
 - `plane-expire.sh` — timer: expires assignments 7+ days past deadline
 - `plane-host-probe.sh` — per-minute host samples: load, RAM, disk, swap, iowait, thermal
 - `plane-lookup.py` — read-only plane lookups by task id, assignment, escalation, event

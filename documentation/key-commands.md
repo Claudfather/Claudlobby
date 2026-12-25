@@ -70,6 +70,8 @@ claudlobby bot start <bot> --adopt  # checkpoint and resume a ready orphan under
 claudlobby fleet start  # enroll and start the selected fleet's bots
 claudlobby fleet reconcile  # audit the fleet's supervision state
 claudlobby fleet status  # fleet health dashboard
+claudlobby --fleet F fleet pause --reason "…"  # hold the check-in beat until resume (a person or the fleet's manager); no bot is stopped, and other timers keep running (the health check, scheduled briefings, the audit sweep)
+claudlobby --fleet F fleet resume  # end the pause; a manager cannot end one that a person set
 claudlobby bot status <name>  # one bot in detail
 claudlobby bot capabilities <name>  # one bot's effective skills, plugins and other equipment
 claudlobby bot automation status <name>  # a runner's state; pause, resume and record change it

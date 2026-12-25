@@ -25,7 +25,7 @@ def test_a_handoff_of_the_named_size_is_read_back_as_written(active, monkeypatch
     _, _, assigned = _assigned(root)
     real, typed = assignment_delivery.deliver, []
 
-    def transport(_, destination, *, message_id, body):
+    def transport(_, destination, *, message_id, body, **_options):
         typed.append(body)
         return TransportOutcome("submitted", "sha256:" + "a" * 64, len(body.encode()), 0)
 

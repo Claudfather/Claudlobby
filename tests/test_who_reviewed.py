@@ -11,6 +11,7 @@ historical report-row examples; the current query tests explicit review roles.
 
 from __future__ import annotations
 
+from contextlib import closing
 import itertools
 import json
 import sqlite3
@@ -20,6 +21,7 @@ import pytest
 
 from tests.conftest import report_row as _report
 from claudlobby import review_queries as who, review_rules
+from claudlobby.plane.db import connect, db_file
 from claudlobby.plane.emit_api import emit_batch
 from claudlobby.report_payload import ReportLink, ReportPayload, encode_report_facts
 from tests.plane_fixtures import plane_root, ro
@@ -601,20 +603,33 @@ class TestReadsOnlyWhatCanAnswer:
         assert _assess(root, _payload(), monkeypatch)["rows"] == 0
 
 
+    def test_collected_statistics_do_not_lead_the_reports_on_a_task_away_from_the_bound(self, tmp_path):
+        """A newer SQLite collects them by itself. Starting from the names then looks cheaper, but it walks through
+        every task event of each bot, however old."""
+        root = plane_root(tmp_path, initialize=True)
+        with closing(connect(db_file(root))) as conn:
+            conn.execute("ANALYZE")
+            conn.executemany("INSERT INTO sqlite_stat1 VALUES (?, ?, ?)", [
+                ("events", "idx_events_kind_seq", "200000 100000 1"), ("events", "idx_events_actor", "1000 50 1"),
+                ("identity_registry", "sqlite_autoindex_identity_registry_1", "20 1")])
+        with ro(root) as conn:
+            plan = [row["detail"] for row in conn.execute(f"EXPLAIN QUERY PLAN {who.REVIEW_ROWS_SQL}", {"since": 1})]
+        assert "SEARCH e USING INDEX idx_events_kind_seq (kind=? AND ingest_seq>?)" in plan, plan
+
+
 class TestPlaneEpoch:
     """Whether a verdict without a report counts as older than the record hangs on this date."""
 
-    @pytest.mark.parametrize("later", [
-        pytest.param("2026-09-02T13:00:00-04:00", id="smaller-as-text-but-hours-later"),
-        pytest.param("2026-06-01T10:00:00Z", id="older-but-taken-in-later"),
-    ])
-    def test_the_record_starts_with_its_first_row(self, tmp_path, later):
-        """Not the smallest date: that one goes by its text, whatever the offset, and may be older than the record."""
+    def test_the_record_starts_with_its_first_row_and_keeps_that_date_without_it(self, tmp_path):
+        """The first event may be one of those that go after 30 days. Its line in the ledger stays."""
         root = plane_root(tmp_path, initialize=True)
-        for ts in ("2026-09-02T14:00:00Z", later):
+        for ts in ("2026-09-02T14:00:00Z", "2026-06-01T10:00:00Z"):
             _reviewed(root, "w1", ts)
-        with ro(root) as conn:
-            assert who.parse_ts(who.plane_epoch(conn)) == who.parse_ts("2026-09-02T14:00:00Z")
+        with closing(connect(db_file(root))) as conn:
+            conn.execute("UPDATE ingest_ledger SET ingested_at = '2026-09-02T14:00:05+00:00' WHERE ingest_seq = 1")
+            assert who.plane_epoch(conn) == "2026-09-02T14:00:05+00:00"
+            conn.execute("DELETE FROM events")
+            assert who.plane_epoch(conn) == "2026-09-02T14:00:05+00:00"
 
     def test_a_record_without_events_has_none(self, tmp_path):
         with ro(plane_root(tmp_path, initialize=True)) as conn:

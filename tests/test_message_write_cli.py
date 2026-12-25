@@ -5,11 +5,13 @@ from dataclasses import replace
 import json
 import os
 import sqlite3
+import subprocess
 from uuid import uuid4
 
 import pytest
 
-from claudlobby import application_messages, assignment_delivery, context, message_operations, operation_context, task_operations
+from claudlobby import (application_messages, application_tasks, assignment_delivery, context, message_operations,
+                        message_transport, operation_context, task_operations)
 from claudlobby.__main__ import main
 from claudlobby.commands import assignment_delivery as deliver_command
 from claudlobby.message_queries import MessageIdentity, ReceiptObservation
@@ -220,6 +222,83 @@ def test_busy_send_request_is_retryable_with_same_uuid(active, monkeypatch, caps
                    "--request-id", request_id, expected=4)
     assert result["error"]["retryable"] and request_id in result["error"]["hint"]
     assert _facts(root) == (0, 0)
+
+
+def _compacting(monkeypatch):
+    """Every recipient compacts while ``lease`` holds a number. The real send runs, on a clock of its
+    own, and ``typed`` is what it put into a pane."""
+    now, lease, typed = [0.0], [300.0], []
+    monkeypatch.setattr(application_tasks, "_RECEIPT_WAIT_S", 0)
+    monkeypatch.setattr(message_transport, "_clock", lambda: now[0])
+    monkeypatch.setattr(message_transport, "_sleep", lambda seconds: now.append(now.pop() + seconds))
+    monkeypatch.setattr(message_transport, "compaction_lease", lambda *_: lease[0])
+
+    def run(command, *, input, **_):
+        if message_transport._SCRIPT in command:
+            typed.append(input)
+            answer = b"transport-v1\tinvoked\ntransport-v1\tresult\t0\tsha256:" + b"a" * 64 + b"\t99\n"
+        else:  # a look at the pane: a turn runs in it, the compaction or the next one, and its box is empty
+            answer = b"box-v1\tbusy\n" if command[-1] == "busy" else b"box-v1\tempty\n"
+        return subprocess.CompletedProcess(command, 0, answer, b"")
+    monkeypatch.setattr(message_transport, "_run", run)
+    return lease, typed
+
+
+@pytest.mark.parametrize("command", ["message.send", "fleet.reports.submit", "assignment.deliver",
+                                     "assignment.progress"])
+def test_a_compaction_refuses_a_send_and_the_same_request_goes_in_later(active, monkeypatch, capsys, command):
+    """#3041. Text typed into a compacting pane can sit in its box long after, and shuts every other
+    message out. So nothing is typed, and the answer says why and what to do. The later run is the
+    first to type, so it goes into a busy pane, as any first send does."""
+    root, host = active
+    _generated(monkeypatch, root, host.installation)
+    assigned = _assigned(root)[2].assignment_id
+    argv = {"message.send": ("--to", "worker", "--text", "Hello"),
+            "fleet.reports.submit": ("--status", "progress", "--summary", "Half done"),
+            "assignment.deliver": (assigned, "--text", "Hello"),
+            "assignment.progress": (assigned, "--summary", "Half done")}[command]
+    if command in ("fleet.reports.submit", "assignment.progress"):
+        _generated(monkeypatch, root, host.installation, bot="worker")
+    lease, typed = _compacting(monkeypatch)
+    argv = ["--root", str(root), "--json", *command.split("."), *argv, "--request-id", str(uuid4())]
+
+    for again in ([], ["--retry-uncertain"]):  # the second one still meets the compaction
+        assert main([*argv, *again]) == 5
+        refused = json.loads(capsys.readouterr().out)
+        data = refused["data"]
+        assert data["transport"] == "failed" and data["recording"] in ("committed", "unchanged")
+        assert message_transport.COMPACTING in (data.get("transport_reason"), data.get("reason"))
+        assert "run the same command again with --retry-uncertain" in refused["error"]["hint"]
+        assert typed == []
+
+    lease[0] = None
+    assert main([*argv, "--retry-uncertain"]) == 5  # no bot runs here to confirm it
+    sent = json.loads(capsys.readouterr().out)["data"]
+    assert sent["transport"] == "submitted" and sent["message_id"] == data["message_id"]
+    assert len(typed) == 1
+
+
+def test_the_advice_to_run_it_again_needs_a_complete_record():
+    data = {"transport_reason": message_transport.COMPACTING, "recording": "committed", "request_persisted": True}
+    assert "--retry-uncertain" in application_messages._repeat_hint(data)
+    for gap in ({"recording": "unrecorded"}, {"transmission_recording": "unknown"}, {"request_persisted": False}):
+        assert application_messages._repeat_hint({**data, **gap}) is None
+
+
+@pytest.mark.parametrize("command", ["message.send", "task.nudge"])
+def test_a_send_that_comes_once_only_goes_in_during_a_compaction(active, monkeypatch, capsys, command):
+    """A person's message and a nudge can't be run again under their request: a refusal would lose them."""
+    root, host = active
+    _generated(monkeypatch, root, host.installation)
+    argv = ("--to", "worker", "--text", "Hello")
+    if command == "task.nudge":
+        argv = (_assigned(root)[1].task_id, "--reason", "Is this still moving?")
+    else:
+        _human(monkeypatch, host.installation)
+    _, typed = _compacting(monkeypatch)
+    assert main(["--root", str(root), "--json", *command.split("."), *argv, "--request-id", str(uuid4())]) == 5
+    data = json.loads(capsys.readouterr().out)["data"]
+    assert data["transport"] == "submitted" and len(typed) == 1
 
 
 def test_local_human_sends_and_replies_only_to_a_bot_sender(active, monkeypatch, capsys):  # noqa: F811
@@ -697,7 +776,7 @@ def test_assignment_deliver_text_preserves_distinct_worker_and_reviewer_handoffs
     real = assignment_delivery.deliver
 
     def injected(*args, **kwargs):
-        def transport(_, destination, *, message_id, body):
+        def transport(_, destination, *, message_id, body, **_options):
             wire = body.encode("utf-8")
             digest = "sha256:" + sha256(wire).hexdigest()
             submitted.append((destination.session, message_id, body, len(wire), digest))
