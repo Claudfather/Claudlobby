@@ -95,10 +95,10 @@ class Started:
         return guide.run(SimpleNamespace(finish_setup=binding, target_fleet=None), self.computer.paths(),
                          self.access, None, **kwargs).data
 
-    def kept(self, request_id):
+    def kept(self, request_id, team="web-app"):
         """How a card and the start's own read name the changed team file kept beside its place."""
         from claudlobby.plane.starter_team import _plain_home
-        return _plain_home(str(updater.set_aside_path(self.root / "local/web-app/fleet.yaml", request_id)))
+        return _plain_home(str(updater.set_aside_path(self.root / "local" / team / "fleet.yaml", request_id)))
 
     def rows(self):
         with sqlite3.connect(self.access.path) as conn:
@@ -503,10 +503,11 @@ STOPS = {
 }
 
 
-def _stopped(computer, monkeypatch, stop):
-    """A start that dies at `stop`: nothing it would have undone is undone. Returns its plan id."""
+def _stopped(computer, monkeypatch, stop, begin=None):
+    """A start that dies at `stop`: nothing it would have undone is undone. Returns its plan id, or None for
+    another start than the one with a goal (`begin`)."""
     module, name, when = STOPS[stop]
-    plan = computer.plan()
+    plan = computer.plan() if begin is None else None
     with monkeypatch.context() as patch:
         patch.setattr(updater, "_clear_quietly", lambda store: None)
         patch.setattr(team_start, "_cleared", lambda *_args: None)
@@ -518,8 +519,8 @@ def _stopped(computer, monkeypatch, stop):
             _interrupt()
         patch.setattr(module, name, dying)
         with pytest.raises(KeyboardInterrupt):
-            computer.start(plan)
-    return plan["plan_id"]
+            computer.start(plan) if begin is None else begin()
+    return plan and plan["plan_id"]
 
 
 @pytest.mark.parametrize("stop", list(STOPS)[:4])
@@ -851,13 +852,13 @@ def test_the_parts_read_carries_the_start_and_the_revision(tmp_path, monkeypatch
     monkeypatch.setattr(OwnerSetup, "session", lambda self, reader: None)
     engine = SetupEngine(computer.access)
     before = engine.state(object())
-    assert before["revision"] == computer.computer.revision and before["team"] == {"state": "none", "start": {"state": "none"}, "requests_waiting": 0, "projects_change": None}
+    assert before["revision"] == computer.computer.revision and before["team"] == {"state": "none", "start": {"state": "none"}, "choices": 1, "requests_waiting": 0, "projects_change": None}
     ids = computer.start()
     computer.case.run_job()
     after = engine.state(object())
     assert after["computer"] == "started" and after["teams"] == 1 and after["provider"]["state"] == "linked"
     assert after["team"] == {"state": "none", "start": {"state": "goal_unsent", "request_id": ids["request_id"]},
-                             "requests_waiting": 0, "projects_change": None}
+                             "choices": 1, "requests_waiting": 0, "projects_change": None}
 
 
 def test_the_computer_run_keeps_a_computer_whose_team_was_added(tmp_path, monkeypatch):
