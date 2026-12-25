@@ -30,7 +30,7 @@ NATIVE = REPO / "claudlobby" / "_runtime_scripts"
 INTAKE = NATIVE / "issue-intake.py"
 FAKE_GH = REPO / "tests" / "fixtures" / "fake-gh-issues.py"
 SLUG = "example-org/example-repo"
-READ_CAP = 500  # the most issues one list reads, unless --limit asks for more
+READ_CAP = 200  # the most issues one list reads, unless --limit asks for more
 
 ROLES = {
     "repo-owner": "admin",
@@ -761,7 +761,16 @@ def test_a_read_stops_at_its_cap_and_counts_the_older_issues(tmp_path):
     assert numbers(proc) == []
     assert read_size(calls) == str(READ_CAP)
     assert f"3 older open issue(s) in {SLUG} were not read" in proc.stderr
-    assert "skipped #3:" not in proc.stderr and "skipped #4:" in proc.stderr
+    assert f"kept 0 of {READ_CAP} open issue(s) in {SLUG}" in proc.stderr
+    assert "skipped #3:" not in proc.stderr
+
+
+def test_at_most_limit_skipped_issues_are_named_and_the_others_are_counted(tmp_path):
+    proc, _ = window(tmp_path, 2, [issue(n, "outside-user") for n in range(1, 6)])
+    assert numbers(proc) == []
+    assert proc.stderr.count("issue-intake: skipped #") == 2
+    assert "skipped #5:" in proc.stderr and "skipped #4:" in proc.stderr
+    assert f"3 more skipped issue(s) in {SLUG} are not named" in proc.stderr
 
 
 def test_a_limit_above_the_cap_is_read_in_full(tmp_path):

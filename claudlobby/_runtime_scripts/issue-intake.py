@@ -57,11 +57,12 @@ MERGED REFERENCES (`list --json ...,mergedReferences`)
 HOW FAR IT READS (`list`)
     --limit is how many issues the list may keep. The intake reads newest first
     and judges each issue until it has kept that many, reading at most READ_CAP
-    (500), or --limit when that is more. When older issues are left unread, one
+    (200), or --limit when that is more. When older issues are left unread, one
     more stderr line says how many, and nothing else about them. The number comes
     from the listing itself or, when the listing is full, from a GraphQL count
     with the same state and label filters; the line says so when that count
     cannot be read. The N of the `kept K of N` line is the issues it judged.
+    At most --limit skipped issues are named; one more line counts the others.
 
 `quote`
     Prints one issue's title and body between two lines that share a random id:
@@ -108,7 +109,7 @@ COUNT_QUERY = (  # the label's variable, the states, the label's filter
     "query($owner:String!,$name:String!%s){repository(owner:$owner,name:$name)"
     "{issues(states:[%s]%s){totalCount}}}"
 )
-READ_CAP = 500  # the most issues one `list` reads to fill --limit, unless --limit is more
+READ_CAP = 200  # the most issues one `list` reads to fill --limit, unless --limit is more
 MERGED = "mergedReferences"
 REFS_PER_QUERY = 50
 REFS_PAGES_PER_ISSUE = 10
@@ -492,8 +493,11 @@ def run_list(args):
     unread = unread_line(args, len(rows), judged, len(kept))
     if unread:
         print(unread, file=sys.stderr)
-    for number, reason in skipped:
+    for number, reason in skipped[:args.limit]:
         print("issue-intake: skipped #%s: %s" % (number, reason), file=sys.stderr)
+    if len(skipped) > args.limit:
+        print("issue-intake: %d more skipped issue(s) in %s are not named: at most --limit %d are"
+              % (len(skipped) - args.limit, args.repo, args.limit), file=sys.stderr)
     for number, reason in unreadable.items():
         print("issue-intake: %s of #%s unreadable: %s" % (MERGED, number, reason),
               file=sys.stderr)
