@@ -129,6 +129,7 @@ assert_eq "…and the nested caller still runs on" "SURVIVED" "$(out_of "$r")"
 # trap runs inside a process substitution too. The text is longer than a pipe and
 # grep's own buffer hold, so the writer is never done first. The writer holds
 # descriptor 9 as well, so run_case counts the rows only once it has ended.
+# The pulse reads one line past its bound, so the long one comes after that.
 early='exec 9>&1; trap "" PIPE; long=$(printf "%0300000d" 0); '
 r=$(run_case "-euo pipefail" "$early"'read -r -n 1 one < <(printf "%s\n" "$long"); echo "$one"')
 assert_eq "a writer whose reader stops early does fail (control)" "0|1" "$r"
@@ -148,8 +149,9 @@ assert_eq "…nor one that its activity line shows as busy" "BUSY|0" "$r"
 r=$(run_case "-euo pipefail" "$early"'eval "$(sed -n "/^_wip_payload()/,/^}/p" "'"$FLEET_PULSE"'")"
     OBSERVABILITY_WIP_PATHS_MAX=1
     _wip_payload "$BOT_DIR/data" canary repo " M one
- M $long" | grep -o "paths_shown.:1,.paths_total.:2"')
-assert_eq "…nor does a list of changed paths that ends at its bound" 'paths_shown":1,"paths_total":2|0' "$r"
+ M two
+ M $long" | grep -o "paths_shown.:1,.paths_total.:3"')
+assert_eq "…nor does a list of changed paths that ends at its bound" 'paths_shown":1,"paths_total":3|0' "$r"
 
 # --- handler must not pollute stdout -------------------------------------------
 # Under errtrace the trap fires INSIDE the failing command substitution, so any
