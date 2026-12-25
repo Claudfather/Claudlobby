@@ -66,6 +66,14 @@ A reviewer may get a draft that is only text in its assignment, with no commit.
 Then its verdict starts with `APPROVE draft` or `CHANGES draft`, followed by the
 draft's first words. Never invent a commit.
 
+A reviewer says `CHANGES` for something that has to be different before it goes
+out: it is wrong, unsafe, untested, or not what was asked. A slip beside the
+work, such as a miscounted total in the report about it, or a comment that is
+true but could be worded better, goes in your report next to an `APPROVE`. Never
+count as a slip: a wrong number, name or claim in what is delivered, a missing
+test, or anything about security, personal details, stored data or cost. If you
+can't tell whether it is only a slip, say `CHANGES`.
+
 ### What you can and can't reach
 
 Your tools, and the files in your copy of the project, are all you can reach.
