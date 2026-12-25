@@ -69,7 +69,7 @@ format and picks its own remedy from ``UNREACHABLE_REMEDIES`` below.
 WHERE THE DISCLOSURE GOES IS THE CALLER'S CALL, AND IT VARIES BY CONSUMER
 ------------------------------------------------------------------------
 Not a style preference — measured. ``dispatch-overdue.py``'s stdout is PARSED
-(``fleet-pulse.sh`` reads it with ``read -r`` into an orphan cache), so a
+(``fleet-pulse.sh`` reads it with ``read -r`` from a cache of its rows), so a
 disclosure line printed there becomes a phantom row, and that module already
 made this decision explicitly: its refusal goes to stderr. ``claudlobby
 report-back``'s stdout is a human table nothing parses, so a stderr-only
