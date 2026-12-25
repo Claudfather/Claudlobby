@@ -4,9 +4,10 @@ It is what somebody read, where and when. Nobody asks the provider for it, no si
 out ahead: a figure only gets older, and once its week is over it is not shown any more.
 
 Each reading is one ``usage_reading`` event of no team, because all teams on the computer can use the same login. For
-each login the one that was written last stands, so a typing mistake is put right by writing again. The time of writing
-decides and not the time of arrival, because a reading can wait in the queue while the record is away. The readings hang
-on the record's stand-in for no team, so a brief finds them without going through the computer's other events.
+each login the one that was written last stands, so a typing mistake is put right by writing again. The order of the
+record says which one that is, and no clock does: a reading goes into the record at once or not at all, and none waits in
+its queue. The readings hang on the record's stand-in for no team, so a brief finds them without going through the
+computer's other events.
 """
 
 from __future__ import annotations
@@ -112,11 +113,9 @@ def usage_readings(conn: sqlite3.Connection, now: datetime) -> list[dict]:
             data = json.loads(detail)["data"]
             _check(data["used_percent"], data["source"], login := data["login"])
             reading = _standing(data, now)
-            # One dated ahead of the clock gives way to any other: else a clock that was wrong once hides them all.
-            rank = not reading["dated_ahead"], datetime.fromisoformat(data["written_at"])
-            if data["by"] == "operator" and (login not in last or rank >= last[login][0]):
-                last[login] = rank, reading
-    readings = [last[login][1] for login in sorted(last, key=lambda login: login or "")]
+            if data["by"] == "operator":
+                last[login] = reading
+    readings = [last[login] for login in sorted(last, key=lambda login: login or "")]
     return [one for one in readings if one["dated_ahead"] or one["age_secs"] < _SPOKEN_OF.total_seconds()]
 
 
@@ -137,8 +136,8 @@ def read_usage_readings(root: Path, now: datetime) -> list[dict]:
 
 def record_usage_reading(root: Path, now: datetime, *, used: int, source: str, read_at: str | None = None,
                          resets_at: str | None = None, login: str | None = None) -> dict:
-    """Write one reading down for a person at this computer. Returns it, the one it replaces and whether the shared
-    record has it by now."""
+    """Write one reading down for a person at this computer, at once or not at all. Returns it and the one it
+    replaces."""
     from .operation_context import is_generated_caller
     from .plane import emit_api
     from .plane.fleet_events import fleet_event_request
@@ -153,13 +152,13 @@ def record_usage_reading(root: Path, now: datetime, *, used: int, source: str, r
         with suppress(UsageReadingError):  # the new one is written down all the same
             replaces = next((one for one in read_usage_readings(root, now) if one["login"] == login), None)
         try:
-            status = emit_api.emit_batch(root, [fleet_event_request(
+            emit_api.emit_batch(root, [fleet_event_request(
                 "usage_reading", fleet=_NO_TEAM, subject_kind="fleet", subject=_NO_TEAM, source="usage-reading",
-                key=str(uuid4()), occurred_at=data["read_at"], data=data)])[0].status
+                key=str(uuid4()), occurred_at=data["read_at"], data=data)], require_commit=True)
         except Exception as exc:
-            raise UsageReadingError(f"the shared record did not take the reading: {exc}", "recording_degraded") from exc
-    return {"reading": _standing(data, now), "replaces": replaces,
-            "recording": "queued" if status == "spooled" else "committed"}
+            raise UsageReadingError(f"the shared record did not take the reading ({exc}), and nothing is kept for later. "
+                                    "Write it down again; `host usage-reading show` prints what the record has") from exc
+    return {"reading": _standing(data, now), "replaces": replaces}
 
 
 def reading_line(reading: dict) -> str:

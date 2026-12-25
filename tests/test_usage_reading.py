@@ -15,7 +15,7 @@ from claudlobby.plane.db import open_ro
 from claudlobby.plane.fleet_events import fleet_event_request
 from claudlobby.plane.registries import SYSTEM_EVENT_SEVERITY
 from claudlobby.plane.retention import PRUNABLE_SYSTEM_EVENTS
-from claudlobby.usage_reading import record_usage_reading, usage_readings
+from claudlobby.usage_reading import read_usage_readings, record_usage_reading, usage_readings
 from tests.fixtures.current_runtime import current_runtime as cold, tmp_path  # noqa: F401 — selected activation
 from tests.package_fixtures import source_package
 from tests.test_brief import _find, _fleet, _seed_plane_for
@@ -76,7 +76,7 @@ def _said(brief):
 def test_a_reading_written_once_reaches_the_managers_of_both_teams(computer, capsys):
     typed = _ago(3 * HOUR + 24 * 60)
     answer = _record(capsys, computer, "--read-at", typed)["data"]
-    assert answer["recording"] == "committed" and answer["replaces"] is None
+    assert answer["replaces"] is None
     for team in ("north", "south"):
         assert _said(_brief(computer, team)) == ["week 90 % used, read 3h24m ago (usage page)"]
         assert _said(_brief(computer, team, "alex")) == [] == _brief(computer, team, "alex")["usage_readings"]
@@ -128,29 +128,32 @@ def test_no_figure_is_shown_once_the_week_is_over(computer, capsys):
     assert _said(_brief(computer, days=14)) == [] == _brief(computer, days=14)["usage_readings"]
 
 
-def test_a_reading_that_waited_in_the_queue_does_not_replace_a_newer_one(computer, capsys, monkeypatch):
-    """It was written first and reaches the record last."""
-    with monkeypatch.context() as away:
-        away.setattr(emit_api, "emit_batch", partial(emit_api.emit_batch, conn_factory=_down))
-        assert _record(capsys, computer, "--used", "40")["data"]["recording"] == "queued"
-        _record(capsys, computer, "--used", "50", "--login", "second")
-    _record(capsys, computer)
-    assert _said(_brief(computer)) == ["week 90 % used, read just now (usage page)"]
-    _call(capsys, computer, "plane", "spool", "retry")
-    assert _said(_brief(computer)) == ["week 90 % used, read just now (usage page)",
-                                       "login second: week 50 % used, read just now (usage page)"]
+@pytest.mark.parametrize("first, second, looks", [
+    (timedelta(hours=1), timedelta(0), (timedelta(0), timedelta(minutes=65))),
+    (timedelta(0), timedelta(days=-2), (timedelta(days=-2), timedelta(0), timedelta(hours=1)))],
+    ids=["ahead at the first reading", "behind at the second reading"])
+def test_a_wrong_clock_never_brings_a_replaced_reading_back(computer, first, second, looks):
+    """40 is written, then 90, and the clock is wrong for one of them by the time that is named. It is looked at while
+    the clock is wrong, once it is right, and later."""
+    now = datetime.now(timezone.utc)
+    for used, wrong in ((40, first), (90, second)):
+        record_usage_reading(computer, now + wrong, used=used, source="usage page")
+    for look in looks:
+        assert [reading["used_percent"] for reading in read_usage_readings(computer, now + look)] == [90], look
 
 
 def test_a_reading_dated_ahead_of_the_clock_shows_no_figure(computer, capsys):
-    """The clock was set back since, or it was ahead when the reading was written. Any other reading comes first."""
+    """The clock was set back since, or it was ahead when the reading was written. The next reading puts it right."""
     _record(capsys, computer, "--read-at", _ago(6 * DAY))
     ahead = _brief(computer, days=-30)
     assert _said(ahead) == ["no figure: the last reading is dated later than this computer's clock (usage page)"]
     reading, = ahead["usage_readings"]
     assert (reading["used_percent"], reading["age_secs"], reading["week_over"], reading["dated_ahead"]) == (
         None, None, False, True)
-    record_usage_reading(computer, datetime.now(timezone.utc) + timedelta(days=30), used=10, source="usage page")
-    assert _said(_brief(computer)) == ["week 90 % used, read 6d0h ago (usage page)"]
+    record_usage_reading(computer, datetime.now(timezone.utc) + timedelta(days=30), used=10, source="other page")
+    assert _said(_brief(computer)) == ["no figure: the last reading is dated later than this computer's clock (other page)"]
+    _record(capsys, computer)
+    assert _said(_brief(computer)) == ["week 90 % used, read just now (usage page)"]
 
 
 def test_a_replaced_reading_does_not_come_back(computer, capsys):
@@ -191,27 +194,23 @@ def test_a_team_cannot_be_named(computer, capsys):
     assert error["message"] == "a usage reading belongs to this computer and to no team: leave --fleet and --seed out"
 
 
-def test_a_reading_that_the_shared_record_does_not_have_says_so(computer, capsys, monkeypatch):
-    def broken(*_args, **_kwargs):
-        raise RuntimeError("no recorder")
-
-    monkeypatch.setattr(emit_api, "emit_batch", partial(emit_api.emit_batch, conn_factory=_down))
-    written = ["host", "usage-reading", "record", "--used", "90", "--source", "usage page"]
-    assert main(["--root", str(computer), *written]) == 0
-    assert capsys.readouterr().out.splitlines()[-1] == (
-        "The shared record is not available now. The reading waits in its queue, and managers see it once the queue "
-        "is taken in.")
-    monkeypatch.setattr(emit_api, "emit_batch", broken)
-    assert "no recorder" in _record(capsys, computer, expected=11)["error"]["message"]
-    assert _shown(capsys, computer) == []
+def test_a_reading_that_the_shared_record_does_not_take_waits_nowhere(computer, capsys, monkeypatch):
+    """One that came into the record later would replace a newer one. So the person hears of it and writes it again."""
+    _record(capsys, computer, "--used", "40")
+    with monkeypatch.context() as away:
+        away.setattr(emit_api, "emit_batch", partial(emit_api.emit_batch, conn_factory=_down))
+        error = _record(capsys, computer, expected=6)["error"]
+    assert error["code"] == "unavailable" and error["message"].startswith(
+        "the shared record did not take the reading (unable to open database file), and nothing is kept for later. ")
+    _call(capsys, computer, "plane", "spool", "retry")
+    assert [reading["used_percent"] for reading in _shown(capsys, computer)] == [40]
 
 
 def test_without_a_reading_the_brief_says_nothing(computer, capsys):
     brief = _brief(computer)
     assert brief["usage_readings"] == [] == _said(brief) and _find(brief, "usage_readings") == []
     assert main(["--root", str(computer), "host", "usage-reading", "show"]) == 0
-    assert capsys.readouterr().out == ("The shared record has no weekly-limit reading of the last 14 days. "
-                                       "One that still waits in its queue does not count.\n")
+    assert capsys.readouterr().out == "The shared record has no weekly-limit reading of the last 14 days.\n"
 
 
 def test_a_brief_that_cannot_read_them_says_so(computer, monkeypatch):
@@ -231,11 +230,12 @@ def test_an_event_that_is_no_reading_is_passed_over(computer, capsys):
     emit_api.emit_batch(computer, [_event(**wrong) for wrong in (
         {"login": 5}, {"login": ["second"]}, {"login": "two words"}, {"used_percent": "40"}, {"used_percent": 101},
         {"source": None}, {"source": "two\nlines"}, {"by": "timer"}, {"resets_at": 5}, {"written_at": None},
-        {"read_at": 5}, {"read_at": "yesterday"}, {"read_at": "9999-12-31T23:59:59Z"})])
+        {"written_at": "2026-01-05T08:31:00"}, {"read_at": 5}, {"read_at": "yesterday"}, {"read_at": "2026-01-05T08:31"},
+        {"read_at": "9999-12-31T23:59:59Z"})])
     emit_api.emit_batch(computer, [fleet_event_request(
         "usage_reading", fleet="_host", subject_kind="fleet", subject="_host", source="other", data={})])
-    assert _brief(computer)["usage_readings"] == _shown(capsys, computer) != []
-    assert [reading["used_percent"] for reading in _shown(capsys, computer)] == [90]
+    for readings in (_brief(computer)["usage_readings"], _shown(capsys, computer)):
+        assert [reading["used_percent"] for reading in readings] == [90]
     emit_api.emit_batch(computer, [_event()])  # with nothing wrong it is a reading like any other
     assert [reading["used_percent"] for reading in _shown(capsys, computer)] == [40]
 
