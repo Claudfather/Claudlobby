@@ -218,6 +218,10 @@ SYSTEM_EVENT_SEVERITY: dict[str, str] = {
     # (data.by, data.reason). fleet-pulse reads the stop door's local record, never these.
     "bot_stopped": "notice",
     "bot_started": "notice",
+    # #2065: who paused or resumed a fleet, and why. The check-in beat holds on the
+    # local pause record; `fleet_resumed` counts as a change for its quiet gate.
+    "fleet_paused": "notice",
+    "fleet_resumed": "notice",
     # #1924: historical launchd reenrollment deferral, retained for old facts.
     "job_reenroll_deferred": "notice",
     "alert_delivery_failed": "notice",
