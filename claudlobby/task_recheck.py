@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import re
 import sqlite3
 
 from .plane.ids import ID_PATTERNS, mint_msg_id
+from .plane.queries import ESCALATION_IGNORED
 from .request_facts import reconcile_facts
 from .request_queries import RequestQueryError, read_request
 from .request_receipts import MessageRouteBinding, ReceiptConflict, locked_request, semantic_digest
@@ -55,6 +56,8 @@ class RecheckSelection:
     issues: tuple[TaskIssue, ...]
     uncertain_request_ids: tuple[str, ...] = ()
     standing_task_ids: tuple[str, ...] = ()
+    #: By task ID, the questions still open on a task that went on after the last of them was asked, oldest first.
+    open_questions: dict[str, tuple[str, ...]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -156,19 +159,32 @@ def _person_assigners(conn: sqlite3.Connection, fleet_uid: str, tasks: list[Task
     return people
 
 
+def _went_on(task: Task, question_id: str) -> bool:
+    """Whether anything was recorded on the task after this question, other than a question."""
+    asked = next(event.ingest_seq for event in task.history if event.event_id == question_id)
+    return any(event.ingest_seq > asked and event.event not in (*ESCALATION_IGNORED, "escalated")
+               for event in task.history)
+
+
 def select(conn: sqlite3.Connection, *, root, fleet_uid: str, now: datetime,
            max_age_h: float = DEFAULT_MAX_AGE_H,
            repeat_h: float = DEFAULT_REPEAT_H,
            bot_uids: frozenset[str] | None = None) -> RecheckSelection:
     """One reducer snapshot; committed asks debounce by task and current link.
     With the fleet's bound `bot_uids`, a person's deadline-less assignment is a
-    disclosed standing goal rather than a due row (#2011)."""
+    disclosed standing goal rather than a due row (#2011). A task that waits for a
+    person's answer is left alone, unless something was recorded on it since: the
+    answer may have come another way, so the row names its open questions."""
     if max_age_h < 0 or repeat_h < 0:
         raise ValueError("recheck windows must be nonnegative")
     snapshot = read_tasks(conn, fleet_uid=fleet_uid)
     if any(issue.blocking for issue in snapshot.issues):
         raise RecheckUnresolved(snapshot.issues)
-    escalated = {row.task_id for row in waiting_questions(conn, snapshot, root=root)[0]}
+    asked: dict[str, tuple[str, ...]] = {}
+    for row in waiting_questions(conn, snapshot, root=root)[0]:
+        asked[row.task_id] = (*asked.get(row.task_id, ()), row.event_id)
+    went_on = {task_id: ids for task_id, ids in asked.items() if _went_on(snapshot.get(task_id), ids[-1])}
+    escalated = asked.keys() - went_on.keys()
     ordered = [task for task in sorted(snapshot.tasks, key=lambda item: (item.ingest_seq, item.task_id))
                if task.open]
     people = (_person_assigners(conn, fleet_uid, ordered, bot_uids)
@@ -224,7 +240,7 @@ def select(conn: sqlite3.Connection, *, root, fleet_uid: str, now: datetime,
         eligible.append(task)
     return RecheckSelection(tuple(eligible[:MAX_ROWS]), held, uncertain, waiting,
                             max(0, len(eligible) - MAX_ROWS), snapshot.issues,
-                            tuple(sorted(uncertain_requests)), standing)
+                            tuple(sorted(uncertain_requests)), standing, went_on)
 
 
 def _clip(value: str, length: int = 80) -> str:
@@ -239,7 +255,11 @@ def digest(selection: RecheckSelection, *, fleet: str, manager: str,
         assignment = task.current_assignment
         detail = f"assignment {assignment.assignment_id}, worker {assignment.assignee_uid}" if assignment else "queued, unassigned"
         deadline = f", deadline {assignment.expected_by}" if assignment and assignment.expected_by else ""
-        lines.append(f"task {task.task_id} ({_clip(task.title)}; {detail}{deadline})")
+        questions = selection.open_questions.get(task.task_id, ())
+        still = (f"; question {questions[0]} and {len(questions) - 1} more are still open:"
+                 " take back those you have the answer to" if len(questions) > 1 else
+                 f"; question {questions[0]} is still open: take it back if you have the answer" if questions else "")
+        lines.append(f"task {task.task_id} ({_clip(task.title)}; {detail}{deadline}{still})")
     note = f"; {selection.overflow} more due" if selection.overflow else ""
     waiting = f"; {selection.waiting} escalated and waiting on the human" if selection.waiting else ""
     return (f"{DIGEST_OPENING}{fleet}: {len(lines)} open task(s) past deadline or "

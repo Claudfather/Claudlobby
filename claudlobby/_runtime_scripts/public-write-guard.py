@@ -344,7 +344,9 @@ def _unfold(text: str, substs: list[str]) -> str:
             quote = "" if c == '"' else quote
         elif c in "'\"":
             quote = c
-        elif c == "#" and (not out or out[-1][-1] in " \t\n;&|()"):
+        # An escape or a substitution is one longer piece here, and part of its
+        # word: a `#` right behind it is in the word too.
+        elif c == "#" and (not out or out[-1] in " \t\n;&|()"):
             j = text.find("\n", i)
             i = n if j < 0 else j
             continue

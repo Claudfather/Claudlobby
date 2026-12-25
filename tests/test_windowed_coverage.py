@@ -184,15 +184,19 @@ class TestTheDoorsPrintIt:
         sess.conn = conn
         assert needle in _coverage_line(sess, window_s)
 
-    def test_an_install_whose_readers_predate_this_says_so(self, tmp_path):
+    @pytest.mark.parametrize("readers", [
+        SimpleNamespace(),
+        SimpleNamespace(coverage=lambda conn, family=None: (None, None, 0), coverage_line=PR.coverage_line),
+    ], ids=["without-coverage", "without-its-count"])
+    def test_an_install_whose_readers_predate_this_says_so(self, readers, monkeypatch):
         """The degradation path, and it is NOT dead code: it fired live the
         first time the door ran against a shared install that had not been
         updated. A door must not lose its answer because the sentence about
         that answer could not be built."""
+        from claudlobby.commands.events import _events_coverage_line
         from claudlobby.commands.status_read import _coverage_line
 
-        class _Old:
-            class pr:                      # readers without coverage()
-                pass
-
-        assert "predate" in _coverage_line(_Old(), 86400)
+        monkeypatch.setattr("claudlobby.paths.load_lib_module", lambda *_: readers)
+        for line in (_events_coverage_line(None, SimpleNamespace(lib=None), "24h"),
+                     _coverage_line(SimpleNamespace(pr=readers, conn=None), 86400)):
+            assert "predate" in line
