@@ -395,11 +395,27 @@ def _not_canonical(snapshot: TaskSnapshot, reference: str, kind: str, prefix: bo
     raise WrongTaskReferenceError(f"wrong reference: {reference}; inspect the scoped canonical object", hint=hint)
 
 
-def _lookup_snapshot(conn: sqlite3.Connection, fleet_uid: str, reference: str) -> TaskSnapshot:
+def _check_reference(fleet_uid: str, reference: str) -> None:
     _scope(fleet_uid)
     if not isinstance(reference, str) or not reference:
         raise TaskQueryError("a canonical ID is required")
-    return read_tasks(conn, fleet_uid=fleet_uid)
+
+
+#: An event names another task's assignment, or one that is gone: rows of other
+#: tasks decide whether that still blocks.
+_DECIDED_ELSEWHERE = {"mismatched_task_event", "dangling_task_event"}
+
+
+def _task_alone(conn: sqlite3.Connection, fleet_uid: str, task_id: str) -> Task | None:
+    """One task from its own rows, which cost the same however many tasks the fleet has.
+
+    None where only the fleet's read can answer: the ID is no task of this fleet,
+    or other tasks' rows decide one of its issues.
+    """
+    task = read_tasks(conn, fleet_uid=fleet_uid, task_ids=(task_id,)).get(task_id)
+    if task and any(issue.code in _DECIDED_ELSEWHERE for issue in task.issues):
+        return None
+    return task
 
 
 def show_task(conn: sqlite3.Connection, task_id: str, *, fleet_uid: str, prefix: bool = False) -> Task:
@@ -408,7 +424,11 @@ def show_task(conn: sqlite3.Connection, task_id: str, *, fleet_uid: str, prefix:
     With `prefix` (the public read door, #2380), a prefix that only one of the
     fleet's tasks starts with also resolves. Mutations never pass it.
     """
-    snapshot = _lookup_snapshot(conn, fleet_uid, task_id)
+    _check_reference(fleet_uid, task_id)
+    task = _task_alone(conn, fleet_uid, task_id)
+    if task is not None:
+        return task
+    snapshot = read_tasks(conn, fleet_uid=fleet_uid)
     task = snapshot.get(task_id)
     if task is None and prefix and _prefix_tag(task_id) == "wi_":
         matches = [task for task in snapshot.tasks if task.task_id.startswith(task_id)]
@@ -428,7 +448,13 @@ def show_assignment(conn: sqlite3.Connection, assignment_id: str, *, fleet_uid: 
     With `prefix` (the public read door, #2380), the one assignment of the
     fleet that a prefix names also resolves. Mutations never pass it.
     """
-    snapshot = _lookup_snapshot(conn, fleet_uid, assignment_id)
+    _check_reference(fleet_uid, assignment_id)
+    row = conn.execute("SELECT work_item_id FROM assignments WHERE assignment_id = ?", (assignment_id,)).fetchone()
+    task = _task_alone(conn, fleet_uid, row[0]) if row else None
+    for assignment in task.assignments if task else ():
+        if assignment.assignment_id == assignment_id and assignment.fleet_uid == fleet_uid:
+            return AssignmentView(assignment, task)
+    snapshot = read_tasks(conn, fleet_uid=fleet_uid)
     own = prefix and _prefix_tag(assignment_id) == "asg_"
     matches = []
     for task in snapshot.tasks:
