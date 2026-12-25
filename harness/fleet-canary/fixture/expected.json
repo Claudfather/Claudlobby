@@ -44,7 +44,7 @@
   },
   "bots": {
     "manager": {
-      "instruction_sha256": "fb31f3b18f17041bb620de3c17288591aa1dfa72ec3d5c0220f0289c13222c92",
+      "instruction_sha256": "7b46112574ad1517eae009a6531fe2ded36c387bfdccb620b78fc1928732aafb",
       "snippets": [
         {
           "source": "expertise/canary.md",
@@ -79,7 +79,7 @@
         "fleet-ops": {
           "resource": "command-reference.md",
           "files": {
-            "SKILL.md": "cf1afc8febe0a7e118f1fc50125e10653766eeae86fb5e1e11474713bdcb93b6",
+            "SKILL.md": "d4e5618543212d0c25c0e0de16d091e5dcd51d65a92b2fb526b64d67bbe2708b",
             "bootstrap.md": "76f2f19ef1d8ff8595e093f154accd1b9bf76abcbe453b9f8b08be200d9279e1",
             "command-reference.md": "27972e365be883f257541ff1c2263a2d4e22c635bf9ff713a02896b4e51db233",
             "context-reference.md": "356cc5e64a09dc98d52d1aa4754e7d57859f7a1c0311493c0f66ccbd367e13dd",
@@ -409,7 +409,7 @@
       ]
     },
     "worker": {
-      "instruction_sha256": "f631befae74cda2ab9ee4cd9c1958e0b678c1096ad6a9cbde0d6a356e380eaff",
+      "instruction_sha256": "01c9d8a7df077757260a16de1091348332e42ab36c8ab51f2e3ed5c07c26cd1b",
       "snippets": [
         {
           "source": "expertise/canary.md",
@@ -444,7 +444,7 @@
         "fleet-ops": {
           "resource": "command-reference.md",
           "files": {
-            "SKILL.md": "cf1afc8febe0a7e118f1fc50125e10653766eeae86fb5e1e11474713bdcb93b6",
+            "SKILL.md": "d4e5618543212d0c25c0e0de16d091e5dcd51d65a92b2fb526b64d67bbe2708b",
             "bootstrap.md": "76f2f19ef1d8ff8595e093f154accd1b9bf76abcbe453b9f8b08be200d9279e1",
             "command-reference.md": "27972e365be883f257541ff1c2263a2d4e22c635bf9ff713a02896b4e51db233",
             "context-reference.md": "356cc5e64a09dc98d52d1aa4754e7d57859f7a1c0311493c0f66ccbd367e13dd",
