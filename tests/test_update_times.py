@@ -111,18 +111,24 @@ def test_a_row_keeps_the_whole_wait_the_first_stop_and_the_last_start(scene):
         "The longest wait was 13 minutes, for example/worker to finish its turn.")
 
 
+def _one_time_of_two(scene):
+    """The lead's time is known, and the sentence does not read as if that were all."""
+    said = updater.away_words(scene.store.record)
+    assert said.startswith("1 bot was away about ") and said.endswith(", and 1 more has no time.")
+
+
 @pytest.mark.parametrize("says", [{"stop_asked": True}, {"outcome": operation.STARTED_SINCE}],
                          ids=["asked-to-stop", "started-by-somebody"])
-def test_a_bot_that_the_update_did_not_start_is_not_counted(scene, says):
+def test_a_bot_that_the_update_did_not_start_has_no_time(scene, says):
     """One was asked to stop meanwhile and stays down; the other was started again by somebody else."""
     scene.quiesce()
     scene.starts["a-worker"] = [(30, None, says)]
     scene.restore()
     assert set(scene.times("a-worker")) == {"stopping", "stopped"}
-    assert updater.away_words(scene.store.record).startswith("1 bot was away about ")
+    _one_time_of_two(scene)
 
 
-def test_a_bot_that_came_up_after_the_update_had_given_up_on_it_is_not_counted(scene):
+def test_a_bot_that_came_up_after_the_update_had_given_up_on_it_has_no_time(scene):
     """The next try starts nothing: it only looks at that start again, hours later. Nobody saw when the bot was back."""
     scene.quiesce()
     scene.starts["a-worker"] = [(20, UpdateError("not ready yet"), {"readiness": "one"}), (0, None, {})]
@@ -131,15 +137,30 @@ def test_a_bot_that_came_up_after_the_update_had_given_up_on_it_is_not_counted(s
     scene.clock.now += 180 * MIN
     assert operation.restore_operation(scene.store, None)["health_errors"] == {}
     assert scene.times("a-worker") == first and first["ready"] is None
-    assert updater.away_words(scene.store.record).startswith("1 bot was away about ")
+    _one_time_of_two(scene)
+
+
+def test_a_wait_that_cannot_be_saved_does_not_hide_why_it_ended(scene, monkeypatch, capsys):
+    """The disk is full by the time the wait has run out. The person still reads that the bot was at work."""
+    scene.busy["worker"] = [(600, bot_operations.BotLifecycleError("still waiting"))]
+    save = scene.store.save
+
+    def full(record):
+        if "waited_s" in record["consumers"]["a-worker"].get("times", {}):
+            raise OSError("no space left on device")
+        save(record)
+    monkeypatch.setattr(scene.store, "save", full)
+    with pytest.raises(bot_operations.BotLifecycleError, match="still waiting"):
+        scene.quiesce()
+    assert capsys.readouterr().err == "claudlobby update: the wait for a-worker was not recorded: OSError\n"
 
 
 def _record(*bots, phase="done"):
-    """A finished update of these bots: (seconds away, seconds that the update waited for it)."""
+    """A finished update of these bots: (seconds away, or None, seconds that the update waited for it)."""
     record = _progress_record()
     row = record["consumers"].pop("lead.service")
     for index, (away, waited) in enumerate(bots):
-        times = {"stopping": 5000, "stopped": 5010, "starting": 5020, "ready": 5000 + away}
+        times = {"stopping": 5000, "stopped": 5010, "starting": 5020, "ready": None if away is None else 5000 + away}
         record["consumers"][f"b{index}.service"] = {
             "intent": {**row["intent"], "declaration": {"fleet": "studio", "bot": f"b{index}"}},
             "stop": "done", "restore": "done", "times": {**times, **({"waited_s": waited} if waited else {})}}
@@ -154,15 +175,21 @@ def _record(*bots, phase="done"):
      "2 bots were away about 5 minutes. The longest wait was less than a minute, for studio/b1 to finish its turn."),
     ([(20, 0), (50, 0)], "2 bots were away less than a minute."),
     ([(20, 0), (3 * MIN, 0)], "2 bots were away up to 3 minutes."),
+    # The bot that never reported ready may have been away the longest.
+    ([(5 * MIN, 40), (8 * MIN, 3 * MIN), (6 * MIN, 0), (None, 0)],
+     "3 bots were away 5 to 8 minutes, and 1 more has no time. The longest wait was 3 minutes, for studio/b1 to finish "
+     "its turn."),
+    ([(None, 0), (4 * MIN, 0), (None, 0)], "1 bot was away about 4 minutes, and 2 more have no time."),
     # A clock that was set back in between says nothing of that bot.
-    ([(-5, 0), (4 * MIN, 0)], "1 bot was away about 4 minutes."),
-], ids=["range", "one", "rounded", "seconds", "from-seconds", "clock-back"])
+    ([(-5, 0), (4 * MIN, 0)], "1 bot was away about 4 minutes, and 1 more has no time."),
+], ids=["range", "one", "rounded", "seconds", "from-seconds", "one-unknown", "two-unknown", "clock-back"])
 def test_the_words_give_the_range_and_the_longest_wait(bots, words):
     assert updater.away_words(_record(*bots)) == words
 
 
 def test_an_update_that_is_not_done_or_knows_no_times_says_nothing():
     assert updater.away_words(_record((300, 0), phase="restore")) is None
+    assert updater.away_words(_record((None, 0))) is None
     record = _record((300, 0))
     del record["consumers"]["b0.service"]["times"]["stopping"]  # stopped by an older version, which noted no times
     assert updater.away_words(record) is None

@@ -24,9 +24,9 @@ from .activation_identity import (read_registry_identity_bindings, identity_bind
 from .config_install import prepare_publication, apply_publication, verify_authored_publication
 from .config_plan import ConfigInputChanged, read_rendered
 from .config_units import UnitDriftError
-from .git_update import (MissionConflict, UpdateError, _epoch, _git, _head, _reason, _sync, added_bot, changed_words,
-                         failed_words, record_progress_wait, assert_conversion_retired, record_coverage, replaced_record,
-                         this_run, unconsented_candidate, undivided)
+from .git_update import (MissionConflict, UpdateError, _epoch, _git, _head, _reason, _say, _sync, added_bot,
+                         changed_words, failed_words, record_progress_wait, assert_conversion_retired, record_coverage,
+                         replaced_record, this_run, unconsented_candidate, undivided)
 from .installation import install_launcher, install_updater
 from .plane.db import db_file, connect_ro
 from .runtime_versions import SQL_SCHEMA_VERSION
@@ -431,9 +431,12 @@ def _checkpoint(store, key, adapter):
                                         operation_id=progress["checkpoint_operation"], on_busy=on_busy, **options)
     except (OSError, ValueError, RuntimeError):
         if busy_since is not None:
-            record = store.load()
-            times(record)
-            store.save(record)
+            try:
+                record = store.load()
+                times(record)
+                store.save(record)
+            except Exception as exc:  # why the wait ended still stands
+                _say(f"claudlobby update: the wait for {key} was not recorded: {type(exc).__name__}")
         raise
     # Interrupted observation resumes the same operation without model sends.
     record = store.load()
