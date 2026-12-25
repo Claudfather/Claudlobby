@@ -37,6 +37,8 @@ from tests.test_plane_owner_setup import ALIAS, FakeCard
 from tests.settle_clock import moving_catalog_gate
 from tests.test_update_addition import _nothing_pending
 
+#: The live poll's answer for a team whose bots are all up (``sampler.team_live``).
+UP = {"live": "up", "down": []}
 GOAL = 'Build a "small" page: it lists my reading, newest first, and nothing else'
 
 
@@ -955,7 +957,7 @@ def test_a_started_team_removed_from_the_configuration_is_over(tmp_path, monkeyp
     _committed_now(monkeypatch, set())
     assert computer.team() == {"state": "none"}
     asked = []
-    after = SetupEngine(computer.access, live=lambda fleet: asked.append(fleet) or "up").state(object())
+    after = SetupEngine(computer.access, live=lambda fleet: asked.append(fleet) or UP).state(object())
     assert after["teams"] == 0 and after["team"]["start"] == {"state": "none"}
     assert asked == [], "an ended start asks nothing of the live poll"
 
@@ -971,7 +973,7 @@ def test_an_older_settled_start_with_a_newer_team_configuration(tmp_path, monkey
     # A configuration that cannot be read says nothing of the team: the start stands, and only liveness says it runs.
     _committed_now(monkeypatch, None)
     assert team_start.team_state(computer.access, computer.case.installation, live=lambda fleet: None) == {
-        "state": "running", "request_id": ids["request_id"], "goal": {"state": "sent"}, "live": "unknown"}
+        "state": "running", "request_id": ids["request_id"], "goal": {"state": "sent"}, "live": "unknown", "down": None}
 
 
 @contextmanager
@@ -998,8 +1000,8 @@ def test_a_running_team_s_computer_says_what_it_cannot_read(tmp_path, monkeypatc
     from claudlobby.plane.db import db_file
     computer = Started(tmp_path, monkeypatch)
     monkeypatch.setattr(OwnerSetup, "session", lambda self, reader: None)
-    engine = SetupEngine(computer.access, live=lambda fleet: "up")
-    running = {"state": "running", "request_id": _running(computer)["request_id"], "goal": {"state": "sent"}, "live": "up"}
+    engine = SetupEngine(computer.access, live=lambda fleet: UP)
+    running = {"state": "running", "request_id": _running(computer)["request_id"], "goal": {"state": "sent"}, **UP}
     config, record, database = computer.root / "state/config.json", computer.root / "state/update.json", db_file(computer.root)
 
     def said():
@@ -1014,7 +1016,7 @@ def test_a_running_team_s_computer_says_what_it_cannot_read(tmp_path, monkeypatc
     for how in ("damaged", *(("closed",) if os.geteuid() else ())):
         with _broken(config, how):
             # Its last update still says that a start added the team, so the computer is still started.
-            assert said() == ("started", None, running, None, None, None), how
+            assert said() == ("started", None, {**running, "down": None}, None, None, None), how
         with _broken(record, how):
             # The team is still listed, so the computer is still started.
             assert said() == ("started", 1, {"state": "unknown"}, {"state": "unknown", "request_id": None}, 0, []), how
@@ -1084,11 +1086,14 @@ def test_a_started_team_that_stopped_says_so_by_the_owner_door_s_live_poll(tmp_p
     sampler = app.read_app.app.state.sampler
     engine = app.connected_setup.engine
     running = {"state": "running", "request_id": ids["request_id"], "goal": {"state": "sent"}}
-    for panes, live in [([], "sampling"), ([{"fleet": "web-app", "bot": "lead", "status": "up"}], "up"),
-                        ([{"fleet": "web-app", "bot": "lead", "status": "down"},
-                          {"fleet": "other", "bot": "lead", "status": "up"}], "down")]:
+    lead, gone, engineer = ({"fleet": "web-app", "bot": bot, "status": status}
+                            for bot, status in [("lead", "up"), ("left-the-team", "down"), ("engineer", "down")])
+    for panes, live, down in [
+            ([], "sampling", None), ([lead], "up", []),
+            ([lead, gone, engineer, engineer], "up", ["engineer"]),  # one that is up hides nobody; one that left is not named
+            ([{**lead, "status": "down"}, {"fleet": "other", "bot": "lead", "status": "up"}], "down", ["lead"])]:
         sampler._panes = panes
-        assert engine.state(object())["team"]["start"] == {**running, "live": live}, live
+        assert engine.state(object())["team"]["start"] == {**running, "live": live, "down": down}, live
     # Without a live poll (today's guide, the stdio run) the start says nothing of liveness, as before.
     assert computer.team() == running
 
@@ -1099,10 +1104,10 @@ def test_team_live_reads_the_live_poll_s_cache_for_one_team():
 
     up, down, sampling = ({"fleet": "web-app", "bot": bot, "status": status}
                           for bot, status in [("lead", "up"), ("coder", "down"), ("tester", "sampling")])
-    assert team_live(_Sampler([down, up]), "web-app") == "up"
-    assert team_live(_Sampler([down]), "web-app") == "down"
-    assert team_live(_Sampler([down, sampling]), "web-app") == "sampling", "no evidence is not down"
-    assert team_live(_Sampler([{**up, "fleet": "other"}]), "web-app") == "sampling", "not found yet"
+    assert team_live(_Sampler([down, up, sampling]), "web-app") == {"live": "up", "down": ["coder"]}
+    assert team_live(_Sampler([down]), "web-app") == {"live": "down", "down": ["coder"]}
+    assert team_live(_Sampler([down, sampling]), "web-app") == {"live": "sampling", "down": ["coder"]}, "no evidence is not down"
+    assert team_live(_Sampler([{**down, "fleet": "other"}]), "web-app") == {"live": "sampling", "down": None}, "not found yet"
     stopped, no_tmux, broken = _Sampler([up]), _Sampler([up]), _Sampler([up])
     stopped.snapshot = lambda: {"panes": [up], "sampler_running": False}
     no_tmux.available = False

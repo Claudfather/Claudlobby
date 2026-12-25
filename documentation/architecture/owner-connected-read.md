@@ -294,7 +294,9 @@ nothing is sent; both also after a later update);
 is seen to be gone (killed, or the computer restarted), which goes on by that
 request; or a cleared start whose changed team file was kept, with `kept_file`
 naming where, which a team run with `again` passes over; `running` once the finish settled, with its `goal`
-(`state` and `reason` only; `state` is `none` for a start with no goal); and
+(`state` and `reason` only; `state` is `none` for a start with no goal), `live`
+(`up`, `down`, `sampling` or `unknown`) and `down`, the names of the team's bots
+that were found down, or null when nobody can say; and
 `unknown` when it cannot be read. A start cleared before dispatch reads as nothing
 started. A view that finds no `start` key is talking to an older core. `helper` is
 `asleep` until Claude is linked, then `later`. Later versions add keys and states
