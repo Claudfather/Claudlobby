@@ -1818,7 +1818,7 @@ def test_the_update_renders_this_computers_settings_through_the_built_environmen
     """Without the settings variable the render takes the packaged default and drops the lasting service.
 
     The updater then refuses the update before maintenance (it never removes a
-    consumer), and leaves its record at `prepare`. With the variable, the same
+    consumer), and closes it. With the variable, the same
     computer's update renders the service and reaches `done`
     (`test_a_started_computer_moves_to_a_named_revision`).
     """
@@ -1831,53 +1831,59 @@ def test_the_update_renders_this_computers_settings_through_the_built_environmen
     with pytest.raises(UpdateError, match="candidate removes native consumers"):
         _as_the_script_runs(case, monkeypatch, "apply", later, without=("CLAUDLOBBY_HOST_SYSTEM_YAML",))
     record = read_update(case.installation)
-    assert (record["target"], record["phase"], record["maintenance"]) == (later, "prepare", False)
-    assert record.get("job_dispatch") is None and case.installation.preflight() == case.target
+    assert (record["request_id"], record["phase"]) == (started["request_id"], "done")
+    assert case.installation.preflight() == case.target
 
 
 SETTINGS = ("CLAUDLOBBY_HOST_SYSTEM_YAML",)
 
 
 def _refused_without_settings(tmp_path, monkeypatch):
-    """A started computer whose update to a later revision was refused at prepare, its settings unnamed."""
+    """A started computer whose update to a later revision was refused at prepare, its settings unnamed, by an
+    updater from before such an update closed itself: its record is still there."""
+    from claudlobby import git_update as updater
     from claudlobby.git_update import read_update
     from tests.no_team_start import Case
     case = Case(tmp_path, monkeypatch, owner="on", home=tmp_path / "account")
     case.start()
     later, _ = _recorded_source(case, tmp_path)
-    with pytest.raises(UpdateError, match=f"removal is unsupported in this update: {LASTING}; "
-                                          ".*check that CLAUDLOBBY_HOST_SYSTEM_YAML names that file"):
-        _as_the_script_runs(case, monkeypatch, "apply", later, without=SETTINGS)
+    with monkeypatch.context() as patch:
+        patch.setattr(updater, "close_refused_update", lambda *_args: None)
+        with pytest.raises(UpdateError, match=f"removal is unsupported in this update: {LASTING}; "
+                                              ".*check that CLAUDLOBBY_HOST_SYSTEM_YAML names that file"):
+            _as_the_script_runs(case, monkeypatch, "apply", later, without=SETTINGS)
     refused = read_update(case.installation)
     assert (refused["target"], refused["phase"], refused["finalized"]) == (later, "prepare", False)
     assert refused["candidate_render"] and refused.get("job_dispatch") is None
     return case, later, refused
 
 
-def test_a_refused_candidate_renders_again_once_its_cause_is_fixed(tmp_path, monkeypatch):
+@pytest.mark.parametrize("fixed", [True, False], ids=["cause fixed", "cause still there"])
+def test_a_refused_candidate_renders_again_once_its_cause_is_fixed(tmp_path, monkeypatch, fixed):
     """A prepare refusal before consent does not replay its stale render for good (2026-12-10).
 
-    Continuing with the cause unfixed renders again and refuses the same way; a
-    different target still waits for this one; continuing with the settings named
-    renders afresh and finishes the same request.
+    Continuing with the settings named renders afresh and finishes the same request. With the cause unfixed it
+    renders again, refuses the same way and is closed, so the same command to update starts anew.
     """
     from claudlobby.git_update import read_update
     case, later, refused = _refused_without_settings(tmp_path, monkeypatch)
     case.trace.clear()
-    with pytest.raises(UpdateError, match=f"removal is unsupported in this update: {LASTING}"):
-        _as_the_script_runs(case, monkeypatch, "continue", without=SETTINGS)
-    assert case.trace == ["authorize", "retire-render", "render", "connectors", "prepare"]
-    again = read_update(case.installation)
-    assert again["request_id"] == refused["request_id"] and again["candidate_render"] == refused["candidate_render"]
-    assert "render_retirement" not in again
-    with pytest.raises(UpdateError, match="continue the existing frozen target"):
-        _as_the_script_runs(case, monkeypatch, "apply", case.add_target())
-    case.trace.clear()
-    code, continued = _as_the_script_runs(case, monkeypatch, "continue")
+    command = ["continue"]
+    if not fixed:
+        with pytest.raises(UpdateError, match=f"removal is unsupported in this update: {LASTING};.*"
+                                              " Nothing was stopped, and the update was closed"):
+            _as_the_script_runs(case, monkeypatch, "continue", without=SETTINGS)
+        assert case.trace == ["authorize", "retire-render", "render", "connectors", "prepare", "retire-render"]
+        stands = read_update(case.installation)
+        assert stands["phase"] == "done" and stands["request_id"] != refused["request_id"]
+        case.trace.clear()
+        command = ["apply", later]
+    code, continued = _as_the_script_runs(case, monkeypatch, *command)
     assert code == 0 and continued["job"] == {"dispatch": "started"}
     assert case.trace[:5] == ["authorize", "retire-render", "render", "connectors", "prepare"]
     record = continued["update"]
-    assert (record["request_id"], record["target"], record["phase"]) == (refused["request_id"], later, "quiesce")
+    assert (record["request_id"] == refused["request_id"]) is fixed
+    assert (record["target"], record["phase"]) == (later, "quiesce")
     assert record["config_fingerprint"] != refused["candidate_render"] and LASTING in record["consumers"]
     finished = case.run_job()
     assert finished["phase"] == "done" and finished["health_errors"] == {} and LASTING in finished["consumers"]
@@ -1886,7 +1892,8 @@ def test_a_refused_candidate_renders_again_once_its_cause_is_fixed(tmp_path, mon
 
 @pytest.mark.parametrize("held", ["finalized", "dispatched", "bound", "job support"])
 def test_a_refused_candidate_with_consent_or_a_job_keeps_its_render(tmp_path, monkeypatch, held):
-    """Once finalized, dispatched or bound to its job, a refused operation never re-renders."""
+    """Once finalized, dispatched or bound to its job, a refused operation never re-renders. One that nothing
+    dispatched closes, its render included."""
     from claudlobby import update_entry
     from claudlobby.git_update import UpdateStore, read_update, unconsented_candidate
     case, _, refused = _refused_without_settings(tmp_path, monkeypatch)
@@ -1907,8 +1914,12 @@ def test_a_refused_candidate_with_consent_or_a_job_keeps_its_render(tmp_path, mo
     # The cause is fixed, but this render is the operation's: it is never replaced.
     with pytest.raises(UpdateError, match="removal is unsupported"):
         _as_the_script_runs(case, monkeypatch, "continue")
-    assert "retire-render" not in case.trace and "render" not in case.trace
-    assert (render / "render.json").read_bytes() == manifest
+    assert "render" not in case.trace
+    if held == "finalized":
+        assert case.trace[-2:] == ["prepare", "retire-render"] and not render.exists()
+        assert read_update(case.installation)["request_id"] != refused["request_id"]
+        return
+    assert "retire-render" not in case.trace and (render / "render.json").read_bytes() == manifest
     assert read_update(case.installation)["candidate_render"] == refused["candidate_render"]
 
 
@@ -2845,8 +2856,8 @@ def _unopened(level):
 @pytest.mark.skipif(os.geteuid() == 0, reason="root opens any file")
 @pytest.mark.parametrize("whose", ["team", "bot"])
 def test_a_level_that_cannot_be_opened_stops_an_update_while_every_bot_runs(tmp_path, monkeypatch, capsys, whose):
-    """The bots it would stop could not start again. `apply`, `continue` and `status` each name the file and what
-    to do, and `continue` goes on with the same update once that is done."""
+    """The bots it would stop could not start again. `apply` and `status` each name the file and what to do, and
+    `apply` goes in once that is done."""
     from claudlobby import git_update as updater
     case, level = _switched_team(tmp_path, monkeypatch)
     if whose == "bot":
@@ -2864,22 +2875,24 @@ def test_a_level_that_cannot_be_opened_stops_an_update_while_every_bot_runs(tmp_
         return result
     monkeypatch.setattr(updater, "_application_stage", stage)
     later, _ = _recorded_source(case, tmp_path)
-    for command, renders in ((("apply", later), 2), (("continue",), 1)):
+    earlier = updater.read_update(case.installation)["request_id"]
+    said = (f"The update to {later} was refused while it was being prepared: {_unopened(level)}. Nothing was stopped, "
+            "and the update was closed. Once that is put right, run host update apply."
+            ).replace(str(case.root), "<data root>")
+    for renders in (2, 1):
         case.trace.clear()
-        code, told = _command(case, monkeypatch, capsys, *command)
+        code, told = _command(case, monkeypatch, capsys, "apply", later)
         assert (code, case.trace.count("render")) == (6, renders)
-        said = f"The update stopped during render: {_unopened(level)}".replace(str(case.root), "<data root>")
         assert told == ("update: a .env file cannot be opened: rendering again\n" * (renders - 1)
-                        + f"claudlobby update: {said}. Once that is put right, run host update continue.\n")
+                        + f"claudlobby update: {said}\n")
         record = updater.read_update(case.installation)
-        assert (record["phase"], record["finalized"], record.get("job_dispatch")) == ("prepare", False, None)
+        assert (record["phase"], record["request_id"]) == ("done", earlier)
         assert "quiesce" not in case.trace and case.native.states == before
-        view = updater._status(case.installation, "status")
-        assert view["stopped"] == {"message": said, "next": "claudlobby host update continue"}
+        assert updater._status(case.installation, "status")["closed"]["message"].endswith(f": {said}")
     level.chmod(0o600)
-    assert _command(case, monkeypatch, capsys, "continue") == (0, "")
+    assert _command(case, monkeypatch, capsys, "apply", later) == (0, "")
     done = case.run_job()
-    assert (done["phase"], done["health_errors"], done["request_id"]) == ("done", {}, record["request_id"])
+    assert (done["phase"], done["health_errors"], done["target"]) == ("done", {}, later)
     assert _said(case) is None
 
 

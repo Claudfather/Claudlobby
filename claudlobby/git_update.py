@@ -3549,7 +3549,8 @@ def _apply_or_continue(installation, *, target=None, initialization=None, prepar
         if closed is not None and not _pending(record):
             return {"update": record, "dispatch": "closed", "message": _closed_words(closed)}
         if record is None or (target is None and record["phase"] == "done" and not record.get("health_errors")):
-            return {"update": record, "dispatch": "nothing_pending"}
+            said = _closed_since(store, record)  # a person who put it right may try `continue` first
+            return {"update": record, "dispatch": "nothing_pending", **({"message": said} if said else {})}
         if prepare_only:
             return {"update": record, "dispatch": "prepared"}
         observed, dispatch = _dispatch_locked(store, record)

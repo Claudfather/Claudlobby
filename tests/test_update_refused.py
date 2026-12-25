@@ -92,7 +92,8 @@ def test_a_refused_update_closes_itself_and_the_next_one_goes_in(tmp_path, monke
     said = _view(case)["closed"]["message"]
     assert re.fullmatch(r"A later update was closed at \S+Z: "
                         + re.escape(_words(later, why)) + " Once that is put right, run host update apply[.]", said)
-    assert updater.apply_or_continue(case.installation)["dispatch"] == "nothing_pending"
+    went_on = updater.apply_or_continue(case.installation)
+    assert (went_on["dispatch"], went_on["message"]) == ("nothing_pending", said)
     # The repair is a later version.
     assert case.update(repaired := case.add_target("The repair"))["phase"] == "done"
     assert read_update(case.installation)["target"] == repaired and _running(case) and "closed" not in _view(case)

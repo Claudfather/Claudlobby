@@ -257,8 +257,7 @@ def test_a_switch_to_on_says_what_on_this_computer_holds_the_job_back(tmp_path):
     link.parent.mkdir()
     link.symlink_to(folder / "com.alpha.job.timer")
     row["installed"] = []
-    with pytest.raises(services.UpdateError, match=f"Remove {link}, run systemctl --user "
-                       "daemon-reload, then run claudlobby host update continue"):
+    with pytest.raises(services.UpdateError, match=f"Remove {link}, then run systemctl --user daemon-reload$"):
         services._follow_switches([row], before, now, None, folder, {}, set(), "Linux")
 
 
