@@ -1614,7 +1614,7 @@ class TestClaudronDoor:
         warnings = self._warnings(fleet_dir)
         assert any("is not a directory on this host" in w for w in warnings), warnings
 
-    @pytest.mark.parametrize("written", ["vault", "~/vault", "${HOME}/vault"])
+    @pytest.mark.parametrize("written", ["vault", "~/vault", "${HOME}/vault", "/srv/${TEAM}/vault"])
     def test_a_path_that_is_not_a_full_one_warns_though_the_vault_is_there(
         self, fleet_dir, tmp_path, monkeypatch, written
     ):
