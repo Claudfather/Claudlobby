@@ -315,12 +315,42 @@ def private_listener(path: Path):
                 os.fsync(lease)
 
 
+async def _until_stopped(lookup):
+    """What ``lookup`` gives, where a first stop cancels it at its next wait instead of breaking in where it is,
+    so a process that is being started is still taken over and ended. A second stop breaks in."""
+    import asyncio
+
+    loop, task, asked = asyncio.get_running_loop(), asyncio.current_task(), []
+
+    def stop(signum, frame):
+        if asked:
+            raise KeyboardInterrupt
+        asked.append(signum)
+        task.cancel()
+        loop.call_soon_threadsafe(lambda: None)  # wakes a loop that is waiting, as asyncio's own Ctrl-C does
+
+    previous = {each: signal.signal(each, stop) for each in (signal.SIGTERM, signal.SIGINT)}
+    answer, failed = None, None
+    try:
+        answer = await lookup()
+    except Exception as error:
+        failed = error
+    finally:
+        for each, handler in previous.items():
+            signal.signal(each, handler)
+    if asked:
+        raise asyncio.CancelledError  # it ended as the stop came: no wait was left to cancel it at
+    if failed is not None:
+        raise failed
+    return answer
+
+
 def _wait_for_own_origin(verifier):
     """This computer's own address on Tailscale, as its native client tells it.
 
     Waits while there is none: after a boot Tailscale can still be starting, and one that is signed out stays so
     until a person signs in. Ending instead would only have the service manager start this again every few seconds.
-    None when it is stopped meanwhile. SIGTERM ends it as Ctrl-C does, so a lookup under way is ended too.
+    None when it is stopped meanwhile, with a lookup under way ended too.
     """
     import asyncio
 
@@ -332,7 +362,7 @@ def _wait_for_own_origin(verifier):
     try:
         while True:
             try:
-                origin = own_origin(asyncio.run(verifier.server_status()))
+                origin = own_origin(asyncio.run(_until_stopped(verifier.server_status)))
                 reason = "Tailscale is signed out, offline or gives this computer no .ts.net name"
             except AccessDenied:
                 origin, reason = None, "Tailscale uses another control server"
@@ -345,7 +375,7 @@ def _wait_for_own_origin(verifier):
                 said = reason
             time.sleep(delay)
             delay = min(2 * delay, 30)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, asyncio.CancelledError):
         return None
     finally:
         signal.signal(signal.SIGTERM, previous)

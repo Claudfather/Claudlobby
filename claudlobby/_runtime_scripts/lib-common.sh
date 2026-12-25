@@ -566,11 +566,14 @@ session_cli_path() {
 # --- Browser processes ------------------------------------------------------
 # What makes a process a browser: anchored alternatives over its executable's
 # name, so `chrome-notes.sh` or a checkout named `playwright-tests` is not one.
-# `headless_shell` is what recent Playwright execs; the crashpad handlers are
-# the stragglers that outlive a browser. orphan-browser-reaper.sh reaps by it
-# and fleet-pulse's browser check reports by it (#2332), so the two never
-# disagree about what a browser is.
-BROWSER_EXE_PATTERN='^(chromium|chromium-browser|chrome|google-chrome|google-chrome-stable|Google Chrome|Google Chrome Helper|chrome_crashpad_handler|crashpad_handler|headless_shell|playwright|playwright.sh|msedge|Microsoft Edge)$'
+# Playwright's headless browser is `headless_shell` or, in newer builds,
+# `chrome-headless-shell`; the crashpad handlers are the stragglers that outlive
+# a browser. orphan-browser-reaper.sh reaps by it and fleet-pulse's browser check
+# reports by it (#2332): one list for both. The check reads an executable's own
+# name. The reaper reads a process's comm, which Linux cuts at 15 characters, so
+# the newer shell is in the list as `chrome-headless` too. The other long names
+# are not here in their cut form, so on Linux the reaper does not see them.
+BROWSER_EXE_PATTERN='^(chromium|chromium-browser|chrome|google-chrome|google-chrome-stable|Google Chrome|Google Chrome Helper|chrome_crashpad_handler|crashpad_handler|headless_shell|chrome-headless-shell|chrome-headless|playwright|playwright.sh|msedge|Microsoft Edge)$'
 
 # --- Portable external tools ------------------------------------------------
 # timeout(1) and flock(1) are GNU/util-linux — absent on a stock macOS host.
@@ -1486,8 +1489,8 @@ _bot_token_places_read() (
     channel="$TELEGRAM_STATE_DIR"
     conf="$(cat "$1/bot.conf")"
     begin="(^|[^A-Za-z0-9_])"
-    # Unless bot.conf names the folder, the plugin may read one of its own choice.
-    [ -n "$channel" ] && [ "$(_lines "$conf" "${begin}TELEGRAM_STATE_DIR=")" -gt 0 ] || exit 1
+    # Unless one of them names the folder, the plugin may read one of its own choice.
+    [ -n "$channel" ] || exit 1
     names="(TELEGRAM_(BOT_TOKEN|STATE_DIR|TOKEN_ENV_NAME))"
     named="" assigned=1 given=""
     if _bot_named_token && [ -n "$TELEGRAM_TOKEN_ENV_NAME" ]; then
@@ -1500,9 +1503,6 @@ _bot_token_places_read() (
     elif [ -n "$TELEGRAM_BOT_TOKEN" ]; then
         # Whether the session has it hangs on who started tmux.
         [ -z "$_token_handed_down" ] || exit 1
-        # So it does for one that no file exports; bot.conf exports all it sets.
-        assigned="$(_lines "$conf" "${begin}TELEGRAM_BOT_TOKEN=")"
-        given="^[[:space:]]*export[[:space:]]+TELEGRAM_BOT_TOKEN="
     fi
     set="^[[:space:]]*(export[[:space:]]+)?"
     word="('[^']*'|\"[^\"\`\\]*\"|[^][:space:]'\"\`;|&<>()\\])*"
@@ -4413,9 +4413,12 @@ pane_is_idle() {
     # Never a pipe into grep (#2428, #2863). grep -q exits at its first match; the
     # pane lines still to be written then met a closed pipe, and under pipefail
     # that failure read the match as a miss: an idle screen read as not idle. A
-    # process substitution's status is never asked. Not a here-string either: it
+    # process substitution's status is never asked, but the trap of
+    # install_error_trap runs in it too. Under systemd, which ignores SIGPIPE,
+    # printf fails there instead of dying, so `|| true`: without it a screen that
+    # was read right left a script_error (#1707). Not a here-string either: it
     # can need a file (see first_bot_with_conf_any_fleet).
-    grep -qE "$_idle_pattern" < <(printf '%s\n' "$text" 2>/dev/null)
+    grep -qE "$_idle_pattern" < <(printf '%s\n' "$text" 2>/dev/null || true)
 }
 
 # Base busy-detection regex — single source of truth for keepalive.sh
@@ -4459,8 +4462,8 @@ pane_is_busy() {
     fi
     # The text comes as in pane_is_idle, and for the same reasons. Behind a pipe
     # into grep (#2428) a running turn read as not busy.
-    grep -qE "$_busy_pattern" < <(printf '%s\n' "$text" 2>/dev/null) && return 0
-    LC_ALL=C grep -qE "$_BUSY_ACTIVITY_LINE_RE" < <(printf '%s\n' "$text" 2>/dev/null)
+    grep -qE "$_busy_pattern" < <(printf '%s\n' "$text" 2>/dev/null || true) && return 0
+    LC_ALL=C grep -qE "$_BUSY_ACTIVITY_LINE_RE" < <(printf '%s\n' "$text" 2>/dev/null || true)
 }
 
 # The awk of pane_capture: takes the codes of an attributes capture out, and puts
@@ -4734,6 +4737,28 @@ _pane_utf8_locale() {
             *$'\n'"$name"$'\n'*) _PANE_UTF8_LOCALE="$name"; return 0 ;;
         esac
     done
+    return 1
+}
+
+# pane_at_rest <pane_text>
+# Returns 0 when the bot waits at an empty input box, with or without a
+# suggestion in it. fleet-pulse asks this of pane_capture's frame, where a
+# suggestion reads Try "...", whatever its words are.
+# pane_compact_ready says yes to a bare prompt only, since /compact is typed
+# nowhere else. When no_prompt is all it has against a screen, it has ruled out a
+# running turn, a menu and typed text, and a box that holds a suggestion is at
+# rest too. Two hints are no suggestion, because something is still owed: queued
+# messages, and a message to send again after an API error.
+pane_at_rest() {
+    local why region
+    why=$(pane_compact_ready "$1") && return 0
+    [ "$why" = no_prompt ] || return 1
+    region=$(pane_input_region "$1")
+    case "${region%%$'\n'*}" in
+        *'Press up to edit queued messages'*|*'Resend your message to try again'*|\
+            *'Send a message to try again'*) return 1 ;;
+        *'Try "'*'"'*) return 0 ;;
+    esac
     return 1
 }
 
@@ -6322,12 +6347,34 @@ _plugin_update() {
     return "$rc"
 }
 
+# _plugin_user_entry <registry> <plugin>
+# Prints yes or no: does installed_plugins.json hold <plugin> at the user scope,
+# where the framework installs and updates (#3303)? An entry for one directory
+# is a no, and so is a file that is not there. A file that cannot be read prints
+# unreadable. validator.py asks the same question.
+_plugin_user_entry() {
+    python3 -I -S -c '
+import json, sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as registry:
+        entries = json.load(registry)["plugins"].get(sys.argv[2], [])
+    print("yes" if any(entry["scope"] == "user" for entry in entries) else "no")
+except FileNotFoundError:
+    print("no")
+except (OSError, ValueError, KeyError, TypeError, AttributeError):
+    print("unreadable")' "$1" "$2"
+}
+
 # plugin_ensure <plugin> <claude_bin> <log> <once_flag>
 #
 # Installs `plugin` via `claude plugin install` the moment
-# installed_plugins.json does not yet name it -- unconditionally, on every
-# call, cold start included. That never changes with once_flag: a bot missing
-# a required plugin must always get it. Once installed, `claude plugin
+# installed_plugins.json holds no user-scope entry for it -- unconditionally,
+# on every call, cold start included. That never changes with once_flag: a bot
+# missing a required plugin must always get it. The one exception is a registry
+# that cannot be read: Claude Code takes it for an empty one, so an update can
+# only fail, and an install writes a new file that holds this plugin alone, the
+# other plugins' entries gone. Neither runs then.
+# Once installed, `claude plugin
 # update` normally also runs on every call -- once_flag "0", which is how an
 # un-regenerated bot.conf without BOOT_PLUGIN_UPDATE_ONCE reads, so a bot
 # that predates the key keeps the per-start update it has today.
@@ -6359,8 +6406,9 @@ _plugin_update() {
 # `claude plugin install` installs for the user scope by default.
 #
 # A failed update (non-zero exit, the 30 s limit included) prints its reason
-# on stdout, whichever path ran it, and nothing else prints (#3090; see
-# _plugin_update). start-bot.sh raises these once the bot is up.
+# on stdout, whichever path ran it, and so does a registry that cannot be read;
+# nothing else prints (#3090; see _plugin_update). start-bot.sh raises these
+# once the bot is up.
 #
 # Called once per plugin from the Step 2 loop of start-bot.sh. Never
 # propagates a failure -- a plugin-manager hiccup (network blip, cold
@@ -6376,12 +6424,19 @@ plugin_ensure() {
     local log="${3:?Usage: plugin_ensure <plugin> <claude_bin> <log> <once_flag>}"
     local once_flag="${4:-0}"
 
-    if [ ! -f "$HOME/.claude/plugins/installed_plugins.json" ] || \
-       ! grep -q "\"$plugin\"" "$HOME/.claude/plugins/installed_plugins.json" 2>/dev/null; then
-        echo "$(ts_iso) PLUGIN installing $plugin (cold start)" >> "$log"
-        with_timeout 30 "$claude_bin" plugin install "$plugin" >> "$log" 2>&1 || true
-        return 0
-    fi
+    local registry="$HOME/.claude/plugins/installed_plugins.json" reason
+    case "$(_plugin_user_entry "$registry" "$plugin")" in
+        yes) ;;
+        no)
+            echo "$(ts_iso) PLUGIN installing $plugin (no user-scope install)" >> "$log"
+            with_timeout 30 "$claude_bin" plugin install "$plugin" >> "$log" 2>&1 || true
+            return 0 ;;
+        *)
+            reason="$registry cannot be read, so $plugin was neither installed nor updated"
+            echo "$(ts_iso) PLUGIN ERROR $reason" >> "$log"
+            printf '%s\n' "$reason"
+            return 0 ;;
+    esac
 
     if [ "$once_flag" != "1" ]; then
         echo "$(ts_iso) PLUGIN updating $plugin" >> "$log"

@@ -29,6 +29,7 @@ set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LIB_COMMON="$SCRIPT_DIR/../claudlobby/_runtime_scripts/lib-common.sh"
+FLEET_PULSE="$SCRIPT_DIR/../claudlobby/_runtime_scripts/fleet-pulse.sh"
 PASS=0; FAIL=0; TOTAL=0
 
 assert_eq() {
@@ -120,6 +121,38 @@ assert_eq "'if f; then' still runs on" "SURVIVED" "$(out_of "$r")"
 r=$(run_case "-euo pipefail" 'outer() { boom; }; outer || true; echo SURVIVED')
 assert_eq "suppression reaches a nested callee" "0" "$(rows_of "$r")"
 assert_eq "…and the nested caller still runs on" "SURVIVED" "$(out_of "$r")"
+
+# --- a reader that stops early is no failure (#1707) ---------------------------
+# grep -q stops at its first match, and the pulse's list of changed paths at its
+# bound. What is still to be written then meets a closed pipe. systemd starts the
+# scripts with SIGPIPE ignored, so printf fails there instead of dying, and the
+# trap runs inside a process substitution too. The text is 2 MB long: grep reads
+# ahead, and a pipe holds up to 1 MB where a memory page has 64 KB, so the writer
+# is never done first. The writer holds descriptor 9 as well, so run_case counts
+# the rows only once it has ended. The pulse reads one line past its bound, so
+# the long text comes after that line.
+early='exec 9>&1; trap "" PIPE; long=$(printf "%01000d\n" {1..2000}); '
+r=$(run_case "-euo pipefail" "$early"'read -r -n 1 one < <(printf "%s\n" "$long"); echo "$one"')
+assert_eq "a writer whose reader stops early does fail (control)" "0|1" "$r"
+
+r=$(run_case "-euo pipefail" "$early"'pane_is_idle "Remote Control active
+$long" && echo IDLE')
+assert_eq "an idle pane, read to its first match, records nothing" "IDLE|0" "$r"
+
+r=$(run_case "-euo pipefail" "$early"'pane_is_busy "esc to interrupt
+$long" && echo BUSY')
+assert_eq "…nor does a busy one" "BUSY|0" "$r"
+
+r=$(run_case "-euo pipefail" "$early"'pane_is_busy "● Checking…
+$long" && echo BUSY')
+assert_eq "…nor one that its activity line shows as busy" "BUSY|0" "$r"
+
+r=$(run_case "-euo pipefail" "$early"'eval "$(sed -n "/^_wip_payload()/,/^}/p" "'"$FLEET_PULSE"'")"
+    OBSERVABILITY_WIP_PATHS_MAX=1
+    _wip_payload "$BOT_DIR/data" canary repo " M one
+ M two
+ M $long" | grep -o "paths_shown.:1,.paths_total.:2002"')
+assert_eq "…nor does a list of changed paths that ends at its bound" 'paths_shown":1,"paths_total":2002|0' "$r"
 
 # --- handler must not pollute stdout -------------------------------------------
 # Under errtrace the trap fires INSIDE the failing command substitution, so any

@@ -478,7 +478,7 @@ class Case:
                 initialize=record.get("initialization_scope") is not None,
             )
         elif stage == "check-inputs":
-            update_operation.note_changed_input(store, self.native)
+            update_operation.look_again(store, self.native)
         elif stage == "quiesce":
             update_operation.quiesce_operation(store, self.native)
         elif stage == "quiet":

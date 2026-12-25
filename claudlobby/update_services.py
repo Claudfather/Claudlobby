@@ -16,6 +16,7 @@ import shlex
 import stat
 import subprocess
 import tempfile
+import time
 
 from . import first_use
 from .config_units import current_git_declarations, staged_git_declarations
@@ -272,7 +273,52 @@ def _in_groups(adapter):
     return adapter.one_pass(adapter.read("svc_inventory_catalog"))
 
 
-def freeze_service_intent(current_snapshot, adapter, install_directory, *, candidate_snapshot=None, rendered=None, baseline=None):
+def _host_service(row):
+    """One of the computer's own services that systemd keeps running, such as the recorder."""
+    return (row["manager"] == "Linux" and row["declaration"]["scope"] == "host" and row["target"].endswith(".service")
+            and not row["scheduled"] and not row["bot_binding"])
+
+
+def _cannot_pause(row):
+    """Whether the stop would refuse this unit: it takes one that runs or one that is stopped, and no other. Of a bot
+    its session has to say which: while it starts, or keeps failing to, the service manager can call it active."""
+    return (row["disposition"] == "unknown" or bool(row["installed"]) and row["restore_native"] is not None
+            and row["restore_native"].split()[2] not in ("active", "inactive"))
+
+
+def _pause_refusal(rows, *, converts=False):
+    """What a person reads. Whoever calls the preparation adds the command that goes on."""
+    if converts:  # An older update that was cut off can have stopped some of them, and its way to start them is another.
+        names = [f"the bot {row['declaration']['bot']}" if row["declaration"]["bot"] else row["target"].rsplit("/", 1)[-1]
+                 for row in rows]
+        return UpdateError("This older installation can't be converted while it is not clear whether these run or are stopped: "
+                           f"{', '.join(names)}. The conversion itself has stopped nothing.")
+    words = []
+    for row in rows:
+        state, key, declaration = row["restore_native"].split()[2], row["target"].rsplit("/", 1)[-1], row["declaration"]
+        name, bot, linux = key, declaration["bot"], row["manager"] == "Linux"
+        start, stop = f"systemctl --user restart {key}", f"systemctl --user stop {key}" if linux else ""
+        if state == "failed":
+            stop = f"systemctl --user reset-failed {key}"
+        if bot:
+            state = "unclear" if state in ("active", "inactive") else state
+            name, command = f"The bot {bot}", f"claudlobby --fleet {declaration['fleet']} bot"
+            start, stop = f"{command} start {bot}", f"{command} stop {bot} --now"
+        off = f" To leave it off instead, run {stop}. The update then leaves it off too." if stop else ""
+        words.append({
+            "unclear": f"{name} is not ready, and the update can't tell whether it runs. It may still be starting: wait a "
+                       f"moment. If it stays that way, look at why.{off}",
+            "activating": f"{name} is starting, or keeps failing to start. Wait a moment. If it stays that way, look at "
+                          f"why it stops.{off}" if linux else
+                          f"{name} keeps stopping and being started again. Look at why it stops.{off}",
+            "deactivating": f"{name} is stopping right now. Wait a moment.",
+            "failed": f"{name} has failed and was given up. Look at why, and start it again with {start}.{off}",
+        }.get(state, f'{name} is in a state this update does not know ("{state}").'))
+    return UpdateError(f"Nothing was stopped or changed. {' '.join(words)}")
+
+
+def freeze_service_intent(current_snapshot, adapter, install_directory, *, candidate_snapshot=None, rendered=None, baseline=None,
+                          _second_look=False):
     """Freeze complete current declarations and actual native disposition."""
     install_directory = Path(install_directory)
     if not install_directory.is_absolute() or install_directory.resolve() != install_directory:
@@ -382,9 +428,7 @@ def freeze_service_intent(current_snapshot, adapter, install_directory, *, candi
                     row["disposition"] = "running"
                 else:
                     observed = _native(adapter, row, "svc_bot_session_observe", *binding, _file(row), row["target"])
-                    if observed not in {"ready", "absent", "dead"}:
-                        raise UpdateError("bot disposition is unknown")
-                    row["disposition"] = "running" if observed == "ready" else "stopped"
+                    row["disposition"] = {"ready": "running", "absent": "stopped", "dead": "stopped"}.get(observed, "unknown")
                 if manager == "Darwin" and not row["scheduled"]:
                     row["defer_native_load"] = (observed != "ready"
                         and props.get("LoadState") == "loaded"
@@ -398,6 +442,21 @@ def freeze_service_intent(current_snapshot, adapter, install_directory, *, candi
                 row["disposition"] = "stopped" if masked else "uninstalled"
         if len(row["installed"]) > 1:
             raise UpdateError("consumer has multiple installed definitions")
+        if (_host_service(row) and row["saved_native"] is not None
+                and row["saved_native"].split()[1:] == ["loaded", "activating"]):
+            # Between two restarts, or on its way up: it is meant to run, so the restore starts it.
+            for name in ("saved_native", "restore_native"):
+                row[name] = row[name].removesuffix("activating") + "active"
+    if refused := [row for row in rows if _cannot_pause(row)]:
+        if manager == "Darwin" and not _second_look:
+            # launchd waits this long before it starts a job again, also one that ended normally. A job that waits
+            # longer than a minute is refused.
+            import plistlib
+            time.sleep(min(60, max(plistlib.loads(_content(row["installed"][0])).get("ThrottleInterval", 10)
+                                   for row in refused)))
+            return freeze_service_intent(current_snapshot, adapter, install_directory, rendered=rendered,
+                                         candidate_snapshot=candidate_snapshot, baseline=baseline, _second_look=True)
+        raise _pause_refusal(refused, converts=baseline is not None)
     if candidate_snapshot is not None:
         validate_candidate_consumers(current_snapshot, candidate_snapshot, manager, baseline=baseline)
         if rendered is None:
@@ -752,14 +811,16 @@ def observe_quiet(store, key, adapter):
 def native_state_matches(row, observed, *, stopping=False):
     """Enrollment and load stay fixed. Scheduled work may finish between observations. At the stop, a timer or
     non-bot service that has gone down to inactive is also as the stop needs it, and so is a failed timer, which
-    the pause resets; the restore brings each back as frozen. A failed or activating service is not: the pause
-    does not reset a failed service, and one still activating ends failed once it is masked."""
+    the pause resets; the restore brings each back as frozen. So is one of the computer's own services that keeps
+    stopping: it reads activating between two starts, ends failed once it is masked, and the pause resets it. No
+    other failed or activating service is: the pause does not reset it."""
     before, after = row["saved_native"].split(), observed.split()
     if row["scheduled"]:
         return before[:2] == after[:2] and len(after) == 3 and after[2] in {"active", "activating", "inactive", "failed"}
     if observed == row["saved_native"]:
         return True
-    down = {"inactive", "failed"} if row["target"].endswith(".timer") else {"inactive"}
+    down = ({"inactive", "failed", "activating"} if _host_service(row) else
+            {"inactive", "failed"} if row["target"].endswith(".timer") else {"inactive"})
     return (stopping and not row["bot_binding"] and before[:2] == after[:2] and len(after) == 3
             and before[2] == "active" and after[2] in down)
 
@@ -816,6 +877,20 @@ def bots_that_went_down(record, adapter):
                   ((key, item["intent"]) for key, item in record["consumers"].items())
                   if row["bot_binding"] and row.get("kind") != "added" and row["disposition"] == "running"
                   and read_stop(Path(row["bot_binding"][0])) is None and session_gone(row, key, adapter))
+
+
+def past_finishing(record, adapter):
+    """Whether this update can't finish any more: the unit of a bot that it froze running, and that nobody stopped, is
+    not as it was, as after a restart of the computer. Its stop refuses that bot (``quiesce_consumer``), and no bot
+    starts while the update stands."""
+    from .stop_record import read_stop
+    for key, item in record["consumers"].items():
+        row = item["intent"]
+        if (row["bot_binding"] and row.get("kind") != "added" and row["disposition"] == "running"
+                and read_stop(Path(row["bot_binding"][0])) is None
+                and not native_state_matches(row, _native(adapter, row, "svc_activation_snapshot", _file(row), key))):
+            return True
+    return False
 
 
 def mark_session_gone(store, key, adapter):
@@ -916,8 +991,8 @@ def quiesce_consumer(store, key, adapter):
         capability = ()
         if row["bot_binding"]:
             capability = ("bot-owned", *row["bot_binding"])
-        elif row["manager"] == "Linux" and row["scheduled"]:
-            capability = ("timer-owned",)
+        elif row["manager"] == "Linux" and (row["scheduled"] or _host_service(row)):
+            capability = ("timer-owned",)  # the pause may clear a failure that is left
         _native(adapter, row, "svc_activation_pause", _file(row), key, row["restore_native"],
                 str(os.getpid()), *capability, timeout=120)
     observe_quiet(store, key, adapter)
@@ -1309,7 +1384,6 @@ def _hold_start(adapter, row, held):
 
 def _await_held_elapse(adapter, row, held):
     """The started timer's one elapse, marked by its held service."""
-    import time
     if _drop_ins(adapter, row, row["target"]) != [str(held["timer_hold"])]:
         raise UpdateError("restored timer has not taken its held start: its hold did not load")
     deadline = time.monotonic() + _HELD_START_WAIT_S

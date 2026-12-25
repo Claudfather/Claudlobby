@@ -90,12 +90,11 @@ broken. So the carrier is declared and the two lines are DERIVED from it:
 
 ``.env`` tier (of the switch's own scope)
     Read at ``generate`` time, and carried by the composer onto the unit
-    (``Environment=``) and into ``bot.conf``. On its own it does NOT reach a
-    bot session: ``start-bot.sh`` sources the tiers BEFORE ``set -a``, so a
-    bare ``VAR=value`` is assigned unexported and dies with that shell.
+    (``Environment=``) and into ``bot.conf``. A bot session gets it at its
+    next start as well, and ``bot.conf`` wins over it there.
 ``fleet.yaml env:`` → ``bot.conf``
-    The session carrier, and the only one for a door that runs INSIDE a bot's
-    Claude session (the SessionEnd digest; a spin-down the bot runs itself).
+    The session carrier, for a door that runs INSIDE a bot's Claude session
+    (the SessionEnd digest; a spin-down the bot runs itself).
     Declared per bot — ``defaults.env`` is not merged into a bot's env.
 ``system.yaml enroll`` / ``fleet.yaml defaults.jobs``
     Not a flag at all: compose-time. Unarmed composes no unit, so there is
@@ -145,8 +144,7 @@ FLEET_SCOPED_CARRIERS = frozenset({ENV_FLEET, BOT_CONF, ENROLL_FLEET, COMPOSE_BO
 _ENV_WHERE = {
     ENV_FLEET: "the fleet-tier .env",
     ENV_HOST: "the host or root .env",
-    BOT_CONF: (f"fleet.yaml bots.NAME.env: (then {APPLY_SETTINGS}; the bot reads it at"
-               " its next start — a .env tier does NOT reach a session)"),
+    BOT_CONF: f"fleet.yaml bots.NAME.env: (then {APPLY_SETTINGS}; the bot reads it at its next start)",
 }
 
 
@@ -303,9 +301,9 @@ SWITCHES: tuple[Switch, ...] = (
         polarity=SILENCER,
         # The .env tier, and the composer carries the resolved value BOTH ways
         # — onto every fleet job unit (a timer sources no .env) and into
-        # bot.conf (a session sees no unexported tier assignment). Before the
-        # fold this switch reached neither: silencing a fleet left its timers
-        # recording, which is the shape of an off switch that is not one.
+        # bot.conf. Before the fold this switch reached neither: silencing a
+        # fleet left its timers recording, which is the shape of an off switch
+        # that is not one.
         carrier=ENV_FLEET,
         env="PLANE_EMIT_DISABLED",
         plane=True,
@@ -370,53 +368,9 @@ SWITCHES: tuple[Switch, ...] = (
         env="PLANE_PRUNE_ENABLED",
         job="plane-prune",
         plane=True,
-        what="metric-sample retention: age raw host.*/bot.* samples past 30 "
-             "days by ingested_at — family-scoped, the ledger is never touched",
-    ),
-    # OFF BY DEFAULT BECAUSE IT DELETES DATA -- and this lane is the one that
-    # could delete a RECORD rather than a sample, which is why it is an
-    # allowlist rather than an age sweep. `claudlobby/_runtime_scripts/selfstart-snapshot.sh`'s boot
-    # gate fails CLOSED on an UNREACHABLE rescue-receipt read (its own exit 7:
-    # "a receipt gate that fails OPEN is the one failure this measurement must
-    # never have") -- but a receipt that was PRUNED is not unreachable, it is
-    # absent, and absent reads as a certain no-receipt. So a wrongly-pruned
-    # type breaks a boot-integrity gate without touching it.
-    #
-    # Measured before shipping rather than derived from cadences: 15,422 system
-    # events on this host's one complete post-cutover day, 98% of them the two
-    # allowlisted types (tool_call 12,963, wip_uncommitted 2,163). Keeping the
-    # set at two costs ~2% of the win and removes most of the risk.
-    Switch(
-        key="plane-prune-system-events",
-        # DOOR, not HOST_JOB, and the distinction is load-bearing: the
-        # `plane-prune` timer is ENROLLED and stays so. This is a second lane
-        # INSIDE that job, gated by its own variable -- keying it to the job
-        # would have claimed the job itself was opt-in, which the registry
-        # correctly refused (`system.yaml host.jobs says enrolled=True while
-        # the registry says default_on=False`).
-        scope=DOOR,
-        polarity=OPT_IN,
-        carrier=ENV_HOST,
-        env="PLANE_PRUNE_SYSTEM_EVENTS_ENABLED",
-        # NAMED EVEN THOUGH THE SCOPE IS DOOR, and the two answer different
-        # questions: `scope` says what KIND of thing the switch governs (a lane
-        # INSIDE an armed job, so the enrolment check must not read it as the
-        # job being opt-in), while `job` says WHICH UNIT must carry the
-        # Environment= stamp. Without it the flag is unreachable from a timer's
-        # closed environment however loudly a tier sets it -- #1383's defect,
-        # walked into here by fixing the enrolment half first.
-        job="plane-prune",
-        plane=True,
-        what="system-event retention: age an ALLOWLIST of emit-only system "
-             "events (tool_call, wip_uncommitted) past 30 days by "
-             "ingested_at -- the ledger is never touched, and every other "
-             "event type is kept by construction",
-        why_opt_in="deletes data — and unlike the sample lane beside it, this "
-                   "one could delete a RECORD rather than a sample, which is "
-                   "why it is an allowlist: a wrongly-pruned type breaks "
-                   "selfstart-snapshot.sh's boot gate, which fails closed on "
-                   "an unreachable receipt read but reads an ABSENT receipt "
-                   "as a certain no-receipt",
+        what="retention: raw host.*/bot.* samples and tool_call and "
+             "wip_uncommitted events go 30 days after they were ingested; "
+             "every other event and the ledger stay",
     ),
     Switch(
         key="registry-scan",
@@ -438,8 +392,7 @@ SWITCHES: tuple[Switch, ...] = (
         polarity=OPT_OUT,
         # bot.conf, for the same reason spindown-receipt use
         # it: the door runs inside a bot's own session (every dispatch, every
-        # boot, every keepalive reload), and start-bot.sh sources the .env tiers
-        # BEFORE `set -a`, so a bare tier assignment never reaches it. A
+        # boot, every keepalive reload), whose shell reads bot.conf last. A
         # host-side sender — a hand-run claudlobby/_runtime_scripts/ script, a timer's dispatch — reads
         # the host or root .env instead, which is why the `what` below names
         # both: one door, two kinds of caller.
@@ -463,9 +416,7 @@ SWITCHES: tuple[Switch, ...] = (
         key="spindown-receipt",
         scope=DOOR,
         polarity=OPT_OUT,
-        # bot.conf, not a .env tier: spin-down loads the bot's own bot.conf and
-        # is commonly run BY a bot session, where an unexported tier assignment
-        # was never in the environment to begin with.
+        # bot.conf, not a .env tier: spin-down loads the bot's own bot.conf.
         carrier=BOT_CONF,
         env="SPINDOWN_RECEIPT_ENABLED",
         what="a bot_teardown_started receipt before spin-down runs its legs, "
@@ -514,10 +465,11 @@ SWITCHES: tuple[Switch, ...] = (
     ),
     Switch(
         key="claude-staged-update",
-        # DOOR, not HOST_JOB, for the plane-prune-system-events reason: the
+        # DOOR, not HOST_JOB, and the distinction is load-bearing: the
         # `claude-update` timer is enrolled and stays so, and this is a MODE
-        # inside it. `job` names the unit that must carry the Environment=
-        # stamp, because a host timer sources no .env.
+        # inside it, while a job's own switch says whether it is enrolled.
+        # `job` names the unit that must carry the Environment= stamp, because
+        # a host timer sources no .env.
         scope=DOOR,
         polarity=OPT_IN,
         carrier=ENV_HOST,

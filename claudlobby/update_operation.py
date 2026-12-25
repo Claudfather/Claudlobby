@@ -12,11 +12,15 @@ import hashlib
 import os
 import socket
 import stat
+import subprocess
 import sys
 import tempfile
+import threading
 import time
 import platform
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import ExitStack, contextmanager
+from itertools import groupby
 from pathlib import Path
 
 from .active_config import context_from_plan, read_current_config, snapshot_from_plan, publish_current_config
@@ -25,17 +29,19 @@ from .activation_identity import (read_registry_identity_bindings, identity_bind
 from .config_install import prepare_publication, apply_publication, verify_authored_publication
 from .config_plan import ConfigInputChanged, read_rendered
 from .config_units import UnitDriftError
-from .git_update import (MissionConflict, UpdateError, _git, _head, _reason, _sync, added_bot, changed_words, failed_words,
-                         record_progress_wait, assert_conversion_retired, record_coverage, replaced_record,
-                         this_run, unconsented_candidate, undivided)
+from .git_update import (MissionConflict, UpdateError, _epoch, _git, _head, _reason, _said, _say, _sync, added_bot,
+                         changed_words, failed_words, record_progress_wait, assert_conversion_retired, record_coverage,
+                         replaced_record, stops_begun, this_run, unconsented_candidate, undivided, untouched_update,
+                         waited_words)
 from .installation import install_launcher, install_updater
 from .plane.db import db_file, connect_ro
 from .runtime_versions import SQL_SCHEMA_VERSION
 from .supervision_inventory import _catalog
+from .supervision_runtime import RuntimeEvidenceError
 from .update_services import (
-    bots_that_went_down,
+    bots_that_went_down, past_finishing,
     freeze_service_intent, bind_native_parking, consumer_scope, validate_candidate_consumers,
-    quiesce_consumer, mark_session_gone, observe_quiet, restore_consumer, native_state_matches,
+    quiesce_consumer, mark_session_gone, session_gone, observe_quiet, restore_consumer, native_state_matches,
     NoTelegramToken, WaitsAtFirstUse, added_is_down, service_is_back, STARTED_SINCE,
 )
 
@@ -387,7 +393,7 @@ def _owner(row):
             and Path(str(declaration.get("source", ""))).stem.endswith("-plane-owner"))
 
 
-def _checkpoint(store, key, adapter):
+def _checkpoint(store, key, adapter, give_way=None):
     from .bot_operations import save_planned_checkpoint
     record = store.load()
     progress = record["consumers"][key]
@@ -403,12 +409,22 @@ def _checkpoint(store, key, adapter):
         record_progress_wait(record)
         store.save(record)
     directory, label, tmpdir = row["bot_binding"]
+    busy_since = None
 
     def on_busy(started_at, started, limit_s):
+        nonlocal busy_since
+        busy_since = started
         progress["checkpoint_state"] = "waiting_for_native_idle"
         record_progress_wait(record, "native_idle", unit=key, limit=limit_s,
                              started={"at": started_at, "monotonic": started})
         store.save(record)
+
+    def times(record):
+        """The bot's own times on this record, with what this pass has waited for it: a wait that ran out counts too."""
+        noted = record["consumers"][key].setdefault("times", {})
+        if busy_since is not None:
+            noted["waited_s"] = noted.get("waited_s", 0) + round(time.monotonic() - busy_since)
+        return noted
 
     options = {}
     if record.get("conversion_scope") is not None:
@@ -417,14 +433,43 @@ def _checkpoint(store, key, adapter):
         declaration = row["declaration"]
         options["context"] = context_from_plan(baseline.plan, declaration["fleet"],
                                                bot=declaration["bot"], package=adapter.package)
-    proof = save_planned_checkpoint(Path(directory), label, tmpdir, adapter,
-                                    operation_id=progress["checkpoint_operation"], on_busy=on_busy, **options)
+    try:
+        proof = save_planned_checkpoint(Path(directory), label, tmpdir, adapter,
+                                        operation_id=progress["checkpoint_operation"], on_busy=on_busy,
+                                        give_way=give_way, **options)
+    except (OSError, ValueError, RuntimeError):
+        if busy_since is not None:
+            try:
+                record = store.load()
+                times(record)
+                store.save(record)
+            except Exception as exc:  # why the wait ended still stands
+                _say(f"claudlobby update: the wait for {key} was not recorded: {type(exc).__name__}")
+        raise
     # Interrupted observation resumes the same operation without model sends.
     record = store.load()
     record["consumers"][key]["checkpoint"] = proof
     record["consumers"][key]["checkpoint_state"] = "native_session_verified"
+    times(record)
     record_progress_wait(record)
     store.save(record)
+
+
+def _note_stopped(store, key):
+    """When a bot was down. A stop that was cut off goes on in the next pass, so the first time of both ends stays."""
+    record = store.load()
+    times = record["consumers"][key].get("times", {})
+    if "stopping" in times and "stopped" not in times:
+        times["stopped"] = _epoch()
+        store.save(record)
+
+
+def _note_start(progress, before, starting, ready):
+    """When this update started a bot that it had stopped, and when that one was ready. Right before a start the bot
+    gets a new readiness fence. A try without one only looked at an earlier start, or left the bot to somebody else, and
+    can't tell since when the bot is back."""
+    if "stopping" in progress.get("times", {}) and progress.get("readiness") != before.get("readiness"):
+        progress["times"].update(starting=starting, ready=ready)
 
 
 def check_conversion_before_retirement(store, adapter):
@@ -467,11 +512,15 @@ def _fleets(root, record, package):
     return managers
 
 
-def _restarting(record):
+def _restarting_units(record):
     """The bots this update stops to bring back: those running now, not ones it adds or retires."""
-    return [Path(item["intent"]["bot_binding"][0]) for item in record["consumers"].values()
+    return [key for key, item in sorted(record["consumers"].items())
             if item["intent"]["bot_binding"] and item["intent"].get("kind") != "added"
             and item["intent"]["disposition"] == "running"]
+
+
+def _restarting(record):
+    return [Path(record["consumers"][key]["intent"]["bot_binding"][0]) for key in _restarting_units(record)]
 
 
 def _mark_restarting(record):
@@ -513,7 +562,7 @@ def _resume_restarted(store, record, package):
             print(f"held-messages: the lead notice was not sent ({type(exc).__name__})", file=sys.stderr, flush=True)
 
 
-def _notify_lead(context, package, notice, request_id):
+def _notify_lead(context, package, notice, request_id, event="team_restarted"):
     """The manager's pane only: the owner's phone does not hear about a routine restart."""
     from datetime import datetime, timezone
     from .env_tiers import resolve
@@ -522,7 +571,7 @@ def _notify_lead(context, package, notice, request_id):
     manager = context.fleet.manager
     tiers = resolve(context.paths, bot_name=manager, fleet_name=context.fleet.name)
     send_fleet_notification(context, package, _transport(context, manager), message=notice,
-                            event="team_restarted", request_id=request_id, at=datetime.now(timezone.utc),
+                            event=event, request_id=request_id, at=datetime.now(timezone.utc),
                             trusted_tiers={key: tiers[key].value for key in _TIER_KEYS if key in tiers},
                             channels=("manager",))
 
@@ -547,6 +596,159 @@ def note_changed_input(store, adapter):
     return error
 
 
+def look_again(store, adapter):
+    """What holds now for an update that touched nothing and whose job has ended. An answer that its job kept can be
+    old: when the computer went down since, so did the bots."""
+    record = store.load()
+    if out := record.get("waited_out"):
+        record["waited_out"] = {**out, **_may_close(store, record, adapter)}
+        store.save(record)
+        if record["waited_out"]["can_close"]:
+            return  # it is closed now, whatever the files say
+    note_changed_input(store, adapter)
+
+
+def _refuse_a_change(store, adapter):
+    changed = note_changed_input(store, adapter)
+    if changed is not None:
+        if words := changed_words(store.load()):
+            raise UpdateError(words) from changed
+        raise changed
+
+
+def _settle(store, adapter):
+    """What must hold before the first stop: no file changed since the update was prepared, and nobody is at work. The
+    wait can take a while, so the files are looked at again after it: later, a change is found with every bot down."""
+    _refuse_a_change(store, adapter)
+    if _wait_for_all(store, adapter):
+        _refuse_a_change(store, adapter)
+
+
+#: Seconds an update waits for one look that finds every bot idle. All of them together take longer to end their turns
+#: than the one bot that is waited for at its own stop (``_HANDOFF_CAPTURE_WAIT_S``).
+_ALL_IDLE_WAIT_S = 1800
+
+
+def _wait_for_all(store, adapter):
+    """Wait until one look finds every bot idle that this update restarts. True when there was somebody to wait for.
+
+    Nothing has been stopped by then, and no timer touched: a scheduled job turns away by itself while the update is at
+    this phase. So a wait that runs out leaves nothing to put back, and neither does a bot that can't be looked at. The
+    record keeps who it was, and the job closes an ordinary update for it (``git_update.waited_words``). A bot that
+    takes up work between the last look and its own stop is waited for there (``_checkpoint``)."""
+    from .bot_operations import _HANDOFF_CAPTURE_POLL_S
+    record, limit = store.load(), _ALL_IDLE_WAIT_S
+    everybody = _restarting_units(record)
+    busy = _at_work(store, record, everybody, adapter)
+    if not busy:
+        return False
+    if not record.get("leads_told"):
+        _tell_leads(store, adapter)
+    waited, shown = dict.fromkeys(everybody, 0), None
+    started_at, started = _epoch(), time.monotonic()
+    looked = started
+    while busy and looked - started < limit:
+        if busy[0] != shown:
+            shown, record = busy[0], store.load()
+            record_progress_wait(record, "native_idle", unit=shown, limit=limit,
+                                 started={"at": started_at, "monotonic": started})
+            store.save(record)
+        time.sleep(_HANDOFF_CAPTURE_POLL_S)
+        now = time.monotonic()
+        for key in busy:
+            waited[key] += now - looked
+        looked = now
+        busy = (_at_work(store, record, busy, adapter, patient=True)
+                or _at_work(store, record, everybody, adapter, patient=True))
+    record = store.load()
+    for key, seconds in waited.items():
+        if seconds:
+            times = record["consumers"][key].setdefault("times", {})
+            times["waited_s"] = times.get("waited_s", 0) + round(seconds)
+    record_progress_wait(record, settled=True)
+    store.save(record)
+    # The last look names everybody at work.
+    if not busy or not (busy := _at_work(store, record, everybody, adapter)):
+        return True
+    _give_up(store, adapter, busy=[_name(record["consumers"][key]["intent"]) for key in busy], limit_s=limit)
+
+
+def _give_up(store, adapter, **why):
+    """End the update before its first stop. The record keeps why, and whether the update may close itself."""
+    record = store.load()
+    record["waited_out"] = {**why, **_may_close(store, record, adapter)}
+    store.save(record)
+    raise UpdateError(waited_words(record))
+
+
+def _may_close(store, record, adapter):
+    """Whether an update that gave up before its first stop may close itself, and the bots that went down since. While
+    only their sessions are gone, this update can start them again, and a new one would take them as stopped, so it
+    stays. Once it can't, only closing it lets them start. A person approved an addition and a projects change, so
+    neither goes away by itself."""
+    try:
+        down = bots_that_went_down(record, adapter)
+        stays = bool(down) and not past_finishing(record, adapter)
+    except _UNREAD:
+        down, stays = [], True
+    return {"down": down, "can_close": (not stays and untouched_update(record) and record.get("addition_scope") is None
+                                        and replaced_record(store, record["request_id"]).is_file())}
+
+
+def _name(row):
+    return f"{row['declaration']['fleet']}/{row['declaration']['bot']}"
+
+
+#: What a look at a bot raises when the bot can't be looked at.
+_UNREAD = (ValueError, OSError, subprocess.SubprocessError, RuntimeEvidenceError)
+
+
+def _at_work(store, record, units, adapter, *, patient=False):
+    """Those of these bots whose session is not idle now. One that can't be looked at ends the update. During a long
+    wait (``patient``) it counts as at work instead: one look that fails must not end it, and the last look decides."""
+    busy = []
+    for key in units:
+        row = record["consumers"][key]["intent"]
+        try:
+            idle = _idle(row, key, adapter)
+        except _UNREAD as exc:
+            if not patient:
+                _give_up(store, adapter, unread=_name(row), why=_said(exc))
+            idle = False
+        if not idle:
+            busy.append(key)
+    return busy
+
+
+def _idle(row, key, adapter):
+    """Whether this bot's session is idle now. A bot whose session is gone has no turn to end."""
+    from .native_session import NativeSessionError, observe
+    directory, label, tmpdir = row["bot_binding"]
+    try:
+        return observe(adapter, Path(directory), label, tmpdir)["idle"]
+    except NativeSessionError:
+        if session_gone(row, key, adapter):
+            return True
+        raise
+
+
+def _tell_leads(store, adapter, *, off=False):
+    """Each team's lead hears once that the restart is near, and once more if it does not come after all."""
+    from .planned_restart import lead_warning, restart_reason
+    record, package = store.load(), getattr(adapter, "package", None)
+    record["leads_told"] = not off
+    store.save(record)
+    # The same words to the same session are sent once in some hours. The event tells this run's from an earlier one's.
+    event = "_".join(("restart", "off" if off else "near", record["request_id"].replace("-", "_"),
+                      str(record["job_dispatch"]["attempt"])))
+    for fleet, context in sorted(_fleets(store.root, record, package).items()):
+        try:
+            _notify_lead(context, package, lead_warning(reason=restart_reason(record), off=off),
+                         record["request_id"], event)
+        except Exception as exc:
+            _say(f"claudlobby update: the lead of {fleet} was not told: {type(exc).__name__}")
+
+
 def clear_restarting_marks(store):
     """Take this update's own planned-restart marks off bots it never stopped."""
     from .planned_restart import clear_marker, marker_path
@@ -557,8 +759,183 @@ def clear_restarting_marks(store):
             clear_marker(bot_dir)
 
 
+def _call_off(store, adapter):
+    """The update ends before it stopped anything: a lead that heard of a restart hears that it does not come."""
+    try:
+        record = store.load() or {}
+        if record.get("leads_told") and not stops_begun(record):
+            _tell_leads(store, adapter, off=True)
+    except Exception as exc:  # why the update stopped still stands
+        _say(f"claudlobby update: the leads were not told that no restart comes: {type(exc).__name__}")
+
+
+#: Bots that an update stops at the same time. Most of a stop is waiting until the session has ended.
+_STOPS_AT_ONCE = 4
+#: Seconds until the pass looks again whether the last bot's unit is masked.
+_LOOK_AGAIN_S = 0.5
+
+
+class _OneStop:
+    """The update's record for one of several stops that run at the same time. Each works on a copy of its own, so a
+    save takes over only what belongs to its own unit, into the newest record."""
+
+    def __init__(self, store, key, lock, waits):
+        self._store, self._key, self._lock, self._waits = store, key, lock, waits
+
+    def __getattr__(self, name):
+        return getattr(self._store, name)
+
+    def load(self):
+        with self._lock:
+            return self._store.load()
+
+    def save(self, record):
+        key = self._key
+        with self._lock:
+            newest = self._store.load()
+            newest["consumers"][key] = record["consumers"][key]
+            if key in record.get("quiet", {}):
+                newest["quiet"][key] = record["quiet"][key]
+            units = (record.get("coverage") or {}).get("units", {})
+            if key in units:
+                newest["coverage"]["units"][key] = units[key]
+            # The record holds one wait, the one a watch shows. With several, that is the first that still goes on.
+            shown = (record.get("runner_progress") or {}).get("wait")
+            if shown is not None and shown["unit"] == key:
+                self._waits[key] = shown
+            else:
+                self._waits.pop(key, None)
+            if self._waits:
+                newest["runner_progress"]["wait"] = next(iter(self._waits.values()))
+            else:
+                record_progress_wait(newest)
+            self._store.save(newest)
+
+
+def _has_a_session(store, key, adapter):
+    """Whether this is a running bot that was not asked to stop yet, with its session still there. One whose session is
+    gone is marked."""
+    progress = store.load()["consumers"][key]
+    row = progress["intent"]
+    return bool(row.get("kind") != "added" and row["bot_binding"] and row["disposition"] == "running"
+                and progress.get("stop") is None and not mark_session_gone(store, key, adapter))
+
+
+def _before_its_stop(store, key, adapter, give_way=None):
+    """A running bot's conversation is saved before its stop."""
+    if _has_a_session(store, key, adapter):
+        _checkpoint(store, key, adapter, give_way)
+
+
+def _stop_in_turn(store, key, adapter):
+    """This bot's turn has come. One that took up work while it stood in line is not stopped, and has to go back to its
+    wait. Whether it was stopped."""
+    if _has_a_session(store, key, adapter):
+        record = store.load()
+        progress = record["consumers"][key]
+        if not _idle(progress["intent"], key, adapter):
+            return False
+        progress.setdefault("times", {})["stopping"] = _epoch()
+        store.save(record)
+    _stop(store, key, adapter)
+    return True
+
+
+def _stop(store, key, adapter, *, bot=True):
+    with undivided():
+        quiesce_consumer(store, key, adapter)
+        if bot:
+            _note_stopped(store, key)
+
+
+def _stop_together(store, keys, adapter):
+    """Stop these bots, up to ``_STOPS_AT_ONCE`` at a time: as soon as one is down, the next one begins.
+
+    The stops begin one after the other: the next one once the last one's unit is masked. systemd reads all units again
+    whenever it masks one, and a bot whose file is parked but not masked yet would then read as not found. So a bot can
+    stand in line after its look, and is looked at once more when its turn comes.
+
+    When a stop fails, or the stage is ended, no other begins, and those under way go on to their end: one cut off
+    halfway is never asked for again (``undivided``). Only a bot that is still at work is let go at once.
+    """
+    rows = store.load()["consumers"]
+    lock, waits, failed = threading.Lock(), {}, []
+    left, ready, saving, stopping, last = list(keys), [], {}, {}, None
+
+    def over():
+        return bool(ended or failed)
+
+    def give_way():
+        if over():
+            raise UpdateError("the update stopped before this bot did")
+
+    def last_is_masked():
+        return last not in stopping or _is_masked(rows[stopping[last]]["intent"], stopping[last], adapter)
+
+    def view(key):
+        return _OneStop(store, key, lock, waits)
+
+    with undivided() as ended, ThreadPoolExecutor(_STOPS_AT_ONCE) as pool:
+        try:
+            while saving or stopping or not over() and (left or ready):
+                while left and not over() and len(saving) + len(ready) + len(stopping) < _STOPS_AT_ONCE:
+                    key = left.pop(0)
+                    saving[pool.submit(_before_its_stop, view(key), key, adapter, give_way)] = key
+                if ready and not over() and last_is_masked():
+                    key = ready.pop(0)
+                    last = pool.submit(_stop_in_turn, view(key), key, adapter)
+                    stopping[last] = key
+                # It wakes by itself, because Python runs a signal's handler only in this thread.
+                done, _ = wait([*saving, *stopping], _LOOK_AGAIN_S if ready else 1, FIRST_COMPLETED)
+                for future in done:
+                    at_stop = future in stopping
+                    key = (stopping if at_stop else saving).pop(future)
+                    if error := future.exception():
+                        failed.append((key, error))
+                    elif not at_stop:
+                        ready.append(key)
+                    elif not future.result():  # at work again
+                        left.insert(0, key)
+        except BaseException as error:  # the pool waits for all that is under way, so a bot at work has to be let go
+            failed.append((None, error))
+            raise
+
+    def name(key):
+        row = rows[key]["intent"]
+        return _name(row) if (row.get("declaration") or {}).get("bot") else key
+
+    def why(error):  # a native call's own words quote its whole command
+        return _said(error) if isinstance(error, subprocess.SubprocessError) else error
+    for key, error in failed[1:]:
+        _say(f"claudlobby update: {name(key)} did not stop either: {why(error)}")
+    if failed:
+        key, error = failed[0]
+        if not isinstance(error, (OSError, ValueError, RuntimeError, subprocess.SubprocessError)):
+            raise error  # a fault in the program: its traceback is shown
+        raise UpdateError(f"{name(key)} did not stop: {why(error)}") from error  # the alert quotes this line only
+
+
+def _is_masked(row, key, adapter):
+    """Whether systemd has this unit masked by now. launchd has no such step, and a unit without a file none to park."""
+    if row["manager"] != "Linux" or not row.get("installed"):
+        return True
+    try:
+        state = adapter.call("svc_inventory_state", row["installed"][0]["path"], key).stdout.split()
+    except (OSError, subprocess.SubprocessError):
+        return False  # its stop ends in any case, and that counts too
+    return state[1:2] == ["masked"]
+
+
 def quiesce_operation(store, adapter):
-    """Schedules first; keep the recorder available until all bots save/stop."""
+    """Wait for every bot, then schedules first; keep the recorder available until all bots save/stop."""
+    try:
+        return _quiesce(store, adapter)
+    except Exception:
+        _call_off(store, adapter)
+        raise
+
+
+def _quiesce(store, adapter):
     record = _operation(store, "quiesce")
     store.verify_dependencies()
     if record.get("initialize", False):
@@ -569,12 +946,12 @@ def quiesce_operation(store, adapter):
             conversion_baseline(store, adapter.package)
     elif read_current_config(store.root, installation=store.installation)["fingerprint"] != record["previous_config"]:
         raise UpdateError("effective configuration changed before quiescence")
-    if not any(item.get("stop") for item in record["consumers"].values()):
-        changed = note_changed_input(store, adapter)
-        if changed is not None:
-            if words := changed_words(store.load()):
-                raise UpdateError(words) from changed
-            raise changed
+    if not stops_begun(record):
+        # A first install has no bot to wait for, and a conversion's bots still run the older version.
+        if record.get("initialize", False) or record.get("conversion_scope") is not None:
+            _refuse_a_change(store, adapter)
+        else:
+            _settle(store, adapter)
     managers = {fleet: context.fleet.manager
                 for fleet, context in _fleets(store.root, record, getattr(adapter, "package", None)).items()}
     # Every running bot is told before any stops: a send that finds a
@@ -588,16 +965,14 @@ def quiesce_operation(store, adapter):
         lead = managers.get(declaration.get("fleet")) == declaration.get("bot")
         return (0 if _schedule(row) else 1 if row["scheduled"] else 2 if row["bot_binding"] else
                 5 if _recorder(row) else 4 if _owner(row) else 3, not lead, key)
-    for key in sorted(record["consumers"], key=order):
-        progress = store.load()["consumers"][key]
-        row = progress["intent"]
-        if progress.get("stop") == "done":
+    left = sorted((key for key, item in store.load()["consumers"].items() if item.get("stop") != "done"), key=order)
+    for (turn, _not_lead), keys in groupby(left, key=lambda key: order(key)[:2]):
+        if turn == 2:  # the bots: all leads are down before the first of the others stops
+            _stop_together(store, list(keys), adapter)
             continue
-        if (row.get("kind") != "added" and row["bot_binding"] and row["disposition"] == "running"
-                and progress.get("stop") is None and not mark_session_gone(store, key, adapter)):
-            _checkpoint(store, key, adapter)
-        with undivided():
-            quiesce_consumer(store, key, adapter)
+        for key in keys:
+            _before_its_stop(store, key, adapter)
+            _stop(store, key, adapter, bot=bool(record["consumers"][key]["intent"]["bot_binding"]))
     return store.load()
 
 
@@ -909,11 +1284,13 @@ def _save_tried(store, record, key):
 
 
 def _restore_one(store, key, adapter, current, progress):
+    starting, ready = _epoch(), None
     try:
         # A bot this update left paused stays a health error until it runs
         # again or its stop is recorded, so every pass reads it again (#2699).
         if progress.get("restore") != "done" or progress["intent"].get("preserved_mask"):
             restore_consumer(store, key, adapter, current)
+        ready = _epoch()
         now, proof = store.load()["consumers"][key], progress.get("checkpoint")
         # Of a bot left down this update resumed no session; one started since may have a new one.
         resumed = now.get("outcome") != STARTED_SINCE and (not now.get("stop_asked") or (
@@ -929,11 +1306,13 @@ def _restore_one(store, key, adapter, current, progress):
         latest["consumers"][key].update(restore_error=str(exc), no_token=isinstance(exc, NoTelegramToken),
                                         first_use=seen and {"screen": seen.screen, "own_account": bool(seen.folder)},
                                         service_back=service_is_back(adapter, latest["consumers"][key]))
+        _note_start(latest["consumers"][key], progress, starting, ready)
         _save_tried(store, latest, key)
     else:
         latest = store.load()
         for said in ("restore_error", "no_token", "first_use", "service_back"):
             latest["consumers"][key].pop(said, None)
+        _note_start(latest["consumers"][key], progress, starting, ready)
         if latest.get("phase") == "done" and _is_asked(latest, progress["intent"]):  # It has not answered yet.
             latest["consumers"][key]["restore_error"] = _SILENT
         _save_tried(store, latest, key)

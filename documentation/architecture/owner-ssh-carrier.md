@@ -723,9 +723,9 @@ maximum in `native_versions.py`.
 ## Starting again on a computer that never started
 
 `host-install-v1.sh` has two more actions for a computer that was prepared (and
-may have had setup cards approved) but never started. A start of the computer that was
-written down and cut off before the updater got it counts as never started too. They take
-the same request line as `prepare` and `status`: `schema_version` 1,
+may have had setup cards approved) but never started. A start of the computer that didn't
+finish well counts too: one that was cut off before the updater got it, and, on Linux, one that the
+updater got and that failed or stopped. They take the same request line as `prepare` and `status`: `schema_version` 1,
 `source_revision` (the pin the client wants) and `expected_uid`. They delete
 files on the person's computer, so they refuse by default. Each answer is one
 canonical line of at most 8192 bytes.
@@ -757,7 +757,9 @@ else shows the computer was prepared (a family folder with neither is `absent`; 
 holding other content but no `install/` is `unknown_content`). Then, in order,
 `install/preparation.lock` (the preparation), `data/state/runtime-use.lock`,
 `update.lock` (when it exists), `owner/owner.sock.lock`, `setup-preview.lock`,
-`provider-signin.lock`, `owner/owner.sock.guide` and `data/.env.lock`. These locks are opened without the preparation lock's empty-file
+`provider-signin.lock`, `owner/owner.sock.guide` and `data/.env.lock` (services of a
+start that the updater got may hold the first and the third while they work: `start-again` takes those two
+after it stopped them). These locks are opened without the preparation lock's empty-file
 rule, because some hold bytes. Then: the receipt (every binding field except the
 revision, the Linux interpreter digest exempt, `installation.json` exact, the checkout's
 `HEAD` equal to the receipt's revision; a preparation that stopped before it finished
@@ -775,15 +777,41 @@ yet handed over: its `initialization_scope` names no team file, it has no `addit
 `conversion_scope` or `mission_edit`, its phase is `prepare` or `quiesce` with nothing stopped and
 nothing committed, `job_dispatch` and `updater_job` are null, and it names this installation. Nor is
 `update-work` alone: a start makes it before it writes its record. Nothing of such a start was
-installed or began to run, and both go with the rest. A record of any other kind, or one that can't
-be read, is `started`.
+installed or began to run, and both go with the rest. On Linux the updater's job file is put in place just
+before the record names it: with exactly the content the updater writes, in `install/bin` or the units folder,
+it is such a start's own too, and is removed as below.
+
+On Linux a start that the updater got is no such sign either, when its record says the same about teams and names
+its units: the updater's job (`updater_job`) and each of its `consumers`, with the digest of each file. Then
+`data/runtime`, `config.json`, `plane.db*` and those unit files are its own. It is still `started` when
+
+- the record says `done` with no `health_errors`: that start finished well;
+- a unit file is there that the record doesn't name, or one of them holds something else than the record says;
+- systemd has one of the named units from another file, or with a drop-in;
+- `data/runtime/bots` is there, or any other sign from the list above.
+
+A record of any other kind, or one that can't be read, is `started`. So is every start that the updater got on a Mac.
+
+While the updater works on such a start the answer is `in_use`, for the look too: its lock is held, its job runs
+(anything but `inactive` or `failed`), or the job was asked for and has not looked at the record yet
+(`job_dispatch` `pending` with no error or outcome of a run; else only a restart of the computer ends that, as in
+the team read's `launching`). The job's
+unit has no time limit of its own. After a restart it doesn't come back by itself.
+
+For such a start `start-again` first runs every check, then stops the named units and takes the two locks their
+services may hold. If something else holds one, the answer is `in_use`. Then it disables the units, deletes their
+files, has systemd read its folder again, and goes on with the removal below. When systemd doesn't answer, or a unit
+doesn't stop, the answer is `unavailable`. On a refusal before the first file is deleted it starts again those that
+ran, as far as systemd does it. After an `unavailable`, or when the answer was lost, only another `start-again` goes
+on, never `update-continue`: services may be stopped that it wouldn't start. `start-again-status` only asks systemd
+what it has.
 
 The
 content list names, for each folder, every file this product writes there, including the
 leftovers a crash can leave (`.update-*`, `.installation-*`, `.launcher-*`, `.host-uid.*.tmp`,
 `.owner-access-*`, `.env.tmp-claudlobby-*`, `owner.sock.guide-stop`, `.owner-policy-*`, `.claude-stage-*`, a sign-in attempt's folder);
 `src`, `env`, `staging`, `provider-profile` and `update-work` are owned trees, checked only for kinds,
-owner and device. Two of the files a person may write in are read as well, and somebody's own
+owner and device. So are `data/state` and `data/runtime` of a start that the updater got, where its services write. Two of the files a person may write in are read as well, and somebody's own
 text in them answers `unknown_content`: `data/.env` may hold nothing but the Claude sign-in that
 setup saves, and the checkout of a finished install may have no edits and no added files. Removal then moves `data`, `staging`, `provider-profile`,
 `provider-bin`, `host-policy` and last `install` into `family/start-again`, syncs, and deletes
@@ -794,13 +822,12 @@ again if `install/` is still in place.
 **What a page says.** For a first start that didn't finish, `update-status` answers `recorded`. If that start is of
 the page's own version, `update-continue` comes first ("Try again"). If it is of another version, the page asks
 `start-again-status` straight away and never sends `update-continue`: a removal that stopped halfway can't be told
-from a failed start on another page or device. `left_off` alone doesn't say what that answers. On `eligible` it offers to set the computer up
-again, and says that the approvals and the saved Claude sign-in go with it. On `started` there is no way to do
-that from the page yet. Say after `recorded`, for a start of the page's own version: "This computer's first start began and didn't finish.
-Parts of it may be running, so it can't be set up again from here yet. Try again goes on with that start." In every
-other case, and on a Mac: "Something on this computer shows that a start was made here, so it can't be set up again from here yet."
+from a failed start on another page or device. `left_off` alone doesn't say what that answers. On `eligible` it
+offers to set the computer up again, and says that the approvals and the saved Claude sign-in go with it. If that
+ends without an answer or with `unavailable`, it offers only the same press again. On `started` there is no way to
+do that from the page yet. Say: "Something on this computer shows that a start was made here, so it can't be set up again from here yet."
 
-What is kept: the first-team folder, units, the Mac `runtime/` (Mac only), and on Linux the
+What is kept: the first-team folder, every unit but those of such a start, the Mac `runtime/` (Mac only), and on Linux the
 team account, linger, System tools, the Serve route and root receipts.
 
 `start-again-status` writes nothing and takes no lock exclusively. It holds the preparation
@@ -810,7 +837,7 @@ launcher: only `start-again`, which takes that lock exclusively, does. What a pr
 for that instant, is a process that takes a lock exclusively without retrying: an owner server
 ("already has a running server") and Launch ("another update is running"). Preview and the
 sign-in lease retry 50 times at 10 ms. `start-again` creates no file: a missing `update.lock`
-is skipped, and a refusal leaves the computer byte-identical. The updater command makes that file
+is skipped, and a refusal leaves every file as it was (`in_use` can come after services were stopped and started again). The updater command makes that file
 without the runtime lock; one that is run by hand in the middle of a removal leaves an empty
 `data/state/update.lock`, which later answers `unknown_content`.
 
