@@ -7,6 +7,7 @@
     "answer.provider.state": "`linked` means a sign-in line is saved on the computer. It is not a check that Claude still accepts it.",
     "answer.team.start.state": "`running` means the start finished. It is no news about now, and stays after the team stops. `unknown` means it could not be read, not that nothing started.",
     "answer.team.start.live": "One look at the bots' terminals. Only `up` means running now.",
+    "answer.team.start.down": "One look at each bot's terminal, a few seconds old. A look that timed out reads the same as a bot that is down. A bot not looked at yet is not named. Null means \"can't tell\".",
     "answer.team.requests_waiting": "Counted from every team's records when asked, 99 at most. Null means \"can't tell\": a team could not be read in full.",
     "answer.teams": "Teams in the saved configuration, running or not. 0 when nothing is saved yet, null when it cannot be read.",
     "answer.bots": "Always empty. Use the reads for bots.",
@@ -231,7 +232,8 @@
             "goal": {
               "state": "sent"
             },
-            "live": "up"
+            "live": "up",
+            "down": []
           },
           "requests_waiting": 0,
           "projects_change": null
@@ -244,7 +246,7 @@
       }
     },
     "a-team-that-stopped": {
-      "about": "The same team, stopped or crashed: `state` still says `running` and only `live` tells.",
+      "about": "The same team, stopped or crashed: `state` still says `running`, and `live` and `down` tell.",
       "world": "team",
       "request": {
         "post": "/api/owner/connected/setup/state",
@@ -268,7 +270,12 @@
             "goal": {
               "state": "sent"
             },
-            "live": "down"
+            "live": "down",
+            "down": [
+              "engineer",
+              "lead",
+              "reviewer"
+            ]
           },
           "requests_waiting": 0,
           "projects_change": null
@@ -337,7 +344,8 @@
             "goal": {
               "state": "sent"
             },
-            "live": "up"
+            "live": "up",
+            "down": []
           },
           "requests_waiting": 0,
           "projects_change": {
@@ -377,7 +385,8 @@
             "goal": {
               "state": "sent"
             },
-            "live": "up"
+            "live": "up",
+            "down": []
           },
           "requests_waiting": 0,
           "projects_change": {
@@ -514,7 +523,8 @@
             "goal": {
               "state": "none"
             },
-            "live": "up"
+            "live": "up",
+            "down": []
           },
           "requests_waiting": 0,
           "projects_change": null
@@ -593,6 +603,46 @@
             "state": "unknown",
             "request_id": null
           }
+        },
+        "teams": 1,
+        "bots": [],
+        "helper": {
+          "state": "later"
+        }
+      }
+    },
+    "a-team-with-a-bot-that-is-down": {
+      "about": "The team is up without its reviewer: `down` names every bot found down. Whether somebody stopped it is on the bot's own row in `reads/presence`.",
+      "world": "team",
+      "request": {
+        "post": "/api/owner/connected/setup/state",
+        "body": {}
+      },
+      "status": 200,
+      "answer": {
+        "version": 1,
+        "revision": "0000000000000000000000000000000000000001",
+        "computer": "started",
+        "provider": {
+          "state": "linked",
+          "link": "available",
+          "can_replace": true
+        },
+        "team": {
+          "state": "none",
+          "start": {
+            "state": "running",
+            "request_id": "00000000-0000-4000-8000-000000000003",
+            "goal": {
+              "state": "sent"
+            },
+            "live": "up",
+            "down": [
+              "reviewer"
+            ]
+          },
+          "requests_waiting": 0,
+          "projects_change": null
         },
         "teams": 1,
         "bots": [],

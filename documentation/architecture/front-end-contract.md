@@ -68,7 +68,7 @@ services and Tailscale are invented, and only the step that looks at them is rea
 | A bot that finishes its step and then stops | `a-bot-that-is-stopping` in `reads/presence` |
 | A bot whose waiting stop can't be read | `a-bot-whose-stop-cannot-be-read` in `reads/presence` |
 | A bot or a team stopped on purpose | `a-team-stopped-on-purpose` in `reads/presence` |
-| A bot or a team that isn't running and wasn't stopped | the reviewer in `a-team-at-work`, and `a-team-that-crashed`, in `reads/presence`; `a-team-that-stopped` in `setup/state` |
+| A bot or a team that isn't running and wasn't stopped | the reviewer in `a-team-at-work`, and `a-team-that-crashed`, in `reads/presence`; `a-team-with-a-bot-that-is-down` and `a-team-that-stopped` in `setup/state` |
 | A waiting question | `a-team-at-work` in `reads/waiting`; `question` in `reads/task`; "List the shop's opening hours" in `reads/tasks` |
 | A question somebody answered | `what-a-person-answered` in `reads/channel`; `an-answer-that-waits` in `reads/task`; `already-answered` in `actions/answer` |
 | A question nobody can answer now | `a-team-that-keeps-no-words-is-stopped` in `reads/waiting`; `not-proven` and `start-the-team-first` in `actions/answer` |
@@ -373,9 +373,9 @@ is nothing.
 
 **After a yes, watch `state`.** `team.start.state` goes from `launching` to `running`: the computer allows messages
 and sends the goal, if there is one, by itself. `running` only says that this is over. `team.start.goal.state` says
-what became of the goal, `team.start.live` whether any bot is up, and the message `context` whether a person can
-write. `goal_unsent`, or `unfinished` when there was no goal, means that the bots were started and nobody is
-finishing the start. Offer one more team run then, **with no `goal`**: its card sends the goal the computer kept, and
+what became of the goal, `team.start.live` whether any bot is up, `team.start.down` which bots were found down, and
+the message `context` whether a person can write. `goal_unsent`, or `unfinished` when there was no goal, means that
+the bots were started and nobody is finishing the start. Offer one more team run then, **with no `goal`**: its card sends the goal the computer kept, and
 a goal in that run is refused as `team_exists`. That works after later updates too. `goal_unsendable` means that
 the goal still waits: offer the run again when no update is running. When it keeps coming back, the last update ended
 unhealthy, the computer's owner or its link changed since the start, or the team moved to another team file; after
@@ -445,7 +445,7 @@ or are one look at something that moves. Every example file lists its own under 
 | Field | What it really is |
 | --- | --- |
 | `presence`, and the counts made from it | The last heartbeat, a look at the terminal, what Claude answered the bot last and, for a bot that isn't running, the computer's record of a stop. |
-| `team.start.live` | A look at the terminals: `up` when one of the team's is. `team.start.state: running` only means the start finished. |
+| `team.start.live` | A look at the terminals: `up` when one of the team's is. `team.start.down` names the bots found down, also then. A look that timed out reads the same as a bot that is down. `team.start.state: running` only means the start finished. |
 | `provider.state` | `linked`: a sign-in line is saved, and the computer knows of no bot that started with it and was refused. Claude may still turn it down at the next message, and a team folder nobody can open hides every refusal here. `signed_out`: a bot that started with it was refused, and no other bot's running session has used a tool on it since; a stopped bot counts too. `signed_out_since` says when. It reads `linked` again once a new one is saved, or while another bot's running session has used a tool on this one since; it can read `signed_out` again after that bot restarts, until its next tool call. Here `signed_out_since` is left out in every other state; in `presence` it is null. |
 | `attention`, `attention_reason`, `stale_tier`, `overdue` | Rules over times. Only `escalated` and `permission_pending` wait for the person. A request nobody can approve any more, because its task ended or moved on, no longer counts. |
 | `default` team | The one with the newest message, or the first by name. Nobody chose it. |
@@ -576,6 +576,7 @@ too. `body_words`, `delivery_state` and every `line` are text to show, not value
 | `team.state` in `setup/team` | `not_started`; `team` is null once a team is being started, or an older guided setup has a plan |
 | `team.start.state` | `none`, `planning`, `planned`, `launching`, `goal_unsent`, `unfinished`, `running`, `failed`, `unknown` (it can't be read) |
 | `team.start.live` | `up`, `down` (also for a team stopped on purpose), *`sampling`*, *`unknown`* |
+| `team.start.down` | the names of the bots found down (also those stopped on purpose), or *null* when nobody can say. A bot nobody has looked at yet, or whose folder can't be read, is not named, so an empty list doesn't say that all are up |
 | `team.start.goal.state` | `sent`, `none`, *`not_sent`*, *`unknown`*; the last two carry a `reason` |
 | a project change's `state` | `none` (null in `setup/state`), `changing`, `done`, *`failed`*, *`refused`*, *`unknown`* (it can't be read) |
 | a project's `copies` | `made`, `missing`, `other`, `waiting` (a change is still making it), *`unknown`* |

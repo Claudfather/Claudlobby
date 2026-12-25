@@ -993,9 +993,9 @@ def message_context(samples, computer, profile):  # noqa: F811
 
 def setup_reads(samples, access, profile):  # noqa: F811
     """The setup door of a computer the run fixtures set up, asked by its paired owner; ``live`` is the look at terminals."""
-    def read(case, operation="state", live="up"):
+    def read(case, operation="state", live="up", down=()):
         with setup_session(samples, access, [float(NOW)], profile, None) as (ask, app):
-            app.connected_setup.engine.live = lambda fleet: live
+            app.connected_setup.engine.live = lambda fleet: {"live": live, "down": list(down)}
             ask(operation, case, operation)
     return read
 
@@ -1034,7 +1034,8 @@ def team(owner_clock, profile, tmp_path, monkeypatch):  # noqa: F811
     messages("the-team-is-up-and-its-start-is-not-finished")
     run(computer, "sends-the-goal", {})
     state("a-team-is-running")
-    state("a-team-that-stopped", live="down")
+    state("a-team-with-a-bot-that-is-down", down=["reviewer"])
+    state("a-team-that-stopped", live="down", down=["lead", "engineer", "reviewer"])
     with team_start._broken(computer.root / "state/update.json"):
         state("the-last-start-cannot-be-read")
     run(computer, "there-is-a-team-already", goal)
