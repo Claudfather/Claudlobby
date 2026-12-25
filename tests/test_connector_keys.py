@@ -1562,7 +1562,7 @@ def test_a_window_closed_while_a_bot_restarts_stops_no_restart(tmp_path, crew, f
     crew.slow_restart.write_text("")
     (tmp_path / "began-with").write_text(f"{KEY}=lin-made-up-earlier-key\n")
     status, shown = _in_a_terminal(tmp_path, fake.base, KEY, [
-        ("not shown as you type: ", OLD_KEY), ("leave them running: ", "yes"), ("Restarting tester...", signal.SIGHUP)])
+        ("not shown as you type: ", OLD_KEY), ("leave them running: ", "yes"), ("Restarting lead...", signal.SIGHUP)])
     assert status == 0, shown
     assert json.loads((tmp_path / "crew.json").read_text())["restarts"] == ["lead", "tester", "writer"]
 
