@@ -8,17 +8,21 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 
 from .plane.queries import TERMINAL_TASK_EVENTS
-from .task_state import _ACTIVITY, TASK_EMITTER, Task, TaskIssue, TaskSnapshot, read_tasks
+from .task_state import (_ACTIVITY, _RELEASE, TASK_EMITTER, Task, TaskIssue, TaskSnapshot, _related, read_tasks,
+                         task_closures, task_event_from_row)
 
-#: The bots' assignments that no end before ``floor`` closed. An end of a producer the reducer doesn't know
-#: closes nothing there, so it hides nothing here either.
+#: The bots' assignments that no end before ``floor`` closed, and whether the assignment is the fleet's and its task
+#: is nowhere in the record. What is an end goes by who recorded it, as in the reducer: an end of a producer it
+#: doesn't know closes nothing there, so it hides nothing here either.
 _TOUCHING_SQL = (
-    "SELECT a.assignment_id, a.work_item_id FROM assignments a INDEXED BY idx_assignments_assignee"
-    " WHERE a.assignee_uid IN (SELECT value FROM json_each(:bots)) AND a.fleet_uid = :fleet"
+    "SELECT a.assignment_id, a.work_item_id, a.ingest_seq, a.fleet_uid = :fleet AND w.work_item_id IS NULL"
+    " FROM assignments a INDEXED BY idx_assignments_assignee"
+    " LEFT JOIN work_items w ON w.work_item_id = a.work_item_id"
+    " WHERE a.assignee_uid IN (SELECT value FROM json_each(:bots))"
     " AND NOT EXISTS (SELECT 1 FROM events t INDEXED BY idx_events_task_assignment"
     " WHERE t.kind = 'task' AND t.assignment_id = a.assignment_id AND t.occurred_at < :floor"
-    " AND t.event IN (SELECT value FROM json_each(:ends))"
-    " AND (t.emitter = :tasks OR substr(t.emitter, 1, 17) <> 'claudlobby.tasks.'))")
+    " AND (t.emitter = :tasks AND t.event IN (SELECT value FROM json_each(:ends))"
+    " OR substr(t.emitter, 1, 17) <> 'claudlobby.tasks.' AND t.event IN (SELECT value FROM json_each(:old_ends))))")
 
 
 @dataclass(frozen=True)
@@ -69,25 +73,38 @@ class FleetWork:
     tasks: tuple[Task, ...] = ()
 
 
+def _without_task(conn: sqlite3.Connection, rows: list[dict]) -> tuple[TaskIssue, ...]:
+    """The issues of assignments whose task is missing, as the whole read has them: one blocks only while it has no
+    end."""
+    events = [*_related(conn, "events", "assignment_id", [row["assignment_id"] for row in rows], task_events=True),
+              *_related(conn, "events", "work_item_id", [row["work_item_id"] for row in rows], task_events=True)]
+    ended = task_closures(map(task_event_from_row, events), rows).assignments
+    return tuple(TaskIssue("dangling_assignment", row["work_item_id"], row["assignment_id"],
+                           blocking=row["assignment_id"] not in ended) for row in rows)
+
+
 def _read_since(conn: sqlite3.Connection, *, fleet_uid: str, bot_uids: set[str], since: datetime) -> TaskSnapshot:
-    """Only the tasks with an assignment of these bots that was open after ``since``."""
+    """Only the tasks with an assignment of these bots that was open after ``since``. A task withdrawn while a bot had
+    it is read too, however long ago: that end is on the task and not on the assignment."""
     # Rows keep the offset they were written with, and an offset is always less than a day.
     floor = (since - timedelta(days=1)).astimezone(timezone.utc).isoformat()[:19]
     rows = conn.execute(_TOUCHING_SQL, {"bots": json.dumps(sorted(bot_uids)), "fleet": fleet_uid, "floor": floor,
-                                        "ends": json.dumps(TERMINAL_TASK_EVENTS), "tasks": TASK_EMITTER}).fetchall()
-    snapshot = read_tasks(conn, fleet_uid=fleet_uid, task_ids={task_id for _, task_id in rows})
-    known = {task.task_id for task in snapshot.tasks}
-    lost = tuple(TaskIssue("dangling_assignment", task_id, assignment_id)
-                 for assignment_id, task_id in rows if task_id not in known)
-    return replace(snapshot, issues=snapshot.issues + lost)
+                                        "ends": json.dumps([*_RELEASE, "completed", "failed"]),
+                                        "old_ends": json.dumps(TERMINAL_TASK_EVENTS),
+                                        "tasks": TASK_EMITTER}).fetchall()
+    snapshot = read_tasks(conn, fleet_uid=fleet_uid, task_ids={row[1] for row in rows})
+    lost = [{"assignment_id": assignment_id, "work_item_id": task_id, "ingest_seq": seq}
+            for assignment_id, task_id, seq, missing in rows if missing]
+    return replace(snapshot, issues=snapshot.issues + _without_task(conn, lost)) if lost else snapshot
 
 
 def read_fleet_work(conn: sqlite3.Connection, *, fleet_uid: str, fleet: str,
                     bot_names: list[str], since: datetime | None = None) -> FleetWork:
     """Reduce once; resolve roster aliases without minting identities or owners.
 
-    With *since* only the tasks these bots had open after that moment are read: the ones still open and the ones
-    that ended since. A broken link in any other task is then not looked for. None reads the fleet's whole work.
+    With *since* only the tasks these bots had open after that moment are read (``_read_since``): the ones still open
+    and the ones that ended since. A broken link in any other task is then not looked for. None reads the fleet's
+    whole work.
     """
     own_snapshot = not conn.in_transaction
     if own_snapshot:

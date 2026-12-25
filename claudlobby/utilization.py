@@ -266,11 +266,10 @@ def format_utilization_summary(results: list[BotUtilization]) -> str:
 
 
 def got_nothing(results: list[BotUtilization], manager: str | None, window: str = "7d") -> tuple[list[str], list[str]]:
-    """The bots that got no task in *window*, and those the record can't answer for. The manager hands the
-    work out, so it is in neither list."""
-    shares = {u.name: u.work[window].got for u in results if u.name != manager}
-    return ([name for name, got in shares.items() if got == 0],
-            [name for name, got in shares.items() if got is None])
+    """The bots that got no task in *window*, without the manager, who hands the work out; and every bot the
+    record can't answer for."""
+    return ([u.name for u in results if u.name != manager and u.work[window].got == 0],
+            [u.name for u in results if u.work[window].got is None])
 
 
 def format_work_table(results: list[BotUtilization], manager: str | None) -> list[str]:
@@ -281,7 +280,7 @@ def format_work_table(results: list[BotUtilization], manager: str | None) -> lis
         name = name if len(name) <= width else name[:width - 1] + "…"
         return "  ".join([f"{name:<{width}}", *(f"{cell:>{size}}" for cell, size in zip(cells, (7, 12, 8, 9, 7, 7, 12)))])
 
-    lines = ["The last 7 days (the last 24 hours: --json)",
+    lines = ["The last 7 days, and OPEN as it is now (the last 24 hours: --json)",
              row("BOT", "GOT", "NO OPEN WORK", "FINISHED", "PASSED ON", "OPEN", "MEDIAN", "BUSY OF SEEN")]
     for u in results:
         share = u.work["7d"]
@@ -294,10 +293,13 @@ def format_work_table(results: list[BotUtilization], manager: str | None) -> lis
             share.finished, share.passed_on, u.open_assignments,
             "-" if share.median_secs_to_end is None else _fmt_duration(share.median_secs_to_end), busy))
     nothing, unknown = got_nothing(results, manager)
+    others = [u for u in results if u.name != manager]
+    left_out = len(others) < len(results)
     if nothing:
-        lines.append(f"Got nothing in the last 7 days: {', '.join(nothing)}.")
-    elif any(u.name != manager for u in results) and not unknown:
-        lines.append("Every bot got work in the last 7 days.")
+        lines.append(f"Got nothing in the last 7 days{', the manager not counted' if left_out else ''}: "
+                     f"{', '.join(nothing)}.")
+    elif others and all(u.work["7d"].got for u in others):
+        lines.append(f"Every bot{' but the manager' if left_out else ''} got work in the last 7 days.")
     if unknown:
         lines.append(f"Unknown, the record could not answer: {', '.join(unknown)}.")
     own = [f"{u.name} {u.work['7d'].own}" for u in results if u.work["7d"].own]

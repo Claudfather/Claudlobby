@@ -33,12 +33,12 @@ class Record:
         self.conn.execute("INSERT INTO identity_registry (uid, kind, alias, provisional, first_seen, last_seen)"
                           " VALUES (?, 'actor', ?, 0, ?, ?)", (f"actor_{name}", f"bot:f/{name}", first_seen, _ago(0)))
 
-    def _row(self, table, at, emitter=TASK_EMITTER, **fields):
+    def _row(self, table, at, emitter=TASK_EMITTER, fleet="fleet_a", **fields):
         self.n += 1
         seq = self.conn.execute("INSERT INTO ingest_ledger (event_id, family, ingested_at) VALUES (?, ?, ?)",
                                 (f"ledger_{self.n:05}", table, _ago(at))).lastrowid
         row = dict(ingest_seq=seq, event_id=f"event_{self.n:05}", schema_version="1.0.0", occurred_at=_ago(at),
-                   ingested_at=_ago(at), host_uid="host_test", emitter=emitter, fleet_uid="fleet_a", **fields)
+                   ingested_at=_ago(at), host_uid="host_test", emitter=emitter, fleet_uid=fleet, **fields)
         self.conn.execute(f"INSERT INTO {table} ({','.join(row)}) VALUES ({','.join('?' * len(row))})",
                           tuple(row.values()))
 
@@ -126,6 +126,25 @@ def test_a_task_the_manager_took_over_counts_by_how_the_task_ended(record, last,
     assert _ends(record.share("ann")) == {counted: 1}
 
 
+def test_a_task_handed_on_to_the_bot_that_already_has_it_stays_one_piece_of_work(record):
+    again = record.pass_on("wi_1", record.give("wi_1", "ann", 20), "ann", 16)
+    record.close("wi_1", again, 10)
+    ann = record.share("ann")
+    assert (ann.got, _ends(ann), ann.median_secs_to_end) == (1, {"finished": 1}, 10 * 3600)
+    again = record.pass_on("wi_2", record.give("wi_2", "cal", 20), "cal", 16)
+    record.close("wi_2", record.pass_on("wi_2", again, "ben", 12), 10)
+    assert (record.share("cal").got, _ends(record.share("cal"))) == (1, {"passed_on": 1})
+    record.pass_on("wi_3", record.give("wi_3", "lead", 5, by="lead"), "lead", 4)
+    assert record.share("lead").own == 3  # two closes and wi_3, which it gave itself twice in a row
+
+
+def test_a_task_the_manager_took_and_gave_to_the_same_bot_again_was_not_passed_on(record):
+    held = record.pass_on("wi_1", record.give("wi_1", "ann", 20), "lead", 18)
+    record.close("wi_1", record.pass_on("wi_1", held, "ann", 12), 10)
+    ann = record.share("ann")
+    assert (ann.got, _ends(ann)) == (2, {"taken_back": 1, "finished": 1})
+
+
 # ── windows and times ────────────────────────────────────────────────────────
 
 def test_got_goes_by_the_assignment_and_finished_by_the_end(record):
@@ -184,10 +203,10 @@ def test_only_tasks_open_in_the_window_are_read(record):
 def test_the_read_goes_through_indexes(record):
     plan = [row[3] for row in record.conn.execute("EXPLAIN QUERY PLAN " + _TOUCHING_SQL, {
         "bots": '["actor_ann"]', "fleet": "fleet_a", "floor": "2026-09-12", "ends": '["completed"]',
-        "tasks": TASK_EMITTER})]
+        "old_ends": '["completed"]', "tasks": TASK_EMITTER})]
     assert any("idx_assignments_assignee (assignee_uid=?)" in step for step in plan)
     assert any("idx_events_task_assignment (assignment_id=?)" in step for step in plan)
-    assert not [step for step in plan if step.startswith(("SCAN a", "SCAN t"))]
+    assert not [step for step in plan if step.startswith(("SCAN a", "SCAN t", "SCAN w"))]
 
 
 def _all_unknown(record, bots=BOTS):
@@ -206,6 +225,61 @@ def test_an_assignment_without_its_task_reads_unknown(record):
     work = record.work()
     assert [(issue.code, issue.assignment_id) for issue in work.issues] == [("dangling_assignment", "asg_alone")]
     assert _all_unknown(record)["ann"] == WorkShare()
+
+
+def _lost(record, *end, task="wi_gone", fleet="fleet_a"):
+    record._row("assignments", 900, fleet=fleet, assignment_id="asg_alone", work_item_id=task,
+                assignee_uid="actor_ann", assigned_by_uid="actor_lead")
+    if end:
+        record.end(task, "asg_alone", *end)
+
+
+def _missing_and_ended_in_the_window(record):
+    _lost(record, "completed", 50)
+
+
+def _missing_and_rejected_long_ago(record):
+    _lost(record, "rejected", 800)
+
+
+def _missing_and_withdrawn(record):
+    _lost(record)
+    record.end("wi_gone", None, "cancelled", 50)
+
+
+def _missing_and_not_ended(record):
+    _lost(record)
+
+
+def _of_another_team(record):
+    record._row("work_items", 900, fleet="fleet_b", work_item_id="wi_theirs", title="t", created_by_uid="actor_x")
+    _lost(record, task="wi_theirs")
+
+
+def _without_a_team(record):
+    record._row("work_items", 900, work_item_id="wi_ours", title="t", created_by_uid="actor_lead")
+    _lost(record, task="wi_ours", fleet=None)
+
+
+def _without_a_team_and_ended(record):
+    _without_a_team(record)
+    record.end("wi_ours", "asg_alone", "completed", 50)
+
+
+@pytest.mark.parametrize("leftover, answers", [
+    (_missing_and_ended_in_the_window, True), (_missing_and_rejected_long_ago, True), (_missing_and_withdrawn, True),
+    (_missing_and_not_ended, False), (_of_another_team, True), (_without_a_team, False),
+    (_without_a_team_and_ended, True),
+])
+def test_a_leftover_row_reads_as_in_the_whole_read(record, leftover, answers):
+    record.give("wi_1", "ann", 10)
+    leftover(record)
+    whole = read_fleet_work(record.conn, fleet_uid="fleet_a", fleet="f", bot_names=BOTS)
+    seen = [{name: (bot.unavailable, bot.open_assignments) for name, bot in work.bots.items()}
+            for work in (whole, record.work())]
+    assert seen[0] == seen[1]
+    assert seen[1]["ann"][1] == (1 if answers else None)
+    assert (record.share("ben").got == 0) is answers
 
 
 def test_an_old_end_by_an_unknown_producer_is_not_taken_for_an_end(record):
@@ -229,16 +303,25 @@ def _bot(name, got, **fields):
                           open_assignments=None if got is None else 2, work={"24h": share, "7d": share}, **fields)
 
 
-def test_the_sentence_names_who_got_nothing_and_who_is_unknown_but_not_the_manager():
+def test_the_sentences_say_who_got_nothing_and_that_the_manager_is_not_counted():
     results = [_bot("ann", 0), _bot("ben", 4), _bot("cal", None), _bot("lead", 0, own=9)]
     assert got_nothing(results, "lead") == (["ann"], ["cal"])
     text = format_work_table(results, "lead")
-    assert "Got nothing in the last 7 days: ann." in text
+    assert text[0] == "The last 7 days, and OPEN as it is now (the last 24 hours: --json)"
+    assert "Got nothing in the last 7 days, the manager not counted: ann." in text
     assert "Unknown, the record could not answer: cal." in text
     assert "Tasks a bot gave itself are not in GOT: lead 9." in text
     everyone = format_work_table([_bot("ann", 1), _bot("ben", 4), _bot("lead", 0)], "lead")
-    assert everyone[-1] == "Every bot got work in the last 7 days."
+    assert everyone[-1] == "Every bot but the manager got work in the last 7 days."
+    assert format_work_table([_bot("ann", 1)], None)[-1] == "Every bot got work in the last 7 days."
     assert not [line for line in format_work_table(results[2:], "lead") if line.startswith("Every bot")]
+
+
+def test_a_manager_the_record_cannot_answer_for_is_named_as_unknown():
+    results = [_bot("ann", 1), _bot("lead", None)]
+    assert got_nothing(results, "lead") == ([], ["lead"])
+    assert format_work_table(results, "lead")[-2:] == [
+        "Every bot but the manager got work in the last 7 days.", "Unknown, the record could not answer: lead."]
 
 
 def test_the_table_fits_100_columns_and_starts_with_the_two_that_matter():
