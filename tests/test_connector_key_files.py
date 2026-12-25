@@ -453,6 +453,29 @@ def test_an_old_file_that_is_moved_away_while_the_question_is_open_is_still_look
     assert f"valid at its provider: dan of others runs with it, as HANDED_ON, until it restarts: {OTHERS}.\n" in out
 
 
+@pytest.mark.parametrize("which", ["the copy", "the level's file"])
+def test_a_file_that_is_written_with_the_number_of_the_deleted_old_one_is_not_that(
+        crew, files, set_key, tmp_path, monkeypatch, which):  # noqa: F811
+    """A disk gives a deleted file's number to a new one, by chance. Here a second name keeps the old file, and that is what
+    the new file is put in, so that it has its number each time."""
+    old, new = files
+    os.link(old, spare := tmp_path / "spare")
+    number, writer = old.stat().st_ino, dotenv._write_config
+
+    def write(destination, content, *, replace, **more):
+        writer(destination, content, replace=replace, **more)
+        if replace == (which != "the copy"):
+            spare.write_bytes(content)
+            spare.chmod(0o600)
+            os.replace(spare, destination)
+
+    monkeypatch.setattr(dotenv, "_write_config", write)
+    crew.started("dan", "others", SOME_FILE=str(crew.level))
+    out = set_key(lambda: old.unlink() or "yes", "yes", words=(NAME, "--file", str(new)))[1]
+    assert (_copies(crew)[0] if which == "the copy" else crew.level).stat().st_ino == number
+    assert "you can delete it at its provider" in out and "still names" not in out
+
+
 def test_a_link_that_is_moved_while_the_question_is_open_still_tells_the_old_file(crew, files, set_key, tmp_path):  # noqa: F811
     old, new = files
     (link := tmp_path / "current.json").symlink_to(old)
