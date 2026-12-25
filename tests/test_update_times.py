@@ -1,7 +1,7 @@
 """How long an update kept each bot away.
 
-Its two passes note the times in the bot's row of the record. The status, the watch and the last line of the
-update make one sentence of them. No native effects: the passes run with a fake adapter and a clock of the test's.
+Its two passes note the times in the bot's row of the record. The status, the watch and the updater's job say them
+at the end. No native effects: the passes run with a fake adapter and a clock of the test's.
 """
 import json
 import time
@@ -29,10 +29,12 @@ class Clock:
 
 @pytest.fixture
 def scene(tmp_path, monkeypatch):
-    """A lead and a worker whose unit steps the test names: each takes its seconds, then ends or raises."""
+    """A lead and a worker whose unit steps the test names: each takes its seconds, then ends or raises.
+
+    A start has a readiness fence of its own, as from update_services.py. Without one, a step started nothing."""
     data = _two_bots(tmp_path)
     clock, store = Clock(1000), Store(data)
-    monkeypatch.setattr(operation, "_epoch", clock, raising=False)
+    monkeypatch.setattr(operation, "_epoch", clock, raising=False)  # so that each case fails for its own reason without it
     monkeypatch.setattr(operation, "read_current_config", lambda *_args, **_kwargs: (
         {"fingerprint": "previous"} if store.record["phase"] == "quiesce" else data["candidate_config"]))
     monkeypatch.setattr(operation, "read_rendered", lambda *_: SimpleNamespace(check_inputs=lambda: None))
@@ -52,7 +54,7 @@ def scene(tmp_path, monkeypatch):
 
     def step(field, steps):
         def run(store, key, *_args):
-            seconds, error, says = steps.get(key, []).pop(0) if steps.get(key) else (30, None, {})
+            seconds, error, says = steps.get(key, []).pop(0) if steps.get(key) else (30, None, {"readiness": "fence"})
             clock.now += seconds
             current = store.load()
             current["consumers"][key].update({field: "pending" if error else "done"}, **says)
@@ -78,7 +80,7 @@ def scene(tmp_path, monkeypatch):
 
 def test_a_row_keeps_the_whole_wait_the_first_stop_and_the_last_start(scene):
     """The worker is at work until one wait has run out and for three minutes of the next. Its stop is cut off
-    once, and its first start fails. Nobody waits for the lead, and all that it does ends at the first try."""
+    once, and it is started twice. Nobody waits for the lead, and all that it does ends at the first try."""
     scene.busy["worker"] = [(600, bot_operations.BotLifecycleError("still waiting")), (180, None)]
     scene.stops["a-worker"] = [(30, UpdateError("not quiet yet"), {}), (30, None, {})]
     with pytest.raises(bot_operations.BotLifecycleError):
@@ -93,7 +95,8 @@ def test_a_row_keeps_the_whole_wait_the_first_stop_and_the_last_start(scene):
     assert worker.pop("waited_s") == pytest.approx(780, abs=5)
     assert worker == {"stopping": worker_stops, "stopped": worker_stops + 60}
 
-    scene.starts["a-worker"] = [(20, UpdateError("bot readiness pending"), {}), (40, None, {})]
+    scene.starts["a-worker"] = [(20, UpdateError("waits at a first-use screen"), {"readiness": "one"}),
+                                (40, None, {"readiness": "two"})]
     assert set(scene.restore()["health_errors"]) == {"a-worker"}
     assert scene.times("a-worker")["ready"] is None
     again = scene.clock.now = scene.clock.now + 5 * MIN
@@ -109,13 +112,25 @@ def test_a_row_keeps_the_whole_wait_the_first_stop_and_the_last_start(scene):
 
 @pytest.mark.parametrize("says", [{"stop_asked": True}, {"outcome": operation.STARTED_SINCE}],
                          ids=["asked-to-stop", "started-by-somebody"])
-def test_a_bot_that_the_update_did_not_bring_back_is_not_counted(scene, says):
+def test_a_bot_that_the_update_did_not_start_is_not_counted(scene, says):
     """One was asked to stop meanwhile and stays down; the other was started again by somebody else."""
     scene.quiesce()
     scene.starts["a-worker"] = [(30, None, says)]
     scene.restore()
-    assert scene.times("a-worker")["ready"] is None
-    assert updater.away_words(scene.store.record).startswith("1 bot was away ")
+    assert set(scene.times("a-worker")) == {"stopping", "stopped"}
+    assert updater.away_words(scene.store.record).startswith("1 bot was away about ")
+
+
+def test_a_bot_that_came_up_after_the_update_had_given_up_on_it_is_not_counted(scene):
+    """The next try starts nothing: it only looks at that start again, hours later. Nobody saw when the bot was back."""
+    scene.quiesce()
+    scene.starts["a-worker"] = [(20, UpdateError("not ready yet"), {"readiness": "one"}), (0, None, {})]
+    scene.restore()
+    first = scene.times("a-worker")
+    scene.clock.now += 180 * MIN
+    assert operation.restore_operation(scene.store, None)["health_errors"] == {}
+    assert scene.times("a-worker") == first and first["ready"] is None
+    assert updater.away_words(scene.store.record).startswith("1 bot was away about ")
 
 
 def _record(*bots, phase="done"):
@@ -133,15 +148,15 @@ def _record(*bots, phase="done"):
 @pytest.mark.parametrize("bots, words", [
     ([(5 * MIN, 40), (8 * MIN, 3 * MIN), (6 * MIN, 0)],
      "3 bots were away 5 to 8 minutes. The longest wait was 3 minutes, for studio/b1 to finish its turn."),
-    ([(MIN, 0)], "1 bot was away about 1 minute. No bot had to finish a turn first."),
+    ([(MIN, 0)], "1 bot was away about 1 minute."),
     ([(290, 0), (310, 20)],
      "2 bots were away about 5 minutes. The longest wait was less than a minute, for studio/b1 to finish its turn."),
-    ([(20, 0), (50, 0)], "2 bots were away less than a minute. No bot had to finish a turn first."),
-    ([(20, 0), (3 * MIN, 0)], "2 bots were away up to 3 minutes. No bot had to finish a turn first."),
+    ([(20, 0), (50, 0)], "2 bots were away less than a minute."),
+    ([(20, 0), (3 * MIN, 0)], "2 bots were away up to 3 minutes."),
     # A clock that was set back in between says nothing of that bot.
-    ([(-5, 0), (4 * MIN, 0)], "1 bot was away about 4 minutes. No bot had to finish a turn first."),
+    ([(-5, 0), (4 * MIN, 0)], "1 bot was away about 4 minutes."),
 ], ids=["range", "one", "rounded", "seconds", "from-seconds", "clock-back"])
-def test_the_sentence_says_the_range_and_the_longest_wait(bots, words):
+def test_the_words_give_the_range_and_the_longest_wait(bots, words):
     assert updater.away_words(_record(*bots)) == words
 
 
@@ -181,4 +196,4 @@ def test_the_watch_says_it_and_its_json_keeps_its_fields(monkeypatch, capsys, as
     if as_json:
         assert set(json.loads(said)) == set(updater.progress_view(None, None, updater._point()))
     else:
-        assert "1 bot was away about 5 minutes. No bot had to finish a turn first." in said
+        assert "1 bot was away about 5 minutes." in said

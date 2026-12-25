@@ -2601,8 +2601,8 @@ def _minutes(seconds):
 
 
 def away_words(record):
-    """How long a finished update kept its bots away, and which one it waited for longest. None before its end, and when
-    no bot has both times: update_operation notes them, and a version before that noted none."""
+    """How long a finished update kept its bots away, and which one it waited for longest, if any. None before its end,
+    and when no bot has both times: update_operation notes them, and a version before that noted none."""
     if record is None or record["phase"] != "done":
         return None
     away, waits = [], []
@@ -2626,8 +2626,8 @@ def away_words(record):
     else:
         said = f"{_minutes(least).split()[0]} to {_minutes(most)}"
     said = f"{len(away)} bot{'s were' if len(away) != 1 else ' was'} away {said}."
-    if not waits:
-        return f"{said} No bot had to finish a turn first."
+    if not waits:  # or one that was cut off with the process, so this claims nothing
+        return said
     longest, bot = max(waits)
     return (f"{said} The longest wait was {_minutes(longest) if longest >= 60 else 'less than a minute'}, "
             f"for {bot} to finish its turn.")

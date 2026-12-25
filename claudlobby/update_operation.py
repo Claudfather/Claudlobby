@@ -453,11 +453,12 @@ def _note_stopped(store, key):
         store.save(record)
 
 
-def _note_start(progress, times):
-    """When this update started a bot that it had stopped, and when that one was ready. The last start counts: until
-    then the bot was away."""
-    if "stopping" in progress.get("times", {}):
-        progress["times"].update(times)
+def _note_start(progress, before, starting, ready):
+    """When this update started a bot that it had stopped, and when that one was ready. Right before a start the bot
+    gets a new readiness fence. A try without one only looked at an earlier start, or left the bot to somebody else, and
+    can't tell since when the bot is back."""
+    if "stopping" in progress.get("times", {}) and progress.get("readiness") != before.get("readiness"):
+        progress["times"].update(starting=starting, ready=ready)
 
 
 def check_conversion_before_retirement(store, adapter):
@@ -944,16 +945,14 @@ def _save_tried(store, record, key):
 
 
 def _restore_one(store, key, adapter, current, progress):
-    times = {}
+    starting, ready = _epoch(), None
     try:
         # A bot this update left paused stays a health error until it runs
         # again or its stop is recorded, so every pass reads it again (#2699).
         if progress.get("restore") != "done" or progress["intent"].get("preserved_mask"):
-            times = {"starting": _epoch(), "ready": None}
             restore_consumer(store, key, adapter, current)
+        ready = _epoch()
         now, proof = store.load()["consumers"][key], progress.get("checkpoint")
-        if times and now.get("outcome") != STARTED_SINCE and not now.get("stop_asked"):
-            times["ready"] = _epoch()  # one that stays down, or that somebody else started, has no such time
         # Of a bot left down this update resumed no session; one started since may have a new one.
         resumed = now.get("outcome") != STARTED_SINCE and (not now.get("stop_asked") or (
             proof is not None and proof.get("kind") != "native-session-v1"))
@@ -968,13 +967,13 @@ def _restore_one(store, key, adapter, current, progress):
         latest["consumers"][key].update(restore_error=str(exc), no_token=isinstance(exc, NoTelegramToken),
                                         first_use=seen and {"screen": seen.screen, "own_account": bool(seen.folder)},
                                         service_back=service_is_back(adapter, latest["consumers"][key]))
-        _note_start(latest["consumers"][key], times)
+        _note_start(latest["consumers"][key], progress, starting, ready)
         _save_tried(store, latest, key)
     else:
         latest = store.load()
         for said in ("restore_error", "no_token", "first_use", "service_back"):
             latest["consumers"][key].pop(said, None)
-        _note_start(latest["consumers"][key], times)
+        _note_start(latest["consumers"][key], progress, starting, ready)
         _save_tried(store, latest, key)
 
 
