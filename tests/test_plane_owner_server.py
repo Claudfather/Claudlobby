@@ -430,6 +430,41 @@ def test_stopping_while_it_asks_for_its_name_leaves_no_lookup_behind(bound_root,
         os.kill(int(asked.read_text()), 0)
 
 
+@pytest.mark.parametrize("stops", [1, 2], ids=["one stop", "a second stop"])
+def test_a_stop_while_the_name_lookup_is_being_started(tmp_path, monkeypatch, stops):
+    """The stop lands after the lookup's process runs and before the service has taken it over."""
+    from claudlobby.plane.owner_ingress import ServePrincipalVerifier
+    from claudlobby.plane.owner_server import _wait_for_own_origin
+
+    binary = tmp_path / "synthetic-tailscale"
+    binary.write_text("#!/bin/sh\nexec sleep 60\n")
+    binary.chmod(0o700)
+    lookups, went_on, start = [], [], subprocess.Popen._execute_child
+
+    def stopped_while_starting(process, *args, **kwargs):
+        start(process, *args, **kwargs)
+        lookups.append(process.pid)
+        for _ in range(stops):
+            signal.raise_signal(signal.SIGTERM)
+        went_on.append(True)
+
+    monkeypatch.setattr(subprocess.Popen, "_execute_child", stopped_while_starting)
+    try:
+        assert _wait_for_own_origin(ServePrincipalVerifier(tailscale_binary=binary)) is None
+        if stops == 2:
+            assert not went_on  # the second one broke in at once, as a stop did before
+        else:
+            with pytest.raises(ProcessLookupError):
+                os.kill(lookups[0], 0)
+    finally:
+        for pid in lookups:
+            try:
+                os.killpg(pid, signal.SIGKILL)
+                os.waitpid(pid, 0)
+            except (ProcessLookupError, ChildProcessError):
+                pass
+
+
 def test_a_renamed_computer_ends_the_server_and_the_next_start_serves_the_new_name(bound_root, socket_path):
     binary = _tailscale(bound_root, "first")
     with own_name_server(bound_root, socket_path, binary) as process:
