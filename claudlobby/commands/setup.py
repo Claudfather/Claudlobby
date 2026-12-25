@@ -43,7 +43,7 @@ def _host_setup(args) -> CommandOutput:
         manager, domain, directories, _, _ = _catalog(Adapter(package).read("svc_inventory_catalog"))
     except (RuntimeError, InventoryError, OSError) as exc:
         raise CommandFailure("unavailable", "unavailable: installed package or native user manager") from exc
-    # Bot startup silently skips consent pre-acceptance and trust seeding without jq.
+    # Without jq, a start does not enter the first-run answers of a browser installation, and says nothing of it.
     missing = [binary for binary in RUNTIME_EXECUTABLES if shutil.which(binary) is None]
     if missing:
         raise CommandFailure("unavailable", "unavailable: required bot runtime executable: " + ", ".join(missing))

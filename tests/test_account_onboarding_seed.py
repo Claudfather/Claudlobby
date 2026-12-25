@@ -9,7 +9,7 @@ started there opens its first-run screens (a colour theme, then a notice about
 mistakes and prompt injection) and waits for a key. Headless, nobody presses
 one, so the bot never reaches its prompt and its start times out.
 
-start-bot.sh already trusts the bot's own folder (seed_workspace_trust); this
+A start already trusts the bot's own folder (seed_workspace_trust); this
 marks first-run onboarding done the same way, merging two keys and nothing
 else. Neither screen is a consent: the theme is a display preference and the
 notice is information. Only a browser installation is touched: a terminal
@@ -49,11 +49,11 @@ def _claude(tmp_path, body='echo "2.1.325 (Claude Code)"'):
     return stub, marker
 
 
-def _seed(tmp_path, claude, *args, config_dir=None, browser=True):
+def _seed(tmp_path, claude, *args, config_dir=None, browser=True, wait="30"):
     """``browser`` gives the run a browser installation's exact context; the
     seed acts only there (fleet_provider_claude)."""
     home = tmp_path / "home"
-    env = constructed_env(HOME=home, CLAUDE_BIN=claude)
+    env = constructed_env(HOME=home, CLAUDE_BIN=claude, WITH_LOCK_WAIT_S=wait)
     if browser:
         family = home / ".local/share/claudlobby-browser"
         env["CLAUDLOBBY_ROOT"] = str(family / "data")
@@ -152,16 +152,17 @@ def test_browser_onboarding_initializes_current_when_both_files_are_empty_and_wr
     assert legacy.read_bytes() == b""
 
 
-def test_browser_onboarding_skips_a_directory_lock(tmp_path):
+def test_browser_onboarding_does_not_write_while_claude_holds_its_lock(tmp_path):
     cfg = _profile(tmp_path)
     current = cfg / ".claude.json"
     before = current.read_bytes()
     (cfg / ".claude.json.lock").mkdir()
     claude, _ = _claude(tmp_path)
 
-    r = _seed(tmp_path, claude, config_dir=cfg)
+    r = _seed(tmp_path, claude, config_dir=cfg, wait="0.3")
 
     assert r.stdout.strip() == "rc=0", r.stderr
+    assert "was held for 0.3 s" in r.stderr
     assert current.read_bytes() == before
 
 
@@ -249,25 +250,16 @@ def test_a_profile_with_no_file_yet_gets_only_the_two_keys(tmp_path):
     }
 
 
-def test_start_bot_seeds_onboarding_after_folder_trust_and_before_the_session():
-    """Pin the call site: start-bot.sh is the one place a bot's profile is
-    prepared before its claude starts. One call, no arguments, so the profile
-    is the bot's own CLAUDE_CONFIG_DIR from bot.conf."""
-    lines = [
-        line.strip()
-        for line in (LIB / "start-bot.sh").read_text().splitlines()
-        if not line.strip().startswith("#")
-    ]
-    calls = [i for i, line in enumerate(lines) if "seed_account_onboarding" in line]
-    assert len(calls) == 1, calls
-    assert lines[calls[0]] == "seed_account_onboarding || true"
-    trust = next(
-        i for i, line in enumerate(lines) if line.startswith("seed_workspace_trust ")
-    )
-    spawn = next(
-        i for i, line in enumerate(lines) if line.startswith("bot_session_spawn ")
-    )
-    assert trust < calls[0] < spawn
+def test_a_start_seeds_onboarding_before_the_session():
+    """Pin the call site: seed_claude_profile, which start-bot.sh calls before it
+    spawns the session, is the one place a bot's profile is prepared. One call, no
+    arguments, so the profile is the bot's own CLAUDE_CONFIG_DIR from bot.conf."""
+    lib = [line.strip() for line in (LIB / "lib-common.sh").read_text().splitlines()]
+    assert lib.count("seed_account_onboarding") == 1
+    profile = lib[lib.index("seed_claude_profile() {"):]
+    assert "seed_account_onboarding" in profile[:profile.index("}")]
+    start = (LIB / "start-bot.sh").read_text()
+    assert start.index("\nseed_claude_profile ") < start.index("\nbot_session_spawn ")
 
 
 def test_folder_trust_says_when_a_linked_profile_leaves_it_unseeded(tmp_path):
