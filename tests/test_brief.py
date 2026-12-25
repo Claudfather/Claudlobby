@@ -933,6 +933,7 @@ def test_utilization_is_recorded_as_omitted(paths: Paths):
     entry = _find(brief, "utilization", "#2106")
     assert entry and entry[0]["mode"] == "omitted"
     assert "fleet utilization" in entry[0]["reason"]  # it names where the figure is
+    assert "figure yet" not in entry[0]["reason"]  # and does not promise one here
     assert "utilization" not in set(brief) - {"degraded"}
 
 

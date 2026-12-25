@@ -71,6 +71,7 @@ def test_degraded_procedure_covers_BOTH_modes_with_worked_examples() -> None:
     # each mode needs a real example line, not just a mention of the mode name
     assert "#2109" in text, "no worked example for the labeled mode"
     assert "#2106" in text, "no worked example for the omitted mode"
+    assert "fleet utilization" in text, "the omitted example does not say where the figure is"
 
 
 def test_a_window_in_hours_is_answered_from_the_record() -> None:

@@ -47,7 +47,7 @@ class of untruth it was added to prevent:
       (#903); the label goes when this read takes those rows too, not before.
 
   ``#2106`` utilization
-      OMITTED. The brief does not serve a utilization figure yet;
+      OMITTED, by design. The brief serves no utilization figure;
       ``claudlobby fleet utilization`` reports each bot's busy share and the
       time observed, from the plane. Recorded as an explicit omission rather
       than left to be inferred from absence, so a consumer asking "where is
@@ -828,13 +828,13 @@ def build_brief(fleet, paths: Paths, bot_id: str, now: int, *,
 
     _emit_losses_label(paths, now, degraded)
 
-    # Not served yet; recorded so its absence is an answer rather than a gap.
+    # Not served here; recorded so its absence is an answer rather than a gap.
     degraded.append(
         Degradation(
             field="utilization",
             mode="omitted",
             reason=(
-                "the brief does not serve a utilization figure yet; `claudlobby --json "
+                "the brief serves no utilization figure; `claudlobby --json "
                 "fleet utilization` reports each bot's busy share and the time observed"
             ),
             issue="#2106",

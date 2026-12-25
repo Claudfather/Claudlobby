@@ -133,7 +133,7 @@ No critical alerts of my own, and fleet- and host-level alerts are not read here
 alone ("must not appear as a number") does not tell you what to write.
 
 ```
-No utilization figure: the brief does not serve one yet (#2106).
+No utilization figure here (#2106): `claudlobby --json fleet utilization` reports each bot's busy share and the time observed.
 ```
 
 **Where these lines live.** A disclosure that qualifies a line in MOVED or OPEN FOR YOU rides *on that
