@@ -12,8 +12,10 @@ from __future__ import annotations
 from contextlib import contextmanager
 import json
 import os
+from pathlib import Path
 import shutil
 import sqlite3
+import time
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -677,7 +679,8 @@ def test_a_prepared_start_that_cannot_be_cleared_names_the_one_way_on(tmp_path, 
     _stopped(computer, monkeypatch, "after finalizing")
     request_id = read_update(computer.case.installation)["request_id"]
     (computer.root / f"state/update-before-{request_id}.json").unlink()
-    assert computer.team() == {"state": "failed", "request_id": request_id, "line": team_start.ONLY_CONTINUES}
+    assert computer.team() == {"state": "failed", "request_id": request_id, "line": team_start.ONLY_CONTINUES,
+                               "bots": []}
     with pytest.raises(AccessDenied, match="busy"):
         computer.plan()
     updater.apply_or_continue(computer.case.installation)
@@ -728,12 +731,70 @@ def test_a_start_whose_job_is_gone_reads_failed_and_goes_on_by_its_request(tmp_p
         _saved(computer, job_clock={"pending_at": 1})  # long before this computer last started
     with updater.UpdateStore(case.installation):  # somebody is at work after all
         assert computer.team() == launching
-    assert computer.team() == {"state": "failed", "request_id": request_id, "line": team_start.JOB_OVER}
+    assert computer.team() == {"state": "failed", "request_id": request_id, "line": team_start.JOB_OVER,
+                               "bots": []}
     assert updater.apply_or_continue(case.installation, expected_request_id=request_id)["job"] == {"dispatch": "started"}
     assert computer.team() == launching, "handed over again, a moment ago"
     ids = _ids(case.run_job(), plan_id)
     computer.finish(ids, unattended=True)
     _sent_once(computer)
+
+
+def _bots_that_stay_down(computer, monkeypatch, why):
+    """Run the updater's job with a restore that fails for these bots, each with its own error. Returns its record."""
+    from claudlobby import update_operation
+    real = update_operation.restore_consumer
+
+    def restore(store, key, adapter, current):
+        bot = (store.load()["consumers"][key]["intent"].get("declaration") or {}).get("bot")
+        if bot in why:
+            raise why[bot]
+        return real(store, key, adapter, current)
+    with monkeypatch.context() as patch:
+        patch.setattr(update_operation, "restore_consumer", restore)
+        return computer.case.run_job()
+
+
+def test_a_failed_start_names_its_bots_and_why(tmp_path, monkeypatch):
+    """Each bot that did not come up, with one fixed word; the updater's own text, which can hold a path, stays here."""
+    from claudlobby.first_use import FirstUse
+    from claudlobby.git_update import UpdateError
+    from claudlobby.update_services import WaitsAtFirstUse
+    computer = Started(tmp_path, monkeypatch)
+    ids = computer.start()
+    names = sorted(yaml.safe_load((computer.root / "local/web-app/fleet.yaml").read_text())["fleet"]["bots"])
+    first, second, *others = names
+    record = _bots_that_stay_down(computer, monkeypatch, {
+        first: WaitsAtFirstUse(FirstUse("text-style", "/private/elsewhere")), second: UpdateError("no /private/file")})
+    assert record["phase"] == "done" and len(record["health_errors"]) == 2
+    now = computer.team()
+    assert (now["state"], now["request_id"]) == ("failed", ids["request_id"]) and "/private" not in str(now["bots"])
+    assert now["bots"] == [{"name": first, "why": "waits_at_a_question"}, {"name": second, "why": "not_started"}]
+
+    rows = {item["intent"]["declaration"].get("bot"): item for item in record["consumers"].values()
+            if item["intent"].get("bot_binding")}
+    data = Path(rows[second]["intent"]["bot_binding"][0]) / "data"
+    data.mkdir(parents=True, exist_ok=True)
+    (data / ".spawn").touch()
+    (data / ".signed-out").write_text(f"{int(time.time())}\n{(data / '.spawn').stat().st_mtime_ns}\n")
+
+    def second_is(why, restore):
+        rows[second]["restore"] = restore
+        _saved(computer, consumers=record["consumers"])
+        assert computer.team()["bots"][1] == {"name": second, "why": why}
+    second_is("not_started", "files")  # it was never started, so the refusal is an earlier session's
+    second_is("signed_out", "pending")
+    later = time.time() + 60
+    os.utime(computer.root / ".env", (later, later))  # another sign-in was saved since
+    second_is("not_started", "pending")
+    second_is("other", "done")
+    rows[second]["intent"]["declaration"]["fleet"] = "another-team"
+    _saved(computer, consumers=record["consumers"])
+    assert [bot["name"] for bot in computer.team()["bots"]] == [first]
+    # The updater's job died before it was done: what it had recorded until then.
+    _saved(computer, phase="restore", stage_error=None, job_outcome=None, job_clock={"pending_at": 1, "entered_at": 1})
+    now = computer.team()
+    assert now["line"] == team_start.JOB_OVER and now["bots"] == [{"name": first, "why": "waits_at_a_question"}]
 
 
 def test_a_start_that_may_still_come_or_cannot_be_asked_for_is_launching(tmp_path, monkeypatch):

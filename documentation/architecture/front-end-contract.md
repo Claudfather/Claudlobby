@@ -374,7 +374,10 @@ is nothing.
 **After a start that was cut off,** `team.start` says what to offer. `none` with a `line`: Start, which clears the
 old one. `failed` with `kept_file`: "Start again", a team run with `again: true`; the person's changed file stays, and
 the card names it. `failed` without it: only setup's `update-continue`, with the start's `request_id`, goes on with
-it (14 under [Handlers that look wrong](#handlers-that-look-wrong)).
+it (14 under [Handlers that look wrong](#handlers-that-look-wrong)). `failed` always has `bots`, the ones that the
+start recorded as not up, each with a `why`: name them on the card. Once that is put right, `update-continue` tries
+them again, and the list stays as it is until then. An empty list doesn't mean that all bots are up, or that none
+is: the start stopped before it could tell, or something other than a bot is down. `line` says what is known.
 
 **After a yes, watch `state`.** `team.start.state` goes from `launching` to `running`: the computer allows messages
 and sends the goal, if there is one, by itself. `running` only says that this is over. `team.start.goal.state` says
@@ -581,6 +584,7 @@ too. `body_words`, `delivery_state` and every `line` are text to show, not value
 | `team.state` in `setup/state` | `none`, `launch_unfinished` (a team is being set up, or that stopped before its end or can't be read), *`approved`* (the older guided setup only). A project change doesn't alter it. |
 | `team.state` in `setup/team` | `not_started`; `team` is null once a team is being started, or an older guided setup has a plan |
 | `team.start.state` | `none`, `planning`, `planned`, `launching`, `goal_unsent`, `unfinished`, `running`, `failed`, `unknown` (it can't be read) |
+| `team.start.bots[].why` | `waits_at_a_question` (one that Claude asks before its first use; a person answers it on that computer, and `line` says how), *`signed_out`* (Claude refused the sign-in: sign in again), `not_started`, *`other`* |
 | `team.start.live` | `up`, `down` (also for a team stopped on purpose), *`sampling`*, *`unknown`* |
 | `team.start.goal.state` | `sent`, `none`, *`not_sent`*, *`unknown`*; the last two carry a `reason` |
 | a project change's `state` | `none` (null in `setup/state`), `changing`, `done`, *`failed`*, *`refused`*, *`unknown`* (it can't be read) |
