@@ -54,7 +54,8 @@ def scene(tmp_path, monkeypatch):
 
     def step(field, steps):
         def run(store, key, *_args):
-            seconds, error, says = steps.get(key, []).pop(0) if steps.get(key) else (30, None, {"readiness": "fence"})
+            fence = {"readiness": "fence"} if field == "restore" else {}
+            seconds, error, says = steps.get(key, []).pop(0) if steps.get(key) else (30, None, fence)
             clock.now += seconds
             current = store.load()
             current["consumers"][key].update({field: "pending" if error else "done"}, **says)
