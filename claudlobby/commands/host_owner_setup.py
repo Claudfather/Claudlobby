@@ -27,6 +27,7 @@ from types import SimpleNamespace
 from urllib.parse import urlsplit
 
 from ..command_result import CommandFailure, CommandOutput
+from ..paths import waiting_team_file
 from ..plane.owner_access import AccessDenied, AccessUnavailable
 from ..plane.owner_setup import OwnerSetup
 
@@ -2088,6 +2089,8 @@ def run_computer(args, paths, store, *, consent, profile, ssh=None):
         if outcome == "started":  # Finished since it was read; this run dispatched nothing.
             return _computer_ready(paths, installation, profile, ssh, carrier, consent)
         return _computer_handoff(outcome, ids)
+    if line := waiting_team_file(paths.root):  # Before any card: the start would refuse after the last one.
+        raise StdioRefused("start_failed", data={"line": line, "request_id": None})
     typed = {"consent": consent}
     profile.prepare_directories(consent, paths, **({"ssh_policy": True} if ssh is not None else {}))
     if ssh is not None:

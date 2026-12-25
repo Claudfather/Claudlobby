@@ -101,6 +101,12 @@ client names: the client's pinned revision decides what is installed, as it
 does for preparation. The [owner SSH carrier](architecture/owner-ssh-carrier.md)
 lists their requests, answers and refusals.
 
+## Set up again
+
+A computer that was prepared at an older revision and never started cannot be prepared again at a newer one. The preparation script has two actions for it, `start-again-status` and `start-again`. The first writes nothing and answers whether the computer is `eligible`. The second removes what the preparation and the guide's first steps left, and only that: the install, the data (with its approvals and any Claude sign-in saved in it), staging, the settings file, the Claude program and its profile. It refuses, removing nothing, when a start was ever written down, when something runs, when somebody's team file is there (move it somewhere else first), when a name in those folders is not one this product writes, when `.env` holds anything but the saved Claude sign-in, when the checkout was edited, or when the first-team folder holds something. It never touches that folder, the units, the Tailscale connection, system tools or the Mac runtime. After it, `prepare` runs at the new revision and the guide asks its approvals again. The [owner SSH carrier](architecture/owner-ssh-carrier.md) lists the requests, answers and refusals. It stays inert until the website admits the actions.
+
+A team file under `data/local` that no start has taken in stops the first start before its first card, and later `fleet add` and `bot add` too. Each names the file. Move it somewhere else and try again; `fleet add --config` can then add that team on a started computer.
+
 ## Browser connection remains a separate gate
 
 The existing workspace/owner boundary requires native identity and private ingress, explicit pairing, workspace binding and exact local launch/action grants. Managed Git preparation grants none of those. Browser reading does not grant messages, task feedback or permission decisions, and those grants do not authorize repository merges or deployments.

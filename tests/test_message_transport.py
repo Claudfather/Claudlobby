@@ -6,6 +6,7 @@ from dataclasses import replace
 import io
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import signal
@@ -215,12 +216,19 @@ def test_real_native_refuses_existing_input_without_typing_or_enter():
             subprocess.run([*command, "kill-server"], env=env, capture_output=True, timeout=5)
 
 
-@pytest.mark.parametrize("credits_first", [False, True])
-def test_real_native_types_nothing_into_a_usage_limit_menu(credits_first):
+_MENU = "recipient pane showed a menu; nothing was sent"
+_FIRST_USE = "recipient waits at one of Claude's first-use screens (see its bot status); nothing was sent"
+
+
+@pytest.mark.parametrize("screen, reason", [("usage-limit-menu", _MENU), ("credits-first", _MENU),
+                                            ("first-use-text-style", _FIRST_USE), ("first-use-security-notes", _FIRST_USE),
+                                            ("first-use-trust-folder", _FIRST_USE)])
+def test_real_native_types_nothing_into_a_menu(screen, reason):
     """#2325: a worker without Remote Control shows Claude Code's usage-limit
     menu at a limit, and a menu reads typed keys as choices. The body carries a
     digit and the wire a line feed, so the native send refuses before typing:
-    not one byte reaches the menu, whichever option is listed first."""
+    not one byte reaches the menu, whichever option is listed first. The screens
+    that Claude can open with read an Enter the same way."""
     tmux = shutil.which("tmux")
     assert tmux, "native transport requires tmux"
     fixtures = Path(__file__).resolve().parent / "fixtures"
@@ -230,7 +238,8 @@ def test_real_native_types_nothing_into_a_usage_limit_menu(credits_first):
         sockets.mkdir(); home.mkdir()
         env = {"PATH": "/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin",
                "HOME": str(home), "TMUX_TMPDIR": str(sockets), "TMPDIR": str(sockets)}
-        frame = fixtures / "pane-states" / "usage-limit-menu.txt"
+        credits_first = screen == "credits-first"
+        frame = fixtures / "pane-states" / f"{'usage-limit-menu' if credits_first else screen}.txt"
         if credits_first:
             built = (frame.read_text()
                      .replace("❯ 1. Stop and wait for limit to reset", "❯ 1. Switch to usage credits")
@@ -249,9 +258,10 @@ def test_real_native_types_nothing_into_a_usage_limit_menu(credits_first):
                    f"python3 {shlex.quote(str(stub))} {shlex.quote(str(frame))}"
                    f" --keys {shlex.quote(str(keys))}")
             deadline = time.monotonic() + 5
-            while "Esc to cancel" not in (before := native("capture-pane", "-t", "worker", "-p").stdout):
+            last = re.findall("[A-Za-z ]{9,}", frame.read_text())[-1]
+            while last not in (before := native("capture-pane", "-t", "worker", "-p").stdout):
                 if time.monotonic() > deadline:
-                    pytest.fail("the menu frame did not render")
+                    pytest.fail("the frame did not render")
                 time.sleep(0.02)
             destination = transport.TransportDestination(root, "fleet", "private-menu", "worker", sockets)
             package = replace(source_package(), native=Path(__file__).resolve().parents[1] / "claudlobby/_runtime_scripts")
@@ -260,7 +270,7 @@ def test_real_native_types_nothing_into_a_usage_limit_menu(credits_first):
             time.sleep(0.5)  # any byte that did cross the pty has reached the record
             assert keys.read_bytes() == b"", "bytes were typed into the menu"
             assert result.status == "failed", result
-            assert result.reason == "recipient pane showed a menu; nothing was sent"
+            assert result.reason == reason
             assert result.wire_sha256 is result.wire_bytes is None
             assert native("capture-pane", "-t", "worker", "-p").stdout == before
         finally:
@@ -273,6 +283,7 @@ def test_real_native_types_nothing_into_a_usage_limit_menu(credits_first):
     (b"pane_send: recipient-input-held; no payload or Enter was sent\n", 4, 1, "unknown"),
     (b"pane_send: recipient-menu-open; no payload or Enter was sent\n", 4, 4, "failed"),
     (b"pane_send: recipient-menu-open; no payload or Enter was sent\n", 4, 1, "unknown"),
+    (b"pane_send: recipient-first-use; no payload or Enter was sent\n", 4, 4, "failed"),
     (b"pane_send: recipient-busy; no payload or Enter was sent\n", 4, 4, "failed"),
     (b"pane_send: recipient-busy; no payload or Enter was sent\n", 4, 1, "unknown"),
     (b"pane_send: recipient-unreadable; no payload or Enter was sent\n", 4, 4, "failed"),

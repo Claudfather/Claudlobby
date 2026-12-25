@@ -303,8 +303,8 @@ def _choose_outputs():
 @pytest.mark.parametrize("paths,suite,harness", [
     (["README.md"], "false", "false"), (["claudlobby/cli.py"], "true", "false"), (["harness/compose.py"], "true", "true")])
 def test_the_choice_is_written_as_the_workflow_reads_it(monkeypatch, tmp_path, paths, suite, harness):
-    monkeypatch.setattr(macos_choice, "changed_paths", lambda merge, head: paths if (merge, head) == ("m", "h") else None)
-    for name, value in {"GITHUB_SHA": "m", "PR_HEAD": "h", "GITHUB_OUTPUT": str(tmp_path / "output")}.items():
+    monkeypatch.setattr(macos_choice, "changed_paths", lambda *shas: paths if shas == ("m", "h", "b") else None)
+    for name, value in {"GITHUB_SHA": "m", "PR_HEAD": "h", "GITHUB_BASE_REF": "b", "GITHUB_OUTPUT": str(tmp_path / "output")}.items():
         monkeypatch.setenv(name, value)
     assert linux_choice.main(["choose"]) == 0
     said = dict(line.split("=", 1) for line in (tmp_path / "output").read_text().splitlines())
@@ -318,7 +318,7 @@ def test_a_change_that_cannot_be_told_is_red_and_leaves_nothing_out(monkeypatch,
         raise macos_choice.ChoiceError("The changed files can't be told")
 
     monkeypatch.setattr(macos_choice, "changed_paths", untold)
-    for name in ("GITHUB_SHA", "PR_HEAD"):
+    for name in ("GITHUB_SHA", "PR_HEAD", "GITHUB_BASE_REF"):
         monkeypatch.setenv(name, "x")
     monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "output"))
     assert linux_choice.main(["choose"]) == 1
