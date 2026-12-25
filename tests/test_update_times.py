@@ -73,7 +73,7 @@ def scene(tmp_path, monkeypatch):
     return SimpleNamespace(
         store=store, clock=clock, busy=busy, stops=stops, starts=starts, restore=restore,
         quiesce=lambda: operation.quiesce_operation(store, SessionAdapter()),
-        times=lambda key: store.record["consumers"][key].get("times"))
+        times=lambda key: store.load()["consumers"][key].get("times"))  # a copy, which a test may change
 
 
 def test_a_row_keeps_the_whole_wait_the_first_stop_and_the_last_start(scene):
