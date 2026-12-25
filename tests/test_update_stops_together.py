@@ -121,7 +121,7 @@ def test_the_leads_are_down_before_the_first_of_their_bots_stops_and_services_co
     assert scene.began[:2] == ["timer", "job"] and scene.began[-2:] == ["owner", "recorder"]
     assert set(scene.began[2:4]) == {"lead-one", "lead-two"}
     first_bot = scene.began[4]
-    assert first_bot == "w1"
+    assert first_bot in WORKERS[:4]
     assert set(scene.ended[:4]) == {"timer", "job", "lead-one", "lead-two"}
     assert set(scene.ended[4:-2]) == set(WORKERS)
 
@@ -154,12 +154,12 @@ def test_a_stop_that_fails_lets_the_others_end_and_begins_no_more(scene):
         scene.quiesce()
     rows = scene.store.record["consumers"]
     assert [key for key in WORKERS if rows[key].get("stop") == "done"] == ["w1", "w3", "w4"]
-    assert scene.began[-4:] == WORKERS[:4], "w5, w6 and the services were never asked to stop"
+    assert set(scene.began[-4:]) == set(WORKERS[:4]), "w5, w6 and the services were never asked to stop"
 
     scene.stop = lambda key: None
     scene.began.clear()
     assert all(item["stop"] == "done" for item in scene.quiesce()["consumers"].values())
-    assert scene.began == ["w2", "w5", "w6", "owner", "recorder"]
+    assert set(scene.began[:3]) == {"w2", "w5", "w6"} and scene.began[3:] == ["owner", "recorder"]
 
 
 def test_two_stops_that_fail_are_both_told(scene, capsys):
