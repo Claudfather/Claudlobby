@@ -114,6 +114,20 @@ def test_the_skill_names_what_the_backlog_read_left_out():
     assert "how many were not read: name that number in `rationale`" in _flat(SKILL.read_text())  # #2078
 
 
+def test_the_vault_is_asked_once_about_the_chosen_task():
+    # a lookup by project name returned the same notes on every check-in
+    text = _flat(SKILL.read_text())
+    assert text.count("claudron lookup --limit") == 1
+    decide = text.split("## DECIDE", 1)[1]
+    assert 'claudron lookup --limit 5 "<words>"' in decide
+    assert "two to four plain words" in decide and "do not ask again" in decide
+    assert "`knowledge_hits` is the number of notes that one lookup returned" in decide
+    assert "`null` when you did not ask" in decide
+    # the skill keys on the sentence core composes only for a wired bot
+    wired = "Claudron knowledge vault"
+    assert wired in decide and wired in (REPO / "templates" / "claude.md.j2").read_text()
+
+
 # --- the grants match the command lines the skill itself writes --------------------
 
 FORBIDDEN = ("Bash", "Bash(*)", "Bash(bash *)", "Bash(cat *)", "Bash(claudron *)", "Bash(sh *)", "Bash(gh *)",
