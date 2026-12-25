@@ -11,9 +11,11 @@ from claudlobby.__main__ import main
 from claudlobby.brief import build_brief, format_brief
 from claudlobby.paths import Paths
 from claudlobby.plane import emit_api
+from claudlobby.plane.db import open_ro
 from claudlobby.plane.fleet_events import fleet_event_request
 from claudlobby.plane.registries import SYSTEM_EVENT_SEVERITY
 from claudlobby.plane.retention import PRUNABLE_SYSTEM_EVENTS
+from claudlobby.usage_reading import usage_readings
 from tests.fixtures.current_runtime import current_runtime as cold, tmp_path  # noqa: F401 — selected activation
 from tests.package_fixtures import source_package
 from tests.test_brief import _find, _fleet, _seed_plane_for
@@ -177,9 +179,28 @@ def test_a_brief_that_cannot_read_them_says_so(computer, monkeypatch):
 def test_an_event_that_is_no_reading_is_passed_over(computer, capsys):
     _record(capsys, computer)
     emit_api.emit_batch(computer, [fleet_event_request(
-        "usage_reading", fleet="_host", subject_kind="host", subject="desk", source="other", data=data)
+        "usage_reading", fleet="_host", subject_kind="host", subject="usage-reading", source="other", data=data)
         for data in ({}, {"login": None, "read_at": 5}, {"login": None, "read_at": "yesterday"})])
     assert [reading["used_percent"] for reading in _shown(capsys, computer)] == [90]
+
+
+def test_the_computers_other_events_cost_a_brief_nothing(computer, capsys):
+    """A computer's timers write an event every few minutes. The steps SQLite takes for the reading stay the same."""
+    _record(capsys, computer)
+
+    def steps():
+        conn, _why = open_ro(computer)
+        taken = []
+        conn.set_progress_handler(lambda: taken.append(None), 1)
+        assert [reading["used_percent"] for reading in usage_readings(conn, datetime.now(timezone.utc))] == [90]
+        conn.close()
+        return len(taken)
+
+    before = steps()
+    emit_api.emit_batch(computer, [fleet_event_request(
+        "vault_sync", fleet="_host", subject_kind="host", subject="desk", source="timer", data={"run": run})
+        for run in range(300)])
+    assert steps() < before + 20
 
 
 def test_a_reading_is_a_notice_and_kept_for_good():

@@ -4,7 +4,8 @@ It is what somebody read, where and when. Nobody asks the provider for it, no si
 out ahead: a figure only gets older, and once its week is over it is not shown any more.
 
 Each reading is one ``usage_reading`` event of the computer and not of a team, because all teams on it can use the same
-login. For each login the one that was written last stands, so a typing mistake is put right by writing again.
+login. For each login the one that was written last stands, so a typing mistake is put right by writing again. The
+readings have a subject of their own, so a brief finds them without going through the computer's other events.
 """
 
 from __future__ import annotations
@@ -14,7 +15,6 @@ from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
-import platform
 import re
 import sqlite3
 from uuid import uuid4
@@ -24,9 +24,9 @@ _WEEK = timedelta(days=7)
 _SPOKEN_OF = timedelta(days=14)
 _TIME = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d)?(?:Z|[+-]\d\d:\d\d)")
 _LOGIN = re.compile(r"[A-Za-z0-9_-]{1,32}")
-_READINGS_SQL = (
-    "SELECT detail FROM events INDEXED BY idx_events_fleet_system"
-    " WHERE kind = 'system' AND fleet_uid = ? AND occurred_at >= ? AND event = 'usage_reading' ORDER BY ingest_seq")
+_SUBJECT = "usage-reading"
+_READINGS_SQL = ("SELECT detail FROM events INDEXED BY idx_events_subject"
+                 " WHERE kind = 'system' AND subject_uid = ? AND event = 'usage_reading' ORDER BY ingest_seq")
 
 
 class UsageReadingInputError(ValueError):
@@ -93,12 +93,9 @@ def usage_readings(conn: sqlite3.Connection, now: datetime) -> list[dict]:
     from .plane.schema_state import require_current_schema
 
     require_current_schema(conn)
-    host = lookup(conn, "fleet", "_host")
-    # A reading can be up to a week older than one that was written before it, so this looks a week further back:
-    # else the replaced one would come back once the one that stands is out of sight.
-    since = (now - _SPOKEN_OF - _WEEK).isoformat(timespec="seconds")
+    subject = lookup(conn, "host", _SUBJECT)
     last = {}
-    for (detail,) in conn.execute(_READINGS_SQL, (host, since)).fetchall() if host else ():
+    for (detail,) in conn.execute(_READINGS_SQL, (subject,)).fetchall() if subject else ():
         with suppress(ValueError, KeyError, TypeError):  # another writer's event can be anything
             data = json.loads(detail)["data"]
             last[data["login"]] = _standing(data, now)
@@ -140,7 +137,7 @@ def record_usage_reading(root: Path, now: datetime, *, used: int, source: str, r
             replaces = next((one for one in read_usage_readings(root, now) if one["login"] == login), None)
         try:
             status = emit_api.emit_batch(root, [fleet_event_request(
-                "usage_reading", fleet="_host", subject_kind="host", subject=platform.node(), source="usage-reading",
+                "usage_reading", fleet="_host", subject_kind="host", subject=_SUBJECT, source="usage-reading",
                 key=str(uuid4()), occurred_at=data["read_at"], data=data)])[0].status
         except Exception as exc:
             raise UsageReadingError(f"the shared record did not take the reading: {exc}", "recording_degraded") from exc
