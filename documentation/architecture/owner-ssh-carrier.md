@@ -617,6 +617,10 @@ null.
 - `blocked`: what is there cannot be used, or an install that was cut off cannot go on.
   `fault` says why.
 
+After `incomplete` with `other`, and after `blocked`, the client asks [`start-again-status`](#starting-again-on-a-computer-that-never-started)
+before it says anything: a removal that was cut off reads here as `blocked` with `unknown_content`, and
+only `start-again-status` says `eligible` for it.
+
 `fault` is one of:
 
 - `identity_changed`: a part of the install is missing or not as setup left it.
@@ -715,6 +719,111 @@ signed-in node (`Running`, `Self`, `CertDomains`, `CapMap`, a serve-config POST)
 is not checked. A scheduled failure opens, or comments on, an issue labelled
 `tailscale-canary`; the fix is a core change or, as a last resort, a temporary
 maximum in `native_versions.py`.
+
+## Starting again on a computer that never started
+
+`host-install-v1.sh` has two more actions for a computer that was prepared (and
+may have had setup cards approved) but never started. A start of the computer that was
+written down and cut off before the updater got it counts as never started too. They take
+the same request line as `prepare` and `status`: `schema_version` 1,
+`source_revision` (the pin the client wants) and `expected_uid`. They delete
+files on the person's computer, so they refuse by default. Each answer is one
+canonical line of at most 8192 bytes.
+
+| Action | Operation | Answer |
+|---|---|---|
+| `start-again-status` | `host-start-again-status-v1` | `state` `eligible` (`next` `start_again`), `absent` (`next` `prepare`), or a refusal |
+| `start-again` | `host-start-again-v1` | `state` `removed` (`next` `prepare`), `absent`, or a refusal |
+
+A refusal is `state` `refused` with a `code` (exit 4), or `state` `busy` with
+`preparation_in_progress` (exit 4). A malformed request is `invalid_request`
+(exit 2). Anything not listed here is `state` `unavailable`, `code` `unavailable`
+(exit 6), and the client reads `start-again-status` again. Codes: `account_changed`
+(the account, or on a Mac the admitted runtime, is not this installer's),
+`already_current` (a finished install at the requested revision: nothing to clear;
+one that was cut off there is cleared like any other), `identity_changed` (the receipt, `installation.json` or the checkout's
+commit is not what this installer wrote), `started` (a sign that a start went further, below),
+`in_use` (a lock is held: a launcher, an update, the owner connection, Preview or a
+Claude sign-in), `unknown_content` (a name, kind, owner, mode or device the installer
+does not write, a link where a folder belongs, or a changed device), `team_files`
+(`data/local` or `data/fleet.yaml` is there and nothing else says that anything
+started: a team somebody wrote, which is theirs to move) and
+`first_team_not_empty` (`~/claudfather-projects/first-team` holds something, which
+the next guide would refuse). Nothing is removed on any refusal.
+
+The checks run in this order, under the locks. The account check; then a look for an
+unfinished `start-again/` folder, first, because after `install/` has moved nothing
+else shows the computer was prepared (a family folder with neither is `absent`; one
+holding other content but no `install/` is `unknown_content`). Then, in order,
+`install/preparation.lock` (the preparation), `data/state/runtime-use.lock`,
+`update.lock` (when it exists), `owner/owner.sock.lock`, `setup-preview.lock`,
+`provider-signin.lock`, `owner/owner.sock.guide` and `data/.env.lock`. These locks are opened without the preparation lock's empty-file
+rule, because some hold bytes. Then: the receipt (every binding field except the
+revision, the Linux interpreter digest exempt, `installation.json` exact, the checkout's
+`HEAD` equal to the receipt's revision; a preparation that stopped before it finished
+may lack or part-have its checkout and environment); the never-started list; the units
+folder; the first-team folder; and the exact content list. The never-started list is
+`data/runtime`, and in `data/state` `config.json`, `selected-release.json`,
+`update.json`, `update-work`, `releases`, `activations`, `migrations`, `config-plans`,
+`restored-backup*`, `setup-finish-*` and `plane/plane.db*`; the updater's job definition
+in `install/bin`; any systemd unit file (a name beginning `claudlobby`, or ending in a unit
+suffix) on Linux; a LaunchAgent named `com.claudlobby.*` or `claudlobby-*` on a Mac. Team
+files come after these.
+
+`update.json` and `update-work` are no such sign while the record is the computer's own start, not
+yet handed over: its `initialization_scope` names no team file, it has no `addition_scope`,
+`conversion_scope` or `mission_edit`, its phase is `prepare` or `quiesce` with nothing stopped and
+nothing committed, `job_dispatch` and `updater_job` are null, and it names this installation. Nor is
+`update-work` alone: a start makes it before it writes its record. Nothing of such a start was
+installed or began to run, and both go with the rest. A record of any other kind, or one that can't
+be read, is `started`.
+
+The
+content list names, for each folder, every file this product writes there, including the
+leftovers a crash can leave (`.update-*`, `.installation-*`, `.launcher-*`, `.host-uid.*.tmp`,
+`.owner-access-*`, `.env.tmp-claudlobby-*`, `owner.sock.guide-stop`, `.owner-policy-*`, `.claude-stage-*`, a sign-in attempt's folder);
+`src`, `env`, `staging`, `provider-profile` and `update-work` are owned trees, checked only for kinds,
+owner and device. Two of the files a person may write in are read as well, and somebody's own
+text in them answers `unknown_content`: `data/.env` may hold nothing but the Claude sign-in that
+setup saves, and the checkout of a finished install may have no edits and no added files. Removal then moves `data`, `staging`, `provider-profile`,
+`provider-bin`, `host-policy` and last `install` into `family/start-again`, syncs, and deletes
+with a walk that never follows a link and refuses to cross a device. Every lock is held
+through the last rename. A second press finishes an interrupted removal, or runs every check
+again if `install/` is still in place.
+
+**What a page says.** For a first start that didn't finish, `update-status` answers `recorded`, and
+`update-continue` comes first ("Try again"). When it fails and the page has another version, it asks
+`start-again-status`: `left_off` alone doesn't say what that answers. On `eligible` it offers to set the computer up
+again, and says that the approvals and the saved Claude sign-in go with it. On `started` there is no way to do
+that from the page yet. Say after `recorded`: "This computer's first start began and didn't finish. Parts of it may
+be running, so it can't be set up again from here yet. Try again goes on with that start." In every other case, and
+on a Mac: "Something on this computer shows that a start was made here, so it can't be set up again from here yet."
+
+What is kept: the first-team folder, units, the Mac `runtime/` (Mac only), and on Linux the
+team account, linger, System tools, the Serve route and root receipts.
+
+`start-again-status` writes nothing and takes no lock exclusively. It holds the preparation
+lock shared, and probes each other lock shared for an instant. A launcher takes
+`runtime-use.lock` shared, so a probe never disturbs it, but the status cannot see a running
+launcher: only `start-again`, which takes that lock exclusively, does. What a probe can disturb,
+for that instant, is a process that takes a lock exclusively without retrying: an owner server
+("already has a running server") and Launch ("another update is running"). Preview and the
+sign-in lease retry 50 times at 10 ms. `start-again` creates no file: a missing `update.lock`
+is skipped, and a refusal leaves the computer byte-identical. The updater command makes that file
+without the runtime lock; one that is run by hand in the middle of a removal leaves an empty
+`data/state/update.lock`, which later answers `unknown_content`.
+
+The carrier must give `start-again` a long budget of at least 130 seconds (the installer's own
+is 120); the default 20 seconds would cut a slow delete. That is safe, since a second press
+finishes it. `start-again-status` fits the short budget (the installer's own is 15 seconds).
+
+On a Mac, the guide holds no lock between its operations: close other setup tabs before
+pressing Start again. When the managed runtime is not admitted the shell answers `unavailable`
+(exit 6) for these actions, not `runtime_not_admitted`; a pin that changes the Mac runtime
+descriptor therefore makes them unreachable on a Mac, which is out of scope here. Update
+operations remain Linux only. The website carrier must admit the two actions on both systems,
+with the Mac request shape and the `/bin/` prefix; that is future work. Until then they are
+inert.
 
 ## Launch
 

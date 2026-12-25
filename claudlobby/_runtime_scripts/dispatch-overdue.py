@@ -586,9 +586,9 @@ def _refuse_undeterminable_orphans(bots_dir: str | None) -> bool:
     — a dir that stats but cannot be listed — was found in review, #1227).
     `orphaned_all` itself keeps returning {} without a bots dir (brief calls
     it directly and labels the gap its own way); the refusal lives in the CLI
-    mode, on STDERR because this mode's stdout is parsed (fleet-pulse reads it
-    into an orphan cache). rc 3, not 2: the flag is optional in the grammar,
-    so this is not a malformed call — it is a question this run cannot answer.
+    mode, on STDERR because every mode's stdout is rows only. rc 3, not 2: the
+    flag is optional in the grammar, so this is not a malformed call — it is a
+    question this run cannot answer.
     """
     if bots_dir is None:
         print(

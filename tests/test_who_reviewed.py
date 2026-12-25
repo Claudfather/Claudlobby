@@ -11,14 +11,17 @@ historical report-row examples; the current query tests explicit review roles.
 
 from __future__ import annotations
 
+from contextlib import closing
 import itertools
 import json
+import sqlite3
 import subprocess
 
 import pytest
 
 from tests.conftest import report_row as _report
 from claudlobby import review_queries as who, review_rules
+from claudlobby.plane.db import connect, db_file
 from claudlobby.plane.emit_api import emit_batch
 from claudlobby.report_payload import ReportLink, ReportPayload, encode_report_facts
 from tests.plane_fixtures import plane_root, ro
@@ -295,12 +298,12 @@ def test_host_review_rows_keep_only_explicit_review_role_and_both_report_legs(tm
     """
     import sqlite3
     from claudlobby.plane.emit_api import emit_batch
-    from tests.plane_fixtures import _scene, F
+    from tests.plane_fixtures import _scene, F, with_messages
 
     root, _paths, _dispatch_rows, _reports = _scene(tmp_path)
     url = "https://github.com/org/repo/pull/1046"
     ts = "2026-09-02T14:00:00Z"
-    emit_batch(root, [
+    emit_batch(root, with_messages([
         {"event_type": "task", "emitter": "report-back", "fleet": F,
          "source_ref": f"report-back:msg_{'5':0>32}", "occurred_at": ts,
          "payload": {"work_item_id": f"wi_{'2':0>32}", "assignment_id": f"asg_{'2':0>32}",
@@ -318,7 +321,7 @@ def test_host_review_rows_keep_only_explicit_review_role_and_both_report_legs(tm
                      "subject": f"bot:{F}/w1",
                      "data": {"status": "completed", "pr_url": url,
                               "pr_role": "authored"}}},
-    ])
+    ]))
     payload = {"number": 1046, "title": "review", "headRefOid": "b27ffc2c16e9dc3972332a550925b33f1b6143b1",
                "reviews": [{"submittedAt": "2026-09-02T13:59:52Z",
                             "body": "**[w1] [VERDICT] request-changes** reviewed against b27ffc2"}],
@@ -380,19 +383,22 @@ def _gh_review(ts, body, node):
     return {"submittedAt": ts, "body": body, "id": node, "state": "COMMENTED"}
 
 
-def _reviewed(root, bot, ts, *artifacts, fleet="f", linked=False):
+def _report_facts(bot, ts, *artifacts, fleet="f", linked=False):
     """One reviewed report as the report door records it: the communication that
     carries the typed body (and its artifacts), plus the companion — a task
     event when linked, the report_status marker when not."""
     n = next(_MSG)
     link = ReportLink(f"wi_{n:032x}", f"asg_{n:032x}", "completed") if linked else None
-    facts = encode_report_facts(
+    return encode_report_facts(
         ReportPayload("completed", summary=f"review {n}", pr_url=LPR_URL, pr_role="reviewed",
                       artifacts=tuple(artifacts)),
         fleet=fleet, sender=f"bot:{fleet}/{bot}", recipient=f"bot:{fleet}/mgr",
         msg_id=f"msg_{n:032x}", event_ids=(f"ev_{2 * n:032x}", f"ev_{2 * n + 1:032x}"),
         occurred_at=ts, link=link)
-    emit_batch(root, list(facts), require_commit=True)
+
+
+def _reviewed(root, bot, ts, *artifacts, **options):
+    emit_batch(root, list(_report_facts(bot, ts, *artifacts, **options)), require_commit=True)
 
 
 def _assess(root, payload, monkeypatch, review_urls=None):
@@ -542,6 +548,92 @@ class TestUrlJoin:
         [event] = _events(result)
         assert _seen(event) == ("MATCH", "bot:f/w1", "window")
         assert event["candidates"][0].get("content") == "withheld"
+
+
+class TestReadsOnlyWhatCanAnswer:
+    """A report names, or follows, a review or a comment that stands already, so the
+    read starts at the oldest of them. A read of the whole record instead costs more
+    with every day a host runs."""
+
+    VERDICT = "2026-09-02T13:59:52Z"
+
+    def _record(self, root, written, reports):
+        """*reports* on record, and the ledger's word that it wrote them at *written*."""
+        emit_batch(root, [fact for report in reports for fact in report], require_commit=True)
+        with sqlite3.connect(root / "state/plane/plane.db") as conn:
+            conn.execute("UPDATE ingest_ledger SET ingested_at = ?", (written,))
+
+    def _work(self, root, old):
+        """Steps SQLite takes for one verdict and its report, behind *old* reports of a month before."""
+        self._record(root, "2026-08-01T00:00:00+00:00",
+                     [_report_facts("old", "2026-08-01T00:00:00Z", linked=bool(n % 2)) for n in range(old)])
+        _reviewed(root, "w1", "2026-09-02T14:00:00Z")
+        steps = []
+        with ro(root) as conn:
+            conn.set_progress_handler(lambda: steps.append(1), 1)
+            result = who.assess_payloads(
+                conn, [_payload(comments=[_gh_comment(self.VERDICT, _verdict("w1"), 1)])], LREPO)
+            conn.set_progress_handler(None, 0)
+        assert _seen(_events(result)[0]) == ("MATCH", "bot:f/w1", "window")
+        assert result["prs"][0]["attribution"]["epoch"].startswith("2026-08-01T00:00:00")
+        return len(steps)
+
+    def test_a_longer_record_costs_no_more(self, tmp_path):
+        short, long = (self._work(plane_root(tmp_path / str(old), initialize=True), old) for old in (2, 152))
+        assert long - short < 300, "less than one step for each row that the longer record holds more"
+
+    def test_a_report_stamped_by_a_clock_that_ran_behind_still_counts(self, tmp_path, monkeypatch):
+        root = plane_root(tmp_path, initialize=True)
+        self._record(root, "2026-09-01T15:00:00+00:00",
+                     [_report_facts("w1", "2026-09-01T15:00:00Z", _comment_url(5))])
+        result = _assess(root, _payload(comments=[_gh_comment(self.VERDICT, _verdict("w1"), 5)]), monkeypatch)
+        assert _seen(_events(result)[0]) == ("MATCH", "bot:f/w1", "url")
+
+    def test_a_review_without_a_time_sets_no_bound(self, tmp_path, monkeypatch):
+        root = plane_root(tmp_path, initialize=True)
+        self._record(root, "2026-08-01T00:00:00+00:00",
+                     [_report_facts("w1", "2026-08-01T00:00:00Z", _comment_url(5))])
+        pending = {"submittedAt": None, "body": "", "id": "R_1", "state": "PENDING"}
+        result = _assess(root, _payload([pending], [_gh_comment(self.VERDICT, _verdict("w1"), 5)]), monkeypatch)
+        assert _seen(_events(result)[-1]) == ("MATCH", "bot:f/w1", "url")
+
+    def test_without_a_review_or_a_comment_no_report_is_read(self, tmp_path, monkeypatch):
+        root = plane_root(tmp_path, initialize=True)
+        _reviewed(root, "w1", "2026-09-02T14:00:00Z")
+        assert _assess(root, _payload(), monkeypatch)["rows"] == 0
+
+
+    def test_collected_statistics_do_not_lead_the_reports_on_a_task_away_from_the_bound(self, tmp_path):
+        """A newer SQLite collects them by itself. Starting from the names then looks cheaper, but it walks through
+        every task event of each bot, however old."""
+        root = plane_root(tmp_path, initialize=True)
+        with closing(connect(db_file(root))) as conn:
+            conn.execute("ANALYZE")
+            conn.executemany("INSERT INTO sqlite_stat1 VALUES (?, ?, ?)", [
+                ("events", "idx_events_kind_seq", "200000 100000 1"), ("events", "idx_events_actor", "1000 50 1"),
+                ("identity_registry", "sqlite_autoindex_identity_registry_1", "20 1")])
+        with ro(root) as conn:
+            plan = [row["detail"] for row in conn.execute(f"EXPLAIN QUERY PLAN {who.REVIEW_ROWS_SQL}", {"since": 1})]
+        assert "SEARCH e USING INDEX idx_events_kind_seq (kind=? AND ingest_seq>?)" in plan, plan
+
+
+class TestPlaneEpoch:
+    """Whether a verdict without a report counts as older than the record hangs on this date."""
+
+    def test_the_record_starts_with_its_first_row_and_keeps_that_date_without_it(self, tmp_path):
+        """The first event may be one of those that go after 30 days. Its line in the ledger stays."""
+        root = plane_root(tmp_path, initialize=True)
+        for ts in ("2026-09-02T14:00:00Z", "2026-06-01T10:00:00Z"):
+            _reviewed(root, "w1", ts)
+        with closing(connect(db_file(root))) as conn:
+            conn.execute("UPDATE ingest_ledger SET ingested_at = '2026-09-02T14:00:05+00:00' WHERE ingest_seq = 1")
+            assert who.plane_epoch(conn) == "2026-09-02T14:00:05+00:00"
+            conn.execute("DELETE FROM events")
+            assert who.plane_epoch(conn) == "2026-09-02T14:00:05+00:00"
+
+    def test_a_record_without_events_has_none(self, tmp_path):
+        with ro(plane_root(tmp_path, initialize=True)) as conn:
+            assert who.plane_epoch(conn) is None
 
 
 def _rest_gh(stdout="", returncode=0, stderr="", raises=None, calls=None):

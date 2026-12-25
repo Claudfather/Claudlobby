@@ -55,7 +55,8 @@ unknown token is a `ContractViolation`, never a silently stored string.
 
 Migration 0012 adds `prune_watermarks`, retention's bookkeeping: it records how
 far each family has been pruned, so a replay of a pruned event is not read as
-corruption.
+corruption. Its row `system-events-done` is no family: it holds the place in the
+ledger up to which no old event is left to delete.
 
 `ingest_seq` orders everything; `occurred_at` is when the fact happened.
 Derivations never write a table: status, attention, open sets, presence and
@@ -692,7 +693,7 @@ program keeps refusing.
 | `claudlobby workstream` mutations | workstream construct and verb events | committed recording required; inspect an uncertain request before retrying |
 | `claudlobby/_runtime_scripts/briefing-trigger.sh` | briefing communications | `PLANE_EMIT_DISABLED=1` |
 | `claudlobby plane expire` (host timer) | a terminal `expired` on assignments overdue past the horizon — a Lane-B fact through normal ingest | `PLANE_EXPIRE_ENABLED` |
-| `claudlobby task withdraw` / `task escalate` | Fleet-owned acts on a canonical work item: a withdrawal records a terminal `cancelled` task event, and an escalation records a non-terminal question that remains visible while the work is open. Both accept queued work and use a durable request UUID; historical dispatch display and assignment IDs are not aliases. The granted bot forms use `claudlobby --json task ...`. | No action is claimed if the Plane write fails; a replay with the same request UUID returns the prior result. |
+| `claudlobby task withdraw` / `task escalate` | Fleet-owned acts on a canonical work item: a withdrawal records a terminal `cancelled` task event, and an escalation records a non-terminal question that stays until it is answered or taken back, or the work ends. Both accept queued work and use a durable request UUID; historical dispatch display and assignment IDs are not aliases. The granted bot forms use `claudlobby --json task ...`. | No action is claimed if the Plane write fails; a replay with the same request UUID returns the prior result. |
 | `claudlobby task nudge` | non-terminal `nudged` on canonical open work, including queued intake, plus a linked request from the actual caller to the selected fleet's implicit manager; both commit before shared native notification. `--by` is provenance. Request replay never resends | Recording or request persistence unavailable: refuses before notification; a later transport failure leaves the committed fact intact |
 | `claudlobby task recheck` (fleet timer invokes the selected CLI) | One digest to the current implicit fleet manager for up to eight overdue or ageing canonical open tasks, including queued work. The actual caller records one ask per named task before transport; only the primary digest message has a transmission and receiver proof. A request UUID freezes the selection, and a no-op sweep records a system fact so replay cannot acquire new work. | `TASK_RECHECK_ENABLED=0` skips the timer tick loudly; recording failure prevents the send. |
 
@@ -787,7 +788,7 @@ bookkeeping surface to reconcile.
    the current assignment (`reassigned`) and routes its successor.
 3. **The manager can ask you a question about a task** — `claudlobby --json task
    escalate TASK_ID --question "…" --request-id UUID` — and the work STAYS OPEN while you decide, and is EXEMPT from the
-   re-check timer below (item 5): it is the human's to answer, not the
+   re-check timer below until something else is recorded on the task (item 5): it is the human's to answer, not the
    manager's to be nagged about (the M-B fold's F5). Queued work can be escalated too. Each recorded raise is paged
    to the fleet's Telegram chat exactly ONCE, by fleet-pulse, as
    `NEEDS YOU (<fleet>): task <id> escalated by <manager>: <question>`, keyed
@@ -795,9 +796,13 @@ bookkeeping surface to reconcile.
    — the fold's F1: `state/pulse/` is host-global, one root composing several
    fleets, so a single shared marker directory let one fleet's forget-loop
    erase another's markers and re-page its whole backlog). The page is keyed
-   by the raise, not by a clock: it goes quiet when a later task act clears the raise
-   (progress, a report, a withdrawal, a reassignment) and speaks again if the
-   manager raises the row afresh. A nudge does not clear it.
+   by the raise, not by a clock. The question waits until you answer it, the
+   manager takes it back (`task question withdraw`) or the task ends: progress, a
+   report, a reassignment or a nudge does not clear it. So a task can have several,
+   at most 10; a card shows the one that has waited longest. A question from
+   before this rule still goes quiet at the next task act. The page does not know
+   about answers: if it could not be sent earlier, it can still come after the
+   question was answered or taken back, while the task is open.
 4. **You can poke open work** — `claudlobby --json task nudge TASK_ID
    --reason "why" --request-id UUID` records the nudge and asks the selected
    fleet's manager to revisit it. From Telegram, ask the manager to run it
@@ -808,9 +813,11 @@ bookkeeping surface to reconcile.
    carries the row's full identity), assignment and worker (or queued,
    unassigned) and any deadline — and is asked to read each with `task show`
    and record a decision or progress. A person's assignment is due only on its
-   own deadline, never on age (#2011). An escalated row is
-   never named (item 3); an "N escalated and waiting on the human" footer gives the
-   count where a digest is already going out for other reasons. A row already
+   own deadline, never on age (#2011). A row that waits for your answer is not
+   named (item 3), unless something was recorded on the task after the question: then
+   the message says that the question is still open, so that the manager takes it
+   back if it has the answer. An "N escalated and waiting on the human" footer
+   counts the others where a digest is already going out. A row already
    named inside the repeat window (24h) is skipped, and that skip is a PLANE
    READ: the ask itself is recorded per row, stamped
    `source_ref = task-recheck:<task_id>:<current_assignment_id|queued>:<request_id>`,
@@ -855,8 +862,8 @@ the walk in `documentation/plans/archive/2026-09-02-plane-cutover-f18-design-wal
 defaults flip (chunk N) **every recording and reading plane door ships ON** (the private `plane-owner` server apart), under the estate rule: a
 job or door is on by default unless it deletes data, spends money, mutates
 operator source, or sends outbound to people at scale. Nothing a plane door
-does is any of those — it records, it reads, and the one DELETE that ships on is
-family-scoped metric-sample retention.
+does is any of those — it records, it reads, and the one job that deletes keeps
+to old metric samples and two types of old events (**Retention**, below).
 
 <!-- BEGIN GENERATED: switches -->
 <!-- Generated from claudlobby/switches.py — do not hand-edit. Regenerate: claudlobby host doctor --switches --markdown -->
@@ -865,7 +872,6 @@ family-scoped metric-sample retention.
 |---|---|---|---|---|
 | `manager-checkin` | **off** — model spend — one manager turn per idle beat — and it injects into a live session | fleet job | fleet.yaml | defaults.jobs.manager-checkin.enroll: true in fleet.yaml, then claudlobby host update apply |
 | `plane-owner` | **off** — private write-capable endpoint can spend model budget and mutate operator configuration | host service | system.yaml enroll | host.jobs.plane-owner.enroll: true in this host's override, ~/.config/claudlobby/system.yaml (host jobs bypass the fleet merge) (plus tailscale and optional origin, socket and workspace origins), then claudlobby host update apply |
-| `plane-prune-system-events` | **off** — deletes data — and unlike the sample lane beside it, this one could delete a RECORD rather than a sample, which is why it is an allowlist: a wrongly-pruned type breaks selfstart-snapshot.sh's boot gate, which fails closed on an unreachable receipt read but reads an ABSENT receipt as a certain no-receipt | door | host/root .env | PLANE_PRUNE_SYSTEM_EVENTS_ENABLED=1 in the host or root .env |
 | `plane-daemon` | **on** | host service | system.yaml enroll | host.jobs.plane-daemon.enroll: false in this host's override, ~/.config/claudlobby/system.yaml; removing an existing native consumer is currently refused by Git update |
 | `plane-expire` | **on** | host job | host/root .env | PLANE_EXPIRE_ENABLED=0 in the host or root .env |
 | `plane-host-probe` | **on** | host job | system.yaml enroll | host.jobs.plane-host-probe.enroll: false in this host's override, ~/.config/claudlobby/system.yaml; removing an existing native consumer is currently refused by Git update |
@@ -881,8 +887,8 @@ family-scoped metric-sample retention.
 Every plane door that records or reads still ships on, apart from the private
 `plane-owner` server. The opt-in rows above are
 not such doors declining to record: `manager-checkin` is a spending job that
-merely reports through the plane, `plane-owner` is the private owner server, and
-`plane-prune-system-events` deletes rows. `claudlobby plane doctor` prints this table
+merely reports through the plane, and `plane-owner` is the private owner server.
+`claudlobby plane doctor` prints this table
 with each row's live state and the tier that set it — for the fleet it was
 given; without a `--fleet` the fleet-scoped rows read `unknown` and say so
 rather than reporting a scope nobody read. `claudlobby host doctor --switches`
@@ -920,12 +926,27 @@ the fleet room · 0005 FTS · 0006 the registry lane · 0007 `assignments(source
 (the legacy join) · 0008 `events(actor_uid, occurred_at)` (progress grace, the
 resolver's guard) · 0009 `events(fleet_uid, occurred_at) WHERE kind='system'` (Phase B: the fleet-events readers and the escalation window) · 0010 the task vocabulary widened for `escalated` and `nudged` (chunk M-A). Later ones: 0011 the `received` transmission · 0012 `prune_watermarks` · 0013 a direct-reply index · 0014 overview event indexes. A newer db refuses older code (rc 4), never downgrades — and a refusing *daemon* exits so its supervisor relaunches it on the current install (#1485, the write-spine section above). **0010 is the estate's first table REBUILD** — SQLite cannot ALTER a CHECK, so widening the task-event list means the documented 12-step copy of `events`, paid by explicit migration before activating the upgraded writers (it needs the table's size again in free space while it runs — and on a WAL database that means the WAL's copy TOO: an 80 MB plane whose `events` is 67 MB needs ~67 MB of WAL on top of the new table's ~67 MB, so a host at 90% full passes the naive check and fails the real one). It also holds the write lock for SECONDS rather than the milliseconds every earlier migration took, which is long enough for a second migrator's `BEGIN IMMEDIATE` to exceed `busy_timeout` and raise on a benign race — `migrate()` therefore re-reads `user_version` after WAITING for the write lock, so the loser no-ops on the winner's result. The O(1) alternative, a `PRAGMA writable_schema` edit of `sqlite_master`, corrupts the schema outright when the SQL is wrong, which is a worse failure than a slow start on the one database the estate keeps its history in.
 
-**Retention** — `plane prune` ages `metric_samples` past 30 days by
-`ingested_at` (the incident-join window). The separately armed system-event
-lane deletes only its two allowlisted event types in the same transaction;
-neither lane touches the ingest ledger. There is no VACUUM against a live
-daemon. `plane expire` is the attention queue's aging
-sweep (7-day horizon), idempotent by construction.
+**Retention** — `plane prune` runs every night and deletes what is older than 30
+days by `ingested_at` (the incident-join window): all `metric_samples`, and of the
+events only the types `tool_call` and `wip_uncommitted`. Every other event and the
+ingest ledger stay for good. There is no VACUUM against a live daemon, so the file
+does not shrink: new rows use the free space.
+
+Where such events have piled up, the first night saves a checked copy of the whole
+record beside it, `plane-before-old-rows-<time>.db`, and deletes none of them. The
+following nights delete in small steps with pauses, for four minutes at most, and
+only while that copy is there; they never go past the last row that it holds. If it
+is gone or another file is in its place, the night saves a new copy and deletes
+none. Once a night has been through the whole backlog, the copy no longer matters:
+it stays until a person deletes it, and `plane doctor` names it. A run by hand with
+a wider window (`--days`) deletes less, and so does not count as such a night. A
+record without a backlog on its first night never gets a copy. Without room for the
+copy (the disk must stay under 90 percent full with it) or with less than 1 GB free,
+the command fails and says why, and the old events stay.
+
+`event list` says when its window reaches back to where they are no longer kept.
+`event show` does not know the ID of a deleted one. `plane expire` is the attention queue's
+aging sweep (7-day horizon), idempotent by construction.
 
 **The rule every reader follows** — unreachable is not empty. A missing or
 unopenable db, a fleet the plane has never seen, or a plane that holds no bot

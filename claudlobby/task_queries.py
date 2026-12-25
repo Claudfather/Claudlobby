@@ -288,9 +288,13 @@ def task_board_candidate_pages(conn: sqlite3.Connection, *, fleet_uids) -> dict:
 def list_task_escalations(conn: sqlite3.Connection, *, fleet_uid: str) -> TaskEscalations:
     """Current fleet-owned raises, oldest event first, with unresolved issues.
 
-    Assignment creation alone does not answer a work-level raise. A later
-    event on that assignment remains an answer after it closes, but its own
-    raise and any post-closure stale event cannot hold current attention.
+    A raise that ``stays`` is current until its task ends, so one task can have
+    several. Whether it was answered is not read here: ``task_questions`` proves that.
+
+    An older one is current only while it is the newest word. Assignment
+    creation alone does not answer a work-level raise. A later event on that
+    assignment remains an answer after it closes, but its own raise and any
+    post-closure stale event cannot hold current attention.
     """
     _scope(fleet_uid)
     return task_escalations_from_snapshot(read_tasks(conn, fleet_uid=fleet_uid))
@@ -302,12 +306,18 @@ def task_escalations_from_snapshot(snapshot: TaskSnapshot) -> TaskEscalations:
     for task in snapshot.tasks:
         if not task.open or task.blockers:
             continue
+        for event in task.history:
+            if event.event == "escalated" and (detail := _raise_detail(event)).get("stays") is True:
+                rows.append((event.ingest_seq, _escalation(task, event, detail)))
         assignment_id = task.current_assignment.assignment_id if task.current_assignment else None
         relevant = (event for event in task.history
                     if event.assignment_id in (None, assignment_id)
                     and event.event not in ESCALATION_IGNORED)
         newest = max(relevant, key=lambda event: event.ingest_seq, default=None)
         if newest is None or newest.event != "escalated":
+            continue
+        detail = _raise_detail(newest)
+        if detail.get("stays") is True:
             continue
         if newest.assignment_id is None and any(
             event.assignment_id == assignment.assignment_id
@@ -317,19 +327,23 @@ def task_escalations_from_snapshot(snapshot: TaskSnapshot) -> TaskEscalations:
             for event in assignment.history
         ):
             continue
-        try:
-            detail = json.loads(newest.detail) if newest.detail else None
-        except (ValueError, TypeError):
-            detail = None
-        detail = detail if isinstance(detail, dict) else {}
-        by = detail.get("by")
-        question = detail.get("question")
-        rows.append((newest.ingest_seq, TaskEscalation(
-            task.task_id, newest.assignment_id, newest.event_id, newest.actor_uid,
-            newest.occurred_at, by if isinstance(by, str) else None,
-            question if isinstance(question, str) else None)))
+        rows.append((newest.ingest_seq, _escalation(task, newest, detail)))
     items = tuple(row for _, row in sorted(rows, key=lambda pair: (pair[0], pair[1].task_id)))
     return TaskEscalations(snapshot.schema_version, snapshot.fleet_uid, items, snapshot.issues)
+
+
+def _raise_detail(event) -> dict:
+    try:
+        detail = json.loads(event.detail) if event.detail else None
+    except (ValueError, TypeError):
+        detail = None
+    return detail if isinstance(detail, dict) else {}
+
+
+def _escalation(task: Task, event, detail: dict) -> TaskEscalation:
+    by, question = detail.get("by"), detail.get("question")
+    return TaskEscalation(task.task_id, event.assignment_id, event.event_id, event.actor_uid, event.occurred_at,
+                          by if isinstance(by, str) else None, question if isinstance(question, str) else None)
 
 
 def _prefix_tag(reference: str) -> str | None:

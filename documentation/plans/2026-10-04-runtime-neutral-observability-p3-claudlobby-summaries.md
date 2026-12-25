@@ -4,7 +4,7 @@ type: plan
 status: in-progress
 owner: chrisrogers37
 created: 2026-10-04
-updated: 2026-10-15
+updated: 2026-12-24
 epic: documentation/plans/2026-10-04-runtime-neutral-observability-plan.md
 spec: documentation/plans/2026-08-18-observable-plane-design-v2.md
 issue: "#2145"
@@ -178,9 +178,9 @@ bot at its next restart, ahead of 6b — the guard is the order-3 per-bot root: 
 the bot's own root and, with summaries unarmed, the bot's summary gate returns `headless` (no spend); Claudron `v0.9.0`
 installed on the canary host for PR 6a (`pip install -e '.[dev,vault]'` for the parity leg). **P2 is not a dependency** —
 P2 ∥ P3 (epic §10); this plan lands beside plan 4 in parallel. Both edit `switches.py`, `system.yaml`, `plane/registries.py`,
-`tests/test_event_type_registry.py` and the three switch tables, so: whichever of P2-b, P2-a1 and P2-a2 merged first, this PR rebases
-onto it, regenerates the three switch tables and `system.yaml.example`, re-copies both `AGENTS.md`, and re-runs
-`tests/test_instruction_budget.py`, `tests/test_switches.py`, `tests/test_event_type_registry.py` before pushing (X12).
+`tests/test_event_type_registry.py` and the three switch tables, so: whichever of P2-b, P2-a1 and P2-a2 merged first, this PR merges
+`main` in after it (no rebase), regenerates the three switch tables and `system.yaml.example`, re-copies both `AGENTS.md`, and re-runs
+`tests/test_instruction_budget.py`, `tests/test_switches.py`, `tests/test_event_type_registry.py` before pushing normally (X12).
 Order within P3: plan 5 (clauDNA) releases before Task 4 here can observe anything real.
 
 ### Blocks
@@ -207,7 +207,7 @@ Task 1 Step 2 — and 6b carries it; the operator runs it after 6b, on the sched
 - [ ] Branch `p3/claudlobby-summaries` from `origin/main` **after** P1 Claudlobby Half A merged. Before-leg per
   `documentation/test-suite.md` (`:32`: the macOS suite is not green — compare **names and counts** across two separately
   prepared legs, unsandboxed; root `CLAUDE.md:254,325`): `./.venv/bin/pytest --tb=no -ra > <evidence>/run_before.txt 2>&1;
-  echo $?`, then `bash harness/validate-bot-change.sh` and record its pass/fail pair by name. Evidence dir outside the repo.
+  echo $?`, then `python3 bin/test-local.py -m harness tests/test_validate_harness.py` and record its result. Evidence dir outside the repo.
 - [ ] **The other two PRs get their own.** §10 order 3 (Task 1 Steps 1–2): its own branch from `origin/main` — it needs
   nothing from P1 — and the same before-leg. **6a** (Task 3): branch `p3/claudron-pin` from `origin/main` **after** 6b
   merged, with its own before-leg (the same commands, its own evidence files); Task 3 Step 6's gate compares against it,
@@ -762,7 +762,7 @@ def report_stall(root, fleet, bot, state: dict, *, emit=emit_batch, notify=notif
   superseded) — this PR writes neither, so the ruling keeps one author.
 - [ ] **Step 6.** Verify: `./.venv/bin/pytest tests/test_sh_suites.py tests/test_switches.py tests/test_plane_gauntlet_doors.py
   tests/test_plane_emit_class.py tests/test_fleet_claude_bin.py tests/test_instruction_budget.py tests/test_fleet_mission.py -q`;
-  `bash harness/validate-bot-change.sh` directly (a harness-exercised script changed). Commit: `refactor(hooks): retire
+  `python3 bin/test-local.py -m harness tests/test_validate_harness.py` (a harness-exercised script changed). Commit: `refactor(hooks): retire
   transcript-digest.sh and plane-session-start.sh — derive_session_uid is the one derivation (#2145 F2/F6/F15)`.
 
 ### Task 7: the F14 cutover runbook
@@ -857,8 +857,8 @@ The seal itself is not this document's: it ran at order 3's activation (Task 1 S
   `derive_uid("ev_", …)`; the bound dropped (a 50 KB nested arc string → `detail_truncated=1`); a stale entrypoint "guessed" from the plugin
   cache; `CLAUDNA_STATE_DIR` conditional on `claudna_version`;
   `CLAUDNA_SESSION_SUMMARY` absent for an unarmed bot; a `"true"` string arming `claudna.harvest`.
-- [ ] **The two-leg gate** (rc + scoped names + count line, against Task 0), CI on Linux, `bash harness/validate-bot-change.sh`
-  directly.
+- [ ] **The two-leg gate** (rc + scoped names + count line, against Task 0), CI on Linux, and
+  `python3 bin/test-local.py -m harness tests/test_validate_harness.py`.
 - [ ] **Canary root (mandatory runtime validation).** One host, one real Claude bot with `claudna.session_summary: true` (one
   bot of many — the switch's own arm line) and a second with it unset; nothing here needs Claudron v0.9.0 (6a's preconditions
   and its `claudron-migration` check are Task 3 Step 6's). After a `/clear` or a SessionEnd and one tick (≤ 15 min):
