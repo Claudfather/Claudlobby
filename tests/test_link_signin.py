@@ -11,6 +11,7 @@ from uuid import uuid4
 
 import pytest
 
+from claudlobby import git_update as updater
 from claudlobby.commands.link_signin import REFUSED_CODES
 from claudlobby.commands.owner_stdio import OwnerStdio
 from claudlobby.plane import provider_signin
@@ -152,8 +153,11 @@ def _saved(link):
 
 
 def _update_waits(link):
-    """An update that stopped new starts and now waits for what still runs."""
-    (link.access.root / "state/update.json").write_text(json.dumps({"schema": 1, "maintenance": False, "phase": "quiesce"}))
+    """An update that stopped new starts and now waits for what still runs.
+
+    The run reads the record at every turn, so it goes in whole, as the updater writes it."""
+    updater._write(link.access.root / "state/update.json",
+                   json.dumps({"schema": 1, "maintenance": False, "phase": "quiesce"}).encode())
 
 
 def test_the_run_signs_in_and_never_says_the_code(computer):
