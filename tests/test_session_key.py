@@ -7,6 +7,7 @@ import ctypes
 import json
 import os
 from pathlib import Path
+import select
 import shutil
 import subprocess
 import sys
@@ -59,10 +60,12 @@ def start():
     started = []
 
     def run(*command, **variables):
-        started.append(subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, env={
-            "PATH": os.defpath, **variables}))
-        assert started[-1].stdout.readline() == b"\n"
-        return started[-1]
+        process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, env={
+            "PATH": os.defpath, **variables})
+        started.append(process)
+        said, _, _ = select.select([process.stdout], [], [], 20)
+        assert said and process.stdout.readline() == b"\n", f"it has not said an empty line within 20 seconds: {command}"
+        return process
 
     yield run
     for process in started:
