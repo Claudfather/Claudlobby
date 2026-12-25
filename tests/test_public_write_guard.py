@@ -637,6 +637,13 @@ def test_the_next_line_is_not_read_as_refs_to_push(env, tmp_path):
     assert bash(env, command, pub)[0] == "allow"
 
 
+@pytest.mark.parametrize("word", ["a\\ #b", "$(cat /dev/null)#b"], ids=["escaped-blank", "substitution"])
+def test_a_number_sign_inside_a_word_opens_no_comment(env, tmp_path, word):
+    command = f'echo {word}; gh issue comment 5 -R {{}} --body "{HIT}"'
+    assert bash(env, command.format("pub-org/pub-repo"), tmp_path)[0] == "deny"
+    assert bash(env, command.format("priv-org/priv-repo"), tmp_path)[0] == "allow"
+
+
 def test_a_bare_push_goes_where_git_sends_it(env, tmp_path):
     pub = repo(tmp_path, env, "pub-org/pub-repo")
     g = ["git", "-C", str(pub)]
