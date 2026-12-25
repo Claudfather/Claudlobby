@@ -380,8 +380,9 @@ def _how_it_stands(change) -> tuple[list[str], list[dict]]:
 @contextmanager
 def reading(unknown: str):
     """Refuse, as a ``CommandFailure``, a fleet that cannot be selected, and one whose bots' keys cannot be read,
-    which leaves ``unknown``: unreadable is never empty (#2968)."""
+    which leaves ``unknown``: unreadable is never empty (#2968). Before the first team's start there is none to read."""
     from ..activation_state import ActivationError
+    from ..active_config import NothingCommitted
     from ..config_plan import PlanError
     from ..credentials import DeclarationsUnreadable
     from ..env_tiers import ResolverUnavailable
@@ -398,6 +399,10 @@ def reading(unknown: str):
     except OSError as exc:
         raise CommandFailure("unavailable", f"{unknown}: {exc.filename or 'a file'} could not be read "
                                             f"({exc.strerror or type(exc).__name__})") from exc
+    except NothingCommitted as exc:
+        raise CommandFailure("conflict", "no team of this installation has started yet, so no bot uses a key", hint=(
+            "prepare the first team with claudlobby fleet setup and its --plan-only, unless that is done, then start it with "
+            "claudlobby host update continue")) from exc
     except (ActivationError, PlanError, ReleaseError, OperationContextError) as exc:
         raise CommandFailure("conflict", "the selected fleet cannot be verified", hint=str(exc)) from exc
 
