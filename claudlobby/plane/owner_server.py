@@ -331,10 +331,15 @@ async def _until_stopped(lookup):
 
     previous = {each: signal.signal(each, stop) for each in (signal.SIGTERM, signal.SIGINT)}
     try:
-        return await lookup()
+        return await lookup()  # one that answers with a stop still pending is cancelled by Python itself
+    except Exception as error:
+        failed = error
     finally:
         for each, handler in previous.items():
             signal.signal(each, handler)
+    if asked:
+        raise asyncio.CancelledError  # it failed as the stop came: no wait was left to cancel it at
+    raise failed
 
 
 def _wait_for_own_origin(verifier):

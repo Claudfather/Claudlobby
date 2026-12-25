@@ -465,6 +465,26 @@ def test_a_stop_while_the_name_lookup_is_being_started(tmp_path, monkeypatch, st
                 pass
 
 
+@pytest.mark.parametrize("fails", [True, False], ids=["it fails", "it answers"])
+def test_a_stop_that_comes_as_the_name_lookup_ends_is_not_lost(fails):
+    """The lookup ends by itself as the stop comes, so there is no next wait to cancel it at."""
+    from claudlobby.plane.owner_access import AccessUnavailable
+    from claudlobby.plane.owner_server import _wait_for_own_origin
+
+    asked = []
+
+    async def server_status():
+        assert not asked, "asked again after the stop"
+        asked.append(True)
+        signal.raise_signal(signal.SIGTERM)
+        if fails:
+            raise AccessUnavailable("no answer")
+        return {}
+
+    assert _wait_for_own_origin(SimpleNamespace(server_status=server_status)) is None
+    assert asked
+
+
 def test_a_renamed_computer_ends_the_server_and_the_next_start_serves_the_new_name(bound_root, socket_path):
     binary = _tailscale(bound_root, "first")
     with own_name_server(bound_root, socket_path, binary) as process:
