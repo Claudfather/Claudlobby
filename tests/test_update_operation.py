@@ -151,7 +151,7 @@ def _bind(private_dir, listening):
     sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     sock.bind(str(private_dir / f"tmux-{os.getuid()}" / "bot"))
     if listening:
-        sock.listen(1)
+        sock.listen(8)
         return sock
     sock.close()
 
