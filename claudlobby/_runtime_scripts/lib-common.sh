@@ -7924,10 +7924,10 @@ claude_config_json() {
 #
 # This script used to lock a plain file of that name and leave it there. Claude
 # can then neither make its folder nor remove what is in the way, so it saves
-# without a lock, and two Claudes overwrite each other's saves: a bot's trusted
-# folder went missing that way. So the leftover goes at every start, also when
-# there is nothing to merge. Only a plain, empty file of this user at that exact
-# path, and only while nobody holds it: a start script from before this still may.
+# without a lock, and two Claudes can overwrite each other's saves: with that file
+# there, a bot's trusted folder went missing. So the leftover goes at every start,
+# also when there is nothing to merge. Only a plain, empty file of this user at
+# that exact path, and only while nobody holds it: an older start script still may.
 #
 # There is no second lock of our own: Claude's makes our own starts take turns
 # too, and leaves nothing behind.
@@ -7952,6 +7952,7 @@ patch = json.loads(os.fsencode(patch))
 lock = path + ".lock"
 target = os.path.realpath(path)
 LEFT_BEHIND_S = 10
+replaced = None  # what the file held, when it is replaced as a whole
 
 
 class NotEntered(Exception):
@@ -7978,10 +7979,13 @@ def merged(old, new):
 
 def wanted():
     """The file with the patch in it, or None when it has all of it already."""
+    global replaced
+    replaced = None
     try:
         with open(target, "rb") as file:
             raw = file.read()
-        old = json.loads(raw) if raw else {}
+        # A byte that is not UTF-8 is no reason to refuse the file: Claude reads it so too.
+        old = json.loads(raw.decode("utf-8-sig", "replace")) if raw else {}
         if not isinstance(old, dict):
             raise ValueError
     except FileNotFoundError:
@@ -7989,6 +7993,7 @@ def wanted():
     except (ValueError, RecursionError):
         if not replace_unreadable:
             raise NotEntered("it does not hold a JSON object, so it is left alone") from None
+        replaced = raw
         return dict(patch)
     new = merged(old, patch)
     return None if new == old else new
@@ -8030,7 +8035,15 @@ def remove_leftover(info):
     return True
 
 
+def keep_replaced():
+    fd, kept = tempfile.mkstemp(prefix=os.path.basename(target) + ".unreadable-", dir=os.path.dirname(target))
+    with os.fdopen(fd, "wb") as file:
+        file.write(replaced)
+    say(f"{path} did not hold a JSON object and is replaced; what it held is in {kept}")
+
+
 def write(new):
+    """False: somebody else has taken the lock over since."""
     try:
         text = json.dumps(new, indent=2, ensure_ascii=False, allow_nan=False).encode()
     except UnicodeEncodeError:  # half of an emoji, as a cut-off prompt leaves it
@@ -8045,16 +8058,19 @@ def write(new):
         except FileNotFoundError:
             pass  # a new file stays private, as mkstemp makes it
         if not ours():
-            raise NotEntered(f"somebody else took {lock} over")
+            os.unlink(draft)
+            return False
+        if replaced is not None:
+            keep_replaced()
         os.replace(draft, target)
+        return True
     except BaseException:
         os.unlink(draft)
         raise
 
 
-try:
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    deadline = time.monotonic() + float(wait_s)
+def take():
+    """Take Claude's lock. Ends the script when there is nothing to enter, or no lock to be had in time."""
     while True:
         try:
             info = os.lstat(lock)
@@ -8066,27 +8082,40 @@ try:
         try:
             if info is None:
                 os.mkdir(lock)
-                break
+                return os.lstat(lock)
             if not stat.S_ISDIR(info.st_mode):
                 if remove_leftover(info):
                     continue
+                if wanted() is None:
+                    sys.exit(0)
             elif time.time() - info.st_mtime > LEFT_BEHIND_S:
-                os.rmdir(lock)
+                # Somebody else can have taken it over while the file was read, and holds it now.
+                if same(os.lstat(lock)) == same(info):
+                    os.rmdir(lock)
                 continue
         except (FileExistsError, FileNotFoundError):
             pass  # somebody was faster: look again
         if time.monotonic() >= deadline:
             give_up(f"{lock} was held for {wait_s} s")
         time.sleep(0.05)
-    mine = os.lstat(lock)
-    try:
-        new = wanted()  # again, now that nobody else writes
-        if new is not None:
-            write(new)
-            say(f"entered in {path}")
-    finally:
-        if ours():
-            os.rmdir(lock)
+
+
+try:
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    deadline = time.monotonic() + float(wait_s)
+    if not deadline < float("inf"):
+        raise ValueError(f"WITH_LOCK_WAIT_S is {wait_s}, which is no time to wait")
+    written = False
+    while not written:
+        mine = take()
+        try:
+            new = wanted()  # again, now that nobody else writes
+            written = new is None or write(new)
+        finally:
+            if ours():
+                os.rmdir(lock)
+    if new is not None:
+        say(f"entered in {path}")
 except NotEntered as why:
     say(f"not entered in {path}: {why}")
     sys.exit(1)
@@ -8099,7 +8128,8 @@ PYMERGE
 # seed_permission_consent
 # Claude asks for the permission mode's consent on its first start, and nobody
 # sits at a supervised window. Answer it in the user settings beforehand. A
-# settings file that cannot be read is replaced, since Claude stops at it too.
+# settings file that holds no JSON object is replaced, and a copy of it stays
+# beside it.
 seed_permission_consent() {
     claude_json_merge "the permission prompts as accepted" \
         "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json" \
@@ -8109,12 +8139,15 @@ seed_permission_consent() {
 
 seed_workspace_trust() {
     local cwd="${1:?seed_workspace_trust: <project_cwd> required}"
+    # Claude looks for the folder with every link in its path resolved.
+    cwd="$(cd "$cwd" 2>/dev/null && pwd -P || printf '%s' "$cwd")"
     # Second arg is the config JSON FILE, not a directory — tests pass one; the
     # production call in seed_claude_profile passes ONE argument and must resolve
     # the real file through claude_config_json.
     local json="${2:-}"
     if [ -z "$json" ]; then
-        json="$(claude_config_json)" || {
+        # bash 3.2 runs an inherited ERR trap in here, and this refusal is no script error.
+        json="$(trap - ERR; claude_config_json)" || {
             # A linked or ambiguous profile layout is refused rather than guessed:
             # say so once in the start log, since Claude may then show the trust prompt.
             echo "seed_workspace_trust: not seeded for $cwd: the Claude profile is a link or its config file is ambiguous" >&2
@@ -8151,7 +8184,7 @@ seed_account_onboarding() {
     fleet_provider_claude >/dev/null || return 0
     if [ -z "$json" ]; then
         [ -n "${CLAUDE_CONFIG_DIR:-}" ] || return 0
-        json="$(claude_config_json)" || return 0
+        json="$(trap - ERR; claude_config_json)" || return 0
     fi
     command -v jq >/dev/null 2>&1 || return 0
     [ -d "$(dirname "$json")" ] || return 0

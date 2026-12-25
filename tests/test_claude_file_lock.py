@@ -95,12 +95,26 @@ def test_a_lock_that_stays_held_leaves_the_file_alone_and_the_start_says_so(tmp_
     assert _lock(path).is_dir()
 
 
-def test_a_held_lock_is_no_reason_to_wait_when_the_entry_is_there(tmp_path):
+@pytest.mark.parametrize("held_by", ["claude", "earlier-version"])
+def test_a_held_lock_is_no_reason_to_wait_when_the_entry_is_there(tmp_path, held_by):
     path = _file(tmp_path, TRUST, json.dumps(ENTERED[TRUST]))
-    _lock(path).mkdir()
-    result = _bash(tmp_path, TRUST, WITH_LOCK_WAIT_S="0")
+    if held_by == "claude":
+        _lock(path).mkdir()
+        result = _bash(tmp_path, TRUST)
+    else:
+        with _lock(path).open("w") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            result = _bash(tmp_path, TRUST)
     assert (result.returncode, result.stderr) == (0, "")
-    assert _lock(path).is_dir()
+    assert _lock(path).exists()
+
+
+@pytest.mark.parametrize("wait", ["nan", "inf", "soon"])
+def test_a_wait_that_is_no_time_is_named_and_waits_for_nothing(tmp_path, wait):
+    path = _file(tmp_path, TRUST, "{}")
+    _lock(path).mkdir()
+    result = _bash(tmp_path, TRUST, WITH_LOCK_WAIT_S=wait)
+    assert result.returncode == 0 and f"not entered in {path}: " in result.stderr and wait in result.stderr
 
 
 @both
@@ -112,6 +126,16 @@ def test_a_lock_that_a_dead_claude_left_is_taken_over_after_ten_seconds(tmp_path
     result = _bash(tmp_path, seed, WITH_LOCK_WAIT_S="0")
     assert json.loads(path.read_text()) == ENTERED[seed], result.stderr
     assert _only(path)
+
+
+def test_a_lock_that_is_not_ten_seconds_old_is_somebodys(tmp_path):
+    path = _file(tmp_path, TRUST, "{}")
+    _lock(path).mkdir()
+    then = time.time() - 7
+    os.utime(_lock(path), (then, then))
+    result = _bash(tmp_path, TRUST, WITH_LOCK_WAIT_S="0.3")
+    assert "was held for 0.3 s" in result.stderr
+    assert (path.read_text(), _lock(path).is_dir()) == ("{}", True)
 
 
 @both
@@ -229,6 +253,25 @@ fcntl.flock = flock""")
     assert (path.read_text(), _lock(path).read_text()) == ("{}", "another one")
 
 
+def test_a_dead_claudes_lock_that_somebody_else_takes_over_first_is_theirs(tmp_path):
+    """They took it over while this start read the file."""
+    path = _file(tmp_path, TRUST, "{}")
+    lock = _lock(path)
+    lock.mkdir()
+    then = time.time() - 11
+    os.utime(lock, (then, then))
+    result = _merge_with(path, """import json
+real = json.loads
+def loads(text):
+    if text == "{}" and not os.path.exists(lock + "-gone"):
+        os.rename(lock, lock + "-gone")
+        os.mkdir(lock)
+    return real(text)
+json.loads = loads""")
+    assert f"{lock} was held for 1 s" in result.stderr
+    assert (path.read_text(), lock.is_dir()) == ("{}", True)
+
+
 def test_a_lock_that_was_taken_over_in_the_meantime_is_not_written_under(tmp_path):
     """A start that stood still for more than ten seconds holds nothing any more."""
     path = _file(tmp_path, TRUST, "{}")
@@ -239,10 +282,19 @@ def mkstemp(**kw):
     return real(**kw)
 tempfile.mkstemp = mkstemp""")
     assert result.returncode == 1
-    assert "somebody else took" in result.stderr
+    lock = _lock(path)  # the other one's, still theirs, and waited for
+    assert f"{lock} was held for 1 s" in result.stderr
     assert path.read_text() == "{}"
-    lock = _lock(path)  # the other one's, and still theirs
     assert sorted(p.name for p in tmp_path.iterdir()) == [path.name, lock.name, lock.name + "-gone"]
+
+
+def test_a_write_that_fails_leaves_the_file_and_no_unfinished_copy(tmp_path):
+    path = _file(tmp_path, TRUST, "{}")
+    result = _merge_with(path, """def full(*args):
+    raise OSError(28, "No space left on device")
+os.replace = full""")
+    assert result.returncode == 1 and "No space left on device" in result.stderr
+    assert path.read_text() == "{}" and _only(path)
 
 
 def test_every_other_value_and_the_files_mode_stay(tmp_path):
@@ -250,9 +302,11 @@ def test_every_other_value_and_the_files_mode_stay(tmp_path):
     text = '{"id":12345678901234567890,"name":"J\u00fcrgen","cut":"\\ud83d","deep":{"b":[1,null,2.5]},"projects":null}'
     path = _file(tmp_path, TRUST, text)
     path.chmod(0o640)
+    before = path.stat().st_ino
     result = _bash(tmp_path, TRUST)
     assert json.loads(path.read_text()) == {**json.loads(text), **ENTERED[TRUST]}, result.stderr
     assert path.stat().st_mode & 0o777 == 0o640
+    assert path.stat().st_ino != before  # put in place in one step: a kill never leaves half a file
     plain = _file(tmp_path, CONSENT, '{"name":"J\u00fcrgen"}')
     _bash(tmp_path, CONSENT)
     assert "J\u00fcrgen" in plain.read_text()  # a person reads this one
@@ -272,13 +326,48 @@ def test_a_linked_settings_file_stays_a_link(tmp_path):
     assert _only(path) and _only(target)
 
 
-def test_unreadable_settings_are_replaced_and_an_unreadable_claude_json_is_not(tmp_path):
-    settings, config = _file(tmp_path, CONSENT, "{oops"), _file(tmp_path, TRUST, "[1]")
-    _bash(tmp_path, CONSENT)
-    result = _bash(tmp_path, TRUST)
+def test_unreadable_settings_are_replaced_with_a_copy_kept_and_an_unreadable_claude_json_is_not(tmp_path):
+    settings, config = _file(tmp_path, CONSENT, '{"model":"opus",}'), _file(tmp_path, TRUST, "[1]")
+    result = _bash(tmp_path, CONSENT)
     assert json.loads(settings.read_text()) == ENTERED[CONSENT]
+    (kept,) = settings.parent.glob("settings.json.unreadable-*")
+    assert kept.read_text() == '{"model":"opus",}' and f"what it held is in {kept}" in result.stderr
+    assert kept.stat().st_mode & 0o777 == 0o600
+    result = _bash(tmp_path, TRUST)
     assert config.read_text() == "[1]"
     assert f"not entered in {config}: it does not hold a JSON object" in result.stderr
+
+
+@both
+@pytest.mark.parametrize("raw", [b'{"model":"opus","by":"J\xfcrgen"}', b'\xef\xbb\xbf{"model":"opus"}'],
+                         ids=["not-utf-8", "byte-order-mark"])
+def test_a_file_in_another_encoding_keeps_its_values(tmp_path, seed, raw):
+    """Claude reads and saves such a file too."""
+    path = _file(tmp_path, seed)
+    path.write_bytes(raw)
+    result = _bash(tmp_path, seed)
+    saved = json.loads(path.read_text())
+    assert saved.pop("by", "J\ufffdrgen") == "J\ufffdrgen"
+    assert saved == {"model": "opus", **ENTERED[seed]}, result.stderr
+    assert _only(path)
+
+
+def test_the_folder_is_entered_as_claude_names_it(tmp_path):
+    """With every link in its path resolved: Claude finds no other entry (measured on 2.1.358)."""
+    (tmp_path / "real/bot").mkdir(parents=True)
+    (tmp_path / "link").symlink_to("real")
+    path = _file(tmp_path, TRUST)
+    result = _bash(tmp_path, f'seed_workspace_trust "{tmp_path}/link/bot"')
+    assert list(json.loads(path.read_text())["projects"]) == [os.path.realpath(tmp_path / "real/bot")], result.stderr
+
+
+def test_a_linked_claude_json_is_named_and_is_no_script_error(tmp_path):
+    (tmp_path / "elsewhere").write_text("{}")
+    (tmp_path / ".claude.json").symlink_to(tmp_path / "elsewhere")
+    result = _bash(tmp_path, f'set -Eeuo pipefail; emit_script_error() {{ echo "$*" >> "$HOME/errors"; }}; '
+                             f'install_error_trap /bots/alpha; {TRUST}')
+    assert result.returncode == 0 and "not seeded for /bots/alpha" in result.stderr
+    assert not (tmp_path / "errors").exists()
 
 
 def test_a_folder_that_cannot_be_made_is_named_at_once(tmp_path):
@@ -322,8 +411,21 @@ def test_an_entry_that_goes_missing_during_the_start_is_entered_again_before_the
                    BOT_DIR=bot, CLAUDE=claude, CLAUDE_CMD="claude", SEEN=seen, LAUNCHED=launched,
                    FLEET_PLUGINS_REQUIRED="a@M", BOOT_PLUGIN_UPDATE_ONCE="0", _sb_plugin_startup_policy="manage",
                    TMUX_SOCKET="s", TMUX_SESSION="w")
-    entry = {str(bot): ENTERED[TRUST]["projects"][BOT]}
+    entry = {os.path.realpath(bot): ENTERED[TRUST]["projects"][BOT]}
     assert json.loads(seen.read_text())["projects"] == entry, result.stderr
     assert json.loads(launched.read_text()) == {"theme": "dark", "projects": entry}
-    assert (bot / "logs/startup.log").read_text().count(f"PROFILE {bot} as trusted: entered in") == 2
+    assert (bot / "logs/startup.log").read_text().count(f"PROFILE {os.path.realpath(bot)} as trusted: entered in") == 2
     assert json.loads((home / ".claude/settings.json").read_text()) == ENTERED[CONSENT]
+
+
+def test_a_start_whose_log_cannot_be_opened_enters_its_answers_all_the_same(tmp_path):
+    bot, home = tmp_path / "bot", tmp_path / "home"
+    (bot / "logs/startup.log").mkdir(parents=True)
+    home.mkdir()
+    looks = [line for line in START_BOT.read_text().splitlines() if line.startswith("seed_claude_profile ")]
+    assert len(looks) == 2
+    for look in looks:
+        (home / ".claude.json").unlink(missing_ok=True)
+        result = _bash(home, f"set -Eeuo pipefail; {look}", BOT_DIR=bot)
+        assert result.returncode == 0, result.stderr
+        assert list(json.loads((home / ".claude.json").read_text())["projects"]) == [os.path.realpath(bot)]

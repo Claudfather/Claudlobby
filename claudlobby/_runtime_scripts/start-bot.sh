@@ -155,9 +155,9 @@ cd "$BOT_DIR"
 # ignores the composed .claude/settings.local.json) and, on a browser
 # installation, the first-run screens. Here for the plugin commands below, and
 # once more right before the launch: every other Claude of this account saves the
-# same files in between.
+# same files in between. Without the log when that cannot be opened.
 setup_log_dir "$BOT_DIR/logs/startup.log" 2>/dev/null || true
-seed_claude_profile "$BOT_DIR" 2>>"$BOT_DIR/logs/startup.log" || true
+seed_claude_profile "$BOT_DIR" 2>>"$BOT_DIR/logs/startup.log" || seed_claude_profile "$BOT_DIR" || true
 
 # --- Copies of the declared git projects ---------------------------------------
 # Clone each declared project this bot has no copy of into projects/<name>,
@@ -448,7 +448,7 @@ if [ "$_sb_plugin_startup_policy" = manage ] && command -v "$CLAUDE" >/dev/null 
 fi
 
 # The last look at Claude's own files, minutes after the first at times.
-seed_claude_profile "$BOT_DIR" 2>>"$BOT_DIR/logs/startup.log" || true
+seed_claude_profile "$BOT_DIR" 2>>"$BOT_DIR/logs/startup.log" || seed_claude_profile "$BOT_DIR" || true
 
 bot_session_spawn "$TMUX_SOCKET" "$TMUX_SESSION" "$CLAUDE_CMD"
 

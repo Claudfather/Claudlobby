@@ -5,5 +5,7 @@ Before a bot's first prompt, a start enters a few answers in Claude's own files:
 - **A start now takes Claude's own lock** while it writes, the way Claude does, and gives it back. It changes only its own keys.
 - **It removes the file that an earlier version left**, the first time a bot starts: only a plain, empty file of the same user at that exact path, and only when nobody holds it. Anything else there stays, and the bot's `logs/startup.log` names it.
 - **It looks again right before Claude starts**, and enters what has gone missing since the start began.
-- **When it cannot get the lock within 30 seconds**, it writes nothing, says so in `logs/startup.log`, and the start goes on.
-- **A linked `settings.json` stays a link.** A start used to put a plain file in its place.
+- **When it cannot get the lock within 30 seconds**, it leaves that file alone, says so in `logs/startup.log`, and the start goes on.
+- **A linked `settings.json` stays a link.** A start used to put a plain file in its place. When the folder it leads to can't be written, nothing is entered there now, and `logs/startup.log` says so.
+- **A `settings.json` that holds no JSON object is still replaced, but no longer lost:** a copy stays beside it as `settings.json.unreadable-…`, and `logs/startup.log` names it.
+- **The bot's folder is entered with the links in its path resolved**, the way Claude looks for it. Behind a link, Claude used to ask at every start.
