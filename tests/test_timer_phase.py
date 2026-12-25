@@ -409,9 +409,10 @@ def test_launchd_keeps_its_interval_and_has_no_slot(host):
 @pytest.mark.parametrize(
     "job,seconds,timer",
     [
-        ("host-health-check", 3600, ["OnCalendar=*-*-* *:19:50 UTC"]),
+        # The host's 12 s band begins at :48. Its three jobs share it, the probe first.
+        ("host-health-check", 3600, ["OnCalendar=*-*-* *:19:56 UTC"]),
         # Two computers share the vault's remote, and a slot tells only one computer's units apart.
-        ("vault-sync", 900, ["OnCalendar=*-*-* *:04/15:49 UTC", "RandomizedDelaySec=120"]),
+        ("vault-sync", 900, ["OnCalendar=*-*-* *:04/15:52 UTC", "RandomizedDelaySec=120"]),
     ],
 )
 def test_the_host_jobs_that_repeat_within_a_day_do_so_on_both_systems(
