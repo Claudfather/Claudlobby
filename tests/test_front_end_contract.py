@@ -51,7 +51,7 @@ from claudlobby.stdio_json import wire as frame_bytes
 from claudlobby.stop_record import write_stop
 from claudlobby.task_queries import list_task_escalations
 from claudlobby.update_job import update_job_label
-from tests import (test_host_install as host, test_linux_system_preinstall as root_steps, test_owner_computer_run as link_run,
+from tests import (test_host_install as host, test_host_start_again as again, test_linux_system_preinstall as root_steps, test_owner_computer_run as link_run,
                    test_plane_owner_connected_actions_http as actions_door,
                    test_plane_owner_connected_http as reads_door, test_plane_owner_setup_http as setup_door,
                    test_projects_read as projects_read, test_team_answer as answer_run,
@@ -1381,8 +1381,50 @@ def updates(local_install_source, tmp_path):  # noqa: F811
     return samples
 
 
+@pytest.fixture
+def start_again(tmp_path, monkeypatch):  # noqa: F811
+    """A computer that was prepared and never started, as the test of its removal stages one."""
+    samples = Samples()
+    before = os.umask(0o077)
+
+    def run(case, at, home, action):
+        code, answer = again.invoke_start(at, home, action, host.frame(source_revision=again.NEW, expected_uid=os.geteuid()), commits=False)
+        samples.add("runs/start-again", case, exit=code, answer=answer, request={
+            "action": action, "input": {"schema_version": 1, "expected_uid": 1000, "source_revision": again.NEW}})
+
+    def computer(name):
+        at = tmp_path / name
+        at.mkdir()
+        with monkeypatch.context() as patch:
+            _, home, family, _ = again.world(at, patch)
+        return at, home, family
+
+    try:
+        at, home, family = computer("prepared")
+        run("it-can-start-again", at, home, "start-again-status")
+        run("cleared", at, home, "start-again")
+        run("nothing-left-to-clear", at, home, "start-again")
+        at, home, family = computer("cut-off")
+        again.cut_off(family, 1)
+        look = {"compare_revision": again.NEW, "detail_version": 1}
+        result, answer, _ = host.invoke_update(at, home, "update-status", host.update_frame(**look))
+        samples.add("runs/check", "a-removal-was-cut-off", exit=result.returncode, answer=answer, request={
+            "action": "update-status", "input": {"schema_version": 1, "expected_uid": 1000, **look}})
+        run("a-removal-was-cut-off", at, home, "start-again-status")
+        run("the-second-press-finishes-it", at, home, "start-again")
+        at, home, family = computer("started")
+        again.put(family / "data/state/config.json", b"{}")
+        run("a-team-was-started", at, home, "start-again-status")
+        at, home, family = computer("written")
+        again.put(family / "data/fleet.yaml", b"bots: {}\n")
+        run("somebody-wrote-a-team", at, home, "start-again-status")
+    finally:
+        os.umask(before)
+    return samples
+
+
 WORLDS = ("reads", "actions", "setup", "projects", "signin", "replacement", "team", "link", "link_over_run", "first_setup", "root", "project",
-          "answers", "question_answers", "updates")
+          "answers", "question_answers", "updates", "start_again")
 
 
 @pytest.mark.parametrize("world", WORLDS)
