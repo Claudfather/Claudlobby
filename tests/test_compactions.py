@@ -6,7 +6,7 @@ The row's keys come from a live 2.1 transcript; every value below is invented.
 The recorder reads what each declared bot's transcripts appended since its
 cursor and emits each row once. These tests drive it with an emitter that
 answers as the plane does, then through a real scratch plane, the CLI door,
-and the pulse that runs the door.
+and the pulse (fleet-pulse.sh) that runs the door.
 """
 
 from __future__ import annotations
