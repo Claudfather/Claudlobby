@@ -34,14 +34,14 @@ def _behind(found):
 # --- What a folder is -----------------------------------------------------------------------------
 
 def test_a_plain_folder_and_what_stays_behind(plain):
-    _files(plain, {".env": "KEY=1", "node_modules/x/a.js": "", ".gitignore": "*.log\n!node_modules\n", "a.log": "",
+    _files(plain, {".env": "KEY=1", "claude/.credentials.json": "{}", "node_modules/x/a.js": "", ".gitignore": "*.log\n!node_modules\n", "a.log": "",
                    "dist/page.html": "real work", "certs/site.pem": "", ".env.example": "KEY="})
     before = _picture(plain)
     found = pf.look(str(plain), bots=4)
     assert _picture(plain) == before
     assert (found["state"], found["kind"], found["files"]) == ("ready", "folder", 6)
     # The folder's own .gitignore can't bring node_modules back, and dist can be real work.
-    assert _behind(found) == {".env": "key", "a.log": "ignored", "node_modules/": "cache"}
+    assert _behind(found) == {".env": "key", "claude/.credentials.json": "key", "a.log": "ignored", "node_modules/": "cache"}
     assert found["maybe_keys"] == [".env.example", "certs/site.pem"]
     assert found["bytes_for_all"] == found["bytes"] * 5
 
@@ -488,7 +488,8 @@ def test_key_names():
                  ".dev.vars", ".env_prod", ".env~", ".env ", "x\ny.env", ".ssh/known_hosts",
                  "id_rsa copy", "id_rsa 2", "id_rsa2", "id_rsa(1)", "service-account.json", "service_account_prod.json",
                  ".env.test.local", "test-prod.env", ".env copy", ".env2", ".aws/id_rsa", ".aws/credentials.bak",
-                 ".aws/sso/cache/a.json", ".aws/cli/cache/a.json"):
+                 ".aws/sso/cache/a.json", ".aws/cli/cache/a.json",
+                 ".credentials.json", ".credentials.json.sealed", ".credentials.json 2", ".credentials", ".device-keys.json"):
         assert scan.key_kind(name) == "key", name
     for name in (".env.example", ".env.production.example", ".env.local.sample", "example.env", "config/sample.env",
                  ".env.schema", ".env.test", "ca.pem", "terraform.tfstate.backup", ".npmrc", "secrets.yml", ".envrc",
@@ -496,7 +497,7 @@ def test_key_names():
                  "credentials/prod.json", ".env.example copy"):
         assert scan.key_kind(name) == "maybe", name
     for name in ("environment.ts", "env.js", "id_rsa.pub", "id_ed25519_github.pub", "id_rsa_test.go", "keys.py",
-                 "src/credentials.py", "src/credentials/index.ts"):
+                 "src/credentials.py", "src/credentials/index.ts", "device-keys.ts"):
         assert scan.key_kind(name) is None, name
     assert (scan.key_part("a/.ssh/config"), scan.key_part("a/.aws/config"), scan.key_part(".env")) == (
         "a/.ssh", "a/.aws/config", ".env")

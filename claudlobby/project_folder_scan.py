@@ -32,9 +32,11 @@ CACHES = ("node_modules", ".venv", "__pycache__", ".pytest_cache", ".DS_Store", 
 #: Folders that hold keys, whatever is in them.
 _KEY_FOLDERS = (".ssh", ".gnupg", ".kube", ".env")
 #: How a file that surely holds keys is named, and one that may. Compared in lower case, without spaces around.
+#: `.credentials.json` is Claude's own sign-in file; copies of it, and `.device-keys.json`, can lie beside it.
 _KEYS = re.compile(r"(?!.*\.(pub|go|py|js|ts|rb|rs|java|c|h|cpp|cs|php|swift|kt|sh|md|html)$)"
                    r"id_(rsa|dsa|ecdsa|ed25519)([^a-z].*)?"
-                   r"|credentials(\.json)?|\.netrc|_netrc|\.pgpass|\.pypirc|\.git-credentials|\.htpasswd|\.dev\.vars"
+                   r"|\.?credentials(\.json)?|\.credentials\.json[^a-z].*|\.device-keys\.json"
+                   r"|\.netrc|_netrc|\.pgpass|\.pypirc|\.git-credentials|\.htpasswd|\.dev\.vars"
                    r"|service[-_]?account(?!s).*\.json|.*firebase-adminsdk.*\.json|client_secret.*\.json|authkey_.*\.p8"
                    r"|.+\.(p12|pfx|jks|keystore|ppk)", re.DOTALL)
 _MAYBE = re.compile(r"service[-_]?account.*\.json|.+\.(pem|key|p8|tfvars|tfstate|tfstate\.backup)|\.npmrc"
