@@ -62,9 +62,10 @@ doctl apps list --format ID,Spec.Name,ActiveDeployment.Phase,UpdatedAt 2>&1
 ```
 
 ### Neon (Databases)
+The command takes the organization from `NEON_ORG_ID` in your session, and leaves the option out when that is unset.
+
 ```bash
-neon projects list --org-id <NEON_ORG_ID> --output json 2>&1 \
-  | python3 -c "import sys,json; [print(f\"{p['name']}: {p['current_state']}\") for p in json.load(sys.stdin)]"
+neon projects list ${NEON_ORG_ID:+--org-id="$NEON_ORG_ID"} 2>&1
 ```
 
 
