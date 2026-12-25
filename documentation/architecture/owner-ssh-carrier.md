@@ -723,7 +723,8 @@ maximum in `native_versions.py`.
 ## Starting again on a computer that never started
 
 `host-install-v1.sh` has two more actions for a computer that was prepared (and
-may have had setup cards approved) but whose team was never started. They take
+may have had setup cards approved) but never started. A start of the computer that was
+written down and cut off before the updater got it counts as never started too. They take
 the same request line as `prepare` and `status`: `schema_version` 1,
 `source_revision` (the pin the client wants) and `expected_uid`. They delete
 files on the person's computer, so they refuse by default. Each answer is one
@@ -741,7 +742,7 @@ A refusal is `state` `refused` with a `code` (exit 4), or `state` `busy` with
 (the account, or on a Mac the admitted runtime, is not this installer's),
 `already_current` (a finished install at the requested revision: nothing to clear;
 one that was cut off there is cleared like any other), `identity_changed` (the receipt, `installation.json` or the checkout's
-commit is not what this installer wrote), `started` (a sign that a team ran, below),
+commit is not what this installer wrote), `started` (a sign that a start went further, below),
 `in_use` (a lock is held: a launcher, an update, the owner connection, Preview or a
 Claude sign-in), `unknown_content` (a name, kind, owner, mode or device the installer
 does not write, a link where a folder belongs, or a changed device), `team_files`
@@ -767,11 +768,21 @@ folder; the first-team folder; and the exact content list. The never-started lis
 `restored-backup*`, `setup-finish-*` and `plane/plane.db*`; the updater's job definition
 in `install/bin`; any systemd unit file (a name beginning `claudlobby`, or ending in a unit
 suffix) on Linux; a LaunchAgent named `com.claudlobby.*` or `claudlobby-*` on a Mac. Team
-files come after these. The
+files come after these.
+
+`update.json` and `update-work` are no such sign while the record is the computer's own start, not
+yet handed over: its `initialization_scope` names no team file, it has no `addition_scope`,
+`conversion_scope` or `mission_edit`, its phase is `prepare` or `quiesce` with nothing stopped and
+nothing committed, `job_dispatch` and `updater_job` are null, and it names this installation. Nor is
+`update-work` alone: a start makes it before it writes its record. Nothing of such a start was
+installed or began to run, and both go with the rest. A record of any other kind, or one that can't
+be read, is `started`.
+
+The
 content list names, for each folder, every file this product writes there, including the
 leftovers a crash can leave (`.update-*`, `.installation-*`, `.launcher-*`, `.host-uid.*.tmp`,
 `.owner-access-*`, `.env.tmp-claudlobby-*`, `owner.sock.guide-stop`, `.owner-policy-*`, `.claude-stage-*`, a sign-in attempt's folder);
-`src`, `env`, `staging` and `provider-profile` are owned trees, checked only for kinds,
+`src`, `env`, `staging`, `provider-profile` and `update-work` are owned trees, checked only for kinds,
 owner and device. Two of the files a person may write in are read as well, and somebody's own
 text in them answers `unknown_content`: `data/.env` may hold nothing but the Claude sign-in that
 setup saves, and the checkout of a finished install may have no edits and no added files. Removal then moves `data`, `staging`, `provider-profile`,
@@ -779,6 +790,14 @@ setup saves, and the checkout of a finished install may have no edits and no add
 with a walk that never follows a link and refuses to cross a device. Every lock is held
 through the last rename. A second press finishes an interrupted removal, or runs every check
 again if `install/` is still in place.
+
+**What a page says.** For a first start that didn't finish, `update-status` answers `recorded`, and
+`update-continue` comes first ("Try again"). When it fails and the page has another version, it asks
+`start-again-status`: `left_off` alone doesn't say what that answers. On `eligible` it offers to set the computer up
+again, and says that the approvals and the saved Claude sign-in go with it. On `started` there is no way to do
+that from the page yet. Say after `recorded`: "This computer's first start began and didn't finish. Parts of it may
+be running, so it can't be set up again from here yet. Try again goes on with that start." In every other case, and
+on a Mac: "Something on this computer shows that a start was made here, so it can't be set up again from here yet."
 
 What is kept: the first-team folder, units, the Mac `runtime/` (Mac only), and on Linux the
 team account, linger, System tools, the Serve route and root receipts.
