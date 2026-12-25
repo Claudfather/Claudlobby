@@ -330,16 +330,19 @@ async def _until_stopped(lookup):
         loop.call_soon_threadsafe(lambda: None)  # wakes a loop that is waiting, as asyncio's own Ctrl-C does
 
     previous = {each: signal.signal(each, stop) for each in (signal.SIGTERM, signal.SIGINT)}
+    answer, failed = None, None
     try:
-        return await lookup()  # one that answers with a stop still pending is cancelled by Python itself
+        answer = await lookup()
     except Exception as error:
         failed = error
     finally:
         for each, handler in previous.items():
             signal.signal(each, handler)
     if asked:
-        raise asyncio.CancelledError  # it failed as the stop came: no wait was left to cancel it at
-    raise failed
+        raise asyncio.CancelledError  # it ended as the stop came: no wait was left to cancel it at
+    if failed is not None:
+        raise failed
+    return answer
 
 
 def _wait_for_own_origin(verifier):

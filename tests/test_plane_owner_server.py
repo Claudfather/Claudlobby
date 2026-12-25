@@ -466,14 +466,21 @@ def test_a_stop_while_the_name_lookup_is_being_started(tmp_path, monkeypatch, st
 
 
 @pytest.mark.parametrize("fails", [True, False], ids=["it fails", "it answers"])
-def test_a_stop_that_comes_as_the_name_lookup_ends_is_not_lost(fails):
-    """The lookup ends by itself as the stop comes, so there is no next wait to cancel it at."""
+def test_a_stop_that_comes_as_the_name_lookup_ends_is_not_lost(tmp_path, fails):
+    """The lookup ends by itself as the stop comes, so there is no next wait to cancel it at.
+
+    It runs through the resolver's own time limit on a lookup: on older Python the ``wait_for`` there drops a
+    cancel that comes as the lookup ends, and hands back the answer."""
     from claudlobby.plane.owner_access import AccessUnavailable
+    from claudlobby.plane.owner_ingress import ServePrincipalVerifier
     from claudlobby.plane.owner_server import _wait_for_own_origin
 
-    asked = []
+    binary = tmp_path / "synthetic-tailscale"
+    binary.write_text("#!/bin/sh\nexit 1\n")
+    binary.chmod(0o700)
+    verifier, asked = ServePrincipalVerifier(tailscale_binary=binary), []
 
-    async def server_status():
+    async def lookup():
         assert not asked, "asked again after the stop"
         asked.append(True)
         signal.raise_signal(signal.SIGTERM)
@@ -481,7 +488,8 @@ def test_a_stop_that_comes_as_the_name_lookup_ends_is_not_lost(fails):
             raise AccessUnavailable("no answer")
         return {}
 
-    assert _wait_for_own_origin(SimpleNamespace(server_status=server_status)) is None
+    status = SimpleNamespace(server_status=lambda: verifier._bounded(lookup))
+    assert _wait_for_own_origin(status) is None
     assert asked
 
 
