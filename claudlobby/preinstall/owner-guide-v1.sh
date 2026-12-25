@@ -586,6 +586,11 @@ def source_check(source, revision, env, deadline, differs=False):
             or git("status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=none")
             or git("rev-parse", "--verify", "HEAD^{commit}").decode().strip() != revision):
         raise Refusal("source_mismatch")
+    launchers = ("claudlobby/standalone/installation.py", "claudlobby/installation.py")
+    tracked = git("ls-tree", "--name-only", revision, "--", *launchers).decode().splitlines()
+    if len(tracked) != 1 or tracked[0] not in launchers:
+        raise Refusal("source_mismatch")
+    return source / tracked[0]
 
 
 def environment_check(environment, python):
@@ -649,11 +654,11 @@ def validate(value, deadline, action="setup"):
         if identity != {"schema": 1, "data_root": str(data)} or type(identity.get("schema")) is not int:
             raise Refusal()
         source = install / "src"
-        source_check(source, value["source_revision"], git_environment(home), deadline, action == "computer")
+        module = source_check(source, value["source_revision"], git_environment(home), deadline, action == "computer")
         environment_check(install / "env", python)
         directory(install / "bin", True)
         launcher = install / "bin/claudlobby"
-        if plain_file(launcher, 1024 * 1024, 0o755) != ("#!" + str(python) + "\n").encode() + plain_file(source / "claudlobby/standalone/installation.py", 1024 * 1024, None):
+        if plain_file(launcher, 1024 * 1024, 0o755) != ("#!" + str(python) + "\n").encode() + plain_file(module, 1024 * 1024, None):
             raise Refusal()
         # No installer inactive-data check: original setup/update state belongs
         # to the existing guide and its canonical continuation transactions.

@@ -1174,10 +1174,17 @@ def inspect(install, data, expected, python, runner, env, in_use=False):
             if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_nlink != 1
                     or stat.S_IMODE(info.st_mode) != 0o644 or info.st_size > 8192):
                 raise Refusal("existing_installation", next_step="inspect")
-        for name, module in (("claudlobby", "standalone/installation.py"), ("claudlobby-update", "git_update.py")):
+        for name in ("claudlobby", "claudlobby-update"):
             path = entries / name
             if path.exists() or path.is_symlink():
-                if plain_file(path, 1024 * 1024, 0o755) != ("#!" + str(python) + "\n").encode() + plain_file(source / "claudlobby" / module, 1024 * 1024, mode=None):
+                module = "claudlobby/git_update.py"
+                if name == "claudlobby":
+                    launchers = ("claudlobby/standalone/installation.py", "claudlobby/installation.py")
+                    tracked = git(runner, env, source, "ls-tree", "--name-only", expected["ref"], "--", *launchers).stdout.decode().splitlines()
+                    if len(tracked) != 1 or tracked[0] not in launchers:
+                        raise Refusal("source_mismatch", next_step="inspect")
+                    module = tracked[0]
+                if plain_file(path, 1024 * 1024, 0o755) != ("#!" + str(python) + "\n").encode() + plain_file(source / module, 1024 * 1024, mode=None):
                     raise Refusal("identity_changed", next_step="inspect")
             elif state["complete"]:
                 raise Refusal("identity_changed", next_step="inspect")

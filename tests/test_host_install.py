@@ -302,7 +302,7 @@ def test_existing_preflight_policy_runs_through_injected_runner(tmp_path):
 
 
 @pytest.fixture(scope="module")
-def local_install_source(tmp_path_factory):
+def local_install_source(tmp_path_factory, request):
     """Share the read-only fetch source and wheel; each test owns its install."""
     from tests.test_git_update import _tiny_wheel
     root = tmp_path_factory.mktemp("host-install-source")
@@ -310,6 +310,11 @@ def local_install_source(tmp_path_factory):
     (remote / "claudlobby/standalone").mkdir(parents=True)
     for name in ("bootstrap.py", "standalone/__init__.py", "standalone/installation.py", "git_update.py", "__init__.py"):
         shutil.copyfile(ROOT / "claudlobby" / name, remote / "claudlobby" / name)
+    if getattr(request, "param", None) == "flat":
+        from tests.test_package_resources import _pre_move_launcher
+        _pre_move_launcher(remote / "claudlobby")
+        bootstrap = remote / "claudlobby/bootstrap.py"
+        bootstrap.write_text(bootstrap.read_text().replace("from .standalone.installation", "from .installation"))
     wheels = root / "wheels"; wheels.mkdir()
     (remote / "requirements-runtime.lock").write_bytes(_tiny_wheel(wheels, "1.0"))
     def git(*arguments):
@@ -387,6 +392,7 @@ raise SystemExit(m.main(action))
             PIP_INDEX_URL="http://127.0.0.1:1"), capture_output=True, timeout=75)
 
 
+@pytest.mark.parametrize("local_install_source", ["standalone", "flat"], indirect=True)
 def test_actual_local_git_preparation_and_read_only_standalone_status(tmp_path, local_install_source):
     home = tmp_path / "account"; home.mkdir(mode=0o700)
     personal = home / ".claude"; personal.mkdir(); (personal / "settings.json").write_text("PRIVATE-SENTINEL")

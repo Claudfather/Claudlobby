@@ -266,10 +266,12 @@ def test_actual_fixed_exec_preserves_normal_hello_and_following_guide_input(inst
     assert snapshot(home) == before
 
 
-def advance_source(module, install, python, home):
+def advance_source(module, install, python, home, *, flat=False):
     """An ordinary source advance: new commit and matching launcher, same preparation receipt."""
     source = install / "src"
     installation = source / "claudlobby/standalone/installation.py"
+    if flat:
+        installation = installation.rename(source / "claudlobby/installation.py")
     installation.write_text(installation.read_text() + "# ordinary source advance\n")
     env = constructed_env(GIT_AUTHOR_NAME="Fixture", GIT_AUTHOR_EMAIL="fixture@example.invalid",
         GIT_COMMITTER_NAME="Fixture", GIT_COMMITTER_EMAIL="fixture@example.invalid")
@@ -299,9 +301,10 @@ def run_prelude(module, tmp_path, home, python, action, value):
         capture_output=True, timeout=15)
 
 
-def test_actual_api_prelude_admits_current_source_after_advance_without_finish_tuple(installed, tmp_path):
+@pytest.mark.parametrize("flat", [False, True])
+def test_actual_api_prelude_admits_current_source_after_advance_without_finish_tuple(installed, tmp_path, flat):
     module, home, install, value, python = installed
-    current = advance_source(module, install, python, home)
+    current = advance_source(module, install, python, home, flat=flat)
     assert current != value["source_revision"]
     # The preparation receipt (and so the binding) keeps the historical ref.
     assert json.loads((install / "preparation.json").read_text())["ref"] == value["source_revision"]
