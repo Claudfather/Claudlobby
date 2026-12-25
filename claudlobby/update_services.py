@@ -848,6 +848,20 @@ def bots_that_went_down(record, adapter):
                   and read_stop(Path(row["bot_binding"][0])) is None and session_gone(row, key, adapter))
 
 
+def past_finishing(record, adapter):
+    """Whether this update can't finish any more: the unit of a bot that it froze running, and that nobody stopped, is
+    not as it was, as after a restart of the computer. Its stop refuses that bot (``quiesce_consumer``), and no bot
+    starts while the update stands."""
+    from .stop_record import read_stop
+    for key, item in record["consumers"].items():
+        row = item["intent"]
+        if (row["bot_binding"] and row.get("kind") != "added" and row["disposition"] == "running"
+                and read_stop(Path(row["bot_binding"][0])) is None
+                and not native_state_matches(row, _activation_snapshot(adapter, _file(row), key))):
+            return True
+    return False
+
+
 def mark_session_gone(store, key, adapter):
     """Mark a bot this update froze running whose session is gone (``session_gone``). Nothing can start it again
     while the fence is up, so its stop needs no checkpoint and the restore starts it as frozen. Without the proof

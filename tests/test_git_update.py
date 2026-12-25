@@ -6632,7 +6632,7 @@ def progress_clock(monkeypatch):
 
 
 @pytest.mark.parametrize("mode", ["cancel", "lost", "pipe", "broken", "unavailable"])
-def test_progress_watch_binds_one_request_and_only_stops_observation(monkeypatch, capsys, progress_clock, mode):
+def test_progress_watch_binds_one_request_and_only_stops_observation(tmp_path, monkeypatch, capsys, progress_clock, mode):
     from types import SimpleNamespace
     from claudlobby import git_update as updater
     args = SimpleNamespace(expected_request=None, watch=True, json=mode not in ("pipe", "broken"))
@@ -6657,7 +6657,7 @@ def test_progress_watch_binds_one_request_and_only_stops_observation(monkeypatch
     monkeypatch.setattr(updater.sys.stdout, "isatty", lambda: False)
     if mode == "broken":
         monkeypatch.setattr(updater, "print", lambda *a, **kw: (_ for _ in ()).throw(BrokenPipeError()), raising=False)
-    result = updater._follow_progress(None, args)
+    result = updater._follow_progress(SimpleNamespace(data_root=tmp_path), args)
     out = capsys.readouterr().out
     assert "PRIVATE" not in out and "\x1b" not in out
     if mode == "unavailable":
