@@ -107,7 +107,7 @@ No critical alerts of my own, and fleet- and host-level alerts are not read here
 alone ("must not appear as a number") does not tell you what to write.
 
 ```
-No utilization figure: the door serves none rather than a retention artifact (#891).
+No utilization figure: the brief does not serve one yet (#2106).
 ```
 
 **Where these lines live.** A disclosure that qualifies a line in MOVED or OPEN FOR YOU rides *on that
