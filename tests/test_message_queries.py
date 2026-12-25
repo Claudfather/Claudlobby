@@ -306,11 +306,12 @@ def test_a_wait_reads_the_recipients_whole_history_once(estate, monkeypatch):
     ident = communication(conn)
     monkeypatch.setattr(q, "time", Clock())
     read, asked = q._snapshot, []
+    history = plane_queries.RECEIPT_HISTORY_SQL.partition("?")[0]   # as traced: the parameter filled in
 
     @contextmanager
     def counted(*args, **kwargs):
         with read(*args, **kwargs) as snapshot:
-            snapshot.set_trace_callback(lambda sql: asked.append("SELECT EXISTS" in sql))
+            snapshot.set_trace_callback(lambda sql: asked.append(sql.startswith(history)))
             yield snapshot
     monkeypatch.setattr(q, "_snapshot", counted)
     assert q.receipt(ctx, ident, wait=2).receipt_observation == "no_history"
