@@ -97,7 +97,7 @@ For a later reviewed change, `"$CLI" --root "$DATA" host update apply FULL_COMMI
 
 ## What this repo gives you
 
-- `library/` includes 31 expertise profiles, 54 skills, 16 MCP fragments, 29 guardrails and 41 protocols.
+- `library/` includes 39 expertise profiles, 54 skills, 16 MCP fragments, 29 guardrails and 41 protocols.
 - `claudlobby` is the installed CLI and compositor. `claudlobby/_runtime_scripts/` provides the supervised runtime, and `harness/` holds development and measurement instruments.
 - `fleet.yaml.example` shows how to declare roles, capabilities and optional integrations.
 

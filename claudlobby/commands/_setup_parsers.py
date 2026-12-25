@@ -5,7 +5,7 @@ from importlib import import_module
 from ..command_result import execute
 
 #: The ready-made teams that work on one new git project: ``--project-new`` names it.
-PROJECT_TEAMS = ("project-team", "product-engineering")
+PROJECT_TEAMS = ("project-team", "product-engineering", "data-platform")
 TEMPLATES = ("revenue-web-app", "local-project", *PROJECT_TEAMS)
 
 
