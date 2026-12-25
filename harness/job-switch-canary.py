@@ -88,7 +88,8 @@ class Computer:
         self.installation.bin.mkdir()
         self.installation.cli.write_text('#!/bin/sh\necho ran >> "$CLAUDLOBBY_ROOT/runs"\n'
                                               'if [ -e "$CLAUDLOBBY_ROOT/slow" ]; then\n'
-                                              "    trap 'sleep 5; exit 0' TERM\n    sleep 600 & wait\nfi\n"
+                                              "    trap 'until [ -e \"$CLAUDLOBBY_ROOT/end\" ]; do sleep 1; done; "
+                                              "exit 0' TERM\n    sleep 600 & wait\nfi\n"
                                               '[ ! -e "$CLAUDLOBBY_ROOT/fail" ]\n')
         self.installation.cli.chmod(0o755)
         package = PackageResources(
@@ -320,30 +321,35 @@ def check_stops_together(computer):
     while user("show", "--property=ActiveState", "--value", *names).split() != ["activating"] * len(names):
         assert time.monotonic() < end, ("the jobs never ran side by side", computer.states())
         time.sleep(0.5)
-    stops = {}
+    under_way, most = set(), 0
 
     def call(function, *args, **options):
-        began = time.monotonic()
+        """No job ends before all of them were asked to stop: so this does not depend on how fast the machine is."""
+        nonlocal most
+        stops = function == "svc_activation_pause" and args[1] in names
+        if stops:
+            under_way.add(args[1])
+            most = max(most, len(under_way))
+            if most == len(names):
+                (computer.root / "end").touch()
         try:
             return computer.call(function, *args, **options)
         finally:
-            if function == "svc_activation_pause" and args[1] in names:
-                stops[args[1]] = (began, time.monotonic())
+            if stops:
+                under_way.remove(args[1])
     computer.adapter.call = call
     try:
         computer.update(True, False, together=True)
     finally:
         del computer.adapter.call
-    assert sorted(stops) == sorted(names), stops
-    most = max(sum(began <= at < ended for began, ended in stops.values()) for at, _ in stops.values())
-    assert most > 1, ("no two stops ever ran at the same time", stops)
+    assert most == len(names), f"no more than {most} of {len(names)} stops ever ran at the same time"
     computer.finish()
     (computer.root / "slow").unlink()
     left = [path.name for path in computer.directory.rglob(f"com.{TEAM}.*")]
     assert left == [], left
     states = user("show", "--property=LoadState,ActiveState", "--value", *names).split()
     assert states == ["not-found", "inactive"] * len(names), states
-    step(f"{len(names)} units stopped, up to {most} at the same time, and nothing of them is left")
+    step(f"{most} units stopped at the same time, and nothing of them is left")
 
     switch(computer, True)
     timer = computer.directory / f"{computer.stem}.timer"
@@ -354,8 +360,12 @@ def check_stops_together(computer):
     after = computer.states()[0]
     aside.rename(timer)
     user("daemon-reload")
-    assert before.split()[1] == "loaded" and after.split()[1] == "not-found", (before, after)
-    step("a unit whose file was moved away reads as not found once systemd reads the units again")
+    back = computer.states()[0]
+    # A timer that waits for its next run has no unit to start while its file is away: systemd marks it as failed, also
+    # after the file is back. An update does not pause a timer that had failed before.
+    user("reset-failed", timer.name)
+    assert before.split()[1] == "loaded" and after.split()[1] == "not-found", (before, after, back)
+    step(f"a unit whose file was moved away reads as not found once systemd reads the units again (then: {back})")
     switch(computer, False)
 
 

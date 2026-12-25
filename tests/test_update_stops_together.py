@@ -13,7 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from claudlobby import bot_operations, update_operation as operation
+from claudlobby import bot_operations, update_operation as operation, update_services
 from claudlobby.git_update import UpdateError
 from tests.test_update_operation import Store, _scope, record
 
@@ -23,14 +23,16 @@ OTHERS = ["timer", "job", "owner", "recorder"]
 
 
 class Units:
-    """The bots' units, as the service manager shows them. `slow` ones are not masked until the test says so."""
+    """The bots' units, as the service manager shows them. `slow` ones are not masked until the test says so. Of the
+    bots, those in `busy` are at work."""
 
     def __init__(self):
-        self.masked, self.slow, self.asked = set(), set(), []
+        self.masked, self.slow, self.busy, self.asked = set(), set(), set(), []
 
     def call(self, function, *args, timeout=30):
-        if function == "svc_bot_native_session":  # nobody is at work
-            return SimpleNamespace(returncode=0, stdout="11\t22\tidle", stderr="")
+        if function == "svc_bot_native_session":
+            turn = "unready" if args[1] in self.busy else "idle"
+            return SimpleNamespace(returncode=0, stdout=f"11\t22\t{turn}", stderr="")
         if function == "svc_bot_session_observe":
             return SimpleNamespace(returncode=0, stdout="ready", stderr="")
         assert function == "svc_inventory_state", function
@@ -41,7 +43,8 @@ class Units:
 
 @pytest.fixture
 def scene(tmp_path, monkeypatch):
-    """Two teams: one lead with six bots, one with none. Every stop goes through `stop`, which a test can replace."""
+    """Two teams: one lead with six bots, one with none. Every bot's look goes through `look`, and every stop through
+    `stop`: a test can replace both."""
     data = record()
     del data["consumers"]["bot"]
     for team, bots in (("one", ["lead-one", *WORKERS]), ("two", ["lead-two"])):
@@ -49,7 +52,8 @@ def scene(tmp_path, monkeypatch):
             (tmp_path / bot).mkdir()
             data["consumers"][bot] = {"intent": {
                 "manager": "Linux", "target": bot, "scheduled": False, "phase": "bots",
-                "installed": [{"path": f"/{bot}"}], "bot_binding": [str(tmp_path / bot), bot, "/tmp/private"], "disposition": "running",
+                "installed": [{"path": f"/{bot}"}], "disposition": "running",
+                "bot_binding": [str(tmp_path / bot), bot, "/tmp/private"],
                 "declaration": {"scope": "bot", "fleet": team, "bot": bot}}}
     data["scope"] = _scope(data["consumers"])
     data["mission_edit"] = {"kind": "projects", "fleet": "one"}
@@ -60,9 +64,13 @@ def scene(tmp_path, monkeypatch):
     monkeypatch.setattr(operation, "_fleets", lambda *_args: {
         team: SimpleNamespace(fleet=SimpleNamespace(name=team, manager=f"lead-{team}")) for team in ("one", "two")})
     monkeypatch.setattr(operation, "_LOOK_AGAIN_S", 0.01, raising=False)
-    monkeypatch.setattr(bot_operations, "save_planned_checkpoint", lambda *_args, **_kwargs: {"original": True})
-    made = SimpleNamespace(store=store, units=units, running=set(), began=[], ended=[], most=0, stop=lambda _key: None,
-                           quiesce=lambda: operation.quiesce_operation(store, units))
+    made = SimpleNamespace(store=store, units=units, running=set(), began=[], ended=[], most=0, look=lambda _key: None,
+                           stop=lambda _key: None, quiesce=lambda: operation.quiesce_operation(store, units))
+
+    def save_planned_checkpoint(_directory, label, *_args, **_kwargs):
+        made.look(label)
+        return {"original": True}
+    monkeypatch.setattr(bot_operations, "save_planned_checkpoint", save_planned_checkpoint)
 
     def quiesce_consumer(view, key, _adapter):
         """Load, stop, save: as the real one does, with what the others saved meanwhile not in this copy."""
@@ -145,12 +153,12 @@ def test_a_stop_that_fails_lets_the_others_end_and_begins_no_more(scene):
         if key == "w2":
             _until(lambda: len(scene.running) == 4)
             failed.set()
-            raise UpdateError("w2 did not settle")
+            raise UpdateError("it did not settle")
         if key in WORKERS:
             assert failed.wait(SOON)
             time.sleep(0.2)
     scene.stop = stop
-    with pytest.raises(UpdateError, match="w2 did not settle"):
+    with pytest.raises(UpdateError, match="^one/w2 did not stop: it did not settle$"):  # the line that the alert has
         scene.quiesce()
     rows = scene.store.record["consumers"]
     assert [key for key in WORKERS if rows[key].get("stop") == "done"] == ["w1", "w3", "w4"]
@@ -168,12 +176,12 @@ def test_two_stops_that_fail_are_both_told(scene, capsys):
     def stop(key):
         if key in ("w1", "w2"):
             together.wait()
-            raise UpdateError(f"{key} did not settle")
+            raise UpdateError("it did not settle")
     scene.stop = stop
     with pytest.raises(UpdateError) as raised:
         scene.quiesce()
     said = f"{raised.value}\n{capsys.readouterr().err}"
-    assert "w1 did not settle" in said and "w2 did not settle" in said
+    assert "one/w1 did not stop" in said and "one/w2 did not stop" in said
 
 
 @pytest.fixture
@@ -206,7 +214,7 @@ def test_an_ended_stage_finishes_the_stops_it_is_at_and_begins_no_other(scene, e
 
 @pytest.mark.parametrize("why", ["ended", "failed"])
 def test_a_bot_that_is_still_at_work_is_let_go_when_the_pass_ends(scene, monkeypatch, ended, why):
-    """w1 took up work after the last look. Its wait may last 15 minutes: nobody waits for that when the pass is over."""
+    """w1 took up work after the last look. Its wait can last 15 minutes: nobody waits for it once the pass is over."""
     def save(_directory, label, *_args, give_way=None, on_busy=None, **_kwargs):
         if label == "w1":
             on_busy(int(time.time()), time.monotonic(), 900)
@@ -222,12 +230,12 @@ def test_a_bot_that_is_still_at_work_is_let_go_when_the_pass_ends(scene, monkeyp
         if key == "w2":
             _until(lambda: scene.store.record["runner_progress"].get("wait"))
             if why == "failed":
-                raise UpdateError("w2 did not settle")
+                raise UpdateError("it did not settle")
             signal.raise_signal(signal.SIGTERM)
     scene.stop = stop
     with pytest.raises(ended if why == "ended" else UpdateError) as raised:
         scene.quiesce()
-    assert why == "ended" or str(raised.value) == "w2 did not settle"
+    assert why == "ended" or str(raised.value) == "one/w2 did not stop: it did not settle"
     row = scene.store.record["consumers"]["w1"]
     assert "stop" not in row and "waited_s" in row["times"]
 
@@ -248,21 +256,63 @@ def test_a_bot_at_work_holds_up_no_other_and_a_watch_names_it(scene, monkeypatch
     assert record["consumers"]["w1"]["stop"] == "done" and "wait" not in record["runner_progress"]
 
 
-def test_the_next_stop_begins_once_the_unit_of_the_last_is_masked(scene):
-    """systemd reads all units again when it masks one. A bot whose file was moved away and is not masked yet would
-    then read as not found, in the middle of its own stop."""
-    scene.units.slow = {"w1"}
-    let_go, seen = threading.Event(), []
-    scene.stop = lambda key: key == "w1" and let_go.wait(SOON)
+def _quiesce_with_a_line(scene, then):
+    """The unit of w1 is slow to be masked, and w2, w3 and w4 have their look meanwhile, so these three stand in line.
+    `then` is what happens there. w1 is down only after the next one has begun."""
+    look, down, held = scene.look, threading.Event(), []
+
+    def after_w1(key):
+        if key in WORKERS[1:]:
+            _until(lambda: "w1" in scene.began)
+        look(key)
+    scene.look, scene.units.slow = after_w1, {"w1"}
+    scene.stop = lambda key: key == "w1" and held.append(down.wait(SOON))
 
     def hands():
-        _until(lambda: scene.units.asked.count("w1") > 3)
-        seen.append(set(scene.running))
+        _until(lambda: scene.units.asked.count("w1") > 3 and all(
+            "checkpoint" in scene.store.load()["consumers"][key] for key in WORKERS[1:4]))
+        then()
         scene.units.slow = set()
-        _until(lambda: len(scene.running | set(scene.ended)) > 5)
-        let_go.set()
+        _until(lambda: "w3" in scene.began)
+        down.set()
     helper = threading.Thread(target=hands)
     helper.start()
-    scene.quiesce()
+    record = scene.quiesce()
     helper.join()
-    assert seen == [{"w1"}]
+    assert held == [True], "no line formed, or the next stop waited until w1 was down"
+    return record
+
+
+def test_the_next_stop_begins_once_the_unit_of_the_last_is_masked(scene):
+    """systemd reads all units again when it masks one. A bot whose file was moved away and is not masked yet would
+    then read as not found, in the middle of its own stop. The record says of none in the line that it is stopping."""
+    seen = []
+
+    def then():
+        rows = scene.store.load()["consumers"]
+        seen.append((set(scene.running), {key for key in WORKERS if "stopping" in rows[key].get("times", {})}))
+    _quiesce_with_a_line(scene, then)
+    assert seen == [({"w1"}, {"w1"})]
+
+
+def test_a_bot_that_takes_up_work_while_it_stands_in_line_goes_back_to_its_wait(scene):
+    looks = []
+
+    def look(key):
+        looks.append(key)
+        if key in scene.units.busy:  # its work ends once all others are down
+            _until(lambda: {"w1", "w3", "w4", "w5", "w6"} <= set(scene.ended))
+            scene.units.busy.clear()
+    scene.look = look
+    record = _quiesce_with_a_line(scene, lambda: scene.units.busy.add("w2"))
+    assert [key for key in scene.began if key in WORKERS][-1] == "w2", "it was stopped in the middle of its work"
+    assert looks.count("w2") == 2 and looks.count("w3") == 1
+    assert record["consumers"]["w2"]["stop"] == "done"
+
+
+def test_a_bot_whose_session_goes_down_in_the_line_is_stopped_like_one_that_had_none(scene, monkeypatch):
+    gone = set()
+    monkeypatch.setattr(update_services, "session_gone", lambda _row, key, _adapter: key in gone)
+    rows = _quiesce_with_a_line(scene, lambda: gone.add("w2"))["consumers"]
+    assert rows["w2"].get("session_gone") is True and rows["w2"]["stop"] == "done"
+    assert not rows["w3"].get("session_gone")

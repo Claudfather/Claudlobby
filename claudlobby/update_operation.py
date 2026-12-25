@@ -449,7 +449,7 @@ def _checkpoint(store, key, adapter, give_way=None):
     record = store.load()
     record["consumers"][key]["checkpoint"] = proof
     record["consumers"][key]["checkpoint_state"] = "native_session_verified"
-    times(record)["stopping"] = _epoch()  # its stop is the next step
+    times(record)
     record_progress_wait(record)
     store.save(record)
 
@@ -811,13 +811,33 @@ class _OneStop:
             self._store.save(newest)
 
 
-def _before_its_stop(store, key, adapter, give_way=None):
-    """A running bot's conversation is saved before its stop."""
+def _has_a_session(store, key, adapter):
+    """Whether this is a running bot that was not asked to stop yet, with its session still there. One whose session is
+    gone is marked."""
     progress = store.load()["consumers"][key]
     row = progress["intent"]
-    if (row.get("kind") != "added" and row["bot_binding"] and row["disposition"] == "running"
-            and progress.get("stop") is None and not mark_session_gone(store, key, adapter)):
+    return bool(row.get("kind") != "added" and row["bot_binding"] and row["disposition"] == "running"
+                and progress.get("stop") is None and not mark_session_gone(store, key, adapter))
+
+
+def _before_its_stop(store, key, adapter, give_way=None):
+    """A running bot's conversation is saved before its stop."""
+    if _has_a_session(store, key, adapter):
         _checkpoint(store, key, adapter, give_way)
+
+
+def _stop_in_turn(store, key, adapter):
+    """This bot's turn has come. One that took up work while it stood in line is not stopped, and has to go back to its
+    wait. Whether it was stopped."""
+    if _has_a_session(store, key, adapter):
+        record = store.load()
+        progress = record["consumers"][key]
+        if not _idle(progress["intent"], key, adapter):
+            return False
+        progress.setdefault("times", {})["stopping"] = _epoch()
+        store.save(record)
+    _stop(store, key, adapter)
+    return True
 
 
 def _stop(store, key, adapter, *, bot=True):
@@ -828,10 +848,11 @@ def _stop(store, key, adapter, *, bot=True):
 
 
 def _stop_together(store, keys, adapter):
-    """Stop these bots, up to ``_STOPS_AT_ONCE`` at a time: as soon as one is down, the next one's turn comes.
+    """Stop these bots, up to ``_STOPS_AT_ONCE`` at a time: as soon as one is down, the next one begins.
 
     The stops begin one after the other: the next one once the last one's unit is masked. systemd reads all units again
-    whenever it masks one, and a bot whose file is parked but not masked yet would then read as not found.
+    whenever it masks one, and a bot whose file is parked but not masked yet would then read as not found. So a bot can
+    stand in line after its look, and is looked at once more when its turn comes.
 
     When a stop fails, or the stage is ended, no other begins, and those under way go on to their end: one cut off
     halfway is never asked for again (``undivided``). Only a bot that is still at work is let go at once.
@@ -861,7 +882,7 @@ def _stop_together(store, keys, adapter):
                     saving[pool.submit(_before_its_stop, view(key), key, adapter, give_way)] = key
                 if ready and not over() and last_is_masked():
                     key = ready.pop(0)
-                    last = pool.submit(_stop, view(key), key, adapter)
+                    last = pool.submit(_stop_in_turn, view(key), key, adapter)
                     stopping[last] = key
                 # It wakes by itself, because Python runs a signal's handler only in this thread.
                 done, _ = wait([*saving, *stopping], _LOOK_AGAIN_S if ready else 1, FIRST_COMPLETED)
@@ -872,13 +893,22 @@ def _stop_together(store, keys, adapter):
                         failed.append((key, error))
                     elif not at_stop:
                         ready.append(key)
+                    elif not future.result():  # at work again
+                        left.insert(0, key)
         except BaseException as error:  # the pool waits for all that is under way, so a bot at work has to be let go
             failed.append((None, error))
             raise
+
+    def name(key):
+        row = rows[key]["intent"]
+        return _name(row) if (row.get("declaration") or {}).get("bot") else key
+    for key, error in failed[1:]:
+        _say(f"claudlobby update: {name(key)} did not stop either: {error}")
     if failed:
-        for key, error in failed[1:]:
-            _say(f"claudlobby update: {key} did not stop either: {error}")
-        raise failed[0][1]
+        key, error = failed[0]
+        if not isinstance(error, (OSError, ValueError, RuntimeError)):  # a fault in the program: its traceback is shown
+            raise error
+        raise UpdateError(f"{name(key)} did not stop: {error}") from error  # the alert quotes this line only
 
 
 def _is_masked(row, key, adapter):
