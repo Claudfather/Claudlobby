@@ -382,9 +382,9 @@ is `invalid_request` (exit 2). Each answer is one line of at most 8192 bytes:
 
 | Action | Operation | Request keys | Answer |
 |---|---|---|---|
-| `update-status` | `host-update-status-v1` | `compare_revision` (optional), `ingress_node_key` (optional), `system_leaf_sha256` (optional, with `ingress_node_key`), `browser_status_version` (optional), `expected_update` (optional, with version 2), `detail_version` (optional) | `state` (`absent` or `recorded`), `recorded_revision`, `installed_revision`, `receipt_is_ancestor`, `binding_sha256`, `setup` (`untouched`, `in_use` or `started`), `interpreter` (`same` or `changed`), `update` (or `browser_status` when requested), `relation` (`same`, `ahead` or `other`) when asked, `system` (`settled`, `optional` or `unsettled`) when asked, and `ingress` (`exact`, `differs` or `unknown`) when asked |
-| `update` | `host-update-v1` | `expected_installed_revision`, `target_revision` | `state` `updating`, `request_id`, `target` |
-| `update-continue` | `host-update-continue-v1` | `request_id` | `state` `updating`, `request_id`, `target` |
+| `update-status` | `host-update-status-v1` | `compare_revision` (optional), `ingress_node_key` (optional), `system_leaf_sha256` (optional, with `ingress_node_key`), `browser_status_version` (optional), `expected_update` (optional, with version 2), `detail_version` (optional), `closed_version` (optional) | `state` (`absent` or `recorded`), `recorded_revision`, `installed_revision`, `receipt_is_ancestor`, `binding_sha256`, `setup` (`untouched`, `in_use` or `started`), `interpreter` (`same` or `changed`), `update` (or `browser_status` when requested), `relation` (`same`, `ahead` or `other`) when asked, `closed` when asked, `system` (`settled`, `optional` or `unsettled`) when asked, and `ingress` (`exact`, `differs` or `unknown`) when asked |
+| `update` | `host-update-v1` | `expected_installed_revision`, `target_revision`, `closed_version` (optional) | `state` `updating`, `request_id`, `target` |
+| `update-continue` | `host-update-continue-v1` | `request_id`, `closed_version` (optional) | `state` `updating`, `request_id`, `target` |
 
 `ingress` tells a client whether it can leave out the root ingress card
 (`linux-system-v1.sh`, kind `ingress`) because that card would change nothing.
@@ -545,6 +545,9 @@ with health errors included. Its refusals are `no_such_request`,
 `nothing_to_continue`, `not_continuable` and `not_prepared`. Without the flag
 `host update continue` is unchanged.
 
+Asked with `closed_version`, `update` and `update-continue` have one more refusal, `closed`:
+see [Asking about an update that closed itself](#asking-about-an-update-that-closed-itself).
+
 All three actions return `existing_installation` (exit 4) if the account finds
 a different `claudlobby` executable on its PATH. The operator can inspect which
 installation the account uses before attempting an update.
@@ -658,6 +661,34 @@ It is null when nothing is in the way or it cannot be told. A `busy` or
 that fails or runs out of time, a foreign `claudlobby` on the PATH and the shell's own refusals
 answer as they do without the key. `detail_version` grants nothing, and the
 actions check everything again themselves.
+
+### Asking about an update that closed itself
+
+The updater [closes an update](../fleet-update-lifecycle.md#a-refused-update) that was refused while
+it was being prepared, or whose wait for the bots ran out. Nothing was stopped for it, and the update
+before it is on record again. So without more, `update-status` shows that older one, finished,
+`update` answers `unavailable` and `update-continue` answers `no_such_request`.
+
+A client that sends `"closed_version":1` with any of the three is told (never beside
+`browser_status_version`). Without the key every answer is unchanged.
+
+- `update-status` gains `closed`: null, or an object with these fields.
+  - `request_id` and `target`: the update that was closed.
+  - `kind`: `update`, or `addition` for an added team or bot.
+  - `why`: `refused` while it was being prepared, or `timed_out` when its wait for the bots ran out.
+  - `at`: when it was closed, in epoch seconds.
+- `update` answers `closed` (exit 4) when the update it asked for was refused and closed.
+  `update-status` then says which one it was.
+- `update-continue` answers `closed` (exit 4) for a `request_id` that was closed, by itself or by a
+  person.
+
+`closed` is there until another update is asked for, as in `host update status`. It's null for an
+update that a person closed, while an update is unfinished, and when the updater's own note can't be
+read. The reason in words can be long and is about files of this computer, so it isn't in the answer:
+`claudlobby host update status` says it there.
+
+A read pinned with `expected_update` answers `unavailable` once its update has closed. The client then
+asks `update-status` with `closed_version` and compares `request_id`. The key grants nothing.
 
 ### Tailscale releases
 

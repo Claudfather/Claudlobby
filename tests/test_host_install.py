@@ -2176,9 +2176,9 @@ def test_update_continue_refuses_by_name(tmp_path, local_install_source, case):
 
 CONTRACT = {"update-status": {"existing_installation"},
             "update": {"existing_installation", "not_prepared", "installed_changed", "already_current",
-                       "update_in_progress", "not_forward", "needs_reset"},
+                       "update_in_progress", "not_forward", "needs_reset", "closed"},
             "update-continue": {"existing_installation", "not_prepared", "no_such_request", "nothing_to_continue",
-                                "not_continuable"}}
+                                "not_continuable", "closed"}}
 
 
 def _every_refusal_code():
