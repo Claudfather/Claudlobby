@@ -303,24 +303,22 @@ def test_git_status_stop_record_requires_observed_deenrollment_and_no_live_sessi
         assert (row.stopped_since, row.stopped_by, row.stop_reason) == (None, None, None)
 
 
-_RUNNING = pytest.mark.parametrize("manager, state, enrolled, live, runs", [
+@pytest.mark.parametrize("manager, state, enrolled, live, runs", [
     ("Linux", "active", True, True, True), ("Linux", "inactive", True, True, False),
     ("Darwin", "active", True, True, True), ("Darwin", "inactive", True, True, True),
     ("Darwin", "inactive", True, False, False), ("Darwin", "inactive", False, True, False),
     ("Darwin", "activating", True, True, False), ("Darwin", "unloaded", True, True, False),
 ])
-
-
-@_RUNNING
 def test_git_doctor_accepts_only_live_darwin_exited_launcher(monkeypatch, manager, state, enrolled, live, runs):
     import platform
     from claudlobby import doctor, status
     paths = SimpleNamespace(package=SimpleNamespace(installation=object()))
     fleet = SimpleNamespace(bots={"worker": object()})
     monkeypatch.setattr(platform, "system", lambda: manager)
-    monkeypatch.setattr(status, "_current_service_observations", lambda *args:
-                        {"worker": (state == "active", state, enrolled)})
+    observed = (state == "active", state, enrolled)
+    monkeypatch.setattr(status, "_current_service_observations", lambda *args: {"worker": observed})
     monkeypatch.setattr(status, "_check_tmux_sessions", lambda *args: {"worker"} if live else set())
+    assert status.service_running(observed, live) is runs  # the rule of both, which status shows as it is
     report = doctor.DoctorReport()
     doctor.check_services(fleet, paths, report)
     assert bool(report.passed) is runs
@@ -328,27 +326,25 @@ def test_git_doctor_accepts_only_live_darwin_exited_launcher(monkeypatch, manage
     assert bool(report.warnings) is not enrolled
 
 
-@_RUNNING
-def test_git_status_says_of_a_service_what_doctor_says(active, monkeypatch, manager, state, enrolled, live, runs):
+@pytest.mark.parametrize("live", [True, False])
+def test_git_status_shows_a_mac_service_whose_launcher_has_ended_as_its_session_is(active, monkeypatch, live):
     import json
     import platform
     from claudlobby import active_config, brief, status
     from tests.test_task_read_cli import _use_git_current
     root, package, _ = _use_git_current(active, monkeypatch)
     context = active_config.load_active_context(root, "example", package=package)
-    monkeypatch.setattr(platform, "system", lambda: manager)
-    monkeypatch.setattr(status, "_current_service_observations", lambda *args:
-                        {"worker": (state == "active", state, enrolled)})
+    monkeypatch.setattr(platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(status, "_current_service_observations", lambda *args: {"worker": (False, "inactive", True)})
     monkeypatch.setattr(status, "_check_tmux_sessions", lambda *args: {"worker"} if live else set())
     monkeypatch.setattr(status, "_live_context", lambda *args: None)
     monkeypatch.setattr(brief, "plane_session", lambda *args: (None, "not observed in this test"))
     rows = status.collect_fleet_status(context.fleet, context.paths, only="worker")
     data = json.loads(status.format_json(rows, "example"))["bots"][0]
-    assert (data["service_active"], data["service_sub"], data["service_undetermined"]) == (runs, state, False)
-    assert f"{int(runs)}/1 up" in status.format_table(rows, "example")
-    detail = status.format_bot_detail(rows[0])
-    word = "its launcher has ended, the session goes on" if runs and state == "inactive" else state
-    assert f"  Service:    {'up' if runs else 'down'} ({word})\n" in detail
+    assert (data["service_active"], data["service_sub"], data["service_undetermined"]) == (live, "inactive", False)
+    assert f"{int(live)}/1 up" in status.format_table(rows, "example")
+    shown = "up (its launcher has ended, the session goes on)" if live else "down (inactive)"
+    assert f"  Service:    {shown}\n" in status.format_bot_detail(rows[0])
 
 
 def test_git_status_refuses_current_config_change_during_native_read(active, monkeypatch):
