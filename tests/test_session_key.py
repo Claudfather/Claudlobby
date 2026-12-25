@@ -7,6 +7,7 @@ import ctypes
 import json
 import os
 from pathlib import Path
+import select
 import shutil
 import subprocess
 import sys
@@ -35,6 +36,9 @@ ADAS_FILE = Path("/home/example/fleet/runtime/bots/ada/.env")
 
 # --- the reader, on real processes ---------------------------------------------
 
+#: What a started program does: it says a line, and then waits for one.
+WAITS = "print(flush=True); input()"
+
 
 @pytest.fixture(scope="module")
 def claude(tmp_path_factory) -> str:
@@ -51,12 +55,17 @@ def claude(tmp_path_factory) -> str:
 
 @pytest.fixture
 def start():
+    """Starts a program and hands it over once it has said its first line, so each one has to say one. When
+    `Popen` returns, the system may not yet have given the program its name and its variables."""
     started = []
 
     def run(*command, **variables):
-        started.append(subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, env={
-            "PATH": os.defpath, **variables}))
-        return started[-1]
+        process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, env={
+            "PATH": os.defpath, **variables})
+        started.append(process)
+        said, _, _ = select.select([process.stdout], [], [], 20)
+        assert said and process.stdout.readline() == b"\n", f"it has not said an empty line within 20 seconds: {command}"
+        return process
 
     yield run
     for process in started:
@@ -73,7 +82,7 @@ def _comes(find, seconds=20):
 
 def test_a_running_claudes_variables_are_read_whole_and_a_gone_ones_not_at_all(claude, start):
     variables = {"LONG": "a b='\"\\$ " * 150, "EMPTY": "", "TAB": "a\tb", KEY: OLD_KEY}
-    process = start(claude, "-c", "input()", **variables)
+    process = start(claude, "-c", WAITS, **variables)
     had = session_environment.read(process.pid)
     assert {name: had.get(name) for name in variables} == variables
     process.communicate(b"\n")
@@ -82,7 +91,7 @@ def test_a_running_claudes_variables_are_read_whole_and_a_gone_ones_not_at_all(c
 
 def test_a_pane_is_not_read_before_its_shell_has_become_claude(claude, start):
     """The shell's command line has the program's path in it, and its variables are not yet what the bot gets."""
-    process = start("bash", "-c", f"read -r _; export {KEY}={NEW_KEY}; exec '{claude}' -c 'input()'", **{KEY: OLD_KEY})
+    process = start("bash", "-c", f"echo; read -r _; export {KEY}={NEW_KEY}; exec '{claude}' -c 'input()'", **{KEY: OLD_KEY})
     assert session_environment.read(process.pid) is None
     process.stdin.write(b"\n")
     process.stdin.flush()
@@ -90,7 +99,7 @@ def test_a_pane_is_not_read_before_its_shell_has_become_claude(claude, start):
 
 
 def test_a_program_that_is_not_claude_or_not_this_users_is_not_read(claude, start):
-    assert session_environment.read(start(sys.executable, "-c", "input()", claude, **{KEY: OLD_KEY}).pid) is None
+    assert session_environment.read(start(sys.executable, "-c", WAITS, claude, **{KEY: OLD_KEY}).pid) is None
     assert session_environment.read(1) is None
 
 
@@ -125,7 +134,7 @@ def test_a_bots_session_is_asked_for_its_process_and_a_claude_beside_it_is_not(t
     """On a tmux server of the test's own, as `start-bot.sh` makes one: a shell that becomes Claude."""
     bot_dir = tmp_path / "ada"
     bot_dir.mkdir()
-    start(claude, "-c", "input()", "--name", "ada", **{KEY: "made-up-by-hand"})
+    start(claude, "-c", WAITS, "--name", "ada", **{KEY: "made-up-by-hand"})
     with TemporaryDirectory(dir="/tmp") as folder:  # a socket's path has to be short
         env = {"PATH": os.environ["PATH"], "TMUX_TMPDIR": folder, "HOME": folder}
 
