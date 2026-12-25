@@ -620,7 +620,7 @@ def test_local_approval_refuses_the_folder_keepalive_never_reads(setup_authority
     control = Path.home() / ".config/systemd/user.control"
     monkeypatch.setattr(setup, "sys", SimpleNamespace(platform="linux"), raising=False)
     monkeypatch.setattr(supervision_inventory, "Adapter",
-                        lambda _: SimpleNamespace(read=lambda _: f"manager\tLinux\ndirectory\t{control}\n"))
+                        lambda _: SimpleNamespace(catalog=lambda: f"manager\tLinux\ndirectory\t{control}\n"))
     terminal(monkeypatch, iter(()))
     assert main(["--root", str(access.root), "host", "owner", "allow-setup", "--template", grant.template,
                  "--target-fleet", grant.fleet, "--repository", grant.repository,
