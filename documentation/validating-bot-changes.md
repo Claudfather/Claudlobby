@@ -428,11 +428,11 @@ For the observability / trust-loop behaviors, this harness *is* the Observe step
 4. **asserts** that `activity_stuck` and `bridge_down` events land on the plane (`claudlobby event list --bot <bot>`) and that the manager receives a `[FLEET-PULSE]` push.
 
 ```bash
-# in a prepared disposable export (test-suite.md), with tmux and node on PATH
-PLANE_EMIT_CLI="$PWD/.venv/bin/claudlobby" bash harness/validate-bot-change.sh   # exit 0 = behavior matched intent
+# from a development checkout, with uv, tmux and node
+python3 bin/test-local.py -m harness tests/test_validate_harness.py   # passes = behavior matched intent
 ```
 
-The CLI path must be absolute, with `python` beside it; without it the harness exits 2.
+That command gives the script an export, an environment and a `HOME` of its own. Run directly, the script writes units under your `HOME` and leaves empty ones there.
 
 Use `tests/test_fleet_pulse_overdue_episode.py` for expired, overdue and orphaned
 assignments and for idle workers. It checks the manager’s submitted alerts against
