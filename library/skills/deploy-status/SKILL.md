@@ -13,15 +13,17 @@ Unified deployment health across all platforms you deploy to. Populate the proje
 ### Vercel
 Use the `vercel` CLI. Ensure it's on PATH (via Homebrew, npm global, or similar).
 
+The CLI takes its token from `VERCEL_TOKEN` in your session, or uses its saved login. That needs release 50.42.0 or newer: an older one starts a login although the token is there. If `vercel --version` shows an older one, report that the tool needs an update, and do not log in yourself.
+
 Projects under `<FLEET_ORG>`: `<VERCEL_PROJECTS>` *(e.g., `<api-backend>, <data-dashboard>, <frontend-app>, <secondary-frontend>`)*
 
 ```bash
-vercel ls --token=$VERCEL_TOKEN 2>&1 | head -30
+vercel ls 2>&1 | head -30
 ```
 
 For a specific project:
 ```bash
-vercel ls <project-name> --token=$VERCEL_TOKEN 2>&1 | head -20
+vercel ls <project-name> 2>&1 | head -20
 ```
 
 ### Railway

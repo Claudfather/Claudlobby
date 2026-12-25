@@ -20,8 +20,7 @@ prerequisite has not landed, the affected field is either
 
   * **LABELED** — served, with its bound stated: the value is real but provably
     incomplete; or
-  * **OMITTED** — absent, because serving it would print a retention artifact
-    as truth.
+  * **OMITTED** — absent from the answer, and the entry says why.
 
 Both land in the envelope's ``degraded`` list, so a consumer reading only
 ``--json`` still sees every bound. A field that is neither present nor listed
@@ -47,13 +46,12 @@ class of untruth it was added to prevent:
       critical is the one registry, ``plane.registries.SYSTEM_EVENT_SEVERITY``
       (#903); the label goes when this read takes those rows too, not before.
 
-  ``#891`` uptime windows
-      OMITTED. ``claudlobby fleet uptime`` counts missing keepalive history as
-      downtime, so its percentages are retention artifacts. The cost/utilization
-      section is cut from v1 for that reason and the YAGNI one (nothing
-      meaningfully writes the utilization file). Recorded as an explicit
-      omission rather than left to be inferred from absence, so a consumer
-      asking "where is utilization?" gets an answer instead of archaeology.
+  ``#2106`` utilization
+      OMITTED. The brief does not serve a utilization figure yet;
+      ``claudlobby fleet utilization`` reports each bot's busy share and the
+      time observed, from the plane. Recorded as an explicit omission rather
+      than left to be inferred from absence, so a consumer asking "where is
+      utilization?" gets an answer instead of archaeology.
 
   ``#894`` fleet-state keying
       NOT REACHED. No field served here reads ``fleet-state.json``; the door's
@@ -830,19 +828,16 @@ def build_brief(fleet, paths: Paths, bot_id: str, now: int, *,
 
     _emit_losses_label(paths, now, degraded)
 
-    # Cut from v1 with two independent reasons pointing the same way; recorded
-    # so its absence is an answer rather than a gap.
+    # Not served yet; recorded so its absence is an answer rather than a gap.
     degraded.append(
         Degradation(
             field="utilization",
             mode="omitted",
             reason=(
-                "uptime/utilization percentages count missing keepalive history "
-                "as downtime, and nothing meaningfully writes the utilization "
-                "file; the door serves no cost signal rather than a retention "
-                "artifact"
+                "the brief does not serve a utilization figure yet; `claudlobby --json "
+                "fleet utilization` reports each bot's busy share and the time observed"
             ),
-            issue="#891",
+            issue="#2106",
         )
     )
 
