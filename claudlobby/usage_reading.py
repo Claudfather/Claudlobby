@@ -3,9 +3,10 @@
 It is what somebody read, where and when. Nobody asks the provider for it, no sign-in is read, and nothing is worked
 out ahead: a figure only gets older, and once its week is over it is not shown any more.
 
-Each reading is one ``usage_reading`` event of the computer and not of a team, because all teams on it can use the same
-login. For each login the one that was written last stands, so a typing mistake is put right by writing again. The
-readings have a subject of their own, so a brief finds them without going through the computer's other events.
+Each reading is one ``usage_reading`` event of no team, because all teams on the computer can use the same login. For
+each login the one that was written last stands, so a typing mistake is put right by writing again. The time of writing
+decides and not the time of arrival, because a reading can wait in the queue while the record is away. The readings hang
+on the record's stand-in for no team, so a brief finds them without going through the computer's other events.
 """
 
 from __future__ import annotations
@@ -24,7 +25,10 @@ _WEEK = timedelta(days=7)
 _SPOKEN_OF = timedelta(days=14)
 _TIME = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d)?(?:Z|[+-]\d\d:\d\d)")
 _LOGIN = re.compile(r"[A-Za-z0-9_-]{1,32}")
-_SUBJECT = "usage-reading"
+#: A clock is corrected by a moment now and then, and a brief counts in whole seconds. More than this is another time.
+_CLOCK_SLACK = timedelta(minutes=1)
+#: The record's stand-in for what belongs to no team. It is in no list of computers, and lists of teams leave it out.
+_NO_TEAM = "_host"
 _READINGS_SQL = ("SELECT detail FROM events INDEXED BY idx_events_subject"
                  " WHERE kind = 'system' AND subject_uid = ? AND event = 'usage_reading' ORDER BY ingest_seq")
 
@@ -52,17 +56,22 @@ def _stamp(at: datetime) -> str:
     return at.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _check(used: object, source: object, login: object) -> None:
+    """What a figure, a source and a login may be, in what a person types and in any writer's event."""
+    if type(used) is not int or not 0 <= used <= 100:
+        raise UsageReadingInputError("--used is a whole number from 0 to 100")
+    if not isinstance(source, str) or not source or len(source) > 80 or not source.isprintable() or "@" in source:
+        raise UsageReadingInputError("--source is one line of at most 80 characters that says where you read it, "
+                                     "without an address")
+    if login is not None and not (isinstance(login, str) and _LOGIN.fullmatch(login)):
+        raise UsageReadingInputError("--login is a short label of your own: at most 32 letters, digits, - and _")
+
+
 def _checked(now: datetime, used: int, source: str, read_at: str | None, resets_at: str | None,
              login: str | None) -> dict:
     """What a person typed, as the event keeps it."""
-    if not 0 <= used <= 100:
-        raise UsageReadingInputError("--used is a whole number from 0 to 100")
     source = source.strip()
-    if not source or len(source) > 80 or not source.isprintable() or "@" in source:
-        raise UsageReadingInputError("--source is one line of at most 80 characters that says where you read it, "
-                                     "without an address")
-    if login is not None and not _LOGIN.fullmatch(login):
-        raise UsageReadingInputError("--login is a short label of your own: at most 32 letters, digits, - and _")
+    _check(used, source, login)
     read = now if read_at is None else _instant("--read-at", read_at)
     if read > now:
         raise UsageReadingInputError("--read-at is in the future")
@@ -73,17 +82,20 @@ def _checked(now: datetime, used: int, source: str, read_at: str | None, resets_
         raise UsageReadingInputError("--resets-at is when the week starts again: after the reading and at most "
                                      "7 days later")
     return {"login": login, "used_percent": used, "source": source, "read_at": _stamp(read),
-            "resets_at": None if resets is None else _stamp(resets), "by": "operator"}
+            "resets_at": None if resets is None else _stamp(resets),
+            "written_at": now.isoformat(timespec="microseconds"), "by": "operator"}
 
 
 def _standing(data: dict, now: datetime) -> dict:
     """An event's reading as it stands at ``now``. Once its week is over it has no figure, so nobody can take it for a
-    current one."""
+    current one. It has none and no age either when it is dated ahead of the clock: one of the two times is wrong."""
     read = _instant("read_at", data["read_at"])
     over = now >= (read + _WEEK if data["resets_at"] is None else _instant("resets_at", data["resets_at"]))
-    return {"login": data["login"], "used_percent": None if over else data["used_percent"], "read_at": data["read_at"],
-            "age_secs": max(0, int((now - read).total_seconds())), "source": data["source"], "by": data["by"],
-            "resets_at": data["resets_at"], "week_over": over}
+    ahead = max(read, datetime.fromisoformat(data["written_at"])) > now + _CLOCK_SLACK
+    return {"login": data["login"], "used_percent": None if over or ahead else data["used_percent"],
+            "read_at": data["read_at"], "age_secs": None if ahead else max(0, int((now - read).total_seconds())),
+            "source": data["source"], "by": data["by"], "resets_at": data["resets_at"],
+            "week_over": over and not ahead, "dated_ahead": ahead}
 
 
 def usage_readings(conn: sqlite3.Connection, now: datetime) -> list[dict]:
@@ -93,14 +105,19 @@ def usage_readings(conn: sqlite3.Connection, now: datetime) -> list[dict]:
     from .plane.schema_state import require_current_schema
 
     require_current_schema(conn)
-    subject = lookup(conn, "host", _SUBJECT)
+    subject = lookup(conn, "fleet", _NO_TEAM)
     last = {}
     for (detail,) in conn.execute(_READINGS_SQL, (subject,)).fetchall() if subject else ():
-        with suppress(ValueError, KeyError, TypeError):  # another writer's event can be anything
+        with suppress(ValueError, KeyError, TypeError, OverflowError):  # another writer's event can be anything
             data = json.loads(detail)["data"]
-            last[data["login"]] = _standing(data, now)
-    return [last[login] for login in sorted(last, key=lambda login: login or "")
-            if last[login]["age_secs"] < _SPOKEN_OF.total_seconds()]
+            _check(data["used_percent"], data["source"], login := data["login"])
+            reading = _standing(data, now)
+            # One dated ahead of the clock gives way to any other: else a clock that was wrong once hides them all.
+            rank = not reading["dated_ahead"], datetime.fromisoformat(data["written_at"])
+            if data["by"] == "operator" and (login not in last or rank >= last[login][0]):
+                last[login] = rank, reading
+    readings = [last[login][1] for login in sorted(last, key=lambda login: login or "")]
+    return [one for one in readings if one["dated_ahead"] or one["age_secs"] < _SPOKEN_OF.total_seconds()]
 
 
 def read_usage_readings(root: Path, now: datetime) -> list[dict]:
@@ -137,7 +154,7 @@ def record_usage_reading(root: Path, now: datetime, *, used: int, source: str, r
             replaces = next((one for one in read_usage_readings(root, now) if one["login"] == login), None)
         try:
             status = emit_api.emit_batch(root, [fleet_event_request(
-                "usage_reading", fleet="_host", subject_kind="host", subject=_SUBJECT, source="usage-reading",
+                "usage_reading", fleet=_NO_TEAM, subject_kind="fleet", subject=_NO_TEAM, source="usage-reading",
                 key=str(uuid4()), occurred_at=data["read_at"], data=data)])[0].status
         except Exception as exc:
             raise UsageReadingError(f"the shared record did not take the reading: {exc}", "recording_degraded") from exc
@@ -150,7 +167,10 @@ def reading_line(reading: dict) -> str:
     from .uptime import _fmt_duration
 
     age = reading["age_secs"]
-    read = "read just now" if age < 60 else f"read {_fmt_duration(age)} ago"
-    said = (f"the week has started again since the last reading ({read}, {reading['source']})" if reading["week_over"]
-            else f"week {reading['used_percent']} % used, {read} ({reading['source']})")
+    if reading["dated_ahead"]:
+        said = f"no figure: the last reading is dated later than this computer's clock ({reading['source']})"
+    else:
+        read = "read just now" if age < 60 else f"read {_fmt_duration(age)} ago"
+        said = (f"the week has started again since the last reading ({read}, {reading['source']})"
+                if reading["week_over"] else f"week {reading['used_percent']} % used, {read} ({reading['source']})")
     return f"login {reading['login']}: {said}" if reading["login"] else said

@@ -198,10 +198,10 @@ def register_release_subparsers(sub, *, stdio_only=False):
     usage = hosts.add_parser("usage-reading", help="Write down or show the weekly-limit figure that a person read")
     readings = usage.add_subparsers(dest="usage_reading_command", required=True)
     write = readings.add_parser(
-        "record", help="Write down what you read; every manager's brief shows it with its age",
-        description="Write down how much of the week's limit is used, as you read it. Every manager on this computer "
-                    "sees it in its brief with its age, until you write a newer one or the week is over. Nobody asks "
-                    "the provider, and no sign-in is read.")
+        "record", help="Write down what you read; every manager's full brief shows it with its age",
+        description="Write down how much of the week's limit is used, as you read it. The full brief of every manager "
+                    "on this computer shows it with its age, until you write another or the week is over. The short "
+                    "brief at a bot's start leaves it out. Nobody asks the provider, and no sign-in is read.")
     write.add_argument("--used", type=int, required=True, metavar="PERCENT",
                        help="The figure, a whole number from 0 to 100")
     write.add_argument("--source", required=True, help='Where you read it, for example "usage page"')

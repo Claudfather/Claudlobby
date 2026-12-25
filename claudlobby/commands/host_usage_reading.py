@@ -5,8 +5,9 @@ from datetime import datetime, timezone
 from ..command_result import CommandFailure, CommandOutput
 
 _RECORDING = {
-    "committed": "Every manager on this computer sees it in its brief, with its age.",
-    "queued": "The shared record is not available now. The reading waits, and managers see it once the record is back."}
+    "committed": "The full brief of every manager on this computer shows it, with its age.",
+    "queued": "The shared record is not available now. The reading waits in its queue, and managers see it once the "
+              "queue is taken in."}
 
 
 def dispatch(args) -> CommandOutput:
@@ -26,7 +27,8 @@ def dispatch(args) -> CommandOutput:
         if args.public_command == "host.usage-reading.show":
             readings = read_usage_readings(root, now)
             return CommandOutput({"usage_readings": readings}, lines=tuple(map(reading_line, readings)) or (
-                "No weekly-limit reading of the last 14 days is written down.",))
+                "The shared record has no weekly-limit reading of the last 14 days. "
+                "One that still waits in its queue does not count.",))
         result = record_usage_reading(root, now, used=args.used, source=args.source, read_at=args.read_at,
                                       resets_at=args.resets_at, login=args.login)
     except InvalidPathSelector as exc:
