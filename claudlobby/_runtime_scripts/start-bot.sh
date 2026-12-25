@@ -735,13 +735,17 @@ case "$_bridge_verdict" in
         echo "$(ts_iso) BRIDGE_MISSING no_token — escalated tmux-first; keepalive CANNOT heal this one: start-bot.sh found no Telegram token for this bot; set it in the bot's own .env file, then stop and start the bot" >> "$LOG" ;;
     missing:*)
         # keepalive restarts a bot for a missing poller only where bridge_heal
-        # is on, and never while another session's poller is up (#1613). And a
-        # window at a first-use screen of Claude's comes back to it at a restart.
+        # is on, which it reads from bot.conf and never from a .env file, and
+        # only once no other session's poller is up (#1613). And a window at a
+        # first-use screen of Claude's comes back to it at a restart.
+        _bridge_heal="$(bot_conf_get "$BOT_DIR" OBSERVABILITY_BRIDGE_HEAL 0)"
         if [ -n "${_first_use:-}" ]; then
             _bridge_remedy="keepalive CANNOT heal this one: see the FIRST_USE line above"
+        elif [ "$_bridge_verdict:$_bridge_heal" = missing:not_mine:1 ]; then
+            _bridge_remedy="keepalive does NOT heal this one yet: another session holds the poller, and keepalive restarts this bot once that one exits"
         elif [ "$_bridge_verdict" = missing:not_mine ]; then
-            _bridge_remedy="keepalive does NOT heal this one: another session holds the poller, so inbound stays dark until that one exits"
-        elif [ "${OBSERVABILITY_BRIDGE_HEAL:-0}" = 1 ]; then
+            _bridge_remedy="keepalive does NOT heal this one: bridge_heal is off, so inbound stays dark until the session that holds the poller exits and this bot is restarted"
+        elif [ "$_bridge_heal" = 1 ]; then
             _bridge_remedy="keepalive owns heal"
         else
             _bridge_remedy="keepalive does NOT heal this one: bridge_heal is off, so inbound stays dark until a restart"
