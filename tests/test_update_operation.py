@@ -1527,7 +1527,8 @@ def test_a_bot_lost_after_render_is_frozen_stopped_and_the_legacy_update_dispatc
 
 @pytest.mark.parametrize("finished", [False, True], ids=["unchanged", "oneshot-finished"])
 def test_retry_after_finalization_before_consumer_save_keeps_the_frozen_scope(tmp_path, monkeypatch, finished):
-    """This in-process check freezes intent. A failed child can also record a stage error."""
+    """This in-process check freezes intent. A failed child can also record a stage error. One whose consent
+    no longer fits what is there is refused, and closed: it never takes the new state as consented."""
     from claudlobby import git_update as updater
     from tests.no_team_start import Case
     from tests.test_git_update import _saves
@@ -1563,16 +1564,17 @@ def test_retry_after_finalization_before_consumer_save_keeps_the_frozen_scope(tm
     saves = _saves(monkeypatch)
     if finished:
         case.native.states[service] = "static loaded inactive"
-        with pytest.raises(UpdateError, match="current frozen update consent differs"):
+        with pytest.raises(UpdateError, match="current frozen update consent differs.* the update was closed"):
             updater.apply_or_continue(case.installation)
-        assert updater.read_update(case.installation) == frozen and not case.dispatches
-        assert all(row == frozen for row in saves)
+        assert updater.read_update(case.installation)["request_id"] == started["request_id"] and not case.dispatches
+        assert saves and all(row["scope"] == frozen["scope"] and "consumers" not in row for row in saves
+                             if row["request_id"] == frozen["request_id"])
     else:
         retried = updater.apply_or_continue(case.installation)["update"]
         assert retried["phase"] == "quiesce" and retried["scope"] == frozen["scope"]
         assert retried["request_id"] == frozen["request_id"] and case.dispatches == [frozen["request_id"]]
         assert retried["consumers"][service]["intent"] == observed[-1]
-    assert case.trace == ["authorize", "prepare"]
+    assert case.trace == ["authorize", "prepare", *["retire-render"] * finished]
     first, second = observed
     assert first["scheduled"] and first["saved_native"] == "static loaded active"
     assert first["restore_native"] == second["restore_native"] == "static loaded inactive"
