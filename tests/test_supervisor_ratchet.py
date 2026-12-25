@@ -211,6 +211,17 @@ def test_allowlist_has_no_zero_count_entries():
     )
 
 
+#: `start-again` in host-install-v1.sh removes a first start that did not finish, also when the installed version,
+#: its supervisor.sh included, is what is broken. It has this one line, for this account's own units only.
+START_AGAIN_LINE = '        result = self.runner(["/usr/bin/systemctl", "--user", *arguments], env=self.env, timeout=100)'
+START_AGAIN_VERBS = {"show", "stop", "start", "disable", "reset-failed", "daemon-reload"}
+
+
+def _start_again_calls(source):
+    """The first word of each call through START_AGAIN_LINE, None for one that is not written out."""
+    return [match[1] for match in re.finditer(r'\.call\(\s*(?:"([^"]*)")?', source)]
+
+
 def test_preinstall_native_calls_have_one_fixed_root_exception():
     """A pre-install root must never execute the user-owned bot adapter."""
     adapter = REPO_DIR / "claudlobby/preinstall/linux-system-v1.sh"
@@ -226,8 +237,16 @@ def test_preinstall_native_calls_have_one_fixed_root_exception():
             if path.name == "host-readiness-probe.sh" and (line == "systemctl=false; launchctl=false"
                     or re.fullmatch(r"if command -v (systemctl|launchctl) >/dev/null 2>&1; then \1=true; fi", line)):
                 continue
+            if path.name == "host-install-v1.sh" and line == START_AGAIN_LINE:
+                continue
             unexpected.append(f"{path.name}:{number}")
     assert not unexpected, f"new preinstall native door outside the fixed root bundle: {unexpected}"
+
+
+def test_start_again_asks_systemd_on_one_line_and_with_six_verbs():
+    source = (REPO_DIR / "claudlobby/preinstall/host-install-v1.sh").read_text()
+    assert source.splitlines().count(START_AGAIN_LINE) == 1
+    assert set(_start_again_calls(source)) == START_AGAIN_VERBS
 
 
 def test_fixed_root_exception_does_not_grow_into_bot_supervision():
