@@ -51,8 +51,8 @@ that would not open is not a readout.
 ## Step 2 — read the window, which `brief` does not carry
 
 The window is 24h unless the argument or the question names another: `3h`, `7d`, `since <ISO>`. `$SINCE`
-is the given instant, or the brief's `generated_at` minus the window, as in `2026-01-01T09:00:00Z`; put that instant itself into
-each command.
+is the given instant, with the person's own zone added if it names none, or the brief's `generated_at` minus the
+window, as in `2026-01-01T09:00:00Z`; put that instant itself into each command.
 
 **Finished work** — from the record, not from memory: one row per task that ended in the window, with the
 words it was ended with.
@@ -73,7 +73,9 @@ gh pr list --repo "<org>/<repo>" --state merged --search "merged:>=$SINCE" --lim
 gh pr list --repo "<org>/<repo>" --state open --limit 100 --json number,title,isDraft,reviewDecision,updatedAt
 ```
 
-**Issues filed** — newest first; it skips authors it cannot show to triage, so say how many it skipped:
+**Issues filed** — newest first. Run it only if you have the `checkin` skill, which brings its permission; else
+name the issues as not read. It skips authors it cannot show to triage: say how many it skipped, as a count of
+all it went through, not of this window:
 
 ```bash
 python3 "$CLAUDLOBBY_NATIVE_DIR/issue-intake.py" list --repo "<org>/<repo>" --state all --limit 30 --json number,title,createdAt
