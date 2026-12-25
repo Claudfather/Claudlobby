@@ -1729,7 +1729,7 @@ def _pin_plugin_manifest(tmp_path: Path, monkeypatch, fleet) -> None:
     plugins_dir.mkdir(parents=True, exist_ok=True)
     (plugins_dir / "installed_plugins.json").write_text(
         json.dumps(
-            {"plugins": {name: {"version": "0.0.0"} for name in fleet.plugins.required}}
+            {"plugins": {name: [{"scope": "user"}] for name in fleet.plugins.required}}
         )
     )
     monkeypatch.setenv("HOME", str(fake_home))

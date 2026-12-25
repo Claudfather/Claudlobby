@@ -13,6 +13,7 @@ from ..command_result import CommandFailure, CommandOutput
 from ..dotenv import _sync_parent, _write_config  # noqa: F401  (kept importable here)
 from ..reference_hints import APPLY_SETTINGS
 from ..setup_observations import RUNTIME_EXECUTABLES
+from ._setup_parsers import PROJECT_TEAMS, READY_MADE_TEAMS, TEMPLATES
 
 
 def _root(args, *, create: bool = False) -> Path:
@@ -147,12 +148,12 @@ def _account_directory(value: str) -> Path:
 
 
 def _new_project_path(name) -> Path:
-    """Where project-team's new shared repository lives: ``~/claudfather-projects/<name>.git``."""
+    """Where a project team's new shared repository lives: ``~/claudfather-projects/<name>.git``."""
     from ..config import PROJECT_NAME_RE
     from ..git_projects import PROJECTS_FOLDER
 
     if not isinstance(name, str) or not PROJECT_NAME_RE.fullmatch(name):
-        raise CommandFailure("invalid_argument", "project-team requires --project-new NAME: a lowercase letter, "
+        raise CommandFailure("invalid_argument", "this team requires --project-new NAME: a lowercase letter, "
                              "then up to 39 lowercase letters, digits or hyphens")
     return Path.home().resolve() / PROJECTS_FOLDER / f"{name}.git"
 
@@ -165,7 +166,7 @@ def _template_config(template: str, fleet: str, repository: str | None, goal: st
     Here both folders must exist and be owned; every other argument is checked by ``_template_content``."""
     if template == "local-project" and repository is None:
         project_directory = str(_local_project(project_directory))
-    if template in ("local-project", "project-team") and repository is None and account_directory is not None:
+    if template in ("local-project", *READY_MADE_TEAMS) and repository is None and account_directory is not None:
         account_directory = str(_account_directory(account_directory))
     return _template_content(template, fleet, repository, goal, project_directory=project_directory,
                              account_directory=account_directory, project_new=project_new)
@@ -207,7 +208,7 @@ def _template_content(template: str, fleet: str, repository: str | None, goal: s
     template from (the installed package when omitted).
 
     ``goal_optional``: only the workspace's team start (``plane/starter_team.py``) passes it, for
-    ``project-team``. That team's mission is the goal's own words; with no goal it has none, and the
+    ``project-team``; every project team accepts it. The team's mission is the goal's own words; with no goal it has none, and the
     lead's first prompt also asks it to greet the person once and ask what the team should work on
     (``TEAM_KICKOFF``), through ``message open``, which only its tool rules allow.
     """
@@ -216,19 +217,21 @@ def _template_content(template: str, fleet: str, repository: str | None, goal: s
     from ..config import GITHUB_REPO_RE, ScopeConfig, load_fleet_snapshot
     from ..resources import get_resources
 
-    if template not in ("revenue-web-app", "local-project", "project-team"):
+    if template not in TEMPLATES:
         raise CommandFailure("invalid_argument", "invalid argument: unsupported team template")
-    if project_new is not None and template != "project-team":
+    if project_new is not None and template not in PROJECT_TEAMS:
         raise CommandFailure("invalid_argument", f"{template} does not accept --project-new")
     if template == "local-project":
         if repository is not None:
             raise CommandFailure("invalid_argument", "local-project does not accept --repository")
         project = _local_project(project_directory, present=False)
-    elif template == "project-team":
+    elif template in READY_MADE_TEAMS:
         if repository is not None or project_directory is not None:
             raise CommandFailure("invalid_argument",
-                                 "project-team does not accept --repository or --project-directory")
-        project = _local_project(str(_new_project_path(project_new)), present=False)
+                                 f"{template} does not accept --repository or --project-directory")
+        project = None
+        if template in PROJECT_TEAMS:
+            project = _local_project(str(_new_project_path(project_new)), present=False)
     elif project_directory is not None:
         raise CommandFailure("invalid_argument", "revenue-web-app does not accept --project-directory")
     elif account_directory is not None:
@@ -237,7 +240,7 @@ def _template_content(template: str, fleet: str, repository: str | None, goal: s
     parts = repository.split("/") if isinstance(repository, str) else []
     if template == "revenue-web-app" and not (isinstance(repository, str) and GITHUB_REPO_RE.fullmatch(repository)):
         raise CommandFailure("invalid_argument", "invalid argument: --template requires an explicit OWNER/REPO")
-    goalless = goal is None and goal_optional and template == "project-team"
+    goalless = goal is None and goal_optional and template in PROJECT_TEAMS
     if not goalless and not one_paragraph_goal(goal):
         raise CommandFailure("invalid_argument", "invalid argument: --template requires a single-paragraph --goal of 1–2000 characters")
     try:
@@ -248,7 +251,7 @@ def _template_content(template: str, fleet: str, repository: str | None, goal: s
         body = document["fleet"]
         body["name"] = fleet
         body["service_prefix"] = f"com.claudlobby.{fleet}"
-        if template == "project-team":
+        if template in READY_MADE_TEAMS:
             if not goalless:
                 body["mission"] = goal
         else:
@@ -258,8 +261,9 @@ def _template_content(template: str, fleet: str, repository: str | None, goal: s
         if template == "revenue-web-app":
             scope = ScopeConfig(org=parts[0], repos=[repository])
             body["defaults"]["scope"] = {"org": scope.org, "repos": scope.repos}
-        elif template == "project-team":
-            body["defaults"]["projects"] = [{"name": project_new, "origin": {"local": str(project)}, "merge": "ask"}]
+        elif template in READY_MADE_TEAMS:
+            if project is not None:
+                body["defaults"]["projects"] = [{"name": project_new, "origin": {"local": str(project)}, "merge": "ask"}]
             # The GitHub sign-in on this computer stays the owner's. Edit covers Write.
             gh_config = f"/{Path.home().resolve()}/.config/gh/**"
             body["defaults"]["tool_permissions"]["deny"] += [f"Read({gh_config})", f"Edit({gh_config})"]
@@ -400,7 +404,7 @@ def _fleet_setup(args) -> CommandOutput:
                 if template == "local-project":
                     _local_project(project, forbidden=forbidden)
                 project_new = getattr(args, "project_new", None)
-                if template == "project-team":
+                if template in PROJECT_TEAMS:
                     new_project = _local_project(str(_new_project_path(project_new)), forbidden=forbidden,
                                                  present=False)
                 content = _template_config(template, args.fleet, getattr(args, "repository", None), getattr(args, "goal", None),
@@ -416,7 +420,7 @@ def _fleet_setup(args) -> CommandOutput:
             destination = _flat_destination(root, args.fleet)
             if template is not None and os.path.lexists(destination.parent / "projects.yaml"):
                 raise CommandFailure("conflict", "template target has an existing project declaration; use authored --config")
-            if template == "project-team":
+            if template in PROJECT_TEAMS:
                 # Before the declaration: its bots clone this repository at their first start.
                 project_state = _start_project(new_project, project_new)
             changed, prior, created = _copy_config(content, destination, replace=args.replace_config)
@@ -449,7 +453,7 @@ def _fleet_setup(args) -> CommandOutput:
     record = result["update"]
     prepared = getattr(args, "plan_only", False)
     project = ({"project": {"name": project_new, "path": str(new_project), "state": project_state}}
-               if template == "project-team" else {})
+               if template in PROJECT_TEAMS else {})
     return CommandOutput({**result, "update": _legacy_record(record), "fleet": args.fleet, "config": str(destination),
                           "config_copied": changed, "source_revision": record["target"],
                           "config_fingerprint": record["config_fingerprint"], **project}, None,

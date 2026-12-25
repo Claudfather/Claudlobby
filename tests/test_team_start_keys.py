@@ -25,7 +25,9 @@ def test_the_start_intent_shapes():
     intent = FIXTURE["intent"]
     assert intent["key"] == "start_team" and intent["key"] in owner_stdio._ACTIONS
     for shape in intent["shapes"]:
-        assert owner_stdio._team_intent({key: "Build it" for key in shape})
+        assert owner_stdio._team_intent({key: True if key == "again" else "Build it" for key in shape})
+    for again in (False, 1, None, "true"):
+        assert not owner_stdio._team_intent({"goal": "x", "again": again})
     assert not owner_stdio._team_intent({"goal": "x", "project": FIXTURE["project"]["default"]})
     assert owner_stdio._team_intent({"goal": "x" * intent["goalMax"]})
     assert not owner_stdio._team_intent({"goal": "x" * (intent["goalMax"] + 1)})

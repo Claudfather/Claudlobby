@@ -2976,15 +2976,16 @@ def _say_kept(kept):
         _say("update: a changed team file was kept at " + ", ".join(kept))
 
 
-def untouched_update(record):
+def untouched_update(record, *, dispatched=True):
     """A prepared addition or ordinary update that was dispatched and has touched nothing: no bot, timer or
-    other service stopped, parked or asked for its checkpoint, and nothing committed.
+    other service stopped, parked or asked for its checkpoint, and nothing committed. With ``dispatched``
+    False, one that was never dispatched.
 
     A bot that a person stopped meanwhile is not on the record, so it does not count. A first install, a
     sealed conversion and a reviewed edit are never read as untouched: each has its own way back."""
     return (isinstance(record, dict) and record.get("phase") == "quiesce" and record.get("finalized", True) is True
             and record.get("maintenance") is False and record.get("git_complete") is False
-            and not record.get("config_committed") and record.get("job_dispatch") is not None
+            and not record.get("config_committed") and (record.get("job_dispatch") is not None) is dispatched
             and all(record.get(key) is None for key in ("initialization_scope", "conversion_scope", "mission_edit"))
             and isinstance(record.get("consumers"), dict)
             and not any(item.get(key) for item in record["consumers"].values()
@@ -3055,9 +3056,15 @@ def closing_update(store, record):
     return None if record is None else _read_closed(store.state, record["request_id"])
 
 
+def never_dispatched_start(store, record):
+    """A new team's start that was prepared to the end and never dispatched, whose replaced record is kept."""
+    return (untouched_update(record, dispatched=False) and bool((record.get("addition_scope") or {}).get("manifests"))
+            and replaced_record(store, record["request_id"]).is_file())
+
+
 def close_untouched_update(store):
-    """Under the held lock, close an update that touched nothing because a file changed after it was prepared;
-    returns the record that stands again: the one it had replaced.
+    """Under the held lock, close an update that touched nothing because a file changed after it was prepared,
+    or a team's start that was never dispatched; returns the record that stands again: the one it had replaced.
 
     The first step is the point of no return: from then on every entry finishes the closing before its own work
     (``clear_unfinalized_addition``), whatever the files say, because the render may be gone. Each step is safe
@@ -3066,18 +3073,21 @@ def close_untouched_update(store):
     store._assert_locked()
     record = store.load()
     if closing_update(store, record) is None:
-        changed = record.get("changed_input")
-        if changed_words(record) is None or not changed["can_close"]:
+        changed, adds = record.get("changed_input"), record.get("addition_scope") is not None
+        if never_dispatched_start(store, record):
+            file, reason = None, "This start stopped before anything of it ran, and the start was cleared."
+        elif changed_words(record) is None or not changed["can_close"]:
             raise UpdateError("only an update that touched nothing can be closed")
-        adds = record.get("addition_scope") is not None
+        else:
+            file = _redacted(_short_paths(record, changed["path"]))
+            reason = (_changed_since(record, changed["path"]) + " No bot was stopped, and "
+                      + ("the start was cleared." if adds else "the update was closed."))
         path = _closed_path(store.state, record["request_id"])
         path.parent.mkdir(mode=0o700, exist_ok=True)
         _sync(store.state)
         _write(path, json.dumps({
             "request_id": record["request_id"], "target": record["target"], "addition": adds, "at": _epoch(),
-            "file": _redacted(_short_paths(record, changed["path"])),
-            "reason": _changed_since(record, changed["path"]) + " No bot was stopped, and "
-                      + ("the start was cleared." if adds else "the update was closed.")}, sort_keys=True).encode())
+            "file": file, "reason": reason}, sort_keys=True).encode())
     _application_stage(store, "retire-render")  # the marks on the bots, then the render
     _discard_candidate_checkout(store, record)
     kept = _clear_team_files(record)
@@ -3086,7 +3096,7 @@ def close_untouched_update(store):
     return standing
 
 
-def clear_unfinalized_addition(store, *, admitted=False):
+def clear_unfinalized_addition(store, *, admitted=False, own_starts=()):
     """Under the held lock, clear an addition whose preparation did not finish; returns the
     record that stands: the finished update it had replaced, or None when that was not kept.
 
@@ -3095,12 +3105,14 @@ def clear_unfinalized_addition(store, *, admitted=False):
     operator gate admits the caller (``admitted``: it already has), so a refused caller clears nothing.
     Each step is safe to run again and the record goes last, so an interrupted clearing finishes at
     the next entry. A team start whose request id no longer names the record was cleared; its own row
-    is its caller's. An addition whose preparation finished is never cleared here. An update whose closing
-    stopped part way (``close_untouched_update``) is closed to the end first.
+    is its caller's. An addition whose preparation finished is cleared only when it is a team's start that was
+    never dispatched and its request id is one of ``own_starts``, the caller's own: the person plans it again.
+    An update whose closing stopped part way (``close_untouched_update``) is closed to the end first.
     """
     store._assert_locked()
     record = store.load()
-    if closing_update(store, record) is not None:
+    if (closing_update(store, record) is not None
+            or record is not None and record["request_id"] in own_starts and never_dispatched_start(store, record)):
         if not admitted:
             _authorize_operator(store)
         return close_untouched_update(store)
@@ -3696,6 +3708,14 @@ _WHY_DOWN = {
     "run": ("its {0} does not run", "their {0}s do not run"),
     "ready": ("it did not report ready after its start", "they did not report ready after their start"),
     "token": ("no Telegram bot token is set",) * 2,
+    # In first_use.py's words, which this file cannot import: it runs on its own too.
+    **{screen: tuple(f"{waits} at Claude's first-use screen ({name}). Open {{0}} once in a terminal on this computer, "
+                     "keep the text style and press Enter past the security notes"
+                     for waits in ("its window waits", "their windows wait"))
+       for screen, name in {"text-style": "the text style", "security-notes": "the security notes"}.items()},
+    "trust-folder": tuple(f"{waits} at Claude's first-use screen (the question whether to trust the folder). host update "
+                          "continue tries again; if that ends there too, {0} says what to do"
+                          for waits in ("its window waits", "their windows wait")),
     "paused": ("the update found it paused, and nobody has started or stopped it since",
                "the update found them paused, and nobody has started or stopped them since"),
     "session": ("it is not confirmed that it went on with its earlier session",
@@ -3776,9 +3796,13 @@ def _down_unit(key, item):
         how = "held" if state == "pending" else "again"
         return ("job" if timed else "service", team, how, key.rpartition("/")[2], how), _job_name(key, intent)
     back = item.get("service_back")  # None: not known
+    if seen := item.get("first_use"):
+        status = f"claudlobby --fleet {team} bot status BOT"
+        unit = status if seen["screen"] == "trust-folder" else "claude" if not seen["own_account"] else (
+            f"claude on the account the bot uses ({status} shows the command)")
     why = ("unknown" if not intent or state == "done" and not bot
            else "paused" if intent.get("preserved_mask") else "session" if state == "done"
-           else "token" if item.get("no_token") else "files" if state != "pending"
+           else "token" if item.get("no_token") else seen["screen"] if seen else "files" if state != "pending"
            else "unknown" if back is None else "load" if not back else "ready" if bot else "run")
     if bot:
         does = ("paused" if why == "paused" else "back" if why == "session" else

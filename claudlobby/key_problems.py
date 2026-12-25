@@ -333,15 +333,26 @@ def _parse(at: str) -> datetime:
     return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
 
 
+#: Every record of this module is about the fleet itself, and the read seeks
+#: the events with that subject, as the one of a task's moves does. No index
+#: serves these names: by them alone it went through the fleet's whole history.
 _EVENTS_SQL = (
-    "SELECT e.event, e.detail FROM events e WHERE e.kind = 'system' AND e.fleet_uid = ?"
-    " AND e.source_ref LIKE 'fleet-events:%' AND e.event IN (?, ?, ?, ?)"
+    "SELECT e.event, e.detail FROM events e INDEXED BY idx_events_subject"
+    " WHERE e.kind = 'system' AND e.subject_uid = ?1 AND e.fleet_uid = ?1"
+    " AND e.source_ref LIKE 'fleet-events:%' AND e.event IN (?2, ?3, ?4, ?5)"
     " ORDER BY julianday(e.occurred_at), e.ingest_seq")
-_SAMPLES_SQL = (
-    "SELECT json_extract(value, '$.problem') AS problem,"
+#: The samples of a fleet's bots, through the samples' subject index. ``whole``
+#: is NULL for a value that is no JSON, which does not say what run it is of:
+#: it is neither, and ``_answers`` skips it.
+_SAMPLES_OF = (
+    "WITH s AS (SELECT m.ingest_seq, m.occurred_at, m.value, i.alias,"
+    " CASE WHEN json_valid(m.value) THEN json_extract(m.value, '$.partial') IS NULL END AS whole FROM identity_registry i"
+    " JOIN metric_samples m ON m.subject_uid = i.uid AND m.metric = 'env.key_state'"
+    " WHERE i.kind = 'bot_instance' AND i.parent_uid = ? AND m.fleet_uid = ?)")
+_SAMPLES_SQL = _SAMPLES_OF + (
+    " SELECT json_extract(value, '$.problem') AS problem,"
     " MAX(CASE WHEN json_extract(value, '$.result') IN (%s) THEN julianday(occurred_at) END),"
-    " MIN(julianday(occurred_at))"
-    " FROM metric_samples WHERE fleet_uid = ? AND metric = 'env.key_state' AND json_valid(value) GROUP BY problem"
+    " MIN(julianday(occurred_at)) FROM s WHERE json_valid(value) GROUP BY problem"
     % ", ".join(f"'{result}'" for result in sorted(DEFINITE)))
 
 
@@ -409,12 +420,12 @@ def read_record(root, fleet: str, *, samples: bool = True) -> Record:
     """The newest problem and no-answer record of each identity in ``fleet``,
     and, with ``samples``, when each was last answered definitely and first
     seen (only a no-answer reminder needs them, and they cost a pass over the
-    samples). Raises ``RecordUnusable`` when the Plane cannot answer: an
+    bots' key samples). Raises ``RecordUnusable`` when the Plane cannot answer: an
     unreadable record is never read as an empty one, which would open every
     problem again."""
     def read(conn):
         uid = _fleet_uid(conn, fleet)
-        seen = conn.execute(_SAMPLES_SQL, (uid,)).fetchall() if uid and samples else []
+        seen = conn.execute(_SAMPLES_SQL, (uid, uid)).fetchall() if uid and samples else []
         return _records(conn, uid), seen
 
     events, seen = _read_plane(root, read)
@@ -467,14 +478,6 @@ class LastRun:
     times: dict[tuple[str, str], datetime] = field(default_factory=dict)
 
 
-#: The samples of a fleet's bots, through the samples' subject index. ``whole``
-#: is NULL for a value that is no JSON, which does not say what run it is of:
-#: it is neither, and ``_answers`` skips it.
-_SAMPLES_OF = (
-    "WITH s AS (SELECT m.ingest_seq, m.occurred_at, m.value, i.alias,"
-    " CASE WHEN json_valid(m.value) THEN json_extract(m.value, '$.partial') IS NULL END AS whole FROM identity_registry i"
-    " JOIN metric_samples m ON m.subject_uid = i.uid AND m.metric = 'env.key_state'"
-    " WHERE i.kind = 'bot_instance' AND i.parent_uid = ? AND m.fleet_uid = ?)")
 #: The newest whole run's (every sample of one run carries the run's time, the
 #: last column), then those of the runs cut to one key since, which take the
 #: place of its answers. With no whole run, every sample, and no such time.
