@@ -1,20 +1,27 @@
 """Four reads that start at their own rows, however long the record is.
 
-SQLite has no figures about the record, so it picks an index by the shape of a
-statement alone. Each of these reads has an index that leads to its own rows,
-and was given one that leads through far more. Each case reads a short and a
-long record: the same answer, and the added rows cost no steps of their own.
+SQLite picks an index by what it knows of the record's size. That can be
+missing, or be the size of the record's first few rows: a newer SQLite gathers
+its figures once, in the daemon's own step, and keeps them while the record
+grows. Each of these reads has an index that leads to its own rows, and was
+given one that leads through far more. Each case reads a short and a long
+record, without figures and with those of the first rows: the same answer, and
+the added rows cost no steps of their own.
 """
 
 from __future__ import annotations
 
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
+import re
 from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
 
 from claudlobby import task_recheck
+from claudlobby.plane.daemon import PlaneDaemon
+from claudlobby.plane.db import connect, db_file
 from claudlobby.plane.emit_api import emit_batch
 from tests.plane_fixtures import F, _stdlib_readers, plane_root, ro
 from tests.test_task_operations import estate  # noqa: F401
@@ -22,6 +29,7 @@ from tests.test_task_questions import asked  # noqa: F401
 
 PR = _stdlib_readers()
 NOW = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
+FIGURES = pytest.mark.parametrize("figures", [False, True], ids=["no-figures", "figures-of-the-first-rows"])
 # The two statements behind `fleet uptime` that went through every sample and every system event.
 EVERY_SAMPLE = (
     "SELECT m.occurred_at, m.metric, m.value FROM metric_samples m"
@@ -39,6 +47,17 @@ def _ago(minutes: float) -> str:
 
 def _record(root, raws) -> None:
     assert {r.status for r in emit_batch(root, list(raws), require_commit=True)} == {"committed"}
+
+
+def _gather_figures(root, one_row=False) -> None:
+    """The daemon's own step, on the record as it stands. An older SQLite gathers nothing there, so ANALYZE does.
+    With *one_row*, the figures become those of tables with a single row, as at the first start of a daemon."""
+    PlaneDaemon(root)._optimize()
+    with closing(connect(db_file(root))) as conn:
+        if not conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'sqlite_stat1'").fetchone():
+            conn.execute("ANALYZE")
+        for index, figures in conn.execute("SELECT idx, stat FROM sqlite_stat1").fetchall() if one_row else ():
+            conn.execute("UPDATE sqlite_stat1 SET stat = ? WHERE idx = ?", (re.sub(r"\d+", "1", figures), index))
 
 
 def _counted(conn, read):
@@ -73,9 +92,12 @@ def _message(minutes, source_ref, **payload):
                         "body": "t", **payload}}
 
 
-def _uptime_scene(tmp_path):
+def _uptime_scene(tmp_path, figures=False):
     """Two bots of fleet f and one of fleet g, with samples and restarts in the last hour and from two days before."""
     root = plane_root(tmp_path, initialize=True)
+    if figures:
+        _record(root, [_sample(F, "w2", 3001), _event("tool_call", F, "w2", 3001)])
+        _gather_figures(root)
     _record(root, [
         _sample(F, "w1", 50), _sample(F, "w1", 40, "bot.session_up", False), _sample(F, "w1", 3000),
         _sample(F, "w2", 45), _sample("g", "w1", 44),
@@ -93,8 +115,9 @@ def test_a_bots_uptime_has_the_rows_of_the_reads_of_everything(tmp_path, since):
             assert rows and rows == sorted(tuple(row) for row in conn.execute(old, args))
 
 
-def test_a_bots_uptime_is_read_from_its_own_samples_and_its_fleets_window(tmp_path):
-    root = _uptime_scene(tmp_path)
+@FIGURES
+def test_a_bots_uptime_is_read_from_its_own_samples_and_its_fleets_window(tmp_path, figures):
+    root = _uptime_scene(tmp_path, figures)
 
     def read():
         with ro(root) as conn:
@@ -109,8 +132,12 @@ def test_a_bots_uptime_is_read_from_its_own_samples_and_its_fleets_window(tmp_pa
     assert read() == (found, short)
 
 
-def test_the_newest_recheck_of_a_task_is_read_from_the_tasks_own_messages(tmp_path):
+@FIGURES
+def test_the_newest_recheck_of_a_task_is_read_from_the_tasks_own_messages(tmp_path, figures):
     root = plane_root(tmp_path, initialize=True)
+    if figures:
+        _record(root, [_message(60, "test:0", message_class="chat")])
+        _gather_figures(root)
     first, second, other = ("wi_" + digit * 32 for digit in "123")
 
     def recheck(task, minutes):
@@ -132,7 +159,10 @@ def test_the_newest_recheck_of_a_task_is_read_from_the_tasks_own_messages(tmp_pa
     assert read() == (found, short)
 
 
-def test_a_question_is_read_by_its_own_id(asked):  # noqa: F811
+@pytest.mark.parametrize("figures", ["none", "of-the-first-rows", "of-one-row"])
+def test_a_question_is_read_by_its_own_id(asked, figures):  # noqa: F811
+    if figures != "none":
+        _gather_figures(asked.lead.root, one_row=figures == "of-one-row")
     found, short = _counted(asked.conn, asked.read)
     assert found.question == "Open on Sundays?"
     _record(asked.lead.root, [

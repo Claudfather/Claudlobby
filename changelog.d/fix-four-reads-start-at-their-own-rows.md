@@ -1,6 +1,6 @@
 ### Fixed — four smaller reads of the shared record start at their own rows
 
-The shared record carries no statistics, so SQLite picks an index by the shape of a statement alone. Four reads have an
-index that leads to their own rows, and were given one that leads through far more: a question to a person, the newest
+SQLite picks an index by what it knows of the record's size. That can be missing, or be the size of the record's first
+few rows. So four reads that have an index to their own rows went through far more: a question to a person, the newest
 recheck of a task, and the samples and the restarts behind `fleet uptime`. They now say where to start. The answers stay
 the same.

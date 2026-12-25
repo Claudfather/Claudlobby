@@ -99,8 +99,9 @@ def _latest_asks(conn: sqlite3.Connection, fleet_uid: str,
                  tasks: list[Task]) -> dict[tuple[str, str | None], tuple[str, str]]:
     """One bounded Plane lookup per task-ID chunk, never one query per task.
 
-    ``+fleet_uid`` leaves only the tasks' own messages to seek by. SQLite has no
-    figures about the record, and by the fleet it went through all its messages."""
+    It names the index of the tasks' own messages. Left to choose, SQLite went through
+    all messages of the fleet: what it knows of the record's size can be missing, or be
+    the size of its first few rows."""
     latest = {}
     ids = [task.task_id for task in tasks]
     for start in range(0, len(ids), 300):
@@ -110,8 +111,8 @@ def _latest_asks(conn: sqlite3.Connection, fleet_uid: str,
             "SELECT work_item_id, assignment_id, source_ref, occurred_at FROM ("
             "SELECT work_item_id, assignment_id, source_ref, occurred_at,"
             " ROW_NUMBER() OVER (PARTITION BY work_item_id, assignment_id"
-            " ORDER BY ingest_seq DESC) AS rank FROM communications"
-            " WHERE +fleet_uid=? AND emitter=? AND source_ref LIKE 'task-recheck:%'"
+            " ORDER BY ingest_seq DESC) AS rank FROM communications INDEXED BY idx_intents_work_item"
+            " WHERE fleet_uid=? AND emitter=? AND source_ref LIKE 'task-recheck:%'"
             f" AND work_item_id IN ({slots})) WHERE rank=1",
             (fleet_uid, "claudlobby.tasks.v1", *chunk),
         ).fetchall()

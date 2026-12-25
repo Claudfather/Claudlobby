@@ -187,10 +187,12 @@ def read_questions(conn, question_ids, *, root, host_uid, fleet_uid) -> dict[str
     """Each of these questions by its ID, or why it can't be read, so one damaged task hides no other. The records
     are gone through once for all of them."""
     found, rows, tasks = dict.fromkeys(question_ids), {}, {}
-    # `+kind` leaves only the events' own IDs to seek by. SQLite has no figures about the record, and by the kind
-    # it went through every task event.
-    for row in _rows(conn, "SELECT * FROM events WHERE event_id IN (SELECT value FROM json_each(?)) AND +kind='task'"
-                           " AND event='escalated' AND host_uid=? AND fleet_uid=?",
+    # It starts at the IDs (CROSS JOIN keeps that order) and seeks each event by the index of `event_id`, which SQLite
+    # named itself. Left to choose, SQLite goes by what it knows of the record's size. That can be missing, or be the
+    # size of its first few events, and then it went through every task event, or every event.
+    for row in _rows(conn, "SELECT e.* FROM json_each(?) j"
+                           " CROSS JOIN events e INDEXED BY sqlite_autoindex_events_2 ON e.event_id = j.value"
+                           " WHERE e.kind='task' AND e.event='escalated' AND e.host_uid=? AND e.fleet_uid=?",
                      (json.dumps(list(found)), host_uid, fleet_uid)):
         rows[row["event_id"]] = row
         try:
