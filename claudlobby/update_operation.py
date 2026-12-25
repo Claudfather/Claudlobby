@@ -604,7 +604,10 @@ def _settle(store, adapter):
         if _wait_for_all(store, adapter):
             _refuse_a_change(store, adapter)
     except Exception:
-        _tell_leads(store, adapter, off=True)
+        try:
+            _tell_leads(store, adapter, off=True)
+        except Exception as exc:  # why the update stopped still stands
+            _say(f"claudlobby update: the leads were not told that no restart comes: {type(exc).__name__}")
         raise
 
 
@@ -623,7 +626,7 @@ def _wait_for_all(store, adapter):
         return False
     _tell_leads(store, adapter)
     waited, shown = dict.fromkeys(everybody, 0), None
-    started_at, started = int(time.time()), time.monotonic()
+    started_at, started = _epoch(), time.monotonic()
     looked = started
     while busy and looked - started < limit:
         if busy[0] != shown:
@@ -646,15 +649,18 @@ def _wait_for_all(store, adapter):
     if busy:
         # A bot that went down meanwhile is started again only by this update, and a person approved an addition.
         down = bots_that_went_down(record, adapter)
-        names = (record["consumers"][key]["intent"]["declaration"] for key in busy)
         record["waited_out"] = {
-            "busy": [f"{bot['fleet']}/{bot['bot']}" for bot in names], "limit_s": limit, "down": down,
+            "busy": [_name(record["consumers"][key]["intent"]) for key in busy], "limit_s": limit, "down": down,
             "can_close": (untouched_update(record) and record.get("addition_scope") is None and not down
                           and replaced_record(store, record["request_id"]).is_file())}
     store.save(record)
     if busy:
         raise UpdateError(waited_words(record))
     return True
+
+
+def _name(row):
+    return f"{row['declaration']['fleet']}/{row['declaration']['bot']}"
 
 
 def _at_work(record, units, adapter):
@@ -668,8 +674,7 @@ def _at_work(record, units, adapter):
             idle = observe(adapter, Path(directory), label, tmpdir)["idle"]
         except NativeSessionError as exc:
             if not session_gone(row, key, adapter):
-                raise UpdateError(f"{row['declaration']['fleet']}/{row['declaration']['bot']} could not be looked at, "
-                                  f"and nothing was stopped: {exc}") from exc
+                raise UpdateError(f"{_name(row)} could not be looked at, and nothing was stopped: {exc}") from exc
         else:
             if not idle:
                 busy.append(key)
@@ -691,7 +696,7 @@ def _tell_leads(store, adapter, *, off=False):
             _notify_lead(context, package, lead_warning(reason=restart_reason(record), off=off),
                          record["request_id"], event)
         except Exception as exc:
-            print(f"planned-restart: a lead was not told ({type(exc).__name__})", file=sys.stderr, flush=True)
+            _say(f"claudlobby update: the lead of {fleet} was not told: {type(exc).__name__}")
 
 
 def clear_restarting_marks(store):

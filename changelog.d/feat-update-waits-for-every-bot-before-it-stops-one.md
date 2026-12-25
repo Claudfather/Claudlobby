@@ -1,0 +1,8 @@
+### Changed — an update waits for every bot before it stops the first one
+
+An update stopped the bots one by one and waited for each at its turn. One busy bot kept those that were already stopped away for as long as its turn took, and when it did not finish in time, the update ended with part of the bots down. Now the update first waits until every bot is idle, up to 15 minutes, and only then stops the first one.
+
+- When a bot is at work, each team's lead is told once that the restart is near, and once more if it does not come after all.
+- When the wait runs out, nothing has changed: no bot was stopped and no timer touched. The alert and `claudlobby host update status` (`closed`) name the bots that were still at work. An ordinary update closes itself, so timers and bots start as usual, and `claudlobby host update apply` starts again. An added team or bot stays open for `claudlobby host update continue`.
+
+The update that installs this change still stops the bots one by one, because the version before it does the stopping. The next one does not.

@@ -160,7 +160,8 @@ def _bind(private_dir, listening):
 def _bound_record(private_dir):
     """The bot's binding points at the test's private directory."""
     data = _gone_record()
-    data["consumers"]["bot"]["intent"]["bot_binding"] = ["/data/bot", "bot", str(private_dir)]
+    data["consumers"]["bot"]["intent"].update(bot_binding=["/data/bot", "bot", str(private_dir)],
+                                              declaration={"scope": "bot", "fleet": "example", "bot": "lead"})
     data["scope"] = _scope(data["consumers"])
     return data
 
