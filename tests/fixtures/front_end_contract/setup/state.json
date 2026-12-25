@@ -773,6 +773,7 @@
               }
             ]
           },
+          "choices": 1,
           "requests_waiting": 0,
           "projects_change": null
         },
