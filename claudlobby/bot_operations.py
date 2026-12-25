@@ -112,8 +112,8 @@ class BotWaitsAtFirstUse(BotLifecycleError):
 
     ``seen`` is first_use.py's answer. The bot stays where it is, and the next start replaces it."""
 
-    def __init__(self, bot: str, seen: first_use.FirstUse, **kwargs):
-        self.seen = seen
+    def __init__(self, bot: str, seen: first_use.FirstUse, bot_dir: Path, **kwargs):
+        self.seen, self.bot_dir = seen, bot_dir
         super().__init__(f"{bot} {seen}", effect_attempted=True, unavailable=True, **kwargs)
 
 
@@ -1965,7 +1965,7 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
                                                release_id=_release_id(release), **_provenance(release),
                                                target=entry["target"])
                 if seen := first_use.answered(readiness):
-                    raise BotWaitsAtFirstUse(bot, seen, release_id=_release_id(release), **_provenance(release),
+                    raise BotWaitsAtFirstUse(bot, seen, spec.bot_dir, release_id=_release_id(release), **_provenance(release),
                                              target=entry["target"])
                 if readiness not in {"bridge-ready", "session-ready"}:
                     raise BotLifecycleError("bot native readiness outcome is unknown",

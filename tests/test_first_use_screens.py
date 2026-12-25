@@ -1,8 +1,8 @@
 """Claude's first-use screens: a start that meets one says so at once, and what gets the bot past it.
 
 Claude Code opens with the text style and then its security notes until a person has opened it once on the account, and
-with a question about the folder when it finds no entry that trusts it. In a bot's window nobody presses the key they
-wait for. The three samples are what real windows showed, with a made-up folder.
+with a question about the folder, or the git repository it lies in, when it finds no entry that trusts it. In a bot's
+window nobody presses the key they wait for. The samples are what real windows showed, with a made-up folder.
 """
 
 from __future__ import annotations
@@ -25,7 +25,9 @@ from tests.test_update_services import StartingBotNative, Store, added_intent, d
 
 SAMPLES = Path(__file__).parent / "fixtures/pane-states"
 STYLE, NOTES, TRUST = ((SAMPLES / f"first-use-{name}.txt").read_text() for name in first_use.SCREENS)
-SCREENS = [("text-style", STYLE), ("security-notes", NOTES), ("trust-folder", TRUST)]
+REPOSITORY = (SAMPLES / "first-use-trust-repository.txt").read_text()
+SCREENS = [("text-style", STYLE), ("security-notes", NOTES), ("trust-folder", TRUST),
+           ("trust-folder", REPOSITORY)]
 RULE = "─" * 60
 BOX = f"\n{RULE}\n❯ \n{RULE}\n  ⏵⏵ bypass permissions on\n"
 TALK = "● Done.\n" + BOX
@@ -87,10 +89,11 @@ def test_only_the_screens_themselves_are_taken_for_them(tmp_path, bot):
     assert seen_by(tmp_path, bot, STYLE, NOTES, NOTES.replace("notes:", "notes"), NOTES.rstrip("\n") + "\n\n\n") == [
         "text-style", "security-notes", "security-notes", "security-notes"]
     # The question has a rule above it, and in a narrow window its folder takes several lines.
-    narrow = TRUST.replace(" /home/USER/bots/worker", " │ /home/USER/a-long-folder/\n │ bots/worker")
-    assert seen_by(tmp_path, bot, TRUST, narrow, TRUST + "\n\n") == ["trust-folder"] * 3
+    narrow = TRUST.replace(" /home/user/bots/worker", " │ /home/user/a-long-folder/\n │ bots/worker")
+    assert seen_by(tmp_path, bot, TRUST, narrow, TRUST + "\n\n", REPOSITORY) == ["trust-folder"] * 4
     # Somebody talks about them, in a window that has its input box, or none of it on this page.
     others = [f"● It shows:\n\n{STYLE}{BOX}", f"● It shows:\n\n{NOTES}{BOX}", f"● It shows:\n\n{TRUST}{BOX}",
+              f"● It shows:\n\n{REPOSITORY}{BOX}", TRUST.replace("Trust this folder?", "Trust this server?"),
               f"{STYLE}\n{RULE}\n Do you trust this folder?\n", f"● It asked:\n{TRUST}\n ✻ Reading… (3s)\n",
               "● It asks: Trust this folder?\n enter to confirm · esc to cancel\n",
               " Security notes:\n\n ● Read them, then\n Press Enter to continue\n ✻ Reading… (3s)\n",
@@ -149,7 +152,8 @@ def test_the_start_up_log_says_what_to_do_and_records_no_script_error(tmp_path, 
     assert miss == 'send_miss {"session":"b1","reason":"recipient-first-use"}' and end == "rc 0"
     start = "run claudlobby --fleet acme bot start b1"
     note = (f"{SEEN} at Claude's first-use screen ({first_use.SCREENS[screen]}), and does not get past it by itself: "
-            + (f"{start}, which enters its folder as trusted again" if screen == "trust-folder" else
+            + (f"{start}; if it asks again, open {command} once in {bot}, answer Yes, and run it again"
+               if screen == "trust-folder" else
                f"open {command} once in a terminal on this computer, {first_use.DO}, then {start}"))
     log = [line.split(" ", 1)[1] for line in (bot / "logs/startup.log").read_text().splitlines()]
     assert log == [note, f"STARTUP — NOT SENT: {note}"]
@@ -245,24 +249,27 @@ def test_a_person_opens_claude_on_the_bots_own_account():
 
 
 def test_the_command_to_run_then_names_the_team():
-    seen = FirstUse("text-style")
-    assert seen.then_start("ada", "acme") == f"{seen.way_on}; then run claudlobby --fleet acme bot start ada"
-    assert seen.then_start("ada", None) == f"{seen.way_on}; then run claudlobby bot start ada"
+    way_on = f"open claude once in a terminal on this computer, {first_use.DO}; then run claudlobby "
+    assert FirstUse("text-style").way_on("ada", "acme", Path("/b")) == way_on + "--fleet acme bot start ada"
+    assert FirstUse("text-style").way_on("ada", None, Path("/b")) == way_on + "bot start ada"
 
 
-def test_the_question_about_the_folder_takes_a_new_start_and_no_person():
-    """Every start enters the bot's folder as trusted, and somebody's own Claude would ask about its own folder."""
+def test_the_question_about_the_folder_takes_a_new_start_first():
+    """A start enters the folder as trusted. Where that is not enough, a person answers once, in that very folder."""
     seen = FirstUse("trust-folder", "/a/b c")
-    assert str(seen) == """waits at Claude's first-use screen (the question "Trust this folder?")""" and seen.way_on == ""
-    assert seen.then_start("ada", "acme") == (
-        "run claudlobby --fleet acme bot start ada, which enters its folder as trusted again")
+    assert str(seen) == "waits at Claude's first-use screen (the question whether to trust the folder)"
+    assert seen.way_on("ada", "acme", Path("/bots/a da")) == (
+        "run claudlobby --fleet acme bot start ada; if it asks again, open CLAUDE_CONFIG_DIR='/a/b c' claude once in "
+        "'/bots/a da', answer Yes, and run it again")
 
 
 def test_the_updaters_words_are_the_same():
     """git_update.py runs on its own too, so it holds them itself."""
-    assert {name: git_update._WHY_DOWN[name][0].format("claude") for name in first_use.SCREENS} == {
-        name: f"its window {seen}" + (f". O{seen.way_on[1:]}" if seen.way_on else "")
-        for name in first_use.SCREENS for seen in [FirstUse(name)]}
+    for name in first_use.SCREENS:
+        way_on = ("host update continue tries again; if that ends there too, claude says what to do"
+                  if name == "trust-folder" else
+                  f"Open claude once in a terminal on this computer, {first_use.DO}")
+        assert git_update._WHY_DOWN[name][0].format("claude") == f"its window {FirstUse(name)}. {way_on}"
 
 
 def launched(bot_dir, tmp_path):
@@ -311,6 +318,10 @@ def test_the_person_is_told_which_screen_and_what_to_do(cold, monkeypatch, capsy
     assert failed["error"]["hint"] == ("open CLAUDE_CONFIG_DIR='/a/b c' claude once in a terminal on this computer, keep "
                                        "the text style and press Enter past the security notes; then run claudlobby bot "
                                        "start worker")
+    worker.native.readiness = "first-use\ttrust-folder\t"
+    assert worker.call("bot", "restart", "worker", expected=6)["error"]["hint"] == (
+        "run claudlobby bot start worker; if it asks again, open claude once in "
+        f"{worker.root}/runtime/bots/worker, answer Yes, and run it again")
     assert failed["data"]["native_outcome"] == "unknown" and failed["data"]["target"] == worker.native.target
 
 
@@ -424,6 +435,7 @@ def test_the_update_says_which_screen_and_what_to_do(own_account, claude):
     assert git_update.failed_words(record) == [said]
     asked = finished(bot("ada", first_use={"screen": "trust-folder", "own_account": own_account}))
     assert git_update.failed_words(asked) == [
-        """ada (team acme) could not start: its window waits at Claude's first-use screen (the question "Trust this """
-        'folder?").']
+        "ada (team acme) could not start: its window waits at Claude's first-use screen (the question whether to trust "
+        "the folder). host update continue tries again; if that ends there too, claudlobby --fleet acme bot status BOT "
+        "says what to do."]
     assert git_update.unhealthy_words(record).startswith(said) and git_update.unhealthy_words(record).endswith(RETRY)

@@ -4612,8 +4612,9 @@ _pane_region_is_menu() {
 # window shows one of the screens that Claude Code can open with, waiting for a key
 # that nobody presses there. The first two show until a person has opened Claude
 # once on the account: `claude auth login` signs in without either. The third asks
-# whether to trust the bot's folder. A start enters that answer beforehand, so it
-# shows only when the entry went missing before Claude read it.
+# whether to trust the bot's folder. A start enters it as trusted beforehand, so
+# it shows when that entry could not be made or went missing before Claude read it,
+# or when the folder lies in a git repository: then it asks about the repository.
 #
 # A conversation can hold the same words, and /theme has the same heading, so
 # they count only as Claude draws them: the heading alone on its line, that of
@@ -4625,7 +4626,7 @@ pane_first_use() {
     case "$1" in
         *'Choose the text style that looks best with your terminal'*) ;;
         *'Security notes'*'Press Enter to continue'*) ;;
-        *'Trust this folder?'*'enter to confirm'*) ;;
+        *'Trust this '*'enter to confirm'*) ;;
         *) return 1 ;;
     esac
     printf '%s\n' "$1" | LC_ALL=C awk '
@@ -4633,7 +4634,7 @@ pane_first_use() {
         heading && line == "To change this later, run /theme" { screen = "text-style" }
         { heading = (line == "Choose the text style that looks best with your terminal") }
         line == "Security notes:" || line == "Security notes" { screen = "security-notes" }
-        line == "Trust this folder?" { screen = "trust-folder" }
+        line ~ /^Trust this (folder|repository)[^?]*[?]$/ { screen = "trust-folder" }
         index(line, "\342\224\200\342\224\200\342\224\200") { screen = "" }
         index(line, "\342\226\224\342\226\224\342\226\224") { screen = "" }
         line != "" { last = line }
@@ -4675,12 +4676,15 @@ first_use_note() {
     case "$(window_first_use "$1" "$2")" in
         text-style) name='the text style' ;;
         security-notes) name='the security notes' ;;
-        trust-folder) name='the question "Trust this folder?"' ;;
+        trust-folder) name='the question whether to trust the folder' ;;
         *) return 1 ;;
     esac
     printf "FIRST_USE — its window waits at Claude's first-use screen (%s), and does not get past it by itself: " "$name"
-    [ "${name#the question}" = "$name" ] || { printf '%s, which enters its folder as trusted again\n' "$start"; return 0; }
     [ -z "${CLAUDE_CONFIG_DIR:-}" ] || open=$(printf 'CLAUDE_CONFIG_DIR=%q claude' "$CLAUDE_CONFIG_DIR")
+    if [ "${name#the question}" != "$name" ]; then
+        printf '%s; if it asks again, open %s once in %q, answer Yes, and run it again\n' "$start" "$open" "$BOT_DIR"
+        return 0
+    fi
     printf 'open %s once in a terminal on this computer, keep the text style and press Enter past the security notes, ' "$open"
     printf 'then %s\n' "$start"
 }

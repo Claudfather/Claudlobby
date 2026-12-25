@@ -2,7 +2,7 @@
 ────────────────────────────────────────────────────────────────────────────────
  Trust this folder?
 
- /home/USER/bots/worker
+ /home/user/bots/worker
 
  Files here can run code without asking. Learn more
 

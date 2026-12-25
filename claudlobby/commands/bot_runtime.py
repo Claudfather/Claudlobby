@@ -276,7 +276,7 @@ def _dispatch(args) -> CommandOutput:
             data.update(native_outcome="unknown", release_id=exc.release_id, target=exc.target)
             raise CommandFailure("unavailable", f"{exc}, and does not get past it by itself", data=data,
                                  release_id=exc.release_id,
-                                 hint=exc.seen.then_start(args.bot_id, args.fleet)) from exc
+                                 hint=exc.seen.way_on(args.bot_id, args.fleet, exc.bot_dir)) from exc
         if exc.effect_attempted:
             data["native_outcome"] = "unknown"
             data["release_id"] = exc.release_id

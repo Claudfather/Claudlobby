@@ -595,7 +595,8 @@ def collect_fleet_status(
         if bs.tmux_alive and current_services is not None:
             from .supervision_inventory import Adapter
             if seen := first_use.waiting(Adapter(paths.package), bot_dir):
-                bs.state, bs.first_use, bs.first_use_do = "first_use", seen, seen.then_start(bot_id, fleet.name)
+                bs.state, bs.first_use = "first_use", seen
+                bs.first_use_do = seen.way_on(bot_id, fleet.name, bot_dir)
         if not bs.tmux_alive:
             if current_services is not None:
                 installed = current_services[bot_id][2]

@@ -1,10 +1,10 @@
 """Claude's first-use screens: what Claude Code shows before its first prompt, waiting for a key that nobody presses.
 
 Two of them show until a person has opened Claude once on the account: `claude auth login` signs in without them, so a
-bot's window can be the first to show them. The third asks whether to trust the bot's folder. A start enters that answer
-before it launches Claude, so it only shows when the entry went missing in between. lib-common.sh's `pane_first_use`
-knows the three, and a start answers with the line of its `bot_first_use`. This module reads that line, and has the
-words for a person.
+bot's window can be the first to show them. The third asks whether to trust the bot's folder. A start enters it as
+trusted before it launches Claude, so it only asks when that entry could not be made or went missing, or when the folder
+lies in a git repository: then it asks about the repository. lib-common.sh's `pane_first_use` knows the three, and a
+start answers with the line of its `bot_first_use`. This module reads that line, and has the words for a person.
 """
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ import shlex
 import subprocess
 
 SCREENS = {"text-style": "the text style", "security-notes": "the security notes",
-           "trust-folder": 'the question "Trust this folder?"'}
+           "trust-folder": "the question whether to trust the folder"}
 DO = "keep the text style and press Enter past the security notes"
 
 
@@ -32,15 +32,13 @@ class FirstUse:
         """What a person opens Claude with, on the bot's own account."""
         return f"CLAUDE_CONFIG_DIR={shlex.quote(self.folder)} claude" if self.folder else "claude"
 
-    @property
-    def way_on(self) -> str:
-        """What a person does before the bot is started again, or "" when that start is all it takes."""
-        return "" if self.screen == "trust-folder" else f"open {self.command} once in a terminal on this computer, {DO}"
-
-    def then_start(self, bot: str, fleet: str | None) -> str:
-        """The same, and the command that starts the bot again after it."""
+    def way_on(self, bot: str, fleet: str | None, bot_dir: Path) -> str:
+        """What a person does, and the command that starts the bot again."""
         start = f"run claudlobby {f'--fleet {fleet} ' if fleet else ''}bot start {bot}"
-        return f"{self.way_on}; then {start}" if self.way_on else f"{start}, which enters its folder as trusted again"
+        if self.screen == "trust-folder":  # often the start is enough, but not in a git repository
+            return (f"{start}; if it asks again, open {self.command} once in {shlex.quote(str(bot_dir))}, answer Yes, and "
+                    "run it again")
+        return f"open {self.command} once in a terminal on this computer, {DO}; then {start}"
 
 
 def answered(line: str) -> FirstUse | None:
