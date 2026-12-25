@@ -1,0 +1,14 @@
+
+────────────────────────────────────────────────────────────────────────────────
+ Trust this repository?
+
+ /home/user/repo
+
+ An earlier Yes doesn't cover it. Yes lets it pre-approve tools, add folders
+ and run header commands.
+ Files here can run code without asking. Learn more
+
+ ❯ No, continue without its permissions
+   Yes, I trust this repository
+
+ enter to confirm · esc to cancel

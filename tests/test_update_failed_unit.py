@@ -67,6 +67,9 @@ FILES = {"restore": "files"}
 @pytest.mark.parametrize("failed, words", [
     ([bot("ada")], ["ada (team acme) could not start: it did not report ready after its start."]),
     ([bot("ada", no_token=True)], ["ada (team acme) could not start: no Telegram bot token is set."]),
+    ([bot("ada", first_use={"screen": "text-style", "own_account": False})],
+     ["ada (team acme) could not start: its window waits at Claude's first-use screen (the text style). Open claude once "
+      "in a terminal on this computer, keep the text style and press Enter past the security notes."]),
     ([bot("ada", restore="files")], ["ada (team acme) could not start: its service could not be put back."]),
     ([bot("ada", restore=None)], ["ada (team acme) could not start: its service could not be put back."]),
     ([bot("ada", service_back=False)], ["ada (team acme) could not start: its service was not loaded again."]),

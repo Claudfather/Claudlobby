@@ -65,7 +65,7 @@ claudlobby canary manager <ID> accept-input   # resume input on that same offlin
 claudlobby canary down <ID>  # only the ID printed by up or list; up prints this command with the CLI to use
 
 # Operations
-claudlobby bot start <bot>  # start a declared bot through the lifecycle owner
+claudlobby bot start <bot>  # start a declared bot through the lifecycle owner; one that waits at Claude's first-use screens is started again
 claudlobby fleet start  # enroll and start the selected fleet's bots
 claudlobby fleet reconcile  # audit the fleet's supervision state
 claudlobby fleet status  # fleet health dashboard
