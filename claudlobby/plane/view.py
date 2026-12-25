@@ -93,8 +93,9 @@ from .owner_access import AccessUnavailable
 from .owner_source import SourceUnavailable, source_host_uid
 from .spool import oldest_spooled_at, scan_spool
 from .ingest import now_iso as _now_iso
-from .inventory import fleet_of, qualified, qualified_labels
+from .inventory import crews, fleet_of, qualified, qualified_labels
 from .inventory import short_alias as _short
+from .registry_read import shown_fleet_names
 from .presence import STALE_AFTER_S, _parse_iso, derive_presence, presence_counts
 from .sampler import PaneSampler, discover_bot_dirs
 from .queries import (
@@ -214,6 +215,7 @@ def _fetch_fleets(conn: sqlite3.Connection, actors: dict | None = None) -> dict:
     alphabetically; it is the tab a first visit opens when the viewer has
     never picked one."""
     actors = actors if actors is not None else _fleet_actors(conn)
+    names = shown_fleet_names(conn)
     fleets = []
     # fetched whole: each fleet runs two more queries (#1905, db.connect_ro)
     for uid, alias, first_seen, last_seen in conn.execute(_FLEET_ROWS_SQL).fetchall():
@@ -225,7 +227,7 @@ def _fetch_fleets(conn: sqlite3.Connection, actors: dict | None = None) -> dict:
             "SELECT occurred_at FROM communications WHERE recipient_fleet = ?"
             " ORDER BY ingest_seq DESC LIMIT 1", (alias,)).fetchall()
         fleets.append({
-            "alias": alias, "uid": uid, "first_seen": first_seen,
+            "alias": alias, "uid": uid, "display_name": names.get(alias), "first_seen": first_seen,
             "last_seen": last_seen,
             "bots": len(rows),
             "provisional": sum(1 for r in rows if r["provisional"]),
@@ -1017,11 +1019,10 @@ def _task_attention_reasons(arm, escalation):
         if name != "escalated" and arm and arm[name]]
 
 
-def _detail_attention(conn, snapshot, task, *, root):
-    # Full canonical reduction precedes presentation caps: an unanswered raise
-    # survives later ignored nudges even when its event is outside the display.
-    escalation = next((item for item in waiting_questions(conn, snapshot, root=root)[0]
-                       if item.task_id == task.task_id), None)
+def _detail_attention(conn, task, asked):
+    # ``asked`` are the task's waiting questions, oldest first, from the full canonical reduction: one
+    # still counts when its event is outside the display.
+    escalation = next(iter(asked), None)
     arm = None
     if task.open and task.current_assignment and not task.blockers:
         arm = conn.execute(ATTENTION_ARMS_SQL + " AND a.assignment_id=?",
@@ -1119,7 +1120,8 @@ def _fetch_task_detail(conn, task_id, fleet, names=None, *, root):
         assignments_window=_detail_window(task.assignments, _TASK_DETAIL_ASSIGNMENTS),
         issues_window=_detail_window(task.issues, _TASK_DETAIL_ISSUES),
         display_ids_window=_detail_window(task.display_ids, _TASK_DETAIL_ISSUES))
-    result.update(_detail_attention(conn, snapshot, task, root=root))
+    asked = [item for item in waiting_questions(conn, snapshot, root=root)[0] if item.task_id == task.task_id]
+    result.update(_detail_attention(conn, task, asked))
     _add_permission_attention(conn, root, task, result)
     message_id = None
     if task.current_assignment:
@@ -1132,9 +1134,10 @@ def _fetch_task_detail(conn, task_id, fleet, names=None, *, root):
     if len(json.dumps(data, ensure_ascii=False).encode("utf-8")) > _TASK_DETAIL_BYTES:
         raise TaskDetailError("unavailable", "Task detail exceeds this view's size limit; use claudlobby task show for the canonical record.")
     result.update(task_questions(conn, task_id, root=root, host_uid=task.host_uid, fleet=fleet,
-                                 fleet_uid=task.fleet_uid))
+                                 fleet_uid=task.fleet_uid, waiting=[item.event_id for item in asked]))
     while result["questions"] and len(json.dumps(data, ensure_ascii=False).encode("utf-8")) > _TASK_DETAIL_BYTES:
-        result["questions"].pop(0)
+        result["questions"].remove(next((row for row in result["questions"] if row["state"] != "waiting"),
+                                        result["questions"][0]))
         result["questions_window"]["truncated"] = True
     reports = _fetch_channel(conn, names or {}, _TASK_DETAIL_REPORTS + 1, fleet, report_task=task_id)
     result["report_threads"] = [t for t in reports["threads"] if t["work_item_id"] == task_id]
@@ -1204,8 +1207,10 @@ def _query_tasks(conn: sqlite3.Connection, fleet: str | None = None, *, root: Pa
                 unreadable[uid] = exc
         if unreadable and (fleet is not None or unreadable.keys() == fleet_names.keys()):
             raise next(iter(unreadable.values()))  # the one team asked for, or every team there is
-        escalations = {item.task_id: item for snapshot in snapshots.values()
-                       for item in waiting_questions(conn, snapshot, root=root)[0]}
+        escalations = {}  # by task, the question that has waited longest
+        for snapshot in snapshots.values():
+            for item in waiting_questions(conn, snapshot, root=root)[0]:
+                escalations.setdefault(item.task_id, item)
         tasks = [task for snapshot in snapshots.values() for task in snapshot.tasks
                  if task.task_id in selected]
         by_id = {task.task_id: task for task in tasks}
@@ -1954,6 +1959,8 @@ def _fetch_overview(conn: sqlite3.Connection, paths: Paths, live: list,
 
     * `bots` — `_fetch_fleets`'s actor count, with its unconfirmed
       (provisional) part disclosed beside it, never absorbed.
+    * `crew` — the bots on record now with their shown names, so a screen that has only the strip can
+      name one. `bots` counts more: removed ones, and those only a message named.
     * `presence` — `derive_presence` over the SAME scoped halves the
       presence panel uses; `live_poll` says whether the sampler answered.
     * `open` — the MATCHER's rule, `OPEN_ASSIGNMENTS_AT_SQL` per actor as
@@ -2009,6 +2016,7 @@ def _fetch_overview(conn: sqlite3.Connection, paths: Paths, live: list,
     actors = phase("fleet_actors", lambda: _fleet_actors(conn))
     pr = phase("reader_module", lambda: _plane_readers(paths))
     fl = phase("fleets", lambda: _fetch_fleets(conn, actors))
+    crew = phase("fleets", lambda: crews(conn))
     # Same admitted snapshot and canonical first pages; no cross-request cache.
     task_pages = phase("task_summary", lambda: task_board_candidate_pages(
         conn, fleet_uids=(f["uid"] for f in fl["fleets"])))
@@ -2100,7 +2108,8 @@ def _fetch_overview(conn: sqlite3.Connection, paths: Paths, live: list,
                     pr.unacked_rows(past, ack["seq"], pr.TERMINAL_STATUSES)))
                 acked_by, acked_at = _short(ack["by"]), ack["acked_at"]
         rows.append({
-            "alias": alias, "uid": f["uid"], "bots": f["bots"], "provisional": f["provisional"],
+            "alias": alias, "uid": f["uid"], "display_name": f["display_name"],
+            "crew": crew.get(alias, []), "bots": f["bots"], "provisional": f["provisional"],
             "presence": {"counts": presence_counts(verdicts),
                          "live_poll": live_poll},
             "open": open_n, "open_scope": "assigned_to_fleet_bots",

@@ -347,8 +347,12 @@ _RECEIPT_PARTIES_SQL = (
     "  AND recipient_fleet.alias=substr(recipient.alias, 5, instr(recipient.alias, '/') - 5)"
 )
 
+# The newest matching receipt is looked for first: a bot that confirms receipts
+# did so lately, while from the oldest every delivery recorded before its first
+# receipt is walked. A bot that never confirmed one still costs the whole walk.
 RECEIPT_HISTORY_SQL = (
-    "SELECT EXISTS (SELECT 1 FROM events e WHERE" + _RECEIPT_MATCH_SQL + ")"
+    "SELECT (SELECT e.ingest_seq FROM events e WHERE" + _RECEIPT_MATCH_SQL
+    + " ORDER BY e.ingest_seq DESC LIMIT 1) IS NOT NULL"
     + _RECEIPT_PARTIES_SQL + " WHERE c.msg_id=?"
 )
 
@@ -394,7 +398,9 @@ DELIVERY_STATUS_SQL = (
 # Two acts a person takes on ONE task, both already just task events: a
 # manager's `escalated` (it asks the human a question, and is NON-terminal —
 # the task stays open while the human decides) and the operator's `nudged`
-# (it asks the manager to act). Each holds only while it is the assignment's
+# (it asks the manager to act). A question that ``stays`` holds until it is
+# answered, taken back or its task ends, which SQL cannot prove: see
+# ``task_questions``. For an older question and a nudge, each holds only while it is the assignment's
 # NEWEST task event, so a later `progress`, a re-dispatch's `superseded`, a
 # withdrawal's `cancelled` or any terminal event clears it with no second
 # door and no state to reconcile. "Newest" is TASK_STATUS_SQL's own rule —
@@ -908,12 +914,16 @@ _F11_COMPLETION_JOIN = (
 # MATERIALIZED arrived in SQLite 3.35.0, and an older library rejects it as a
 # syntax error. There the hint is left out: the same text returns the same
 # rows and computes the key at each reference, as before #2887.
+#
+# Only a removed entry is checked for a finished scan, and the check walks the
+# declarations on record. CASE runs it for a removed entry alone; `tombstone = 0
+# OR EXISTS (...)` ran it for every row.
 _REG_MATERIALIZED = "MATERIALIZED " if sqlite3.sqlite_version_info >= (3, 35, 0) else ""
 _REG_EFFECTIVE_ROWS = (
     "effective AS " + _REG_MATERIALIZED + "("
     " SELECT rs.ingest_seq, rs.host_uid, rs.entity_type, rs.entity_uid,"
     "  rs.tombstone, claudlobby_instant_key(rs.occurred_at) AS instant_key,"
-    "  (rs.tombstone = 0 OR " + _F11_COMPLETION_JOIN + ") AS f11_valid"
+    "  CASE WHEN rs.tombstone = 0 THEN 1 ELSE " + _F11_COMPLETION_JOIN + " END AS f11_valid"
     " FROM registry_snapshots rs"
 )
 _REG_EFFECTIVE = _REG_EFFECTIVE_ROWS + ")"
@@ -961,6 +971,13 @@ REG_CURRENT_POINT_SQL = (
 REG_CURRENT_KEYS_SQL = (
     "SELECT entity_type, entity_uid FROM (WITH " + _REG_EFFECTIVE_ROWS
     + " WHERE rs.host_uid = ?)" + _REG_CURRENT_FROM_EFFECTIVE + ")"
+)
+# One type alone, for a read every open screen repeats: no row of the library is keyed, sorted or parsed.
+# Its cost follows that type's whole history: about 13 ms for 20 bots with 100 versions each.
+REG_CURRENT_OF_TYPE_SQL = (
+    "SELECT entity_alias, payload FROM (WITH " + _REG_EFFECTIVE_ROWS
+    + " WHERE rs.host_uid IN (SELECT DISTINCT host_uid FROM registry_snapshots) AND rs.entity_type = ?)"
+    + _REG_CURRENT_FROM_EFFECTIVE + ")"
 )
 
 # SCD2 windows: each F11-valid row opens at its occurred_at and closes at

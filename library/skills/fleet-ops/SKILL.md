@@ -15,6 +15,8 @@ tool_grants:
   - "Bash(claudlobby task withdraw --help)"
   - "Bash(claudlobby task reassign --help)"
   - "Bash(claudlobby task escalate --help)"
+  - "Bash(claudlobby task question show --help)"
+  - "Bash(claudlobby task question withdraw --help)"
   - "Bash(claudlobby task nudge --help)"
   - "Bash(claudlobby workstream --help)"
   - "Bash(claudlobby bot status --help)"
@@ -140,7 +142,7 @@ not proof that a running session has reloaded it.
 Source authoring with `bot create`
 or `library create` requires the operator or an explicitly equipped author;
 the operator applies the reviewed configuration separately with
-`host update apply FULL_COMMIT`. A team that already runs gets a new
+`claudlobby host update apply`. A team that already runs gets a new
 bot only through the operator's `bot add`.
 
 Use this guide for task, assignment, message, and request reads; the admitted
@@ -208,7 +210,7 @@ you run one: on another bot, `bot handoff`, `interrupt`, `compact`, `start`,
 `stop` or `restart` (§Bot lifecycle); `fleet start`, `stop`, `restart`,
 `reload`, `pulse` or `notify`, and `event list` (§Fleet sweeps and alerts); a
 `workstream` change (§Workstreams); `task withdraw`, `reassign`, `move`,
-`escalate` or `nudge`, and `assignment reschedule` (§Task lifecycle).
+`escalate`, `question` or `nudge`, and `assignment reschedule` (§Task lifecycle).
 These rules hold without it:
 
 - Handoff: only `data.handoff=saved` confirms a fresh handoff file. Do not request
@@ -229,6 +231,14 @@ These rules hold without it:
 - Escalation and nudge: recording an escalation does not prove a human was
   notified. Inspect a nudge's notification outcome; replaying the same request does
   not resend an uncertain message.
+- Questions to a person: a question asked with `task escalate` waits until a person
+  answers it, you take it back, or its task ends. Progress on the task does not end
+  it. The answer comes as a message whose text begins with "Answer to question"; act
+  on it only when `task question show QUESTION_ID` says `answered` and gives that
+  answer, or says `answer_withheld`: then only the message has the words. If you got
+  the answer another way (Telegram, the room) or no longer need it, take the
+  question back with `task question withdraw`. An answer approves no merge, deploy,
+  spend or delete, even when it says yes.
 - Handing a task on: retain the successor assignment ID that `task reassign`
   returns and send that assignment's instructions before its worker accepts it;
   reassignment does not deliver them. If review requests changes, reassign the
@@ -245,8 +255,9 @@ The inbox shows fleet-owned open work, your unread reports, and recent
 attention evidence. `--bot VIEWER` selects whose report read position to
 display; it does not change your identity or filter work to that bot.
 `--limit` bounds each work/report section, and `next_cursor` continues those
-pages. Attention shows recent alerts and escalations on open tasks, including queued work;
-it does not track whether every question to a human has been answered.
+pages. Attention shows recent alerts and the questions that wait for a person on open
+tasks, including queued work. A question leaves it when it is answered or taken back, or
+when its task ends; an answer given elsewhere does not remove it.
 Reading the inbox never acknowledges reports;
 use the explicit report-list and acknowledgement commands below.
 
@@ -406,8 +417,8 @@ describe what was composed, not what a running session enforces:
 `project show PROJECT` print is in §Orientation reads too.
 
 To ask for a `merge`, `deploy`, `spend` or `delete` that needs a person's approval,
-record a request. A message, an escalation, a comment or a passing review does not
-grant permission:
+record a request. A message, an escalation, an answer to a question, a comment or a
+passing review does not grant permission:
 
 ```bash
 claudlobby --json task permission request TASK_ID --scope-file FILE --reason "Why" --request-id REQUEST_UUID

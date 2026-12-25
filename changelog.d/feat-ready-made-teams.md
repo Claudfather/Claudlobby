@@ -1,0 +1,3 @@
+### Added — A ready-made Product engineering team
+
+`claudlobby fleet setup --template product-engineering --project-new NAME --goal TEXT`, with the other arguments `project-team` takes, starts a team of eight: a lead, a builder, a senior engineer, a data engineer, two reviewers, a designer and a growth writer. Each bot has its own job, and the lead knows who does what. Reviewers and the designer have no tool for editing files. Nothing is connected, and the bots say what they can't reach. Nothing is merged without your OK, and the bots are told to show you any message to people outside the team before it is sent. The `project-team` and `local-project` teams are unchanged.

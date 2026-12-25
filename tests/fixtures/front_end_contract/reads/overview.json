@@ -77,6 +77,24 @@
             {
               "alias": "web-app",
               "uid": "fleet_00000000000000000000000000000001",
+              "display_name": "Büro am Markt",
+              "crew": [
+                {
+                  "bot": "engineer",
+                  "display_name": "Zoë",
+                  "made_from": "cast.ivo"
+                },
+                {
+                  "bot": "lead",
+                  "display_name": null,
+                  "made_from": null
+                },
+                {
+                  "bot": "reviewer",
+                  "display_name": null,
+                  "made_from": null
+                }
+              ],
               "bots": 3,
               "provisional": 0,
               "presence": {
@@ -161,6 +179,24 @@
             {
               "alias": "web-app",
               "uid": "fleet_00000000000000000000000000000006",
+              "display_name": "Büro am Markt",
+              "crew": [
+                {
+                  "bot": "engineer",
+                  "display_name": "Zoë",
+                  "made_from": "cast.ivo"
+                },
+                {
+                  "bot": "lead",
+                  "display_name": null,
+                  "made_from": null
+                },
+                {
+                  "bot": "reviewer",
+                  "display_name": null,
+                  "made_from": null
+                }
+              ],
               "bots": 3,
               "provisional": 0,
               "presence": {

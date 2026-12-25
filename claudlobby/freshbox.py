@@ -43,6 +43,7 @@ from .composer import (
 )
 from .config import BotConfig, FleetConfig
 from .paths import Paths
+from .reference_hints import APPLY_SETTINGS
 
 # Severities mirror doctor.Check: fail blocks the gate, warn is an advisory
 # report line (drift signal, not a fresh-box breakage). info is visibility only
@@ -223,7 +224,7 @@ def _isolation_findings(
         composed = set(json.loads(target.read_text())["permissions"]["deny"])
     except (OSError, ValueError, KeyError, TypeError):
         composed = None
-    remedy = "run `claudlobby --root <data-root> host update apply FULL_COMMIT_SHA`"
+    remedy = f"run `{APPLY_SETTINGS}`"
     if composed is None:
         findings.append(Finding(
             bot.bot_id, "isolation_not_composed", WARN,

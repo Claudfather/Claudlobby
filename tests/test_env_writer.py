@@ -19,6 +19,7 @@ import sys
 import time
 import types
 from contextlib import suppress
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -938,7 +939,8 @@ def test_a_line_that_stops_the_shell_leaves_a_key_below_it_to_a_less_specific_le
 # --- keys that are files -----------------------------------------------------
 
 
-def test_a_key_file_is_private_and_replaced_in_one_step(tmp_path, monkeypatch):
+def test_a_key_file_is_private_and_each_save_has_its_own(tmp_path, monkeypatch):
+    monkeypatch.setattr(dotenv, "datetime", types.SimpleNamespace(now=lambda: datetime(2026, 12, 24, 7, 15, 30)))
     body = b"-----BEGIN FAKE KEY-----\nit's \xff\n-----END FAKE KEY-----\n"
     old_umask = os.umask(0)
     try:
@@ -947,18 +949,21 @@ def test_a_key_file_is_private_and_replaced_in_one_step(tmp_path, monkeypatch):
     finally:
         os.umask(old_umask)
     keys = tmp_path / "state" / "keys"
-    assert path == keys / "crew" / "GITHUB_APP_KEY" and mine == keys / "crew" / "solo" / "GITHUB_APP_KEY"
+    one = "GITHUB_APP_KEY.2026-12-24-071530"
+    assert path == keys / "crew" / one and mine == keys / "crew" / "solo" / one
     assert path.read_bytes() == body and mine.read_bytes() == b"mine"
     assert {stat.S_IMODE(folder.stat().st_mode) for folder in (keys, keys / "crew", keys / "crew" / "solo")} == {0o700}
     assert {stat.S_IMODE(saved.stat().st_mode) for saved in (path, mine)} == {0o600}
     with monkeypatch.context() as patched:
-        _fail_rename(patched)
+        patched.setattr(dotenv.os, "link", lambda *_a: (_ for _ in ()).throw(OSError("made up")))
         with pytest.raises(OSError):
             set_key_file(tmp_path, "crew", "GITHUB_APP_KEY", b"next")
-    assert path.read_bytes() == body and _names(path.parent) == ["GITHUB_APP_KEY", "solo"]
+    assert _names(path.parent) == [one, "solo"]
     (keys / "crew").chmod(0o755)
-    set_key_file(tmp_path, "crew", "GITHUB_APP_KEY", b"next")
-    assert path.read_bytes() == b"next" and stat.S_IMODE((keys / "crew").stat().st_mode) == 0o700
+    (keys / "crew" / f"{one}-2").symlink_to(mine)  # what has the name stays as it is, whatever it is
+    after = set_key_file(tmp_path, "crew", "GITHUB_APP_KEY", b"next")
+    assert after == keys / "crew" / f"{one}-3" and after.read_bytes() == b"next" and stat.S_IMODE(after.stat().st_mode) == 0o600
+    assert path.read_bytes() == body and mine.read_bytes() == b"mine" and stat.S_IMODE((keys / "crew").stat().st_mode) == 0o700
 
 
 def test_a_key_file_never_leaves_its_folder(tmp_path):
@@ -968,12 +973,7 @@ def test_a_key_file_never_leaves_its_folder(tmp_path):
         assert "plain name" in _refusal(set_key_file, tmp_path, fleet, "KEY", b"x", bot=bot)
     (tmp_path / "state" / "keys").mkdir(parents=True)
     (tmp_path / "state" / "keys" / "crew").symlink_to(outside)
-    assert "not a folder" in _refusal(set_key_file, tmp_path, "crew", "KEY", b"x")
-    (outside / "target").write_text("kept")
-    set_key_file(tmp_path, "other", "FIRST", b"x")
-    (tmp_path / "state" / "keys" / "other" / "KEY").symlink_to(outside / "target")
-    assert "symlink" in _refusal(set_key_file, tmp_path, "other", "KEY", b"x")
-    assert _names(outside) == ["target"] and (outside / "target").read_text() == "kept"
+    assert "not a folder" in _refusal(set_key_file, tmp_path, "crew", "KEY", b"x") and _names(outside) == []
 
 
 # --- there is one writer -----------------------------------------------------
