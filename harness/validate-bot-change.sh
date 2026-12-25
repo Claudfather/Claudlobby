@@ -1070,17 +1070,17 @@ harness_check "#1358 the line states the cache is not this bot's own credential"
 case "$_acline" in *"printf '{}' > $RB_HOME/"*) r=yes ;; *) r=no ;; esac
 harness_check "#1358 the line carries the remedy, addressed at the file it read" "$r"
 # The heal advice further down the same boot must not contradict the line above
-# it. "keepalive owns heal" is right for every other cause and precisely wrong
-# for this one, because the restart it prescribes re-reads the same cache.
+# it: no restart helps here, because it re-reads the same cache.
 _bmline="$(grep 'BRIDGE_MISSING' "$RB_DIR/logs/startup.log" 2>/dev/null | tail -1 || true)"
 case "$_bmline" in *"keepalive CANNOT heal this one"*) r=yes ;; *) r=no ;; esac
 harness_check "#1358 armed cache -> BRIDGE_MISSING withdraws the keepalive remedy" "$r"
-# ...and the unarmed boot earlier in this same log still carries it, so the
-# withdrawal is conditional rather than a blanket rewrite of the advice.
+# ...and the unarmed boot earlier in this same log names no cache, so that is
+# conditional rather than a blanket rewrite of the advice. This bot has no
+# bridge_heal, and the line says so instead of promising a heal (#1613).
 case "$(grep 'BRIDGE_MISSING' "$RB_DIR/logs/startup.log" | head -1)" in
-    *"keepalive owns heal"*) r=yes ;; *) r=no ;;
+    *"keepalive does NOT heal this one: bridge_heal is off"*) r=yes ;; *) r=no ;;
 esac
-harness_check "#1358 unarmed cache -> BRIDGE_MISSING keeps the normal keepalive remedy" "$r"
+harness_check "#1358 unarmed cache -> BRIDGE_MISSING names the bridge_heal gate, not the cache" "$r"
 
 # The same read, carried onto the event: an rc_timeout that reaches fleet-pulse
 # escalation should arrive already naming its most likely cause.

@@ -862,19 +862,13 @@ def test_a_form_a_shell_may_read_otherwise_is_never_sent(sourced, fake, written,
     assert fake.seen == []
 
 
-def test_a_line_start_bot_does_not_export_leaves_the_key_unknown(sourced, fake):  # noqa: F811
-    """start-bot.sh exports each level line its own reader takes, and it refuses
-    a ``;``: without ``export``, the bot has the value only if another line, such
-    as an empty ``export`` of the name above it, exports it."""
+@pytest.mark.parametrize("line", ["SLACK_TOKEN='xoxb;abc'", "export SLACK_TOKEN='xoxb;abc'"], ids=["bare", "export"])
+def test_a_key_is_taken_with_or_without_export(sourced, fake, line):  # noqa: F811
+    """The bot's shell exports what it reads (test_env_writer.py), also a line that start-bot.sh's own reader refuses."""
     case = BY_KEY["SLACK_TOKEN"]
     play(fake, case, 200, case.works)
-    for above in ("", "export SLACK_TOKEN=\n", "set -a\n"):
-        found = one(sourced(case, SLACK_TOKEN=None, extra=f"{above}SLACK_TOKEN='xoxb;abc'\n"), case.key)
-        assert (found.result, found.failing) == ("unknown", False), found.detail
-        assert "set without `export` on a line start-bot.sh does not export" in found.detail
-    assert fake.seen == []
-    found = one(sourced(case, SLACK_TOKEN=None, extra="export SLACK_TOKEN='xoxb;abc'\n"), case.key)
-    assert found.result == "works"
+    found = one(sourced(case, SLACK_TOKEN=None, extra=f"{line}\n"), case.key)
+    assert found.result == "works", found.detail
     assert fake.seen[-1].headers["authorization"] == "Bearer xoxb;abc"
 
 
