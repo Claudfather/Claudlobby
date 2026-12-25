@@ -17,6 +17,7 @@ import time
 import pytest
 
 from claudlobby import message_queries as q
+from claudlobby.plane import queries as plane_queries
 from claudlobby.plane.db import db_file
 from claudlobby.plane.migrations import SCHEMA_USER_VERSION, _migration_files, migrate
 from claudlobby.task_operations import TaskActor, TaskOperationContext
@@ -181,6 +182,51 @@ def test_wrong_fleet_bare_receipt_cannot_corroborate_same_name_or_replace_valid_
     assert (mismatch.integrity_verdict, mismatch.exit_code, mismatch.code) == ("altered", 10, "receipt_mismatch")
 
 
+def test_receipt_history_answers_as_when_it_began_at_the_oldest_delivery(estate):
+    _ctx, conn = estate
+    oldest_first = ("SELECT EXISTS (SELECT 1 FROM events e WHERE" + plane_queries._RECEIPT_MATCH_SQL + ")"
+                    + plane_queries._RECEIPT_PARTIES_SQL + " WHERE c.msg_id=?")
+
+    def answer(number):
+        was, now = ([tuple(row) for row in conn.execute(sql, (mid(number),))]
+                    for sql in (oldest_first, plane_queries.RECEIPT_HISTORY_SQL))
+        assert now == was
+        return now
+
+    communication(conn)                                        # to bot:b/worker
+    communication(conn, 2, recipient="bot:c/worker")
+    assert answer(1) == [(0,)] and answer(99) == []
+    transmission(conn, "received", fleet="c")                  # names b's worker, recorded by another fleet
+    assert answer(1) == [(0,)]
+    transmission(conn, "received")                             # confirmed once, long ago
+    for _ in range(20):
+        transmission(conn, "pane_submitted")
+    assert answer(1) == [(1,)]
+    assert answer(2) == [(0,)]                                 # c's worker never confirmed anything
+
+
+def test_receipt_history_costs_no_more_when_receipts_began_late():
+    """From the oldest delivery, every send recorded before the first receipt was walked through."""
+    taken = []
+    for before_receipts in (5, 500):
+        conn = sqlite3.connect(":memory:", isolation_level=None)
+        migrate(conn)
+        for alias, uid in FLEETS.items():
+            conn.execute("INSERT INTO identity_registry VALUES (?, 'fleet', ?, NULL, 0, 't', 't')", (uid, alias))
+        for actor in ACTORS.values():
+            conn.execute("INSERT INTO identity_registry VALUES (?, 'actor', ?, NULL, 0, 't', 't')", (actor.uid, actor.alias))
+        communication(conn)
+        for _ in range(before_receipts):
+            transmission(conn, "pane_submitted")
+        transmission(conn, "received")
+        steps: list[None] = []
+        conn.set_progress_handler(lambda: steps.append(None), 1)
+        assert conn.execute(plane_queries.RECEIPT_HISTORY_SQL, (mid(1),)).fetchone()[0] == 1
+        conn.set_progress_handler(None, 0)
+        taken.append(len(steps))
+    assert taken[0] == taken[1] > 0
+
+
 def test_receipt_waits_for_late_sender_proof_in_fresh_snapshot(estate, monkeypatch):
     ctx, conn = estate
     ident = communication(conn)
@@ -260,11 +306,12 @@ def test_a_wait_reads_the_recipients_whole_history_once(estate, monkeypatch):
     ident = communication(conn)
     monkeypatch.setattr(q, "time", Clock())
     read, asked = q._snapshot, []
+    history = plane_queries.RECEIPT_HISTORY_SQL.partition("?")[0]   # as traced: the parameter filled in
 
     @contextmanager
     def counted(*args, **kwargs):
         with read(*args, **kwargs) as snapshot:
-            snapshot.set_trace_callback(lambda sql: asked.append("SELECT EXISTS" in sql))
+            snapshot.set_trace_callback(lambda sql: asked.append(sql.startswith(history)))
             yield snapshot
     monkeypatch.setattr(q, "_snapshot", counted)
     assert q.receipt(ctx, ident, wait=2).receipt_observation == "no_history"
@@ -327,6 +374,40 @@ def test_message_list_operator_scope_and_pending_receipt(estate, monkeypatch):
     row = listed_messages(operator)[pending]
     assert row["receipt_observation"] == "unavailable" and row["integrity_verdict"] == "unconfirmed"
     assert row["received_at"] is None
+
+
+def test_message_list_asks_the_exact_time_only_near_its_window(estate, monkeypatch):
+    """The exact instant of a message is a call into Python, so a list asks it only of rows whose own
+    day lies near the window, and leaves out none that the instant would keep: an offset can put a
+    message's day one before the window or one after it."""
+    ctx, conn = estate
+    operator = replace(ctx, caller=ACTORS["human:operator"], caller_fleet_uid=None)
+    # listed_messages asks for the day from 2026-09-27T01:00:00Z on
+    kept = {"2026-09-27T01:00:00Z", "2026-09-26T02:00:00-23:00", "2026-09-28T00:59:59.5Z", "2026-09-29T00:58:00+23:59",
+            "2026-09-27 12:00:00+00:00"}
+    left_out = {"2026-09-27T00:59:59Z", "2026-09-26T01:59:59-23:00", "2026-09-28T01:00:00+00:00",
+                "2026-09-29T00:59:00+23:59"}
+    far = {"2026-08-01T00:00:00Z", "2026-09-25T23:59:59Z", "2026-09-30T00:00:00Z", "2027-01-01T00:00:00Z"}
+    if sys.version_info >= (3, 11):                                  # older ones read no other form
+        kept.add("20260927T120000Z")
+        left_out.add("20260801T000000Z")
+    sent = {communication(conn, number, occurred_at=at): at
+            for number, at in enumerate(sorted(kept | left_out | far), 1)}
+    asked, exact = set(), q._utc_key
+    monkeypatch.setattr(q, "_utc_key", lambda value: asked.add(value) or exact(value))
+
+    assert {sent[message_id] for message_id in listed_messages(operator)} == kept
+    assert asked & set(sent.values()) == kept | left_out
+
+
+@pytest.mark.parametrize("instant, by, day", [
+    ("2026-03-01T00:00:00.000000+00:00", -1, "2026-02-28"),
+    ("2026-12-31T23:59:59.999999+00:00", 1, "2027-01-01"),
+    ("0001-01-01T00:00:00.000000+00:00", -1, "0001-01-01"),
+    ("9999-12-31T23:59:59.999999+00:00", 1, "9999-12-31"),
+], ids=["month", "year", "first", "last"])
+def test_the_day_to_spare_stops_at_either_end_of_the_calendar(instant, by, day):
+    assert q._day(instant, by) == day
 
 
 @contextmanager

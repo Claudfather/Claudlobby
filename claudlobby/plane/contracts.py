@@ -386,6 +386,10 @@ class TaskEvent(_Strict):
     # together with it rather than leaking prose past the policy.
     reason: Optional[str] = None
     question: Optional[str] = None
+    #: On an `escalated` row only: this question waits until a person answers it, somebody takes it back or the
+    #: task ends, whatever else happens on the task. Absent on a question from before the field existed, which
+    #: waits only while it is the task's newest word.
+    stays: Optional[Literal[True]] = None
     by: Optional[str] = None
 
     # `by` is METADATA (it survives a metadata capture, or a card would say
@@ -622,6 +626,8 @@ class FleetPayload(_Strict):
     fleet_uid: Optional[str] = None
     alias: str
     service_prefix: str
+    # Absent for a team without one, so a daemon from before this field still takes the keyframe.
+    display_name: Optional[str] = None
     mission: Optional[str] = None
     mission_file: Optional[dict] = None
     manager: object                               # str | [str] — F5 scalar
@@ -685,6 +691,8 @@ class BotPayload(_Strict):
     bot_instance_uid: Optional[str] = None
     alias: str                                    # "bot:<fleet>/<name>"
     display_name: Optional[str] = None
+    # Which offered bot it was chosen as; absent without one, so an older daemon still takes the keyframe.
+    made_from: Optional[str] = None
     fleet_uid: Optional[str] = None
     account: str
     service: str

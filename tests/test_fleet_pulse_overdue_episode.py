@@ -278,18 +278,24 @@ def test_a_row_whose_worker_respawned_never_pages(fleet, scratch_plane_env):
     """w1 restarted after the dispatch (its data/.spawn is newer), so the
     session that held the task is gone and the row is orphaned (#835): past
     due, never paged. Only a dispatch with a legacy task id is orphan-split.
-    w2's overdue row pages, so the sweep did read the rows."""
+    w2's overdue row pages, so the sweep did read the rows. It reads them once:
+    the same answer serves the page and the orphan's record."""
     log = fleet.start_manager()
+    runs = fleet.tmp / "reader-runs"
+    counting = fleet.pulse_lib(fleet.tmp / "counting-lib", **{"dispatch-overdue.py": (
+        f"import os, sys\nwith open({str(runs)!r}, 'a') as out:\n    out.write(sys.argv[1] + '\\n')\n"
+        f"os.execv(sys.executable, [sys.executable, {str(LIB / 'dispatch-overdue.py')!r}, *sys.argv[1:]])\n")})
     _wi, asg = fleet.assign("1", "w1", due_ago=600, task_id="t-835-0001")
     _wi, control = fleet.assign("2", "w2", due_ago=60)
     (fleet.bots / "w1" / "data" / ".spawn").touch()
     assert fleet.verdicts() == {asg: "orphaned", control: "overdue"}
     with _serving(fleet.root, scratch_plane_env) as socket:
         for _ in range(2):
-            fleet.sweep(**scratch_plane_env(fleet.root, socket=socket))
+            fleet.sweep(counting, **scratch_plane_env(fleet.root, socket=socket))
             rows = _events(fleet.root, "dispatch_orphaned")
             assert [(bot.split("/")[-1], d["data"]["task_id"]) for bot, d in rows] == [("w1", "t-835-0001")]
             assert all(not bot.endswith("/w1") for bot, _ in _events(fleet.root, "overdue_dispatch"))
+    assert runs.read_text().split() == ["--all"] * 2
     assert [(row[0], row[-1]) for row in fleet.matcher("--orphans")] == [("w1", "t-835-0001")]
     assert pages(log) == [] and len(pages(log, "w2")) == 1, log.read_text()
 

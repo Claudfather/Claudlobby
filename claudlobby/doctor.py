@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -34,6 +35,7 @@ from .claudron_compat import (
 from .config import FleetConfig, declared_project_source, derived_project_sources
 from .context import native_environment
 from .paths import Paths, tmux_socket_for_bot, vault_api_available
+from .reference_hints import APPLY_SETTINGS
 from .validator import validate, warning_summary
 
 log = logging.getLogger(__name__)
@@ -221,6 +223,45 @@ def check_env_modes(fleet: FleetConfig, paths: Paths, report: DoctorReport) -> N
     else:
         report.add("env-modes", "pass",
                    f"{looked} .env file(s), each for its owner only" if looked else "no .env file to check")
+
+
+# ----------------------------------------------------------------------
+# Check: jq
+# ----------------------------------------------------------------------
+
+
+#: The oldest jq the hooks work with.
+_JQ_FLOOR = (1, 6)
+
+
+def check_jq(paths: Paths, report: DoctorReport) -> None:
+    """The `jq` the hooks find is 1.6 or newer, which they need.
+
+    A bot's session, and every hook in it, gets the PATH that its start builds, so `jq` is looked
+    for and asked there, not on the caller's PATH. Adds no row where that PATH has no `jq`."""
+    from .composer import _scheduler_tool_path
+
+    bots_path = _scheduler_tool_path(paths)
+    jq = shutil.which("jq", path=bots_path)
+    if jq is None:
+        return
+    needs = "the hooks need jq {}.{} or newer".format(*_JQ_FLOOR)
+    try:
+        result = subprocess.run(["jq", "--version"], capture_output=True, text=True, timeout=10,
+                                env={**os.environ, "PATH": bots_path})
+        said = result.stdout if result.returncode == 0 else ""
+    except (OSError, UnicodeError, subprocess.TimeoutExpired):
+        said = ""
+    found = re.match(r"jq-(\d+)\.(\d+)", said.strip())
+    if found is None:
+        report.add("jq", "warn", f"the version of {jq} could not be read; {needs}")
+        return
+    version = (int(found[1]), int(found[2]))
+    named = f"jq {found[1]}.{found[2]} at {jq}"
+    if version < _JQ_FLOOR:
+        report.add("jq", "warn", f"{named}: {needs}")
+    else:
+        report.add("jq", "pass", named)
 
 
 # ----------------------------------------------------------------------
@@ -1288,13 +1329,13 @@ def check_manifest_provenance(
     prov = read_manifest_provenance(paths)
     if prov is None:
         report.add("manifest-provenance", "warn",
-                   "composed by a claudlobby without provenance — apply the configuration with `claudlobby --root <data-root> host update apply FULL_COMMIT_SHA` to record its source")
+                   f"composed by a claudlobby without provenance — apply the configuration with `{APPLY_SETTINGS}` to record its source")
         return
     if prov.get("schema") != MANIFEST_PROVENANCE_SCHEMA:
         report.add("manifest-provenance", "warn",
                    f"provenance schema {prov.get('schema')!r} is not the "
                    f"{MANIFEST_PROVENANCE_SCHEMA} this build reads — not "
-                   "interpreting it; apply the configuration with `claudlobby --root <data-root> host update apply FULL_COMMIT_SHA` to record it again")
+                   f"interpreting it; apply the configuration with `{APPLY_SETTINGS}` to record it again")
         return
 
     changed = changed_manifest_inputs(fleet, paths, prov)
@@ -1306,7 +1347,7 @@ def check_manifest_provenance(
                    f"manifest changed since the running fleet was composed "
                    f"({', '.join(changed)}; composed {prov.get('composed_at')})"
                    + (f"; {how}" if how else "") +
-                   " — apply it with `claudlobby --root <data-root> host update apply FULL_COMMIT_SHA`; a bot reads bot.conf and CLAUDE.md at session start, so a running bot takes the change at its next restart")
+                   f" — apply it with `{APPLY_SETTINGS}`; a bot reads bot.conf and CLAUDE.md at session start, so a running bot takes the change at its next restart")
         return
 
     # Compose-time conditions are reported even when nothing has changed since:
@@ -1439,6 +1480,7 @@ def run_doctor(fleet: FleetConfig, paths: Paths, *,
     declared = _read_declared(fleet, paths)
     check_env_vars(fleet, paths, report, declared)
     check_env_modes(fleet, paths, report)
+    check_jq(paths, report)
     check_mcp_configs(fleet, paths, report)
     check_mcp_packages(fleet, paths, report)
     check_npx_cache(paths, report)

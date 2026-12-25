@@ -486,7 +486,7 @@ Missing required configuration refuses planning. Without the `plane-ui` release
 extra no unit is composed, as reported by the switch table.
 
 Stop the foreground server with Ctrl-C, then apply the setting with
-`host update apply FULL_COMMIT` through the existing operator CLI. This is an
+`claudlobby host update apply` through the existing operator CLI. This is an
 explicit handover after the computer is started or after first-team setup, not
 a second server during guided launch. A foreground collision refuses activation before pausing the fleet.
 Upgrades quiesce an already-managed owner service through the normal producer
@@ -692,7 +692,7 @@ program keeps refusing.
 | `claudlobby workstream` mutations | workstream construct and verb events | committed recording required; inspect an uncertain request before retrying |
 | `claudlobby/_runtime_scripts/briefing-trigger.sh` | briefing communications | `PLANE_EMIT_DISABLED=1` |
 | `claudlobby plane expire` (host timer) | a terminal `expired` on assignments overdue past the horizon — a Lane-B fact through normal ingest | `PLANE_EXPIRE_ENABLED` |
-| `claudlobby task withdraw` / `task escalate` | Fleet-owned acts on a canonical work item: a withdrawal records a terminal `cancelled` task event, and an escalation records a non-terminal question that remains visible while the work is open. Both accept queued work and use a durable request UUID; historical dispatch display and assignment IDs are not aliases. The granted bot forms use `claudlobby --json task ...`. | No action is claimed if the Plane write fails; a replay with the same request UUID returns the prior result. |
+| `claudlobby task withdraw` / `task escalate` | Fleet-owned acts on a canonical work item: a withdrawal records a terminal `cancelled` task event, and an escalation records a non-terminal question that stays until it is answered or taken back, or the work ends. Both accept queued work and use a durable request UUID; historical dispatch display and assignment IDs are not aliases. The granted bot forms use `claudlobby --json task ...`. | No action is claimed if the Plane write fails; a replay with the same request UUID returns the prior result. |
 | `claudlobby task nudge` | non-terminal `nudged` on canonical open work, including queued intake, plus a linked request from the actual caller to the selected fleet's implicit manager; both commit before shared native notification. `--by` is provenance. Request replay never resends | Recording or request persistence unavailable: refuses before notification; a later transport failure leaves the committed fact intact |
 | `claudlobby task recheck` (fleet timer invokes the selected CLI) | One digest to the current implicit fleet manager for up to eight overdue or ageing canonical open tasks, including queued work. The actual caller records one ask per named task before transport; only the primary digest message has a transmission and receiver proof. A request UUID freezes the selection, and a no-op sweep records a system fact so replay cannot acquire new work. | `TASK_RECHECK_ENABLED=0` skips the timer tick loudly; recording failure prevents the send. |
 
@@ -748,7 +748,7 @@ disagree on the same fleet. Details: `documentation/runbooks/plane-view.md`.
   authored fleet configuration with the recorded Plane projection. Incomplete
   authored enumeration or drift is a conflict, never a match; even a match
   does not prove that the reviewed configuration was applied or is running.
-  Apply authored changes with `host update apply FULL_COMMIT`.
+  Apply authored changes with `claudlobby host update apply`.
 - **The stdlib readers** (`claudlobby/_runtime_scripts/plane-readers.py`, `claudlobby/_runtime_scripts/plane-lookup.py`) — the
   plane answered from bash doors without paying the package import: the open
   list and the overdue set (SQL pinned byte-identical to
@@ -787,7 +787,7 @@ bookkeeping surface to reconcile.
    the current assignment (`reassigned`) and routes its successor.
 3. **The manager can ask you a question about a task** — `claudlobby --json task
    escalate TASK_ID --question "…" --request-id UUID` — and the work STAYS OPEN while you decide, and is EXEMPT from the
-   re-check timer below (item 5): it is the human's to answer, not the
+   re-check timer below until something else is recorded on the task (item 5): it is the human's to answer, not the
    manager's to be nagged about (the M-B fold's F5). Queued work can be escalated too. Each recorded raise is paged
    to the fleet's Telegram chat exactly ONCE, by fleet-pulse, as
    `NEEDS YOU (<fleet>): task <id> escalated by <manager>: <question>`, keyed
@@ -795,9 +795,13 @@ bookkeeping surface to reconcile.
    — the fold's F1: `state/pulse/` is host-global, one root composing several
    fleets, so a single shared marker directory let one fleet's forget-loop
    erase another's markers and re-page its whole backlog). The page is keyed
-   by the raise, not by a clock: it goes quiet when a later task act clears the raise
-   (progress, a report, a withdrawal, a reassignment) and speaks again if the
-   manager raises the row afresh. A nudge does not clear it.
+   by the raise, not by a clock. The question waits until you answer it, the
+   manager takes it back (`task question withdraw`) or the task ends: progress, a
+   report, a reassignment or a nudge does not clear it. So a task can have several,
+   at most 10; a card shows the one that has waited longest. A question from
+   before this rule still goes quiet at the next task act. The page does not know
+   about answers: if it could not be sent earlier, it can still come after the
+   question was answered or taken back, while the task is open.
 4. **You can poke open work** — `claudlobby --json task nudge TASK_ID
    --reason "why" --request-id UUID` records the nudge and asks the selected
    fleet's manager to revisit it. From Telegram, ask the manager to run it
@@ -808,9 +812,11 @@ bookkeeping surface to reconcile.
    carries the row's full identity), assignment and worker (or queued,
    unassigned) and any deadline — and is asked to read each with `task show`
    and record a decision or progress. A person's assignment is due only on its
-   own deadline, never on age (#2011). An escalated row is
-   never named (item 3); an "N escalated and waiting on the human" footer gives the
-   count where a digest is already going out for other reasons. A row already
+   own deadline, never on age (#2011). A row that waits for your answer is not
+   named (item 3), unless something was recorded on the task after the question: then
+   the message says that the question is still open, so that the manager takes it
+   back if it has the answer. An "N escalated and waiting on the human" footer
+   counts the others where a digest is already going out. A row already
    named inside the repeat window (24h) is skipped, and that skip is a PLANE
    READ: the ask itself is recorded per row, stamped
    `source_ref = task-recheck:<task_id>:<current_assignment_id|queued>:<request_id>`,
@@ -863,8 +869,8 @@ family-scoped metric-sample retention.
 
 | Switch | Ships | Scope | Carrier | Flip it with |
 |---|---|---|---|---|
-| `manager-checkin` | **off** — model spend — one manager turn per idle beat — and it injects into a live session | fleet job | fleet.yaml | defaults.jobs.manager-checkin.enroll: true in fleet.yaml, then claudlobby --root <data-root> host update apply FULL_COMMIT_SHA |
-| `plane-owner` | **off** — private write-capable endpoint can spend model budget and mutate operator configuration | host service | system.yaml enroll | host.jobs.plane-owner.enroll: true in this host's override, ~/.config/claudlobby/system.yaml (host jobs bypass the fleet merge) (plus tailscale and optional origin, socket and workspace origins), then host update apply FULL_COMMIT_SHA |
+| `manager-checkin` | **off** — model spend — one manager turn per idle beat — and it injects into a live session | fleet job | fleet.yaml | defaults.jobs.manager-checkin.enroll: true in fleet.yaml, then claudlobby host update apply |
+| `plane-owner` | **off** — private write-capable endpoint can spend model budget and mutate operator configuration | host service | system.yaml enroll | host.jobs.plane-owner.enroll: true in this host's override, ~/.config/claudlobby/system.yaml (host jobs bypass the fleet merge) (plus tailscale and optional origin, socket and workspace origins), then claudlobby host update apply |
 | `plane-prune-system-events` | **off** — deletes data — and unlike the sample lane beside it, this one could delete a RECORD rather than a sample, which is why it is an allowlist: a wrongly-pruned type breaks selfstart-snapshot.sh's boot gate, which fails closed on an unreachable receipt read but reads an ABSENT receipt as a certain no-receipt | door | host/root .env | PLANE_PRUNE_SYSTEM_EVENTS_ENABLED=1 in the host or root .env |
 | `plane-daemon` | **on** | host service | system.yaml enroll | host.jobs.plane-daemon.enroll: false in this host's override, ~/.config/claudlobby/system.yaml; removing an existing native consumer is currently refused by Git update |
 | `plane-expire` | **on** | host job | host/root .env | PLANE_EXPIRE_ENABLED=0 in the host or root .env |

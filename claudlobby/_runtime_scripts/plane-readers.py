@@ -208,17 +208,29 @@ COVERAGE_SQL = (
     "SELECT MIN(ingested_at), MAX(ingested_at), COUNT(*) FROM ingest_ledger"
     " WHERE (? IS NULL OR family = ?)"
 )
+#: The whole record's first and last row, in the order the ledger wrote them:
+#: two reads by its key, however long the record is.
+LEDGER_ENDS_SQL = (
+    "SELECT (SELECT ingested_at FROM ingest_ledger ORDER BY ingest_seq LIMIT 1),"
+    " (SELECT ingested_at FROM ingest_ledger ORDER BY ingest_seq DESC LIMIT 1)"
+)
 
 
-def coverage(conn: sqlite3.Connection, family: Optional[str] = None
-             ) -> tuple[Optional[str], Optional[str], int]:
+def coverage(conn: sqlite3.Connection, family: Optional[str] = None, *,
+             count: bool = True) -> tuple[Optional[str], Optional[str], Optional[int]]:
     """``(first, last, rows)`` of the plane's record, optionally per family.
 
     ``(None, None, 0)`` for a plane that holds nothing -- which is a real and
     legitimate state (a fleet that has not recorded yet) and NOT the same as a
     plane that cannot be reached. Reachability is the caller's `connect` to
     answer; this only ever describes a plane it already opened.
+
+    ``count=False`` is for a line that names a window, which prints no count:
+    the whole record is then not walked, and ``rows`` is None.
     """
+    if family is None and not count:
+        first, last = conn.execute(LEDGER_ENDS_SQL).fetchone()
+        return first, last, None
     row = conn.execute(COVERAGE_SQL, (family, family)).fetchone()
     if row is None:
         return None, None, 0
@@ -232,7 +244,7 @@ def _span_days(first: Optional[str], last: Optional[str]) -> Optional[float]:
     return max(b - a, 0) / 86400.0
 
 
-def coverage_line(first: Optional[str], last: Optional[str], rows: int,
+def coverage_line(first: Optional[str], last: Optional[str], rows: Optional[int],
                   window_s: Optional[float]) -> str:
     """The one wording every windowed door prints (#1658).
 
@@ -256,7 +268,7 @@ def coverage_line(first: Optional[str], last: Optional[str], rows: int,
     span = _span_days(first, last)
     start = first[:16].replace("T", " ") + "Z"
     if window_s is None or span is None:
-        return f"coverage: record starts {start} ({rows} row(s))"
+        return f"coverage: record starts {start}" + ("" if rows is None else f" ({rows} row(s))")
     win_d = window_s / 86400.0
     if span + 1e-9 >= win_d:
         return f"coverage: full {_fmt_days(win_d)} window (record starts {start})"
@@ -871,7 +883,8 @@ _RECEIPT_PARTIES_SQL = (
 )
 
 RECEIPT_HISTORY_SQL = (
-    "SELECT EXISTS (SELECT 1 FROM events e WHERE" + _RECEIPT_MATCH_SQL + ")"
+    "SELECT (SELECT e.ingest_seq FROM events e WHERE" + _RECEIPT_MATCH_SQL
+    + " ORDER BY e.ingest_seq DESC LIMIT 1) IS NOT NULL"
     + _RECEIPT_PARTIES_SQL + " WHERE c.msg_id=?"
 )
 
@@ -1227,14 +1240,15 @@ def unassigned_rows(conn: sqlite3.Connection, fleet: str, *, now: int, idle_thre
 # back with UTC `ts` and the original wall clock in `ts_local`; other
 # legacy row fields retain their contract. The door stamps occurred_at in UTC (`+00:00` once stored),
 # so `since` — normalised to that form by since_form — compares lexically on
-# the indexed column. The filters ride in the SQL: brief asks for one bot's day.
+# the indexed column. fleet_events adds that bound only when it has one: written
+# as `? IS NULL OR …`, no index serves it, and every row of the fleet is read.
+# The filters ride in the SQL: brief asks for one bot's day.
 FLEET_UID_SQL = "SELECT uid FROM identity_registry WHERE kind = 'fleet' AND alias = ? LIMIT 1"
 FLEET_EVENTS_PREFIX = "fleet-events:"
 FLEET_EVENTS_SQL = (
     "SELECT e.occurred_at, e.event, e.severity, e.subject_kind, e.subject_alias,"
     " e.detail, e.detail_truncated, e.event_id, e.ingest_seq FROM events e"
     " WHERE e.kind = 'system' AND e.fleet_uid = ? AND e.source_ref LIKE ?"
-    " AND (? IS NULL OR e.occurred_at >= ?)"
     " AND (? IS NULL OR e.event = ?)"
     " AND (? IS NULL OR lower(e.subject_alias) = lower(?))"
     " AND (? IS NULL OR e.event_id = ?)"
@@ -1332,8 +1346,10 @@ def fleet_events(conn: sqlite3.Connection, fleet: str, *, since: Optional[str] =
     alias = f"bot:{fleet}/{bot}" if bot and bot != "fleet" else None
     since = since_form(since)
     sql = FLEET_EVENTS_SQL
-    params = [uid, FLEET_EVENTS_PREFIX + "%", since, since,
-              event_type, event_type, alias, alias, event_id, event_id]
+    params = [uid, FLEET_EVENTS_PREFIX + "%", event_type, event_type, alias, alias, event_id, event_id]
+    if since is not None:
+        sql += " AND e.occurred_at >= ?"
+        params.append(since)
     if bot == "fleet":
         sql += " AND e.subject_kind = 'fleet'"
     if source is not None:

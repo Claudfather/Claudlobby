@@ -27,6 +27,7 @@ from types import SimpleNamespace
 from urllib.parse import urlsplit
 
 from ..command_result import CommandFailure, CommandOutput
+from ..paths import waiting_team_file
 from ..plane.owner_access import AccessDenied, AccessUnavailable
 from ..plane.owner_setup import OwnerSetup
 
@@ -1559,7 +1560,8 @@ def _computer_ready(paths, installation, profile, ssh, carrier, consent, *, wait
     Over SSH nothing listens: the address is the server's own logical key. On
     Linux the lasting service must answer ``/owner`` on the socket its settings
     name, for the origin native Tailscale reads for this computer now, within
-    ``wait`` seconds (``READY_SECONDS`` unless given); otherwise ``start_failed``.
+    ``READY_SECONDS``; otherwise ``service_silent``. An intent-first run gives its own
+    ``wait``, and there it is ``start_failed``, which a page answers with its full sequence.
     """
     from ..config import load_host_jobs
     from ..git_update import read_update
@@ -1578,6 +1580,8 @@ def _computer_ready(paths, installation, profile, ssh, carrier, consent, *, wait
             if time.monotonic() >= deadline:
                 break
             time.sleep(0.25)
+    if wait is None:  # Started, and its service doesn't answer: another try at the start is no cure.
+        raise StdioRefused("service_silent")
     record = read_update(installation)
     raise StdioRefused("start_failed", data={"line": _NOT_READY,
                                              "request_id": record["request_id"] if record else None})
@@ -1615,7 +1619,7 @@ def _intent_first(paths, installation, profile, state, *, consent, ssh):
     _computer_ready(paths, installation, profile, None, {}, consent, wait=INTENT_FIRST_READY_SECONDS)
 
 
-def _link_claude(paths, store, package, state, *, consent, profile, ssh, replace=False):
+def _link_claude(paths, store, package, state, *, consent, profile, ssh, replace=False, signs_in=False):
     """The computer run with the link intent: one link approval for Claude sign-ins on a started computer.
 
     Reached only when the start carries ``link_claude``, after the run's own admission (the
@@ -1642,6 +1646,12 @@ def _link_claude(paths, store, package, state, *, consent, profile, ssh, replace
     saved one, so neither ``already_linked`` nor ``credential_present`` refuses. The card then carries
     ``replaces: true``, and so does the approval; nothing is changed until the new sign-in is complete. With
     nothing saved, the card and the approval are the ordinary ones.
+
+    ``signs_in`` (the start's ``"signin"`` or ``"signin_replace"``): the yes is for a sign-in over this very run,
+    which stays open for it (``link_signin.py``) and answers ``claude_linked``. The card then also names the owner,
+    the workspace and the website user, as the start card does, and ``earlier``: what is known of the last such
+    sign-in, or null. One that still runs with no code handed over doesn't refuse ``signin_live``: the card names
+    it and a yes ends it.
     """
     from .operator_context import require_operator_context
     from .owner_stdio import StdioRefused
@@ -1666,7 +1676,12 @@ def _link_claude(paths, store, package, state, *, consent, profile, ssh, replace
     def current():
         with store._connection() as conn:
             return ProviderSignin._current(conn)[0] if "setup_provider" in _names(conn) else None
-    if signin_running(root):
+    links = LinkStore(store)
+    earlier = links.earlier() if signs_in else None
+    ends = None  # the attempt of another such run that a yes ends: no code was handed over under it
+    if earlier is not None and earlier["state"] not in _TERMINAL and not earlier["code_sent"]:
+        ends = earlier["attempt_id"]
+    if ends is None and signin_running(root):
         refusal = held_refusal(root, current())
         if refusal == "signin_unconfirmed":
             # A begin elsewhere may have committed a new attempt since the row was read: decide from a fresh read.
@@ -1694,9 +1709,16 @@ def _link_claude(paths, store, package, state, *, consent, profile, ssh, replace
     except OSError:
         raise StdioRefused("environment_format") from None
     require_operator_context(root)  # the started computer's own gate, never a fresh computer's
-    links = LinkStore(store)
     try:
         under = links.standing()  # from before the first card, so every yes was given under it
+        named = {}
+        if signs_in:
+            from ..plane.owner_start import for_whom
+            _, binding = store.workspace().status()
+            if binding is None or links.connected._snapshot(binding) != under[1]:
+                raise AccessDenied("setup_denied")
+            named = {**for_whom(binding, "sign in to Claude on this computer" + (
+                ", in place of the saved sign-in," if replaces else ""), "one sign-in, several tries"), "earlier": earlier}
     except AccessDenied as exc:
         raise StdioRefused(exc.code) from None
     attempted = getattr(profile, "_provider_attempted", False) is True
@@ -1708,17 +1730,20 @@ def _link_claude(paths, store, package, state, *, consent, profile, ssh, replace
         except SigninRefused as exc:
             raise StdioRefused(exc.code) from None
         consent.approve("link_provider", {"provider_signin": scope, "source_revision": package.source_revision,
-                                          "unused_seconds": LINK_UNUSED_SECONDS, "seconds": LINK_SECONDS, **replaces})
+                                          "unused_seconds": LINK_UNUSED_SECONDS, "seconds": LINK_SECONDS, **replaces, **named})
         consent.check_cancel()
         try:
             check_scope(scope, root)  # the approved card names what is written
-            approval = links.write(scope, under=under, **replaces)
+            approval = links.write(scope, under=under, **replaces, **({"over_run": True, "ends": ends} if signs_in else {}))
         except AccessDenied as exc:
             raise StdioRefused(exc.code) from None
     except BaseException as exc:
         if not installed:
             raise
         raise StdioRefused(_installed_ending(exc)) from exc
+    if signs_in:
+        from .link_signin import sign_in
+        return CommandOutput(sign_in(consent, links, approval))
     return CommandOutput({"state": "link_ready", "generation": approval.generation})
 
 
@@ -1728,7 +1753,9 @@ def _team_run(paths, store, package, state, team, *, consent, ssh):
 
     Reached only after the run's own admission, as the link intent is. Refused first ``not_here`` (not
     Linux, or over SSH), ``not_started``, then ``team_start_failed`` when ``team_state`` reads
-    ``failed``: that start needs help this run cannot give. With a goal, a start launching refuses
+    ``failed``: that start needs help this run cannot give. Only when all that is left of it is the team
+    file the person had changed (``kept_file``), ``again`` in the intent passes over it: the plan marks that
+    start cleared, the file stays, and the card names it. With a goal, a start launching refuses
     ``busy`` and a team already added or running ``team_exists``, before any plan (whose clearing writes);
     then ``plan_team``'s refusals follow in its order (``not_started``, ``not_linked``, ``team_exists``,
     ``busy``, ``use_full_guide``, ``setup_denied``, ``goal_format``, ``project_exists``: no free project
@@ -1753,7 +1780,7 @@ def _team_run(paths, store, package, state, team, *, consent, ssh):
         raise StdioRefused("not_started")
     try:
         current = team_start.team_state(store, package.installation)
-        if current["state"] == "failed":
+        if current["state"] == "failed" and not ("kept_file" in current and team.get("again")):
             raise StdioRefused("team_start_failed")
         if "goal" not in team and current["state"] in ("goal_unsent", "unfinished"):
             return _finish_team(paths, store, package, current, consent=consent)
@@ -1962,7 +1989,7 @@ def run_computer(args, paths, store, *, consent, profile, ssh=None):
     dispatches. It never waits for the updater and never continues a record:
     its exit is what lets the updater proceed, so it never answers
     ``computer_ready`` in the process that dispatched a start. No Claude card is
-    asked without the link intent (``args.link_claude``, only ever ``True``; ``args.replace_claude`` beside it),
+    asked without the link intent (``args.link_claude``, only ever ``True``; ``args.replace_claude`` and ``args.link_signin`` beside it),
     which goes to ``_link_claude`` instead, and no team card without the team
     intent (``args.start_team``, a dict), which goes to ``_team_run``, no answer card without the
     answer intent (``args.answer``, a dict), which goes to ``_answer_run``, and no project card
@@ -2010,7 +2037,8 @@ def run_computer(args, paths, store, *, consent, profile, ssh=None):
         _intent_first(paths, installation, profile, state, consent=consent, ssh=ssh)
     if getattr(args, "link_claude", False) is True:
         return _link_claude(paths, store, package, state, consent=consent, profile=profile, ssh=ssh,
-                            replace=getattr(args, "replace_claude", False) is True)
+                            replace=getattr(args, "replace_claude", False) is True,
+                            signs_in=getattr(args, "link_signin", False) is True)
     if team is not None:
         return _team_run(paths, store, package, state, team, consent=consent, ssh=ssh)
     if answer is not None:
@@ -2030,6 +2058,8 @@ def run_computer(args, paths, store, *, consent, profile, ssh=None):
         if outcome == "started":  # Finished since it was read; this run dispatched nothing.
             return _computer_ready(paths, installation, profile, ssh, carrier, consent)
         return _computer_handoff(outcome, ids)
+    if line := waiting_team_file(paths.root):  # Before any card: the start would refuse after the last one.
+        raise StdioRefused("start_failed", data={"line": line, "request_id": None})
     typed = {"consent": consent}
     profile.prepare_directories(consent, paths, **({"ssh_policy": True} if ssh is not None else {}))
     if ssh is not None:
@@ -2072,7 +2102,8 @@ def run_computer(args, paths, store, *, consent, profile, ssh=None):
         workspace_state, binding = store.workspace().status()
     if (workspace_state != "active" or binding.issuer != config["workspace_issuer"]
             or binding.operational_origin != config["workspace_origin"]):
-        raise CommandFailure("conflict", "retained workspace differs or is inactive; inspect workspace-status; no binding was replaced")
+        # It ended, it is from an earlier pairing, or it is another website's. It is never replaced here.
+        raise StdioRefused("workspace_link_differs")
     # The guide's own listener is drained above; the lasting service may now take the socket.
     outcome, ids = owner_start.start(paths, store, None, consent=consent, owner_plan=plan,
                                      directory=profile.units)

@@ -81,6 +81,16 @@ source contract, including the saved-reference `transport` field, is in
 The reciprocal [website and host contract](https://github.com/Claudfather/claudfather.ai/blob/main/documentation/architecture/host-contract.md)
 describes the account and document handoff side.
 
+### The computer run's start card
+
+`start_workspace` is the computer run's last card. Its scope names who the start is for, from the computer's own
+records and under the keys the earlier cards use: `principal` and `host_uid` as `pair_owner` has them, and
+`workspace_id`, `app_user_id`, `issuer` and `operational_origin` as `bind_workspace` has them (that card names the
+owner under the same two keys). `effects` has one line that names the owner, the workspace and the website user. The
+other keys list what the start installs. A yes counts for the owner and the link on the card only: when either changes
+before the yes, nothing starts and the run ends with `conflict`. Once the computer is paired and linked, the next run
+asks again, with the names as they are then. A computer on an older version leaves these seven keys out.
+
 ### The computer run's link intent
 
 The computer run (`owner-guide-computer-v1`, prelude word `computer`) can be
@@ -92,7 +102,9 @@ Claude sign-ins
 The client asks only by sending `link_claude: true`, on the prelude's first line
 and on the start; without it both are exactly as before, and the run can ask no
 Claude card. On the first line the key is only ever `true`; on the start it is
-`true` or `"replace"`. Only the computer run takes it; anything else is
+`true`, `"replace"`, `"signin"` or `"signin_replace"`; the last two are
+[a sign-in over the run itself](#a-sign-in-over-the-run-itself), and what follows
+here is about the first two. Only the computer run takes it; anything else is
 `invalid_request`. A link run sends only the hello, the cards
 `install_provider` (only when Claude is missing) and `link_provider`, the state
 `provider_installing` (`state`, `platform`, `provider_version`), the result
@@ -139,6 +151,59 @@ with, at work or not. A second replacement, or one during an update, is refused
 as any sign-in is. A computer that does not know
 the word answers `invalid_request`; it needs an update first.
 
+#### A sign-in over the run itself
+
+With `link_claude: "signin"`, or `"signin_replace"` for a new sign-in in place of the
+saved one, one yes is followed by the sign-in on the same line, and the run answers
+`claude_linked` (`state`, `generation`) when it is saved. No session takes part: the
+sign-in calls refuse such an approval, and the parts read doesn't show it. The
+refusals before the card, their order and the install card are the ones above.
+
+**Who can do it.** Whoever may sign in to the computer as its bots' account can link
+Claude here. The computer doesn't check which person is on the line. The
+`link_provider` card names, from the computer's own records and under the keys the
+start card uses, the owner, the workspace and the website user the yes is for
+(`principal`, `host_uid`, `workspace_id`, `app_user_id`, `issuer`,
+`operational_origin`, `effects`). The yes counts for that owner and that link only:
+they are read again before the sign-in begins, before a code is handed to Claude and
+before the sign-in is saved. After a change the run ends and nothing is saved.
+
+**`earlier`** on that card is null, or the last such sign-in while its 25 minutes
+last: `attempt_id`, `state`, `reason` and `code_sent`. One that is still `starting` or
+`waiting` has no code yet, and a yes ends it. One whose code was sent is never ended
+by another run, which is refused `signin_live`. `unknown` means that nobody
+can tell how it ended, for example because its process was killed.
+
+**After the yes** the run sends states, each when it changes and again at least every
+two and a half minutes, so the line is never silent for long:
+
+| State | Carries | Means |
+| --- | --- | --- |
+| `signin_starting` | | Claude is being asked for its link |
+| `signin_waiting` | `url`, `expires_at` | open the link; `expires_at` is the last moment for a code |
+| `signin_code_refused` | `reason` | `signin_code_invalid`: not a whole code for this link. `signin_code_unavailable`: no code is taken now. The run goes on |
+| `signin_checking` | | a code was sent |
+| `signin_ended` | `reason` | this try is over, and another may begin under the same yes |
+
+The page sends `submit_code` (`code`), `new_code` after `signin_ended`, and `cancel`.
+A code is never sent back or written down. After 20 refused codes the next one ends
+the run: `too_many_codes`. Every refusal of the sign-in itself also carries
+`code_sent`: whether Claude was given a code, or null when the computer can't say.
+
+**When the line breaks** before a code, the sign-in ends. After a code the
+run is made to go on alone until the sign-in is saved or refused, for two minutes at
+most. That is tested with processes and pipes, not yet on a real computer whose
+connection broke, so a page promises nothing: it says "Checking what the computer
+did". The next run tells: `already_linked`, or `earlier` on its card. For
+a replacement, `connected` there means that the new sign-in is in use, and any other
+ending but `unknown` that the earlier one still is. Only `cancel` stops a sign-in whose
+code was sent, as long as the line can be read (a line the computer doesn't know ends that too), and one saved before the `cancel` answers `claude_linked`.
+
+**An update** ends a sign-in that has no code (`busy`). For one whose code was sent it
+waits, those same two minutes at most.
+
+#### Endings after an install
+
 Every ending after the install card installed Claude in this run that writes no
 approval is that ending's word prefixed `installed_`, so the page can say Claude
 is installed but not linked: `installed_declined` and `installed_expired` (the
@@ -167,7 +232,9 @@ The computer run asks for it only with its team intent
 ([the contract](../first-team-setup.md#the-computer-runs-team-intent)):
 `start_team: true` on the prelude's first line, and on the start an object,
 `{"goal": "<text>"}` to start a team or `{}` to send the goal of one whose finish
-never sent it. It never comes with `link_claude`. The goal is 1 to 2000 code
+never sent it. Either may carry `"again": true`, which passes over a failed
+start that left only a changed team file (`kept_file` in `team.start`). It never
+comes with `link_claude`. The goal is 1 to 2000 code
 points, well formed and with no NUL, so this one start may be up to 32,768
 bytes, and the relay's input limit must admit it; every other input frame stays
 at 16,384. The prelude's `start_team: true` is advisory: core acts on the
@@ -180,8 +247,9 @@ take the marked answer, which carries `actor_alias`; the finish's must be the
 name its card shows. Its longest card line, a 2000-code-point astral goal with
 the whole card, is about 28,000 bytes, inside the 32 KiB output line. Core names
 every refusal; the order and the words are in the contract. `team_start_failed`
-means a start that stopped or failed and needs help the website cannot give
-yet.
+means a start that stopped or failed. When `team.start` has `kept_file`, a run
+with `again` starts the team, and its card names the kept file; otherwise the
+start goes on by its `request_id` (`update-continue`).
 
 ### After a run approves Claude sign-ins
 

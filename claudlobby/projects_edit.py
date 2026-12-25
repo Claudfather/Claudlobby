@@ -420,10 +420,11 @@ def _same_inputs(prior, rendered, source, candidate):
     checkout and its state as Git keeps it (``_as_git_keeps``): the two checkouts were made under
     different umasks. No other input may be missing or extra.
     """
+    from .config_plan import same_input
     moved = source is not None and candidate is not None and candidate != source
     matched = set()
     for key, state in prior.inputs.items():
-        if rendered.inputs.get(key) == state:
+        if same_input(rendered.inputs.get(key), state):
             matched.add(key)
             continue
         path = Path(key)
@@ -432,7 +433,7 @@ def _same_inputs(prior, rendered, source, candidate):
         theirs_key = str(candidate / path.relative_to(source))
         theirs = rendered.inputs.get(theirs_key)
         if (theirs is None or theirs["follow_links"] != state["follow_links"]
-                or _as_git_keeps(theirs["state"]["node"]) != _as_git_keeps(state["state"]["node"])):
+                or not same_input(_as_git_keeps(theirs["state"]["node"]), _as_git_keeps(state["state"]["node"]))):
             return False
         matched.add(theirs_key)
     return matched == set(rendered.inputs)

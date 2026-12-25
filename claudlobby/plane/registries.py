@@ -73,6 +73,8 @@ FIELD_POLICY: dict[tuple[str, str], dict] = {
     # for a task never filed into one. No cap, like `pr_role`: the door reads
     # it from the task's own record, never from anything a caller types.
     ("task", "workstream_id"): {"class": "METADATA"},
+    # Same class, same reason: without it a question stops waiting at the task's next event. No cap: it is `true`.
+    ("task", "stays"): {"class": "METADATA"},
     ("workstream_event", "note"): {"class": "CONTENT", "cap": 4_096},
     ("workstream_event", "waiting_on"): {"class": "METADATA"},
     ("workstream_event", "next_step"): {"class": "CONTENT", "cap": 4_096},

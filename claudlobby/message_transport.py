@@ -22,6 +22,10 @@ end, and ``press_held_enter`` presses nothing. The pane alone cannot tell: on Cl
 Code 2.1.319 a compacting pane's footer draws "esc to interrupt" while its box
 is empty or shows queued messages, but not while a message sits typed in the
 box, and its "Compacting conversation…" line is not the activity line's shape.
+A compaction that outlives the wait refuses a send its caller can run again
+(``repeatable``, #3041): text typed there can stay in the box, unsubmitted, long after
+the compaction, and until it is gone every other message is refused. A send that comes
+once only goes in then, as to any busy bot, since a refusal would lose it.
 ``compaction_lease`` is the one read: it runs the reader that
 lib-common's compaction_lease_left runs, the same text, so the two cannot differ.
 """
@@ -75,6 +79,8 @@ class TransportDestination:
 # The transport's reason when the recipient's session is not there at all. A planned
 # restart holds exactly this failure (planned_restart), so it is named once, here.
 SESSION_ABSENT = "native session precheck dropped the send"
+# Its reason when a compaction outlived the wait of a send that can be repeated (#3041).
+COMPACTING = "recipient was still compacting after the wait; nothing was sent"
 
 
 @dataclass(frozen=True)
@@ -230,27 +236,27 @@ def compaction_lease(package: PackageResources, destination: TransportDestinatio
 
 
 def _await_compaction(package: PackageResources, destination: TransportDestination,
-                      read) -> float | None:
+                      read, repeatable: bool) -> bool:
     """Wait while a compaction lease names the destination's bot, at most
-    _COMPACTION_WAIT_S (#1053, build PR 6). Returns the seconds waited, or None
-    when no lease named it at the first read. Past the limit, or once the slot
-    cannot be read, the send goes on as to any busy bot."""
+    _COMPACTION_WAIT_S (#1053, build PR 6). True when one still does at the limit and the
+    send is ``repeatable``: then it must not go in (#3041). Any other send goes on past
+    the limit as to any busy bot, and so does every send once the slot cannot be read."""
     start = _clock()
     left = read(package, destination)
     if left is None:
-        return None
+        return False
     while left is not None:
         elapsed = _clock() - start
         if elapsed >= _COMPACTION_WAIT_S:
             break
         _sleep(max(0.2, min(_COMPACTION_POLL_S, left, _COMPACTION_WAIT_S - elapsed)))
         left = read(package, destination)
-    waited = _clock() - start
-    state = ("its compaction is still in flight, so the message goes in now, as to a busy bot"
-             if left is not None else "its compaction has ended")
-    print(f"message transport: waited {waited:.0f} s for {destination.fleet}/{destination.session}; "
+    refused = left is not None and repeatable
+    state = ("its compaction has ended" if left is None else "its compaction is still in flight, so "
+             + ("nothing was sent" if refused else "the message goes in now, as to a busy bot"))
+    print(f"message transport: waited {_clock() - start:.0f} s for {destination.fleet}/{destination.session}; "
           f"{state}", file=sys.stderr)
-    return waited
+    return refused
 
 
 def _await_start(destination: TransportDestination, began: float) -> bool:
@@ -285,6 +291,8 @@ _REFUSALS = {
         "a stop is on record for the recipient (see its bot status); nothing was sent",
     b"pane_send: recipient-menu-open; no payload or Enter was sent\n":
         "recipient pane showed a menu; nothing was sent",
+    b"pane_send: recipient-first-use; no payload or Enter was sent\n":
+        "recipient waits at one of Claude's first-use screens (see its bot status); nothing was sent",
     b"pane_send: recipient-copy-mode; no payload or Enter was sent\n":
         "recipient pane was in tmux copy mode with a client attached; nothing was sent",
     b"pane_send: recipient-mode-not-left; no payload or Enter was sent\n":
@@ -316,7 +324,7 @@ _UNSUBMITTED = {
 
 def send(package: PackageResources, destination: TransportDestination, *, message_id: str | None,
          body: str, timeout: float = 30, runner=None, lease=None,
-         idle_only: bool = False) -> TransportOutcome:
+         idle_only: bool = False, repeatable: bool = False) -> TransportOutcome:
     """Attempt exactly one native submission; no automatic payload/Enter retry.
 
     ``message_id`` names a message the caller has recorded: the text ends in its
@@ -324,6 +332,9 @@ def send(package: PackageResources, destination: TransportDestination, *, messag
     The runner seam has subprocess byte-input semantics. Only pre-call validation
     inability to launch, native no-session preflight, and observed occupied input
     refused before writing are definite failures.
+    ``repeatable`` says that the caller can run this same request again: a compaction that
+    outlives the wait below is then a definite failure too (``COMPACTING``), with nothing
+    typed. Without it the text goes in, because nobody would send it a second time.
     With ``idle_only`` the native helper also refuses, typing nothing, when the
     capture it takes under the recipient's send lock, its last look before the
     first keystroke, shows a running turn or cannot be read.
@@ -370,7 +381,8 @@ def send(package: PackageResources, destination: TransportDestination, *, messag
         from .planned_restart import held_message_ids
         if message_id in held_message_ids(destination.root):
             env["PANE_SEND_ACCEPTED"] = "1"
-    _await_compaction(package, destination, lease or compaction_lease)
+    if _await_compaction(package, destination, lease or compaction_lease, repeatable):
+        return TransportOutcome("failed", reason=COMPACTING)
     if not _await_start(destination, began):
         return TransportOutcome("failed", reason=SESSION_ABSENT)
     command = ["/bin/bash", "--noprofile", "--norc", "-c", _SCRIPT, "message-transport",

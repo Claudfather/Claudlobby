@@ -134,7 +134,7 @@ def _git(git_dir: Path, *args: str, **kwargs) -> str:
 
 
 def commit_title(bot_id: str, name: str) -> str:
-    """The name a bot commits and signs with: its display name, else its id made readable."""
+    """The name a bot commits and signs with: its ``name``, else its id made readable."""
     title = name if name != bot_id else bot_id.replace("-", " ").title()
     return title if title.isprintable() else bot_id
 

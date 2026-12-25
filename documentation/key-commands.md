@@ -65,7 +65,7 @@ claudlobby canary manager <ID> accept-input   # resume input on that same offlin
 claudlobby canary down <ID>  # only the ID printed by up or list; up prints this command with the CLI to use
 
 # Operations
-claudlobby bot start <bot>  # start a declared bot through the lifecycle owner
+claudlobby bot start <bot>  # start a declared bot through the lifecycle owner; one that waits at Claude's first-use screens is started again
 claudlobby fleet start  # enroll and start the selected fleet's bots
 claudlobby fleet reconcile  # audit the fleet's supervision state
 claudlobby fleet status  # fleet health dashboard
@@ -102,7 +102,7 @@ claudlobby bot move <bot> --to <fleet> # refuses today: Git roster changes are n
 
 # A manager's acts on one open task (#1481), and the check-in
 claudlobby --json task withdraw TASK_ID --reason "…" --request-id UUID  # terminal withdrawal
-claudlobby --json task escalate TASK_ID --question "…" --request-id UUID  # non-terminal: ask a human
+claudlobby --json task escalate TASK_ID --question "…" --request-id UUID  # non-terminal: ask a human; it waits until answered, taken back or the task ends (at most 10 on a task)
 claudlobby --fleet F task question answer QUESTION_ID --text "…" --request-id UUID  # a person's answer, at this computer's terminal; the bot that asked is told
 claudlobby --fleet F task question show QUESTION_ID  # the question and its answer; `fleet inbox` lists the IDs
 claudlobby --json task question withdraw QUESTION_ID --request-id UUID  # the bot that asked, or the lead, takes it back
@@ -135,8 +135,12 @@ to restart the bots that still have the old one, and restart only those you name
   most commands and editors put one there, and nothing else is changed: a value with any other line break, or with a space
   at its start or end, is refused. After a save from a file, that file still has the key, and the command says so. Never
   type a value into the command itself: your shell would keep it, and the command refuses it without repeating it.
-- **Keys that are files.** A key whose name ends in `_PATH` has the whole path of a file as its value. Type that path;
-  `--file` is refused for such a name.
+- **Keys that are files.** A key whose name ends in `_PATH` has the whole path of a file as its value. For such a name,
+  `--file PATH` takes the file itself: `set` tests it, saves a copy of it for this user only, under `state/keys/` in the
+  installation, and gives the bots the copy's path. Each save makes a new copy. No older one is changed or deleted, and at
+  the end `set` names those that are still there. You can also leave `--file` out and type a path: then the bots read that
+  file where it is. When a bot has both isolation and the sandbox on, its shell cannot open the copy, and the summary says
+  so. A `_PATH` name that is no key, such as a folder's, takes only a path that you type.
 - **Several keys at once.** `set` takes several names, such as a client's ID and its secret. It asks for each value, tests
   them as the bots would have them together, says for each what a yes does, and asks once. All of them are saved in one step,
   or none, and each bot is offered one restart. A name that you give no value for, with Enter, stays as it is. The end says for
@@ -174,23 +178,36 @@ to restart the bots that still have the old one, and restart only those you name
     stopped one that uses the key. A bot of this team that has the key and declares no use of it is offered a restart too;
   - every file that those bots start from: each `.env`, `bot.conf` and `.mcp.json`, Claude's settings and account files, the
     files under `secret_files:`, and the folders of the Telegram channels and of the bot that sends the alerts;
-  - the files that it finds named in those by a whole path, such as a private key's file, one that a `.` line reads, or one
-    that a connector's program is given. Of a folder that is the `.env` in it. Large programs, claudlobby's own files and what
-    a settings file denies are left out;
+  - the files that it finds named in those, in `env:` of fleet.yaml and in the variables of the running bots, by a whole path
+    or one that begins in the bot's own folder. Such a file is a private key's, one that a `.` line reads, or one that a
+    connector's program is given. Of a folder that is the `.env` in it. Large programs, claudlobby's own files and what a
+    settings file denies are left out;
+  - this account's settings for a GitHub App, which `host github-app setup` writes;
   - this computer's GitHub sign-in (`gh`), when the old key looks like a GitHub token.
+
+  A private key between its `BEGIN` and `END` lines is known in every such form that `openssl` can open, and without those
+  lines in the form that the old one has. For one that `openssl` can't open, as with a passphrase, in OpenSSH's own form or
+  saved as bytes (`.der`, `.p12`), the command says that it may be the old key.
+
+  For a key that is a file, `set` looks for the old file in all of these too, by whatever path or link that is named there, and
+  for the key in it. That goes for the file that the bots had until now, and for each older copy of the same key. A bot that
+  has one of them counts as having its key, also when that file was changed or deleted since: its program may have read it
+  before, and only a restart ends that. When the new file has the same key in it as the one before, `set` says that. `remove`
+  takes only the path away, and says nothing of the file or its key.
 
   For each place that has it, the command names the place, what to do there, and to keep the old key. It says the same when
   what the bots have instead is not known to work, or changed after it was tested. A bot that a file may give the old key at
   each start is named with that file, which has to change first. When it does not find the key, it says where it looked, with
-  each named file that it found and looked in, names what it could not look at, and says that you can delete the key at its
-  provider if nothing else uses it. So a file that is not in that list was not looked in. It only reads: it runs no line of a
-  file, and a line of a `.env` whose text does not tell which file it reads is one of the places that it could not look at. Of
-  a file in a folder that is closed to this account it names the folder, and nothing else of the text.
+  each file that it found named in another one and looked in, names what it could not look at, and says that you can delete the
+  key at its provider if nothing else uses it. So a file that is not in that list was not looked in. It only reads: it runs
+  no line of a file, and a line of a `.env` whose text does not tell which file it reads is one of the places that it could
+  not look at. So is a text that has the name of the old file in a path that leads to no file from here. Of a file in a folder
+  that is closed to this account it names the folder, and nothing else of the text.
 - **Where it does not look.** In other programs and other computers, and in the files where a program keeps a sign-in of its
-  own, such as `~/.netrc`; in what a shell reads by itself, such as `~/.zshenv`; in what a named file names in turn; in a
-  change of fleet.yaml that is not applied yet; and inside an encoded text, such as base64 or UTF-16. It also cannot see what a settings
-  file gave a connector before that file was changed, until its bot restarts. If the key is in use in such a place, replace it
-  there before you delete it.
+  own, such as `~/.netrc`; in what a shell reads by itself, such as `~/.zshenv`; in the files that a named file names in turn;
+  in a change of fleet.yaml that is not applied yet; and inside an encoded text, such as base64, UTF-16 or a private key in a
+  web address. It also cannot see what a settings file gave a connector before that file was changed, until its bot restarts.
+  If the key is in use in such a place, replace it there before you delete it.
 
 With `--json`, both put these in `data`, also when you change nothing or the save fails. After Ctrl-C it can be empty. No
 field has any part of a value.
@@ -205,6 +222,7 @@ field has any part of a value.
 | `keys[].test[]`, `untested` | What the provider answered for this key and for each one tested with it, or why it could not be tested |
 | `keys[].bots[]` | How each bot that uses the key stands at the end: what it `reads` when it starts, what it `runs_with`, whether it `may_use_the_old_one`, whether it is `stopping` and was `restarted`, and the `problem` its restart reported |
 | `keys[].keep_the_old_one` | The reasons to keep the old key, an empty list when it was not found, or null when there was no other key or it was not looked for |
+| `keys[].older_files[]` | The older files of a key that is a file, as far as they are still there. For `remove` it is always empty |
 | `keys[].not_looked_in`, `gaps` | What could not be looked in, and what was not recorded or not sent |
 
 `connector keys list` reads only: it asks no provider and changes nothing. It has one block per key and place, by name.

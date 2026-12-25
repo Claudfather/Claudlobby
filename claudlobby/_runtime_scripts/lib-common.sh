@@ -566,11 +566,14 @@ session_cli_path() {
 # --- Browser processes ------------------------------------------------------
 # What makes a process a browser: anchored alternatives over its executable's
 # name, so `chrome-notes.sh` or a checkout named `playwright-tests` is not one.
-# `headless_shell` is what recent Playwright execs; the crashpad handlers are
-# the stragglers that outlive a browser. orphan-browser-reaper.sh reaps by it
-# and fleet-pulse's browser check reports by it (#2332), so the two never
-# disagree about what a browser is.
-BROWSER_EXE_PATTERN='^(chromium|chromium-browser|chrome|google-chrome|google-chrome-stable|Google Chrome|Google Chrome Helper|chrome_crashpad_handler|crashpad_handler|headless_shell|playwright|playwright.sh|msedge|Microsoft Edge)$'
+# Playwright's headless browser is `headless_shell` or, in newer builds,
+# `chrome-headless-shell`; the crashpad handlers are the stragglers that outlive
+# a browser. orphan-browser-reaper.sh reaps by it and fleet-pulse's browser check
+# reports by it (#2332): one list for both. The check reads an executable's own
+# name. The reaper reads a process's comm, which Linux cuts at 15 characters, so
+# the newer shell is in the list as `chrome-headless` too. The other long names
+# are not here in their cut form, so on Linux the reaper does not see them.
+BROWSER_EXE_PATTERN='^(chromium|chromium-browser|chrome|google-chrome|google-chrome-stable|Google Chrome|Google Chrome Helper|chrome_crashpad_handler|crashpad_handler|headless_shell|chrome-headless-shell|chrome-headless|playwright|playwright.sh|msedge|Microsoft Edge)$'
 
 # --- Portable external tools ------------------------------------------------
 # timeout(1) and flock(1) are GNU/util-linux — absent on a stock macOS host.
@@ -2103,6 +2106,9 @@ bridge_fence_write() {
 #                                                       bring one. A token that
 #                                                       could not be read keeps
 #                                                       the whole wait
+#   the tmux pair is given, and the window waits at  -> first_use: return 1 at
+#   one of Claude's first-use screens                  once, as it does not get
+#   (pane_first_use)                                   past one by itself
 #   the tmux pair is given and the session is gone  -> "crashed": return 2,
 #                                                       at once, ahead of the
 #                                                       poll
@@ -2112,8 +2118,8 @@ bridge_fence_write() {
 # (this file's own test suite, driving bridge_state's state machine directly)
 # omits them and the crash check is simply skipped.
 #
-# Prints exactly one state on stdout -- up, no_handle, no_token, not_mine,
-# no_bridge, unknown, or crashed -- and nothing else: no timestamps, no log
+# Prints exactly one state on stdout -- up, no_handle, no_token, first_use,
+# not_mine, no_bridge, unknown, or crashed -- and nothing else: no timestamps, no log
 # lines. start-bot.sh owns every POLL_START/READY/CRASH/TIMEOUT line and the
 # elapsed-time arithmetic they print; this function only answers "is it
 # ready, and if not, what did bridge_state last say".
@@ -2160,6 +2166,10 @@ wait_bridge_ready_state() {
                 fi
                 ;;
         esac
+        if [ -n "$tmux_session" ] && window_first_use "$tmux_socket" "$tmux_session" >/dev/null; then
+            printf '%s' "first_use"
+            return 1
+        fi
         now=$(date +%s)
         delta=$((now - last))
         if [ "$delta" -lt 0 ] || [ "$delta" -gt "$_step_s" ]; then
@@ -2185,7 +2195,9 @@ wait_bridge_ready_state() {
 # once, WAIT_BRIDGE_READY_OUTCOME refused or unknown, where a ceiling reached
 # returns 1 with the outcome empty. So has one that logged BRIDGE_MISSING
 # no_token, when the bot is known to have no token (bot_token_state): outcome
-# no_token. A token that could not be read keeps the whole ceiling.
+# no_token. A token that could not be read keeps the whole ceiling. And so has one
+# that logged FIRST_USE, while its window still waits there: the outcome is
+# bot_first_use's line. An earlier start can have logged it after the same marker.
 #
 # Why a marker, not a byte offset (#696 review, finding 1): log-rotate.sh keeps
 # only a line-count tail, so a rotation mid-restart-window invalidates a byte
@@ -2233,6 +2245,9 @@ wait_bridge_ready() {
             *BRIDGE_UNVERIFIED*) WAIT_BRIDGE_READY_OUTCOME=unknown; return 1 ;;
             *'BRIDGE_MISSING no_token'*)
                 if [ "$(bot_token_state "$bot_dir")" = none ]; then WAIT_BRIDGE_READY_OUTCOME=no_token; return 1; fi ;;
+            *FIRST_USE*)
+                WAIT_BRIDGE_READY_OUTCOME="$(bot_first_use "$bot_dir" || true)"
+                [ -z "$WAIT_BRIDGE_READY_OUTCOME" ] || return 1 ;;
         esac
         [ "$waited" -ge "$ceiling" ] && return 1
         sleep "$step"
@@ -4114,7 +4129,8 @@ pane_send_key() {
 # proves the input box already holds text: no new payload or Enter is sent, and
 # the existing input is left untouched. Unreadable captures are not held proof.
 # It returns 4 too, typing nothing, when that capture shows a menu
-# (pane_is_menu), which would read the keystrokes as choices. With
+# (pane_is_menu), which would read the keystrokes as choices, or one of Claude's
+# first-use screens (pane_first_use), which reads an Enter the same way. With
 # PANE_SEND_IDLE_ONLY=1, for a sender that types only into an idle pane, it
 # returns 4 as well when that capture shows a running turn (pane_is_busy) or
 # could not be read. Each refusal names itself on a pane_send: stderr line.
@@ -4221,6 +4237,14 @@ _pane_send_verified_locked() {
             printf 'pane_send: recipient-busy; no payload or Enter was sent\n' >&2
             return 4
         fi
+    fi
+    # Before the two below: the text style reads as held text, the security notes as neither.
+    if pane_first_use "$before" >/dev/null; then
+        emit_fleet_event send_miss dispatch \
+            "$(printf '{"session":"%s","reason":"recipient-first-use"}' \
+                "$(json_escape "$session")")"
+        printf 'pane_send: recipient-first-use; no payload or Enter was sent\n' >&2
+        return 4
     fi
     if [ "$captured" = 1 ] && { pane_is_held "$before" || pane_box_end_held "$before"; }; then
         emit_fleet_event send_miss dispatch \
@@ -4586,6 +4610,88 @@ _pane_region_is_menu() {
         END { exit !found }'
 }
 
+# pane_first_use <pane_text>
+# Prints text-style, security-notes or trust-folder, and returns 0, when the
+# window shows one of the screens that Claude Code can open with, waiting for a key
+# that nobody presses there. The first two show until a person has opened Claude
+# once on the account: `claude auth login` signs in without either. The third asks
+# whether to trust the bot's folder. A start enters it as trusted beforehand, so
+# it shows when that entry could not be made or went missing before Claude read it,
+# or when the folder lies in a git repository: then it asks about the repository.
+#
+# A conversation can hold the same words, and /theme has the same heading, so
+# they count only as Claude draws them: the heading alone on its line, that of
+# the text style with its own next line, the other two with their own last line,
+# and no rule below, as the input box (a run of U+2500) and Claude's panels (a run
+# of U+2594) have one. Asked of windows that almost never show either, so a
+# builtin answers first. Byte-safe: the locale changes nothing.
+pane_first_use() {
+    case "$1" in
+        *'Choose the text style that looks best with your terminal'*) ;;
+        *'Security notes'*'Press Enter to continue'*) ;;
+        *'Trust this '*'enter to confirm'*) ;;
+        *) return 1 ;;
+    esac
+    printf '%s\n' "$1" | LC_ALL=C awk '
+        { line = $0; gsub(/^[ \t]+|[ \t\r]+$/, "", line) }
+        heading && line == "To change this later, run /theme" { screen = "text-style" }
+        { heading = (line == "Choose the text style that looks best with your terminal") }
+        line == "Security notes:" || line == "Security notes" { screen = "security-notes" }
+        line ~ /^Trust this (folder|repository)[^?]*[?]$/ { screen = "trust-folder" }
+        index(line, "\342\224\200\342\224\200\342\224\200") { screen = "" }
+        index(line, "\342\226\224\342\226\224\342\226\224") { screen = "" }
+        line != "" { last = line }
+        END {
+            if (screen == "security-notes" && index(last, "Press Enter to continue") != 1) screen = ""
+            if (screen == "trust-folder" && index(last, "enter to confirm") != 1) screen = ""
+            if (screen == "") exit 1
+            print screen
+        }'
+}
+
+# window_first_use <socket> <session>
+# pane_first_use of the window as it is now.
+window_first_use() {
+    local pane
+    pane=$(bot_tmux "$1" capture-pane -t "$2" -p 2>/dev/null) || return 1
+    pane_first_use "$pane"
+}
+
+# bot_first_use <bot_dir>
+# The same of one bot, as one line of tab-separated fields: first-use, the screen,
+# and the account folder the bot gives Claude, empty for the usual one. A person has
+# to open Claude on that same account. TMUX_TMPDIR is the caller's to set.
+bot_first_use() {
+    local bot_dir="$1" socket session screen folder
+    socket=$(tmux_socket_for_bot "$bot_dir") && session=$(tmux_session_name "$bot_dir") || return 1
+    screen=$(window_first_use "$socket" "$session" || true)
+    [ -n "$screen" ] || return 1
+    folder=$(bot_conf_get_path "$bot_dir" CLAUDE_CONFIG_DIR "") || return 1
+    printf 'first-use\t%s\t%s\n' "$screen" "$folder"
+}
+
+# first_use_note <socket> <session>
+# What start-bot's log says of such a window: which screen, what to do, and
+# what to run then. Runs in the bot's own environment, so CLAUDE_CONFIG_DIR is the
+# account folder it gave Claude. claudlobby/first_use.py has the words for a command.
+first_use_note() {
+    local name open=claude start="run claudlobby ${FLEET_NAME:+--fleet $FLEET_NAME }bot start ${BOT_ID:-$2}"
+    case "$(window_first_use "$1" "$2")" in
+        text-style) name='the text style' ;;
+        security-notes) name='the security notes' ;;
+        trust-folder) name='the question whether to trust the folder' ;;
+        *) return 1 ;;
+    esac
+    printf "FIRST_USE — its window waits at Claude's first-use screen (%s), and does not get past it by itself: " "$name"
+    [ -z "${CLAUDE_CONFIG_DIR:-}" ] || open=$(printf 'CLAUDE_CONFIG_DIR=%q claude' "$CLAUDE_CONFIG_DIR")
+    if [ "${name#the question}" != "$name" ]; then
+        printf '%s; if it asks again, open %s once in %q, answer Yes, and run it again\n' "$start" "$open" "$BOT_DIR"
+        return 0
+    fi
+    printf 'open %s once in a terminal on this computer, keep the text style and press Enter past the security notes, ' "$open"
+    printf 'then %s\n' "$start"
+}
+
 # pane_compact_ready <pane_text>
 # The whole-screen idle test #1053's executor reads before it types /compact
 # (keepalive.sh, compact_tick): on the tick's capture, and again on a capture
@@ -4631,6 +4737,28 @@ _pane_utf8_locale() {
             *$'\n'"$name"$'\n'*) _PANE_UTF8_LOCALE="$name"; return 0 ;;
         esac
     done
+    return 1
+}
+
+# pane_at_rest <pane_text>
+# Returns 0 when the bot waits at an empty input box, with or without a
+# suggestion in it. fleet-pulse asks this of pane_capture's frame, where a
+# suggestion reads Try "...", whatever its words are.
+# pane_compact_ready says yes to a bare prompt only, since /compact is typed
+# nowhere else. When no_prompt is all it has against a screen, it has ruled out a
+# running turn, a menu and typed text, and a box that holds a suggestion is at
+# rest too. Two hints are no suggestion, because something is still owed: queued
+# messages, and a message to send again after an API error.
+pane_at_rest() {
+    local why region
+    why=$(pane_compact_ready "$1") && return 0
+    [ "$why" = no_prompt ] || return 1
+    region=$(pane_input_region "$1")
+    case "${region%%$'\n'*}" in
+        *'Press up to edit queued messages'*|*'Resend your message to try again'*|\
+            *'Send a message to try again'*) return 1 ;;
+        *'Try "'*'"'*) return 0 ;;
+    esac
     return 1
 }
 
@@ -5381,10 +5509,14 @@ fresh_session_resume() {
 
 _startup_send() {
     local bot_dir="$1" socket="$2" session="$3" log="$4" ticks="$5" kind="$6" label="$7" text="$8"
-    local started rc=0
+    local started rc=0 note
     started="$(inject_stamp "$bot_dir" "$kind" sending)"
     PANE_READY_TICKS="$ticks" pane_send_verified "$socket" "$session" "$text" || rc=$?
     inject_stamp "$bot_dir" "$kind" done "$rc" "$started" >/dev/null
+    if [ "$rc" -eq 4 ] && note=$(trap - ERR; first_use_note "$socket" "$session"); then
+        printf '%s %s — NOT SENT: %s\n' "$(ts_iso)" "$label" "$note" >> "$log"
+        return 0
+    fi
     boot_send_settled "$label" "$rc" "$log"
 }
 
@@ -6215,12 +6347,34 @@ _plugin_update() {
     return "$rc"
 }
 
+# _plugin_user_entry <registry> <plugin>
+# Prints yes or no: does installed_plugins.json hold <plugin> at the user scope,
+# where the framework installs and updates (#3303)? An entry for one directory
+# is a no, and so is a file that is not there. A file that cannot be read prints
+# unreadable. validator.py asks the same question.
+_plugin_user_entry() {
+    python3 -I -S -c '
+import json, sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as registry:
+        entries = json.load(registry)["plugins"].get(sys.argv[2], [])
+    print("yes" if any(entry["scope"] == "user" for entry in entries) else "no")
+except FileNotFoundError:
+    print("no")
+except (OSError, ValueError, KeyError, TypeError, AttributeError):
+    print("unreadable")' "$1" "$2"
+}
+
 # plugin_ensure <plugin> <claude_bin> <log> <once_flag>
 #
 # Installs `plugin` via `claude plugin install` the moment
-# installed_plugins.json does not yet name it -- unconditionally, on every
-# call, cold start included. That never changes with once_flag: a bot missing
-# a required plugin must always get it. Once installed, `claude plugin
+# installed_plugins.json holds no user-scope entry for it -- unconditionally,
+# on every call, cold start included. That never changes with once_flag: a bot
+# missing a required plugin must always get it. The one exception is a registry
+# that cannot be read: Claude Code takes it for an empty one, so an update can
+# only fail, and an install writes a new file that holds this plugin alone, the
+# other plugins' entries gone. Neither runs then.
+# Once installed, `claude plugin
 # update` normally also runs on every call -- once_flag "0", which is how an
 # un-regenerated bot.conf without BOOT_PLUGIN_UPDATE_ONCE reads, so a bot
 # that predates the key keeps the per-start update it has today.
@@ -6252,8 +6406,9 @@ _plugin_update() {
 # `claude plugin install` installs for the user scope by default.
 #
 # A failed update (non-zero exit, the 30 s limit included) prints its reason
-# on stdout, whichever path ran it, and nothing else prints (#3090; see
-# _plugin_update). start-bot.sh raises these once the bot is up.
+# on stdout, whichever path ran it, and so does a registry that cannot be read;
+# nothing else prints (#3090; see _plugin_update). start-bot.sh raises these
+# once the bot is up.
 #
 # Called once per plugin from the Step 2 loop of start-bot.sh. Never
 # propagates a failure -- a plugin-manager hiccup (network blip, cold
@@ -6269,12 +6424,19 @@ plugin_ensure() {
     local log="${3:?Usage: plugin_ensure <plugin> <claude_bin> <log> <once_flag>}"
     local once_flag="${4:-0}"
 
-    if [ ! -f "$HOME/.claude/plugins/installed_plugins.json" ] || \
-       ! grep -q "\"$plugin\"" "$HOME/.claude/plugins/installed_plugins.json" 2>/dev/null; then
-        echo "$(ts_iso) PLUGIN installing $plugin (cold start)" >> "$log"
-        with_timeout 30 "$claude_bin" plugin install "$plugin" >> "$log" 2>&1 || true
-        return 0
-    fi
+    local registry="$HOME/.claude/plugins/installed_plugins.json" reason
+    case "$(_plugin_user_entry "$registry" "$plugin")" in
+        yes) ;;
+        no)
+            echo "$(ts_iso) PLUGIN installing $plugin (no user-scope install)" >> "$log"
+            with_timeout 30 "$claude_bin" plugin install "$plugin" >> "$log" 2>&1 || true
+            return 0 ;;
+        *)
+            reason="$registry cannot be read, so $plugin was neither installed nor updated"
+            echo "$(ts_iso) PLUGIN ERROR $reason" >> "$log"
+            printf '%s\n' "$reason"
+            return 0 ;;
+    esac
 
     if [ "$once_flag" != "1" ]; then
         echo "$(ts_iso) PLUGIN updating $plugin" >> "$log"
@@ -6438,6 +6600,8 @@ _unit_start_facts() {
     # "not starting" for every unit in every state. Name-keyed parsing cannot
     # drift that way, and an absent property simply leaves its var empty — the
     # fifth -p (NRestarts, #1769) was added under exactly that protection.
+    # `trap - ERR`: a user manager that cannot be asked leaves them all empty, and
+    # that is an answer here, not a script_error at every start.
     while IFS='=' read -r _k _v; do
         case "$_k" in
         ActiveState) _USF_ACTIVE=$_v ;;
@@ -6447,7 +6611,7 @@ _unit_start_facts() {
         NRestarts) _USF_NRESTARTS=$_v ;;
         esac
     done <<EOF
-$(systemctl --user show -p ActiveState -p SubState \
+$(trap - ERR; systemctl --user show -p ActiveState -p SubState \
     -p InactiveExitTimestampMonotonic -p ExecMainStartTimestampMonotonic \
     -p NRestarts "$1" 2>/dev/null | tr -d '\r')
 EOF
@@ -7211,8 +7375,9 @@ _emit_fleet_signal() {
         # Capture stderr rather than discarding it: tg-post distinguishes no-token
         # (1), no-chat (2) and API-rejected (3), and the body is where a rejected
         # send explains itself. A >/dev/null 2>&1 here threw away the whole
-        # diagnosis of an alert that never arrived.
-        _tg_err=$(TELEGRAM_GROUP_CHAT_ID="$chat_id" TELEGRAM_STATE_DIR="${state_dir:-}" \
+        # diagnosis of an alert that never arrived. `trap - ERR`: a send that fails
+        # is recorded below, and bash 3.2 would fire the inherited trap in here too.
+        _tg_err=$(trap - ERR; TELEGRAM_GROUP_CHAT_ID="$chat_id" TELEGRAM_STATE_DIR="${state_dir:-}" \
             TELEGRAM_BOT_TOKEN="$_alert_token" \
             "${_LIB_COMMON_DIR}/tg-post.sh" "$tg_prefix [$event_type]: $reason" 2>&1) || _tg_rc=$?
     else

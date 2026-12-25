@@ -1209,37 +1209,16 @@ def bots_not_put_back(update):
 def _native_shell(installation, arguments, environment):
     """Private inherited-fd boundary for startup/watchdog, not an action grant.
 
-    Acquire locks the shell-owned open description. Explicit release unlocks
-    its inherited copies too; neither operation imports the changing runtime.
+    Acquire locks the shell-owned open description, which the shell unlocks at
+    its end. It checks the recorded runtime Python and never imports the runtime.
     """
     try:
-        action, descriptor, *values = arguments
+        action, descriptor, parent, operation, directory, label, fleet, native = arguments
         fd = int(descriptor)
-        if fd < 3:
+        if fd < 3 or action != "acquire":
             raise ValueError()
-        if action == "python" and not values:
-            fd = _native_lock(installation, inherited=fd)
-            try:
-                _check_maintenance(installation, native=True)
-                python = installation.environment / "bin/python"
-                if python.parent.resolve() != python.parent or not python.is_file() or not os.access(python, os.X_OK):
-                    raise InstallationError("recorded runtime Python is unavailable")
-                print(python)
-                return 0
-            finally:
-                os.close(fd)  # leave the shared description locked in the shell
-        if not values or int(values[0]) != os.getppid():
+        if int(parent) != os.getppid():
             raise InstallationError("native shell caller changed")
-        if action == "release" and len(values) == 1:
-            fd = _runtime_fd(installation, fd)
-            try:
-                fcntl.flock(fd, fcntl.LOCK_UN)
-            finally:
-                os.close(fd)
-            return 0
-        if action != "acquire" or len(values) != 6:
-            raise ValueError()
-        _, operation, directory, label, fleet, native = values
         fd = _native_lock(installation, inherited=fd)
         try:
             update = _check_maintenance(installation, native=True)
@@ -1276,6 +1255,9 @@ def _native_shell(installation, arguments, environment):
             # record still says that its service is not back.
             if operation == "keepalive" and str(directory) in bots_not_put_back(update):
                 raise FencedError("the update has not put this bot's service back: claudlobby host update status")
+            python = installation.environment / "bin/python"
+            if python.parent.resolve() != python.parent or not python.is_file() or not os.access(python, os.X_OK):
+                raise InstallationError("recorded runtime Python is unavailable")
             return 0
         except BaseException:
             fcntl.flock(fd, fcntl.LOCK_UN)

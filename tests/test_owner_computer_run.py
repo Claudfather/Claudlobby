@@ -15,6 +15,7 @@ import os
 from pathlib import Path
 import shutil
 import socketserver
+import sqlite3
 import tempfile
 import threading
 from types import SimpleNamespace
@@ -31,7 +32,7 @@ from claudlobby.installation import _runtime_lock
 from claudlobby.paths import Paths
 from claudlobby.plane.owner_access import OwnerAccess
 from claudlobby.plane.owner_source import start_state
-from tests.connected_session import CHANGES, approve_signin, change_connection
+from tests.connected_session import CHANGES, approve_signin, change_connection, pair
 from tests.no_team_start import Case, _commit
 from tests.test_plane_owner_start import OWNER, _paired
 from tests.test_plane_owner_workspace import ISSUER, ORIGIN, proposed
@@ -340,21 +341,42 @@ def test_a_computer_run_after_an_earlier_one_asks_only_what_is_left(tmp_path, mo
     assert result.data["state"] == "computer_starting" and len(computer.listeners) == 2
 
 
-def test_a_started_computer_whose_service_does_not_answer_is_start_failed(tmp_path, monkeypatch):
+def test_a_started_computer_whose_service_does_not_answer_has_a_code_of_its_own(tmp_path, monkeypatch):
     computer = Computer(tmp_path, monkeypatch)
-    first = computer.run()
+    computer.run()
     computer.case.run_job()
     monkeypatch.setattr(guide, "READY_SECONDS", 0)
     with pytest.raises(StdioRefused) as refused:
         computer.run()
-    assert refused.value.code == "start_failed"
-    assert refused.value.data == {"line": guide._NOT_READY, "request_id": first.data["request_id"]}
+    assert refused.value.code == "service_silent" and not refused.value.data
     # And when the address native Tailscale reads is no longer the one the service serves.
     with lasting_service(computer) as requests:
         computer.profile.origin = lambda: "https://renamed.example.test"
-        with pytest.raises(StdioRefused, match="start_failed"):
+        with pytest.raises(StdioRefused, match="^service_silent$"):
             computer.run()
     assert requests == [] and computer.channel.cards == []
+
+
+@pytest.mark.parametrize("link", ["ended", "an earlier pairing's", "another website's"])
+def test_a_link_that_is_not_this_one_has_a_code_of_its_own_and_stays(tmp_path, monkeypatch, link):
+    computer = Computer(tmp_path, monkeypatch)
+    with pytest.raises(StdioRefused, match="declined"):
+        computer.run(decline={"start_workspace"})
+    if link == "another website's":
+        monkeypatch.setattr(guide, "_WORKSPACE_ORIGINS", ("https://other.example.test", ORIGIN))
+    if link == "an earlier pairing's":
+        computer.access.revoke_owner(expected_revision=computer.access.local_status()[0].revision)
+        pair(computer.access, OWNER)
+    with sqlite3.connect(computer.access.path) as conn:
+        if link == "ended":
+            conn.execute("UPDATE workspace_bindings SET active=0")
+        kept = conn.execute("SELECT * FROM workspace_bindings").fetchall()
+    with pytest.raises(StdioRefused) as refused:
+        computer.run()
+    assert refused.value.code == "workspace_link_differs" and not refused.value.data
+    assert computer.channel.cards == [] and read_update(computer.case.installation) is None
+    with sqlite3.connect(computer.access.path) as conn:
+        assert conn.execute("SELECT * FROM workspace_bindings").fetchall() == kept
 
 
 @pytest.mark.parametrize("retained", ["allowed", "other"])
@@ -510,6 +532,22 @@ def test_a_start_read_as_under_way_that_has_finished_is_computer_ready(tmp_path,
     assert computer.channel.cards == [] and computer.case.dispatches == [first.data["request_id"]]
 
 
+@pytest.mark.parametrize("where", ["local/web-app", "local/system/web-app", "."])
+def test_a_team_file_no_start_has_taken_in_is_named_before_any_card(tmp_path, monkeypatch, where):
+    computer = Computer(tmp_path, monkeypatch)
+    waiting = computer.case.root / where / "fleet.yaml"
+    waiting.parent.mkdir(parents=True, exist_ok=True)
+    waiting.write_text("# somebody's own team\n")
+    with pytest.raises(StdioRefused) as refused:
+        computer.run()
+    assert refused.value.code == "start_failed" and refused.value.data["request_id"] is None
+    assert str(waiting) in refused.value.data["line"]
+    assert computer.channel.cards == [] and computer.channel.states == [] and not computer.listeners
+    assert not os.path.lexists(computer.access.path) and read_update(computer.case.installation) is None
+    waiting.rename(tmp_path / "kept.yaml")
+    assert computer.run().data["state"] == "computer_starting" and computer.channel.cards == CARDS
+
+
 def test_a_fresh_run_whose_computer_was_started_meanwhile_is_unavailable(tmp_path, monkeypatch):
     computer = Computer(tmp_path, monkeypatch)
     first = computer.run()
@@ -580,7 +618,7 @@ def test_waiting_for_the_started_service_stops_when_the_client_leaves(tmp_path, 
     computer.run()
     computer.case.run_job()
     with pytest.raises(StdioRefused) as refused:
-        computer.run(cancel=True)  # Nothing answers; the full wait would end in start_failed.
+        computer.run(cancel=True)  # Nothing answers; the full wait would end in service_silent.
     assert refused.value.code == "disconnected" and computer.channel.cancel_checks == 1
 
 

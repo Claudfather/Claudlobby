@@ -10,6 +10,7 @@ It answers the reads the intake makes from a JSON state file ($FAKE_GH_STATE):
 - `gh api graphql -f query=... -F owner=O -F name=N -F number=K` (the body's last edit)
 - `gh api graphql -f query=... -F owner=O -F name=N -F n0=K [-f c0=CURSOR] ...`
   (cross-references, one aliased issue `i<k>` per `n<k>`, paged by `first:` and `c<k>`)
+- `gh api graphql -f query=... -F owner=O -F name=N [-f label=L]` (how many issues there are)
 
 Each call's arguments are appended to $FAKE_GH_LOG, one call per line. Response
 shapes mirror live captures from api.github.com and gh 2.92 (identifiers
@@ -32,8 +33,8 @@ State file:
           or in the read repository when `repo` is absent, an issue's source is {}, as
           GitHub answers the PullRequest fragment for it, and a {source} is answered
           verbatim as the event's source, for a reply in another shape
-  fail:   {issue_list: bool, issue_view: bool, permission: [LOGIN], events: [N], graphql: [N],
-           references: [N], cursor: [N], repeat: [N]}; a number in references answers as
+  fail:   {issue_list: bool, issue_view: bool, count: bool, permission: [LOGIN], events: [N],
+           graphql: [N], references: [N], cursor: [N], repeat: [N]}; a number in references answers as
           one GitHub cannot resolve (partial data, an `errors` array, exit 1), one in cursor
           answers a next page with no cursor to it, and one in repeat a next page whose
           cursor is the one it was asked with
@@ -234,8 +235,24 @@ def graphql(rest: list[str]) -> None:
         timeline(query, fields)
     elif "lastEditedAt" in query:
         last_edit(fields)
+    elif "totalCount" in query:
+        count(query, fields)
     else:
-        refuse("graphql query reads neither cross-references nor the body's last edit")
+        refuse("graphql query reads neither cross-references, the body's last edit, nor a count")
+
+
+def count(query: str, fields: dict[str, str]) -> None:
+    if fail.get("count"):
+        http_error("Server Error", 502, "https://docs.github.com/graphql")
+    states = re.search(r"issues\(states:\[([A-Z,]+)\]", query)
+    if not states:
+        refuse("issue count without its states")
+    if ("labels:[$label]" in query) != ("label" in fields):
+        refuse("issue count with half a label filter")
+    rows = [i for i in state.get("issues", []) if i.get("state", "OPEN") in states.group(1).split(",")]
+    if "label" in fields:
+        rows = [i for i in rows if fields["label"] in i.get("labels", [])]
+    print(json.dumps({"data": {"repository": {"issues": {"totalCount": len(rows)}}}}))
 
 
 def source(ref: dict, slug: str, query: str):

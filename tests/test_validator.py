@@ -13,6 +13,7 @@ from claudlobby import validator as validator_module
 from claudlobby.config import load_fleet
 from claudlobby.known_values import _AUTO_ELIGIBLE_RENAMES
 from tests.package_fixtures import source_package
+from tests.test_plugin_update_scope import REGISTRIES, registry_text
 from claudlobby.paths import Paths
 from claudlobby.validator import _grant_wellformed, validate
 
@@ -456,7 +457,7 @@ class TestPluginValidation:
         """No plugins: section in yaml → defaults still apply and get validated."""
         self._env_patch(monkeypatch)
         self._fake_installed(
-            tmp_path, monkeypatch, {"claudna@Claudfather": {"version": "0.2.0"}}
+            tmp_path, monkeypatch, {"claudna@Claudfather": [{"scope": "user"}]}
         )
         fleet, _md = load_fleet(fleet_dir / "fleet.yaml")
         paths = _make_paths(fleet_dir)
@@ -501,7 +502,7 @@ class TestPluginValidation:
         """Plugin declared but not in installed_plugins.json."""
         self._env_patch(monkeypatch)
         self._fake_installed(
-            tmp_path, monkeypatch, {"telegram@claude-plugins-official": {}}
+            tmp_path, monkeypatch, {"telegram@claude-plugins-official": [{"scope": "user"}]}
         )
         from claudlobby.config import PluginsConfig
 
@@ -523,7 +524,7 @@ class TestPluginValidation:
         """Plugin declared and present in installed_plugins.json → no warning."""
         self._env_patch(monkeypatch)
         self._fake_installed(
-            tmp_path, monkeypatch, {"claudna@Claudfather": {"version": "0.2.0"}}
+            tmp_path, monkeypatch, {"claudna@Claudfather": [{"scope": "user"}]}
         )
         from claudlobby.config import PluginsConfig
 
@@ -534,6 +535,23 @@ class TestPluginValidation:
         assert not any(
             "claudna@Claudfather" in w and "not installed" in w for w in report.warnings
         )
+
+    @pytest.mark.parametrize("case", sorted(REGISTRIES))
+    def test_a_plugin_counts_as_installed_as_a_bots_start_counts_it(
+        self, fleet_dir, monkeypatch, tmp_path, case
+    ):
+        """The same registries, the same answer as plugin_ensure's (#3303)."""
+        from claudlobby.config import PluginsConfig
+
+        self._env_patch(monkeypatch)
+        self._fake_installed(tmp_path, monkeypatch, {})
+        registry = tmp_path / "fakehome/.claude/plugins/installed_plugins.json"
+        registry.write_text(registry_text(case, tmp_path / "bot"))
+        fleet, _md = load_fleet(fleet_dir / "fleet.yaml")
+        fleet.plugins = PluginsConfig(required=["claudna@Claudfather"])
+        report = validate(fleet, _make_paths(fleet_dir))
+        kinds = [kind for kind, _ in report.categorized() if kind.startswith("plugin-")]
+        assert kinds == [kind for kind in [REGISTRIES[case][2]] if kind]
 
     def test_validate_warns_bad_plugin_format(self, fleet_dir, monkeypatch, tmp_path):
         """Plugin name not matching name@marketplace gets a warning."""
@@ -2005,7 +2023,7 @@ class TestManagerCheckinUnarmedLeafWarning:
             "defaults: { jobs: { manager-checkin: { enroll: true } } }"
             in matches[0]
         )
-        assert "host update apply FULL_COMMIT_SHA" in matches[0] and "host activate" not in matches[0]
+        assert "`claudlobby host update apply`." in matches[0] and "host activate" not in matches[0]
 
     def test_leaf_manager_and_armed_stays_silent(self, fleet_dir, monkeypatch):
         fleet, paths = self._load(fleet_dir, monkeypatch)
@@ -2997,7 +3015,7 @@ class TestGoalBindingAndIgnitionNameEachOther:
     ):
         ignition = self._ignition(self._report(fleet_dir, monkeypatch))
         assert ignition.index("co-requisite") < ignition.index("Cheapest to arm:")
-        assert ignition.rstrip().endswith("host update apply FULL_COMMIT_SHA"), ignition
+        assert ignition.rstrip().endswith("claudlobby host update apply"), ignition
 
 
 class TestTheValidatorFixtureRefusesDeadWiring:
