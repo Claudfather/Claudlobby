@@ -505,10 +505,10 @@ def test_new_bot_materializes_pending_voice_only_after_confirmation(
     voice = root / "library" / "voices" / "bot-a.md"
     backup = root / "fleet.yaml.bak"
     if mode.startswith("confirm"):
-        assert "host update apply FULL_COMMIT_SHA" in output.out and "config plan" not in output.out
+        assert "fleet setup --config" in output.out and "config plan" not in output.out
         assert "Terse and blunt." in voice.read_text()
         assert "voice: voices/bot-a.md" in (root / "fleet.yaml").read_text()
-        assert backup.read_text() == FLEET_WITH_BOTS
+        assert backup.read_text() == FLEET_WITH_BOTS and backup.stat().st_mode & 0o777 == 0o600
         kept = "OTHER=keep\n" if mode == "confirm-existing" else ""
         try:
             assert token_file.read_text() == kept + "export TELEGRAM_TOKEN_BOT_A='fixture-token'\n"
@@ -631,7 +631,7 @@ def test_bot_create_json_requires_complete_flags_and_only_authors_source(
     assert "newbie:" in (tmp_path / "fleet.yaml").read_text()
     assert not (tmp_path / "runtime" / "bots" / "newbie").exists()
     assert "telegram:" not in created["data"]["stanza"]
-    assert "host update apply FULL_COMMIT_SHA" in created["data"]["next_step"] and "config plan" not in created["data"]["next_step"]
+    assert "fleet setup --config" in created["data"]["next_step"] and "config plan" not in created["data"]["next_step"]
     with pytest.raises(SystemExit) as retired:
         main(["new-bot"])
     assert retired.value.code == 2

@@ -9,7 +9,7 @@ Both modes share the same backend. Always:
   1. Builds a BotConfig stanza
   2. Walks through @BotFather + chat-id setup if needed
   3. Edits fleet.yaml (in-place, preserving comments) after confirmation
-  4. Prints selected configuration staging and activation next steps
+  4. Prints the operator's next command, which depends on whether the computer runs already
 
 YAML editing: text-based, not round-tripped through PyYAML. Inserts
 the new stanza as a properly-indented block at the end of `bots:`.

@@ -354,8 +354,8 @@ def test_of_two_anchors_of_one_length_the_same_one_is_named_whichever_comes_firs
 
 # ---------------------------------------------------------------- operator hints name the Git update door
 
-HINT_SOURCES = ("ignition.py", "doctor.py", "validator.py", "switches.py", "commands/scaffolding.py",
-                "_runtime_scripts/install-bot.sh", "_runtime_scripts/install-bot-systemd.sh",
+HINT_SOURCES = ("ignition.py", "doctor.py", "validator.py", "switches.py", "_runtime_scripts/install-bot.sh",
+                "_runtime_scripts/install-bot-systemd.sh",
                 "_runtime_scripts/reconcile-fleet.sh", "_runtime_scripts/gh-mention-guard.sh")
 
 
@@ -366,8 +366,6 @@ def test_no_hint_names_the_retired_activation_or_leaves_a_commit_to_fill_in():
     found = {(name, old) for name, text in texts.items()
              for old in re.findall(r"host activate|host update apply (?:<|FULL_COMMIT|COMMIT)", text)}
     assert found == {
-        # `bot create` is for a team that hasn't started yet, whose next step is no update: a change of its own.
-        ("commands/scaffolding.py", "host update apply FULL_COMMIT"),
         # Neither tells anybody to run it.
         ("config_staging.py", "host activate"), ("_runtime_scripts/notify-behind.sh", "host activate")}
     assert [name for name in HINT_SOURCES if not re.search("APPLY_SETTINGS|host update apply", texts[name])] == []

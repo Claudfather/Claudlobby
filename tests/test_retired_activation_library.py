@@ -68,7 +68,7 @@ GUARDS = {
     ADD_BOT: (
         "Ask one or two questions at a time, not all at once.",
         "give the operator this exact command to run from an operator shell outside the generated bot session",
-        "claudlobby --root <data-root> host update apply FULL_COMMIT",
+        "An update takes in neither: before the first start it refuses, and later it refuses a team that nobody added.",
         "The update owns composition and native enrollment; `bot create` only writes source.",
         "check the bot's native enrollment and session readiness before reporting it as running",
     ),
