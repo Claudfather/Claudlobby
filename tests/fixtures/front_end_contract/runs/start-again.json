@@ -136,6 +136,44 @@
         "state": "refused",
         "code": "team_files"
       }
+    },
+    "a-start-was-never-handed-over": {
+      "about": "The computer's own start was written down and stopped before anything of it ran. A page with another version can offer to set the computer up again.",
+      "world": "start_again",
+      "exit": 0,
+      "answer": {
+        "next": "start_again",
+        "operation": "host-start-again-status-v1",
+        "schema_version": 1,
+        "state": "eligible"
+      },
+      "request": {
+        "action": "start-again-status",
+        "input": {
+          "schema_version": 1,
+          "expected_uid": 1000,
+          "source_revision": "cccccccccccccccccccccccccccccccccccccccc"
+        }
+      }
+    },
+    "a-start-was-handed-over": {
+      "about": "The computer's own start got further, so parts of it may be running. Setup's `update-continue` goes on with it; setting up again isn't possible from the page yet.",
+      "world": "start_again",
+      "exit": 4,
+      "answer": {
+        "code": "started",
+        "operation": "host-start-again-status-v1",
+        "schema_version": 1,
+        "state": "refused"
+      },
+      "request": {
+        "action": "start-again-status",
+        "input": {
+          "schema_version": 1,
+          "expected_uid": 1000,
+          "source_revision": "cccccccccccccccccccccccccccccccccccccccc"
+        }
+      }
     }
   }
 }
