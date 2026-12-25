@@ -389,6 +389,10 @@ The compositor points a bot at a config directory, but it can't authenticate tha
 # Authenticate the second account into its config dir:
 CLAUDE_CONFIG_DIR=~/.claude-work claude auth login
 
+# Then open Claude once with that account, keep the text style, and press Enter past the
+# security notes: a bot can't answer those first screens.
+CLAUDE_CONFIG_DIR=~/.claude-work claude
+
 # Plugins are per-config-dir — install into the second account too:
 CLAUDE_CONFIG_DIR=~/.claude-work claude plugin install <plugin>@<marketplace>
 ```
