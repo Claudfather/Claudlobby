@@ -175,6 +175,7 @@ def test_one_refused_late_in_preparation_changes_nothing(tmp_path, monkeypatch, 
     # First what matters most: a plain `continue` has nothing to start.
     assert updater.apply_or_continue(case.installation).get("dispatch") == "nothing_pending"
     assert _state(case) == before
+    assert "closed" not in updater._status(case.installation, "status")  # that is the word for an ordinary update
     assert case.update(case.add_target())["phase"] == "done" and len(_bots(case)) == bots
 
 
