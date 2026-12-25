@@ -232,7 +232,9 @@ The computer run asks for it only with its team intent
 ([the contract](../first-team-setup.md#the-computer-runs-team-intent)):
 `start_team: true` on the prelude's first line, and on the start an object,
 `{"goal": "<text>"}` to start a team or `{}` to send the goal of one whose finish
-never sent it. It never comes with `link_claude`. The goal is 1 to 2000 code
+never sent it. Either may carry `"again": true`, which passes over a failed
+start that left only a changed team file (`kept_file` in `team.start`). It never
+comes with `link_claude`. The goal is 1 to 2000 code
 points, well formed and with no NUL, so this one start may be up to 32,768
 bytes, and the relay's input limit must admit it; every other input frame stays
 at 16,384. The prelude's `start_team: true` is advisory: core acts on the
@@ -245,8 +247,9 @@ take the marked answer, which carries `actor_alias`; the finish's must be the
 name its card shows. Its longest card line, a 2000-code-point astral goal with
 the whole card, is about 28,000 bytes, inside the 32 KiB output line. Core names
 every refusal; the order and the words are in the contract. `team_start_failed`
-means a start that stopped or failed and needs help the website cannot give
-yet.
+means a start that stopped or failed. When `team.start` has `kept_file`, a run
+with `again` starts the team, and its card names the kept file; otherwise the
+start goes on by its `request_id` (`update-continue`).
 
 ### After a run approves Claude sign-ins
 

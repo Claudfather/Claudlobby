@@ -53,9 +53,8 @@ shards, each within its job's limit.
 
 The checks must pass in the PR and then be selected as required checks in the
 repository's default-branch ruleset. Adding jobs alone does not enforce that
-merge policy. At implementation start, `Protect Main` required one approving
-review and no status checks; enforcement of these three names is pending
-operator approval. On a pull request `pytest` is skipped (it runs on
+merge policy. Which checks that ruleset requires is a repository setting that
+this tree does not record. On a pull request `pytest` is skipped (it runs on
 main), and each `supported` name is a gate job over its platform's shards: a
 rule that requires a check names the gate, never a shard. A pull request's Linux gate is `pull request tests
 (ubuntu-latest, py3.10)`: no `supported (ubuntu-latest, py3.10)` is reported there, so a rule cannot require that name. When the macOS

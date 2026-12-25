@@ -28,7 +28,7 @@ from .config import host_override_path, load_fleet_snapshot
 from .config_plan import FINDER, PlanError
 from .git_update import (AdditionLapsed, UpdateError, UpdateStore, _digest, changed_words, closing_update, read_update,
                          start_addition, unfinalized_addition)
-from .paths import Paths
+from .paths import Paths, waiting_team_file
 from .published_state import ChangesNotLive, _read, require_live
 from .stop_record import read_stop
 from .stop_request import StopRequest, on_record
@@ -201,6 +201,9 @@ def _at_rest(package):
 def _ready(package, current, *, live):
     """Nothing here waits: no bot for its usage limit or a sign-in, and with ``live`` no edit for its own update.
     Returns the digest of the host settings file, None for absent."""
+    if line := waiting_team_file(package.installation.data_root,
+                                 [item["manifest"] for item in current["fleets"].values()]):
+        raise TeamAddRefused("team_file_waiting", line)
     held = waiting_bots(current)
     if held:
         raise TeamAddRefused("bot_waiting", "At a Claude usage limit: " + ", ".join(held)

@@ -126,7 +126,7 @@ def test_an_open_escalation_pages_the_operator_once(tmp_path, *, scratch_plane_e
     # A returned task is fleet-owned and queued: a raise has no assignment.
     _act(root, wi, asg, "returned_blocked", "2026-09-02T09:00:00Z", emitter=TASK_EMITTER)
     eid = _act(root, wi, None, "escalated", "2026-09-02T10:00:00Z", by="mgr",
-               emitter=TASK_EMITTER, question="do we ship without the migration")
+               emitter=TASK_EMITTER, question="do we ship without the migration", stays=True)
     capture = tmp_path / "tg.log"
     libdir = _pulse_lib(tmp_path, capture)
 
@@ -138,10 +138,11 @@ def test_an_open_escalation_pages_the_operator_once(tmp_path, *, scratch_plane_e
     assert "do we ship without the migration" in paged[0]
     assert eid in _seen(root)
 
-    # ...and a second sweep, with the question still open, says nothing new
+    # ...and a second sweep, with the question still open while work went on, says nothing new
+    _act(root, wi, None, "progress", "2026-09-02T11:00:00Z", emitter=TASK_EMITTER)
     r2 = _pulse(root, libdir, scratch_plane_env=scratch_plane_env)
     assert r2.returncode == 0, r2.stderr[-2000:]
-    assert len(_escalation_pages(capture)) == 1, _pages(capture)
+    assert len(_escalation_pages(capture)) == 1 and eid in _seen(root), _pages(capture)
 
 
 @needs_tmux

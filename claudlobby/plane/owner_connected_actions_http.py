@@ -15,9 +15,9 @@ from .owner_connected_http import _token
 from .owner_workspace_http import WorkspaceBootstrapHTTP, InvalidRequest, _header, _json, _DEADLINE
 
 PREFIX = "/api/owner/connected/actions/"
-# The owner service (the HTTPS ingress and the SSH carrier) carries messages and reads only.
-# Instruction edits and permission answers stay on the command line until the workspace carries
-# them as runs the person confirms one at a time.
+# The owner service (the HTTPS ingress and the SSH carrier) carries reads, messages, nudges, feedback and
+# answers to a bot's question. A permission is answered in a run that the person confirms
+# (commands/host_owner_setup.py), and instructions are edited on the command line.
 _NOT_CARRIED = frozenset({"mission-read", "mission-preview", "mission-recompose", "mission-status"})
 _OPERATIONS = frozenset({"context", "prepare", "send", "receipt"}) | _NOT_CARRIED
 _KINDS = ("message", "nudge", "feedback", "answer")
