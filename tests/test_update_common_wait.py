@@ -99,7 +99,12 @@ def scene(tmp_path, monkeypatch, clock, leads):
     monkeypatch.setattr(operation, "read_rendered", lambda *_: SimpleNamespace(check_inputs=lambda: None))
     monkeypatch.setattr(operation, "_fleets", lambda *_args: {
         "example": SimpleNamespace(fleet=SimpleNamespace(name="example", manager="lead"))})
-    monkeypatch.setattr(bot_operations, "save_planned_checkpoint", lambda *_args, **_kwargs: {"original": True})
+
+    def save_planned_checkpoint(_directory, label, *_args, **_kwargs):
+        """The wait at a bot's own stop. As the real one, it comes back only once the bot's turn is over."""
+        sessions.busy.discard(label)
+        return {"original": True}
+    monkeypatch.setattr(bot_operations, "save_planned_checkpoint", save_planned_checkpoint)
 
     def stop(store, key, _adapter):
         stops.append((key, clock.now))
@@ -326,12 +331,12 @@ def test_a_failed_notice_does_not_hide_why_the_update_stopped(scene, monkeypatch
     assert "the leads were not told that no restart comes: OSError" in capsys.readouterr().err
 
 
-def test_an_update_that_has_stopped_something_looks_at_nobody(scene):
-    """It has to go on: whatever is down comes back only with it."""
+def test_an_update_that_has_stopped_something_waits_for_each_bot_only_at_its_own_stop(scene):
+    """It has to go on: whatever is down comes back only with it. Each bot is looked at once, when its turn comes."""
     scene.store.record["consumers"]["timer"]["stop"] = "done"
     scene.sessions.busy.add("worker")
     scene.quiesce()
-    assert scene.sessions.looks == [] and scene.leads == []
+    assert scene.sessions.looks == ["lead", "worker"] and scene.leads == []
     assert {key for key, _ in scene.stops} == set(scene.store.record["consumers"]) - {"timer"}
 
 
