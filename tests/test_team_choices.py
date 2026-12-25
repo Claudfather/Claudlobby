@@ -56,6 +56,11 @@ def test_one_bot_leads_itself_and_only_an_engineer_gets_a_project():
     assert called(alone("cast.kay", "Kay")).project is None
 
 
+@pytest.mark.parametrize("raw", [choices(bots=choices()["bots"][:2]), choices(lead="b3")])
+def test_a_team_may_work_without_a_checker(raw):
+    assert read(raw, PLACES).needs_project
+
+
 def changed(number, **more):
     raw = choices()
     raw["bots"][number - 1].update(more)
@@ -99,8 +104,6 @@ REFUSED = [
     ("no_project_needed", "projects", None, {**alone("cast.kay", "Kay"), "projects": ["shop"]}),
     ("no_project_needed", "projects", None, {**alone("cast.kay", "Kay"), "projects": ["shop", "blog"]}),
     ("too_many_projects", "projects", None, choices(projects=["shop", "blog"])),
-    ("no_reviewer", "bots", None, choices(bots=choices()["bots"][:2])),
-    ("no_reviewer", "bots", None, choices(lead="b3")),
 ]
 
 

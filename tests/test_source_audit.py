@@ -403,8 +403,8 @@ class TestAuditBotSourcesWalk:
         assert [f.path for f in audit_bot_sources(bot, _fleet())] == ["/Users/x/f.json"]
 
     def test_new_string_field_is_checked_by_default(self):
-        # deny-by-default coverage: a plain scalar path field (mission) is checked
-        bot = _bot(mission="/Users/x/charter.md")
+        # deny-by-default coverage: a plain scalar field with no entry (voice) is checked
+        bot = _bot(voice="/Users/x/charter.md")
         assert [f.path for f in audit_bot_sources(bot, _fleet())] == [
             "/Users/x/charter.md"
         ]
