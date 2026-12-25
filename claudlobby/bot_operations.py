@@ -28,7 +28,7 @@ import time
 from typing import NamedTuple
 from uuid import uuid4
 
-from . import handoff_file, planned_restart, stop_request
+from . import first_use, handoff_file, planned_restart, stop_request
 from .supervision_inventory import _target
 from .standalone.supervision_runtime import RuntimeEvidenceError, assert_quiescent, unit_start_budget
 from .config_plan import path_state
@@ -105,6 +105,16 @@ class TelegramTokenMissing(BotLifecycleError):
     def __init__(self, bot: str, env_file: Path, **kwargs):
         self.env_file = env_file
         super().__init__(f"{bot} has no Telegram token", effect_attempted=True, unavailable=True, **kwargs)
+
+
+class BotWaitsAtFirstUse(BotLifecycleError):
+    """A bot was started, and its window waits at one of Claude's first-use screens, which it does not get past by itself.
+
+    ``seen`` is first_use.py's answer. The bot stays where it is, and the next start replaces it."""
+
+    def __init__(self, bot: str, seen: first_use.FirstUse, bot_dir: Path, **kwargs):
+        self.seen, self.bot_dir = seen, bot_dir
+        super().__init__(f"{bot} {seen}", effect_attempted=True, unavailable=True, **kwargs)
 
 
 class StaleHandoffError(BotLifecycleError):
@@ -1861,7 +1871,10 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
                         or manager == "Darwin" and props.get("ActiveState") == "inactive"):
                     session = _native(adapter, "svc_bot_session_observe", spec.bot_dir,
                                       spec.label, spec.environment["TMUX_TMPDIR"])
-                    if session == "ready":
+                    # A bot that waits at one of Claude's first-use screens has started no session, and its
+                    # process never learns that a person has been past them since. So this start replaces it.
+                    waits = session != "absent" and first_use.waiting(adapter, spec.bot_dir) is not None
+                    if session == "ready" and not waits:
                         if fresh:
                             raise BotLifecycleError("bot is running its current session; "
                                                     "bot restart --fresh replaces it")
@@ -1878,7 +1891,7 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
                         # #2713: loaded with no ready session, as a start the service
                         # manager keeps relaunching leaves it: stopped first, below.
                         stop_first = True
-                    elif session != "absent":
+                    elif session != "absent" and not waits:
                         raise BotLifecycleError("current bot session readiness is indeterminate; "
                                                 "inspect the session or explicitly restart",
                                                 unavailable=True)
@@ -2002,6 +2015,9 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
                     raise TelegramTokenMissing(bot, spec.bot_dir / ".env",
                                                release_id=_release_id(release), **_provenance(release),
                                                target=entry["target"])
+                if seen := first_use.answered(readiness):
+                    raise BotWaitsAtFirstUse(bot, seen, spec.bot_dir, release_id=_release_id(release), **_provenance(release),
+                                             target=entry["target"])
                 if readiness not in {"bridge-ready", "session-ready"}:
                     raise BotLifecycleError("bot native readiness outcome is unknown",
                                             effect_attempted=True, unavailable=True)
@@ -2017,7 +2033,7 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
                 if expected_session is not None:
                     # SessionStart must confirm the identity selected before launch.
                     confirm(spec.bot_dir, expected=expected_session)
-            except TelegramTokenMissing:
+            except (TelegramTokenMissing, BotWaitsAtFirstUse):
                 raise
             except (BotLifecycleError, RuntimeEvidenceError, InventoryError, OSError,
                     NativeSessionError) as exc:

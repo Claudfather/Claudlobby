@@ -9,7 +9,9 @@ from pathlib import Path
 import json
 import os
 import subprocess
+from dataclasses import replace
 from datetime import datetime, timezone, timedelta
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -1002,6 +1004,27 @@ class TestRecordedStop:
         assert "it needs a new sign-in" in format_bot_detail(alice)
         alice, row = self._alice(mock_fleet, mock_paths)  # its session is gone: that comes first
         assert row["signed_out_since"] is None and row["state"] != "signed_out"
+
+    def test_a_window_at_claudes_first_use_screen_is_named_with_what_to_do(self, tmp_path, mock_fleet, mock_paths, monkeypatch):
+        from claudlobby import first_use, status
+        self._stage(tmp_path, mock_paths, monkeypatch, record=False, unit=True)
+        seen = first_use.FirstUse("security-notes", "/a/b c")
+        monkeypatch.setattr(first_use, "waiting", lambda _adapter, bot_dir: seen if bot_dir.name == "alice" else None)
+        monkeypatch.setattr(status, "_current_service_observations", lambda _fleet, _paths, bots: {
+            bot: (True, "running", True) for bot in bots})
+        mock_paths = replace(mock_paths, package=replace(
+            mock_paths.package, installation=SimpleNamespace(
+                native=mock_paths.package.native, data_root=mock_paths.root)))
+        do = ("open CLAUDE_CONFIG_DIR='/a/b c' claude once in a terminal on this computer, keep the text style and press "
+              "Enter past the security notes; then run claudlobby --fleet test-fleet bot start alice")
+        alice, row = self._alice(mock_fleet, mock_paths, sessions={"alice"})
+        assert (row["state"], row["first_use"]) == ("first_use", {"screen": "security-notes", "do": do})
+        assert "1 at Claude's first-use screens (bot status BOT says what to do)" in format_table([alice], "test-fleet")
+        assert ("  Claude:     waits at Claude's first-use screen (the security notes), and does not get past it by "
+                "itself:\n"
+                f"              {do}\n") in format_bot_detail(alice)
+        alice, row = self._alice(mock_fleet, mock_paths)  # its window is gone
+        assert row["first_use"] is None and row["state"] != "first_use"
 
 
 # -- each bot's live context (#2206) -------------------------------------------

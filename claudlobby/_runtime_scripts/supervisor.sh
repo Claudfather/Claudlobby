@@ -660,6 +660,17 @@ svc_bot_session_observe() (
     case "$state" in up|no_handle|no_token) printf 'ready\n' ;; *) printf 'unknown\n' ;; esac
 )
 
+# svc_bot_first_use <bot_dir> <tmpdir>
+# bot_first_use's line for a bot that runs, nothing for a window that shows none of
+# the screens. claudlobby/first_use.py asks, and only of a launch whose session has not
+# reported its start.
+svc_bot_first_use() (
+    case "$1:$2" in /*:/*) ;; *) return 3 ;; esac
+    export TMUX_TMPDIR="$2"
+    . "$_SUPERVISOR_LIB_DIR/lib-common.sh" || return 3
+    bot_first_use "$1" || return 0
+)
+
 # svc_refused <bot_dir>
 # Has Claude refused this bot's sign-in, with no tool call since? A tool call
 # means Claude answered (claudlobby/claude_signin.py reads the record the same way).
@@ -1653,8 +1664,11 @@ svc_activation_bot_ready() (
     fi
     wait_bridge_ready "$bot_dir" "$ceiling" "$token" "$outcome" || {
         status=$?
-        # Answered, and not ready: the caller names the missing token to the person.
-        [ "$WAIT_BRIDGE_READY_OUTCOME" != no_token ] || { printf 'no-token\n'; return 0; }
+        # Answered, and not ready: the caller names the missing token or the screen to the person.
+        case "$WAIT_BRIDGE_READY_OUTCOME" in
+            no_token) printf 'no-token\n'; return 0 ;;
+            first-use*) printf '%s\n' "$WAIT_BRIDGE_READY_OUTCOME"; return 0 ;;
+        esac
         return "$status"
     }
     socket=$(tmux_socket_for_bot "$bot_dir") || return 3
@@ -1667,7 +1681,9 @@ svc_activation_bot_ready() (
         "$cli" --root "$CLAUDLOBBY_ROOT" _native-session confirm "$bot_dir" "$socket" "$tmpdir" || confirmation=$?
         case "$confirmation" in
             0) break ;;
-            75) ;; # Only a retained launch waiting for its SessionStart hook.
+            # Only a retained launch waiting for its SessionStart hook, which Claude
+            # does not run before its first-use screens are past.
+            75) ! bot_first_use "$bot_dir" || return 0 ;;
             *) return 3 ;;
         esac
         # Share the original readiness ceiling, including the bridge wait.

@@ -355,9 +355,10 @@ class OwnerStdio:
 
 
 def _team_intent(value):
-    """The start's team intent: ``{}``, or ``{"goal": text}`` with 1 to 2000 code points, well formed (no
-    lone surrogate) and no NUL. The team file's own rule, which is stricter, is the run's to check."""
-    if type(value) is not dict or not set(value) <= {"goal"}:
+    """The start's team intent: ``{}``, or ``{"goal": text}`` with 1 to 2000 code points, well formed (no lone
+    surrogate) and no NUL. Either may carry ``"again": true`` (``host_owner_setup._team_run``). The team file's
+    own rule, which is stricter, is the run's to check."""
+    if type(value) is not dict or not set(value) <= {"goal", "again"} or value.get("again", True) is not True:
         return False
     if "goal" not in value:
         return True

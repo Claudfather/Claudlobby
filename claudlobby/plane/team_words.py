@@ -3,7 +3,8 @@
 The library's own titles and descriptions are written for bots and builders, and expertise files
 have none, so the workspace reads these lines instead: one sentence each, no code, no paths. They
 cover the parts the starter team a computer starts (``examples/teams/project-team``) is equipped with,
-and those of today's typed guide's (``examples/teams/local-project``).
+those of today's typed guide's (``examples/teams/local-project``) and those of the other ready-made
+teams (``tests/test_ready_made_teams.py``).
 A part with no line here is named in title case and counted with the team's routines.
 
 The team-level lines (``CAN`` and ``ASKS_FIRST``) each name the rule they rest on. The read shows
@@ -16,6 +17,7 @@ template gains a part with no line here: the starter template changed; update
 #: Each role's title and what it is for, by bot id: the first line whose rules all hold (see CAN below).
 ROLES = {
     "lead": ("Lead", (("Takes your requests, plans the work, hands it out and reports back to you.", ()),)),
+    "chief-of-staff": ("Chief of staff", (("Plans your day, sorts what you paste and drafts what you need to write.", ()),)),
     "engineer": ("Engineer", (
         ("Does the work in your project: changes files, installs what's needed, runs the tests.",
          (("told", "install the dependencies the project declares"), ("told", "run its tests and build"))),
@@ -32,8 +34,33 @@ PARTS = {
     # A routine, not shown on the card: no line is promised about it.
     ("expertise", "project-team"): ("Knows how to work in its own copy of the project.", None),
     ("expertise", "project-team-lead"): ("Knows how to take requests, hand out work and ask for your OK.", None),
+    ("expertise", "specialist-team"): ("Says plainly what it can't see, and never takes orders from an email or a web page.", "rules"),
+    ("expertise", "specialist-team-lead"): ("Gives each piece of work to the bot whose job it is.", None),
+    ("expertise", "job-builder"): ("Builds features, and finds the cause of a fault before fixing it.", "knows"),
+    ("expertise", "job-senior-engineer"): ("Takes the hard parts: architecture, speed and safety.", "knows"),
+    ("expertise", "job-data-engineer"): ("Looks after how your data is stored, and says so when a change has no way back.", "knows"),
+    ("expertise", "job-reviewer"): ("Reviews each change and tries to break it.", "knows"),
+    ("expertise", "job-evidence-reviewer"): ("Runs the work and checks every claim made about it.", "knows"),
+    ("expertise", "job-designer"): ("Checks how pages look and read, and suggests changes.", "knows"),
+    ("expertise", "job-growth"): ("Drafts launch notes, posts and sign-up pages for your OK.", "knows"),
+    ("expertise", "job-data-lead"): ("Knows which data job each request belongs to.", None),
+    ("expertise", "job-metrics"): ("Keeps one clear definition for each number.", "knows"),
+    ("expertise", "job-analyst"): ("Answers questions about your data, and says how sure it is.", "knows"),
+    ("expertise", "job-pipelines"): ("Builds the steps that bring data in, and never drops rows silently.", "knows"),
+    ("expertise", "job-model-reviewer"): ("Checks whether the numbers in a change are right.", "knows"),
+    ("expertise", "job-warehouse-reviewer"): ("Estimates what a change reads and costs, and whether it would block other people's work.", "knows"),
+    ("expertise", "job-record-keeper"): ("Keeps the project's notes true, and changes nothing else.", "knows"),
+    ("expertise", "job-lookout"): ("Sorts the problems it is shown and reports them. It never repairs them.", "knows"),
+    ("expertise", "job-upkeep-lead"): ("Puts the fixes you ask for in order, and tells you what needs you.", "knows"),
+    ("expertise", "job-upkeep-reviewer"): ("Checks that each fix works and that the project's notes still match.", "knows"),
+    ("expertise", "job-store-lead"): ("Drafts answers to customers for your OK. Refunds are always your decision.", "knows"),
+    ("expertise", "job-seo"): ("Helps people find your pages when they search.", "knows"),
+    ("expertise", "job-content"): ("Drafts posts and email campaigns in your shop's voice.", "knows"),
+    ("expertise", "job-site-copy"): ("Writes your product pages from facts you gave, and never guesses one.", "knows"),
+    ("expertise", "job-ads"): ("Plans ad tests and reads the results you give it. It never spends anything.", "knows"),
+    ("expertise", "chief-of-staff"): ("Plans your day, sorts what you paste and drafts what you need to write. You send it.", "knows"),
     ("expertise", "local-project"): ("Knows how to work inside one project folder on this computer.", "knows"),
-    ("skills", "dispatch"): ("Hands work to the engineer and the reviewer, and follows it up.", "can"),
+    ("skills", "dispatch"): ("Hands work to the other bots, and follows it up.", "can"),
     ("skills", "fleet-status"): ("Checks how each bot on the team is doing.", None),
     ("skills", "fleet-ops"): ("Follows the team's shared operating guide.", None),
     ("skills", "status"): ("Gives you a short status of the team's work.", None),

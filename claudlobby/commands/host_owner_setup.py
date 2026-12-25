@@ -27,6 +27,7 @@ from types import SimpleNamespace
 from urllib.parse import urlsplit
 
 from ..command_result import CommandFailure, CommandOutput
+from ..paths import waiting_team_file
 from ..plane.owner_access import AccessDenied, AccessUnavailable
 from ..plane.owner_setup import OwnerSetup
 
@@ -1559,7 +1560,8 @@ def _computer_ready(paths, installation, profile, ssh, carrier, consent, *, wait
     Over SSH nothing listens: the address is the server's own logical key. On
     Linux the lasting service must answer ``/owner`` on the socket its settings
     name, for the origin native Tailscale reads for this computer now, within
-    ``wait`` seconds (``READY_SECONDS`` unless given); otherwise ``start_failed``.
+    ``READY_SECONDS``; otherwise ``service_silent``. An intent-first run gives its own
+    ``wait``, and there it is ``start_failed``, which a page answers with its full sequence.
     """
     from ..config import load_host_jobs
     from ..git_update import read_update
@@ -1578,6 +1580,8 @@ def _computer_ready(paths, installation, profile, ssh, carrier, consent, *, wait
             if time.monotonic() >= deadline:
                 break
             time.sleep(0.25)
+    if wait is None:  # Started, and its service doesn't answer: another try at the start is no cure.
+        raise StdioRefused("service_silent")
     record = read_update(installation)
     raise StdioRefused("start_failed", data={"line": _NOT_READY,
                                              "request_id": record["request_id"] if record else None})
@@ -1749,7 +1753,9 @@ def _team_run(paths, store, package, state, team, *, consent, ssh):
 
     Reached only after the run's own admission, as the link intent is. Refused first ``not_here`` (not
     Linux, or over SSH), ``not_started``, then ``team_start_failed`` when ``team_state`` reads
-    ``failed``: that start needs help this run cannot give. With a goal, a start launching refuses
+    ``failed``: that start needs help this run cannot give. Only when all that is left of it is the team
+    file the person had changed (``kept_file``), ``again`` in the intent passes over it: the plan marks that
+    start cleared, the file stays, and the card names it. With a goal, a start launching refuses
     ``busy`` and a team already added or running ``team_exists``, before any plan (whose clearing writes);
     then ``plan_team``'s refusals follow in its order (``not_started``, ``not_linked``, ``team_exists``,
     ``busy``, ``use_full_guide``, ``setup_denied``, ``goal_format``, ``project_exists``: no free project
@@ -1774,7 +1780,7 @@ def _team_run(paths, store, package, state, team, *, consent, ssh):
         raise StdioRefused("not_started")
     try:
         current = team_start.team_state(store, package.installation)
-        if current["state"] == "failed":
+        if current["state"] == "failed" and not ("kept_file" in current and team.get("again")):
             raise StdioRefused("team_start_failed")
         if "goal" not in team and current["state"] in ("goal_unsent", "unfinished"):
             return _finish_team(paths, store, package, current, consent=consent)
@@ -2052,6 +2058,8 @@ def run_computer(args, paths, store, *, consent, profile, ssh=None):
         if outcome == "started":  # Finished since it was read; this run dispatched nothing.
             return _computer_ready(paths, installation, profile, ssh, carrier, consent)
         return _computer_handoff(outcome, ids)
+    if line := waiting_team_file(paths.root):  # Before any card: the start would refuse after the last one.
+        raise StdioRefused("start_failed", data={"line": line, "request_id": None})
     typed = {"consent": consent}
     profile.prepare_directories(consent, paths, **({"ssh_policy": True} if ssh is not None else {}))
     if ssh is not None:
@@ -2094,7 +2102,8 @@ def run_computer(args, paths, store, *, consent, profile, ssh=None):
         workspace_state, binding = store.workspace().status()
     if (workspace_state != "active" or binding.issuer != config["workspace_issuer"]
             or binding.operational_origin != config["workspace_origin"]):
-        raise CommandFailure("conflict", "retained workspace differs or is inactive; inspect workspace-status; no binding was replaced")
+        # It ended, it is from an earlier pairing, or it is another website's. It is never replaced here.
+        raise StdioRefused("workspace_link_differs")
     # The guide's own listener is drained above; the lasting service may now take the socket.
     outcome, ids = owner_start.start(paths, store, None, consent=consent, owner_plan=plan,
                                      directory=profile.units)

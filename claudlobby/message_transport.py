@@ -285,6 +285,8 @@ _REFUSALS = {
         "a stop is on record for the recipient (see its bot status); nothing was sent",
     b"pane_send: recipient-menu-open; no payload or Enter was sent\n":
         "recipient pane showed a menu; nothing was sent",
+    b"pane_send: recipient-first-use; no payload or Enter was sent\n":
+        "recipient waits at one of Claude's first-use screens (see its bot status); nothing was sent",
     b"pane_send: recipient-copy-mode; no payload or Enter was sent\n":
         "recipient pane was in tmux copy mode with a client attached; nothing was sent",
     b"pane_send: recipient-mode-not-left; no payload or Enter was sent\n":

@@ -1852,6 +1852,56 @@ def test_a_key_or_a_level_file_that_changes_after_the_render_is_no_input(staging
         plan.check_fresh()
 
 
+def test_the_file_the_finder_leaves_in_an_opened_folder_is_no_change(staging_case):
+    case = staging_case
+    left = [case.root / "library" / place / ".DS_Store" for place in ("", "skills", "skills/stage-skill")]
+    for path in (left[0], left[2]):
+        path.write_text("the window as it was")
+    plan = _render(case)
+    copied = _files(plan, _changes(plan)[case.paths.bot_runtime("primary-worker") / ".claude/skills"])
+    assert "stage-skill/SKILL.md" in copied and not [name for name in copied if ".DS_Store" in name]
+    for path in left:
+        path.write_text("another window")
+    plan.check_fresh()
+    left[0].unlink()  # A cleaner takes it away again.
+    plan.check_fresh()
+    left[0].symlink_to(case.root / "fleet.yaml")
+    with pytest.raises(ConfigInputChanged, match="input changed"):
+        plan.check_fresh()
+    left[0].unlink()
+    left[0].mkdir()
+    with pytest.raises(ConfigInputChanged, match="input changed"):
+        plan.check_fresh()
+    left[0].rmdir()
+    left[0].with_name(".DS_Store2").write_text("another name")
+    with pytest.raises(ConfigInputChanged, match="input changed"):
+        plan.check_fresh()
+
+
+def test_two_renders_are_compared_without_that_file_too(tmp_path, monkeypatch):
+    """A new team's start and a change of a team's projects each compare what two renders read."""
+    from claudlobby import projects_edit, published_state
+    monkeypatch.setattr(published_state, "_moved_switches", lambda _before: set())
+    source, candidate = tmp_path / "source", tmp_path / "candidate"
+    for folder in (source, candidate):
+        _write(folder / "library/note.md", "A note.")
+
+    def read(folder):
+        library = folder / "library"
+        return SimpleNamespace(inputs={str(library): {"follow_links": True, "state": path_state(library, source=True)}})
+    before, theirs = read(source), read(candidate)
+    _write(source / "library/.DS_Store", "a window")
+    now = read(source)
+    published_state.require_same_inputs(before, now, {})
+    assert projects_edit._same_inputs(now, before, source, candidate)
+    assert projects_edit._same_inputs(now, theirs, source, candidate)
+    _write(source / "library/note.md", "Another note.")
+    with pytest.raises(published_state.ChangesNotLive):
+        published_state.require_same_inputs(before, read(source), {})
+    assert not projects_edit._same_inputs(read(source), before, source, candidate)
+    assert not projects_edit._same_inputs(read(source), theirs, source, candidate)
+
+
 def test_a_plan_from_before_the_switches_were_recorded_passes_over_its_env_files_alone(staging_case):
     case = staging_case
     level = _env(case.root / ".env", "PLANE_EMIT_DISABLED=1")

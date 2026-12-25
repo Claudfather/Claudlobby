@@ -24,6 +24,8 @@ def _lines(plan):
         yield f"Mission: {' '.join(plan['mission'].split())}"
     for bot in plan["bots"]:
         yield f"  {bot['name']}: {', '.join(bot['expertise'])}"
+    if plan["uses"]:
+        yield f"Already in {Path(plan['path']).parent}, and used by the team: {', '.join(plan['uses'])}"
     yield from restart_lines(plan)
 
 

@@ -25,7 +25,7 @@ from .config import decode_fleet_snapshot, host_override_path, host_unit_name
 from .config_plan import ConfigInputChanged, ConfigPlanBuilder, LevelUnopened, PlanError, RenderedConfiguration
 from .config_units import job_units, unit_family
 from .context import Context
-from .paths import Paths, _iter_fleet_dirs
+from .paths import Paths, unnamed_team_files
 from .standalone.resources import selected_cli
 from .runtime_admission import RESIDENT_UNIT_PHASES
 from .validator import validate
@@ -267,14 +267,9 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
         raise PlanError("duplicate fleet declaration in host plan")
     # Local declarations are host-owned. Vault discovery alone does not establish
     # host ownership, so those are supplied explicitly by the enrollment owner.
-    declared = {directory / "fleet.yaml" for directory in _iter_fleet_dirs(root / "local")
-                if (directory / "fleet.yaml").is_file()}
-    if (root / "fleet.yaml").is_file():
-        declared.add(root / "fleet.yaml")
-    missing = {path.resolve() for path in declared} - manifests
+    missing = unnamed_team_files(root, manifests)
     if missing:
-        raise PlanError("host plan omits local fleet declarations: "
-                        + ", ".join(map(str, sorted(missing))))
+        raise PlanError("host plan omits local fleet declarations: " + ", ".join(map(str, missing)))
     builder.input(host_override_path())
     builder.input(Path.home() / ".gitconfig")
     contexts = []

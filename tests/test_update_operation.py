@@ -893,6 +893,79 @@ def test_initial_unit_directory_leaves_unsafe_or_unrelated_placements_untouched(
         assert list(home.iterdir()) == []
 
 
+MACS_OWN = (Path("/Library/LaunchAgents"), Path("/System/Library/LaunchAgents"))
+
+
+@pytest.mark.parametrize("missing", ["LaunchAgents", "Library"])
+def test_a_new_mac_account_gets_its_folder_for_services(tmp_path, monkeypatch, missing):
+    """Such an account has no LaunchAgents folder, though its service manager names one."""
+    home = tmp_path / "operator"
+    agents = home / "Library/LaunchAgents"
+    home.mkdir(mode=0o700)
+    if missing == "LaunchAgents":
+        agents.parent.mkdir(mode=0o700)
+    monkeypatch.setattr("pwd.getpwuid", lambda _: SimpleNamespace(pw_dir=str(home)))
+
+    operation._prepare_initial_unit_directory(agents, "Darwin", (agents, *MACS_OWN))
+
+    assert [path.relative_to(home).as_posix() for path in sorted(home.rglob("*"))] == ["Library", "Library/LaunchAgents"]
+    assert agents.stat().st_mode & 0o777 == agents.parent.stat().st_mode & 0o777 == 0o700
+
+
+@pytest.mark.parametrize("unsafe", ["link to Library", "link to nowhere", "writable Library", "writable home", "other owner"])
+def test_a_mac_folder_for_services_is_not_made_in_an_unsafe_place(tmp_path, monkeypatch, unsafe):
+    home, outside = tmp_path / "operator", tmp_path / "outside"
+    agents = home / "Library/LaunchAgents"
+    for directory in (home, outside):
+        directory.mkdir(mode=0o700)
+    if unsafe == "link to Library":
+        agents.parent.symlink_to(outside, target_is_directory=True)
+    else:
+        agents.parent.mkdir(mode=0o700)
+    if unsafe == "link to nowhere":
+        agents.symlink_to(outside / "gone", target_is_directory=True)
+    if unsafe.startswith("writable"):
+        (home if unsafe == "writable home" else agents.parent).chmod(0o770)
+    if unsafe == "other owner":
+        uid = os.getuid()
+        monkeypatch.setattr(operation.os, "getuid", lambda: uid + 1)
+    monkeypatch.setattr("pwd.getpwuid", lambda _: SimpleNamespace(pw_dir=str(home)))
+
+    with pytest.raises(UpdateError, match="initial native directory"):
+        operation._prepare_initial_unit_directory(agents, "Darwin", (agents, *MACS_OWN))
+
+    assert not agents.exists() and list(outside.iterdir()) == []
+
+
+@pytest.mark.parametrize("place", ["another home's", "not named by the catalog", "a Linux one", "another folder at home"])
+def test_no_other_mac_folder_is_made(tmp_path, monkeypatch, place):
+    home, other = tmp_path / "operator", tmp_path / "other"
+    for directory in (home, other):
+        directory.mkdir(mode=0o700)
+    agents = home / "Library/LaunchAgents"
+    asked = {"another home's": other / "Library/LaunchAgents", "not named by the catalog": agents,
+             "a Linux one": home / ".config/systemd/user", "another folder at home": home / "LaunchAgents"}[place]
+    named = MACS_OWN if place == "not named by the catalog" else (asked, *MACS_OWN)
+    monkeypatch.setattr("pwd.getpwuid", lambda _: SimpleNamespace(pw_dir=str(home)))
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+
+    operation._prepare_initial_unit_directory(asked, "Darwin", named)
+
+    assert list(home.iterdir()) == list(other.iterdir()) == []
+
+
+def test_a_mac_folder_for_services_that_is_there_keeps_its_rights(tmp_path, monkeypatch):
+    home = tmp_path / "operator"
+    agents = home / "Library/LaunchAgents"
+    agents.mkdir(parents=True)
+    agents.chmod(0o775)
+    monkeypatch.setattr("pwd.getpwuid", lambda _: SimpleNamespace(pw_dir=str(home)))
+
+    operation._prepare_initial_unit_directory(agents, "Darwin", (agents, *MACS_OWN))
+
+    assert agents.stat().st_mode & 0o777 == 0o775
+
+
 @pytest.mark.parametrize("writable", [".config", ".config/systemd/user"])
 def test_existing_initial_unit_directory_still_checks_permissions(tmp_path, monkeypatch, writable):
     home = tmp_path / "operator"
