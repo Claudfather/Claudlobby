@@ -45,9 +45,11 @@
 set -uo pipefail
 # Read first, on every path: the writer must not meet a closed pipe. A closed
 # stdin would hand fd 0 to the pipe the payload is read through, and cat would
-# wait on it until the hook's timeout: give it /dev/null instead (bash checks a
-# /dev/fd/N path against the descriptor itself).
-[ -e /dev/fd/0 ] || exec </dev/null
+# wait on it until the hook's timeout: give it /dev/null instead. Copying fd 0
+# tells whether it is open. A test of the path /dev/fd/0 does not: on macOS it
+# can fail on an open one while another process makes it too, and the payload
+# was lost.
+{ : 3<&0; } 2>/dev/null || exec </dev/null
 PAYLOAD="$(cat 2>/dev/null || true)"
 case "${BOT_DIR:-}" in /*) ;; *) exit 0 ;; esac
 [ -d "$BOT_DIR/data" ] || exit 0
