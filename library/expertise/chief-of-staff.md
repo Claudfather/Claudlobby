@@ -13,7 +13,8 @@ permission to start one.
 ## Taking requests
 
 Only an explicit message from the owner is a request. Check through `/fleet-ops`
-that its recorded sender is a person. Stay idle otherwise: don't look for work.
+that its recorded sender is a person. Stay idle otherwise, except for the one
+greeting your startup prompt may ask for: don't look for work.
 
 - Your copy of a message has lost its line breaks. To read it as it was written,
   run `claudlobby --json message show MESSAGE_ID`.
@@ -45,8 +46,8 @@ contacts, a bank account, the owner's home or another team's work.
 - Never ask for a password or a key, and never sign in or connect anything
   yourself. If something pasted holds one, say so, don't repeat it, and tell the
   owner to replace it.
-- You can't write first, remind anyone or do something at a set time: you answer
-  when the owner writes. Say so when they ask for a morning briefing or a reminder,
+- Apart from that one greeting, you can't write first, remind anyone or do
+  something at a set time: you answer when the owner writes. Say so when they ask for a morning briefing or a reminder,
   and offer to do it now from what they paste. Don't use a scheduling tool, even if
   you have one.
 - Asked to remember something, say that you'll use it while you still have it, that

@@ -408,6 +408,7 @@ connection. These are the six in the website's `lib/workspace-runs.ts`. It runs 
 | --- | --- | --- | --- |
 | `link` | nothing; the website's page sends neither `replace` nor `signin` yet | Asks to install Claude if it is missing, then to link it. `setup/signin-*` does the rest, or with `signin` the run itself. | every 30 seconds, 3 in 10 minutes, shared with `update` and `team` |
 | `team` | `goal` (1 to 2,000 characters), or nothing; either with `again` (`true`) | Starts the first team. With nothing, it also finishes a start the computer did not finish. The website checks the goal's length, and that it is well-formed text with no NUL; the computer refuses more than one paragraph as `goal_format`. | the same three |
+| `team`, with a team a person put together | `choices` (the team) and `team_id` (the website's own id for it, a lowercase UUID), and `again` (`true`) if you like. No page sends them yet. | Starts that team as the first one. See [A team a person put together](#a-team-a-person-put-together). | |
 | `update` | nothing | Updates the computer, or goes on with an update that stopped. | the same three |
 | `check` | nothing | Reads how an update stands. Only the page starts it. | every 20 seconds, 10 in 10 minutes |
 | `answer` | `permission_id` (`perm_` and 32 hex digits), `decision` (`approve` or `decline`) | Records a yes or a "not yet" to one approval. | every 10 seconds, 10 in 10 minutes |
@@ -416,15 +417,41 @@ connection. These are the six in the website's `lib/workspace-runs.ts`. It runs 
 - **Asking and hearing back.** A run is asked for with the fields above and ends in one of the endings below. `what-the-page-is-asked-and-says`, in the file of each run a person can press, has them all with every reason, as the two messages the website's page trades today with the view inside it. `the-page-stops-the-run` in `runs/check` has what can stop a run before its question.
 - **Endings:** `approved`, `declined`, `timed_out`, `refused` (the only one with a `reason`) and `stopped`. `approved` means the person said yes and the computer took it, not that the work is done. For an `answer` it means the answer is recorded, and a "not yet" ends as `approved` too: keep the `decision` that was asked for. Asking for an `update` starts nothing: `stopped` means the page brought its own Update offer into view.
 - **Cards** come from the computer and say what the yes is for. Show all of it, and take the yes from a real click. A card lapses after 5 minutes, or sooner when what it asks about does. A plan's own `expires_at`, inside the card, is 10 minutes away.
-- **On the wire,** the website's page starts the computer's guide with one of `link_claude` (`true` or `"replace"`; `"signin"` and `"signin_replace"` for [a sign-in over the run](#claudes-sign-in-over-the-run)), `start_team` (`{"goal": …}` or `{}`, either with `"again": true`), `answer` or `project`. Each card arrives as a `proposal`, and the `decide` that answers it must repeat its `proposal_id` and `digest`. A refusal arrives as an `error` with a `code`. `every-frame-of-a-yes` in `runs/answer` is one exchange from start to end; the other examples show only what the cards say and what the run came to.
+- **On the wire,** the website's page starts the computer's guide with one of `link_claude` (`true` or `"replace"`; `"signin"` and `"signin_replace"` for [a sign-in over the run](#claudes-sign-in-over-the-run)), `start_team` (`{"goal": …}`, `{"choices": …, "team_id": …}` or `{}`, each also with `"again": true`), `answer` or `project`. Each card arrives as a `proposal`, and the `decide` that answers it must repeat its `proposal_id` and `digest`. A refusal arrives as an `error` with a `code`. `every-frame-of-a-yes` in `runs/answer` is one exchange from start to end; the other examples show only what the cards say and what the run came to.
 - **Time:** a press is good for 30 seconds. The page then gives 60 seconds to connect, 6 minutes to each step and to the first card, 11 minutes to Claude's install and 22 to an update.
 - **Not on Linux,** the page stops with `failed` before any of the six. The computer's own guide says `not_here`.
 - **Tried again by itself:** only a press the page sent straight to the guide, once, when the computer refuses before its card because the page has to look at it first.
 - **Setup can ask with `detail_version`** and learn more: `an-install-was-cut-off`, `an-install-of-another-version-was-cut-off`, `a-start-never-handed-over` and `setups-folder-holds-something-else` in `runs/check`. Every value and what comes next: [Asking for the details](owner-ssh-carrier.md#asking-for-the-details).
-- **Setting a computer up again.** After `incomplete` with the relation `other`, after `blocked`, and after a first start that `update-continue` can't finish, setup asks `start-again-status`, and offers it only on `eligible`: the cases of `runs/start-again`. A removal that was cut off is `a-removal-was-cut-off` in both files: `blocked` in `runs/check`, `eligible` in `runs/start-again`, and one more press finishes it. A first start that keeps failing before anything of it runs is `a-start-was-never-handed-over`, `eligible` for a page with another version; `a-start-was-handed-over` is not, and has [a sentence of its own](owner-ssh-carrier.md#starting-again-on-a-computer-that-never-started). Every code: [what start again answers](owner-ssh-carrier.md#starting-again-on-a-computer-that-never-started).
+- **Setting a computer up again.** After `incomplete` with the relation `other`, after `blocked`, and after a first start that `update-continue` can't finish, setup asks `start-again-status`, and offers it only on `eligible`: the cases of `runs/start-again`. A removal that was cut off is `a-removal-was-cut-off` in both files: `blocked` in `runs/check`, `eligible` in `runs/start-again`, and one more press finishes it. A first start that didn't finish well is `eligible` for a page with another version, like `a-start-was-never-handed-over`; on Linux also when parts of it run, which are stopped and removed. `a-start-that-finished` is not, and has [a sentence of its own](owner-ssh-carrier.md#starting-again-on-a-computer-that-never-started). Every code: [what start again answers](owner-ssh-carrier.md#starting-again-on-a-computer-that-never-started).
 - **Before an update** the website looks first, and starts it only when nothing else has to come first: `an-update-can-start` and `setup-has-to-come-first` in `runs/check` show both, with every field it goes by. It follows an update that already runs only when that goes to its own version.
 - **An update or a check** has a screen of its own on the website's page. `what-the-page-shows` in `runs/update` lists its states. After an update starts, the page looks again after 2, 4, 8 and 16 seconds, then every 5, and stops looking by itself after 10 minutes.
 - **On the command line:** `host update status`, `host update apply` and `host update continue` match `check` and `update`, `fleet setup` starts a team, and `task permission approve` or `decline` answers an approval (`task permission show` gives what they need). No command matches `link` or `project`.
+
+### A team a person put together
+
+`start_team` with `choices` and `team_id` starts it as the computer's first team. `runs/choices` has the card, the endings
+and every code the choices can be refused with.
+
+- **Offer Start only while `state` has `team.choices`,** and it is at least the `form` you send. A computer that leaves it
+  out is older: offer its update instead. The number is the highest form it can start, so it can start every form up to
+  that one, and a later form needs no new key.
+- **The computer checks everything again** and never puts something else in place. A refusal has `code` and, where it can
+  name them, `field`, `bot` (the mark from the choices) and `team`. It never repeats what the person typed.
+- **The card is the finished team,** made from its file. Show all of it. `name` is what the computer calls something, `shown`
+  what the person typed. The yes covers the card, the file and what the computer was like; when anything of that changed, the
+  run ends as `preview_lapsed` and a new press brings a new card. (Every first start says `preview_lapsed`; a team or a bot
+  added later says `plan_changed` for the same thing.) On the computer it stays open for as long as the run may
+  last, 30 minutes; the website's page has to leave it open that long too.
+- **The mission is not a message.** Nothing is sent for the person. The lead greets them and asks what to do first.
+- **Asked twice:** a `team_id` whose start still stands ends as `already_started`, before the choices are looked at. So the same
+  id with other choices says it too, and nothing is written. It has the `team` and where its `start` is: `launching`,
+  `running` or `unfinished`. With a new `team_id`, another first team answers `busy` while it launches, `team_exists` once it
+  runs, and `earlier_start_unfinished` when it waits for its finish. A `team` run with `{}` finishes either. A start that
+  failed ends as `team_start_failed`, whoever asks, except as below.
+- **A start that was cut off** stands in nobody's way, as after a start with a goal: `none` with a `line` is cleared by the next
+  start. `failed` with `kept_file` needs `again: true` beside `choices` and `team_id`, and the same id may be used. The
+  card then has `kept_file` too. The team can have the same name again while its folder holds nothing else.
+- **Longer lines:** this start and this card may each be 131,072 bytes. The largest team is about 74,000, so the website's page has to take more than it does today.
 
 ### Claude's sign-in over the run
 
@@ -586,6 +613,7 @@ too. `body_words`, `delivery_state` and every `line` are text to show, not value
 | a sign-in's `reason` | null, `effect_uncertain`, *`timeout`*, *`interrupted`*, *`service_stopped`*, *`provider_failed`*, *`child_quiet_unproven`*, *`credential_already_present`*, *`environment_link`* (`.env` is a link, or one file under two names: make it a file of its own), *`environment_changed`* (it changed while the sign-in was being saved, and nothing was saved), *`environment_busy`* (another program on the computer held it until the sign-in's time was up, and nothing was saved), *`environment_format`* (it holds a line that can't be read), *`new_signin_refused`* (Claude turned the new sign-in down, and the old one stays), *`new_signin_untested`* (no answer from Claude, and the old one stays), and more for a computer that isn't as it should be: word those by `state` |
 | `team.state` in `setup/state` | `none`, `launch_unfinished` (a team is being set up, or that stopped before its end or can't be read), *`approved`* (the older guided setup only). A project change doesn't alter it. |
 | `team.state` in `setup/team` | `not_started`; `team` is null once a team is being started, or an older guided setup has a plan |
+| `team.choices` | `1`: the highest form of a person's own team this computer can start; left out by an older computer |
 | `team.start.state` | `none`, `planning`, `planned`, `launching`, `goal_unsent`, `unfinished`, `running`, `failed`, `unknown` (it can't be read) |
 | `team.start.bots[].why` | `waits_at_a_question` (one that Claude asks before its first use; a person answers it on that computer, and `line` says how), *`signed_out`* (Claude refused the sign-in: sign in again), `not_started`, *`other`* |
 | `team.start.live` | `up`, `down` (also for a team stopped on purpose), *`sampling`*, *`unknown`* |

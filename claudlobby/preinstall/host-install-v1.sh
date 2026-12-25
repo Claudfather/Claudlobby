@@ -22,8 +22,9 @@
 # for this revision (optional), or neither (unsettled). Asked with detail_version 1 it
 # also names what it otherwise answers as unavailable: see the owner SSH carrier document.
 # start-again-status and start-again take the request line of prepare. start-again removes the
-# family folder's never-started files, with those of a start that was never handed over, refusing by
-# default; start-again-status writes nothing and takes no lock exclusively.
+# family folder's never-started files, with those of a start of its own that didn't finish well (on Linux
+# its services too, stopped first), refusing by default; start-again-status writes nothing and takes no
+# lock exclusively.
 operation=host-install-v1
 if [ "$#" -eq 1 ]; then
     case "$1" in
@@ -2323,15 +2324,19 @@ START_AGAIN_REFUSALS = {"account_changed", "already_current", "identity_changed"
 # Moved into family/start-again in this order, install last: while install/ is in place the
 # computer still reads as prepared, and a run that stopped part way is finished by the next.
 START_AGAIN_ORDER = ("data", "staging", "provider-profile", "provider-bin", "host-policy", "install")
+UNIT_NAME = re.compile(r"(claudlobby-|com\.claudlobby\.update\.)[A-Za-z0-9_.@-]+\.(service|timer)")
 SIGNIN_LINE = re.compile(rb"(export )?CLAUDE_CODE_OAUTH_TOKEN=.*")
 # What each folder may hold. A name maps to "f" (a regular file), "e" (the settings file, holding
 # nothing but the Claude sign-in that setup saves there), "s" (a socket), "t" (an owned
-# tree: only its kinds of entry, owner and device are checked) or another layout (a private
-# directory). A pattern is a crash leftover or a name that carries an id.
+# tree: only its kinds of entry, owner and device are checked), "r" (the same for a folder that
+# services write in: sockets too, and an entry may go while it is looked at) or another layout (a
+# private directory). A pattern is a crash leftover or a name that carries an id.
 LAYOUT = {
     "install": ({"preparation.lock": "f", "preparation.json": "f", "installation.json": "f", "src": "t",
                  "env": "t", "bin": "bin", "cache": "cache"}, ((r"\.update-.+", "f"), (r"\.installation-.+", "f"))),
-    "bin": ({"claudlobby": "f", "claudlobby-update": "f"}, ((r"\.launcher-.+", "f"),)),
+    "bin": ({"claudlobby": "f", "claudlobby-update": "f"},  # the job only of a start whose record names it
+            ((r"\.launcher-.+", "f"), (r"com\.claudlobby\.update\..+\.service", "f"),
+             (r"\.update-job-.+", "f"))),
     "cache": ({"bootstrap-wheels": "wheels", "bootstrap-requirements.lock": "f"}, ((r"\.update-.+", "f"),)),
     "wheels": ({}, ((r".+\.whl", "f"),)),
     "data": ({".env": "e", ".env.lock": "f", "state": "state"}, ((r"\.env\.tmp-claudlobby-.+", "f"),)),
@@ -2339,6 +2344,8 @@ LAYOUT = {
                "host-uid": "f", "owner": "owner", "plane": "plane", "provider-signin": "signin",
                "update.json": "f", "update-work": "t"},  # only a start's that was never handed over
               ((r"\.host-uid\..+\.tmp", "f"), (r"\.update-.+", "f"))),
+    # data/ of a start that was handed over: its services write in state/ and runtime/.
+    "ran": ({".env": "e", ".env.lock": "f", "state": "r", "runtime": "r"}, ((r"\.env\.tmp-claudlobby-.+", "f"),)),
     "owner": ({"owner.sock": "s", "owner.sock.lock": "f", "owner.sock.guide": "f", "owner.sock.guide-stop": "f"}, ()),
     "plane": ({"owner-access.db": "f", "owner-access.db-wal": "f", "owner-access.db-shm": "f",
                "owner-access.db-journal": "f"}, ((r"\.owner-access-.+", "f"),)),
@@ -2349,8 +2356,7 @@ LAYOUT = {
 }
 COMPONENTS = {"install": "install", "data": "data", "staging": "t", "host-policy": "host-policy",
               "provider-bin": "provider-bin", "provider-profile": "t"}
-# What the computer's own start writes in data/state before it is handed to the updater: no sign of a start
-# while _never_handed_over says so.
+# What the computer's own start writes in data/state: no sign of a start while _own_start knows its record.
 START_WRITTEN = {"update.json", "update-work"}
 # Any of these, or data/runtime, means a team was started: refused as `started`, before anything is removed.
 STARTED_STATE = {"config.json", "selected-release.json", "migrations", "activations", "update.json",
@@ -2362,6 +2368,8 @@ LINUX_UNIT_SUFFIXES = (".service", ".timer", ".socket", ".path", ".target", ".mo
 START_AGAIN_LOCKS = ("state/runtime-use.lock", "state/update.lock", "state/owner/owner.sock.lock",
                      "state/setup-preview.lock", "state/provider-signin.lock", "state/owner/owner.sock.guide",
                      ".env.lock")
+# Services of a start may hold these while they work, so they are taken once those are stopped.
+SERVICE_LOCKS = ("state/runtime-use.lock", "state/owner/owner.sock.lock")
 
 
 def _listing(path):
@@ -2410,10 +2418,10 @@ def _member(path, kind, device):
                                for line in plain_file(path, 65536, mode=None).splitlines()):
             raise Refusal("unknown_content")
         return
-    if shape != stat.S_IFDIR or stat.S_IMODE(info.st_mode) != 0o700:
+    if shape != stat.S_IFDIR or kind != "r" and stat.S_IMODE(info.st_mode) != 0o700:
         raise Refusal("unknown_content")
-    if kind == "t":
-        _owned_tree(path, device)
+    if kind in ("t", "r"):
+        _owned_tree(path, device, kind == "r")
     else:
         _layout(path, kind, device)
 
@@ -2431,23 +2439,35 @@ def _layout(path, name, device):
             _member(Path(entry.path), kind, device)
 
 
-def _owned_tree(root, device):
+def _owned_tree(root, device, live=False):
     # Only directories, files and links, all this account's, all on one device; a link is
-    # looked at, never followed. A directory must let its owner list and change it.
+    # looked at, never followed. A directory must let its owner list and change it. ``live``: see "r".
+    kinds = (stat.S_IFREG, stat.S_IFLNK) + ((stat.S_IFSOCK,) if live else ())
     pending = [root]
     while pending:
-        with os.scandir(pending.pop()) as entries:
-            for entry in list(entries):
+        try:
+            with os.scandir(pending.pop()) as entries:
+                entries = list(entries)
+        except FileNotFoundError:
+            if live:
+                continue
+            raise
+        for entry in entries:
+            try:
                 info = entry.stat(follow_symlinks=False)
-                shape = stat.S_IFMT(info.st_mode)
-                if info.st_uid != os.geteuid() or info.st_dev != device:
+            except FileNotFoundError:
+                if live:
+                    continue
+                raise
+            shape = stat.S_IFMT(info.st_mode)
+            if info.st_uid != os.geteuid() or info.st_dev != device:
+                raise Refusal("unknown_content")
+            if shape == stat.S_IFDIR:
+                if info.st_mode & 0o700 != 0o700:
                     raise Refusal("unknown_content")
-                if shape == stat.S_IFDIR:
-                    if info.st_mode & 0o700 != 0o700:
-                        raise Refusal("unknown_content")
-                    pending.append(entry.path)
-                elif shape not in (stat.S_IFREG, stat.S_IFLNK):
-                    raise Refusal("unknown_content")
+                pending.append(entry.path)
+            elif shape not in kinds:
+                raise Refusal("unknown_content")
 
 
 def _recorded_ref(install, pin):
@@ -2490,48 +2510,162 @@ def _owned_receipt(install, data, python, ref):
         raise Refusal("identity_changed") from None
 
 
-def _never_handed_over(family):
-    # The computer's own start (no team in it), written down and prepared, and never given to the updater: nothing
-    # of it was started or installed. Its folder comes first, so it can be there without a record. Any other record,
-    # or one that can't be read, counts as started.
+def _own_start(family, home, data):
+    """What the record in ``data`` says of the computer's own start (no team in it), as the units it named: a
+    dictionary of name to digest. Empty while it was only written down and prepared: nothing of it was installed
+    then, and its folder comes first, so there may be no record at all. The updater's job is put in place just
+    before the record names it, so then it is the one named here. None for anything else, which counts as
+    started: another record, one that can't be read, a start that finished well."""
     try:
-        record = json.loads(plain_file(family / "data/state/update.json", 16 * 1024 * 1024), object_pairs_hook=unique)
+        record = json.loads(plain_file(data / "state/update.json", 16 * 1024 * 1024), object_pairs_hook=unique)
     except FileNotFoundError:
-        return True
+        return {}
     except (Refusal, OSError, ValueError, TypeError, RecursionError):
-        return False
-    if not update_binding(record):
-        return False
-    scope = record.get("initialization_scope")
-    return (record.get("schema") == 1 and record.get("installation") == str(family / "install")
-            and record.get("data_root") == str(family / "data")
-            and isinstance(scope, dict) and scope.get("manifests") == []
-            and all(record.get(key) is None for key in ("addition_scope", "conversion_scope", "mission_edit",
-                                                        "updater_job", "job_dispatch"))
-            and record.get("phase") in ("prepare", "quiesce")
-            and record.get("maintenance") is False and record.get("git_complete") is False)
+        return None
+    units = home / ".config/systemd/user"
+    try:
+        scope, job = record["initialization_scope"], record.get("updater_job")
+        if (not update_binding(record) or record["schema"] != 1 or record["installation"] != str(family / "install")
+                or record["data_root"] != str(family / "data") or scope["manifests"] != []
+                or any(record.get(key) is not None for key in ("addition_scope", "conversion_scope", "mission_edit"))
+                or record["phase"] == "done" and not record.get("health_errors")):
+            return None
+        if job is None:
+            early = (record.get("job_dispatch") is None and record["phase"] in ("prepare", "quiesce")
+                     and record["maintenance"] is False and record["git_complete"] is False)
+            if not early:
+                return None
+            name, digest = _updater_job(family / "install")
+            there = platform.system() == "Linux" and any(
+                os.path.lexists(folder / name) for folder in (family / "install/bin", units))
+            return {name: digest} if there else {}
+        named = [(job["installed"], job["sha256"])]
+        for item in record["consumers"].values():
+            named.append((item["intent"]["absence"]["destination"], item["intent"]["candidate"]["sha256"]))
+        found = {Path(path).name: digest for path, digest in named}
+        if (platform.system() != "Linux" or len(found) != len(named)
+                or any(path != str(units / Path(path).name) or not UNIT_NAME.fullmatch(Path(path).name)
+                       or not re.fullmatch(r"[0-9a-f]{64}", digest) for path, digest in named)):
+            return None
+        return found
+    except (KeyError, TypeError, AttributeError, ValueError):
+        return None
 
 
-def _started_check(family, home):
+def _ran(start):
+    # Its services were installed by the updater, and wrote in data/: the updater's job alone writes nothing there.
+    return start is not None and len(start) > 1
+
+
+def _job_may_come(data):
+    # The updater's job was asked for and has not looked at the record yet: it can be queued, with no lock held and
+    # nothing to see. team_start.py's team_state has the rule: a run that left an error came, and else only a restart
+    # of the computer ends that.
+    record = json.loads(plain_file(data / "state/update.json", 16 * 1024 * 1024))
+    if record.get("job_outcome") or record.get("stage_error") or (record.get("job_dispatch") or {}).get("state") != "pending":
+        return False
+    asked = (record.get("job_clock") or {}).get("pending_at")
+    up = time.clock_gettime(getattr(time, "CLOCK_BOOTTIME", time.CLOCK_MONOTONIC))
+    return type(asked) not in (int, float) or asked >= time.time() - up - 1
+
+
+def _updater_job(install):
+    # What update_job.py writes for a path that needs no quoting. Any other path only differs, which is refused.
+    name = "com.claudlobby.update." + hashlib.sha256(str(install).encode()).hexdigest()[:16] + ".service"
+    text = ("[Unit]\nDescription=Claudlobby independent update\n[Service]\nType=exec\n"
+            f"WorkingDirectory={install}\nExecStart=\"{install}/bin/claudlobby-update\" \"_run\"\n"
+            "Restart=no\nKillMode=control-group\nTimeoutStopSec=30\n")
+    return name, hashlib.sha256(text.encode()).hexdigest()
+
+
+def _named_file(path, digest):
+    try:
+        return hashlib.sha256(plain_file(path, 1024 * 1024, mode=None)).hexdigest() == digest
+    except (Refusal, OSError):
+        return False
+
+
+def _started_check(family, home, start):
     data = family / "data"
-    if "runtime" in _listing(data):
+    if start is None or not _ran(start) and "runtime" in _listing(data) or "bots" in _listing(data / "runtime"):
         raise Refusal("started")
-    signs = STARTED_STATE - START_WRITTEN if _never_handed_over(family) else STARTED_STATE
+    signs = STARTED_STATE - START_WRITTEN - ({"config.json"} if _ran(start) else set())
     for name in _listing(data / "state"):
         if name in signs or name.startswith(STARTED_STATE_PREFIXES):
             raise Refusal("started")
-    if any(name.startswith("plane.db") for name in _listing(data / "state/plane")):
+    if not _ran(start) and any(name.startswith("plane.db") for name in _listing(data / "state/plane")):
         raise Refusal("started")
-    if any(name.startswith(STARTED_UPDATER_JOB) for name in _listing(family / "install/bin")):
-        raise Refusal("started")
+    # Every unit here has to be one that the start named, with the content it wrote.
     units = home / ("Library/LaunchAgents" if platform.system() == "Darwin" else ".config/systemd/user")
-    for name in _listing(units):
-        if (name.startswith(("com.claudlobby.", "claudlobby-")) if platform.system() == "Darwin"
-                else name.startswith("claudlobby") or name.endswith(LINUX_UNIT_SUFFIXES)):
-            raise Refusal("started")
+    ours = [(family / "install/bin", name) for name in _listing(family / "install/bin") if name.startswith(STARTED_UPDATER_JOB)]
+    ours += [(units, name) for name in _listing(units)
+             if (name.startswith(("com.claudlobby.", "claudlobby-")) if platform.system() == "Darwin"
+                 else name.startswith("claudlobby") or name.endswith(LINUX_UNIT_SUFFIXES))]
+    if any(name not in start or not _named_file(folder / name, start[name]) for folder, name in ours):
+        raise Refusal("started")
     # Teams somebody wrote, on a computer that shows no other sign of a start: theirs, never removed.
     if {"local", "fleet.yaml"} & set(_listing(data)):
         raise Refusal("team_files")
+
+
+class _Units:
+    """The units of a start that was handed over, through this account's own systemd."""
+    def __init__(self, home, start, runner):
+        self.folder, self.runner = home / ".config/systemd/user", runner
+        self.names = sorted(start, key=lambda name: (not name.endswith(".timer"), name))  # a timer before its service
+        self.start, self.env = start, update_environment(home)
+
+    def call(self, *arguments):
+        result = self.runner(["/usr/bin/systemctl", "--user", *arguments], env=self.env, timeout=100)
+        if result.returncode:
+            raise Refusal("unavailable", "unavailable", "inspect", 6)
+        return result.stdout.decode("utf-8", "replace")
+
+    def look(self):
+        """Which of them systemd has loaded, which of those run, and which it keeps as failed. One that it has from
+        another file, or with somebody's additions, is not the start's own. While the updater's job is at work, with
+        its lock or before it has it, nothing is to be stopped."""
+        blocks = [dict(line.partition("=")[::2] for line in block.splitlines()) for block in self.call(
+            "show", "--property=Id,LoadState,ActiveState,FragmentPath,DropInPaths", *self.names).strip().split("\n\n")]
+        if [block.get("Id") for block in blocks] != self.names:
+            raise Refusal("unavailable", "unavailable", "inspect", 6)
+        loaded = [block for block in blocks if block["LoadState"] != "not-found"]
+        if any(block["LoadState"] != "loaded" or block["DropInPaths"]
+               or block["FragmentPath"] != str(self.folder / block["Id"]) for block in loaded):
+            raise Refusal("started")
+        running = [block["Id"] for block in blocks if block["ActiveState"] not in ("inactive", "failed")]
+        if any(name.startswith(STARTED_UPDATER_JOB) for name in running):
+            raise Refusal("in_use")
+        return ([block["Id"] for block in loaded], running,
+                [block["Id"] for block in blocks if block["ActiveState"] == "failed"])
+
+    def stop(self):
+        loaded, running, _failed = self.look()
+        if loaded or running:  # one whose file somebody deleted can still run
+            self.call("stop", *(name for name in self.names if name in {*loaded, *running}))
+        _loaded, running, failed = self.look()
+        if running:
+            raise Refusal("unavailable", "unavailable", "inspect", 6)
+        if failed:  # systemd keeps the name of a failed one, and the next start takes only names it doesn't know
+            self.call("reset-failed", *failed)
+
+    def disable(self):
+        """Takes their links in *.wants away. Returns those whose file is here."""
+        here = [name for name in self.names if _named_file(self.folder / name, self.start[name])]
+        if here:
+            self.call("disable", *here)
+        return here
+
+    def remove(self, here):
+        if here:
+            for name in here:
+                (self.folder / name).unlink()
+            descriptor = os.open(self.folder, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(descriptor)
+            finally:
+                os.close(descriptor)
+        self.call("daemon-reload")
 
 
 def _first_team_check(home):
@@ -2576,7 +2710,7 @@ def _purge(parent, name, device):
 
 def start_again_execute(action, value, deadline):
     write = action == "start-again"
-    holds = []
+    holds, units = [], None
     try:
         home = account_profile(value["expected_uid"])
         python = independent_python()
@@ -2603,8 +2737,9 @@ def start_again_execute(action, value, deadline):
             inside = set(os.listdir(unfinished))
             if inside - set(START_AGAIN_ORDER) or inside & top:
                 raise Refusal("unknown_content")
-            for name in inside:
-                _member(unfinished / name, COMPONENTS[name], device)
+            for name in inside:  # once install/ is moved too, all was looked at, and data/'s record may be deleted
+                served = name == "data" and ("install" not in top or _ran(_own_start(family, home, unfinished / "data")))
+                _member(unfinished / name, "ran" if served else COMPONENTS[name], device)
             if "install" not in top and top & components:
                 raise Refusal("unknown_content")
         elif not top & components:
@@ -2620,9 +2755,13 @@ def start_again_execute(action, value, deadline):
                 raise Refusal("identity_changed")
             holds.append(held)
             base = data if "data" in top else unfinished / "data" if partial and "data" in inside else None
+            start = {}
             if base is not None:
                 directory(base, private=True)
+                start = _own_start(family, home, base)
                 for relative in START_AGAIN_LOCKS:
+                    if _ran(start) and relative in SERVICE_LOCKS:
+                        continue
                     parent = base
                     for part in relative.split("/")[:-1]:
                         parent = parent / part
@@ -2635,7 +2774,9 @@ def start_again_execute(action, value, deadline):
                         elif found is not None:
                             os.close(found)
             ref = _recorded_ref(install, value["source_revision"])
-            _started_check(family, home)
+            if base is not None and _own_start(family, home, base) != start:  # before its lock was held
+                raise Refusal("in_use")
+            _started_check(family, home, start)
             state = _owned_receipt(install, data, python, ref)
             if state["complete"] and (base is None or not os.path.lexists(base / "state/runtime-use.lock")):
                 raise Refusal("identity_changed")
@@ -2648,9 +2789,34 @@ def start_again_execute(action, value, deadline):
                         raise
                     raise Refusal("unknown_content") from None
             for name in sorted(top & components):
-                _member(family / name, COMPONENTS[name], device)
+                _member(family / name, "ran" if _ran(start) and name == "data" else COMPONENTS[name], device)
+            if start:
+                units = _Units(home, start, Runner(deadline, holds))
+                _loaded, ran, _failed = units.look()
+                if _job_may_come(base):
+                    raise Refusal("in_use")
         if not write:
             return {"state": "eligible", "next": "start_again"}
+        if units is not None:
+            taken = []
+            try:
+                units.stop()
+                for relative in SERVICE_LOCKS if _ran(start) else ():
+                    found = _take(base / relative, True) if directory((base / relative).parent, private=True) else None
+                    if found is not None:
+                        taken.append(found)
+                here = units.disable()
+            except Exception:  # something else works here, or systemd doesn't answer: those that ran run again
+                while taken:
+                    os.close(taken.pop())  # they need these locks themselves
+                if ran:
+                    try:
+                        units.call("start", *ran)
+                    except Exception:
+                        pass
+                raise
+            holds.extend(taken)
+            units.remove(here)
         if not partial:
             try:
                 os.mkdir(unfinished, 0o700)

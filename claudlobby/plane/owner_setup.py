@@ -812,10 +812,12 @@ class SetupEngine:
         0 alone, which an absent configuration also gives, never says so); otherwise ``none``.
         So a computer with no committed configuration yet reads ``none`` even with an approval. ``team.start``
         is ``team_state``'s answer, with liveness from this process's live poll, or ``unknown`` when that
-        cannot be read. Later versions add keys and states inside a part; ``version`` stays 1 while nothing is removed.
+        cannot be read. ``team.choices`` is the highest form of a person's own team this version can start
+        (``team_choices.py``); an older one leaves it out. Later versions add keys and states inside a part; ``version`` stays 1 while nothing is removed.
         """
         from ..active_config import config_absent, read_current_config
         from ..config_plan import PlanError
+        from ..team_choices import FORM
         from .owner_source import STARTED, start_state
         from .provider_signin import _TEAM_TABLES, _names, replacement_ready, saved_signin, team_retained
         from .team_start import team_state
@@ -856,7 +858,7 @@ class SetupEngine:
         except (AccessDenied,AccessUnavailable,OSError,ValueError,KeyError,TypeError): start={"state":"unknown"}
         return {"version":1,"revision":package.source_revision,"computer":"started" if started else "not_started",
             "provider":{**({"state":provider} if refused is None else {"state":"signed_out","signed_out_since":refused["since"]}),"link":link,**({"can_replace":True} if can_replace else {}),**({"signin":signin} if signin is not None else {})},
-            "team":{"state":team,"start":start,"requests_waiting":self._requests_waiting(package),
+            "team":{"state":team,"start":start,"choices":FORM,"requests_waiting":self._requests_waiting(package),
                     "projects_change":self._projects_change(package)},
             "teams":teams,"bots":[],"helper":{"state":"later" if linked else "asleep"}}
 

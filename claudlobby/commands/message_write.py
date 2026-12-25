@@ -120,10 +120,14 @@ OPENING_MAX = 500
 def _opening_body(text):
     """The opening's text: one paragraph of at most ``OPENING_MAX`` code points, under the team goal's
     character rules (no control, line or paragraph separator, format, private-use or unassigned
-    character, the zero-width joiner aside). ``invalid_argument`` (``opening_format``) otherwise."""
+    character, the zero-width joiner aside), or the rules of the names a person gives, which it may
+    repeat (``shown_text.py``). ``invalid_argument`` (``opening_format``) otherwise."""
     from ..message_payload import MessageBody, MessagePayloadError
     from ..plane.team_start import _one_paragraph
-    if not isinstance(text, str) or len(text) > OPENING_MAX or not _one_paragraph(text):
+    from ..shown_text import has_hidden
+    from .setup import one_paragraph_goal
+    if (not isinstance(text, str) or len(text) > OPENING_MAX
+            or not _one_paragraph(text) and (not one_paragraph_goal(text) or has_hidden(text))):
         why = (f"it is {len(text)} characters, more than {OPENING_MAX}" if isinstance(text, str)
                and len(text) > OPENING_MAX else "it is empty, starts or ends with a space, or holds a line break or "
                "a control or formatting character")
