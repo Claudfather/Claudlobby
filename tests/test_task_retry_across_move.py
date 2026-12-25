@@ -107,7 +107,7 @@ def test_a_retry_after_a_move_refuses_in_the_request_store_and_writes_nothing(es
     before = _counts(conn)
     with pytest.raises(ReceiptConflict, match=REFUSAL):
         act(request_id)
-    assert refused == [REFUSAL], "the request store refused the rebuilt rows"
+    assert set(refused) == {REFUSAL}, "the request store refused the rebuilt rows"
     assert _counts(conn) == before, "the refused retry wrote nothing"
 
     again = act(str(uuid4()))

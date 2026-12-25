@@ -99,7 +99,7 @@ out of range becomes the nearest one allowed. The website's road to a computer i
 | `tasks` | `fleet`, `cursor` | 200 on a page, then `task_page.next_cursor`; each card's last 5 assignments; 50 issues beside the cards | `task list --state all`, 100 on a page |
 | `waiting` | `fleet` | 100, oldest first, then `more`; no next page | `task permission list` for the requests and `inbox` for the questions, one team at a time |
 | `finished` | `since`, required; `state`, `completed` unless it says `failed` or `cancelled`; `fleet`, `cursor` | 50, newest first, then `next_cursor` | `task list --state completed --since TIME`, one team at a time |
-| `tasks/ID` (`wi_` and 32 hex digits) | `fleet`, one team, required, up to 240 characters | 100 assignments with 100 events each, 500 events, 100 issues, the newest 50 questions, 8 report messages; past 2 MiB the oldest questions go first, then the oldest reports, then `report_threads` and `reports_window` are missing; a task over 2 MiB without them is `unavailable` | `task show ID`; `task question show` for a question |
+| `tasks/ID` (`wi_` and 32 hex digits) | `fleet`, one team, required, up to 240 characters | 100 assignments with 100 events each, 500 events, 100 issues, 50 questions (all that wait, then the newest), 8 report messages; past 2 MiB the oldest questions that no longer wait go first, then the oldest reports, then `report_threads` and `reports_window` are missing; a task over 2 MiB without them is `unavailable` | `task show ID`; `task question show` for a question |
 | `identities` | `fleet` | 200, last seen first, no next page | none; `plane registry` comes nearest |
 | `inventory` | `fleet` | none | `plane registry --type bot`, `project` or `library_item`; `--show TEAM` for `manager` |
 | `equipment` | `alias`, required | one bot | `plane registry --show ALIAS`, `--history ALIAS` |
@@ -123,7 +123,7 @@ approve by. A title longer than 300 characters and a question longer than 2,000 
 request is proven. For a question `asked_by_uid` and `asked_by_alias` are the name the bot gave; `asker_uid` and
 `asker_alias` are who is proven to have asked, and the bot an answer goes to, or null.
 A question's `question_id` names it for an answer (`event_id` is the same value). It leaves the list once a person
-answers it or a bot takes it back, once the task moves on without an answer, or once its task ends. `cannot_answer` is
+answers it, a bot takes it back or its task ends; a question asked before questions stayed also once the task moves on. `cannot_answer` is
 null, or says why nobody can answer it: `not_proven` when nothing on the computer proves which bot asked, or when what
 was recorded about it later can't be read; `start_team_first` when the team keeps no words and its bot is not running.
 Only such a team has to be started first. For any other, the answer is kept and goes out later.
@@ -135,12 +135,14 @@ the older ones was never answered, even if its task has ended. A request from a 
 though it can't be approved. Showing a request does not mean that this road can answer it: an approval needs an answer
 run, and a question the [`answer` action](#answering-a-question).
 
-**Questions and answers read back.** `tasks/ID` has the task's `questions`, oldest first, each with its `state` and, once
+**Questions and answers read back.** A question waits until it is answered, the bots take it back or its task ends;
+progress on the task does not end it. So one task can have up to 10 waiting: `waiting` has a row for each, and a card's
+`attention_question` is the one that has waited longest. `tasks/ID` has the task's `questions`, oldest first, each with its `state` and, once
 answered, its `answer`. `channel` has `answers` for one team, newest first, each with the bot's `question`, so a room needs no
 second read; asked for the whole computer, it leaves the field out. An `answer` says who gave it, when, on which road
 (`via`) and how far it got: `bot`, `notified`, `waits_for` and `later`, as under [Answering a question](#answering-a-question).
 - `text` is null with `withheld: true` when the team keeps no words.
-- `questions_window` and `answers_window` go with them. `truncated` means there are older ones. `unread` means that one of
+- `questions_window` and `answers_window` go with them. `truncated` means that some are left out. `unread` means that one of
   them can't be read, so an empty list does not prove that there is none.
 - The message that carries an answer to its bot is in `threads` as well. `answers_question` on a message in `channel` is
   then the `question_id`, for one team and for the whole computer. When that answer is in `answers`, show the message as
@@ -265,7 +267,7 @@ bot once. It approves nothing.
 | --- | --- | --- | --- |
 | `answered` | `bot`, `notified`, `waits_for`, `later` | yes | This press is the answer. |
 | `already_answered` | `answer`, with `text`, `withheld`, `by`, `at`, `via` | the first one stays | Somebody was faster. Show their words. |
-| `closed` | `why`: `withdrawn`, `passed` or `task_ended` | no | The bot took the question back, the task moved on, or it ended. |
+| `closed` | `why`: `withdrawn`, `passed` or `task_ended` | no | The bot took the question back, the task moved on (older questions only), or it ended. |
 | `not_found` | | no | No such question in this team. |
 | `not_proven` | | no | Nothing proves which bot asked. Offer a message instead. |
 | `start_team_first` | | no | The team keeps no words and its bot is not running. |
@@ -548,7 +550,7 @@ too. `body_words`, `delivery_state` and every `line` are text to show, not value
 | `attention_reason`, for the person | `escalated` (a question), `permission_pending` (an approval) |
 | `attention_reason`, for information | `overdue`, `blocked_waiting`, *`permission_unavailable`* (not every approval can be read), *`send_failed`*, *`never_activated`* (sent, and the bot didn't start), *`nudged`* (pushed, and still quiet), *`stale_task`* (no word for hours) |
 | a question's `cannot_answer` | null, `start_team_first`, *`not_proven`* (offer to send the bot a message instead) |
-| a question's `state` in `tasks/ID` | `waiting`, `answered`, *`withdrawn`* (by `withdrawn_by`), *`passed`* (the task moved on), *`task_ended`* |
+| a question's `state` in `tasks/ID` | `waiting`, `answered`, *`withdrawn`* (by `withdrawn_by`), *`passed`* (the task moved on; only a question asked before questions stayed), *`task_ended`* |
 | an answer's `status` | `answered`, `already_answered`, `closed`, `not_found`, `not_proven`, `start_team_first`, `busy`, `unknown` |
 | an answer's `notified` | true, false, `held`, `unknown`, `task_ended`, `cannot_send`, `access_removed` |
 | an answer's `waits_for` | null, `bot`, `menu`, *`sign_in`*, *`input_box`*, *`typed_text`* |
