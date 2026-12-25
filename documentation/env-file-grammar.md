@@ -87,9 +87,9 @@ function that may write one. Claude's sign-in is saved through
 Three readers take a line of this form alike: `parse_env_file` in
 `claudlobby/_runtime_scripts/lib-common.sh`, `read` in `claudlobby/dotenv.py`, and the bot's own
 shell, which sources the file. They also accept other lines that people write by hand, but not all
-in the same way: `parse_env_file` skips any other line that holds `;`, `|`, a backtick or `$(`, and
-a line without `export` usually does not reach the bot. `parse_env_file` and `read` go row by row,
-so to them a row inside a longer value is a line of its own.
+in the same way: `parse_env_file` skips any other line that holds `;`, `|`, a backtick or `$(`.
+`parse_env_file` and `read` go row by row, so to them a row inside a longer value is a line of its
+own. The bot's shell passes on what it reads with or without `export`.
 
 A line you write by hand can also stop the bot's shell before it gets to a key below it. Before a key
 is saved, `connector keys set` asks `bash -n` whether it does. That finds a quote, an `if` or a brace
