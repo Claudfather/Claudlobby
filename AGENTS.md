@@ -177,6 +177,11 @@ it never imports user code, supervises bots, or changes or removes any other acc
 Native/cold qualification remains open. The existing bot/lifecycle adapter policy is
 unchanged. Tests fence this exception, `useradd` included, in
 `tests/test_supervisor_ratchet.py`.
+One second, narrower exception is not root: `start-again` in
+`claudlobby/preinstall/host-install-v1.sh` calls `systemctl --user` itself, on one line and
+only with show, stop, start, disable, reset-failed and daemon-reload, for the units that a
+computer's own unfinished first start recorded, because it has to work when the installed
+version, its `supervisor.sh` included, does not.
 
 ## Repository Hygiene — MANDATORY
 
