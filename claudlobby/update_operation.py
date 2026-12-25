@@ -28,7 +28,7 @@ from .activation_identity import (read_registry_identity_bindings, identity_bind
 from .config_install import prepare_publication, apply_publication, verify_authored_publication
 from .config_plan import ConfigInputChanged, read_rendered
 from .config_units import UnitDriftError
-from .git_update import (MissionConflict, UpdateError, _epoch, _git, _head, _reason, _say, _sync, added_bot,
+from .git_update import (MissionConflict, UpdateError, _epoch, _git, _head, _reason, _said, _say, _sync, added_bot,
                          changed_words, failed_words, record_progress_wait, assert_conversion_retired, record_coverage,
                          replaced_record, stops_begun, this_run, unconsented_candidate, undivided, untouched_update,
                          waited_words)
@@ -38,7 +38,7 @@ from .runtime_versions import SQL_SCHEMA_VERSION
 from .supervision_inventory import _catalog
 from .supervision_runtime import RuntimeEvidenceError
 from .update_services import (
-    bots_that_went_down,
+    bots_that_went_down, past_finishing,
     freeze_service_intent, bind_native_parking, consumer_scope, validate_candidate_consumers,
     quiesce_consumer, mark_session_gone, session_gone, observe_quiet, restore_consumer, native_state_matches,
     NoTelegramToken, WaitsAtFirstUse, service_is_back, STARTED_SINCE,
@@ -595,6 +595,18 @@ def note_changed_input(store, adapter):
     return error
 
 
+def look_again(store, adapter):
+    """What holds now for an update that touched nothing and whose job has ended. An answer that its job kept can be
+    old: when the computer went down since, so did the bots."""
+    record = store.load()
+    if out := record.get("waited_out"):
+        record["waited_out"] = {**out, **_may_close(store, record, adapter)}
+        store.save(record)
+        if record["waited_out"]["can_close"]:
+            return  # it is closed now, whatever the files say
+    note_changed_input(store, adapter)
+
+
 def _refuse_a_change(store, adapter):
     changed = note_changed_input(store, adapter)
     if changed is not None:
@@ -611,17 +623,22 @@ def _settle(store, adapter):
         _refuse_a_change(store, adapter)
 
 
+#: Seconds an update waits for one look that finds every bot idle. All of them together take longer to end their turns
+#: than the one bot that is waited for at its own stop (``_HANDOFF_CAPTURE_WAIT_S``).
+_ALL_IDLE_WAIT_S = 1800
+
+
 def _wait_for_all(store, adapter):
     """Wait until one look finds every bot idle that this update restarts. True when there was somebody to wait for.
 
     Nothing has been stopped by then, and no timer touched: a scheduled job turns away by itself while the update is at
-    this phase. So a wait that runs out leaves nothing to put back. It notes who was still at work, and the job closes
-    an ordinary update for it (``git_update.waited_words``). A bot that takes up work between the last look and its own
-    stop is waited for there (``_checkpoint``)."""
-    from .bot_operations import _HANDOFF_CAPTURE_POLL_S, _HANDOFF_CAPTURE_WAIT_S as limit
-    record = store.load()
+    this phase. So a wait that runs out leaves nothing to put back, and neither does a bot that can't be looked at. The
+    record keeps who it was, and the job closes an ordinary update for it (``git_update.waited_words``). A bot that
+    takes up work between the last look and its own stop is waited for there (``_checkpoint``)."""
+    from .bot_operations import _HANDOFF_CAPTURE_POLL_S
+    record, limit = store.load(), _ALL_IDLE_WAIT_S
     everybody = _restarting_units(record)
-    busy = _at_work(record, everybody, adapter)
+    busy = _at_work(store, record, everybody, adapter)
     if not busy:
         return False
     if not record.get("leads_told"):
@@ -640,31 +657,52 @@ def _wait_for_all(store, adapter):
         for key in busy:
             waited[key] += now - looked
         looked = now
-        busy = _at_work(record, busy, adapter, patient=True) or _at_work(record, everybody, adapter, patient=True)
+        busy = (_at_work(store, record, busy, adapter, patient=True)
+                or _at_work(store, record, everybody, adapter, patient=True))
     record = store.load()
     for key, seconds in waited.items():
         if seconds:
             times = record["consumers"][key].setdefault("times", {})
             times["waited_s"] = times.get("waited_s", 0) + round(seconds)
-    record_progress_wait(record)
+    record_progress_wait(record, settled=True)
     store.save(record)
-    if not busy or not (busy := _at_work(record, everybody, adapter)):  # the last look names everybody at work
+    # The last look names everybody at work.
+    if not busy or not (busy := _at_work(store, record, everybody, adapter)):
         return True
-    # A bot that went down meanwhile is started again only by this update, and a person approved an addition.
-    down = bots_that_went_down(record, adapter)
-    record["waited_out"] = {
-        "busy": [_name(record["consumers"][key]["intent"]) for key in busy], "limit_s": limit, "down": down,
-        "can_close": (untouched_update(record) and record.get("addition_scope") is None and not down
-                      and replaced_record(store, record["request_id"]).is_file())}
+    _give_up(store, adapter, busy=[_name(record["consumers"][key]["intent"]) for key in busy], limit_s=limit)
+
+
+def _give_up(store, adapter, **why):
+    """End the update before its first stop. The record keeps why, and whether the update may close itself."""
+    record = store.load()
+    record["waited_out"] = {**why, **_may_close(store, record, adapter)}
     store.save(record)
     raise UpdateError(waited_words(record))
+
+
+def _may_close(store, record, adapter):
+    """Whether an update that gave up before its first stop may close itself, and the bots that went down since. While
+    only their sessions are gone, this update can start them again, and a new one would take them as stopped, so it
+    stays. Once it can't, only closing it lets them start. A person approved an addition and a projects change, so
+    neither goes away by itself."""
+    try:
+        down = bots_that_went_down(record, adapter)
+        stays = bool(down) and not past_finishing(record, adapter)
+    except _UNREAD:
+        down, stays = [], True
+    return {"down": down, "can_close": (not stays and untouched_update(record) and record.get("addition_scope") is None
+                                        and replaced_record(store, record["request_id"]).is_file())}
 
 
 def _name(row):
     return f"{row['declaration']['fleet']}/{row['declaration']['bot']}"
 
 
-def _at_work(record, units, adapter, *, patient=False):
+#: What a look at a bot raises when the bot can't be looked at.
+_UNREAD = (ValueError, OSError, subprocess.SubprocessError, RuntimeEvidenceError)
+
+
+def _at_work(store, record, units, adapter, *, patient=False):
     """Those of these bots whose session is not idle now. One that can't be looked at ends the update. During a long
     wait (``patient``) it counts as at work instead: one look that fails must not end it, and the last look decides."""
     busy = []
@@ -672,9 +710,9 @@ def _at_work(record, units, adapter, *, patient=False):
         row = record["consumers"][key]["intent"]
         try:
             idle = _idle(row, key, adapter)
-        except (ValueError, OSError, subprocess.SubprocessError, RuntimeEvidenceError) as exc:
+        except _UNREAD as exc:
             if not patient:
-                raise UpdateError(f"{_name(row)} could not be looked at, and nothing was stopped: {exc}") from exc
+                _give_up(store, adapter, unread=_name(row), why=_said(exc))
             idle = False
         if not idle:
             busy.append(key)

@@ -4413,9 +4413,12 @@ pane_is_idle() {
     # Never a pipe into grep (#2428, #2863). grep -q exits at its first match; the
     # pane lines still to be written then met a closed pipe, and under pipefail
     # that failure read the match as a miss: an idle screen read as not idle. A
-    # process substitution's status is never asked. Not a here-string either: it
+    # process substitution's status is never asked, but the trap of
+    # install_error_trap runs in it too. Under systemd, which ignores SIGPIPE,
+    # printf fails there instead of dying, so `|| true`: without it a screen that
+    # was read right left a script_error (#1707). Not a here-string either: it
     # can need a file (see first_bot_with_conf_any_fleet).
-    grep -qE "$_idle_pattern" < <(printf '%s\n' "$text" 2>/dev/null)
+    grep -qE "$_idle_pattern" < <(printf '%s\n' "$text" 2>/dev/null || true)
 }
 
 # Base busy-detection regex — single source of truth for keepalive.sh
@@ -4459,8 +4462,8 @@ pane_is_busy() {
     fi
     # The text comes as in pane_is_idle, and for the same reasons. Behind a pipe
     # into grep (#2428) a running turn read as not busy.
-    grep -qE "$_busy_pattern" < <(printf '%s\n' "$text" 2>/dev/null) && return 0
-    LC_ALL=C grep -qE "$_BUSY_ACTIVITY_LINE_RE" < <(printf '%s\n' "$text" 2>/dev/null)
+    grep -qE "$_busy_pattern" < <(printf '%s\n' "$text" 2>/dev/null || true) && return 0
+    LC_ALL=C grep -qE "$_BUSY_ACTIVITY_LINE_RE" < <(printf '%s\n' "$text" 2>/dev/null || true)
 }
 
 # The awk of pane_capture: takes the codes of an attributes capture out, and puts
