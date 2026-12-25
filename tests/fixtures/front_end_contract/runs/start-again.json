@@ -1,0 +1,141 @@
+{
+  "door": "The website's `start-again` run: the installer script's `start-again-status` and `start-again`",
+  "about": "Clear a computer that was prepared and never started, so that setup can prepare it anew. `start-again-status` only looks. `exit` is 0 for an answer, 4 for a refusal, 6 when the computer can't say and 2 for a request that isn't well formed. The website always sends `source_revision`, its own version. The computers here are staged by the test.",
+  "command_line": "No command: the page runs the installer script itself",
+  "guesses": {},
+  "cases": {
+    "it-can-start-again": {
+      "about": "Prepared at another version and never started: offer to set it up again.",
+      "world": "start_again",
+      "request": {
+        "action": "start-again-status",
+        "input": {
+          "schema_version": 1,
+          "expected_uid": 1000,
+          "source_revision": "cccccccccccccccccccccccccccccccccccccccc"
+        }
+      },
+      "exit": 0,
+      "answer": {
+        "operation": "host-start-again-status-v1",
+        "schema_version": 1,
+        "state": "eligible",
+        "next": "start_again"
+      }
+    },
+    "cleared": {
+      "about": "Setup's own files are gone. Prepare the computer next.",
+      "world": "start_again",
+      "request": {
+        "action": "start-again",
+        "input": {
+          "schema_version": 1,
+          "expected_uid": 1000,
+          "source_revision": "cccccccccccccccccccccccccccccccccccccccc"
+        }
+      },
+      "exit": 0,
+      "answer": {
+        "operation": "host-start-again-v1",
+        "schema_version": 1,
+        "state": "removed",
+        "next": "prepare"
+      }
+    },
+    "nothing-left-to-clear": {
+      "about": "Asked again, nothing of setup's is there. Prepare the computer next.",
+      "world": "start_again",
+      "request": {
+        "action": "start-again",
+        "input": {
+          "schema_version": 1,
+          "expected_uid": 1000,
+          "source_revision": "cccccccccccccccccccccccccccccccccccccccc"
+        }
+      },
+      "exit": 0,
+      "answer": {
+        "operation": "host-start-again-v1",
+        "schema_version": 1,
+        "state": "absent",
+        "next": "prepare"
+      }
+    },
+    "a-removal-was-cut-off": {
+      "about": "A removal that stopped part way. The check reads `blocked` for it (`a-removal-was-cut-off` in `runs/check`), so ask here before saying that something is in the way.",
+      "world": "start_again",
+      "request": {
+        "action": "start-again-status",
+        "input": {
+          "schema_version": 1,
+          "expected_uid": 1000,
+          "source_revision": "cccccccccccccccccccccccccccccccccccccccc"
+        }
+      },
+      "exit": 0,
+      "answer": {
+        "operation": "host-start-again-status-v1",
+        "schema_version": 1,
+        "state": "eligible",
+        "next": "start_again"
+      }
+    },
+    "the-second-press-finishes-it": {
+      "about": "The same request again finishes the removal that was cut off.",
+      "world": "start_again",
+      "request": {
+        "action": "start-again",
+        "input": {
+          "schema_version": 1,
+          "expected_uid": 1000,
+          "source_revision": "cccccccccccccccccccccccccccccccccccccccc"
+        }
+      },
+      "exit": 0,
+      "answer": {
+        "operation": "host-start-again-v1",
+        "schema_version": 1,
+        "state": "removed",
+        "next": "prepare"
+      }
+    },
+    "a-team-was-started": {
+      "about": "A team was started here at some time, so nothing is cleared.",
+      "world": "start_again",
+      "request": {
+        "action": "start-again-status",
+        "input": {
+          "schema_version": 1,
+          "expected_uid": 1000,
+          "source_revision": "cccccccccccccccccccccccccccccccccccccccc"
+        }
+      },
+      "exit": 4,
+      "answer": {
+        "operation": "host-start-again-status-v1",
+        "schema_version": 1,
+        "state": "refused",
+        "code": "started"
+      }
+    },
+    "somebody-wrote-a-team": {
+      "about": "Somebody wrote a team here that was never started. It is theirs to move, so nothing is cleared.",
+      "world": "start_again",
+      "request": {
+        "action": "start-again-status",
+        "input": {
+          "schema_version": 1,
+          "expected_uid": 1000,
+          "source_revision": "cccccccccccccccccccccccccccccccccccccccc"
+        }
+      },
+      "exit": 4,
+      "answer": {
+        "operation": "host-start-again-status-v1",
+        "schema_version": 1,
+        "state": "refused",
+        "code": "team_files"
+      }
+    }
+  }
+}
