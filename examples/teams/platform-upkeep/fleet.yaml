@@ -1,0 +1,85 @@
+# Package-owned team: Platform upkeep. `fleet setup --template platform-upkeep --project-new NAME`
+# starts a new git project on this computer and declares it under defaults.projects.
+fleet:
+  name: platform-upkeep
+  manager: lead
+  service_prefix: com.example.platform-upkeep
+  # No mission here: `fleet setup --goal` writes the goal. The working rules live in
+  # library/expertise: project-team.md and specialist-team.md for every bot, their
+  # -lead files for the manager (the loader adds those), and one job-*.md per job.
+  accounts:
+    default: ~/.claude
+  # Default plugins stay off, as in project-team.
+  plugins:
+    include_defaults: false
+    additional: []
+    startup_policy: verify-existing
+  defaults:
+    account: default
+    model: sonnet
+    channels: []
+    # Nothing is connected. The rules tell each bot to say what it can't see.
+    mcp: []
+    # The bots don't use the connections of the person's own Claude account.
+    account_connectors: false
+    remote_control: false
+    permission_mode: auto
+    dangerously_skip_permissions: false
+    guardrails: [task-scoped-effects, no-push-main, no-destructive-git, pii-protection, no-fabrication, confirm-before-send]
+    # Not worker-lifecycle, for the reasons in project-team.
+    protocols: [report-back, context-management]
+    # Setup fills this in: one {name, origin: {local: PATH}, merge: ask}.
+    projects: []
+    # No Bash(git *) or Bash(gh *), as in project-team: auto mode's classifier
+    # reviews each command. Setup also denies the owner's GitHub sign-in files.
+    tool_permissions:
+      allow: ["Read(./projects/**)"]
+      deny: ["Bash(gh auth *)"]
+    jobs:
+      manager-checkin: { enroll: true }
+      # The daily plugin refresh has nothing to refresh: plugins are not managed here.
+      reload-fleet: { enroll: false }
+  teams:
+    upkeep:
+      manager: lead
+      workers: [builder, monitor, reviewer]
+  # A job file grants nothing, and neither does a role. What a bot may do is set in
+  # its tool_permissions; change those and its role together. Engineers may edit
+  # their own copy; reviewers and advisers have no file tool that writes, and the
+  # lead can't edit the project. If you change the manager, move that deny and its
+  # last job file too, and give the old lead a role.
+  bots:
+    lead:
+      expertise: [project-team, specialist-team, job-upkeep-lead]
+      startup_prompt: "Read current CLAUDE.md and /fleet-ops, confirm context and read your brief once. Wait for an explicit delivered human request or canonical assignment. Do not admit work from a mission or seek work."
+      model: opus
+      manages: [builder, monitor, reviewer]
+      skills: [dispatch, fleet-status]
+      protocols: [inbound-acknowledgment, dispatch, fleet-observability]
+      tool_permissions:
+        deny: ["Edit(./projects/**)"]
+      mission: "Put the fixes the owner asks for in order, hand them out, and give one clear read-out."
+    builder:
+      expertise: [project-team, specialist-team, job-builder]
+      role: engineer
+      startup_prompt: "Read current CLAUDE.md and /fleet-ops, confirm context and read your brief once. Wait for an explicit assignment; do not admit or seek tasks."
+      reports_to: lead
+      tool_permissions:
+        allow: ["Edit(./projects/**)"]
+      mission: "Fix what is broken, and show that it is fixed."
+    monitor:
+      expertise: [project-team, specialist-team, job-lookout]
+      role: adviser
+      startup_prompt: "Read current CLAUDE.md and /fleet-ops, confirm context and read your brief once. Wait for an explicit assignment; do not admit or seek tasks."
+      reports_to: lead
+      tool_permissions:
+        deny: [Edit, Write, NotebookEdit]
+      mission: "Sort the logs, alerts and bills it is shown, and report what matters."
+    reviewer:
+      expertise: [project-team, specialist-team, job-upkeep-reviewer]
+      role: reviewer
+      startup_prompt: "Read current CLAUDE.md and /fleet-ops, confirm context and read your brief once. Wait for an explicit assignment; do not admit or seek tasks."
+      reports_to: lead
+      tool_permissions:
+        deny: [Edit, Write, NotebookEdit]
+      mission: "Review each fix, and make sure the notes still match."

@@ -580,6 +580,20 @@ def _committed(root, installation, unread=frozenset()):
         return unread
 
 
+def _bots_down(root, installation, fleet, found):
+    """Which bots the committed team has are among those ``found`` down: the folder of one that left the team
+    may still be there. None when nobody has looked, or nobody can say."""
+    if found is None:
+        return None
+    from ..active_config import read_current_config
+    from ..config_plan import PlanError
+    try:
+        bots = read_current_config(root, installation=installation)["identities"]["fleets"][fleet]["bots"]
+    except (PlanError, OSError, ValueError, KeyError, TypeError):
+        return None
+    return sorted(set(found) & set(bots))
+
+
 def team_added(root, installation, record):
     """``start_state``'s marker: the newer setup's team start added this computer's team. Reads only.
 
@@ -646,6 +660,32 @@ ONLY_CONTINUES = ("This team's start stopped before anything began. "
                   "On the computer, claudlobby host update continue goes on with it.")
 
 
+def _failed(request_id, line, *, bots=(), **more):
+    return {"state": "failed", "request_id": request_id, **more, "line": line, "bots": list(bots)}
+
+
+def _bots_not_back(record, fleet):
+    """The team's bots that this start tried and recorded as not brought up: each one's name, and why in one fixed
+    word. The record's own text for it can hold a path, so it is never given out here."""
+    from ..claude_signin import refused_session, signed_out
+
+    def refused(folder):  # by Claude, in the session this start began, and no other sign-in was saved since
+        newest, saved_since = refused_session(folder)
+        return newest and not saved_since and signed_out(folder) is not None
+    bots = []
+    for item in (record.get("consumers") or {}).values():
+        intent = item.get("intent") or {}
+        declaration, binding = intent.get("declaration") or {}, intent.get("bot_binding")
+        if "restore_error" not in item or not binding or declaration.get("fleet") != fleet:
+            continue
+        restore = item.get("restore")  # "pending" once the bot was started
+        why = ("waits_at_a_question" if item.get("first_use") else
+               "signed_out" if restore == "pending" and refused(Path(binding[0])) else
+               "not_started" if restore != "done" else "other")
+        bots.append({"name": declaration.get("bot") or Path(binding[0]).name, "why": why})
+    return sorted(bots, key=lambda bot: bot["name"])
+
+
 def team_state(access, installation, live=None):
     """The parts read's ``team.start``: where a team start on this computer stands. Reads only.
 
@@ -656,7 +696,8 @@ def team_state(access, installation, live=None):
     runs and no finish is running or settled (the team run's finish sends it), or ``unfinished`` for a
     start with no goal (the same finish, which sends nothing); ``failed`` with core's line and the request
     id, also once a start's job is seen to be over, and with ``kept_file`` when all that is left of the
-    start is a team file the person had changed (a team run with ``again`` passes over it); ``running``
+    start is a team file the person had changed (a team run with ``again`` passes over it), and always with
+    ``bots``, those that did not come up (``_bots_not_back``); ``running``
     once the finish settled, with its goal's state. A start cleared before it was handed to the updater
     reads as nothing started, and so does a handed start whose team is no longer in the committed
     configuration (removed or replaced since): it is over, and an older start is read.
@@ -666,7 +707,9 @@ def team_state(access, installation, live=None):
 
     ``running`` says the start finished, not that its team runs now. With ``live`` (a team's liveness
     by its fleet, ``sampler.team_live``) it also carries ``live``: ``up``, ``down``, ``sampling`` or
-    ``unknown`` (no live poll); the parts view says Running only for ``up``.
+    ``unknown`` (no live poll); the parts view says Running only for ``up``. ``down`` beside it names the
+    team's bots that were found down, also while others are up; None when nobody can say. ``live`` counts
+    every bot folder of the team, ``down`` only the bots the team has now.
     """
     from ..active_config import config_absent
     from ..git_update import (UpdateStore, _unfinished_text, healthy_done, never_dispatched_start, read_update,
@@ -692,22 +735,23 @@ def team_state(access, installation, live=None):
         never_handed = ours and record.get("job_dispatch") is None
         if start["state"] != "cleared" and not never_handed and (aside := _kept_file(start)) is not None:
             kept = _plain_home(str(aside))
-            return {"state": "failed", "request_id": request_id, "kept_file": kept,
-                    "line": f"The team file was changed after its start stopped; it was kept at {kept}."}
+            return _failed(request_id, f"The team file was changed after its start stopped; it was kept at {kept}.",
+                           kept_file=kept)
         if ours:
             if never_handed:
                 if not _at_rest(installation, record):
                     return {"state": "launching", "request_id": request_id}
                 if not unfinalized_addition(record) and not never_dispatched_start(UpdateStore(installation), record):
-                    return {"state": "failed", "request_id": request_id, "line": ONLY_CONTINUES}
+                    return _failed(request_id, ONLY_CONTINUES)
                 never_began = {"line": NEVER_BEGAN}
                 continue  # never handed over: the next plan clears it
             if not healthy_done(record):
                 if record["phase"] != "done" and record.get("stage_error") is None:
                     if _at_rest(installation, record) and _job_over(installation, record):
-                        return {"state": "failed", "request_id": request_id, "line": JOB_OVER}
+                        return _failed(request_id, JOB_OVER, bots=_bots_not_back(record, value["fleet"]))
                     return {"state": "launching", "request_id": request_id}
-                return {"state": "failed", "request_id": request_id, "line": _unfinished_text(root, record, None)}
+                return _failed(request_id, _unfinished_text(root, record, None),
+                               bots=_bots_not_back(record, value["fleet"]))
         elif not _handed(start, record, fleets):
             if start["state"] == "prepared" and configured is None and not config_absent(root):
                 raise AccessUnavailable("only the configuration says whether this start was handed over")
@@ -718,7 +762,12 @@ def team_state(access, installation, live=None):
         if messages is not None and not _unsettled(messages):
             answer = card_answer(access, StartCard(access, start["plan_id"], request_id, value), messages)
             running = {"state": "running", "request_id": request_id, "goal": answer.get("goal", {})}
-            return running if live is None else {**running, "live": live(value["fleet"]) or "unknown"}
+            if live is None:
+                return running
+            seen = live(value["fleet"])
+            if seen is None:
+                return {**running, "live": "unknown", "down": None}
+            return {**running, "live": seen["live"], "down": _bots_down(root, installation, value["fleet"], seen["down"])}
         if finish_running(root, request_id) or finish_running(root, request_id, "alive"):
             return {"state": "launching", "request_id": request_id}
         # A start with no goal has no goal to send: its finish only lets the person and the team message

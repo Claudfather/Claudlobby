@@ -290,11 +290,17 @@ settled (the computer run's team intent with no goal sends it:
 [first-team setup](../first-team-setup.md#the-computer-runs-team-intent));
 `unfinished`, the same for a start with no goal (the same intent finishes it, and
 nothing is sent; both also after a later update);
-`failed` with `request_id` and core's `line`: an update that stopped, or whose job
+`failed` with `request_id`, core's `line` and `bots`: an update that stopped, or whose job
 is seen to be gone (killed, or the computer restarted), which goes on by that
 request; or a cleared start whose changed team file was kept, with `kept_file`
-naming where, which a team run with `again` passes over; `running` once the finish settled, with its `goal`
-(`state` and `reason` only; `state` is `none` for a start with no goal); and
+naming where, which a team run with `again` passes over. `bots` lists the bots this start recorded as
+not brought up, `{"name", "why"}` each. It is empty when there is none on record, also when only something
+other than a bot is down. `why` is `waits_at_a_question` (its window shows a question that Claude asks before
+its first use), `signed_out` (Claude refused its sign-in, and no other was saved since), `not_started` (it did
+not come up, or did not report in time) or `other`; `running` once the finish settled, with its `goal`
+(`state` and `reason` only; `state` is `none` for a start with no goal), `live`
+(`up`, `down`, `sampling` or `unknown`) and `down`, the names of the team's bots
+that were found down, or null when nobody can say; and
 `unknown` when it cannot be read. A start cleared before dispatch reads as nothing
 started. A view that finds no `start` key is talking to an older core. `helper` is
 `asleep` until Claude is linked, then `later`. Later versions add keys and states

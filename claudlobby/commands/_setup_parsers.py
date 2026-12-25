@@ -4,6 +4,15 @@ from importlib import import_module
 
 from ..command_result import execute
 
+#: The ready-made teams that work on one new git project: ``--project-new`` names it.
+PROJECT_TEAMS = ("project-team", "product-engineering", "data-platform", "platform-upkeep",
+                 "online-store")
+#: The ready-made teams that work without a project, on what their owner gives them.
+TEAMS_WITHOUT_PROJECT = ("chief-of-staff",)
+#: Every ready-made team, with or without a project.
+READY_MADE_TEAMS = PROJECT_TEAMS + TEAMS_WITHOUT_PROJECT
+TEMPLATES = ("revenue-web-app", "local-project", *READY_MADE_TEAMS)
+
 
 def _dispatch(args):
     args.activation_id = None
@@ -26,12 +35,12 @@ def register_fleet_setup(children):
     parser = children.add_parser("setup", help="Prepare the first authored fleet through the managed Git updater")
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--config", metavar="FILE")
-    source.add_argument("--template", choices=["revenue-web-app", "local-project", "project-team"],
+    source.add_argument("--template", choices=TEMPLATES,
                         help="Use the candidate team shipped in the managed source")
     parser.add_argument("--repository", metavar="OWNER/REPO", help="Explicit approved repository for --template")
     parser.add_argument("--project-directory", metavar="PATH", help="Locally approved existing directory for local-project")
     parser.add_argument("--project-new", metavar="NAME",
-                        help="Name of the new git project project-team starts on this computer")
+                        help="Name of the new git project the team starts on this computer")
     parser.add_argument("--goal", metavar="TEXT", help="Explicit approved goal for --template")
     parser.add_argument("--plan-only", action="store_true",
                         help="Prepare the same update operation without native updater enrollment or dispatch")
