@@ -1052,9 +1052,19 @@ def team(owner_clock, profile, tmp_path, monkeypatch):  # noqa: F811
     run(quiet, "finishes-a-start-with-no-goal", {})
     state("a-team-with-no-goal-is-running")
     failed = another("failed")
-    team_start._stopped(failed, monkeypatch, "after finalizing")
+    team_start._stopped(failed, monkeypatch, "after dispatch")
+    team_start._saved(failed, job_clock={"pending_at": 1})  # and then the computer restarted
     setup_reads(samples, failed.access, profile)("a-start-that-failed")
     run(failed, "the-last-start-failed", goal)
+    cut = another("cut")
+    team_start._stopped(cut, monkeypatch, "after finalizing")
+    setup_reads(samples, cut.access, profile)("a-start-that-never-began")
+    run(cut, "starts-after-one-that-never-began", goal)
+    changed = another("changed")
+    team_run._changed_and_cleared(changed, monkeypatch)
+    samples.say(str(changed.root.resolve()), DATA.replace("/home/claudlobby", "~"))  # as a person's own folder shows
+    setup_reads(samples, changed.access, profile)("a-start-that-left-a-changed-file")
+    run(changed, "starts-again-past-a-changed-file", {**goal, "again": True})
     return samples
 
 
