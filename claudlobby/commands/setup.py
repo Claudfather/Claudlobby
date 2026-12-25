@@ -404,7 +404,8 @@ def _refuse_unread_unit_folder(directory: Path) -> None:
 
 
 def _fleet_setup(args) -> CommandOutput:
-    from ..git_update import UpdateError, UpdateStore, _legacy_record, _prepare_update_locked, apply_or_continue
+    from ..git_update import (UpdateError, UpdateStore, _legacy_record, _prepare_update_locked, _refusal_detail,
+                              apply_or_continue)
     from ..resources import get_resources
     from .operator_context import require_operator_context
 
@@ -421,7 +422,7 @@ def _fleet_setup(args) -> CommandOutput:
         raise CommandFailure("release_mismatch", "fleet setup requires this data root's managed Git CLI")
     hint = "inspect the original operation with host update status; resume it with host update continue"
     declaration = "unchanged"
-    prepared_request = None
+    prepared_request, why = None, ""
     try:
         # Serialize declaration authoring with update preparation. An original
         # pending operation must never be retargeted by reading new setup input.
@@ -465,12 +466,13 @@ def _fleet_setup(args) -> CommandOutput:
                 record = _prepare_update_locked(store, target=package.source_revision,
                     initialization={"directory": str(Path(args.install_directory).expanduser()),
                                     "manifests": [str(destination)]}, prepare_only=True)
-            except BaseException:
+            except BaseException as exc:
                 # This was a fresh operation. Recover its record, or roll back
                 # this run's write, before releasing the original lock.
                 retained = store.load()
                 if retained is not None:
                     prepared_request = retained["request_id"]
+                    why = _refusal_detail(store, exc)
                 elif changed:
                     declaration = _restore_config(destination, content, prior, created)
                 raise
@@ -482,7 +484,8 @@ def _fleet_setup(args) -> CommandOutput:
         if isinstance(exc, CommandFailure):
             raise
         if isinstance(exc, (UpdateError, OSError, ValueError, RuntimeError)):
-            raise CommandFailure("conflict", "first fleet preparation refused; retained state requires inspection",
+            raise CommandFailure("conflict", "first fleet preparation refused" + (
+                                     f": {why}" if why else "; retained state requires inspection"),
                                  data={"config_declaration": declaration,
                                        **({"request_id": prepared_request} if prepared_request else {})}, hint=hint) from exc
         raise

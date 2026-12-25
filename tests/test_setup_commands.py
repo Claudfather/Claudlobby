@@ -209,6 +209,28 @@ def test_first_setup_dispatch_refuses_replacement_operation(team_setup, monkeypa
     assert (root / "local/shop/fleet.yaml").is_file() and len(effects) == 1
 
 
+@pytest.mark.parametrize("refusal, says", [
+    ("application stage prepare refused; continue the retained operation", ": the service x is already there"),
+    # not the stage's own refusal, so the reason that the record keeps may be an earlier one's
+    ("first-install preparation has not finalized its configuration", "; retained state requires inspection"),
+])
+def test_first_setup_says_why_its_preparation_refused(team_setup, monkeypatch, refusal, says):
+    from claudlobby import git_update
+    args, _, _ = team_setup
+
+    def refused(_store, **_options):
+        args.retained["record"] = {"request_id": "original", "phase": "prepare", "stage_error": {
+            "stage": "prepare", "detail": "building\nthe service x is already there\n"}}
+        raise git_update.UpdateError(refusal)
+    monkeypatch.setattr(git_update, "_prepare_update_locked", refused)
+    with pytest.raises(CommandFailure) as told:
+        setup.dispatch(args)
+    error = told.value.error
+    assert (error.code, error.message) == ("conflict", "first fleet preparation refused" + says)
+    assert "host update status" in error.hint
+    assert told.value.data == {"request_id": "original", "config_declaration": "retained"} and not args.dispatches
+
+
 @pytest.mark.parametrize("fail_before_record", [False, True])
 def test_first_setup_holds_real_update_lock_through_copy_and_preparation(team_setup, monkeypatch, fail_before_record):
     from claudlobby import git_update
