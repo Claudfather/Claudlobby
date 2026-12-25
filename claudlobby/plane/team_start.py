@@ -695,6 +695,20 @@ def _committed(root, installation, unread=frozenset()):
         return unread
 
 
+def _bots_down(root, installation, fleet, found):
+    """Which bots the committed team has are among those ``found`` down: the folder of one that left the team
+    may still be there. None when nobody has looked, or nobody can say."""
+    if found is None:
+        return None
+    from ..active_config import read_current_config
+    from ..config_plan import PlanError
+    try:
+        bots = read_current_config(root, installation=installation)["identities"]["fleets"][fleet]["bots"]
+    except (PlanError, OSError, ValueError, KeyError, TypeError):
+        return None
+    return sorted(set(found) & set(bots))
+
+
 def team_added(root, installation, record):
     """``start_state``'s marker: the newer setup's team start added this computer's team. Reads only.
 
@@ -781,7 +795,9 @@ def team_state(access, installation, live=None):
 
     ``running`` says the start finished, not that its team runs now. With ``live`` (a team's liveness
     by its fleet, ``sampler.team_live``) it also carries ``live``: ``up``, ``down``, ``sampling`` or
-    ``unknown`` (no live poll); the parts view says Running only for ``up``.
+    ``unknown`` (no live poll); the parts view says Running only for ``up``. ``down`` beside it names the
+    team's bots that were found down, also while others are up; None when nobody can say. ``live`` counts
+    every bot folder of the team, ``down`` only the bots the team has now.
     """
     from ..active_config import config_absent
     from ..git_update import (UpdateStore, _unfinished_text, healthy_done, never_dispatched_start, read_update,
@@ -833,7 +849,12 @@ def team_state(access, installation, live=None):
         if messages is not None and not _unsettled(messages):
             answer = card_answer(access, StartCard(access, start["plan_id"], request_id, value), messages)
             running = {"state": "running", "request_id": request_id, "goal": answer.get("goal", {})}
-            return running if live is None else {**running, "live": live(value["fleet"]) or "unknown"}
+            if live is None:
+                return running
+            seen = live(value["fleet"])
+            if seen is None:
+                return {**running, "live": "unknown", "down": None}
+            return {**running, "live": seen["live"], "down": _bots_down(root, installation, value["fleet"], seen["down"])}
         if finish_running(root, request_id) or finish_running(root, request_id, "alive"):
             return {"state": "launching", "request_id": request_id}
         # A start with no goal has no goal to send: its finish only lets the person and the team message
