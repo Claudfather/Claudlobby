@@ -179,6 +179,16 @@ def _compose_expertise(
 # ----------------------------------------------------------------------
 
 
+def _own_words(text: str) -> str:
+    """A mission or a job as its owner wrote it, as plain words in a bot's instructions.
+
+    One with signs of markup stands in a code block. Any other stays as it is, so no other team's file changes."""
+    if "@" not in text and "<!--" not in text:
+        return text
+    fence = "`" * max(3, 1 + max(map(len, re.findall("`+", text)), default=0))
+    return f"{fence}\n{text}\n{fence}"
+
+
 def _build_jinja_env(paths: Paths) -> jinja2.Environment:
     """Jinja env with overlay-aware template loader.
 
@@ -197,6 +207,7 @@ def _build_jinja_env(paths: Paths) -> jinja2.Environment:
         keep_trailing_newline=True,
     )
     env.filters["quote_backtick"] = lambda s: f"`{s}`"
+    env.filters["own_words"] = _own_words
     return env
 
 
