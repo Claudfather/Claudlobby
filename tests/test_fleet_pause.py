@@ -22,11 +22,11 @@ from tests.test_releases import installed  # noqa: F401 — cold fixture depende
 from tests.test_task_write_cli import _call, active  # noqa: F401 — real selected activation fixture
 
 DENIED = "only a person at this computer or this fleet's manager may pause or resume it"
-KEPT = "a person asked for this pause, so a bot cannot take it back"
+KEPT = "a person set this pause, so a bot cannot take it back"
 HOLDS = ["The check-in beat starts no new work until `fleet resume`. No bot is stopped: running "
          "work goes on, and alerts, the overdue digest and messages still come. Only a worker's "
          "report that could not be typed into the manager's box waits in `brief` until then.",
-         "Other timers keep running: the health check, and the audit sweep where it is on."]
+         "Other timers keep running: the health check, scheduled briefings, and the audit sweep where it is on."]
 UNREADABLE = ("Paused: the pause record cannot be read. The check-in beat holds, but for one "
               "check-in every six hours by default; `fleet resume` removes the record.")
 
@@ -334,7 +334,8 @@ def test_the_help_says_what_a_pause_leaves_alone_and_the_reason_is_required(caps
     said = " ".join(capsys.readouterr().out.split())
     for words in ("until `fleet resume`", "restart or an update", "No bot is stopped",
                   "running work goes on", "alerts", "the overdue digest and messages still come",
-                  "waits in `brief` until then", "Other timers keep running: the health check",
+                  "waits in `brief` until then",
+                  "Other timers keep running: the health check, scheduled briefings, and the audit sweep",
                   "--reason TEXT"):
         assert words in said, words
     with pytest.raises(SystemExit) as refused:

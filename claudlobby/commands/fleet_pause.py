@@ -5,7 +5,7 @@ from ..command_result import CommandFailure, CommandOutput
 _HOLDS = ("The check-in beat starts no new work until `fleet resume`. No bot is stopped: running "
           "work goes on, and alerts, the overdue digest and messages still come. Only a worker's "
           "report that could not be typed into the manager's box waits in `brief` until then.",
-          "Other timers keep running: the health check, and the audit sweep where it is on.")
+          "Other timers keep running: the health check, scheduled briefings, and the audit sweep where it is on.")
 _RECORDING = {"queued": "The shared record is not available now; the event waits and is recorded later.",
               "degraded": "The shared record did not take the event."}
 

@@ -413,8 +413,12 @@ while IFS="$(printf '\t')" read -r bot bot_fleet bot_dir; do
     if bot_is_busy "$socket" "$bot" "$bot_dir"; then # re-check: the plane read sat between the gate and the send
         ck_skip "$bot_dir" "$bot_id" busy "mid-turn"; continue
     fi
-    ck_read_pause # as well: `fleet pause` may have answered since the first look
-    if [ "$CK_PAUSE" = paused ]; then
+    # As well: `fleet pause` may have answered since the first look. A record that
+    # turned unreadable since then holds this tick too, and the next one judges it.
+    # One that was unreadable before is past the ceiling here, so its beat goes out.
+    first_look="$CK_PAUSE"
+    ck_read_pause
+    if [ -n "$CK_PAUSE" ] && [ "$CK_PAUSE" != "$first_look" ]; then
         ck_skip_once "$bot_dir" "$bot_id" "$CK_PAUSE" "$CK_PAUSE_NOTE"; continue
     fi
     if "$LIB_DIR/dispatch.sh" "$bot" "/checkin" </dev/null; then

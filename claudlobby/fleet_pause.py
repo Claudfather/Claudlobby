@@ -148,7 +148,7 @@ def resume_fleet(*, root: Path | None, fleet: str | None,
                 standing = dict(_UNREADABLE) if was_closed else read_pause(data_root, name)
                 # An unreadable record names nobody, so it may be anyone's to remove.
                 if standing and _is_bot(by) and not _is_bot(standing.get("by", by)):
-                    raise FleetPauseError("a person asked for this pause, so a bot cannot take it back")
+                    raise FleetPauseError("a person set this pause, so a bot cannot take it back")
                 if standing:
                     _remove(path)
         recording = "not_requested"
