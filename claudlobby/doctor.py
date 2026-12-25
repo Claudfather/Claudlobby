@@ -12,6 +12,7 @@ import json
 import logging
 import os
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -852,6 +853,27 @@ def _floor_row_state(cap, cli_present: bool) -> tuple[str, str]:
     )
 
 
+def _why_uncounted(root: Path) -> tuple[str, bool]:
+    """Why git has no count of unpushed commits here, and whether somebody has to act.
+
+    Off its branch the vault has no upstream to count against, however well its
+    pushes are configured. Each way back can lose commits that no branch holds,
+    so the line first says how to keep them. A bot then reports it: the vault
+    guard refuses it the rest.
+    """
+    git = ["git", "-C", str(root)]
+    if _run([*git, "symbolic-ref", "-q", "HEAD"], 5.0)[0] != 1:
+        return "no upstream — pushes are not configured", False
+    git_dir = Path(_run([*git, "rev-parse", "--absolute-git-dir"], 5.0)[1].strip())
+    at = shlex.join(git)
+    if (git_dir / "rebase-merge").is_dir() or (git_dir / "rebase-apply" / "rebasing").is_file():
+        return (f"a rebase is part-way (stopped, or still running) — `{at} branch NAME` keeps its commits."
+                f" Then a bot reports it, and a person finishes it: `{at} status` says how,"
+                " and an abort drops what is not committed"), True
+    return (f"HEAD is detached, on no branch — `{at} branch NAME` keeps the commits that only it holds."
+            f" Then a bot reports it, and a person goes back to a branch with `{at} switch BRANCH`"), True
+
+
 def _loop_evidence(vault: str) -> tuple[str, str]:
     """Loop-execution evidence for one vault: is a wired loop actually running?
 
@@ -885,7 +907,8 @@ def _loop_evidence(vault: str) -> tuple[str, str]:
             ["git", "-C", str(root), "rev-list", "--count", "@{upstream}..HEAD"], 5.0
         )
         if rc != 0:
-            bits.append("no upstream — pushes are not configured")
+            why, degraded = _why_uncounted(root)
+            bits.append(why)
         elif out.strip() not in ("0", ""):
             bits.append(f"{out.strip()} commit(s) unpushed")
             degraded = True
