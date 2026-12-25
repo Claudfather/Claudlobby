@@ -3276,6 +3276,7 @@ def _why_refused(store, record, exc):
         while exc.__cause__ is not None:
             exc = exc.__cause__
         detail = _redacted(_short_paths(record, _said(exc)))
+    detail = detail.removeprefix("Nothing was stopped or changed. ")  # what follows the reason says so
     return detail[:750] + "..." if len(detail) > 750 else detail.rstrip(".") + "."
 
 
