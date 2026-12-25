@@ -1369,6 +1369,17 @@ def _finished_units(store, stage):
     return _units_through(record, stage)
 
 
+def _waits_for_every_bot(store):
+    """Whether the update is at its wait for every bot, before the first stop, and within that wait's own limit."""
+    try:
+        record = store.load()
+        wait = record["runner_progress"]["wait"]
+        return (wait["reason"] == "native_idle" and not stops_begun(record)
+                and time.monotonic() < wait["started"]["monotonic"] + wait["limit_s"])
+    except (UpdateError, KeyError, TypeError):
+        return False
+
+
 def _say(line):
     """Tell whoever ran the update. A reader that is gone, such as a closed terminal, ends nothing."""
     with suppress(OSError, ValueError):
@@ -1697,19 +1708,23 @@ def _save_progress(current, record, runner_entry):
         facts["outcome"] = record["job_outcome"]
 
 
-def record_progress_wait(record, reason=None, *, unit=None, limit=None, started=None):
-    """Only the current runner can report a wait. Older coordinators have no entry proof."""
+def record_progress_wait(record, reason=None, *, unit=None, limit=None, started=None, settled=False):
+    """Only the current runner can report a wait. Older coordinators have no entry proof. The one for every bot has a
+    limit of its own, so once it has ``settled``, the stage's own time starts (``_waits_for_every_bot``)."""
     facts = record.get("runner_progress")
     if not facts or "entered" not in facts:
         return
     if reason is None:
         facts.pop("wait", None)
+        if settled:
+            facts["stage_started"] = facts["advanced"] = _point()
     else:
         facts["wait"] = {"reason": reason, "unit": unit, "started": started or _point(), "limit_s": limit}
 
 
 def _run_stage(store, stage, command, **options):
-    """Run one stage process to its end, stopping it if it gets through no unit for `_STAGE_TIMEOUT` s.
+    """Run one stage process to its end, stopping it if it gets through no unit for `_STAGE_TIMEOUT` s, not counting
+    the wait for every bot before the first stop (`_waits_for_every_bot`).
 
     When the run is ended, the stage is ended by SIGTERM and waited for, up to the same limit: it first finishes the
     unit it is at (`undivided`). What else it had started is left to the service manager once the updater has gone.
@@ -1736,7 +1751,7 @@ def _run_stage(store, stage, command, **options):
                 except subprocess.TimeoutExpired as exc:
                     told = told or _tell_copies(store)
                     finished = _finished_units(store, stage) if counted else 0
-                    if finished > best:
+                    if finished > best or stage == "quiesce" and _waits_for_every_bot(store):
                         best, deadline = finished, time.monotonic() + _STAGE_TIMEOUT
                     elif time.monotonic() >= deadline:
                         process.kill()
@@ -2271,8 +2286,8 @@ _RUNTIME_TELL = 300
 _RUNTIME_STOP = 6 * 60 * 60
 #: Holders one line of text names. The record keeps them all.
 _HOLDERS_NAMED = 3
-#: Bots at work that one line of text names. The record keeps them all.
-_BUSY_NAMED = 3
+#: Bots that one line of text names. The record keeps them all.
+_BOTS_NAMED = 3
 #: Where Linux reads what each process has open, and macOS's way to ask.
 _PROC = Path("/proc")
 _LSOF = "/usr/sbin/lsof"
@@ -3072,29 +3087,52 @@ def _changed_since(record, path):
 
 
 def waited_words(record):
-    """What a person reads when the wait for the bots ran out before anything was stopped (``update_operation`` notes
-    it), with the way on; None for any other record."""
+    """What a person reads when an update gave up before its first stop, because a bot was at work to the end of the
+    wait or could not be looked at (``update_operation`` notes it), with the way on; None for any other record."""
     out = (record or {}).get("waited_out")
     if out is None:
         return None
     if out["can_close"]:
-        return _still_at_work(out) + " Nothing was stopped. Run claudlobby host update apply to start again."
-    down = out["down"]
-    back = (f" {', '.join(down)} went down since, and only this update starts {'it' if len(down) == 1 else 'them'} again."
-            if down else "")
-    return f"{_still_at_work(out)} Nothing was stopped.{back} Run claudlobby host update continue to go on with it."
+        return (f"{_held_up(record)} Nothing was stopped. {_how_to_help(out)} "
+                "Run claudlobby host update apply to start again.")
+    said, down = f"{_held_up(record)} Nothing was stopped.", out["down"]
+    if any(name.rpartition("/")[2] not in down for name in _who(out)):
+        said += f" Look at {'its pane' if len(_who(out)) == 1 else 'their panes'}."
+    if down:
+        said += (f" {_named(down)} went down since, and only this update starts "
+                 f"{'it' if len(down) == 1 else 'them'} again.")
+    return f"{said} Run claudlobby host update continue to go on with it."
 
 
 def _ran_out(record):
-    """An untouched update whose wait for the bots ran out, and that nobody has to go on with: it closes by itself."""
+    """An update that gave up before its first stop, and that nobody has to go on with: it closes by itself."""
     return untouched_update(record) and bool((record.get("waited_out") or {}).get("can_close"))
 
 
-def _still_at_work(out):
+def _who(out):
+    return out.get("busy") or [out["unread"]]
+
+
+def _held_up(record):
+    """Which bots kept the update from its first stop."""
+    out = record["waited_out"]
+    if out.get("unread"):
+        why = _redacted(_short_paths(record, out["why"]))[:200].rstrip(".")
+        return f"{out['unread']} could not be looked at: {why}."
     busy = out["busy"]
-    named = busy if len(busy) <= _BUSY_NAMED else [*busy[:_BUSY_NAMED], f"{len(busy) - _BUSY_NAMED} more"]
-    who = f"{', '.join(named[:-1])} and {named[-1]}" if len(named) > 1 else named[0]
-    return f"{who} {'were' if len(busy) > 1 else 'was'} still at work after {_minutes(out['limit_s'])}."
+    return f"{_named(busy)} {'were' if len(busy) > 1 else 'was'} still at work after {_minutes(out['limit_s'])}."
+
+
+def _how_to_help(out):
+    """For the next update, which does not wait for a stopped bot and leaves it stopped."""
+    pane, bot = ("its pane", "it") if len(_who(out)) == 1 else ("their panes", "them")
+    return f"Look at {pane}, or stop {bot} with claudlobby bot stop NAME."
+
+
+def _named(bots):
+    """The first of these names in one line, and how many more there are."""
+    named = bots if len(bots) <= _BOTS_NAMED else [*bots[:_BOTS_NAMED], f"{len(bots) - _BOTS_NAMED} more"]
+    return f"{', '.join(named[:-1])} and {named[-1]}" if len(named) > 1 else named[0]
 
 
 def _look_for_a_change(store, record):
@@ -3160,7 +3198,8 @@ def close_untouched_update(store):
             file, reason = None, "This start stopped before anything of it ran, and the start was cleared."
         elif by_itself:
             file = None
-            reason = _still_at_work(record["waited_out"]) + " Nothing was stopped, and the update was closed."
+            reason = (f"{_held_up(record)} Nothing was stopped, and the update was closed. "
+                      + _how_to_help(record["waited_out"]))
         elif changed_words(record) is None or not changed["can_close"]:
             raise UpdateError("only an update that touched nothing can be closed")
         else:
@@ -3195,10 +3234,16 @@ def clear_unfinalized_addition(store, *, admitted=False, own_starts=()):
     is its caller's. An addition whose preparation finished is cleared only when it is a team's start that was
     never dispatched and its request id is one of ``own_starts``, the caller's own: the person plans it again.
     An update whose closing stopped part way (``close_untouched_update``) is closed to the end first, and so is one
-    whose wait ran out and whose job was cut off before it closed it: the lock says that no job is at work.
+    that gave up before its first stop and whose job was cut off before it closed it: the lock says that no job is at
+    work. That one stays open when a bot went down since, as it does with the computer.
     """
     store._assert_locked()
     record = store.load()
+    if closing_update(store, record) is None and _ran_out(record):
+        if not admitted:
+            _authorize_operator(store)
+        admitted = True
+        record = _application_stage(store, "check-inputs")  # the kept answer is old: the bots may be down since
     if (closing_update(store, record) is not None or _ran_out(record)
             or record is not None and record["request_id"] in own_starts and never_dispatched_start(store, record)):
         if not admitted:
@@ -3287,7 +3332,7 @@ def _prepare_update_locked(store, *, target=None, initialization=None, prepare_o
             or record.get("job_dispatch") is not None))):
         raise UpdateError("prepare-only requires an undispatched first-install operation")
     if pending and target is not None and target != record["target"]:
-        raise UpdateError("continue the existing frozen target before requesting another")
+        raise UpdateError(waited_words(record) or "continue the existing frozen target before requesting another")
     if pending and from_prepared_remote and team_preparation(record) and record.get("job_dispatch") is None:
         # `host update apply`, under the lock: a Preview or a prepared first team
         # or addition for this same target is never dispatched by apply. Only its
@@ -4988,7 +5033,7 @@ def _progress_state(frame, record, observation, now):
             frame["wait"] = active
             near = active["seconds"] >= min(_RUNTIME_TELL, active["limit_s"] * 0.8)
             expired = active["seconds"] >= active["limit_s"]
-            if active["reason"] == "native_idle":
+            if active["reason"] == "native_idle" and stops_begun(record):  # the wait for every bot has its own limit
                 near = near or inactive >= _STAGE_TIMEOUT * 0.8
                 expired = expired or inactive >= _STAGE_TIMEOUT
         else:
