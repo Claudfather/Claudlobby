@@ -1134,21 +1134,39 @@ def test_runner_uses_old_then_fresh_target_process_under_shared_parent_lock(upda
                                     ["publish", "TARGET"], ["restore", "TARGET"]]
 
 
-def test_revert_keeps_the_request_updater_through_restore_and_health_retry(update):
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_revert_keeps_the_request_updater_through_restore_and_health_retry(update, interrupted):
     import runpy
     from tests.test_package_resources import _pre_move_launcher
 
     installation, _, _, commit = update
-    before, _ = _runner_source(installation, commit)
+    _runner_source(installation, commit)
+    package = installation.source / "claudlobby"
+    # The retained observer sees the inactive job built by _bound_native_job.
+    with (package / "standalone/update_job.py").open("a") as fixture:
+        fixture.write("""
+def _definition(installation, adapter, directory, *, native_target):
+    return UpdateJob("Linux", native_target, installation.bin / native_target, directory / native_target, b"fixed native job")
+def observe_update_job(*args, native_target):
+    return {"target": native_target, "state": "inactive"}
+""")
+    with (package / "standalone/supervision_inventory.py").open("a") as fixture:
+        fixture.write("\nAdapter.caller_statuses = lambda self, caller, units: (0,) * len(units)\n")
+    before = commit("Retain offline job observations")
     interpreter = Path(sys.executable).resolve()
-    install_launcher(installation, interpreter=interpreter)
-    install_updater(installation, interpreter=interpreter)
+    door = _installed_door(installation)
     updater = installation.bin / "claudlobby-update"
     original = updater.read_bytes()
 
     # A revert is a descendant, with the old publisher's imports and install order.
-    package = installation.source / "claudlobby"
     _pre_move_launcher(package)
+    shutil.rmtree(package / "standalone")
+    for module in ("supervision_runtime.py", "resources.py", "_runtime_scripts/supervisor-caller.py"):
+        (package / module).write_text("")
+    (package / "update_job.py").write_text(
+        "from .git_update import UpdateError\n"
+        "def prepare_update_job(*args): raise UpdateError('offline job boundary')\n")
+    (package / "supervision_inventory.py").write_text("class Adapter:\n    def __init__(self, package): self.package = package\n")
     (package / "update_operation.py").write_text("from .installation import install_launcher, install_updater\n")
     entry = package / "update_entry.py"
     entry.write_text(entry.read_text().replace("from .standalone.installation", "from .installation")
@@ -1157,13 +1175,15 @@ def test_revert_keeps_the_request_updater_through_restore_and_health_retry(updat
         host = pathlib.Path(record["host_interpreter"])
         update_operation.install_launcher(installation, interpreter=host)
         update_operation.install_updater(installation, interpreter=host)''')
-                     .replace('record.update(phase="done")', 'record.update(phase="done", health_errors={})'))
-    with (package / "git_update.py").open("a") as target_updater:
-        target_updater.write("\n# previous updater\n")
+                     .replace('record.update(phase="done")', 'record.update(phase="done", health_errors={})')
+                     .replace('    if stage=="quiesce":', '    if stage=="authorize": print("{}"); return 0\n    if stage=="quiesce":'))
+    flat = package / "git_update.py"
+    flat.write_text(flat.read_text().replace("from .standalone import UpdateError", "class UpdateError(ValueError): pass")
+                    .replace(".standalone.installation", ".installation"))
     target = commit("Revert the standalone package move")
     _run(["git", "-C", installation.source, "checkout", "--quiet", before], installation.data_root)
     with UpdateStore(installation) as store:
-        record = prepare(store, target)
+        record = prepare(store, target, consumers={})
         record.update(phase="quiesce", host_interpreter=str(interpreter))
         store.save(record)
         git_update._prepare_job_support(store)
@@ -1186,8 +1206,41 @@ def test_revert_keeps_the_request_updater_through_restore_and_health_retry(updat
         store.save(record)
         resumed["_finish"](store)
         assert updater.read_bytes() == original
-        assert resumed["healthy_done"](resumed["run_prepared_update"](store))
-        assert updater.read_bytes() == f"#!{interpreter}\n".encode() + (package / "git_update.py").read_bytes()
+        if interrupted:
+            # The target saved its healthy result but the coordinator never ran cleanup.
+            resumed["_application_stage"](store, "restore")
+        else:
+            resumed["run_prepared_update"](store)
+        _bound_native_job(store)
+        record = store.load()
+        assert resumed["healthy_done"](record)
+        record["job_dispatch"] = {"state": "finished", "attempt": 1}
+        git_update._begin_progress(record, entering=True)
+        now = record["runner_progress"]["entered"]["at"]
+        record["job_clock"] = {"entered_at": now}
+        record["job_outcome"] = record["runner_progress"]["outcome"] = {"attempt": 1, "at": now, "result": "finished"}
+        store.save(record)
+
+    continued = door("continue")
+    assert continued.returncode == 0 and json.loads(continued.stdout)["dispatch"] == "nothing_pending", continued.stderr
+    progress = door("status", "--progress")
+    assert json.loads(progress.stdout)["state"] == "healthy", (progress.stdout, progress.stderr)
+    assert updater.read_bytes() == original
+
+    # Stop at the first native call of the next request, on the flat revision.
+    (installation.source / "templates/candidate.txt").write_text("next version\n")
+    forward = commit("Apply the next revision")
+    _run(["git", "-C", installation.source, "checkout", "--quiet", target], installation.data_root)
+    with UpdateStore(installation) as store:
+        next_record = store.prepare(forward, config_fingerprint=SHA, scope={},
+                                    request_id="00000000-0000-4000-8000-000000000002")
+        next_record.update(phase="quiesce", native_install_directory=str(store.root / "native"))
+        store.save(next_record)
+    applied = door("apply", forward)
+    assert applied.returncode == 6 and "offline job boundary" in applied.stderr, applied.stderr
+    saved = read_update(installation)
+    assert saved["request_id"] == next_record["request_id"] != record["request_id"]
+    assert "supervision_runtime.py" in saved["quiet_support"] and "update_job.py" in saved["job_support"]
 
 
 def test_runner_reobserves_quiet_after_git_effect_before_environment_resume(update):

@@ -2069,6 +2069,10 @@ def _retain_file(source, destination):
     return _digest(content)
 
 
+_FLAT_SUPPORT = {"update_job.py", "supervision_inventory.py", "resources.py", "installation.py",
+                 "supervisor-caller.py"}
+
+
 def _support_paths(store, record):
     root = _plain(store.work / ("quiet-" + record["request_id"]))
     # The commit stage replaces the installed updater before restoration.
@@ -2084,23 +2088,32 @@ def _prepare_quiet_support(store):
         return
     if record["phase"] != "quiesce" or _head(store.installation) != record["before"]:
         raise UpdateError("resume lacks retained native quiet support; no cutover attempted")
-    native, package = _support_paths(store, record)
-    native.parent.mkdir(mode=0o700, exist_ok=True)
-    native.mkdir(mode=0o700, exist_ok=True)
-    package.mkdir(mode=0o700, exist_ok=True)
-    source = _plain(store.installation.source / "claudlobby/standalone")
-    hashes = {}
-    for path in sorted(source.iterdir()):
-        if path.name == "__pycache__":
-            continue
-        if path.suffix != ".py":
-            raise UpdateError("unexpected file in independent updater support")
-        hashes[path.name] = _retain_file(path, package / path.name)
-    shell = _retain_file(store.installation.native / "supervisor.sh", native / "supervisor.sh")
+    source = _plain(store.installation.source / "claudlobby")
+    # After a revert the installed coordinator still reads the previous request.
+    # Freeze the next request from the checkout it actually starts on.
+    if (source / "installation.py").is_file():
+        native = _plain(store.work / ("quiet-" + record["request_id"]))
+        native.mkdir(mode=0o700, exist_ok=True)
+        runtime = "supervision_runtime.py"
+        support = {runtime: _retain_file(source / runtime, native / runtime)}
+    else:
+        native, package = _support_paths(store, record)
+        native.parent.mkdir(mode=0o700, exist_ok=True)
+        native.mkdir(mode=0o700, exist_ok=True)
+        package.mkdir(mode=0o700, exist_ok=True)
+        hashes = {}
+        for path in sorted(_plain(source / "standalone").iterdir()):
+            if path.name == "__pycache__":
+                continue
+            if path.suffix != ".py":
+                raise UpdateError("unexpected file in independent updater support")
+            hashes[path.name] = _retain_file(path, package / path.name)
+        support = {"standalone": hashes}
+    support["supervisor.sh"] = _retain_file(store.installation.native / "supervisor.sh", native / "supervisor.sh")
     notice = _retain_notice_support(store, native)
     if _head(store.installation) != record["before"]:
         raise UpdateError("source changed while retaining native quiet support")
-    record["quiet_support"] = {"supervisor.sh": shell, "standalone": hashes}
+    record["quiet_support"] = support
     if notice is not None:
         record["notice_support"] = notice
     store.save(record)
@@ -2621,9 +2634,10 @@ def _finish(store):
     status says that it is still there, why, and what removes it (#3529)."""
     record = store.load()
     installation = store.installation
-    if healthy_done(record) and (installation.source / "claudlobby/installation.py").is_file():
-        # A revert can hand off to the flat reader only once no continuation
-        # needs the original snapshot. Use the published launcher's atomic writer.
+    # Even a completed request needs its own observer for status --progress.
+    # Hand back to a flat updater only when it can read the current snapshot.
+    if (healthy_done(record) and "supervision_runtime.py" in record.get("quiet_support", {})
+            and (installation.source / "claudlobby/installation.py").is_file()):
         if _head(installation) != record["target"]:
             raise UpdateError("updater handoff requires the exact restored checkout")
         policy = _installation_policy()
@@ -2692,7 +2706,15 @@ def _prepare_job_support(store):
         raise UpdateError("independent job support requires the unchanged previous checkout")
     # A job is not dispatchable just because the foreground quiet reader was
     # prepared. Promote its verified manifest only when binding a job.
-    hashes = record["quiet_support"].pop("standalone", None)
+    if "supervision_runtime.py" in record["quiet_support"]:
+        native, _ = _support_paths(store, record)
+        source = store.installation.source / "claudlobby"
+        hashes = {name: _retain_file((store.installation.native if name == "supervisor-caller.py" else source) / name,
+                                     native / name) for name in _FLAT_SUPPORT}
+        if _head(store.installation) != record["before"]:
+            raise UpdateError("source changed while retaining independent job support")
+    else:
+        hashes = record["quiet_support"].pop("standalone", None)
     if not hashes:
         raise UpdateError("independent updater support is incomplete")
     record["job_support"] = hashes
@@ -2704,9 +2726,7 @@ def _load_support(record, native, directory, hashes):
     """Import only after checking the complete retained package."""
     legacy = native == directory
     if legacy:
-        # Only for jobs frozen before the package move. Never rebuild an old snapshot.
-        expected = {"update_job.py", "supervision_inventory.py", "resources.py", "installation.py",
-                    "supervisor-caller.py"}
+        expected = _FLAT_SUPPORT
     else:
         expected = {path.name for path in directory.iterdir()}
         if "__init__.py" not in expected or any(not name.endswith(".py") for name in expected):
