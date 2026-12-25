@@ -41,6 +41,7 @@ def _plane(tmp_path: Path, rows: list[tuple[str, str]]) -> sqlite3.Connection:
     c = sqlite3.connect(db)
     c.execute("CREATE TABLE ingest_ledger (ingest_seq INTEGER PRIMARY KEY,"
               " event_id TEXT, family TEXT, ingested_at TEXT)")
+    c.execute("CREATE TABLE prune_watermarks (family TEXT PRIMARY KEY, pruned_before TEXT, pruned_at TEXT)")
     c.executemany("INSERT INTO ingest_ledger (event_id, family, ingested_at)"
                   " VALUES (?, ?, ?)",
                   [(f"e{i}", fam, at) for i, (fam, at) in enumerate(rows)])
@@ -165,6 +166,22 @@ class TestTheDoorsPrintIt:
             assert any("COUNT(*)" in sql for sql in sent) is counts, sent
             assert ("(2 row(s))" in printed) is counts and ("full 24h window" in printed) is not counts, printed
 
+    @pytest.mark.parametrize("window, said", [("7d", False), ("60d", True), (None, True), ("an-hour-before", True)])
+    def test_a_window_that_reaches_behind_the_clean_up_says_which_events_are_gone(self, tmp_path, window, said):
+        """Events of these two types go after 30 days, so "full 60d window" alone would promise them."""
+        from claudlobby.commands.events import _events_coverage_line
+
+        conn, before = _plane(tmp_path, [("system", _ago(90)), ("system", _ago(0))]), _ago(30)
+        if window == "an-hour-before":    # typed in another time zone, it reads as four hours later
+            window = (datetime.fromisoformat(before) - timedelta(hours=1)).astimezone(
+                timezone(timedelta(hours=5))).isoformat()
+        told = f"tool_call and wip_uncommitted events from before {before[:16].replace('T', ' ')}Z are "
+        for family, place, state in (("system", before, "being deleted"),
+                                     ("system-events-done", "2", "no longer kept")):
+            conn.execute("INSERT INTO prune_watermarks VALUES (?, ?, ?)", (family, place, _ago(0)))
+            line = _events_coverage_line(conn, SimpleNamespace(lib=REPO / "claudlobby/_runtime_scripts"), window)
+            assert (told + state in line) is said, line
+
     @pytest.mark.parametrize("window_s,needle", [
         (14 * 86400, "of the 14.0d window"),
         (86400, "full 24h window"),
@@ -200,3 +217,14 @@ class TestTheDoorsPrintIt:
         for line in (_events_coverage_line(None, SimpleNamespace(lib=None), "24h"),
                      _coverage_line(SimpleNamespace(pr=readers, conn=None), 86400)):
             assert "predate" in line
+
+    def test_any_other_error_is_named_as_it_is(self, monkeypatch):
+        """Only an argument that the readers do not know is a sign of older ones."""
+        from claudlobby.commands.events import _events_coverage_line
+        from claudlobby.commands.status_read import _coverage_line
+
+        readers = SimpleNamespace(coverage=lambda conn, family=None, count=True: 1 + "")
+        monkeypatch.setattr("claudlobby.paths.load_lib_module", lambda *_: readers)
+        for line in (_events_coverage_line(None, SimpleNamespace(lib=None), "24h"),
+                     _coverage_line(SimpleNamespace(pr=readers, conn=None), 86400)):
+            assert "unsupported operand" in line and "predate" not in line, line

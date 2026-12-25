@@ -368,53 +368,9 @@ SWITCHES: tuple[Switch, ...] = (
         env="PLANE_PRUNE_ENABLED",
         job="plane-prune",
         plane=True,
-        what="metric-sample retention: age raw host.*/bot.* samples past 30 "
-             "days by ingested_at — family-scoped, the ledger is never touched",
-    ),
-    # OFF BY DEFAULT BECAUSE IT DELETES DATA -- and this lane is the one that
-    # could delete a RECORD rather than a sample, which is why it is an
-    # allowlist rather than an age sweep. `claudlobby/_runtime_scripts/selfstart-snapshot.sh`'s boot
-    # gate fails CLOSED on an UNREACHABLE rescue-receipt read (its own exit 7:
-    # "a receipt gate that fails OPEN is the one failure this measurement must
-    # never have") -- but a receipt that was PRUNED is not unreachable, it is
-    # absent, and absent reads as a certain no-receipt. So a wrongly-pruned
-    # type breaks a boot-integrity gate without touching it.
-    #
-    # Measured before shipping rather than derived from cadences: 15,422 system
-    # events on this host's one complete post-cutover day, 98% of them the two
-    # allowlisted types (tool_call 12,963, wip_uncommitted 2,163). Keeping the
-    # set at two costs ~2% of the win and removes most of the risk.
-    Switch(
-        key="plane-prune-system-events",
-        # DOOR, not HOST_JOB, and the distinction is load-bearing: the
-        # `plane-prune` timer is ENROLLED and stays so. This is a second lane
-        # INSIDE that job, gated by its own variable -- keying it to the job
-        # would have claimed the job itself was opt-in, which the registry
-        # correctly refused (`system.yaml host.jobs says enrolled=True while
-        # the registry says default_on=False`).
-        scope=DOOR,
-        polarity=OPT_IN,
-        carrier=ENV_HOST,
-        env="PLANE_PRUNE_SYSTEM_EVENTS_ENABLED",
-        # NAMED EVEN THOUGH THE SCOPE IS DOOR, and the two answer different
-        # questions: `scope` says what KIND of thing the switch governs (a lane
-        # INSIDE an armed job, so the enrolment check must not read it as the
-        # job being opt-in), while `job` says WHICH UNIT must carry the
-        # Environment= stamp. Without it the flag is unreachable from a timer's
-        # closed environment however loudly a tier sets it -- #1383's defect,
-        # walked into here by fixing the enrolment half first.
-        job="plane-prune",
-        plane=True,
-        what="system-event retention: age an ALLOWLIST of emit-only system "
-             "events (tool_call, wip_uncommitted) past 30 days by "
-             "ingested_at -- the ledger is never touched, and every other "
-             "event type is kept by construction",
-        why_opt_in="deletes data — and unlike the sample lane beside it, this "
-                   "one could delete a RECORD rather than a sample, which is "
-                   "why it is an allowlist: a wrongly-pruned type breaks "
-                   "selfstart-snapshot.sh's boot gate, which fails closed on "
-                   "an unreachable receipt read but reads an ABSENT receipt "
-                   "as a certain no-receipt",
+        what="retention: raw host.*/bot.* samples and tool_call and "
+             "wip_uncommitted events go 30 days after they were ingested; "
+             "every other event and the ledger stay",
     ),
     Switch(
         key="registry-scan",
@@ -509,10 +465,11 @@ SWITCHES: tuple[Switch, ...] = (
     ),
     Switch(
         key="claude-staged-update",
-        # DOOR, not HOST_JOB, for the plane-prune-system-events reason: the
+        # DOOR, not HOST_JOB, and the distinction is load-bearing: the
         # `claude-update` timer is enrolled and stays so, and this is a MODE
-        # inside it. `job` names the unit that must carry the Environment=
-        # stamp, because a host timer sources no .env.
+        # inside it, while a job's own switch says whether it is enrolled.
+        # `job` names the unit that must carry the Environment= stamp, because
+        # a host timer sources no .env.
         scope=DOOR,
         polarity=OPT_IN,
         carrier=ENV_HOST,
