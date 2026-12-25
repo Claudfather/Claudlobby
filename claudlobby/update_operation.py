@@ -902,13 +902,16 @@ def _stop_together(store, keys, adapter):
     def name(key):
         row = rows[key]["intent"]
         return _name(row) if (row.get("declaration") or {}).get("bot") else key
+
+    def why(error):  # a native call's own words quote its whole command
+        return _said(error) if isinstance(error, subprocess.SubprocessError) else error
     for key, error in failed[1:]:
-        _say(f"claudlobby update: {name(key)} did not stop either: {error}")
+        _say(f"claudlobby update: {name(key)} did not stop either: {why(error)}")
     if failed:
         key, error = failed[0]
-        if not isinstance(error, (OSError, ValueError, RuntimeError)):  # a fault in the program: its traceback is shown
-            raise error
-        raise UpdateError(f"{name(key)} did not stop: {error}") from error  # the alert quotes this line only
+        if not isinstance(error, (OSError, ValueError, RuntimeError, subprocess.SubprocessError)):
+            raise error  # a fault in the program: its traceback is shown
+        raise UpdateError(f"{name(key)} did not stop: {why(error)}") from error  # the alert quotes this line only
 
 
 def _is_masked(row, key, adapter):

@@ -7,6 +7,7 @@ so what one stop saves can only be there at the end when no other save has writt
 from __future__ import annotations
 
 import signal
+import subprocess
 import threading
 import time
 from types import SimpleNamespace
@@ -256,9 +257,9 @@ def test_a_bot_at_work_holds_up_no_other_and_a_watch_names_it(scene, monkeypatch
     assert record["consumers"]["w1"]["stop"] == "done" and "wait" not in record["runner_progress"]
 
 
-def _quiesce_with_a_line(scene, then):
+def _quiesce_with_a_line(scene, then, moved=lambda scene: "w3" in scene.began):
     """The unit of w1 is slow to be masked, and w2, w3 and w4 have their look meanwhile, so these three stand in line.
-    `then` is what happens there. w1 is down only after the next one has begun."""
+    `then` is what happens there. w1 is down only after the line has moved on: the next one has begun."""
     look, down, held = scene.look, threading.Event(), []
 
     def after_w1(key):
@@ -273,12 +274,14 @@ def _quiesce_with_a_line(scene, then):
             "checkpoint" in scene.store.load()["consumers"][key] for key in WORKERS[1:4]))
         then()
         scene.units.slow = set()
-        _until(lambda: "w3" in scene.began)
+        _until(lambda: moved(scene))
         down.set()
     helper = threading.Thread(target=hands)
     helper.start()
-    record = scene.quiesce()
-    helper.join()
+    try:
+        record = scene.quiesce()
+    finally:
+        helper.join()
     assert held == [True], "no line formed, or the next stop waited until w1 was down"
     return record
 
@@ -308,6 +311,21 @@ def test_a_bot_that_takes_up_work_while_it_stands_in_line_goes_back_to_its_wait(
     assert [key for key in scene.began if key in WORKERS][-1] == "w2", "it was stopped in the middle of its work"
     assert looks.count("w2") == 2 and looks.count("w3") == 1
     assert record["consumers"]["w2"]["stop"] == "done"
+
+
+def test_a_look_in_the_line_that_runs_out_of_time_names_its_bot_and_quotes_no_command(scene, monkeypatch):
+    """The computer is so busy that the last look before a stop gets no answer. The alert has this one line."""
+    call, slow, asked = scene.units.call, set(), threading.Event()
+
+    def answers(function, *args, **kwargs):
+        if function == "svc_bot_native_session" and args[1] in slow:
+            asked.set()
+            raise subprocess.TimeoutExpired(["/bin/bash", "-c", "a whole script"], 30)
+        return call(function, *args, **kwargs)
+    monkeypatch.setattr(scene.units, "call", answers)
+    with pytest.raises(UpdateError, match="^one/w2 did not stop: bash did not end within 30 s$"):
+        _quiesce_with_a_line(scene, lambda: slow.add("w2"), moved=lambda _scene: asked.is_set())
+    assert "w2" not in scene.began and "stop" not in scene.store.record["consumers"]["w2"], "it was not touched"
 
 
 def test_a_bot_whose_session_goes_down_in_the_line_is_stopped_like_one_that_had_none(scene, monkeypatch):

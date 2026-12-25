@@ -150,7 +150,7 @@ def test_a_wait_that_cannot_be_saved_does_not_hide_why_it_ended(scene, monkeypat
             raise OSError("no space left on device")
         save(record)
     monkeypatch.setattr(scene.store, "save", full)
-    with pytest.raises(bot_operations.BotLifecycleError, match="still waiting"):
+    with pytest.raises(UpdateError, match="^example/worker did not stop: still waiting$"):
         scene.quiesce()
     assert capsys.readouterr().err == "claudlobby update: the wait for a-worker was not recorded: OSError\n"
 
