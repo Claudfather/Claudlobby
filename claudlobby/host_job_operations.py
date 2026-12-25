@@ -13,6 +13,7 @@ import subprocess
 from .config import _load_system_defaults, host_unit_name
 from .config_units import current_git_declarations
 from .runtime_admission import GitCurrentRuntime, RuntimeIdentity, mutation_admission
+from .standalone.supervisor import SupervisorRefused
 from .supervision_inventory import Adapter, InventoryError, _catalog, collect_enrollment
 
 
@@ -50,7 +51,7 @@ def _bind_git_job(current: GitCurrentRuntime, name: str, adapter: Adapter | None
     if (adapter.package.installation != installation or adapter.package.native != installation.native
             or adapter.package.source_revision != current.revision):
         raise HostJobError("host job adapter differs from the current installation")
-    manager, domain, directories, _, _ = _catalog(adapter.read("svc_inventory_catalog"))
+    manager, domain, directories, _, _ = _catalog(adapter.catalog())
     placement = current.snapshot.get("supervision")
     if placement is None:
         raise HostJobError("host job requires committed native placement")
@@ -92,7 +93,7 @@ def _bind_git_job(current: GitCurrentRuntime, name: str, adapter: Adapter | None
         if not hasattr(adapter, "in_selected_gui"):
             raise HostJobError("committed GUI host job adapter is unavailable")
         adapter = adapter.in_selected_gui(f"{placement['domain']}/{stem}")
-        manager, domain, directories, _, _ = _catalog(adapter.read("svc_inventory_catalog"))
+        manager, domain, directories, _, _ = _catalog(adapter.catalog())
     if (manager != placement["manager"] or domain != placement["domain"]
             or Path(placement["directory"]) not in directories):
         raise HostJobError("host job adapter differs from committed native placement")
@@ -122,14 +123,16 @@ def _run_git_job(current: GitCurrentRuntime, name: str, adapter: Adapter | None)
 
 def _request_job(adapter, name, target, installed, *, release_id=None, revision=None, config_fingerprint=None):
     try:
-        result = adapter.call("svc_host_job_run_exact", installed, target, timeout=60)
+        result = adapter.run_host_job(installed, target)
+    except SupervisorRefused as exc:
+        raise HostJobError("host job native request was refused or is unverified",
+                           unavailable=True, release_id=release_id, target=target) from exc
     except (OSError, subprocess.SubprocessError) as exc:
         raise HostJobError("host job native request outcome is unknown", effect_attempted=True,
                            unavailable=True, release_id=release_id, target=target) from exc
-    invoked = result.stdout.startswith("invoking\n")
-    if result.returncode or result.stdout != "invoking\nrun-requested\n":
+    if not result.invoked or result.outcome != "run-requested":
         raise HostJobError("host job native request was refused or is unverified",
-                           effect_attempted=invoked or result.returncode == 0, unavailable=True,
+                           effect_attempted=result.invoked, unavailable=True,
                            release_id=release_id, target=target)
     return HostJobRun(name, release_id, target, revision=revision, config_fingerprint=config_fingerprint)
 

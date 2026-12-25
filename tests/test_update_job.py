@@ -8,7 +8,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from claudlobby import update_job as jobs
+from claudlobby.standalone.supervisor import Caller, ExecStart, JobEffect, UnitState
+from claudlobby.standalone.supervisor_systemd import parse_update_exec
+from claudlobby.standalone import update_job as jobs
 from claudlobby.git_update import UpdateError
 from tests.test_package_resources import _source_installation
 from tests.conftest import constructed_env
@@ -23,17 +25,36 @@ class Native:
         self.foreign_override = False
         self.fail = False
 
+    def catalog(self):
+        return self.read("svc_inventory_catalog")
+
+    def properties(self, *names, timeout=30):
+        from claudlobby.standalone.supervisor import PropertyRead
+        return PropertyRead(0, self.read("svc_inventory_properties", *names), "")
+
+    def disabled(self, domain):
+        from claudlobby.standalone.supervision_inventory import _darwin_disabled
+        return _darwin_disabled(self.read("svc_inventory_disabled", domain))
+
+    def update_job_exec(self, file, target):
+        assert file == self.directory / target
+        executable = str(self.installation.bin / "claudlobby-update")
+        return ExecStart(executable, (executable, "_run"), False)
+
+    def caller_status(self, file, target, caller):
+        pytest.fail("unexpected membership probe")
+
+    def caller_statuses(self, caller, pairs, *, timeout=30):
+        pytest.fail("unexpected operator probe")
+
+    def unit_state(self, file, target):
+        return UnitState("static", "loaded", self.active)
+
     def read(self, function, *args):
         if self.fail:
             raise UpdateError("native observation unavailable")
         if function == "svc_inventory_catalog":
             return f"manager\tLinux\ndirectory\t{self.directory}\n"
-        if function == "svc_update_job_exec":
-            executable = str(self.installation.bin / "claudlobby-update")
-            return json.dumps({"type": "a(sasbttttuii)", "data": [[executable, [executable, "_run"],
-                              False, 0, 0, 0, 0, 0, 0, 0]]})
-        if function == "svc_inventory_state":
-            return f"static loaded {self.active}"
         if function == "svc_inventory_properties":
             target = args[0]
             values = {"Id": target, "LoadState": "loaded" if self.loaded else "not-found",
@@ -47,17 +68,15 @@ class Native:
             return "\n".join(f"{key}={value}" for key, value in values.items())
         raise AssertionError(function)
 
-    def call(self, function, *args, timeout=30):
-        self.calls.append(function)
-        if function == "svc_update_job_enroll_exact":
-            self.loaded = True
-            output = "enrolled"
-        elif function == "svc_update_job_run_exact":
-            self.active = "active"
-            output = "run-requested"
-        else:
-            raise AssertionError(function)
-        return SimpleNamespace(returncode=0, stdout=output + "\n", stderr="")
+    def enroll_update_job(self, file, target):
+        self.calls.append("enroll_update_job")
+        self.loaded = True
+        return JobEffect(True, "enrolled")
+
+    def run_update_job(self, file, target):
+        self.calls.append("run_update_job")
+        self.active = "active"
+        return JobEffect(True, "run-requested", invoked=True)
 
 
 @pytest.fixture
@@ -101,7 +120,7 @@ def test_prepare_is_exact_and_never_bounces_running_job(fixture):
     native.active = "active"
     second = jobs.prepare_update_job(installation, native, directory)
     assert second["state"] == "running"
-    assert native.calls == ["svc_update_job_enroll_exact"]
+    assert native.calls == ["enroll_update_job"]
     job = jobs._definition(installation, native, directory)
     assert job.source.read_bytes() == job.installed.read_bytes() == job.content
 
@@ -124,15 +143,15 @@ def test_foreign_file_or_native_override_is_preserved(fixture):
 def test_run_attaches_same_request_and_unknown_state_does_not_launch(fixture, monkeypatch):
     installation, directory, native = fixture
     jobs.prepare_update_job(installation, native, directory)
-    monkeypatch.setattr(jobs, "read_update", lambda _: {"phase": "quiesce", "finalized": True, "request_id": "original"})
-    first = jobs.run_update_job(installation, native, directory)
+    record = {"phase": "quiesce", "finalized": True, "request_id": "original"}
+    first = jobs.run_update_job(installation, native, directory, record=record)
     assert first["request_id"] == "original" and first["state"] == "running"
-    jobs.run_update_job(installation, native, directory)
-    assert native.calls.count("svc_update_job_run_exact") == 1
+    jobs.run_update_job(installation, native, directory, record=record)
+    assert native.calls.count("run_update_job") == 1
     native.fail = True
     with pytest.raises(UpdateError, match="unavailable"):
-        jobs.run_update_job(installation, native, directory)
-    assert native.calls.count("svc_update_job_run_exact") == 1
+        jobs.run_update_job(installation, native, directory, record=record)
+    assert native.calls.count("run_update_job") == 1
 
 
 @pytest.mark.parametrize("samples,expected", [
@@ -150,12 +169,12 @@ def test_run_attaches_same_request_and_unknown_state_does_not_launch(fixture, mo
 def test_only_acknowledged_forward_start_can_settle(fixture, monkeypatch, samples, expected):
     installation, directory, native = fixture
     jobs.prepare_update_job(installation, native, directory)
-    monkeypatch.setattr(jobs, "read_update", lambda _: {"phase": "quiesce", "request_id": "original"})
+    record = {"phase": "quiesce", "request_id": "original"}
     read = native.read
     observations = iter(samples)
 
     def moving(function, *args):
-        if function == "svc_inventory_properties" and native.calls[-1] == "svc_update_job_run_exact":
+        if function == "svc_inventory_properties" and native.calls[-1] == "run_update_job":
             native.active, second, *override = next(observations)
             native.foreign_override = bool(override)
             result = read(function, *args)
@@ -165,25 +184,23 @@ def test_only_acknowledged_forward_start_can_settle(fixture, monkeypatch, sample
 
     monkeypatch.setattr(native, "read", moving)
     if expected:
-        outcome = jobs.run_update_job(installation, native, directory)
+        outcome = jobs.run_update_job(installation, native, directory, record=record)
         assert outcome["state"] == expected and outcome["request_id"] == "original"
     else:
         with pytest.raises(UpdateError):
-            jobs.run_update_job(installation, native, directory)
+            jobs.run_update_job(installation, native, directory, record=record)
     assert not list(observations)
-    assert native.calls == ["svc_update_job_enroll_exact", "svc_update_job_run_exact"]
+    assert native.calls == ["enroll_update_job", "run_update_job"]
 
 
 def test_forward_movement_before_start_never_licenses_a_launch(fixture, monkeypatch):
     installation, directory, native = fixture
     jobs.prepare_update_job(installation, native, directory)
-    monkeypatch.setattr(jobs, "read_update", lambda _: {"phase": "quiesce", "request_id": "original"})
-    read = native.read
-    monkeypatch.setattr(native, "read", lambda fn, *args: (
-        "static loaded active" if fn == "svc_inventory_state" else read(fn, *args)))
+    record = {"phase": "quiesce", "request_id": "original"}
+    monkeypatch.setattr(native, "unit_state", lambda *_: UnitState("static", "loaded", "active"))
     with pytest.raises(UpdateError):
-        jobs.run_update_job(installation, native, directory)
-    assert native.calls == ["svc_update_job_enroll_exact"]
+        jobs.run_update_job(installation, native, directory, record=record)
+    assert native.calls == ["enroll_update_job"]
 
 
 @pytest.mark.parametrize("manager", ["Linux", "Darwin"])
@@ -249,13 +266,13 @@ def test_runner_membership_uses_native_ancestry_and_refuses_external(fixture, mo
     installation, directory, native = fixture
     jobs.prepare_update_job(installation, native, directory)
     native.active = "active"
-    monkeypatch.setattr(native, "call", lambda *_args, **_kwargs: SimpleNamespace(returncode=0))
+    monkeypatch.setattr(native, "caller_status", lambda *_: Caller.EXTERNAL)
     with pytest.raises(UpdateError, match="external"):
         jobs.verify_update_job_runner(installation, native, directory)
-    monkeypatch.setattr(native, "call", lambda *_args, **_kwargs: SimpleNamespace(returncode=3))
+    monkeypatch.setattr(native, "caller_status", lambda *_: Caller.UNKNOWN)
     with pytest.raises(UpdateError, match="unknown"):
         jobs.verify_update_job_runner(installation, native, directory)
-    monkeypatch.setattr(native, "call", lambda *_args, **_kwargs: SimpleNamespace(returncode=1))
+    monkeypatch.setattr(native, "caller_status", lambda *_: Caller.MEMBER)
     assert jobs.verify_update_job_runner(installation, native, directory)["native_member"]
 
 
@@ -263,7 +280,6 @@ def test_runner_membership_uses_native_ancestry_and_refuses_external(fixture, mo
 def test_effective_native_exec_refuses_wrong_or_ambiguous_argv(fixture, monkeypatch, defect):
     installation, directory, native = fixture
     jobs.prepare_update_job(installation, native, directory)
-    read = native.read
     executable = str(installation.bin / "claudlobby-update")
     command = [executable, [executable, "_run"], False, 0, 0, 0, 0, 0, 0, 0]
     payload = {"type": "a(sasbttttuii)", "data": [command]}
@@ -281,18 +297,18 @@ def test_effective_native_exec_refuses_wrong_or_ambiguous_argv(fixture, monkeypa
     elif defect == "type":
         payload["type"] = "s"
     text = "not JSON" if defect == "malformed" else json.dumps(payload)
-    monkeypatch.setattr(native, "read", lambda function, *args:
-        text if function == "svc_update_job_exec" else read(function, *args))
+    monkeypatch.setattr(native, "update_job_exec", lambda *_: parse_update_exec(text))
     with pytest.raises(UpdateError, match="argv differs"):
-        jobs.observe_update_job(installation, native, directory)
-    assert native.calls == ["svc_update_job_enroll_exact"]
+        jobs.run_update_job(installation, native, directory,
+                            record={"phase": "quiesce", "finalized": True, "request_id": "original"})
+    assert native.calls == ["enroll_update_job"]
 
 
 def test_typed_exec_preserves_spaces_and_quotes_in_executable():
     executable = Path('/installation with spaces/and "quotes"/bin/claudlobby-update')
     value = str(executable)
     payload = {"type": "a(sasbttttuii)", "data": [[value, [value, "_run"], False, 0, 0, 0, 0, 0, 0, 0]]}
-    jobs._check_linux_exec(json.dumps(payload), executable)
+    assert parse_update_exec(json.dumps(payload)) == ExecStart(value, (value, "_run"), False)
 
 
 def test_exact_retained_launchd_target_selects_its_same_uid_domain(fixture, monkeypatch):
@@ -344,7 +360,7 @@ def test_systemd_working_directory_is_a_literal_native_path(fixture, name):
     This field is one native path, not an ExecStart argument or shell word.
     Native unit-file whitespace/continuation handling precedes specifier expansion.
     """
-    from claudlobby.installation import Installation
+    from claudlobby.standalone.installation import Installation
     original, directory, _ = fixture
     moved = original.directory.with_name(name)
     original.directory.rename(moved)
@@ -373,7 +389,7 @@ def _published(installation, *directories):
 
 def test_an_installation_that_differs_from_its_record_is_refused(fixture, tmp_path):
     """installation.json names the data root; a caller that names another one is refused, not re-pointed."""
-    from claudlobby.installation import Installation
+    from claudlobby.standalone.installation import Installation
     installation, directory, native = fixture
     other = Installation(installation.directory, tmp_path / "other-data")
     with pytest.raises(UpdateError, match="installation record differs"):
@@ -407,7 +423,7 @@ def test_an_updater_that_cannot_execute_is_never_enrolled(fixture):
 def test_a_line_break_in_the_installation_path_never_reaches_a_unit_file(fixture, separator):
     """The path is written into WorkingDirectory= and ExecStart=. A newline there would end the line,
     and the rest of this name would be read as a directive of its own: Environment=INJECTED=1."""
-    from claudlobby.installation import Installation
+    from claudlobby.standalone.installation import Installation
     original, directory, _ = fixture
     moved = original.directory.with_name("managed" + separator + "Environment=INJECTED=1")
     original.directory.rename(moved)
@@ -479,10 +495,10 @@ def test_a_definition_with_another_mode_is_never_launched(fixture, monkeypatch):
     installation, directory, native = fixture
     jobs.prepare_update_job(installation, native, directory)
     jobs._definition(installation, native, directory).installed.chmod(0o666)
-    monkeypatch.setattr(jobs, "read_update", lambda _: {"phase": "quiesce", "finalized": True, "request_id": "original"})
+    record = {"phase": "quiesce", "finalized": True, "request_id": "original"}
     with pytest.raises(UpdateError, match="definition differs from the fixed installation job"):
-        jobs.run_update_job(installation, native, directory)
-    assert native.calls == ["svc_update_job_enroll_exact"]
+        jobs.run_update_job(installation, native, directory, record=record)
+    assert native.calls == ["enroll_update_job"]
 
 
 def test_a_symlinked_definition_is_never_launched(fixture, tmp_path, monkeypatch):
@@ -496,10 +512,10 @@ def test_a_symlinked_definition_is_never_launched(fixture, tmp_path, monkeypatch
     copy.chmod(0o644)
     job.installed.unlink()
     job.installed.symlink_to(copy)
-    monkeypatch.setattr(jobs, "read_update", lambda _: {"phase": "quiesce", "finalized": True, "request_id": "original"})
+    record = {"phase": "quiesce", "finalized": True, "request_id": "original"}
     with pytest.raises(UpdateError, match="definition differs from the fixed installation job"):
-        jobs.run_update_job(installation, native, directory)
-    assert native.calls == ["svc_update_job_enroll_exact"]
+        jobs.run_update_job(installation, native, directory, record=record)
+    assert native.calls == ["enroll_update_job"]
 
 
 def test_run_refuses_an_operation_still_in_preparation(fixture, monkeypatch):
@@ -507,10 +523,10 @@ def test_run_refuses_an_operation_still_in_preparation(fixture, monkeypatch):
     update lock, so it can meet that state. The job never starts for an operation still being prepared."""
     installation, directory, native = fixture
     jobs.prepare_update_job(installation, native, directory)
-    monkeypatch.setattr(jobs, "read_update", lambda _: {"phase": "prepare", "finalized": True, "request_id": "original"})
+    record = {"phase": "prepare", "finalized": True, "request_id": "original"}
     with pytest.raises(UpdateError, match="no prepared update requires the independent job"):
-        jobs.run_update_job(installation, native, directory)
-    assert native.calls == ["svc_update_job_enroll_exact"]
+        jobs.run_update_job(installation, native, directory, record=record)
+    assert native.calls == ["enroll_update_job"]
 
 
 def test_the_runner_reobserves_its_own_definition_before_it_acts(fixture, monkeypatch):
@@ -521,16 +537,17 @@ def test_the_runner_reobserves_its_own_definition_before_it_acts(fixture, monkey
     native.active = "active"
     native.foreign_override = True
     asked = []
-    def call(function, *_args, **_kwargs):
-        asked.append(function)
-        return SimpleNamespace(returncode=1)
-    monkeypatch.setattr(native, "call", call)
+    def membership(file, target, caller):
+        asked.append((file, target, caller))
+        return Caller.MEMBER
+    monkeypatch.setattr(native, "caller_status", membership)
     with pytest.raises(UpdateError, match="effective native definition differs"):
         jobs.verify_update_job_runner(installation, native, directory)
     assert asked == []
     native.foreign_override = False
     assert jobs.verify_update_job_runner(installation, native, directory)["native_member"]
-    assert asked == ["svc_activation_assert_external"]
+    job = jobs._definition(installation, native, directory)
+    assert asked == [(job.installed, job.target, str(os.getpid()))]
 
 
 def test_progress_uses_only_exact_read_operations_even_if_binding_moves(fixture, monkeypatch):
@@ -546,14 +563,16 @@ def test_progress_uses_only_exact_read_operations_even_if_binding_moves(fixture,
     updater._begin_progress(record, entering=True)
     store = SimpleNamespace(load=lambda: record, work=directory, installation=installation)
     native.active = "active"
-    def read_only(function, *args):
-        if function == "svc_activation_assert_external":
-            assert args == (job.installed, target, str(os.getpid()))
-            return SimpleNamespace(returncode=1)
-        assert function == "svc_activation_assert_external_each"
-        assert args[1:] == (str(job.installed), target)
-        return SimpleNamespace(returncode=0, stdout="0\n")
-    monkeypatch.setattr(native, "call", read_only)
+    def runner(file, name, pid):
+        assert (file, name, pid) == (job.installed, target, str(os.getpid()))
+        return Caller.MEMBER
+
+    def operator(pid, pairs):
+        assert pairs == [(str(job.installed), target)]
+        return (Caller.EXTERNAL,)
+
+    monkeypatch.setattr(native, "caller_status", runner)
+    monkeypatch.setattr(native, "caller_statuses", operator)
     monkeypatch.setattr(updater, "_retained_job", lambda *a, **kw: (jobs, installation, native))
     assert updater._observe_progress(store, record)["state"] == "running"
     def expired(*args, **kwargs):
@@ -572,7 +591,7 @@ def test_progress_uses_only_exact_read_operations_even_if_binding_moves(fixture,
     record["updater_job"]["installed"] += ".moved"
     with pytest.raises(UpdateError):
         updater._observe_progress(store, record)
-    assert native.calls == ["svc_update_job_enroll_exact"]
+    assert native.calls == ["enroll_update_job"]
 
 
 @pytest.mark.harness
@@ -591,10 +610,10 @@ def test_installed_progress_observes_one_real_blocked_updater(tmp_path, monkeypa
     from claudlobby import git_update as updater
     from claudlobby.canary import Native as Placement
     from claudlobby.canary_fixture import install_fixture
-    from claudlobby.installation import Installation, install_updater
-    from claudlobby.resources import get_resources
+    from claudlobby.standalone.installation import Installation, install_updater
+    from claudlobby.standalone.resources import get_resources
     from claudlobby.supervision_inventory import Adapter, InventoryError
-    from claudlobby.supervision_runtime import assert_native_absent
+    from claudlobby.standalone.supervision_runtime import assert_native_absent
 
     resources = get_resources()
     base = tmp_path.resolve()
@@ -672,7 +691,7 @@ except SystemExit as result:
             with updater.UpdateStore(install) as locked:
                 jobs.bind_update_job(locked, adapter, native.directory)
                 assert updater._dispatch_update_job(locked)[1] is not None
-            jobs.run_update_job(install, adapter, native.directory)
+            jobs.run_update_job(install, adapter, native.directory, record=updater.read_update(install))
             wait_for(lambda: store.load().get("runner_progress", {}).get("wait"))
             command = [install.cli, "--root", install.data_root, "host", "update", "status",
                        "--progress", "--expected-request", request, "--json"]
@@ -718,17 +737,17 @@ except SystemExit as result:
                 # The one-shot can be idle even if dispatch failed. Unload
                 # only its exact inactive registration. Check the expected
                 # refusal after cleanup so early failures leave no fixture.
-                saved = adapter.read("svc_activation_snapshot", job.installed, job.target).strip()
+                saved = str(adapter.activation_snapshot(job.installed, job.target))
                 assert saved == "unchanged loaded inactive"
                 assert jobs.observe_update_job(install, adapter, native.directory) == {
                     "target": job.target, "state": "inactive"}
-                adapter.read("svc_activation_pause", job.installed, job.target, saved)
+                assert adapter.activation_pause(job.installed, job.target, saved, str(os.getpid())).returncode == 0
                 assert jobs.observe_update_job(install, adapter, native.directory)["state"] == "unloaded"
             elif state != "unloaded":
-                assert adapter.read("svc_job_stop_exact", job.source, job.installed, job.target, "0").endswith("stopped\n")
+                assert adapter.stop_job(job.source, job.installed, job.target, 0).confirmed
             jobs._check_file(job.installed, job.content)
             job.installed.unlink()
             if native.manager == "Linux":
-                assert adapter.read("svc_job_reload") == "reloaded\n"
+                assert adapter.reload_manager().confirmed
         absent()
     assert refusal.read_text() == "6"

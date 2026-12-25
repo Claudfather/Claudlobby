@@ -16,7 +16,7 @@ from types import SimpleNamespace
 import pytest
 
 from claudlobby import git_update
-from claudlobby.installation import install_launcher, install_updater
+from claudlobby.standalone.installation import install_launcher, install_updater
 from claudlobby.git_update import UpdateError, UpdateStore, read_update
 from tests.conftest import constructed_env
 from tests.test_package_resources import _run, _source_installation
@@ -1032,7 +1032,7 @@ def test_application_preparation_finalizes_the_original_staged_target(update, mo
     with UpdateStore(installation) as store:
         staged = store.prepare_target(target, request_id="00000000-0000-4000-8000-000000000001")
         result = update_operation.prepare_operation(
-            store, rendered, SimpleNamespace(package=None, read=lambda *_: "catalog"), installation.data_root,
+            store, rendered, SimpleNamespace(package=None, catalog=lambda: "catalog"), installation.data_root,
             Path(sys.executable), staged["request_id"])
         assert result["request_id"] == staged["request_id"]
         assert result["finalized"] and result["phase"] == "quiesce"
@@ -1064,16 +1064,27 @@ store.__exit__()
         assert outcome.returncode != 0 and "parent" in outcome.stderr
 
 
-def _runner_source(installation, commit, *, entry=None, quiet_read=""):
+def _runner_source(installation, commit, *, entry=None):
     root = Path(__file__).resolve().parents[1]
     package = installation.source / "claudlobby"
-    for name in ("git_update.py", "supervision_runtime.py"):
-        shutil.copy2(root / "claudlobby" / name, package / name)
-    (package / "_runtime_scripts/supervisor.sh").write_text(
-        f'svc_activation_quiet() {{\n{quiet_read}printf "inactive\\tcgroup-empty\\n"\n}}\n')
+    shutil.copy2(root / "claudlobby/git_update.py", package / "git_update.py")
+    (package / "_runtime_scripts/supervisor.sh").write_text("svc_activation_quiet() { return 99; }\n")
+    if entry is None:
+        # The default lock fixture has one dormant Linux service, even on a Mac.
+        # Interruptions use the actual manager reader with a held command below.
+        with (package / "standalone/supervisor.py").open("a") as fixture:
+            fixture.write("""
+class InactiveService:
+    def quiet(self, unit, known_group, settle_s):
+        assert unit.target == "example.service"
+        return Quiet.EMPTY
+
+def select(read):
+    return InactiveService()
+""")
     entry = entry or '''import json,pathlib,sys
 from .git_update import UpdateStore,_verify_inherited_lock
-from .installation import read_installation
+from .standalone.installation import read_installation
 VERSION = "OLD"
 def main(args):
     directory,stage,fd,parent,request,*runtime=args
@@ -1123,6 +1134,62 @@ def test_runner_uses_old_then_fresh_target_process_under_shared_parent_lock(upda
                                     ["publish", "TARGET"], ["restore", "TARGET"]]
 
 
+def test_revert_keeps_the_request_updater_through_restore_and_health_retry(update):
+    import runpy
+    from tests.test_package_resources import _pre_move_launcher
+
+    installation, _, _, commit = update
+    before, _ = _runner_source(installation, commit)
+    interpreter = Path(sys.executable).resolve()
+    install_launcher(installation, interpreter=interpreter)
+    install_updater(installation, interpreter=interpreter)
+    updater = installation.bin / "claudlobby-update"
+    original = updater.read_bytes()
+
+    # A revert is a descendant, with the old publisher's imports and install order.
+    package = installation.source / "claudlobby"
+    _pre_move_launcher(package)
+    (package / "update_operation.py").write_text("from .installation import install_launcher, install_updater\n")
+    entry = package / "update_entry.py"
+    entry.write_text(entry.read_text().replace("from .standalone.installation", "from .installation")
+                     .replace('    elif stage=="publish":', '''    elif stage=="publish":
+        from . import update_operation
+        host = pathlib.Path(record["host_interpreter"])
+        update_operation.install_launcher(installation, interpreter=host)
+        update_operation.install_updater(installation, interpreter=host)''')
+                     .replace('record.update(phase="done")', 'record.update(phase="done", health_errors={})'))
+    with (package / "git_update.py").open("a") as target_updater:
+        target_updater.write("\n# previous updater\n")
+    target = commit("Revert the standalone package move")
+    _run(["git", "-C", installation.source, "checkout", "--quiet", before], installation.data_root)
+    with UpdateStore(installation) as store:
+        record = prepare(store, target)
+        record.update(phase="quiesce", host_interpreter=str(interpreter))
+        store.save(record)
+        git_update._prepare_job_support(store)
+        quiet(store)
+        store.cutover_git()
+        record = store.load()
+        record["phase"] = "publish"
+        store.save(record)
+        with git_update._exclusive_runtime(store, "cutover") as fd:
+            git_update._application_stage(store, "publish", runtime_fd=fd)
+        assert store.load()["phase"] == "restore"
+
+    # Lose the coordinator. The installed entry must still load the frozen job.
+    assert updater.read_bytes() == original
+    resumed = runpy.run_path(str(updater))
+    with resumed["UpdateStore"](installation) as store:
+        resumed["_retained_job"](store)
+        record = store.load()
+        record.update(phase="done", health_errors={"example.service": "still down"})
+        store.save(record)
+        resumed["_finish"](store)
+        assert updater.read_bytes() == original
+        assert resumed["healthy_done"](resumed["run_prepared_update"](store))
+        assert updater.read_bytes() == f"#!{interpreter}\n".encode() + (package / "git_update.py").read_bytes()
+
+
 def test_runner_reobserves_quiet_after_git_effect_before_environment_resume(update):
     from claudlobby.git_update import run_prepared_update, _prepare_quiet_support
     installation, _, _, commit = update
@@ -1136,11 +1203,34 @@ def test_runner_reobserves_quiet_after_git_effect_before_environment_resume(upda
         _prepare_quiet_support(store)
         quiet(store)
         store.cutover_git()  # Interrupted with record still at git, actual target.
-        support = store.work / ("quiet-" + record["request_id"]) / "supervisor.sh"
+        support = store.work / ("quiet-" + record["request_id"]) / "_runtime_scripts" / "supervisor.sh"
         support.write_text('svc_activation_quiet() { return 3; }\n')
         with pytest.raises(UpdateError, match="quiet implementation changed"):
             run_prepared_update(store)
         assert store.load()["phase"] == "git"
+
+
+def _retained_systemd(monkeypatch, installation, *, masked=False):
+    """Supply only the state read in the independent Linux quiet observer."""
+    from tests.conftest import _write_exec
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setenv("PATH", str(installation.bin) + os.pathsep + os.environ["PATH"])
+    _write_exec(installation.bin / "systemctl", f"""#!/bin/sh
+set -eu
+if [ "$3" = --property=UnitPath ]; then echo {shlex.quote(str(installation.data_root / "units"))}; exit; fi
+case "$2" in list-unit-files|list-units) exit 0 ;; esac
+[ "$2" = show ] && [ "$4" = example.service ] || exit 3
+{"" if masked else "sleep 1.5"}
+echo "Id=example.service
+LoadState={'masked' if masked else 'not-found'}
+ActiveState=inactive
+SubState=dead
+UnitFileState={'masked-runtime' if masked else ''}
+FragmentPath={'/dev/null' if masked else ''}
+ControlGroup=
+MainPID=0
+ControlPID=0"
+""")
 
 
 @pytest.mark.parametrize("occupied", [False, True])
@@ -1152,14 +1242,10 @@ def test_independent_quiet_rechecks_added_consumer_absence(update, monkeypatch, 
     units = installation.data_root / "units"
     units.mkdir()
     package = installation.source / "claudlobby"
-    shutil.copy2(Path(__file__).resolve().parents[1] / "claudlobby/supervision_runtime.py",
-                 package / "supervision_runtime.py")
-    catalog = "manager\tLinux\ndirectory\t" + str(units)
     (package / "_runtime_scripts/supervisor.sh").write_text(
-        "svc_inventory_catalog() { printf '%s\\n' " + shlex.quote(catalog) + "; }\n"
-        f"svc_inventory_state() {{ sleep {0 if occupied else 1.5}; printf 'not-found not-found inactive\\n'; }}\n"
         "svc_activation_quiet() { return 99; }\n")
     target = commit("Retained read-only absence observer")
+    _retained_systemd(monkeypatch, installation)
     with UpdateStore(installation) as store:
         record = prepare(store, target, consumers={"example.service": {"intent": {
             "kind": "added", "installed": [], "bot_binding": None,
@@ -1534,10 +1620,8 @@ def test_retained_job_support_loads_canonical_owners_without_source_or_environme
     from claudlobby import git_update as updater
     installation, _, _, commit = update
     root = Path(__file__).resolve().parents[1] / "claudlobby"
-    for name in ("update_job.py", "supervision_inventory.py", "resources.py", "installation.py", "supervision_runtime.py"):
-        shutil.copy2(root / name, installation.source / "claudlobby" / name)
-    for name in ("supervisor.sh", "supervisor-caller.py"):
-        shutil.copy2(root / "_runtime_scripts" / name, installation.native / name)
+    shutil.copy2(root / "_runtime_scripts/supervisor.sh", installation.native / "supervisor.sh")
+    (installation.source / "claudlobby/standalone/extra.py").write_text("VALUE = 42\n")
     before = commit("Current fixed native updater support")
     (installation.source / "templates/candidate.txt").write_text("next fixed support\n")
     target = commit("Target fixed native updater support")
@@ -1550,7 +1634,10 @@ def test_retained_job_support_loads_canonical_owners_without_source_or_environme
         installation.source.rename(installation.directory / "source-unavailable")
         jobs, independent, adapter = updater._retained_job(store)
         assert independent.data_root == installation.data_root
-        assert Path(jobs.__file__).parent == adapter.package.native
+        package = Path(jobs.__file__).parent
+        assert package == adapter.package.native.parent / "standalone"
+        assert (package / "extra.py").read_text() == "VALUE = 42\n"
+        assert jobs.__package__ + ".git_update" not in sys.modules
         assert hasattr(jobs, "verify_update_job_runner")
         from types import SimpleNamespace
         foreign = SimpleNamespace(directory=installation.directory,
@@ -1558,8 +1645,13 @@ def test_retained_job_support_loads_canonical_owners_without_source_or_environme
         with pytest.raises(UpdateError, match="installation record differs"):
             jobs.update_job_definition(foreign, manager="Linux", domain="", install_directory=store.root)
         assert not installation.environment.exists()
-        support = adapter.package.native / "supervisor-caller.py"
-        support.write_text("foreign membership predicate")
+        unexpected = package / "unexpected.py"
+        unexpected.write_text("")
+        with pytest.raises(UpdateError, match="support is incomplete"):
+            updater._retained_job(store)
+        unexpected.unlink()
+        support = package / "extra.py"
+        support.write_text("VALUE = 43")
         with pytest.raises(UpdateError, match="support changed"):
             updater._retained_job(store)
 
@@ -1701,7 +1793,6 @@ def _notice_job(update, monkeypatch, restore, *, real_carrier=False, python=None
             (package / "_runtime_scripts/tg-post.sh").chmod(0o755)
     if retained:
         door()
-        shutil.copy2(repository / "claudlobby/supervision_runtime.py", package / "supervision_runtime.py")
         before = commit("Notice fixture previous release")
     shutil.copy2(repository / "claudlobby/git_update.py", package / "git_update.py")
     door()
@@ -1710,7 +1801,7 @@ def _notice_job(update, monkeypatch, restore, *, real_carrier=False, python=None
     (package / "update_entry.py").write_text(
         "import pathlib,sys,time\n"
         "from .git_update import UpdateStore\n"
-        "from .installation import read_installation\n"
+        "from .standalone.installation import read_installation\n"
         "def main(args):\n"
         "    directory,stage,fd,parent,request,*_=args\n"
         "    store=UpdateStore.from_parent(read_installation(pathlib.Path(directory)),fd=int(fd),\n"
@@ -2118,7 +2209,7 @@ def test_a_stage_without_units_keeps_a_plain_limit(update, monkeypatch):
 ])
 def test_an_update_record_that_is_no_plain_file_is_refused_at_once(update, call, said):
     """The record is read as a plain file: a named pipe with no writer never makes its reader wait."""
-    from claudlobby.installation import _check_maintenance
+    from claudlobby.standalone.installation import _check_maintenance
     installation = update[0]
     assert read_update(installation) is None and _check_maintenance(installation) is None  # no record yet
     record = installation.data_root / "state/update.json"
@@ -2126,7 +2217,7 @@ def test_an_update_record_that_is_no_plain_file_is_refused_at_once(update, call,
     os.mkfifo(record)
     answer = subprocess.run([sys.executable, "-c", "import sys\nfrom pathlib import Path\n"
         "from claudlobby.git_update import read_update\n"
-        "from claudlobby.installation import _check_maintenance, read_installation\n"
+        "from claudlobby.standalone.installation import _check_maintenance, read_installation\n"
         "installation = read_installation(Path(sys.argv[1]))\n"
         f"try: {call}\nexcept ValueError as exc: print(f'{{type(exc).__name__}}: {{exc}}')", str(installation.directory)],
         capture_output=True, text=True, timeout=30)
@@ -2275,7 +2366,7 @@ def test_the_notice_runs_the_alert_door_retained_before_the_cutover(update, monk
     installation, channel = _notice_job(update, monkeypatch, FINISHED_UNHEALTHY, retained=True,
                                         damaged=("lib-common.sh", "tg-post.sh"))
     record = read_update(installation)
-    retained = installation.data_root / "state/update-work" / ("quiet-" + record["request_id"])
+    retained = installation.data_root / "state/update-work" / ("quiet-" + record["request_id"]) / "_runtime_scripts"
     assert set(record["notice_support"]) == {"lib-common.sh", "cli-context.sh", "tg-post.sh"}
     for name, digest in record["notice_support"].items():
         assert updater._digest((retained / name).read_bytes()) == digest
@@ -2290,7 +2381,7 @@ def test_the_notice_never_runs_a_retained_alert_door_that_changed(update, monkey
     from claudlobby import git_update as updater
     installation, _ = _notice_job(update, monkeypatch, FINISHED_UNHEALTHY, retained=True)
     record = read_update(installation)
-    retained = installation.data_root / "state/update-work" / ("quiet-" + record["request_id"]) / "tg-post.sh"
+    retained = installation.data_root / "state/update-work" / ("quiet-" + record["request_id"]) / "_runtime_scripts" / "tg-post.sh"
     retained.write_text("#!/bin/bash\nexit 0\n")  # it would claim a post it never made
     updater._run_native_update(installation)
     assert len(_posted(installation)) == 1
@@ -2303,8 +2394,6 @@ def test_quiet_support_never_waits_for_an_alert_door_the_previous_release_lacks(
     from claudlobby import git_update as updater
     installation, _, _, commit = update
     package = installation.source / "claudlobby"
-    shutil.copy2(Path(__file__).resolve().parents[1] / "claudlobby/supervision_runtime.py",
-                 package / "supervision_runtime.py")
     (package / "_runtime_scripts/supervisor.sh").write_text("svc_activation_quiet() { return 3; }\n")
     before = commit("Previous release without an alert door")
     (installation.source / "templates/candidate.txt").write_text("next release\n")
@@ -2316,7 +2405,8 @@ def test_quiet_support_never_waits_for_an_alert_door_the_previous_release_lacks(
         store.save(record)
         updater._prepare_quiet_support(store)
         record = store.load()
-        assert set(record["quiet_support"]) == {"supervisor.sh", "supervision_runtime.py"}
+        assert set(record["quiet_support"]) == {"supervisor.sh", "standalone"}
+        assert "supervisor_systemd.py" in record["quiet_support"]["standalone"]
         assert "notice_support" not in record
         assert updater._notice_door(store, record) == (installation.native, None)
 
@@ -2829,7 +2919,7 @@ def _limits(monkeypatch):
 def test_the_updaters_local_commands_run_to_their_end(update, monkeypatch):
     """#3529: a slow computer is not a broken checkout. Every Git command shares one set of flags."""
     from claudlobby import git_update as updater
-    from claudlobby.installation import _GIT_FLAGS, _managed_git_flags
+    from claudlobby.standalone.installation import _GIT_FLAGS, _managed_git_flags
     installation, _, _, _ = update
     seen = _limits(monkeypatch)
     updater._head(installation)
@@ -2845,8 +2935,8 @@ def test_the_updaters_local_commands_run_to_their_end(update, monkeypatch):
 
 def test_an_ordinary_command_ends_a_stuck_git_after_15_s(update, monkeypatch):
     """#3529: it holds the runtime lock while it runs, and the updater waits for that lock."""
-    from claudlobby.installation import InstallationError
-    from claudlobby.resources import get_resources
+    from claudlobby.standalone.installation import InstallationError
+    from claudlobby.standalone.resources import get_resources
     installation, _, _, _ = update
     limits = []
     def stuck(command, **options):
@@ -2903,21 +2993,40 @@ def _hold_git(installation, directory):
     return release
 
 
-def _hold_native_read(installation, directory):
-    """The retained quiet check's native read hangs, as a `launchctl` or `systemctl` can, until `release` exists."""
-    import hashlib
+def _held_systemd(installation, directory, monkeypatch, *, pause):
+    """A real child of the retained reader. The release file ends the held show command."""
+    from tests.conftest import _write_exec
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setenv("PATH", str(installation.bin) + os.pathsep + os.environ["PATH"])
     release = directory / "release"
+    installation.bin.mkdir(parents=True, exist_ok=True)
+    _write_exec(installation.bin / "systemctl", f"""#!/bin/bash
+set -eu
+[ "$2" = show ] && [ "$4" = bot.service ] || exit 3
+if {str(pause).lower()}; then
+    echo "$$" > "{directory}/held"
+    while [ -d "{directory}" ] && [ ! -e "{release}" ]; do sleep 0.05; done
+fi
+echo 'Id=bot.service
+LoadState=not-found
+ActiveState=inactive
+SubState=dead
+UnitFileState=
+FragmentPath=
+ControlGroup=
+MainPID=0
+ControlPID=0'
+""")
+    return release
+
+
+def _hold_native_read(installation, directory, monkeypatch):
     with UpdateStore(installation) as store:
         record = store.load()
-        support = store.work / f"quiet-{record['request_id']}" / "supervisor.sh"
-        support.write_text(support.read_text() + "svc_activation_quiet() {\n"
-                           f"    /bin/sh -c 'while [ -d \"{directory}\" ] && [ ! -e \"{release}\" ]; do sleep 0.05; done'\n"
-                           "    printf 'inactive\\tno-cgroup-witness\\n'\n}\n")
-        record["quiet_support"]["supervisor.sh"] = hashlib.sha256(support.read_bytes()).hexdigest()
         record.update(phase="publish", maintenance=True)
         store.save(record)
         (store.state / "runtime-use.lock").touch()
-    return release
+    return _held_systemd(installation, directory, monkeypatch, pause=True)
 
 
 def _started(top):
@@ -2951,7 +3060,7 @@ def _all_gone(pids):
 
 _HELD_ENTRY = '''import pathlib,time
 from .git_update import UpdateStore,undivided
-from .installation import read_installation
+from .standalone.installation import read_installation
 HOLD=pathlib.Path("@HOLD@")
 VERSION = "OLD"
 def held(name):
@@ -2998,9 +3107,8 @@ def _held_update(update, monkeypatch, tmp_path, at):
     (hold / "at").write_text(at)
     (hold / "bot").touch()
     (installation.source / "claudlobby/_runtime_scripts").mkdir(parents=True, exist_ok=True)
-    _, target = _runner_source(installation, commit, entry=_HELD_ENTRY.replace("@HOLD@", str(hold)), quiet_read=(
-        f'if [ "$(cat "{hold}/at")" = svc_activation_quiet ]; then\n    : > "{hold}/held"\n'
-        f'    while [ -d "{hold}" ] && [ ! -e "{hold}/release" ]; do sleep 0.05; done\nfi\n'))
+    _, target = _runner_source(installation, commit, entry=_HELD_ENTRY.replace("@HOLD@", str(hold)))
+    _held_systemd(installation, hold, monkeypatch, pause=at == "svc_activation_quiet")
     with UpdateStore(installation) as store:
         record = prepare(store, target, consumers={"bot.service": {"intent": {
             "installed": [{"path": str(installation.data_root / "bot.service")}], "disposition": "running",
@@ -3204,11 +3312,12 @@ def test_a_held_command_is_told_once_and_ending_it_lets_the_update_go_on_later(
     before = {pid for pid, row in (look() or {}).items() if row[0] == os.getpid()}
     monkeypatch.setattr(updater, "_process_rows", lambda: {
         pid: row for pid, row in (look() or {}).items() if pid not in before})
-    release, ran = (_hold_git if held == "git" else _hold_native_read)(installation, tmp_path), []
-    name, phase = ("git update-index", "restore") if held == "git" else ("bash svc_activation_quiet", "publish")
+    release, ran = (_hold_git(installation, tmp_path) if held == "git" else
+                    _hold_native_read(installation, tmp_path, monkeypatch)), []
+    name, phase = ("git update-index", "restore") if held == "git" else (r"(?:bash|systemctl)", "publish")
 
     def waiting():
-        return [line for line in _posted(installation) if f"is waiting for {name}, " in line[-1]]
+        return [line for line in _posted(installation) if re.search(rf"is waiting for {name}, ", line[-1])]
 
     def person():
         try:
@@ -3217,8 +3326,14 @@ def test_a_held_command_is_told_once_and_ending_it_lets_the_update_go_on_later(
                 time.sleep(0.1)
             time.sleep(1)  # later looks tell nothing more
             started = _started(os.getpid())
-            # The held command: a child of the job, with something started under it.
-            ran.extend(pid for pid, parent in started.items() if parent == os.getpid() and pid in started.values())
+            if held == "native read":
+                # systemctl is now a direct child. Between polls it has no sleep child.
+                pid = int((tmp_path / "held").read_text())
+                if started.get(pid) == os.getpid():
+                    ran.append(pid)
+            else:
+                # The held Git command has a filter running under it.
+                ran.extend(pid for pid, parent in started.items() if parent == os.getpid() and pid in started.values())
         finally:
             if not ran or signal.getsignal(signal.SIGTERM) in (signal.SIG_DFL, signal.SIG_IGN, None):
                 release.touch()  # no handler: a signal would end the test run itself
@@ -3669,11 +3784,7 @@ def _fixture_native_runner(installation):
 
     Returns the native directory. No live native manager is called."""
     import hashlib
-    import shlex
     root = Path(__file__).resolve().parents[1] / "claudlobby"
-    for name in ("update_job.py", "supervision_inventory.py", "resources.py", "installation.py", "supervision_runtime.py"):
-        shutil.copy2(root / name, installation.source / "claudlobby" / name)
-    shutil.copy2(root / "_runtime_scripts/supervisor-caller.py", installation.native / "supervisor-caller.py")
     directory = installation.data_root / "native"
     directory.mkdir()
     label = "com.claudlobby.update." + hashlib.sha256(str(installation.directory).encode()).hexdigest()[:16]
@@ -3683,16 +3794,34 @@ def _fixture_native_runner(installation):
         "Triggers": "", "TriggeredBy": "", "WorkingDirectory": str(installation.directory),
         "Environment": "", "ExecStart": "fixture D-Bus command; exact argv is typed separately"}
     properties = "\n".join(f"{key}={value}" for key, value in values.items())
-    typed = json.dumps({"type": "a(sasbttttuii)", "data": [[str(installation.bin / "claudlobby-update"),
-        [str(installation.bin / "claudlobby-update"), "_run"], False, 0, 0, 0, 0, 0, 0, 0]]})
-    catalog = f"manager\tLinux\ndirectory\t{directory}\n"
-    fixture_native = (
-        "svc_inventory_catalog() { printf '%s' " + shlex.quote(catalog) + "; }\n"
-        "svc_inventory_properties() { printf '%s' " + shlex.quote(properties) + "; }\n"
-        "svc_inventory_state() { printf 'static loaded active\\n'; }\n"
-        "svc_update_job_exec() { printf '%s' " + shlex.quote(typed) + "; }\n"
-        "svc_activation_assert_external() { return 1; }\n")
-    (installation.native / "supervisor.sh").write_text(fixture_native)
+    executable = str(installation.bin / "claudlobby-update")
+    (installation.native / "supervisor.sh").write_text("exit 99\n")
+    # The copied runner starts in its own interpreter, even on a Mac. Freeze
+    # its Linux job state beside the other fixture observations.
+    with (installation.source / "claudlobby/standalone/supervisor.py").open("a") as fixture:
+        fixture.write(f"""
+class FixtureManager:
+    def callers(self, caller, units):
+        assert units == (UnitRef({str(directory / target)!r}, {target!r}),)
+        return (Caller.MEMBER,)
+
+    def update_job_exec(self, unit):
+        assert unit == UnitRef({str(directory / target)!r}, {target!r})
+        return ExecStart({executable!r}, ({executable!r}, "_run"), False)
+
+    def properties(self, names):
+        assert names == ({target!r},)
+        return PropertyRead(0, {properties!r}, "")
+
+    def catalog(self, names):
+        return Catalog("Linux", ({str(directory)!r},))
+
+    def state(self, unit):
+        return UnitState("static", "loaded", "active")
+
+def select(read):
+    return FixtureManager()
+""")
     return directory
 
 
@@ -4306,10 +4435,10 @@ def test_initial_authority_uses_cold_operator_gate_and_observed_native_placement
                             events.append(("operator", root)))
     monkeypatch.setattr(platform, "system", lambda: "Linux")
     observed = directory if defect != "unobserved-directory" else directory.parent / "other-native"
-    def read(function):
-        events.append(function)
+    def catalog():
+        events.append("svc_inventory_catalog")
         return f"manager\tLinux\ndirectory\t{observed}\n"
-    monkeypatch.setattr(supervision_inventory, "Adapter", lambda _: SimpleNamespace(read=read))
+    monkeypatch.setattr(supervision_inventory, "Adapter", lambda _: SimpleNamespace(catalog=catalog))
     with UpdateStore(installation) as store:
         if defect == "active-config":
             (store.state / "config.json").write_text("unrelated active evidence")
@@ -4475,7 +4604,7 @@ def test_expected_request_refuses_replacement_before_effects(update, monkeypatch
 
 def test_initial_render_uses_original_manifests_and_candidate_resources_with_final_runtime_paths(update, monkeypatch):
     from claudlobby import update_entry, active_config
-    from claudlobby.resources import get_resources
+    from claudlobby.standalone.resources import get_resources
     installation, _, target, _ = update
     root_manifest = installation.data_root / "fleet.yaml"
     root_manifest.write_text("fleet: {name: example}\n")
@@ -5001,7 +5130,8 @@ def test_candidate_retirement_entry_runs_at_before_for_an_unfinalized_operation(
 @pytest.mark.parametrize("wrong_head", [False, True])
 def test_conversion_check_entry_requires_original_before_revision(update, monkeypatch, wrong_head):
     import os
-    from claudlobby import update_entry as entry, update_operation, resources, supervision_inventory
+    from claudlobby import update_entry as entry, update_operation, supervision_inventory
+    from claudlobby.standalone import resources
     installation, before, target, _ = update
     assert before != target
     with UpdateStore(installation) as parent:
@@ -5042,10 +5172,7 @@ def test_retained_job_uses_only_its_frozen_same_uid_gui_domain_without_applicati
     from claudlobby import git_update as updater
     installation, _, _, commit = update
     source = Path(__file__).resolve().parents[1] / "claudlobby"
-    for name in ("update_job.py", "supervision_inventory.py", "resources.py", "installation.py", "supervision_runtime.py"):
-        shutil.copy2(source / name, installation.source / "claudlobby" / name)
-    for name in ("supervisor.sh", "supervisor-caller.py"):
-        shutil.copy2(source / "_runtime_scripts" / name, installation.native / name)
+    shutil.copy2(source / "_runtime_scripts/supervisor.sh", installation.native / "supervisor.sh")
     before = commit("Retain exact native updater support")
     (installation.source / "templates/candidate.txt").write_text("next support\n")
     target = commit("Next support")
@@ -5079,14 +5206,16 @@ def test_retained_job_uses_only_its_frozen_same_uid_gui_domain_without_applicati
         calls = []
         def native_runner(argv, **kwargs):
             # Exercise the real Adapter's command construction; no native binary runs.
-            assert argv[-1] == "svc_inventory_catalog"
             selected = argv[:3] == ["/bin/launchctl", "asuser", str(os.getuid())]
-            calls.append(selected)
-            if selected and case == "unknown_gui":
-                return subprocess.CompletedProcess(argv, 3, "", "unavailable")
-            observed = "gui" if selected or case == "background_from_gui" else "user"
-            output = f"manager\tDarwin\ndomain\t{observed}/{os.getuid()}\ndirectory\t{native_directory}\nPID\tStatus\tLabel\n"
-            return subprocess.CompletedProcess(argv, 0, output, "")
+            assert argv[-2] == "launchctl"
+            if argv[-1] == "manageruid":
+                calls.append(selected)
+                if selected and case == "unknown_gui":
+                    return subprocess.CompletedProcess(argv, 3, b"", b"unavailable")
+            manager = "Aqua" if selected or case == "background_from_gui" else "Background"
+            output = {"manageruid": str(os.getuid()), "managername": manager, "list": "PID\tStatus\tLabel\n"}
+            return subprocess.CompletedProcess(argv, 0, output[argv[-1]].encode(), b"")
+        monkeypatch.setattr(sys, "platform", "darwin")
         import_module = updater.importlib.import_module
         def copied_module(name, *args, **kwargs):
             module = import_module(name, *args, **kwargs)
@@ -5107,7 +5236,7 @@ def test_retained_job_uses_only_its_frozen_same_uid_gui_domain_without_applicati
 
 
 @pytest.mark.parametrize("defect", [None, "removed_mask", "new_definition", "live_socket"])
-def test_independent_quiet_rechecks_preserved_mask_before_cutover(update, defect):
+def test_independent_quiet_rechecks_preserved_mask_before_cutover(update, defect, monkeypatch):
     """Retained checks cannot skip a quiet mask because installed definitions are absent."""
     import hashlib
     import os
@@ -5117,12 +5246,10 @@ def test_independent_quiet_rechecks_preserved_mask_before_cutover(update, defect
 
     installation, _, _, commit = update
     package = installation.source / "claudlobby"
-    shutil.copy2(Path(__file__).resolve().parents[1] / "claudlobby/supervision_runtime.py",
-                 package / "supervision_runtime.py")
     (package / "_runtime_scripts/supervisor.sh").write_text(
-        "svc_inventory_state() { printf 'masked-runtime masked inactive\\n'; }\n"
         "svc_activation_quiet() { printf 'inactive\\tno-cgroup-witness\\n'; }\n")
     target = commit("Retained masked quiet observer")
+    _retained_systemd(monkeypatch, installation, masked=True)
     installed = installation.data_root / "example.service"
     mask = installation.data_root / "runtime-mask" / "example.service"
     mask.parent.mkdir()
@@ -5344,7 +5471,8 @@ def test_an_authorize_refusal_continuing_a_pending_update_stays_on_its_record(up
 
 
 def test_exact_darwin_browser_preflight_and_update_reestablish_verified_git_environment(tmp_path, monkeypatch):
-    from claudlobby import installation as locations, git_update as updater, bootstrap
+    from claudlobby import git_update as updater, bootstrap
+    from claudlobby.standalone import installation as locations
     from tests.test_host_install import _darwin_policy_fixture
     home = tmp_path / "account"; home.mkdir(mode=0o700)
     profile, _policy, environment = _darwin_policy_fixture(locations, home, monkeypatch)
@@ -5407,7 +5535,8 @@ def test_exact_darwin_browser_preflight_and_update_reestablish_verified_git_envi
 
 
 def test_darwin_update_runtime_refusal_has_no_git_or_receipt_effect(tmp_path, monkeypatch):
-    from claudlobby import installation as locations, git_update as updater
+    from claudlobby import git_update as updater
+    from claudlobby.standalone import installation as locations
     from tests.test_host_install import _darwin_policy_fixture
     home = tmp_path / "account"; home.mkdir(mode=0o700)
     _profile, policy, _environment = _darwin_policy_fixture(locations, home, monkeypatch)
@@ -5993,7 +6122,8 @@ def _completed_coverage(record, consumers):
 @pytest.mark.parametrize("added", [False, True])
 def test_progress_observes_only_complete_work_of_the_restored_publication(tmp_path, manager, added, monkeypatch):
     from types import SimpleNamespace
-    from claudlobby import git_update as updater, installation as native
+    from claudlobby import git_update as updater
+    from claudlobby.standalone import installation as native
     from claudlobby.active_config import _fingerprint
 
     root = tmp_path.resolve() / "data"
@@ -6902,7 +7032,7 @@ def test_the_written_out_project_patterns_are_configs():
 
 def test_plan_parser_accepts_only_a_single_local_forecast(tmp_path, monkeypatch, capsys):
     from claudlobby import git_update as updater
-    from claudlobby.installation import Installation, InstallationError, _bound_arguments, _local_update_args
+    from claudlobby.standalone.installation import Installation, InstallationError, _bound_arguments, _local_update_args
 
     installation = Installation(tmp_path / "install", tmp_path / "data")
     prefix = ["--root", str(installation.data_root)]

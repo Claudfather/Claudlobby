@@ -14,7 +14,7 @@ import pytest
 from claudlobby import update_operation as operation
 from claudlobby import bot_operations, env_tiers
 from claudlobby.git_update import UpdateError
-from claudlobby.supervision_runtime import RuntimeEvidenceError
+from claudlobby.standalone.supervision_runtime import RuntimeEvidenceError
 from tests.test_config_staging import FAKE_KEY, _env, _write
 from tests.test_update_connectors import STAGE, _real_stage
 
@@ -412,7 +412,8 @@ def test_update_adopts_running_session_but_leaves_stopped_bot_and_optional_hando
 @pytest.mark.parametrize("interrupt_second_entry", [False, True])
 def test_publication_commits_config_before_restore(tmp_path, monkeypatch, interrupt_second_entry):
     import sys
-    from claudlobby import installation as locations
+    from claudlobby import git_update
+    from claudlobby.standalone import installation as locations
 
     data = record()
     interpreter = Path(sys.executable).resolve()
@@ -431,7 +432,7 @@ def test_publication_commits_config_before_restore(tmp_path, monkeypatch, interr
     expected_launcher = (f"#!{interpreter}\n".encode()
                          + Path(locations.__file__).read_bytes())
     expected_updater = (f"#!{interpreter}\n".encode()
-                        + Path(locations.__file__).with_name("git_update.py").read_bytes())
+                        + Path(git_update.__file__).read_bytes())
     monkeypatch.setattr(operation, "_schema", lambda *_: 14)
     monkeypatch.setattr(operation, "_head", lambda *_: "target")
     monkeypatch.setattr(operation, "read_rendered", lambda *_: "render")
@@ -470,7 +471,7 @@ def test_publication_takes_back_the_shared_access_an_older_job_gave_the_installe
     first code in the update, repairs it before the update is done: bits only go, none is
     added, and no symbolic link is followed."""
     import stat
-    from claudlobby import installation as locations
+    from claudlobby.standalone import installation as locations
 
     data = record()
     data.update(phase="environment", maintenance=True, git_complete=True,
@@ -492,7 +493,8 @@ def test_publication_takes_back_the_shared_access_an_older_job_gave_the_installe
         source / ".git/config": (0o664, 0o644),
         source / ".git/objects": (0o775, 0o755),
         source / "claudlobby": (0o775, 0o755),
-        source / "claudlobby/installation.py": (0o664, 0o644),
+        source / "claudlobby/standalone": (0o775, 0o755),
+        source / "claudlobby/standalone/installation.py": (0o664, 0o644),
         source / "claudlobby/unchanged.py": (0o600, 0o600),
         source / "claudlobby/group_read.py": (0o640, 0o640),
         source / "claudlobby/read_only.py": (0o444, 0o444),
@@ -739,7 +741,7 @@ def test_schema_change_refuses_without_opening_or_initializing_db(monkeypatch):
 
 @pytest.fixture
 def initial_store(tmp_path):
-    from claudlobby.installation import Installation
+    from claudlobby.standalone.installation import Installation
     data = record()
     data.update(initialize=True, previous_config=None, consumers={}, sql_schema=operation.SQL_SCHEMA_VERSION,
                 candidate_config={"fingerprint": "initial", "identities": None,
@@ -769,7 +771,7 @@ def test_initialize_prepares_null_previous_without_creating_schema_or_identities
                                check_inputs=lambda: events.append("inputs"))
     context = SimpleNamespace(paths="frozen", fleet="example")
     package = SimpleNamespace()
-    adapter = SimpleNamespace(package=package, read=lambda *_: "catalog")
+    adapter = SimpleNamespace(package=package, catalog=lambda: "catalog")
     monkeypatch.setattr(operation.platform, "system", lambda: "Linux")
     shell_config = home / "shell-config"
     monkeypatch.setenv("XDG_CONFIG_HOME", str(shell_config))
@@ -1008,7 +1010,7 @@ def test_existing_update_includes_added_native_consumer_in_original_scope(initia
     previous = {"fingerprint": "previous", "identities": {}, "units": [], "supervision": placement}
     candidate = {**previous, "fingerprint": "candidate", "units": [{"source": "new.service"}]}
     rendered = SimpleNamespace(revision="target", fingerprint="render", check_inputs=lambda: None)
-    adapter = SimpleNamespace(package=None, read=lambda *_: "catalog")
+    adapter = SimpleNamespace(package=None, catalog=lambda: "catalog")
     monkeypatch.setattr(operation.platform, "system", lambda: "Linux")
     monkeypatch.setattr(operation, "_catalog", lambda *_: ("Linux", "", (), set(), {}))
     monkeypatch.setattr(operation, "read_current_config", lambda *_a, **_k: previous)
@@ -1121,7 +1123,7 @@ def test_initialize_database_does_not_adopt_foreign_final_file(initial_store, mo
 
 def test_an_unfinished_registry_scan_is_sent_whole_again(initial_store, monkeypatch):
     """Even when the names read back: they alone don't prove that the scan finished."""
-    from claudlobby import resources
+    from claudlobby.standalone import resources
     from claudlobby.plane.registry_emit import RegistryScanError
     store = initial_store
     store.record["initialization"] = {}
@@ -1161,7 +1163,7 @@ def test_an_unfinished_registry_scan_is_sent_whole_again(initial_store, monkeypa
 
 def test_an_ended_first_registry_scan_is_finished_first(initial_store, monkeypatch, ended):
     """#3529: a run asked to end lets the scan finish, so the next one has nothing to send again."""
-    from claudlobby import resources
+    from claudlobby.standalone import resources
     store, sent = initial_store, []
     store.record["initialization"] = {}
     monkeypatch.setattr(resources, "get_resources", lambda **_: object())
@@ -1396,7 +1398,7 @@ def test_a_computer_starts_with_no_team(tmp_path, monkeypatch, owner):
     from claudlobby import git_update as updater
     from claudlobby.active_config import read_current_config
     from claudlobby.git_update import read_update
-    from claudlobby.installation import _runtime_lock
+    from claudlobby.standalone.installation import _runtime_lock
     from claudlobby.plane.owner_source import inspect_source
     from tests.no_team_start import Case, default_on_jobs, job_name
     case = Case(tmp_path, monkeypatch, owner=owner)
@@ -1681,7 +1683,8 @@ def _as_the_script_runs(case, monkeypatch, *argv, without=(), launched=False):
     import contextlib
     import io
     import json as _json
-    from claudlobby import git_update as updater, installation as launcher
+    from claudlobby import git_update as updater
+    from claudlobby.standalone import installation as launcher
     environment = _script().update_environment(case.home)
     for key in without:
         environment.pop(key)
@@ -2111,7 +2114,7 @@ def test_forecast_preserves_uncertainty_about_edits_stops_and_timer_holds(tmp_pa
 def test_plan_rechecks_catalog_and_never_retries_stable_denial(tmp_path, monkeypatch, case):
     from time import monotonic
     from claudlobby import active_config, config_units, supervision_inventory, update_plan
-    from claudlobby.installation import Installation
+    from claudlobby.standalone.installation import Installation
     from tests.settle_clock import settle_clock
 
     root = tmp_path / "data"
@@ -2137,14 +2140,13 @@ def test_plan_rechecks_catalog_and_never_retries_stable_denial(tmp_path, monkeyp
             assert batch_launchd and 0 < remaining() <= 5
             self.package = package
 
-        def read(self, function):
-            assert function == "svc_inventory_catalog"
-            reads.append(function)
+        def catalog(self):
+            reads.append(catalog)
             return catalog
 
-        def call(self, function, *_args, **_kwargs):
-            assert function == "svc_activation_assert_external_each"
-            return SimpleNamespace(returncode=0, stdout="1\n" if case == "denied" else "0\n")
+        def caller_statuses(self, caller, pairs, *, timeout):
+            assert len(pairs) == 1
+            return (1 if case == "denied" else 0,)
 
     def inventory(*_args, **_kwargs):
         if case == "moved" or case == "denied" and len(reads) == 1:
@@ -2191,7 +2193,7 @@ def test_plan_retry_counts_work_toward_backoff_without_extending_settle_window(
         tmp_path, monkeypatch, first, retry, expected):
     from claudlobby import git_update, supervision_inventory, update_plan
     from claudlobby.command_result import CommandFailure
-    from claudlobby.installation import Installation
+    from claudlobby.standalone.installation import Installation
 
     now, starts = [0.0], []
     clock = SimpleNamespace(monotonic=lambda: now[0])
@@ -2238,7 +2240,7 @@ def test_plan_retry_counts_work_toward_backoff_without_extending_settle_window(
 def test_plan_reports_running_out_of_time_as_a_time_out_never_a_change(tmp_path, monkeypatch, case):
     from claudlobby import git_update, supervision_inventory, update_plan
     from claudlobby.command_result import CommandFailure
-    from claudlobby.installation import Installation
+    from claudlobby.standalone.installation import Installation
 
     now, reads = [0.0], []
     clock = SimpleNamespace(monotonic=lambda: now[0])
@@ -2282,7 +2284,8 @@ def test_plan_reports_running_out_of_time_as_a_time_out_never_a_change(tmp_path,
 
 
 def test_the_launcher_copies_the_host_policy_variable_name():
-    from claudlobby import config, installation
+    from claudlobby import config
+    from claudlobby.standalone import installation
     assert installation._HOST_POLICY_ENV == config.HOST_OVERRIDE_ENV
 
 
@@ -2293,7 +2296,7 @@ def test_the_launcher_names_its_browser_familys_host_policy(tmp_path, monkeypatc
     An explicit variable wins, and any other layout gets nothing. Through it, the
     update the shell asks for keeps the lasting service its policy arms.
     """
-    from claudlobby import installation as launcher
+    from claudlobby.standalone import installation as launcher
     from tests.no_team_start import Case
     home = tmp_path / "account"
     case = Case(tmp_path, monkeypatch, owner="on", home=home)

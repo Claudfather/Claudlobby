@@ -11,6 +11,7 @@ with this checkout's resources bound to the fixture's revision.
 
 from __future__ import annotations
 
+from tests.package_fixtures import RecordedQuiet
 import base64
 from contextlib import contextmanager, redirect_stderr, suppress
 from copy import copy, deepcopy
@@ -27,6 +28,7 @@ from unittest.mock import patch
 
 import yaml
 
+from claudlobby.standalone.supervisor import UnitState
 from claudlobby import (
     git_update as updater,
     update_entry,
@@ -36,7 +38,7 @@ from claudlobby import (
 from claudlobby.active_config import read_current_config
 from claudlobby.config_plan import read_rendered
 from claudlobby.git_update import UpdateStore, read_update
-from claudlobby.installation import install_launcher, install_updater
+from claudlobby.standalone.installation import install_launcher, install_updater
 from tests.package_fixtures import source_package
 from tests.test_package_resources import _run, _source_installation
 
@@ -99,7 +101,7 @@ def _snapshot(path):
     }
 
 
-class Native:
+class Native(RecordedQuiet):
     """A Linux user manager's unit table, keyed by unit name."""
 
     def __init__(self, directory, package):
@@ -108,9 +110,15 @@ class Native:
         self.states = {}
         self.calls = []
 
-    def read(self, function, *args):
-        assert function == "svc_inventory_catalog", function
+    def properties(self, *names, timeout=30):
+        from claudlobby.standalone.supervisor import PropertyRead
+        return PropertyRead.from_process(self.call("svc_inventory_properties", *names, timeout=timeout))
+
+    def catalog(self):
         return f"manager\tLinux\ndirectory\t{self.directory}\n"
+
+    def unit_state(self, installed, target):
+        return UnitState(*self.state(installed, target).split())
 
     def state(self, installed, target):
         if target in self.states:
@@ -124,9 +132,7 @@ class Native:
     def call(self, function, *args, timeout=30):
         self.calls.append((function, args))
         output = ""
-        if function == "svc_inventory_catalog":
-            output = self.read(function)
-        elif function == "svc_activation_start":
+        if function == "svc_activation_start":
             self.states[args[1]] = "enabled loaded active"
         elif function == "svc_activation_pause":
             self.states[args[1]] = "masked-runtime masked inactive"
@@ -136,7 +142,7 @@ class Native:
             if os.path.lexists(args[0]):
                 return SimpleNamespace(returncode=3, stdout="", stderr="still has a definition")
             self.states.pop(args[1], None)
-        elif function in {"svc_inventory_state", "svc_activation_snapshot"}:
+        elif function == "svc_activation_snapshot":
             output = self.state(args[0], args[1])
         elif function == "svc_activation_quiet":
             output = (
@@ -182,7 +188,7 @@ def _commit(installation, message):
 
 def _family_installation(family, tmp_path):
     """tests/test_package_resources.py's tiny checkout, at the preparation script's paths."""
-    from claudlobby.installation import Installation, write_installation
+    from claudlobby.standalone.installation import Installation, write_installation
 
     fixture = _source_installation(tmp_path / "layout")
     installation = Installation(family / "install", family / "data")
@@ -218,10 +224,6 @@ class Case:
         shutil.copy2(
             REPO / "claudlobby/runtime_versions.py",
             source / "claudlobby/runtime_versions.py",
-        )
-        shutil.copy2(
-            REPO / "claudlobby/supervision_runtime.py",
-            source / "claudlobby/supervision_runtime.py",
         )
         (source / "claudlobby/_runtime_scripts/supervisor.sh").write_text(
             "# fixture native support\n"
@@ -491,7 +493,7 @@ class Case:
     def _job(self, store):
         directory = Path(store.load()["native_install_directory"])
         if self.real_job:
-            from claudlobby.update_job import update_job_definition
+            from claudlobby.standalone.update_job import update_job_definition
 
             return update_job_definition(
                 self.installation, manager="Linux", domain="", install_directory=directory
@@ -517,7 +519,7 @@ class Case:
         def prepare(*_args):
             if self.real_job:
                 # update_job.prepare_update_job's two writes; enrollment is native.
-                from claudlobby.update_job import _publish_missing
+                from claudlobby.standalone.update_job import _publish_missing
 
                 _publish_missing(job.source, job.content)
                 _publish_missing(job.installed, job.content)

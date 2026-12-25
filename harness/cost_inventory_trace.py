@@ -33,6 +33,7 @@ _PHASES = {
     ("claudlobby.supervision_inventory", "plain_session"): "plain_session",
     ("claudlobby._runtime_scripts.bot-unit-owner", "owner_status"): "owner_in_process",
     ("_claudlobby_bot_unit_owner", "owner_status"): "owner_in_process",
+    ("claudlobby.standalone.unit_owner", "owner_status"): "owner_in_process",
     ("claudlobby.commands.directory_read", "render"): "render",
     ("claudlobby.command_result", "emit"): "emit",
     ("claudlobby.stdio_json", "wire"): "encode",
@@ -62,7 +63,22 @@ class Timings:
             return "parser"
         if (module, name) == ("claudlobby.directory_observations", "enroll"):
             return "enrollment_batch" if len(frame.f_locals["group"]) > 1 else "individual"
-        if (module, name) == ("claudlobby.supervision_inventory", "call"):
+        if module == "claudlobby.standalone.supervision_inventory":
+            if type(frame.f_locals.get("self")).__name__ == "OnePassAdapter":
+                if name == "caller_statuses" and frame.f_locals["self"]._launchd_domain:
+                    return "ancestry_batch"
+                return None
+            if name == "caller_statuses":
+                return "ancestry_batch"
+            if name == "caller_status":
+                return "ancestry"
+            if name == "observe_quiet":
+                return "quiet"
+            if name == "catalog":
+                return "catalog_final" if self.calls["catalog_initial"] else "catalog_initial"
+            if name == "properties":
+                return "properties_batch" if len(frame.f_locals["names"]) > 1 else "properties"
+        if module in {"claudlobby.supervision_inventory", "claudlobby.standalone.supervision_inventory"} and name == "call":
             args = frame.f_locals
             # The one-pass wrapper either handles ownership in Python or
             # forwards to Adapter.call. Count only the executing frame.

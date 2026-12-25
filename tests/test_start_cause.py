@@ -90,6 +90,34 @@ def _take(tmp_path: Path, *, caller: str | None = None, noted: str | None = None
     return proc.stdout
 
 
+@pytest.mark.parametrize("status", [0, 1])
+def test_python_activation_notes_the_boot_before_dispatch(tmp_path, monkeypatch, status):
+    from claudlobby.standalone.supervision_inventory import Adapter
+    from claudlobby.standalone.supervisor_launchd import Launchd
+
+    bot = _bot(tmp_path)
+    file = tmp_path / "worker.plist"
+    file.touch()
+    note = bot / "data/.start-cause"
+    monkeypatch.setattr("claudlobby.standalone.supervisor.select", Launchd)
+    monkeypatch.setenv("SYSCTL_BIN", "fixture-sysctl")
+
+    def run(argv, **kwargs):
+        if argv == ["launchctl", "kickstart", "gui/501/worker"]:
+            assert note.read_text() == f"update {BOOT}\n"
+            return subprocess.CompletedProcess(argv, status, "", "")
+        assert not note.exists()
+        reply = {("launchctl", "manageruid"): "501", ("launchctl", "managername"): "Aqua",
+                 ("launchctl", "list"): "PID Status Label\n- 0 worker",
+                 ("fixture-sysctl", "-n", "kern.bootsessionuuid"): BOOT}
+        return subprocess.CompletedProcess(argv, 0, reply[tuple(argv)] + "\n", "")
+
+    result = Adapter(tmp_path, runner=run).activation_start(file, "gui/501/worker", str(bot), "update")
+    assert result.attempted and result.returncode == status
+    assert note.exists() == (status == 0)
+    assert _take(tmp_path) == ("update" if status == 0 else "unattributed")
+
+
 class TestTheCauseOfAStart:
     def test_a_direct_run_carries_its_callers_cause(self, tmp_path):
         assert _take(tmp_path, caller="watchdog") == "watchdog"

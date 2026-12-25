@@ -39,8 +39,11 @@ _SHA = re.compile(r"[0-9a-f]{64}")
 _COMMIT = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 
 
-class UpdateError(ValueError):
-    """Current operation is unavailable, changed, or not admitted for cutover."""
+if __package__:
+    from .standalone import UpdateError
+else:
+    class UpdateError(ValueError):
+        """The installed single-file updater has no application imports."""
 
 
 # Older mission records describe only the engineer. Keep their on-disk shape.
@@ -173,7 +176,7 @@ def _plain(path: Path) -> Path:
 def _installation_policy():
     # The copied updater must also work without mutable src/env or a package.
     if __package__:
-        return importlib.import_module(__package__ + ".installation")
+        return importlib.import_module(__package__ + ".standalone.installation")
     return types.SimpleNamespace(**runpy.run_path(
         str(Path(__file__).absolute().parent / "claudlobby"), run_name="_stable_installation_policy"))
 
@@ -1345,6 +1348,11 @@ from claudlobby import update_entry
 if pathlib.Path(update_entry.__file__).resolve()!=source/'claudlobby/update_entry.py':
     raise SystemExit('application stage entry differs from explicit source')
 try:
+    # Pre-move publishers install an updater that cannot read this request's
+    # retained package. Only defer that write, in this one stage process.
+    if len(sys.argv)>3 and sys.argv[3]=='publish' and (source/'claudlobby/installation.py').is_file():
+        from claudlobby import update_operation
+        update_operation.install_updater=lambda installation, *, interpreter: None
     code=update_entry.main(sys.argv[2:])
 except (OSError,ValueError,RuntimeError) as exc:
     line=(str(exc).strip().splitlines() or [''])[0]
@@ -2050,33 +2058,69 @@ def prepare_application_operation(store, *, install_directory, interpreter):
     return record
 
 
+def _retain_file(source, destination):
+    if source.is_symlink() or not source.is_file():
+        raise UpdateError("canonical independent updater support is unavailable")
+    content = source.read_bytes()
+    destination = _plain(destination)
+    if destination.exists() and destination.read_bytes() != content:
+        raise UpdateError("retained updater support changed")
+    _write(destination, content)
+    return _digest(content)
+
+
+def _support_paths(store, record):
+    root = _plain(store.work / ("quiet-" + record["request_id"]))
+    # The commit stage replaces the installed updater before restoration.
+    # A request already in progress can therefore own the old flat snapshot.
+    if "supervision_runtime.py" in record.get("quiet_support", {}):
+        return root, root
+    return _plain(root / "_runtime_scripts"), _plain(root / "standalone")
+
+
 def _prepare_quiet_support(store):
     record = store.load()
     if record.get("quiet_support") is not None:
         return
     if record["phase"] != "quiesce" or _head(store.installation) != record["before"]:
         raise UpdateError("resume lacks retained native quiet support; no cutover attempted")
-    files = {"supervisor.sh": store.installation.source / "claudlobby/_runtime_scripts/supervisor.sh",
-             "supervision_runtime.py": store.installation.source / "claudlobby/supervision_runtime.py"}
-    directory = _plain(store.work / ("quiet-" + record["request_id"]))
-    directory.mkdir(mode=0o700, exist_ok=True)
+    native, package = _support_paths(store, record)
+    native.parent.mkdir(mode=0o700, exist_ok=True)
+    native.mkdir(mode=0o700, exist_ok=True)
+    package.mkdir(mode=0o700, exist_ok=True)
+    source = _plain(store.installation.source / "claudlobby/standalone")
     hashes = {}
-    for name, source in files.items():
-        if source.is_symlink() or not source.is_file():
-            raise UpdateError("current native quiet implementation is unavailable")
-        content = source.read_bytes()
-        destination = _plain(directory / name)
-        if destination.exists() and destination.read_bytes() != content:
-            raise UpdateError("retained native quiet support changed")
-        _write(destination, content)
-        hashes[name] = _digest(content)
-    notice = _retain_notice_support(store, directory)
+    for path in sorted(source.iterdir()):
+        if path.name == "__pycache__":
+            continue
+        if path.suffix != ".py":
+            raise UpdateError("unexpected file in independent updater support")
+        hashes[path.name] = _retain_file(path, package / path.name)
+    shell = _retain_file(store.installation.native / "supervisor.sh", native / "supervisor.sh")
+    notice = _retain_notice_support(store, native)
     if _head(store.installation) != record["before"]:
         raise UpdateError("source changed while retaining native quiet support")
-    record["quiet_support"] = hashes
+    record["quiet_support"] = {"supervisor.sh": shell, "standalone": hashes}
     if notice is not None:
         record["notice_support"] = notice
     store.save(record)
+
+
+def _verify_quiet(store, record):
+    native, package = _support_paths(store, record)
+    support = record.get("quiet_support", {})
+    shell = _plain(native / "supervisor.sh")
+    if not shell.is_file() or _digest(shell.read_bytes()) != support.get("supervisor.sh"):
+        raise UpdateError("retained native quiet implementation changed")
+    runtime = "supervision_runtime.py" if native == package else "standalone/supervision_runtime.py"
+    if set(support) == {"supervisor.sh", runtime}:
+        # Prior requests retained a single self-contained quiet reader.
+        path = _plain(package / "supervision_runtime.py")
+        if not path.is_file() or _digest(path.read_bytes()) != support[runtime]:
+            raise UpdateError("retained native quiet implementation changed")
+    elif native == package or set(support) not in ({"supervisor.sh", "standalone"}, {"supervisor.sh"}):
+        raise UpdateError("retained native quiet implementation is unavailable")
+    return native, package
 
 
 def _retain_notice_support(store, directory):
@@ -2116,23 +2160,15 @@ def _frozen_consumers(record):
     return consumers
 
 
-def _independent_quiet(store):
-    """Reobserve quiet even with no usable mutable source/environment."""
-    record = store.load()
-    consumers = _frozen_consumers(record)
-    directory = _plain(store.work / ("quiet-" + record["request_id"]))
-    support = record.get("quiet_support", {})
-    if set(support) != {"supervisor.sh", "supervision_runtime.py"}:
-        raise UpdateError("retained native quiet implementation is unavailable")
-    for name, digest in support.items():
-        path = _plain(directory / name)
-        if _digest(path.read_bytes()) != digest:
-            raise UpdateError("retained native quiet implementation changed")
-    specification = importlib.util.spec_from_file_location("_update_quiet_runtime", directory / "supervision_runtime.py")
+def _previous_quiet(directory, package):
+    """Resume only snapshots already frozen with the original shell reader."""
+    specification = importlib.util.spec_from_file_location("_update_quiet_runtime", package / "supervision_runtime.py")
     module = importlib.util.module_from_spec(specification)
     sys.modules[specification.name] = module
-    specification.loader.exec_module(module)
-    class QuietAdapter:
+    # Execute the checked source without reading or writing a bytecode cache.
+    exec(compile(Path(specification.origin).read_bytes(), specification.origin, "exec"), module.__dict__)
+
+    class PreviousQuietAdapter:
         def call(self, function, *args, timeout=None):
             if function not in {"svc_activation_quiet", "svc_inventory_catalog", "svc_inventory_state"}:
                 raise UpdateError("retained native adapter only observes quiet or absence")
@@ -2143,12 +2179,41 @@ def _independent_quiet(store):
                 '_SUPERVISOR_LIB_DIR="$1"; shift; _OS=$(uname -s) || exit 3; . "$_SUPERVISOR_LIB_DIR/supervisor.sh" || exit 3; "$@"',
                 "update-quiet", str(directory), function, *(str(arg) for arg in args)],
                 env=environment, text=True)  # reads only: `timeout` is left out (#3529)
+
+        def unit_state(self, file, target):
+            result = self.call("svc_inventory_state", file, target)
+            fields = result.stdout.split()
+            if result.returncode or len(fields) != 3:
+                raise UpdateError("preserved runtime mask is no longer effective and quiet")
+            return tuple(fields)
+
+    return module, PreviousQuietAdapter()
+
+
+def _independent_quiet(store):
+    """Reobserve quiet even with no usable mutable source/environment."""
+    record = store.load()
+    consumers = _frozen_consumers(record)
+    directory, package = _verify_quiet(store, record)
+    support = record["quiet_support"]
+    previous = "supervision_runtime.py" in support or "standalone/supervision_runtime.py" in support
+    if previous:
+        module, adapter = _previous_quiet(directory, package)
+    else:
+        _, inventory, _, module = _load_support(
+            record, directory, package, support.get("standalone", record.get("job_support", {})))
+
+        def read_native(command, *, env, text, **kwargs):
+            # #3529: the consumers are down. Wait for each read to finish.
+            return _run_local(command, env=env, text=text)
+
+        adapter = inventory.Adapter(types.SimpleNamespace(native=directory), runner=read_native, read_timeout=None)
     for key, progress in consumers.items():
         row = progress["intent"]
         binding = row["bot_binding"]
         socket = Path(binding[2]) / f"tmux-{os.getuid()}" / binding[1] if binding else None
         if row.get("kind") == "added":
-            evidence = module.assert_native_absent(QuietAdapter(), manager=row["manager"],
+            evidence = module.assert_native_absent(adapter, manager=row["manager"],
                 domain=row["domain"], target=key, installed_file=Path(row["destination"]),
                 search_directories=row["search_directories"], socket_path=socket).details
         elif row.get("preserved_mask"):
@@ -2167,17 +2232,18 @@ def _independent_quiet(store):
                 raise UpdateError("preserved runtime mask is unavailable") from exc
             if not matches:
                 raise UpdateError("preserved runtime mask or native path changed")
-            adapter = QuietAdapter()
-            state = adapter.call("svc_inventory_state", retained["installed_path"], key)
-            native = state.stdout.strip().split()
-            if state.returncode or len(native) != 3 or native[:2] != ["masked-runtime", "masked"] or native[2] not in {"inactive", "failed"}:
+            try:
+                native = adapter.unit_state(retained["installed_path"], key)
+            except ValueError as exc:
+                raise UpdateError("preserved runtime mask is no longer effective and quiet") from exc
+            if native[:2] != ("masked-runtime", "masked") or native[2] not in {"inactive", "failed"}:
                 raise UpdateError("preserved runtime mask is no longer effective and quiet")
             evidence = module.assert_quiescent(adapter, installed_file=Path(retained["installed_path"]),
                                                target=key, socket_path=socket).details
         elif not row["installed"] or "@." in key:
             evidence = {"uninstalled_or_template": True}
         else:
-            evidence = module.assert_quiescent(QuietAdapter(), installed_file=Path(row["installed"][0]["path"]),
+            evidence = module.assert_quiescent(adapter, installed_file=Path(row["installed"][0]["path"]),
                                                target=key, socket_path=socket).details
         record["quiet"][key] = {"identity": record["scope"][key],
                                 "evidence_sha256": _digest(json.dumps(evidence, sort_keys=True).encode())}
@@ -2553,9 +2619,20 @@ def cleanup_candidate(store):
 def _finish(store):
     """The clean-up at the end of a run. A temporary checkout that stays never makes a finished update unfinished:
     status says that it is still there, why, and what removes it (#3529)."""
-    if left := unhealthy_words(store.load()):
+    record = store.load()
+    installation = store.installation
+    if healthy_done(record) and (installation.source / "claudlobby/installation.py").is_file():
+        # A revert can hand off to the flat reader only once no continuation
+        # needs the original snapshot. Use the published launcher's atomic writer.
+        if _head(installation) != record["target"]:
+            raise UpdateError("updater handoff requires the exact restored checkout")
+        policy = _installation_policy()
+        bound = policy.Installation(installation.directory, installation.data_root)
+        updater = _plain(installation.source / "claudlobby/git_update.py")
+        policy._install_entry(bound, Path(record["host_interpreter"]), updater, installation.bin / "claudlobby-update")
+    if left := unhealthy_words(record):
         _say(f"claudlobby update: {left}")
-    if said := _not_recorded(store.load()):
+    if said := _not_recorded(record):
         _say(f"claudlobby update: {said}")
     try:
         _drop_replaced(store)
@@ -2605,48 +2682,38 @@ def _remove_candidate_checkout(store, record):
     # worktrees or force removal of a dirty/unrecognized checkout.
 
 
-_JOB_SUPPORT = ("update_job.py", "supervision_inventory.py", "resources.py", "installation.py",
-                "supervisor-caller.py")
-
-
 def _prepare_job_support(store):
-    """Retain canonical stdlib observation/membership owners before native effects."""
+    """Retain the whole stdlib package from the previous checkout before native effects."""
     _prepare_quiet_support(store)
     record = store.load()
     if record.get("job_support") is not None:
         return _retained_job(store)
     if _head(store.installation) != record["before"]:
         raise UpdateError("independent job support requires the unchanged previous checkout")
-    directory = _plain(store.work / ("quiet-" + record["request_id"]))
-    hashes = {}
-    for name in _JOB_SUPPORT:
-        source = store.installation.source / "claudlobby" / name
-        if name == "supervisor-caller.py":
-            source = store.installation.source / "claudlobby/_runtime_scripts" / name
-        if source.is_symlink() or not source.is_file():
-            raise UpdateError("canonical independent updater support is unavailable")
-        content = source.read_bytes()
-        destination = _plain(directory / name)
-        if destination.exists() and destination.read_bytes() != content:
-            raise UpdateError("retained updater support changed")
-        _write(destination, content)
-        hashes[name] = _digest(content)
-    if _head(store.installation) != record["before"]:
-        raise UpdateError("source changed while retaining updater support")
+    # A job is not dispatchable just because the foreground quiet reader was
+    # prepared. Promote its verified manifest only when binding a job.
+    hashes = record["quiet_support"].pop("standalone", None)
+    if not hashes:
+        raise UpdateError("independent updater support is incomplete")
     record["job_support"] = hashes
     store.save(record)
     return _retained_job(store)
 
 
-def _retained_job(store, *, deadline=None):
-    """Load a fixed verified stdlib support package, never the mutable application."""
-    record = store.load()
-    directory = _plain(store.work / ("quiet-" + record["request_id"]))
-    hashes = record.get("job_support", {})
-    quiet = record.get("quiet_support", {})
-    if set(hashes) != set(_JOB_SUPPORT) or set(quiet) != {"supervisor.sh", "supervision_runtime.py"}:
+def _load_support(record, native, directory, hashes):
+    """Import only after checking the complete retained package."""
+    legacy = native == directory
+    if legacy:
+        # Only for jobs frozen before the package move. Never rebuild an old snapshot.
+        expected = {"update_job.py", "supervision_inventory.py", "resources.py", "installation.py",
+                    "supervisor-caller.py"}
+    else:
+        expected = {path.name for path in directory.iterdir()}
+        if "__init__.py" not in expected or any(not name.endswith(".py") for name in expected):
+            raise UpdateError("independent updater support is incomplete")
+    if set(hashes) != expected:
         raise UpdateError("independent updater support is incomplete")
-    for name, digest in {**hashes, **quiet}.items():
+    for name, digest in hashes.items():
         path = _plain(directory / name)
         if not path.is_file() or _digest(path.read_bytes()) != digest:
             raise UpdateError("retained independent updater support changed")
@@ -2658,18 +2725,34 @@ def _retained_job(store, *, deadline=None):
             del sys.modules[key]
     package = types.ModuleType(name)
     package.__path__ = [str(directory)]
+    # Share exception identity with the running updater, including its single-file entry.
+    package.UpdateError = UpdateError
     sys.modules[name] = package
-    sys.modules[name + ".git_update"] = sys.modules[__name__]
+    if legacy:
+        sys.modules[name + ".git_update"] = sys.modules[__name__]
     previous = sys.dont_write_bytecode
     sys.dont_write_bytecode = True
     try:
         jobs = importlib.import_module(name + ".update_job")
         inventory = importlib.import_module(name + ".supervision_inventory")
         locations = importlib.import_module(name + ".installation")
+        runtime = importlib.import_module(name + ".supervision_runtime")
+        if "supervisor_systemd.py" in hashes:
+            # Resolve lazy platform imports while the retained directory is read-only.
+            importlib.import_module(name + ".supervisor_systemd")
+            importlib.import_module(name + ".supervisor_launchd")
     finally:
         sys.dont_write_bytecode = previous
+    return jobs, inventory, locations, runtime
+
+
+def _retained_job(store, *, deadline=None):
+    """Load a fixed verified stdlib support package, never the mutable application."""
+    record = store.load()
+    native, directory = _verify_quiet(store, record)
+    jobs, inventory, locations, _ = _load_support(record, native, directory, record.get("job_support", {}))
     installation = locations.read_installation(store.installation.directory)
-    adapter = inventory.Adapter(types.SimpleNamespace(native=directory))
+    adapter = inventory.Adapter(types.SimpleNamespace(native=native))
     if deadline is not None:
         # Includes the domain check below. The canonical adapter reaps its own
         # read subprocess on timeout, without touching the supervised job.
@@ -2688,19 +2771,32 @@ def _retained_job(store, *, deadline=None):
         if not isinstance(target, str) or target not in {f"{domain}/{label}" for domain in domains}:
             raise UpdateError("retained updater target differs from its installation or current user")
         selected = target.rsplit("/", 1)[0]
+
+        def placement(reader):
+            # The previous updater may have frozen a module that predates catalog().
+            text = reader.catalog() if hasattr(reader, "catalog") else reader.read("svc_inventory_catalog")
+            return inventory._catalog(text)
+
         try:
-            manager, domain, _, _, _ = inventory._catalog(adapter.read("svc_inventory_catalog"))
+            manager, domain, _, _, _ = placement(adapter)
             if manager == "Darwin" and selected == f"gui/{os.getuid()}" and domain == f"user/{os.getuid()}":
                 # Only the original bound GUI target licenses the existing same-UID
                 # pivot. A new installation still selects its observed domain.
                 adapter = adapter.in_selected_gui(target)
-                manager, domain, _, _, _ = inventory._catalog(adapter.read("svc_inventory_catalog"))
+                manager, domain, _, _, _ = placement(adapter)
         except inventory.InventoryError as exc:
             raise UpdateError("retained updater native domain cannot be verified") from exc
         if manager != "Darwin" or domain != selected:
             raise UpdateError("native adapter domain differs from the retained updater job")
     return jobs, installation, adapter
 
+
+
+def _retained_caller(adapter, path, target, pid):
+    """An interrupted request keeps its verified adapter, including pre-package snapshots."""
+    if hasattr(adapter, "caller_status"):
+        return adapter.caller_status(path, target, str(pid))
+    return adapter.call("svc_activation_assert_external", path, target, str(pid)).returncode
 
 
 def _authorize_retained_operator(store, adapter, *, batch=False):
@@ -2722,14 +2818,18 @@ def _authorize_retained_operator(store, adapter, *, batch=False):
     if batch:
         # The installed observer can ask the retained supervisor about all
         # installed units in one call. Only a complete external answer passes.
-        verdict = adapter.call("svc_activation_assert_external_each", str(os.getpid()),
-                               *(part for pair in units for part in pair))
-        if verdict.returncode or verdict.stdout != "0\n" * len(units):
+        if hasattr(adapter, "caller_statuses"):
+            external = adapter.caller_statuses(str(os.getpid()), units) == (0,) * len(units)
+        else:
+            # Older retained adapters expose only the shell record.
+            verdict = adapter.call("svc_activation_assert_external_each", str(os.getpid()),
+                                   *(part for pair in units for part in pair))
+            external = verdict.returncode == 0 and verdict.stdout == "0\n" * len(units)
+        if not external:
             raise UpdateError("operator ancestry is managed or cannot be verified")
         return
     for path, target in units:
-        verdict = adapter.call("svc_activation_assert_external", path, target, str(os.getpid()), timeout=30)
-        if verdict.returncode != 0:
+        if _retained_caller(adapter, path, target, os.getpid()) != 0:
             if binding and target == binding["target"]:
                 raise UpdateError("operator ancestry belongs to the updater or cannot be verified")
             raise UpdateError("operator ancestry is managed or cannot be verified")
@@ -3471,7 +3571,10 @@ def _run_dispatched(installation, dispatch, dispatched_request_id):
     # The native job may acquire update.lock immediately. Never hold it while
     # starting or waiting for the manager's acknowledgement.
     jobs, independent, adapter, directory, native_target = dispatch
-    outcome = jobs.run_update_job(independent, adapter, directory, native_target=native_target)
+    current = read_update(installation)
+    _require_expected_request(current, dispatched_request_id)
+    options = {} if "supervision_runtime.py" in current.get("quiet_support", {}) else {"record": current}
+    outcome = jobs.run_update_job(independent, adapter, directory, native_target=native_target, **options)
     latest = read_update(installation)
     _require_expected_request(latest, dispatched_request_id)
     return {"update": latest, "job": outcome}
@@ -3961,7 +4064,7 @@ def _notice_door(store, record):
     if retained is None:
         return store.installation.native, None
     try:
-        directory = _plain(store.work / ("quiet-" + record["request_id"]))
+        directory, _ = _support_paths(store, record)
         expected = {**retained, "supervisor.sh": record["quiet_support"]["supervisor.sh"]}
         if set(retained) == set(_NOTICE_SUPPORT) and all(
                 _digest((directory / name).read_bytes()) == digest for name, digest in expected.items()):
@@ -4548,7 +4651,7 @@ def _observe_progress(store, record):
         facts = record["runner_progress"]
         pid, birth = facts.get("pid"), facts.get("birth")
         if (not birth or type(pid) is not int or not 1 < pid < 2**31
-                or adapter.call("svc_activation_assert_external", job.installed, job.target, str(pid)).returncode != 1
+                or _retained_caller(adapter, job.installed, job.target, pid) != 1
                 or _runner_birth(pid, deadline - time.monotonic()) != birth):
             raise UpdateError("updater job no longer proves the recorded runner")
     # A pending launch may still enter. Re-observe an apparently lost runner

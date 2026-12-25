@@ -559,7 +559,7 @@ def native_owner_gateway(cold, monkeypatch, *, with_template=False):
         'WorkingDirectory': str(root), 'Environment': shlex.join(f'{k}={v}' for k,v in env.items()),
         'ExecStart': 'owner', 'DropInPaths': '', 'NeedDaemonReload': 'no',
         'Triggers': '', 'TriggeredBy': ''}
-    native = supervision_inventory.Adapter(host.package)
+    native = obs.adapter()
     native.directory, native.package = host.directory, host.package
     native.external_result, native.calls = 1, []
     metadata = {item['source']: item for item in snapshot['units']}
@@ -638,18 +638,17 @@ def test_native_owner_process_proof_fails_closed(native_owner_gateway, monkeypat
     elif defect == 'missing':
         (host.directory / (stem + '.service')).unlink()
     elif defect == 'drift':
-        original_call = host.call
+        original_catalog = host.catalog
         catalogs = 0
-        def drift(function, *args, **kwargs):
+        def drift():
             nonlocal catalogs
-            if function == 'svc_inventory_catalog':
-                catalogs += 1
-                if catalogs == 2:
-                    declaration, item = host.by_name[stem + '.service']
-                    for path in (declaration.source, host.directory / (stem + '.service')):
-                        path.write_bytes(path.read_bytes() + b'# concurrent drift\n')
-            return original_call(function, *args, **kwargs)
-        monkeypatch.setattr(host, 'call', drift)
+            catalogs += 1
+            if catalogs == 2:
+                declaration, item = host.by_name[stem + '.service']
+                for path in (declaration.source, host.directory / (stem + '.service')):
+                    path.write_bytes(path.read_bytes() + b'# concurrent drift\n')
+            return original_catalog()
+        monkeypatch.setattr(host, 'catalog', drift)
     elif defect == 'changed':
         declaration, item = host.by_name[stem + '.service']
         declaration.source.write_text(declaration.source.read_text() + '# changed\n')

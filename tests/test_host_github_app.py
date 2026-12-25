@@ -121,13 +121,17 @@ def test_a_launched_computer_asks_which_unit_runs_the_caller(
 ):
     """0: no unit does, an operator shell. 1: a bot's or a job's unit does. 3: nobody can say."""
     from claudlobby import context, supervision_inventory
+    from claudlobby.standalone.supervisor import Caller
 
     _gate_stand_ins(monkeypatch, tmp_path, [None])
     package = context.resolve_paths().package
     monkeypatch.setattr(context, "resolve_paths", lambda **_: SimpleNamespace(
         root=tmp_path, lib=tmp_path / "lib", package=package))
-    monkeypatch.setattr(supervision_inventory.Adapter, "call", lambda *_a, **_k: SimpleNamespace(
-        returncode=0, stdout=f"{status}\n"))
+    def statuses(self, pid, pairs, *, timeout):
+        assert pairs == [(str(tmp_path / "worker.service"), "worker.service")]
+        return (Caller(int(status)),)
+
+    monkeypatch.setattr(supervision_inventory.Adapter, "caller_statuses", statuses)
     (tmp_path / "state").mkdir()
     (tmp_path / "state/config.json").write_text("{}")
     assert main(["--root", str(tmp_path), "host", "github-app", *COMMANDS[command]]) == code

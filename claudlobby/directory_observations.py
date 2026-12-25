@@ -49,9 +49,6 @@ def _adapter(package, deadline, gui=None):
         remaining = deadline - monotonic()
         if remaining <= 0:
             raise TimeoutError("directory observation expired")
-        # A single stalled job must leave time to retry the others separately.
-        if "svc_inventory_properties" in command:
-            timeout = min(timeout, 1.0)
         if "svc_bot_session_observe" in command:
             # A timeout kills the native process group before its EXIT trap runs.
             with TemporaryDirectory(prefix="session-") as scratch:
@@ -71,28 +68,37 @@ class _InventoryStart:
     def __init__(self, adapter, initial, filters):
         self.package = adapter.package
         self.call = adapter.call
-        self._read = adapter.read
+        self.read = adapter.read
+        self._query = adapter.properties
+        self.unit_owner = adapter.unit_owner
+        self.disabled = adapter.disabled
+        self.observe_quiet = adapter.observe_quiet
+        self.stopped_members = adapter.stopped_members
+        self._catalog = adapter.catalog
         self._initial = initial
         self._filters = filters
         self._properties = None
 
-    def read(self, function, *args):
-        if function == "svc_inventory_catalog":
-            if self._initial is None:
-                return self._read(function, *self._filters)
-            initial, self._initial = self._initial, None
-            return initial
-        if function == "svc_inventory_properties" and len(self._filters) > 1:
+    def catalog(self):
+        if self._initial is None:
+            return self._catalog(*self._filters)
+        initial, self._initial = self._initial, None
+        return initial
+
+    def properties(self, name):
+        from .standalone.supervisor import PropertyRead
+        # A stalled batch must leave time for independent per-unit retries.
+        if len(self._filters) > 1:
             if self._properties is None:
                 self._properties = {}
-                text = self._read(function, *self._filters)
+                text = self._query(*self._filters, timeout=1).require()
                 self._properties = exact_systemd_blocks(text, self._filters)
-            if args[0] not in self._properties:
+            if name not in self._properties:
                 # Reject the whole batch. The per-unit retry runs in parallel
                 # and must not repeat a stalled request serially here.
                 raise InventoryError("incomplete native properties batch")
-            return self._properties[args[0]]
-        return self._read(function, *args)
+            return PropertyRead(0, self._properties[name], "")
+        return self._query(name, timeout=1)
 
 
 def _sessions(directory, targets, deadline, pool):
@@ -109,7 +115,7 @@ def _sessions(directory, targets, deadline, pool):
         filters = tuple(Path(item["source"]).name for item in snapshot["units"]
                         if item["scope"] == "bot" and item["fleet"] in selected
                         and item["platform"] == "Linux" and item["enroll"])
-        initial = adapter.read("svc_inventory_catalog", *filters)
+        initial = adapter.catalog(*filters)
         catalog = _catalog(initial)
         if catalog[0] != "Linux":
             filters = ()

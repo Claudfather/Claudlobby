@@ -84,7 +84,7 @@ def _terminal(root):
     if not sys.stdin.isatty():
         raise CommandFailure("conflict", "owner changes require an interactive operator terminal")
     from .operator_context import require_operator_context
-    from ..resources import get_resources
+    from ..standalone.resources import get_resources
     package = get_resources()
     if package.installation is not None and not os.path.lexists(root / "state/config.json"):
         # Cold ancestry has no declared consumers; positively prove the fresh
@@ -313,7 +313,7 @@ def _setup_messages(paths, store, terminal, fleet, *, consent=None):
 
 
 def _post_setup_handoff(paths, result):
-    from ..installation import setup_handoff_argv, InstallationError
+    from ..standalone.installation import setup_handoff_argv, InstallationError
     try:
         argv = setup_handoff_argv(paths.package.installation, result.data)
         for line in result.lines:
@@ -494,7 +494,7 @@ def _allow_setup(args, paths, store, terminal, *, expected_retained=None, consen
     managed_setup(paths.root)
     # Native search-path observation only; no enrollment or start.
     from ..supervision_inventory import Adapter, _catalog
-    _, _, directories, _, _ = _catalog(Adapter(paths.package).read("svc_inventory_catalog"))
+    _, _, directories, _, _ = _catalog(Adapter(paths.package).catalog())
     directory = args.install_directory
     if directory not in directories:
         raise CommandFailure("invalid_argument", "setup directory is not an observed native search path")

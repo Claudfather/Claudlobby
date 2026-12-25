@@ -31,7 +31,7 @@ from claudlobby.config_units import current_git_declarations
 from claudlobby.stop_record import StopRecordError, read_stop, record_path, write_stop
 from claudlobby.supervision_inventory import (InventoryError, SessionExiting, collect_enrollment,
                                               remaining_processes)
-from claudlobby.supervision_runtime import RuntimeEvidenceError
+from claudlobby.standalone.supervision_runtime import RuntimeEvidenceError
 from tests.fixtures.current_runtime import current_runtime as cold, tmp_path  # noqa: F401
 from tests.test_bot_operations import _plane_rows, _worker_cli
 from tests.test_supervision_inventory import Observations
@@ -385,8 +385,7 @@ class _Observations(Observations):
 
     def collect(self, **kwargs):
         """The inventory as the lifecycle doors read it: with their stop check."""
-        return collect_enrollment(self.root, tuple(self.declarations), package=self.package,
-                                  runner=self.runner, stop_recorded=bot_operations._stop_recorded,
+        return collect_enrollment(self.root, tuple(self.declarations), adapter=self.adapter(), stop_recorded=bot_operations._stop_recorded,
                                   **kwargs)
 
 
@@ -477,29 +476,11 @@ def test_a_reader_without_the_doors_stop_check_keeps_the_old_refusal(tmp_path): 
     declaration = _stopped(obs, name)
     write_stop(declaration.working_directory, by="operator", reason=None, request_id=str(uuid4()))
     obs.members[name] = (0, "3\n")
-    inventory = collect_enrollment(obs.root, tuple(obs.declarations), package=obs.package,
-                                   runner=obs.runner)
+    inventory = collect_enrollment(obs.root, tuple(obs.declarations), adapter=obs.adapter())
     with pytest.raises(InventoryError, match=f"{name}: {OLD}") as raised:
         inventory.require_complete()
     assert not isinstance(raised.value, SessionExiting)
     assert not [function for function, _ in obs.calls if function == "svc_activation_cgroup_members"]
-
-
-def test_the_inventory_loads_with_only_what_the_updater_retains():
-    """The updater imports a retained, digest-checked copy of the inventory module
-    (git_update._JOB_SUPPORT) beside its quiet-check support, and nothing else of the
-    package: a module-level import of any other module fails that copy at load. So the
-    doors pass the stop check in, and the inventory imports no stop-record reader."""
-    import ast
-    from claudlobby import git_update, supervision_inventory
-    tree = ast.parse(Path(supervision_inventory.__file__).read_text(encoding="utf-8"))
-    imports = [node for node in tree.body if isinstance(node, (ast.Import, ast.ImportFrom))]
-    package = {node.module + ".py" for node in imports if isinstance(node, ast.ImportFrom) and node.level}
-    absolute = [alias.name for node in imports if isinstance(node, ast.Import) for alias in node.names]
-    absolute += [node.module for node in imports if isinstance(node, ast.ImportFrom) and not node.level]
-    # supervision_runtime.py is the quiet check's own retained support (_retained_job).
-    assert package and package <= set(git_update._JOB_SUPPORT) | {"supervision_runtime.py"}
-    assert not [name for name in absolute if name.split(".")[0] == "claudlobby"]
 
 
 def test_a_refusal_with_any_other_issue_is_not_temporary(tmp_path):  # noqa: F811
@@ -520,19 +501,17 @@ def test_a_refusal_with_any_other_issue_is_not_temporary(tmp_path):  # noqa: F81
 
 
 @pytest.mark.parametrize("answer, expected", [
-    ((0, "3\n"), 3), ((0, "0\n"), 0), ((3, ""), None), ((0, ""), None), ((0, "3 4\n"), None),
-    ((0, "-1\n"), None), ((0, "03\n"), None), ((0, "3.5\n"), None)])
+    (3, 3), (0, 0), (-1, None), (True, None), (None, None), ("3", None), (10_000_000, None)])
 def test_the_count_is_one_plain_number_or_nothing(answer, expected):
     class Native:
-        def call(self, function, *args, timeout=30):
-            assert (function, args) == ("svc_activation_cgroup_members",
-                                        (Path("/units/x.service"), "x.service"))
-            return subprocess.CompletedProcess([function], *answer, "")
+        def stopped_members(self, file, target):
+            assert (file, target) == (Path("/units/x.service"), "x.service")
+            return answer
     assert remaining_processes(Native(), Path("/units/x.service"), "x.service") == expected
 
 
 def test_a_count_that_cannot_be_asked_is_nothing():
     class Native:
-        def call(self, function, *args, timeout=30):
-            raise subprocess.TimeoutExpired([function], timeout)
+        def stopped_members(self, file, target):
+            raise subprocess.TimeoutExpired([target], 30)
     assert remaining_processes(Native(), Path("/units/x.service"), "x.service") is None

@@ -12,11 +12,11 @@ from claudlobby.composer import (
 )
 from claudlobby.config import load_fleet
 from claudlobby.context import native_environment
-from claudlobby.installation import Installation
+from claudlobby.standalone.installation import Installation
 from claudlobby.paths import Paths
 from claudlobby import active_config, config_staging, config_units, composer, context
 from claudlobby.config_plan import PlanError
-from claudlobby.resources import selected_cli
+from claudlobby.standalone.resources import selected_cli
 from tests.package_fixtures import source_package
 from tests.test_config_staging import staging_case  # noqa: F401 — isolated real-render fixture
 

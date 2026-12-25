@@ -30,7 +30,7 @@ from uuid import uuid4
 
 from . import first_use, handoff_file, planned_restart, stop_request
 from .supervision_inventory import _target
-from .supervision_runtime import RuntimeEvidenceError, assert_quiescent, unit_start_budget
+from .standalone.supervision_runtime import RuntimeEvidenceError, assert_quiescent, unit_start_budget
 from .config_plan import path_state
 from .config_units import current_git_declarations
 from .loader import parse_frontmatter
@@ -1038,7 +1038,7 @@ def _current_bot_binding(root, current, destination, bot, adapter=None):
     snapshot = read_current_config(root, installation=current.installation, revision=current.revision)
     if snapshot != current.snapshot:
         raise BotLifecycleError("committed bot configuration changed before operation")
-    catalog = _catalog(adapter.read("svc_inventory_catalog"))
+    catalog = _catalog(adapter.catalog())
     return _bind_committed_target(root, snapshot, destination, bot, adapter, catalog)
 
 
@@ -1070,7 +1070,7 @@ def _bind_committed_target(root, snapshot, destination, bot, adapter, catalog, d
                 if not hasattr(adapter, "in_selected_gui"):
                     raise BotLifecycleError("selected GUI native adapter is unavailable", unavailable=True)
                 adapter = adapter.in_selected_gui(target)
-                actual_manager, domain, directories, _, _ = _catalog(adapter.read("svc_inventory_catalog"))
+                actual_manager, domain, directories, _, _ = _catalog(adapter.catalog())
                 if actual_manager != manager:
                     raise BotLifecycleError("selected native manager changed")
         if domain != selected_domain:
@@ -1135,22 +1135,31 @@ def _observed(root, declarations, adapter, target, installed):
     return unit
 
 
+def _bot_effect(operation, function, *args, timeout=30):
+    try:
+        result = operation(*args, timeout=timeout)
+    except InventoryError as exc:
+        raise BotLifecycleError(f"{function} refused before a native effect (rc 3)",
+                                unavailable=True) from exc
+    except (OSError, subprocess.SubprocessError) as exc:
+        # A lost response cannot authorize clearing the stop record.
+        raise BotLifecycleError(f"{function} native observation is unavailable",
+                                effect_attempted=True, unavailable=True) from exc
+    if result.returncode:
+        detail = "failed after beginning a native effect" if result.attempted else "refused before a native effect"
+        raise BotLifecycleError(result.refusal or f"{function} {detail} (rc {result.returncode})",
+                                effect_attempted=result.attempted, unavailable=True,
+                                stop_refused=bool(result.refusal))
+
+
 def _native(adapter, function, *args, timeout=30):
-    effect = function in {"svc_bot_enroll_exact", "svc_bot_disenroll_exact"}
     try:
         result = adapter.call(function, *args, timeout=timeout)
     except (OSError, subprocess.SubprocessError) as exc:
-        raise BotLifecycleError(f"{function} native observation is unavailable",
-                                effect_attempted=effect, unavailable=True) from exc
+        raise BotLifecycleError(f"{function} native observation is unavailable", unavailable=True) from exc
     if result.returncode:
-        refused = None
-        if function == "svc_bot_disenroll_exact":
-            effect = result.stdout.startswith("effect-attempted\n")
-            refused = re.search(r"^refused: (.+)$", result.stdout, re.MULTILINE)
-        detail = (f"{function} failed after beginning a native effect"
-                  if effect else f"{function} refused before a native effect")
-        raise BotLifecycleError(refused[1] if refused else f"{detail} (rc {result.returncode})",
-                                effect_attempted=effect, unavailable=True, stop_refused=bool(refused))
+        raise BotLifecycleError(f"{function} refused before a native effect (rc {result.returncode})",
+                                unavailable=True)
     return result.stdout.strip()
 
 
@@ -1415,10 +1424,18 @@ def _started(root: Path, fleet: str, bot: str, bot_dir: Path, by: str, request_i
                              request_id=request_id, changed=changed), kept
 
 
+def _unit_state(adapter, installed, target, effect_attempted):
+    try:
+        return adapter.unit_state(installed, target)
+    except (InventoryError, OSError, subprocess.SubprocessError) as exc:
+        raise BotLifecycleError("bot native state is unavailable",
+                                effect_attempted=effect_attempted, unavailable=True) from exc
+
+
 def _confirm_stopped(adapter, installed, target, socket_path, *, effect_attempted=False,
                      settle_s=0):
-    state = _native(adapter, "svc_inventory_state", installed, target)
-    if state not in {"not-found not-found inactive", "unchanged unloaded inactive"}:
+    state = _unit_state(adapter, installed, target, effect_attempted)
+    if state not in {("not-found", "not-found", "inactive"), ("unchanged", "unloaded", "inactive")}:
         raise BotLifecycleError("bot de-enrollment is not established",
                                 effect_attempted=effect_attempted)
     try:
@@ -1429,7 +1446,7 @@ def _confirm_stopped(adapter, installed, target, socket_path, *, effect_attempte
         # still in its cgroup: that session is still exiting. Any other refusal, or a
         # count that cannot be read, keeps the answer below (its reason is #2259's).
         processes = (remaining_processes(adapter, installed, target)
-                     if state == "not-found not-found inactive" else None)
+                     if state.load == "not-found" else None)
         if processes:
             raise SessionStillExiting(processes, settle_s=settle_s,
                                       effect_attempted=effect_attempted) from exc
@@ -1439,10 +1456,10 @@ def _confirm_stopped(adapter, installed, target, socket_path, *, effect_attempte
 
 def _confirm_running(adapter, installed, target, manager, *, session_ready=False,
                      effect_attempted=False):
-    state = _native(adapter, "svc_inventory_state", installed, target)
-    if (state != ("unchanged loaded active" if manager == "Darwin" else "enabled loaded active")
-            and not (manager == "Darwin" and state == "unchanged loaded inactive"
-                     and session_ready)):
+    state = _unit_state(adapter, installed, target, effect_attempted)
+    expected = "unchanged" if manager == "Darwin" else "enabled"
+    if (state != (expected, "loaded", "active")
+            and not (manager == "Darwin" and state == ("unchanged", "loaded", "inactive") and session_ready)):
         raise BotLifecycleError("bot native enrollment is not active",
                                 effect_attempted=effect_attempted)
 
@@ -1601,7 +1618,7 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
                     identity: RuntimeIdentity | None = None,
                     adapter: Adapter | None = None, _self_child: bool = False,
                     _on_lock=None, reason: str | None = None, _request_id: str | None = None,
-                    _expected_provenance=None, fresh: bool = False,
+                    _expected_provenance=None, fresh: bool = False, adopt: bool = False,
                     _asked_ns: int | None = None) -> BotLifecycleResult:
     """Start, stop or restart one exact selected bot; prove native effects.
 
@@ -1616,6 +1633,8 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
     bots was asked for: a stop pressed since then wins.
     """
     asked_ns = time.time_ns() if _asked_ns is None else _asked_ns
+    if adopt and (not running or fresh or restart):
+        raise BotLifecycleError("--adopt requires bot start without --fresh")
     if restart and not running:
         raise BotLifecycleError("restart requires a running target")
     if fresh and not running:
@@ -1715,7 +1734,7 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
                 if unit.installed:
                     effect_begun = False
                     try:
-                        _native(adapter, "svc_bot_disenroll_exact", declaration.source, installed,
+                        _bot_effect(adapter.bot_disenroll, "svc_bot_disenroll_exact", declaration.source, installed,
                                 entry["target"], spec.bot_dir, spec.label,
                                 spec.environment["TMUX_TMPDIR"])
                         effect_begun = True
@@ -1782,6 +1801,8 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
                                           entry["target"], "stopped", bool(unit.installed), "not_running",
                                           recording=row if recorded else "degraded")
             binding.verify_configuration()
+            if adopt and unit.installed:
+                raise BotLifecycleError("--adopt requires a ready bot with no installed service")
             if restart:
                 # A deliberate stop removed supervision. Restart may bounce only
                 # an already enrolled exact unit; bot start owns re-enrollment.
@@ -1890,6 +1911,14 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
                 else:
                     raise BotLifecycleError(f"bot native state is {props.get('ActiveState') or 'unknown'}; wait or inspect the exact unit",
                                             unavailable=True)
+            elif adopt:
+                # Only the manager must be quiet here. The private session is
+                # the orphan we will preserve and bring under supervision.
+                _confirm_stopped(adapter, installed, entry["target"], None)
+                session = _native(adapter, "svc_bot_session_observe", spec.bot_dir, spec.label,
+                                  spec.environment["TMUX_TMPDIR"], installed, entry["target"])
+                if session != "ready":
+                    raise BotLifecycleError("--adopt requires a ready private session")
             elif not unit.installed:
                 _confirm_stopped(adapter, installed, entry["target"], socket)
             # systemctl restart and enable --now block through the unit's
@@ -1902,19 +1931,41 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
                 raise BotLifecycleError("bot readiness fence is incomplete")
             from .native_session import (checkpoint_account, confirm, renew, verify_live,
                                          NativeSessionError)
+            if adopt:
+                restart_checkpoint = save_planned_checkpoint(
+                    spec.bot_dir, spec.label, spec.environment["TMUX_TMPDIR"], adapter,
+                    operation_id="adopt:" + request_id, give_way=give_way)
+                # The idle wait may outlast the original observations.
+                binding.verify_configuration()
+                _confirm_stopped(adapter, installed, entry["target"], None)
+                handoff = "native_session"
             if restart_checkpoint is not None:
                 try:
-                    verify_live(spec.bot_dir, restart_checkpoint, adapter)
-                except (NativeSessionError, InventoryError, OSError) as exc:
+                    if adopt and "provider_start" not in restart_checkpoint["session"]:
+                        from .native_session import observe, verify
+                        verify(spec.bot_dir, restart_checkpoint)
+                        live = observe(adapter, spec.bot_dir, spec.label, spec.environment["TMUX_TMPDIR"])
+                        if not live["idle"] or live["process"] != restart_checkpoint["session"]["process"]:
+                            raise NativeSessionError("orphan process changed or became busy before stop")
+                    else:
+                        verify_live(spec.bot_dir, restart_checkpoint, adapter)
+                except (NativeSessionError, InventoryError, OSError, subprocess.SubprocessError) as exc:
                     raise BotLifecycleError(str(exc), unavailable=True) from exc
-            renewed = None
-            if stop_first:
+            expected_session = None
+            if adopt:
+                give_way()
+                _bot_effect(adapter.stop_private_server, "private server stop", spec.bot_dir, spec.label,
+                            spec.environment["TMUX_TMPDIR"])
+                _confirm_stopped(adapter, installed, entry["target"], socket,
+                                 effect_attempted=True, settle_s=_STOP_SETTLE_S)
+                expected_session = restart_checkpoint["session"]
+            elif stop_first:
                 # #2713: bot stop, then bot start --fresh, as one command. The job is
                 # stopped as bot stop stops it, without a stop record: a start that
                 # fails after this leaves the bot reported down, never meant stopped.
                 stopping = False
                 try:
-                    _native(adapter, "svc_bot_disenroll_exact", declaration.source, installed,
+                    _bot_effect(adapter.bot_disenroll, "svc_bot_disenroll_exact", declaration.source, installed,
                             entry["target"], spec.bot_dir, spec.label,
                             spec.environment["TMUX_TMPDIR"])
                     stopping = True
@@ -1939,13 +1990,13 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
                         unavailable=True, release_id=_release_id(release), **_provenance(release),
                         target=entry["target"]) from exc
             # A stop asked for since this began wins: the last look before the effect.
-            _give_way(root, label, bot, effect_attempted=stop_first)
+            _give_way(root, label, bot, effect_attempted=stop_first or adopt)
             if fresh:
                 # Last before the effect, so a refusal above keeps the retained
                 # session. The launch starts the new identity as a fresh session.
                 try:
-                    renewed = renew(spec.bot_dir, spec.label, spec.environment["TMUX_TMPDIR"],
-                                    checkpoint_account(spec.bot_dir, spec.label, adapter))
+                    expected_session = renew(spec.bot_dir, spec.label, spec.environment["TMUX_TMPDIR"],
+                                             checkpoint_account(spec.bot_dir, spec.label, adapter))
                 except (NativeSessionError, InventoryError, OSError, subprocess.SubprocessError) as exc:
                     raise BotLifecycleError(str(exc), unavailable=True,
                                             effect_attempted=stop_first) from exc
@@ -1955,7 +2006,7 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
             # call fails, so a refusal above leaves no note.
             cause = os.environ.get("CLAUDLOBBY_START_CAUSE") or "operator"
             try:
-                _native(adapter, "svc_bot_enroll_exact", declaration.source, installed, entry["target"],
+                _bot_effect(adapter.bot_enroll, "svc_bot_enroll_exact", declaration.source, installed, entry["target"],
                         spec.bot_dir, cause, timeout=enroll_budget)
                 _observed(root, declarations, adapter, entry["target"], installed)
                 readiness = _native(adapter, "svc_activation_bot_ready", root, spec.bot_dir,
@@ -1979,10 +2030,9 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
                                                 effect_attempted=True, unavailable=True)
                 _confirm_running(adapter, installed, entry["target"], manager,
                                  session_ready=session_ready, effect_attempted=True)
-                if renewed is not None:
-                    # Proved as a host update proves a continued session: the
-                    # session SessionStart confirmed is the identity renewed above.
-                    confirm(spec.bot_dir, expected=renewed)
+                if expected_session is not None:
+                    # SessionStart must confirm the identity selected before launch.
+                    confirm(spec.bot_dir, expected=expected_session)
             except (TelegramTokenMissing, BotWaitsAtFirstUse):
                 raise
             except (BotLifecycleError, RuntimeEvidenceError, InventoryError, OSError,

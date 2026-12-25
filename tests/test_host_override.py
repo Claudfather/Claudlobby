@@ -12,6 +12,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from claudlobby.standalone.supervisor import JobStopResult, JobWitness
+
 
 def test_managed_owner_policy_is_unchanged_until_consent_and_preserves_other_jobs(tmp_path, monkeypatch):
     import sys, yaml
@@ -229,12 +231,12 @@ def test_host_job_reads_effective_host_override_without_fleet_merge(tmp_path, ov
 
 
 @pytest.mark.parametrize("platform,domain_kind", [("Linux", ""), ("Darwin", "user"), ("Darwin", "gui")])
-def test_git_host_job_uses_committed_family_and_exact_installed_service(tmp_path, monkeypatch, platform, domain_kind):
+def test_git_host_job_uses_committed_family_and_exact_installed_service(tmp_path, monkeypatch, platform, domain_kind, capsys):
     import os
     from dataclasses import replace
     import plistlib
     from claudlobby.config_units import unit_family
-    from claudlobby.installation import Installation
+    from claudlobby.standalone.installation import Installation
     from claudlobby.runtime_admission import GitCurrentRuntime, wrap_unit_argv, unit_systemd_command, unit_systemd_environment
     from claudlobby.supervision_inventory import FileSnapshot
 
@@ -272,38 +274,71 @@ def test_git_host_job_uses_committed_family_and_exact_installed_service(tmp_path
     monkeypatch.setattr(host_run, "mutation_admission", admitted)
     monkeypatch.setattr(host_run.RuntimeIdentity, "current", lambda: object())
     monkeypatch.setattr(host_run, "_load_system_defaults", lambda: {"host": {"jobs": {"plane-prune": {}}}})
+    from claudlobby import active_config, context, supervision_inventory
+    from claudlobby.standalone.supervisor import Caller, JobEffect, SupervisorRefused
+    family = {stem + ".plist"} if platform == "Darwin" else {stem + ".service", stem + ".timer"}
     calls = []
+
     class Native:
-        response = subprocess.CompletedProcess([], 0, "invoking\nrun-requested\n", "")
+        response = JobEffect(True, "run-requested", invoked=True)
         def __init__(self): self.package = package
-        def read(self, function):
-            assert function == "svc_inventory_catalog"
+        def catalog(self):
             return (f"manager\t{platform}\ndomain\t{domain}\ndirectory\t{directory}\n"
                     + ("PID\tStatus\tLabel\n" if platform == "Darwin" else ""))
-        def call(self, function, *args, **kwargs):
-            calls.append((function, args))
+        caller = Caller.EXTERNAL
+
+        def caller_statuses(self, pid, pairs, *, timeout):
+            assert int(pid) == os.getpid() and {Path(file).name for file, _ in pairs} == family
+            return (self.caller,) * len(pairs)
+
+        def run_host_job(self, file, target):
+            calls.append((file, target))
+            if isinstance(self.response, Exception):
+                raise self.response
             return self.response
     def inventory(root, declarations, **kwargs):
-        assert kwargs["only_names"] == frozenset({stem + ".plist"} if platform == "Darwin" else {stem + ".service", stem + ".timer"})
+        if "only_names" in kwargs:
+            assert kwargs["only_names"] == family
         units = [SimpleNamespace(declaration=d, target=domain + "/" + d.source.stem if platform == "Darwin" else d.source.name,
             installed=(FileSnapshot.read(directory / d.source.name),), properties=(("LoadState", "loaded"),))
             for d in declarations]
         return SimpleNamespace(require_complete=lambda: SimpleNamespace(units=units))
     monkeypatch.setattr(host_run, "collect_enrollment", inventory)
-    result = host_run.run_host_job(root, "plane-prune", adapter=Native())
-    assert result.release_id is None and result.revision == current.revision
-    assert result.config_fingerprint == current.config_fingerprint
+    native = Native()
+    monkeypatch.setattr(host_run, "Adapter", lambda: native)
+    # The operator gate and the admitted operation see the same private installation.
+    monkeypatch.setattr(context, "resolve_paths", lambda **kw: SimpleNamespace(package=package))
+    monkeypatch.setattr(active_config, "read_current_config", lambda *a, **kw: current.snapshot)
+    monkeypatch.setattr(supervision_inventory, "Adapter", lambda _: native)
+    monkeypatch.setattr(supervision_inventory, "collect_enrollment", inventory)
+    command = ["--root", str(root), "host", "job", "run", "plane-prune", "--json"]
+    native.caller = Caller.MEMBER
+    assert main(command) == 4
+    assert json.loads(capsys.readouterr().out)["error"]["code"] == "conflict" and not calls
+    native.caller = Caller.EXTERNAL
+    assert main(command) == 0
+    result = json.loads(capsys.readouterr().out)["data"]
+    assert result["release_id"] is None and result["revision"] == current.revision
+    assert result["config_fingerprint"] == current.config_fingerprint
+    assert (result["native_outcome"], result["completion"]) == ("requested", "unobserved")
     suffix = ".plist" if platform == "Darwin" else ".service"
     target = domain + "/" + stem if platform == "Darwin" else stem + suffix
-    assert calls == [("svc_host_job_run_exact", (str(directory / (stem + suffix)), target))]
-    # A timed-out/failed request may already have invoked the oneshot. Report
-    # uncertainty; no automatic retry or timer manipulation follows it.
-    uncertain_adapter = Native()
-    uncertain_adapter.response = subprocess.CompletedProcess([], 1, "invoking\n", "failed")
-    with pytest.raises(host_run.HostJobError) as uncertain:
-        host_run.run_host_job(root, "plane-prune", adapter=uncertain_adapter)
-    assert uncertain.value.effect_attempted and uncertain.value.unavailable
-    assert calls == [("svc_host_job_run_exact", (str(directory / (stem + suffix)), target))] * 2
+    expected = (str(directory / (stem + suffix)), target)
+    assert calls == [expected]
+    for response, outcome in (
+        (SupervisorRefused("busy"), "unattempted"),
+        (JobEffect(True, None), "unattempted"),  # reset failed before the start
+        (JobEffect(True, None, invoked=True), "unknown"),
+        (subprocess.TimeoutExpired("job", 60), "unknown"),
+    ):
+        calls.clear()
+        native.response = response
+        assert main(command) != 0
+        error = json.loads(capsys.readouterr().out)
+        assert error["error"]["code"] == "unavailable"
+        assert error["data"]["native_outcome"] == outcome
+        assert error["data"]["completion"] == "unobserved"
+        assert calls == [expected]
     calls.clear()
     with pytest.raises(host_run.HostJobError, match="not packaged"):
         host_run.run_host_job(root, "prune", adapter=Native())
@@ -381,7 +416,7 @@ def _stop_family(tmp_path, monkeypatch, *, manager="Linux", name="log-rotation",
     from dataclasses import replace
     from claudlobby import job_operations as jobs
     from claudlobby.config_units import unit_family
-    from claudlobby.installation import Installation
+    from claudlobby.standalone.installation import Installation
     from claudlobby.runtime_admission import GitCurrentRuntime, wrap_unit_argv, unit_systemd_command, unit_systemd_environment
     from claudlobby.supervision_inventory import FileSnapshot
     root, directory = tmp_path / "data", tmp_path / "units"
@@ -422,18 +457,28 @@ def _stop_family(tmp_path, monkeypatch, *, manager="Linux", name="log-rotation",
     class Native:
         package = None
         failure = None
-        def read(self, function, *args):
-            if function == "svc_inventory_catalog":
-                return (f"manager\t{manager}\ndomain\t{domain}\ndirectory\t{directory}\n"
-                        + ("PID\tStatus\tLabel\n" if manager == "Darwin" else ""))
-            assert function == "svc_job_witness"
-            return "pid\t0\ngroup\t\n"
-        def call(self, function, *args, **kwargs):
-            calls.append((function, args))
+        witness = JobWitness(0, "")
+        stopped = JobStopResult(True, 0)
+
+        def catalog(self):
+            return (f"manager\t{manager}\ndomain\t{domain}\ndirectory\t{directory}\n"
+                    + ("PID\tStatus\tLabel\n" if manager == "Darwin" else ""))
+
+        def job_witness(self, file, target):
+            return self.witness
+
+        def stop_job(self, *args, timeout):
+            calls.append(("stop_job", args))
             if self.failure:
-                self.failure(function, args)
-            return subprocess.CompletedProcess([], 0, "reloaded\n" if function == "svc_job_reload"
-                                               else "effect-attempted\nstopped\n", "")
+                self.failure("stop_job", args)
+            return self.stopped
+
+        def reload_manager(self):
+            from claudlobby.standalone.supervisor import ManagerReload
+            calls.append(("svc_job_reload", ()))
+            if self.failure:
+                self.failure("svc_job_reload", ())
+            return ManagerReload(True, 0, True)
     native = Native(); native.package = package
     def inventory(root, declarations, **kwargs):
         units = [SimpleNamespace(declaration=d, target=(domain + "/" + d.source.stem if domain else d.source.name),
@@ -450,7 +495,7 @@ def test_job_stop_removes_whole_family_timer_first_and_keeps_declarations(tmp_pa
     jobs, current, native, fleet, directory, calls = _stop_family(tmp_path, monkeypatch)
     result = jobs._stop(current, "log-rotation", fleet, native)
     assert [row["outcome"] for row in result.members] == ["absent", "absent"]
-    stops = [args[2] for function, args in calls if function == "svc_job_stop_exact"]
+    stops = [args[2] for function, args in calls if function == "stop_job"]
     assert stops == ["com.private.log-rotation.timer", "com.private.log-rotation.service"]
     assert not list(directory.glob("*.timer")) and not list(directory.glob("*.service"))
     assert (current.installation.data_root / "generated/com.private.log-rotation.service").exists()
@@ -477,7 +522,7 @@ def test_job_stop_refuses_entire_family_before_any_effect(tmp_path, monkeypatch,
 def test_job_stop_preserves_unknown_partial_effect_and_changed_node(tmp_path, monkeypatch):
     jobs, current, native, fleet, directory, calls = _stop_family(tmp_path, monkeypatch)
     def failure(function, args):
-        if function == "svc_job_stop_exact" and args[2].endswith(".service"):
+        if function == "stop_job" and args[2].endswith(".service"):
             raise subprocess.TimeoutExpired("owned unit", 1)
     native.failure = failure
     with pytest.raises(jobs.JobStopError) as error:
@@ -491,7 +536,7 @@ def test_job_stop_preserves_unknown_partial_effect_and_changed_node(tmp_path, mo
 def test_job_stop_does_not_unlink_definition_replaced_during_native_stop(tmp_path, monkeypatch, replacement):
     jobs, current, native, fleet, directory, calls = _stop_family(tmp_path, monkeypatch)
     def replace_node(function, args):
-        if function == "svc_job_stop_exact":
+        if function == "stop_job":
             file = Path(args[1]); content = file.read_bytes()
             if replacement == "rename":
                 other = file.with_suffix(".replacement")
@@ -571,26 +616,19 @@ def test_darwin_recorder_stop_binds_pid_endpoint_lock_and_group_before_unlink(tm
             "installation": str(current.installation.directory), "source_revision": current.revision,
             "cli": str(current.installation.cli)}
     monkeypatch.setattr(daemon, "probe_daemon_info", lambda path: info)
-    old_read = native.read
-    native.read = lambda function, *args: "pid\t900\ngroup\t\n" if function == "svc_job_witness" else old_read(function, *args)
+    native.witness = JobWitness(900, "")
     endpoint_probes = []
     monkeypatch.setattr(jobs, "assert_private_endpoint_quiet", lambda path, **k: endpoint_probes.append(path))
     def stopped(function, args):
-        if function == "svc_job_stop_exact":
-            assert args[3] == "900"
+        if function == "stop_job":
+            assert args[3] == 900
             if problem != "held-lock":
                 fcntl.flock(fd, fcntl.LOCK_UN)
             if problem != "surviving-group":
                 table.clear()
     native.failure = stopped
     if problem == "native-observation":
-        original_call = native.call
-        def refused_after_bootout(function, *args, **kwargs):
-            if function == "svc_job_stop_exact":
-                stopped(function, args)
-                return subprocess.CompletedProcess([], 3, "effect-attempted\n", "state after bootout\n")
-            return original_call(function, *args, **kwargs)
-        native.call = refused_after_bootout
+        native.stopped = JobStopResult(True, 3, stderr="state after bootout\n")
     if problem == "surviving-group":
         monkeypatch.setattr(jobs, "_await_group_quiet", jobs._group_quiet)
     try:
@@ -636,10 +674,8 @@ def test_public_job_run_and_stop_both_refuse_held_job_effect_lock(tmp_path, monk
 @pytest.mark.parametrize("has_witness", [False, True])
 def test_running_oneshot_stop_requires_native_pid_and_cgroup_before_effect(tmp_path, monkeypatch, has_witness):
     jobs, current, native, fleet, directory, calls = _stop_family(tmp_path, monkeypatch, activity="activating")
-    old_read = native.read
     if has_witness:
-        native.read = lambda function, *args: ("pid\t900\ngroup\t/user.slice/private-job\n"
-            if function == "svc_job_witness" else old_read(function, *args))
+        native.witness = JobWitness(900, "/user.slice/private-job")
         result = jobs._stop(current, "log-rotation", fleet, native)
         assert all(member["outcome"] == "absent" for member in result.members)
     else:
@@ -654,12 +690,11 @@ def test_job_stop_rechecks_enablement_node_after_witness_capture_before_effect(t
     wants = directory / "timers.target.wants"; wants.mkdir()
     link = wants / "com.private.log-rotation.timer"
     link.symlink_to(directory / "com.private.log-rotation.timer")
-    old_read = native.read
-    def changed(function, *args):
-        if function == "svc_job_witness" and link.resolve() == directory / "com.private.log-rotation.timer":
+    def changed(file, target):
+        if link.resolve() == directory / "com.private.log-rotation.timer":
             link.unlink(); link.symlink_to(tmp_path / "foreign")
-        return old_read(function, *args)
-    native.read = changed
+        return native.witness
+    native.job_witness = changed
     with pytest.raises(jobs.JobStopError, match="enablement node changed") as error:
         jobs._stop(current, "log-rotation", fleet, native)
     assert not error.value.attempted and calls == []
@@ -679,7 +714,7 @@ def test_job_stop_pins_original_definition_nodes_and_closes_on_every_exit(tmp_pa
         return fd
     monkeypatch.setattr(jobs.os, "open", observe_open)
     def check_pins(function, args):
-        if function == "svc_job_stop_exact":
+        if function == "stop_job":
             assert len(opened) == 2
             for fd, original in opened:
                 assert (os.fstat(fd).st_dev, os.fstat(fd).st_ino) == (original.st_dev, original.st_ino)
@@ -723,7 +758,7 @@ def test_job_stop_pins_enablement_symlink_until_exit(tmp_path, monkeypatch, outc
         return fd
     monkeypatch.setattr(jobs.os, "open", observe_open)
     def check_pin(function, args):
-        if function != "svc_job_stop_exact":
+        if function != "stop_job":
             return
         assert len(pinned) == 1
         fd = pinned[0]

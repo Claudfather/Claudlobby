@@ -17,7 +17,7 @@ from .context import Context
 from .message_transport import TransportDestination
 from .operation_context import bind_task_context, resolve_operation_scope
 from .request_receipts import MessageRouteBinding, NativeDestination, RecordedReplyBinding, same_native_route
-from .resources import PackageResources
+from .standalone.resources import PackageResources
 from .supervision import build_supervision_spec
 from .task_operations import TaskActor, TaskOperationContext
 

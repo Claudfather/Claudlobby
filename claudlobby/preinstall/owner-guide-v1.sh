@@ -653,7 +653,7 @@ def validate(value, deadline, action="setup"):
         environment_check(install / "env", python)
         directory(install / "bin", True)
         launcher = install / "bin/claudlobby"
-        if plain_file(launcher, 1024 * 1024, 0o755) != ("#!" + str(python) + "\n").encode() + plain_file(source / "claudlobby/installation.py", 1024 * 1024, None):
+        if plain_file(launcher, 1024 * 1024, 0o755) != ("#!" + str(python) + "\n").encode() + plain_file(source / "claudlobby/standalone/installation.py", 1024 * 1024, None):
             raise Refusal()
         # No installer inactive-data check: original setup/update state belongs
         # to the existing guide and its canonical continuation transactions.

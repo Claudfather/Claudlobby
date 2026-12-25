@@ -7,13 +7,13 @@ import json
 import pytest
 
 from claudlobby.__main__ import main
-from claudlobby.supervision_inventory import Adapter
-from tests.test_supervision_inventory import Observations
+from tests.test_supervision_inventory import Observations, RecordedAdapter
 from tests.package_fixtures import git_package
 
 
 def _cold(tmp_path, monkeypatch):
-    from claudlobby import resources, supervision_inventory
+    from claudlobby import supervision_inventory
+    from claudlobby.standalone import resources
 
     observations = Observations(tmp_path)
     observations.package = git_package(observations.root)
@@ -24,7 +24,7 @@ def _cold(tmp_path, monkeypatch):
         "    worker:\n      expertise: [software-engineering]\n")
     monkeypatch.setattr(resources, "get_resources", lambda: observations.package)
     monkeypatch.setattr(supervision_inventory, "Adapter",
-                        lambda package: Adapter(package, runner=observations.runner))
+                        lambda package: RecordedAdapter(package, runner=observations.runner))
     return observations, source
 
 

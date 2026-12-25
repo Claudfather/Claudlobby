@@ -261,7 +261,7 @@ def test_bootstrap_borrowed_lock_is_verified_not_an_integer_bypass(tmp_path, kin
 
 def test_bootstrap_isolation_drops_ambient_configuration(tmp_path, monkeypatch):
     from claudlobby import bootstrap
-    from claudlobby.installation import Installation
+    from claudlobby.standalone.installation import Installation
     monkeypatch.setattr(__import__("platform"), "system", lambda: "Linux")
     home = tmp_path / "account"
     monkeypatch.setattr(bootstrap.pwd, "getpwuid", lambda _uid: types.SimpleNamespace(pw_dir=str(home)))
@@ -275,7 +275,7 @@ def test_bootstrap_isolation_drops_ambient_configuration(tmp_path, monkeypatch):
 
 
 def test_existing_preflight_policy_runs_through_injected_runner(tmp_path):
-    from claudlobby.installation import Installation, InstallationError
+    from claudlobby.standalone.installation import Installation, InstallationError
     source = tmp_path / "managed/src"; source.mkdir(parents=True)
     commands = []
     def run(arguments):
@@ -307,8 +307,8 @@ def local_install_source(tmp_path_factory):
     from tests.test_git_update import _tiny_wheel
     root = tmp_path_factory.mktemp("host-install-source")
     remote = root / "public-source-fixture"; remote.mkdir()
-    (remote / "claudlobby").mkdir()
-    for name in ("bootstrap.py", "installation.py", "git_update.py", "__init__.py"):
+    (remote / "claudlobby/standalone").mkdir(parents=True)
+    for name in ("bootstrap.py", "standalone/__init__.py", "standalone/installation.py", "git_update.py", "__init__.py"):
         shutil.copyfile(ROOT / "claudlobby" / name, remote / "claudlobby" / name)
     wheels = root / "wheels"; wheels.mkdir()
     (remote / "requirements-runtime.lock").write_bytes(_tiny_wheel(wheels, "1.0"))
@@ -659,8 +659,8 @@ def test_any_later_state_under_the_private_roots_means_in_use(tmp_path, local_in
 
 def _update_job_name(family, suffix=".service"):
     """The name the updater itself derives for this installation."""
-    from claudlobby.installation import Installation
-    from claudlobby.update_job import update_job_label
+    from claudlobby.standalone.installation import Installation
+    from claudlobby.standalone.update_job import update_job_label
     return update_job_label(Installation(family / "install", family / "data")) + suffix
 
 
@@ -827,7 +827,7 @@ def test_darwin_policy_embeddings_and_existing_python_selector_are_exact():
     # their calls reach); the Darwin entry and the installation payload keep the whole module.
     for path in (SCRIPT, ROOT / "claudlobby/preinstall/owner-guide-v1.sh"):
         assert path.read_text().split(begin, 1)[1].split(end, 1)[0] == admission
-    for path in (ROOT / "claudlobby/preinstall/darwin-runtime-v1.sh", ROOT / "claudlobby/installation.py"):
+    for path in (ROOT / "claudlobby/preinstall/darwin-runtime-v1.sh", ROOT / "claudlobby/standalone/installation.py"):
         assert path.read_text().split(begin, 1)[1].split(end, 1)[0] == canonical
     begin, end = "# BEGIN DARWIN EXISTING PYTHON SHELL\n", "# END DARWIN EXISTING PYTHON SHELL\n"
     selector = entry.split(begin, 1)[1].split(end, 1)[0]
@@ -1182,7 +1182,7 @@ def _fake_folder(path, defect):
                                     "outside", "running-python", "folder-owner", "folder-group-writable", "folder-other-writable", "folder-symlink"])
 def test_bootstrap_resume_admits_changed_python_bytes_only_for_the_trusted_system_python(tmp_path, monkeypatch, defect):
     from claudlobby import bootstrap
-    from claudlobby import installation as locations
+    from claudlobby.standalone import installation as locations
     monkeypatch.setattr(__import__("platform"), "system", lambda: "Linux")
     home = tmp_path / "account"; home.mkdir(mode=0o700)
     monkeypatch.setattr(bootstrap.pwd, "getpwuid", lambda _uid: types.SimpleNamespace(pw_dir=str(home), pw_name="fixture"))
@@ -1303,7 +1303,7 @@ def _launched(children, *action):
 
 
 def _installation(home):
-    from claudlobby.installation import Installation
+    from claudlobby.standalone.installation import Installation
     family = home / ".local/share/claudlobby-browser"
     return Installation(family / "install", family / "data")
 

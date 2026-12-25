@@ -313,7 +313,7 @@ def test_cli_verify_door_matches_a_fresh_scan(tmp_path, *, scratch_plane_env):
     import subprocess
     import sys
     root = _fleet_root(tmp_path)
-    from claudlobby.resources import get_resources
+    from claudlobby.standalone.resources import get_resources
     _scan(root, scratch_plane_env=scratch_plane_env, package=get_resources())
     r = subprocess.run(
         [sys.executable, "-m", "claudlobby", "--root", str(root),
@@ -338,7 +338,7 @@ def test_cli_verify_incomplete_authored_enumeration_never_claims_match(
     from claudlobby.command_result import CommandFailure
     from claudlobby.commands.plane_registry import dispatch
     from claudlobby.plane import registry_emit
-    from claudlobby.resources import get_resources
+    from claudlobby.standalone.resources import get_resources
 
     root = _fleet_root(tmp_path)
     _scan(root, scratch_plane_env=scratch_plane_env, package=get_resources())
@@ -1130,7 +1130,7 @@ def test_removing_the_line_clears_the_refusal_of_a_first_fleet_update(staging_ca
 
     def prepare():  # the update's prepare stage, on the render it retained
         update_operation.prepare_operation(store, read_rendered(case.root, plan.fingerprint),
-                                           SimpleNamespace(package=case.package, read=catalog), case.root / "units",
+                                           SimpleNamespace(package=case.package, catalog=catalog), case.root / "units",
                                            Path("/python"), "rid", initialize=True)
 
     with pytest.raises(ActivationRefusal, match="remove that line, then run host update continue"):

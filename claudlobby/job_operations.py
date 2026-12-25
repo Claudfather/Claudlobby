@@ -21,8 +21,11 @@ from .activation_state import ActivationRefusal
 from .caller_markers import ANY_FLEET_SETTING, carries
 from .host_job_operations import job_effect_lock, _bind_git_job
 from .runtime_admission import RuntimeIdentity, mutation_admission
-from .supervision_inventory import Adapter, FileSnapshot, _darwin_print
-from .supervision_runtime import assert_native_absent, assert_private_endpoint_quiet, assert_quiescent
+from .supervision_inventory import Adapter, FileSnapshot, InventoryError
+from .standalone.supervisor import JobStopResult
+# The retained shell parity check still imports this name.
+from .standalone.supervisor_launchd import darwin_native_children_owned as darwin_native_children_owned
+from .standalone.supervision_runtime import assert_native_absent, assert_private_endpoint_quiet, assert_quiescent
 
 
 class JobStopError(RuntimeError):
@@ -41,34 +44,6 @@ class JobStop:
     members: tuple[dict, ...]
     configuration_changed: bool = False
     enrollment: str = "absent"
-
-
-def darwin_native_children_owned(text: str, target: str) -> bool:
-    """Accept only positively observed native properties, never plist inference.
-
-    False GUI captures and a true system-domain capture establish the token
-    grammar. Unknown flags/structure remain unsupported; this is not a generic
-    detached-process detector or proof of native teardown.
-    """
-    observed = _darwin_print(text, target)
-    if observed["UnknownFields"] != "[]" or observed["Type"] != "LaunchAgent":
-        return False
-    lines = [line[len("\tproperties = "):] for line in text.splitlines()
-             if line.startswith("\tproperties = ")]
-    if len(lines) != 1:
-        return False
-    tokens = lines[0].split(" | ")
-    if (not tokens or len(tokens) != len(set(tokens))
-            or "abandon process group" in tokens):
-        return False
-    # The hosted Mac reported both extra properties on all seven private
-    # recorders. Accept that complete capture only for a user recorder.
-    # Neither flag is generally allowed on other jobs or in other combinations.
-    if lines[0] == "keepalive | runatload | inferred program | system service | tle system":
-        return re.fullmatch(r"(gui|user)/[0-9]+/[a-zA-Z0-9_.-]+-plane-daemon", target) is not None
-    # KeepAlive restarts a resident; it does not abandon its native children.
-    return bool(set(tokens) <= {"keepalive", "runatload", "inferred program"}
-                and "inferred program" in tokens)
 
 
 def _process_table():
@@ -185,7 +160,7 @@ def _check_links(links):
 
 
 def _owner_socket(current, service, admission):
-    from .installation import parse_git_unit_argv
+    from .standalone.installation import parse_git_unit_argv
     from .plane.owner_service import service_command, unit_socket
 
     installation = current.installation
@@ -432,11 +407,7 @@ def _stop_pinned(current, name, fleet, adapter, pins):
         # Capture whole-family witnesses before effects. Timer has no process group.
         witnesses = []
         for unit, file, node, links in saved:
-            raw = adapter.read("svc_job_witness", str(file), unit.target).splitlines()
-            if len(raw) != 2 or not raw[0].startswith("pid\t") or not raw[1].startswith("group\t"):
-                raise JobStopError("job process observation is incomplete")
-            pid = int(raw[0].split("\t")[1])
-            group = raw[1].split("\t", 1)[1]
+            pid, group = adapter.job_witness(file, unit.target)
             if (manager == "Linux" and file.suffix == ".service"
                     and dict(unit.properties)["ActiveState"] in {"active", "activating"}
                     and (pid <= 1 or not group)):
@@ -483,13 +454,17 @@ def _stop_pinned(current, name, fleet, adapter, pins):
                 _check_owner_listener(owner_listener)
             outcomes[index]["outcome"] = "unknown"
             attempted = True
-            result = adapter.call("svc_job_stop_exact", str(unit.declaration.source), str(file), unit.target,
-                                  str(pid), timeout=60)
+            try:
+                result = adapter.stop_job(unit.declaration.source, file, unit.target, pid, timeout=60)
+            except InventoryError as exc:
+                result = JobStopResult(False, 3, stderr=str(exc))
             outcomes[index]["returncode"] = result.returncode
-            if result.returncode or result.stdout != "effect-attempted\nstopped\n":
-                outcomes[index]["stdout"] = result.stdout[:4000]
+            if not result.confirmed:
+                # Keep the existing public failure receipt. Never parse it for effect state.
+                marker = "effect-attempted\n" if result.attempted else ""
+                outcomes[index]["stdout"] = (marker + result.stdout)[:4000]
                 outcomes[index]["stderr"] = result.stderr[:4000]
-                if result.returncode and not result.stdout.startswith("effect-attempted\n"):
+                if not result.attempted:
                     outcomes[index]["outcome"] = "unattempted"
                     attempted = any(row["outcome"] != "unattempted" for row in outcomes)
                 raise JobStopError("job native stop was refused or is incomplete")
@@ -514,8 +489,7 @@ def _stop_pinned(current, name, fleet, adapter, pins):
                     link.unlink()
             file.unlink()
             if manager == "Linux":
-                reload = adapter.call("svc_job_reload", timeout=30)
-                if reload.returncode or reload.stdout != "reloaded\n":
+                if not adapter.reload_manager().confirmed:
                     raise JobStopError("native reload is incomplete")
             assert_native_absent(adapter, manager=manager, domain=domain, target=unit.target,
                                  installed_file=file, search_directories=directories)

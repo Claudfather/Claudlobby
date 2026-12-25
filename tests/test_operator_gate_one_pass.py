@@ -23,6 +23,7 @@ from claudlobby import supervision_inventory as inventory
 from claudlobby.command_result import CommandFailure
 from claudlobby.commands.operator_context import require_operator_context
 from claudlobby.supervision_inventory import Adapter, collect_enrollment
+from claudlobby.standalone.supervisor import PropertyRead
 from tests.package_fixtures import source_package
 from tests.settle_clock import settle_clock
 from tests.test_supervision_inventory import (
@@ -123,8 +124,8 @@ def _fixture(tmp_path, case, manager="Linux", bots=1):
 
 def _inventory(obs, one_pass, *, batch_launchd=False):
     """The gate's native reads up to its ancestry questions: its catalog read, then the inventory."""
-    adapter = Adapter(obs.package, runner=obs.runner, batch_launchd=batch_launchd)
-    catalog = adapter.read("svc_inventory_catalog")
+    adapter = obs.adapter(batch_launchd=batch_launchd)
+    catalog = adapter.catalog()
     if one_pass:
         adapter = adapter.one_pass(catalog)
     obs.spawns.clear()
@@ -225,7 +226,7 @@ def test_forecast_rejects_another_running_pid_in_a_declared_print(tmp_path):
     ("Darwin", 2, "pid"), ("Darwin", 3, "status"), ("Linux", 2, "arrival"),
 ])
 def test_forecast_rejects_movement_seen_only_by_the_independent_updater(tmp_path, monkeypatch, manager, read, change):
-    obs, job, _, fixture = _git_inventory_with_independent_updater(tmp_path, manager)
+    obs, job, _, fixture = _git_inventory_with_independent_updater(tmp_path, manager, monkeypatch)
     opening = obs.catalog()
     if change == "arrival":
         moved = opening + ("loaded\tnew.service\n" if manager == "Linux" else "-\t0\tnew\n")
@@ -235,13 +236,13 @@ def test_forecast_rejects_movement_seen_only_by_the_independent_updater(tmp_path
     assert moved != opening
 
     def runner(command, **kwargs):
-        if command[5] == "svc_inventory_launchd_batch":
+        if command[0] == "fixture" and command[5] == "svc_inventory_launchd_batch":
             return _launchd_batch(command, fixture, **kwargs)
         return fixture(command, **kwargs)
 
     def observe():
-        adapter = Adapter(obs.package, runner=runner, batch_launchd=True)
-        gate = adapter.one_pass(adapter.read("svc_inventory_catalog"))
+        adapter = obs.adapter(runner, batch_launchd=True)
+        gate = adapter.one_pass(adapter.catalog())
         return collect_enrollment(obs.root, tuple(obs.declarations), adapter=gate).require_complete()
 
     # The installed updater's definition reads the catalog between the normal
@@ -265,20 +266,20 @@ def test_forecast_rejects_duplicate_header_in_the_closing_catalog(tmp_path, monk
 def test_one_pass_inventory_asks_one_property_read_and_runs_no_owner_process(tmp_path):
     obs = _fixture(tmp_path, "complete", bots=8)
     _inventory(obs, one_pass=False)
-    assert obs.spawns.count("svc_bot_unit_owned_by") > 8 and obs.spawns.count("svc_inventory_properties") > 8
+    assert "svc_bot_unit_owned_by" not in obs.spawns and obs.spawns.count("svc_inventory_properties") > 8
     _inventory(obs, one_pass=True)
     assert obs.spawns == ["svc_inventory_properties", "svc_inventory_catalog"]
 
 
 def test_one_pass_answers_each_unit_property_read_once_and_then_asks_again(tmp_path):
     obs = _fixture(tmp_path, "complete")
-    adapter = Adapter(obs.package, runner=obs.runner).one_pass("opening catalog")
+    adapter = obs.adapter().one_pass("opening catalog")
     adapter.prefetch_properties(["owner.service", "alpha.watch.service"])
-    assert adapter.read("svc_inventory_catalog") == "opening catalog"
-    assert adapter.read("svc_inventory_catalog") == obs.catalog()  # the closing read is fresh
+    assert adapter.catalog() == "opening catalog"
+    assert adapter.catalog() == obs.catalog()  # the closing read is fresh
     obs.properties["owner.service"]["ActiveState"] = "inactive"
-    assert "ActiveState=active\n" in adapter.read("svc_inventory_properties", "owner.service")
-    assert "ActiveState=inactive\n" in adapter.read("svc_inventory_properties", "owner.service")
+    assert "ActiveState=active\n" in adapter.properties("owner.service").require()
+    assert "ActiveState=inactive\n" in adapter.properties("owner.service").require()
     assert obs.spawns == ["svc_inventory_properties", "svc_inventory_catalog", "svc_inventory_properties"]
 
 
@@ -297,10 +298,10 @@ def test_a_batch_block_that_is_no_whole_unit_read_leaves_that_unit_to_be_read_al
             obs.spawns.append("batch")
             return subprocess.CompletedProcess(command, 0, whole + "\n" + forged, "")
         return obs.runner(command, **kwargs)
-    adapter = Adapter(obs.package, runner=runner).one_pass("catalog")
+    adapter = obs.adapter(runner).one_pass("catalog")
     adapter.prefetch_properties(["owner.service", "alpha.watch.service"])
-    assert adapter.read("svc_inventory_properties", "owner.service") == whole
-    assert adapter.read("svc_inventory_properties", "alpha.watch.service") == "".join(
+    assert adapter.properties("owner.service").require() == whole
+    assert adapter.properties("alpha.watch.service").require() == "".join(
         f"{key}={value}\n" for key, value in obs.properties["alpha.watch.service"].items())
     assert obs.spawns == ["batch", "svc_inventory_properties"]  # the second unit was read alone
 
@@ -310,7 +311,7 @@ def test_one_pass_owner_reader_is_the_release_reader_with_the_shell_statuses(tmp
     unit = tmp_path / "worker.service"
     owner = tmp_path / "bot"
     owner.mkdir()
-    shell = Adapter(source_package())
+    shell = ShellCallers(source_package())
     one_pass = shell.one_pass("")
     contents = {"owned": f"[Service]\nWorkingDirectory={owner}\n", "other": "[Service]\nWorkingDirectory=/elsewhere\n",
                 "none": "[Service]\nExecStart=/bin/true\n", "ambiguous": "[Service]\n[Service]\n", "missing": None}
@@ -319,9 +320,9 @@ def test_one_pass_owner_reader_is_the_release_reader_with_the_shell_statuses(tmp
         if content is not None:
             unit.write_text(content)
         native = shell.call("svc_bot_unit_owned_by", unit, owner)
-        local = one_pass.call("svc_bot_unit_owned_by", unit, owner)
-        assert (local.returncode, local.stderr) == (native.returncode, native.stderr), label
-        assert local.returncode == {"owned": 0, "other": 1, "none": 2}.get(label, 3)
+        local = one_pass.unit_owner(unit, owner)
+        assert local == native.returncode, label
+        assert local == {"owned": 0, "other": 1, "none": 2}.get(label, 3)
 
 
 # The shell layer: svc_activation_assert_external_each against svc_activation_assert_external, through the real
@@ -351,18 +352,26 @@ case "$1" in
 esac
 """
 
-# Answers the kernel ancestry predicates from $CALLER_ANSWERS; a missing answer is unknown (3).
+# The shell and the in-process check both consume this synthetic kernel response.
 CALLER = """import json, os, sys
-answers = json.load(open(os.environ["CALLER_ANSWERS"]))
-with open(os.environ["UNITS"] + "/calls", "a") as log:
-    log.write("caller " + " ".join(sys.argv[1:]) + "\\n")
-if answers.get("broken"):
-    sys.exit(1)
-if sys.argv[1] == "each":
-    sys.stdout.write("".join(f"{answers.get(m + ' ' + t, 3)}\\n" for m, t in zip(sys.argv[3::2], sys.argv[4::2])))
-    sys.exit(0)
-sys.exit(answers.get(sys.argv[1] + " " + sys.argv[3], 3))
+def each(caller, checks, *, run=None):
+    with open(os.environ["CALLER_ANSWERS"]) as src:
+        answers = json.load(src)
+    with open(os.environ["UNITS"] + "/calls", "a") as log:
+        log.write("caller each " + " ".join([caller, *checks]) + "\\n")
+    return [answers.get(m + ' ' + t, 3) for m, t in zip(checks[::2], checks[1::2])]
+
+if __name__ == "__main__":
+    if sys.argv[1] == "each":
+        sys.stdout.write("".join(f"{rc}\\n" for rc in each(sys.argv[2], sys.argv[3:])))
+    else:
+        sys.exit(each(sys.argv[2], [sys.argv[1], sys.argv[3]])[0])
 """
+
+
+class ShellCallers(Adapter):
+    """Keep the original shell available only as a parity oracle."""
+    _FUNCTIONS = Adapter._FUNCTIONS | {"svc_bot_unit_owned_by", "svc_activation_assert_external", "svc_activation_assert_external_each"}
 
 
 def _show(target, fragment, *, load="loaded", active="active", sub="running", state="enabled",
@@ -375,11 +384,18 @@ def _show(target, fragment, *, load="loaded", active="active", sub="running", st
 
 
 def _native(tmp_path, monkeypatch, system):
+    from claudlobby.standalone.supervisor_launchd import Launchd
+    from claudlobby.standalone.supervisor_systemd import Systemd
+    monkeypatch.setattr("claudlobby.standalone.supervisor.select", Launchd if system == "Darwin" else Systemd)
     native = tmp_path / "native"
     native.mkdir()
     for name in ("supervisor.sh", "bot-unit-owner.py"):
         shutil.copy2(NATIVE / name, native / name)
-    (native / "supervisor-caller.py").write_text(CALLER)
+    (native.parent / "standalone").mkdir()
+    (native.parent / "standalone/supervisor_caller.py").write_text(CALLER)
+    checker = {"__name__": "fixture"}
+    exec(CALLER, checker)
+    monkeypatch.setattr("claudlobby.standalone.supervisor_caller.each", checker["each"])
     tools = tmp_path / "tools"
     tools.mkdir()
     for name, text in (("systemctl", SYSTEMCTL), ("launchctl", LAUNCHCTL), ("uname", f"#!/bin/sh\necho {system}\n")):
@@ -418,14 +434,17 @@ def _linux_units(units):
 
 
 def _compare(adapter, units, pairs, caller="4242"):
+    shell = ShellCallers(adapter.package)
+    prior = shell.call("svc_activation_assert_external_each", caller, *(part for pair in pairs for part in pair))
+    assert prior.returncode == 0
+    expected = [int(rc) for rc in prior.stdout.splitlines()]
     (units / "calls").write_text("")
-    alone = [adapter.call("svc_activation_assert_external", file, target, caller).returncode for file, target in pairs]
+    alone = [adapter.caller_status(file, target, caller) for file, target in pairs]
     alone_calls = (units / "calls").read_text().splitlines()
     (units / "calls").write_text("")
-    batch = adapter.call("svc_activation_assert_external_each", caller, *(part for pair in pairs for part in pair))
+    batch = adapter.caller_statuses(caller, pairs)
     batch_calls = (units / "calls").read_text().splitlines()
-    assert batch.returncode == 0, batch.stderr
-    assert batch.stdout == "".join(f"{status}\n" for status in alone)
+    assert list(batch) == alone == expected
     return alone, alone_calls, batch_calls
 
 
@@ -439,7 +458,7 @@ def test_each_unit_gets_the_status_svc_activation_assert_external_gives_it(tmp_p
     if variant == "a-target-the-read-refuses":
         pairs.append((str(units / "other-name.service"), "j.service"))
     if variant == "no-kernel-answer":
-        answers["broken"] = True
+        answers.clear()
     if variant == "embedded-blank-line":
         # A value holding a blank line: the batch splits into one block too many.
         show = units / "d.timer.show"
@@ -449,8 +468,8 @@ def test_each_unit_gets_the_status_svc_activation_assert_external_gives_it(tmp_p
     (tmp_path / "answers.json").write_text(json.dumps(answers))
     alone, alone_calls, batch_calls = _compare(adapter, units, pairs)
     if variant == "no-kernel-answer":
-        # A failing check exits 1, which the verb reads as its answer, for every unit that asks it.
-        assert alone == [1, 1, 3, 0, 1, 3, 3, 0, 1]
+        # An unreadable process never proves membership or operator authority.
+        assert alone == [3, 3, 3, 0, 3, 3, 3, 0, 3]
     else:
         expected = [0, 1, 3, 0, 0, 3, 3, 0, 3]
         if variant == "embedded-blank-line":
@@ -478,7 +497,7 @@ def test_incomplete_later_launchd_batch_refuses_the_entire_enrollment(tmp_path):
 
     def runner(command, **kwargs):
         if command[5] == "svc_inventory_launchd_batch" and "owner" in command[7:]:
-            return subprocess.CompletedProcess(command, 0, "truncated", "")
+            return {}
         return original(command, **kwargs)
 
     obs.runner = runner
@@ -489,41 +508,40 @@ def test_incomplete_later_launchd_batch_refuses_the_entire_enrollment(tmp_path):
 def test_user_job_lookup_can_finish_before_a_slow_unrelated_gui_batch():
     user_read = threading.Event()
 
-    def runner(command, **kwargs):
-        assert command[5] == "svc_inventory_launchd_batch"
-        domain, label = command[6:]
+    def query(domain, label):
         if label == "slow":
             assert domain == "gui/501" and user_read.wait(2)
         elif domain == "gui/501":
-            return subprocess.CompletedProcess(command, 0, "\0" "113\0", "Could not find service\0")
+            return {domain + "/" + label: PropertyRead(113, "", "Could not find service")}
         else:
             assert (domain, label) == ("user/501", "helper")
             user_read.set()
-        return subprocess.CompletedProcess(command, 0, label + "\0" "0\0", "\0")
+        return {domain + "/" + label: PropertyRead(0, label, "")}
 
-    gate = Adapter(source_package(), runner=runner, batch_launchd=True).one_pass("")
+    adapter = Adapter(source_package(), batch_launchd=True)
+    adapter.launchd_batch = query
+    gate = adapter.one_pass("")
     gate.prefetch_launchd("gui/501", ["slow.plist", "helper.plist"], set())
-    assert gate.call("svc_inventory_properties", "gui/501/slow").stdout == "slow"
-    assert inventory._launchd_missing(gate.call("svc_inventory_properties", "gui/501/helper"))
-    assert gate.call("svc_inventory_properties", "user/501/helper").stdout == "helper"
+    assert gate.properties("gui/501/slow").stdout == "slow"
+    assert inventory._launchd_missing(gate.properties("gui/501/helper"))
+    assert gate.properties("user/501/helper").stdout == "helper"
     assert not gate._launchd
 
 
 def test_forecast_consumes_launchd_batches_before_the_next_window():
-    def runner(command, **kwargs):
-        assert command[5] == "svc_inventory_launchd_batch"
-        labels = command[7:]
+    def query(domain, *labels):
         assert 1 <= len(labels) <= 96
-        return subprocess.CompletedProcess(command, 0, "".join(f"{label}\0" "0\0" for label in labels),
-                                           "\0" * len(labels))
+        return {domain + "/" + label: PropertyRead(0, label, "") for label in labels}
 
-    gate = Adapter(source_package(), runner=runner, batch_launchd=True).one_pass("")
+    adapter = Adapter(source_package(), batch_launchd=True)
+    adapter.launchd_batch = query
+    gate = adapter.one_pass("")
     jobs = {f"job{i}.plist" for i in range(800)}
     seen = set()
     for name in inventory._launchd_jobs(gate, "gui/501", jobs, set()):
         assert 1 <= len(gate._launchd) <= 768
         label = name.removesuffix(".plist")
-        assert gate.call("svc_inventory_properties", "gui/501/" + label).stdout == label
+        assert gate.properties("gui/501/" + label).stdout == label
         seen.add(name)
     assert seen == jobs and not gate._launchd
 
@@ -547,30 +565,28 @@ def test_launchd_forecast_reads_each_label_once_in_the_proved_domain(tmp_path, m
         [f"launchctl print gui/501/{label}" for label in labels] + ["launchctl print user/501/helper"])
     assert before.count("launchctl manageruid") < len(labels)
     for label in labels:
-        result = gate.call("svc_inventory_properties", "gui/501/" + label)
+        result = gate.properties("gui/501/" + label)
         if label in ("owned", "helper", "denied"):
             assert result.returncode == 113
             assert inventory._launchd_missing(result) == (label != "denied")
         else:
             assert result.returncode == 0 and result.stdout == "gui/501/" + label + "\n"
-    assert gate.call("svc_inventory_properties", "user/501/helper").stdout == "user/501/helper\n"
+    assert gate.properties("user/501/helper").stdout == "user/501/helper\n"
     assert (units / "calls").read_text().splitlines() == before
-    gate.call("svc_inventory_properties", "gui/501/owned")
+    gate.properties("gui/501/owned")
     assert (units / "calls").read_text().count("launchctl print gui/501/owned\n") == 2
-    assert adapter.call("svc_inventory_launchd_batch", "gui/999", "owned").returncode == 3
-    assert adapter.call("svc_inventory_launchd_batch", "gui/501", "bad/name").returncode == 3
+    with pytest.raises(inventory.InventoryError):
+        adapter.launchd_batch("gui/999", "owned")
+    with pytest.raises(inventory.InventoryError):
+        adapter.launchd_batch("gui/501", "bad/name")
 
 
-@pytest.mark.parametrize("status,output,error", [
-    (3, "", ""), (0, "truncated", "\0"), (0, "job\0x\0", "\0"),
-    (0, "job\0" "0\0", ""), (0, "job\0" "0\0extra", "\0")])
-def test_partial_launchd_batch_does_not_satisfy_a_gate(tmp_path, status, output, error):
-    def runner(command, **options):
-        return subprocess.CompletedProcess(command, status, output, error)
-
-    gate = Adapter(source_package(), runner=runner, batch_launchd=True).one_pass("")
+@pytest.mark.parametrize("target", [None, "user/501/one", "gui/501/other"])
+def test_partial_launchd_batch_does_not_satisfy_a_gate(target):
+    adapter = Adapter(source_package(), batch_launchd=True)
+    adapter.launchd_batch = lambda *_: {} if target is None else {target: PropertyRead(0, "job", "")}
     with pytest.raises(inventory.InventoryError, match="incomplete launchd"):
-        gate.prefetch_launchd("gui/501", {"one.plist"}, set())
+        adapter.one_pass("").prefetch_launchd("gui/501", {"one.plist"}, set())
 
 
 def test_each_launchd_job_gets_the_status_svc_activation_assert_external_gives_it(tmp_path, monkeypatch):
@@ -592,53 +608,48 @@ def test_forecast_asks_one_fresh_launchd_list_for_all_caller_predicates(tmp_path
     adapter, units = _native(tmp_path, monkeypatch, "Darwin")
     (tmp_path / "answers.json").write_text(json.dumps({
         "launchd 600: 600 700": 1, "launchd -: 600 700": 0}))
-    gate = Adapter(adapter.package, batch_launchd=True).one_pass(adapter.read("svc_inventory_catalog"))
-    gate.read("svc_inventory_catalog")
+    gate = Adapter(adapter.package, batch_launchd=True).one_pass(adapter.catalog())
+    gate.catalog()
     pairs = [(str(units / f"com.example.{name}.plist"), f"gui/501/com.example.{name}") for name in "abc"]
     actual, _, calls = _compare(gate, units, pairs)
     assert actual == [1, 0, 0] and calls.count("launchctl list") == 1
     for file, target in (("relative.plist", "gui/501/relative"), (pairs[0][0], "gui/501/wrong"),
                          (pairs[0][0], "user/501/com.example.a")):
         with pytest.raises(inventory.InventoryError, match="binding"):
-            gate.call("svc_activation_assert_external_each", "4242", file, target)
+            gate.caller_statuses("4242", [(file, target)])
     tool = tmp_path / "tools/launchctl"
     for changed in (LAUNCHCTL.replace("600", "601"), LAUNCHCTL.replace("com.example.other", "com.example.c")):
         tool.write_text(changed)
         with pytest.raises(inventory.CatalogChanged):
-            gate.call("svc_activation_assert_external_each", "4242", *pairs[0])
+            gate.caller_statuses("4242", pairs[:1])
     for malformed in (LAUNCHCTL.replace("600", "1"), LAUNCHCTL.replace("com.example.b", "com.example.a")):
         tool.write_text(malformed)
         with pytest.raises(inventory.InventoryError):
-            gate.call("svc_activation_assert_external_each", "4242", *pairs[0])
+            gate.caller_statuses("4242", pairs[:1])
 
 
-@pytest.mark.parametrize("code, output", [(1, ""), (2, ""), (0, "0\n"), (0, "0\n9\n")])
-def test_forecast_never_retries_bad_kernel_answers_as_successful_singles(tmp_path, monkeypatch, code, output):
+@pytest.mark.parametrize("answers", [[], [0], [0, 9], [False, 1]])
+def test_forecast_never_retries_bad_kernel_answers_as_successful_singles(tmp_path, monkeypatch, answers):
     from claudlobby.commands.operator_context import _external_statuses
 
     adapter, directory = _native(tmp_path, monkeypatch, "Darwin")
-    (adapter.package.native / "supervisor-caller.py").write_text(
-        f"import sys\nif sys.argv[1] == 'each':\n    sys.stdout.write({output!r})\n    sys.exit({code})\n")
-    gate = Adapter(adapter.package, batch_launchd=True).one_pass(adapter.read("svc_inventory_catalog"))
-    gate.read("svc_inventory_catalog")
+    monkeypatch.setattr("claudlobby.standalone.supervisor_caller.each", lambda *a, **kw: answers)
+    gate = Adapter(adapter.package, batch_launchd=True).one_pass(adapter.catalog())
+    gate.catalog()
     units = [SimpleNamespace(installed=[SimpleNamespace(path=directory / (label + ".plist"))],
                              target="gui/501/" + label) for label in ("com.example.a", "com.example.b")]
     (directory / "calls").write_text("")
-    statuses = _external_statuses(gate, units, "4242")
-    if code == 1:
-        assert list(statuses) == [1, 1]
-    else:
-        with pytest.raises(inventory.InventoryError, match="caller evidence"):
-            list(statuses)
+    with pytest.raises(inventory.InventoryError, match="caller evidence"):
+        _external_statuses(gate, units, "4242")
     assert (directory / "calls").read_text().splitlines().count("launchctl list") == 1
 
 
-# The kernel layer: supervisor-caller.py's each answers each predicate as main does.
+# The kernel layer: supervisor_caller.py's each answers each predicate as main does.
 
 def _caller_module():
-    """supervisor-caller.py's functions, sharing one namespace a test can patch."""
+    """supervisor_caller.py's functions, sharing one namespace a test can patch."""
     namespace = {"__name__": "supervisor_caller"}
-    path = NATIVE / "supervisor-caller.py"
+    path = NATIVE.parent / "standalone/supervisor_caller.py"
     exec(compile(path.read_bytes(), str(path), "exec"), namespace)
     return namespace
 
@@ -690,7 +701,7 @@ def test_each_kernel_predicate_is_unknown_when_the_ancestry_moves_or_cannot_be_r
 
 
 def test_the_kernel_check_prints_one_status_per_predicate():
-    script = str(NATIVE / "supervisor-caller.py")
+    script = str(NATIVE.parent / "standalone/supervisor_caller.py")
     result = subprocess.run([sys.executable, script, "each", "1", "launchd", "600:600", "unit", "x.service"],
                             capture_output=True, text=True, check=False)
     assert (result.returncode, result.stdout) == (0, "3\n3\n")  # pid 1 is no ordinary caller
@@ -706,7 +717,7 @@ def _gate(monkeypatch, obs, *, one_pass):
     monkeypatch.setattr(context, "resolve_paths", lambda **_: SimpleNamespace(package=package))
     monkeypatch.setattr(active_config, "read_current_config", lambda *_a, **_k: {})
     monkeypatch.setattr(config_units, "current_git_declarations", lambda *_: tuple(obs.declarations))
-    monkeypatch.setattr(inventory, "Adapter", lambda _package: Adapter(obs.package, runner=obs.runner))
+    monkeypatch.setattr(inventory, "Adapter", lambda _package: obs.adapter())
     if not one_pass:
         monkeypatch.delattr(Adapter, "one_pass")
     for name in ("BOT_ID", "BOT_NAME", "BOT_DIR", "BOT_SERVICE"):
@@ -762,6 +773,6 @@ def test_a_gate_read_starts_a_fixed_number_of_native_processes_whatever_the_unit
     assert spawns[1, True] == spawns[12, True] == [
         "svc_inventory_catalog", "svc_inventory_properties", "svc_inventory_catalog",
         "svc_activation_assert_external_each"]
-    # Unit by unit: a property read, owner reads and an ancestry question for each unit.
+    # Unit by unit, each property and ancestry question still needs a separate read.
     for bots in (1, 12):
-        assert len(spawns[bots, False]) > 3 * (bots + 3)
+        assert len(spawns[bots, False]) > 2 * (bots + 3)

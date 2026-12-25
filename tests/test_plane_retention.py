@@ -355,7 +355,7 @@ def test_host_prune_timer_arms_from_the_host_tier(tmp_path, monkeypatch):
     import shlex
     from tests.package_fixtures import git_package
     from claudlobby.paths import Paths
-    from claudlobby.installation import parse_git_unit_argv
+    from claudlobby.standalone.installation import parse_git_unit_argv
     import claudlobby.composer as comp
     import claudlobby.env_tiers as et
 

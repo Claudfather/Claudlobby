@@ -52,7 +52,7 @@ from claudlobby.report_payload import ReportPayload
 from claudlobby.stdio_json import wire as frame_bytes
 from claudlobby.stop_record import write_stop
 from claudlobby.task_queries import list_task_escalations
-from claudlobby.update_job import update_job_label
+from claudlobby.standalone.update_job import update_job_label
 from claudlobby.update_services import WaitsAtFirstUse
 from tests import (test_host_install as host, test_host_start_again as again, test_linux_system_preinstall as root_steps, test_owner_computer_run as link_run,
                    test_plane_owner_connected_actions_http as actions_door,

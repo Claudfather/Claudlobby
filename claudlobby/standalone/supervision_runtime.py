@@ -16,8 +16,11 @@ import re
 import socket
 import stat
 import subprocess
+import sys
 from time import monotonic
 from typing import TYPE_CHECKING
+
+from .supervision_inventory import InventoryError
 
 if TYPE_CHECKING:
     from .supervision_inventory import Adapter
@@ -51,6 +54,14 @@ def _call(adapter, function, target, *args, timeout=30):
     if result.returncode:
         raise RuntimeEvidenceError(function, target, f"native refusal ({result.returncode})")
     return result.stdout.strip()
+
+
+def observe_unit_state(adapter: Adapter, file: Path | str, target: str):
+    """Report state read failures through the same evidence boundary as other native reads."""
+    try:
+        return adapter.unit_state(file, target)
+    except (InventoryError, OSError, subprocess.SubprocessError) as exc:
+        raise RuntimeEvidenceError("svc_inventory_state", target, "native state unverified") from exc
 
 
 def unit_start_budget(file: Path, content: bytes) -> int:
@@ -99,6 +110,20 @@ def assert_private_endpoint_quiet(socket_path: Path, *, target: str,
             try:
                 probe.connect(str(socket_path))
             except ConnectionRefusedError:
+                if sys.platform == "darwin":
+                    # A full macOS accept queue also returns ECONNREFUSED.
+                    # A datagram connect bypasses that queue. A bound stream
+                    # returns EPROTOTYPE, a stale socket refuses both probes.
+                    try:
+                        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as check:
+                            check.setblocking(False)
+                            check.connect(str(socket_path))
+                    except ConnectionRefusedError:
+                        pass
+                    except OSError as exc:
+                        raise RuntimeEvidenceError("quiescence", target, "socket may still be bound") from exc
+                    else:
+                        raise RuntimeEvidenceError("quiescence", target, "unexpected live datagram socket")
                 socket_state = "refused"
             except OSError as exc:
                 raise RuntimeEvidenceError("quiescence", target, "socket observation unavailable") from exc
@@ -124,11 +149,16 @@ def assert_quiescent(adapter: Adapter, *, installed_file: Path, target: str,
     """
     if type(settle_s) is not int or not 0 <= settle_s <= 999:
         raise RuntimeEvidenceError("quiescence", target, "invalid settle window")
-    observed = _call(adapter, "svc_activation_quiet", target,
-                     installed_file, target, known_cgroup,
-                     *((str(settle_s),) if settle_s else ()), timeout=30 + settle_s)
-    if observed not in {"inactive\tcgroup-empty", "inactive\tno-cgroup-witness"}:
+    from .supervisor import Quiet
+    try:
+        quiet = adapter.observe_quiet(installed_file, target, known_cgroup, settle_s)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise RuntimeEvidenceError("svc_activation_quiet", target, "native observation failed or timed out") from exc
+    except InventoryError as exc:
+        raise RuntimeEvidenceError("svc_activation_quiet", target, "native refusal (3)") from exc
+    if not isinstance(quiet, Quiet):
         raise RuntimeEvidenceError("quiescence", target, "unrecognized native evidence")
+    observed = quiet.value
     for pid in known_pids:
         if type(pid) is not int or pid <= 1:
             raise RuntimeEvidenceError("quiescence", target, "invalid pre-stop PID")
@@ -162,7 +192,10 @@ def assert_native_absent(adapter, *, manager: str, domain: str, target: str, ins
             or any(not item.is_absolute() for item in directories)
             or file.parent.resolve() != file.parent):
         raise RuntimeEvidenceError("absence", target, "invalid frozen native placement")
-    catalog = _call(adapter, "svc_inventory_catalog", target)
+    try:
+        catalog = adapter.catalog()
+    except (InventoryError, OSError, subprocess.SubprocessError) as exc:
+        raise RuntimeEvidenceError("svc_inventory_catalog", target, "native catalog unverified") from exc
     lines = catalog.splitlines()
     expected_domain = target.rsplit("/", 1)[0] if manager == "Darwin" else ""
     if domain != expected_domain:
@@ -181,7 +214,7 @@ def assert_native_absent(adapter, *, manager: str, domain: str, target: str, ins
             raise RuntimeEvidenceError("absence", target, "added native template has loaded instances")
         observed = "template absent"
     else:
-        observed = _call(adapter, "svc_inventory_state", target, file, target)
+        observed = str(observe_unit_state(adapter, file, target))
         expected = "not-found not-found inactive" if manager == "Linux" else "unchanged unloaded inactive"
         if observed != expected:
             raise RuntimeEvidenceError("absence", target, "added native target absence is unproved")

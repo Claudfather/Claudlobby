@@ -16,7 +16,7 @@ def tick(args) -> int:
             "session-export: OFF here (SESSION_EXPORT_ENABLED=0); nothing is exported"
         )
         return 0
-    from ..installation import job_descriptor
+    from ..standalone.installation import job_descriptor
     from ..operation_context import resolve_operation_scope
     from ..session_export import BotOutcome, export_bot
 

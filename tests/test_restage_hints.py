@@ -12,7 +12,7 @@ import pytest
 
 from claudlobby.active_config import load_active_context
 from claudlobby.command_result import CommandFailure
-from claudlobby.installation import install_updater
+from claudlobby.standalone.installation import install_updater
 from tests.fixtures.current_runtime import current_runtime, tmp_path  # noqa: F401
 
 

@@ -66,6 +66,7 @@ claudlobby canary down <ID>  # only the ID printed by up or list; up prints this
 
 # Operations
 claudlobby bot start <bot>  # start a declared bot through the lifecycle owner; one that waits at Claude's first-use screens is started again
+claudlobby bot start <bot> --adopt  # checkpoint and resume a ready orphan under supervision
 claudlobby fleet start  # enroll and start the selected fleet's bots
 claudlobby fleet reconcile  # audit the fleet's supervision state
 claudlobby fleet status  # fleet health dashboard

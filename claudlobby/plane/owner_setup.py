@@ -197,7 +197,7 @@ def check_managed_owner(value, root, installation, *, current=True):
 
 
 def managed_setup(root, grant=None, *, current=True):
-    from ..resources import get_resources
+    from ..standalone.resources import get_resources
     package = get_resources()
     installation = package.installation
     if (installation is None or installation.data_root != root
@@ -310,7 +310,7 @@ def _binding(grant, record):
 
 
 def _continuation(root, grant):
-    from ..installation import Installation
+    from ..standalone.installation import Installation
     cli = Installation(Path(grant.installation), root).cli
     return shlex.join([str(cli), "--root", str(root), "host", "update", "continue"])
 
@@ -706,7 +706,7 @@ class SetupEngine:
 
     def _first_team(self,grant):
         from ..context import declared_paths
-        from ..resources import get_resources
+        from ..standalone.resources import get_resources
         from ..paths import _iter_fleet_dirs
         fresh_owner_setup(self.root)
         target=self.root / "local" / grant.fleet

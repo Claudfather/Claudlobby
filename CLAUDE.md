@@ -63,7 +63,6 @@ One line per script, for routing; operators use the public CLI. **Before changin
 - `keepalive-all.sh` — run keepalive for every bot
 - `reconcile-fleet.sh` — audit supervision state: healthy, orphan, missing, unsupervised-down, unbound
 - `supervisor.sh` — systemd/launchd adapter; the one door for new `systemctl`/`launchctl` calls
-- `supervisor-caller.py` — kernel ancestry check for the adapter, so a bot cannot stop its own coordinator
 - `bot-unit-owner.py` — reads a unit's working directory for the adapter without running it
 - `runtime-admission.sh` — startup and watchdog installation check, and the current update fence
 - `rolling-restart.sh` — restart bots one at a time, each gated on a fresh Telegram `BRIDGE_READY`

@@ -272,8 +272,11 @@ def register_orientation_subparsers(sub, *, list_only=None):
                                        help="Start a new session that resumes from the saved "
                                             "handoff, instead of continuing the current one")
                 elif verb == "start":
-                    # #2713: the way out when a start refuses to continue the retained session.
-                    route.add_argument("--fresh", action="store_true",
+                    mode = route.add_mutually_exclusive_group()
+                    mode.add_argument("--adopt", action="store_true",
+                                      help="Checkpoint a ready session with no installed service, stop its "
+                                           "private server and resume that session under supervision")
+                    mode.add_argument("--fresh", action="store_true",
                                        help="Start a new session that resumes from the saved "
                                             "handoff, instead of continuing the retained one. A "
                                             "session that is not ready is stopped and replaced "

@@ -14,7 +14,7 @@ alert for every other one. Each row names its scope (host, fleet or bot); which
 of them a reader reports is its own choice (fleet-pulse leaves bots to its
 per-bot checks).
 
-The native state is the supervisor adapter's one read (``svc_inventory_failed``):
+The native state is the supervisor adapter's failed-unit read:
 
 - ``failed``: systemd holds the unit in ActiveState=failed, or launchd has the
   job loaded, not running, with a non-zero last exit status.
@@ -31,11 +31,7 @@ from __future__ import annotations
 from pathlib import Path
 import os
 
-from .supervision_inventory import (Adapter, InventoryError, launchd_list_rows, systemd_show_blocks,
-                                    template_of_instance, UnitDeclaration, _catalog, _SYSTEMD_NAME)
-
-_STATE = {"failed": "failed", "activating": "running", "deactivating": "running", "reloading": "running"}
-_SYSTEMD_FIELDS = ("ActiveState", "SubState", "Result", "ExecMainStatus")
+from .supervision_inventory import Adapter, InventoryError, template_of_instance, UnitDeclaration, _catalog
 
 
 def _row(name, declaration, surface, state, detail, template=None) -> dict:
@@ -61,23 +57,19 @@ def read_failed_units(root: Path, *, adapter: Adapter | None = None) -> dict:
     placement = snapshot.get("supervision")
     if placement is None:
         raise InventoryError("failed-unit observation requires committed native placement")
-    manager, domain, directories, _, _ = _catalog(adapter.read("svc_inventory_catalog"))
+    manager, domain, directories, _, _ = _catalog(adapter.catalog())
     if (manager == "Darwin" and placement["domain"] == f"gui/{os.getuid()}"
             and domain == f"user/{os.getuid()}"):
         names = [Path(item["source"]).stem for item in snapshot["units"] if item["platform"] == manager]
         if not names or not hasattr(adapter, "in_selected_gui"):
             raise InventoryError("committed GUI native adapter is unavailable")
         adapter = adapter.in_selected_gui(f"{placement['domain']}/{names[0]}")
-        manager, domain, directories, _, _ = _catalog(adapter.read("svc_inventory_catalog"))
+        manager, domain, directories, _, _ = _catalog(adapter.catalog())
     if (manager != placement["manager"] or domain != placement["domain"]
             or Path(placement["directory"]) not in directories):
         raise InventoryError("failed-unit adapter differs from committed native placement")
-    head, newline, body = adapter.read("svc_inventory_failed").partition("\n")
-    if not newline or head not in ("manager\tLinux", "manager\tDarwin"):
-        raise InventoryError("the supervision adapter named no manager")
-    if body and not body.endswith("\n"):
-        raise InventoryError("incomplete failed-unit output")
-    if head != f"manager\t{manager}":
+    observed = adapter.failed_units()
+    if observed.manager != manager:
         raise InventoryError("failed-unit native manager changed during observation")
     # read_current_config already validates every metadata/installation
     # binding. As with planned_units, this diagnostic does not require all
@@ -89,28 +81,20 @@ def read_failed_units(root: Path, *, adapter: Adapter | None = None) -> dict:
     if len(declared) != sum(item["platform"] == manager for item in snapshot["units"]):
         raise InventoryError("committed failed-unit names are ambiguous")
     units = []
-    if manager == "Linux":
-        for block in systemd_show_blocks(body):
-            if not block.get("Id") or not block.get("ActiveState"):
-                raise InventoryError("a systemctl show block has no Id or ActiveState")
-            name, active = block["Id"], block["ActiveState"]
-            if not _SYSTEMD_NAME.fullmatch(name):
-                raise InventoryError("invalid systemd unit name")
-            template = template_of_instance(name)
-            declaration = declared.get(name) or declared.get(template or "")
-            if declaration is None or active in ("active", "inactive"):
+    for unit in observed.units:
+        if manager == "Linux":
+            template = template_of_instance(unit.name)
+            declaration = declared.get(unit.name) or declared.get(template or "")
+            if declaration is None:
                 continue
-            if active not in _STATE:
+            if unit.state == "unknown":
                 raise InventoryError("unknown systemd ActiveState for an owned unit")
-            units.append(_row(name, declaration, "systemd", _STATE[active],
-                              " ".join(f"{key}={block[key]}" for key in _SYSTEMD_FIELDS if key in block),
-                              declaration.source.name if declaration.source.name != name else None))
-    else:
-        for pid, status, label in launchd_list_rows(body):
-            declaration = declared.get(label + ".plist")
-            if declaration is not None and status != "0":
-                units.append(_row(label, declaration, "launchd", "failed" if pid == "-" else "running",
-                                  f"last exit status {status}" + ("" if pid == "-" else f", running as pid {pid}")))
+            units.append(_row(unit.name, declaration, "systemd", unit.state, unit.detail,
+                              declaration.source.name if declaration.source.name != unit.name else None))
+        else:
+            declaration = declared.get(unit.name + ".plist")
+            if declaration is not None:
+                units.append(_row(unit.name, declaration, "launchd", unit.state, unit.detail))
     units.sort(key=lambda unit: (unit["scope"], unit["fleet"] or "", unit["unit"]))
     if read_current_config(root, installation=installation, revision=package.source_revision) != snapshot:
         raise InventoryError("committed configuration changed during failed-unit observation")

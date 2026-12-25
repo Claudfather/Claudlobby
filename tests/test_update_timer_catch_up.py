@@ -29,6 +29,7 @@ import pytest
 
 from claudlobby import update_services as services
 from claudlobby.git_update import UpdateError
+from tests.package_fixtures import RecordedQuiet
 from tests.test_git_update import update  # noqa: F401 — isolated managed checkout and dependency lock
 
 TIMER, SERVICE = "example.timer", "example.service"
@@ -57,7 +58,7 @@ class Store:
         self.record = deepcopy(value)
 
 
-class Manager:
+class Manager(RecordedQuiet):
     """A user manager, as far as one restored timer and its service go."""
 
     def __init__(self, runtime, *, due):
@@ -97,12 +98,24 @@ class Manager:
                 return  # skipped: the job does not run
         self.runs.append(SERVICE)
 
+    def properties(self, *names, timeout=30):
+        from claudlobby.standalone.supervisor import PropertyRead
+        return PropertyRead.from_process(self.call("svc_inventory_properties", *names, timeout=timeout))
+
+    def activation_snapshot(self, file, target):
+        from claudlobby.standalone.supervisor import UnitState
+        return UnitState(*self.state[target].split())
+
+    def reload_manager(self):
+        from claudlobby.standalone.supervisor import ManagerReload
+        self.calls.append("svc_activation_reload")
+        self._reload()
+        return ManagerReload(True, 0, True)
+
     def call(self, function, *args, timeout=30):
         self.calls.append(function)
         output = ""
-        if function == "svc_activation_reload":
-            self._reload()
-        elif function == "svc_activation_resume":
+        if function == "svc_activation_resume":
             if self.cut == "before-the-start":
                 raise TimeoutError("cut off before the start")
             _, target, desired = args
@@ -113,8 +126,6 @@ class Manager:
                 self.pending = self.due or (self.on_active and bool(self._values(TIMER, "OnActiveSec")))
             if self.cut == "after-the-start":
                 raise TimeoutError("cut off after the start")
-        elif function == "svc_activation_snapshot":
-            output = self.state[args[1]]
         elif function == "svc_inventory_properties":
             def properties(unit):
                 file_state, load, active = self.state[unit].split()
@@ -437,7 +448,7 @@ def test_native_timer_recovers_lost_start_reply_and_runs_next_schedule(update, t
         assert not mark.parent.is_symlink() and not os.path.lexists(mark)
 
     def state(unit):
-        return adapter.read("svc_activation_snapshot", directory / unit, unit).strip()
+        return str(adapter.activation_snapshot(directory / unit, unit))
 
     def wait_for(path, timeout):
         deadline = time.monotonic() + timeout
@@ -468,24 +479,23 @@ def test_native_timer_recovers_lost_start_reply_and_runs_next_schedule(update, t
                 staged.flush()
                 os.link(staged.name, directory / unit)
                 created.append(unit)
-        adapter.read("svc_activation_reload")
+        assert adapter.reload_manager().returncode == 0
         assert state(timer) == state(service) == "static loaded inactive"
         desired = "static loaded active"
         intent = _timer_intent(tmp_path, monkeypatch, tmp_path / timer, directory / timer, desired)
         consumers = _timer_consumers(intent)
         starts = []
-        call = adapter.call
+        resume = adapter.activation_resume
 
-        def lose_reply(function, *args, **kwargs):
-            if function in ("svc_activation_resume", "svc_activation_start"):
-                assert not starts and args == (directory / timer, timer, desired)
-                starts.append(function)
-                result = call(function, *args, **kwargs)
-                assert result.returncode == 0, result.stderr
-                raise TimeoutError("lost reply after successful native start")
-            return call(function, *args, **kwargs)
+        def lose_reply(*args, **kwargs):
+            assert not starts and args == (directory / timer, timer, desired)
+            starts.append("svc_activation_resume")
+            result = resume(*args, **kwargs)
+            assert result.attempted and result.returncode == 0
+            raise TimeoutError("lost reply after successful native start")
 
-        monkeypatch.setattr(adapter, "call", lose_reply)
+        monkeypatch.setattr(adapter, "activation_resume", lose_reply)
+        monkeypatch.setattr(adapter, "activation_start", lambda *a, **kw: pytest.fail("replayed timer start"))
         with git_update.UpdateStore(installation) as store:
             record = prepare(store, target, consumers=consumers)
             request = record["request_id"]
@@ -524,7 +534,7 @@ def test_native_timer_recovers_lost_start_reply_and_runs_next_schedule(update, t
         # checks the fragment and compares the exact source before stopping.
         for unit in reversed(created):
             source, installed = tmp_path / unit, directory / unit
-            assert adapter.read("svc_job_stop_exact", source, installed, unit, "0").endswith("stopped\n")
+            assert adapter.stop_job(source, installed, unit, 0).confirmed
             assert installed.resolve() == installed and installed.read_text() == definitions[unit]
             installed.unlink()
         for path, expected in {**holds, mark: ""}.items():
@@ -537,5 +547,5 @@ def test_native_timer_recovers_lost_start_reply_and_runs_next_schedule(update, t
         if not had_mark_dir and mark.parent.exists():
             mark.parent.rmdir()
         if created:
-            adapter.read("svc_activation_reload")
+            assert adapter.reload_manager().returncode == 0
         absent()

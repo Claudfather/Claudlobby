@@ -395,7 +395,7 @@ def test_staged_authored_library_must_have_produced_the_current_render(managed_c
     from claudlobby import git_update
     from claudlobby.active_config import publish_current_config, snapshot_from_plan
     from claudlobby.config_plan import _digest, _json, read_rendered
-    from claudlobby.installation import Installation
+    from claudlobby.standalone.installation import Installation
 
     bots, _, install = managed_canary
     root = bots.parents[3]

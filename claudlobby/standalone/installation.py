@@ -1010,7 +1010,7 @@ def install_launcher(installation: Installation, *, interpreter: Path) -> None:
 
 def install_updater(installation: Installation, *, interpreter: Path) -> None:
     """Install the independent updater outside the mutable source/environment."""
-    _install_entry(installation, interpreter, Path(__file__).with_name("git_update.py"),
+    _install_entry(installation, interpreter, Path(__file__).parent.parent / "git_update.py",
                    installation.bin / "claudlobby-update")
 
 
@@ -1798,11 +1798,13 @@ def _run_cli(installation, arguments, environment, runtime, fd):
     if not package.is_file() or package.resolve() != package:
         raise InstallationError("recorded source package is unavailable or redirected")
     sys.path.insert(0, str(source))
-    import claudlobby
-    if Path(claudlobby.__file__).resolve() != source / "claudlobby/__init__.py":
+    from importlib.util import find_spec
+    import runpy
+    spec = find_spec("claudlobby")
+    if spec is None or not spec.origin or Path(spec.origin).resolve() != package:
         raise InstallationError("runtime package does not belong to the recorded checkout")
-    from claudlobby.__main__ import main
-    return main(arguments)
+    # Hand off only after the runtime and recorded source have been verified.
+    return runpy.run_module("claudlobby")["main"](arguments)
 
 
 if __name__ == "__main__":

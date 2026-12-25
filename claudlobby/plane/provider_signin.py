@@ -444,7 +444,7 @@ def environment_ready(root, *, replaces=False):
 def replacement_ready(root, installation):
     """May a page offer to replace the saved sign-in? The quick checks ``_link_claude`` makes before its card: a sign-in line to replace (an empty one too), every line readable, no sign-in under way, and no
     update in the way. The run checks Claude's own program too, and it, the writer and begin each check again."""
-    from ..installation import InstallationError, _check_maintenance
+    from ..standalone.installation import InstallationError, _check_maintenance
     try:
         environment_ready(root)
         return False  # nothing to replace: a first sign-in
@@ -1078,12 +1078,12 @@ class ProviderSignin:
         else: self.store_for(grant).authorize(reader,expected=grant,effects=True)
         from .owner_setup import managed_setup
         package=managed_setup(self.store.access.root,grant)
-        from ..installation import _check_maintenance
+        from ..standalone.installation import _check_maintenance
         _check_maintenance(package.installation,native=native)
 
     @contextmanager
     def _runtime(self,reader,grant):
-        from ..installation import _native_lock, _runtime_lock, _check_maintenance, Installation
+        from ..standalone.installation import _native_lock, _runtime_lock, _check_maintenance, Installation
         installation=Installation(Path(grant.installation),self.store.access.root)
         fd=(_runtime_lock if self._finishing else _native_lock)(installation)
         try:

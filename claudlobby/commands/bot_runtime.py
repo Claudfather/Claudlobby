@@ -236,7 +236,8 @@ def _dispatch(args) -> CommandOutput:
             result = set_bot_running(root=root, fleet=args.fleet, bot=args.bot_id,
                                      running=True, restart=action == "restart",
                                      ceiling=ceiling,
-                                     fresh=getattr(args, "fresh", False))
+                                     fresh=getattr(args, "fresh", False),
+                                     adopt=getattr(args, "adopt", False))
     except BotLifecycleError as exc:
         if exc.source_revision is not None:
             data.update(source_revision=exc.source_revision, config_fingerprint=exc.config_fingerprint)
@@ -335,6 +336,9 @@ def _dispatch(args) -> CommandOutput:
             # the way out of a start that refuses (#2713), and its hint does not name bot
             # restart, which refuses the failed or activating unit such a start leaves.
             fresh = action == "start" and getattr(args, "fresh", False)
+            if getattr(args, "adopt", False):
+                raise CommandFailure("unavailable", str(exc), data=data,
+                                     hint="Run fleet reconcile to check the service and private session before retrying.") from exc
             message = (str(exc) if action in {"stop", "restart"} or fresh
                        else "bot native or session readiness cannot be established")
             hint = (f"inspect the exact bot's native unit and private session; the way out is "

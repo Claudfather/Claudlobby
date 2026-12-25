@@ -91,7 +91,7 @@ _WIRING_STATIC = (
 
 def _anchor_values(bot: BotConfig, paths: Paths) -> dict[str, str]:
     """Map each composer-provided path anchor to its resolved absolute value."""
-    from .resources import selected_cli
+    from .standalone.resources import selected_cli
 
     return {
         "CLAUDLOBBY_CLI": str(selected_cli()),

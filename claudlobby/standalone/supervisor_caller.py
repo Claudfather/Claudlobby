@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Kernel membership predicates for supervisor.sh: 0 external, 1 member, 3 unknown."""
+"""Kernel membership predicates for the supervisor adapter: 0 external, 1 member, 3 unknown."""
 
 from pathlib import Path
 import re
@@ -7,14 +7,18 @@ import subprocess
 import sys
 
 
-def ancestry(pid: int) -> list[int]:
+def ancestry(pid: int, *, run=None) -> list[int]:
     chain = []
     while pid > 1:
         if pid in chain or len(chain) >= 256:
             raise ValueError("invalid process ancestry")
         chain.append(pid)
-        result = subprocess.run(["ps", "-p", str(pid), "-o", "ppid="],
-                                check=True, text=True, capture_output=True, timeout=5)
+        command = ["ps", "-p", str(pid), "-o", "ppid="]
+        if run is None:
+            result = subprocess.run(command, check=True, text=True, capture_output=True, timeout=5)
+        else:
+            result = run(command, limit=5)
+            result.check_returncode()
         parent = int(result.stdout.strip())
         if parent < 1:
             raise ValueError("incomplete process ancestry")
@@ -93,16 +97,24 @@ def main(mode: str, caller: str, target: str) -> int:
         return 3
 
 
-def each(caller: str, checks: list[str]) -> list[int]:
+def each(caller: str, checks: list[str], *, run=None) -> list[int]:
     """``main`` for each (mode, target) pair in CHECKS, in order, reading the caller's ancestry once.
 
     The ancestry is read before the first predicate and again after the last; if it
     changed, or cannot be read, every answer is 3. Each process's control groups are
     read once for all predicates.
     """
+    def observe():
+        pid = int(caller)
+        return ancestry(pid) if run is None else ancestry(pid, run=run)
+
     pairs = list(zip(checks[::2], checks[1::2]))
     try:
-        chain = ancestry(int(caller))
+        chain = observe()
+    except subprocess.TimeoutExpired:
+        if run is not None:
+            raise
+        return [3] * len(pairs)
     except (OSError, ValueError, subprocess.SubprocessError):
         return [3] * len(pairs)
     groups, results = {}, []
@@ -112,8 +124,12 @@ def each(caller: str, checks: list[str]) -> list[int]:
         except (OSError, ValueError, subprocess.SubprocessError):
             results.append(3)
     try:
-        if ancestry(int(caller)) != chain:
+        if observe() != chain:
             raise ValueError("process ancestry changed during observation")
+    except subprocess.TimeoutExpired:
+        if run is not None:
+            raise
+        return [3] * len(pairs)
     except (OSError, ValueError, subprocess.SubprocessError):
         return [3] * len(pairs)
     return results

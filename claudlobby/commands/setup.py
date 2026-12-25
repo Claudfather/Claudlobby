@@ -34,12 +34,12 @@ def _host_setup(args) -> CommandOutput:
     if args.fleet is not None or args.seed:
         raise CommandFailure("invalid_argument", "invalid argument: host setup rejects --fleet and --seed")
     from ..bootstrap import prepare_git_installation, BundleError
-    from ..resources import get_resources
+    from ..standalone.resources import get_resources
     from ..supervision_inventory import Adapter, InventoryError, _catalog
 
     try:
         package = get_resources()
-        manager, domain, directories, _, _ = _catalog(Adapter(package).read("svc_inventory_catalog"))
+        manager, domain, directories, _, _ = _catalog(Adapter(package).catalog())
     except (RuntimeError, InventoryError, OSError) as exc:
         raise CommandFailure("unavailable", "unavailable: installed package or native user manager") from exc
     # Bot startup silently skips consent pre-acceptance and trust seeding without jq.
@@ -215,7 +215,7 @@ def _template_content(template: str, fleet: str, repository: str | None, goal: s
     import yaml
 
     from ..config import GITHUB_REPO_RE, ScopeConfig, load_fleet_snapshot
-    from ..resources import get_resources
+    from ..standalone.resources import get_resources
 
     if template not in TEMPLATES:
         raise CommandFailure("invalid_argument", "invalid argument: unsupported team template")
@@ -370,7 +370,7 @@ def _restore_config(destination: Path, written: bytes, prior: bytes | None, crea
 
 def _fleet_setup(args) -> CommandOutput:
     from ..git_update import UpdateError, UpdateStore, _legacy_record, _prepare_update_locked, apply_or_continue
-    from ..resources import get_resources
+    from ..standalone.resources import get_resources
     from .operator_context import require_operator_context
 
     root = _root(args)

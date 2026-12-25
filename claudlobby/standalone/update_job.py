@@ -10,16 +10,16 @@ from __future__ import annotations
 from dataclasses import dataclass
 import base64
 import hashlib
-import json
 import os
 from pathlib import Path
 import plistlib
 import tempfile
 
-from .git_update import UpdateError, _sync, read_update
-from .installation import read_installation, unit_systemd_command
+from . import UpdateError
+from .installation import _sync_directory, read_installation, unit_systemd_command
+from .supervisor import Caller, ExecStart, SupervisorRefused, UnitState
 from .supervision_inventory import (
-    _catalog, _properties, _darwin_print, _darwin_binding, _darwin_disabled,
+    _catalog, _properties, _darwin_print, _darwin_binding,
 )
 
 
@@ -96,7 +96,7 @@ def update_job_definition(installation, *, manager, domain, install_directory, n
 
 
 def _definition(installation, adapter, install_directory, *, native_target=None, parse_catalog=_catalog):
-    manager, domain, directories, names, loaded = parse_catalog(adapter.read("svc_inventory_catalog"))
+    manager, domain, directories, names, loaded = parse_catalog(adapter.catalog())
     if Path(install_directory) not in directories:
         raise UpdateError("updater native directory is absent from the observed search path")
     job = update_job_definition(installation, manager=manager, domain=domain, install_directory=install_directory,
@@ -104,7 +104,7 @@ def _definition(installation, adapter, install_directory, *, native_target=None,
     if not job.installed.exists() and job.installed.name in loaded:
         raise UpdateError("loaded updater name has no owned installed definition")
     if manager == "Darwin":
-        disabled = _darwin_disabled(adapter.read("svc_inventory_disabled", job.target.rsplit("/", 1)[0]))
+        disabled = adapter.disabled(job.target.rsplit("/", 1)[0])
         if disabled.get(job.installed.stem) == "disabled":
             raise UpdateError("updater job has an explicit disabled native override")
     for directory in set(directories):
@@ -137,99 +137,68 @@ def _publish_missing(path, content):
             os.link(temporary, path)  # create-only; never replace a foreign node
         except FileExistsError:
             _check_file(path, content)
-        _sync(path.parent)
+        _sync_directory(path.parent)
     finally:
         temporary.unlink(missing_ok=True)
-
-
-def _check_linux_exec(text, executable):
-    """Validate typed ExecStart, preserving actual argument boundaries.
-
-    systemctl show joins argv with spaces, so that projection cannot establish
-    exact argv. busctl get-property JSON preserves the D-Bus a(sasbttttuii)
-    structure: systemd v252 src/busctl/busctl.c get_property and
-    json_transform_variant. See official busctl(1), --json/get-property.
-    This is a schema floor, not a claim of native acceptance on either host.
-    """
-    def object_pairs(pairs):
-        result = {}
-        for key, value in pairs:
-            if key in result:
-                raise ValueError("duplicate native JSON field")
-            result[key] = value
-        return result
-    try:
-        payload = json.loads(text, object_pairs_hook=object_pairs)
-        if (type(payload) is not dict or set(payload) != {"type", "data"}
-                or payload["type"] != "a(sasbttttuii)" or type(payload["data"]) is not list
-                or len(payload["data"]) != 1):
-            raise ValueError()
-        command = payload["data"][0]
-        if (type(command) is not list or len(command) != 10
-                or command[0] != str(executable) or command[1] != [str(executable), "_run"]
-                or command[2] is not False
-                or any(type(value) is not int or not 0 <= value < 2**64 for value in command[3:7])
-                or type(command[7]) is not int or not 0 <= command[7] < 2**32
-                or any(type(value) is not int or not -(2**31) <= value < 2**31 for value in command[8:])):
-            raise ValueError()
-    except (ValueError, TypeError, KeyError) as exc:
-        raise UpdateError("updater effective executable or argv differs or is unverified") from exc
 
 
 def _observe(job, installation, adapter, *, observed_properties=None, after_launch=False):
     _check_file(job.source, job.content)
     _check_file(job.installed, job.content)
-    props = _properties(adapter.read("svc_inventory_properties", job.target)) if job.manager == "Linux" else None
+    props = _properties(adapter.properties(job.target).require()) if job.manager == "Linux" else None
     if props is not None and props["LoadState"] == "not-found":
         if (props["Id"] != job.target or props["ActiveState"] != "inactive" or props["FragmentPath"]
                 or props["DropInPaths"] or props["WorkingDirectory"] or props["Environment"] or props["ExecStart"]):
             raise UpdateError("absent updater native binding is unknown")
         return "unloaded"
     if observed_properties is None:
-        state = adapter.read("svc_inventory_state", job.installed, job.target).strip().split()
+        state = adapter.unit_state(job.installed, job.target)
     else:
         # Inventory may positively observe a same-UID launchd job outside the
         # caller's control domain. This proves only its exact loaded binding;
         # control callers still require the native state/control-domain check.
         if job.manager != "Darwin":
             raise UpdateError("print observation requires launchd")
-        state = ["unchanged", "loaded", observed_properties["ActiveState"]]
-    if len(state) != 3:
-        raise UpdateError("updater native state is unknown")
+        state = UnitState("unchanged", "loaded", observed_properties["ActiveState"])
     if job.manager == "Linux":
         if (props["Id"] != job.target or props["LoadState"] != "loaded"
                 or props["FragmentPath"] != str(job.installed) or props["DropInPaths"]
                 or props["NeedDaemonReload"] != "no" or props["Triggers"] or props["TriggeredBy"]
                 or props["WorkingDirectory"] != str(installation.directory) or props["Environment"]
-                or state[1] != "loaded"):
+                or state.load != "loaded"):
             raise UpdateError("updater effective native definition differs")
         # start --no-block can advance between the two systemd reads.
-        moved = props["ActiveState"] != state[2]
-        if moved and not (after_launch and (props["ActiveState"], state[2]) in {
+        moved = props["ActiveState"] != state.active
+        if moved and not (after_launch and (props["ActiveState"], state.active) in {
             ("inactive", "activating"), ("inactive", "active"), ("activating", "active"),
         }):
             raise UpdateError("updater native state changed during observation")
-        _check_linux_exec(adapter.read("svc_update_job_exec", job.installed, job.target),
-                          installation.bin / "claudlobby-update")
+        executable = str(installation.bin / "claudlobby-update")
+        try:
+            command = adapter.update_job_exec(job.installed, job.target)
+        except SupervisorRefused as exc:
+            raise UpdateError("updater effective executable or argv differs or is unverified") from exc
+        if command != ExecStart(executable, (executable, "_run"), False):
+            raise UpdateError("updater effective executable or argv differs or is unverified")
         if moved:
             # Recheck the same binding once. Require agreement and no regression.
             settled = _observe(job, installation, adapter)
-            if settled == "running" or (settled == "starting" and state[2] == "activating"):
+            if settled == "running" or (settled == "starting" and state.active == "activating"):
                 return settled
             raise UpdateError("updater native state regressed after launch")
     else:
-        disabled = _darwin_disabled(adapter.read("svc_inventory_disabled", job.target.rsplit("/", 1)[0]))
+        disabled = adapter.disabled(job.target.rsplit("/", 1)[0])
         props = observed_properties if observed_properties is not None else (
-            _darwin_print(adapter.read("svc_inventory_properties", job.target), job.target) if state[1] == "loaded" else {})
+            _darwin_print(adapter.properties(job.target).require(), job.target) if state.load == "loaded" else {})
         bound = _darwin_binding(job.installed.name, job.content, str(job.installed),
-            str(installation.directory), {}, props, state[1] == "loaded", disabled)
-        if bound["EnabledState"] != "enabled" or bound["ActiveState"] != state[2]:
+            str(installation.directory), {}, props, state.load == "loaded", disabled)
+        if bound["EnabledState"] != "enabled" or bound["ActiveState"] != state.active:
             raise UpdateError("updater launchd state or disabling differs")
-    if state[1] == "unloaded" and state[2] == "inactive":
+    if state.load == "unloaded" and state.active == "inactive":
         return "unloaded"
-    if state[1] != "loaded" or state[2] not in {"active", "activating", "inactive", "failed"}:
+    if state.load != "loaded" or state.active not in {"active", "activating", "inactive", "failed"}:
         raise UpdateError("updater native state is unknown")
-    return {"active": "running", "activating": "starting", "inactive": "inactive", "failed": "failed"}[state[2]]
+    return {"active": "running", "activating": "starting", "inactive": "inactive", "failed": "failed"}[state.active]
 
 
 def observe_update_job(installation, adapter, install_directory, *, native_target=None):
@@ -238,11 +207,14 @@ def observe_update_job(installation, adapter, install_directory, *, native_targe
     return {"target": job.target, "state": _observe(job, installation, adapter)}
 
 
-def _native(adapter, operation, job):
-    result = adapter.call(operation, job.installed, job.target, timeout=30)
-    if result.returncode:
+def _native(operation, job):
+    try:
+        result = operation(job.installed, job.target)
+    except SupervisorRefused as exc:
+        raise UpdateError("updater native request refused or outcome unknown; reobserve the same job") from exc
+    if result.outcome is None:
         raise UpdateError("updater native request refused or outcome unknown; reobserve the same job")
-    return result.stdout.strip()
+    return result.outcome
 
 
 def prepare_update_job(installation, adapter, install_directory):
@@ -255,15 +227,14 @@ def prepare_update_job(installation, adapter, install_directory):
     _publish_missing(job.source, job.content)
     _publish_missing(job.installed, job.content)
     # No enable, disable, bootout, restart or kickstart belongs to enrollment.
-    outcome = _native(adapter, "svc_update_job_enroll_exact", job)
+    outcome = _native(adapter.enroll_update_job, job)
     if outcome not in {"enrolled", "already-enrolled", "already-running"}:
         raise UpdateError("updater enrollment was not acknowledged")
     return {"target": job.target, "state": _observe(job, installation, adapter)}
 
 
-def run_update_job(installation, adapter, install_directory, *, native_target=None):
+def run_update_job(installation, adapter, install_directory, *, record, native_target=None):
     """Start/resume only the current prepared operation; attach if already active."""
-    record = read_update(installation)
     if (record is None or record["phase"] == "prepare" or not record.get("finalized", True)
             or record["phase"] == "done" and not record.get("health_errors")):
         raise UpdateError("no prepared update requires the independent job")
@@ -273,7 +244,7 @@ def run_update_job(installation, adapter, install_directory, *, native_target=No
         return {"request_id": record["request_id"], "target": job.target, "state": state}
     if state not in {"inactive", "failed"}:
         raise UpdateError("updater job is not enrolled and inactive")
-    outcome = _native(adapter, "svc_update_job_run_exact", job)
+    outcome = _native(adapter.run_update_job, job)
     if outcome not in {"run-requested", "already-running"}:
         raise UpdateError("updater native launch was not acknowledged")
     return {"request_id": record["request_id"], "target": job.target,
@@ -304,13 +275,11 @@ def verify_update_job_runner(installation, adapter, install_directory, *, native
 
     The copied stdlib runner uses the same retained definition and canonical
     supervisor ancestry operation when mutable source/environment are absent.
-    Return code one means this exact job hosts the caller, not native failure.
+    Only positive membership in this exact job can authorize the runner.
     """
     job = _definition(installation, adapter, install_directory, native_target=native_target)
     if _observe(job, installation, adapter) not in {"running", "starting"}:
         raise UpdateError("independent updater is not running in its native job")
-    result = adapter.call("svc_activation_assert_external", job.installed, job.target,
-                          str(os.getpid()), timeout=30)
-    if result.returncode != 1:
+    if adapter.caller_status(job.installed, job.target, str(os.getpid())) is not Caller.MEMBER:
         raise UpdateError("updater caller is external to its exact native job or membership is unknown")
     return {"target": job.target, "native_member": True}

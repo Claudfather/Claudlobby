@@ -30,7 +30,7 @@ def test_missing_host_state_never_creates_an_install(tmp_path):
 @pytest.fixture
 def git_current(tmp_path, monkeypatch):
     from claudlobby import active_config, runtime_admission
-    from claudlobby.installation import install_launcher
+    from claudlobby.standalone.installation import install_launcher
     from tests.test_package_resources import _source_installation
 
     installation = _source_installation(tmp_path)
@@ -74,7 +74,7 @@ def test_git_admission_routes_actual_identity_without_environment_selector(git_c
 
 
 def test_git_current_admission_returns_configuration_and_preserves_launcher_lock(git_current):
-    from claudlobby.installation import _runtime_lock, native_start_fence, InstallationError
+    from claudlobby.standalone.installation import _runtime_lock, native_start_fence, InstallationError
     from claudlobby.runtime_admission import GitCurrentRuntime
 
     installation, snapshot = git_current
@@ -138,7 +138,7 @@ def test_git_current_admission_refuses_drift_before_effect(git_current, monkeypa
 
 def test_shared_git_route_comparison_binds_configuration_and_installation(git_current):
     from types import SimpleNamespace
-    from claudlobby.resources import get_resources
+    from claudlobby.standalone.resources import get_resources
     from claudlobby.runtime_admission import GitCurrentRuntime, runtime_route_matches, runtime_provenance
     installation, snapshot = git_current
     package = get_resources(installation=installation)
@@ -155,7 +155,7 @@ def test_shared_git_route_comparison_binds_configuration_and_installation(git_cu
     route.release_id = "r-" + "c" * 64
     assert not runtime_route_matches(current, route)
     route.release_id = None
-    from claudlobby.installation import Installation
+    from claudlobby.standalone.installation import Installation
     other = replace(package, installation=Installation(installation.directory.parent / "other", installation.data_root))
     assert not runtime_route_matches(current, route, package=other)
 

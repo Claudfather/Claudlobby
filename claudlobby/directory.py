@@ -8,7 +8,7 @@ from .command_result import CommandFailure
 from .config_plan import PlanError
 from .context import Context, resolve_paths
 from .operation_context import directory_context, is_generated_caller
-from .resources import PackageResources
+from .standalone.resources import PackageResources
 
 
 # Frozen inputs for all fleets are held together in one JSON file.

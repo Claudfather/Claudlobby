@@ -12,7 +12,7 @@ import pytest
 from claudlobby import owner_address
 from claudlobby.command_result import CommandFailure
 from claudlobby.commands import host_owner_connect as command
-from claudlobby.installation import InstallationError
+from claudlobby.standalone.installation import InstallationError
 from claudlobby.owner_address import AddressRefused, INSTALL, LOGINCTL, REMOVE, SYSTEMCTL, TAILSCALE, TIMEOUT, TRUE
 from claudlobby.plane.ids import ensure_host_uid
 from claudlobby.plane.owner_access import AccessDenied, AccessUnavailable, OwnerAccess

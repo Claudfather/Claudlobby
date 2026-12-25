@@ -21,10 +21,10 @@ from . import first_use
 from .config_units import current_git_declarations, staged_git_declarations
 from .git_update import UpdateError, _sync, healthy_done, own_setting, record_coverage, this_run
 from .supervision_inventory import (
-    FileSnapshot, UnobservableLoadedJobs, collect_enrollment, is_unit_template, read_observed, validate_darwin_unit,
+    FileSnapshot, InventoryError, UnobservableLoadedJobs, collect_enrollment, is_unit_template, read_observed, validate_darwin_unit,
     _environment, _darwin_source, _catalog, _wanted_by, _enablement,
 )
-from .supervision_runtime import (_call, assert_quiescent, assert_native_absent, unit_start_budget,
+from .standalone.supervision_runtime import (_call, observe_unit_state, assert_quiescent, assert_native_absent, unit_start_budget,
                                   assert_private_endpoint_quiet, RuntimeEvidenceError)
 
 
@@ -269,7 +269,7 @@ def _in_groups(adapter):
         return adapter
     adapter = copy(adapter)
     adapter.batch_launchd = True
-    return adapter.one_pass(adapter.read("svc_inventory_catalog"))
+    return adapter.one_pass(adapter.catalog())
 
 
 def freeze_service_intent(current_snapshot, adapter, install_directory, *, candidate_snapshot=None, rendered=None, baseline=None):
@@ -281,7 +281,7 @@ def freeze_service_intent(current_snapshot, adapter, install_directory, *, candi
     if baseline is not None:
         if current_snapshot is not None or baseline.install_directory != install_directory or baseline.manager != manager:
             raise UpdateError('sealed conversion native placement differs')
-        observed_manager, observed_domain, _, _, _ = _catalog(adapter.read("svc_inventory_catalog"))
+        observed_manager, observed_domain, _, _, _ = _catalog(adapter.catalog())
         if (observed_manager, observed_domain) != (baseline.manager, baseline.domain):
             raise UpdateError("sealed conversion requires its original native manager domain")
         inventory = read_whole_inventory(lambda: collect_enrollment(
@@ -443,6 +443,44 @@ def _native(adapter, row, function, *args, timeout=30):
     return _call(adapter, function, row["target"], *args, timeout=timeout)
 
 
+def _activate(adapter, row, file, *, saved=None, starts=False, timeout=30):
+    """The caller journals pending before requesting a start and owns readiness."""
+    target = row["target"]
+    note = _start_cause(row, starts)
+    if saved is None:
+        _activation_effect("svc_activation_start", target, adapter.activation_start, file, target, *note, timeout=timeout)
+    else:
+        _activation_effect("svc_activation_resume", target, adapter.activation_resume, file, target, saved,
+                           *note, timeout=timeout)
+
+
+def _activation_effect(operation, target, action, *args, timeout):
+    try:
+        result = action(*args, timeout=timeout)
+    except InventoryError as exc:
+        raise RuntimeEvidenceError(operation, target, "native refusal (3)") from exc
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise RuntimeEvidenceError(operation, target, "native observation failed or timed out") from exc
+    if result.returncode:
+        raise RuntimeEvidenceError(operation, target, f"native refusal ({result.returncode})")
+
+
+def _reload_manager(adapter, row):
+    try:
+        result = adapter.reload_manager()
+    except (InventoryError, OSError, subprocess.SubprocessError) as exc:
+        raise RuntimeEvidenceError("svc_activation_reload", row["target"], "native observation failed or timed out") from exc
+    if not result.attempted or result.returncode:
+        raise RuntimeEvidenceError("svc_activation_reload", row["target"], f"native refusal ({result.returncode})")
+
+
+def _activation_snapshot(adapter, file, target):
+    try:
+        return str(adapter.activation_snapshot(file, target))
+    except (InventoryError, OSError, subprocess.SubprocessError) as exc:
+        raise RuntimeEvidenceError("svc_activation_snapshot", target, "native snapshot unverified") from exc
+
+
 def _prepare_bot_readiness(store, record, progress, row, adapter, root):
     """Retain the lifecycle's readiness fence before this bot's native start."""
     if progress.get("readiness") is None:
@@ -487,9 +525,8 @@ def service_is_back(adapter, progress):
         return False
     added = row.get("kind") == "added"
     try:
-        observed = _native(adapter, row, "svc_inventory_state", row["destination"] if added else _file(row),
-                           row["target"])
-        return observed.split()[1] == ("loaded" if added else row["restore_native"].split()[1])
+        observed = observe_unit_state(adapter, row["destination"] if added else _file(row), row["target"])
+        return observed.load == ("loaded" if added else row["restore_native"].split()[1])
     except Exception:
         return None
 
@@ -503,8 +540,9 @@ def _start_past_first_use(store, record, progress, row, adapter, root, source, i
         progress["readiness"] = None
         try:
             _prepare_bot_readiness(store, record, progress, row, adapter, root)
-            _native(adapter, row, "svc_bot_enroll_exact", source, installed, row["target"], *_start_cause(row, True),
-                    timeout=unit_start_budget(source, source.read_bytes()))
+            _activation_effect("svc_bot_enroll_exact", row["target"], adapter.bot_enroll,
+                               source, installed, row["target"], *_start_cause(row, True),
+                               timeout=unit_start_budget(source, source.read_bytes()))
         except (OSError, ValueError, RuntimeError) as exc:
             raise WaitsAtFirstUse(seen, exc) from exc
 
@@ -660,8 +698,8 @@ def _preserved_mask_quiet(row, adapter):
     if os.path.lexists(retained["installed_path"]):
         raise UpdateError("installed definition would shadow the preserved runtime mask")
     _check(retained["snapshot"])
-    observed = _native(adapter, row, "svc_inventory_state", retained["installed_path"], row["target"]).split()
-    if len(observed) != 3 or observed[:2] != ["masked-runtime", "masked"] or observed[2] not in {"inactive", "failed"}:
+    observed = observe_unit_state(adapter, retained["installed_path"], row["target"])
+    if observed[:2] != ("masked-runtime", "masked") or observed.active not in {"inactive", "failed"}:
         raise UpdateError("preserved runtime mask is no longer the effective quiet native state")
     binding = row["bot_binding"]
     socket = Path(binding[2]) / f"tmux-{os.getuid()}" / binding[1] if binding else None
@@ -674,11 +712,11 @@ _PAUSED = "paused, runtime mask preserved; installed publication withheld"
 
 def _bot_runs(adapter, row, installed, key):
     """Does this bot run with a ready session, and what was read."""
-    state = _native(adapter, row, "svc_inventory_state", installed, key)
+    state = observe_unit_state(adapter, installed, key)
     # launchd's job ends once it has launched the session, which lives on.
-    if state.split()[1:] != ["loaded", "active"] and not (
-            row["manager"] == "Darwin" and state == "unchanged loaded inactive"):
-        return False, state
+    if (state.load, state.active) != ("loaded", "active") and not (
+            row["manager"] == "Darwin" and state == ("unchanged", "loaded", "inactive")):
+        return False, str(state)
     session = _native(adapter, row, "svc_bot_session_observe", *row["bot_binding"], installed, key)
     return session == "ready", f"{state}, session {session}"
 
@@ -829,8 +867,8 @@ def _stop_carried_out(adapter, row, key):
     from .stop_record import read_stop
     installed = Path(_file(row))
     return (read_stop(Path(row["bot_binding"][0])) is not None and not os.path.lexists(installed)
-            and _native(adapter, row, "svc_inventory_state", installed, key)
-            in {"not-found not-found inactive", "unchanged unloaded inactive"})
+            and observe_unit_state(adapter, installed, key)
+            in {("not-found", "not-found", "inactive"), ("unchanged", "unloaded", "inactive")})
 
 
 def quiesce_consumer(store, key, adapter):
@@ -864,9 +902,14 @@ def quiesce_consumer(store, key, adapter):
     if not is_unit_template(key) and progress.get("stop") is None and (progress.get("park") is None or row.get("legacy_parked")):
         if not row.get("legacy_parked"):
             _check(row["installed"][0])
-        _native(adapter, row, "svc_activation_assert_external", _file(row), key, str(os.getpid()))
-        observed = _native(adapter, row, "svc_inventory_state" if row.get("legacy_parked")
-                           else "svc_activation_snapshot", _file(row), key)
+        try:
+            caller = adapter.caller_status(_file(row), key, str(os.getpid()))
+        except (InventoryError, OSError, subprocess.SubprocessError) as exc:
+            raise RuntimeEvidenceError("svc_activation_assert_external", key, "native observation failed or timed out") from exc
+        if caller != 0:
+            raise RuntimeEvidenceError("svc_activation_assert_external", key, f"native refusal ({caller})")
+        observed = (str(observe_unit_state(adapter, _file(row), key)) if row.get("legacy_parked")
+                    else _activation_snapshot(adapter, _file(row), key))
         if not native_state_matches(row, observed, stopping=True):
             raise _drifted("native state", key, row["saved_native"], observed, _drift_remedy(row, key, observed))
         if row["bot_binding"] and not row.get("legacy_parked") and not progress.get("session_gone"):
@@ -910,8 +953,8 @@ def quiesce_consumer(store, key, adapter):
             capability = ("bot-owned", *row["bot_binding"])
         elif row["manager"] == "Linux" and row["scheduled"]:
             capability = ("timer-owned",)
-        _native(adapter, row, "svc_activation_pause", _file(row), key, row["restore_native"],
-                str(os.getpid()), *capability, timeout=120)
+        _activation_effect("svc_activation_pause", key, adapter.activation_pause, _file(row), key,
+                           row["restore_native"], str(os.getpid()), *capability, timeout=120)
     observe_quiet(store, key, adapter)
     # observe_quiet reloads the same record; preserve its fresh receipt.
     record, progress, row = _row(store, key)
@@ -957,9 +1000,8 @@ def _started_since(store, record, progress, row, adapter, installed, observed):
     """
     if observed.split()[1] != "loaded" or not _bot_runs(adapter, row, installed, row["target"])[0]:
         return False
-    # On Linux the installed file hides a mask that the update's own pause left (supervisor.sh,
-    # svc_activation_clear_runtime_mask). This takes it away, and starts nothing that runs.
-    _native(adapter, row, "svc_activation_resume", installed, row["target"], observed)
+    # Resume clears the runtime mask hidden by the installed Linux file.
+    _activate(adapter, row, installed, saved=observed)
     progress.update(restore="done", outcome=STARTED_SINCE)
     store.save(record)
     return True
@@ -992,12 +1034,12 @@ def _turn_off(store, record, progress, row, adapter):
             _sync(link.parent)
     progress["restore"] = "pending"
     store.save(record)
-    if row["manager"] == "Darwin" and _native(
-            adapter, row, "svc_inventory_state", installed, row["target"]).split()[1] == "loaded":
+    if row["manager"] == "Darwin" and observe_unit_state(adapter, installed, row["target"]).load == "loaded":
         # A restart since the stop loaded it again.
-        _native(adapter, row, "svc_activation_pause", installed, row["target"], row["restore_native"],
-                str(os.getpid()), timeout=120)
-    _native(adapter, row, "svc_activation_retire", installed, row["target"])
+        _activation_effect("svc_activation_pause", row["target"], adapter.activation_pause, installed,
+                           row["target"], row["restore_native"], str(os.getpid()), timeout=120)
+    _activation_effect("svc_activation_retire", row["target"], adapter.activation_retire,
+                       installed, row["target"], timeout=30)
     progress.update(restore="done", outcome="turned off")
     store.save(record)
     return progress
@@ -1130,7 +1172,7 @@ def restore_consumer(store, key, adapter, current_snapshot):
         defer_load = was_stopped and launches_at_load
     if defer_load:
         _darwin(adapter, restored)
-        observed = _native(adapter, row, "svc_inventory_state", source, key)
+        observed = str(observe_unit_state(adapter, source, key))
         if observed != "unchanged unloaded inactive":
             raise UpdateError("previously stopped launchd consumer is not unloaded and inactive")
         progress["outcome"] = "stopped, deferred native load"
@@ -1141,7 +1183,7 @@ def restore_consumer(store, key, adapter, current_snapshot):
     if row["bot_binding"] and row["disposition"] != "running":
         desired = " ".join(desired.split()[:2] + ["inactive"])
     held = _held_start(row, key, desired)
-    observed = _native(adapter, row, "svc_activation_snapshot", source, key)
+    observed = _activation_snapshot(adapter, source, key)
     if progress["restore"] == "files":
         _darwin(adapter, restored)
         if row["bot_binding"] and row["disposition"] == "running":
@@ -1156,21 +1198,20 @@ def restore_consumer(store, key, adapter, current_snapshot):
         # The resume starts a running bot on Linux (its unit saved active) and
         # on launchd when the definition launches at load.
         running = bool(row["bot_binding"]) and row["disposition"] == "running"
-        _native(adapter, row, "svc_activation_resume", source, key, desired,
-                *_start_cause(row, running and (row["manager"] == "Linux" or launches_at_load)),
-                timeout=unit_start_budget(source, source.read_bytes()))
+        _activate(adapter, row, source, saved=desired,
+                  starts=running and (row["manager"] == "Linux" or launches_at_load),
+                  timeout=unit_start_budget(source, source.read_bytes()))
         if held:
             _await_held_elapse(adapter, row, held)
-        observed = _native(adapter, row, "svc_activation_snapshot", source, key)
+        observed = _activation_snapshot(adapter, source, key)
         if (row["manager"] == "Darwin" and not row["scheduled"]
                 and (row["disposition"] == "running" or desired.endswith(" active"))
                 and not (row["bot_binding"] and (policy.get("RunAtLoad") or policy.get("KeepAlive")))
                 and observed.endswith(" inactive")):
             progress["start"] = "pending"
             store.save(record)
-            _native(adapter, row, "svc_activation_start", source, key, *_start_cause(row, running),
-                    timeout=unit_start_budget(source, source.read_bytes()))
-            observed = _native(adapter, row, "svc_activation_snapshot", source, key)
+            _activate(adapter, row, source, starts=running, timeout=unit_start_budget(source, source.read_bytes()))
+            observed = _activation_snapshot(adapter, source, key)
     if held:
         _release_held_start(adapter, row, source, held, store, record)
     expected = observed == desired
@@ -1223,13 +1264,24 @@ def _held_start(row, key, desired):
             "mark": runtime / "claudlobby-update-held-start" / service}
 
 
+def _timer_properties(adapter, row, *names, timeout=30):
+    from .standalone.supervisor import SupervisorRefused
+    try:
+        result = adapter.properties(*names, timeout=timeout)
+    except (OSError, subprocess.SubprocessError, SupervisorRefused) as exc:
+        raise RuntimeEvidenceError("svc_inventory_properties", row["target"], "native observation failed or timed out") from exc
+    if result.returncode:
+        raise RuntimeEvidenceError("svc_inventory_properties", row["target"], f"native refusal ({result.returncode})")
+    return result.stdout.strip()
+
+
 def _drop_ins(adapter, row, unit):
-    props = _hold_properties(unit, _native(adapter, row, "svc_inventory_properties", unit))
+    props = _hold_properties(unit, _timer_properties(adapter, row, unit))
     return props["DropInPaths"].split()
 
 
 def _hold_properties(unit, block):
-    from .supervision_inventory import _key_values
+    from .standalone.supervision_inventory import _key_values
     props = _key_values(block.splitlines())
     if props.get("Id") != unit or "DropInPaths" not in props:
         raise UpdateError("held unit properties are not exact")
@@ -1241,7 +1293,7 @@ def _released_drop_ins(adapter, row, service, observe_timer):
     if observe_timer:
         timer = row["target"]
         try:
-            blocks = _native(adapter, row, "svc_inventory_properties", service, timer, timeout=1).split("\n\n")
+            blocks = _timer_properties(adapter, row, service, timer, timeout=1).split("\n\n")
             if len(blocks) == 2:
                 job = _hold_properties(service, blocks[0])
                 schedule = _hold_properties(timer, blocks[1])
@@ -1294,7 +1346,7 @@ def _hold_start(adapter, row, held):
     mark.parent.mkdir(mode=0o700, exist_ok=True)
     _write_hold(held["timer_hold"], "[Timer]\nOnActiveSec=1us\nAccuracySec=1us\nRandomizedDelaySec=0\n")
     _write_hold(held["service_hold"], f"[Service]\nExecCondition=\nExecCondition=/bin/sh -c ': >{mark}; exit 1'\n")
-    _native(adapter, row, "svc_activation_reload")
+    _reload_manager(adapter, row)
     if _drop_ins(adapter, row, held["service"]) != [str(held["service_hold"])]:
         raise UpdateError("restored timer's service did not load its hold")
 
@@ -1323,8 +1375,7 @@ def _release_held_start(adapter, row, source, held, store, record):
         if marked:
             mark.unlink(missing_ok=True)
         return
-    if (not marked and _native(adapter, row, "svc_activation_snapshot", source,
-                               row["target"]).split()[-1] == "active"):
+    if (not marked and _activation_snapshot(adapter, source, row["target"]).split()[-1] == "active"):
         raise UpdateError("restored timer has not taken its held start; its service stays held")
     # Capture the skip before removing its only witness. A marked trigger
     # can be synthetic. It proves neither a missed schedule nor a job run.
@@ -1338,7 +1389,7 @@ def _release_held_start(adapter, row, source, held, store, record):
             path.parent.rmdir()
         except OSError:
             pass  # the directory holds another drop-in
-    _native(adapter, row, "svc_activation_reload")
+    _reload_manager(adapter, row)
     service_drop_ins, timer_clear = _released_drop_ins(
         adapter, row, held["service"], marked and record.get("coverage"))
     if str(service_hold) in service_drop_ins:
@@ -1350,7 +1401,7 @@ def _release_held_start(adapter, row, source, held, store, record):
 
 def observe_added_absence(row, adapter):
     """Prove an approved new target is absent; no saved state is invented."""
-    manager, domain, directories, names, loaded = _catalog(adapter.read("svc_inventory_catalog"))
+    manager, domain, directories, names, loaded = _catalog(adapter.catalog())
     source = Path(row["declaration"]["source"])
     installed = Path(row["destination"])
     if manager != row["manager"] or installed.parent not in directories:
@@ -1373,11 +1424,10 @@ def observe_added_absence(row, adapter):
 
 def _freeze_added(snapshot, adapter, directory, declaration, item, content, paired):
     from .stop_record import read_stop
-    from .supervision_inventory import _darwin_disabled
     import plistlib
 
     source = declaration.source
-    manager, domain, directories, _, _ = _catalog(adapter.read("svc_inventory_catalog"))
+    manager, domain, directories, _, _ = _catalog(adapter.catalog())
     placement = snapshot.get("supervision")
     if (placement is None or placement != {"manager": manager, "domain": domain, "directory": str(directory)}
             or directory not in directories or not directory.is_dir() or directory.stat().st_uid != os.getuid()
@@ -1409,7 +1459,7 @@ def _freeze_added(snapshot, adapter, directory, declaration, item, content, pair
         if row["disposition"] == "uninstalled":
             row["enroll"] = False
     if manager == "Darwin":
-        row["enabled"] = _darwin_disabled(adapter.read("svc_inventory_disabled", domain)).get(source.stem) != "disabled"
+        row["enabled"] = adapter.disabled(domain).get(source.stem) != "disabled"
     else:
         wanted = _wanted_by(content, source, paired)
         row["enablement"] = _enablement({"installed": row["destination"], "original": False}, wanted, {})
@@ -1475,7 +1525,7 @@ def _restore_added(store, record, progress, row, adapter, snapshot):
         if not link.is_symlink() or os.readlink(link) != str(installed):
             raise UpdateError("added enablement link is foreign")
     if row["manager"] == "Linux":
-        _native(adapter, row, "svc_activation_reload")
+        _reload_manager(adapter, row)
     # The canonical inventory proves effective bindings after publication too.
     # A timer's ownership and trigger proof also requires its restored service.
     selected = {source.name}
@@ -1486,7 +1536,7 @@ def _restore_added(store, record, progress, row, adapter, snapshot):
     if is_unit_template(row["target"]):
         progress["restore"] = "done"
         store.save(record); return progress
-    observed = _native(adapter, row, "svc_inventory_state", installed, row["target"])
+    observed = str(observe_unit_state(adapter, installed, row["target"]))
     should_start = row["enabled"] and not (row["manager"] == "Linux" and row["scheduled"] and source.suffix != ".timer")
     if progress["restore"] == "files":
         if row["bot_binding"] and should_start:
@@ -1497,19 +1547,16 @@ def _restore_added(store, record, progress, row, adapter, snapshot):
             _forget_last_run(source.name)
         _start_pending(store, record, progress)
         if row["manager"] == "Darwin" and row["enabled"]:
-            _native(adapter, row, "svc_activation_resume", installed, row["target"], "unchanged loaded inactive",
-                    *_start_cause(row, should_start and row["run_at_load"]),
-                    timeout=unit_start_budget(source, content))
+            _activate(adapter, row, installed, saved="unchanged loaded inactive",
+                      starts=should_start and row["run_at_load"], timeout=unit_start_budget(source, content))
         elif should_start:
-            _native(adapter, row, "svc_activation_start", installed, row["target"], *_start_cause(row, True),
-                    timeout=unit_start_budget(source, content))
-        observed = _native(adapter, row, "svc_inventory_state", installed, row["target"])
+            _activate(adapter, row, installed, starts=True, timeout=unit_start_budget(source, content))
+        observed = str(observe_unit_state(adapter, installed, row["target"]))
     if row["manager"] == "Darwin" and should_start and not row["scheduled"] and not row["run_at_load"] and observed == "unchanged loaded inactive":
         if progress.get("start") is None:
             progress["start"] = "pending"; store.save(record)
-            _native(adapter, row, "svc_activation_start", installed, row["target"], *_start_cause(row, True),
-                    timeout=unit_start_budget(source, content))
-            observed = _native(adapter, row, "svc_inventory_state", installed, row["target"])
+            _activate(adapter, row, installed, starts=True, timeout=unit_start_budget(source, content))
+            observed = str(observe_unit_state(adapter, installed, row["target"]))
     expected = (observed.endswith(" active") if should_start and not row["scheduled"] else
                 observed.startswith("unchanged loaded ") if row["manager"] == "Darwin" and row["enabled"] else
                 observed == "unchanged unloaded inactive" if row["manager"] == "Darwin" else

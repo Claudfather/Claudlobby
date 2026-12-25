@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict
+import shlex
 
 from ..command_result import CommandFailure, CommandOutput
 from ..runtime_admission import runtime_provenance
@@ -70,13 +71,18 @@ def dispatch(args) -> CommandOutput:
                      f"marked {len(result.bots_marked)} running bot(s) for idle reload.",)
         elif action == "reconcile":
             result = reconcile_fleet(root=root, fleet=args.fleet)
-            data = {"fleet": result.fleet, "release_id": result.release_id,
-                    "bots": [asdict(bot) for bot in result.bots],
+            rows = [asdict(bot) for bot in result.bots]
+            selection = ["--root", str(root)] if args.root is not None else []
+            for row in rows:
+                if row["state"] == "orphan":
+                    row["repair"] = shlex.join(["claudlobby", *selection, "--fleet", result.fleet,
+                                                "bot", "start", row["bot"], "--adopt"])
+            data = {"fleet": result.fleet, "release_id": result.release_id, "bots": rows,
                     "source": "selected configuration and native inventory", **runtime_provenance(result)}
-            lines = tuple(f"{result.fleet}/{bot.bot}: {bot.state} "
-                          f"(declared={bot.declared}, enrolled={bot.enrolled}, "
-                          f"native={bot.native_active}, session={bot.session})"
-                          for bot in result.bots)
+            lines = tuple(f"{result.fleet}/{row['bot']}: {row['state']} "
+                          f"(declared={row['declared']}, enrolled={row['enrolled']}, "
+                          f"native={row['native_active']}, session={row['session']})"
+                          + (f"  {row['repair']}" if "repair" in row else "") for row in rows)
         elif getattr(args, "cancel", False):
             from ..fleet_stop import cancel_fleet_stop
             result = cancel_fleet_stop(root=root, fleet=args.fleet, workers_only=bool(args.workers))

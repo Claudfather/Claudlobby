@@ -17,7 +17,7 @@ import time
 from .git_update import (MissionConflict, UpdateError, UpdateStore, _head, _verify_inherited_lock, _candidate_revision,
                          _initialization_scope, _check_initialization_intent, _pending, _plain,
                          added_bot, closing_update, unconsented_candidate, unfinalized_addition)
-from .installation import read_installation
+from .standalone.installation import read_installation
 
 
 def _retire_completed_render(store):
@@ -176,7 +176,7 @@ def _authorize_initialization(store, scope, package):
         if not path.is_file():
             raise UpdateError("initialization manifest is not an existing authored file")
     directory = _plain(Path(scope["directory"]))
-    manager, _, directories, _, _ = _catalog(Adapter(package).read("svc_inventory_catalog"))
+    manager, _, directories, _, _ = _catalog(Adapter(package).catalog())
     if manager != platform.system() or directory not in directories:
         raise UpdateError("initial native directory is not observed in this host manager catalog")
     return {"directory": str(directory), "revision": package.source_revision}
@@ -194,7 +194,7 @@ def _authorize_conversion(store, package):
     baseline = (conversion_baseline(store, package) if record is not None and record.get('conversion_scope')
                 else read_sealed_baseline(store.root, package=package))
     adapter = Adapter(package)
-    manager, domain, _, _, _ = _catalog(adapter.read("svc_inventory_catalog"))
+    manager, domain, _, _, _ = _catalog(adapter.catalog())
     if (manager, domain) != (baseline.manager, baseline.domain):
         raise UpdateError("sealed conversion requires its original native manager domain")
     inventory = read_whole_inventory(lambda: collect_enrollment(
@@ -207,8 +207,7 @@ def _authorize_conversion(store, package):
             continue
         installed = unit.installed[0].path if unit.installed else Path(parked["snapshot"]["path"])
         checked += 1
-        if adapter.call('svc_activation_assert_external', installed,
-                        unit.target, str(os.getpid())).returncode != 0:
+        if adapter.caller_status(installed, unit.target, str(os.getpid())) != 0:
             raise UpdateError('sealed conversion requires a proven external local operator')
     if not checked:
         raise UpdateError('sealed conversion has no native ancestry evidence')
@@ -365,7 +364,7 @@ def _switches(argv):
     levels now (config_staging.changed_switches). It takes no lock and names a changed switch's file alone."""
     from .config_plan import read_rendered
     from .config_staging import changed_switches
-    from .resources import get_resources
+    from .standalone.resources import get_resources
 
     directory, _, fingerprint = argv
     installation = read_installation(Path(directory))
@@ -432,7 +431,7 @@ def main(argv=None):
             if args.runtime_fd is None:
                 raise UpdateError("application stage requires inherited runtime EX")
             _verify_inherited_lock(store.state / "runtime-use.lock", args.runtime_fd)
-        from .resources import get_resources
+        from .standalone.resources import get_resources
         if args.stage == "authorize":
             package = get_resources(limit=None, installation=installation)
             print(json.dumps(_authorize(store, installation, package, record, proposed, args)))

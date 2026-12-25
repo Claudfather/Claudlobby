@@ -177,7 +177,7 @@ def test_git_native_status_uses_exact_inventory_placement_and_preserves_unknown(
     from dataclasses import replace
     import os
     from claudlobby import active_config, config_units, status, supervision_inventory
-    from claudlobby.installation import Installation
+    from claudlobby.standalone.installation import Installation
     from tests.package_fixtures import source_package
     installation = Installation(tmp_path / "installation", tmp_path / "data")
     package = replace(source_package(), installation=installation, source_revision="a" * 40)
@@ -221,8 +221,7 @@ def test_git_status_and_doctor_use_committed_fleet_not_authored_or_historical_se
     (root / "fleet.yaml").write_text("not valid fleet YAML: [\n")
     monkeypatch.setattr(orientation, "_context", lambda *args: pytest.fail("authored status context used"))
     monkeypatch.setattr(status, "_check_tmux_sessions", lambda *args: {"worker"})
-    monkeypatch.setattr(status, "_check_systemd_service", lambda *args: pytest.fail("legacy native target used"))
-    monkeypatch.setattr(status, "_check_launchd_service", lambda *args: pytest.fail("guessed launchd domain used"))
+    monkeypatch.setattr(status, "_check_service", lambda *args: pytest.fail("legacy native target used"))
     monkeypatch.setattr(status, "_live_context", lambda *args: None)
     # Native availability is an external fact, independent of whether status
     # resolves the committed fleet. Do not let the runner's user manager decide it.

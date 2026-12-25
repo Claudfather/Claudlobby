@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from .paths import Paths
-from .resources import PackageResources, get_resources, selected_cli
+from .standalone.resources import PackageResources, get_resources, selected_cli
 
 if TYPE_CHECKING:
     from .config import FleetConfig
@@ -90,7 +90,7 @@ def native_environment(paths: Paths, *, current=None) -> dict[str, str]:
         import sys
         result.update(CLAUDLOBBY_NATIVE_ADMITTED="1", CLAUDLOBBY_NATIVE_PYTHON=sys.executable)
     if installation is not None:
-        from .installation import managed_browser_environment
+        from .standalone.installation import managed_browser_environment
         managed = managed_browser_environment(installation)
         if managed is not None:
             # Tool admission never replaces host/CLI/native routing identity.

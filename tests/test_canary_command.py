@@ -1,4 +1,5 @@
 """Boundary cases for the public native canary lifecycle."""
+from tests.package_fixtures import RecordedQuiet
 import json
 import os
 from pathlib import Path
@@ -10,6 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from claudlobby.standalone.supervisor import UnitState
 from claudlobby import canary
 from claudlobby.command_result import CommandFailure
 from tests.conftest import constructed_env
@@ -312,7 +314,7 @@ def test_absent_definition_still_requires_session_drain(private, monkeypatch):
     monkeypatch.setattr(active_config, "read_current_config", lambda *a, **kw: snapshot)
     monkeypatch.setattr(canary, "assert_native_absent", lambda *a, **kw: None)
 
-    class Draining:
+    class Draining(RecordedQuiet):
         def call(self, verb, *args, **kwargs):
             assert verb == "svc_activation_quiet"
             return subprocess.CompletedProcess([], 1, "", "still exiting")
@@ -345,16 +347,22 @@ def test_interrupted_recorder_enrollment(private, manager, state, refusal):
     file.write_text("expected")
     calls = []
 
-    class Manager:
-        def read(self, verb, *args):
-            calls.append(verb)
-            if verb == "svc_inventory_state":
-                return state
-            if verb == "svc_job_stop_exact":
-                assert args == (source, file, target, "0")
-                return "effect-attempted\nstopped\n"
-            assert verb == "svc_job_reload"
-            return "reloaded\n"
+    class Manager(RecordedQuiet):
+        def unit_state(self, path, unit):
+            if state == "unknown":
+                return UnitState("disabled", "loaded", "activating")
+            return UnitState(*state.split())
+
+        def stop_job(self, *args):
+            from claudlobby.standalone.supervisor import JobStopResult
+            calls.append("stop_job")
+            assert args == (source, file, target, 0)
+            return JobStopResult(True, 0)
+
+        def reload_manager(self):
+            from claudlobby.standalone.supervisor import ManagerReload
+            calls.append("svc_job_reload")
+            return ManagerReload(True, 0, True)
 
         def call(self, verb, *args, **kwargs):
             assert verb == "svc_activation_quiet"
@@ -369,11 +377,11 @@ def test_interrupted_recorder_enrollment(private, manager, state, refusal):
         if refusal:
             with pytest.raises((RuntimeError, BlockingIOError)):
                 canary._stop_recorder(private, Manager(), native, file, target, endpoint)
-            assert file.is_file() and "svc_job_stop_exact" not in calls
+            assert file.is_file() and "stop_job" not in calls
         else:
             canary._stop_recorder(private, Manager(), native, file, target, endpoint)
             assert not file.exists()
-            assert calls.count("svc_job_stop_exact") == int("unloaded" not in state)
+            assert calls.count("stop_job") == int("unloaded" not in state)
             assert calls.count("svc_job_reload") == int(manager == "Linux")
 
 
@@ -497,9 +505,11 @@ esac
     monkeypatch.setenv("OBSERVATION", observation)
     monkeypatch.setenv("TEST_BASE", str(private.base))
     monkeypatch.setenv("PATH", str(private.base) + ":/usr/bin:/bin")
+    from claudlobby.standalone.supervisor_systemd import Systemd
+    monkeypatch.setattr("claudlobby.standalone.supervisor.select", Systemd)
     adapter = canary.Adapter()
     with pytest.raises(canary.InventoryError):
-        adapter.read("svc_inventory_state", file, target)
+        adapter.unit_state(file, target)
     if observation != "missing":
         with pytest.raises(canary.InventoryError):
             canary._stop_recorder(private, adapter, native, file, target, endpoint)
@@ -507,7 +517,7 @@ esac
         assert file.read_text() == "expected"
         return
     # The reloaded unit has an unsupported child policy. Retain it.
-    with pytest.raises(canary.InventoryError, match="svc_job_stop_exact"):
+    with pytest.raises(canary.InventoryError, match="child policy"):
         canary._stop_recorder(private, adapter, native, file, target, endpoint)
     assert (private.base / "calls").read_text() == "reload\n"
     assert file.read_text() == "expected"
@@ -516,7 +526,7 @@ esac
 def test_fixture_dependencies_survive_export_removal(scratch_plane_env):
     from pathlib import Path
     from claudlobby.canary_fixture import install_fixture
-    from claudlobby.installation import Installation
+    from claudlobby.standalone.installation import Installation
 
     base = scratch_plane_env.socket_dir().resolve()
     install = Installation(base / "install", base / "data")
@@ -672,9 +682,8 @@ def test_recorder_rechecks_only_pre_effect_inventory(private, monkeypatch, case)
     calls = []
 
     class Manager:
-        def read(self, verb, *args):
-            assert verb == "svc_inventory_state"
-            return "unchanged loaded active"
+        def unit_state(self, path, unit):
+            return UnitState("unchanged", "loaded", "active")
 
     def request(args, **kw):
         assert args[-5:] == ["host", "supervision", "stop", "--host-job", "plane-daemon"]

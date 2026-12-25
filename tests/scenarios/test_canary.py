@@ -1248,7 +1248,7 @@ def test_losing_one_private_server_spares_its_peer(fleet):
 def test_forecast_reads_the_installed_offline_fleet_without_disruption(fleet):
     from claudlobby.canary import Canary
     from claudlobby.git_update import _PLAN_SECONDS, UpdateStore
-    from claudlobby.installation import install_updater
+    from claudlobby.standalone.installation import install_updater
 
     fixture = Canary(fleet.fixture_id)
     fixture.check()

@@ -1,5 +1,6 @@
 """Selected bot placement remains readable after deliberate de-enrollment."""
 
+from tests.package_fixtures import RecordedQuiet
 from copy import deepcopy
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
@@ -20,9 +21,10 @@ import time
 
 import pytest
 
+from claudlobby.standalone.supervisor import ActivationResult, SupervisorRefused, UnitState
 from claudlobby import bot_operations, context, active_config, handoff_file, native_session, stop_request
 from claudlobby.__main__ import main
-from claudlobby.supervision_runtime import RuntimeEvidenceError
+from claudlobby.standalone.supervision_runtime import RuntimeEvidenceError
 from claudlobby.config_plan import ConfigPlanBuilder
 from claudlobby.config_units import current_git_declarations
 from tests.conftest import constructed_env, fake_tmux_input_box
@@ -120,6 +122,30 @@ bot_tmux() {
         result = subprocess.run(["/bin/bash", "-c", '. "$1"; svc_activation_stop_private_server "$2" worker.socket "$3" "$4"',
                                  "stop", str(native), str(tmp_path / "bot"), str(tmp_path), mode],
                                 env=env, capture_output=True, text=True, timeout=5)
+        # Leave the shell probe queued. On macOS a second stream connect
+        # now sees ECONNREFUSED even though the listener is still live.
+        if mode != "retired-purge":  # purge belongs to the shell-only teardown tool
+            from claudlobby.standalone.supervisor import Read
+            from claudlobby.standalone.supervisor_lifecycle import PrivateServer
+
+            directory = tmp_path / "bot"
+            directory.mkdir()
+            (directory / "bot.conf").write_text("BOT_SERVICE=worker.socket\n")
+            server = PrivateServer(directory, "worker.socket", str(tmp_path))
+
+            def unavailable(argv, **kwargs):
+                assert argv[3] == "list-sessions"
+                message = f"{env['FAILURE']} {env['SOCKET_ROOT']}/{endpoint_path.parent.name}/worker.socket"
+                if env["FAILURE"] == "missing endpoint":
+                    message = f"error connecting to {endpoint_path} (No such file or directory)"
+                return subprocess.CompletedProcess(argv, 1, "", message + "\n")
+
+            try:
+                stopped = server.stop(Read(unavailable, "stop"), retired=mode == "retired")
+            except SupervisorRefused:
+                assert expected_rc == 3
+            else:
+                assert stopped.returncode == expected_rc == 0 and not stopped.attempted
     finally:
         if listener is not None:
             listener.close()
@@ -128,20 +154,19 @@ bot_tmux() {
         assert "liveness is unverified" in result.stderr
 
 
-@pytest.mark.parametrize("stdout, attempted", [("", False), ("effect-attempted\n", True)])
-def test_disenroll_native_phase_is_reported_honestly(stdout, attempted, tmp_path, monkeypatch):
+@pytest.mark.parametrize("attempted", [False, True])
+def test_disenroll_native_phase_is_reported_honestly(attempted, tmp_path, monkeypatch):
     from claudlobby import bot_stop
     from claudlobby.command_result import CommandFailure
     from claudlobby.commands import bot_runtime
 
-    class Native:
-        def call(self, function, *args, timeout=30):
-            assert function == "svc_bot_disenroll_exact"
-            return subprocess.CompletedProcess([function], 3, stdout,
-                                               "activation supervision unknown: caller ancestry")
+    def disenroll(*args, timeout=30):
+        if not attempted:
+            raise SupervisorRefused("unknown caller ancestry")
+        return ActivationResult(True, 3)
 
     with pytest.raises(bot_operations.BotLifecycleError) as error:
-        bot_operations._native(Native(), "svc_bot_disenroll_exact", "source", "installed")
+        bot_operations._bot_effect(disenroll, "svc_bot_disenroll_exact", "source", "installed")
     assert error.value.effect_attempted is attempted
     assert ("after beginning" if attempted else "before a native effect") in str(error.value)
 
@@ -632,7 +657,7 @@ def _worker_cli(cold, monkeypatch, capsys, *, exec_start_pre=None):
             (host.directory/declaration.source.name).write_bytes(declaration.source.read_bytes())
             host.states[declaration.source.name]="enabled loaded active"
 
-    class Native:
+    class Native(RecordedQuiet):
         def __init__(self):
             self.package = package
             self.session = "ready"
@@ -668,9 +693,7 @@ def _worker_cli(cold, monkeypatch, capsys, *, exec_start_pre=None):
                 value+="".join(f"installed\t{path.name}\n" for path in sorted(host.directory.iterdir()))
                 value+="".join(f"loaded\t{name}\n" for name in sorted(host.states))
                 return subprocess.CompletedProcess([function],0,value,"")
-            if function == "svc_inventory_state":
-                value = host.states.get(args[1], "not-found not-found inactive")
-            elif function == "svc_bot_session_observe":
+            if function == "svc_bot_session_observe":
                 value = self.session
             elif function == "svc_bot_native_session":
                 value = f"{self.native_pid}\t1700000000\t{'idle' if self.native_idle else 'unready'}"
@@ -730,6 +753,24 @@ def _worker_cli(cold, monkeypatch, capsys, *, exec_start_pre=None):
                                                self.control_rc if function == "svc_bot_control_exact" else 0,
                                                value + "\n",
                                                self.handoff_stderr if function == "svc_activation_handoff" else "")
+
+        def stopped_members(self, file, target):
+            result = self.call("svc_activation_cgroup_members", file, target)
+            text = result.stdout.strip()
+            if result.returncode or not text.isdecimal() or str(int(text)) != text:
+                return None
+            return int(text)
+
+        def properties(self, *names, timeout=30):
+            from claudlobby.standalone.supervisor import PropertyRead
+            return PropertyRead.from_process(self.call("svc_inventory_properties", *names, timeout=timeout))
+
+        def catalog(self):
+            return self.read("svc_inventory_catalog")
+
+        def unit_state(self, file, target):
+            self.calls.append("svc_inventory_state")
+            return UnitState(*host.states.get(target, "not-found not-found inactive").split())
 
         def read(self, function, *args):
             return self.call(function, *args).stdout
@@ -1563,6 +1604,50 @@ def test_live_restart_refuses_unconfirmed_native_identity(cold, monkeypatch, cap
     assert "svc_activation_handoff" not in worker.native.calls
 
 
+def test_only_adopt_checkpoints_the_exact_orphan_and_resumes_it(cold, monkeypatch, capsys):
+    from claudlobby.standalone.supervision_inventory import Adapter
+
+    worker = _worker_cli(cold, monkeypatch, capsys)
+    native, call = worker.native, worker.call
+    directory = worker.root / "runtime/bots/worker"
+    original = native_session.read(directory)
+    call("bot", "start", "worker", "--adopt", expected=4)  # still enrolled
+    (worker.host.directory / native.target).unlink()
+    worker.host.states[native.target] = "not-found not-found inactive"
+
+    def quiet(*args, socket_path, **kwargs):
+        if socket_path is not None and native.session == "ready":
+            raise RuntimeEvidenceError("quiescence", native.target, "server is live")
+
+    def tmux(argv, *, env, **kwargs):
+        assert env["TMUX_TMPDIR"] == str(worker.private_tmpdir)
+        assert argv[1:3] == ["-L", "com.example.worker"]
+        proof = native_session.read(directory)
+        assert proof["session_id"] == original["session_id"] and proof["checkpoint"]
+        if argv[3] == "list-sessions":
+            return subprocess.CompletedProcess(argv, 0, listed, "")
+        assert argv[3:] == ["kill-server"]
+        native.actions.append("stop-private")
+        native.session = "absent"
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(bot_operations, "assert_quiescent", quiet)
+    native.stop_private_server = Adapter(native.package, runner=tmux).stop_private_server
+    call("bot", "start", "worker", expected=6)
+    native.session = "unknown"
+    call("bot", "start", "worker", "--adopt", expected=4)
+    native.session = "ready"
+    listed = "neighbour\n"
+    refused = call("bot", "start", "worker", "--adopt", expected=6)
+    assert refused["data"]["native_outcome"] == "unattempted" and native.actions == []
+    listed = "worker\n"
+    result = call("bot", "start", "worker", "--adopt")["data"]
+    assert result["handoff"] == "native_session" and result["state"] == "running"
+    assert native.actions == ["stop-private", "start"]
+    current = native_session.read(directory)
+    assert current["session_id"] == original["session_id"] and current["process"] != original["process"]
+
+
 def test_planned_restart_waits_for_native_idle_and_resumes_exact_session(cold, monkeypatch, capsys):
     worker = _worker_cli(cold, monkeypatch, capsys)
     bot_dir = worker.root / "runtime/bots/worker"
@@ -1984,7 +2069,7 @@ def git_bot_binding(candidate, monkeypatch):
     current = GitCurrentRuntime(installation, snapshot["revision"], snapshot["fingerprint"], deepcopy(snapshot))
     monkeypatch.setattr(active_config, "read_current_config", lambda *_args, **_kwargs: snapshot)
     destination = SimpleNamespace(paths=paths, fleet=fleet)
-    adapter = SimpleNamespace(package=paths.package, read=lambda function:
+    adapter = SimpleNamespace(package=paths.package, catalog=lambda:
         f"manager\tLinux\ndirectory\t{directory}\n")
     return SimpleNamespace(root=installation.data_root, current=current, snapshot=snapshot,
                            destination=destination, adapter=adapter, directory=directory,
@@ -2083,8 +2168,7 @@ def test_git_bot_binding_uses_exact_committed_darwin_domain(git_bot_binding, com
         package = case.adapter.package
         def __init__(self, domain):
             self.domain = domain
-        def read(self, function):
-            assert function == "svc_inventory_catalog"
+        def catalog(self):
             return (f"manager\tDarwin\ndomain\t{self.domain}\ndirectory\t{case.directory}\n"
                     "PID\tStatus\tLabel\n")
         def in_selected_gui(self, target):
@@ -2102,7 +2186,7 @@ def test_git_bot_binding_refuses_gui_caller_for_committed_user_domain(git_bot_bi
     uid = os.getuid()
     case.snapshot["supervision"].update(manager="Darwin", domain=f"user/{uid}")
     current = replace(case.current, snapshot=deepcopy(case.snapshot))
-    adapter = SimpleNamespace(package=case.adapter.package, read=lambda _:
+    adapter = SimpleNamespace(package=case.adapter.package, catalog=lambda:
         f"manager\tDarwin\ndomain\tgui/{uid}\ndirectory\t{case.directory}\nPID\tStatus\tLabel\n",
         in_selected_gui=lambda _: pytest.fail("committed user target silently changed to GUI"))
     with pytest.raises(bot_operations.BotLifecycleError, match="domain differs"):

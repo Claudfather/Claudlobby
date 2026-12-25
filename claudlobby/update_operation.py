@@ -26,7 +26,7 @@ from .config_units import UnitDriftError
 from .git_update import (MissionConflict, UpdateError, _git, _head, _reason, _sync, added_bot, changed_words, failed_words,
                          record_progress_wait, assert_conversion_retired, record_coverage, replaced_record,
                          this_run, unconsented_candidate, undivided)
-from .installation import install_launcher, install_updater
+from .standalone.installation import install_launcher, install_updater
 from .plane.db import db_file, connect_ro
 from .runtime_versions import SQL_SCHEMA_VERSION
 from .supervision_inventory import _catalog
@@ -295,7 +295,7 @@ def prepare_operation(store, rendered, adapter, install_directory, interpreter, 
     else:
         current = read_current_config(store.root, installation=store.installation)
         identities = read_registry_identity_bindings(rendered, package=adapter.package)
-    manager, domain, directories, _, _ = _catalog(adapter.read("svc_inventory_catalog"))
+    manager, domain, directories, _, _ = _catalog(adapter.catalog())
     if manager != platform.system():
         raise UpdateError("native manager differs from current host")
     placement = {'manager': manager, 'domain': baseline.domain if baseline is not None else domain,
@@ -694,7 +694,7 @@ def _initialize_identities(store, rendered, *, current=None):
 
     ``current`` is the committed configuration an addition builds on: only the new teams are
     registered, and every other team must keep exactly the identities it has."""
-    from .resources import get_resources
+    from .standalone.resources import get_resources
     from .plane.registry_emit import RegistryScanError
     from .plane.ids import ensure_host_uid
     record = store.load()
@@ -947,7 +947,7 @@ def _record_changed_teams(store, record, current):
     work. So every service was tried before this step, and a scan that fails doesn't fail the update: `registry_scans`
     on the record says why. (A new bot does need its row: `_initialize_identities` records it before it starts.)
     """
-    from .resources import get_resources
+    from .standalone.resources import get_resources
 
     def note(fleet, said):
         record.setdefault("registry_scans", {})[fleet] = said

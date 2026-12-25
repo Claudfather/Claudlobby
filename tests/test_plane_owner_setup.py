@@ -19,7 +19,8 @@ from tests.test_setup_commands import team_setup
 
 @pytest.fixture
 def setup_authority(team_setup, monkeypatch):
-    from claudlobby import git_update, resources
+    from claudlobby import git_update
+    from claudlobby.standalone import resources
     from claudlobby.config_plan import ConfigPlanBuilder
     args, root, effects = team_setup
     original = git_update._prepare_update_locked
@@ -593,7 +594,7 @@ def test_local_approval_uses_managed_source_and_observed_directory(setup_authori
         project=tmp_path/"project"; project.mkdir()
         grant=store.candidate(OWNER,template="local-project",fleet="shop",repository=None,
             project_directory=str(project),install_directory=grant.install_directory)
-    monkeypatch.setattr(supervision_inventory,"Adapter",lambda _:SimpleNamespace(read=lambda _:f"manager\tLinux\ndirectory\t{grant.install_directory}\n"))
+    monkeypatch.setattr(supervision_inventory,"Adapter",lambda _:SimpleNamespace(catalog=lambda:f"manager\tLinux\ndirectory\t{grant.install_directory}\n"))
     flags=["--root",str(access.root),"host","owner","allow-setup","--template",grant.template,
         "--target-fleet",grant.fleet,"--install-directory",grant.install_directory,
         *(["--project-directory",grant.project_directory] if local else ["--repository",grant.repository])]
@@ -1319,7 +1320,7 @@ def test_typed_completion_reopen_only_offers_optional_messages_for_original_done
 def test_typed_fresh_guide_keeps_pairing_before_workspace_storage(team_setup, monkeypatch):
     from contextlib import contextmanager
     import sys
-    from claudlobby import resources
+    from claudlobby.standalone import resources
     from claudlobby.commands import host_owner_setup as guide
     from claudlobby.commands.owner_setup_consent import StdioGuideConsent
     from claudlobby.commands.owner_stdio import StdioRefused
@@ -1453,7 +1454,7 @@ def test_guide_handoff_drains_real_child_and_releases_both_runtime_readers(setup
     import fcntl, os, subprocess, sys, threading, time
     from claudlobby.commands import host_owner_setup as guide
     from claudlobby.context import resolve_paths
-    from claudlobby.installation import Installation, _runtime_lock
+    from claudlobby.standalone.installation import Installation, _runtime_lock
     from tests.conftest import constructed_env
     from tests.test_host_owner import terminal
     from tests.test_plane_owner_workspace import ISSUER, ORIGIN
@@ -1680,8 +1681,8 @@ def _prepared_record(engine,args,**changes):
 
 def _signed_in_preview(engine,grant,reader,args):
     """Signed in through the real PTY and the synthetic provider, then a prepared Preview with its record on disk."""
-    from claudlobby import resources
-    from claudlobby.installation import _check_maintenance,FencedError
+    from claudlobby.standalone import resources
+    from claudlobby.standalone.installation import _check_maintenance,FencedError
     attempt=str(uuid4())
     engine.signin_begin(reader,grant.generation,attempt)
     _signin_until(engine,grant,reader,attempt,'waiting')
@@ -1736,7 +1737,7 @@ def test_signed_in_first_team_launch_still_refuses_a_signin_that_is_not_connecte
 
 def test_signed_in_first_team_launch_still_refuses_during_maintenance(synthetic_signin,setup_authority):
     """ready() skips only the native-start fence: active maintenance still refuses before anything is reserved."""
-    from claudlobby.installation import InstallationError
+    from claudlobby.standalone.installation import InstallationError
     engine,grant,reader,*_=synthetic_signin
     args=setup_authority[-1]
     try:
@@ -1749,7 +1750,7 @@ def test_signed_in_first_team_launch_still_refuses_during_maintenance(synthetic_
 
 def test_signin_calls_stay_fenced_while_the_prepared_preview_quiesces(synthetic_signin,setup_authority):
     """Only ready() reads past the native-start fence; every call the browser or worker makes still asks it."""
-    from claudlobby.installation import FencedError
+    from claudlobby.standalone.installation import FencedError
     engine,grant,reader,*_=synthetic_signin
     try:
         attempt,_=_signed_in_preview(engine,grant,reader,setup_authority[-1])
@@ -1968,7 +1969,7 @@ def test_provider_signin_existing_token_refuses_before_any_child(synthetic_signi
 def test_provider_signin_cutover_fence_refuses_without_starting(synthetic_signin):
     engine,grant,reader,*_=synthetic_signin
     (engine.root/'state/update.json').write_text(json.dumps({'schema':1,'phase':'quiesce','maintenance':True}))
-    from claudlobby.installation import InstallationError
+    from claudlobby.standalone.installation import InstallationError
     with pytest.raises(InstallationError):engine.signin_begin(reader,grant.generation,str(uuid4()))
     assert engine.signin._thread is None
 
@@ -2033,7 +2034,7 @@ def test_provider_signin_local_approval_is_separate_and_inert(synthetic_signin,m
     from tests.test_host_owner import terminal
     engine,old,_,program,*_=synthetic_signin
     engine.store.revoke(old)
-    monkeypatch.setattr(supervision_inventory,'Adapter',lambda _:SimpleNamespace(read=lambda _:f'manager\tLinux\ndirectory\t{old.install_directory}\n'))
+    monkeypatch.setattr(supervision_inventory,'Adapter',lambda _:SimpleNamespace(catalog=lambda:f'manager\tLinux\ndirectory\t{old.install_directory}\n'))
     args=SimpleNamespace(template=old.template,target_fleet=old.fleet,repository=old.repository,
         project_directory=old.project_directory,account_directory=old.account_directory,
         install_directory=Path(old.install_directory),provider_signin=old.provider_signin)
@@ -3049,7 +3050,8 @@ def test_the_guide_wire_keeps_todays_frames_and_the_marked_team_card_answer_name
     browser on the other side of the guide's listener."""
     from contextlib import contextmanager
     import hashlib, os, subprocess, sys, threading
-    from claudlobby import config as host_config, git_update, provider_install, resources, supervision_inventory
+    from claudlobby import config as host_config, git_update, provider_install, supervision_inventory
+    from claudlobby.standalone import resources
     from claudlobby.commands import host_owner_setup as guide, operator_context, owner_setup_consent
     from claudlobby.commands.owner_setup_consent import FixedOwnerProfile, StdioGuideConsent
     from claudlobby.commands.owner_stdio import OwnerStdio
@@ -3089,7 +3091,7 @@ def test_the_guide_wire_keeps_todays_frames_and_the_marked_team_card_answer_name
     units = home / ".config/systemd/user"
     monkeypatch.setattr(guide, "_native_directories", lambda _paths: (units,))
     monkeypatch.setattr(supervision_inventory, "Adapter", lambda _package: SimpleNamespace(
-        read=lambda _function: f"manager\tLinux\ndirectory\t{units}\n"))
+        catalog=lambda: f"manager\tLinux\ndirectory\t{units}\n"))
     monkeypatch.setattr(operator_context, "require_operator_context", lambda root=None: None)
     monkeypatch.setattr(guide, "LINUX_TAILSCALE", Path(sys.executable))
     monkeypatch.setattr(guide, "_WORKSPACE_ORIGINS", (ISSUER, ORIGIN))
@@ -3755,7 +3757,7 @@ def test_an_update_between_the_check_and_the_send_stops_the_send(setup_authority
         elif change == "update_started":
             retained["record"] = {**retained["record"], "phase": "quiesce"}
         else:  # The installed package moved to another revision; the update record did not.
-            from claudlobby import resources
+            from claudlobby.standalone import resources
             monkeypatch.setattr(resources.get_resources(), "source_revision", "c" * 40)
         send(alias, request_id, text, check)
     card.send = later
@@ -4012,7 +4014,7 @@ def test_a_signin_card_shown_before_the_connection_changed_is_asked_again(link_s
 
 
 def test_link_begin_refused_after_update(link_signin,monkeypatch):
-    from claudlobby import resources
+    from claudlobby.standalone import resources
     link=link_signin
     package=resources.get_resources()
     monkeypatch.setattr(resources,'get_resources',lambda *a,**k:SimpleNamespace(installation=package.installation,source_revision='c'*40))
@@ -4780,7 +4782,7 @@ def _private_state(access, monkeypatch):
 def _stand_in_waiter(monkeypatch, script="pass"):
     """The waiter's argv, as ``setup_handoff_argv`` would give it, replaced by a short real child."""
     import sys
-    from claudlobby import installation
+    from claudlobby.standalone import installation
     monkeypatch.setattr(installation, "setup_handoff_argv",
                         lambda _installation, _data: [sys.executable, "-I", "-c", script])
 
@@ -4840,7 +4842,7 @@ def _unattended(access, request, monkeypatch, *, gate=None):
 def test_launch_handoff_result_keys_unchanged(setup_authority, monkeypatch, start):
     """B1: the website's in-page connection accepts ``launch_handoff`` only with exactly its five keys.
     Who will finish goes to the Preview row (``setup.finish``), never into the result."""
-    from claudlobby import installation
+    from claudlobby.standalone import installation
     from claudlobby.commands import host_owner_setup
     engine, grant, request, record = (completed_setup if start == "unmarked" else marked_setup)(setup_authority, monkeypatch)
     access = setup_authority[1]
@@ -5034,7 +5036,7 @@ def test_preview_finish_matches_start_predicate(setup_authority, monkeypatch, co
     manager, the managed runtime or a launcher ``setup_handoff_argv`` refuses says ``page``, and the
     guide there starts nothing and records ``not_supported``."""
     import os, sys
-    from claudlobby import installation as module, resources
+    from claudlobby.standalone import installation as module, resources
     from claudlobby.commands import host_owner_setup
     from claudlobby.commands.host_owner_setup import computer_can_finish, start_computer_finish
     from claudlobby.context import resolve_paths

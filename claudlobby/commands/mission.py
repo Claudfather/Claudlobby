@@ -4,7 +4,8 @@ from pathlib import Path
 
 from yaml import YAMLError
 
-from .. import mission_edit, resources
+from .. import mission_edit
+from ..standalone import resources
 from ..command_result import CommandFailure, CommandOutput
 from .operator_context import require_operator_context
 

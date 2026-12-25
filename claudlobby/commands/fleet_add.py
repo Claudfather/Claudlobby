@@ -39,7 +39,7 @@ def fleet_add(args) -> CommandOutput:
 def add(args, what, plan_it, start_it, shown_as) -> CommandOutput:
     """Plan, or with ``--start`` start, the ``what`` (team or bot) that ``--config`` describes."""
     from ..git_update import UpdateError, _redacted
-    from ..resources import get_resources
+    from ..standalone.resources import get_resources
     from ..team_add import TeamAddRefused
     from .operator_context import require_operator_context
     from .setup import _root

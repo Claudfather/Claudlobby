@@ -38,7 +38,8 @@ from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 sys.path.insert(0, {str(REPO)!r})
-from claudlobby import resources, update_entry
+from claudlobby import update_entry
+from claudlobby.standalone import resources
 from claudlobby.git_update import read_update
 from tests.package_fixtures import source_package
 update_entry.__file__ = sys.argv[1] + "/claudlobby/update_entry.py"
@@ -50,9 +51,10 @@ _RUNS = "    code=update_entry.main(sys.argv[2:])\n"
 
 
 def _stage(before="", after=""):
-    """STAGE with code of a test's own right before its work, or right after it."""
-    assert STAGE.count("try:\n" + _RUNS) == 1
-    return STAGE.replace("try:\n" + _RUNS, f"{before}try:\n{_RUNS}" + (f"    {after}\n" if after else ""))
+    """Keep the stage's preflight and inject failures around its work."""
+    assert STAGE.count(_RUNS) == 1
+    stage = STAGE.replace("try:\n", before + "try:\n", 1)
+    return stage.replace(_RUNS, _RUNS + f"    {after}\n") if after else stage
 
 
 NPM = """#!/bin/bash
@@ -282,7 +284,8 @@ def test_a_copy_s_reason_is_redacted_wherever_it_goes_and_readable_in_any_encodi
 def test_a_browser_set_up_mac_s_stage_finds_npm_on_the_daily_job_s_path(tmp_path, monkeypatch):
     """That computer's updater gives its stages the managed tools' own PATH, which holds no npm. The daily
     job's units, launchd's and systemd's, carry the PATH the stage takes, and doctor's cache check looks there."""
-    from claudlobby import composer, doctor, installation as policy
+    from claudlobby import composer, doctor
+    from claudlobby.standalone import installation as policy
     from claudlobby.paths import Paths
     computer = Computer(tmp_path, monkeypatch, alpha=["good"])
     computer.declare("alpha", ["later"])
@@ -321,7 +324,7 @@ def test_a_browser_set_up_mac_s_stage_finds_npm_on_the_daily_job_s_path(tmp_path
 
     monkeypatch.setattr(updater, "_application_stage", stage)
     monkeypatch.setattr(updater, "_STAGE_IMPORT", _stage(before=(
-        "import os, platform\nfrom claudlobby import installation\n"
+        "import os, platform\nfrom claudlobby.standalone import installation\n"
         f"assert os.environ['PATH'] == {managed['PATH']!r}\n"
         "platform.system = lambda: 'Darwin'\n"
         f"installation.managed_browser_environment = lambda _installation: {managed!r}\n")))
@@ -368,7 +371,7 @@ def killed(store, record):
 UpdateStore.save = killed
 """}[when]
     return _stage(before="import os\nfrom claudlobby import mcp_direct\n"
-                         "from claudlobby.installation import read_installation\n"
+                         "from claudlobby.standalone.installation import read_installation\n"
                          "flag = read_installation(Path(sys.argv[2])).data_root / 'killed'\n" + patch)
 
 

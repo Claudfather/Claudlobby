@@ -36,16 +36,12 @@ def test_current_bot_ancestry_refuses_even_without_bot_environment(monkeypatch, 
         def __init__(self, _package):
             self.package = _package
 
-        def read(self, function):
-            assert function == "svc_inventory_catalog"
+        def catalog(self):
             return "catalog"
 
-        def call(self, function, pid, file, target, timeout=30):
-            # One question about every unit; this unit's line says it hosts the caller.
-            assert (function, Path(file), target) == (
-                "svc_activation_assert_external_each", installed, "worker.service")
-            assert int(pid) > 0
-            return SimpleNamespace(returncode=0, stdout="1\n")
+        def caller_statuses(self, pid, pairs, *, timeout):
+            assert pairs == [(str(installed), "worker.service")] and int(pid) > 0
+            return (1,)
 
     monkeypatch.setattr(supervision_inventory, "Adapter", Native)
     for name in ("BOT_ID", "BOT_NAME", "BOT_DIR", "BOT_SERVICE"):
@@ -95,9 +91,10 @@ def test_the_update_actions_environment_reaches_the_user_manager_for_the_operato
     inventory.require_complete = lambda: inventory
     monkeypatch.setattr(supervision_inventory, "collect_enrollment", lambda *_args, **_kwargs: inventory)
     adapter = supervision_inventory.Adapter
-    monkeypatch.setattr(supervision_inventory.Adapter, "read", lambda self, function: (
-        "catalog" if function == "svc_inventory_catalog" else pytest.fail(function)))
-    assert supervision_inventory.Adapter is adapter  # the real call to supervisor.sh
+    monkeypatch.setattr(supervision_inventory.Adapter, "catalog", lambda self: "catalog")
+    from claudlobby.standalone.supervisor_systemd import Systemd
+    monkeypatch.setattr("claudlobby.standalone.supervisor.select", Systemd)
+    assert supervision_inventory.Adapter is adapter
 
     script = payload()
     monkeypatch.setattr(script.platform, "system", lambda: "Linux")
@@ -147,11 +144,11 @@ def _gate_stand_ins(monkeypatch, tmp_path, answers):
         def __init__(self, _package):
             pass
 
-        def read(self, function):
+        def catalog(self):
             return "catalog"
 
-        def call(self, function, pid, file, target, timeout=30):
-            return SimpleNamespace(returncode=0, stdout="0\n")
+        def caller_statuses(self, pid, pairs, *, timeout):
+            return (0,) * len(pairs)
 
     monkeypatch.setattr(supervision_inventory, "Adapter", Native)
     for name in ("BOT_ID", "BOT_NAME", "BOT_DIR", "BOT_SERVICE"):
@@ -373,8 +370,8 @@ def test_the_gate_never_reads_again_after_any_other_refusal(monkeypatch, tmp_pat
     reads = _gate_stand_ins(monkeypatch, tmp_path, answers)
     if refusal == "bot_ancestry":
         class Inside(supervision_inventory.Adapter):
-            def call(self, *_args, **_kwargs):
-                return SimpleNamespace(returncode=1)
+            def caller_statuses(self, pid, pairs, *, timeout):
+                return (1,) * len(pairs)
         monkeypatch.setattr(supervision_inventory, "Adapter", Inside)
     waits = _clock(monkeypatch)
     with pytest.raises(CommandFailure):

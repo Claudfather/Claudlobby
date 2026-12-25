@@ -102,7 +102,7 @@ def _read_operator_context(root, *, adapter=None):
         own = adapter is None
         if own:
             adapter = Adapter(package)
-        catalog = adapter.read("svc_inventory_catalog")
+        catalog = adapter.catalog()
         manager, _, _, _, _ = _catalog(catalog)
         one_pass = getattr(adapter, "one_pass", None)
         if one_pass is not None:
@@ -139,21 +139,11 @@ def _read_operator_context(root, *, adapter=None):
 
 
 def _external_statuses(adapter, units, caller):
-    """Each unit's ``svc_activation_assert_external`` status, in order: 0 external, 1 it hosts the caller.
-
-    One ``svc_activation_assert_external_each`` asks about every unit, as that verb asks about
-    one; an answer other than one 0, 1 or 3 per unit is set aside, and each unit is then asked
-    alone, in order, until one is not external.
-    """
+    """Require one ordered result per installed unit from the same ancestry observation."""
     if not units:
-        return
+        return ()
     pairs = [(str(unit.installed[0].path), unit.target) for unit in units]
-    batch = adapter.call("svc_activation_assert_external_each", caller,
-                         *(part for pair in pairs for part in pair), timeout=30 * len(pairs))
-    lines = (getattr(batch, "stdout", None) or "").split("\n")
-    if (getattr(batch, "returncode", None) == 0 and len(lines) == len(pairs) + 1 and lines[-1] == ""
-            and all(line in ("0", "1", "3") for line in lines[:-1])):
-        yield from (int(line) for line in lines[:-1])
-        return
-    for path, target in pairs:
-        yield adapter.call("svc_activation_assert_external", path, target, caller).returncode
+    statuses = adapter.caller_statuses(caller, pairs, timeout=30 * len(pairs))
+    if len(statuses) != len(pairs):
+        raise ValueError("incomplete caller evidence")
+    return statuses

@@ -33,17 +33,27 @@ def _run(args, cwd):
     return result.stdout
 
 
+def _pre_move_launcher(package):
+    """Restore the launcher and its sibling updater lookup from before the package move."""
+    launcher = package / "standalone/installation.py"
+    flat = package / "installation.py"
+    flat.write_text(launcher.read_text().replace('Path(__file__).parent.parent / "git_update.py"',
+                                                'Path(__file__).with_name("git_update.py")'))
+    launcher.unlink()
+
+
 def _source_installation(tmp_path):
     """A real tiny Git checkout, with no built resource/artifact copies."""
-    from claudlobby.installation import Installation, write_installation
+    from claudlobby.standalone.installation import Installation, write_installation
     installation = Installation(tmp_path / "installation", tmp_path / "persistent-data")
     source = installation.source
     for name in ("library/voices", "templates", "claudlobby/_runtime_scripts"):
         (source / name).mkdir(parents=True, exist_ok=True)
     for name in ("fleet.yaml.seed", "projects.yaml.seed", ".env.seed.example", "claudlobby/system.yaml"):
         (source / name).write_text("fixture\n")
-    for name in ("__init__.py", "resources.py", "installation.py"):
-        shutil.copy2(REPO / "claudlobby" / name, source / "claudlobby" / name)
+    shutil.copy2(REPO / "claudlobby/__init__.py", source / "claudlobby/__init__.py")
+    shutil.copytree(REPO / "claudlobby/standalone", source / "claudlobby/standalone",
+                    ignore=shutil.ignore_patterns("__pycache__"))
     (source / "templates/candidate.txt").write_text("original template\n")
     (source / "claudlobby/_runtime_scripts/fixture.sh").write_text("#!/bin/sh\nexit 0\n")
     (source / "library/voices/example.md").write_text("example voice\n")
@@ -87,8 +97,8 @@ def test_source_resources_execute_from_explicit_installation_outside_checkout(tm
     output = _run([sys.executable, "-I", "-B", "-c", """
 import pathlib, sys
 sys.path.insert(0, sys.argv[1])
-from claudlobby.installation import read_installation
-from claudlobby.resources import get_resources, selected_cli
+from claudlobby.standalone.installation import read_installation
+from claudlobby.standalone.resources import get_resources, selected_cli
 installation = read_installation(pathlib.Path(sys.argv[2]))
 resources = get_resources(installation=installation)
 assert resources.library == installation.source / 'library'
@@ -108,7 +118,7 @@ print(resources.source_revision)
 
 
 def test_source_installation_preflight_refuses_dirty_and_wrong_revision(tmp_path):
-    from claudlobby.installation import InstallationError
+    from claudlobby.standalone.installation import InstallationError
     installation = _source_installation(tmp_path)
     revision = installation.preflight()
     with pytest.raises(InstallationError, match="revision"):
@@ -126,7 +136,7 @@ def test_source_installation_preflight_refuses_dirty_and_wrong_revision(tmp_path
 
 
 def test_candidate_resources_keep_final_runtime_paths(tmp_path):
-    from claudlobby.resources import get_resources, selected_cli
+    from claudlobby.standalone.resources import get_resources, selected_cli
     installation = _source_installation(tmp_path)
     candidate = tmp_path / "candidate"
     _run(["git", "clone", "--quiet", "--no-hardlinks", installation.source, candidate], tmp_path)
@@ -146,8 +156,8 @@ def test_candidate_resources_keep_final_runtime_paths(tmp_path):
 
 
 def test_installation_selection_is_explicit_and_data_stays_separate(tmp_path, monkeypatch):
-    from claudlobby.installation import Installation, InstallationError
-    from claudlobby.resources import get_resources, selected_cli
+    from claudlobby.standalone.installation import Installation, InstallationError
+    from claudlobby.standalone.resources import get_resources, selected_cli
     installation = _source_installation(tmp_path)
     monkeypatch.setenv("CLAUDLOBBY_INSTALLATION", str(installation.directory))
     monkeypatch.chdir(installation.data_root)
@@ -163,8 +173,8 @@ def test_installation_selection_is_explicit_and_data_stays_separate(tmp_path, mo
 
 
 def test_source_resource_reads_do_not_scan_dirty_checkout(tmp_path, monkeypatch):
-    import claudlobby.installation as owner
-    from claudlobby.resources import get_resources
+    import claudlobby.standalone.installation as owner
+    from claudlobby.standalone.resources import get_resources
     installation = _source_installation(tmp_path)
     (installation.source / "untracked.txt").write_text("pending operator work\n")
     commands = []
@@ -178,7 +188,7 @@ def test_source_resource_reads_do_not_scan_dirty_checkout(tmp_path, monkeypatch)
 
 
 def test_installation_record_cannot_rebind_data_or_accept_nested_git_root(tmp_path):
-    from claudlobby.installation import Installation, InstallationError, write_installation
+    from claudlobby.standalone.installation import Installation, InstallationError, write_installation
     installation = _source_installation(tmp_path)
     with pytest.raises(InstallationError, match="another data root"):
         write_installation(Installation(installation.directory, tmp_path / "other-data"))
@@ -190,8 +200,8 @@ def test_installation_record_cannot_rebind_data_or_accept_nested_git_root(tmp_pa
 
 
 def test_source_resources_refuse_unbound_candidate_and_escaping_resources(tmp_path):
-    from claudlobby.installation import InstallationError
-    from claudlobby.resources import get_resources
+    from claudlobby.standalone.installation import InstallationError
+    from claudlobby.standalone.resources import get_resources
     installation = _source_installation(tmp_path)
     with pytest.raises(InstallationError, match="explicit installation"):
         get_resources(checkout=installation.source)
@@ -205,14 +215,14 @@ def test_source_resources_refuse_unbound_candidate_and_escaping_resources(tmp_pa
 
 
 def _stable_launcher(tmp_path):
-    from claudlobby.installation import install_launcher
+    from claudlobby.standalone.installation import install_launcher
     installation = _source_installation(tmp_path)
     install_launcher(installation, interpreter=Path(sys.executable).resolve())
     return installation
 
 
 def test_stable_launcher_requires_explicit_host_interpreter(tmp_path):
-    from claudlobby.installation import InstallationError, install_launcher
+    from claudlobby.standalone.installation import InstallationError, install_launcher
     installation = _source_installation(tmp_path)
     with pytest.raises(InstallationError, match="absolute host Python"):
         install_launcher(installation, interpreter=Path("python3"))
@@ -518,7 +528,7 @@ def test_installed_resources_match_direct_and_sdist_wheels(tmp_path):
     _run([sys.executable, "-I", "-S", "-B", "-c", """
 import sys
 sys.path.insert(0, sys.argv[1])
-from claudlobby.resources import get_resources
+from claudlobby.standalone.resources import get_resources
 try:
     get_resources()
 except RuntimeError as exc:
@@ -532,7 +542,7 @@ else:
     script = """
 import json, pathlib, sys
 sys.path.insert(0, sys.argv[1])
-from claudlobby.resources import get_resources
+from claudlobby.standalone.resources import get_resources
 r = get_resources()
 assert all(path.is_absolute() and path.exists() for path in
            (r.library, r.voices, r.templates, r.seeds, r.native, r.system_yaml))
@@ -611,7 +621,7 @@ from claudlobby.composer import compose_fleet
 from claudlobby.plane.owner_access import VerifiedReader
 from claudlobby.plane.owner_messages import OwnerMessages
 assert "starlette" not in sys.modules
-from claudlobby.resources import get_resources, selected_cli
+from claudlobby.standalone.resources import get_resources, selected_cli
 root, package, cli = map(pathlib.Path, sys.argv[1:4])
 assert pathlib.Path(claudlobby.__file__).resolve().parent == package.resolve()
 for name in sys.argv[4:]:
@@ -726,7 +736,7 @@ print(json.dumps({'read_only':True,'update':json.loads((root/'status.json').read
 """)
     main=installation.source/'claudlobby/__main__.py'
     main.write_text("""import os
-from .installation import Installation,setup_handoff_argv
+from .standalone.installation import Installation,setup_handoff_argv
 from pathlib import Path
 def main(argv):
     installation=Installation(Path(os.environ['CLAUDLOBBY_INSTALLATION']),Path(os.environ['CLAUDLOBBY_ROOT']))
@@ -796,7 +806,7 @@ while True:time.sleep(.1)
 
 @pytest.mark.parametrize('change',['old-launcher','extra-field','bad-binding'])
 def test_setup_handoff_refuses_incompatible_or_unbound_entry_before_exec(tmp_path,change):
-    from claudlobby.installation import setup_handoff_argv,InstallationError
+    from claudlobby.standalone.installation import setup_handoff_argv,InstallationError
     installation=_stable_launcher(tmp_path)
     data={'state':'launch_handoff',**dict(zip(('generation','request_id','config_fingerprint','source_revision'),_SETUP_BINDING))}
     if change=='old-launcher':installation.cli.write_text('#!'+str(Path(sys.executable).resolve())+'\nraise SystemExit(6)\n')
@@ -834,7 +844,7 @@ def test_setup_wait_refuses_unknown_or_unhealthy_status_without_runtime_import(t
 
 def test_setup_wait_timeout_reaps_owned_status_reader_and_retains_original_refs(tmp_path, capsys):
     import os
-    from claudlobby.installation import _setup_wait, InstallationError
+    from claudlobby.standalone.installation import _setup_wait, InstallationError
     installation = _stable_launcher(tmp_path)
     _setup_status_entry(installation, """import os,sys,time
 from pathlib import Path

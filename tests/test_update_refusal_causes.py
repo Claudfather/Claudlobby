@@ -241,7 +241,7 @@ def test_an_update_names_whether_its_candidate_keeps_each_drifted_unit(initial_s
     candidate = {**previous, "fingerprint": "candidate",
                  "units": [{"source": "/data/kept.service", "platform": "Linux"}]}
     rendered = SimpleNamespace(revision="target", fingerprint="render", check_inputs=lambda: None)
-    adapter = SimpleNamespace(package=None, read=lambda *_: "catalog")
+    adapter = SimpleNamespace(package=None, catalog=lambda: "catalog")
     monkeypatch.setattr(operation.platform, "system", lambda: "Linux")
     monkeypatch.setattr(operation, "_catalog", lambda *_: ("Linux", "", (), set(), {}))
     monkeypatch.setattr(operation, "read_current_config", lambda *_a, **_k: previous)
@@ -279,8 +279,7 @@ def _darwin(tmp_path):
 
 def _foreign_refusal(obs) -> str:
     with pytest.raises(InventoryError) as refused:
-        collect_enrollment(obs.root, tuple(obs.declarations), package=obs.package,
-                           runner=obs.runner).require_complete()
+        collect_enrollment(obs.root, tuple(obs.declarations), adapter=obs.adapter()).require_complete()
     return str(refused.value)
 
 
@@ -312,8 +311,7 @@ def test_a_foreign_job_running_from_the_data_root_is_named_with_the_unload_step(
 def test_a_foreign_job_that_names_no_anchor_is_still_accepted(tmp_path):
     obs = _darwin(tmp_path)
     obs.launchd["application.fixture.plist"] = _app_print("/Applications/Foreign", ("HOME => /Users/example",))
-    result = collect_enrollment(obs.root, tuple(obs.declarations), package=obs.package,
-                                runner=obs.runner).require_complete()
+    result = collect_enrollment(obs.root, tuple(obs.declarations), adapter=obs.adapter()).require_complete()
     assert result.issues == ()
 
 
@@ -455,7 +453,7 @@ def test_the_operator_check_names_each_drifted_unit_that_stopped_it(current_runt
     root, _installation, _rendered, host = current_runtime
     _operator_reads(monkeypatch, host.snapshot)
     monkeypatch.setattr(supervision_inventory, "Adapter",
-                        lambda _package: SimpleNamespace(read=lambda _name: "catalog"))
+                        lambda _package: SimpleNamespace(catalog=lambda: "catalog"))
     monkeypatch.setattr(supervision_inventory, "_catalog", lambda _text: ("Linux", "", [], set(), {}))
     monkeypatch.setattr(supervision_inventory, "collect_enrollment",
                         lambda *_a, **_k: pytest.fail("the drift check refuses before the inventory is read"))
@@ -479,8 +477,7 @@ def test_the_operator_check_names_the_foreign_job_that_stopped_it(tmp_path, monk
     obs.launchd["application.fixture.plist"] = _app_print("/Applications/Foreign", (
         f"BOT_DIR => {bot}", f"CLAUDLOBBY_ROOT => {obs.root}", "PRIVATE_SETTING => print text that must stay out"))
     _operator_reads(monkeypatch, {})
-    shipped = supervision_inventory.Adapter
-    monkeypatch.setattr(supervision_inventory, "Adapter", lambda _package: shipped(obs.package, runner=obs.runner))
+    monkeypatch.setattr(supervision_inventory, "Adapter", lambda _package: obs.adapter())
     monkeypatch.setattr(config_units, "current_git_declarations", lambda *_: tuple(obs.declarations))
     with pytest.raises(CommandFailure) as refused:
         require_operator_context(obs.root)

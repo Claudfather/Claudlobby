@@ -101,8 +101,7 @@ def test_scheduled_siblings_require_committed_job_before_effects(current_runtime
     (root / "host-system.yaml").write_text("host: {jobs: {update-siblings: {enroll: true}}}\n")
     class Native:
         package = host.package
-        def read(self, function):
-            assert function == "svc_inventory_catalog"
+        def catalog(self):
             return f"manager\tLinux\ndirectory\t{host.directory}\n"
     monkeypatch.setattr(jobs, "Adapter", Native)
     original = subprocess.run

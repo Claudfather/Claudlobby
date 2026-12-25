@@ -556,7 +556,7 @@ def test_settings_saved_then_refused_authorization_says_so_and_names_no_operatio
 
 def test_a_computer_with_a_team_is_not_started(current_runtime):
     root, installation, _, _host = current_runtime
-    from claudlobby.resources import get_resources
+    from claudlobby.standalone.resources import get_resources
     from dataclasses import replace
 
     paths = Paths(root, package=replace(get_resources(), installation=installation))
@@ -568,7 +568,7 @@ def test_a_computer_with_a_team_is_not_started(current_runtime):
 
 def test_todays_guide_still_refuses_a_computer_it_did_not_start(tmp_path, monkeypatch):
     from types import SimpleNamespace
-    from claudlobby import resources
+    from claudlobby.standalone import resources
     from claudlobby.commands import host_owner_setup
 
     case, paths = _computer(tmp_path, monkeypatch)

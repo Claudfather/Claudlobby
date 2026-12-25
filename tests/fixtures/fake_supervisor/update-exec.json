@@ -1,0 +1,55 @@
+{
+  "loaded": {
+    "status": 0,
+    "stdout": "{\"type\": \"a(sasbttttuii)\", \"data\": [[\"/fixture/with spaces/claudlobby-update\", [\"/fixture/with spaces/claudlobby-update\", \"_run\"], false, 0, 0, 0, 0, 0, 0, 0]]}\n",
+    "argv": [
+      [
+        "busctl",
+        "--user",
+        "--json=short",
+        "--auto-start=no",
+        "--allow-interactive-authorization=no",
+        "--timeout=20",
+        "get-property",
+        "org.freedesktop.systemd1",
+        "/org/freedesktop/systemd1/unit/com_2eclaudlobby_2eupdate_2e0123456789abcdef_2eservice",
+        "org.freedesktop.systemd1.Service",
+        "ExecStart"
+      ]
+    ]
+  },
+  "unavailable": {
+    "status": 1,
+    "stdout": "",
+    "argv": [
+      [
+        "busctl",
+        "--user",
+        "--json=short",
+        "--auto-start=no",
+        "--allow-interactive-authorization=no",
+        "--timeout=20",
+        "get-property",
+        "org.freedesktop.systemd1",
+        "/org/freedesktop/systemd1/unit/com_2eclaudlobby_2eupdate_2e0123456789abcdef_2eservice",
+        "org.freedesktop.systemd1.Service",
+        "ExecStart"
+      ]
+    ]
+  },
+  "not-updater": {
+    "status": 3,
+    "stdout": "",
+    "argv": []
+  },
+  "redirected": {
+    "status": 3,
+    "stdout": "",
+    "argv": []
+  },
+  "launchd": {
+    "status": 3,
+    "stdout": "",
+    "argv": []
+  }
+}

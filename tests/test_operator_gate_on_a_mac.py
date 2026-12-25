@@ -1,7 +1,7 @@
 """On a Mac the operator gate reads launchd's jobs in groups, and lets nobody pass whom the read job by job refuses.
 
 The cases run twice over one stand-in Mac: job by job, as the adapter reads unless it is told to, and in groups. The
-real supervisor.sh, parsers and process check answer both times; only launchctl, ps, uname and the clock are stand-ins.
+real adapter, parsers and process check answer both times; only launchctl, ps, uname and the clock are stand-ins.
 """
 
 from dataclasses import replace
@@ -77,12 +77,13 @@ class Mac:
         for name in ("tools", "native", "print", "refused"):
             (self.path / name).mkdir(parents=True)
         native = REPO / "claudlobby/_runtime_scripts"
-        for name in ("bot-unit-owner.py", "supervisor-caller.py"):
-            shutil.copy2(native / name, self.path / "native" / name)
-        script = (native / "supervisor.sh").read_text()
-        shared = "/Library/LaunchAgents /System/Library/LaunchAgents"
-        assert script.count(shared) == 1  # this computer's own jobs stay out of the test
-        (self.path / "native/supervisor.sh").write_text(script.replace(shared, str(self.path / "shared")))
+        shutil.copy2(native / "bot-unit-owner.py", self.path / "native/bot-unit-owner.py")
+        (self.path / "standalone").mkdir()
+        shutil.copy2(native.parent / "standalone/supervisor_caller.py", self.path / "standalone")
+        from claudlobby.standalone import supervisor_launchd
+        monkeypatch.setattr("claudlobby.standalone.supervisor.select", supervisor_launchd.Launchd)
+        monkeypatch.setattr(supervisor_launchd, "_SHARED_DIRECTORIES", (str(self.path / "shared"),))
+        shutil.copy2(native / "supervisor.sh", self.path / "native/supervisor.sh")
         for name, text in (("launchctl", LAUNCHCTL), ("ps", PS), ("uname", "#!/bin/sh\necho Darwin\n")):
             (self.path / "tools" / name).write_text(text)
             (self.path / "tools" / name).chmod(0o755)
@@ -287,7 +288,8 @@ def test_only_a_newline_ends_a_job_and_only_a_space_or_tab_ends_a_field(mark):
 
 def ask_shell(mac, rows, pairs):
     mac.jobs(**rows)
-    answer = Adapter(mac.obs.package).call("svc_activation_assert_external_each", str(ME), *pairs)
+    from tests.test_operator_gate_one_pass import ShellCallers
+    answer = ShellCallers(mac.obs.package).call("svc_activation_assert_external_each", str(ME), *pairs)
     return [int(line) for line in answer.stdout.split()]
 
 
@@ -296,23 +298,22 @@ def ask_python(mac, rows, pairs, opening=None):
     readable = {key: value for key, value in rows.items() if value is None or value == "-" or value.isdigit()}
     mac.jobs(**(readable if opening is None else opening))
     adapter = Adapter(mac.obs.package, batch_launchd=True)
-    group = adapter.one_pass(adapter.read("svc_inventory_catalog"))
-    group.read("svc_inventory_catalog")
+    group = adapter.one_pass(adapter.catalog())
+    group.catalog()
     mac.jobs(**rows)
     try:
-        answer = group.call("svc_activation_assert_external_each", str(ME), *pairs)
+        answer = group.caller_statuses(str(ME), list(zip(pairs[::2], pairs[1::2])))
     except inventory.InventoryError:
         return "refused"
-    assert answer.returncode == 0
-    return [int(line) for line in answer.stdout.split()]
+    return list(answer)
 
 
 @pytest.mark.parametrize("change", ["another session", "a list that fails", "a bot has another process", "a job came"])
 def test_a_changed_mac_gets_no_answer_about_the_caller(mac, monkeypatch, change):
     pairs = [str(mac.obs.installed / "alpha.worker0.plist"), "gui/501/alpha.worker0"]
     adapter = Adapter(mac.obs.package, batch_launchd=True)
-    group = adapter.one_pass(adapter.read("svc_inventory_catalog"))
-    group.read("svc_inventory_catalog")
+    group = adapter.one_pass(adapter.catalog())
+    group.catalog()
     if change == "another session":
         mac.manager("Background")
     elif change == "a list that fails":
@@ -320,7 +321,7 @@ def test_a_changed_mac_gets_no_answer_about_the_caller(mac, monkeypatch, change)
     else:
         mac.jobs(**({"alpha__worker0": "712"} if change.startswith("a bot") else {"com__example__new": "670"}))
     with pytest.raises(inventory.InventoryError) as refused:
-        group.call("svc_activation_assert_external_each", str(ME), *pairs)
+        group.caller_statuses(str(ME), list(zip(pairs[::2], pairs[1::2])))
     moved = {"a bot has another process": "alpha.worker0", "a job came": "appeared com.example.new"}.get(change)
     assert isinstance(refused.value, inventory.CatalogChanged) is (moved is not None)
     assert moved is None or str(refused.value).endswith(": " + moved)
@@ -328,14 +329,13 @@ def test_a_changed_mac_gets_no_answer_about_the_caller(mac, monkeypatch, change)
 
 def test_a_mac_that_never_holds_still_is_named_with_what_moved_and_what_to_do(mac, monkeypatch):
     """Every read sees another job come, so the refusal at the end of the caller's time says which and to try again."""
-    real, count = Adapter.call, iter(range(100, 200))
+    real, count = Adapter.launchd_batch, iter(range(100, 200))
 
-    def call(self, function, *args, **options):
-        if function == "svc_inventory_launchd_batch":
-            label = f"com.example.app{next(count)}"
-            mac.jobs(**{label.replace(".", "__"): "670"})
-        return real(self, function, *args, **options)
-    monkeypatch.setattr(Adapter, "call", call)
+    def batch(self, domain, *labels):
+        label = f"com.example.app{next(count)}"
+        mac.jobs(**{label.replace(".", "__"): "670"})
+        return real(self, domain, *labels)
+    monkeypatch.setattr(Adapter, "launchd_batch", batch)
     monkeypatch.setattr(inventory, "_LAUNCHD_WORKERS", 1)
     said, waits, _ = mac.gate(monkeypatch, Adapter, settle_s=5)
     assert said[0] == "unavailable" and waits == [1.0, 2.0, 2.0]
@@ -343,12 +343,12 @@ def test_a_mac_that_never_holds_still_is_named_with_what_moved_and_what_to_do(ma
     assert mac.hint == "services or apps kept starting or stopping during the check (4 reads): run the command again"
 
 
-@pytest.mark.parametrize("function", ["svc_inventory_catalog", "svc_inventory_launchd_batch", "supervisor-caller.py"])
+@pytest.mark.parametrize("function", ["manageruid", "print", "ps"])
 def test_a_call_that_runs_into_its_limit_is_a_refusal(mac, monkeypatch, function):
     real = Adapter._run
 
     def run(command, **options):
-        if any(function in str(part) for part in command[1:6]):
+        if any(function == str(part).rsplit("/", 1)[-1] for part in command[:6]):
             raise subprocess.TimeoutExpired(command, options["timeout"])
         return real(command, **options)
     monkeypatch.setattr(Adapter, "_run", staticmethod(run))
@@ -370,13 +370,14 @@ def test_only_the_named_readers_and_only_on_a_mac_read_in_groups(mac, monkeypatc
     assert Adapter(mac.obs.package).batch_launchd is False
     users = {path.relative_to(REPO).as_posix() for path in (REPO / "claudlobby").rglob("*.py")
              if "batch_launchd" in path.read_text()}
-    assert users == {"claudlobby/supervision_inventory.py", "claudlobby/update_plan.py",
+    assert users == {"claudlobby/supervision_inventory.py",
+                     "claudlobby/standalone/supervision_inventory.py", "claudlobby/update_plan.py",
                      "claudlobby/update_services.py", "claudlobby/commands/operator_context.py"}
 
     read = []
 
     class Linux(Adapter):
-        def read(self, function, *args):
+        def catalog(self):
             return "manager\tLinux\ndirectory\t/units\n"
 
     def collect(_root, _declarations, *, adapter):

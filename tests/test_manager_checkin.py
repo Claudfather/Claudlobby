@@ -1113,7 +1113,7 @@ def _checkin_timers(tmp_path: Path, extra: str = "") -> Path:
 
 
 def _checkin_command(service: str) -> tuple[str, ...]:
-    from claudlobby.installation import parse_git_unit_argv
+    from claudlobby.standalone.installation import parse_git_unit_argv
 
     command, = [line.removeprefix("ExecStart=") for line in service.splitlines()
                 if line.startswith("ExecStart=")]

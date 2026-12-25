@@ -121,8 +121,8 @@ import sys
 from pathlib import Path
 from dataclasses import replace
 from claudlobby import context
-from claudlobby.installation import read_installation
-from claudlobby.resources import get_resources
+from claudlobby.standalone.installation import read_installation
+from claudlobby.standalone.resources import get_resources
 from claudlobby.runtime_admission import RuntimeIdentity
 root = Path(sys.argv[sys.argv.index('--root') + 1])
 installation = read_installation(Path(__import__('os').environ['CLAUDLOBBY_INSTALLATION']))
@@ -285,8 +285,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from dataclasses import replace
 from claudlobby.commands import host_owner_setup
-from claudlobby import resources
-from claudlobby.installation import Installation
+from claudlobby.standalone import resources
+from claudlobby.standalone.installation import Installation
 from claudlobby.__main__ import main
 root=Path(sys.argv[sys.argv.index('--root')+1])
 package=replace(resources.get_resources(), installation=Installation(root.parent/'installation',root),source_revision='a'*40)

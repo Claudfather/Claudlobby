@@ -247,7 +247,7 @@ def fixed_profile(tmp_path, monkeypatch):
     # Emulate only the profile's platform predicate, after CPython has grounded
     # its own build metadata in the actual test interpreter's platform.
     sysconfig.get_config_vars()
-    from claudlobby.installation import Installation
+    from claudlobby.standalone.installation import Installation
     home = tmp_path / "account"
     home.mkdir(mode=0o700)
     family = home / ".local/share/claudlobby-browser"
@@ -712,8 +712,8 @@ def test_stdio_provider_status_only_observes_public_bytes(fixed_profile, monkeyp
 def test_fixed_profile_environment_resolves_actual_git_resources_and_managed_setup(fixed_profile, monkeypatch):
     import subprocess
     from claudlobby.commands.owner_setup_consent import FixedOwnerProfile
-    from claudlobby.installation import write_installation
-    from claudlobby.resources import get_resources
+    from claudlobby.standalone.installation import write_installation
+    from claudlobby.standalone.resources import get_resources
     from claudlobby.plane.owner_setup import managed_setup
     paths, request, _, receipt_path = fixed_profile
     installation = paths.package.installation
@@ -911,7 +911,7 @@ while True: time.sleep(.01)
 
 @pytest.fixture
 def darwin_fixed_profile(fixed_profile, monkeypatch):
-    from claudlobby import installation as locations
+    from claudlobby.standalone import installation as locations
     paths, request, home, receipt_path = fixed_profile
     runtime_root = home / ".local/share/claudlobby-browser/runtime/profile"
     python = runtime_root / "python/bin/python3.12"
@@ -962,7 +962,7 @@ def test_darwin_fixed_owner_preserves_canonical_runtime_environment_and_launchd_
 def test_darwin_owner_runtime_or_python_drift_refuses_without_effects(darwin_fixed_profile, monkeypatch, defect):
     from claudlobby.commands.owner_setup_consent import FixedOwnerProfile
     from claudlobby.commands.owner_stdio import StdioRefused
-    from claudlobby import installation as locations
+    from claudlobby.standalone import installation as locations
     paths, request, home, receipt_path, runtime, _env = darwin_fixed_profile
     if defect == "interpreter":
         receipt = json.loads(receipt_path.read_bytes())

@@ -26,12 +26,13 @@ import sys
 import threading
 import time
 
+from .standalone.supervisor_systemd import RelayManager, SYSTEMCTL as SYSTEMCTL
+
 UNITS = Path("/etc/systemd/system")
 LINGER = Path("/var/lib/systemd/linger")
 LISTENERS = (Path("/proc/net/tcp"), Path("/proc/net/tcp6"))
 PROXY = "/usr/lib/systemd/systemd-socket-proxyd"
 TAILSCALE = "/usr/bin/tailscale"
-SYSTEMCTL = "/usr/bin/systemctl"
 INSTALL, REMOVE, LOGINCTL = "/usr/bin/install", "/usr/bin/rm", "/usr/bin/loginctl"
 SUDO, TIMEOUT, TRUE = "/usr/bin/sudo", "/usr/bin/timeout", "/usr/bin/true"
 _ROOT = 0
@@ -106,9 +107,12 @@ class Relay:
         return f"/run/claudlobby-owner-{self.uid}.sock"
 
     @property
+    def manager(self) -> RelayManager:
+        return RelayManager(self.uid)
+
+    @property
     def units(self) -> tuple[str, str]:
-        stem = f"claudlobby-owner-relay-{self.uid}"
-        return stem + ".socket", stem + ".service"
+        return self.manager.units
 
     def texts(self) -> dict[str, str]:
         listens, relays = self.units
@@ -161,7 +165,7 @@ class Relay:
         for name, wanted in self.loaded_as().items():
             asked = ",".join(("LoadState", "ActiveState", "UnitFileState", *wanted))
             says = shown[name] = dict(line.split("=", 1) for line in
-                                      _look(SYSTEMCTL, "show", name, "--property=" + asked).splitlines() if "=" in line)
+                                      self.manager.show(_look, name, asked).splitlines() if "=" in line)
             if says.get("LoadState") != "loaded":
                 return None
             for key, value in wanted.items():
@@ -311,12 +315,12 @@ def put_up(relay: Relay, root) -> None:
             root(REMOVE, "-f", str(UNITS / name))
         root(INSTALL, "-o", "root", "-g", "root", "-m", "0644", "-T", "/dev/stdin", str(UNITS / name),
              data=relay.texts()[name])
-    root(SYSTEMCTL, "daemon-reload")
+    relay.manager.reload(root)
     if relay.missing() or relay.loaded() is None:
         raise AddressRefused("The system read the two new service files otherwise than they were written. They weren't started.")
-    root(SYSTEMCTL, "--quiet", "enable", "--now", relay.units[0])
+    relay.manager.enable(root)
     if not relay.running():
-        root(SYSTEMCTL, "--quiet", "disable", "--now", relay.units[0])
+        relay.manager.disable(root)
         raise AddressRefused("The private address's service didn't start, so it was turned off again.")
 
 
@@ -346,12 +350,10 @@ def _remove(relay: Relay, root) -> None:
         return
     relay.missing()  # refuses a file that isn't ours
     listens = relay.units[0]
-    # Both may fail where a run stopped between the two files. What counts is what is there afterwards.
-    root(SYSTEMCTL, "--quiet", "disable", "--now", listens, may_fail=True)
-    root(SYSTEMCTL, "stop", *relay.units, may_fail=True)
+    relay.manager.disable(root, removing=True)
     root(REMOVE, "-f", *(str(UNITS / unit) for unit in relay.units), str(UNITS / "sockets.target.wants" / listens))
-    root(SYSTEMCTL, "daemon-reload")
-    if any(_look(SYSTEMCTL, "show", unit, "--property=ActiveState").strip() in ("ActiveState=active", "ActiveState=activating")
+    relay.manager.reload(root)
+    if any(relay.manager.show(_look, unit, "ActiveState").strip() in ("ActiveState=active", "ActiveState=activating")
            for unit in relay.units):
         raise AddressRefused(f"The private address's service still runs. `sudo systemctl stop {' '.join(relay.units)}` ends it.")
 

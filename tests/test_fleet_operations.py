@@ -1,5 +1,6 @@
 """Selected fleet sweeps retain serial outcomes and read native state without repair."""
 
+from tests.package_fixtures import RecordedQuiet
 from pathlib import Path
 from types import SimpleNamespace
 import os
@@ -13,7 +14,7 @@ from claudlobby import fleet_operations as fleet
 from claudlobby import fleet_pulse
 from claudlobby.bot_operations import BotLifecycleError, BotLifecycleResult
 from claudlobby.config import FleetPulseConfig
-from claudlobby.installation import Installation
+from claudlobby.standalone.installation import Installation
 from claudlobby.runtime_admission import GitCurrentRuntime
 from tests.ingest_listener import short_socket_dir
 
@@ -295,8 +296,7 @@ def test_reconcile_keeps_enrollment_and_private_session_distinct(tmp_path, monke
         require_complete=lambda: SimpleNamespace(units=units)))
     class Native:
         package = destination.paths.package
-        def read(self, function):
-            assert function == "svc_inventory_catalog"
+        def catalog(self):
             return f"manager\tLinux\ndirectory\t{tmp_path}\n"
         def call(self, function, bot_dir, label, tmux_dir, installed, target):
             assert function == "svc_bot_session_observe" and bot_dir == tmp_path
@@ -317,6 +317,22 @@ def test_reconcile_keeps_enrollment_and_private_session_distinct(tmp_path, monke
     expected_bots = iter(("worker-a",))
     one = fleet.reconcile_fleet(root=tmp_path, fleet="example", bot="worker-a", adapter=Native())
     assert [(row.bot, row.state) for row in one.bots] == [("worker-a", "unsupervised_down")]
+
+    from claudlobby import context
+    from claudlobby.commands import fleet_runtime
+    sessions = iter(("ready", "absent", "ready"))
+    expected_bots = iter(("worker-a", "worker-b", "manager"))
+    read = fleet.reconcile_fleet
+    monkeypatch.setattr(fleet, "reconcile_fleet", lambda **kw: read(**kw, adapter=Native()))
+    monkeypatch.setattr(context, "resolve_paths", lambda **kw: SimpleNamespace(root=tmp_path))
+    result = fleet_runtime.dispatch(SimpleNamespace(public_command="fleet.reconcile", seed=False,
+                                                   root=tmp_path, fleet="example"))
+    import shlex
+    command = result.data["bots"][0]["repair"]
+    assert shlex.split(command) == ["claudlobby", "--root", str(tmp_path), "--fleet", "example",
+                                    "bot", "start", "worker-a", "--adopt"]
+    assert command in result.lines[0]
+    assert all("repair" not in row for row in result.data["bots"][1:])
 
 
 def test_reconcile_reads_a_cleanly_stopped_session_absent_only_by_the_quiet_proof(tmp_path, monkeypatch):
@@ -341,11 +357,10 @@ def test_reconcile_reads_a_cleanly_stopped_session_absent_only_by_the_quiet_proo
     native = {"session": "unknown", "quiet": (0, "inactive\tno-cgroup-witness\n")}
     calls = []
 
-    class Native:
+    class Native(RecordedQuiet):
         package = destination.paths.package
 
-        def read(self, function):
-            assert function == "svc_inventory_catalog"
+        def catalog(self):
             return f"manager\tLinux\ndirectory\t{tmp_path}\n"
 
         def call(self, function, *args, timeout=30):
@@ -405,9 +420,9 @@ def test_reconcile_reads_a_recorded_stop_as_stopped(tmp_path, monkeypatch):
              for bot in observed]
     monkeypatch.setattr(fleet, "collect_enrollment", lambda *_a, **_k: SimpleNamespace(
         require_complete=lambda: SimpleNamespace(units=units)))
-    class Native:
+    class Native(RecordedQuiet):
         package = destination.paths.package
-        def read(self, function):
+        def catalog(self):
             return f"manager\tLinux\ndirectory\t{tmp_path}\n"
         def call(self, function, *args, timeout=30):
             if function == "svc_activation_quiet":
@@ -476,10 +491,17 @@ from tests.test_git_composition import candidate  # noqa: F401
 from tests.test_bot_operations import git_bot_binding  # noqa: F401
 
 
-class _GitStoppedNative:
+class _GitStoppedNative(RecordedQuiet):
     def __init__(self, case):
         self.package, self.directory, self.calls = case.adapter.package, case.directory, []
         self.foreign = False
+
+    def properties(self, *names, timeout=30):
+        from claudlobby.standalone.supervisor import PropertyRead
+        return PropertyRead(0, self.read("svc_inventory_properties", *names), "")
+
+    def catalog(self):
+        return self.read("svc_inventory_catalog")
 
     def read(self, function, *args):
         self.calls.append((function, args))
@@ -596,7 +618,7 @@ def test_reconcile_reads_a_bot_an_update_is_bringing_back_as_restarting(tmp_path
 
     class Native:
         package = destination.paths.package
-        def read(self, function):
+        def catalog(self):
             return f"manager\tLinux\ndirectory\t{tmp_path}\n"
         def call(self, function, *args):
             return subprocess.CompletedProcess([], 0, next(sessions) + "\n", "")

@@ -9,7 +9,8 @@ from types import SimpleNamespace
 import pytest
 
 from claudlobby.__main__ import main
-from claudlobby import context, freshbox, resources
+from claudlobby import context, freshbox
+from claudlobby.standalone import resources
 from claudlobby import releases as release_store
 from claudlobby.commands import releases as commands
 from claudlobby.config_plan import ConfigPlanBuilder
@@ -263,8 +264,8 @@ def test_removed_sealed_write_routes_refuse_at_parser(tmp_path, capsys, argv):
 def test_committed_git_diff_uses_owned_snapshot_and_hides_authored_values(tmp_path, monkeypatch):
     from claudlobby import active_config
     from claudlobby.config_plan import path_state
-    from claudlobby.resources import get_resources
-    from claudlobby.installation import Installation
+    from claudlobby.standalone.resources import get_resources
+    from claudlobby.standalone.installation import Installation
     root = tmp_path / 'data'
     root.mkdir()
     target = root / 'generated.conf'
@@ -293,7 +294,7 @@ def test_committed_git_diff_uses_owned_snapshot_and_hides_authored_values(tmp_pa
 
 def test_pending_git_diff_reads_canonical_render_without_new_planning(tmp_path, monkeypatch):
     from claudlobby import config_plan
-    from claudlobby.installation import Installation
+    from claudlobby.standalone.installation import Installation
     installation = Installation(tmp_path / 'installation', tmp_path / 'data')
     package = SimpleNamespace(installation=installation)
     rendered = SimpleNamespace(fingerprint='a' * 64, revision='b' * 40, fleets=('example',), changes=(), effects={})

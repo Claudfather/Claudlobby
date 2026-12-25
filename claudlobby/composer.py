@@ -37,7 +37,7 @@ from . import switches as _switches
 from .boot import BootPolicy, bot_conf_lines, resolve_boot_policy
 from .context import native_environment
 from .git_projects import commit_identity, commit_title
-from .resources import selected_cli
+from .standalone.resources import selected_cli
 from .config import (
     GITHUB_APP_ENV_VARS,
     _has_telegram_channel,
@@ -1643,7 +1643,7 @@ def _scheduler_tool_path(paths: Paths | None = None) -> str:
     installation = paths.package.installation if paths is not None else None
     managed = None
     if installation is not None:
-        from .installation import managed_browser_environment
+        from .standalone.installation import managed_browser_environment
         managed = managed_browser_environment(installation)
     home = Path(managed["HOME"]) if managed is not None else Path.home()
     cli = selected_cli(installation=installation) if installation is not None else selected_cli()

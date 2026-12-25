@@ -40,7 +40,7 @@ from typing import Literal
 
 from .phase_timing import phase
 from .plane.ids import ID_PATTERNS
-from .resources import PackageResources
+from .standalone.resources import PackageResources
 from .turn_marks import still_starting
 
 
