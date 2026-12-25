@@ -394,7 +394,9 @@ DELIVERY_STATUS_SQL = (
 # Two acts a person takes on ONE task, both already just task events: a
 # manager's `escalated` (it asks the human a question, and is NON-terminal —
 # the task stays open while the human decides) and the operator's `nudged`
-# (it asks the manager to act). Each holds only while it is the assignment's
+# (it asks the manager to act). A question that ``stays`` holds until it is
+# answered, taken back or its task ends, which SQL cannot prove: see
+# ``task_questions``. For an older question and a nudge, each holds only while it is the assignment's
 # NEWEST task event, so a later `progress`, a re-dispatch's `superseded`, a
 # withdrawal's `cancelled` or any terminal event clears it with no second
 # door and no state to reconcile. "Newest" is TASK_STATUS_SQL's own rule —
