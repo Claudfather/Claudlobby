@@ -13,6 +13,7 @@ from claudlobby.plane import view
 from claudlobby.plane.emit_api import emit_batch
 from claudlobby.plane.identity import resolve, resolve_party
 from claudlobby.report_payload import ReportPayload
+from claudlobby.task_questions import withdraw_question
 from claudlobby.task_state import TASK_EMITTER, TASK_MOVED
 from tests.package_fixtures import source_package
 from tests.test_task_operations import _manager_route, estate  # noqa: F401
@@ -129,6 +130,9 @@ def test_an_answer_or_the_end_of_the_task_takes_a_row_off_the_list(team, read):
     tasks.progress(team.worker, str(uuid4()), answered.assignment_id, ReportPayload("progress", summary="The dark one."),
                    route=_manager_route(team.worker))
     tasks.withdraw(team.lead, str(uuid4()), over.task_id, reason="Not needed.")
+    question, = read()["waiting"]
+    assert question["task_id"] == answered.task_id, "work that goes on answers no question"
+    withdraw_question(team.worker, str(uuid4()), question["question_id"])
     assert read() == {"waiting": [], "more": False, "unread": [], "limit": 100}
 
 

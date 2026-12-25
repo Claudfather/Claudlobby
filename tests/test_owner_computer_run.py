@@ -532,6 +532,22 @@ def test_a_start_read_as_under_way_that_has_finished_is_computer_ready(tmp_path,
     assert computer.channel.cards == [] and computer.case.dispatches == [first.data["request_id"]]
 
 
+@pytest.mark.parametrize("where", ["local/web-app", "local/system/web-app", "."])
+def test_a_team_file_no_start_has_taken_in_is_named_before_any_card(tmp_path, monkeypatch, where):
+    computer = Computer(tmp_path, monkeypatch)
+    waiting = computer.case.root / where / "fleet.yaml"
+    waiting.parent.mkdir(parents=True, exist_ok=True)
+    waiting.write_text("# somebody's own team\n")
+    with pytest.raises(StdioRefused) as refused:
+        computer.run()
+    assert refused.value.code == "start_failed" and refused.value.data["request_id"] is None
+    assert str(waiting) in refused.value.data["line"]
+    assert computer.channel.cards == [] and computer.channel.states == [] and not computer.listeners
+    assert not os.path.lexists(computer.access.path) and read_update(computer.case.installation) is None
+    waiting.rename(tmp_path / "kept.yaml")
+    assert computer.run().data["state"] == "computer_starting" and computer.channel.cards == CARDS
+
+
 def test_a_fresh_run_whose_computer_was_started_meanwhile_is_unavailable(tmp_path, monkeypatch):
     computer = Computer(tmp_path, monkeypatch)
     first = computer.run()

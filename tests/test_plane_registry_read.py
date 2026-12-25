@@ -20,8 +20,10 @@ from tests.plane_setup import initialize_plane
 
 import pytest
 
+from claudlobby.plane import queries as q
 from claudlobby.plane import registry_read as rr
 from claudlobby.plane.emit_api import emit_batch
+from claudlobby.plane.time import register_instant_key
 
 REPO = Path(__file__).resolve().parent.parent
 
@@ -124,6 +126,54 @@ def test_mismatched_scan_id_never_deletes(tmp_path):
     conn = _conn(root)
     assert [c["entity_alias"] for c in rr.current_entities(conn)] == [BOT]
     assert [i["scan_id"] for i in rr.invalid_tombstones(conn)] == ["s2"]
+
+
+# --- only a removed entry is checked for a finished scan ---------------------
+
+CASE_FORM = "CASE WHEN rs.tombstone = 0 THEN 1 ELSE " + q._F11_COMPLETION_JOIN + " END AS f11_valid"
+OR_FORM = "(rs.tombstone = 0 OR " + q._F11_COMPLETION_JOIN + ") AS f11_valid"   # checked every row
+
+
+def test_every_registry_read_answers_as_when_each_row_was_checked(tmp_path):
+    root = _root(tmp_path)
+    gone, unfinished, partial, back = "bot:f/dinesh", "bot:f/gilfoyle", "bot:f/jared", "bot:f/monica"
+    records = emit_batch(root, [
+        *(_snap(alias, "s1", T1, _bot(alias)) for alias in (BOT, gone, unfinished, partial, back)), _done("s1", T1),
+        _tomb(gone, "s2", T2), _tomb(back, "s2", T2), _done("s2", T2),
+        _tomb(unfinished, "s3", T2),                                    # its scan never finished
+        _tomb(partial, "s4", T2), _done("s4", T2, complete=False),
+        _snap(back, "s5", T3, _bot(back, "fable"))])
+    assert {record.status for record in records} == {"committed"}
+    conn = _conn(root)
+    register_instant_key(conn)
+    assert [c["entity_alias"] for c in rr.current_entities(conn)] == [BOT, unfinished, partial, back]
+    host, uid = conn.execute("SELECT host_uid, entity_uid FROM registry_snapshots"
+                             " WHERE entity_alias = ? LIMIT 1", (unfinished,)).fetchone()
+    for sql, params in ((q.REG_CURRENT_SQL, ()), (q.REG_CURRENT_KEYS_SQL, (host,)),
+                        (q.REG_CURRENT_POINT_SQL, (host, "bot", uid)), (q.REG_CURRENT_OF_TYPE_SQL, ("bot",)),
+                        (q.REG_HISTORY_SQL, {"ident": gone}), (q.REG_CHANGES_SQL, (50,))):
+        assert sql.count(CASE_FORM) == 1
+        rows = conn.execute(sql, params).fetchall()
+        assert rows and conn.execute(sql.replace(CASE_FORM, OR_FORM), params).fetchall() == rows
+
+
+def test_live_entries_cost_no_look_at_the_scan_declarations(tmp_path):
+    """The check walks the declarations from the oldest to the row's own, so a row of a late scan passed every
+    earlier one. A read of live entries costs the same however many scans came before theirs."""
+    taken = {}
+    for name, earlier in (("few", 2), ("many", 100)):
+        root = _root(tmp_path / name)
+        emit_batch(root, [*(_done(f"s{n}", T1) for n in range(earlier)),
+                          _snap(BOT, "last", T2, P1), _done("last", T2)])
+        conn = _conn(root)
+        register_instant_key(conn)
+        steps: list[None] = []
+        conn.set_progress_handler(lambda: steps.append(None), 1)
+        assert len(conn.execute(q.REG_CURRENT_SQL).fetchall()) == 1
+        conn.set_progress_handler(None, 0)
+        assert conn.execute("SELECT COUNT(*) FROM events WHERE kind='declaration'").fetchone()[0] == earlier + 1
+        taken[name] = len(steps)
+    assert taken["few"] == taken["many"] > 0
 
 
 def test_empty_but_complete_scan_tombstones_everything_in_scope(tmp_path):
