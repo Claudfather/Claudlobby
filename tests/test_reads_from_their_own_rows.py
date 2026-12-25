@@ -133,12 +133,17 @@ def test_the_newest_recheck_of_a_task_is_read_from_the_tasks_own_messages(tmp_pa
 
 
 def test_a_question_is_read_by_its_own_id(asked):  # noqa: F811
+    def another_task_moves_on(times):
+        _record(asked.lead.root, [
+            {"event_type": "task", "emitter": "report-back", "fleet": "example", "occurred_at": _ago(n),
+             "source_ref": f"report-back:msg_{uuid4().hex}",
+             "payload": {"work_item_id": "wi_" + "9" * 32, "assignment_id": "asg_" + "9" * 32, "event": "progress",
+                         "actor": "bot:example/other"}}
+            for n in range(times)])
+
+    # Once before the first count: beside another task's rows SQLite takes a few steps more to see where its own end.
+    another_task_moves_on(1)
     found, short = _counted(asked.conn, asked.read)
     assert found.question == "Open on Sundays?"
-    _record(asked.lead.root, [
-        {"event_type": "task", "emitter": "report-back", "fleet": "example", "occurred_at": _ago(n),
-         "source_ref": f"report-back:msg_{uuid4().hex}",
-         "payload": {"work_item_id": "wi_" + "9" * 32, "assignment_id": "asg_" + "9" * 32, "event": "progress",
-                     "actor": "bot:example/other"}}
-        for n in range(200)])
+    another_task_moves_on(200)
     assert _counted(asked.conn, asked.read) == (found, short)
