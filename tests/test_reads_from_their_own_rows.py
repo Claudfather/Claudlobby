@@ -7,6 +7,8 @@ grows. Each of these reads has an index that leads to its own rows, and was
 given one that leads through far more. Each case reads a short and a long
 record, without figures and with those of the first rows: the same answer, and
 the added rows cost no steps of their own.
+
+How a question ended has no such index. That read starts at those who can end one.
 """
 
 from __future__ import annotations
@@ -19,7 +21,7 @@ from uuid import uuid4
 
 import pytest
 
-from claudlobby import task_recheck
+from claudlobby import task_questions, task_recheck
 from claudlobby.plane.daemon import PlaneDaemon
 from claudlobby.plane.db import connect, db_file
 from claudlobby.plane.emit_api import emit_batch
@@ -174,4 +176,30 @@ def test_a_question_is_read_by_its_own_id(asked, figures):  # noqa: F811
     again, long = _counted(asked.conn, asked.read)
     # The question's IDs are random. Where another row comes to stand behind its own in an index, SQLite takes a
     # step more to see where they end, once, however many rows follow.
+    assert again == found and long - short < 200, "less than one step for each event more"
+
+
+@pytest.mark.parametrize("figures", ["none", "of-the-first-rows", "of-one-row"])
+@pytest.mark.parametrize("end", ["waits", "answered", "withdrawn"])
+def test_how_a_question_ended_is_read_from_those_who_can_end_it(asked, end, figures):  # noqa: F811
+    root, team = asked.lead.root, "example"
+    if figures != "none":
+        _gather_figures(root, one_row=figures == "of-one-row")
+    if end == "answered":
+        asked.answer()
+    elif end == "withdrawn":
+        asked.withdraw(asked.lead)
+
+    def read():
+        ends, unread = task_questions.question_ends(asked.conn, [asked.id], root=root, fleet_uid=asked.lead.fleet_uid)
+        return {key: (item.state, item.by) for key, item in ends.items()}, unread
+
+    found, short = _counted(asked.conn, read)
+    by = {"waits": None, "answered": asked.human.caller, "withdrawn": asked.lead.caller}[end]
+    assert found == ({asked.id: (end, by)} if by else {}, set())
+    # What another team's bot did, and what was recorded about this team itself.
+    of_the_team = {"event": "tool_call", "subject_kind": "fleet", "subject": team, "data": {}}
+    _record(root, [raw for n in range(100) for raw in (
+        _event("tool_call", "g", "w1", n), {**_event("tool_call", team, "w1", n), "payload": of_the_team})])
+    again, long = _counted(asked.conn, read)
     assert again == found and long - short < 200, "less than one step for each event more"
