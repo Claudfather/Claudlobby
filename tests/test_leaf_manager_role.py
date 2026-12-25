@@ -260,16 +260,11 @@ def _make_paths(root):
 
 
 def _write_checkin_library(fleet_dir):
-    """A minimal checkin protocol + skill, so the new leaf-manager warning is
-    the only checkin-related warning in the report (isolates the assertion
-    from the pre-existing "protocol/skill not found" warnings)."""
+    """A minimal checkin protocol, so the new leaf-manager warning is the only
+    checkin-related warning in the report. The skill is the shared one: a copy
+    without its grants would raise a warning of its own (``skill-grants``)."""
     (fleet_dir / "library" / "protocols" / "checkin.md").write_text(
         "---\ntitle: Check-in\n---\n\n# Check-in\n\nProtocol body.\n"
-    )
-    skill_dir = fleet_dir / "library" / "skills" / "checkin"
-    skill_dir.mkdir(parents=True, exist_ok=True)
-    (skill_dir / "SKILL.md").write_text(
-        "---\nname: checkin\n---\n\n# Check-in\n\nSkill body.\n"
     )
 
 
