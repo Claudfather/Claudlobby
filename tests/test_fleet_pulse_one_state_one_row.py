@@ -7,8 +7,7 @@ row that rules a restart out, or for a bot that was only waiting at its prompt:
   pane that keepalive cannot read;
 - a bot at its prompt with no data/.idle drew pane_stuck on every sweep, timed from the last
   change a sweep had seen, through every turn that began and ended in between;
-- a bot with no session left, whose unit was gone, down or failing its starts, drew
-  activity_stuck beside the row that says so.
+- a bot with no session left drew activity_stuck beside the row that says why.
 
 Drives the REAL sweep (one stub: tg-post.sh) against a throwaway plane, over live tmux sessions
 whose panes do not change (the fleet of tests/test_keepalive_silent.py). In each scene the last
@@ -19,6 +18,7 @@ from __future__ import annotations
 
 import hashlib
 import platform
+import re
 import time
 
 import pytest
@@ -34,6 +34,7 @@ pytestmark = needs_tmux
 UNREADABLE = "Read the plan\nerror: pathspec did not match any file\n"
 AT_PROMPT = "Done.\n\n> "
 HELD = "Done.\n\n> please read the plan again\n"
+FAINT = "Done.\n\n> \x1b[2m{}\x1b[0m"  # as Claude Code draws a hint in an empty box
 
 # d's unit is down, c's fails its start over and over, and every other unit is up.
 UNIT_STATES = """#!/bin/sh
@@ -62,6 +63,7 @@ def _static(f, name, text, *, tool_call, conf=""):
     f.bot(name, session=False, conf=conf)
     shown = f.root / f"{name}.pane"
     shown.write_text(text)
+    text = re.sub(r"\x1b\[[0-9]*m", "", text)
     on = ("-L", f"t2862-{name}")
     r = f.tmux_cmd(*on, "new-session", "-d", "-x", "100", "-y", "30", "-s", name,
                    f"cat '{shown}'; exec sleep 3600")
@@ -131,21 +133,46 @@ def test_a_bot_at_its_prompt_is_not_stuck_and_the_time_runs_from_its_last_activi
     assert (row["quiet_since_epoch"], row["unchanged_since_epoch"]) == (now - 20 * MIN, now - 2 * HOUR)
 
 
-def test_a_bot_reported_down_with_no_session_draws_no_activity_stuck(scene, *, scratch_plane_env):
+def test_a_suggestion_in_an_empty_box_is_rest_and_a_message_still_owed_is_not(scene, *, scratch_plane_env):
+    """#3502. No bot here has an idle marker. s waits at an empty box in which Claude Code draws a
+    suggestion that no list of ours holds. In z's box somebody typed those very words, and keepalive
+    has not named that yet. q's box is empty too, but its hint says that messages wait in the queue.
+    Of two sweeps, the first notes each screen as it reads it, so the second judges all three."""
+    _static(scene, "q", FAINT.format("Press up to edit queued messages"), tool_call=20 * MIN)
+    _static(scene, "s", FAINT.format("run the tests again"), tool_call=20 * MIN)
+    _static(scene, "z", "Done.\n\n> run the tests again", tool_call=20 * MIN)
+    scene.sweep(scratch_plane_env)
+    before = str(int(time.time()) - 2 * HOUR)
+    for name in "qsz":
+        (scene.state / f"{name}.pane_ts").write_text(before)
+    scene.sweep(scratch_plane_env)
+    # z is the last bot, and each sweep names it: with its second row in, every row before it is.
+    assert _await(scene.root, "SELECT COUNT(*) FROM events WHERE event = 'pane_stuck' "
+                  f"AND subject_alias = 'bot:{F}/z'", 2) == 2
+    # Each screen read as it did in the first sweep, so each of the three was judged.
+    assert {(scene.state / f"{name}.pane_ts").read_text() for name in "qsz"} == {before}
+    assert set(_named(scene, "pane_stuck")) == {"q", "z"}
+
+
+def test_a_bot_with_no_session_draws_only_the_row_that_says_why(scene, *, scratch_plane_env):
     """#2704. keepalive watched each of them a moment ago, in the middle of a turn that had called
-    no tool for two hours. u's unit is gone, d's is down and c's fails its starts, and none has a
-    session left: one cause, one row. z's unit is gone too, and its session is alive: it can hang."""
-    down = ["u", "d"]
+    no tool for two hours; h's input box held text then. u's unit is gone, d's is down, c's fails its
+    starts, h's and m's are up, and none has a session left: one cause, one row. z's unit is gone
+    too, and its session is alive: it can hang."""
+    down = ["u", "d", "h", "m"]
     if platform.system() == "Linux":  # launchd shows no crash loop to the sweep
         down.append("c")
     for tool in ("systemctl", "launchctl"):
         (scene.bin / tool).write_text(UNIT_STATES)
     for name in (*down, "z"):
-        scene.bot(name, unit=name in "dc", session=name == "z")
+        scene.bot(name, unit=name in "dchm", session=name == "z")
         _age(scene.data(name, ".last-tool-call"), int(time.time()), 2 * HOUR)
         scene.data(name, ".observed").touch()
+    scene.data("h", ".held").write_text(f"{int(time.time()) - 10 * MIN}\n")
     _swept(scene, scratch_plane_env, "activity_stuck")
+    assert _named(scene, "input_held") == []
     assert _named(scene, "unit_missing") == ["u", "z"]
     assert _named(scene, "service_down") == ["d"]
+    assert _named(scene, "session_missing") == ["h", "m"]
     assert _named(scene, "crash_loop") == ["c"] * ("c" in down)
     assert _named(scene, "activity_stuck") == ["z"]
