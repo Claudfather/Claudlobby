@@ -159,7 +159,6 @@ leftover flag without anyone maintaining a list.
 | `manager-checkin` | **off** — model spend — one manager turn per idle beat — and it injects into a live session | fleet job | fleet.yaml | defaults.jobs.manager-checkin.enroll: true in fleet.yaml, then claudlobby host update apply |
 | `mcp-package-probe` | **off** — reaches the NETWORK on a compose. Planning must stay offline and fast by default, and a registry outage must never be the reason a fleet cannot compose. The offline half of the check (is the package pinned?) is unconditional and needs no flag | composition | fleet .env | CLAUDLOBBY_MCP_PROBE_ENABLED=1 in the fleet-tier .env |
 | `plane-owner` | **off** — private write-capable endpoint can spend model budget and mutate operator configuration | host service | system.yaml enroll | host.jobs.plane-owner.enroll: true in this host's override, ~/.config/claudlobby/system.yaml (host jobs bypass the fleet merge) (plus tailscale and optional origin, socket and workspace origins), then claudlobby host update apply |
-| `plane-prune-system-events` | **off** — deletes data — and unlike the sample lane beside it, this one could delete a RECORD rather than a sample, which is why it is an allowlist: a wrongly-pruned type breaks selfstart-snapshot.sh's boot gate, which fails closed on an unreachable receipt read but reads an ABSENT receipt as a certain no-receipt | door | host/root .env | PLANE_PRUNE_SYSTEM_EVENTS_ENABLED=1 in the host or root .env |
 | `public-write-guard` | **off** — no deployment gate: a composed hook is live on every bot the next generate composes it for (#1310), with no restart in between, and this one refuses GitHub writes, so the manifest is the only place one bot can go first | composition | fleet.yaml bots.<bot> → published composition | bots.<bot>.public_write_guard: true in fleet.yaml on an independent canary root with ONE armed bot first, then that installation's own claudlobby --root CANARY_DATA host update apply (Git update can restart enrolled bots; the deny then binds on the next tool call); widen to defaults.public_write_guard once it has run clean |
 | `shared-config-isolation` | **off** — restricts access to shared host resources used by running bots; enable for one canary bot before widening the manifest default through Git update | composition | fleet.yaml bots.<bot> → published composition | bots.<bot>.isolation.shared_config: true in fleet.yaml on an independent canary root with ONE armed bot first, then that installation's own claudlobby --root CANARY_DATA host update apply (Git update can restart enrolled bots; the deny then binds on the next tool call); widen to defaults.isolation.shared_config once it has run clean |
 | `update-siblings` | **off** — mutates operator source | host job | system.yaml enroll | host.jobs.update-siblings.enroll: true in this host's override, ~/.config/claudlobby/system.yaml (host jobs bypass the fleet merge), then claudlobby host update apply |
@@ -193,10 +192,12 @@ each row's current state and the tier that set it.
 
 **Two flips are worth their own sentence.** `plane-prune` DELETES, which the
 rule reserves for opt-in — but what it deletes is raw per-minute metric
-samples past the 30-day incident-join window, family-scoped so the ledger is
-out of reach, which is the retention an operator already assumes is happening
-and the reason the per-minute host probe is safe to ship on. The window stays
-the knob. And `weekly-worker-restart` matches none of the four categories yet
+samples past the 30-day incident-join window, and `tool_call` and
+`wip_uncommitted` events of the same age, the great bulk of all events. The
+ledger and every other event are out of reach, and a backlog of old events goes
+only after a checked copy of the record is saved. That is the retention an
+operator already assumes is happening and the reason the per-minute host probe
+is safe to ship on. The window stays the knob. And `weekly-worker-restart` matches none of the four categories yet
 stays off: it bounces live worker sessions, and durable context is the thing
 this system exists to keep — the fifth category, stated rather than smuggled.
 

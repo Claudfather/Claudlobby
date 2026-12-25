@@ -20,7 +20,7 @@ UNRECOVERABLE -- a new file has no copy anywhere until it is added -- and
 40-65% of the last fortnight of commits per repo add at least one file. So the
 tracked/untracked split rides the payload as a FACT and never as a gate.
 
-The real script is run end to end (no tmux needed: a missing session emits
+The real fleet-pulse.sh is run end to end (no tmux needed: a missing session emits
 session_missing and the sweep carries on to check 4), and every assertion reads
 the row the plane actually holds.
 """

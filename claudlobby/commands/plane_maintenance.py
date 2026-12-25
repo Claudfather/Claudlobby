@@ -4,13 +4,18 @@ from __future__ import annotations
 
 import base64
 import binascii
+from contextlib import nullcontext
 from datetime import datetime, timezone
 import json
 import os
 import re
+import shutil
 import sqlite3
+from time import monotonic, sleep
 
+from .. import record_copy
 from ..activation_state import ActivationError
+from ..plane import retention
 from ..command_result import CommandFailure, CommandOutput
 from ..context import resolve_paths
 from ..plane.db import connect, connect_ro, db_file
@@ -20,6 +25,7 @@ from ..plane.schema_state import PendingMigrationError, preflight_schema, requir
 from ..plane.queue_names import TAG
 from ..plane.spool import drain, quarantine_dir, quarantine_entry, spool_dir, spool_entries
 from ..plane.queue_paths import scan_spool, spool_path
+from ..plane.wal import wal_size
 from ..runtime_admission import (RuntimeIdentity, mutation_admission, runtime_release_id,
                                  runtime_provenance)
 
@@ -254,10 +260,8 @@ def spool(args) -> CommandOutput:
 
 
 def prune(args) -> CommandOutput:
-    from ..plane.retention import DEFAULT_RETENTION_DAYS
-
     root = _root(args)
-    days = args.days if args.days is not None else DEFAULT_RETENTION_DAYS
+    days = args.days if args.days is not None else retention.DEFAULT_RETENTION_DAYS
     if days < 0 or days > 36500:
         raise CommandFailure("invalid_argument", "retention days must be between 0 and 36500")
     if args.dry_run:
@@ -272,61 +276,119 @@ def prune(args) -> CommandOutput:
         raise CommandFailure("release_mismatch", f"prune refused: {exc}") from exc
 
 
-def _prune_under_scope(root, args, days: int, release_id: str | None) -> CommandOutput:
-    from ..plane.retention import (PRUNABLE_SYSTEM_EVENTS, prune_metric_samples,
-                                   prune_system_events)
+#: An update waits until this command has ended, and raises an alert after five minutes.
+_NIGHT_S = 240
+#: A writer that waits for the lock looks again after at most 100 ms: it gets in during a longer pause.
+_PAUSE_S = 0.2
+#: Over this much write-ahead file, the next step waits until the daemon has emptied it.
+_WAL_LIMIT = 64 * 1024 * 1024
+#: A deletion writes, too: no step begins with less than this much free disk.
+_FREE_LEAST = 10 ** 9
+#: How long a step waits for its turn, in ms: a slow writer is no reason to end the night as failed.
+_TURN_MS = 30_000
 
+
+def _prune_old_rows(root, conn, days: int, dry_run: bool, data: dict) -> str:
+    """Delete old system events, in small steps with pauses, for one night's time at most. Returns the line about it.
+
+    Until the backlog is gone, nothing goes without the saved copy of the record: a night that finds none saves one and
+    deletes nothing. After that, the copy no longer matters. The backlog is what is older than the shipped window, or
+    than a wider one that the copy was saved for.
+
+    `data` counts every step at once, so that an error in the middle hides nothing."""
+    newest = retention.newest_row(conn)
+    now = datetime.now(timezone.utc)
+    kinds = f"older than {days}d, of {sorted(retention.PRUNABLE_SYSTEM_EVENTS)}"
+    copy, through, backlog = None, None, retention.DEFAULT_RETENTION_DAYS
+    if not retention.first_pass_complete(conn):
+        if newest > now.isoformat():
+            return "system events: none deleted: the clock is behind the record's last row, so no row's age is certain"
+        copy = record_copy.current(root, conn)
+        if copy:
+            through, backlog = copy["last_row"], max(backlog, copy["days"])
+        elif old := retention.old_system_rows(conn, now=now, days=days, most=-1 if dry_run else 1):
+            if dry_run:
+                return ("system events: would delete none, but save a copy of the record first:"
+                        f" {old} row(s) are {kinds}")
+            copy = record_copy.save(root, now=now, days=days)
+            path = db_file(root).with_name(copy["name"])
+            data["record_copy"] = {**record_copy.about(path), "old_rows": copy["old_rows"]}
+            return (f"system events: deleted none, but saved a copy of the record first: {record_copy.in_words(path)}."
+                    f" It holds {copy['old_rows']} row(s) {kinds}, which go from the next night on")
+        elif days > backlog and retention.old_system_rows(conn, now=now, days=backlog, most=1):
+            return f"system events: none is {kinds}"
+        else:
+            through = 0    # no backlog: noted now, and there will never be a copy
+    if dry_run:
+        data["system_events"] = retention.old_system_rows(conn, now=now, days=days, through=through)
+        return f"system events: would delete {data['system_events']} row(s) {kinds} — every other event type is kept"
+    folder = db_file(root).parent
+    if (shutil.disk_usage(folder).free < _FREE_LEAST
+            and retention.old_system_rows(conn, now=now, days=days, through=through, most=1)):
+        raise record_copy.OldRowsStay(f"less than {_FREE_LEAST // 10 ** 9} GB is free on the disk of the record")
+    conn.execute(f"PRAGMA busy_timeout = {_TURN_MS}")
+    until = monotonic() + _NIGHT_S
+    for gone in retention.prune_system_events(conn, now=now, days=days, through=through, backlog=backlog):
+        data["system_events"] += gone
+        sleep(_PAUSE_S)
+        while (full := wal_size(root) > _WAL_LIMIT) and monotonic() < until:
+            sleep(1)
+        if full:
+            data["stopped"] = f"the write-ahead file stayed over {_WAL_LIMIT >> 20} MB; the next night goes on"
+        elif monotonic() >= until:
+            data["stopped"] = "the time for one night is over; the next night goes on"
+        elif copy and not record_copy.is_there(root, copy):
+            data["stopped"] = "the copy of the record is no longer there; the next night saves a new one"
+        elif shutil.disk_usage(folder).free < _FREE_LEAST:
+            data["stopped"] = f"less than {_FREE_LEAST // 10 ** 9} GB is free on the disk of the record"
+        if data["stopped"]:
+            break
+    return (f"system events: deleted {data['system_events']} row(s) {kinds} — every other event type is kept"
+            + (f". It stopped early: {data['stopped']}" if data["stopped"] else ""))
+
+
+def _prune_under_scope(root, args, days: int, release_id: str | None) -> CommandOutput:
     path = db_file(root)
     if not path.exists():
         return CommandOutput({"dry_run": args.dry_run, "days": days, "db": "absent",
                               "metric_samples": 0, "system_events": None},
                              release_id=release_id,
                              lines=(f"prune: no plane db at {path} — nothing to age out",))
-    system_on = os.environ.get("PLANE_PRUNE_SYSTEM_EVENTS_ENABLED", "").strip() == "1"
+    data = {"dry_run": args.dry_run, "days": days, "cutoff": None, "metric_samples": None, "system_events": 0,
+            "first_pass_complete": None, "record_copy": None, "stopped": None}
+    lines = []
     try:
         preflight_schema(root)
         conn = connect_ro(path) if args.dry_run else connect(path)
         try:
             require_current_schema(conn)
             if not args.dry_run:
-                # Both retention lanes and their watermarks form one verdict.
+                # The samples and their watermark form one verdict.
                 conn.execute("BEGIN IMMEDIATE")
             try:
-                res = prune_metric_samples(conn, days=days, dry_run=args.dry_run)
-                system_count = None
-                if system_on:
-                    if args.dry_run:
-                        marks = ",".join("?" for _ in PRUNABLE_SYSTEM_EVENTS)
-                        system_count = conn.execute(
-                            f"SELECT COUNT(*) FROM events WHERE kind='system'"
-                            f" AND event IN ({marks}) AND ingested_at < ?",
-                            (*sorted(PRUNABLE_SYSTEM_EVENTS), res.cutoff)).fetchone()[0]
-                    else:
-                        system_count = prune_system_events(conn, days=days)
+                res = retention.prune_metric_samples(conn, days=days, dry_run=args.dry_run)
                 if not args.dry_run:
                     conn.commit()
             except Exception:
                 if not args.dry_run:
                     conn.rollback()
                 raise
+            data |= {"cutoff": res.cutoff, "metric_samples": res.candidates if args.dry_run else res.deleted}
+            lines.append(f"metric_samples: {'would delete' if args.dry_run else 'deleted'} {data['metric_samples']}"
+                         f" rows older than {days}d (cutoff {res.cutoff})")
+            with nullcontext() if args.dry_run else record_copy.alone(root):
+                lines.append(_prune_old_rows(root, conn, days, args.dry_run, data))
+            data["first_pass_complete"] = retention.first_pass_complete(conn)
         finally:
             conn.close()
+    except record_copy.OldRowsStay as exc:
+        raise CommandFailure("unavailable", f"system events: none deleted, because {exc}", data=data,
+                             release_id=release_id, partial_lines=tuple(lines)) from exc
     except (PendingMigrationError, DowngradeError) as exc:
         raise _schema_failure(exc) from exc
     except (sqlite3.Error, OSError) as exc:
-        raise CommandFailure("commit_unknown" if not args.dry_run else "unavailable",
-                             "prune outcome unknown; inspect Plane before retrying" if not args.dry_run
-                             else "Plane retention scan unavailable") from exc
-    count = res.candidates if args.dry_run else res.deleted
-    verb = "would delete" if args.dry_run else "deleted"
-    lines = [f"metric_samples: {verb} {count} rows older than {days}d (cutoff {res.cutoff})"]
-    if system_count is None:
-        lines.append("system events: lane OFF — arm with PLANE_PRUNE_SYSTEM_EVENTS_ENABLED=1"
-                     " in this host's .env (it deletes data; see claudlobby host doctor --switches)")
-    else:
-        lines.append(f"system events: {verb} {system_count} row(s) older than {days}d,"
-                     f" of {sorted(PRUNABLE_SYSTEM_EVENTS)} — every other event type is kept")
-    return CommandOutput({"dry_run": args.dry_run, "days": days, "cutoff": res.cutoff,
-                          "metric_samples": count, "system_events": system_count,
-                          "system_events_enabled": system_on},
-                         release_id=release_id, lines=tuple(lines))
+        if args.dry_run:
+            raise CommandFailure("unavailable", "Plane retention scan unavailable") from exc
+        raise CommandFailure("commit_unknown", f"prune stopped in the middle, after {data['system_events']} system"
+                             " event(s); inspect Plane before retrying", data=data, partial_lines=tuple(lines)) from exc
+    return CommandOutput(data, release_id=release_id, lines=tuple(lines))
