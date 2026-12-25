@@ -102,6 +102,18 @@ def test_the_degraded_rule_is_keyed_on_mode_omitted_per_field():
     assert "plane-known" in _flat(SKILL.read_text())
 
 
+def test_the_skill_states_the_bounds_the_record_door_enforces():
+    # a `considered` line over the bound was refused, and the skill never said the bound (#2214)
+    text = _flat(SKILL.read_text())
+    assert f"at most ten lines, each at most {cc.ITEM_MAX} characters" in text
+    assert f'<why not, at most {cc.ITEM_MAX} characters>"]' in text
+    assert f"`considered`, `unavailable` and `raise.held` each take at most {cc.LIST_MAX} lines" in text
+
+
+def test_the_skill_names_what_the_backlog_read_left_out():
+    assert "how many were not read: name that number in `rationale`" in _flat(SKILL.read_text())  # #2078
+
+
 # --- the grants match the command lines the skill itself writes --------------------
 
 FORBIDDEN = ("Bash", "Bash(*)", "Bash(bash *)", "Bash(cat *)", "Bash(claudron *)", "Bash(sh *)", "Bash(gh *)",

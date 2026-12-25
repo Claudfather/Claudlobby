@@ -198,6 +198,19 @@ def test_recorder_outage_continues_one_disclosed_native_send(estate, monkeypatch
     assert "Recording degraded" in calls[0]
 
 
+@pytest.mark.parametrize("outage", [False, True], ids=["recorded", "outage"])
+def test_a_compaction_may_refuse_a_send_only_while_its_request_is_on_record(estate, monkeypatch, outage):
+    """#3041. A refused send waits for its sender to run it again, which needs the record of it."""
+    route, package, _conn = estate
+    if outage:
+        monkeypatch.setattr(messages, "emit_batch", lambda *a, **k: (_ for _ in ()).throw(
+            sqlite3.OperationalError("private outage")))
+    asked = []
+    result = _call(route, package, str(uuid4()), repeatable=True, transport=lambda *a, **k: (
+        asked.append(k.get("repeatable", False)) or TransportOutcome("submitted", native_returncode=0)))
+    assert asked == [not outage] and result.exit_code == (11 if outage else 0)
+
+
 @pytest.mark.parametrize("durable", [False, True])
 @pytest.mark.parametrize("debounce", ["missing", "expired", "unavailable"])
 def test_strict_degraded_replay_never_dispatches_alerts(estate, private_alert, monkeypatch, durable, debounce):
