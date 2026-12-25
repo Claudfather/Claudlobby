@@ -467,6 +467,35 @@
         "state": "blocked",
         "update": null
       }
+    },
+    "a-removal-was-cut-off": {
+      "about": "`blocked` too, but one press finishes it: a removal that was cut off. Only `start-again-status` tells it from the case above (`a-removal-was-cut-off` in `runs/start-again`).",
+      "world": "start_again",
+      "request": {
+        "action": "update-status",
+        "input": {
+          "schema_version": 1,
+          "expected_uid": 1000,
+          "compare_revision": "cccccccccccccccccccccccccccccccccccccccc",
+          "detail_version": 1
+        }
+      },
+      "exit": 0,
+      "answer": {
+        "binding_sha256": null,
+        "fault": "unknown_content",
+        "installed_revision": null,
+        "interpreter": null,
+        "left_off": null,
+        "operation": "host-update-status-v1",
+        "receipt_is_ancestor": null,
+        "recorded_revision": null,
+        "relation": null,
+        "schema_version": 1,
+        "setup": null,
+        "state": "blocked",
+        "update": null
+      }
     }
   }
 }

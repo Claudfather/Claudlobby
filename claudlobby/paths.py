@@ -31,7 +31,7 @@ from __future__ import annotations
 import logging
 import os
 import sys
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
@@ -245,6 +245,20 @@ def _iter_fleet_dirs(local_dir: Path) -> Iterator[Path]:
             for child in sorted(entry.iterdir()):
                 if child.is_dir():
                     yield child
+
+
+def unnamed_team_files(root: Path, named: Iterable[Path | str] = ()) -> list[Path]:
+    """The team files in this computer's own data that ``named`` leaves out: every render refuses while one is there."""
+    files = [directory / "fleet.yaml" for directory in _iter_fleet_dirs(root / "local")] + [root / "fleet.yaml"]
+    known = {Path(path).resolve() for path in named}
+    return sorted(path for path in files if path.is_file() and path.resolve() not in known)
+
+
+def waiting_team_file(root: Path, named: Iterable[Path | str] = ()) -> str | None:
+    """One sentence for the person about the first of them, or None."""
+    files = unnamed_team_files(root, named)
+    return (f"A team file is on this computer that no start has taken in: {files[0]}. "
+            "Move it somewhere else, then try again.") if files else None
 
 
 def _find_fleet_dir(local_dir: Path, fleet: str) -> Path | None:
