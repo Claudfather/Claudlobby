@@ -250,12 +250,14 @@ def test_the_card_says_what_the_file_holds(made):
     (["cast.ivo", "cast.cara", "cast.rhea"], 0, True, True, ["Nobody here builds features or fixes faults."]),
     (["cast.cara", "cast.ivo", "cast.rhea"], 0, True, True, ["Nobody here writes pages, emails and posts."]),
     (["cast.max", "cast.kay"], 0, False, False, []),
-    (["cast.milo", "cast.dee"], 1, False, True, [])])
+    (["cast.milo", "cast.dee"], 1, False, True, ["Nobody here builds features or fixes faults."]),
+    (["cast.milo", "cast.dee", "cast.ivo"], 1, False, True, [])])
 def test_the_card_says_what_nobody_does(made, marks, lead, checks, changes, gaps):
     it, _, _ = made(_choices(marks, lead=lead))
     assert (not it.card["nobody_checks"], not it.card["nobody_changes"], it.card["gaps"]) == (checks, changes, gaps)
     said = any(line.startswith("Change files") for line in it.card["can"])
-    assert said == changes == ("Asks for your OK before a change goes into the project." in it.card["lead"]["may"])
+    assert said == changes == ("Asks for your OK before a change goes into the project." in it.card["lead"]["may"]) == (
+        "adding work to your project" in it.card["asks_first"])
 
 
 @pytest.mark.parametrize("text", ["/water the plants", "~", "~/x", "~abc", "/"])

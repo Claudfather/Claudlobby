@@ -208,8 +208,10 @@ def _job_line(bot, seat: Seat, hands_out: bool, check) -> str:
     return team_words.part("expertise", job)[0]
 
 
-def _gaps(choices: Choices, shipped: Mapping[str, dict], seats: Mapping[str, Seat], missing_roles: set[str]) -> list[str]:
-    """What nobody on this team does, because of who leads or who was taken off."""
+def _gaps(choices: Choices, shipped: Mapping[str, dict], seats: Mapping[str, Seat], missing_roles: set[str],
+          only_notes: bool) -> list[str]:
+    """What nobody on this team does, because of who leads or who was taken off. ``only_notes``: the bots that change
+    files change nothing but notes."""
     lead = _lead(choices)
     if len(choices.bots) == 1:
         return ["Nobody to lead yet."] if seats[lead.place].place.role == "lead" else []
@@ -220,6 +222,8 @@ def _gaps(choices: Choices, shipped: Mapping[str, dict], seats: Mapping[str, Sea
     wanted.append(seats[lead.place])
     lines = [f"Nobody here {WITHOUT[seat.job]}." for seat in wanted
              if seat.place.role not in missing_roles and seat.job in WITHOUT and not here & {seat.job, *ALSO.get(seat.job, ())}]
+    if only_notes:
+        lines.insert(0, f"Nobody here {WITHOUT['job-builder']}.")
     return list(dict.fromkeys(lines))
 
 
@@ -248,7 +252,7 @@ def _card(choices: Choices, named: Names, content: bytes, package, shipped, seat
             for name, bot in fleet.bots.items()]
     members = [bot for bot in bots if bot["name"] != fleet.manager]
     changes = any(bot["does"] in ("changes", "notes") for bot in bots)
-    engineers = any(bot["does"] in ("changes", "notes") for bot in (bots if alone else members))
+    made = {bot["does"] for bot in (bots if alone else members)} & {"changes", "notes"}
     checked = any(bot["does"] == "checks" for bot in members)
     allow, _ = rules[fleet.manager]
     told = starter_team._told(lead, paths)
@@ -273,13 +277,14 @@ def _card(choices: Choices, named: Names, content: bytes, package, shipped, seat
     if not alone:
         can.append("Write to each other and hand work on.")
     can.append("Send you one first message, asking what to do first.")
-    missing = ({"engineer"} if not engineers else set()) | ({"reviewer"} if not checked else set())
+    missing = ({"engineer"} if not made else set()) | ({"reviewer"} if not checked else set())
+    asks = _holding((*team_words.ASKS_FIRST, *team_words.ASKS_FIRST_ALONE), check)
     return {"team": {"name": named.team, "shown": fleet.display_name}, "mission": fleet.mission or None,
             "lead": {"name": fleet.manager, "may": may}, "bots": bots, "project": named.project, "can": can,
-            "asks_first": _holding((*team_words.ASKS_FIRST, *team_words.ASKS_FIRST_ALONE), check),
+            "asks_first": [line for line in asks if changes or line != "adding work to your project"],
             "connected": f"No inbox, calendar, shop or account is connected for {'it' if alone else 'them'}.",
-            "nobody_checks": not checked, "nobody_changes": not engineers,
-            "gaps": _gaps(choices, shipped, seats, missing)}
+            "nobody_checks": not checked, "nobody_changes": not made,
+            "gaps": _gaps(choices, shipped, seats, missing, made == {"notes"})}
 
 
 def _holding(lines, check) -> list[str]:
