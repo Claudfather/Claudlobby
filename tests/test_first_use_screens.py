@@ -1,8 +1,9 @@
 """Claude's first-use screens: a start that meets one says so at once, and what gets the bot past it.
 
 Claude Code opens with the text style and then its security notes until a person has opened it once on the account, and
-with a question about the folder, or the git repository it lies in, when it finds no entry that trusts it. In a bot's
-window nobody presses the key they wait for. The samples are what real windows showed, with a made-up folder.
+with a question about the folder, or the git repository it lies in, when it finds no entry that trusts it. It can also
+ask whether instructions may bring in files from outside the folder. In a bot's window nobody presses the key they wait
+for. The samples are what real windows showed, with a made-up folder.
 """
 
 from __future__ import annotations
@@ -24,10 +25,10 @@ from tests.test_telegram_token_env_name import GOOD_NAME, LIB_COMMON
 from tests.test_update_services import StartingBotNative, Store, added_intent, declarations, intent
 
 SAMPLES = Path(__file__).parent / "fixtures/pane-states"
-STYLE, NOTES, TRUST = ((SAMPLES / f"first-use-{name}.txt").read_text() for name in first_use.SCREENS)
+STYLE, NOTES, TRUST, OUTSIDE = ((SAMPLES / f"first-use-{name}.txt").read_text() for name in first_use.SCREENS)
 REPOSITORY = (SAMPLES / "first-use-trust-repository.txt").read_text()
 SCREENS = [("text-style", STYLE), ("security-notes", NOTES), ("trust-folder", TRUST),
-           ("trust-folder", REPOSITORY)]
+           ("trust-folder", REPOSITORY), ("outside-files", OUTSIDE)]
 RULE = "─" * 60
 BOX = f"\n{RULE}\n❯ \n{RULE}\n  ⏵⏵ bypass permissions on\n"
 TALK = "● Done.\n" + BOX
@@ -91,11 +92,15 @@ def test_only_the_screens_themselves_are_taken_for_them(tmp_path, bot):
     # The question has a rule above it, and in a narrow window its folder takes several lines.
     narrow = TRUST.replace(" /home/user/bots/worker", " │ /home/user/a-long-folder/\n │ bots/worker")
     assert seen_by(tmp_path, bot, TRUST, narrow, TRUST + "\n\n", REPOSITORY) == ["trust-folder"] * 4
+    more = OUTSIDE.replace("    /home/user/notes.txt\n", "    /home/user/notes.txt\n" * 9)
+    assert seen_by(tmp_path, bot, OUTSIDE, more, OUTSIDE + "\n\n") == ["outside-files"] * 3
     # Somebody talks about them, in a window that has its input box, or none of it on this page.
     others = [f"● It shows:\n\n{STYLE}{BOX}", f"● It shows:\n\n{NOTES}{BOX}", f"● It shows:\n\n{TRUST}{BOX}",
               f"● It shows:\n\n{REPOSITORY}{BOX}", TRUST.replace("Trust this folder?", "Trust this server?"),
               f"{STYLE}\n{RULE}\n Do you trust this folder?\n", f"● It asked:\n{TRUST}\n ✻ Reading… (3s)\n",
               "● It asks: Trust this folder?\n enter to confirm · esc to cancel\n",
+              f"● It shows:\n\n{OUTSIDE}{BOX}", f"● It asked:\n{OUTSIDE}\n ✻ Reading… (3s)\n",
+              "● It asks: Allow external CLAUDE.md file imports?\n enter to confirm · esc to disable\n",
               " Security notes:\n\n ● Read them, then\n Press Enter to continue\n ✻ Reading… (3s)\n",
               "● I would Choose the text style that looks best with your terminal\n To change this later, run /theme\n",
               # a panel of Claude's in place of its input box, as /model draws one
@@ -154,6 +159,7 @@ def test_the_start_up_log_says_what_to_do_and_records_no_script_error(tmp_path, 
     note = (f"{SEEN} at Claude's first-use screen ({first_use.SCREENS[screen]}), and does not get past it by itself: "
             + (f"{start}; if it asks again, open {command} once in {bot}, answer Yes, and run it again"
                if screen == "trust-folder" else
+               f"open {command} once in {bot} {first_use.ANSWER}, then {start}" if screen == "outside-files" else
                f"open {command} once in a terminal on this computer, {first_use.DO}, then {start}"))
     log = [line.split(" ", 1)[1] for line in (bot / "logs/startup.log").read_text().splitlines()]
     assert log == [note, f"STARTUP — NOT SENT: {note}"]
@@ -263,11 +269,19 @@ def test_the_question_about_the_folder_takes_a_new_start_first():
         "'/bots/a da', answer Yes, and run it again")
 
 
+def test_the_question_about_files_outside_is_a_persons_to_answer():
+    seen = FirstUse("outside-files", "/a/b c")
+    assert str(seen) == "waits at Claude's first-use screen (the question about files outside the bot's folder)"
+    assert seen.way_on("ada", "acme", Path("/bots/a da")) == (
+        "open CLAUDE_CONFIG_DIR='/a/b c' claude once in '/bots/a da' and answer the question: No keeps those files out, "
+        "Yes lets the bot read them; then run claudlobby --fleet acme bot start ada")
+
+
 def test_the_updaters_words_are_the_same():
     """git_update.py runs on its own too, so it holds them itself."""
     for name in first_use.SCREENS:
         way_on = ("host update continue tries again; if that ends there too, claude says what to do"
-                  if name == "trust-folder" else
+                  if name == "trust-folder" else "claude says how to answer it" if name == "outside-files" else
                   f"Open claude once in a terminal on this computer, {first_use.DO}")
         assert git_update._WHY_DOWN[name][0].format("claude") == f"its window {FirstUse(name)}. {way_on}"
 
@@ -438,4 +452,8 @@ def test_the_update_says_which_screen_and_what_to_do(own_account, claude):
         "ada (team acme) could not start: its window waits at Claude's first-use screen (the question whether to trust "
         "the folder). host update continue tries again; if that ends there too, claudlobby --fleet acme bot status BOT "
         "says what to do."]
+    asked = finished(bot("ada", first_use={"screen": "outside-files", "own_account": own_account}))
+    assert git_update.failed_words(asked) == [
+        "ada (team acme) could not start: its window waits at Claude's first-use screen (the question about files outside "
+        "the bot's folder). claudlobby --fleet acme bot status BOT says how to answer it."]
     assert git_update.unhealthy_words(record).startswith(said) and git_update.unhealthy_words(record).endswith(RETRY)
