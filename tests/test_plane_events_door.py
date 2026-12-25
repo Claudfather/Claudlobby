@@ -8,7 +8,7 @@ the legacy row byte for byte, and writes nothing else — waited on, bounded,
 a failed or reaped emission disclosed as not recorded. R2b: `claudlobby
 events` and brief's alerts read the plane and NOTHING else — no flag, no
 declaration, no file; an unreachable plane refuses (rc 3 / the section
-omitted), never reads as quiet. fleet-pulse's escalation + summary still ride
+omitted), never reads as quiet. fleet-pulse.sh's escalation + summary still ride
 the flag and the declaration that once gated them are gone (R2b-2 / R3). (R2a removed the
 matcher's legacy side and the shadow;
 test_the_events_reader_declares_as_a_direct_move_without_a_gate no longer
