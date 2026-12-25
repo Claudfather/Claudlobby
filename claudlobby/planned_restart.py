@@ -234,6 +234,15 @@ def restart_reason(record: dict) -> str:
     return "projects change" if (record.get("mission_edit") or {}).get("kind") == "projects" else "update"
 
 
+def lead_warning(*, reason: str, off: bool = False) -> str:
+    """What each team's lead reads before the restart, and what it reads when that does not come after all."""
+    if off:
+        return (f"The {reason} did not start, and nothing was restarted. Carry on with your work, and tell the bots "
+                "that you asked to stop.")
+    return (f"{'A projects change' if reason == 'projects change' else 'An update'} is about to restart your team. "
+            "Finish the step you are in, commit, start nothing new, and tell your busy bots.")
+
+
 def lead_notice(delivered: int, undelivered: int, *, reason: str, down: str = "") -> str:
     """The one plain line the lead reads after the restart. `down` names the team's bots that are not back."""
     text = f"Your team restarted for {'the projects change' if reason == 'projects change' else 'an update'}"
