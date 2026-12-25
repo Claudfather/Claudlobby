@@ -1,6 +1,7 @@
 """Public setup routes delegate to their canonical preparation and lifecycle owners."""
 
 from pathlib import Path
+import re
 from types import SimpleNamespace
 
 import pytest
@@ -552,6 +553,28 @@ def test_first_apply_requires_install_directory_before_declaration(team_setup, p
     with pytest.raises(CommandFailure, match="--install-directory is required"):
         setup.dispatch(args)
     assert not (root / "local").exists() and not effects
+
+
+@pytest.mark.parametrize("plan_only", [False, True])
+@pytest.mark.parametrize("xdg", [None, "config"])
+def test_the_folder_keepalive_never_reads_is_refused_and_the_right_one_taken(team_setup, monkeypatch, xdg, plan_only):
+    """systemd lists user.control first, so whoever takes the first folder gets it. Keepalive does not read
+    XDG_CONFIG_HOME, so the right folder is the same with it."""
+    args, root, effects = team_setup
+    monkeypatch.setattr(setup, "sys", SimpleNamespace(platform="linux"), raising=False)
+    monkeypatch.setenv("HOME", str(root.parent))
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    if xdg:
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(root.parent / xdg))
+    units = root.parent / ".config/systemd/user"
+    args.plan_only = plan_only
+    args.install_directory = str(root.parent / (xdg or ".config") / "systemd/user.control")
+    with pytest.raises(CommandFailure, match=re.escape(f"the install directory is {units}") + "$"):
+        setup.dispatch(args)
+    assert not (root / "local").exists() and not effects
+    args.install_directory = str(units)
+    setup.dispatch(args)
+    assert effects[0]["initialization"]["directory"] == str(units)
 
 
 def test_plan_only_parser_requires_native_directory_and_no_activation_id(monkeypatch):

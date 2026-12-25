@@ -610,6 +610,24 @@ def test_local_approval_uses_managed_source_and_observed_directory(setup_authori
     assert store.local() is None
 
 
+def test_local_approval_refuses_the_folder_keepalive_never_reads(setup_authority, monkeypatch, capsys):
+    from claudlobby.__main__ import main
+    from claudlobby.commands import setup
+    from claudlobby import supervision_inventory
+    from tests.test_host_owner import terminal
+    store, access, grant, *_ = setup_authority
+    control = Path.home() / ".config/systemd/user.control"
+    monkeypatch.setattr(setup, "sys", SimpleNamespace(platform="linux"), raising=False)
+    monkeypatch.setattr(supervision_inventory, "Adapter",
+                        lambda _: SimpleNamespace(read=lambda _: f"manager\tLinux\ndirectory\t{control}\n"))
+    terminal(monkeypatch, iter(()))
+    assert main(["--root", str(access.root), "host", "owner", "allow-setup", "--template", grant.template,
+                 "--target-fleet", grant.fleet, "--repository", grant.repository,
+                 "--install-directory", str(control)]) != 0
+    assert store.local() is None
+    assert f"the install directory is {control.with_name('user')}" in "".join(capsys.readouterr())
+
+
 def test_guide_pending_original_returns_local_continuation_without_serving(setup_authority,monkeypatch):
     from claudlobby.commands import host_owner_setup as guide
     from claudlobby.command_result import CommandFailure
@@ -686,15 +704,17 @@ def test_terminal_guide_refuses_to_pair_before_any_write_or_listener(setup_autho
 @pytest.mark.parametrize("platform,xdg,observed,preferred,override", [
     ("darwin", None, ("mac-system", "mac-user"), "mac-user", None),
     ("linux", None, ("control", "transient", "linux-system", "linux-user"), "linux-user", None),
-    ("linux", "absolute", ("linux-user", "xdg-user", "linux-system"), "xdg-user", None),
+    ("linux", "absolute", ("xdg-user", "linux-user", "linux-system"), "linux-user", None),
+    ("linux", "absolute", ("xdg-user", "linux-system"), None, None),
     ("linux", None, ("control", "transient", "linux-system"), None, None),
     ("linux", None, ("linux-system",), None, None),
-    ("linux", "absolute", ("linux-user",), None, None),
-    ("linux", "relative", ("linux-user", "linux-system"), None, None),
+    ("linux", "absolute", ("linux-user",), "linux-user", None),
+    ("linux", "relative", ("linux-user", "linux-system"), "linux-user", None),
     ("linux", None, ("linux-user", "linux-system"), "linux-user", "linux-system"),
     ("linux", None, ("linux-user",), "linux-user", "linux-system"),
-], ids=["mac-user", "linux-user", "linux-xdg", "no-user-match", "only-system",
-        "xdg-not-observed", "relative-xdg", "explicit-observed", "explicit-unobserved"])
+    ("linux", None, ("control", "linux-user"), "linux-user", "control"),
+], ids=["mac-user", "linux-user", "linux-xdg", "only-xdg", "no-user-match", "only-system",
+        "xdg-not-observed", "relative-xdg", "explicit-observed", "explicit-unobserved", "explicit-user-control"])
 def test_guide_install_directory_uses_only_observed_persistent_user_default(
         tmp_path, monkeypatch, platform, xdg, observed, preferred, override):
     import io
@@ -734,7 +754,9 @@ def test_guide_install_directory_uses_only_observed_persistent_user_default(
     except CommandFailure as exc:
         error = exc
     output = terminal.getvalue()
-    if override:
+    if override == "control":
+        assert error is not None and str(error).endswith(f"the install directory is {directories[preferred]}")
+    elif override:
         if override in observed:
             assert error is None
             assert approval.install_directory == directories[override]

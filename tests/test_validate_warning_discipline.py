@@ -13,7 +13,11 @@ from __future__ import annotations
 import json
 import logging
 import re
+from dataclasses import replace
 from pathlib import Path
+
+import pytest
+import yaml
 
 from claudlobby import validator as validator_module
 from claudlobby.__main__ import main
@@ -230,6 +234,60 @@ class TestSharedCauseIsOneLine:
         assert identity[1].endswith("affects 2 bot(s): w3, w4")
         rewrite = _of(report, "git-rewrite")
         assert len(rewrite) == 1 and rewrite[0].endswith("affects 2 bot(s): w3, w4"), rewrite
+
+
+# ── a fleet's own copy of a shared skill ────────────────────────────────────
+
+SHARED_LISTS = {
+    "tool_grants": ["Bash(probe.sh list *)", "Bash(probe.sh read *)"],
+    "ask_grants": ["Bash(probe.sh send *)"],
+    "deny_grants": ["Bash(curl *probe.test*)"],
+}
+
+
+def _skill(folder: Path, lists: dict) -> None:
+    folder.mkdir(parents=True)
+    head = yaml.safe_dump({"name": folder.name, "description": "made up", **lists})
+    (folder / "SKILL.md").write_text(f"---\n{head}---\n\n# Probe\n")
+
+
+def _with_a_shared_skill(root: Path, library: Path) -> Paths:
+    """The package's library with one made-up skill more, ``group/probe``."""
+    shipped = source_package().library
+    (library / "skills").mkdir(parents=True)
+    for item in [*shipped.iterdir(), *(shipped / "skills").iterdir()]:
+        if item != shipped / "skills":
+            (library / item.relative_to(shipped)).symlink_to(item)
+    _skill(library / "skills/group/probe", SHARED_LISTS)
+    return Paths(root=root, fleet_dir=None, package=replace(source_package(), library=library))
+
+
+@pytest.mark.parametrize("copy, lacks", [
+    pytest.param({}, "2 of its tool_grants and 1 of its ask_grants and 1 of its deny_grants", id="no-list"),
+    pytest.param({"tool_grants": SHARED_LISTS["tool_grants"][:1]}, "1 of its tool_grants", id="one-grant-short"),
+    pytest.param({"deny_grants": ["Bash(wget *)"]}, "1 of its deny_grants", id="another-rule"),
+    pytest.param({"tool_grants": [*SHARED_LISTS["tool_grants"], "Read"]}, None, id="one-grant-more"),
+    pytest.param({"deny_grants": "Bash(curl *probe.test*)"}, None, id="a-list-that-does-not-read"),
+])
+def test_a_fleets_copy_of_a_shared_skill_names_what_it_drops(fleet_dir, tmp_path, monkeypatch, copy, lacks):
+    """#2686. The copy replaces the shared skill whole, so what it does not repeat
+    reaches no bot. One copy is one line, however its bots name the skill. A skill
+    of the fleet's own and a copy that only adds are silent, and a list that does
+    not read is an error already."""
+    _env(monkeypatch)
+    paths = _with_a_shared_skill(fleet_dir, tmp_path / "package-library")
+    own = paths.overlay_library / "skills"
+    _skill(own / "group/probe", {**SHARED_LISTS, **copy} if copy else {})
+    _skill(own / "mine", {})
+    _grow(fleet_dir, bots={"w2": "      skills: [group/probe, mine]\n", "w3": "      skills: [group/]\n"})
+    fleet, _md = load_fleet(fleet_dir / "fleet.yaml")
+    hits = _of(validate(fleet, paths), "skill-grants")
+    if lacks is None:
+        assert hits == []
+    else:
+        assert len(hits) == 1, hits
+        assert hits[0].startswith(f"skill 'probe': the fleet's own copy at {own / 'group/probe'} replaces"), hits[0]
+        assert f"lacks {lacks} — " in hits[0] and hits[0].endswith("affects 2 bot(s): w2, w3"), hits[0]
 
 
 # ── categories ──────────────────────────────────────────────────────────────
