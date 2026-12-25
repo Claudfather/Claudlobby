@@ -368,11 +368,13 @@ def _team_intent(value):
     """The start's team intent: ``{}``, or ``{"goal": text}`` with 1 to 2000 code points, well formed (no
     lone surrogate) and no NUL. The team file's own rule, which is stricter, is the run's to check. Or
     ``{"choices": object, "team_id": id}``: what is in the choices is ``team_choices.py``'s to check, and the
-    id is the website's own for that team."""
-    if type(value) is dict and set(value) == {"choices", "team_id"}:
+    id is the website's own for that team. Each may carry ``"again": true`` (``host_owner_setup._team_run``)."""
+    if type(value) is not dict or value.get("again", True) is not True:
+        return False
+    if set(value) - {"again"} == {"choices", "team_id"}:
         return (type(value["choices"]) is dict and isinstance(value["team_id"], str)
                 and re.fullmatch(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", value["team_id"]) is not None)
-    if type(value) is not dict or not set(value) <= {"goal"}:
+    if not set(value) <= {"goal", "again"}:
         return False
     if "goal" not in value:
         return True

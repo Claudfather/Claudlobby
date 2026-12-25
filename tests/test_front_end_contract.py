@@ -1053,15 +1053,26 @@ def team(owner_clock, profile, tmp_path, monkeypatch):  # noqa: F811
     run(quiet, "finishes-a-start-with-no-goal", {})
     state("a-team-with-no-goal-is-running")
     failed = another("failed")
-    team_start._stopped(failed, monkeypatch, "after finalizing")
+    team_start._stopped(failed, monkeypatch, "after dispatch")
+    team_start._saved(failed, job_clock={"pending_at": 1})  # and then the computer restarted
     setup_reads(samples, failed.access, profile)("a-start-that-failed")
     run(failed, "the-last-start-failed", goal)
+    cut = another("cut")
+    team_start._stopped(cut, monkeypatch, "after finalizing")
+    setup_reads(samples, cut.access, profile)("a-start-that-never-began")
+    run(cut, "starts-after-one-that-never-began", goal)
+    changed = another("changed")
+    team_run._changed_and_cleared(changed, monkeypatch)
+    samples.say(str(changed.root.resolve()), DATA.replace("/home/claudlobby", "~"))  # as a person's own folder shows
+    setup_reads(samples, changed.access, profile)("a-start-that-left-a-changed-file")
+    run(changed, "starts-again-past-a-changed-file", {**goal, "again": True})
     return samples
 
 
 @pytest.fixture
 def choices(owner_clock, tmp_path, monkeypatch):  # noqa: F811
     """The team run with a team a person put together. ``by_choice`` holds the bots, and a stand-in makes the file."""
+    from claudlobby import git_update
     samples = Samples()
     samples.say(tmp_path.resolve() / "home", "/home/claudlobby")
     by_choice.stand_in.installed(monkeypatch)
@@ -1090,6 +1101,15 @@ def choices(owner_clock, tmp_path, monkeypatch):  # noqa: F811
     run(computer, "finished-by-hand", {})
     run(computer, "asked-for-again-once-it-runs", shop)
     run(computer, "another-team-once-there-is-one", by_choice.asks(by_choice.OTHER))
+    (tmp_path / "changed").mkdir()
+    samples.say((tmp_path / "changed").resolve() / "home", "/home/claudlobby")
+    changed = team_start.Started(tmp_path / "changed", monkeypatch)
+    by_choice._cut_off(changed, monkeypatch, "after the team file")
+    by_choice._changed(changed)
+    git_update.apply_or_continue(changed.case.installation)
+    samples.say(str(changed.root.resolve()), DATA.replace("/home/claudlobby", "~"))  # as a person's own folder shows
+    run(changed, "the-last-start-left-a-changed-file", shop)
+    run(changed, "starts-again-past-a-changed-file", {**shop, "again": True})
     return samples
 
 

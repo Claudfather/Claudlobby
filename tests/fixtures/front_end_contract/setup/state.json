@@ -289,7 +289,7 @@
       }
     },
     "a-start-that-failed": {
-      "about": "The start failed. `line` is the computer's own sentence, and its advice is wrong for the website: an update run there does not go on with a start. `claudlobby host update continue`, on the computer, does.",
+      "about": "The computer restarted, or somebody ended its update, before the start was through. `line` is the computer's own sentence. Setup's `update-continue` with this `request_id` finishes this start; the website's update run does not, it answers `finishing`.",
       "world": "team",
       "request": {
         "post": "/api/owner/connected/setup/state",
@@ -305,11 +305,11 @@
           "link": "available"
         },
         "team": {
-          "state": "none",
+          "state": "launch_unfinished",
           "start": {
             "state": "failed",
             "request_id": "00000000-0000-4000-8000-000000000005",
-            "line": "This team's start stopped before the update began; finish it with Update this computer."
+            "line": "This team's start stopped and gave no reason. It can go on from where it was."
           },
           "choices": 1,
           "requests_waiting": 0,
@@ -612,6 +612,75 @@
           }
         },
         "teams": 1,
+        "bots": [],
+        "helper": {
+          "state": "later"
+        }
+      }
+    },
+    "a-start-that-never-began": {
+      "about": "The last start was cut off before anything of it ran. Offer Start as for `none` and show the `line`: the next start clears the old one by itself.",
+      "world": "team",
+      "request": {
+        "post": "/api/owner/connected/setup/state",
+        "body": {}
+      },
+      "status": 200,
+      "answer": {
+        "version": 1,
+        "revision": "0000000000000000000000000000000000000004",
+        "computer": "started",
+        "provider": {
+          "state": "linked",
+          "link": "available"
+        },
+        "team": {
+          "state": "none",
+          "start": {
+            "state": "none",
+            "line": "The last start stopped before anything began. Nothing of it is running. Start the team again."
+          },
+          "choices": 1,
+          "requests_waiting": 0,
+          "projects_change": null
+        },
+        "teams": 0,
+        "bots": [],
+        "helper": {
+          "state": "later"
+        }
+      }
+    },
+    "a-start-that-left-a-changed-file": {
+      "about": "The person changed the new team's file after its start was cut off, and an update of the computer then cleared that start. All that is left is the file, at `kept_file`. Offer \"Start again\": a team run with `again: true`.",
+      "world": "team",
+      "request": {
+        "post": "/api/owner/connected/setup/state",
+        "body": {}
+      },
+      "status": 200,
+      "answer": {
+        "version": 1,
+        "revision": "0000000000000000000000000000000000000005",
+        "computer": "started",
+        "provider": {
+          "state": "linked",
+          "link": "available",
+          "can_replace": true
+        },
+        "team": {
+          "state": "none",
+          "start": {
+            "state": "failed",
+            "request_id": "00000000-0000-4000-8000-000000000010",
+            "kept_file": "~/.local/share/claudlobby-browser/data/local/web-app/fleet.yaml.set-aside-00000000-0000-4000-8000-000000000010",
+            "line": "The team file was changed after its start stopped; it was kept at ~/.local/share/claudlobby-browser/data/local/web-app/fleet.yaml.set-aside-00000000-0000-4000-8000-000000000010."
+          },
+          "choices": 1,
+          "requests_waiting": 0,
+          "projects_change": null
+        },
+        "teams": 0,
         "bots": [],
         "helper": {
           "state": "later"
