@@ -30,7 +30,7 @@ from .config import FleetConfig
 from .plane.presence import derive_presence
 from .paths import Paths, tmux_socket_for_bot
 from .claude_signin import signed_out
-from . import stop_request
+from . import first_use, stop_request
 from .stop_record import read_stop, stop_evidence, unit_installed
 from .task_work_queries import CurrentWork, read_fleet_work
 from .uptime import _fmt_duration
@@ -88,7 +88,7 @@ _SVC_UNDETERMINED = "undetermined"
 @dataclass
 class BotStatus:
     name: str
-    state: str = "unknown"  # idle/working/blocked/signed_out/offline/unknown/stopped
+    state: str = "unknown"  # idle/working/blocked/signed_out/first_use/offline/unknown/stopped
     current_task: str | None = None
     # How many assignments are open: more than one means current_task is the
     # first by state, then latest transition, of several (#2179).
@@ -130,6 +130,10 @@ class BotStatus:
     stopping_nobody_looks: bool = False
     # state "signed_out": when Claude first refused this bot's sign-in
     signed_out_since: str | None = None
+    # state "first_use": the screen of Claude's that its window waits at (first_use.py)
+    # and what a person does about it
+    first_use: first_use.FirstUse | None = None
+    first_use_do: str | None = None
     # the live context (#2206): transcript_usage.current_context's answer,
     # tokens None with its reason when the transcript cannot answer; model
     # (#2979) is the same call's, None with them
@@ -588,6 +592,11 @@ def collect_fleet_status(
         refused = signed_out(bot_dir) if bs.tmux_alive else None
         if refused is not None:  # its own record, so it holds with the plane unreachable too
             bs.state, bs.signed_out_since = "signed_out", refused["since"]
+        if bs.tmux_alive and current_services is not None:
+            from .supervision_inventory import Adapter
+            if seen := first_use.waiting(Adapter(paths.package), bot_dir):
+                bs.state, bs.first_use = "first_use", seen
+                bs.first_use_do = seen.way_on(bot_id, fleet.name, bot_dir)
         if not bs.tmux_alive:
             if current_services is not None:
                 installed = current_services[bot_id][2]
@@ -616,8 +625,8 @@ def collect_fleet_status(
 
 
 def _health_indicator(bs: BotStatus) -> str:
-    """Single-char health: o healthy, ~ stale, ! blocked or signed out of Claude, x down, ? not known,
-    - stopped on purpose (#2243)."""
+    """Single-char health: o healthy, ~ stale, ! blocked, signed out of Claude or at its first-use screens, x down,
+    ? not known, - stopped on purpose (#2243)."""
     if bs.state == "stopped":
         return _dim("-")
     if not bs.tmux_alive:
@@ -627,7 +636,7 @@ def _health_indicator(bs: BotStatus) -> str:
         # never undetermined, so the sentinel is only consulted once we know
         # the unit was not reported active.
         return _yellow("?") if bs.service_undetermined else _red("x")
-    if bs.state == "signed_out":
+    if bs.state in {"signed_out", "first_use"}:
         return _red("!")
     if bs.plane_unreachable or bs.work_unavailable or bs.work_unresolved:
         # up by tmux and the service, but the recorded half is unreadable:
@@ -654,7 +663,7 @@ def _state_display(bs: BotStatus) -> str:
         return _green(s)
     if s == "blocked":
         return _yellow(s)
-    if s in {"offline", "down", "signed_out"}:
+    if s in {"offline", "down", "signed_out", "first_use"}:
         return _red(s)
     if s == "stale" or s == "sampling":
         return _yellow(s)      # the record went quiet / not yet polled -- NOT idle
@@ -945,6 +954,8 @@ def format_table(statuses: list[BotStatus], fleet_name: str,
     refused = sum(1 for bs in statuses if bs.state == "signed_out")
     if refused:
         summary_parts.append(_red(f"{refused} signed out of Claude"))
+    if waits := sum(1 for bs in statuses if bs.first_use):
+        summary_parts.append(_red(f"{waits} at Claude's first-use screens (bot status BOT says what to do)"))
     lines.append("  " + ", ".join(summary_parts))
 
     return "\n".join(lines) + "\n"
@@ -984,6 +995,9 @@ def format_bot_detail(bs: BotStatus) -> str:
                 nobody=bs.stopping_nobody_looks, begun=bs.stopping.begun)]
     if bs.state == "signed_out":
         lines.append(f"  Claude:     signed out since {bs.signed_out_since or 'unknown'}; it needs a new sign-in")
+    if bs.first_use:
+        lines.append(f"  Claude:     {bs.first_use}, and does not get past it by itself:")
+        lines.append(f"              {bs.first_use_do}")
     lines.append(f"  Service:    {_service_display(bs)} ({bs.service_sub})")
     lines.append(f"  Tmux:       {_tmux_display(bs)}")
     lines.append(f"  Heartbeat:  {_heartbeat_display(bs)}"
@@ -1066,6 +1080,8 @@ def format_json(statuses: list[BotStatus], fleet_name: str,
                 "stopping_nobody_looks": stop and bs.stopping_nobody_looks,
                 # null unless state is "signed_out"
                 "signed_out_since": bs.signed_out_since,
+                # null unless state is "first_use": the screen, and what to do
+                "first_use": bs.first_use and {"screen": bs.first_use.screen, "do": bs.first_use_do},
             }
         )
     payload: dict = {"fleet": fleet_name, "bots": bots}
