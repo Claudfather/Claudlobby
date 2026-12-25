@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from ._helpers import _resolve_paths
+from .. import record_copy
 from ..plane.contracts import ContractViolation, export_schemas
 from ..plane.db import connect_ro, db_file, open_ro
 from ..plane.emit_api import _load_capture_config, capture_mode, DEFAULT_CAPTURE, emit_batch
@@ -113,6 +114,8 @@ def cmd_plane_doctor(args) -> int:
                      f"user_version {version} (code supports {SCHEMA_USER_VERSION})")
                 prov = provisional_actors(conn)
                 rung(True, "provisional actors", str(len(prov)))
+                for ok, label, detail in record_copy.told(root, conn):
+                    rung(ok, label, detail)
                 # Registry-lane trust (chunk B): tombstones the F11 join
                 # does not validate mean a scan died between its tombstones
                 # and its completion — the reader already ignores them; the
