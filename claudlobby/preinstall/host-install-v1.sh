@@ -22,8 +22,8 @@
 # for this revision (optional), or neither (unsettled). Asked with detail_version 1 it
 # also names what it otherwise answers as unavailable: see the owner SSH carrier document.
 # start-again-status and start-again take the request line of prepare. start-again removes the
-# family folder's never-started files, refusing by default; start-again-status writes nothing
-# and takes no lock exclusively.
+# family folder's never-started files, with those of a start that was never handed over, refusing by
+# default; start-again-status writes nothing and takes no lock exclusively.
 operation=host-install-v1
 if [ "$#" -eq 1 ]; then
     case "$1" in
@@ -2336,8 +2336,9 @@ LAYOUT = {
     "wheels": ({}, ((r".+\.whl", "f"),)),
     "data": ({".env": "e", ".env.lock": "f", "state": "state"}, ((r"\.env\.tmp-claudlobby-.+", "f"),)),
     "state": ({"runtime-use.lock": "f", "update.lock": "f", "setup-preview.lock": "f", "provider-signin.lock": "f",
-               "host-uid": "f", "owner": "owner", "plane": "plane", "provider-signin": "signin"},
-              ((r"\.host-uid\..+\.tmp", "f"),)),
+               "host-uid": "f", "owner": "owner", "plane": "plane", "provider-signin": "signin",
+               "update.json": "f", "update-work": "t"},  # only a start's that was never handed over
+              ((r"\.host-uid\..+\.tmp", "f"), (r"\.update-.+", "f"))),
     "owner": ({"owner.sock": "s", "owner.sock.lock": "f", "owner.sock.guide": "f", "owner.sock.guide-stop": "f"}, ()),
     "plane": ({"owner-access.db": "f", "owner-access.db-wal": "f", "owner-access.db-shm": "f",
                "owner-access.db-journal": "f"}, ((r"\.owner-access-.+", "f"),)),
@@ -2348,6 +2349,9 @@ LAYOUT = {
 }
 COMPONENTS = {"install": "install", "data": "data", "staging": "t", "host-policy": "host-policy",
               "provider-bin": "provider-bin", "provider-profile": "t"}
+# What the computer's own start writes in data/state before it is handed to the updater: no sign of a start
+# while _never_handed_over says so.
+START_WRITTEN = {"update.json", "update-work"}
 # Any of these, or data/runtime, means a team was started: refused as `started`, before anything is removed.
 STARTED_STATE = {"config.json", "selected-release.json", "migrations", "activations", "update.json",
                  "update-work", "releases", "config-plans"}
@@ -2486,12 +2490,35 @@ def _owned_receipt(install, data, python, ref):
         raise Refusal("identity_changed") from None
 
 
+def _never_handed_over(family):
+    # The computer's own start (no team in it), written down and prepared, and never given to the updater: nothing
+    # of it was started or installed. Its folder comes first, so it can be there without a record. Any other record,
+    # or one that can't be read, counts as started.
+    try:
+        record = json.loads(plain_file(family / "data/state/update.json", 16 * 1024 * 1024), object_pairs_hook=unique)
+    except FileNotFoundError:
+        return True
+    except (Refusal, OSError, ValueError, TypeError, RecursionError):
+        return False
+    if not update_binding(record):
+        return False
+    scope = record.get("initialization_scope")
+    return (record.get("schema") == 1 and record.get("installation") == str(family / "install")
+            and record.get("data_root") == str(family / "data")
+            and isinstance(scope, dict) and scope.get("manifests") == []
+            and all(record.get(key) is None for key in ("addition_scope", "conversion_scope", "mission_edit",
+                                                        "updater_job", "job_dispatch"))
+            and record.get("phase") in ("prepare", "quiesce")
+            and record.get("maintenance") is False and record.get("git_complete") is False)
+
+
 def _started_check(family, home):
     data = family / "data"
     if "runtime" in _listing(data):
         raise Refusal("started")
+    signs = STARTED_STATE - START_WRITTEN if _never_handed_over(family) else STARTED_STATE
     for name in _listing(data / "state"):
-        if name in STARTED_STATE or name.startswith(STARTED_STATE_PREFIXES):
+        if name in signs or name.startswith(STARTED_STATE_PREFIXES):
             raise Refusal("started")
     if any(name.startswith("plane.db") for name in _listing(data / "state/plane")):
         raise Refusal("started")

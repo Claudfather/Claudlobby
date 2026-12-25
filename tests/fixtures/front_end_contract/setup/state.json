@@ -315,7 +315,8 @@
           "start": {
             "state": "failed",
             "request_id": "00000000-0000-4000-8000-000000000005",
-            "line": "This team's start stopped and gave no reason. It can go on from where it was."
+            "line": "This team's start stopped and gave no reason. It can go on from where it was.",
+            "bots": []
           },
           "choices": 1,
           "requests_waiting": 0,
@@ -724,13 +725,58 @@
             "state": "failed",
             "request_id": "00000000-0000-4000-8000-000000000010",
             "kept_file": "~/.local/share/claudlobby-browser/data/local/web-app/fleet.yaml.set-aside-00000000-0000-4000-8000-000000000010",
-            "line": "The team file was changed after its start stopped; it was kept at ~/.local/share/claudlobby-browser/data/local/web-app/fleet.yaml.set-aside-00000000-0000-4000-8000-000000000010."
+            "line": "The team file was changed after its start stopped; it was kept at ~/.local/share/claudlobby-browser/data/local/web-app/fleet.yaml.set-aside-00000000-0000-4000-8000-000000000010.",
+            "bots": []
           },
           "choices": 1,
           "requests_waiting": 0,
           "projects_change": null
         },
         "teams": 0,
+        "bots": [],
+        "helper": {
+          "state": "later"
+        }
+      }
+    },
+    "a-start-whose-bots-did-not-come-up": {
+      "about": "The team's start is over, and two of its bots did not come up. `bots` names each one and says why in one word, so the card can say what to do. `line` is the updater's own long sentence, with commands and folders.",
+      "world": "team",
+      "request": {
+        "post": "/api/owner/connected/setup/state",
+        "body": {}
+      },
+      "status": 200,
+      "answer": {
+        "version": 1,
+        "revision": "0000000000000000000000000000000000000006",
+        "computer": "started",
+        "provider": {
+          "state": "linked",
+          "link": "available",
+          "can_replace": true
+        },
+        "team": {
+          "state": "launch_unfinished",
+          "start": {
+            "state": "failed",
+            "request_id": "00000000-0000-4000-8000-000000000014",
+            "line": "FLEET ALERT: engineer (team web-app) could not start: its service could not be put back. lead (team web-app) could not start: its window waits at Claude's first-use screen (the text style). Open claude on the account the bot uses (claudlobby --fleet web-app bot status BOT shows the command) once in a terminal on this computer, keep the text style and press Enter past the security notes. Everything else is back, with its checks and alerts. Put that right, then run: claudlobby host update continue --expected-request 00000000-0000-4000-8000-000000000014 from a shell outside any bot session. Every detail: claudlobby host update status --full (root /home/claudlobby/.local/share/claudlobby-browser/data).",
+            "bots": [
+              {
+                "name": "engineer",
+                "why": "not_started"
+              },
+              {
+                "name": "lead",
+                "why": "waits_at_a_question"
+              }
+            ]
+          },
+          "requests_waiting": 0,
+          "projects_change": null
+        },
+        "teams": 1,
         "bots": [],
         "helper": {
           "state": "later"

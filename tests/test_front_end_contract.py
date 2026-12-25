@@ -34,6 +34,8 @@ from claudlobby.commands.owner_setup_consent import StdioGuideConsent
 from claudlobby.commands.owner_stdio import OwnerStdio, StdioRefused
 from claudlobby.config import BotConfig, FleetConfig, ProjectConfig, SystemDefaultsConfig
 from claudlobby.context import Context
+from claudlobby.first_use import FirstUse
+from claudlobby.git_update import UpdateError
 from claudlobby.message_transport import SESSION_ABSENT, TransportOutcome
 from claudlobby.paths import Paths
 from claudlobby.plane import (owner_answers, owner_source, provider_signin, registry_emit, starter_team, team_answer, team_projects,
@@ -51,6 +53,7 @@ from claudlobby.stdio_json import wire as frame_bytes
 from claudlobby.stop_record import write_stop
 from claudlobby.task_queries import list_task_escalations
 from claudlobby.update_job import update_job_label
+from claudlobby.update_services import WaitsAtFirstUse
 from tests import (test_host_install as host, test_host_start_again as again, test_linux_system_preinstall as root_steps, test_owner_computer_run as link_run,
                    test_plane_owner_connected_actions_http as actions_door,
                    test_plane_owner_connected_http as reads_door, test_plane_owner_setup_http as setup_door,
@@ -1058,6 +1061,12 @@ def team(owner_clock, profile, tmp_path, monkeypatch):  # noqa: F811
     team_start._saved(failed, job_clock={"pending_at": 1})  # and then the computer restarted
     setup_reads(samples, failed.access, profile)("a-start-that-failed")
     run(failed, "the-last-start-failed", goal)
+    down = another("down")
+    samples.say(str(down.root.resolve()), DATA)
+    down.start()
+    team_start._bots_that_stay_down(down, monkeypatch, {
+        "lead": WaitsAtFirstUse(FirstUse("text-style", "/home/claudlobby/claude")), "engineer": UpdateError("synthetic")})
+    setup_reads(samples, down.access, profile)("a-start-whose-bots-did-not-come-up")
     cut = another("cut")
     team_start._stopped(cut, monkeypatch, "after finalizing")
     setup_reads(samples, cut.access, profile)("a-start-that-never-began")
@@ -1467,6 +1476,12 @@ def start_again(tmp_path, monkeypatch):  # noqa: F811
             "action": "update-status", "input": {"schema_version": 1, "expected_uid": 1000, **look}})
         run("a-removal-was-cut-off", at, home, "start-again-status")
         run("the-second-press-finishes-it", at, home, "start-again")
+        at, home, family = computer("cut-off-start")
+        again.written_start(family)
+        run("a-start-was-never-handed-over", at, home, "start-again-status")
+        at, home, family = computer("handed-over")
+        again.written_start(family, job_dispatch={"state": "finished", "attempt": 1})
+        run("a-start-was-handed-over", at, home, "start-again-status")
         at, home, family = computer("started")
         again.put(family / "data/state/config.json", b"{}")
         run("a-team-was-started", at, home, "start-again-status")

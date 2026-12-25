@@ -7,6 +7,7 @@ owns every screen and needs only what is here.
 - **The examples:** [`tests/fixtures/front_end_contract/`](../../tests/fixtures/front_end_contract/), one JSON file for each thing you can ask.
 - **What keeps them true:** [`tests/test_front_end_contract.py`](../../tests/test_front_end_contract.py) asks the real handlers and fails when an answer stops matching its example.
 - **Getting a session:** connecting, renewing and signing out are in [Connected read sessions](owner-connected-read.md) and are not repeated here.
+- **Over the website's page:** a device that isn't on Tailscale gets a session that can do less. It has the reads `overview`, `fleets`, `waiting`, `finished`, `presence`, `tasks`, one task, `channel`, `inventory`, `org` and `equipment`, and the steps of a message and of an answer to a question. Everything else answers 403, setup too, and it is over 12 hours after its sign-in ([what it may do](owner-connected-read.md#a-session-for-a-connection-over-the-websites-page)). Such a screen doesn't offer the rest.
 
 ## Read an example
 
@@ -376,7 +377,10 @@ is nothing.
 **After a start that was cut off,** `team.start` says what to offer. `none` with a `line`: Start, which clears the
 old one. `failed` with `kept_file`: "Start again", a team run with `again: true`; the person's changed file stays, and
 the card names it. `failed` without it: only setup's `update-continue`, with the start's `request_id`, goes on with
-it (14 under [Handlers that look wrong](#handlers-that-look-wrong)).
+it (14 under [Handlers that look wrong](#handlers-that-look-wrong)). `failed` always has `bots`, the ones that the
+start recorded as not up, each with a `why`: name them on the card. Once that is put right, `update-continue` tries
+them again, and the list stays as it is until then. An empty list doesn't mean that all bots are up, or that none
+is: the start stopped before it could tell, or something other than a bot is down. `line` says what is known.
 
 **After a yes, watch `state`.** `team.start.state` goes from `launching` to `running`: the computer allows messages
 and sends the goal, if there is one, by itself. `running` only says that this is over. `team.start.goal.state` says
@@ -418,7 +422,7 @@ connection. These are the six in the website's `lib/workspace-runs.ts`. It runs 
 - **Not on Linux,** the page stops with `failed` before any of the six. The computer's own guide says `not_here`.
 - **Tried again by itself:** only a press the page sent straight to the guide, once, when the computer refuses before its card because the page has to look at it first.
 - **Setup can ask with `detail_version`** and learn more: `an-install-was-cut-off`, `an-install-of-another-version-was-cut-off`, `a-start-never-handed-over` and `setups-folder-holds-something-else` in `runs/check`. Every value and what comes next: [Asking for the details](owner-ssh-carrier.md#asking-for-the-details).
-- **Setting a computer up again.** After `incomplete` with the relation `other`, and after `blocked`, setup asks `start-again-status`, and offers it only on `eligible`: the cases of `runs/start-again`. A removal that was cut off is `a-removal-was-cut-off` in both files: `blocked` in `runs/check`, `eligible` in `runs/start-again`, and one more press finishes it. Every code: [what start again answers](owner-ssh-carrier.md#starting-again-on-a-computer-that-never-started).
+- **Setting a computer up again.** After `incomplete` with the relation `other`, after `blocked`, and after a first start that `update-continue` can't finish, setup asks `start-again-status`, and offers it only on `eligible`: the cases of `runs/start-again`. A removal that was cut off is `a-removal-was-cut-off` in both files: `blocked` in `runs/check`, `eligible` in `runs/start-again`, and one more press finishes it. A first start that keeps failing before anything of it runs is `a-start-was-never-handed-over`, `eligible` for a page with another version; `a-start-was-handed-over` is not, and has [a sentence of its own](owner-ssh-carrier.md#starting-again-on-a-computer-that-never-started). Every code: [what start again answers](owner-ssh-carrier.md#starting-again-on-a-computer-that-never-started).
 - **Before an update** the website looks first, and starts it only when nothing else has to come first: `an-update-can-start` and `setup-has-to-come-first` in `runs/check` show both, with every field it goes by. It follows an update that already runs only when that goes to its own version.
 - **An update or a check** has a screen of its own on the website's page. `what-the-page-shows` in `runs/update` lists its states. After an update starts, the page looks again after 2, 4, 8 and 16 seconds, then every 5, and stops looking by itself after 10 minutes.
 - **On the command line:** `host update status`, `host update apply` and `host update continue` match `check` and `update`, `fleet setup` starts a team, and `task permission approve` or `decline` answers an approval (`task permission show` gives what they need). No command matches `link` or `project`.
@@ -611,6 +615,7 @@ too. `body_words`, `delivery_state` and every `line` are text to show, not value
 | `team.state` in `setup/team` | `not_started`; `team` is null once a team is being started, or an older guided setup has a plan |
 | `team.choices` | `1`: the highest form of a person's own team this computer can start; left out by an older computer |
 | `team.start.state` | `none`, `planning`, `planned`, `launching`, `goal_unsent`, `unfinished`, `running`, `failed`, `unknown` (it can't be read) |
+| `team.start.bots[].why` | `waits_at_a_question` (one that Claude asks before its first use; a person answers it on that computer, and `line` says how), *`signed_out`* (Claude refused the sign-in: sign in again), `not_started`, *`other`* |
 | `team.start.live` | `up`, `down` (also for a team stopped on purpose), *`sampling`*, *`unknown`* |
 | `team.start.down` | the names of the bots found down (also those stopped on purpose), or *null* when nobody can say. A bot nobody has looked at yet, or whose folder can't be read, is not named, so an empty list doesn't say that all are up |
 | `team.start.goal.state` | `sent`, `none`, *`not_sent`*, *`unknown`*; the last two carry a `reason` |

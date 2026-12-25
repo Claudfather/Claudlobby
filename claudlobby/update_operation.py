@@ -168,9 +168,9 @@ def conversion_baseline(store, package, *, require_authored=True):
 
 
 def _prepare_initial_unit_directory(directory, manager, directories):
-    """Create only the catalog-confirmed persistent Linux user placement."""
-    if manager != "Linux" or directory not in directories:
-        return
+    """Create only the account's own persistent placement, and only where the catalog confirms it."""
+    if directory not in directories or (manager == "Darwin" and directory.is_dir()):
+        return  # A Mac's folder that is already there keeps the rights that other programs gave it.
     import pwd
 
     uid = os.getuid()
@@ -180,8 +180,10 @@ def _prepare_initial_unit_directory(directory, manager, directories):
         raise UpdateError("initial native directory requires a registered local home") from exc
     # The shell's XDG setting can differ from the running manager's catalog.
     config = Path(os.environ.get("XDG_CONFIG_HOME", ""))
-    if (home.anchor != "/" or home == Path("/")
-            or directory not in (home / ".config/systemd/user", config / "systemd/user")
+    # A new Mac account has no LaunchAgents folder until some program makes one.
+    persistent = {"Linux": (home / ".config/systemd/user", config / "systemd/user"),
+                  "Darwin": (home / "Library/LaunchAgents",)}
+    if (home.anchor != "/" or home == Path("/") or directory not in persistent.get(manager, ())
             or not directory.is_relative_to(home) or ".." in directory.parts):
         return
 
