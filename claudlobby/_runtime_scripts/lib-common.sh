@@ -4611,17 +4611,19 @@ _pane_region_is_menu() {
 }
 
 # pane_first_use <pane_text>
-# Prints text-style, security-notes or trust-folder, and returns 0, when the
-# window shows one of the screens that Claude Code can open with, waiting for a key
+# Prints text-style, security-notes, trust-folder or outside-files, and returns 0, when
+# the window shows one of the screens that Claude Code can open with, waiting for a key
 # that nobody presses there. The first two show until a person has opened Claude
 # once on the account: `claude auth login` signs in without either. The third asks
 # whether to trust the bot's folder. A start enters it as trusted beforehand, so
 # it shows when that entry could not be made or went missing before Claude read it,
 # or when the folder lies in a git repository: then it asks about the repository.
+# The fourth asks whether the bot's instructions may bring in files from outside its
+# folder. That is a person's to answer, so no start answers it.
 #
 # A conversation can hold the same words, and /theme has the same heading, so
 # they count only as Claude draws them: the heading alone on its line, that of
-# the text style with its own next line, the other two with their own last line,
+# the text style with its own next line, the others with their own last line,
 # and no rule below, as the input box (a run of U+2500) and Claude's panels (a run
 # of U+2594) have one. Asked of windows that almost never show either, so a
 # builtin answers first. Byte-safe: the locale changes nothing.
@@ -4630,6 +4632,7 @@ pane_first_use() {
         *'Choose the text style that looks best with your terminal'*) ;;
         *'Security notes'*'Press Enter to continue'*) ;;
         *'Trust this '*'enter to confirm'*) ;;
+        *'Allow external CLAUDE.md file imports?'*'enter to confirm'*) ;;
         *) return 1 ;;
     esac
     printf '%s\n' "$1" | LC_ALL=C awk '
@@ -4638,12 +4641,13 @@ pane_first_use() {
         { heading = (line == "Choose the text style that looks best with your terminal") }
         line == "Security notes:" || line == "Security notes" { screen = "security-notes" }
         line ~ /^Trust this (folder|repository)[^?]*[?]$/ { screen = "trust-folder" }
+        line == "Allow external CLAUDE.md file imports?" { screen = "outside-files" }
         index(line, "\342\224\200\342\224\200\342\224\200") { screen = "" }
         index(line, "\342\226\224\342\226\224\342\226\224") { screen = "" }
         line != "" { last = line }
         END {
             if (screen == "security-notes" && index(last, "Press Enter to continue") != 1) screen = ""
-            if (screen == "trust-folder" && index(last, "enter to confirm") != 1) screen = ""
+            if ((screen == "trust-folder" || screen == "outside-files") && index(last, "enter to confirm") != 1) screen = ""
             if (screen == "") exit 1
             print screen
         }'
@@ -4675,19 +4679,26 @@ bot_first_use() {
 # what to run then. Runs in the bot's own environment, so CLAUDE_CONFIG_DIR is the
 # account folder it gave Claude. claudlobby/first_use.py has the words for a command.
 first_use_note() {
-    local name open=claude start="run claudlobby ${FLEET_NAME:+--fleet $FLEET_NAME }bot start ${BOT_ID:-$2}"
-    case "$(window_first_use "$1" "$2")" in
+    local screen name open=claude start="run claudlobby ${FLEET_NAME:+--fleet $FLEET_NAME }bot start ${BOT_ID:-$2}"
+    screen=$(window_first_use "$1" "$2" || true)
+    case "$screen" in
         text-style) name='the text style' ;;
         security-notes) name='the security notes' ;;
         trust-folder) name='the question whether to trust the folder' ;;
+        outside-files) name="the question about files outside the bot's folder" ;;
         *) return 1 ;;
     esac
     printf "FIRST_USE — its window waits at Claude's first-use screen (%s), and does not get past it by itself: " "$name"
     [ -z "${CLAUDE_CONFIG_DIR:-}" ] || open=$(printf 'CLAUDE_CONFIG_DIR=%q claude' "$CLAUDE_CONFIG_DIR")
-    if [ "${name#the question}" != "$name" ]; then
-        printf '%s; if it asks again, open %s once in %q, answer Yes, and run it again\n' "$start" "$open" "$BOT_DIR"
-        return 0
-    fi
+    case "$screen" in
+        trust-folder)
+            printf '%s; if it asks again, open %s once in %q, answer Yes, and run it again\n' "$start" "$open" "$BOT_DIR"
+            return 0 ;;
+        outside-files)
+            printf 'open %s once in %q and answer the question: No keeps those files out, ' "$open" "$BOT_DIR"
+            printf 'Yes lets the bot read them, then %s\n' "$start"
+            return 0 ;;
+    esac
     printf 'open %s once in a terminal on this computer, keep the text style and press Enter past the security notes, ' "$open"
     printf 'then %s\n' "$start"
 }
