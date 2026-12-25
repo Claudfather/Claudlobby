@@ -20,6 +20,7 @@ import termios
 from typing import Callable
 
 from ..command_result import CommandFailure, CommandOutput
+from ..reference_hints import APPLY_SETTINGS
 
 
 #: What ends a program at once unless it says otherwise. The person's terminal would then stay as it was left.
@@ -262,7 +263,7 @@ def _stands(change, bot: str) -> str:
     line = f"  {bot} {'was restarted and ' if change.is_back(bot) else ''}" + {
         NEW: f"runs with {change.gives(bot)}", OLD: f"runs with the old {what}",
         OWN: f"gets {gets}, which wins over what its session has" if change.source.get(bot) == SETTINGS else f"runs with {gets}",
-        ANOTHER: f"runs with another {what}", NONE: change.without(bot),
+        ANOTHER: f"runs with {change.another}", NONE: change.without(bot),
         STOPPED: f"is not running, and when it starts it reads {gets}",
         UNSEEN: "could not be looked at, so what it runs with is not known"}[has]
     again = f": {change.restart_command(bot)}"
@@ -281,7 +282,7 @@ def _stands(change, bot: str) -> str:
     else:
         line += "."
     if blank and saved:
-        apply = " and apply that with `claudlobby host update apply`" if change.source.get(bot) in IN_FLEET_YAML else ""
+        apply = f" and apply that with `{APPLY_SETTINGS}`" if change.source.get(bot) in IN_FLEET_YAML else ""
         line += (f"\n    The line for {change.name} in {blank} is empty, and hides the one saved here. Delete that line"
                  f"{apply}, then {'start it.' if has == STOPPED else 'restart it' + again}")
     if failed := change.restarted.get(bot):
@@ -335,8 +336,9 @@ def _not_done(changes, done: str) -> tuple[str, ...]:
 
 def _outcome(change) -> str:
     whose = _whose(change)
-    return (f"{change.name} already had this value for {whose}, in {change.path}, so nothing was saved." if change.kept
-            else f"{change.name} is saved for {whose}, in {change.path}." if change.action == "set"
+    return (f"{change.name} already {change.already} for {whose}, in {change.path}, so nothing was saved." if change.kept
+            else f"{change.name} is saved for {whose}, in {change.path}." + (
+                f" The bots read the copy of your file at {change.value}." if change.copies_to else "") if change.action == "set"
             else f"{change.name} is removed for {whose}, from {change.path}.")
 
 
@@ -359,13 +361,19 @@ def _how_it_stands(change) -> tuple[list[str], list[dict]]:
     elif keep is not None:
         # What the look did, and no more: another place can have the key, and only a person knows of that.
         lines += [f"The old {change.name} was not found. This looked at the variables of every running bot in the teams of this "
-                  "installation and, for the key as plain text outside a comment, at:",
+                  "installation and, for the key as plain text outside a comment" + (
+                      " and for the path of its old file" if change.files.names else "") + ", at:",
                   "  - the files that their bots start from: each .env, their bot.conf and .mcp.json, Claude's settings and account "
-                  "files, secret files and Telegram folders.",
+                  "files, secret files and Telegram folders; and this account's settings for a GitHub App.",
                   *([f"  - the files that it found named there: {', '.join(map(str, change.looked_in))}."] if change.looked_in else []),
                   *(["It could not look at:", *(f"  - {one}." for one in change.skipped)] if change.skipped else []),
                   ("If it is in none of that and" if change.skipped else "If") + " nothing else uses it, you can delete it at its "
                   "provider."]
+    if old := change.old_files:
+        them = _s(old, "it", "them")
+        lines.append(f"Older {_s(old, 'file', 'files')} of {change.name}, still there: {', '.join(old)}. " + (
+            f"Delete {them} too once nothing uses {them}" if keep == [] else
+            f"Leave {them} there until no bot and no other program reads {them}") + ": no file is deleted here.")
     return lines, rows
 
 
@@ -437,7 +445,8 @@ def _data(changes, done: str, bots: dict[str, list[dict]] | None = None, more: C
         "keys": [{"key": one.name, done: one.changed_at is not None, **more(one),
                   "test": [{name: asdict(group)[name] for name in fields} for group in one.answers], "untested": one.untested,
                   "bots": (bots or {}).get(one.name, []), "keep_the_old_one": None if bots is None else one.keep,
-                  "not_looked_in": [] if bots is None else one.skipped, "gaps": one.gaps} for one in changes.keys]}
+                  "not_looked_in": [] if bots is None else one.skipped, "older_files": [] if bots is None else [*one.old_files],
+                  "gaps": one.gaps} for one in changes.keys]}
 
 
 def finish(terminal, changes, done: str, write: Callable, data: Callable) -> CommandOutput:

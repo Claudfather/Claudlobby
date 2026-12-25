@@ -7,13 +7,14 @@ import re
 from dataclasses import asdict
 
 from ..command_result import CommandFailure, CommandOutput
+from ..reference_hints import APPLY_SETTINGS
 
 
 def _enrollment_hint(name: str) -> str:
     return (f"host.jobs.{name}.enroll=false in the effective host configuration; "
             f"inspect claudlobby host job show {name} and claudlobby host doctor --switches. "
-            "To change enrollment, review this host's authored override, then use "
-            "the operator host update apply workflow. A run still requires committed configuration and installed native placement.")
+            f"To change enrollment, edit this host's override, then run {APPLY_SETTINGS}. "
+            "A run still requires committed configuration and installed native placement.")
 
 
 def dispatch(args) -> CommandOutput:

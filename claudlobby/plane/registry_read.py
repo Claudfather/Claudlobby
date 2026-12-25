@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from .time import register_instant_key
 from .queries import (
     REG_CHANGES_SQL,
-    REG_CURRENT_FLEETS_SQL,
+    REG_CURRENT_OF_TYPE_SQL,
     REG_CURRENT_POINT_SQL,
     REG_CURRENT_SQL,
     REG_HISTORY_SQL,
@@ -71,12 +71,17 @@ def current_entities(conn, *, entity_type: str | None = None,
     return rows
 
 
+def current_of(conn, entity_type: str) -> dict[str, dict]:
+    """Alias -> payload. The first of two hosts' rows, as in ``org_tree``."""
+    found = {}
+    for row in map(_parse, _q(conn, REG_CURRENT_OF_TYPE_SQL, (entity_type,))):
+        found.setdefault(row["entity_alias"], row["payload"] or {})
+    return found
+
+
 def shown_fleet_names(conn) -> dict[str, str | None]:
-    """Fleet alias -> the name a person gave the team, None without one. The first of two hosts' rows, as in ``org_tree``."""
-    names = {}
-    for row in map(_parse, _q(conn, REG_CURRENT_FLEETS_SQL)):
-        names.setdefault(row["entity_alias"], (row["payload"] or {}).get("display_name"))
-    return names
+    """Fleet alias -> the name a person gave the team, None without one."""
+    return {alias: payload.get("display_name") for alias, payload in current_of(conn, "fleet").items()}
 
 
 def entity_history(conn, ident: str) -> list[dict]:

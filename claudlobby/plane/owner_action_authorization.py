@@ -24,9 +24,9 @@ class ConnectedActionAuthorization:
         if admission.binding.issuer != self.issuer or admission.binding.operational_origin != self.operational_origin:
             raise AccessDenied("connected_session_denied")
 
-    def authorize_read(self, token, principal, *, host_uid):
+    def authorize_read(self, token, principal, *, host_uid, lent=False):
         admission = self.access.connected().authorize(token, principal,
-            host_uid=host_uid, operational_origin=self.operational_origin)
+            host_uid=host_uid, operational_origin=self.operational_origin, lent=lent)
         self._binding(admission)
         return admission.owner
 
@@ -53,9 +53,10 @@ class ConnectedActionAuthorization:
         return self._action("answer", token, principal, **target)
 
     def scope_binding(self, reader, host_uid):
-        """One fresh binding snapshot for both hashes in this context."""
+        """One fresh binding snapshot for both hashes in this context. It allows nothing: what may be done was
+        decided for the kind before it."""
         admission = self.access.connected().authorize(reader.token, reader.principal,
-            host_uid=host_uid, operational_origin=self.operational_origin)
+            host_uid=host_uid, operational_origin=self.operational_origin, lent=True)
         self._binding(admission)
         return {"carrier": "connected", "binding": asdict(admission.binding)}
 

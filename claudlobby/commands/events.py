@@ -119,7 +119,7 @@ def _events_coverage_line(conn, paths, since) -> str:
         from ..paths import load_lib_module
         pr = load_lib_module(paths.lib, "plane-readers.py")
         window_s = _window_seconds(since)
-        first, last, rows = pr.coverage(conn, None)
+        first, last, rows = pr.coverage(conn, count=window_s is None)
         return pr.coverage_line(first, last, rows, window_s)
     except AttributeError:
         return ("coverage: unknown — the readers installed at this root predate"
