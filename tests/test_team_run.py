@@ -190,7 +190,8 @@ def _changed_and_cleared(computer, monkeypatch):
     assert git_update.apply_or_continue(computer.case.installation)["dispatch"] == "nothing_pending"
     kept = computer.kept(request_id)
     assert computer.team() == {"state": "failed", "request_id": request_id, "kept_file": kept,
-                               "line": f"The team file was changed after its start stopped; it was kept at {kept}."}
+                               "line": f"The team file was changed after its start stopped; it was kept at {kept}.",
+                               "bots": []}
     return kept
 
 

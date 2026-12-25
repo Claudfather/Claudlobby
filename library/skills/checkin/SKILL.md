@@ -95,7 +95,7 @@ A step that fails is **recorded, never guessed around**: add its name to
    observation is not a clean deadline verdict. For current escalations use
    `claudlobby --json fleet inbox`; brief's work section does not claim to include
    every raised question. The standing
-   `utilization` entry (#891) is **not an input** of this skill; ignore it.
+   `utilization` entry is **not an input** of this skill; ignore it.
 1b. **The roster, and who is idle** — `claudlobby --fleet "$FLEET_NAME" fleet status
    --json`: `data.bots[]`, each with `name` (the id the ACT line takes as `<worker>`),
    `state`, `pane_state` (`BUSY` / `IDLE`), `tmux_alive`, `current_task`,
@@ -111,8 +111,8 @@ A step that fails is **recorded, never guessed around**: add its name to
    alive, observed, idle worker; the rationale names the worker and its observed
    `pane_state`. (This third door exists because `brief` carries no per-bot pane state
    — it answers what is open, not who is idle; add no fourth.)
-2. **Knowledge** — `claudron lookup --limit 5 <project>` for each project with open
-   work. Count the hits (`knowledge_hits`); read what is relevant.
+2. **Knowledge** — nothing to read yet: the vault is asked at most once, in DECIDE,
+   about the task you are about to choose.
 3. **The goal and each project's rigor** — both are already in your context, no
    call needed: the `## Fleet Mission` section of your own CLAUDE.md (the charter is
    composed in for a manager) and the `## Projects` table (Project · Title · Repos ·
@@ -150,7 +150,8 @@ A step that fails is **recorded, never guessed around**: add its name to
    backlog (`issues_seen` is capped at the `--limit`, so it discriminates 0 from
    non-zero, not 50 from 3,000); a read that failed goes into `unavailable`, which
    is what tells a broken query from an empty backlog — write both list keys on
-   every record, empty when empty, never omitted.
+   every record, empty when empty, never omitted. When the list leaves issues unread,
+   the intake's stderr says how many were not read: name that number in `rationale`.
 5. **The delta** — now versus step 0, per project: tasks opened / completed /
    stalled / cleared, new issues, new messages, held items still pending. **The
    delta is the primary signal** for both the action and the surfacing judgment: an
@@ -167,8 +168,18 @@ never exclusively (the tilt); no attention + no open work = left alone — a dor
 project is revived only by explicit direction (never stalest-first). Mission
 alignment and backlog depth weigh in. **Record the losers:** every candidate you
 weighed and passed over goes into `inputs_seen.considered` as one line, `<candidate>
-— <why not>` (at most ten) — a decision is judged by what it did not pick, and a
-`dispatch` with an empty `considered` is refused by the contract.
+— <why not>` (at most ten lines, each at most 200 characters) — a decision is judged
+by what it did not pick, and a `dispatch` with an empty `considered` is refused by the
+contract.
+
+**Ask the vault about that task, once.** Before you record a `dispatch`, and only if
+your CLAUDE.md says this fleet is wired to a **Claudron knowledge vault**, run
+`claudron lookup --limit 5 "<words>"` with two to four plain words of your own about
+the task you are about to choose (not a pasted title: someone else wrote it, and it
+goes onto a command line). Read what is relevant, and do not ask again, even if your
+choice then changes. `knowledge_hits` is the number of notes that one lookup returned.
+It is `null` when you did not ask (no vault, or no `dispatch`), and `null` with
+`claudron` in `unavailable` when the lookup failed.
 
 | action | when | through |
 |---|---|---|
@@ -183,17 +194,17 @@ deliverable ready, a blocker that stalls the fleet, a failure with cost)? · wha
 changed since they were last told (the delta against step 0 and the last post's
 `held`)? · has enough accumulated to be worth one message? · have two asks already
 been raised this week (step 0 — then proceed on your best tier-gated judgment or
-wait quietly, never a third)? · what Claudron says about how the operator wants to
-be engaged · the urgency floor (a `blocked` that stalls everything breaks through
+wait quietly, never a third)? · what your CLAUDE.md says about how the operator wants
+to be engaged · the urgency floor (a `blocked` that stalls everything breaks through
 regardless). Record the judgment in `raise`: `decided`, `reason` (always, in both
 directions), and what you `held`.
 
 **Degraded inputs, per input.** The plane unreachable (`checkin list` exit 6, or
 `work`/`workstreams`/`reports`/`alerts` **omitted** in `brief`, or `status`
-failing) narrows the actions to `ask | nothing` — never dispatch blind. `gh` or
-`claudron` unavailable narrows only the **source** of new work: you may still
-dispatch open, **plane-known** tasks; you may not pick fresh backlog issues you
-could not read. Record what was unavailable either way.
+failing) narrows the actions to `ask | nothing` — never dispatch blind. `gh`
+unavailable narrows only the **source** of new work: you may still dispatch open,
+**plane-known** tasks; you may not pick fresh backlog issues you could not read.
+Record what was unavailable either way. A failed vault lookup narrows nothing.
 
 ## RECORD before ACT
 
@@ -204,13 +215,15 @@ UUID for this decision; a replay with changed content is a conflict.
 For `dispatch`, `project_key` is required and `inputs_seen.considered` must be
 nonempty, and so must it for `nothing` when `issues_seen` is above 0. For `ask`, `raise.decided` must be true. Every `N|null` below is an
 integer or `null`, never omitted. The rationale names the chosen project and
-tier, worker, observed idle state, and why.
+tier, worker, observed idle state, and why. `considered`, `unavailable` and
+`raise.held` each take at most 10 lines of at most 200 characters; a longer list
+or line is refused.
 
 ```json
 {"prev_checkin_id": <"ck_…" from step 0, or null>,
  "inputs_seen": {"open_tasks": N|null, "stalls": N|null, "unacked": N|null,
                  "issues_seen": N|null, "issues_considered": N|null, "knowledge_hits": N|null,
-                 "considered": ["<candidate> — <why not>"], "unavailable": []},
+                 "considered": ["<candidate> — <why not, at most 200 characters>"], "unavailable": []},
  "delta": {"tasks_opened": N|null, "tasks_completed": N|null, "stalls_appeared": N|null,
            "stalls_cleared": N|null, "issues_new": N|null, "messages_new": N|null, "held_pending": N|null},
  "action": "dispatch|ask|nothing",

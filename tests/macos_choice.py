@@ -68,6 +68,8 @@ MAC_ONLY = {
     "tests/test_darwin_runtime_entry.py": 2.3,
     "tests/test_env_writer.py::test_a_line_that_stops_the_shell_leaves_a_key_below_it_to_a_less_specific_level[zsh]": 0.4,
     "tests/test_env_writer.py::test_a_saved_key_reaches_a_bot_through_every_level[zsh]": 0.3,
+    "tests/test_env_writer.py::"
+    "test_a_start_in_a_tmux_server_that_was_still_running_gives_what_a_fresh_start_gives[zsh]": 0.7,
     "tests/test_env_writer.py::test_only_the_keys_own_rows_change[zsh]": 0.1,
     "tests/test_heavy_slot_render.py::test_refused_where_there_is_no_systemd": 0.1,
     "tests/test_macos_supervision.py::test_launchctl_is_reachable": 0.1,

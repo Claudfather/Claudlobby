@@ -190,13 +190,15 @@ def _matches_bot(task: Task, bot_uid: str) -> bool:
 
 def list_tasks(conn: sqlite3.Connection, *, fleet_uid: str, state: ListState = "open",
                bot_uid: str | None = None, limit: int = 100,
-               cursor: str | None = None) -> TaskPage:
+               cursor: str | None = None, snapshot: TaskSnapshot | None = None) -> TaskPage:
     """Oldest admitted work first, then canonical ID; default is open intake.
 
     Unknown states appear with ``state='all'`` and through canonical show;
     scoped issues are always returned. Pagination never writes a read position.
     Lifecycle/filter changes between pages can change membership; already
     passed admission keys cannot reappear. Newer admissions may appear later.
+    *snapshot* is the fleet's ``read_tasks`` that a caller already holds in the
+    same transaction; None reads it here.
     """
     _scope(fleet_uid, bot_uid)
     if not isinstance(state, str) or state not in _STATES:
@@ -205,7 +207,8 @@ def list_tasks(conn: sqlite3.Connection, *, fleet_uid: str, state: ListState = "
         raise TaskQueryError("limit must be between 1 and 1000")
     scope = {"fleet_uid": fleet_uid, "state": state, "bot_uid": bot_uid, "limit": limit}
     after = _after(cursor, scope)
-    snapshot = read_tasks(conn, fleet_uid=fleet_uid)
+    if snapshot is None:
+        snapshot = read_tasks(conn, fleet_uid=fleet_uid)
     matches = sorted((task for task in snapshot.tasks
                       if (state == "all" or (task.open if state == "open" else task.state == state))
                       and (bot_uid is None or _matches_bot(task, bot_uid))

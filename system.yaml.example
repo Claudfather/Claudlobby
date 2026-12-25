@@ -112,21 +112,22 @@ host:
       type: oneshot
       persistent: true
       randomized_delay: 600
-    # Metric-sample retention (spec §F20): age out raw metric_samples past
-    # the 30-day incident-join window from the root's plane db. Host-scoped
-    # (one plane db per install, not per fleet); family-scoped DELETE that
-    # NEVER touches the ledger; runs from this timer, never the ingest-only
-    # daemon.
+    # Retention (spec §F20): age out raw metric_samples, and tool_call and
+    # wip_uncommitted events, past the 30-day incident-join window from the
+    # root's plane db. Host-scoped (one plane db per install, not per fleet);
+    # NEVER touches the ledger or any other event; runs from this timer, never
+    # the ingest-only daemon.
     #
     # ON by default, and this is the one flip in this file that has to argue
     # against the letter of the rule ("deletes data"). What it deletes is raw
     # per-minute SAMPLES past the 30-day incident-join window -- the retention
     # every metrics store does, the hygiene an operator already assumes is
     # happening, and the reason the per-minute host probe is safe to ship on
-    # at all. It cannot reach the ledger: the DELETE is family-scoped to
-    # metric_samples and pinned so. What "deletes data" is meant to stop is a
-    # door removing something the operator would miss; a 31-day-old load
-    # average is not that. THE WINDOW STAYS THE KNOB -- widen it by overriding
+    # at all. The two types of events are samples of the same sort, and the
+    # great bulk of all events; where they have piled up, that backlog goes only
+    # after a checked copy of the whole record is saved. What "deletes data" is
+    # meant to stop is a door removing something the operator would miss; a
+    # 31-day-old load average is not that. THE WINDOW STAYS THE KNOB -- widen it by overriding
     # the script line (e.g. "... prune --days 90"), and turn the door off
     # entirely with PLANE_PRUNE_ENABLED=0 in the host or root .env, which the
     # launcher says out loud on every disarmed run.

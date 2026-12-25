@@ -35,6 +35,19 @@ def _data(route, outcome, *, parent_message_id=None) -> dict:
     return data
 
 
+def _repeat_hint(data) -> str | None:
+    """What a sender does after the recipient's compaction refused its send (#3041). None without a complete
+    record of that send: a retry is refused then."""
+    from .message_transport import COMPACTING
+    recorded = (data.get("recording") in ("committed", "unchanged")  # unchanged: a report run again
+                and data.get("transmission_recording", "committed") == "committed"
+                and data.get("request_persisted") is True)
+    if not recorded or COMPACTING not in (data.get("transport_reason"), data.get("reason")):
+        return None
+    return ("Nothing was sent. When the compaction is over, usually within a few minutes, "
+            "run the same command again with --retry-uncertain.")
+
+
 def _effect_failure(code, message, *, data, request_id, release_id):
     """Keep native-effect evidence visible in human output as well as JSON."""
     detail = (f"message {data.get('message_id') or 'unknown'}: "
@@ -46,8 +59,8 @@ def _effect_failure(code, message, *, data, request_id, release_id):
         detail += "; fleet alert " + ", ".join(
             f"{name}={channels[name]['status']}" for name in ("manager", "telegram"))
     return CommandFailure(code, f"{detail}. {message}", data=data, release_id=release_id,
-                          hint=f"Inspect claudlobby --json request show {request_id}; "
-                               "do not automatically resend.")
+                          hint=_repeat_hint(data) or f"Inspect claudlobby --json request show {request_id}; "
+                                                     "do not automatically resend.")
 
 
 def _sent(what: str, withheld: bool, reason: str | None, pressed: int = 0) -> str:
@@ -127,6 +140,8 @@ def deliver_bound_message(route, *, body=None, report=None, request_id,
                                    retry_uncertain=retry_uncertain,
                                    require_durable_request=require_durable_request, replay_only=replay_only,
                                    trusted_tiers=trusted_tiers, provenance=provenance,
+                                   # A person's message has no retry (operator_messages), so it goes in.
+                                   repeatable=route.origin is not None,
                                    **({} if emitter is None else {"emitter": emitter}))
     data = _data(route, outcome, parent_message_id=parent_message_id)
     if report is not None:
