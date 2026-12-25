@@ -469,6 +469,21 @@ def _status(paths, store, *, profile=None):
     return value
 
 
+def _updater_at_work(root):
+    """Whether an update of this computer is being worked on right now: the update lock is held and the record is not
+    over. The updater holds the lock for its whole run, so an update that stopped part way is not at work. A command
+    that takes the same lock for a moment counts too. False when either can't be read."""
+    from pathlib import Path
+    from ..git_update import _pending, read_update
+    from ..plane.owner_setup import lease_held
+    from ..resources import _installation
+    try:
+        # Not by resolve_paths: that asks Git, and the updater may be moving the checkout just now.
+        return lease_held(Path(root) / "state/update.lock") is True and _pending(read_update(_installation(None)))
+    except Exception:  # It only chooses the word of a refusal that stands.
+        return False
+
+
 def dispatch(args):
     """Own stdout completely; the terminal result wrapper must not run here."""
     from types import SimpleNamespace
@@ -527,6 +542,9 @@ def dispatch(args):
         code, data = exc.code, exc.data
     except CommandFailure as exc:
         code = exc.error.code
+        # The operator gate can't verify services that the updater is just stopping or starting.
+        if computer and code == "unavailable" and _updater_at_work(args.root):
+            code = "busy"
     except (AccessDenied, AccessUnavailable, OSError, ValueError, ImportError, TimeoutError):
         code = "unavailable"
     except (EOFError, KeyboardInterrupt):
