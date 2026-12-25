@@ -17,6 +17,7 @@ claudlobby/
   update_job.py — The short-lived native updater job, independent of the owner server process group, with its original request binding.
   activation_state.py — Shared lifecycle errors and strict read-only historical activation/selection evidence; no legacy execution or journal mutation.
   migration_apply.py — Read-only historical migration receipts and shared SQLite backup/digest primitives; no sealed migration coordinator.
+  record_copy.py      — The copy of the record that is saved, checked and noted before old `tool_call` and `wip_uncommitted` events go for the first time: the nightly clean-up deletes only while that copy is there, until it has been through the backlog once; `plane doctor` names every copy that lies beside the record
   supervision_runtime.py — Shared native quiet evidence and start-budget primitives, independent of release/activation journals. Callers own scope, lifecycle ordering and readiness.
   native_session.py — Exact process-bound Claude SessionStart metadata, account/cwd/session binding and bounded transcript continuation proof; no model requests or newest-transcript discovery.
   active_config.py   — Exact committed Git fleet inputs, native placement, canonical identities and generated-output ownership. Current reads use this snapshot; a failed consumer does not invalidate other configuration reads.
