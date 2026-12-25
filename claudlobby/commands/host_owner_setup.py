@@ -54,16 +54,9 @@ def _native_directories(paths):
 
 
 def _default_install_directory(directories):
-    """Offer persistent user units only when the native catalog includes them."""
-    if sys.platform == "darwin":
-        directory = Path.home() / "Library/LaunchAgents"
-    elif sys.platform.startswith("linux"):
-        config_home = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
-        if not config_home.is_absolute():
-            return None
-        directory = config_home / "systemd/user"
-    else:
-        return None
+    """Offer the folder that keepalive reads only when the native catalog includes it."""
+    from .setup import _unit_folder
+    directory = _unit_folder()
     return directory if directory in directories else None
 
 

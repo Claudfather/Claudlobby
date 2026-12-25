@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import shlex
 import shutil
+import sys
 import tempfile
 
 from ..command_result import CommandFailure, CommandOutput
@@ -368,12 +369,16 @@ def _restore_config(destination: Path, written: bytes, prior: bytes | None, crea
         return "restore_failed"
 
 
+def _unit_folder() -> Path:
+    """The one folder where keepalive looks for a bot's unit. It does not follow XDG_CONFIG_HOME, so setup does not."""
+    return Path.home() / ("Library/LaunchAgents" if sys.platform == "darwin" else ".config/systemd/user")
+
+
 def _refuse_unread_unit_folder(directory: Path) -> None:
     """systemd lists `user.control` ahead of every other folder for user units, but keepalive never looks there."""
     if directory.name == "user.control":
-        units = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "systemd/user"
         raise CommandFailure("invalid_argument", f"invalid argument: keepalive never looks for bots in {directory}; "
-                             f"the install directory is {units}")
+                             f"the install directory is {_unit_folder()}")
 
 
 def _fleet_setup(args) -> CommandOutput:
