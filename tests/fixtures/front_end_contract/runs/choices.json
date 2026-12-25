@@ -21,6 +21,7 @@
         "hidden_text": "A name, the mission or a job has a character that can't be seen.",
         "same_name": "Two bots have the same name. `bot` is the second one.",
         "name_reads_as_person": "The bot's name would look like the person or the system in a room.",
+        "name_has_at_sign": "A name has an @ at the start of a word. `bot` says which bot; without it, it is the team's name.",
         "no_project_needed": "This bot works without a project when it is alone, and one was named.",
         "too_many_projects": "A new team starts with one project.",
         "project_exists": "The project's name is taken. The person chooses another one.",

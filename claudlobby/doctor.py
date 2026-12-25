@@ -541,18 +541,16 @@ def check_services(fleet: FleetConfig, paths: Paths, report: DoctorReport) -> No
     import platform
 
     if paths.package.installation is not None:
-        from .status import _current_service_observations, _check_tmux_sessions, _SVC_UNDETERMINED
+        from .status import (_current_service_observations, _check_tmux_sessions, _SVC_UNDETERMINED,
+                             service_running)
         bots = list(fleet.bots)
         observed = _current_service_observations(fleet, paths, bots)
         live = _check_tmux_sessions(fleet, paths, bots)
         unknown = [bot for bot, (_, state, enrolled) in observed.items()
                    if state == _SVC_UNDETERMINED or enrolled is None]
         absent = [bot for bot, (_, _, enrolled) in observed.items() if enrolled is False]
-        # launchd's launcher may exit while its private bot session survives;
-        # the lifecycle owner's _confirm_running accepts this same native case.
-        down = [bot for bot, (active, state, enrolled) in observed.items()
-                if enrolled and (bot not in live or not active and not (
-                    platform.system() == "Darwin" and state == "inactive"))]
+        down = [bot for bot, seen in observed.items()
+                if seen[2] and (bot not in live or not service_running(seen, True))]
         if unknown:
             report.add("services", "warn", "native binding/state unverified: " + ", ".join(unknown))
         if absent:
