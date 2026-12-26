@@ -1,4 +1,4 @@
-"""Each service's row in ``key_checks.yaml`` (#3400, part 2d).
+"""How each service's keys are tested (#3400, part 2d): the ``check`` in its ``connector.yaml``.
 
 The rows are the shipped ones, with every provider address sent to the local
 fake of ``tests/test_key_checks.py`` instead, so what is tested is the request
@@ -23,11 +23,11 @@ from types import SimpleNamespace
 import urllib.parse
 
 import pytest
-import yaml
 
-from claudlobby import key_checks as kc, key_problems
+from claudlobby import connectors, key_checks as kc, key_problems
 from claudlobby.config import FleetConfig
-from tests.fixtures.fake_provider import decl, endpoints, fake  # noqa: F401
+from tests.conftest import make_paths
+from tests.fixtures.fake_provider import LIBRARY, decl, endpoints, fake  # noqa: F401
 from tests.test_key_checks import estate, one  # noqa: F401
 
 REPO = Path(__file__).resolve().parent.parent
@@ -48,7 +48,7 @@ def shipped(base: str) -> dict:
         return value.replace("https://", f"{base}/") if isinstance(value, str) and key != "scope" else value
     return {service: {short: kc.Row(row.service, row.short, row.per_instance, moved(row.check),
                                     row.not_checked, row.either) for short, row in rows.items()}
-            for service, rows in kc.load_table().items()}
+            for service, rows in kc.load_table(LIBRARY).items()}
 
 
 @dataclass(frozen=True)
@@ -246,21 +246,17 @@ def play(fake, case, status, body):  # noqa: F811
 
 
 def declared_keys():
-    """(service, key, its contract entry) for every key the library declares."""
-    for path in sorted((REPO / "library/mcp").glob("*.json")):
-        for name, entry in (json.loads(path.read_text()).get("_env_contract") or {}).items():
-            yield path.stem, name, entry
-    for path in sorted((REPO / "library/integrations").glob("*.md")):
-        text = path.read_text()
-        if path.name != "README.md" and text.startswith("---\n"):
-            for name, entry in (yaml.safe_load(text.split("---\n")[1]).get("env_contract") or {}).items():
-                yield path.stem, name, entry
+    """(service, key, what is declared of it) for every key the library declares."""
+    paths = make_paths(REPO)
+    for service in (*connectors.servers(paths), *connectors.all_guides(paths)):
+        for name, entry in service.keys.items():
+            yield service.name, name, entry
 
 
 def test_every_secret_key_the_library_declares_has_a_check_or_a_reason():
-    """A new service's key fails here until key_checks.yaml has its row: a
-    request its provider documents, or why there is none (``not_checked``)."""
-    table = kc.load_table()
+    """A new service's key fails here until its connector.yaml says how it is
+    tested: a request its provider documents, or why there is none (``not_checked``)."""
+    table = kc.load_table(LIBRARY)
     read = {name for rows in table.values() for row in rows.values() for name in kc._placeholders(row)}
     without = [f"{service}.{name}" for service, name, entry in declared_keys()
                if entry["secret"] and name not in table.get(service, {}) and name not in read]
@@ -269,7 +265,7 @@ def test_every_secret_key_the_library_declares_has_a_check_or_a_reason():
 
 def test_every_row_is_a_key_its_service_declares():
     declared = {(service, name): entry for service, name, entry in declared_keys()}
-    for service, rows in kc.load_table().items():
+    for service, rows in kc.load_table(LIBRARY).items():
         for short, row in rows.items():
             entry = declared[service, short]
             assert entry["secret"] is True, f"{service}.{short} is not a secret, so it is not a key"
@@ -278,11 +274,10 @@ def test_every_row_is_a_key_its_service_declares():
 
 
 def test_every_service_row_names_its_pages_and_what_the_bot_needs():
-    spec = yaml.safe_load(kc.TABLE.read_text())
     tested = {case.service: set() for case in CASES}
     for case in CASES:
         tested[case.service].add(case.short or case.key)
-    for service, rows in spec.items():
+    for service, rows in connectors.key_tests(LIBRARY).items():
         if service in {"github", "github-app", "railway"}:
             continue  # written in part 2a, from measurements
         for short, row in rows.items():
@@ -291,16 +286,6 @@ def test_every_service_row_names_its_pages_and_what_the_bot_needs():
             if "check" in row:
                 assert row["check"]["needs"], short
                 assert short in tested[service], f"{service}.{short} has no case in this file"
-
-
-def test_a_row_with_neither_a_check_nor_a_reason_is_refused(monkeypatch, tmp_path):
-    for row in ({"per_instance": False}, {"check": {"kind": "http"}, "not_checked": "both"},
-                {"check": {"kind": "soap"}}):
-        path = tmp_path / "table.yaml"
-        path.write_text(yaml.safe_dump({"example": {"TOKEN": row}}))
-        monkeypatch.setattr(kc, "TABLE", path)
-        with pytest.raises(ValueError, match="example.TOKEN needs a check of a known kind"):
-            kc.load_table()
 
 
 # ----------------------------------------------------------------------
@@ -358,12 +343,12 @@ def test_a_key_no_level_sets_is_missing_and_sends_nothing(service, fake, case): 
     assert fake.seen == []
 
 
-@pytest.mark.parametrize("case", [c for c in CASES if kc.load_table()[c.service][c.short or c.key].check.get("error")],
+@pytest.mark.parametrize("case", [c for c in CASES if kc.load_table(LIBRARY)[c.service][c.short or c.key].check.get("error")],
                          ids=lambda c: c.key)
 def test_a_page_in_the_providers_place_is_no_answer(service, fake, case):  # noqa: F811
     """A proxy or a captive portal answers for a provider that answers in JSON:
     its sign-in page with HTTP 200, or its refusal, never read the key."""
-    row = kc.load_table()[case.service][case.short or case.key]
+    row = kc.load_table(LIBRARY)[case.service][case.short or case.key]
     for status, result in ((200, "no_answer"),
                            (403, "no_answer" if 403 in row.check.get("lacks_permission", [403]) else "unknown")):
         play(fake, case, status, "<html>Sign in to the network</html>")
@@ -410,7 +395,7 @@ def test_live_names_every_address_the_run_contacts(service, estate, fake, monkey
         fake.on("GET", "/eu.posthog.com/api/projects/.*", body=case.works)
     service(case, run=False, **({"HA_URL": "https://ha"} if key == "HA_TOKEN" else {}), **levels)
     fleet = FleetConfig(name="f", manager="manager", service_prefix="t", bots=estate.bots)
-    plan = kc.plan_fleet(SimpleNamespace(), fleet, endpoints=endpoints(fake), table=kc.load_table(),
+    plan = kc.plan_fleet(SimpleNamespace(), fleet, endpoints=endpoints(fake), table=kc.load_table(LIBRARY),
                          resolve=estate.resolve, gh=None)
     named = plan.hosts
     plan.run()
@@ -430,7 +415,7 @@ def test_an_address_that_is_empty_is_not_named():
 
 
 def test_what_is_saved_from_a_providers_answer_has_a_form_that_the_row_gives():
-    for service, rows in kc.load_table().items():
+    for service, rows in kc.load_table(LIBRARY).items():
         for row in rows.values():
             taken = {name for name, field in (row.check.get("settles") or {}).items() if isinstance(field, str)}
             assert taken <= {*(row.check.get("shape") or {})}, f"{service}.{row.short}"

@@ -1,0 +1,34 @@
+title: Railway
+
+keys:
+  RAILWAY_PERSONAL_TOKEN:
+    description: >-
+      Railway ACCOUNT token. Bound to the account, so it answers `me` and sees every workspace the account can reach.
+      Use for account-level queries and as the general-purpose token.
+    level: fleet
+    secret: true
+    check:
+      kind: graphql
+      # An account token answers `me`; measured against the live API on
+      # 2026-08-31. The query matches the token's scope, so an account token
+      # replaced by a workspace one is caught too.
+      request: POST https://backboard.railway.app/graphql/v2
+      send: {Authorization: "Bearer ${RAILWAY_PERSONAL_TOKEN}"}
+      query: "query{me{email}}"
+      status_page: {url: "https://status.railway.com/api/status", component: API}
+      needs: act on the account's projects
+  RAILWAY_PERSONAL_PROJECT_TOKEN:
+    description: >-
+      Railway WORKSPACE token. Scoped to a workspace, so it answers `projects` but CANNOT answer `me` — that is a
+      property of the token kind, not a fault. Use for project and deploy operations.
+    level: fleet
+    secret: true
+    check:
+      kind: graphql
+      # A workspace token cannot answer `me` by construction; it answers
+      # `projects` (same measurement).
+      request: POST https://backboard.railway.app/graphql/v2
+      send: {Authorization: "Bearer ${RAILWAY_PERSONAL_PROJECT_TOKEN}"}
+      query: "query{projects{edges{node{id}}}}"
+      status_page: {url: "https://status.railway.com/api/status", component: API}
+      needs: act on the workspace's projects

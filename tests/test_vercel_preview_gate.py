@@ -1,4 +1,4 @@
-"""The preview gate in library/integrations/ decides as the rule in vercel.md says.
+"""The preview gate in library/connectors/vercel/ decides as the rule in its guide.md says.
 
 Each case commits to a small site repo, clones it the way Vercel does
 (``git clone --depth=10``), and runs the ``ignoreCommand`` of the vercel.json
@@ -19,8 +19,8 @@ from pathlib import Path
 import pytest
 
 REPO = Path(__file__).resolve().parent.parent
-GATE = REPO / "library" / "integrations" / "vercel_preview_gate.sh"
-DOC = REPO / "library" / "integrations" / "vercel.md"
+GATE = REPO / "library" / "connectors" / "vercel" / "vercel_preview_gate.sh"
+DOC = GATE.with_name("guide.md")
 
 BUILD, SKIP = 1, 0
 
@@ -162,7 +162,7 @@ def built(site: Site) -> str:
 def test_the_header_turns_off_dependabot_branches_and_the_doc_names_the_gate():
     assert SNIPPET["git"] == {"deploymentEnabled": {"dependabot/**": False}}
     assert COMMAND.startswith("bash scripts/vercel_preview_gate.sh ")
-    assert f"integrations/{GATE.name}" in DOC.read_text(encoding="utf-8")
+    assert f"$CLAUDLOBBY_LIBRARY_DIR/connectors/vercel/{GATE.name}" in DOC.read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize("branch, vercel, reason", [

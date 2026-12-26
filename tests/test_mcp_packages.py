@@ -270,7 +270,7 @@ class TestAgainstTheShippedLibrary:
         from tests.package_fixtures import source_package
 
         found = connectors.servers(Paths(root=REPO_ROOT, package=source_package()))
-        return g.declared_packages([(str(server.path), server.entries) for server in found])
+        return g.declared_packages([(server.file, server.entries) for server in found])
 
     def test_no_shipped_fragment_launches_an_unpinned_npx_package(self):
         # #1890: an unversioned `npx -y <pkg>` runs whatever the registry serves
@@ -287,7 +287,7 @@ class TestAgainstTheShippedLibrary:
         rows = self._rows()
         assert rows, "positive control: the shared library declares packages"
         for frag, server, runtime, spec, bare, pinned, argv in rows:
-            assert Path(frag).is_file()
+            assert frag == f"{server}/connector.yaml"
             assert runtime in g.WARM_RUNTIMES
             assert spec and bare
             assert isinstance(pinned, bool)

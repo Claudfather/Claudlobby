@@ -21,24 +21,14 @@ PAIRED = "paired"
 OUTAGE = "outage"
 
 
-def install_fixture(installation: Installation, resources, package: Path, lock: Path, *, empty_mcp=False):
+def install_fixture(installation: Installation, resources, package: Path, lock: Path):
     """Create a history-free fixture commit. Never clone a caller's checkout."""
     source = installation.source
     source.mkdir(parents=True)
     ignored = shutil.ignore_patterns("__pycache__", "_resources", "_artifact.json")
-
-    def exclude(directory, names):
-        # A reload preflights the entire library even with no MCPs selected.
-        # Provide an empty catalog so the offline checks never warm packages.
-        if empty_mcp and Path(directory) == resources.library / "mcp":
-            return names
-        return ignored(directory, names)
-
     for name, path in (("claudlobby", package), ("library", resources.library),
                        ("templates", resources.templates)):
-        shutil.copytree(path, source / name, ignore=exclude)
-    if empty_mcp and any((source / "library/mcp").iterdir()):
-        raise ValueError("reload fixture needs an empty MCP catalog")
+        shutil.copytree(path, source / name, ignore=ignored)
     for name in ("fleet.yaml.seed", "projects.yaml.seed", ".env.seed.example"):
         shutil.copy2(resources.seeds / name, source / name)
     if lock.is_file():
@@ -200,8 +190,8 @@ def _render(paths, prefix, base, *, worker_activity=None, manager_dialog=False, 
     worker = config["fleet"]["bots"]["worker"]
     worker["env"]["CANARY_RECORD_TIERS"] = "1" if with_env_tiers else "0"
     if with_env_tiers:
-        # Use a shipped declaration that also works with the empty MCP
-        # catalog required by the offline reload fixtures.
+        # Declares the key without a server, which would bring a package
+        # for the offline checks to install.
         worker["git_credentials"] = {"example-canary": "GITHUB_PAT"}
     manager = config["fleet"]["bots"]["manager"]
     manager["env"]["CANARY_SLOW_MANAGER"] = "1" if slow_manager else "0"
@@ -296,8 +286,7 @@ def prepare(base, prefix, resources, placement, *, with_undeclared_dir=False, wo
 
     installation = Installation(base / "install", base / "data")
     package = Path(__file__).resolve().parent
-    install_fixture(installation, resources, package, package.parent / "requirements-runtime.lock",
-                    empty_mcp=bool(worker_activity or manager_dialog))
+    install_fixture(installation, resources, package, package.parent / "requirements-runtime.lock")
     _commit(installation.source)
     selected = get_resources(installation=installation)
     agent = base / "claude"

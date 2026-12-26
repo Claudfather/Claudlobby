@@ -74,7 +74,7 @@ def _walk_voices(paths) -> list[dict]:
 
 def _list(paths) -> CommandOutput:
     categories = {kind: _walk_markdown(paths, kind) for kind, _label in _MARKDOWN if kind != "integrations"}
-    guides = {guide.name: "overlay" if guide.path.is_relative_to(paths.overlay_library) else "base"
+    guides = {guide.name: "base" if guide.shipped else "overlay"
               for guide in connectors.all_guides(paths)}
     categories["integrations"] = [{"name": name, "source": source} for name, source in sorted(guides.items())]
     categories["mcp"] = [{"name": server.name, "source": "base"}

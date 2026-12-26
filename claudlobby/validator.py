@@ -170,8 +170,9 @@ WARNING_CATEGORIES: dict[str, str] = {
     "voice-missing": "a declared voice is not in any library/voices/",
     "voice-legacy-path": "a voice resolves from the overlay's old voices/; move it to library/voices/ before #2202 stops reading there",
     "skill-missing": "a declared skill or skill folder is not in any library/skills/",
-    "integration-missing": "a declared integration is not in any library/integrations/",
-    "mcp-missing": "a declared MCP fragment is not in any library/mcp/",
+    "integration-missing": "a declared integration is in neither library/connectors/ nor the fleet's library/integrations/",
+    "mcp-missing": "a declared MCP server is in neither library/connectors/ nor the fleet's library/mcp/",
+    "connectors-unread": "a fleet's own library/connectors/ is not read yet; use its library/mcp/ and library/integrations/",
     "mcp-deprecated": "a declared MCP fragment is marked deprecated; the warning names what replaces it",
     "guardrail-missing": "a declared guardrail is not in any library/guardrails/",
     "protocol-missing": "a declared protocol is not in any library/protocols/",
@@ -632,7 +633,7 @@ def _validate_env_contracts(paths: Paths, report: ValidationReport) -> None:
     # A guide in a folder is not checked here. The install's files come first.
     top = [guide for guide in connectors.all_guides(paths) if "/" not in guide.name]
     found = [*_each_file_once(connectors.servers(paths)), *_each_file_once(top)]
-    for service in sorted(found, key=lambda s: not s.path.is_relative_to(paths.base_library)):
+    for service in sorted(found, key=lambda s: not s.shipped):
         is_server = isinstance(service, connectors.Server)
         try:
             contract = service.keys
@@ -644,7 +645,7 @@ def _validate_env_contracts(paths: Paths, report: ValidationReport) -> None:
             if is_server or exc.__cause__ is None:
                 report.errors.append(str(exc))
             continue
-        where = f"{'mcp fragment' if is_server else 'integration'} '{service.path.name}'"
+        where = f"{'mcp fragment' if is_server else 'integration'} '{service.file}'"
         report.errors.extend(_env_contract_errors(contract, where))
         for var, meta in contract.items():
             if isinstance(meta, dict) and isinstance(meta.get("secret"), bool):
@@ -885,7 +886,7 @@ def _validate_bots(
                         "but the wrapper now takes the server's command from the connector "
                         "launcher, so started this way it exits at every start. Give the "
                         "fragment the shipped shape: the npx server plus "
-                        f'"_wrapper": "{GITHUB_APP_WRAPPER}" (library/mcp/README.md)',
+                        f'"_wrapper": "{GITHUB_APP_WRAPPER}" (library/connectors/README.md)',
                         bot_name,
                     )
                 if server.deprecated is not None:
@@ -893,7 +894,7 @@ def _validate_bots(
                     # grants are not meant to migrate, so the gap check is skipped.
                     shared.add(
                         "mcp-deprecated",
-                        f"mcp fragment '{mcp.name}.json' is deprecated: {server.deprecated}",
+                        f"mcp fragment '{server.file}' is deprecated: {server.deprecated}",
                         bot_name,
                     )
                     continue
@@ -1038,12 +1039,14 @@ def _validate_bots(
                 if not connectors.guides(paths, [integ]):
                     report.warn(
                         "integration-missing",
-                        f"bot '{bot_name}': integration folder '{integ}' empty or missing in any library/integrations/ — skipped"
+                        f"bot '{bot_name}': integration folder '{integ}' empty or missing in the fleet's "
+                        "library/integrations/ — skipped"
                     )
             elif connectors.find_guide(paths, integ) is None:
                 report.warn(
                     "integration-missing",
-                    f"bot '{bot_name}': integration '{integ}' not in any library/integrations/ — skipped"
+                    f"bot '{bot_name}': integration '{integ}' in neither library/connectors/ nor the fleet's "
+                    "library/integrations/ — skipped"
                 )
 
         # Grant contracts on equipped sources — expertise (deny-capable
@@ -2714,7 +2717,8 @@ def _validate_library_requires(paths: Paths, report: ValidationReport) -> None:
             heads.append(("protocols", md.relative_to(root), fm))
     for guide in _each_file_once(connectors.all_guides(paths)):
         try:
-            heads.append(("integrations", f"integrations/{guide.name}.md", guide.head))
+            file = f"connectors/{guide.file}" if guide.shipped else f"integrations/{guide.name}.md"
+            heads.append(("integrations", file, guide.head))
         except ValueError:
             continue
 
@@ -2976,6 +2980,9 @@ def validate(
     _validate_library_frontmatter(paths, report)
     _validate_library_requires(paths, report)
     _validate_env_contracts(paths, report)
+    if (unread := connectors.unread_folder(paths)) is not None:
+        report.warn("connectors-unread", f"{unread} is not read: a fleet's own files for a service belong in "
+                    "library/mcp/<name>.json and library/integrations/<name>.md")
     _validate_mcp_packages(fleet, paths, report)
     _validate_isolation(fleet, paths, report)
 

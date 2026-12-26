@@ -903,7 +903,7 @@ class GithubAppConfig:
 # name -> operator-facing description, the ONE mapping every Python surface
 # spells the App env trio from (composer registry, validator warns, freshbox
 # key audit) — the same emitter-cannot-disagree-with-guard rule
-# FLEET_PULSE_ENV_KEYS states. The fragment (library/mcp/github-app.json)
+# FLEET_PULSE_ENV_KEYS states. library/connectors/github-app/connector.yaml
 # stays the contract-declaration surface; this is the code-side mirror.
 GITHUB_APP_ENV_VARS: dict[str, str] = {
     "GITHUB_APP_ID": "GitHub App ID (numeric; git-auth routing)",

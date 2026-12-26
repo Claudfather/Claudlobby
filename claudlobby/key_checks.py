@@ -1,7 +1,7 @@
 """The one module that contacts a provider to test a key (#3400).
 
 Everything that decides whether a key works is here: the table of checks in
-``key_checks.yaml`` and its kinds of request (``http``, ``graphql``,
+each service's ``connector.yaml`` and its kinds of request (``http``, ``graphql``,
 ``google``, ``snowflake`` and ``github``), each bot's Telegram token, the
 provider status pages, and the choice of the bot that sends the fleet's alerts.
 ``key_problems`` records what this module answers and decides who hears about
@@ -65,9 +65,7 @@ import time
 from typing import Any, Callable
 import urllib.parse
 
-import yaml
-
-from . import dotenv, env_tiers, tool_resolve
+from . import connectors, dotenv, env_tiers, tool_resolve
 from .credentials import declared_and_resolved, unset
 from .config import (CHANNEL_TOKEN_FILE, TELEGRAM_PLUGIN_TOKEN_VAR, McpEntry, _own_chat,
                      alert_sender_candidates, telegram_channel_rel, telegram_handle)
@@ -86,7 +84,6 @@ ALERT_CHAT_LABEL = "The fleet's Telegram alert chat"
 #: The level of the row for a tool whose file cannot be read: which keys its bot needs for it is not known.
 TOOL_FILE = "tool.yaml"
 
-TABLE = Path(__file__).with_name("key_checks.yaml")
 #: One request's ordinary network timeout. A request that outlasts it is
 #: ``no_answer``; there is no limit on the run as a whole.
 TIMEOUT_S = 10
@@ -96,7 +93,7 @@ CLIENT_NAME = "key-check"
 #: Requests in flight at once.
 _WORKERS = 4
 _BODY_LIMIT = 1_000_000
-#: What a ``key_checks.yaml`` row's request can be.
+#: What a check's request can be.
 KINDS = frozenset({"http", "graphql", "google", "snowflake", "github"})
 _DEGRADED = frozenset({"degraded_performance", "partial_outage", "major_outage",
                        "under_maintenance"})
@@ -228,19 +225,18 @@ class Row:
     either: str = ""
 
 
-def load_table() -> dict[str, dict[str, Row]]:
-    """The table, by service and by each key's own short name."""
-    raw = yaml.safe_load(TABLE.read_text()) or {}
+def load_table(library: Path) -> dict[str, dict[str, Row]]:
+    """How each key is tested, by service and by the key's own short name, from the folders of the
+    install's ``library``."""
     table: dict[str, dict[str, Row]] = {}
-    for service, keys in raw.items():
-        for short, spec in (keys or {}).items():
-            check = dict(spec.get("check") or {})
-            why = " ".join(str(spec.get("not_checked") or "").split())
+    for service, keys in connectors.key_tests(library).items():
+        for short, spec in keys.items():
+            check, why = spec.get("check") or {}, " ".join(spec.get("not_checked", "").split())
             if bool(check) == bool(why) or (check and check.get("kind") not in KINDS):
-                raise ValueError(f"{TABLE}: {service}.{short} needs a check of a known kind, "
+                raise ValueError(f"{service}/connector.yaml: {short} needs a check of a known kind, "
                                  "or the reason it has none")
-            table.setdefault(service, {})[short] = Row(service, short, bool(spec.get("per_instance")),
-                                                       check, why, str(spec.get("either") or ""))
+            table.setdefault(service, {})[short] = Row(service, short, spec.get("scope") == "instance",
+                                                       check, why, spec.get("either", ""))
     return table
 
 
@@ -1532,7 +1528,7 @@ def plan_fleet(paths, fleet, *, endpoints: Endpoints = Endpoints(),
     started = time.monotonic()
     # The installed gh: a bot's own tools/gh answers with the bot's login.
     session = _Session(endpoints, tool_resolve.installed_program("gh") if gh is _FIND else gh)
-    table = load_table() if table is None else table
+    table = load_table(paths.base_library) if table is None else table
 
     targets: list[_Target] = []
     instead: dict[tuple[str, str], str] = {}

@@ -1,0 +1,36 @@
+title: Home Assistant
+
+server:
+  command: uvx
+  args: [--from, hass-mcp==0.6.0, hass-mcp]
+  env:
+    HA_URL: ${HA_URL}
+    HA_TOKEN: ${HA_TOKEN}
+  as_of: 2026-10-08
+  keys:
+    HA_URL:
+      description: Home Assistant base URL
+      level: fleet
+      secret: false
+    HA_TOKEN:
+      description: Home Assistant long-lived access token
+      level: fleet
+      secret: true
+      docs: [https://contributors.home-assistant.io/core/internals/rest-api/]
+      read: 2026-12-19
+      check:
+        kind: http
+        request: GET ${HA_URL}/api/states
+        send: {Authorization: "Bearer ${HA_TOKEN}"}
+        # Not documented, and Home Assistant also answers 403 to an address it
+        # has banned.
+        lacks_permission: []
+        needs: read the home's entities
+  tools:
+    read_only:
+      [domain_summary_tool, get_dashboard_config, get_entities_by_area, get_entity, get_error_log, get_history,
+       get_history_range, get_statistics, get_statistics_range, get_version, list_automations, list_dashboard_backups,
+       list_dashboards, list_entities, list_view_sections, search_entities_tool, system_overview]
+    ask:
+      [add_card, add_view, call_service_tool, entity_action, move_card, remove_card, remove_view, restart_ha,
+       restore_dashboard, set_dashboard_config, update_card, update_view]

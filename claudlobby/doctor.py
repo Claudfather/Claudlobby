@@ -526,7 +526,7 @@ def check_mcp_launch(fleet: FleetConfig, paths: Paths, report: DoctorReport) -> 
         report.add("mcp-launch", "warn",
                    f"{len(undated)} npx or uvx server(s) have no date, so a new install"
                    f" resolves their dependencies as of that day: {_shown(undated, 6)} — give"
-                   " the fragment a `_resolve_as_of` (library/mcp/README.md), or for a shipped"
+                   " the fragment a `_resolve_as_of` (library/connectors/README.md), or for a shipped"
                    " one apply the update that dates it")
     if local and not npx and not undated:
         report.add("mcp-launch", "pass",

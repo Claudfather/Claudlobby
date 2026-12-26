@@ -12,8 +12,8 @@ THIS MODULE ANSWERS TWO OF THE THREE SHAPES, AND SAYS SO IN ITS OUTPUT.
     shape 1  declared, no value          -> OK / FAIL   (soundly decidable here)
     shape 2  value, no equipped consumer -> OK / FAIL   (soundly decidable here)
     shape 3  declaration and consumer
-             name DIFFERENT keys         -> UNKNOWN, unless a consumer contract
-                                            is published
+             name DIFFERENT keys         -> UNKNOWN: no consumer publishes
+                                            what it reads
 
 Shape 3 is deliberately NOT attempted, and the reason is a rule this repo
 already holds: *consume siblings by contract, never by assertion*. Discovering
@@ -23,8 +23,8 @@ its source. That is right today and silently wrong the next time the plugin
 changes its read path, with no signal at the moment it turns wrong. It would
 reproduce this issue's own defect one level up.
 
-So shape 3 resolves only where the CONSUMER declares what it reads. Until that
-contract exists, every integration reports:
+So shape 3 could resolve only where the CONSUMER declares what it reads. Nothing
+does, so every integration reports:
 
     UNKNOWN - no consumer contract published for <integration>
 
@@ -61,14 +61,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import connectors
 from .dotenv import read as read_env_file
-
-# Frontmatter key a consumer would use to declare what it actually READS —
-# the seam shape 3 closes through. Nothing publishes it yet, which is precisely
-# what UNKNOWN reports. Named here so the reconciler consumes a contract rather
-# than inventing one, and so the other half of #1104 has a target to fill.
-CONSUMER_CONTRACT_KEY = "consumer_contract"
 
 
 @dataclass
@@ -509,30 +502,8 @@ def reconcile(paths, fleet) -> tuple[list[Finding], dict]:
             )
         )
 
-    # ---- shape 3: UNKNOWN unless a consumer contract exists -----------
-    # Read from the install's own guide: a fleet's copy publishes nothing.
-    shipped = {guide.name: guide for guide in connectors.all_guides(paths)
-               if guide.path.is_relative_to(paths.base_library)}
-    for name in sorted(integrations):
-        try:
-            contract = name in shipped and shipped[name].head.get(CONSUMER_CONTRACT_KEY)
-        except ValueError:
-            contract = None
-        if isinstance(contract, dict) and contract:
-            findings.append(
-                Finding(
-                    3,
-                    "OK",
-                    name,
-                    f"consumer contract published: {', '.join(sorted(contract))}",
-                )
-            )
-        else:
-            findings.append(
-                Finding(
-                    3, "UNKNOWN", name, f"no consumer contract published for {name}"
-                )
-            )
+    # ---- shape 3: UNKNOWN: nothing says what a consumer reads ----------
+    findings += [Finding(3, "UNKNOWN", name, f"no consumer contract published for {name}") for name in sorted(integrations)]
 
     scope = {
         "fleet_visible_tier": label,

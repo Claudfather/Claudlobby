@@ -250,11 +250,11 @@ def _mcp_identities_by_fragment(bot: BotConfig) -> dict[str, list[ExpandedMcp]]:
 
 
 def _load_bot_fragments(bot: BotConfig, paths: Paths) -> dict[str, dict]:
-    """Every present MCP fragment for a bot, keyed by name — the ``{name: frag}``
+    """Every present MCP fragment for a bot, keyed by its file — the ``{file: frag}``
     dict the L1 source guard classifies. The one assembly point shared by
     compose_bot, the validator, and freshbox."""
     return {
-        entry.name: server.document
+        f"library/{'connectors' if server.shipped else 'mcp'}/{server.file}": server.document
         for entry in bot.mcp
         if (server := connectors.find_server(paths, entry.name)) is not None
     }
