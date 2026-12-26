@@ -448,7 +448,9 @@ def reads(tmp_path, profile, monkeypatch, moment):  # noqa: F811
         checked(shop, dead(bot="lead", level="host"), hours=1, minutes=55)
         checked(team, dead(bot="engineer", level="host"), dead(bot="lead", level="", key="SENTRY_AUTH_TOKEN", service="sentry",
                                                               result="missing"),
-                key(bot="reviewer", key="NOTION_TOKEN", service="notion", result="no_answer"), minutes=48)
+                key(bot="reviewer", key="NOTION_TOKEN", service="notion", result="no_answer"),
+                key(bot="lead", key="POSTHOG_API_KEY", service="posthog"),
+                key(bot="lead", key="NEWSLETTER_KEY", service="newsletter", result="unknown", checked=False), minutes=48)
         ask(read, "one-key-that-two-teams-use", "keys")
         ask(read, "one-team", "keys?fleet=shop")
         hourly["shop"] = False
