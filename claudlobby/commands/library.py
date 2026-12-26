@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 
+from .. import connectors
 from ..paths import INSTRUCTION_FILE_NAMES
 from ..command_result import CommandFailure, CommandOutput
 
@@ -72,10 +73,12 @@ def _walk_voices(paths) -> list[dict]:
 
 
 def _list(paths) -> CommandOutput:
-    categories = {kind: _walk_markdown(paths, kind) for kind, _label in _MARKDOWN}
-    categories["mcp"] = ([{"name": path.stem, "source": "base"}
-                           for path in sorted(paths.base_mcp.glob("*.json"))]
-                         if paths.base_mcp.is_dir() else [])
+    categories = {kind: _walk_markdown(paths, kind) for kind, _label in _MARKDOWN if kind != "integrations"}
+    guides = {guide.name: "overlay" if guide.path.is_relative_to(paths.overlay_library) else "base"
+              for guide in connectors.all_guides(paths)}
+    categories["integrations"] = [{"name": name, "source": source} for name, source in sorted(guides.items())]
+    categories["mcp"] = [{"name": server.name, "source": "base"}
+                         for server in connectors.servers(paths) if server.shipped]
     categories["skills"] = _walk_skills(paths)
     categories["tools"] = [{"name": name, "source": "overlay" if overlay else "base"}
                            for name, overlay in sorted(paths.library_dir_names("tools", "tool.yaml").items())]

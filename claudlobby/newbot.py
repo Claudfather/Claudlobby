@@ -26,6 +26,7 @@ import yaml
 
 log = logging.getLogger(__name__)
 
+from . import connectors
 from .config import _check_token_env, load_fleet
 from .dotenv import name_refusal
 from .paths import INSTRUCTION_FILE_NAMES, Paths
@@ -319,11 +320,11 @@ def token_env_refusal(token_env: str | None, name: str) -> str | None:
 # ----------------------------------------------------------------------
 
 
-def _list_dir(p: Path, ext: str = ".md") -> list[str]:
+def _list_dir(p: Path) -> list[str]:
     if not p.is_dir():
         return []
     return sorted(
-        f.stem for f in p.glob(f"*{ext}") if not f.name.lower().startswith("readme")
+        f.stem for f in p.glob("*.md") if not f.name.lower().startswith("readme")
     )
 
 
@@ -408,7 +409,7 @@ def interactive_collect(paths: Paths) -> NewBotInputs:
     account = _ask("Account key (default/work/etc)", default="default")
 
     print()
-    mcp = _ask_pick("MCP servers:", _list_dir(paths.base_mcp, ".json"))
+    mcp = _ask_pick("MCP servers:", sorted(server.name for server in connectors.servers(paths) if server.shipped))
     skills = _ask_pick("Skills:", _list_skills(paths.base_skills))
     guardrails = _ask_pick("Guardrails:", _list_dir(paths.base_guardrails))
     protocols = _ask_pick("Protocols:", _list_dir(paths.base_protocols))
