@@ -302,8 +302,11 @@ def _render_candidate(store, record, package):
     from .config_staging import render_git_configuration
     options, warnings = {}, []
     if record.get("mission_edit"):
-        if record["mission_edit"].get("kind") == "projects":
+        kind = record["mission_edit"].get("kind")
+        if kind == "projects":
             from .projects_edit import reviewed_declaration
+        elif kind == "settings":
+            from .settings_edit import reviewed_declaration
         else:
             from .mission_edit import reviewed_declaration
         options["declaration_edit"] = reviewed_declaration(package, record)

@@ -27,11 +27,12 @@ from pathlib import Path
 import re
 import time
 
+from .mission_read import with_names
 from .owner_access import AccessDenied
 
 #: Each intent's card is named after it; add and new both add an entry to the team file.
 INTENTS = {"add_project": "add", "new_project": "add", "remove_project": "remove"}
-#: The card's exact keys.
+#: The card's exact keys; ``names`` beside them where a person gave some (``mission_read.with_names``).
 CARD_KEYS = ("bots", "expires_at", "fleet", "name", "origin", "projects", "request_id")
 #: The most bots a card names; a computer with more that would restart refuses ``too_many_bots``.
 RESTART_LIMIT = 64
@@ -288,6 +289,7 @@ def plan_change(access, package, intent, fleet, name):
     card = {"bots": restart, "expires_at": expires_at, "fleet": fleet, "name": name,
             "origin": _shown(preview["change"]["origin"]), "projects": preview["projects"],
             "request_id": preview["request_id"]}
+    card = with_names(card, access.root, installation, [(bot["fleet"], bot["bot"]) for bot in restart])
     return ProjectChange(access, package, intent, path, preview["change"], owner, card, review,
                          roots=roots, bots=bots, present=present)
 

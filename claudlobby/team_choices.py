@@ -144,7 +144,8 @@ def _words(value, most: int, what: str, field: str, bot: str | None = None, *, n
     return text if seen else ""
 
 
-def _name(value, most: int, what: str, bot: str | None = None) -> str:
+def shown_name(value, most: int, what: str, bot: str | None = None) -> str:
+    """The name that a person typed for a team or a bot, without spaces at its ends."""
     name = _words(value, most, what, "name", bot, needed=True)
     if _AT_WORD.search(name):
         raise ChoicesRefused("name_has_at_sign", f"{what} can't have an @ at the start of a word. Take the @ out.",
@@ -167,7 +168,12 @@ def _drawn(text: str) -> str:
 _NOT_A_BOT_DRAWN = frozenset(map(_drawn, _NOT_A_BOT))
 
 
-def _said(name: str) -> str:
+def reads_as_person(name: str) -> bool:
+    """Whether a bot of this name would look like the person or the system in a room."""
+    return _drawn(name) in _NOT_A_BOT_DRAWN
+
+
+def said(name: str) -> str:
     """The same for two names that a person reads as one. Another accent makes another name: Zoë and Zoe may meet."""
     return "".join(char for char in unicodedata.normalize("NFKC", name).casefold() if char not in "\u200c\u200d\ufe0e\ufe0f")
 
@@ -185,12 +191,12 @@ def _whole_bot(value) -> dict:
 
 def _bot(raw: dict, places: Mapping[str, Place]) -> Bot:
     mark, place, voice, model = raw["id"], raw["from"], raw["voice"], raw["model"]
-    name = _name(raw["name"], BOT_SHOWN_MAX, "A bot's name", mark)
+    name = shown_name(raw["name"], BOT_SHOWN_MAX, "A bot's name", mark)
 
     def refused(code, message, field):
         return ChoicesRefused(code, message, field=field, bot=mark)
 
-    if _drawn(name) in _NOT_A_BOT_DRAWN:
+    if reads_as_person(name):
         raise refused("name_reads_as_person",
                       f"A bot can't be called {name}: it would look like you or the system in a room. "
                       "Choose another name.", "name")
@@ -231,16 +237,16 @@ def read(value, places: Mapping[str, Place]) -> Choices:
     marks = [_whole_bot(one)["id"] for one in raw["bots"]]
     if any(len(set(some)) != len(some) for some in (projects, marks)) or lead is not None and lead not in marks:
         raise _broken()
-    name = _name(raw["name"], TEAM_SHOWN_MAX, "The team's name")
+    name = shown_name(raw["name"], TEAM_SHOWN_MAX, "The team's name")
     mission = _words(raw["mission"], MISSION_MAX, "The mission", "mission")
 
     bots = tuple(_bot(one, places) for one in raw["bots"])
     seen = set()
     for bot in bots:
-        if _said(bot.name) in seen:
+        if said(bot.name) in seen:
             raise ChoicesRefused("same_name", f"Two bots are called {bot.name}. Give one another name.",
                                  field="name", bot=bot.mark)
-        seen.add(_said(bot.name))
+        seen.add(said(bot.name))
     alone = len(bots) == 1
     if lead is None:
         if not alone:
