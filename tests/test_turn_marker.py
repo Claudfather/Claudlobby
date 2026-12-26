@@ -219,9 +219,38 @@ def test_a_job_without_a_description_of_its_own_is_named_by_its_kind(bot, kind, 
         f"{kind} (no description)", 'monitor "watch the pull request\'s jobs"')
 
 
-def test_a_description_that_only_speaks_of_the_command_is_shown(bot):
-    assert _ends(bot, [{**SHELL, "command": "make docs", "description": "build with make docs..."}]) == _named(
-        'shell "build with make docs..."')
+FILES = ("pytest -q " + " ".join(f"tests/test_{number}.py" for number in range(100, 200)))[:1500]
+
+
+def _cut(text, head, tail=0):
+    """``text`` as Claude Code cuts a long one: its mark at the end, or before the last ``tail`` characters."""
+    return f"{text[:head]}… [+{len(text) - head - tail} chars]{text[len(text) - tail:]}"
+
+
+@pytest.mark.parametrize("command", [FILES, FILES[:1000], _cut(FILES, 980), _cut(FILES, 480, 500)],
+                         ids=["whole", "cut without a mark", "cut at its end", "cut in the middle"])
+@pytest.mark.parametrize("described", [_cut(FILES, 986), _cut(FILES, 500, 480)],
+                         ids=["cut at its end", "cut in the middle"])
+@pytest.mark.parametrize("kind", ["shell", "monitor"])
+def test_a_text_that_was_cut_is_compared_up_to_the_cut(bot, kind, described, command):
+    job = {**SHELL, "type": kind, "description": described, "command": command}
+    assert _ends(bot, [job]) == _named(f"{kind} (no description)")
+
+
+def test_a_monitor_that_runs_no_command_is_named_by_its_description(bot):
+    """It listens to a server, say. A shell always has a command: without one in the list, only its kind is named."""
+    monitor, shell = ({key: job[key] for key in job if key != "command"} for job in (MONITOR, SHELL))
+    assert _ends(bot, [monitor, shell, {**monitor, "description": ""}]) == _named(
+        'monitor "watch the pull request\'s jobs"', "shell (no description)", "monitor (no description)")
+
+
+@pytest.mark.parametrize("command, described, shown", [
+    ("make docs", "build with make docs...", "build with make docs..."),
+    (FILES, _cut("run every file; " * 90, 986), ("run every file; " * 5)[:79] + "…"),
+])
+def test_a_description_of_its_own_is_shown(bot, command, described, shown):
+    job = {**SHELL, "command": command, "description": described}
+    assert _ends(bot, [job]) == _named(f'shell "{shown}"')
 
 
 @pytest.mark.parametrize("tasks", [
