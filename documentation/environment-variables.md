@@ -7,7 +7,7 @@ The compositor writes environment variables to each bot's `bot.conf`. These are 
 **An env var NAME is a contract and belongs in git. Only its VALUE is a secret and belongs in the
 gitignored `.env`.** [The line a value is saved as](env-file-grammar.md) has one form.
 
-This is the rule for every declaration surface in the shared package — `library/mcp/*.json`
+This is the rule for every declaration surface in the shared package — `library/connectors/<name>/connector.yaml`
 (`${GITHUB_PAT}`, `${NOTION_TOKEN}`), `library/tools/<name>/tool.yaml` (`env: [SIMPLEFIN_ACCESS_URL]`),
 and `fleet.defaults.git_credentials`. All of those files are **tracked**, and they name variables
 without ever holding a value.
@@ -110,7 +110,7 @@ Nothing composed into a bot needs a display: a headless render does not. A bot t
 | Variable | Source | Description |
 |----------|--------|-------------|
 | `OBSERVABILITY_PULSE_INTERVAL` | `bots.<name>.observability.pulse_interval` | Seconds between heartbeat pulses (default: 300) |
-| `OBSERVABILITY_ACTIVITY_STUCK_THRESHOLD` | `bots.<name>.observability.activity_stuck_threshold` | Seconds of inactivity before flagged stuck (default: 1800) |
+| `OBSERVABILITY_ACTIVITY_STUCK_THRESHOLD` | `bots.<name>.observability.activity_stuck_threshold` | Seconds of inactivity before flagged stuck (default: 1800); from ten minutes on at least an hour, while the turn waits on a command the bot started |
 | `OBSERVABILITY_PANE_STUCK_THRESHOLD` | `bots.<name>.env` | Seconds a bot must show no activity, with its last five pane lines unchanged between fleet pulse sweeps, before `pane_stuck` can fire (default 300). The first sweep establishes a reference; a tool call or the end of a turn starts the count again. A current idle marker, an empty prompt, a recent tool call or a busy pane suppresses the event, and so does a state with a name of its own: a held input box, a usage limit or `pane_unknown`. Set this in the fleet manifest so the value reaches the bot configuration. |
 | `OBSERVABILITY_KEEPALIVE_SILENT_THRESHOLD` | `bots.<name>.env` (the `observability:` block does not compose it) | Seconds a live, supervised bot may go unwatched by keepalive before fleet-pulse names it in `keepalive_silent` (default: 600; `0` turns that alert off). keepalive reads it too: only a silence longer than this starts a new watch |
 | `OBSERVABILITY_DISPATCH_DEADLINE` | composed into `bot.conf` from `bots.<name>.observability.dispatch_deadline`, the bot's resolved value (`system.yaml` floor, then fleet `defaults.observability`, then the bot's own) | Compatibility only: composed for every bot since #1481, and no current code reads it, so setting it in a `.env` tier changes nothing. Its value is the bot's resolved `dispatch_deadline` in seconds, or 86400 (24h) when no tier sets one; `0` composes as `0`. The live input is the field itself: `task assign` and `task reassign` without `--expected-by` freeze now plus the fleet manager's resolved `dispatch_deadline` once per request, and a retry keeps that deadline. `0`, or an explicit `--expected-by none`, means open-ended; `--expected-by <RFC3339>` sets the deadline directly |

@@ -22,6 +22,9 @@ from claudlobby import env_tiers, key_checks as kc
 from claudlobby.config import BotConfig, FleetConfig, TelegramConfig
 from tests.fixtures.provider_status import PAGES
 
+#: The repo's own library, whose services say how their keys are tested.
+LIBRARY = Path(__file__).resolve().parents[2] / "library"
+
 
 # ----------------------------------------------------------------------
 # The fake provider
@@ -105,7 +108,7 @@ def endpoints(fake: Fake) -> kc.Endpoints:
 def table(fake: Fake) -> dict:
     """The shipped GitHub rows, and two rows of the kinds every other service
     uses, pointed at the fake."""
-    rows = kc.load_table()
+    rows = kc.load_table(LIBRARY)
     rows["railway"] = {"RAILWAY_TOKEN": kc.Row("railway", "RAILWAY_TOKEN", False, {
         "kind": "graphql", "request": f"POST {fake.base}/railway/graphql",
         "send": {"Authorization": "Bearer ${RAILWAY_TOKEN}"}, "query": "query{me{email}}",

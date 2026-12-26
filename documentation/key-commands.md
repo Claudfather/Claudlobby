@@ -23,7 +23,8 @@ The published snapshot excludes pending edits and unrelated vault manifests.
 Operators see all published fleets even with a default fleet in the environment.
 Use an explicit `--fleet` to narrow the list. Generated callers stay in their own
 fleet. A ready session does not prove message delivery. Activity uses the latest
-heartbeat. An absent session shows `down` even without a heartbeat.
+heartbeat. An absent session shows `down` even without a heartbeat, or
+`restarting` while an update has the bot down and will bring it back.
 When a session cannot be observed, exit 6 preserves available
 rows and reports the unknown count, even when `--running` hides those rows.
 Coverage always counts the whole selected roster.
@@ -79,6 +80,7 @@ claudlobby host job show <job>  # one host job's effective settings
 claudlobby host channels check  # computer-wide channel-plugin approvals; "approve" writes them
 claudlobby plane schema  # JSON Schemas of the plane's event envelope and families
 claudlobby host doctor [--switches] [--live]  # pre-flight diagnostic; --switches: every switch and its arming line; --live: test the fleet's keys now instead of reading the key check's record
+claudlobby host boots  # each start of this computer on record, and whether an orderly shutdown had begun before it
 claudlobby host spec  # the host's facts with their sources, and what its OS can enforce; changes nothing
 claudlobby host usage-reading record --used 90 --source "usage page" [--read-at TIME] [--resets-at TIME] [--login LABEL]  # write down the weekly-limit figure that you read; every manager's full brief shows it with its age
 claudlobby host usage-reading show  # the readings that stand now, with their age
@@ -94,6 +96,7 @@ claudlobby fleet reports ack --through <ACK_CURSOR> --request-id <UUID>  # expli
 claudlobby fleet uptime  # per-bot uptime, MTBR, restart rate
 claudlobby fleet compactions record [--dry-run]  # record new compactions and first calls; --dry-run prints them, records nothing
 claudlobby event list  # the fleet's events (rc 3 when the plane cannot answer)
+claudlobby event list --host  # the events recorded for this computer, with their text; from your own shell, a bot is refused
 claudlobby event show EVENT_ID  # one event
 claudlobby message reply MESSAGE_ID --text TEXT --request-id UUID  # reply to a recorded message
 claudlobby message send --to BOT --text TEXT --when-idle 60 --request-id UUID  # bots only: goes in once BOT is free, within 60 minutes (120 without a number); `message reply` and `assignment deliver` take it too

@@ -4,7 +4,7 @@ Composable sources of truth the compositor assembles into bots. Each category's 
 format; this file is the boundary at the seam — what belongs here, what must never land here.
 
 **What belongs here.** Composition inputs: `expertise/` (roles), `skills/` (fleet-operations
-commands), `mcp/` (wire-config fragments, `${ENV_VAR}` placeholders only), `guardrails/`,
+commands), `connectors/` (one folder per service, `${ENV_VAR}` placeholders only), `guardrails/`,
 `protocols/` (workflow patterns), `principles/`, `resources/` (non-secret environment facts),
 `post_actions/`, `voices/` (personality overlays).
 

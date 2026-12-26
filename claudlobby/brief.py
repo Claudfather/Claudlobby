@@ -37,14 +37,16 @@ class of untruth it was added to prevent:
       module carried, and its label, went with the files.
 
   ``#2109`` fleet- and host-level alerts
-      LABELED, unconditionally, because the bound is this module's own read:
-      the alerts section asks the plane for THIS bot's critical events. A
+      LABELED, unconditionally, because the bound is this module's own read. A
       FLEET ALERT is recorded against the fleet (``reload_failed``,
       ``keepalive_failed``, ...), or, from a host job that runs with no fleet,
-      against the host (``disk_high``, ``memory_high``, ...), so no bot's read
-      returns it. Which types are
-      critical is the one registry, ``plane.registries.SYSTEM_EVENT_SEVERITY``
-      (#903); the label goes when this read takes those rows too, not before.
+      against the host (``disk_high``, ``memory_high``, ...). A manager's brief
+      reads all three, in a group each, and of the host's events it shows the
+      type, how often and when, never the text, which can name another fleet's
+      bots; every other brief reads this bot's alone. The label says which, and it
+      stays where all are read: a job that did not run records no alert. Which
+      types are critical is the one registry,
+      ``plane.registries.SYSTEM_EVENT_SEVERITY`` (#903).
 
   ``#1600`` one entry for each problem
       LABELED only where the entries are not the whole answer: the list is cut
@@ -143,10 +145,32 @@ ALERT_PROBLEM_LIMIT = 20
 # can give a line too many, never one that hides a problem.
 _MEASURES = re.compile(r"(_seconds|_epoch|_at)$|^(expected_by|restarts|turn|screen|resume)$")
 
+# What a repeat of a team's alert adds at the end of its reason: how long the problem has lasted and how many
+# notices of it went out. ``episode_words`` in lib-common.sh writes it; keep the two alike. With other words
+# there, each repeat would be counted as a problem of its own.
+_REPEAT_WORDS = re.compile(r" Still true after \d+ (d|h|min)( \d+ (h|min))?, \d+(st|nd|rd|th) notice\.$")
+
 # The detail that names a problem in the text form, the first of these it has. The other
 # details that tell it apart follow, and each of the two is cut at this many characters.
-_PROBLEM_NAMES = ("task_id", "unit", "repo", "project", "server", "script")
+_PROBLEM_NAMES = ("task_id", "unit", "repo", "project", "server", "script", "event")
 _PROBLEM_WIDTH = 60
+
+# What `fleet notify` writes anew into each alert: the same alert told twice differs in these alone.
+_ALERT_STAMPS = ("at", "request_id")
+
+# The fleet's events that the brief's key problems section already tells. For the alert chat the key check
+# records its message a second time, under a type that fleet-pulse can write too: there only the key check's own.
+_KEY_PROBLEM_EVENTS = ("key_problem_opened", "key_problem_reminded")
+_ALERT_CHAT_EVENTS = ("alert_pair_unreachable", "alert_target_refused")
+
+_OWN_ALERTS = ("alerts shown are this bot's own critical events; fleet- and host-level alerts (disk_high, "
+               "memory_high, reload_failed, ...) are not read here, so absence of an alert is not evidence of health")
+_TEAM_ALERTS = ("alerts shown are the critical events recorded for this bot, for its team and for the computer, "
+                "those of the computer without their text; a job that did not run records none, so absence of an "
+                "alert is not evidence of health")
+
+# Where the text of the computer's events is read: that command refuses a bot.
+_OPERATOR_COMMAND = "claudlobby event list --host"
 
 # Rows any ONE text section will print before truncating. The JSON envelope is
 # not capped, except its reports, workstreams and alerts sections
@@ -692,44 +716,57 @@ def _problems(events: list[dict]) -> list[dict]:
     One problem is one type, bot and source with the same details, but for those
     that only measure or say how it stands just now (``_MEASURES``). The ``state`` of a
     unit is one of those; where no unit is named, as in ``bridge_down``, it is the fault itself.
+    A ``fleet_alert`` has its moment and its request besides (``_ALERT_STAMPS``), and the reason of an
+    alert that came again ends in ``_REPEAT_WORDS``, after a full stop that the first notice may lack.
     """
     found: dict[tuple, dict] = {}
     for at, event in enumerate(events):
         data = event["data"]
         about = {name: value for name, value in data.items()
-                 if not (_MEASURES.search(name) or (name == "state" and "unit" in data))}
+                 if not (_MEASURES.search(name) or (name == "state" and "unit" in data)
+                         or (event["type"] == "fleet_alert" and name in _ALERT_STAMPS))}
+        same = about
+        if isinstance(reason := about.get("reason"), str):
+            same = about | {"reason": _REPEAT_WORDS.sub("", reason).removesuffix(".")}
         # An event whose details were cut does not say what it is about: it is never counted with another.
         key = (at,) if event["_truncated"] else (
-            event["type"], event["bot"], event["source"], json.dumps(about, sort_keys=True))
+            event["type"], event["bot"], event["source"], json.dumps(same, sort_keys=True))
         one = found.pop(key, {"type": event["type"], "bot": event["bot"], "source": event["source"],
-                              "about": about, "count": 0, "first": event["ts"]})
-        found[key] = one | {"count": one["count"] + 1, "last": event["ts"], "data": data}
+                              "count": 0, "first": event["ts"]})
+        found[key] = one | {"about": about, "count": one["count"] + 1, "last": event["ts"], "data": data}
     return list(reversed(found.values()))
 
 
+def _computer_alerts(session, cutoff: str) -> dict:
+    """The critical events recorded for the computer itself, by type, the one seen last first; never their text.
+
+    They are about every team here, and their text can name another team's bots and folders. So nothing of it
+    is passed on, and neither is the source, which a caller names freely. A type is the registry's own word,
+    because only those are critical.
+    """
+    found: dict[str, dict] = {}
+    if session.conn.execute(session.pr.FLEET_UID_SQL, ("_host",)).fetchone():  # else nothing was ever recorded for it
+        for event in session.pr.fleet_events(session.conn, "_host", since=cutoff, critical_only=True):
+            kind, at = event["type"], event["ts"]
+            one = found.pop(kind, {"type": kind, "count": 0, "first": at})
+            found[kind] = one | {"count": one["count"] + 1, "last": at}
+    return {"events": sum(one["count"] for one in found.values()), "operator_command": _OPERATOR_COMMAND,
+            "shown": list(reversed(found.values()))}
+
+
 def _alerts_section(
-    paths: Paths, bot_id: str, now: int, degraded: list[Degradation], plane=None
+    paths: Paths, bot_id: str, now: int, degraded: list[Degradation], plane=None, *, team: bool = False
 ) -> dict:
     """This bot's own critical events within the lookback window, one entry for each problem.
 
     ``events`` and ``problems`` count the whole window; ``shown`` holds the
-    ALERT_PROBLEM_LIMIT problems seen last. Labeled on every call: fleet- and
-    host-level alerts are not read here (#2109) — see the module docstring. Labeled
-    too when this host lost emits (#2165), for every door that shows this section.
+    ALERT_PROBLEM_LIMIT problems seen last. With *team*, as a manager's brief asks, ``team`` has
+    the same for the events recorded for the fleet itself, but for the key problems, which have a
+    section of their own, and ``computer`` what ``_computer_alerts`` says. Labeled on every call
+    with how far it reads (#2109) — see the module docstring. Labeled too when this host lost emits (#2165), for every door that shows this section.
     """
-    degraded.append(
-        Degradation(
-            field="alerts",
-            mode="labeled",
-            reason=(
-                "alerts shown are this bot's own critical events; fleet- and "
-                "host-level alerts (disk_high, memory_high, reload_failed, ...) "
-                "are not read here, so absence of an alert is not evidence of "
-                "health"
-            ),
-            issue="#2109",
-        )
-    )
+    degraded.append(Degradation(field="alerts", mode="labeled", reason=_TEAM_ALERTS if team else _OWN_ALERTS,
+                                issue="#2109"))
 
     _emit_losses_label(paths, now, degraded)
     cutoff = _iso(now - ALERT_WINDOW_H * 3600)
@@ -746,9 +783,12 @@ def _alerts_section(
                                     issue="#1467"))
         return {}
     try:
-        events = session.pr.fleet_events(session.conn, session.fleet, since=cutoff, bot=bot_id, critical_only=True)
+        # One read for both groups, over the stretch of the fleet's events that one bot's read goes through too.
+        events = session.pr.fleet_events(session.conn, session.fleet, since=cutoff, bot=None if team else bot_id,
+                                         critical_only=True)
         began = session.pr.coverage(session.conn, count=False)[0] or _iso(now)
         starts_later = began > session.pr.since_form(cutoff)
+        computer = _computer_alerts(session, cutoff) if team else None
     except (session.pr.PlaneUnreachable, sqlite3.Error, ValueError) as exc:
         degraded.append(Degradation(field="alerts", mode="omitted",
                                     reason=f"the plane cannot answer: {exc}", issue="#1467"))
@@ -760,18 +800,30 @@ def _alerts_section(
     def label(reason: str, count: int | None = None) -> None:
         degraded.append(Degradation(field="alerts", mode="labeled", reason=reason, issue="#1600", count=count))
 
-    problems = _problems(events)
-    command = f"claudlobby --json event list --bot {bot_id} --critical --since {cutoff} --limit 1000"
+    def group(events: list[dict], whom: str, where: str = "") -> dict:
+        problems = _problems(events)
+        command = f"claudlobby --json event list --bot {whom} --critical --since {cutoff} --limit 1000"
+        if cut := sum(event["_truncated"] for event in events):
+            label(f"{where}the details were cut in {cut} of these events, so they do not say what they are about; "
+                  "each has an entry of its own", cut)
+        if len(problems) > ALERT_PROBLEM_LIMIT:
+            label(f"{where}the {ALERT_PROBLEM_LIMIT} problems seen last of {len(problems)}; every event: {command}",
+                  len(problems))
+        return {"events": len(events), "problems": len(problems), "list_command": command,
+                "shown": problems[:ALERT_PROBLEM_LIMIT]}
+
     if starts_later:
         label(f"the record begins {began[:19]}, later than the {ALERT_WINDOW_H} h window; "
               "what happened before is unknown")
-    if cut := sum(event["_truncated"] for event in events):
-        label(f"the details were cut in {cut} of these events, so they do not say what they are about; "
-              "each has an entry of its own", cut)
-    if len(problems) > ALERT_PROBLEM_LIMIT:
-        label(f"the {ALERT_PROBLEM_LIMIT} problems seen last of {len(problems)}; every event: {command}", len(problems))
-    return {"window_hours": ALERT_WINDOW_H, "events": len(events), "problems": len(problems),
-            "list_command": command, "shown": problems[:ALERT_PROBLEM_LIMIT]}
+    if not team:
+        return {"window_hours": ALERT_WINDOW_H, **group(events, bot_id)}
+    from .key_problems import SOURCE as KEY_CHECK
+    names = (bot_id.lower(), f"bot:{session.fleet}/{bot_id}".lower())  # an alias in another case keeps its prefix
+    own = [event for event in events if event["bot"].lower() in names]
+    shared = [event for event in events if event["bot"] == "fleet" and event["type"] not in _KEY_PROBLEM_EVENTS
+              and not (event["type"] in _ALERT_CHAT_EVENTS and event["source"] == KEY_CHECK)]
+    return {"window_hours": ALERT_WINDOW_H, **group(own, bot_id),
+            "team": group(shared, "fleet", "in the team's alerts, "), "computer": computer}
 
 
 def _key_problems_section(fleet, bot_id: str, degraded: list[Degradation], plane) -> list[dict]:
@@ -898,7 +950,8 @@ def build_brief(fleet, paths: Paths, bot_id: str, now: int, *,
                     tasks=None if snapshot is None else snapshot.tasks),
                 "reports": _reports_section(paths, bot_id, terminal, degraded, plane=plane,
                                             manager=_manages_fleet(fleet, bot_id)),
-                "alerts": _alerts_section(paths, bot_id, now, degraded, plane=plane),
+                "alerts": _alerts_section(paths, bot_id, now, degraded, plane=plane,
+                                          team=_manages_fleet(fleet, bot_id)),
                 "key_problems": _key_problems_section(fleet, bot_id, degraded, plane),
                 "usage_readings": _usage_readings_section(fleet, bot_id, now, degraded, plane),
             }
@@ -978,19 +1031,45 @@ def problems_text(alerts: dict, event: str) -> str:
     return f"{problems} problem{'s' * (problems != 1)} in {events} {event}{'s' * (events != 1)}"
 
 
-def _problem_line(one: dict) -> str:
-    """One problem: its type, its name, the other details that tell it apart, how often, since when and last seen."""
-    from .task_recheck import _clip
-    about = dict(one["about"])
-    name = next((about.pop(known) for known in _PROBLEM_NAMES if about.get(known)), "")
-    details = ", ".join(f"{detail} {value}" for detail, value in about.items())
-    said = [_clip(visible(str(part)), _PROBLEM_WIDTH) for part in (name, details) if part]
+def _line(one: dict, said: list[str]) -> str:
+    """One entry of a group of alerts: its type, what is said of it, how often, since when and last seen."""
     first, last = (_short(one[end])[5:16] for end in ("first", "last"))
     if one["count"] == 1:
         seen = f"once, {last}"
     else:
         seen = f"{one['count']} times, {first} to {last[6:] if last[:5] == first[:5] else last}"
     return "  ".join(["", f"{one['type']:<20}", *said, seen])
+
+
+def _problem_line(one: dict) -> str:
+    """One problem: its type, its name, the other details that tell it apart, how often, since when and last seen."""
+    from .task_recheck import _clip
+    about = dict(one["about"])
+    name = next((about.pop(known) for known in _PROBLEM_NAMES if about.get(known)), "")
+    details = ", ".join(f"{detail} {value}" for detail, value in about.items())
+    return _line(one, [_clip(visible(str(part)), _PROBLEM_WIDTH) for part in (name, details) if part])
+
+
+def _problem_lines(alerts: dict) -> list[str]:
+    """The problems of one group of alerts that the text shows, and how to list the rest."""
+    shown = alerts["shown"][:TEXT_ROW_LIMIT]
+    lines = [_problem_line(one) for one in shown]
+    if alerts["problems"] > len(shown):
+        lines.append(f"    ... the {len(shown)} seen last of {alerts['problems']} problems; "
+                     f"every event: {alerts['list_command']}")
+    return lines
+
+
+def _computer_lines(computer: dict, none: str) -> list[str]:
+    """The computer's group of a manager's alerts, with who can read the texts."""
+    shown, events = computer["shown"], computer["events"]
+    if not events:
+        return [f"  COMPUTER: {none}"]
+    lines = [_line(one, []) for one in shown[:TEXT_ROW_LIMIT]]
+    if more := len(shown) - len(lines):
+        lines.append(f"  ... and {more} more kind{'s' * (more > 1)}, seen before these")
+    lines.append(f"  The texts are the operator's to read: `{computer['operator_command']}`.")
+    return [f"  COMPUTER: {events} critical event{'s' * (events > 1)}", *(f"  {line}" for line in lines)]
 
 
 def _by_workstream(shown: list, items: list):
@@ -1202,17 +1281,21 @@ def format_brief(brief: dict) -> str:
         out.append("  (unavailable — see DEGRADED)")
     else:
         window = f"last {alerts['window_hours']}h, UTC{mark('alerts')}"
+        # #2109 is this section's own bound, always there. #1600 with a number is a group whose list was cut:
+        # such a group is never empty, so what is said of an empty one does not hang on it.
+        whole = all(entry["issue"] == "#2109" or (entry["issue"] == "#1600" and entry["count"]) for entry in gaps)
         if alerts["problems"]:
             out.append(f"ALERTS: {problems_text(alerts, 'critical event')}, {window}")
-        elif all(entry["issue"] == "#2109" for entry in gaps):  # this section's own bound, always there
+        elif whole:
             out.append(f"ALERTS: none in the {window}")
         else:
             out.append(f"ALERTS: no critical event in what could be read of the {window}")
-        shown = alerts["shown"][:TEXT_ROW_LIMIT]
-        out.extend(_problem_line(one) for one in shown)
-        if alerts["problems"] > len(shown):
-            out.append(f"    ... the {len(shown)} seen last of {alerts['problems']} problems; "
-                       f"every event: {alerts['list_command']}")
+        out.extend(_problem_lines(alerts))
+        if team := alerts.get("team"):
+            none = "none" if whole else "no critical event in what could be read"
+            out.append(f"  TEAM: {problems_text(team, 'critical event') if team['problems'] else none}")
+            out.extend(f"  {line}" for line in _problem_lines(team))
+            out.extend(_computer_lines(alerts["computer"], none))
     out.append("")
     problems = brief.get("key_problems", [])
     if any(entry["mode"] == "omitted" for entry in _section_degraded(deg, "key_problems")):

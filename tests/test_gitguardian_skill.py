@@ -37,6 +37,7 @@ from pathlib import Path
 
 import pytest
 
+from claudlobby import connectors
 from claudlobby.composer import compose_bot
 from claudlobby.config import load_fleet
 from claudlobby.paths import Paths
@@ -51,7 +52,6 @@ SKILL_DIR = REPO_DIR / "library" / "skills" / "gitguardian"
 SCRIPT = SKILL_DIR / "gitguardian_api.sh"
 TRIAGE = SKILL_DIR / "triage.py"
 SUITE = SKILL_DIR / "test.sh"
-INTEGRATION = REPO_DIR / "library" / "integrations" / "gitguardian.md"
 PROTOCOL = REPO_DIR / "library" / "protocols" / "secret-incidents.md"
 HELPER = ".claude/skills/gitguardian/gitguardian_api.sh"
 READ_VERBS = ("status", "incidents", "incident", "triage", "help")
@@ -338,8 +338,7 @@ def test_the_env_contract_is_the_key_the_helper_reads():
     other bot's environment holds it. The helper also reads GITGUARDIAN_API_URL,
     which stays undeclared: a contract cannot mark a name optional yet, and a
     declared name left unset warns on every validate."""
-    meta, _ = parse_frontmatter(INTEGRATION.read_text())
-    contract = meta["env_contract"]
+    contract = connectors.find_guide(make_paths(REPO_DIR), "gitguardian").keys
     assert set(contract) == {"GITGUARDIAN_API_KEY"}
     assert contract["GITGUARDIAN_API_KEY"]["secret"] is True
     assert contract["GITGUARDIAN_API_KEY"]["default_tier"] == "bot"
@@ -348,7 +347,7 @@ def test_the_env_contract_is_the_key_the_helper_reads():
 
 
 @pytest.mark.parametrize(
-    "path", [SKILL_DIR / "SKILL.md", INTEGRATION, PROTOCOL], ids=["skill", "integration", "protocol"]
+    "path", [SKILL_DIR / "SKILL.md", PROTOCOL], ids=["skill", "protocol"]
 )
 def test_frontmatter_parses(path):
     text = path.read_text()
@@ -356,9 +355,9 @@ def test_frontmatter_parses(path):
 
 
 def test_the_integration_requires_the_skill_and_the_protocol():
-    meta, _ = parse_frontmatter(INTEGRATION.read_text())
-    assert meta["title"] == "GitGuardian"
-    assert meta["requires"] == {"skills": ["gitguardian"], "protocols": ["secret-incidents"]}
+    guide = connectors.find_guide(make_paths(REPO_DIR), "gitguardian")
+    assert guide.item.title == "GitGuardian"
+    assert guide.requires == {"skills": ["gitguardian"], "protocols": ["secret-incidents"]}
     skill, _ = parse_frontmatter((SKILL_DIR / "SKILL.md").read_text())
     assert skill["name"] == SKILL_DIR.name
     protocol, _ = parse_frontmatter(PROTOCOL.read_text())

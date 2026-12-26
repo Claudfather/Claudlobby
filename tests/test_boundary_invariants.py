@@ -223,7 +223,7 @@ class TestNoVaultTierAccess:
 # Invariant 3 — validator.py carries no claudron MCP assertion
 # ===========================================================================
 
-# The claudron MCP fragment (library/mcp/claudron.json → mcp__claudron__*) is a
+# The claudron MCP fragment (library/connectors/claudron/ → mcp__claudron__*) is a
 # PARKED, unbuilt surface (claudron_compat decision C). L1 removed the validator
 # assertion that warned on its absence; this freezes that removal. Targets the
 # claudron-MCP tokens specifically — validator's generic MCP validation is fine.

@@ -1,0 +1,35 @@
+title: Notion MCP
+
+server:
+  command: npx
+  args: [-y, '@notionhq/notion-mcp-server@2.2.1']
+  env:
+    NOTION_TOKEN: ${TOKEN}
+  as_of: 2026-05-09
+  keys:
+    TOKEN:
+      description: Notion API integration token
+      level: fleet
+      secret: true
+      scope: instance
+      docs:
+        - https://developers.notion.com/reference/post-search
+        - https://developers.notion.com/reference/errors
+      read: 2026-12-19
+      check:
+        kind: http
+        request: POST https://api.notion.com/v1/search
+        send: {Authorization: "Bearer ${TOKEN}", Notion-Version: "2026-12-01"}
+        json: {page_size: 1}
+        error: code
+        reaches: {page: results}
+        # Notion's search can lag behind a page newly shared with the integration.
+        empty: unknown
+        needs: read the pages shared with the integration
+  tools:
+    all:
+      [API-query-data-source, API-retrieve-a-database, API-retrieve-a-page, API-retrieve-a-page-property,
+       API-post-search, API-post-page, API-patch-page, API-get-block-children, API-retrieve-a-block,
+       API-update-a-block, API-delete-a-block, API-patch-block-children, API-create-a-comment, API-retrieve-a-comment,
+       API-get-self, API-get-user, API-get-users, API-move-page, API-create-a-data-source, API-retrieve-a-data-source,
+       API-update-a-data-source, API-list-data-source-templates]

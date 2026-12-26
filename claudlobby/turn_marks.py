@@ -24,6 +24,9 @@ import re
 import sys
 
 RUNNING, NONE, CANT_TELL = "running", "none", "cant_tell"
+#: The marks fleet-pulse.sh times a turn without a tool call from, by their names in its ``activity_stuck`` row.
+_TIMED_FROM = {"last_tool_call_epoch": ".last-tool-call", "last_no_turn_epoch": ".last-no-turn",
+               "observed_since_epoch": ".observed-since", "spawn_epoch": ".spawn"}
 
 _COLOUR = re.compile(r"\x1b\[[0-9;:?]*[A-Za-z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
 #: The signs of a turn lib-common.sh's pane_is_busy has built in, taken wider: any words
@@ -79,6 +82,26 @@ def last_turn(bot_dir: Path, now: float) -> tuple[float, str] | None:
         return ended, ""
     ours = event == "StopFailure" and error and error not in _TOLD_ELSEWHERE
     return (ended, error) if ours and now - ended <= _NEWS_S else None
+
+
+def quiet_since(bot_dir: Path, verdict: dict) -> int | None:
+    """Since when a bot is quiet in the middle of its turn, by ``verdict``, the data of the newest
+    ``activity_stuck`` row about it. When a turn is quiet for too long is fleet-pulse.sh's to say, by its
+    own limit. This only asks whether what it said still stands: until the turn ends, or one of the marks it was
+    judged by changes, with a tool call, a look that saw no turn, a new session. None when one can't be read too."""
+    if turn_marks(bot_dir)[0] == NONE:
+        return None
+    marks = {}
+    for key, name in _TIMED_FROM.items():
+        try:
+            marks[key] = (Path(bot_dir) / "data" / name).stat().st_mtime_ns // 10**9  # whole seconds, as in the row
+        except FileNotFoundError:
+            marks[key] = None
+        except OSError:
+            return None
+        if marks[key] != verdict.get(key):
+            return None
+    return max((at for at in marks.values() if at is not None), default=None)
 
 
 def shows_no_turn(screen: str) -> bool:

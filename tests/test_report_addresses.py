@@ -49,7 +49,7 @@ KEEP = {
     "skills/gws-reauth/SKILL.md": (2, "the bot's own scratch file for a callback URL"),
     "tools/README.md": (2, "where a tool's runtime output goes"),
     "protocols/fleet-observability.md": (2, "a framework marker file scripts read (the idle marker), and the retired event files"),
-    "skills/fleet-pulse/fleet-observability-reference.md": (3, "framework marker files scripts read (the idle marker, the stop record)"),
+    "skills/fleet-pulse/fleet-observability-reference.md": (4, "framework marker files scripts read (the idle marker, the open turn, the stop record)"),
     "skills/adversarial-review/SKILL.md": (1, "users/data/systems, not a directory"),
 }
 

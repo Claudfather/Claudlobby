@@ -88,4 +88,6 @@ def test_a_pane_unreadable_past_the_threshold_raises_one_pane_unknown(tmp_path, 
     data = unknown[0][1]["data"]
     assert data["unknown_since_epoch"] == now - 31 * MIN
     assert 31 * MIN <= data["unknown_seconds"] < 36 * MIN, data
+    [since] = (root / "state/pulse").glob("*w1.unknown_alerted.since")
+    assert since.read_text() == f"{now - 31 * MIN}|0\n"  # the run's own start (#1089)
     assert _events(root, "activity_stuck") == []

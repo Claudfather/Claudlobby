@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # printify — direct Printify v1 REST actuator (reads + writes), the tool of
-# library/integrations/printify.md, which declares its env contract: real
+# library/connectors/printify/, which declares its env contract: real
 # shop/status, LOSSLESS descriptions and orders, and the draft-first writes
 # (create, migrate, publish), all as clean direct REST. The Printify MCP
-# (library/mcp/printify.json) is deprecated.
+# (library/connectors/printify/connector.yaml) is deprecated.
 #
 # Env contract:
 #   PRINTIFY_API_KEY   Printify Personal Access Token / API key (JWT). Also

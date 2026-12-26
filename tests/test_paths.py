@@ -143,8 +143,7 @@ def test_checkout_data_root_serves_host_and_local_fleets_but_not_root_mode(tmp_p
 def test_base_accessors_and_root_overlay_precedence(tmp_path, package):
     root = tmp_path / "data"
     paths = Paths(root=root, package=package)
-    for name in ("expertise", "skills", "mcp", "integrations", "guardrails",
-                 "protocols", "resources", "lessons"):
+    for name in ("expertise", "skills", "guardrails", "protocols", "resources", "lessons"):
         assert getattr(paths, f"base_{name}") == package.library / name
     assert paths.base_voices == package.voices
     assert paths.base_templates == package.templates

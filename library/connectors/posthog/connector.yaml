@@ -1,0 +1,70 @@
+title: PostHog
+
+keys:
+  POSTHOG_API_KEY:
+    description: >-
+      PostHog Personal API Key created with the 'MCP server' preset and READ-only scopes (format phx_XXXXXXXX). Sent
+      to the server as 'Authorization: Bearer <key>'. Gitignored — never commit; store only in the fleet .env.
+    level: fleet
+    secret: true
+    docs:
+      - https://posthog.com/docs/api/state-dependent-requests.md
+      - https://posthog.com/docs/api/personal-api-keys.md
+      - https://posthog.com/docs/api/scopes.md
+      # The words for a missing scope, from PostHog's own source.
+      - https://raw.githubusercontent.com/PostHog/posthog/master/posthog/permissions.py
+      # One project by its ID ("Retrieve a project and its settings"), from the same source.
+      - https://raw.githubusercontent.com/PostHog/posthog/master/posthog/api/project.py
+    read: 2026-12-22
+    check:
+      kind: http
+      # The project the bot is pinned to, where POSTHOG_PROJECT_ID names it: a
+      # key limited to that project is refused the list of all of them.
+      request:
+        US: GET https://us.posthog.com/api/projects/${POSTHOG_PROJECT_ID:-}/
+        EU: GET https://eu.posthog.com/api/projects/${POSTHOG_PROJECT_ID:-}/
+      shape: {POSTHOG_PROJECT_ID: "[0-9]+"}
+      # A self-hosted PostHog is given to the bot's server as POSTHOG_BASE_URL
+      # (guide.md). With no such address, a server pointed at another proxy
+      # than PostHog Cloud's leaves the key's home unknown.
+      instead: {POSTHOG_BASE_URL: "GET ${POSTHOG_BASE_URL}/api/projects/${POSTHOG_PROJECT_ID:-}/"}
+      only: {POSTHOG_HOST: [mcp.posthog.com, mcp-eu.posthog.com]}
+      send: {Authorization: "Bearer ${POSTHOG_API_KEY}"}
+      # PostHog also answers 403 for reasons other than a missing scope, such
+      # as a key limited to some projects, which its pages do not describe.
+      error: detail
+      codes:
+        lacks_permission: ["*missing required scope*"]
+      lacks_permission: []
+      wrong_value: {404: POSTHOG_PROJECT_ID}
+      reaches: {project: results}
+      choices: [id, name]
+      settles:
+        POSTHOG_PROJECT_ID: id
+        POSTHOG_HOST: {US: mcp.posthog.com, EU: mcp-eu.posthog.com}
+      needs: read the projects the bot's questions are about
+  POSTHOG_HOST:
+    description: >-
+      PostHog MCP endpoint host — 'mcp.posthog.com' for US Cloud (default) or 'mcp-eu.posthog.com' for EU Cloud. This
+      is the MCP proxy host, NOT the app host (us.posthog.com / eu.posthog.com). Self-hosted instances: see
+      library/connectors/posthog/guide.md.
+    level: fleet
+    secret: false
+  POSTHOG_PROJECT_ID:
+    description: >-
+      Numeric PostHog project ID to pin queries to (bare number, e.g. 12345). Required for read-only use: pinning the
+      project supplies query context so the session never needs the write-only switch-project tool.
+    level: fleet
+    secret: false
+
+server:
+  command: npx
+  args:
+    [-y, mcp-remote@0.1.38, 'https://${POSTHOG_HOST}/mcp?mode=tools&readonly=true&project_id=${POSTHOG_PROJECT_ID}',
+     --header, 'Authorization:Bearer ${POSTHOG_API_KEY}']
+  as_of: 2026-07-22
+  tools:
+    read_only:
+      [organizations-get, organization-details-get, projects-get, insights-get-all, insight-get, insight-query,
+       query-run, query-generate-hogql-from-question, dashboards-get-all, dashboard-get, event-definitions-list,
+       property-definitions, properties-list]

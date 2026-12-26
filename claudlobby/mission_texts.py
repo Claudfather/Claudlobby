@@ -4,7 +4,8 @@ One private file per change, ``state/mission-texts/<request id>.json``: the team
 text before and after, who changed it, when, and a running number that gives the order whatever the clock
 says. It is written under the updater's lock before the change is recorded; a change whose text cannot be
 kept is not made. A file counts only when its change's own receipt says it was committed, so a refused
-change is never listed. The texts stay on this computer: no log, receipt or website answer carries them.
+change is never listed. The texts stay on this computer: no log or receipt carries them. The workspace, which
+the person's own browser reads from here, tells the current one and that of the last change (``plane/mission_read.py``).
 
 A team is its name, as in the change's receipt.
 """

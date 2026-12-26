@@ -308,6 +308,7 @@ class Adapter:
         "svc_bot_control_exact", "svc_stop_look",
         "svc_host_job_run_exact", "svc_job_witness", "svc_job_stop_exact", "svc_job_reload",
         "svc_update_job_enroll_exact", "svc_update_job_run_exact", "svc_update_job_exec",
+        "svc_bot_start_loop",
     })
 
     def __init__(self, package: PackageResources | None = None, *, runner=None,

@@ -240,9 +240,16 @@ def deliver_held(root: Path, package, *, resolve=None, send=None) -> dict[str, l
     return report
 
 
+#: Each change of a team by its kind, as ``(reason, at the start of a sentence, inside one)``. A lead of another team on
+#: the computer reads it too.
+_CHANGES = {"projects": ("projects change", "A projects change", "the projects change"),
+            "settings": ("team change", "A change of a team", "a change of a team")}
+_SAID = {reason: words for reason, *words in _CHANGES.values()}
+
+
 def restart_reason(record: dict) -> str:
     """What an update record restarts the team for, in the words the lead reads."""
-    return "projects change" if (record.get("mission_edit") or {}).get("kind") == "projects" else "update"
+    return _CHANGES.get((record.get("mission_edit") or {}).get("kind"), ("update",))[0]
 
 
 def lead_warning(*, reason: str, off: bool = False) -> str:
@@ -250,13 +257,13 @@ def lead_warning(*, reason: str, off: bool = False) -> str:
     if off:
         return (f"The {reason} did not start, and nothing was restarted. Carry on with your work, and tell the bots "
                 "that you asked to stop.")
-    return (f"{'A projects change' if reason == 'projects change' else 'An update'} is about to restart your team. "
+    return (f"{_SAID.get(reason, ('An update',))[0]} is about to restart your team. "
             "Finish the step you are in, commit, start nothing new, and tell your busy bots.")
 
 
 def lead_notice(delivered: int, undelivered: int, *, reason: str, down: str = "") -> str:
     """The one plain line the lead reads after the restart. `down` names the team's bots that are not back."""
-    text = f"Your team restarted for {'the projects change' if reason == 'projects change' else 'an update'}"
+    text = f"Your team restarted for {_SAID.get(reason, ('', 'an update'))[1]}"
     text += (f". {down} The rest of the team is back. The operator puts that right, then runs: "
              "claudlobby host update continue." if down else " and is back.")
     if delivered:

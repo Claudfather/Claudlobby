@@ -340,8 +340,11 @@ def prepare_operation(store, rendered, adapter, install_directory, interpreter, 
                                    identities=identities, supervision=placement)
     # The check of a reviewed edit renders again from the levels as they are, so it is asked before approval too.
     edit = existing.get("mission_edit") if existing and not approved else None
-    if edit and edit.get("kind") == "projects":
-        from .projects_edit import check_candidate
+    if edit and edit.get("kind") in {"projects", "settings"}:
+        if edit["kind"] == "projects":
+            from .projects_edit import check_candidate
+        else:
+            from .settings_edit import check_candidate
         try:
             check_candidate(current, candidate, rendered, edit, package=adapter.package,
                             candidate_source=existing.get("candidate_source"))
