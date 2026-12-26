@@ -219,6 +219,8 @@ SYSTEM_EVENT_SEVERITY: dict[str, str] = {
     # (data.by, data.reason). fleet-pulse reads the stop door's local record, never these.
     "bot_stopped": "notice",
     "bot_started": "notice",
+    # #1583: the restart door's row: who asked, why, for which session, and whether it came up.
+    "bot_restarted": "notice",
     # #2065: who paused or resumed a fleet, and why. The check-in beat holds on the
     # local pause record; `fleet_resumed` counts as a change for its quiet gate.
     "fleet_paused": "notice",
