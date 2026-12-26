@@ -17,7 +17,7 @@ SCRIPTS = Path(__file__).resolve().parents[1] / "claudlobby/_runtime_scripts"
 def sweep(native, native_shell, tmp_path):  # noqa: F811
     installation, _, snapshot, save, _, _ = native
     _, directory, environment, _ = native_shell
-    shutil.copytree(SCRIPTS, installation.native, dirs_exist_ok=True)
+    shutil.copytree(SCRIPTS, installation.native, dirs_exist_ok=True, ignore=shutil.ignore_patterns("__pycache__"))
     configuration = directory / "bot.conf"
     configuration.write_text("export BOT_SERVICE=example.worker\nexport FLEET_NAME=example\n"
                              f"export BOT_DIR={directory}\n")
