@@ -118,7 +118,7 @@ def test_the_list_has_each_version_with_its_time_and_who_changed_it_the_newest_f
 
 
 @pytest.mark.parametrize("words", [(), ("--as-of", told("20:00:00", 9))])
-def test_no_name_address_or_text_that_somebody_typed_is_in_an_answer(computer, words):
+def test_no_name_address_or_typed_text_of_gits_log_is_in_an_answer(computer, words):
     usual(computer)
     said = json.dumps(computer.ask(*words)) + "\n".join(computer.read(*words))
     for word in ("Somebody", "example.com", "secret plan", "moving from"):
@@ -192,6 +192,13 @@ def test_an_update_that_is_not_finished_and_one_that_changed_only_settings(compu
             in computer.read())
 
 
+def test_a_refused_update_says_that_no_bot_was_stopped_for_it(computer):
+    computer.log((NONE, A, at("10:00:00"), "checkout"))
+    computer.record(A, B, mission_refused=True)
+    assert computer.ask()["updates"][0]["result"] == "refused"
+    assert "Newest update, aaaaaaaaa to bbbbbbbbb: refused, no bot was stopped for it." in computer.read()
+
+
 @pytest.mark.parametrize("record", ["not json", '{"schema": 1}', "[]", None])
 def test_a_record_of_the_updater_that_cannot_be_read_is_named_and_the_versions_are_still_there(computer, record):
     """Neither does it need the Plane: there is none here, only a broken file in its place."""
@@ -236,14 +243,26 @@ def test_a_time_next_to_missing_lines_gets_no_version(computer, hole):
     assert computer.ask()["unread"] == (["1 of the lines in Git's log of the installation"] if hole == "broken" else [])
 
 
-def test_a_clock_that_went_back_is_named_and_a_time_that_came_twice_gets_no_version(computer):
-    computer.log((NONE, A, at("10:00:00"), "checkout"), (A, B, at("12:00:00"), f"merge {B}: Fast-forward"),
-                 (B, C, at("11:00:00"), f"merge {C}: Fast-forward"))
+def test_a_clock_that_went_back_is_named_and_a_time_that_fits_two_versions_gets_none(computer):
+    """The log does not say which of the two times is wrong. So a version whose next line is earlier than its own lasts until
+    a later line that is not."""
+    lines = [(NONE, A, at("10:00:00"), "checkout"), (A, B, at("12:00:00"), f"merge {B}: Fast-forward"),
+             (B, C, at("11:00:00"), f"merge {C}: Fast-forward")]
+
+    def refused(clock):
+        return "clock of this computer went back" in computer.ask("--as-of", told(clock), code=4)["message"]
+
+    computer.log(*lines)
     assert [one["version"] for one in computer.ask()["versions"]] == [C, B, A], "the order of the lines counts"
     assert ("  The clock of this computer went back here, from 2026-05-01T12:00:00Z to 2026-05-01T11:00:00Z or earlier."
             in computer.read())
-    assert "clock of this computer went back" in computer.ask("--as-of", told("11:30:00"), code=4)["message"]
-    assert computer.ask("--as-of", told("10:30:00"))["version"] == A and computer.ask("--as-of", told("12:30:00"))["version"] == C
+    assert computer.ask("--as-of", told("10:30:00"))["version"] == A
+    assert refused("11:00:00") and refused("11:30:00") and refused("12:00:00") and refused("12:30:00")
+    for later, just_before in (("12:00:00", "11:59:59"), ("13:00:00", "12:59:59")):
+        computer.log(*lines, (C, D, at(later), f"merge {D}: Fast-forward"))
+        assert refused(just_before) and computer.ask("--as-of", told(later))["version"] == D
+    computer.log((NONE, A, at("10:00:00"), "checkout"), (A, B, at("09:00:00"), "commit: words"))
+    assert refused("10:30:00"), "the first line is one of the two"
 
 
 def test_a_new_branch_at_the_same_version_is_no_change(computer):
