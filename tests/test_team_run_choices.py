@@ -397,14 +397,14 @@ def test_a_request_of_another_shape_is_refused(intent):
 def test_the_greeting_has_the_typed_names_as_they_are(name):
     from claudlobby.composer import _render_startup_prompt
     config = SimpleNamespace(bot_id="lead", name="lead", telegram=None, telegram_group_chat_id=None)
-    said = _render_startup_prompt(kickoff(name, name, False), config, config)
-    assert f'Your person calls you "{name}". You lead the team "{name}".' in said and "Its mission, if it has one, is in" in said
+    said = _render_startup_prompt(kickoff(name, name, "", False), config, config)
+    assert f'Your person calls you "{name}". You lead the team "{name}".' in said and "no mission yet" in said
     assert _opening_body(f"Hello, I am {name}.").text, "the lead may say its name"
 
 
 def test_the_greeting_fits_the_team():
-    assert 'You work alone, as the team "Tea".' in kickoff("Tea", "Nova", True)
-    assert "{" not in kickoff("Tea", "Nova", False), "nothing in it is left for the template"
+    assert 'You work alone, as the team "Tea".' in kickoff("Tea", "Nova", "", True)
+    assert "{" not in kickoff("Tea", "Nova", "Sell {tea}.", False), "the mission stands in the lead's instructions"
 
 
 def _codes(module):
