@@ -452,10 +452,11 @@ svc_disenroll() {
 # saved installed placement and target from the active activation journal after
 # checking the complete native inventory. These verbs never discover a label
 # from mutable bot.conf and never remove a differently owned definition.
-# SOURCE INSTALLED TARGET [BOT_DIR CAUSE]: the call that starts the unit notes
-# CAUSE for its start-bot.sh (_svc_noted_start).
+# SOURCE INSTALLED TARGET [BOT_DIR CAUSE [ask]]: the call that starts the unit notes
+# CAUSE for its start-bot.sh (_svc_noted_start). With "ask", on Linux, systemd takes
+# the start and answers at once: the unit may still wait out its delay.
 svc_bot_enroll_exact() {
-    local source="$1" installed="$2" target="$3" bot_dir="${4:-}" cause="${5:-}" state
+    local source="$1" installed="$2" target="$3" bot_dir="${4:-}" cause="${5:-}" ask="${6:-}" state
     case "$source" in /*) ;; *) return 3 ;; esac
     case "$installed" in /*) ;; *) return 3 ;; esac
     [ "${source##*/}" = "${installed##*/}" ] || return 3
@@ -478,14 +479,14 @@ svc_bot_enroll_exact() {
     case "$_OS:$state" in
         Linux:*' loaded active')
             systemctl --user enable "$target" || return $?
-            _svc_noted_start "$bot_dir" "$cause" systemctl --user restart "$target" || return $?
+            _svc_noted_start "$bot_dir" "$cause" systemctl --user restart ${ask:+--no-block} "$target" || return $?
             ;;
         Linux:*' loaded inactive')
-            _svc_noted_start "$bot_dir" "$cause" systemctl --user enable --now "$target" || return $?
+            _svc_noted_start "$bot_dir" "$cause" systemctl --user enable --now ${ask:+--no-block} "$target" || return $?
             ;;
         Linux:*' loaded failed')
             systemctl --user reset-failed "$target" || return $?
-            _svc_noted_start "$bot_dir" "$cause" systemctl --user enable --now "$target" || return $?
+            _svc_noted_start "$bot_dir" "$cause" systemctl --user enable --now ${ask:+--no-block} "$target" || return $?
             ;;
         Darwin:'unchanged unloaded inactive')
             _svc_noted_start "$bot_dir" "$cause" launchctl bootstrap "${target%/*}" "$installed" || return $? ;;
