@@ -231,6 +231,15 @@ def test_the_change_state_comes_from_the_update_record(computer, home, extra, st
     assert projects_read.change_record(computer.package.installation, computer.root)[1:3] == (state, request)
 
 
+def test_a_change_that_waited_in_vain_names_the_bots_that_were_at_work(computer, home):
+    computer.team("web-app", [local_entry(shared(home, "shop"), "shop")])
+    request = str(uuid4())
+    computer.record = {"request_id": request, "phase": "done", "mission_refused": True, "waited_out": {"busy": ["web-app/engineer"]},
+                       "mission_edit": {"kind": "projects", "fleet": "web-app", "change": {}}}
+    assert computer.read()["teams"][0]["change"] == {
+        "state": "refused", "request_id": request, "line": None, "busy": ["web-app/engineer"]}
+
+
 def test_a_mission_edit_or_another_teams_change_says_none(computer, home):
     computer.team("web-app", [local_entry(shared(home, "shop"), "shop")])
     computer.team("other", [local_entry(shared(home, "notes"), "notes")])

@@ -56,15 +56,18 @@ def standing(installation, record):
     """``(state, busy)`` of the mission or project change that this record holds.
 
     ``changing`` until it is through, ``done``, ``refused`` (nothing was stopped or changed) or ``failed`` (its run ended
-    early or a bot isn't well after it, and the computer takes no other change before `host update continue`).
-    ``busy`` names the bots, as ``team/bot``, that were at work for the whole wait of a refused one."""
-    from ..git_update import UpdateStore, _read_closed, stopped_view
-    if record.get("mission_refused") or record["phase"] != "done" and ends_by_itself(installation, record):
+    early, also without a word, or a bot isn't well after it, and the computer takes no other change before
+    `host update continue`). ``busy`` names the bots, as ``team/bot``, that were at work for the whole wait of a refused
+    one. Whether a run that has begun still runs is a look at this computer's processes."""
+    from ..git_update import UpdateStore, _read_closed, _status_now, stopped_view
+    # A bot went down during the wait: whether it can be closed is only known once the bots were looked at again.
+    unsettled = "looked" not in record and (record.get("waited_out") or {}).get("can_close") is False
+    if record.get("mission_refused") or record["phase"] != "done" and not unsettled and ends_by_itself(installation, record):
         kept = _read_closed(UpdateStore(installation).state, record["request_id"])
         return "refused", list((kept or record.get("waited_out") or {}).get("busy") or [])
     if record["phase"] == "done":
         return "failed" if record.get("health_errors") else "done", []
-    return "failed" if stopped_view(record) else "changing", []
+    return "failed" if stopped_view(record) or "stopped" in _status_now(installation, record) else "changing", []
 
 
 def _change(installation, record):

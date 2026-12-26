@@ -521,14 +521,14 @@ has the cards, the answers and one whole exchange.
 a change runs, after it, and after one that could not start.
 
 - **The card is `change_mission`.** It has the words before (`old`, "" for none, cut to 2,000 characters when `more` is
-  true) and after (`new`). Check that `new` is the text the person asked for. `bots` are all bots on the computer that
+  true) and after (`new`). Check that `new` is the text the person asked for. `bots` are the bots on the computer that
   restart, this team's first, each with its `fleet` and its `step`: `running`, `none` or `cant_tell`. A bot somebody
-  stopped isn't among them and stays stopped.
+  stopped isn't among them and stays stopped. One that is down though nobody stopped it is among them.
 - **The answer is `mission_changing`** with a `request_id`, as soon as the computer has taken the change on. It then waits
   until every bot has finished its step. Until all are back, an approval, a stop or another change is refused as `busy`.
 - **Go by `overview`.** A team's `mission` is the saved one: "" for none, null when nobody can tell. `mission_change` is
   the last change of the team's mission or of one of its bots', with its `request_id`, `target` and `text`: `changing`,
-  `done`, `refused` or `failed`. It is null once another update has taken its place. `refused` means that nothing was
+  `done`, `refused` or `failed`. It is null once another update has taken its place, and beside a `mission` that is null. `refused` means that nothing was
   stopped or changed; `busy` names the bots that were at work for the whole wait. The same words can be sent again.
   `failed` means that its run ended before it was through, or that a bot isn't well after it: the computer takes no other
   change before `host update continue`. Which bots are back is in `presence`.
@@ -549,19 +549,21 @@ a change runs, after it, and after one that could not start.
 `project` carries `{"intent", "fleet", "name"}`, one project at a time. `runs/project` has the card and the endings.
 
 - **The card is named after the intent.** It has the project's `name` and `origin`, the team's `projects` after the change,
-  and `bots`: all that restart, as on [a mission's card](#changing-a-mission). Check that `name` and `fleet` are what the
+  and `bots`: those that restart, as on [a mission's card](#changing-a-mission). Check that `name` and `fleet` are what the
   person asked for.
 - **What can be added:** `setup/projects` lists the computer's own repositories in `local`; `add_project` takes one that is
   kept in `~/claudfather-projects`, and `new_project` a name that is still free. A team keeps at least one project, and one
   without any can't get its first here (`not_a_project_team`).
 - **The answer is `projects_changing`** with a `request_id`, and the computer then does as after a new mission.
 - **Go by `overview`.** A team's `projects_change` is the last change of its projects, with its `request_id`, its `name`,
-  `does` (`add`, also for a new one, or `remove`), and `state` and `busy` as in `mission_change`. `setup/projects` has the same
-  in `change`, with a `line` for `failed`.
+  `does` (`add`, also for a new one, or `remove`), and `state` and `busy` as in `mission_change`. In `setup/projects`,
+  `change` has the `request_id`, `state` and `busy`, with a `line` for `failed`; its `state` is `none` without a change and
+  `unknown` where `overview` has null for the team's `mission` too.
 - **Refused after it:** as after a mission's card, and `copy_differs`, `project_in_use`, `project_unavailable`, `unreadable`,
   `goal_unsent` or `needs_update`. With `ready_` before the word a new repository is made, or an added one prepared, and the
   team's projects are as they were. `change_unconfirmed` never has it.
-- **An older version** has `restart` on the card in place of `bots`, and no `projects_change` in `overview`.
+- **An older version** has `restart` on the card in place of `bots`, and the card lapses after 5 minutes. It has no
+  `projects_change` in `overview` and no `busy` in `setup/projects`.
 
 ### A team a person put together
 

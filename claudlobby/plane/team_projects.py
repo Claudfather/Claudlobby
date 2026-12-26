@@ -110,8 +110,9 @@ def _waiting(access, installation):
 
 
 def restarting(access, package, fleet):
-    """The bots that a change restarts, this team's first: those that nobody stopped, each with its step.
-    ``too_many_bots`` when a card can't name them all."""
+    """The bots that a change may restart, this team's first: all that nobody stopped, each with its step. One of them
+    that is down stays down, unless it comes up before the change stops the first bot. ``too_many_bots`` when a card
+    can't name them all."""
     from . import team_running
     from .team_start import _committed
     fleets = sorted(_committed(access.root, package.installation), key=lambda name: (name != fleet, name))
@@ -230,7 +231,8 @@ def plan_change(access, package, intent, fleet, name):
     for a New ``project_exists`` or ``project_unavailable``, for both ``copy_differs`` or ``unreadable``,
     and for a Remove ``project_in_use`` or ``unreadable``. Open work and waiting requests refuse only a
     Remove: an Add or a New restarts the bots, and the card says so. The reads after the updater's
-    preview share ``READ_SECONDS``: a budget already spent before a read is ``unreadable``. Within it,
+    preview and after the look at the bots share ``READ_SECONDS``: a budget already spent before a read is
+    ``unreadable``. Within it,
     each git command is capped at the time left when its step starts (``git_timeout`` bounds each
     command, not a running total; the copies' reads take the deadline itself), and a git command that
     times out is ``project_unavailable`` for an Add's repository check or a New's name, else
@@ -437,7 +439,7 @@ class ProjectChange(CardChange):
     @contextmanager
     def _locked(self):
         """Under the update lock, just before the change is reserved: no team's goal is waiting to be
-        sent and no start is unfinished; no bot restarts that the card didn't name; an Add's or a New's copies are as
+        sent and no start is unfinished; no bot runs that the card didn't name; an Add's or a New's copies are as
         they were read (``_unmoved``); a Remove's project has no
         open work (read here, the one read of it after the yes). Work admitted after this is carried
         through the restart by the update's own handoff, as for any update."""

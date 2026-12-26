@@ -206,6 +206,37 @@ def test_a_change_whose_run_ended_and_that_stays_open_needs_somebody(press, why)
         team_projects._waiting(press.computer.access, press.installation)
 
 
+def _entered(press, **more):
+    """The record of a change whose job has begun, as this process or as one that is gone."""
+    with UpdateStore(press.installation) as store:
+        record = store.load()
+        store.save({**record, "phase": "quiesce", "job_dispatch": {**record["job_dispatch"], "state": "entered"}, **more})
+
+
+@pytest.mark.parametrize("runs,state", [(True, "changing"), (None, "changing"), (False, "failed")])
+def test_a_change_whose_run_was_cut_off_needs_somebody(press, monkeypatch, runs, state):
+    """``runs`` None: the computer can't list what runs, so nothing says that the run is gone."""
+    asked = press(TEXT)["request_id"]
+    monkeypatch.setattr(updater, "job_now", lambda installation, record: {
+        True: {"running": {"message": "at work", "can_end": True}}, None: {}, False: {"stopped": {}}}[runs])
+    _entered(press)
+    told = press.told()["mission_change"]
+    assert (told["request_id"], told["state"], told["busy"]) == (asked, state, [])
+    press.refuses("busy", "Something else")
+
+
+@pytest.mark.parametrize("looked,state", [(None, "failed"), ({"can_close": False}, "failed"), ({"can_close": True}, "refused")])
+def test_a_change_that_waited_while_a_bot_went_down_is_refused_only_once_the_bots_were_looked_at(press, looked, state):
+    press(TEXT)
+    with UpdateStore(press.installation) as store:
+        attempt = store.load()["job_dispatch"]["attempt"]
+    waited = {"busy": ["web-app/engineer"], "limit_s": 1800, "down": ["reviewer"], "can_close": False}
+    _entered(press, waited_out=waited, job_outcome={"attempt": attempt, "at": 1, "result": "unfinished"},
+             **({"looked": looked} if looked else {}))
+    told = press.told()["mission_change"]
+    assert (told["state"], told["busy"]) == (state, ["web-app/engineer"] if state == "refused" else [])
+
+
 def test_a_change_that_left_a_bot_unwell_needs_somebody(press):
     press(TEXT)
     assert press.computer.case.run_job()["phase"] == "done"
@@ -215,7 +246,7 @@ def test_a_change_that_left_a_bot_unwell_needs_somebody(press):
     press.refuses("busy", "Something else")
 
 
-def test_a_bot_the_card_did_not_name_never_restarts(press, monkeypatch):
+def test_a_bot_that_runs_and_is_not_on_the_card_ends_the_change(press, monkeypatch):
     before, bots, looks = read_update(press.installation), team_mission.restarting, []
 
     def one_starts(*args):

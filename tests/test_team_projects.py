@@ -9,6 +9,7 @@ running: the updater's own stages, the real team file and the real reviewed upda
 
 from __future__ import annotations
 
+from dataclasses import replace
 import hashlib
 import json
 import os
@@ -27,7 +28,7 @@ from claudlobby.commands.owner_setup_consent import StdioGuideConsent
 from claudlobby.commands.owner_stdio import StdioRefused
 from claudlobby.config import GitProject
 from claudlobby.git_update import read_update
-from claudlobby.plane import mission_read, team_answer, team_projects, team_start
+from claudlobby.plane import mission_read, team_answer, team_projects, team_running, team_start
 from claudlobby.plane.owner_access import AccessDenied
 from claudlobby.report_payload import ReportPayload
 from claudlobby.task_queries import show_task
@@ -1040,7 +1041,7 @@ def test_a_refusal_once_the_repository_is_ready_says_so_and_a_second_new_reuses_
     assert gp.is_fresh_project(repo, "notes")
 
 
-def test_a_bot_the_card_did_not_name_never_restarts(running, monkeypatch):
+def test_a_bot_that_runs_and_is_not_on_the_card_ends_the_change(running, monkeypatch):
     computer, looks = running, []
     before, restarting = read_update(computer.case.installation), team_projects.restarting
 
@@ -1052,6 +1053,25 @@ def test_a_bot_the_card_did_not_name_never_restarts(running, monkeypatch):
     _refused(computer, "new_project", "notes", "ready_preview_lapsed", channel)
     assert [row["bot"] for row in channel.scopes[0]["bots"]] == ["engineer", "lead"] and len(looks) == 2
     assert read_update(computer.case.installation) == before
+
+
+def test_the_card_names_every_teams_bots_but_the_stopped_ones_its_own_first(monkeypatch):
+    names = json.loads(Path(__file__).with_name("fixtures").joinpath("team-projects-keys.json").read_text())["card"]
+    stand = {"shop": {"ivo": "running", "kay": "stopping"}, "bakery": {"lou": "running", "max": "stopped"},
+             "web-app": {"engineer": "running", "lead": "running", "reviewer": "stopped"}}
+    monkeypatch.setattr(team_start, "_committed", lambda root, installation: stand)
+    monkeypatch.setattr(team_running, "_bots", lambda root, package, fleet: [
+        team_running._Bot(name, Path(name), name == "lead", name, state, None) for name, state in stand[fleet].items()])
+    monkeypatch.setattr(team_running, "_looked_at", lambda root, fleet, bots: [
+        replace(bot, step="running" if bot.name == "lou" else "none") for bot in bots])
+    bots = team_projects.restarting(SimpleNamespace(root=None), SimpleNamespace(installation=None), "web-app")
+    assert names["botsTeamFirst"] and [(row["fleet"], row["bot"], row["step"]) for row in bots] == [
+        ("web-app", "engineer", "none"), ("web-app", "lead", "none"), ("bakery", "lou", "running"),
+        ("shop", "ivo", "none"), ("shop", "kay", "none")]
+    assert all(sorted(row) == names["botKeys"] and row["step"] in names["botSteps"] for row in bots)
+    monkeypatch.setattr(team_projects, "RESTART_LIMIT", 4)
+    with pytest.raises(AccessDenied, match="^too_many_bots$"):
+        team_projects.restarting(SimpleNamespace(root=None), SimpleNamespace(installation=None), "web-app")
 
 
 def test_a_name_taken_after_the_card_lapses(running, monkeypatch):
