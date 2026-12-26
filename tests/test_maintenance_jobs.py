@@ -546,8 +546,9 @@ class TestDiskMonitor:
         _one_script_error(root, "disk-monitor.sh", "could not read in full: tbot/data")
 
 
-    @pytest.mark.parametrize("says", [GONE, DENIED, f"{GONE}\ndu: cannot read '/x/data/b': {DENIED}"],
-                             ids=["gone", "denied", "both"])
+    @pytest.mark.parametrize("says", [GONE, DENIED, f"{GONE}\ndu: cannot read '/x/data/b': {DENIED}",
+                                      f"{GONE}\ndu: fts_read failed: /x/data: {GONE}"],
+                             ids=["gone", "denied", "both", "gave-up"])
     def test_a_file_that_goes_away_while_it_is_measured_is_no_failure(
             self, tmp_path, three_bots, says, *, scratch_plane_env):
         """A bot that works deletes files all the time. Anything else that was not read still fails the job (#3981)."""
@@ -572,11 +573,15 @@ class TestDiskMonitor:
         assert r.returncode == ends and r.stderr == "", r.stdout + r.stderr
         assert (str(tmp_path / "here") in r.stdout) == (ends == 0)
 
-    def test_a_command_that_was_killed_did_not_read_the_folder(self, tmp_path):
-        """Whatever it had said before: only its own end tells that it saw the whole folder."""
-        r = _source_lib_common(tmp_path, f'read_changing_folder "{tmp_path}" sh -c \'echo "du: x: {GONE}" >&2; '
-                                         "kill -KILL $$'", os.environ["PATH"])
-        assert r.returncode == 137, r.stdout + r.stderr
+    @pytest.mark.parametrize("says, end, ends", [
+        ("du: x", "kill -KILL $$", 137), ("du: fts_read failed: x", "exit 1", 1), ("find: fts_read", "exit 1", 1),
+        ("find: failed to read file names from file system at or below x", "exit 1", 1),
+    ], ids=["killed", "du-gave-up", "bsd-gave-up", "find-gave-up"])
+    def test_a_command_that_did_not_reach_its_end_did_not_read_the_folder(self, tmp_path, says, end, ends):
+        """Killed, or it gave up its walk: that a file was gone is then not all that happened."""
+        r = _source_lib_common(tmp_path, f'read_changing_folder "{tmp_path}" sh -c \'echo "{says}: {GONE}" >&2; '
+                                         f"{end}'", os.environ["PATH"])
+        assert r.returncode == ends, r.stdout + r.stderr
 
 
 class TestFleetMemoryCheck:
