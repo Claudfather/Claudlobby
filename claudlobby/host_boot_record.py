@@ -26,8 +26,8 @@ _TAIL_LINES = 200
 _SHUTDOWN_TARGETS = {f"{name}.target" for name in ("shutdown", "poweroff", "reboot", "halt", "kexec", "final")}
 _HOST = "_host"  # the plane files what is about the computer under this name
 # Newest first. Never pruned: one row a boot.
-_BOOTS_SQL = ("SELECT detail FROM events WHERE kind = 'system' AND fleet_uid = ? AND event = 'host_rebooted'"
-              " ORDER BY ingest_seq DESC")
+_BOOTS_SQL = ("SELECT detail FROM events INDEXED BY idx_events_fleet_system"
+              " WHERE kind = 'system' AND fleet_uid = ? AND event = 'host_rebooted' ORDER BY ingest_seq DESC")
 
 
 class BootRecordError(Exception):
