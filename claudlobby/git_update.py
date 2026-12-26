@@ -3575,9 +3575,9 @@ def _apply_or_continue(installation, *, target=None, initialization=None, prepar
             return {"update": record, "dispatch": "prepared", "message": f"{TEAM_PREPARED} Review it with claudlobby "
                     "host update status. To start it, run claudlobby host update continue again."}
         if from_prepared_remote and target is None and not _pending(record):
-            return {"update": record, "dispatch": "nothing_to_do", "message": "Nothing to do: every running bot already "
-                    "has this version and the newest settings and keys, so none was stopped. To restart them all anyway, "
-                    f"for example for a new sign-in or plugin: claudlobby host update apply {record['target']}"}
+            return {"update": record, "dispatch": "nothing_to_do", "message": "Nothing to do: every running bot "
+                    "already has this version and the newest settings and keys, so none was stopped. To restart them all "
+                    f"anyway, for example for a new sign-in or plugin: claudlobby host update apply {record['target']}"}
         closed = None if stood is None or record is not None and record["request_id"] == stood["request_id"] \
             else _read_closed(store.state, stood["request_id"])
         if closed is not None and not _pending(record):
