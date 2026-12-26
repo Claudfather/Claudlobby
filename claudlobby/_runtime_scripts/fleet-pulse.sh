@@ -49,9 +49,10 @@ ts=$(ts_iso)
 
 # State directory for the sweep's persistent markers. It is HOST-GLOBAL: every
 # fleet's sweep on this root runs against it, their timers in the same second,
-# so every file kept here names its fleet (`<fleet>.<key>`), its bot
-# (`<bot>.<key>`), or the host (`_host.<key>`, which only the one sweep that
-# reports for the host keeps). A name without one of these is one file shared
+# so every file kept here names its fleet (`<fleet>.<key>`), its fleet and bot
+# (`<fleet>.<bot>.<key>`: two fleets may have a bot of the same name, #1089), or
+# the host (`_host.<key>`, which only the one sweep that reports for the host
+# keeps). A name without one of these is one file shared
 # by every fleet's sweep, which let one fleet's page debounce another fleet's
 # (#1903).
 state_dir="${CLAUDLOBBY_ROOT}/state/pulse"
@@ -264,7 +265,7 @@ _alert_current_bot() {
 # notice whose push the manager can act on even when the bot is the manager
 # itself (bot_subreaper_missing, #2892). It closes in _clear_current_bot too.
 _push_current_bot() {
-    debounce_notify "$state_dir" "$bot_id" "$1" _notify_current_bot "$bot_id $2 — $3" "$_mgr_token" "$_RENOTIFY_AFTER_S"
+    debounce_notify "$state_dir" "$fleet.$bot_id" "$1" _notify_current_bot "$bot_id $2 — $3" "$_mgr_token" "$_RENOTIFY_AFTER_S"
 }
 
 # _turn_waits_on
@@ -283,8 +284,8 @@ _turn_waits_on() {
 # Closes one alert's episode: its debounce marker, and the marker of its post to
 # the fleet's channel (_page_manager_subject), so the next episode posts again.
 _clear_current_bot() {
-    debounce_clear "$state_dir" "$bot_id" "$1"
-    debounce_clear "$state_dir" "$bot_id" "$1.paged"
+    debounce_clear "$state_dir" "$fleet.$bot_id" "$1"
+    debounce_clear "$state_dir" "$fleet.$bot_id" "$1.paged"
 }
 
 # _page_manager_subject <suffix> <type> <message>
@@ -301,7 +302,7 @@ _page_manager_subject() {
     bot_is_manager "$_current_bot_dir" || return 0
     [ -n "$_ESCALATION_CHAT_ID" ] || return 0
     _paged_type="$2"
-    debounce_notify "$state_dir" "$bot_id" "$1.paged" _post_manager_alert "FLEET ALERT (${fleet} manager): $3"
+    debounce_notify "$state_dir" "$fleet.$bot_id" "$1.paged" _post_manager_alert "FLEET ALERT (${fleet} manager): $3"
 }
 
 # debounce_notify's callback for _page_manager_subject: 0 once the post went
@@ -429,7 +430,7 @@ _overdue_reader_guard() {
 # Recorded to the event ledger only; deliberately no manager push, because the
 # whole point is that these are not the operator's emergency.
 _emit_new_orphans() {
-    local _o_dir="$1" _o_bot="$2" _seen="$state_dir/${2}.orphaned" _oasg _overdict _tid
+    local _o_dir="$1" _o_bot="$2" _seen="$state_dir/${fleet}.${2}.orphaned" _oasg _overdict _tid
     [ -s "$_overdue_cache" ] || return 0
     while read -r _ob _oda _oexp _oel _oasg _overdict _tid; do
         [ "$_overdict" = orphaned ] || continue
@@ -539,7 +540,7 @@ _last_turns=$(python3 -I -S -c "$_LAST_TURNS" "$LIB_DIR/lib-common.sh" "$BOTS_DI
 # ended normally: errors that come and go are one post there.
 _check_failed_turn() {
     local _nl=$'\n' _tab=$'\t' _row _ended _error _told="" _text
-    local _marker="$state_dir/$bot_id.turn_failed_alerted"
+    local _marker="$state_dir/$fleet.$bot_id.turn_failed_alerted"
     case "$_nl$_last_turns" in *"$_nl$bot_id$_tab"*) ;; *) return 0 ;; esac
     _row=$_nl$_last_turns$_nl; _row=${_row#*"$_nl$bot_id$_tab"}; _row=${_row%%"$_nl"*}
     _ended=${_row%%"$_tab"*}; _error=${_row#*"$_tab"}
@@ -548,7 +549,7 @@ _check_failed_turn() {
     _text="its last turn ended on an error ($_error) $(( ($(date +%s) - _ended) / 60 )) min ago and nothing has come after it. Send it one message: it carries on from where it stopped."
     if bot_is_manager "$bot_dir"; then
         if [ -f "$_marker" ] && marker_is_newer "$bot_dir/data/.last-tool-call" "$_marker"; then
-            debounce_clear "$state_dir" "$bot_id" turn_failed_alerted
+            debounce_clear "$state_dir" "$fleet.$bot_id" turn_failed_alerted
         fi
         _alert_current_bot turn_failed_alerted turn_failed "$_text"
         return 0
@@ -644,8 +645,8 @@ _int_or() {  # _int_or <value> <default>
 # The noise that remains is a READ-side rollup, which #930 already owns -- this
 # event is the top line of its own measurement (6,750 of the rows it counted) --
 # so every tick still emits and a "--since 10m" question stays truthful.
-_wip_payload() {   # <state_dir> <bot_id> <repo_name> <porcelain-text>
-    local state_dir="$1" bot_id="$2" repo_name="$3" porcelain="$4"
+_wip_payload() {   # <state_dir> <fleet>.<bot> <repo_name> <porcelain-text>
+    local state_dir="$1" owner="$2" repo_name="$3" porcelain="$4"
     local total untracked tracked max key hash_file ts_file cur prev_ts now_epoch
     local unchanged=0 paths="" line shown=0 tmp
     total=$(printf '%s\n' "$porcelain" | wc -l | tr -d ' ')
@@ -667,7 +668,7 @@ _wip_payload() {   # <state_dir> <bot_id> <repo_name> <porcelain-text>
     # check 3 already uses for pane_stuck -- one idiom in this file, not two.
     # It is a FLOOR and the skill row says so: it measures since this sweep
     # first saw this state, which on a fresh marker is not when the edit landed.
-    key=$(printf '%s' "${bot_id}.${repo_name}" | tr -c 'A-Za-z0-9._-' '_')
+    key=$(printf '%s' "${owner}.${repo_name}" | tr -c 'A-Za-z0-9._-' '_')
     hash_file="$state_dir/${key}.wip_hash"
     ts_file="$state_dir/${key}.wip_ts"
     cur=$(printf '%s' "$porcelain" | md5sum 2>/dev/null | cut -d' ' -f1 \
@@ -910,12 +911,12 @@ for bot_dir in "$BOTS_DIR"/*/; do
             _remind_s=$(( _STOPPED_REMIND_DAYS * 86400 ))
             _stopped_for=$(( $(date +%s) - _STOP_EPOCH ))
             if [ "$_stopped_for" -ge "$_remind_s" ]; then
-                debounce_notify "$state_dir" "$bot_id" "stopped_reminded" _notify_current_bot \
+                debounce_notify "$state_dir" "$fleet.$bot_id" "stopped_reminded" _notify_current_bot \
                     "$bot_id stopped — on purpose since $(epoch_to_iso_utc "$_STOP_EPOCH" || true) by $_STOP_BY, $(( _stopped_for / 86400 )) days ago. A reminder, not an outage: if it should run again, the manager runs claudlobby --json bot start $bot_id." "$_mgr_token" "$_remind_s"
             fi
         fi
     else
-        debounce_clear "$state_dir" "$bot_id" "stopped_reminded"
+        debounce_clear "$state_dir" "$fleet.$bot_id" "stopped_reminded"
     fi
     if [ "$_unit_missing" -eq 1 ]; then
         # one cause now: the episodes of the causes it replaces close
@@ -1127,8 +1128,8 @@ for bot_dir in "$BOTS_DIR"/*/; do
         pane_content=$(echo "$_pane_buf" | tail -5)
         if [ -n "$pane_content" ]; then
             current_hash=$(printf '%s' "$pane_content" | md5sum 2>/dev/null | cut -d' ' -f1 || printf '%s' "$pane_content" | md5 2>/dev/null || echo "nohash")
-            hash_file="$state_dir/${bot_id}.pane_hash"
-            ts_file="$state_dir/${bot_id}.pane_ts"
+            hash_file="$state_dir/${fleet}.${bot_id}.pane_hash"
+            ts_file="$state_dir/${fleet}.${bot_id}.pane_ts"
 
             if [ -f "$hash_file" ]; then
                 prev_hash=$(cat "$hash_file")
@@ -1199,7 +1200,7 @@ for bot_dir in "$BOTS_DIR"/*/; do
             if [ -n "$wip" ]; then
                 repo_name=$(basename "$repo_dir")
                 emit_fleet_event "wip_uncommitted" "pulse" \
-                    "$(_wip_payload "$state_dir" "$bot_id" "$repo_name" "$wip")" \
+                    "$(_wip_payload "$state_dir" "$fleet.$bot_id" "$repo_name" "$wip")" \
                     "$bot_dir" "$bot_id"
             fi
         done

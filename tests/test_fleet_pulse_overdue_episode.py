@@ -296,6 +296,7 @@ def test_a_row_whose_worker_respawned_never_pages(fleet, scratch_plane_env):
             assert [(bot.split("/")[-1], d["data"]["task_id"]) for bot, d in rows] == [("w1", "t-835-0001")]
             assert all(not bot.endswith("/w1") for bot, _ in _events(fleet.root, "overdue_dispatch"))
     assert runs.read_text().split() == ["--all"] * 2
+    assert (fleet.root / "state/pulse" / f"{F}.w1.orphaned").read_text() == "t-835-0001\n"
     assert [(row[0], row[-1]) for row in fleet.matcher("--orphans")] == [("w1", "t-835-0001")]
     assert pages(log) == [] and len(pages(log, "w2")) == 1, log.read_text()
 
