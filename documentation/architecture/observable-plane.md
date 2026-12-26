@@ -718,6 +718,9 @@ disagree on the same fleet. Details: `documentation/runbooks/plane-view.md`.
 - **`brief`** (`claudlobby/brief.py`) — the fleet's one read door; its
   `degraded[]` envelope says which sections were LABELED or OMITTED and why
   (an unreachable source is never an empty answer — `source_state.py`).
+  A manager's full brief also says how each bot of the team stands (BOTS,
+  `brief_bots.py`): the facts of `fleet status`, read after the brief has
+  closed its look at the plane.
 - **`plane view`** (`view.py`, the `[plane-ui]` extra) — this computer's local
   reads, as JSON on localhost and with no page: read-only by construction
   (`mode=ro` + `query_only`, no non-GET route), the channel threaded by work item,

@@ -116,7 +116,7 @@ def dispatch(args) -> CommandOutput:
         with _viewer_knobs(resolved, caller_bot=origin.bot_id if origin else None,
                            viewer=viewer):
             brief = build_brief(context.fleet, context.paths, viewer, now,
-                                selected_identity=selected_identity)
+                                selected_identity=selected_identity, bots=not args.boot)
             if usage_window is not None:
                 from ..transcript_usage import collect_bot_usage, current_context
 

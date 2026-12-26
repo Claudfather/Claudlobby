@@ -13,6 +13,7 @@ from claudlobby.plane.emit_api import emit_batch
 from claudlobby.plane.registries import SYSTEM_EVENT_SEVERITY
 from tests.plane_setup import initialize_plane
 from tests.test_brief import _find, _fleet, paths, root  # noqa: F401
+from tests.test_debounce_notify import _run
 
 NOW = datetime(2026, 9, 2, 12, 5, tzinfo=timezone.utc)
 TEAM, MANAGER, WORKER, BEGAN = "test-fleet", "ari", "alex", 25 * 60
@@ -125,6 +126,24 @@ def test_only_that_form_at_the_end_is_left_out_of_the_comparison(paths, other): 
     _record(paths, *[("keepalive_failed", "fleet", ago, {"reason": one}, "alert")
                      for ago, one in ((40, "keepalive failed for alex"), (30, other))])
     assert _brief(paths)[0]["alerts"]["team"]["problems"] == 2
+
+
+@pytest.mark.parametrize("first", ["keepalive failed for alex", "Look at the timer of alex."])
+def test_the_words_that_a_repeat_really_gets_are_left_out(paths, tmp_path, first):  # noqa: F811
+    """They come from ``debounce_notify`` itself, so a change to them there has to reach ``_REPEAT_WORDS`` too."""
+    minute, hour, day = 60, 3600, 86400
+    # How long the problem has lasted, and how many notices of it went out before.
+    repeats = ((minute, 1), (hour, 2), (hour + 5 * minute, 3), (day, 10), (2 * day + 3 * hour, 20))
+    texts = [first, *_run(tmp_path / "pulse", "".join(f"""
+        printf 'another|0' > "$state/bot1.session_alerted"
+        printf '%s|{notices}' "$(( $(date +%s) - {age} ))" > "$state/bot1.session_alerted.since"
+        debounce_notify "$state" bot1 session_alerted _notify "{first}" "manager" 0 ""
+        """ for age, notices in repeats))]
+    assert len(set(texts)) == 1 + len(repeats), "each repeat got words of its own"
+    _record(paths, *[("keepalive_failed", "fleet", 90 - 10 * at, {"reason": one}, "alert")
+                     for at, one in enumerate(texts)])
+    team = _brief(paths)[0]["alerts"]["team"]
+    assert (team["events"], team["problems"]) == (len(texts), 1), texts
 
 
 def test_the_request_of_another_event_still_tells_two_problems_apart(paths):  # noqa: F811
