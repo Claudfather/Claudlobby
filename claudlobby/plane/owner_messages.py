@@ -95,14 +95,19 @@ class OwnerMessages:
         return self._inspect(reader, **asked)
 
     @admitted_action
-    def send_and_inspect(self, reader: VerifiedReader, *, text: str, provenance: dict | None = None,
-                         **original) -> OwnerMessageObservation:
+    def send_and_inspect(self, reader: VerifiedReader, *, fleet: str, fleet_uid: str,
+                         recipient_uid: str, request_id: str, text: str,
+                         expected_grant: OwnerMessageGrant,
+                         provenance: dict | None = None) -> OwnerMessageObservation:
         """Send, then read that send's proof, both inside this one admission.
 
-        Each of the two still authorizes for itself, selectors included. A send
-        that fails ends the admission with it: whoever then inspects the original
-        request does so with ``inspect``, in an admission of its own.
+        Each of the two still authorizes for itself, selectors included. What
+        changes about the service between them is the next request's to see. A
+        failure of either ends the admission with it: whoever then inspects the
+        original request does so with ``inspect``, in an admission of its own.
         """
+        original = dict(fleet=fleet, fleet_uid=fleet_uid, recipient_uid=recipient_uid,
+                        request_id=request_id, expected_grant=expected_grant)
         self._send(reader, **original, text=text, provenance=provenance)
         with phase("inspect"):
             return self._inspect(reader, **original)

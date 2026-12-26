@@ -254,7 +254,7 @@ class OwnerActions:
                 self._recheck(reader, context, grant)
                 return {"version": 1, **{key: payload[key] for key in fields},
                         "status": "unknown"}
-            if observed is None:
+            if observed is None:  # a receipt was asked for, or the send or its look failed
                 with phase("inspect"):
                     observed = adapter.inspect(reader, **options)
             if action == "send":

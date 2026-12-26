@@ -360,6 +360,22 @@ def test_post_adapter_failure_never_marks_not_started(message_http, monkeypatch,
     assert len(calls) == 1
 
 
+@pytest.mark.parametrize("fails, status", [(1, "delivered"), (2, "unknown")])
+def test_a_look_that_fails_after_its_send_is_repeated_once_and_the_send_never(message_http, monkeypatch, fails, status):
+    _, client, _, _, _, ctx, _, _ = message_http
+    calls = native_receiver(monkeypatch)
+    look, looks = owner_actions.OwnerMessages._inspect, []
+    def failing(self, *args, **kwargs):
+        looks.append(1)
+        if len(looks) <= fails:
+            raise KeyError("private unreadable request")
+        return look(self, *args, **kwargs)
+    monkeypatch.setattr(owner_actions.OwnerMessages, "_inspect", failing)
+    response = post(client, "send", {**metadata(context(client), ctx.bots["worker"].uid), "body": "Sent once"})
+    assert response.status_code == 200 and response.json()["status"] == status
+    assert "private" not in response.text and len(calls) == 1 and len(looks) == 2
+
+
 def test_reused_delivered_uuid_refusal_does_not_claim_original_rejected(message_http, monkeypatch):
     _, client, adapter, _, owner, ctx, _, _ = message_http
     calls = native_receiver(monkeypatch)
