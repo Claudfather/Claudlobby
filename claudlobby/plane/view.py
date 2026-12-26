@@ -95,6 +95,7 @@ from .owner_source import SourceUnavailable, source_host_uid
 from .spool import oldest_spooled_at, scan_spool
 from .ingest import now_iso as _now_iso
 from .inventory import crews, fleet_of, qualified, qualified_labels
+from .mission_read import NOT_TOLD, missions
 from .inventory import short_alias as _short
 from .registry_read import shown_fleet_names
 from .presence import STALE_AFTER_S, _parse_iso, derive_presence, presence_counts
@@ -278,7 +279,7 @@ _QUERY_PROGRESS_STEPS = 10_000
 # a null statement is deliberately not an attribution to their internal SQL.
 _OVERVIEW_QUERY_PHASES = {
     "query_start": None, "overview": None, "capture_config": None,
-    "heartbeat": None, "bot_directories": None, "fleet_actors": None,
+    "heartbeat": None, "bot_directories": None, "fleet_actors": None, "missions": None,
     "reader_module": None, "fleets": None, "presence": None,
     "open_assignments": "OPEN_ASSIGNMENTS_AT_SQL", "task_summary": None,
     "newest_report": "_NEWEST_REPORT_SQL", "reports_since": "_REPORTS_SINCE_SQL",
@@ -1990,6 +1991,8 @@ def _fetch_overview(conn: sqlite3.Connection, paths: Paths, live: list,
       (provisional) part disclosed beside it, never absorbed.
     * `crew` — the bots on record now with their shown names, so a screen that has only the strip can
       name one. `bots` counts more: removed ones, and those only a message named.
+    * `mission`, `mission_more`, `mission_change` — the team's saved mission and where a change of it stands
+      (`mission_read.missions`); None where nobody can tell, never "" for that.
     * `presence` — `derive_presence` over the SAME scoped halves the
       presence panel uses; `live_poll` says whether the sampler answered.
     * `open` — the MATCHER's rule, `OPEN_ASSIGNMENTS_AT_SQL` per actor as
@@ -2046,6 +2049,7 @@ def _fetch_overview(conn: sqlite3.Connection, paths: Paths, live: list,
     pr = phase("reader_module", lambda: _plane_readers(paths))
     fl = phase("fleets", lambda: _fetch_fleets(conn, actors))
     crew = phase("fleets", lambda: crews(conn))
+    mission_of = phase("missions", lambda: missions(root, paths.package.installation))
     # Same admitted snapshot and canonical first pages; no cross-request cache.
     task_pages = phase("task_summary", lambda: task_board_candidate_pages(
         conn, fleet_uids=(f["uid"] for f in fl["fleets"])))
@@ -2138,6 +2142,7 @@ def _fetch_overview(conn: sqlite3.Connection, paths: Paths, live: list,
                 acked_by, acked_at = _short(ack["by"]), ack["acked_at"]
         rows.append({
             "alias": alias, "uid": f["uid"], "display_name": f["display_name"],
+            **mission_of.get(alias, NOT_TOLD),
             "crew": crew.get(alias, []), "bots": f["bots"], "provisional": f["provisional"],
             "presence": {"counts": presence_counts(verdicts),
                          "live_poll": live_poll},

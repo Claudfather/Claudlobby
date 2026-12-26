@@ -364,10 +364,10 @@ to an empty one leaves the team or member with no mission. That is refused while
 The texts stay on the host, in `state/mission-texts/`, readable only by the account that runs the fleet.
 Missions replaced before this was added were not kept.
 
-Mission editing is available on the command line (`claudlobby config mission ...`). The
-website's connections, both the HTTPS connection and the SSH carrier, refuse every
-`mission-*` operation with 403, until the workspace carries instruction edits as runs the
-person confirms one at a time.
+Mission editing is available on the command line (`claudlobby config mission ...`), and from the
+workspace as a run that the person confirms on [one card](architecture/front-end-contract.md#changing-a-mission).
+The website's connections, both the HTTPS connection and the SSH carrier, refuse every
+`mission-*` operation with 403.
 
 `claudlobby host owner allow-mission` and `revoke-mission` keep a paired person's mission
 grant, and `host owner status` lists it. No connection uses that grant yet.

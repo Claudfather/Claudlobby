@@ -87,16 +87,20 @@ def _shown(origin):
 
 
 def _waiting(access, installation):
-    """``busy`` while an update is pending or ended unhealthy, or a team start is planning or launching;
+    """``busy`` while an update is pending or ended unhealthy, or a team start is planning or launching. One that
+    stopped nobody and is only not closed yet is no reason: the next change closes it (``mission_edit._apply_reviewed``);
     then ``goal_unsent`` while a team on this computer waits for its start's finish (``finish_waits``),
     which a team run with no goal gives it. The start comes first; the change is asked again after it."""
     from ..git_update import UpdateError, read_update
+    from .mission_read import ends_by_itself
     from .team_start import finish_waits, team_state
     try:
         record = read_update(installation)
+        pending = (record is not None and (record["phase"] != "done" or bool(record.get("health_errors")))
+                   and not ends_by_itself(installation, record))
     except UpdateError:
-        raise AccessDenied("busy") from None
-    if record is not None and (record["phase"] != "done" or record.get("health_errors")):
+        pending = True
+    if pending:
         raise AccessDenied("busy")
     state = team_state(access, installation)
     if state["state"] in ("planning", "launching"):
@@ -272,18 +276,16 @@ def plan_change(access, package, intent, fleet, name):
                          roots=roots, bots=bots, present=present)
 
 
-class ProjectChange:
-    """One planned change, as the run asks it: its card, its expiry and what it stood on."""
+class CardChange:
+    """One reviewed edit of a team that a person approves on a card of its own (``action``): the yes binds that very
+    card, and the edit is recorded under a label made from it. A subclass sets ``card``, whose ``request_id`` and
+    ``expires_at`` are the edit's."""
 
-    def __init__(self, access, package, intent, path, change, owner, card, review, *, roots=None, bots=None,
-                 present=frozenset()):
-        self.access, self.package, self.intent, self.path = access, package, intent, path
-        self.change, self.owner, self.card, self._review = change, owner, card, review
-        self.fleet, self.name, self.request_id = card["fleet"], card["name"], card["request_id"]
-        self.expires_at = card["expires_at"]
-        # What an Add or a New stood on: the repository's root commits (None while it did not exist), the
-        # team's bot folders and those that keep a matching copy.
-        self.roots, self.bots, self.present = roots, bots or {}, frozenset(present)
+    action = None
+
+    def __init__(self, access, package, owner, card):
+        self.access, self.package, self.owner, self.card = access, package, owner, card
+        self.fleet, self.request_id, self.expires_at = card["fleet"], card["request_id"], card["expires_at"]
         self.label = None
 
     def approved(self, digest, expires_at):
@@ -295,7 +297,7 @@ class ProjectChange:
         if (not isinstance(digest, str) or _DIGEST.fullmatch(digest) is None
                 or type(expires_at) not in (int, float) or not expires_at <= self.expires_at):
             raise AccessDenied("invalid_request")
-        shown = {"action": self.intent, "scope": self.card, "expires_at": expires_at}
+        shown = {"action": self.action, "scope": self.card, "expires_at": expires_at}
         if not hmac.compare_digest(hashlib.sha256(wire(shown).rstrip(b"\n")).hexdigest(), digest):
             raise AccessDenied("invalid_request")
         bound = json.dumps([self.owner[0], self.owner[1], self.request_id, digest], separators=(",", ":"))
@@ -304,20 +306,13 @@ class ProjectChange:
     def authority(self):
         """The card's label, the same at every call while the owner and the workspace binding still
         stand (read fresh each time); ``preview_lapsed`` otherwise."""
-        from .team_answer import _owner
-        try:
-            current = _owner(self.access)
-        except AccessDenied:
-            raise AccessDenied("preview_lapsed") from None
-        if current != self.owner or self.label is None:
+        CardChange.stands(self)
+        if self.label is None:
             raise AccessDenied("preview_lapsed")
         return self.label
 
     def stands(self):
-        """When the yes arrives: ``preview_lapsed`` unless the owner and the workspace binding still
-        stand; for an Add or a New, ``copy_differs`` when a bot's copy no longer matches the repository's
-        root commits read for the card. ``unreadable`` when that cannot be read in time. A Remove's open
-        work is read once, under the update lock."""
+        """When the yes arrives: ``preview_lapsed`` unless the owner and the workspace binding still stand."""
         from .team_answer import _owner
         try:
             current = _owner(self.access)
@@ -325,6 +320,34 @@ class ProjectChange:
             raise AccessDenied("preview_lapsed") from None
         if current != self.owner:
             raise AccessDenied("preview_lapsed")
+
+    def _reserved(self):
+        from ..git_update import read_update
+        try:
+            record = read_update(self.package.installation)
+        except Exception:
+            return False
+        return bool(record) and record.get("request_id") == self.request_id and not record.get("mission_refused")
+
+
+class ProjectChange(CardChange):
+    """One planned change, as the run asks it: its card, its expiry and what it stood on."""
+
+    def __init__(self, access, package, intent, path, change, owner, card, review, *, roots=None, bots=None,
+                 present=frozenset()):
+        super().__init__(access, package, owner, card)
+        self.action = self.intent = intent
+        self.path, self.change, self._review, self.name = path, change, review, card["name"]
+        # What an Add or a New stood on: the repository's root commits (None while it did not exist), the
+        # team's bot folders and those that keep a matching copy.
+        self.roots, self.bots, self.present = roots, bots or {}, frozenset(present)
+
+    def stands(self):
+        """When the yes arrives: ``preview_lapsed`` unless the owner and the workspace binding still
+        stand; for an Add or a New, ``copy_differs`` when a bot's copy no longer matches the repository's
+        root commits read for the card. ``unreadable`` when that cannot be read in time. A Remove's open
+        work is read once, under the update lock."""
+        super().stands()
         if INTENTS[self.intent] == "add":
             self.bots, self.present = _copies(self.access, self.package, self.fleet, self.name, self.path,
                                               self.roots, deadline=time.monotonic() + READ_SECONDS)
@@ -404,14 +427,6 @@ class ProjectChange:
             if title is not None:
                 raise ProjectInUse(title)
         yield
-
-    def _reserved(self):
-        from ..git_update import read_update
-        try:
-            record = read_update(self.package.installation)
-        except Exception:
-            return False
-        return bool(record) and record.get("request_id") == self.request_id and not record.get("mission_refused")
 
     def apply(self):
         """Dispatch the reviewed change; returns ``{"state": "projects_changing", "request_id"}`` at once.
