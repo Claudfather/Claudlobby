@@ -1657,7 +1657,7 @@ def _begin_progress(record, *, entering):
         prior["stage"] = error.get("stage") if isinstance(error, dict) else None
     record.pop("runtime_wait", None)
     record.pop("job_outcome", None)
-    for noted in ("changed_input", "waited_out"):  # the run looks again
+    for noted in ("changed_input", "waited_out", "looked"):  # the run looks again
         record.pop(noted, None)
     # A vanished session can skip the checkpoint altogether on re-entry.
     # Its old wait is over even then. Preserve the operation and any proof.
@@ -2961,10 +2961,10 @@ def unfinalized_addition(record):
 
 
 def unfinalized_update(record):
-    """An ordinary update whose preparation did not finish. A first install, a sealed conversion and a
-    reviewed edit are never read as one: each has its own way back."""
+    """An ordinary update, or a mission or project change, whose preparation did not finish. A first install and a
+    sealed conversion are never read as one: each has its own way back."""
     return _unfinished_preparation(record) and all(record.get(key) is None for key in (
-        "addition_scope", "initialization_scope", "conversion_scope", "mission_edit"))
+        "addition_scope", "initialization_scope", "conversion_scope"))
 
 
 def _addition_temporary(path, request_id):
@@ -3072,15 +3072,17 @@ def _put_back_replaced(store, request_id):
 
 
 def _stand_refused(store, record, reason):
-    """The one step that ends the closing of a mission or project change: its own record stands on, as that of a
-    change refused while it was prepared does. The next change or update may take its place, and only then is its
-    receipt archived, as every change's is (``UpdateStore.save``)."""
+    """The one step that ends the closing of a mission or project change: its own record stands on, as refused. The
+    next change or update may take its place, and only then is its receipt archived, as every change's is
+    (``UpdateStore.save``)."""
     kept = ("schema", "installation", "data_root", "request_id", "before", "target", "dependencies", "mission_edit",
             "settled_before")
     refused = {**{key: record[key] for key in kept if key in record}, "config_fingerprint": None, "finalized": False,
                "scope": {}, "quiet": {}, "phase": "done", "maintenance": False, "git_complete": False,
                "mission_refused": True, "config_committed": False, "health_errors": {},
-               "stage_error": {"stage": "quiesce", "detail": reason}}
+               "stage_error": {"stage": record["phase"], "detail": reason}}
+    if record["phase"] == "prepare" and isinstance(record.get("stage_error"), dict):
+        refused["stage_error"] = record["stage_error"]
     _write(store.state / "update.json", json.dumps(_validate(store.installation, refused), sort_keys=True,
                                                    separators=(",", ":")).encode())
     _sync(store.state)
@@ -3129,13 +3131,13 @@ def changed_words(record):
         return None
     adds, edits = record.get("addition_scope") is not None, record.get("mission_edit") is not None
     said = _changed_since(record, changed["path"]) + " No bot was stopped. "
-    if down := changed["down"]:
+    if (down := changed["down"]) and not changed["can_close"]:
         return said + (f"{', '.join(down)} went down since, and only this update starts {'it' if len(down) == 1 else 'them'} "
                        "again. Undo the change, then run host update continue.")
     if not changed["can_close"]:  # prepared by an updater that did not keep the record this one replaced
         return said + "To go on, undo the change, then run host update continue."
     if edits:
-        return f"{said}Nothing was changed.{_start_again((), *_CHANGE_AGAIN)}"
+        return f"{said}Nothing was changed.{_went_down(down)}{_start_again(down, *_CHANGE_AGAIN)}"
     return said + ("To take the change in, run host update continue to clear this start, then plan it again. "
                    "To go on without the change, undo it, then run host update continue." if adds else
                    "To take the change in, run host update apply again. To go on without it, undo the change, "
@@ -3170,13 +3172,13 @@ def waited_words(record):
 def _ran_out(record):
     """An update that gave up before its first stop, and that nobody has to go on with: it closes by itself. A mission
     or project change does so whatever ended its run: open, it would hold back every approval, stop and other change,
-    and who asked for it can ask again. It stays only for a bot that this update alone can start again."""
+    and who asked for it can ask again. It stays only for a bot that this update alone can start again, so whoever
+    closes one looks at the bots first (``update_operation.look_again`` keeps the answer as ``looked``)."""
     if not untouched_update(record):
         return False
-    waited, changed = record.get("waited_out") or {}, record.get("changed_input") or {}
     if record.get("mission_edit") is None:
-        return bool(waited.get("can_close"))
-    return record.get("job_outcome") is not None and all(note.get("can_close", True) for note in (waited, changed))
+        return bool((record.get("waited_out") or {}).get("can_close"))
+    return record.get("job_outcome") is not None and (record.get("looked") or {}).get("can_close", True)
 
 
 def _who(out):
@@ -3203,7 +3205,11 @@ def _how_to_help(out):
     """What a person can do for the next update, which does not wait for a stopped bot and leaves it stopped."""
     pane, down = _pane(out), out["down"]
     return ((f" Look at {pane}, or stop {'it' if pane == 'its pane' else 'them'} with claudlobby bot stop NAME."
-             if pane else "") + (f" {_named(down)} went down since and can start again." if down else ""))
+             if pane else "") + _went_down(down))
+
+
+def _went_down(down):
+    return f" {_named(down)} went down since and can start again." if down else ""
 
 
 #: The way on after a mission or project change that was refused: its approval was for that one request.
@@ -3241,8 +3247,13 @@ def _look_for_a_change(store, record):
 
 def _why_it_stopped(record):
     """The reason that the record keeps of its last run, as one sentence."""
-    return ((_stage_reason(record, (record.get("stage_error") or {}).get("detail")) or "It stopped before it began")
-            .rstrip(".") + ".")
+    return ((_no_way_on(_stage_reason(record, (record.get("stage_error") or {}).get("detail")))
+             or "It stopped before it began").rstrip(".") + ".")
+
+
+def _no_way_on(reason):
+    """The reason without the way on that some of them end with: a change that is refused has another one."""
+    return reason.replace(", then run claudlobby host update continue", "")
 
 
 def _closed_path(state, request_id):
@@ -3262,9 +3273,9 @@ def _read_closed(state, request_id):
 
 def _closed_words(closed):
     return closed["reason"] + (" Plan it again." if closed["addition"] else
+                               _start_again(closed.get("down"), *_CHANGE_AGAIN) if closed.get("edit") else
                                " Once that is put right, run host update apply." if closed.get("refused") else
-                               _start_again(closed.get("down"), *(_CHANGE_AGAIN if closed.get("edit") else
-                                                                  ("Run host update apply",))))
+                               _start_again(closed.get("down"), "Run host update apply"))
 
 
 def closing_update(store, record):
@@ -3289,7 +3300,8 @@ def _note_closing(store, record, reason, *, file=None, by_itself=False, down=(),
         "request_id": record["request_id"], "target": record["target"],
         "addition": record.get("addition_scope") is not None, "at": _epoch(), "file": file, "reason": reason,
         "by_itself": by_itself, "down": list(down), "refused": refused,
-        **({"edit": True} if edits else {"stands": stands and stands["request_id"]})}, sort_keys=True).encode())
+        **({"edit": True, "busy": (record.get("waited_out") or {}).get("busy", [])} if edits else
+           {"stands": stands and stands["request_id"]})}, sort_keys=True).encode())
 
 
 def close_untouched_update(store):
@@ -3313,15 +3325,17 @@ def close_untouched_update(store):
         elif by_itself and (record.get("waited_out") or {}).get("can_close"):
             file, down = None, record["waited_out"]["down"]
             reason = f"{_held_up(record)} {ended}{_how_to_help(record['waited_out'])}"
-        elif edits and by_itself and changed_words(record) is None:
-            file, reason = None, f"{_why_it_stopped(record)} {ended}"
-        elif changed_words(record) is None or not changed["can_close"]:
+        elif edits and by_itself:
+            down = (record.get("looked") or {}).get("down", [])
+            file = _redacted(_short_paths(record, changed["path"])) if changed else None
+            why = _changed_since(record, changed["path"]) if changed else _why_it_stopped(record)
+            reason = f"{why} {ended}{_went_down(down)}"
+        elif edits or changed_words(record) is None or not changed["can_close"]:
             raise UpdateError("only an update that touched nothing can be closed")
         else:
             file = _redacted(_short_paths(record, changed["path"]))
-            reason = _changed_since(record, changed["path"]) + (
-                f" {ended}" if edits else " No bot was stopped, and "
-                + ("the start was cleared." if adds else "the update was closed."))
+            reason = _changed_since(record, changed["path"]) + " No bot was stopped, and " + (
+                "the start was cleared." if adds else "the update was closed.")
         _note_closing(store, record, reason, file=file, by_itself=by_itself, down=down)
     _application_stage(store, "retire-render")  # the marks on the bots, then the render
     _discard_candidate_checkout(store, record)
@@ -3355,23 +3369,28 @@ def _why_refused(store, record, exc):
 
 
 def _closes_unprepared(store, record):
-    """An ordinary update that was not prepared to its end and whose replaced record is kept, so it can be closed."""
-    return unfinalized_update(record) and replaced_record(store, record["request_id"]).is_file()
+    """An ordinary update or a change that was not prepared to its end, and that can be closed (``can_end``)."""
+    return unfinalized_update(record) and can_end(store, record)
 
 
 def close_refused_update(store, exc):
-    """Close an ordinary update that its own preparation refused with ``exc``, and return what a person reads.
+    """Close an ordinary update, or a mission or project change, that its own preparation refused with ``exc``, and
+    return what a person reads.
 
     Nothing was stopped for it. Standing on, it would give the same refusal again and hold back every other
-    update, the one with the repair included (#2733). None for one that was cut off, which `continue` goes on with,
-    and for any record that is not closed here: it stays as it is.
+    update, the one with the repair included (#2733). None for an update that was cut off, which `continue` goes on
+    with, and for any record that is not closed here: it stays as it is. A change that was cut off is closed too:
+    whoever approved it is told that nothing was changed.
     """
     record = store.load()
-    if not _closes_unprepared(store, record) or _cut_off(exc):
+    edits = record.get("mission_edit") is not None
+    if not _closes_unprepared(store, record) or _cut_off(exc) and not edits:
         return None
     try:
-        _note_closing(store, record, f"The update to {record['target']} was refused while it was being prepared: "
-                      f"{_why_refused(store, record, exc)} Nothing was stopped, and the update was closed.",
+        why = _why_refused(store, record, exc)
+        _note_closing(store, record, f"{_no_way_on(why)} Nothing was stopped or changed." if edits else
+                      f"The update to {record['target']} was refused while it was being prepared: "
+                      f"{why} Nothing was stopped, and the update was closed.",
                       by_itself=True, refused=True)
         close_untouched_update(store)
     except Exception as failed:
@@ -3379,23 +3398,6 @@ def close_refused_update(store, exc):
         closed = closing_update(store, record)
         return closed and _closing_view(closed)["message"]
     return _closed_words(closing_update(store, record))
-
-
-def _refuse_unprepared_change(store, exc):
-    """End a mission or project change whose preparation ended with ``exc``: its record stands on as refused, and
-    another change or a host update may take its place. Returns why, or None for any other record."""
-    record = store.load()
-    if not record.get("mission_edit") or not unconsented_candidate(record):
-        return None
-    why = _why_refused(store, record, exc)
-    if not isinstance(record.get("stage_error"), dict):
-        record["stage_error"] = {"stage": "prepare", "detail": why}
-        store.save(record)
-    # Existing retirement verifies and removes only this render's scratch.
-    record = _retire_candidate_render(store, record)
-    record.update(phase="done", mission_refused=True, config_committed=False, health_errors={})
-    store.save(record)
-    return why
 
 
 def _admit_another(store, target, from_prepared_remote):
@@ -3410,10 +3412,14 @@ def _admit_another(store, target, from_prepared_remote):
 
 
 def _close_for_another(store, record):
-    """Close an ordinary update that was cut off while it was being prepared, because another one is asked for;
-    returns the record that stands again."""
-    _note_closing(store, record, f"The update to {record['target']} was still being prepared when another one was "
-                  "asked for. Nothing was stopped, and the update was closed.")
+    """Close an ordinary update, or a change, that was cut off while it was being prepared, because another update is
+    asked for; returns the record that stands then."""
+    if record.get("mission_edit") is not None:
+        why = "The change was still being prepared when an update was asked for. Nothing was stopped or changed."
+    else:
+        why = (f"The update to {record['target']} was still being prepared when another one was asked for. Nothing was "
+               "stopped, and the update was closed.")
+    _note_closing(store, record, why)
     return close_untouched_update(store)
 
 
@@ -3529,8 +3535,9 @@ def _prepare_update_locked(store, *, target=None, initialization=None, prepare_o
     if (pending and target not in (None, record["target"]) and expected_request_id is None
             and _closes_unprepared(store, record)):
         target, from_prepared_remote = _admit_another(store, target, from_prepared_remote), False
-        stopped, record = record["target"], _close_for_another(store, record)
-        _say(f"The stopped update to {stopped} is closed.")
+        stopped = "change" if record.get("mission_edit") is not None else f"update to {record['target']}"
+        record = _close_for_another(store, record)
+        _say(f"The stopped {stopped} is closed.")
         pending = _pending(record)
     if pending and target is not None and target != record["target"]:
         raise UpdateError(waited_words(record) or "continue the existing frozen target before requesting another")
@@ -3597,12 +3604,10 @@ def _prepare_update_locked(store, *, target=None, initialization=None, prepare_o
                 prepare_application_operation(store, install_directory=Path(authorized["directory"]),
                                               interpreter=Path(authorized["interpreter"]))
             except UpdateError as exc:
-                if (why := _refuse_unprepared_change(store, exc)) and not isinstance(exc, MissionConflict):
-                    raise MissionConflict(
-                        f"{why} Nothing was stopped or changed.{_start_again((), *_CHANGE_AGAIN)}") from exc
-                if why or (closed := close_refused_update(store, exc)) is None:
+                edits = record.get("mission_edit") is not None
+                if (closed := close_refused_update(store, exc)) is None or isinstance(exc, MissionConflict):
                     raise
-                raise UpdateError(closed) from exc
+                raise (MissionConflict if edits else UpdateError)(closed) from exc
     record = store.load()
     if prepare_only and (record["phase"] != "quiesce" or not record.get("finalized", True)):
         raise UpdateError("first-install preparation has not finalized its configuration")
@@ -4300,7 +4305,8 @@ def _unfinished_text(root, record, failure):
     if record is None or record["phase"] == "done" and not record.get("health_errors"):
         return None
     def clip(value, limit=300):
-        return _redacted(" ".join(str(value).split()))[:limit]
+        value = " ".join(str(value).split())
+        return _redacted(value if record.get("mission_edit") is None else _no_way_on(value))[:limit]
     if words := changed_words(record) or waited_words(record):  # with its own ways on, and no bot is down for it
         return f"FLEET ALERT: host update {record['request_id']} did not finish (root {root}, phase {record['phase']}): {words}"
     request = record["request_id"]
@@ -4322,9 +4328,9 @@ def _unfinished_text(root, record, failure):
         cause = clip(_stage_reason(record, error.get("detail"))) if isinstance(error, dict) else ""
     cause = cause or "it stopped before it finished"
     bots = "".join(f"{words}. " for words in (_bots_down(record), _bots_told_to_start(record)) if words)
-    if record.get("mission_edit") is not None and _ran_out(record):
+    if record.get("mission_edit") is not None and _ran_out(record):  # the bots are looked at after this
         return (f"FLEET ALERT: host update {request} did not finish (root {root}, phase {record['phase']}): "
-                f"{cause.rstrip('.')}. Nothing was stopped or changed.{_start_again((), *_CHANGE_AGAIN)}")
+                f"{cause.rstrip('.')}. Nothing was stopped or changed. To go on, read claudlobby host update status.")
     return (f"FLEET ALERT: host update {request} did not finish "
             f"(root {root}, phase {record['phase']}): {cause}. {bots}Whatever it stopped and has not "
             "restored stays down: read claudlobby host update status, then run claudlobby host "
@@ -4669,7 +4675,10 @@ def _close_waited_out(store):
     wait for somebody to finish it. Its notice and its Plane event are out by now. Whatever goes wrong here, the next
     entry closes it (``clear_unfinalized_addition``)."""
     try:
-        if _ran_out(store.load()):
+        record = store.load()
+        if _ran_out(record) and record.get("mission_edit") is not None:
+            record = _application_stage(store, "check-inputs")  # a run that was ended has not looked at the bots
+        if _ran_out(record):
             close_untouched_update(store)
     except Exception as exc:
         _say(f"claudlobby update: this update was not closed: {type(exc).__name__}: {_reason({}, exc)}")
@@ -4680,13 +4689,14 @@ def _closed_since(store, record):
     and that older one reads as done. None when there is none, and from the next update on."""
     if _pending(record):
         return None
-    if record is not None and record.get("mission_refused"):
-        closed = _read_closed(store.state, record["request_id"])
-        return closed and f"The last change was refused at {_utc(closed['at'])}: {_closed_words(closed)}"
     stands = None if record is None else record["request_id"]
     kept = [_read_closed(store.state, path.stem) for path in (store.state / "closed-updates").glob("*.json")]
-    last = max((closed for closed in kept if closed is not None and closed.get("stands", "") == stands),
+    # A refused change is the record that stands.
+    last = max((closed for closed in kept if closed is not None
+                and (closed["request_id"] if closed.get("edit") else closed.get("stands", "")) == stands),
                key=lambda closed: closed["at"], default=None)
+    if last is not None and last.get("edit"):
+        return f"The last change was refused at {_utc(last['at'])}: {_closed_words(last)}"
     if last is None or not last["by_itself"]:
         return None
     return f"A later update was closed at {_utc(last['at'])}: {_closed_words(last)}"
@@ -5560,7 +5570,7 @@ _PROGRESS_ACTIONS = {
 def _progress_text(frame, away=None):
     def show(value):
         return "?" if value is None else str(value)
-    left = frame["stopped"] if frame["state"] in ("health_issues", "request_changed") else None
+    left = frame["stopped"] if frame["state"] in ("health_issues", "request_changed", "refused") else None
     parts = [*filter(None, [left]), frame["observed_at"], frame["request_id"] or "No verified request",
              f'Attempt {show(frame["attempt"])} · entry {show(frame["entry_seq"])}',
              f'{frame["phase"] or "unknown phase"} · {frame["state"]} · worker {frame["worker"]}']
@@ -5734,7 +5744,9 @@ def _add_now(installation, frame):
     if record is None or record["request_id"] != frame["request_id"]:
         return
     now = _status_now(installation, record)
-    if "stopped" in now and frame["next"] in ("continue", "repair"):
+    if record.get("mission_refused"):
+        frame["stopped"] = _closed_since(UpdateStore(installation), record)
+    elif "stopped" in now and frame["next"] in ("continue", "repair"):
         frame["stopped"] = now["stopped"]["message"]
     elif "running" in now:
         frame["running"] = now["running"]["message"]
@@ -5836,7 +5848,8 @@ def _stay(installation, args, result):
     files = (" It works with the files as they were when it was prepared: after a later edit, run this again when it "
              "is done.") if applies else ""
     if job.get("dispatch") != "attached":
-        said = (f"{name} goes on, as a job of its own.{files}" if record["job_dispatch"]["attempt"] > 1
+        again = (record.get("job_dispatch") or {}).get("attempt", 1) > 1  # a change can be refused by now
+        said = (f"{name} goes on, as a job of its own.{files}" if again
                 else f"{name} has been started, as a job of its own.")
     elif applies and _other_run(record):
         raise UpdateError(f"{name} is running, so no update was started. To watch it: {_WATCH}. When it is done, run "

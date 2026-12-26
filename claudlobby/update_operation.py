@@ -588,10 +588,12 @@ def note_changed_input(store, adapter):
         error = exc
     note = None
     if error is not None and error.path is not None:
-        # A bot that went down meanwhile is started again only by this update: a new one would take it as stopped.
-        down = bots_that_went_down(record, adapter)
-        note = {"path": str(error.path), "down": down,
-                "can_close": not down and can_end(store, record)}
+        if record.get("mission_edit") is not None:
+            note = _may_close(store, record, adapter)
+        else:  # a bot that went down meanwhile is started again only by this update: a new one would take it as stopped
+            down = bots_that_went_down(record, adapter)
+            note = {"down": down, "can_close": not down and can_end(store, record)}
+        note["path"] = str(error.path)
     if record.get("changed_input") != note:
         record["changed_input"] = note
         store.save(record)
@@ -602,10 +604,15 @@ def look_again(store, adapter):
     """What holds now for an update that touched nothing and whose job has ended. An answer that its job kept can be
     old: when the computer went down since, so did the bots."""
     record = store.load()
-    if out := record.get("waited_out"):
-        record["waited_out"] = {**out, **_may_close(store, record, adapter)}
+    out, edits = record.get("waited_out"), record.get("mission_edit") is not None
+    if out or edits:
+        now = _may_close(store, record, adapter)
+        if out:
+            record["waited_out"] = {**out, **now}
+        if edits:  # whatever ended its run
+            record["looked"] = now
         store.save(record)
-        if record["waited_out"]["can_close"]:
+        if now["can_close"]:
             return  # it is closed now, whatever the files say
     note_changed_input(store, adapter)
 
@@ -688,10 +695,13 @@ def _may_close(store, record, adapter):
     only their sessions are gone, this update can start them again, and a new one would take them as stopped, so it
     stays. Once their units are down too, closing it lets them start without a person (``past_finishing``). An addition
     never closes itself: its name and its files are reserved. A mission or project change does: the person who approved
-    it is told that nothing was changed, and open it would hold back every approval, stop and other change."""
+    it is told that nothing was changed, and open it would hold back every approval, stop and other change. That
+    nobody was stopped is asked of the service manager too, for every bot: where it can't tell, the change stays."""
     try:
         down = bots_that_went_down(record, adapter)
-        stays = bool(down) and not past_finishing(record, adapter)
+        asks = bool(down) or record.get("mission_edit") is not None
+        finished = asks and past_finishing(record, adapter)
+        stays = bool(down) and not finished
     except _UNREAD:
         down, stays = [], True
     return {"down": down, "can_close": (not stays and untouched_update(record) and record.get("addition_scope") is None

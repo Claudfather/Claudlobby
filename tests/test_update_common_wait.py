@@ -25,7 +25,7 @@ from tests.prepared_computer import saved_copies_unchanged  # noqa: F401
 from tests.test_add_team_or_bot import BOTS, _add, _bots, _in_use
 from tests.test_git_update import _frame, _progress_record
 from tests.test_projects_edit import LABEL, _host as _project_team, _origin
-from tests.test_update_operation import Store, _two_bots
+from tests.test_update_operation import Store, _scope, _two_bots
 
 NEAR = ("An update is about to restart your team. Finish the step you are in, commit, start nothing new, and tell your "
         "busy bots.")
@@ -54,6 +54,9 @@ class Clock:
                 self.then.pop(at)()
 
 
+UP = "enabled loaded active"
+
+
 class Sessions:
     """The bots' sessions: one in `busy` is in a turn, one in `gone` is not there, one in `unreadable` can't be read."""
 
@@ -64,6 +67,8 @@ class Sessions:
         label = args[1]
         if function == "svc_bot_session_observe":
             return SimpleNamespace(returncode=0, stdout="absent" if label in self.gone else "ready", stderr="")
+        if function == "svc_activation_snapshot":  # every unit is as the update found it
+            return SimpleNamespace(returncode=0, stdout=UP, stderr="")
         assert function == "svc_bot_native_session", function
         self.looks.append(label)
         if label in self.gone | self.unreadable:
@@ -95,6 +100,9 @@ def scene(tmp_path, monkeypatch, clock, leads):
     del data["mission_edit"]
     data.update(maintenance=False, git_complete=False, job_dispatch={"state": "entered", "attempt": 1},
                 runner_progress={"entered": {}})
+    for key in ("a-worker", "bot"):
+        data["consumers"][key]["intent"].update(installed=[{"path": f"/units/{key}"}], saved_native=UP)
+    data["scope"] = _scope(data["consumers"])
     store, sessions, stops = Store(data), Sessions(), []
     store.state = tmp_path / "state"
     store.state.mkdir()
@@ -729,14 +737,15 @@ def test_a_change_whose_wait_ran_out_is_refused_and_the_next_one_may_follow(chan
     assert "closed" not in updater._status(case.installation, "status")
 
 
-def test_a_watch_of_a_refused_change_says_why(change, capsys):
+@pytest.mark.parametrize("stay", [True, False])
+def test_a_watch_of_a_refused_change_says_why(change, capsys, stay):
     asked = change.ask()["request_id"]
     _run(change)
     capsys.readouterr()
     code = updater._follow_progress(change.installation, SimpleNamespace(expected_request=asked, watch=True, json=False),
-                                    stay=True)
+                                    stay=stay)
     said = " ".join(capsys.readouterr().out.split())
-    assert code == 6 and "Nothing was stopped or changed." in said and said.endswith(ASK_AGAIN)
+    assert code == 6 and "Nothing was stopped or changed." in said and ASK_AGAIN in said
 
 
 def test_a_change_that_stopped_a_bot_stays_open_and_continue_goes_on_with_it(change, monkeypatch):
@@ -770,6 +779,32 @@ def test_a_change_stays_open_for_a_bot_that_only_it_can_start_again(change):
     case.clock.then = {60: lambda: case.gone.add(unit)}
     assert _run(case).endswith(f"went down since, and only this update starts it again. {GO_ON}")
     assert read_update(case.installation)["request_id"] == asked and case.stands(asked)["phase"] == "quiesce"
+    case.busy.clear()
+    updater.apply_or_continue(case.installation)
+    assert _run(case) is None and case.stands(asked)["phase"] == "done"
+
+
+@pytest.mark.parametrize("ended", ["wait", "run"])
+def test_a_change_stays_open_while_the_service_manager_cannot_tell_of_a_bot(change, monkeypatch, ended):
+    """The record says that nobody was stopped. The service manager has to say so too, of every bot."""
+    case, lock, answer, states = change, _index_lock(change), change.native.call, dict(change.native.states)
+    unit = next(unit for unit in states if unit.endswith(("reviewer.service", "sample-manager.service")))
+    asked = case.ask()["request_id"]
+
+    def silent(function, *args, timeout=30):
+        if function == "svc_activation_snapshot" and args[1] == unit:
+            return SimpleNamespace(returncode=3, stdout="", stderr="unknown")
+        return answer(function, *args, timeout=timeout)
+    if ended == "run":
+        lock.touch()
+    with monkeypatch.context() as patch:
+        patch.setattr(case.native, "call", silent)
+        said = _run(case)
+        lock.unlink(missing_ok=True)
+    assert ended == "run" or said.endswith(GO_ON)
+    assert read_update(case.installation)["request_id"] == asked and case.stands(asked)["phase"] == "quiesce"
+    assert case.native.states == states and "refused" not in case.told[0]
+    assert updater._status(case.installation, "status")["stopped"]["next"] == "claudlobby host update continue"
     case.busy.clear()
     updater.apply_or_continue(case.installation)
     assert _run(case) is None and case.stands(asked)["phase"] == "done"
@@ -831,36 +866,117 @@ def test_a_change_whose_files_changed_while_it_waited_is_refused(change):
     assert said.endswith(ASK_AGAIN) and _is_refused(case, asked)
 
 
-def test_a_change_whose_job_failed_before_its_first_stop_is_refused(change, monkeypatch):
-    case = change
-    asked = case.ask()["request_id"]
+def _index_lock(case):
+    return updater._index(case.installation, case.installation.source)[1]
 
-    def locked(_installation):
-        raise UpdateError("another Git command is at work in the installation")
-    with monkeypatch.context() as patch:
-        patch.setattr(updater, "_refuse_a_locked_index", locked)
-        _run(case)
-    why, way = "another Git command is at work in the installation", f". Nothing was stopped or changed. {ASK_AGAIN}"
-    assert case.told[0].endswith(why + way) and "stays down" not in case.told[0]
+
+def test_a_change_whose_job_failed_before_its_first_stop_is_refused(change):
+    """Its reason names a way on that holds for an update. A refused change has its own."""
+    case, lock = change, _index_lock(change)
+    asked = case.ask()["request_id"]
+    lock.touch()
+    _run(case)
+    lock.unlink()
+    why, nothing = "no Git is at work: remove the file", "Nothing was stopped or changed."
+    assert "Git's index is locked by " in case.told[0]  # a long reason is cut there
+    assert "stays down" not in case.told[0] and "host update continue" not in case.told[0]
+    assert case.told[0].endswith(f"{nothing} To go on, read claudlobby host update status.")
     closed = updater._status(case.installation, "status")["closed"]["message"]
-    assert why in closed and closed.endswith(way)
+    assert why in closed and closed.endswith(f"{nothing} {ASK_AGAIN}") and "host update continue" not in closed
     assert _is_refused(case, asked) and _goes_through(case)
 
 
-def test_a_change_that_could_not_be_prepared_is_refused(change, monkeypatch):
-    """The person who asked hears why, and the computer is free for the next change."""
+@pytest.mark.parametrize("way", ["continue", "apply"])
+def test_a_change_that_ended_with_the_computer_names_the_bots_that_went_down(change, monkeypatch, way):
+    """Whatever ended its run, the bots are looked at before it is closed: they went down with the computer, and an
+    update that is prepared before they are up takes them as stopped."""
+    case, lock, up = change, _index_lock(change), dict(change.native.states)
+    later, asked = case.add_target(), case.ask()["request_id"]
+    lock.touch()
+    with monkeypatch.context() as cut:
+        cut.setattr(updater, "_close_waited_out", lambda _store: None)
+        _run(case)
+    lock.unlink()
+    bots = {str(key) for key in operation._restarting_units(read_update(case.installation))}
+    case.native.states.update({key: up[key].replace(" active", " activating") for key in bots})
+    if way == "continue":
+        said = updater.apply_or_continue(case.installation)["message"]
+    else:
+        with pytest.raises(UpdateError) as caught:
+            updater.apply_or_continue(case.installation, target=later)
+        said = str(caught.value)
+    assert "Nothing was stopped or changed." in said and "went down since and can start again." in said
+    assert said.endswith(f"Preview the change again once they are up. If one {DOWN}") and len(bots) > 1
+    assert _is_refused(case, asked)
+
+
+def test_a_change_whose_run_was_ended_stays_open_for_a_bot_that_only_it_can_start_again(change):
+    """Its run did not wait for a bot, so nothing on record tells of the session that went down."""
+    case, lock = change, _index_lock(change)
+    unit = next(unit for unit in case.native.states if unit.endswith(("reviewer.service", "sample-manager.service")))
+    asked = case.ask()["request_id"]
+    lock.touch()
+    case.gone.add(unit)
+    _run(case)
+    lock.unlink()
+    assert read_update(case.installation)["request_id"] == asked and case.stands(asked)["phase"] == "quiesce"
+    assert updater._status(case.installation, "status")["stopped"]["next"] == "claudlobby host update continue"
+    case.busy.clear()
+    updater.apply_or_continue(case.installation)
+    assert _run(case) is None and case.stands(asked)["phase"] == "done"
+
+
+@pytest.mark.parametrize("at", ["render", "end"])
+def test_a_change_that_could_not_be_prepared_is_refused(change, monkeypatch, at):
+    """The person who asked hears why, and the computer is free for the next change. At the end of its preparation
+    the change is on record with everything that it would do."""
     case, before = change, read_update(change.installation)["request_id"]
 
     def full(*_args, **_kwargs):
         raise UpdateError("the disk is full")
     with monkeypatch.context() as patch:
-        patch.setattr(updater, "prepare_candidate_render", full)
+        patch.setattr(*((updater, "prepare_candidate_render") if at == "render" else (operation, "prepare_publication")),
+                      full)
         with pytest.raises(mission_edit.MissionError) as caught:
             case.ask()
     record = read_update(case.installation)
     assert record["request_id"] != before and _is_refused(case, record["request_id"])
+    said = f"the disk is full. Nothing was stopped or changed. {ASK_AGAIN}"
     if case.wanted == MISSION:
-        assert str(caught.value) == f"the disk is full. Nothing was stopped or changed. {ASK_AGAIN}"
+        assert str(caught.value).endswith(said)
     else:
         assert (caught.value.code, caught.value.cause) == ("preview_lapsed", "conflict")
+    assert updater._status(case.installation, "status")["closed"]["message"].endswith(said)
     assert _goes_through(case)
+
+
+def test_a_change_cut_off_in_its_preparation_gives_way_to_another_update(change, monkeypatch):
+    case, later = change, change.add_target()
+
+    def dies(*_args, **_kwargs):
+        raise KeyboardInterrupt
+    with monkeypatch.context() as patch:
+        patch.setattr(updater, "prepare_application_operation", dies)
+        with pytest.raises(KeyboardInterrupt):
+            case.ask()
+    record = read_update(case.installation)
+    assert record["phase"] == "prepare" and record["mission_edit"]
+    case.busy.clear()
+    updater.apply_or_continue(case.installation, target=later)
+    assert _run(case) is None
+    done = read_update(case.installation)
+    assert (done["phase"], done["target"], done["health_errors"]) == ("done", later, {})
+    assert case.stands(record["request_id"])["phase"] == "refused" and case.wanted not in case.team_file.read_text()
+
+
+def test_an_update_that_closes_over_a_refused_change_is_the_one_that_is_told(change):
+    """The refused change stands again after it, and its own reason is the older one."""
+    case, later = change, change.add_target()
+    asked = case.ask()["request_id"]
+    _run(case)
+    assert _is_refused(case, asked)
+    updater.apply_or_continue(case.installation, target=later)
+    assert _run(case).endswith(AGAIN)
+    assert _is_refused(case, asked)
+    closed = updater._status(case.installation, "status")["closed"]["message"]
+    assert closed.startswith("A later update was closed at ") and "and the update was closed." in closed
