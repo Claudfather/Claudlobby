@@ -618,7 +618,7 @@ def test_failed_consumer_keeps_committed_configuration_and_other_consumers_resto
     data.update(phase="restore", config_committed=True)
     store, events = Store(data), []
     monkeypatch.setattr(operation, "read_current_config", lambda *_args, **_kwargs: data["candidate_config"])
-    def restore(store, key, *_):
+    def restore(store, key, *_, **__):
         events.append(key)
         if key == "bot":
             raise UpdateError("bot readiness pending")
@@ -704,7 +704,7 @@ def test_the_owner_service_starts_first_after_the_recorder(monkeypatch):
     store, events = Store(data), []
     monkeypatch.setattr(operation, "read_current_config", lambda *_args, **_kwargs: data["candidate_config"])
     monkeypatch.setattr(operation, "_resume_restarted", lambda *_args: None)
-    def restore(store, key, *_):
+    def restore(store, key, *_, **__):
         events.append(key)
         current = store.load()
         current["consumers"][key]["restore"] = "done"
@@ -2828,7 +2828,7 @@ def test_restore_clears_markers_delivers_held_and_tells_the_lead_once(tmp_path, 
         planned_restart.write_marker(tmp_path / bot, request_id="original", reason="projects change")
     store = Store(data)
     monkeypatch.setattr(operation, "read_current_config", lambda *_args, **_kwargs: data["candidate_config"])
-    def restore(store, key, *_):
+    def restore(store, key, *_, **__):
         current = store.load()
         current["consumers"][key]["restore"] = "done"
         store.save(current)
