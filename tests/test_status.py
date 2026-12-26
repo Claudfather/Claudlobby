@@ -275,9 +275,8 @@ class TestHealthIndicator:
     def test_tmux_down_outranks_undetermined_service(self):
         """A missing pane still reports x, even when the service did not answer.
 
-        Note this is a scope statement, not a claim that tmux presence is always
-        known: _check_tmux_sessions swallows the same timeout. Modelling tmux
-        uncertainty is deliberately out of scope for #1044.
+        Missing means that tmux answered so: a look that got no answer is
+        ``session_undetermined``, which reads ? (test_status_restart_and_turn.py).
         """
         bs = BotStatus(
             name="x",

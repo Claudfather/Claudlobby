@@ -105,7 +105,7 @@ claudlobby --fleet F fleet move --system NAME  # only before the first update: m
 claudlobby workstream list  # the fleet's workstream registry
 claudlobby workstream show ID  # one workstream
 claudlobby workstream <open|progress|renew|block|unblock|close|prune> ...  # change it; each takes --request-id
-claudlobby brief --bot <name> [--json] # one read door over fleet state for a bot
+claudlobby brief --bot <name> [--json] # one read door over fleet state for a bot; a manager's also says how each bot of the team stands
 claudlobby host cache warm  # download what the MCP servers start from now; an update and a daily job also do
 claudlobby bot move <bot> --to <fleet> # refuses today: Git roster changes are not yet supported
 
