@@ -40,7 +40,7 @@ The [vault sync rehearsal](../documentation/runbooks/vault-sync.md#rehearsing-it
 - `rehearse-permissions-ladder.sh` — single-factor permissions ladder on a disposable bot
 - `vault-git-base-rate.py` — how often state-changing git reaches the vault guard directly
 - `runtime-neutral-canary.py` — P0 canaries for #2145 (Claude C6a/C10/C11, Codex C1–C3): raw OTLP receiver, hook logger, tmux env probe (shapes and ids, never content)
-- `job-switch-canary.py` — a throwaway team's timed job turned on, off and on again by the updater's own steps, and on Linux four units stopped and started together, on the real systemd or launchd of a GitHub-hosted machine; refuses anywhere else
+- `job-switch-canary.py` — a timed job switched on, off and on again, and on Linux units stopped and started together, on a GitHub machine's real systemd or launchd; refuses elsewhere
 - `tailscale-canary.py` — weekly canary (`tailscale-canary.yml`): the newest stable Tailscale against the sealed root card's LocalAPI door and the installed preflight, signed out
 - `owner-relay-canary.py` — the relay of `host owner connect` on a real systemd with the real sudo: put up, reached, half made, taken away; only on a machine of GitHub's own
 - `ab-comms-eval.sh` — A/B harness for the token-efficiency comms eval
