@@ -17,6 +17,7 @@ description: Decision tree for diagnosing fleet issues from logs, events, and CL
 | Is a service down? | systemd journal | `journalctl --user -u <BOT_SERVICE> -n 30` |
 | What's the bot doing right now? | tmux pane | `tmux -L "$(tmux_socket_for_bot runtime/bots/<bot>)" capture-pane -t <bot> -p \| tail -10` |
 | Which version of Claudlobby was here at a given time? | Git's log of the installation and what the updater keeps | `claudlobby host update history` lists them all; `claudlobby host update history --as-of 2026-05-03T00:00:00+02:00` names one |
+| Did the computer restart, and had an orderly shutdown begun before it? | The plane's record of each start | `claudlobby host boots` |
 | How long has the fleet been up? | Uptime metrics | `claudlobby fleet uptime` |
 | What work completed? | The plane's fleet reports | `claudlobby --json fleet reports list --status completed --since "$CUTOFF"` (`CUTOFF` must be an offset-bearing RFC3339 instant derived for the intended window; follow `next_cursor`) |
 | What did a manager decide at its last check-in, and why? | The plane (the check-in's `checkin_decision` rows, joined through `checkin_dispatch` to the task's status) | `claudlobby --json --fleet <F> checkin list --bot <b> --last`; inspect `data.items[0]` |
@@ -52,6 +53,27 @@ same for a script.
   when it was there gets the version from before. The times are those of the computer's clock: if it was wrong when a version
   changed, a time between the real one and the noted one can get the wrong version.
 - **What it could not read** is named under `unread`. It needs no Plane, and it changes nothing.
+
+## When the computer started
+
+`claudlobby host boots` lists the starts of this computer that are on record, the newest first, and says since when that
+record goes. `--json` has the same for a script. The hourly host health check adds a start on its first pass after it.
+While the clock has not been set from the network it waits, for at most an hour after the start, and then records it with
+`clock not confirmed`. A start that ends while it waits goes on record all the same, on a later pass. The record only
+records: it sends nothing and changes nothing on the computer. It is kept for good, one row for each start.
+
+- **`before it`** says how the start before this one ended: `clean` means only that an orderly shutdown had begun, `not
+  clean` that the journal of that start shows none, and `not known` that the log gave no answer. The first start on record
+  reads `not known`. No cause is given. A restart of the services alone (a soft reboot), or a shutdown that was
+  only announced, writes the same message, so a power cut later in that start reads `clean`.
+- **`last wrote`** is the time of the last line the system journal holds of that start (`journal`). Where the journal gives
+  none it is the last pass of the health check (`health check`), so the computer ran at least until then. The time can come
+  from a start whose clock was never confirmed, and is then only as good as that clock.
+- **Starts that are not on record** can lie between two rows, when the computer started and stopped again between two
+  passes. The row says how many, when the journal still holds both.
+- **Reading the system journal** takes the right to do so. Without it the end of a start is `not known`.
+- **On a Mac** the answer comes from `last` and is about the start just before this one, also when that start is not on
+  record. No count of starts between is given, and the clock cannot be asked, so each row says `clock not confirmed`.
 
 ## Event Data Flow
 
@@ -117,7 +139,7 @@ Readers: claudlobby event list / fleet reports list / fleet uptime / fleet statu
 | `connector_not_started` | connector-launch | A shipped MCP server was not started because a key it cannot work without is empty in the bot's environment (#3399). `connector-launch.py` says so on the server's stderr, which Claude Code shows for a failed server. Data: `server`, `empty` (the key names, never values), `fix`. It does not page. Set the key in the fleet's or the bot's `.env`, then restart the bot. A server started with an empty key it may not need is `connector_key_empty`, and one that fell back to npx or uvx `connector_npx_fallback` or `connector_uvx_fallback`, all notices |
 | `shadow_parity_diverged` | plane | Historical: the plane cutover's shadow recorded it. Nothing records it now; it stays registered so its rows still classify |
 
-> **Where an alert is recorded decides who can read it.** A FLEET ALERT (`alert` source) raised by a fleet job or at a bot's bring-up is anchored on the FLEET's identity (a fleet-level receipt, bot `fleet` in `claudlobby event list`), the pulse-sourced `bridge_down` on the bot's; `event list` reads both, so a type can appear from either. A host job runs with no fleet, so its alerts (`disk_high`, `memory_high`, `memory_thrash`, `memory_thrash_unarmed`, `undervoltage`, `storage_stall`, `host_health`, `binary_update_failed`, `binary_unrunnable`, `vault_sync_failed`) are anchored on the host and appear in no fleet's `event list`, and so is fleet-pulse's `unit_failed` for a host unit (#2532). A bot's `brief` reads only that bot's own rows, so it shows neither kind (#2109). Every FLEET ALERT still reaches a manager's pane and Telegram when it is raised.
+> **Where an alert is recorded decides who can read it.** A FLEET ALERT (`alert` source) raised by a fleet job or at a bot's bring-up is anchored on the FLEET's identity (a fleet-level receipt, bot `fleet` in `claudlobby event list`), the pulse-sourced `bridge_down` on the bot's; `event list` reads both, so a type can appear from either. A host job runs with no fleet, so its alerts (`disk_high`, `memory_high`, `memory_thrash`, `memory_thrash_unarmed`, `undervoltage`, `storage_stall`, `host_health`, `binary_update_failed`, `binary_unrunnable`, `vault_sync_failed`) are anchored on the host and appear in no fleet's `event list`, and so is fleet-pulse's `unit_failed` for a host unit (#2532). A worker's `brief` reads only that bot's own rows, so it shows neither kind. The fleet manager's `brief` shows both, but of a host's alert never the text: only its type, how often and when. The operator reads the host's with `claudlobby event list --host`, which refuses a bot (#2109). Every FLEET ALERT still reaches a manager's pane and Telegram when it is raised.
 
 > **Severity is the registry's,** `SYSTEM_EVENT_SEVERITY` in `claudlobby/plane/registries.py`, stamped at ingest. `bot_teardown_started` is registered **notice**, not critical: `spin-down-bot.sh` is also the throwaway-canary reaper, so `--critical` would fill with expected noise. Query it explicitly (`claudlobby event list --type bot_teardown_started`).
 
@@ -149,6 +171,7 @@ Readers: claudlobby event list / fleet reports list / fleet uptime / fleet statu
 | `send_miss` | dispatch | A cross-socket tmux send (dispatch, cross-bot nudge) found no live session on the resolved socket — logged breadcrumb, not escalated |
 | `job_reenroll_deferred` | notice | Historical notice from the retired fleet setup path: a launchd job could not apply its changed plist while it was running its own enrollment. Kept readable for older Plane records; the Git updater owns enrollment now. |
 | `key_changed` | connector-keys | `claudlobby connector keys` (`claudlobby/connector_changes.py`, #3401): a key was saved or removed through it. Data: `key`, `level` (`fleet` or `bot`), `bot` when it is one bot's own, `action` (`set` or `removed`) and `by` (`terminal`); never the value, its length, its last characters or a hash of it. Kept for good, as the record of when each key changed. If the Plane is down the key is changed all the same, and the command says what was not recorded |
+| `host_rebooted` | host-health-check | One start of this computer, recorded once (`claudlobby host boots`, #1644, #995). It belongs to no team. Data: `boot_id`, `started_at`, `clock`, `before_boot_id`, `ended`, `last_wrote`, `last_wrote_by`, `boots_between`. Never pruned |
 | `usage_reading` | usage-reading | `claudlobby host usage-reading record` (`claudlobby/usage_reading.py`, #2461): a person wrote down how much of the week's limit is used. Its time is the time of the reading. Data: `used_percent`, `source` (where it was read, in that person's words), `read_at`, `resets_at` or null, `login` (a label of their own) or null, `written_at` (one that is later than the clock gets no figure) and `by` (`operator`). For each login the reading written last stands. It goes into the record at once or not at all, never into the queue. It belongs to no team, so a team's `event list` does not show it: `claudlobby host usage-reading show` and every manager's full `brief` do. Kept for good |
 | `connector_key_empty` | connector-launch | A bot started an MCP server with a key the server reads but may not need empty (#3399): a fleet's own server, or a shipped one's non-secret key. The server starts. Data: `server`, `empty` (names only), `fix` |
 | `connector_npx_fallback` | connector-launch | A bot started an npx MCP server through npx, so an `npm exec` process stays resident beside it, instead of from its pinned copy (#3399). Data: `server`, `package`, `reason`, `fix`, and `as_of` when the fragment is dated (npx then resolves as of that date). `not installed` is fixed by `claudlobby host cache warm`, which the daily `connector-copies` job also runs |
@@ -210,6 +233,7 @@ Readers: claudlobby event list / fleet reports list / fleet uptime / fleet statu
 | `runtime/bots/<bot>/data/.compact-carry-on` | The line owed to a bot that asked with `--carry-on`: written at `compaction_proven`, renamed to `.compact-carry-on.typing` while keepalive types it, removed with its `compaction_carry_on_*` row | Until that row, about 10 min at most |
 | `state/pane-send/<socket>--<session>.starting` | A start that still has its own first input to type, the resume command and the startup prompt: its process ID, written by `start-bot.sh` before the session exists, never for a continued session. A message to the bot waits, at most 60 s, and so does the line owed after a compaction (`.compact-carry-on`), to a later tick | Until both are in; void once that process has ended |
 | `state/fleet-state.json` | Per-bot current status + task | Persistent |
+| `state/host-boot-record.json` | The start the host health check saw last, the time of that pass and any start the plane has not taken yet; `host-boot-record.lock` lies beside it | Persistent |
 | `state/pulse/<fleet>.pulse-summary.txt` | Last fleet-pulse human-readable output | Overwritten each run |
 | `state/pulse/<fleet>.<bot>.pane_hash` | Pane change detection markers | Persistent |
 | `state/pulse/<fleet>.<bot>.turn_wait` | When a sweep last saw the bot's turn wait on a command it started; it holds the start of the stall whose `activity_waiting` row is written | Overwritten during the next wait |

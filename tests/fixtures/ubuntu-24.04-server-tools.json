@@ -16,7 +16,7 @@
     "procps": ["pgrep", "ps", "sysctl", "uptime"],
     "python3-minimal": ["python3"],
     "sed": ["sed"],
-    "systemd": ["busctl", "journalctl", "systemctl", "systemd-run"]
+    "systemd": ["busctl", "journalctl", "systemctl", "systemd-run", "timedatectl"]
   },
   "owner-installed": {
     "tailscale": ["tailscale"]

@@ -215,6 +215,11 @@ def register_release_subparsers(sub, *, stdio_only=False):
     for route, action in ((write, "record"), (show, "show")):
         route.add_argument("--json", action="store_true", help="One schema-1 result object")
         route.set_defaults(func=lazy(".host_usage_reading"), public_command=f"host.usage-reading.{action}")
+    boots = hosts.add_parser("boots", help="Each start of this computer on record, and how the start before it ended",
+                             description="The hourly health check puts each start of this computer on record once. "
+                                         "This prints them, newest first. It changes nothing.")
+    boots.add_argument("--json", action="store_true", help="One schema-1 result object")
+    boots.set_defaults(func=lazy(".host_boots"), public_command="host.boots")
     cache = hosts.add_parser("cache", help="Prepare host-shared MCP package caches")
     caches = cache.add_subparsers(dest="cache_command", required=True)
     warm = caches.add_parser("warm", help="Pre-download npx and uvx packages used by the fleet")
