@@ -1,17 +1,19 @@
 """Which version of Claudlobby this computer had at which time (#2811).
 
 Git writes one line into the log of the installation's checkout each time the version there changes. This joins those lines
-with what the updater keeps: its record of the newest update, and the updates that were closed. It changes nothing, starts no
-Git command that writes, and does not need the Plane. Like every command it holds the shared runtime lock while it runs.
+with what the updater keeps: its record of the newest update, a small file of each update before it, and the updates that were
+closed. It changes nothing, starts no Git command that writes, and does not need the Plane. Like every command it holds the
+shared runtime lock while it runs.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import json
 import re
 
-from .git_update import UpdateError, _read_closed, healthy_done, read_update
+from .git_update import UpdateError, _read_closed, ended_update, read_update
 from .installation import InstallationError, checkout_revision
 from .plane.time import instant_key
 
@@ -42,7 +44,8 @@ class History:
     versions: tuple[Version, ...]  # the oldest first
     version_now: str | None
     older: str | None              # the version before the first line, when older lines are gone
-    updates: tuple[dict, ...]
+    updates: tuple[dict, ...]      # the newest first
+    updates_since: str | None      # from this moment on every update is on record with its times. None: from no moment
     closed: tuple[dict, ...]
     unread: tuple[str, ...]
 
@@ -86,19 +89,39 @@ def _changes(raw: bytes) -> tuple[list[tuple], int]:
     return changes, broken
 
 
-def _update(record: dict) -> dict:
-    """What the updater knows of its newest update. ``started`` is when it began to stop the bots, None when not on record."""
-    coverage, outcome, dispatch = (value if isinstance(value, dict) else {} for value in map(
-        record.get, ("coverage", "job_outcome", "job_dispatch")))
-    fenced = coverage.get("fenced") if coverage.get("request_id") == record["request_id"] else None
-    started = fenced.get("at") if isinstance(fenced, dict) else None
-    done = record["phase"] == "done"
-    ended = outcome.get("at") if done and outcome.get("attempt") == dispatch.get("attempt") else None
-    return {"request_id": record["request_id"], "from": record["before"], "to": record["target"],
-            "started": _utc(started) if type(started) is int else None,
-            "ended": _utc(ended) if type(ended) is int else None,
-            "result": ("refused" if record.get("mission_refused") else "unfinished" if not done
-                       else "finished" if healthy_done(record) else "finished with errors")}
+def _update(kept: dict) -> dict:
+    """An ``ended_update`` with its times as text."""
+    if any(type(kept[key]) is not str for key in ("request_id", "from", "to", "result")):
+        raise ValueError
+    return {**{key: kept[key] for key in ("request_id", "from", "to")},
+            **{key: None if kept[key] is None else _utc(kept[key]) for key in ("started", "ended")}, "result": kept["result"]}
+
+
+def _earlier(state, newest: str | None) -> tuple[list[dict], int]:
+    """The updates before the ``newest``, the newest first, and how many cannot be read. The updater writes the file of an
+    update when the next one begins. When that one is closed again, the update stands on record beside its own file."""
+    kept, broken = [], 0
+    for path in (state / "ended-updates").glob("*.json"):
+        try:
+            one = _update(json.loads(path.read_bytes()))
+        except (OSError, ValueError, TypeError, KeyError, OverflowError):
+            broken += 1
+            continue
+        if one["request_id"] != newest:
+            kept.append(one)
+    return sorted(kept, key=lambda one: one["ended"] or one["started"] or "", reverse=True), broken
+
+
+def _complete_since(updates) -> str | None:
+    """The start of the oldest update up to which each one, from the newest on, has its times."""
+    since = None
+    for one in updates:
+        if one["started"] is None and one["result"] in ("refused", "unfinished"):
+            continue  # it has stopped no bot
+        if one["started"] is None or one["ended"] is None and one["result"] != "unfinished":
+            break
+        since = one["started"]
+    return since
 
 
 def _closed(state, unread: list[str]) -> list[dict]:
@@ -134,15 +157,21 @@ def read_history(installation) -> History:
     for (_, new, at, by, action), after in zip(changes, [*changes[1:], None]):
         stood = now if after is None else after[0]
         versions.append(Version(new, at, None if after is None else after[2], by, action, stood not in (None, new)))
+    state, known = installation.data_root / "state", True
     try:
         record = read_update(installation)
-        updates = () if record is None else (_update(record),)
+        newest = [] if record is None else [_update(ended_update(record))]
     except (UpdateError, OSError, TypeError, KeyError, ValueError, OverflowError):
-        updates = ()
+        newest, known = [], False
         unread.append("the updater's record of its newest update")
-    closed = _closed(installation.data_root / "state", unread)
+    earlier, broken = _earlier(state, newest[0]["request_id"] if newest else None)
+    if broken:
+        unread.append(f"{broken} of the updates that have ended")
+    updates = (*newest, *earlier)
+    since = _complete_since(newest if broken else updates) if known else None
+    closed = _closed(state, unread)
     first = changes[0][0]
-    return History(tuple(versions), now, first if first.strip("0") else None, updates, tuple(closed), tuple(unread))
+    return History(tuple(versions), now, first if first.strip("0") else None, updates, since, tuple(closed), tuple(unread))
 
 
 def version_at(history: History, asked: str) -> tuple[str, Version]:
@@ -173,11 +202,10 @@ def version_at(history: History, asked: str) -> tuple[str, Version]:
 
 
 def update_at(history: History, moment: str) -> dict | bool | None:
-    """The update that was at work at *moment*. False when none was, None when that is not on record: the updater keeps only
-    its newest update, and an earlier one can have changed settings without a new version."""
-    newest = history.updates[0] if history.updates else None
-    if newest is None or newest["started"] is None or moment < _key(newest["started"]):
-        return None
-    if newest["ended"] is None:
-        return newest if newest["result"] == "unfinished" else None
-    return newest if moment <= _key(newest["ended"]) else False
+    """The update that was at work at *moment*. False when none was, None when that is not on record: Git's lines alone do not
+    say it, because an update can have changed settings without a new version."""
+    for one in history.updates:
+        if one["started"] is not None and moment >= _key(one["started"]) and (
+                one["result"] == "unfinished" if one["ended"] is None else moment <= _key(one["ended"])):
+            return one
+    return False if history.updates_since is not None and moment >= _key(history.updates_since) else None
