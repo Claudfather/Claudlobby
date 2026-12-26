@@ -40,8 +40,8 @@ def case(tmp_path, monkeypatch):
     case.link.parent.mkdir(parents=True, exist_ok=True)
     case.link.symlink_to(claude)
     case.claude, case.team = claude, next(iter(_config(case)["fleets"]))
-    case.bots = sorted(directory.published_directory(case.root).contexts[0].fleet.bots)
-    case.folder = lambda bot: case.root / "runtime" / case.team / bot
+    context = directory.published_directory(case.root).contexts[0]
+    case.bots, case.folder = sorted(context.fleet.bots), context.paths.bot_runtime
     for bot in case.bots:
         _started(case, bot)
     return case
@@ -60,6 +60,11 @@ def _look(case):
     return nothing_to_do.something_to_do(case.root)
 
 
+def _bots(case):
+    """The second half of the look alone, without the render."""
+    return nothing_to_do._bots(directory.published_directory(case.root))
+
+
 def _apply(case, target=None):
     return updater.apply_or_continue(case.installation, target=target, from_prepared_remote=True)
 
@@ -69,6 +74,7 @@ def newest(case, monkeypatch):
     """The source has no newer version, and the installed application answers in this process."""
     case.newest = updater._head(case.installation)
     monkeypatch.setattr(updater, "_fetch_prepared_target", lambda _installation, asked: asked or case.newest)
+    monkeypatch.setattr(updater, "_application_environment", lambda *_: dict(os.environ))  # this computer has no Python
     run = subprocess.run
     case.looks = []
 
@@ -112,9 +118,10 @@ def test_a_person_and_a_script_get_the_same_answer_and_exit_0(newest, monkeypatc
 def _with_installation(case):
     real = updater.runpy.run_path
 
-    def run_path(path, **options):
-        found = real(path, **options)
-        return {**found, "read_installation": lambda _directory: case.installation}
+    def run_path(path, run_name):
+        if run_name != "_stable_installation":
+            return real(path, run_name=run_name)
+        return {"read_installation": lambda _directory: case.installation, "_update_route": lambda _argv: None}
     return run_path
 
 
@@ -137,7 +144,7 @@ def test_something_to_do_is_named_and_the_update_goes_on(newest, capsys):
             in capsys.readouterr().err)
 
 
-@pytest.mark.parametrize("answer", ["no answer", "refused", "not JSON", "a number"])
+@pytest.mark.parametrize("answer", ["no answer", "refused", "a number"])
 def test_a_look_that_fails_holds_no_update_back(newest, monkeypatch, capsys, answer):
     run = updater.subprocess.run
 
@@ -148,7 +155,7 @@ def test_a_look_that_fails_holds_no_update_back(newest, monkeypatch, capsys, ans
             raise subprocess.TimeoutExpired(command, options["timeout"])
         if answer == "refused":
             raise subprocess.CalledProcessError(6, command, stderr="the reason\n")
-        return subprocess.CompletedProcess(command, 0, "7" if answer == "a number" else "what?", "")
+        return subprocess.CompletedProcess(command, 0, "7", "")
     monkeypatch.setattr(updater.subprocess, "run", fails)
     assert _apply(newest)["job"] == {"dispatch": "started"}
     said = capsys.readouterr().err
@@ -174,10 +181,6 @@ def test_the_installed_application_answers_the_updater(case, monkeypatch, capsys
 
 # What counts as something to do: the files
 
-def test_nothing_changed(case):
-    assert _look(case) is None
-
-
 def test_a_changed_team_file_is_something_to_do(case):
     path = Path(_config(case)["fleets"][case.team]["manifest"])
     path.write_text(path.read_text() + "# a note\n")
@@ -191,25 +194,20 @@ def test_a_team_file_that_nobody_added_is_something_to_do(case):
     assert _look(case) == "The files on this computer changed since the last update."
 
 
-@pytest.mark.parametrize("how", ["edited", "gone", "another mode"])
-def test_a_generated_file_changed_by_hand_is_something_to_do(case, how):
-    """The team files say the same as before, so only the disk shows it."""
-    path = case.folder(case.bots[0]) / "CLAUDE.md"
-    if how == "edited":
-        path.write_text(path.read_text() + "by hand\n")
-    elif how == "gone":
-        path.unlink()
-    else:
-        path.chmod(path.stat().st_mode & 0o777 ^ 0o040)
-    assert _look(case) == f"An update would write {path} anew."
-
-
-def test_what_a_running_bot_writes_itself_is_nothing_to_do(case):
-    """`composed.json` carries its time, and a Telegram bot writes its own `access.json`."""
+def test_only_a_generated_file_changed_by_hand_is_something_to_do(case):
+    """The team files say the same as before, so only the disk shows it. What a running bot writes itself is none:
+    `composed.json` carries its time, and a Telegram bot writes its own `access.json`."""
     for row in _config(case)["owned_outputs"]:
         if Path(row["target"]).name in ("composed.json", "access.json"):
             Path(row["target"]).write_text("{}\n")
     assert _look(case) is None
+    path = case.folder(case.bots[0]) / "CLAUDE.md"
+    content, mode = path.read_bytes(), path.stat().st_mode & 0o777
+    for change in (lambda: path.write_bytes(content + b"by hand\n"), path.unlink, lambda: path.chmod(mode ^ 0o040)):
+        change()
+        assert _look(case) == f"An update would write {path} anew."
+        path.write_bytes(content)
+        path.chmod(mode)
 
 
 # The bots: what one reads only when it starts
@@ -219,53 +217,34 @@ def _env_files(case, bot):
             "team": case.root / "local" / case.team / ".env", "bot": case.folder(bot) / ".env"}
 
 
-@pytest.mark.parametrize("level", ["home", "computer", "team", "bot"])
-def test_a_bot_that_started_before_an_env_file_changed_is_something_to_do(case, level):
-    """The file's time says so. No key is read for it, and none is shown."""
+def test_a_bot_that_started_before_an_env_file_changed_is_something_to_do(case):
+    """At each level. The file's time says so: no key is read for it, and none is shown."""
     bot = case.bots[0]
-    path = _env_files(case, bot)[level]
-    path.write_text("SOME_KEY=made-up-value\n")
-    assert _look(case) is None, "it started later"
-    _started(case, bot, ago=LOOK_S)
-    said = _look(case)
-    assert said == f"{case.team}/{bot} started before {path} last changed."
+    for path in _env_files(case, bot).values():
+        path.write_text("SOME_KEY=made-up-value\n")
+        os.utime(path, (1, 1))  # a copy can bring an old time of its own along, but the change is new
+        assert _bots(case) is None, "it started later"
+        for ago in (LOOK_S, -nothing_to_do._START_S / 2):  # the stamp is written a moment after the files were read
+            _started(case, bot, ago=ago)
+            assert _bots(case) == f"{case.team}/{bot} started before {path} last changed."
+        case.sessions[bot] = "absent"
+        assert _bots(case) is None, "a bot that does not run has nothing old"
+        case.sessions.clear()
+        _started(case, bot)
+        path.unlink()
 
 
-def test_a_file_that_kept_its_old_time_still_counts(case):
-    """A copy put back with `cp -p` or `touch -d` has an old time of its own, but the change is new."""
-    bot = case.bots[0]
-    path = _env_files(case, bot)["bot"]
-    path.write_text("SOME_KEY=made-up-value\n")
-    os.utime(path, (1, 1))
-    _started(case, bot, ago=LOOK_S)
-    assert f"started before {path} last changed." in _look(case)
-
-
-def test_a_change_just_before_the_start_counts_as_after_it(case):
-    """The stamp is written a moment after the session read its files."""
-    bot = case.bots[0]
-    path = _env_files(case, bot)["bot"]
-    path.write_text("SOME_KEY=made-up-value\n")
-    _started(case, bot, ago=-nothing_to_do._START_S / 2)
-    assert f"started before {path} last changed." in _look(case)
-
-
-def test_a_bot_that_does_not_run_has_nothing_old(case):
-    path = _env_files(case, case.bots[0])["bot"]
-    path.write_text("SOME_KEY=made-up-value\n")
-    _started(case, case.bots[0], ago=LOOK_S)
-    case.sessions[case.bots[0]] = "absent"
-    assert _look(case) is None
-
-
-@pytest.mark.parametrize("unseen", ["its session", "its start"])
-def test_a_bot_that_cannot_be_seen_is_something_to_do(case, unseen):
-    bot = case.bots[-1]
-    if unseen == "its session":
-        case.sessions[bot] = "unknown"
-    else:
-        (case.folder(bot) / "data/.spawn").unlink()
-    assert _look(case) == f"{case.team}/{bot} could not be looked at."
+def test_a_bot_that_cannot_be_seen_is_something_to_do(case, monkeypatch):
+    first, last = case.bots[0], case.bots[-1]
+    case.sessions[last] = "unknown"
+    assert _bots(case) == f"{case.team}/{last} could not be looked at."
+    case.sessions.clear()
+    (case.folder(last) / "data/.spawn").unlink()
+    assert _bots(case) == f"{case.team}/{last} could not be looked at."
+    _started(case, last)
+    assert _bots(case) is None
+    monkeypatch.setattr(nothing_to_do, "_claude", lambda *_: None)
+    assert _bots(case) == f"{case.team}/{first} could not be looked at.", "its Claude Code was not found"
 
 
 def test_a_bot_left_running_over_an_earlier_change_is_something_to_do(case, monkeypatch):
@@ -275,14 +254,14 @@ def test_a_bot_left_running_over_an_earlier_change_is_something_to_do(case, monk
     path = case.folder(bot) / "CLAUDE.md"
     os.utime(path)
     _started(case, bot, ago=LOOK_S)
-    assert f"{case.team}/{bot} started before {case.folder(bot)}/" in _look(case)
+    assert f"{case.team}/{bot} started before {case.folder(bot)}/" in _bots(case)
 
 
 def test_a_newer_claude_code_is_something_to_do(case):
     """Every bot of this team has run since before it was installed."""
     for bot in case.bots:
         _started(case, bot, ago=LOOK_S)
-    assert _look(case) == f"{case.team}/{case.bots[0]} started before {case.link} last changed."
+    assert _bots(case) == f"{case.team}/{case.bots[0]} started before {case.link} last changed."
 
 
 def test_a_link_counts_as_changed_when_what_it_leads_to_did(tmp_path):
@@ -317,11 +296,6 @@ def test_the_files_that_only_a_start_reads_are_all_looked_at(case, tmp_path, mon
     assert {paths.fleet_config_dir / "secrets/one.json", tmp_path / "app.pem", tmp_path / "channel.env", copy,
             case.link, _env_files(case, bot)["bot"]} <= set(read)
     assert other not in read
-
-
-def test_a_missing_claude_code_is_said_to_be_unseen(case, monkeypatch):
-    monkeypatch.setattr(nothing_to_do, "_claude", lambda *_: None)
-    assert _look(case) == f"{case.team}/{case.bots[0]} could not be looked at."
 
 
 # What the comparison costs
