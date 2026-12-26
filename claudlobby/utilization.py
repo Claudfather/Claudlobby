@@ -64,7 +64,8 @@ def present_state_series(conn, fleet: str, now: datetime,
     for name, entries in series.items():
         state = entries[-1][1]
         if state in ("BUSY", "IDLE") and _find_state_transition(entries, state) == entries[0][0]:
-            series[name] = fleet_heartbeat_series(conn, fleet, now, name)[name]
+            # The week's place is looked for on its own: after wrong clocks it can lie behind the day's.
+            series[name] = fleet_heartbeat_series(conn, fleet, now, name).get(name, entries)
     return series
 
 
