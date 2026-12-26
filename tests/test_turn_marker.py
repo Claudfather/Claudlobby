@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import time
 from pathlib import Path
@@ -113,6 +114,107 @@ def test_the_flag_follows_each_turn(bot):
                            ("UserPromptSubmit", True), ("StopFailure", False)):
         assert _run(str(bot), _payload(event, **_extra(event))) == CLEAN
         assert flag.exists() is is_open, event
+
+
+# --- what still runs in the background when a turn ends (#3433) ----------------------
+
+SHELL = {"id": "b1", "type": "shell", "status": "running", "description": "run the new tests",
+         "command": "TOKEN=made-up-key pytest tests/test_one.py"}
+MONITOR = {"id": "b2", "type": "monitor", "status": "running", "description": "watch the pull request's jobs",
+           "command": "watch.sh 12"}
+
+
+def _ends(bot, tasks, event="Stop"):
+    """The turn ends with this list, and what the bot's note then says, None without one."""
+    assert _run(str(bot), _payload(event, **{**_extra(event), "background_tasks": tasks})) == CLEAN
+    assert (bot / "data/.turn-ended").exists()
+    note = bot / "data/.turn-tasks"
+    return note.read_text() if note.exists() else None
+
+
+def _named(*names, count=None):
+    return f"background\n{count or len(names)}\n{'; '.join(names)}\n"
+
+
+def test_a_turns_end_notes_what_still_runs_in_the_background(bot):
+    """Its kind and the bot's own words, for the bot's owner alone. Never the command: it can hold a key."""
+    assert _ends(bot, [SHELL, MONITOR]) == _named('shell "run the new tests"', 'monitor "watch the pull request\'s jobs"')
+    assert (bot / "data/.turn-tasks").stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.parametrize("payload", [
+    _payload("Stop", **{**_extra("Stop"), "background_tasks": [SHELL]}, compact=False),
+    _payload("Stop", last_assistant_message='"background_tasks":[] and ü', background_tasks=[SHELL]),
+])
+def test_the_list_is_read_by_its_own_key(bot, payload):
+    assert _run(str(bot), payload) == CLEAN
+    assert (bot / "data/.turn-tasks").read_text() == _named('shell "run the new tests"')
+
+
+@pytest.mark.parametrize("ends", [
+    lambda bot: _ends(bot, []),
+    lambda bot: _ends(bot, [SHELL], event="StopFailure"),
+    lambda bot: _run(str(bot), _payload("Stop")),
+])
+def test_the_next_turns_end_takes_the_note_away(bot, ends):
+    """Nothing runs any more, or the turn ended on an error, or on a Claude Code that gives no list."""
+    assert _ends(bot, [SHELL])
+    ends(bot)
+    assert _names(bot / "data") == [".turn-ended"]
+
+
+def test_a_prompt_leaves_the_note(bot):
+    assert _ends(bot, [SHELL])
+    assert _run(str(bot), _payload("UserPromptSubmit", **_extra("UserPromptSubmit"))) == CLEAN
+    assert _names(bot / "data") == [".turn-ended", ".turn-input", ".turn-open", ".turn-tasks"]
+
+
+@pytest.mark.parametrize("described, shown", [
+    ('say "yes"\nand\tgo  on', "say 'yes' and go on"),
+    ("\x1b[31mred\x07", "[31mred"),
+    ("x" * 80, "x" * 80),
+    ("x" * 81, "x" * 79 + "…"),
+])
+def test_a_description_is_one_short_line(bot, described, shown):
+    assert _ends(bot, [{**SHELL, "description": described}]) == _named(f'shell "{shown}"')
+
+
+def test_no_more_than_three_are_named(bot):
+    tasks = [{**SHELL, "description": f"job {number}"} for number in range(5)]
+    assert _ends(bot, tasks[:3]) == _named(*[f'shell "job {number}"' for number in range(3)])
+    assert _ends(bot, tasks) == _named(*[f'shell "job {number}"' for number in range(3)], "and 2 more", count=5)
+
+
+@pytest.mark.parametrize("kind, ends_with_the_session", [
+    ("shell", True), ("monitor", True), ("subagent", True), ("workflow", True),
+    ("cloud session", False), ("MCP task", False), ("teammate", False), ("something new", False)])
+def test_only_what_ends_with_the_session_is_noted(bot, kind, ends_with_the_session):
+    note = _ends(bot, [{**SHELL, "type": kind}])
+    assert note == (_named(f'{kind} "run the new tests"') if ends_with_the_session else None)
+
+
+@pytest.mark.parametrize("tasks", [
+    [{}], [["shell"]], [{**SHELL, "type": ["shell"]}], [{**SHELL, "description": 7}], [{**SHELL, "description": " \n"}],
+    [{"type": "shell"}], {"one": SHELL}, [{**SHELL, "description": "\ud83d"}], "shell", None])
+def test_a_list_in_another_form_is_no_note_and_no_error(bot, tasks):
+    assert _ends(bot, [SHELL])
+    assert _ends(bot, tasks) is None
+
+
+def test_an_input_cut_short_is_no_note_and_no_error(bot):
+    payload = _payload("Stop", background_tasks=[SHELL])
+    assert _run(str(bot), payload[:-4]) == CLEAN
+    assert _names(bot / "data") == [".turn-ended"]
+
+
+def test_without_a_python_the_turn_ends_as_ever(bot, tmp_path):
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    for name in ("cat", "rm"):
+        (tools / name).symlink_to(shutil.which(name))
+    r = subprocess.run([shutil.which("bash"), str(HOOK)], input=_payload("Stop", background_tasks=[SHELL]), text=True,
+                       capture_output=True, env={"PATH": str(tools), "BOT_DIR": str(bot)}, timeout=30)
+    assert (r.returncode, r.stdout, r.stderr) == CLEAN and _names(bot / "data") == [".turn-ended"]
 
 
 @pytest.mark.parametrize("event", ["SessionStart", "PreToolUse", "PostToolUse", "SubagentStop",
