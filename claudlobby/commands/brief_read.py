@@ -1,4 +1,4 @@
-"""Read the selected fleet's schema-2 brief through the shared public result."""
+"""Read the selected fleet's schema-3 brief through the shared public result."""
 
 from __future__ import annotations
 

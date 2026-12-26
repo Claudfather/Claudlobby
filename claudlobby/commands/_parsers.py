@@ -129,7 +129,7 @@ def register_subparsers(sub, argv=()) -> None:
         help="Read a bot's active fleet mission, canonical work, workstreams, reports and alerts",
     )
     pb.add_argument("--bot", help="Read this active-fleet bot's view (defaults to caller or fleet manager)")
-    pb.add_argument("--json", action="store_true", help="One schema-1 result containing a schema-2 brief")
+    pb.add_argument("--json", action="store_true", help="One schema-1 result containing a schema-3 brief")
     pb.add_argument("--usage-since", metavar="DURATION",
                     help="Include bounded viewer transcript usage for up to 7d (for example 24h)")
     pb.add_argument("--startup-wait", type=int, metavar="SECONDS",
