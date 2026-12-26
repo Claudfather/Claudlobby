@@ -260,6 +260,9 @@ _REF_MISSING = {
     "post_actions": "post-action-missing",
 }
 
+#: A library file that is gone, and what a fleet file that still lists it should use.
+_REPLACED = {"same-identity-fallback": "`claudlobby task review` delivers a bot's verdict now, so take this name out"}
+
 
 @dataclass
 class ValidationReport:
@@ -1237,6 +1240,7 @@ def _validate_bots(
                     report.warn(
                         _REF_MISSING[kind],
                         f"bot '{bot_name}': {kind[:-1]} '{item}' not in any library/{kind}/ — section will be skipped"
+                        + (f". {_REPLACED[item]}" if item in _REPLACED else "")
                     )
 
         # Tools (library/tools/ refs). Ref/manifest/param defects are HARD

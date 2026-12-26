@@ -97,7 +97,7 @@ For a later change to your settings or to the version of Claudlobby, `"$CLI" --r
 
 ## What this repo gives you
 
-- `library/` includes 54 expertise profiles, 54 skills, 16 MCP fragments, 29 guardrails and 41 protocols.
+- `library/` includes 54 expertise profiles, 54 skills, 16 MCP fragments, 29 guardrails and 40 protocols.
 - `claudlobby` is the installed CLI and compositor. `claudlobby/_runtime_scripts/` provides the supervised runtime, and `harness/` holds development and measurement instruments.
 - `fleet.yaml.example` shows how to declare roles, capabilities and optional integrations.
 

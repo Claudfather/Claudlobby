@@ -218,7 +218,7 @@ def test_task_reviews_reads_host_evidence_without_writing_and_refuses_plane_outa
     def github(args):
         assert args[0:2] == ["pr", "view"]
         assert args[3:] == ["--repo", "org/repo", "--json",
-                            review_queries.review_rules.PR_FIELDS]
+                            review_queries.PR_READ_FIELDS]
         return {"1046": payload, "1913": doc_payload}[args[2]]
 
     monkeypatch.setattr(review_queries, "_gh", github)

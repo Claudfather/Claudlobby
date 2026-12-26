@@ -17,6 +17,7 @@ WHAT A WRITE PUTS IN THE REPOSITORY is all this guard reads for terms:
     is not a read (view, list, status, diff, checks, checkout, download, clone,
     browse), and ``gh api`` with fields unless it is a GET or a GraphQL query:
     its own words, every file it names as a body, and its standard input;
+  - ``claudlobby task review``, which posts its ``--body-file`` through gh;
   - ``git commit``: its messages, and the lines and new paths it adds (the
     staged diff, plus the unstaged one when ``-a``, ``-i``, ``-o``, a pathspec
     or an earlier ``git add`` in the command brings it in), and every new file
@@ -614,6 +615,8 @@ def _run(
             w_ = _gh_write(c.words[k + 1 :], c, st, pipe_in)
         elif base == "git":
             w_ = _git_write(c.words[k + 1 :], c, st, pipe_in)
+        elif base == "claudlobby":
+            w_ = _review_write(c.words[k + 1 :], c, st, pipe_in)
         else:
             continue
         if w_ is not None:
@@ -663,6 +666,10 @@ def _added(diff: str) -> str:
     return "\n".join(out)
 
 
+#: The file names that mean a command's standard input.
+_STDIN = {"-", "/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"}
+
+
 class _Body:
     """What one write would put in the repository, part by part."""
 
@@ -696,7 +703,7 @@ class _Body:
                 self.file(m.group(1))
 
     def file(self, word: str) -> None:
-        if word == "-":
+        if word in _STDIN:
             return
         p = _expand(word, self.assigns)
         if p and (os.path.isabs(p) or self.here):
@@ -841,7 +848,7 @@ def _gh_write(
     for f in files:
         body.file(f)
     body.attached(c)
-    if "-" in files or (group == "gist" and verb == "create" and not files):
+    if _STDIN & {*files} or (group == "gist" and verb == "create" and not files):
         body.piped(pipe_in, st)
 
     known = ""
@@ -873,6 +880,31 @@ def _gh_write(
     )
 
 
+def _review_write(
+    args: list[str], c: _Cmd, st: _State, pipe_in: _Cmd | None
+) -> Write | None:
+    """``claudlobby task review OWNER/REPO … --body-file FILE``: it runs gh itself, where no hook sees it."""
+    at = next((k for k in range(1, len(args)) if args[k - 1 : k + 1] == ["task", "review"]), None)
+    if at is None:
+        return None
+    assigns = dict(st.assigns)
+    body, files, named = _Body(st.here, assigns, st.written), [], None
+    rest = iter(args[at + 1 :])
+    for word in rest:
+        flag, given, value = word.partition("=")
+        if len(flag) > 2 and "--body-file".startswith(flag):  # argparse takes a shortened flag
+            files.append(value if given else next(rest, "$?"))
+        elif named is None and _ghc.REPO_SLUG.fullmatch(_lenient(word, assigns)):
+            named = _lenient(word, assigns)
+    for f in files:
+        body.file(f)
+    body.attached(c)
+    if _STDIN & {*files}:
+        body.piped(pipe_in, st)
+    return Write("claudlobby task review", _ghc.parse_repo(named), body.parts, body.unreadable,
+                 hint="name the repository as OWNER/REPO")
+
+
 def _gh_repository(cmd, here: str | None, assigns: dict[str, str]):
     return _ghc.repository(
         cmd,
@@ -902,7 +934,7 @@ def _gh_api(cmd, c: _Cmd, st: _State, pipe_in: _Cmd | None) -> Write | None:
     for f in files:
         body.file(f)
     body.attached(c)
-    if "-" in files:
+    if _STDIN & {*files}:
         body.piped(pipe_in, st)
     if endpoint == "graphql" and not body.unreadable and not any(
         "mutation" in t for _, t in body.parts
@@ -1112,7 +1144,7 @@ def _git_write(
         for f in files:
             body.file(f)
         body.attached(c)
-        if "-" in files:
+        if _STDIN & {*files}:
             body.piped(pipe_in, st)
         body.git(
             "the staged changes",

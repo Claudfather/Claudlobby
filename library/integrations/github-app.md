@@ -38,6 +38,9 @@ explicit native mint above is for skills that build their own env. From an
 operator shell, use `token=$(claudlobby host github-app token) && GH_TOKEN=$token gh pr list`;
 `--json` on the token command deliberately includes the secret in its result.
 
+A PR opened with `mcp__github-app__create_pull_request` leaves no record of which bot opened it, so a manager under
+`merge-policy-auto-admin` leaves its merge to a person. Where your `gh` runs as the App, `gh pr create` keeps that record.
+
 #### Identity — why the App, not a PAT
 
 Fleet-scope GitHub operations authenticate as the **App bot identity** the fleet commits

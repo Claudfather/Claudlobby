@@ -432,6 +432,21 @@ class TestValidate:
         assert any("both allow and deny" in w for w in report.warnings)
 
 
+def test_a_fleet_that_still_lists_the_removed_review_protocol_is_told_the_command(fleet_dir, monkeypatch):
+    """A warning, and its bots still compose (#2188)."""
+    from claudlobby.composer import compose_claude_md
+    yaml = fleet_dir / "fleet.yaml"
+    before = _validate_with_real_resolver(fleet_dir, monkeypatch)[0]
+    yaml.write_text(yaml.read_text().replace(
+        "expertise: [software-engineering]", "expertise: [software-engineering]\n      protocols: [same-identity-fallback]"))
+    fleet, paths = load_fleet(yaml)[0], _make_paths(fleet_dir)
+    report = validate(fleet, paths)
+    [said] = [w for w in report.warnings if "same-identity-fallback" in w]
+    assert "section will be skipped" in said and "`claudlobby task review`" in said
+    assert report.errors == before.errors
+    assert "Build things." in compose_claude_md(fleet.bots["worker-1"], fleet, paths)
+
+
 class TestPluginValidation:
     """_validate_fleet warns about missing plugins and validates format."""
 

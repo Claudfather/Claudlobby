@@ -23,6 +23,7 @@ from pathlib import Path
 import pytest
 
 import claudlobby.composer as comp
+from claudlobby import review_queries
 from claudlobby.config import BotConfig, FleetConfig, GithubAppConfig, McpEntry
 from claudlobby.plane.daemon import PlaneDaemon, probe_daemon
 from tests.conftest import _write_exec, constructed_env, load_lib_module, make_paths
@@ -408,6 +409,27 @@ def test_the_hidden_id_finds_the_record(bot):
     conn = readers.connect(str(bot.root))
     row, = readers.fleet_events(conn, FLEET, event_id=hidden.replace("gp_", "ev_"))
     assert row["type"] == "github_post" and row["bot"] == "w1" and row["data"]["id"] == hidden
+
+
+def test_the_verdict_task_review_posts_is_signed_recorded_and_found_again(bot, monkeypatch):
+    """What a second run looks for on GitHub is what this wrapper left there (#2188)."""
+    bot.seed("", "pr")
+    for name, value in bot.env.items():
+        monkeypatch.setenv(name, str(value))
+    text = review_queries.review_text("w1", False, "a" * 40, "Thanks @laura and @octofriend.\n\n```\nleft open")
+    sent = review_queries.post_review("octo/repo", 1, "a" * 40, text)
+    stored = bot.posts()[-1]
+    assert (stored["kind"], stored["html_url"]) == ("review", sent["url"])
+    assert ENDS.search(stored["body"]) and "@octofriend" not in stored["body"].replace("`octofriend`", "")
+    assert bot.wait_for("github_post_sent")[0]["link"] == sent["url"]
+    review_queries.set_status("octo/repo", "a" * 40, "failure", "Laura (a bot) asked for changes", sent["url"])
+    assert bot.received()[-1] == {"state": "failure", "context": "Team review", "target_url": sent["url"],
+                                  "description": "Laura (a bot) asked for changes"}
+    assert len(bot.rows("github_post")) == 1  # a status is no post
+    on_github = {"reviews": [{"body": stored["body"], "submittedAt": "2026-12-25T10:00:00Z"}]}
+    with sqlite3.connect(bot.root / "state" / "plane" / "plane.db") as conn:
+        assert review_queries.posted_review(conn, on_github, f"bot:{FLEET}/w1", text) == on_github["reviews"][0]
+        assert review_queries.posted_review(conn, on_github, "bot:another/w1", text) is None
 
 
 @pytest.mark.parametrize("trouble, stored", [("FAKE_GH_LOSE_REPLY", 1), ("FAKE_GH_OFFLINE", 0)])

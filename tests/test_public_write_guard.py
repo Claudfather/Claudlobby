@@ -306,6 +306,36 @@ def test_a_body_file_glued_to_its_flag_is_read(env, tmp_path):
     assert bash(env, command, tmp_path)[0] == "deny"
 
 
+@pytest.mark.parametrize("flag", ["--body-file body.md", "--body-file=body.md", "--body body.md"])
+def test_the_review_command_posts_its_body_file_too(env, tmp_path, flag):
+    """`claudlobby task review` runs gh in its own process, which no hook sees."""
+    (tmp_path / "body.md").write_text(HIT)
+    command = "claudlobby --json task review {} --pr 7 --commit abc --approve " + flag + " --request-id x"
+    assert bash(env, command.format("pub-org/pub-repo"), tmp_path)[0] == "deny"
+    assert bash(env, command.format("priv-org/priv-repo"), tmp_path)[0] == "allow"
+    assert bash(env, "claudlobby --json task reviews pub-org/pub-repo --pr 7", tmp_path)[0] == "allow"
+    (tmp_path / "body.md").write_text("Nothing listed.")
+    assert bash(env, command.format("pub-org/pub-repo"), tmp_path)[0] == "allow"
+
+
+@pytest.mark.parametrize("command", [
+    "claudlobby task review --body-file {} pub-org/pub-repo --pr 7", "gh pr comment 7 -R pub-org/pub-repo -F {}",
+    "gh api repos/pub-org/pub-repo/issues/7/comments --input {}"])
+@pytest.mark.parametrize("shape", ["cat body.md | {}", "{} < body.md", "{} <<X\n" + HIT + "\nX"])
+@pytest.mark.parametrize("stdin", ["/dev/stdin", "/dev/fd/0"])
+def test_a_body_from_standard_input_by_its_file_name_is_read(env, tmp_path, command, shape, stdin):
+    (tmp_path / "body.md").write_text(HIT)
+    assert bash(env, shape.format(command.format(stdin)), tmp_path)[0] == "deny"
+
+
+def test_the_review_commands_body_file_is_not_taken_for_its_repository(env, tmp_path):
+    (tmp_path / "notes").mkdir()
+    (tmp_path / "notes" / "body.md").write_text(HIT)
+    command = "claudlobby task review --body-file notes/body.md {} --pr 7"
+    assert bash(env, command.format("priv-org/priv-repo"), tmp_path)[0] == "allow"
+    assert bash(env, command.format("pub-org/pub-repo"), tmp_path)[0] == "deny"
+
+
 def test_the_current_repository_is_the_target_without_R(env, tmp_path):
     pub = repo(tmp_path, env, "pub-org/pub-repo")
     priv = repo(tmp_path, env, "priv-org/priv-repo")
@@ -612,6 +642,13 @@ def test_a_git_add_in_the_same_command_is_read(env, tmp_path):
     (pub / "a.txt").write_text(f"base\n{HIT}\n")
     assert bash(env, 'git add a.txt && git commit -m "ordinary"', pub)[0] == "deny"
     assert bash(env, 'git commit -m "ordinary" a.txt', pub)[0] == "deny"
+
+
+def test_a_commit_message_from_dev_stdin_is_read(env, tmp_path):
+    pub = repo(tmp_path, env, "pub-org/pub-repo")
+    command = 'echo "{}" | git commit --allow-empty -F /dev/stdin'
+    assert bash(env, command.format("plain"), pub)[0] == "allow"
+    assert bash(env, command.format(HIT), pub)[0] == "deny"
 
 
 def test_a_push_of_a_clean_up_commit_passes(env, tmp_path):

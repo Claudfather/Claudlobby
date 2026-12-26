@@ -572,7 +572,8 @@ class TestReadsOnlyWhatCanAnswer:
         with ro(root) as conn:
             conn.set_progress_handler(lambda: steps.append(1), 1)
             result = who.assess_payloads(
-                conn, [_payload(comments=[_gh_comment(self.VERDICT, _verdict("w1"), 1)])], LREPO)
+                conn, [{**_payload(comments=[_gh_comment(self.VERDICT, _verdict("w1"), 1)]),
+                        "createdAt": self.VERDICT}], LREPO)
             conn.set_progress_handler(None, 0)
         assert _seen(_events(result)[0]) == ("MATCH", "bot:f/w1", "window")
         assert result["prs"][0]["attribution"]["epoch"].startswith("2026-08-01T00:00:00")

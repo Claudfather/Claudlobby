@@ -287,6 +287,8 @@ def api(argv):
     elif method == "POST" and re.fullmatch(r"pulls/\d+/reviews", rest):
         answer = add("review", repo, checked(sent.get("body") or ""), on=int(rest.split("/")[1]))
         answer["comments"] = sent.get("comments")
+    elif method == "POST" and rest.startswith("statuses/"):
+        answer = {"state": sent["state"]}
     elif method == "PUT" and re.fullmatch(r"pulls/\d+/merge", rest):
         answer = {"merged": True, "message": "Pull Request successfully merged"}
     elif method == "POST" and re.fullmatch(r"pulls/\d+/comments(/\d+/replies)?", rest):
