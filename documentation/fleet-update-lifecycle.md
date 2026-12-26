@@ -59,6 +59,8 @@ It can't see that one of these files was deleted, unless it is a generated one. 
 
 A script gets the same answer as JSON, with `"dispatch": "nothing_to_do"` and the sentence as `message`.
 
+An installation enrolled in [managed Git render review](git-render-review.md) holds a preflighted proposal for an explicit operator decision. Continuing rechecks that exact proposal. Changed inputs require a fresh render and approval.
+
 **Once, on a computer set up with a version from before #3699:** with the team running, run this right before the `host update apply` that brings #3699 in. INSTALLATION is `update.installation` in `host update status`.
 
 ```bash
@@ -140,6 +142,8 @@ The plan shows every setting and the bots that restart. The bot takes the team's
 The plan also reads what the finished bot may do, from its rendered `bot.conf` and `.claude/settings.local.json`, with the team's defaults in it. It refuses a bot that would start without Claude Code's permission check, one allowed to run any command when its expertise doesn't allow that itself, one with hooks of its own, one that isn't started with Claude Code, and one with a start option it doesn't know. When the expertise does allow any command, the plan says so. It doesn't judge the bot's `env`, its `mcp` servers or an allow rule for one program, each of which can reach further than it looks, and it shows the bot's own settings, not the team's defaults: read both.
 
 A new bot starts without Telegram, because it can't be signed in before it runs and its start would fail. If the team's defaults have a channel, write `channels: []` in the bot's file, and turn Telegram on in the team's file later. A name an earlier bot of the team had is refused, while its folder or its history is still here, so that the new bot takes over none of its keys, tasks or messages.
+
+A team that was put together in the workspace, with a lead and several jobs, can also get a bot from there. The person chooses it as for a new team, and approves one card; the computer names it. It joins as a reviewed change of the team (`bot_edit.py`), like a changed mission or project: the file gains the same lines as with `bot add`, and before anything stops the updater proves that the candidate brings this bot, its service and its own files and nothing else, and that every bot may do exactly what the card said. A team whose file gives its bots a connection, a hook, a plugin or an allow rule of its own takes no bot this way, because the card couldn't say so. Bots that come after the new one in the computer's start order may wait a few seconds longer when they start.
 
 When a stage refuses, `host update apply` and `host update continue` print its reason, as `status` does. Taking a bot out of its team's file isn't supported yet: the refusal names the bot and the file. Put it back, then run `host update apply` again; `bot stop` leaves it down. Any other refusal that the candidate removes native consumers names the units it would remove. If a listed unit is a host job, it may be armed only by this computer's host policy, which leaves the candidate when `CLAUDLOBBY_HOST_SYSTEM_YAML` does not name that file ([host overrides](system-yaml-schema.md)). The stable CLI of a browser-set-up installation names its own family's `host-policy/system.yaml` when the variable is unset, as its units do; an explicit variable wins.
 

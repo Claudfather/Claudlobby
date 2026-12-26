@@ -78,24 +78,34 @@ def now_set(team, member):
             "model": bot.model}
 
 
-def _free_name(name, team, member, snapshot, fleet):
-    """The name as it is written, or the refusal of one that isn't free or doesn't read as a name."""
-    what, most = ("The team's name", TEAM_SHOWN_MAX) if member is None else ("A bot's name", BOT_SHOWN_MAX)
+def _typed_name(name, most, what):
+    """The name as it is written, or the refusal of one that doesn't read as a name."""
     try:
-        name = shown_name(name, most, what)
+        return shown_name(name, most, what)
     except ChoicesRefused as exc:
         raise MissionError(str(exc), "name_text") from exc
-    if member is None:
-        others = [(other, (yaml.safe_load(item["fleet"]).get("fleet") or {}).get("display_name"))
-                  for other, item in snapshot["fleets"].items() if other != fleet]
-    else:
-        if reads_as_person(name):
-            raise MissionError(f"A bot can't be called {name}.", "name_reads_as_person")
-        # Its short name too: a command that names one bot must not reach another.
-        others = [(key, bot.name, bot.display_name) for key, bot in team.bots.items() if key != member]
+
+
+def _alone_called(name, others):
     if spoken(name) in {spoken(str(other)) for names in others for other in names if other}:
         raise MissionError(f"Another one here is called {name}.", "same_name")
     return name
+
+
+def bot_name(name, team, member=None):
+    """A bot's name as it is written, or the refusal of one that isn't free or doesn't read as a bot's. ``member`` is the
+    bot of the team that is to have it, None for a new one."""
+    name = _typed_name(name, BOT_SHOWN_MAX, "A bot's name")
+    if reads_as_person(name):
+        raise MissionError(f"A bot can't be called {name}.", "name_reads_as_person")
+    # Its short name too: a command that names one bot must not reach another.
+    return _alone_called(name, [(key, bot.name, bot.display_name) for key, bot in team.bots.items() if key != member])
+
+
+def _team_name(name, snapshot, fleet):
+    return _alone_called(_typed_name(name, TEAM_SHOWN_MAX, "The team's name"), [
+        (other, (yaml.safe_load(item["fleet"]).get("fleet") or {}).get("display_name"))
+        for other, item in snapshot["fleets"].items() if other != fleet])
 
 
 def splice_settings(content, target, values):
@@ -136,7 +146,8 @@ def _review(package, fleet, target, wanted, request_id, authority):
     _mission(team, member)  # there is such a bot
     old, values = now_set(team, member), dict(wanted)
     if values.get("name", old["name"]) != old["name"]:
-        values["name"] = _free_name(values["name"], team, member, snapshot, fleet)
+        values["name"] = (_team_name(values["name"], snapshot, fleet) if member is None
+                          else bot_name(values["name"], team, member))
     values = {key: value for key, value in values.items()
               if (value.strip() != old[key].strip() if key == "mission" else value != old[key])}
     if not values:

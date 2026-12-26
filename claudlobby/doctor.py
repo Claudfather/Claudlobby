@@ -538,11 +538,13 @@ def _never_added(fleet: FleetConfig, paths: Paths) -> list[str]:
     """Bots the team's fleet.yaml names that the applied configuration does not hold, without the one an
     unfinished update is adding now. Raises when fleet.yaml cannot be read."""
     from .config import load_fleet
+    from .git_update import added_bot
     from .planned_restart import _running_update
 
     declared, _ = load_fleet(paths.fleet_yaml)
-    adding = (_running_update(paths.root).get("addition_scope") or {}).get("bot")
-    return [bot for bot in declared.bots if bot not in fleet.bots and bot != adding]
+    adding = added_bot(_running_update(paths.root)) or {}
+    return [bot for bot in declared.bots if bot not in fleet.bots
+            and (fleet.name, bot) != (adding.get("fleet"), adding.get("name"))]
 
 
 def _never_added_remedy(fleet: FleetConfig, added: list[str]) -> str:

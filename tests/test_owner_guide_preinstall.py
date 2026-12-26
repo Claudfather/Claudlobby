@@ -938,8 +938,8 @@ def test_computer_with_the_project_key_takes_the_same_route(installed, tmp_path)
     assert snapshot(home) == before
 
 
-# The computer run's running-team and settings intents: run_team and settings, held to the same rules as the project key.
-@pytest.mark.parametrize("key", ["run_team", "settings"])
+# The computer run's running-team, settings and new-bot intents: run_team, settings and add_bot, held to the same rules as the project key.
+@pytest.mark.parametrize("key", ["run_team", "settings", "add_bot"])
 @pytest.mark.parametrize("extra", [{}, {"update_record": RECORD}, {"binding_sha256": None}])
 def test_prelude_computer_request_takes_the_running_team_and_settings_keys(extra, key):
     module = payload()
@@ -964,6 +964,13 @@ def test_prelude_computer_request_takes_the_running_team_and_settings_keys(extra
     *[(action, frame(settings=True)) for action in ("setup", "status", "api")],
     *[(action, frame(update_record=None, settings=True)) for action in ("setup", "status", "api")],
     ("computer", frame(update_record=RECORD, binding_sha256=None, settings=True)),
+    *[("computer", frame(update_record=None, add_bot=value)) for value in (False, None, 1, "true", {"fleet": "web-app", "bot": {}})],
+    *[("computer", frame(update_record=None, add_bot=True, **{other: True}))
+      for other in ("link_claude", "start_team", "answer", "project", "run_team", "settings")],
+    ("computer", frame(add_bot=True)),
+    *[(action, frame(add_bot=True)) for action in ("setup", "status", "api")],
+    *[(action, frame(update_record=None, add_bot=True)) for action in ("setup", "status", "api")],
+    ("computer", frame(update_record=RECORD, binding_sha256=None, add_bot=True)),
 ])
 def test_prelude_running_team_and_mission_keys_refuse_anything_else(action, raw):
     module = payload()

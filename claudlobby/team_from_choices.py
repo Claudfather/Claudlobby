@@ -9,7 +9,7 @@ is shipped (``tests/test_team_from_choices.py``). The card is made from the fini
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-from copy import deepcopy
+from copy import copy, deepcopy
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -18,9 +18,10 @@ import yaml
 from .commands.setup import OPENING_RULE, _template_content, kickoff
 from .composer import WORKER_SUDO_DENY
 from .plane import starter_team, team_words
-from .team_choices import Bot, Choices, Names, Place, names, read
+from .team_choices import SEVERAL_JOBS as SPECIALISTS
+from .team_choices import Bot, Choices, Names, Place, names, read, read_bot
 
-SHARED, SPECIALISTS = "project-team", "specialist-team"
+SHARED = "project-team"
 WEBSITE, CHIEF = "project-team", "chief-of-staff"
 CHIEF_JOB, OWN_JOB, PLANNER = "job-chief-of-staff", "job-own", "job-planner"
 #: The ready-made teams, with the name one gets here when the typed one gives none.
@@ -41,6 +42,10 @@ CAST = {"cast.ivo": ("product-engineering.builder", "builder"), "cast.rhea": ("p
         "cast.remy": ("online-store.ads", "ad-tester"), "cast.max": ("chief-of-staff.chief-of-staff", "chief-of-staff"),
         "cast.dee": ("product-engineering.lead", "lead"), "cast.oz": ("platform-upkeep.monitor", "lookout"),
         "cast.milo": ("data-platform.docs-scribe", "record-keeper")}
+#: The one whose job the person writes.
+OWN = "cast.nova"
+#: Every bot that a person can add one by one.
+MARKS = frozenset((*CAST, "cast.kay", "cast.cara", OWN))
 
 #: After "Nobody here": the work a team made from a ready-made one has no bot for.
 WITHOUT = {
@@ -66,6 +71,57 @@ class Seat:
     place: Place
     job: str | None
     mission: str
+
+
+#: What can connect a bot to something, or let it do more. A bot has none of its own here but what its role allows it.
+_GIVES = ("mcp", "integrations", "account_connectors", "git_credentials", "github_app", "secret_files", "mounts",
+          "external_paths", "tools", "hooks", "sandbox")
+
+
+@dataclass(frozen=True)
+class OneMore:
+    """A bot that joins a team which runs already, as the person chose it."""
+    bot: Bot
+    seat: Seat
+    shipped: Mapping[str, dict]
+
+    def entry(self, lead: str) -> dict:
+        """Its block of the team file: the one that it has in a team with several jobs from the start."""
+        return _member(self.shipped, self.bot, self.seat, lead)
+
+    def gets_more(self, path: Path, content: bytes, name: str) -> bool:
+        """Whether the team's file gives this bot, once it is there, a connection or a right that it would not have on a
+        team made here. Somebody wrote that into the file by hand, and the card has no words for it."""
+        from .config import load_fleet_snapshot
+
+        body, made = yaml.safe_load(content)["fleet"], self.shipped[WEBSITE]
+        own = {key: body[key] for key in ("name", "manager", "service_prefix", "accounts", "teams", "bots") if key in body}
+        defaults = {**made["defaults"], "projects": body["defaults"].get("projects", [])}
+        plain = yaml.safe_dump({"fleet": {**made, **own, "defaults": defaults}}, sort_keys=False, allow_unicode=True).encode()
+        (team, _), (new, _) = (load_fleet_snapshot(path, file, None) for file in (content, plain))
+        bot, usual = team.bots[name], new.bots[name]
+        return (any(getattr(bot, key) != getattr(usual, key) for key in _GIVES)
+                or not set(bot.tool_permissions.allow) <= set(usual.tool_permissions.allow)
+                or not set(team.plugins.required) <= set(new.plugins.required))
+
+    def card(self, team, name: str, paths) -> dict:
+        """What the card says about it, from the finished team: each line as on the card of a new team, and only while
+        this bot's own settings hold it. That nothing is connected holds for a bot that gets nothing ``more``
+        (``gets_more``). ``nobody_checks`` and ``nobody_changes`` are about the whole team."""
+        bot, alone = team.bots[name], copy(team)
+        alone.bots = {name: bot}
+        allow = {member: starter_team._rules(one, paths) for member, one in team.bots.items()}
+
+        def check(rule):
+            return starter_team.holds(rule, alone, paths, [allow[name]])
+
+        row = _row(bot, self.seat, allow[name][0], False, check)
+        changes = row["does"] in _CHANGES
+        members = {_does(one, allow[member][0]) for member, one in team.bots.items() if member != team.manager}
+        return {"bot": row, "can": _can(check, changes, True, "Write to the others and hand work on."),
+                "asks_first": _asks_first(check, changes),
+                "connected": "No inbox, calendar, shop or account is connected for it.",
+                "nobody_checks": "checks" not in members, "nobody_changes": not members & _CHANGES}
 
 
 @dataclass(frozen=True)
@@ -101,7 +157,7 @@ def _seats(shipped: Mapping[str, dict]) -> dict[str, Seat]:
         seats[mark] = Seat(Place(seat.place.role, usual), seat.job, seat.mission)
     seats["cast.kay"] = Seat(Place("adviser", "customer-care"), "job-customer-care", CARE_MISSION)
     seats["cast.cara"] = Seat(Place("engineer", "writer"), "job-writer", "Write pages, emails and posts, as drafts.")
-    seats["cast.nova"] = Seat(Place("adviser", "helper", own_job=True), OWN_JOB, "")
+    seats[OWN] = Seat(Place("adviser", "helper", own_job=True), OWN_JOB, "")
     return seats
 
 
@@ -126,28 +182,31 @@ def _entry(shape: dict, bot: Bot, expertise: list[str], mission: str) -> dict:
     return entry
 
 
+def _member(shipped: Mapping[str, dict], bot: Bot, seat: Seat, lead: str, *, website: bool = False) -> dict:
+    """A bot that another one leads. The website team's bots show what each role may do."""
+    role = "adviser" if seat.place.role == "lead" else seat.place.role
+    shape = shipped[WEBSITE]["bots"]["engineer" if role == "engineer" else "reviewer"]
+    expertise = [SHARED] if website else [SHARED, SPECIALISTS, seat.job]
+    return {**_entry({**shape, "role": role}, bot, expertise, _mission(bot, seat, False)), "reports_to": lead}
+
+
 def _team_bots(shipped: Mapping[str, dict], choices: Choices, named: Names, seats: Mapping[str, Seat]) -> dict:
-    """Two bots or more. The website team's three bots show what each role may do."""
-    lead_shape, engineer, reviewer = (shipped[WEBSITE]["bots"][name] for name in ("lead", "engineer", "reviewer"))
-    shapes = {"engineer": engineer, "reviewer": reviewer, "adviser": {**reviewer, "role": "adviser"}}
+    """Two bots or more."""
     website = _lead(choices).place == f"{WEBSITE}.lead" and (
         sorted(bot.place for bot in choices.bots) == sorted(f"{WEBSITE}.{name}" for name in shipped[WEBSITE]["bots"]))
     others = [named.bots[bot.mark] for bot in choices.bots if bot.mark != choices.lead]
     bots = {}
     for bot in choices.bots:
-        seat, leads = seats[bot.place], bot.mark == choices.lead
-        role = "adviser" if seat.place.role == "lead" else seat.place.role
-        jobs = [seat.job]
-        if leads:
-            jobs = [job for job in (seat.job if seat.job != PLANNER else None, ROUTING.get(choices.made_from)) if job]
-        entry = _entry(lead_shape if leads else shapes[role], bot, [SHARED] if website else [SHARED, SPECIALISTS, *jobs],
-                       _mission(bot, seat, leads))
-        if leads:
-            entry["manages"] = others
-            if not website:  # with several jobs, only the engineers change files
-                entry["tool_permissions"] = {"deny": ["Edit(./projects/**)"]}
-        else:
-            entry["reports_to"] = named.bots[choices.lead]
+        seat = seats[bot.place]
+        if bot.mark != choices.lead:
+            bots[named.bots[bot.mark]] = _member(shipped, bot, seat, named.bots[choices.lead], website=website)
+            continue
+        jobs = [job for job in (seat.job if seat.job != PLANNER else None, ROUTING.get(choices.made_from)) if job]
+        entry = _entry(shipped[WEBSITE]["bots"]["lead"], bot, [SHARED] if website else [SHARED, SPECIALISTS, *jobs],
+                       _mission(bot, seat, True))
+        entry["manages"] = others
+        if not website:  # with several jobs, only the engineers change files
+            entry["tool_permissions"] = {"deny": ["Edit(./projects/**)"]}
         bots[named.bots[bot.mark]] = entry
     return bots
 
@@ -200,6 +259,44 @@ def _file(choices: Choices, named: Names, seats: Mapping[str, Seat], shipped: Ma
     return yaml.safe_dump(document, sort_keys=False, allow_unicode=True).encode("utf-8")
 
 
+#: What ``_does`` says of a bot that changes files.
+_CHANGES = {"changes", "notes"}
+
+
+def _does(bot, allow) -> str:
+    """What a bot does with the project's files, by its own rules."""
+    if any(rule.startswith("Edit(./projects/") for rule in allow):
+        return "notes" if "job-record-keeper" in bot.expertise else "changes"
+    return "checks" if bot.role == "reviewer" else "looks"
+
+
+def _row(bot, seat: Seat, allow, hands_out: bool, check) -> dict:
+    """One bot on a card."""
+    own_job = OWN_JOB in bot.expertise
+    return {"name": bot.bot_id, "shown": bot.display_name, "from": bot.made_from,
+            "job": bot.mission if own_job else _job_line(bot, seat, hands_out, check), "own_job": own_job,
+            "model": bot.model, "voice": Path(bot.voice).stem if bot.voice else None, "does": _does(bot, allow)}
+
+
+def _can(check, changes: bool, one: bool, talks: str | None) -> list[str]:
+    """What a team, or ``one`` bot, can do. ``talks``: how it reaches the others."""
+    held = _holding(team_words.CAN, check)
+    can = ["Run commands on this computer under your account."]
+    if "Look things up on the web." in held:
+        can.append("Look things up on the web.")
+    if changes:
+        can.append("Change files in its own copy of the project, on branches of its own." if one
+                   else "Change files in their own copies of the project, on branches of their own.")
+        if "Install what the project needs, and run its tests and build." in held:
+            can.append("Install what the project needs, and run its tests and build.")
+    return can if talks is None else [*can, talks]
+
+
+def _asks_first(check, changes: bool) -> list[str]:
+    return [line for line in _holding((*team_words.ASKS_FIRST, *team_words.ASKS_FIRST_ALONE), check)
+            if changes or line != "adding work to your project"]
+
+
 def _job_line(bot, seat: Seat, hands_out: bool, check) -> str:
     """What the bot does, in the words of its job file. A lead changes and checks nothing, whatever it was made for."""
     job = next((it for it in bot.expertise if it == CHIEF or it.startswith("job-") and it not in ROUTING.values()), None)
@@ -240,19 +337,10 @@ def _card(choices: Choices, named: Names, content: bytes, package, shipped, seat
     def check(rule):
         return starter_team.holds(rule, fleet, paths, list(rules.values()))
 
-    def does(name, bot):
-        if any(rule.startswith("Edit(./projects/") for rule in rules[name][0]):
-            return "notes" if "job-record-keeper" in bot.expertise else "changes"
-        return "checks" if bot.role == "reviewer" else "looks"
-
-    bots = [{"name": name, "shown": bot.display_name, "from": bot.made_from,
-             "job": bot.mission if OWN_JOB in bot.expertise else _job_line(bot, seats[bot.made_from], bot is lead and not alone, check),
-             "own_job": OWN_JOB in bot.expertise, "model": bot.model,
-             "voice": Path(bot.voice).stem if bot.voice else None, "does": does(name, bot)}
-            for name, bot in fleet.bots.items()]
+    bots = [_row(bot, seats[bot.made_from], rules[name][0], bot is lead and not alone, check) for name, bot in fleet.bots.items()]
     members = [bot for bot in bots if bot["name"] != fleet.manager]
-    changes = any(bot["does"] in ("changes", "notes") for bot in bots)
-    made = {bot["does"] for bot in (bots if alone else members)} & {"changes", "notes"}
+    changes = any(bot["does"] in _CHANGES for bot in bots)
+    made = {bot["does"] for bot in (bots if alone else members)} & _CHANGES
     checked = any(bot["does"] == "checks" for bot in members)
     allow, _ = rules[fleet.manager]
     told = starter_team._told(lead, paths)
@@ -265,23 +353,12 @@ def _card(choices: Choices, named: Names, content: bytes, package, shipped, seat
         may.append("Looks after open work from time to time, without being asked.")
     if "nothing you have can send, book, pay, buy, cancel or delete for them." in told:
         may.append("Is told to send, book, pay, buy and delete nothing itself.")
-    held = _holding(team_words.CAN, check)
-    can = ["Run commands on this computer under your account."]
-    if "Look things up on the web." in held:
-        can.append("Look things up on the web.")
-    if changes:
-        can.append("Change files in its own copy of the project, on branches of its own." if alone
-                   else "Change files in their own copies of the project, on branches of their own.")
-        if "Install what the project needs, and run its tests and build." in held:
-            can.append("Install what the project needs, and run its tests and build.")
-    if not alone:
-        can.append("Write to each other and hand work on.")
-    can.append("Send you one first message, asking what to do first.")
+    can = [*_can(check, changes, alone, None if alone else "Write to each other and hand work on."),
+           "Send you one first message, asking what to do first."]
     missing = ({"engineer"} if not made else set()) | ({"reviewer"} if not checked else set())
-    asks = _holding((*team_words.ASKS_FIRST, *team_words.ASKS_FIRST_ALONE), check)
     return {"team": {"name": named.team, "shown": fleet.display_name}, "mission": fleet.mission or None,
             "lead": {"name": fleet.manager, "may": may}, "bots": bots, "project": named.project, "can": can,
-            "asks_first": [line for line in asks if changes or line != "adding work to your project"],
+            "asks_first": _asks_first(check, changes),
             "connected": f"No inbox, calendar, shop or account is connected for {'it' if alone else 'them'}.",
             "nobody_checks": not checked, "nobody_changes": not made,
             "gaps": _gaps(choices, shipped, seats, missing, made == {"notes"})}
@@ -290,6 +367,14 @@ def _card(choices: Choices, named: Names, content: bytes, package, shipped, seat
 def _holding(lines, check) -> list[str]:
     """The lines whose rules all hold, each once."""
     return list(dict.fromkeys(line for line, rules in lines if all(map(check, rules))))
+
+
+def one_more(value, package) -> OneMore:
+    """One bot as the JSON held it (``team_choices.read_bot``), for a team that runs already."""
+    shipped = _shipped(package)
+    seats = _seats(shipped)
+    bot = read_bot(value, {mark: seat.place for mark, seat in seats.items()})
+    return OneMore(bot, seats[bot.place], shipped)
 
 
 def make(value, package, *, account_directory: Path, projects_directory: Path, taken_teams: Iterable[str],

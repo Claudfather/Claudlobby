@@ -76,7 +76,8 @@ def test_the_lead_reads_one_plain_line():
     assert planned_restart.lead_notice(0, 0, reason="team change") == (
         "Your team restarted for a change of a team and is back. Carry on with your work.")
     assert [planned_restart.restart_reason({"mission_edit": edit}) for edit in (
-        {"kind": "settings"}, {"kind": "projects"}, {}, None)] == ["team change", "projects change", "update", "update"]
+        {"kind": "settings"}, {"kind": "projects"}, {"kind": "bot"}, {}, None)] == [
+            "team change", "projects change", "update", "update", "update"]  # a new bot reads as with `bot add`
     assert [planned_restart.lead_warning(reason=reason).split(" is about")[0] for reason in (
         "team change", "projects change", "update")] == ["A change of a team", "A projects change", "An update"]
     one = planned_restart.lead_notice(1, 1, reason="projects change")

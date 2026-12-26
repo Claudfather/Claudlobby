@@ -74,13 +74,8 @@ class SettingsChange(CardChange):
 
     @contextmanager
     def _locked(self):
-        """Under the update lock, just before the change is reserved: no team's goal is waiting to be sent, and no bot
-        restarts that the card didn't name (``preview_lapsed``)."""
-        from .team_start import finish_waits, team_state
-        installation = self.package.installation
-        if finish_waits(self.access, installation, team_state(self.access, installation)):
-            raise AccessDenied("goal_unsent")
-        self.names_all()
+        """Under the update lock, just before the change is reserved."""
+        self.still_right()
         yield
 
     def apply(self):

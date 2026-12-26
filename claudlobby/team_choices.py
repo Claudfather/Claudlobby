@@ -3,6 +3,8 @@
 Only calculation: nothing here reads a file, asks the network or writes. The caller
 brings the bots a team can be made of (``Place``) and the names that are taken.
 
+``read_bot`` takes one bot of that form, for a team that runs already.
+
 ``read`` takes form 1: ``{form, from, name, mission, lead, bots, projects}``, each bot
 ``{id, from, name, voice, model, job}``, no other fields. It gives the choices or raises ``ChoicesRefused``,
 whose ``code`` is one fixed word. A message may hold a bot's or a project's name, so a log takes ``code``, ``field``
@@ -34,8 +36,12 @@ MODELS = frozenset(("haiku", "sonnet", "opus", "fable"))
 #: A team's and a bot's name stand together in the path of the bot's terminal socket, which is about 104
 #: characters at most on a Mac.
 ID_MAX = 30
+#: The usual name of a bot that was made to lead and doesn't: its name stays for good.
+_MEMBER = "member"
 #: How far a taken name is counted up: ``shop``, ``shop-2`` to ``shop-20``.
 TRIES = 20
+#: The rules that every bot of a team with several jobs has.
+SEVERAL_JOBS = "specialist-team"
 _MARK = re.compile(r"[a-z][a-z0-9.-]{0,39}")
 _BOT_MARK = re.compile(r"b[0-9]{1,4}")
 #: An ``@`` at the start of a word, which a name can't have.
@@ -222,6 +228,28 @@ def _bot(raw: dict, places: Mapping[str, Place]) -> Bot:
     return Bot(mark, place, name, voice, model, job)
 
 
+def read_bot(value, places: Mapping[str, Place]) -> Bot:
+    """One more bot for a team that runs already, checked as in a new one. It comes without an ``id``: it is the only one."""
+    return _bot(_whole_bot({**value, "id": "b1"}), places)
+
+
+def takes_bot(team: Mapping) -> str:
+    """Whether one more bot can join this team, as its file declares it: ``yes``, or why not in one fixed word.
+
+    ``made_another_way``: not every bot of it was chosen in the workspace, so its lead may have rules that a bot from
+    there doesn't fit. ``works_alone``: it has no lead. ``one_job``: its bots all work on one thing, and only a team with
+    several jobs is told how to share them. ``full``: it has ``BOTS_MAX`` bots."""
+    bots = team["bots"]
+    if not all((bot or {}).get("made_from") for bot in bots.values()):
+        return "made_another_way"
+    lead = bots[team["manager"]]
+    if len(bots) == 1:
+        return "works_alone"
+    if SEVERAL_JOBS not in lead["expertise"] or not lead.get("manages"):
+        return "one_job"
+    return "full" if len(bots) >= BOTS_MAX else "yes"
+
+
 def read(value, places: Mapping[str, Place]) -> Choices:
     """The choices, every field checked. ``value`` is what the JSON held."""
     if type(value) is not dict or type(value.get("form")) is not int:
@@ -281,6 +309,11 @@ def _counted(name: str) -> Iterable[str]:
         yield name[:ID_MAX - len(end)].rstrip("-") + end
 
 
+def free_id(typed: str, usual: str, free) -> str | None:
+    """What this computer calls one bot that joins a team: the first name for which ``free(name)`` holds, or None."""
+    return next((name for name in _counted(_id(typed, _MEMBER if usual == "lead" else usual)) if free(name)), None)
+
+
 def names(choices: Choices, places: Mapping[str, Place], teams: Mapping[str, str], *,
           taken_teams: Iterable[str] = (), taken_projects: Iterable[str] = ()) -> Names:
     """What the computer calls everything. The same choices and taken names always give the same ones.
@@ -293,7 +326,7 @@ def names(choices: Choices, places: Mapping[str, Place], teams: Mapping[str, str
     for bot in choices.bots:
         usual = places[bot.place].usual
         if usual == "lead" and bot.mark != choices.lead:
-            usual = "member"  # its name stays for good, and it doesn't lead
+            usual = _MEMBER
         bots[bot.mark] = next(name for name in _counted(_id(bot.name, usual)) if name not in used)
         used.add(bots[bot.mark])
 

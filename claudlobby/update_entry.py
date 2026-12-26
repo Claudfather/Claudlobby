@@ -60,8 +60,11 @@ def _retire_unconsented_render(store):
     if record.get("candidate_render") not in (None, fingerprint):
         raise UpdateError("candidate render cleanup intent changed")
     _retire_render(store, record, fingerprint, "candidate")
+    if closed and record.get("promotion") is not None:
+        return  # Keep the frozen fingerprint and cleanup intent until the refusal receipt replaces them.
     record = store.load()
     record.pop("candidate_render", None)
+    record.pop("awaiting_review", None)
     record.pop("render_retirement", None)
     store.save(record)
 
@@ -307,6 +310,8 @@ def _render_candidate(store, record, package):
             from .projects_edit import reviewed_declaration
         elif kind == "settings":
             from .settings_edit import reviewed_declaration
+        elif kind == "bot":
+            from .bot_edit import reviewed_declaration
         else:
             from .mission_edit import reviewed_declaration
         options["declaration_edit"] = reviewed_declaration(package, record)
