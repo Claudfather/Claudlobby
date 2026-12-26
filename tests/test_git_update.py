@@ -480,7 +480,7 @@ def test_standalone_update_status_needs_neither_source_nor_runtime(update):
 
 
 #: The collections a compact status leaves out (#2783, #2915), named here apart from the code's own list.
-BULKY = ("candidate_config", "consumers", "health_errors", "publication", "quiet", "scope")
+BULKY = ("candidate_config", "consumers", "health_errors", "publication", "quiet", "render_warnings", "scope")
 #: Small fields, the diagnostics among them.
 STATUS_RECORD = {
     "schema": 1, "phase": "restore", "target": "a" * 40, "before": "b" * 40, "maintenance": False,
@@ -514,7 +514,9 @@ def _with_units(record, units):
                                  "owned_outputs": [{"target": name} for name in names],
                                  "fleets": {"example": {"fleet": "z" * 1000}}, "revision": record["target"]},
             "publication": {"rows": [{"target": name, "status": "applied"} for name in names], "blobs": [],
-                            "status": "applied"}}
+                            "status": "applied"},
+            "render_warnings": [{"category": "env-unset", "meaning": "m" * 80, "team": "example", "bots": [name],
+                                 "key": None} for name in names]}
 
 
 def _bytes(value):
@@ -552,6 +554,7 @@ def test_status_view_leads_with_phase_and_target_and_leaves_out_what_grows_with_
         "health_errors": {"bytes": _bytes(large["health_errors"]), "units": 1000},
         "publication": {"bytes": _bytes(large["publication"]), "blobs": 0, "rows": 1000, "status": "applied"},
         "quiet": {"bytes": _bytes(large["quiet"]), "units": 1000},
+        "render_warnings": {"bytes": _bytes(large["render_warnings"])},
         "scope": {"bytes": _bytes(large["scope"]), "units": 1000},
     }
     assert json.loads(json.dumps(status_view(large, action="recovery")))["full_record"] == (
