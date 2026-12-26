@@ -248,6 +248,17 @@ def test_a_status_reads_a_week_only_for_a_bot_whose_state_is_older_than_a_day(
     assert timedelta(0) <= 7 * DAY - (now - bob.idle_since) < 5 * MINUTE
 
 
+def test_a_week_that_lacks_a_bot_leaves_it_its_day(told, monkeypatch):
+    """The two places are looked for apart: after a clock ahead and one behind, the week's can come last."""
+    found = plane_utilization.first_row_since
+    monkeypatch.setattr(plane_utilization, "first_row_since",
+                        lambda conn, since: found(conn, since) if since >= NOW - 2 * DAY else 10 ** 9)
+    with _conn(told) as conn:
+        day = utilization.fleet_heartbeat_series(conn, "f", NOW, "idle-nine-days", days=1)
+        assert day["idle-nine-days"] and not utilization.fleet_heartbeat_series(conn, "f", NOW, "idle-nine-days")
+        assert utilization.present_state_series(conn, "f", NOW, "idle-nine-days") == day
+
+
 # ── a computer whose clock was wrong for a while ──────────────────────────
 
 def _ledger(moments):
