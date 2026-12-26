@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from claudlobby.brief import build_brief, format_brief
+from claudlobby.plane import ingest
 from claudlobby.plane.emit_api import emit_batch
 from tests.plane_setup import initialize_plane
 from tests.test_brief import _find, _fleet, _losses, _plane_carrier, paths, root  # noqa: F401
@@ -13,16 +14,20 @@ NOW = datetime(2026, 9, 2, 12, 5, tzinfo=timezone.utc)
 STUCK = {"task_id": "wi_stuck", "assignment_id": "asg_1", "dispatched_at": 1788300000, "expected_by": 1788303600}
 
 
-def _record(paths, *events, older=True):  # noqa: F811
-    """Events of alex: (type, minutes before NOW, details). The record itself begins before the window, unless told."""
+def _record(paths, *events, began=30 * 60):  # noqa: F811
+    """Events of alex: (type, minutes before NOW, details), in a record that began that many minutes before NOW."""
     initialize_plane(paths.root)
-    rows = [("keepalive", 60 * 30, {"state": "IDLE"})] * older + list(events)
-    results = emit_batch(paths.root, [{
-        "event_type": "system", "emitter": "test", "fleet": "test-fleet", "source_ref": f"fleet-events:sha:{at}",
-        "occurred_at": (NOW - timedelta(minutes=ago)).isoformat(),
-        "payload": {"event": event, "subject_kind": "actor", "subject": "bot:test-fleet/alex",
-                    "data": {"source": "pulse", "data": details}}} for at, (event, ago, details) in enumerate(rows)])
-    assert {result.status for result in results} == {"committed"}
+    for written, rows in ((began, [("keepalive", began, {"state": "IDLE"})]), (0, events)):
+        with pytest.MonkeyPatch.context() as clock:
+            clock.setattr(ingest, "now_iso", lambda: (NOW - timedelta(minutes=written)).isoformat())
+            results = emit_batch(paths.root, [{
+                "event_type": "system", "emitter": "test", "fleet": "test-fleet",
+                "source_ref": f"fleet-events:sha:{written}-{at}",
+                "occurred_at": (NOW - timedelta(minutes=ago)).isoformat(),
+                "payload": {"event": event, "subject_kind": "actor", "subject": "bot:test-fleet/alex",
+                            "data": {"source": "pulse", "data": details}}}
+                for at, (event, ago, details) in enumerate(rows)]) if rows else []
+        assert {result.status for result in results} <= {"committed"}
 
 
 def _brief(paths):  # noqa: F811
@@ -101,7 +106,7 @@ def test_none_is_said_only_when_the_whole_window_was_read(paths):  # noqa: F811
 
 @pytest.mark.parametrize("gap", ["young record", "lost emit"])
 def test_no_event_in_a_window_with_a_gap_is_not_none(paths, gap):  # noqa: F811
-    _record(paths, *[("keepalive", 60, {"state": "IDLE"})], older=gap != "young record")
+    _record(paths, began=60 if gap == "young record" else 30 * 60)
     if gap == "lost emit":
         _losses(paths, f"{int(NOW.timestamp()) - 60}\tstage_empty\t-\t.1-ev_x.batch.9.tmp")
     brief, text = _brief(paths)

@@ -2,6 +2,7 @@
 
 import json
 import sqlite3
+from datetime import datetime, timezone
 
 from claudlobby import brief
 from claudlobby.__main__ import main
@@ -49,6 +50,12 @@ def test_inbox_keeps_fleet_work_and_viewer_reports_separate(active, monkeypatch,
                                         acked_through_ts="2026-09-28T12:01:00Z", count=1)],
                require_commit=True)
 
+    down = [{"event_type": "system", "emitter": "test", "fleet": "example", "source_ref": f"fleet-events:sha:{at}",
+             "occurred_at": datetime.now(timezone.utc).isoformat(),
+             "payload": {"event": "service_down", "subject_kind": "actor", "subject": "bot:example/manager",
+                         "data": {"source": "pulse", "data": {"unit": "manager.service"}}}} for at in range(2)]
+    emit_batch(root, down, require_commit=True)
+
     def counts():
         with sqlite3.connect(db_file(root)) as conn:
             return (conn.execute("SELECT COUNT(*) FROM identity_registry").fetchone()[0],
@@ -84,6 +91,9 @@ def test_inbox_keeps_fleet_work_and_viewer_reports_separate(active, monkeypatch,
     assert first["attention"]["alert_window_hours"] == brief.ALERT_WINDOW_H
     assert first["attention"]["alerts_observation"] == "recent_recorded_incomplete"
     assert first["attention"]["alert_read_position"] is None
+    alerts = first["attention"]["alerts"]  # the brief's own section: one entry for each problem
+    assert (alerts["events"], alerts["problems"], alerts["shown"][0]["about"], alerts["shown"][0]["count"]) == (
+        2, 1, {"unit": "manager.service"}, 2)
     assert first["next_cursor"]
     second = inbox("--limit", "1", "--cursor", first["next_cursor"])["data"]
     assert second["work"]["items"] == []  # exhausted work lane cannot restart
@@ -97,6 +107,7 @@ def test_inbox_keeps_fleet_work_and_viewer_reports_separate(active, monkeypatch,
                  "--cursor", first["next_cursor"]]) == 0
     plain = capsys.readouterr().out
     assert "Open work on this page: 0" in plain
+    assert "critical alerts in last 24h: 1 problem in 2 events" in plain
     assert "currently open task escalations (including queued work): 1" in plain
     assert f"task escalation wi_inbox\tassignment=-\tevent={raise_id}\tquestion=Which\\u001b[2J priority?" in plain and "\x1b" not in plain
     assert "Work history caveat: 1 recorded issue(s), 1 blocking" in plain
@@ -104,6 +115,10 @@ def test_inbox_keeps_fleet_work_and_viewer_reports_separate(active, monkeypatch,
 
     worker = inbox("--bot", "worker")["data"]
     assert worker["viewer"] == "bot:example/worker" and worker["viewer_selection"] == "explicit"
+    assert worker["attention"]["alerts"]["shown"] == []  # another bot's alert
+    assert main(["--root", str(root), "fleet", "inbox", "--bot", "worker"]) == 0
+    # This record is younger than the window, so "none" would say too much.
+    assert "critical alerts in last 24h: none in what could be read" in capsys.readouterr().out
     assert [item["task_id"] for item in worker["work"]["items"]] == ["wi_inbox"]
     assert [item["message_id"] for item in worker["reports"]["items"]] == [f"msg_{2:032x}"]
     assert worker["reports"]["read_position"]["acked_through_seq"] == first_seq
