@@ -719,6 +719,12 @@ def test_a_reviewed_change_that_times_out_keeps_enrollment(change, monkeypatch):
     from tests.test_update_operation import _reads_the_levels
     from tests.test_update_promotion import _review
 
+    # The projects fixture publishes with only host and root levels. Keep the real
+    # comparison on those same inputs by dropping its unused sample switch.
+    if change.wanted == "second-project":
+        sample = change.team_file.with_name(".env")
+        assert sample.read_text() == "export PLANE_EMIT_DISABLED=1\n"
+        sample.unlink()
     _reads_the_levels(monkeypatch)
     directory = change.root / "state/canary-promotion"
     directory.mkdir(mode=0o700)
