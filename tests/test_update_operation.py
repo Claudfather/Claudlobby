@@ -2085,8 +2085,9 @@ def test_a_refused_candidate_renders_again_once_its_cause_is_fixed(tmp_path, mon
     assert case.installation.preflight() == later
 
 
-@pytest.mark.parametrize("held", ["finalized", "dispatched", "bound", "job support"])
-def test_a_refused_candidate_with_consent_or_a_job_keeps_its_render(tmp_path, monkeypatch, held):
+@pytest.mark.parametrize("held", [pytest.param("finalized", id="finalized-closes-and-its-render-goes"),
+                                  "dispatched", "bound", "job support"])
+def test_a_refused_candidate_with_consent_or_a_job_is_never_rendered_again(tmp_path, monkeypatch, held):
     """Once finalized, dispatched or bound to its job, a refused operation never re-renders. One that nothing
     dispatched closes, its render included."""
     from claudlobby import update_entry
