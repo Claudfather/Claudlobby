@@ -267,6 +267,18 @@ _push_current_bot() {
     debounce_notify "$state_dir" "$bot_id" "$1" _notify_current_bot "$bot_id $2 — $3" "$_mgr_token" "$_RENOTIFY_AFTER_S"
 }
 
+# _turn_waits_on
+# Does the open turn of the bot in the loop wait on a command the bot started itself
+# (#3229)? 0 when such a command still runs, with its program's name (or nothing, when
+# that is not one name). 1 when no turn is open, no such command runs, or nobody can
+# tell. The process list says it, not the screen, whose words change with Claude Code.
+_turn_waits_on() {
+    local _pid
+    [ -e "$_current_bot_dir/data/.turn-open" ] || return 1
+    _pid=$(bot_tmux "$_bot_socket" list-panes -t "=${session_name}:" -F '#{pane_pid}' 2>/dev/null) || return 1
+    svc_background_command "$_pid" || return 1
+}
+
 # _clear_current_bot <suffix>
 # Closes one alert's episode: its debounce marker, and the marker of its post to
 # the fleet's channel (_page_manager_subject), so the next episode posts again.
@@ -1371,11 +1383,39 @@ for bot_dir in "$BOTS_DIR"/*/; do
                 fi
             done
             gap=$(( now_epoch - stall_since ))
+            # #3229: a turn that waits on a command the bot started (a CI watch, a
+            # wait for a reply) makes no tool call either. It has an hour, or the
+            # bot's own threshold where that is longer: a command that never ends
+            # must not hide a hang for good. Asked from ten minutes on: a command that
+            # a turn runs in the foreground has ended by then (Claude Code's usual limit
+            # for one). state/pulse/<bot>.turn_wait is stamped on each sweep that sees the
+            # wait, so the threshold starts again when the command ends; it holds the
+            # start of the stall whose activity_waiting row is written.
+            wait_marker="$state_dir/${bot_id}.turn_wait"
+            wait_data=""
+            stuck_why="while not idle (likely hung mid-task)"
+            if [ "$gap" -ge 600 ] && _wait_name=$(_turn_waits_on); then
+                wait_data='"waits_on":null'
+                [ -z "$_wait_name" ] || wait_data='"waits_on":"'"$_wait_name"'"'
+                stuck_why="while a command it started still runs${_wait_name:+ ($_wait_name)}: its turn waits on that, or hangs"
+                _wait_told=$(head -c 20 "$wait_marker" 2>/dev/null || true)
+                if [ "$gap" -ge "$threshold" ] && [ "$gap" -lt 3600 ] && [ "$_wait_told" != "$stall_since" ]; then
+                    emit_fleet_event "activity_waiting" "pulse" \
+                        "{$wait_data"',"last_tool_call_epoch":'"$last_epoch"',"elapsed_seconds":'"$gap"'}' "$bot_dir" "$bot_id"
+                    _wait_told=$stall_since
+                fi
+                printf '%s\n' "$_wait_told" > "$wait_marker" || true
+                wait_data=",$wait_data"
+                [ "$threshold" -ge 3600 ] || threshold=3600
+            else
+                _wait_seen=$(stat_mtime "$wait_marker" 2>/dev/null || echo 0)
+                [ "$_wait_seen" -le "$stall_since" ] || gap=$(( now_epoch - _wait_seen ))
+            fi
             if [ "$gap" -ge "$threshold" ]; then
                 emit_fleet_event "activity_stuck" "pulse" \
-                    '{"last_tool_call_epoch":'"$last_epoch"',"last_no_turn_epoch":'"$last_no_turn_epoch"',"observed_since_epoch":'"$observed_since_epoch"',"spawn_epoch":'"$spawn_epoch"',"elapsed_seconds":'"$gap"'}' "$bot_dir" "$bot_id"
+                    '{"last_tool_call_epoch":'"$last_epoch"',"last_no_turn_epoch":'"$last_no_turn_epoch"',"observed_since_epoch":'"$observed_since_epoch"',"spawn_epoch":'"$spawn_epoch"',"elapsed_seconds":'"$gap$wait_data"'}' "$bot_dir" "$bot_id"
                 _alert_current_bot "activity_alerted" activity_stuck \
-                    "no tool calls for ${gap}s while not idle (likely hung mid-task)"
+                    "no tool calls for ${gap}s ${stuck_why}"
             else
                 _clear_current_bot "activity_alerted"
             fi
