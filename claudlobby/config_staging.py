@@ -306,11 +306,12 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
         report = validate(context.fleet, paths, migration_reader=migration_reader)
         if report.has_errors:
             raise PlanError("invalid fleet configuration: " + "; ".join(map(str, report.errors)))
-        for kind, warning in report.categorized():
-            if validation_warning is None:
+        if validation_warning is None:
+            for _, warning in report.categorized():
                 log(str(warning))
-            else:
-                validation_warning(kind)
+        else:
+            for row in report.without_text(context.fleet.name):
+                validation_warning(row)
         contexts.append(context)
         source_digests[fleet.name] = {"fleet.yaml": fleet_digest, "projects.yaml": projects_digest}
     names = [context.fleet.name for context in contexts]

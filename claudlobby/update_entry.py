@@ -300,7 +300,7 @@ def _render_candidate(store, record, package):
     """
     from .config_plan import ConfigInputChanged
     from .config_staging import render_git_configuration
-    options = {}
+    options, warnings = {}, []
     if record.get("mission_edit"):
         if record["mission_edit"].get("kind") == "projects":
             from .projects_edit import reviewed_declaration
@@ -312,12 +312,15 @@ def _render_candidate(store, record, package):
         options["declaration_edit"] = approved_declaration(record)
     paths = _render_paths(store, record, package)
     try:
-        rendered = render_git_configuration(paths, revision=record["target"], root=store.root, package=package, **options)
+        rendered = render_git_configuration(paths, revision=record["target"], root=store.root, package=package,
+                                            validation_warning=warnings.append, **options)
     except ConfigInputChanged as exc:
         if not record.get("mission_edit") or not unconsented_candidate(record):
             raise
         raise MissionConflict(str(exc)) from exc
     record["candidate_render"] = rendered.fingerprint
+    if not record.get("mission_edit"):  # a person waits for that edit alone, and the next update says them
+        record["render_warnings"] = warnings
     store.save(record)
 
 
