@@ -760,11 +760,13 @@ STATUS_CONTEXT = "Team review"
 
 class NotAccepted(RuntimeError):
     """GitHub, or the `gh` on PATH, did not take what was sent. ``status`` is the HTTP status gh named, and
-    ``final`` says that GitHub refused it, so the same again gets the same answer."""
+    ``final`` says that GitHub refused it, so the same again gets the same answer. An expired login (401) is not
+    that: the next run gets a fresh one."""
 
     def __init__(self, why: str, status: int | None = None):
         super().__init__(why)
-        self.status, self.final = status, status is not None and 400 <= status < 500 and status != 429
+        self.status = status
+        self.final = status is not None and 400 <= status < 500 and status not in (401, 408, 429)
 
 
 def _post(endpoint: str, document: dict) -> dict:

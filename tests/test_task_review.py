@@ -193,6 +193,7 @@ def test_a_short_commit_or_a_bad_request_id_is_refused_first(team, given):
 @pytest.mark.parametrize("broken, says, again", [
     ({"broken": "review"}, "GitHub refused the review: gh exit 1, HTTP 422", False),
     ({"broken": "answer"}, "GitHub did not confirm the review: gh exit 1.", True),
+    ({"broken": "login"}, "GitHub did not confirm the review: gh exit 1, HTTP 401.", True),
     ({"elsewhere": 5}, "GitHub did not confirm the review", True)])
 def test_without_a_confirmed_address_nothing_is_reported_or_set(team, broken, says, again):
     team.github.set(**broken)

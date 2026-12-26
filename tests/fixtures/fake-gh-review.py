@@ -2,9 +2,10 @@
 """A stand-in for `gh` and one pull request on GitHub, for `claudlobby task review` (#2188).
 
 It answers the four calls that command makes, from $FAKE_GITHUB/state.json, and refuses any other. What it is
-sent stays there. ``broken`` in the state names what fails: "review" (GitHub refuses it), "answer" (GitHub has
-the review and its answer is lost), "status" (a server error), "no right" and "not shown" (the login may not set a
-status), "refused" (GitHub refuses it) and "limit" (a rate limit). It never opens a network connection."""
+sent stays there. ``broken`` in the state names what fails: "review" (GitHub refuses it), "login" (GitHub doesn't
+take the login), "answer" (GitHub has the review and its answer is lost), "status" (a server error), "no right" and
+"not shown" (the login may not set a status), "refused" (GitHub refuses the status) and "limit" (a rate limit). It
+never opens a network connection."""
 
 import json
 import os
@@ -37,8 +38,8 @@ elif args[:2] == ["api", "--paginate"] and args[2] == f"repos/{REPO}/pulls/{N}/r
     answer = [{"id": n, "node_id": review["id"], "html_url": f"https://github.com/{REPO}/pull/{N}#pullrequestreview-{n}"}
               for n, review in enumerate(state["reviews"], 1)]
 elif args == ["api", "--method", "POST", f"repos/{REPO}/pulls/{N}/reviews", "--input", "-"]:
-    if state["broken"] == "review":
-        stop("gh: Validation Failed (HTTP 422)")
+    if state["broken"] in ("review", "login"):
+        stop("gh: Validation Failed (HTTP 422)" if state["broken"] == "review" else "gh: Bad credentials (HTTP 401)")
     given, n = sent(), len(state["reviews"]) + 1
     state["sent"].append(given)
     at = f"{state['created'][:11]}12:00:{n:02}Z"
