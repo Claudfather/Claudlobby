@@ -2,6 +2,7 @@
 
 import json
 import sqlite3
+import time
 from datetime import datetime, timezone
 
 from claudlobby import brief
@@ -132,6 +133,24 @@ def test_inbox_keeps_fleet_work_and_viewer_reports_separate(active, monkeypatch,
     assert operator["viewer_selection"] == "manager_default"
     assert [item["task_id"] for item in operator["work"]["items"]] == ["wi_inbox"]
     assert counts() == before  # reads never register a human or ACK a report
+
+
+def test_inbox_says_none_only_while_no_event_is_known_to_be_lost(active, monkeypatch, capsys):  # noqa: F811
+    root, _host = active
+    monkeypatch.setattr(brief, "load_dispatch_doors",
+                        lambda paths: load_lib_module(source_package().native, "dispatch-overdue.py"))
+    with sqlite3.connect(db_file(root)) as conn:  # a record that is older than the window
+        conn.execute("UPDATE ingest_ledger SET ingested_at='2026-01-01T00:00:00Z'")
+
+    def said():
+        assert main(["--root", str(root), "fleet", "inbox", "--bot", "worker"]) == 0
+        return capsys.readouterr().out
+
+    assert "critical alerts in last 24h: none\n" in said()
+    (root / "state/plane/.emit-losses").write_text(f"{int(time.time()) - 60}\tstage_empty\t-\t.1-ev_x.batch.9.tmp\n")
+    lost = said()
+    assert "critical alerts in last 24h: none in what could be read\n" in lost
+    assert "inbox alerts labeled: 1 emit(s) on this host were NOT recorded in the last 24 h" in lost
 
 
 def test_inbox_loads_the_tasks_of_the_fleet_once(active, monkeypatch, capsys):  # noqa: F811

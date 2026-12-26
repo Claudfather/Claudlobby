@@ -52,7 +52,7 @@ def test_a_problem_recorded_on_every_sweep_is_one_line_with_its_count(paths):  #
         "about": {"task_id": "wi_stuck", "assignment_id": "asg_1"}, "count": 14,
         "first": "2026-09-02T09:10:00Z", "last": "2026-09-02T10:15:00Z", "data": STUCK | {"elapsed_seconds": 3900}}
     assert text[0].startswith("ALERTS: 3 problems in 17 critical events, last 24h, UTC")
-    assert text[1:] == ["  overdue_dispatch      wi_stuck  14 times, 09-02 09:10 to 10:15",
+    assert text[1:] == ["  overdue_dispatch      wi_stuck  assignment_id asg_1  14 times, 09-02 09:10 to 10:15",
                         "  crash_loop            alex.service  once, 09-02 09:35",
                         "  unit_missing          alex.service  2 times, 09-01 12:10 to 09-02 08:45"]
 
@@ -103,6 +103,28 @@ def test_a_service_down_beside_its_session_and_without_it_are_two_problems(paths
         down | {"session": "missing"}, down | {"session": "up"}]
 
 
+def test_the_state_of_a_bridge_is_its_fault_and_not_how_it_stands(paths):  # noqa: F811
+    _record(paths, *(("bridge_down", ago, {"state": state})  # it names no unit, and records nothing else
+                     for ago, state in ((30, "no_token"), (20, "no_bridge"), (10, "no_token"))))
+    brief, text = _brief(paths)
+    assert [(one["about"], one["count"]) for one in brief["alerts"]["shown"]] == [
+        ({"state": "no_token"}, 2), ({"state": "no_bridge"}, 1)]
+    assert text[1:] == ["  bridge_down           state no_token  2 times, 09-02 11:35 to 11:55",
+                        "  bridge_down           state no_bridge  once, 09-02 11:45"]
+
+
+def test_two_problems_of_one_name_say_what_differs(paths):  # noqa: F811
+    failed = {"script": "a.sh", "exit_code": 1}
+    _record(paths, *(("service_down", ago, {"unit": "alex.service", "state": "failed", "session": session})
+                     for ago, session in ((40, "up"), (30, "missing"))),
+            *(("script_error", ago, failed | {"message": message}) for ago, message in ((20, "no list"), (10, "x" * 99))))
+    long = "exit_code 1, message " + "x" * 39 + "…"  # cut at 60 characters
+    assert _brief(paths)[1][1:] == [f"  script_error          a.sh  {long}  once, 09-02 11:55",
+                                    "  script_error          a.sh  exit_code 1, message no list  once, 09-02 11:45",
+                                    "  service_down          alex.service  session missing  once, 09-02 11:35",
+                                    "  service_down          alex.service  session up  once, 09-02 11:25"]
+
+
 def test_events_whose_details_were_cut_are_never_put_together(paths):  # noqa: F811
     _record(paths, *(("script_error", ago, {"message": "x" * 20_000}) for ago in (20, 10)))
     brief, text = _brief(paths)
@@ -142,6 +164,11 @@ def test_no_event_in_a_window_with_a_gap_is_not_none(paths, gap):  # noqa: F811
     if gap == "young record":
         [label] = _find(brief, "alerts", "#1600")
         assert label["mode"] == "labeled" and "begins 2026-09-02T11:05" in label["reason"]
+
+
+def test_a_very_long_name_is_cut(paths):  # noqa: F811
+    _record(paths, ("unit_missing", 5, {"unit": "u" * 200}))
+    assert _brief(paths)[1][1:] == [f"  unit_missing          {'u' * 60}…  once, 09-02 12:00"]
 
 
 def test_a_name_with_control_characters_cannot_move_the_line(paths):  # noqa: F811

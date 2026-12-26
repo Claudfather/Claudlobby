@@ -1530,7 +1530,7 @@ class TestBootCLI:
         assert envelope["schema_version"] == 1 and envelope["command"] == "brief"
         assert envelope["request_id"] is None and envelope["release_id"] == None
         assert envelope["data"]["viewer_selection"] == "manager_default"
-        assert envelope["data"]["brief"]["schema"] == 2
+        assert envelope["data"]["brief"]["schema"] == 3
         assert envelope["data"]["brief"]["bot"] == "manager"
         assert envelope["data"]["brief"]["work"]["items"] == []
         assert "usage" not in envelope["data"]["brief"]
