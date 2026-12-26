@@ -10,9 +10,9 @@ from claudlobby import active_config, sample_gaps, update_history, uptime, utili
 from claudlobby.__main__ import main
 from claudlobby.commands import orientation, status_read
 from claudlobby.paths import Paths
-from claudlobby.plane.db import initialize_plane
 from claudlobby.plane.emit_api import emit_batch
 from tests.package_fixtures import git_package
+from tests.plane_setup import initialize_plane
 from tests.test_update_history import A, B, C, D, NONE, Computer
 
 NOW = datetime(2026, 5, 28, 12, tzinfo=timezone.utc)
