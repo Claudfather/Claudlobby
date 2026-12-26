@@ -40,9 +40,9 @@ _ACTIONS = frozenset(("prepare_directories", "initialize_owner", "pair_owner",
     "initialize_workspace", "initialize_connected", "bind_workspace", "provider_signin",
     "allow_setup", "actor_alias", "register_actor", "allow_messages", "install_provider",
     "start_workspace", "initialize_link_storage", "link_provider", "start_team", "finish_team", "answer_request",
-    "add_project", "new_project", "remove_project", "stop_team", "start_again", "change_settings"))
+    "add_project", "new_project", "remove_project", "stop_team", "start_again", "change_settings", "add_bot"))
 #: What the computer run can be asked for beside its own steps, at most one per start.
-_INTENTS = {"link_claude", "start_team", "answer", "project", "run_team", "settings"}
+_INTENTS = {"link_claude", "start_team", "answer", "project", "run_team", "settings", "add_bot"}
 _BASE = {"version", "type", "seq", "session_id"}
 _FIELDS = {
     "start": {"profile", "expected_uid", "source_revision", "binding_sha256", "finish_setup"},
@@ -202,7 +202,8 @@ class OwnerStdio:
         finishes a start that runs, as the computer's state decides; or the
         project intent, ``project``: ``{"intent", "fleet", "name"}``, one change to one team's
         projects; or the running-team intent, ``run_team``: ``{"fleet", "do"}``, a team's stop or its taking back;
-        or the settings intent, ``settings``: ``{"fleet", "target", "set"}``, a name, a mission, a voice or a model.
+        or the settings intent, ``settings``: ``{"fleet", "target", "set"}``, a name, a mission, a voice or a model;
+        or the new-bot intent, ``add_bot``: ``{"fleet", "bot"}``, one more bot for a team.
         That start alone may be ``START_BYTES`` long, and ``CHOICES_BYTES`` with choices. With any intent but
         the link's and a null ``update_record`` its ``binding_sha256`` may be null: the intent-first
         run, which the computer admits by its own reads (``host_owner_setup._intent_first``)."""
@@ -237,6 +238,7 @@ class OwnerStdio:
                     or "project" in value and not _project_intent(value["project"])
                     or "run_team" in value and not _running_intent(value["run_team"])
                     or "settings" in value and not _settings_intent(value["settings"])
+                    or "add_bot" in value and not _bot_intent(value["add_bot"])
                     # Intent-first carries an intent, never the link's, and names no record: the page read nothing.
                     or first and (known is not None or not intents - {"link_claude"})
                     or known is not None and (
@@ -436,8 +438,22 @@ def _settings_intent(value):
     return (type(value) is dict and set(value) == {"fleet", "target", "set"}
             and isinstance(value["fleet"], str) and _FLEET.fullmatch(value["fleet"]) is not None
             and valid_mission_target(value["target"]) and valid(value["target"], value["set"])
-            and all(text is None or 1 <= len(text) <= 2000 and "\0" not in text
-                    and not any(0xD800 <= ord(char) <= 0xDFFF for char in text) for text in value["set"].values()))
+            and all(text is None or text and _sendable(text) for text in value["set"].values()))
+
+
+def _sendable(text):
+    """Whether a typed text can go on at all; what it may say is checked where it is used."""
+    return len(text) <= 2000 and "\0" not in text and not any(0xD800 <= ord(char) <= 0xDFFF for char in text)
+
+
+def _bot_intent(value):
+    """The start's new-bot intent: exactly ``{"fleet", "bot"}``, a team's name and one bot as the screen for a new team
+    chooses it: ``{"from", "name", "voice", "model", "job"}`` (``bot_edit.valid``). One bot per run."""
+    from ..bot_edit import valid
+    return (type(value) is dict and set(value) == {"fleet", "bot"}
+            and isinstance(value["fleet"], str) and _FLEET.fullmatch(value["fleet"]) is not None
+            and valid(value["bot"]) and value["bot"]["name"] != ""
+            and _sendable(value["bot"]["name"]) and _sendable(value["bot"]["job"]))
 
 
 def _selectors(args):
@@ -561,6 +577,7 @@ def dispatch(args):
                 configured.project = request.get("project")
                 configured.run_team = request.get("run_team")
                 configured.settings = request.get("settings")
+                configured.add_bot = request.get("add_bot")
                 result = run_computer(configured, paths, store, consent=consent, profile=profile,
                                       **({"ssh": ssh} if ssh is not None else {}))
             else:

@@ -31,6 +31,24 @@ TEXT = "Sell tea to people who like it, and answer them the same day."
 ENGINEER = "bot:engineer"
 
 
+def waits_in_vain(monkeypatch, installation, *busy):
+    """The updater's job from start to end, when these bots are at work for the whole wait."""
+    retained = updater._retained_job
+
+    def job(store):
+        jobs, *rest = retained(store)
+        jobs.verify_update_job_runner = lambda *_args, **_kwargs: {"native_member": True}
+        return jobs, *rest
+    with monkeypatch.context() as patch:
+        patch.setattr(updater, "_retained_job", job)
+        patch.setattr(updater, "_send_notice", lambda *_args: ("carrier_accepted", "1"))
+        patch.setattr(updater, "_record_event", lambda *_args: None)
+        patch.setattr(operation, "_wait_for_all", lambda store, adapter, *rest, **how: operation._give_up(
+            store, adapter, busy=list(busy), limit_s=1800))
+        with pytest.raises(UpdateError, match="still at work"):
+            updater._run_native_update(installation)
+
+
 @pytest.fixture
 def press(running, monkeypatch):  # noqa: F811
     """``press(wanted)``: the website's run of one change; the cards it showed are in ``press.channel``."""
@@ -53,25 +71,8 @@ def press(running, monkeypatch):  # noqa: F811
             run(*args, **how)
         assert (refused.value.code, len(run.channel.cards)) == (code, cards)
 
-    def waits_in_vain(*busy):
-        """The updater's job from start to end, when these bots are at work for the whole wait."""
-        retained = updater._retained_job
-
-        def job(store):
-            jobs, *rest = retained(store)
-            jobs.verify_update_job_runner = lambda *_args, **_kwargs: {"native_member": True}
-            return jobs, *rest
-        with monkeypatch.context() as patch:
-            patch.setattr(updater, "_retained_job", job)
-            patch.setattr(updater, "_send_notice", lambda *_args: ("carrier_accepted", "1"))
-            patch.setattr(updater, "_record_event", lambda *_args: None)
-            patch.setattr(operation, "_wait_for_all", lambda store, adapter, *rest, **how: operation._give_up(
-                store, adapter, busy=list(busy), limit_s=1800))
-            with pytest.raises(UpdateError, match="still at work"):
-                updater._run_native_update(run.installation)
-
     run.refuses, run.computer, run.installation = refuses, running, running.case.installation
-    run.waits_in_vain = waits_in_vain
+    run.waits_in_vain = lambda *busy: waits_in_vain(monkeypatch, run.installation, *busy)
     run.file = running.root / "local/web-app/fleet.yaml"
     run.told = lambda: mission_read.missions(running.root, running.case.installation)["web-app"]
     run.fleet = lambda: yaml.safe_load(run.file.read_bytes())["fleet"]
@@ -105,7 +106,8 @@ def test_a_mission_changes_on_one_card(press, target):
     (after if target == "team" else after["bots"]["engineer"])["mission"] = old
     assert {**after, "mission": after.get("mission") or ""} == {**before, "mission": before.get("mission") or ""}
     assert press.told() == {"mission": TEXT if target == "team" else before.get("mission") or "", "mission_more": False,
-                            "settings_change": {**change, "state": "done"}, "projects_change": None}
+                            "takes_bot": "made_another_way", "settings_change": {**change, "state": "done"},
+                            "projects_change": None, "bot_change": None}
     kept = mission_texts.texts(press.installation, "web-app", target)[0]
     assert (kept["mission"], kept["by"]) == (TEXT, team_settings.BY)
     press.refuses("already_set", f" {TEXT} ", target)
@@ -200,7 +202,11 @@ def test_two_teams_on_a_computer_and_two_bots_of_a_team_never_share_a_name():
     fleets = {"shop": {"fleet": "fleet: {name: shop}"}, "web-app": {"fleet": "fleet: {name: web-app, display_name: Tea}"}}
 
     def free(name, member=None):
-        return settings_edit._free_name(name, team, member, {"fleets": fleets}, "shop")
+        return (settings_edit._team_name(name, {"fleets": fleets}, "shop") if member is None
+                else settings_edit.bot_name(name, team, member))
+    assert settings_edit.bot_name(" Zoe ", team) == "Zoe"
+    with pytest.raises(mission_edit.MissionError):  # a new bot has no name of its own yet that it may keep
+        settings_edit.bot_name("Ivo", team)
     assert (free(" Zoe ", "ivo"), free("Ivo", "ivo"), free("Shop"), free("Max")) == ("Zoe", "Ivo", "Shop", "Max")
     for name, member in (("max", "kay-2"), ("IVO", "kay-2"), ("Kay 2", "ivo"), ("zo\u00eb", "ivo"), ("tea", None), ("Web  App", None)):
         with pytest.raises(mission_edit.MissionError) as refused:
@@ -273,12 +279,12 @@ def test_what_stays_in_the_files_that_a_change_may_reach():
 
 
 def test_a_card_says_a_name_only_where_nobody_else_goes_by_it():
-    _, team, bots = mission_read._written(yaml.safe_dump({"fleet": {
+    _, team, bots, takes = mission_read._written(yaml.safe_dump({"fleet": {
         "name": "shop", "display_name": "  Tea\n", "bots": {
             "ivo": {"display_name": " Zo\u00eb  "}, "kay": {"display_name": "Rhea"}, "rhea": None,
             "max": {"display_name": "Max"}, "b2": {"name": "two", "display_name": "Mia  S"}, "b3": {"display_name": "mia-s"},
             "b4": {"display_name": "two"}}}}))
-    assert (team, bots["ivo"], bots["rhea"]) == (["shop", "Tea"], ["ivo", "Zo\u00eb"], ["rhea", ""])
+    assert (team, bots["ivo"], bots["rhea"], takes) == (["shop", "Tea"], ["ivo", "Zo\u00eb"], ["rhea", ""], "made_another_way")
     assert mission_read._own(bots) == {"ivo": "Zo\u00eb", "max": "Max"}
     assert mission_read._own({"shop": team, "tea": ["tea", ""]}) == {}
 

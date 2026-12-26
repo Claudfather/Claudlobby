@@ -352,6 +352,15 @@ class CardChange:
         if any((bot["fleet"], bot["bot"]) not in named for bot in now):
             raise AccessDenied("preview_lapsed")
 
+    def still_right(self):
+        """Under the update lock, just before a change is reserved: no team's goal is waiting to be sent and no start is
+        unfinished (``goal_unsent``), and no bot restarts that the card didn't name (``preview_lapsed``)."""
+        from .team_start import finish_waits, team_state
+        installation = self.package.installation
+        if finish_waits(self.access, installation, team_state(self.access, installation)):
+            raise AccessDenied("goal_unsent")
+        self.names_all()
+
     def _refused_before(self):
         """Whether the last change on record is one of this team's, of this kind, that the candidate check refused. One
         that ended while it waited for a bot (stage quiesce) had passed that check."""
@@ -482,16 +491,11 @@ class ProjectChange(CardChange):
 
     @contextmanager
     def _locked(self):
-        """Under the update lock, just before the change is reserved: no team's goal is waiting to be
-        sent and no start is unfinished; no bot runs that the card didn't name; an Add's or a New's copies are as
-        they were read (``_unmoved``); a Remove's project has no
+        """Under the update lock, just before the change is reserved: ``still_right``; an Add's or a New's
+        copies are as they were read (``_unmoved``); a Remove's project has no
         open work (read here, the one read of it after the yes). Work admitted after this is carried
         through the restart by the update's own handoff, as for any update."""
-        from .team_start import finish_waits, team_state
-        if finish_waits(self.access, self.package.installation,
-                        team_state(self.access, self.package.installation)):
-            raise AccessDenied("goal_unsent")
-        self.names_all()
+        self.still_right()
         if INTENTS[self.intent] == "add":
             self._unmoved()
         else:

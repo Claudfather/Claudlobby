@@ -67,11 +67,13 @@ class MissionConflict(UpdateError):
 
 
 # The record's `mission_edit` slot holds a reviewed one-team declaration edit: a mission
-# (no `kind`, the original shape), a team's git projects (`kind: projects`), or what a team or a
-# bot is called, its mission, voice and model (`kind: settings`, only the changed ones in `set`).
+# (no `kind`, the original shape), a team's git projects (`kind: projects`), what a team or a
+# bot is called, its mission, voice and model (`kind: settings`, only the changed ones in `set`),
+# or one more bot (`kind: bot`: its `name`, its `entry` as YAML, and in `rights` the digest of what everybody may do).
 _MISSION_EDIT = {"fleet", "snapshot", "mission", "source", "proposed", "instructions", "authority", "review"}
 _PROJECTS_EDIT = {"kind", "fleet", "snapshot", "source", "proposed", "change", "authority", "review"}
 _SETTINGS_EDIT = {"kind", "target", "fleet", "snapshot", "source", "proposed", "set", "authority", "review"}
+_BOT_EDIT = {"kind", "fleet", "name", "entry", "rights", "snapshot", "source", "proposed", "authority", "review"}
 # config.PROJECT_NAME_RE and _PROJECT_PATH_RE, written out: a stage may run another version.
 _PROJECT_NAME = re.compile(r"[a-z][a-z0-9-]{0,39}")
 _PROJECT_PATH = re.compile(r"/[A-Za-z0-9._/@+-]+")
@@ -102,7 +104,10 @@ def _valid_settings(target, values):
 def _valid_edit(edit):
     if type(edit) is not dict:
         return False
-    if edit.get("kind") in {"projects", "settings"}:
+    if edit.get("kind") == "bot":
+        shape, digests = set(edit) == _BOT_EDIT, ("source", "proposed", "rights", "snapshot", "review")
+        texts = ("fleet", "name", "entry", "authority")
+    elif edit.get("kind") in {"projects", "settings"}:
         shape = (set(edit) == _PROJECTS_EDIT and valid_projects_change(edit["change"]) if edit["kind"] == "projects"
                  else set(edit) == _SETTINGS_EDIT and _valid_settings(edit["target"], edit["set"]))
         digests = ("source", "proposed", "snapshot", "review")
@@ -882,6 +887,7 @@ def mission_outcome(record):
     kind = edit.get("kind")
     outcome = {"request_id": record["request_id"], "fleet": edit["fleet"],
                **({"kind": kind, "change": edit["change"]} if kind == "projects"
+                  else {"kind": kind, "name": edit["name"]} if kind == "bot"
                   else {"kind": kind, "target": edit["target"], "fields": sorted(edit["set"])} if kind == "settings"
                   else mission_target_fields(mission_target(edit))),
                "review": edit["review"], "phase": "refused" if record.get("mission_refused") else record["phase"]}
@@ -910,7 +916,7 @@ def mission_receipt(installation, fleet, request_id):
 
 
 def public_mission_outcome(kept):
-    return {key: kept[key] for key in ("request_id", "fleet", "target", "kind", "change", "fields", "phase", "config_committed",
+    return {key: kept[key] for key in ("request_id", "fleet", "target", "kind", "change", "fields", "name", "phase", "config_committed",
                                       "dispatch", "failed_stage", "health_errors") if key in kept}
 
 
@@ -3070,8 +3076,10 @@ def unprepared_first_team(record):
 
 
 def added_bot(record):
-    """The one bot this record's addition brings to a team already here; None for any other record."""
-    return (record.get("addition_scope") or {}).get("bot")
+    """The one bot, by ``fleet`` and ``name``, that this record brings to a team already here: an addition's, or the one of
+    a reviewed change. None for any other record."""
+    edit = record.get("mission_edit") or {}
+    return edit if edit.get("kind") == "bot" else (record.get("addition_scope") or {}).get("bot")
 
 
 def _unfinished_preparation(record):

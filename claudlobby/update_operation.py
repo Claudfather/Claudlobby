@@ -225,7 +225,7 @@ def _prepare_initial_unit_directory(directory, manager, directories):
 
 
 def _added_fleets(record, rendered, current, package):
-    """The teams whose names this record's addition registers: the new ones, exactly its approved files and
+    """The teams whose names this record registers: an addition's new ones, exactly its approved files and
     none that is committed, or the committed team that gains exactly the approved bot."""
     bot = added_bot(record)
     if bot is not None:
@@ -234,7 +234,7 @@ def _added_fleets(record, rendered, current, package):
         before = (current["identities"] or {"fleets": {}})["fleets"].get(bot["fleet"], {"bots": {}})["bots"]
         if (team is None or set(rendered.fleets) != set(current["fleets"]) or bot["name"] in before
                 or set(team.bots) != {*before, bot["name"]}):
-            raise UpdateError("an addition brings only its own new bot to its team")
+            raise UpdateError("only the approved new bot may join its team")
         return [bot["fleet"]]
     manifests = record["addition_scope"]["manifests"]
     added = {name for name, path in rendered.effects["fleet_manifests"].items() if path in manifests}
@@ -272,9 +272,9 @@ def prepare_operation(store, rendered, adapter, install_directory, interpreter, 
     baseline = conversion_baseline(store, adapter.package) if existing is not None and existing.get('conversion_scope') else None
     if baseline is not None and initialize:
         raise UpdateError('sealed conversion cannot initialize existing storage')
-    addition = existing is not None and existing.get("addition_scope") is not None
+    addition = existing is not None and (existing.get("addition_scope") is not None or added_bot(existing) is not None)
     if initialize or addition:
-        # A first install, or a new team: its identities do not exist yet. They are scanned at
+        # A first install, a new team or a new bot: its identities do not exist yet. They are scanned at
         # publication (_initialize_identities); an empty roster has none. Until then the candidate
         # binds none, and the committed teams' are proven unchanged here and again there.
         if initialize:
@@ -318,9 +318,11 @@ def prepare_operation(store, rendered, adapter, install_directory, interpreter, 
                                    identities=identities, supervision=placement)
     # The check of a reviewed edit renders again from the levels as they are, so it is asked before approval too.
     edit = existing.get("mission_edit") if existing and not approved else None
-    if edit and edit.get("kind") in {"projects", "settings"}:
+    if edit and edit.get("kind") in {"projects", "settings", "bot"}:
         if edit["kind"] == "projects":
             from .projects_edit import check_candidate
+        elif edit["kind"] == "bot":
+            from .bot_edit import check_candidate
         else:
             from .settings_edit import check_candidate
         check_candidate(current, candidate, rendered, edit, package=adapter.package,
@@ -1228,7 +1230,7 @@ def publish_operation(store):
         complete_first_fleet_source(store.root)
         _initialize_identities(store, rendered)
         record = store.load()
-    elif record.get("addition_scope") is not None:
+    elif record.get("addition_scope") is not None or added_bot(record) is not None:
         # This computer's database exists: only the new names are registered.
         record.setdefault("initialization", {})
         store.save(record)
