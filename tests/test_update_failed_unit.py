@@ -67,6 +67,9 @@ FILES = {"restore": "files"}
 @pytest.mark.parametrize("failed, words", [
     ([bot("ada")], ["ada (team acme) could not start: it did not report ready after its start."]),
     ([bot("ada", no_token=True)], ["ada (team acme) could not start: no Telegram bot token is set."]),
+    ([bot("ada", first_use={"screen": "text-style", "own_account": False})],
+     ["ada (team acme) could not start: its window waits at Claude's first-use screen (the text style). Open claude once "
+      "in a terminal on this computer, keep the text style and press Enter past the security notes."]),
     ([bot("ada", restore="files")], ["ada (team acme) could not start: its service could not be put back."]),
     ([bot("ada", restore=None)], ["ada (team acme) could not start: its service could not be put back."]),
     ([bot("ada", service_back=False)], ["ada (team acme) could not start: its service was not loaded again."]),
@@ -91,6 +94,14 @@ FILES = {"restore": "files"}
      ["The page that shows the teams' work (plane-view) of this computer could not start: its service does not run."]),
     ([unit("claudlobby-example.service", **READY)],
      ["The service example of this computer could not start: its service does not run."]),
+    # A first start's own services, which it asks once more at its end.
+    ([unit(RECORDER, restore="done")],
+     ["The recorder (plane-daemon) of this computer was started, but it does not answer and may keep stopping."]),
+    ([unit(RECORDER, restore="done"), unit("claudlobby-plane-owner.service", restore="done")],
+     ["The recorder (plane-daemon) and the service behind the workspace chat (plane-owner) of this computer were started, "
+      "but they do not answer and may keep stopping."]),
+    ([unit("com.example.acme.keepalive.timer", team="acme", restore="done")],
+     ["The watchdog (keepalive) of team acme is off: the reason is in claudlobby host update status --full."]),
     # A timed job: on Linux a service and its timer, which is one job, and on a Mac one unit.
     ([unit("com.example.acme.keepalive.service", team="acme", scheduled=True, **FILES),
       unit("com.example.acme.keepalive.timer", team="acme", **FILES)],
@@ -328,7 +339,7 @@ class Store:
         path.with_suffix(".new").write_text(json.dumps(record))
         os.replace(path.with_suffix(".new"), path)
 
-def restore(store, key, *_):
+def restore(store, key, *_, **__):
     record = store.load()
     row = record["consumers"][key]
     if row["intent"]["bot_binding"]:
@@ -396,7 +407,7 @@ def test_a_continue_that_is_cut_off_leaves_a_true_list_of_what_is_down(monkeypat
     class Cut(BaseException):
         pass
 
-    def restore(store, key, *_):
+    def restore(store, key, *_, **__):
         if key == ADA:
             raise Cut()
         record = store.load()
@@ -573,11 +584,11 @@ def test_a_bot_that_cannot_start_keeps_no_schedule_off_and_continue_tries_it_alo
     class Cut(BaseException):
         pass
 
-    def cut(store, key, *args):
+    def cut(store, key, *args, **options):
         if key == LAST:
             raise Cut()
         tried.append(key)
-        return restore(store, key, *args)
+        return restore(store, key, *args, **options)
 
     def answers(function, *args, **options):
         result = call(function, *args, **options)
@@ -603,8 +614,8 @@ def test_a_bot_that_cannot_start_keeps_no_schedule_off_and_continue_tries_it_alo
     token.append("there")
     restore_one = operation._restore_one
 
-    def last(*args):
-        restore_one(*args)
+    def last(*args, **options):
+        restore_one(*args, **options)
         raise Cut()
     monkeypatch.setattr(operation, "_restore_one", last)
     updater.apply_or_continue(case.installation)

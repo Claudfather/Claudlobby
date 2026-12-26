@@ -4,9 +4,11 @@ reader under it, on real processes that this test starts. Every key is made up."
 from __future__ import annotations
 
 import ctypes
+from functools import partial
 import json
 import os
 from pathlib import Path
+import select
 import shutil
 import subprocess
 import sys
@@ -35,6 +37,9 @@ ADAS_FILE = Path("/home/example/fleet/runtime/bots/ada/.env")
 
 # --- the reader, on real processes ---------------------------------------------
 
+#: What a started program does: it says a line, and then waits for one.
+WAITS = "print(flush=True); input()"
+
 
 @pytest.fixture(scope="module")
 def claude(tmp_path_factory) -> str:
@@ -51,12 +56,17 @@ def claude(tmp_path_factory) -> str:
 
 @pytest.fixture
 def start():
+    """Starts a program and hands it over once it has said its first line, so each one has to say one. When
+    `Popen` returns, the system may not yet have given the program its name and its variables."""
     started = []
 
     def run(*command, **variables):
-        started.append(subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, env={
-            "PATH": os.defpath, **variables}))
-        return started[-1]
+        process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, env={
+            "PATH": os.defpath, **variables})
+        started.append(process)
+        said, _, _ = select.select([process.stdout], [], [], 20)
+        assert said and process.stdout.readline() == b"\n", f"it has not said an empty line within 20 seconds: {command}"
+        return process
 
     yield run
     for process in started:
@@ -73,7 +83,7 @@ def _comes(find, seconds=20):
 
 def test_a_running_claudes_variables_are_read_whole_and_a_gone_ones_not_at_all(claude, start):
     variables = {"LONG": "a b='\"\\$ " * 150, "EMPTY": "", "TAB": "a\tb", KEY: OLD_KEY}
-    process = start(claude, "-c", "input()", **variables)
+    process = start(claude, "-c", WAITS, **variables)
     had = session_environment.read(process.pid)
     assert {name: had.get(name) for name in variables} == variables
     process.communicate(b"\n")
@@ -82,7 +92,7 @@ def test_a_running_claudes_variables_are_read_whole_and_a_gone_ones_not_at_all(c
 
 def test_a_pane_is_not_read_before_its_shell_has_become_claude(claude, start):
     """The shell's command line has the program's path in it, and its variables are not yet what the bot gets."""
-    process = start("bash", "-c", f"read -r _; export {KEY}={NEW_KEY}; exec '{claude}' -c 'input()'", **{KEY: OLD_KEY})
+    process = start("bash", "-c", f"echo; read -r _; export {KEY}={NEW_KEY}; exec '{claude}' -c 'input()'", **{KEY: OLD_KEY})
     assert session_environment.read(process.pid) is None
     process.stdin.write(b"\n")
     process.stdin.flush()
@@ -90,7 +100,7 @@ def test_a_pane_is_not_read_before_its_shell_has_become_claude(claude, start):
 
 
 def test_a_program_that_is_not_claude_or_not_this_users_is_not_read(claude, start):
-    assert session_environment.read(start(sys.executable, "-c", "input()", claude, **{KEY: OLD_KEY}).pid) is None
+    assert session_environment.read(start(sys.executable, "-c", WAITS, claude, **{KEY: OLD_KEY}).pid) is None
     assert session_environment.read(1) is None
 
 
@@ -125,7 +135,7 @@ def test_a_bots_session_is_asked_for_its_process_and_a_claude_beside_it_is_not(t
     """On a tmux server of the test's own, as `start-bot.sh` makes one: a shell that becomes Claude."""
     bot_dir = tmp_path / "ada"
     bot_dir.mkdir()
-    start(claude, "-c", "input()", "--name", "ada", **{KEY: "made-up-by-hand"})
+    start(claude, "-c", WAITS, "--name", "ada", **{KEY: "made-up-by-hand"})
     with TemporaryDirectory(dir="/tmp") as folder:  # a socket's path has to be short
         env = {"PATH": os.environ["PATH"], "TMUX_TMPDIR": folder, "HOME": folder}
 
@@ -152,6 +162,42 @@ def test_a_bots_session_is_asked_for_its_process_and_a_claude_beside_it_is_not(t
             assert process() != first and _comes(lambda: session_environment.read(process()))[KEY] == NEW_KEY
         finally:
             tmux("kill-server")
+
+
+@pytest.mark.skipif(shutil.which("tmux") is None, reason="needs tmux")
+@pytest.mark.parametrize("bots", [1, 20])
+def test_one_look_sees_every_running_bot(tmp_path, claude, monkeypatch, record_property, bots):
+    """Each on a tmux server of its own, as bots are. The run's report keeps how long the look took, without the part
+    before it that finds the sessions."""
+    names = [f"bot-{number}" for number in range(bots)]
+    with TemporaryDirectory(dir="/tmp") as folder:  # a socket's path has to be short
+        env = {"PATH": os.environ["PATH"], "TMUX_TMPDIR": folder, "HOME": folder}
+
+        def tmux(name, *words):
+            command = ["tmux", "-L", f"t-{name}", *words]
+            return subprocess.run(command, env=env, capture_output=True, text=True, timeout=30)
+
+        asks = {name: partial(Adapter(SimpleNamespace()).session_process, tmp_path / name, f"t-{name}", folder)
+                for name in names}
+        monkeypatch.setattr(connector_changes, "_sessions", lambda: (
+            (), {("example", name): ("ready", ask) for name, ask in asks.items()}))
+        try:
+            for name in names:
+                made = tmux(name, "-f", "/dev/null", "new-session", "-d", "-s", name,
+                            f"export {KEY}=made-up-{name}; exec '{claude}' -c 'input()'")
+                assert made.returncode == 0, made.stderr
+            for ask in asks.values():  # its shell has become Claude
+                assert _comes(lambda: session_environment.read(ask()))
+            begun = time.monotonic()
+            look = connector_changes.Look()
+            missed = look.missed()
+            record_property("seconds of one look", round(time.monotonic() - begun, 3))
+        finally:
+            for name in names:
+                tmux(name, "kill-server")
+    assert {bot: had and had[KEY] for (_, bot), had in look.had.items()} == {
+        name: f"made-up-{name}" for name in names}
+    assert set(missed.values()) == {None}
 
 
 # --- what a session has --------------------------------------------------------
@@ -294,7 +340,8 @@ def test_a_file_behind_a_linked_folder_that_is_away_is_said_not_to_be_looked_at(
 
 
 def test_a_large_file_is_looked_in_without_a_wait(tmp_path):
-    """Each of these texts has much of what a search can try over and over again."""
+    """Each of these texts has much of what a search can try over and over again. What counts is the time that this
+    process works: the clock goes on while a busy computer does other things."""
     path, settings = tmp_path / ".env", tmp_path / ".mcp.json"
     bots = [tmp_path / str(bot) for bot in range(30)]
     for folder in bots:
@@ -306,11 +353,11 @@ def test_a_large_file_is_looked_in_without_a_wait(tmp_path):
             # The old key is there, but only in a comment, so each way to find it is tried on all of the rest.
             path.write_text(f"# {OLD_KEY}\n{begins}{text}\nB=x\n")
             settings.write_text(json.dumps({"mcpServers": {"bank": {"args": ["-c", f"{begins}{text}"], "env": {"A_PATH": text}}}}))
-            began = time.monotonic()
+            began = time.process_time()
             assert written_in([path, settings], {OLD_KEY}, True) == ([], [], []) and named_in({path: bots, settings: bots})[0] == {}
             path.write_text(f"{begins}{text}{OLD_KEY}\n")  # and in a line that has it, which is taken apart
             assert written_in([path], {OLD_KEY}, True)[0]
-            assert time.monotonic() - began < 20
+            assert time.process_time() - began < 20
     assert connector_changes._whole("/a" * 5000) is None  # which no system opens, and each part of it would be looked for
 
 

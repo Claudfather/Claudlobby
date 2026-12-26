@@ -68,6 +68,8 @@ MAC_ONLY = {
     "tests/test_darwin_runtime_entry.py": 2.3,
     "tests/test_env_writer.py::test_a_line_that_stops_the_shell_leaves_a_key_below_it_to_a_less_specific_level[zsh]": 0.4,
     "tests/test_env_writer.py::test_a_saved_key_reaches_a_bot_through_every_level[zsh]": 0.3,
+    "tests/test_env_writer.py::"
+    "test_a_start_in_a_tmux_server_that_was_still_running_gives_what_a_fresh_start_gives[zsh]": 0.7,
     "tests/test_env_writer.py::test_only_the_keys_own_rows_change[zsh]": 0.1,
     "tests/test_heavy_slot_render.py::test_refused_where_there_is_no_systemd": 0.1,
     "tests/test_macos_supervision.py::test_launchctl_is_reachable": 0.1,
@@ -107,18 +109,22 @@ def _test_local():
     return module
 
 
-def changed_paths(merge, head):
-    """Every path the pull request changes, both names of a renamed file included."""
+def changed_paths(merge, head, branch):
+    """Every path the pull request into `branch` changes, both names of a renamed file included."""
     try:
-        # The test merge's first parent pins the tested base. The event's own base can
-        # lag when the base branch moves.
         checkout, base, tip = _git("show", "-s", "--format=%H %P", "HEAD").decode("ascii").split()
         if checkout != merge or tip != head:
             raise ValueError("the checkout is not the pull request's test merge")
         if _git("rev-parse", "--is-shallow-repository").strip() != b"false":
             raise ValueError("the checkout holds no full history")
-        # From the merge base, so that an edit also made on the base branch counts.
-        fork, = _git("merge-base", "--all", base, tip).decode("ascii").split()
+        # From the merge base, so that an edit also made on the base branch counts. With the branch as it is now,
+        # since GitHub may have merged into a base weeks old. The test merge's own base counts where that can't
+        # tell: the branch is gone, the pull request has landed in it, or they have several merge bases.
+        live = _git("for-each-ref", "--format=%(objectname)", f"refs/remotes/origin/{branch}").decode("ascii").split()
+        forks = _git("merge-base", "--all", tip, *live).decode("ascii").split() if live else []
+        if len(forks) != 1 or forks == [tip]:
+            forks = _git("merge-base", "--all", tip, base).decode("ascii").split()
+        fork, = forks
         paths = os.fsdecode(_git("diff", "--name-only", "--no-renames", "-z", fork, tip)).split("\0")[:-1]
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         raise ChoiceError(f"The changed files can't be told: {error}") from error
@@ -476,7 +482,8 @@ def mac_times():
 def main(argv):
     try:
         if argv == ["choose"]:
-            choice = choose(changed_paths(os.environ["GITHUB_SHA"], os.environ["PR_HEAD"]))
+            event = (os.environ[name] for name in ("GITHUB_SHA", "PR_HEAD", "GITHUB_BASE_REF"))
+            choice = choose(changed_paths(*event))
             print("\n".join(described(choice)))
             with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
                 output.write(f"run={json.dumps(choice['run'])}\nchoice={json.dumps(choice)}\n")

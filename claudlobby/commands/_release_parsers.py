@@ -195,6 +195,26 @@ def register_release_subparsers(sub, *, stdio_only=False):
     tiers.add_argument("--bot", help="Declared bot whose .env tier to include")
     tiers.add_argument("--json", action="store_true", help="One schema-1 result object")
     tiers.set_defaults(func=_dispatch_host_env_cache, public_command="host.env.tiers")
+    usage = hosts.add_parser("usage-reading", help="Write down or show the weekly-limit figure that a person read")
+    readings = usage.add_subparsers(dest="usage_reading_command", required=True)
+    write = readings.add_parser(
+        "record", help="Write down what you read; every manager's full brief shows it with its age",
+        description="Write down how much of the week's limit is used, as you read it. The full brief of every manager "
+                    "on this computer shows it with its age, until you write another or the week is over. The short "
+                    "brief at a bot's start leaves it out. Nobody asks the provider, and no sign-in is read.")
+    write.add_argument("--used", type=int, required=True, metavar="PERCENT",
+                       help="The figure, a whole number from 0 to 100")
+    write.add_argument("--source", required=True, help='Where you read it, for example "usage page"')
+    write.add_argument("--read-at", metavar="TIME",
+                       help="When you read it, with its zone: 2026-01-05T08:31+01:00 (default: now)")
+    write.add_argument("--resets-at", metavar="TIME",
+                       help="When the week starts again (default: the reading counts for 7 days)")
+    write.add_argument("--login", metavar="LABEL",
+                       help="A short label of your own, when this computer uses several logins")
+    show = readings.add_parser("show", help="Show the readings that stand now, with their age")
+    for route, action in ((write, "record"), (show, "show")):
+        route.add_argument("--json", action="store_true", help="One schema-1 result object")
+        route.set_defaults(func=lazy(".host_usage_reading"), public_command=f"host.usage-reading.{action}")
     cache = hosts.add_parser("cache", help="Prepare host-shared MCP package caches")
     caches = cache.add_subparsers(dest="cache_command", required=True)
     warm = caches.add_parser("warm", help="Pre-download npx and uvx packages used by the fleet")
@@ -252,6 +272,12 @@ def register_release_subparsers(sub, *, stdio_only=False):
     siblings.add_argument("--dry-run", action="store_true", help="Report without a checkout merge or notices")
     siblings.add_argument("--json", action="store_true", help="One schema-1 result object")
     siblings.set_defaults(func=_dispatch_host_update, public_command="host.update.siblings")
+    history = _route(updates, "history", "host.update.history",
+                     "List the versions of Claudlobby that were on this computer, and when")
+    history.add_argument("--as-of", metavar="TIME",
+                         help="Only the version that was there at TIME, which needs its zone "
+                              "(2026-12-23T00:00:00+01:00), has passed and is not before the record's start")
+    history.set_defaults(func=lazy(".host_update_history"))
     doctor = _route(hosts, "doctor", "host.doctor", "Diagnose configured fleets on this host")
     doctor.set_defaults(func=_dispatch_doctor)
     doctor.add_argument("--switches", action="store_true", help="Only show resolved opt-in/out switches")

@@ -6,16 +6,13 @@ those docs for the other two tiers). Unlike the other two, it is
 **package-owned, not fleet-owned**: the live file is `claudlobby/system.yaml`,
 shipped inside the compositor install. There is no per-fleet overlay copy —
 every fleet on a host reads the same file, from the same install.
-`system.yaml.example` at the repo root is a read-only reference copy (kept
-byte-identical to the package file by a unit test, per its own header
-comment) so the three-tier story is readable without installing anything;
-**do not copy it into a fleet** the way you would `fleet.yaml.example` or
-`projects.yaml.example` — editing it means editing `claudlobby/system.yaml`
-in the shared install itself, which affects every fleet that install serves.
+Read it there, but **do not copy it into a fleet** the way you would
+`fleet.yaml.example` or `projects.yaml.example`: editing it changes the shared
+install itself, which affects every fleet that install serves.
 
 Composed by the managed Git update — unconditionally, on every run, for any
-fleet (see [Composition & enrollment](#composition--enrollment)). Applying it with
-`host update apply FULL_COMMIT` enrolls those host and fleet units together
+fleet (see [Composition & enrollment](#composition--enrollment)). After an edit of the host's override,
+`claudlobby host update apply` enrolls those host and fleet units together
 ([Managed Git delivery](fleet-update-lifecycle.md#managed-git-delivery)). A first fleet is prepared with `fleet setup --plan-only`, and ordinary
 `fleet setup` dispatches; see [Getting started](getting-started.md). Validation is partial; the fleet validator and host switch table cover different
 parts of the configuration. See [Validation & visibility](#validation--visibility).
@@ -84,7 +81,7 @@ built by one emitter (`_write_timer_units` in `composer.py`) for both:
 | `interval_from` | string, `"observability.<field>"` | `defaults.jobs` only | — | Reads `<field>` from the **merged** `observability` config at compose time, so a fleet's own `observability.pulse_interval` override propagates to the timer. **Inert on `host.jobs`**: `compose_host_timers` resolves schedules against an empty config (`_resolve_timer_schedule(cfg, {}, host_slot)`), so `interval_from` on a host job silently falls back to `interval`/300 rather than erroring. Today only `fleet-pulse` uses it. |
 | `type` | string | both | `"oneshot"` | Passed through verbatim as the systemd `[Service] Type=`. Not validated against a known set — every shipped job uses `oneshot`. |
 | `persistent` | bool | both | `false` | systemd `Persistent=true` — catches up a missed calendar run after downtime. An anchored interval job never emits it: at an activation it would run every missed job at once (#2059). No launchd equivalent; plists silently ignore it. |
-| `randomized_delay` | int (seconds) | both | `0` | systemd `RandomizedDelaySec=` — start jitter, used to desync calendar jobs across multi-fleet hosts hitting one shared resource (e.g. a daily job against one provider's API). Not for interval jobs: on an anchored one it delays each run and can move it into another unit's second; on one that keeps `OnUnitActiveSec=` each tick counts from the last start, so it lengthens the cadence, and with `FixedRandomDelay=` each unit gets a period of its own. The slots (see `startup_delay`) are what spread interval jobs. No launchd equivalent. |
+| `randomized_delay` | int (seconds) | both | `0` | systemd `RandomizedDelaySec=` — start jitter, used to desync calendar jobs across multi-fleet hosts hitting one shared resource (e.g. a daily job against one provider's API). Not for interval jobs: on an anchored one it delays each run and can move it into another unit's second; on one that keeps `OnUnitActiveSec=` each tick counts from the last start, so it lengthens the cadence, and with `FixedRandomDelay=` each unit gets a period of its own. The slots (see `startup_delay`) are what spread interval jobs on one host. They can't tell two hosts apart, so `vault-sync`, whose hosts share a remote, keeps a delay. No launchd equivalent. |
 | `slot` | bool | both | `false` | Calendar jobs: runs this copy in its owner's slot, in the order `startup_delay` describes. The first slot keeps the declared time, each later one runs a minute after the one before it, and the host's jobs take the slot after the last fleet's, so each copy is due in its own minute and, at the default `AccuracySec=60`, starts within it. launchd's copies move too. Only one plain time of day (`HH:MM` or `HH:MM:SS`) moves, and only within its day: any other expression, or a copy that would pass midnight, keeps its declared form. Inert on an interval job. Today `reload-fleet` and `connector-copies` declare it. |
 | `enroll` | bool | both | shape-dependent | Dormancy control. **The enforcement mechanism, and even the default polarity, differ by scope and shape** — see [Dormancy](#dormancy-enroll-semantics-differ-by-scope). Do not assume it behaves the same everywhere in this file. |
 | `unit` | string | `host.jobs` only | — | The only recognized value is `"service"` — see below. Declaring it under `defaults.jobs` has no effect; `compose_fleet_timers` never reads it. |
@@ -101,21 +98,13 @@ knowing before you write a `schedule:`:
 - A weekday **range or list** (`Mon..Fri`) has no launchd equivalent and falls
   back to firing daily — only a single leading weekday (`Sun *-*-* …`) is
   mapped.
-- A **wildcard-hour** expression degrades silently. `host-health-check`'s
-  schedule is `"*-*-* *:00:00"` (hourly, deliberately — the job exists to
-  catch a storage stall that "can wedge the host within the hour," per its
-  own comment in `system.yaml`). The regex has no concept of the hour field
-  being a wildcard; it matches the first `HH:MM`-shaped substring it finds,
-  which in this string is the **minute:second** pair `00:00`. The resulting
-  plist fires once a day at midnight, not hourly. This is the general
-  pattern `orphan-browser-reaper.sh`'s own schedule comment in `system.yaml`
-  warns about ("a multi-hour OnCalendar would silently run once a day on
-  macOS while running four times on Linux") — `host-health-check` is one
-  shipped job this actually bites on macOS hosts, as implemented; the opt-in
-  `vault-sync` (`"*:0/15"`) is the other: it has no `HH:MM` match, so its plist
-  falls back to once a day at 06:00. Prefer `interval:` (which
-  maps cleanly to `StartInterval` on both platforms) for anything that needs
-  to fire more often than daily.
+- A **wildcard-hour** expression degrades silently. The regex has no concept
+  of the hour field being a wildcard. From the hourly `"*-*-* *:00:00"` it
+  takes the **minute:second** pair `00:00`, so the plist fires once a day at
+  midnight. `"*:0/15"` has no `HH:MM` match, so its plist falls back to once a
+  day at 06:00. Use `interval:` (which becomes `StartInterval`) for anything
+  that needs to fire more often than daily. Every packaged job does: a test
+  refuses a packaged `schedule` that names more than one time of day.
 
 ## Defaults: the rule
 
@@ -146,27 +135,26 @@ leftover flag without anyone maintaining a list.
 
 | Switch | Ships | Scope | Carrier | Flip it with |
 |---|---|---|---|---|
-| `boot-brief` | **off** — standing context per session; rollout operator-held pending ratified cost | door | fleet.yaml | bots.<bot>.brief.on_start: true in fleet.yaml, then claudlobby --root <data-root> host update apply FULL_COMMIT_SHA |
-| `boot-capture` | **off** — no deployment gate — claudlobby/_runtime_scripts/ is read on demand per use, so the pull that delivers it is in force on every bot at once and nothing can be staged ahead. Enrollment is the only canary available; flip it on once one host has run it through a real boot | host job | system.yaml enroll | host.jobs.boot-capture.enroll: true in this host's override, ~/.config/claudlobby/system.yaml (host jobs bypass the fleet merge), then host update apply FULL_COMMIT_SHA |
-| `boot-capture-stamp` | **off** — no deployment gate, and more sharply than boot-capture: this half has no enrollment step at all, so a root pull reaches every bot start immediately | door | fleet.yaml env: → bot.conf | BOOT_CAPTURE_ENABLED=1 in fleet.yaml bots.NAME.env: (then host update apply FULL_COMMIT_SHA; the bot reads it at its next start — a .env tier does NOT reach a session) |
+| `boot-brief` | **off** — standing context per session; rollout operator-held pending ratified cost | door | fleet.yaml | bots.<bot>.brief.on_start: true in fleet.yaml, then claudlobby host update apply |
+| `boot-capture` | **off** — no deployment gate — claudlobby/_runtime_scripts/ is read on demand per use, so the pull that delivers it is in force on every bot at once and nothing can be staged ahead. Enrollment is the only canary available; flip it on once one host has run it through a real boot | host job | system.yaml enroll | host.jobs.boot-capture.enroll: true in this host's override, ~/.config/claudlobby/system.yaml (host jobs bypass the fleet merge), then claudlobby host update apply |
+| `boot-capture-stamp` | **off** — no deployment gate, and more sharply than boot-capture: this half has no enrollment step at all, so a root pull reaches every bot start immediately | door | fleet.yaml env: → bot.conf | BOOT_CAPTURE_ENABLED=1 in fleet.yaml bots.NAME.env: (then claudlobby host update apply; the bot reads it at its next start) |
 | `claude-staged-update` | **off** — no deployment gate — it changes which claude binary every bot on the host launches, and claudlobby/_runtime_scripts/ is read on demand, so a root pull would move the whole host at once. Armed per host, on the operator's say-so, after the rehearsal (harness/rehearse-staged-claude-update.sh) | door | host/root .env | CLAUDLOBBY_STAGED_CLAUDE_UPDATE_ENABLED=1 in the host or root .env |
-| `claudna-harvest` | **off** — model spend (summaries) and draft-note writes through claudron capture | door | fleet.yaml bots.<bot> → published composition | bots.<bot>.claudna.harvest: true in fleet.yaml on an independent canary root with ONE armed bot first, then host update apply FULL_COMMIT_SHA (recorded when the bot's next session opens: bot.conf is read at session start); widen to defaults.claudna.harvest once it has run clean |
-| `claudna-precompact-reflect` | **off** — it blocks: clauDNA's PreCompact hook refuses every other compaction until /claudna:capture runs, and nobody at a bot's pane runs it (#941) | door | fleet.yaml bots.<bot> → published composition | bots.<bot>.claudna.precompact_reflect: true in fleet.yaml on an independent canary root with ONE armed bot first, then host update apply FULL_COMMIT_SHA (from the bot's next session: bot.conf is read at session start); widen to defaults.claudna.precompact_reflect once it has run clean |
-| `claudna-session-summary` | **off** — model spend (one Haiku call per sealed segment, in the background of the bot's session) | door | fleet.yaml bots.<bot> → published composition | bots.<bot>.claudna.session_summary: true in fleet.yaml on an independent canary root with ONE armed bot first, then host update apply FULL_COMMIT_SHA (recorded when the bot's next session opens: bot.conf is read at session start); widen to defaults.claudna.session_summary once it has run clean |
-| `code-audit-sweep` | **off** — model spend + outbound GitHub issues | fleet job | fleet.yaml | sweep.enabled: true in fleet.yaml (plus owner_bot and repos), then claudlobby --root <data-root> host update apply FULL_COMMIT_SHA |
-| `heavy-slot` | **off** — no deployment gate: a composed hook is live on every bot the next generate composes it for (#1310), with no restart in between, and this one rewrites the bot's heavy commands, so the manifest is the only place one bot can go first | composition | fleet.yaml bots.<bot> → published composition | bots.<bot>.heavy_slot: true in fleet.yaml on an independent canary root with ONE armed bot first, then claudlobby --root <data-root> host update apply FULL_COMMIT_SHA (Git update can restart enrolled bots; the deny then binds on the next tool call); widen to defaults.heavy_slot once it has run clean |
-| `keepalive-limit-resume` | **off** — no deployment gate: claudlobby/_runtime_scripts/ is in force on every bot at publication, and this door types into a bot's pane, so one armed bot is the only canary | door | fleet.yaml env: → bot.conf | KEEPALIVE_LIMIT_RESUME_ENABLED=1 in fleet.yaml bots.NAME.env: (then host update apply FULL_COMMIT_SHA; the bot reads it at its next start — a .env tier does NOT reach a session) |
-| `manager-checkin` | **off** — model spend — one manager turn per idle beat — and it injects into a live session | fleet job | fleet.yaml | defaults.jobs.manager-checkin.enroll: true in fleet.yaml, then claudlobby --root <data-root> host update apply FULL_COMMIT_SHA |
+| `claudna-harvest` | **off** — model spend (summaries) and draft-note writes through claudron capture | door | fleet.yaml bots.<bot> → published composition | bots.<bot>.claudna.harvest: true in fleet.yaml on an independent canary root with ONE armed bot first, then that installation's own claudlobby --root CANARY_DATA host update apply (recorded when the bot's next session opens: bot.conf is read at session start); widen to defaults.claudna.harvest once it has run clean |
+| `claudna-precompact-reflect` | **off** — it blocks: clauDNA's PreCompact hook refuses every other compaction until /claudna:capture runs, and nobody at a bot's pane runs it (#941) | door | fleet.yaml bots.<bot> → published composition | bots.<bot>.claudna.precompact_reflect: true in fleet.yaml on an independent canary root with ONE armed bot first, then that installation's own claudlobby --root CANARY_DATA host update apply (from the bot's next session: bot.conf is read at session start); widen to defaults.claudna.precompact_reflect once it has run clean |
+| `claudna-session-summary` | **off** — model spend (one Haiku call per sealed segment, in the background of the bot's session) | door | fleet.yaml bots.<bot> → published composition | bots.<bot>.claudna.session_summary: true in fleet.yaml on an independent canary root with ONE armed bot first, then that installation's own claudlobby --root CANARY_DATA host update apply (recorded when the bot's next session opens: bot.conf is read at session start); widen to defaults.claudna.session_summary once it has run clean |
+| `code-audit-sweep` | **off** — model spend + outbound GitHub issues | fleet job | fleet.yaml | sweep.enabled: true in fleet.yaml (plus owner_bot and repos), then claudlobby host update apply |
+| `heavy-slot` | **off** — no deployment gate: a composed hook is live on every bot the next generate composes it for (#1310), with no restart in between, and this one rewrites the bot's heavy commands, so the manifest is the only place one bot can go first | composition | fleet.yaml bots.<bot> → published composition | bots.<bot>.heavy_slot: true in fleet.yaml on an independent canary root with ONE armed bot first, then that installation's own claudlobby --root CANARY_DATA host update apply (Git update can restart enrolled bots; the deny then binds on the next tool call); widen to defaults.heavy_slot once it has run clean |
+| `keepalive-limit-resume` | **off** — no deployment gate: claudlobby/_runtime_scripts/ is in force on every bot at publication, and this door types into a bot's pane, so one armed bot is the only canary | door | fleet.yaml env: → bot.conf | KEEPALIVE_LIMIT_RESUME_ENABLED=1 in fleet.yaml bots.NAME.env: (then claudlobby host update apply; the bot reads it at its next start) |
+| `manager-checkin` | **off** — model spend — one manager turn per idle beat — and it injects into a live session | fleet job | fleet.yaml | defaults.jobs.manager-checkin.enroll: true in fleet.yaml, then claudlobby host update apply |
 | `mcp-package-probe` | **off** — reaches the NETWORK on a compose. Planning must stay offline and fast by default, and a registry outage must never be the reason a fleet cannot compose. The offline half of the check (is the package pinned?) is unconditional and needs no flag | composition | fleet .env | CLAUDLOBBY_MCP_PROBE_ENABLED=1 in the fleet-tier .env |
-| `plane-owner` | **off** — private write-capable endpoint can spend model budget and mutate operator configuration | host service | system.yaml enroll | host.jobs.plane-owner.enroll: true in this host's override, ~/.config/claudlobby/system.yaml (host jobs bypass the fleet merge) (plus tailscale and optional origin, socket and workspace origins), then host update apply FULL_COMMIT_SHA |
-| `plane-prune-system-events` | **off** — deletes data — and unlike the sample lane beside it, this one could delete a RECORD rather than a sample, which is why it is an allowlist: a wrongly-pruned type breaks selfstart-snapshot.sh's boot gate, which fails closed on an unreachable receipt read but reads an ABSENT receipt as a certain no-receipt | door | host/root .env | PLANE_PRUNE_SYSTEM_EVENTS_ENABLED=1 in the host or root .env |
-| `public-write-guard` | **off** — no deployment gate: a composed hook is live on every bot the next generate composes it for (#1310), with no restart in between, and this one refuses GitHub writes, so the manifest is the only place one bot can go first | composition | fleet.yaml bots.<bot> → published composition | bots.<bot>.public_write_guard: true in fleet.yaml on an independent canary root with ONE armed bot first, then claudlobby --root <data-root> host update apply FULL_COMMIT_SHA (Git update can restart enrolled bots; the deny then binds on the next tool call); widen to defaults.public_write_guard once it has run clean |
-| `shared-config-isolation` | **off** — restricts access to shared host resources used by running bots; enable for one canary bot before widening the manifest default through Git update | composition | fleet.yaml bots.<bot> → published composition | bots.<bot>.isolation.shared_config: true in fleet.yaml on an independent canary root with ONE armed bot first, then claudlobby --root <data-root> host update apply FULL_COMMIT_SHA (Git update can restart enrolled bots; the deny then binds on the next tool call); widen to defaults.isolation.shared_config once it has run clean |
-| `update-siblings` | **off** — mutates operator source | host job | system.yaml enroll | host.jobs.update-siblings.enroll: true in this host's override, ~/.config/claudlobby/system.yaml (host jobs bypass the fleet merge), then host update apply FULL_COMMIT_SHA |
-| `vault-sync` | **off** — commits and pushes the vault on every host it runs on — mutates operator source, and a second host arming it before the first has run a week doubles the blast radius of a bad sync rather than halving the risk | host job | system.yaml enroll | host.jobs.vault-sync.enroll: true in this host's override, ~/.config/claudlobby/system.yaml (host jobs bypass the fleet merge), then host update apply FULL_COMMIT_SHA |
-| `weekly-worker-restart` | **off** — bounces live worker sessions (context is the thing this system exists to keep) | fleet job | fleet.yaml | defaults.jobs.weekly-worker-restart.enroll: true in fleet.yaml, then claudlobby --root <data-root> host update apply FULL_COMMIT_SHA |
-| `worker-unassigned` | **off** — pages the manager about the assignment loop and has no rate guard beyond the debounce | door | fleet.yaml env: → bot.conf | OBSERVABILITY_UNASSIGNED_CHECK=1 in fleet.yaml bots.NAME.env: (then host update apply FULL_COMMIT_SHA; the bot reads it at its next start — a .env tier does NOT reach a session) |
-| `pane-send-chunking` | **on** | door | fleet.yaml env: → bot.conf | PANE_SEND_CHUNK_BYTES=0 in fleet.yaml bots.NAME.env: (then host update apply FULL_COMMIT_SHA; the bot reads it at its next start — a .env tier does NOT reach a session) |
+| `plane-owner` | **off** — private write-capable endpoint can spend model budget and mutate operator configuration | host service | system.yaml enroll | host.jobs.plane-owner.enroll: true in this host's override, ~/.config/claudlobby/system.yaml (host jobs bypass the fleet merge) (plus tailscale and optional origin, socket and workspace origins), then claudlobby host update apply |
+| `public-write-guard` | **off** — no deployment gate: a composed hook is live on every bot the next generate composes it for (#1310), with no restart in between, and this one refuses GitHub writes, so the manifest is the only place one bot can go first | composition | fleet.yaml bots.<bot> → published composition | bots.<bot>.public_write_guard: true in fleet.yaml on an independent canary root with ONE armed bot first, then that installation's own claudlobby --root CANARY_DATA host update apply (Git update can restart enrolled bots; the deny then binds on the next tool call); widen to defaults.public_write_guard once it has run clean |
+| `shared-config-isolation` | **off** — restricts access to shared host resources used by running bots; enable for one canary bot before widening the manifest default through Git update | composition | fleet.yaml bots.<bot> → published composition | bots.<bot>.isolation.shared_config: true in fleet.yaml on an independent canary root with ONE armed bot first, then that installation's own claudlobby --root CANARY_DATA host update apply (Git update can restart enrolled bots; the deny then binds on the next tool call); widen to defaults.isolation.shared_config once it has run clean |
+| `update-siblings` | **off** — mutates operator source | host job | system.yaml enroll | host.jobs.update-siblings.enroll: true in this host's override, ~/.config/claudlobby/system.yaml (host jobs bypass the fleet merge), then claudlobby host update apply |
+| `vault-sync` | **off** — commits and pushes the vault on every host it runs on — mutates operator source, and a second host arming it before the first has run a week doubles the blast radius of a bad sync rather than halving the risk | host job | system.yaml enroll | host.jobs.vault-sync.enroll: true in this host's override, ~/.config/claudlobby/system.yaml (host jobs bypass the fleet merge), then claudlobby host update apply |
+| `weekly-worker-restart` | **off** — bounces live worker sessions (context is the thing this system exists to keep) | fleet job | fleet.yaml | defaults.jobs.weekly-worker-restart.enroll: true in fleet.yaml, then claudlobby host update apply |
+| `worker-unassigned` | **off** — pages the manager about the assignment loop and has no rate guard beyond the debounce | door | fleet.yaml env: → bot.conf | OBSERVABILITY_UNASSIGNED_CHECK=1 in fleet.yaml bots.NAME.env: (then claudlobby host update apply; the bot reads it at its next start) |
+| `pane-send-chunking` | **on** | door | fleet.yaml env: → bot.conf | PANE_SEND_CHUNK_BYTES=0 in fleet.yaml bots.NAME.env: (then claudlobby host update apply; the bot reads it at its next start) |
 | `plane-daemon` | **on** | host service | system.yaml enroll | host.jobs.plane-daemon.enroll: false in this host's override, ~/.config/claudlobby/system.yaml; removing an existing native consumer is currently refused by Git update |
 | `plane-expire` | **on** | host job | host/root .env | PLANE_EXPIRE_ENABLED=0 in the host or root .env |
 | `plane-host-probe` | **on** | host job | system.yaml enroll | host.jobs.plane-host-probe.enroll: false in this host's override, ~/.config/claudlobby/system.yaml; removing an existing native consumer is currently refused by Git update |
@@ -175,7 +163,7 @@ leftover flag without anyone maintaining a list.
 | `plane-view` | **on** | host service | system.yaml enroll | host.jobs.plane-view.enroll: false in this host's override, ~/.config/claudlobby/system.yaml; removing an existing native consumer is currently refused by Git update |
 | `registry-scan` | **on** | composition | fleet .env | none — first-fleet initialization refuses PLANE_EMIT_ENABLED=0 in the fleet-tier .env; an ordinary update with it leaves the recorded rows as they are |
 | `session-export` | **on** | fleet job | fleet .env | SESSION_EXPORT_ENABLED=0 in the fleet-tier .env |
-| `spindown-receipt` | **on** | door | fleet.yaml env: → bot.conf | SPINDOWN_RECEIPT_ENABLED=0 in fleet.yaml bots.NAME.env: (then host update apply FULL_COMMIT_SHA; the bot reads it at its next start — a .env tier does NOT reach a session) |
+| `spindown-receipt` | **on** | door | fleet.yaml env: → bot.conf | SPINDOWN_RECEIPT_ENABLED=0 in fleet.yaml bots.NAME.env: (then claudlobby host update apply; the bot reads it at its next start) |
 | `task-recheck` | **on** | fleet job | fleet .env | TASK_RECHECK_ENABLED=0 in the fleet-tier .env |
 
 <!-- END GENERATED: switches -->
@@ -193,10 +181,12 @@ each row's current state and the tier that set it.
 
 **Two flips are worth their own sentence.** `plane-prune` DELETES, which the
 rule reserves for opt-in — but what it deletes is raw per-minute metric
-samples past the 30-day incident-join window, family-scoped so the ledger is
-out of reach, which is the retention an operator already assumes is happening
-and the reason the per-minute host probe is safe to ship on. The window stays
-the knob. And `weekly-worker-restart` matches none of the four categories yet
+samples past the 30-day incident-join window, and `tool_call` and
+`wip_uncommitted` events of the same age, the great bulk of all events. The
+ledger and every other event are out of reach, and a backlog of old events goes
+only after a checked copy of the record is saved. That is the retention an
+operator already assumes is happening and the reason the per-minute host probe
+is safe to ship on. The window stays the knob. And `weekly-worker-restart` matches none of the four categories yet
 stays off: it bounces live worker sessions, and durable context is the thing
 this system exists to keep — the fifth category, stated rather than smuggled.
 
@@ -222,8 +212,8 @@ the rendered table all read it that way.
 | `disk-monitor` | `*-*-* 05:00:00` | true | 600s | *(absent — enrolled)* |
 | `fleet-memory-check` | `*-*-* 05:30:00` | true | 600s | *(absent — enrolled)* |
 | `orphan-browser-reaper` | `*-*-* 05:45:00` | true | 600s | *(absent — enrolled)* |
-| `host-health-check` | `*-*-* *:00:00` (hourly) | true | 300s | *(absent — enrolled)* |
-| `vault-sync` | `*:0/15` | true | 120s | `false` |
+| `host-health-check` | every 3600s | — | — | *(absent — enrolled)* |
+| `vault-sync` | every 900s | — | 120s | `false` |
 | `plane-owner` | — (`unit: service`) | — | — | `false` |
 | `boot-capture` | every 30s | — | — | `false` |
 
@@ -250,7 +240,7 @@ systemd needs no equivalent because the journal already has it. The Git update
 enrolls the service through the native supervisor adapter; it has
 no `.timer` sibling. On macOS the same update enrolls the service plist.
 
-Arming (`enroll: true`, then `host update apply FULL_COMMIT`) uses the
+Arming (`enroll: true`, then `claudlobby host update apply`) uses the
 managed Git updater. Removing an already-declared native consumer is currently
 refused; changing `enroll` to `false` is not a supported teardown recipe.
 
@@ -291,7 +281,7 @@ override instead, outside every tracked tree:
 host: { jobs: { claude-update: { enroll: false } } }
 ```
 
-then apply the reviewed commit with `host update apply FULL_COMMIT` and inspect it
+then apply it with `claudlobby host update apply` and inspect it
 with `host update status` ([Managed Git delivery](fleet-update-lifecycle.md#managed-git-delivery)).
 `$CLAUDLOBBY_HOST_SYSTEM_YAML` names another file. `config.load_host_jobs` applies it:
 
@@ -564,7 +554,7 @@ Output locations:
 
 - **Host jobs** compose to the installation's host-unit set, one per
   host. **Fleet jobs** compose with their selected fleet. The Git update
-  (`host update apply FULL_COMMIT`) records both, enrolls declared units and turns off a fleet job that `fleet.yaml`
+  (`claudlobby host update apply`) records both, enrolls declared units and turns off a fleet job that `fleet.yaml`
   turned off (removing a host job or service is currently refused)
   through the native owner; it is effectful, not a preview ([Managed Git delivery](fleet-update-lifecycle.md#managed-git-delivery)).
   `config diff` compares published output with current disk state; it does not
@@ -577,7 +567,7 @@ Output locations:
 ## Changing a running fleet or host
 
 - **A `host:` override** is host-wide. Apply the reviewed change with
-  `host update apply FULL_COMMIT`; the update owns both composition and native
+  `claudlobby host update apply`; the update owns both composition and native
   enrollment. See [Managed Git delivery](fleet-update-lifecycle.md#managed-git-delivery); after an interruption use `host update status` and
   `host update continue`.
 - **A `defaults:` edit** (hooks/observability/jobs) follows the same Git update

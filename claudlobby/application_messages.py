@@ -35,6 +35,19 @@ def _data(route, outcome, *, parent_message_id=None) -> dict:
     return data
 
 
+def _repeat_hint(data) -> str | None:
+    """What a sender does after the recipient's compaction refused its send (#3041). None without a complete
+    record of that send: a retry is refused then."""
+    from .message_transport import COMPACTING
+    recorded = (data.get("recording") in ("committed", "unchanged")  # unchanged: a report run again
+                and data.get("transmission_recording", "committed") == "committed"
+                and data.get("request_persisted") is True)
+    if not recorded or COMPACTING not in (data.get("transport_reason"), data.get("reason")):
+        return None
+    return ("Nothing was sent. When the compaction is over, usually within a few minutes, "
+            "run the same command again with --retry-uncertain.")
+
+
 def _effect_failure(code, message, *, data, request_id, release_id):
     """Keep native-effect evidence visible in human output as well as JSON."""
     detail = (f"message {data.get('message_id') or 'unknown'}: "
@@ -46,8 +59,8 @@ def _effect_failure(code, message, *, data, request_id, release_id):
         detail += "; fleet alert " + ", ".join(
             f"{name}={channels[name]['status']}" for name in ("manager", "telegram"))
     return CommandFailure(code, f"{detail}. {message}", data=data, release_id=release_id,
-                          hint=f"Inspect claudlobby --json request show {request_id}; "
-                               "do not automatically resend.")
+                          hint=_repeat_hint(data) or f"Inspect claudlobby --json request show {request_id}; "
+                                                     "do not automatically resend.")
 
 
 def _sent(what: str, withheld: bool, reason: str | None, pressed: int = 0) -> str:
@@ -73,11 +86,127 @@ def _alert_tiers(route):
     return {key: selected[key].value for key in _TIER_KEYS if key in selected}, True
 
 
+def waits_answer(route, data) -> ApplicationOutcome:
+    """What the sender of a message, or of an assignment's instructions, reads while it waits for its recipient (#3578)."""
+    from .planned_restart import bot_of
+    from .waiting_messages import FOLDER, standing
+
+    data = {**data, "transport": "not_attempted", "delivery": "held", "held_for": "idle"}
+    team, bot = route.peer_context.fleet.name, bot_of(route.peer.alias)
+    waits = standing(route.selected.paths.root, data["message_id"])
+    if waits is None:  # the framework took it up just now
+        note = "the framework is delivering this message now; its receipt says whether it arrived"
+    else:
+        data.update(waits)
+        latest = waits["held_until"] + (" or its assignment's deadline" if "assignment_id" in data else "")
+        note = (f"this message waits until {bot} is free, at the latest until {latest}, "
+                f"with {waits['waiting_before']} before it; if it does not go in, the framework tries for a day to tell you why")
+        if "replaces" in data:
+            note += f". It takes the place of {data['replaces']}, which waited with older instructions"
+        if not route.caller.alias.startswith(f"bot:{team}/"):
+            data["held_in"] = f"{FOLDER}/{team}/{bot}"
+            note += f". Until then its text lies on this computer in {data['held_in']}, which only this user can read"
+    return ApplicationOutcome({**data, "delivery_note": note}, release_id=route.release_id)
+
+
+def deliver_bound_assignment(ctx, route, *, body, request_id, assignment_id, retry_uncertain=False, keep=None,
+                             waiting=False, ended=None) -> ApplicationOutcome:
+    """Deliver an assignment's instructions over an authorized, frozen route, and observe their receipt.
+
+    The caller holds runtime mutation admission and proved that the route's worker is the assignment's.
+    ``keep``, ``waiting`` and ``ended`` are assignment_delivery.deliver's, for instructions that wait until their
+    worker is free (application_waiting).
+    """
+    from .assignment_delivery import deliver
+    from .message_operations import read_recipient_box, repair_held_delivery
+    from .message_queries import MessageQueryError, receipt
+    from .operation_context import OperationContextError, OperationContextUnavailableError
+    from .plane.migrations import DowngradeError
+    from .plane.schema_state import PendingMigrationError
+    from .runtime_admission import runtime_provenance
+
+    package, release_id = route.selected.paths.package, route.release_id
+    # The box just before the send, for the chip repair (#2105).
+    box_before = None if keep is not None or ended is not None else read_recipient_box(route, package)
+    result = deliver(ctx, route, package, request_id, assignment_id, body, retry_uncertain=retry_uncertain,
+                     keep=keep, waiting=waiting, ended=ended)
+    data = {"fleet": route.selected.fleet.name, "task_id": result.task_id,
+            "assignment_id": result.assignment_id, "message_id": result.message_id,
+            "sender": {"uid": route.caller.uid, "alias": route.caller.alias},
+            "destination": {"uid": route.peer.uid, "alias": route.peer.alias},
+            "recording": result.recording, "transmission_recording": result.transmission_recording,
+            "request_persisted": result.request_persisted, "transport": result.delivery,
+            "delivery": result.delivery, "replayed": result.replayed,
+            "attempt_no": result.attempt_no, "receipt_observation": None,
+            "integrity_verdict": None, "reason": result.reason, **runtime_provenance(route),
+            **({} if result.replaces is None else {"replaces": result.replaces})}
+    if result.delivery == "held":
+        return waits_answer(route, data)
+    # rc 3 (#1236): the box never showed the payload and the transport
+    # withheld its Enter; the receipt wait and held-box repair decide (#2105).
+    withheld = result.delivery == "unknown" and result.native_returncode == 3
+    sent = _sent("assignment", withheld, result.reason)
+    if result.delivery != "submitted" and not withheld:
+        code = "delivery_failed" if result.delivery == "failed" else "delivery_unknown"
+        message = "assignment intent recorded; native delivery was not confirmed; inspect request"
+        if result.delivery == "failed" and result.replaces is not None:
+            message += (f". Neither these instructions nor the older ones that waited ({result.replaces}) go in, "
+                        "so deliver these again once the cause is gone")
+        raise _effect_failure(code, message, data=data, request_id=request_id, release_id=release_id)
+    try:
+        observed = receipt(ctx, result.message_id, destination=route.peer.alias,
+                           wait=_RECEIPT_WAIT_S)
+        repair, observed = repair_held_delivery(
+            route, package, result.message_id, first=observed,
+            box_before=box_before,
+            observe=lambda wait: receipt(ctx, result.message_id,
+                                         destination=route.peer.alias, wait=wait))
+        if repair is not None:
+            data["enter_repair"] = repair.as_dict()
+            sent = _sent("assignment", withheld, result.reason, repair.pressed)
+    except (OperationContextUnavailableError, OperationContextError,
+            MessageQueryError, PendingMigrationError, DowngradeError,
+            OSError, sqlite3.Error) as exc:
+        data["receipt_observation"] = "unavailable"
+        data["integrity_verdict"] = "unknown"
+        raise _effect_failure("delivery_unknown",
+                             f"{sent}; final receipt proof is unavailable",
+                             data=data, request_id=request_id, release_id=release_id) from exc
+    data["receipt_observation"] = observed.receipt_observation
+    data["integrity_verdict"] = observed.integrity_verdict
+    if (observed.sender is None or observed.destination is None
+            or observed.sender.uid != route.caller.uid
+            or observed.sender.alias != route.caller.alias
+            or observed.destination.uid != route.peer.uid
+            or observed.destination.alias != route.peer.alias):
+        data["integrity_verdict"] = "unknown"
+        raise _effect_failure("delivery_unknown",
+                             f"{sent}; receipt identities differ from the frozen route",
+                             data=data, request_id=request_id, release_id=release_id)
+    if (observed.exit_code == 0 and observed.receipt_observation == "received"
+            and observed.integrity_verdict == "delivered"):
+        data["delivery"] = "received"
+    elif observed.integrity_verdict in {"truncated", "altered"}:
+        data["delivery"] = "failed"
+        raise _effect_failure("delivery_failed",
+                             "assignment receiver proof shows a byte mismatch; inspect request",
+                             data=data, request_id=request_id, release_id=release_id)
+    else:
+        raise _effect_failure("delivery_unknown",
+                             f"{sent}; final receiver proof is incomplete",
+                             data=data, request_id=request_id, release_id=release_id)
+    if result.request_persisted is not True:
+        raise _effect_failure("delivery_unknown",
+                             "assignment received; request history was not retained reliably; inspect request",
+                             data=data, request_id=request_id, release_id=release_id)
+    return ApplicationOutcome(data, release_id=release_id)
+
+
 def deliver_bound_message(route, *, body=None, report=None, request_id,
                           kind="chat", parent_message_id=None,
                           retry_uncertain=False, caller_context=None,
                           require_durable_request=False, provenance=None, replay_only=False,
-                          emitter=None) -> ApplicationOutcome:
+                          emitter=None, keep=None, waiting=False, ended=None) -> ApplicationOutcome:
     """Send and observe an authorized, frozen route under the caller's runtime admission.
 
     The caller must already hold runtime mutation admission and authorize the
@@ -89,6 +218,8 @@ def deliver_bound_message(route, *, body=None, report=None, request_id,
     Generated callers retain the default best-effort recording behavior.
     ``provenance`` is the connected session's record for a new message receipt;
     a report never carries one.
+    ``keep``, ``waiting`` and ``ended`` are send_message's, for a message that waits until its
+    recipient is free (application_waiting).
     """
     from .message_operations import (read_recipient_box, repair_held_delivery,
                                       send_message, send_unlinked_report)
@@ -98,6 +229,7 @@ def deliver_bound_message(route, *, body=None, report=None, request_id,
     from .plane.migrations import DowngradeError
     from .plane.schema_state import PendingMigrationError
     from .planned_restart import HELD_CODE, bot_of, describe
+    from .waiting_messages import CODE as WAITS
 
     package = route.selected.paths.package
     release_id = route.release_id
@@ -112,7 +244,7 @@ def deliver_bound_message(route, *, body=None, report=None, request_id,
     trusted_tiers, tiers_available = _alert_tiers(route)
     # The box just before the send, for the chip repair (#2105).
     with phase("box read"):
-        box_before = read_recipient_box(route, package)
+        box_before = None if keep is not None or ended is not None else read_recipient_box(route, package)
     if report is not None:
         outcome = send_unlinked_report(route, package, report,
                                        request_id=request_id,
@@ -127,6 +259,8 @@ def deliver_bound_message(route, *, body=None, report=None, request_id,
                                    retry_uncertain=retry_uncertain,
                                    require_durable_request=require_durable_request, replay_only=replay_only,
                                    trusted_tiers=trusted_tiers, provenance=provenance,
+                                   # A person's message has no retry (operator_messages), so it goes in.
+                                   repeatable=route.origin is not None, keep=keep, waiting=waiting, ended=ended,
                                    **({} if emitter is None else {"emitter": emitter}))
     data = _data(route, outcome, parent_message_id=parent_message_id)
     if report is not None:
@@ -151,6 +285,8 @@ def deliver_bound_message(route, *, body=None, report=None, request_id,
         # nothing to resend, and nothing for anyone to decide.
         data["delivery_note"] = describe(bot_of(route.peer.alias)) + "; this message reaches it then"
         return ApplicationOutcome(data, release_id=release_id)
+    if outcome.code == WAITS:
+        return waits_answer(route, data)
     # rc 3 (#1236): the box never showed the payload, so the transport
     # withheld its Enter. The text can still land; the receipt wait and
     # the held-box repair below decide (#2105).

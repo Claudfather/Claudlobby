@@ -17,6 +17,7 @@ import importlib.util
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -40,6 +41,7 @@ def _plane(tmp_path: Path, rows: list[tuple[str, str]]) -> sqlite3.Connection:
     c = sqlite3.connect(db)
     c.execute("CREATE TABLE ingest_ledger (ingest_seq INTEGER PRIMARY KEY,"
               " event_id TEXT, family TEXT, ingested_at TEXT)")
+    c.execute("CREATE TABLE prune_watermarks (family TEXT PRIMARY KEY, pruned_before TEXT, pruned_at TEXT)")
     c.executemany("INSERT INTO ingest_ledger (event_id, family, ingested_at)"
                   " VALUES (?, ?, ?)",
                   [(f"e{i}", fam, at) for i, (fam, at) in enumerate(rows)])
@@ -118,8 +120,68 @@ class TestCoverageIsDerived:
         line = PR.coverage_line(*PR.coverage(conn), None)
         assert "record starts" in line and "%" not in line
 
+    def test_a_line_without_the_count_costs_the_same_however_long_the_record_is(self, tmp_path):
+        """A line that names a window prints no count, so the record's two ends are enough for it.
+        Counting the rows walks them all: that read grows with the record, and says the same."""
+        ends = ("system", _ago(3)), ("system", _ago(0))
+        taken = {}
+        for name, between in (("short", 0), ("long", 500)):
+            (tmp_path / name).mkdir()
+            conn = _plane(tmp_path / name, [ends[0], *[("task", _ago(1))] * between, ends[1]])
+            for count in (True, False):
+                steps: list[None] = []
+                conn.set_progress_handler(lambda: steps.append(None), 1)
+                read = PR.coverage(conn, count=count)
+                conn.set_progress_handler(None, 0)
+                taken[name, count] = len(steps)
+                assert read[:2] == (ends[0][1], ends[1][1])
+                assert read[2] == (between + 2 if count else None)
+        assert taken["short", False] == taken["long", False] > 0
+        assert taken["long", True] > taken["short", True] + 500
+
+    @pytest.mark.parametrize("ages", [(), (0,), (3, 0), (40, 2, 0)], ids=["empty", "one", "two", "three"])
+    def test_the_line_reads_the_same_without_the_count(self, tmp_path, ages):
+        conn = _plane(tmp_path, [("system", _ago(age)) for age in ages])
+        ends = PR.coverage(conn, count=False)
+        for window_s in (86400, 7 * 86400, 30 * 86400):
+            assert PR.coverage_line(*ends, window_s) == PR.coverage_line(*PR.coverage(conn), window_s)
+        assert "None" not in PR.coverage_line(*ends, None)
+
 
 class TestTheDoorsPrintIt:
+    @pytest.mark.parametrize("window, window_s, counts", [("24h", 86400, False), (None, None, True)],
+                             ids=["window", "no.window"])
+    def test_the_doors_count_the_rows_only_for_a_line_that_prints_the_count(self, tmp_path, window, window_s, counts):
+        from claudlobby.commands.events import _events_coverage_line
+        from claudlobby.commands.status_read import _coverage_line
+
+        conn = _plane(tmp_path, [("system", _ago(2)), ("system", _ago(0))])
+        paths = SimpleNamespace(lib=REPO / "claudlobby/_runtime_scripts")
+        for line in (lambda: _events_coverage_line(conn, paths, window),
+                     lambda: _coverage_line(SimpleNamespace(pr=PR, conn=conn), window_s)):
+            sent: list[str] = []
+            conn.set_trace_callback(sent.append)
+            printed = line()
+            conn.set_trace_callback(None)
+            assert any("COUNT(*)" in sql for sql in sent) is counts, sent
+            assert ("(2 row(s))" in printed) is counts and ("full 24h window" in printed) is not counts, printed
+
+    @pytest.mark.parametrize("window, said", [("7d", False), ("60d", True), (None, True), ("an-hour-before", True)])
+    def test_a_window_that_reaches_behind_the_clean_up_says_which_events_are_gone(self, tmp_path, window, said):
+        """Events of these two types go after 30 days, so "full 60d window" alone would promise them."""
+        from claudlobby.commands.events import _events_coverage_line
+
+        conn, before = _plane(tmp_path, [("system", _ago(90)), ("system", _ago(0))]), _ago(30)
+        if window == "an-hour-before":    # typed in another time zone, it reads as four hours later
+            window = (datetime.fromisoformat(before) - timedelta(hours=1)).astimezone(
+                timezone(timedelta(hours=5))).isoformat()
+        told = f"tool_call and wip_uncommitted events from before {before[:16].replace('T', ' ')}Z are "
+        for family, place, state in (("system", before, "being deleted"),
+                                     ("system-events-done", "2", "no longer kept")):
+            conn.execute("INSERT INTO prune_watermarks VALUES (?, ?, ?)", (family, place, _ago(0)))
+            line = _events_coverage_line(conn, SimpleNamespace(lib=REPO / "claudlobby/_runtime_scripts"), window)
+            assert (told + state in line) is said, line
+
     @pytest.mark.parametrize("window_s,needle", [
         (14 * 86400, "of the 14.0d window"),
         (86400, "full 24h window"),
@@ -139,15 +201,30 @@ class TestTheDoorsPrintIt:
         sess.conn = conn
         assert needle in _coverage_line(sess, window_s)
 
-    def test_an_install_whose_readers_predate_this_says_so(self, tmp_path):
+    @pytest.mark.parametrize("readers", [
+        SimpleNamespace(),
+        SimpleNamespace(coverage=lambda conn, family=None: (None, None, 0), coverage_line=PR.coverage_line),
+    ], ids=["without-coverage", "without-its-count"])
+    def test_an_install_whose_readers_predate_this_says_so(self, readers, monkeypatch):
         """The degradation path, and it is NOT dead code: it fired live the
         first time the door ran against a shared install that had not been
         updated. A door must not lose its answer because the sentence about
         that answer could not be built."""
+        from claudlobby.commands.events import _events_coverage_line
         from claudlobby.commands.status_read import _coverage_line
 
-        class _Old:
-            class pr:                      # readers without coverage()
-                pass
+        monkeypatch.setattr("claudlobby.paths.load_lib_module", lambda *_: readers)
+        for line in (_events_coverage_line(None, SimpleNamespace(lib=None), "24h"),
+                     _coverage_line(SimpleNamespace(pr=readers, conn=None), 86400)):
+            assert "predate" in line
 
-        assert "predate" in _coverage_line(_Old(), 86400)
+    def test_any_other_error_is_named_as_it_is(self, monkeypatch):
+        """Only an argument that the readers do not know is a sign of older ones."""
+        from claudlobby.commands.events import _events_coverage_line
+        from claudlobby.commands.status_read import _coverage_line
+
+        readers = SimpleNamespace(coverage=lambda conn, family=None, count=True: 1 + "")
+        monkeypatch.setattr("claudlobby.paths.load_lib_module", lambda *_: readers)
+        for line in (_events_coverage_line(None, SimpleNamespace(lib=None), "24h"),
+                     _coverage_line(SimpleNamespace(pr=readers, conn=None), 86400)):
+            assert "unsupported operand" in line and "predate" not in line, line

@@ -1188,21 +1188,14 @@ class TestAsTheShellReadsIt:
             estate.sourced("manager", text)
             assert one(estate.check(), "MANAGER_TG").result == result
 
-    def test_a_token_env_token_without_export_is_tested(self, estate, fake):
-        """The session's own shell reads the variable token_env names."""
+    @pytest.mark.parametrize("token_env, name", [("MANAGER_TG", "MANAGER_TG"), (None, "TELEGRAM_BOT_TOKEN")])
+    def test_a_token_without_export_is_tested(self, estate, fake, token_env, name):
+        """The session's own shell reads the variable token_env names, and exports the channel's own to it."""
         token = f"{TG}|x"
         telegram(fake, {token: "acme_manager_bot"})
-        estate.add("manager", telegram=True, token_env="MANAGER_TG")
-        estate.sourced("manager", f"MANAGER_TG='{token}'\n")
-        assert one(estate.check(), "MANAGER_TG").result == "works"
-
-    def test_the_channels_own_token_without_export_is_not_tested(self, estate, fake):
-        """The channel reads TELEGRAM_BOT_TOKEN from its environment."""
-        estate.add("manager", telegram=True)
-        estate.sourced("manager", f"TELEGRAM_BOT_TOKEN='{TG}|x'\n")
-        answer = one(estate.check(), "TELEGRAM_BOT_TOKEN")
-        assert answer.result == "unknown" and "without `export`" in answer.detail
-        assert fake.count(r"/tg/.*") == 0
+        estate.add("manager", telegram=True, token_env=token_env)
+        estate.sourced("manager", f"{name}='{token}'\n")
+        assert one(estate.check(), name).result == "works"
 
     def test_a_github_token_that_runs_a_command_is_never_sent(self, estate, fake):
         estate.add("manager", GITHUB)

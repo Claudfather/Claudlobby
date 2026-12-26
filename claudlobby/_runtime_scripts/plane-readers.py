@@ -208,17 +208,29 @@ COVERAGE_SQL = (
     "SELECT MIN(ingested_at), MAX(ingested_at), COUNT(*) FROM ingest_ledger"
     " WHERE (? IS NULL OR family = ?)"
 )
+#: The whole record's first and last row, in the order the ledger wrote them:
+#: two reads by its key, however long the record is.
+LEDGER_ENDS_SQL = (
+    "SELECT (SELECT ingested_at FROM ingest_ledger ORDER BY ingest_seq LIMIT 1),"
+    " (SELECT ingested_at FROM ingest_ledger ORDER BY ingest_seq DESC LIMIT 1)"
+)
 
 
-def coverage(conn: sqlite3.Connection, family: Optional[str] = None
-             ) -> tuple[Optional[str], Optional[str], int]:
+def coverage(conn: sqlite3.Connection, family: Optional[str] = None, *,
+             count: bool = True) -> tuple[Optional[str], Optional[str], Optional[int]]:
     """``(first, last, rows)`` of the plane's record, optionally per family.
 
     ``(None, None, 0)`` for a plane that holds nothing -- which is a real and
     legitimate state (a fleet that has not recorded yet) and NOT the same as a
     plane that cannot be reached. Reachability is the caller's `connect` to
     answer; this only ever describes a plane it already opened.
+
+    ``count=False`` is for a line that names a window, which prints no count:
+    the whole record is then not walked, and ``rows`` is None.
     """
+    if family is None and not count:
+        first, last = conn.execute(LEDGER_ENDS_SQL).fetchone()
+        return first, last, None
     row = conn.execute(COVERAGE_SQL, (family, family)).fetchone()
     if row is None:
         return None, None, 0
@@ -232,7 +244,7 @@ def _span_days(first: Optional[str], last: Optional[str]) -> Optional[float]:
     return max(b - a, 0) / 86400.0
 
 
-def coverage_line(first: Optional[str], last: Optional[str], rows: int,
+def coverage_line(first: Optional[str], last: Optional[str], rows: Optional[int],
                   window_s: Optional[float]) -> str:
     """The one wording every windowed door prints (#1658).
 
@@ -256,7 +268,7 @@ def coverage_line(first: Optional[str], last: Optional[str], rows: int,
     span = _span_days(first, last)
     start = first[:16].replace("T", " ") + "Z"
     if window_s is None or span is None:
-        return f"coverage: record starts {start} ({rows} row(s))"
+        return f"coverage: record starts {start}" + ("" if rows is None else f" ({rows} row(s))")
     win_d = window_s / 86400.0
     if span + 1e-9 >= win_d:
         return f"coverage: full {_fmt_days(win_d)} window (record starts {start})"
@@ -503,6 +515,22 @@ def recent_progress_epoch(conn: sqlite3.Connection, fleet: str, uids: list[str],
     own = conn.execute(FLEET_UID_SQL, (fleet,)).fetchone() or (None,)
     row = conn.execute(RECENT_PROGRESS_SQL % (marks, marks),
                        (*uids, since, at, own[0], since, at, *uids)).fetchone()
+    return _epoch(row[0]) if row and row[0] else None
+
+
+# When an assignment's instructions were last typed to its bot, or may have been: a failed attempt typed nothing. A delivery
+# is a `task` message that names the assignment. Both indexes are named: without planner statistics SQLite takes others.
+INSTRUCTIONS_TYPED_SQL = (
+    "SELECT MAX(e.occurred_at) FROM communications c INDEXED BY idx_intents_work_item"
+    " JOIN events e INDEXED BY idx_events_msg ON e.msg_id = c.msg_id"
+    " WHERE c.work_item_id = ? AND c.assignment_id = ? AND c.command_type = 'task'"
+    " AND e.kind = 'transmission' AND e.event <> 'failed'"
+)
+
+
+def instructions_typed_epoch(conn: sqlite3.Connection, task_id: str, assignment_id: str) -> Optional[int]:
+    """When the newest attempt typed the assignment's instructions, or may have. None when none did."""
+    row = conn.execute(INSTRUCTIONS_TYPED_SQL, (task_id, assignment_id)).fetchone()
     return _epoch(row[0]) if row and row[0] else None
 
 
@@ -871,7 +899,8 @@ _RECEIPT_PARTIES_SQL = (
 )
 
 RECEIPT_HISTORY_SQL = (
-    "SELECT EXISTS (SELECT 1 FROM events e WHERE" + _RECEIPT_MATCH_SQL + ")"
+    "SELECT (SELECT e.ingest_seq FROM events e WHERE" + _RECEIPT_MATCH_SQL
+    + " ORDER BY e.ingest_seq DESC LIMIT 1) IS NOT NULL"
     + _RECEIPT_PARTIES_SQL + " WHERE c.msg_id=?"
 )
 
@@ -941,16 +970,24 @@ def task_texts(conn: sqlite3.Connection, fleet: str, bot: str) -> dict[str, str]
 # dead-session fact (`bot.session_up` = false → DOWN, which counts as no
 # uptime like the log's gap), and the RESTART transitions the tick lands as
 # `keepalive_restart` fleet events. The alias is matched case-insensitively
-# (the tick's BOT_NAME vs the directory name uptime keys on).
+# (the tick's BOT_NAME vs the directory name uptime keys on). Left to choose,
+# SQLite went through every sample and every system event: what it knows of the
+# record's size can be missing, or be the size of its first few rows. So both
+# name their index: the samples start at the bot, the restarts at the fleet's
+# events since the window's start. The IDs stand in a subquery and not in a join,
+# because before a join a newer SQLite can go through all samples to build a
+# filter. A tick lands a restart under the fleet that its subject names.
 HEARTBEAT_ENTRIES_SQL = (
-    "SELECT m.occurred_at, m.metric, m.value FROM metric_samples m"
-    " JOIN identity_registry i ON i.uid = m.subject_uid"
-    " WHERE lower(i.alias) = lower(?) AND m.metric IN ('bot.heartbeat', 'bot.session_up')"
+    "SELECT m.occurred_at, m.metric, m.value FROM metric_samples m INDEXED BY idx_samples_subject"
+    " WHERE m.subject_uid IN (SELECT uid FROM identity_registry WHERE lower(alias) = lower(?))"
+    " AND m.metric IN ('bot.heartbeat', 'bot.session_up')"
     " AND m.occurred_at >= ? ORDER BY m.occurred_at, m.ingest_seq"
 )
 RESTART_EVENTS_SQL = (
-    "SELECT e.occurred_at FROM events e WHERE e.kind = 'system' AND e.event = 'keepalive_restart'"
+    "SELECT e.occurred_at FROM events e INDEXED BY idx_events_fleet_system"
+    " WHERE e.kind = 'system' AND e.event = 'keepalive_restart'"
     " AND e.source_ref LIKE 'fleet-events:%' AND lower(e.subject_alias) = lower(?) AND e.occurred_at >= ?"
+    " AND e.fleet_uid IN (SELECT uid FROM identity_registry WHERE kind = 'fleet' AND lower(alias) = lower(?))"
 )
 
 
@@ -971,7 +1008,7 @@ def keepalive_entries(conn: sqlite3.Connection, fleet: str, bot: str,
             except ValueError:
                 state = "UNKNOWN"
         out.append((at, state))
-    for (at,) in conn.execute(RESTART_EVENTS_SQL, (alias, since)):
+    for (at,) in conn.execute(RESTART_EVENTS_SQL, (alias, since, fleet)):
         out.append((at, "RESTART"))
     out.sort()
     return out
@@ -1227,14 +1264,15 @@ def unassigned_rows(conn: sqlite3.Connection, fleet: str, *, now: int, idle_thre
 # back with UTC `ts` and the original wall clock in `ts_local`; other
 # legacy row fields retain their contract. The door stamps occurred_at in UTC (`+00:00` once stored),
 # so `since` — normalised to that form by since_form — compares lexically on
-# the indexed column. The filters ride in the SQL: brief asks for one bot's day.
+# the indexed column. fleet_events adds that bound only when it has one: written
+# as `? IS NULL OR …`, no index serves it, and every row of the fleet is read.
+# The filters ride in the SQL: brief asks for one bot's day.
 FLEET_UID_SQL = "SELECT uid FROM identity_registry WHERE kind = 'fleet' AND alias = ? LIMIT 1"
 FLEET_EVENTS_PREFIX = "fleet-events:"
 FLEET_EVENTS_SQL = (
     "SELECT e.occurred_at, e.event, e.severity, e.subject_kind, e.subject_alias,"
     " e.detail, e.detail_truncated, e.event_id, e.ingest_seq FROM events e"
     " WHERE e.kind = 'system' AND e.fleet_uid = ? AND e.source_ref LIKE ?"
-    " AND (? IS NULL OR e.occurred_at >= ?)"
     " AND (? IS NULL OR e.event = ?)"
     " AND (? IS NULL OR lower(e.subject_alias) = lower(?))"
     " AND (? IS NULL OR e.event_id = ?)"
@@ -1332,8 +1370,10 @@ def fleet_events(conn: sqlite3.Connection, fleet: str, *, since: Optional[str] =
     alias = f"bot:{fleet}/{bot}" if bot and bot != "fleet" else None
     since = since_form(since)
     sql = FLEET_EVENTS_SQL
-    params = [uid, FLEET_EVENTS_PREFIX + "%", since, since,
-              event_type, event_type, alias, alias, event_id, event_id]
+    params = [uid, FLEET_EVENTS_PREFIX + "%", event_type, event_type, alias, alias, event_id, event_id]
+    if since is not None:
+        sql += " AND e.occurred_at >= ?"
+        params.append(since)
     if bot == "fleet":
         sql += " AND e.subject_kind = 'fleet'"
     if source is not None:

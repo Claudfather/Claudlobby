@@ -20,6 +20,7 @@ import termios
 from typing import Callable
 
 from ..command_result import CommandFailure, CommandOutput
+from ..reference_hints import APPLY_SETTINGS
 
 
 #: What ends a program at once unless it says otherwise. The person's terminal would then stay as it was left.
@@ -281,7 +282,7 @@ def _stands(change, bot: str) -> str:
     else:
         line += "."
     if blank and saved:
-        apply = " and apply that with `claudlobby host update apply`" if change.source.get(bot) in IN_FLEET_YAML else ""
+        apply = f" and apply that with `{APPLY_SETTINGS}`" if change.source.get(bot) in IN_FLEET_YAML else ""
         line += (f"\n    The line for {change.name} in {blank} is empty, and hides the one saved here. Delete that line"
                  f"{apply}, then {'start it.' if has == STOPPED else 'restart it' + again}")
     if failed := change.restarted.get(bot):
@@ -379,8 +380,9 @@ def _how_it_stands(change) -> tuple[list[str], list[dict]]:
 @contextmanager
 def reading(unknown: str):
     """Refuse, as a ``CommandFailure``, a fleet that cannot be selected, and one whose bots' keys cannot be read,
-    which leaves ``unknown``: unreadable is never empty (#2968)."""
+    which leaves ``unknown``: unreadable is never empty (#2968). Before the first team's start there is none to read."""
     from ..activation_state import ActivationError
+    from ..active_config import NothingCommitted
     from ..config_plan import PlanError
     from ..credentials import DeclarationsUnreadable
     from ..env_tiers import ResolverUnavailable
@@ -397,6 +399,10 @@ def reading(unknown: str):
     except OSError as exc:
         raise CommandFailure("unavailable", f"{unknown}: {exc.filename or 'a file'} could not be read "
                                             f"({exc.strerror or type(exc).__name__})") from exc
+    except NothingCommitted as exc:
+        raise CommandFailure("conflict", "no team of this installation has started yet, so no bot uses a key", hint=(
+            "prepare the first team with claudlobby fleet setup and its --plan-only, unless that is done, then start it with "
+            "claudlobby host update continue")) from exc
     except (ActivationError, PlanError, ReleaseError, OperationContextError) as exc:
         raise CommandFailure("conflict", "the selected fleet cannot be verified", hint=str(exc)) from exc
 

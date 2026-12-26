@@ -10,8 +10,13 @@ card between the two entry points:
 - ``start_team`` runs the updater's addition for that plan (``git_update.start_addition``): the
   addition's record first, then this start's row keyed on its request id, then the team file, the
   render checked against the plan, the project folder, and dispatch. It never waits for the updater.
-  A start that stops before its preparation finished is cleared by the next entry; its row then
-  reads ``cleared``.
+  A start that stops before it is handed to the updater is cleared by the next one; its row then
+  reads ``cleared``. A team file the person changed meanwhile is kept beside its place, and the next
+  card names it (``kept_file``).
+
+``plan_choices`` is ``plan_team`` for a team a person put together (``team_choices.py``): the same admission, row and
+start, with the team, its file and its card from ``team_from_choices.make``. Its mission is in the team file, and
+it has no goal, so nothing is sent on the person's behalf and its lead greets them.
 
 The finish (``host_owner_setup._card_messages``, through ``StartCard``) applies only what the card
 showed: messages on for this team under the card's name, and the goal sent once to its lead. A start
@@ -24,6 +29,7 @@ tables live in the owner's access database, created by the first write.
 import json
 import os
 from pathlib import Path
+import time
 import unicodedata
 from uuid import uuid4
 
@@ -83,27 +89,38 @@ def _planning_now(root):
     return held
 
 
+def _kept_file(start):
+    """Where clearing ``start`` kept a team file the person had changed; None when it kept none."""
+    from ..git_update import set_aside_path
+    aside = set_aside_path(Path(start["payload"]["path"]), start["request_id"])
+    return aside if os.path.lexists(aside) else None
+
+
 def _clear(access, installation):
-    """Clearing, first thing: an addition whose preparation did not finish, behind the operator
+    """Clearing, first thing: a team start that was never handed to the updater, behind the operator
     gate. Returns the update record that stands; ``busy`` while another update holds the lock.
 
     Every start row left ``prepared`` is marked cleared here, under the same lock, except the standing
     record's own and one whose team the committed configuration lists: that start was handed to the
     updater and its mark was lost, and ``_handed`` reads it as handed, even once a later update's
-    record stands. Any other was never handed over."""
+    record stands. Any other was never handed over. A start whose changed team file was kept is over
+    too, whatever its mark (``team_state`` answers ``failed`` for it until then)."""
     from ..git_update import UpdateBusyError, UpdateStore, clear_unfinalized_addition
     try:
         with UpdateStore(installation) as store:
-            record = clear_unfinalized_addition(store)
+            starts = []
             if os.path.lexists(access.path):
-                standing = None if record is None else record.get("request_id")
-                fleets = _committed(access.root, installation)
+                with access._connection() as conn:
+                    starts = [start for start in _starts(conn) if start["state"] != "cleared"]
+            record = clear_unfinalized_addition(store, own_starts={start["request_id"] for start in starts})
+            standing = None if record is None else record.get("request_id")
+            fleets = _committed(access.root, installation)
+            over = [start["request_id"] for start in starts if start["request_id"] != standing and (
+                _kept_file(start) is not None or start["state"] == "prepared" and start["payload"]["fleet"] not in fleets)]
+            if over:
                 with access._connection(write=True) as conn:
-                    if "team_starts" in _names(conn):
-                        spared = [start["request_id"] for start in _starts(conn)
-                                  if start["request_id"] == standing or start["payload"]["fleet"] in fleets]
-                        conn.execute("UPDATE team_starts SET state='cleared' WHERE state='prepared' AND request_id NOT IN "
-                                     "(" + ",".join("?" * len(spared)) + ")", spared)
+                    conn.execute("UPDATE team_starts SET state='cleared' WHERE request_id IN "
+                                 "(" + ",".join("?" * len(over)) + ")", over)
             return record
     except UpdateBusyError:
         raise AccessDenied("busy") from None
@@ -208,19 +225,87 @@ def _shown_path(name):
 def _inputs(access, package, goal, name, project):
     """The team file's exact bytes, and everything a plan binds: those bytes' digest and every input
     they were made from (the goal, the folders, the revision, the committed configuration, the settings)."""
-    from ..active_config import read_current_config
-    from ..config import host_override_path
     from .starter_team import compose, first_team_source
     content = compose(goal, package, name)
+    return content, {"goal": goal, "project": {"name": name, "path": str(project)},
+                     **_bound(access, package, first_team_source()["fleet"], content)}
+
+
+def _bound(access, package, fleet, content):
+    """What every plan binds of ``fleet``'s file and of the computer it goes to."""
+    from ..active_config import read_current_config
+    from ..config import host_override_path
     try:
         settings = _digest(host_override_path().read_bytes())
     except FileNotFoundError:
         settings = None
-    path = access.root / "local" / first_team_source()["fleet"] / "fleet.yaml"
-    return content, {"goal": goal, "project": {"name": name, "path": str(project)}, "path": str(path),
-                     "sha256": _digest(content), "revision": package.source_revision,
-                     "config": read_current_config(access.root, installation=package.installation)["fingerprint"],
-                     "settings": settings}
+    return {"path": str(access.root / "local" / fleet / "fleet.yaml"),
+            "sha256": _digest(content), "revision": package.source_revision,
+            "config": read_current_config(access.root, installation=package.installation)["fingerprint"],
+            "settings": settings}
+
+
+def _taken_teams(access, package):
+    """Every name a new team can't have: a team here, a folder under ``local/``, and a team in the records, whose
+    tasks and messages would mix with the new one's."""
+    from contextlib import closing
+    import sqlite3
+    from .db import connect_ro, db_file
+    from .identity import aliases_of_kind
+    from .schema_state import require_current_schema
+    local = access.root / "local"
+    with access._connection() as conn:
+        cleared = [start for start in _starts(conn) if start["state"] == "cleared"]
+    folders, kept = {Path(start["payload"]["path"]).parent for start in cleared}, {_kept_file(start) for start in cleared}
+
+    def left(folder):  # a cleared start's own, with nothing in it but changed team files kept there: a free name again
+        return folder in folders and not folder.is_symlink() and folder.is_dir() and set(folder.iterdir()) <= kept
+    here = {item.name for item in local.iterdir() if not left(item)} if local.is_dir() else set()
+    taken = _committed(access.root, package.installation) | here
+    try:
+        with closing(connect_ro(db_file(access.root))) as conn:
+            conn.execute("BEGIN")
+            require_current_schema(conn)
+            return taken | set(aliases_of_kind(conn, "fleet"))
+    except (sqlite3.Error, RuntimeError) as exc:  # held by another write, or of another version
+        raise AccessUnavailable("the records cannot be read") from exc
+
+
+def _taken_projects(access):
+    """Every project's name in the projects folder, but one that a start here which stopped left behind, still fresh.
+    Only such a one is looked into: no other repository of the person's can slow a start or stop it."""
+    from ..git_projects import PROJECTS_FOLDER, ProjectGitError, is_fresh_project, git_timeout
+    folder = Path.home().resolve() / PROJECTS_FOLDER
+    with access._connection() as conn:
+        left = {start["payload"]["project"]["name"] for start in _starts(conn)
+                if start["state"] == "cleared" and start["payload"].get("project")}
+    taken = {path.stem for path in folder.glob("*.git")} if folder.is_dir() else set()
+    for name in left & taken:
+        try:
+            with git_timeout(GIT_SECONDS):
+                if is_fresh_project(folder / f"{name}.git", name):
+                    taken.remove(name)
+        except ProjectGitError:
+            raise AccessDenied("project_unavailable") from None
+    return taken
+
+
+def _choice_inputs(access, package, asked):
+    """``_inputs`` for a team a person put together (``asked``: ``{"choices", "team_id"}``). It also binds the card
+    as shown, the website's id for the team and the Claude account folder. Raises ``ChoicesRefused``."""
+    from ..team_from_choices import make
+    from ..git_projects import PROJECTS_FOLDER
+    from .starter_team import folders
+    account = folders()[1]
+    made = make(asked["choices"], package, account_directory=account,
+                projects_directory=Path.home().resolve() / PROJECTS_FOLDER,
+                taken_teams=_taken_teams(access, package), taken_projects=_taken_projects(access))
+    name = made.names.project
+    project = None if name is None else {"name": name, "path": str(_project(name))}
+    # A first team has no bot beside it, so none restarts.
+    return made.content, {"goal": None, **asked, "mission": made.choices.mission, "fleet": made.names.team,
+                          "card": {**made.card, "restart": []}, "account": str(account), "project": project,
+                          **_bound(access, package, made.names.team, made.content)}
 
 
 def _fingerprint(inputs):
@@ -250,8 +335,9 @@ def plan_team(access, goal=None):
 
     The card is composed from the kept bytes in memory: the goal exactly as the team file carries it
     (null for a start with none, whose team file has no mission), the bots, what they
-    can do and ask first, and the project's repository. Writes only the plan row. The answer carries
-    the project's name too, which the start is given back.
+    can do and ask first, and the project's repository. ``kept_file`` is on it only when the last start's
+    team file, which the person had changed, was kept: where it is now. Writes only the plan row. The
+    answer carries the project's name too, which the start is given back.
     """
     from ..commands import operator_context
     from .owner_setup import PLAN_SECONDS, managed_setup
@@ -271,16 +357,40 @@ def plan_team(access, goal=None):
                 "team": {key: team[key] for key in ("owner", "can", "asks_first", "members")}}
         if card["goal"] != goal:
             raise AccessDenied("setup_denied")
-        plan_id, fingerprint = str(uuid4()), _fingerprint(inputs)
-        with access._connection(write=True) as conn:
-            now = access._now()
-            conn.execute(_PLANS)
-            conn.execute("DELETE FROM team_plans")
-            conn.execute("INSERT INTO team_plans VALUES(?,?,?,?)", (plan_id, now, now + PLAN_SECONDS, json.dumps(
-                {**inputs, "fingerprint": fingerprint, "content": content.decode("utf-8"),
-                 "owner_revision": owner_revision, "binding_snapshot": binding})))
-    return {"plan_id": plan_id, "fingerprint": fingerprint, "expires_at": now + PLAN_SECONDS, "card": card,
-            "project": name}
+        return {**_keep_plan(access, content, inputs, card, owner_revision, binding, PLAN_SECONDS), "project": name}
+
+
+def _keep_plan(access, content, inputs, card, owner_revision, binding, seconds):
+    """The one kept plan, in place of any other, for ``seconds``, with its card. ``kept_file`` is on the card when the
+    last start left a team file the person had changed; it is no part of what the yes binds."""
+    from .starter_team import _plain_home
+    plan_id, fingerprint = str(uuid4()), _fingerprint(inputs)
+    with access._connection(write=True) as conn:
+        now = access._now()
+        if (last := _starts(conn)[:1]) and (kept := _kept_file(last[0])) is not None:
+            card = {**card, "kept_file": _plain_home(str(kept))}
+        conn.execute(_PLANS)
+        conn.execute("DELETE FROM team_plans")
+        conn.execute("INSERT INTO team_plans VALUES(?,?,?,?)", (plan_id, now, now + seconds, json.dumps(
+            {**inputs, "fingerprint": fingerprint, "content": content.decode("utf-8"),
+             "owner_revision": owner_revision, "binding_snapshot": binding})))
+    return {"plan_id": plan_id, "fingerprint": fingerprint, "expires_at": now + seconds, "card": card}
+
+
+def plan_choices(access, asked):
+    """``plan_team`` for a team a person put together (``asked``: ``{"choices", "team_id"}``): the same gate, clearing
+    and refusals, then ``ChoicesRefused`` for what the computer can't take. The card is ``make``'s, and the plan
+    is kept as long as a run may last: such a card takes a while to read."""
+    from ..commands import operator_context
+    from ..commands.owner_stdio import ADMISSION_SECONDS
+    from .owner_setup import managed_setup
+    operator_context.require_operator_context(access.root)
+    package = managed_setup(access.root)
+    with _planning(access.root):
+        under = _admitted(access, package, _clear(access, package.installation))
+        content, inputs = _choice_inputs(access, package, asked)
+        return {**_keep_plan(access, content, inputs, inputs["card"], *under, ADMISSION_SECONDS),
+                "team": inputs["fleet"], "project": (inputs["project"] or {}).get("name")}
 
 
 def discard_plan(access, plan_id):
@@ -294,7 +404,15 @@ def discard_plan(access, plan_id):
         pass
 
 
-def start_team(access, plan_id, plan_fingerprint, goal, name, project):
+def _started_before(access, plan_id, plan_fingerprint):
+    """The ids of the start this very plan became, or None. A start that was cleared doesn't count."""
+    with access._connection() as conn:
+        return next(({"plan_id": plan_id, "request_id": start["request_id"]} for start in _starts(conn)
+                     if start["plan_id"] == plan_id and start["state"] != "cleared"
+                     and start["payload"]["plan_fingerprint"] == plan_fingerprint), None)
+
+
+def start_team(access, plan_id, plan_fingerprint, goal, name, project, asked=None):
     """The start, after the card's yes under ``name`` (the messages mark): the kept plan, unexpired,
     with that fingerprint, that goal (None for a start with none) and ``project`` (the plan's project
     name) and unchanged inputs; then
@@ -307,6 +425,9 @@ def start_team(access, plan_id, plan_fingerprint, goal, name, project):
     project name that is not the plan's and a project repository taken since the plan. A computer that
     cannot make the repository (git or the folder failing) refuses ``project_unavailable``. Either clears
     the addition, so nothing is left but the cleared start's row.
+
+    ``asked`` is what ``plan_choices`` planned, with ``project`` None for a team without one. Its yes given a
+    second time answers with the ids of the start it already became.
     """
     from ..commands import operator_context
     from ..commands.host_owner_setup import start_finish
@@ -314,38 +435,47 @@ def start_team(access, plan_id, plan_fingerprint, goal, name, project):
     from ..paths import Paths
     from .owner_setup import _uuid, managed_setup, messages_shape
     from ..config import PROJECT_NAME_RE
+    from ..team_choices import ChoicesRefused
     from .starter_team import first_team_source
     root = access.root
     operator_context.require_operator_context(root)
-    if not isinstance(project, str) or not PROJECT_NAME_RE.fullmatch(project):
+    if not (asked and project is None) and (not isinstance(project, str) or not PROJECT_NAME_RE.fullmatch(project)):
         raise AccessDenied("setup_denied")
     if not messages_shape({"alias": name}) or not _uuid(plan_id):
         raise AccessDenied("setup_denied")
+    if asked and (before := _started_before(access, plan_id, plan_fingerprint)):
+        return before
     package = managed_setup(root)
     with access._connection() as conn:
         row = (conn.execute("SELECT * FROM team_plans WHERE plan_id=?", (plan_id,)).fetchone()
                if "team_plans" in _names(conn) else None)
         now = access._now()
     plan = json.loads(row["payload"]) if row is not None and row["created_at"] <= now < row["expires_at"] else None
-    if plan is None or plan["fingerprint"] != plan_fingerprint or plan["goal"] != goal:
+    if (plan is None or plan["fingerprint"] != plan_fingerprint or plan["goal"] != goal
+            or {key: plan[key] for key in ("choices", "team_id") if key in plan} != (asked or {})):
         raise AccessDenied("preview_lapsed")
     planned = plan.get("project")  # read only after the fingerprint check: a plan from before has no name
-    if not isinstance(planned, dict) or planned.get("name") != project:
+    if (planned["name"] if isinstance(planned, dict) else None) != project:
         raise AccessDenied("preview_lapsed")
     under = _admitted(access, package, _clear(access, package.installation))
     if under != (plan.get("owner_revision"), plan.get("binding_snapshot")):
         raise AccessDenied("preview_lapsed")
     try:
-        folder = _project(project)
+        if asked:
+            content, inputs = _choice_inputs(access, package, asked)
+        else:
+            content, inputs = _inputs(access, package, goal, project, _project(project))
+    except ChoicesRefused:  # what the plan could take, this computer no longer can
+        raise AccessDenied("preview_lapsed") from None
     except AccessDenied as exc:  # taken since the plan: the plan no longer holds
         raise AccessDenied("preview_lapsed" if exc.code == "project_exists" else exc.code) from None
-    content, inputs = _inputs(access, package, goal, project, folder)
     if _fingerprint(inputs) != plan["fingerprint"]:  # the inputs bind the team file's sha256 too
         raise AccessDenied("preview_lapsed")
-    start = {"plan_fingerprint": plan_fingerprint, "fleet": first_team_source()["fleet"], "path": inputs["path"],
-             "sha256": inputs["sha256"], "goal": goal, "alias": name,
-             "project": {"name": project, "path": _shown_path(project)}, "binding_snapshot": under[1],
-             "owner_revision": under[0]}
+    start = {"plan_fingerprint": plan_fingerprint, "fleet": inputs.get("fleet", first_team_source()["fleet"]),
+             "path": inputs["path"], "sha256": inputs["sha256"], "goal": goal, "alias": name,
+             "project": None if project is None else {"name": project, "path": _shown_path(project)},
+             "binding_snapshot": under[1], "owner_revision": under[0],
+             **({"team_id": asked["team_id"], "mission": inputs["mission"]} if asked else {})}
     request = []
 
     def stands(conn):
@@ -364,7 +494,8 @@ def start_team(access, plan_id, plan_fingerprint, goal, name, project):
                          (record["request_id"], plan_id, access._now(), "prepared", json.dumps(start)))
 
     def checked():
-        _make_project(folder, project)
+        if project is not None:
+            _make_project(Path(inputs["project"]["path"]), project)
         with access._connection() as conn:
             stands(conn)
     try:
@@ -564,6 +695,20 @@ def _committed(root, installation, unread=frozenset()):
         return unread
 
 
+def _bots_down(root, installation, fleet, found):
+    """Which bots the committed team has are among those ``found`` down: the folder of one that left the team
+    may still be there. None when nobody has looked, or nobody can say."""
+    if found is None:
+        return None
+    from ..active_config import read_current_config
+    from ..config_plan import PlanError
+    try:
+        bots = read_current_config(root, installation=installation)["identities"]["fleets"][fleet]["bots"]
+    except (PlanError, OSError, ValueError, KeyError, TypeError):
+        return None
+    return sorted(set(found) & set(bots))
+
+
 def team_added(root, installation, record):
     """``start_state``'s marker: the newer setup's team start added this computer's team. Reads only.
 
@@ -595,27 +740,95 @@ def team_added(root, installation, record):
         return False
 
 
+def _at_rest(installation, record):
+    """Whether nobody works on this unfinished update now. Somebody does while the update lock is held, or
+    when the record moved on meanwhile; a lock that cannot be read says nothing, so it counts as held."""
+    from ..git_update import read_update
+    from .owner_setup import lease_held
+    return (lease_held(Path(installation.data_root) / "state/update.lock") is False
+            and read_update(installation) == record)
+
+
+def _job_over(installation, record):
+    """Whether the updater's job, handed an update that is unfinished and at rest, is seen to be over.
+
+    A restart of the computer ends every job. Without one, nothing tells a job that is about to come from one
+    that never will, between the hand-over and the job's first look at the record; a job that began is asked
+    for by its process. Whatever cannot be read is not seen, so it is not over."""
+    from ..git_update import _status_now
+    if record.get("job_outcome"):
+        return True
+    pending = record["job_dispatch"]["state"] == "pending"
+    last = (record.get("job_clock") or {}).get("pending_at" if pending else "entered_at")
+    # The clock that also counts while the computer sleeps, where there is one.
+    up = time.clock_gettime(getattr(time, "CLOCK_BOOTTIME", time.CLOCK_MONOTONIC))
+    if last is not None and last < time.time() - up - 1:  # the record's clock is in whole seconds
+        return True
+    return not pending and "stopped" in _status_now(installation, record)
+
+
+#: What ``none`` says after a start that was never handed to the updater, and ``failed`` after one whose job is over.
+NEVER_BEGAN = "The last start stopped before anything began. Nothing of it is running. Start the team again."
+JOB_OVER = "This team's start stopped and gave no reason. It can go on from where it was."
+#: ``failed`` for a prepared start that clearing cannot take back: the record it replaced was not kept.
+ONLY_CONTINUES = ("This team's start stopped before anything began. "
+                  "On the computer, claudlobby host update continue goes on with it.")
+
+
+def _failed(request_id, line, *, bots=(), **more):
+    return {"state": "failed", "request_id": request_id, **more, "line": line, "bots": list(bots)}
+
+
+def _bots_not_back(record, fleet):
+    """The team's bots that this start tried and recorded as not brought up: each one's name, and why in one fixed
+    word. The record's own text for it can hold a path, so it is never given out here."""
+    from ..claude_signin import refused_session, signed_out
+
+    def refused(folder):  # by Claude, in the session this start began, and no other sign-in was saved since
+        newest, saved_since = refused_session(folder)
+        return newest and not saved_since and signed_out(folder) is not None
+    bots = []
+    for item in (record.get("consumers") or {}).values():
+        intent = item.get("intent") or {}
+        declaration, binding = intent.get("declaration") or {}, intent.get("bot_binding")
+        if "restore_error" not in item or not binding or declaration.get("fleet") != fleet:
+            continue
+        restore = item.get("restore")  # "pending" once the bot was started
+        why = ("waits_at_a_question" if item.get("first_use") else
+               "signed_out" if restore == "pending" and refused(Path(binding[0])) else
+               "not_started" if restore != "done" else "other")
+        bots.append({"name": declaration.get("bot") or Path(binding[0]).name, "why": why})
+    return sorted(bots, key=lambda bot: bot["name"])
+
+
 def team_state(access, installation, live=None):
     """The parts read's ``team.start``: where a team start on this computer stands. Reads only.
 
-    ``none``; ``planning`` while a plan is being made; ``planned`` while an unexpired plan is kept and
-    nothing started; ``launching`` from dispatch until the team runs and its finish settles (the
-    update in flight, or the finish running); ``goal_unsent`` when the team runs and no finish is
-    running or settled (the team run's finish sends it), or ``unfinished`` for a start with no goal
-    (the same finish, which sends nothing); ``failed`` with core's line and the request
-    id; ``running`` once the finish settled, with its goal's state. A start cleared before it was
-    handed to the updater reads as nothing started, and so does a handed start whose team is no longer
-    in the committed configuration (removed or replaced since): it is over, and an older start is read.
+    ``none``, with a ``line`` when the last start stopped before it was handed to the updater (the next
+    plan clears it); ``planning`` while a plan is being made; ``planned`` while an unexpired plan is kept
+    and nothing started; ``launching`` while a start is prepared, and from dispatch until the team runs
+    and its finish settles (the update in flight, or the finish running); ``goal_unsent`` when the team
+    runs and no finish is running or settled (the team run's finish sends it), or ``unfinished`` for a
+    start with no goal (the same finish, which sends nothing); ``failed`` with core's line and the request
+    id, also once a start's job is seen to be over, and with ``kept_file`` when all that is left of the
+    start is a team file the person had changed (a team run with ``again`` passes over it), and always with
+    ``bots``, those that did not come up (``_bots_not_back``); ``running``
+    once the finish settled, with its goal's state. A start cleared before it was handed to the updater
+    reads as nothing started, and so does a handed start whose team is no longer in the committed
+    configuration (removed or replaced since): it is over, and an older start is read.
 
     Raises when it cannot tell, and never answers ``none`` for that: the run that starts a team and a
     project change act on this answer. The parts read shows it as ``unknown``.
 
     ``running`` says the start finished, not that its team runs now. With ``live`` (a team's liveness
     by its fleet, ``sampler.team_live``) it also carries ``live``: ``up``, ``down``, ``sampling`` or
-    ``unknown`` (no live poll); the parts view says Running only for ``up``.
+    ``unknown`` (no live poll); the parts view says Running only for ``up``. ``down`` beside it names the
+    team's bots that were found down, also while others are up; None when nobody can say. ``live`` counts
+    every bot folder of the team, ``down`` only the bots the team has now.
     """
     from ..active_config import config_absent
-    from ..git_update import _unfinished_text, healthy_done, read_update, set_aside_path, unfinalized_addition
+    from ..git_update import (UpdateStore, _unfinished_text, healthy_done, never_dispatched_start, read_update,
+                              unfinalized_addition)
     from ..commands.host_owner_setup import _unsettled, card_answer, finish_running
     from .starter_team import _plain_home
     root = access.root
@@ -630,23 +843,30 @@ def team_state(access, installation, live=None):
         now = access._now()
     configured = _committed(root, installation, unread=None)
     fleets = configured or frozenset()
+    never_began = {}
     for start in starts:
         request_id, value = start["request_id"], start["payload"]
-        aside = set_aside_path(Path(value["path"]), request_id)
-        if os.path.lexists(aside):
-            return {"state": "failed", "request_id": request_id,
-                    "line": "The team file was changed after its start stopped; it was kept at "
-                            + _plain_home(str(aside)) + "."}
-        if record is not None and record.get("request_id") == request_id:
-            if record.get("job_dispatch") is None:
-                if unfinalized_addition(record):
-                    continue  # never handed over: the next entry clears it
-                return {"state": "failed", "request_id": request_id,
-                        "line": "This team's start stopped before the update began; finish it with Update this computer."}
+        ours = record is not None and record.get("request_id") == request_id
+        never_handed = ours and record.get("job_dispatch") is None
+        if start["state"] != "cleared" and not never_handed and (aside := _kept_file(start)) is not None:
+            kept = _plain_home(str(aside))
+            return _failed(request_id, f"The team file was changed after its start stopped; it was kept at {kept}.",
+                           kept_file=kept)
+        if ours:
+            if never_handed:
+                if not _at_rest(installation, record):
+                    return {"state": "launching", "request_id": request_id}
+                if not unfinalized_addition(record) and not never_dispatched_start(UpdateStore(installation), record):
+                    return _failed(request_id, ONLY_CONTINUES)
+                never_began = {"line": NEVER_BEGAN}
+                continue  # never handed over: the next plan clears it
             if not healthy_done(record):
                 if record["phase"] != "done" and record.get("stage_error") is None:
+                    if _at_rest(installation, record) and _job_over(installation, record):
+                        return _failed(request_id, JOB_OVER, bots=_bots_not_back(record, value["fleet"]))
                     return {"state": "launching", "request_id": request_id}
-                return {"state": "failed", "request_id": request_id, "line": _unfinished_text(root, record, None)}
+                return _failed(request_id, _unfinished_text(root, record, None),
+                               bots=_bots_not_back(record, value["fleet"]))
         elif not _handed(start, record, fleets):
             if start["state"] == "prepared" and configured is None and not config_absent(root):
                 raise AccessUnavailable("only the configuration says whether this start was handed over")
@@ -657,7 +877,12 @@ def team_state(access, installation, live=None):
         if messages is not None and not _unsettled(messages):
             answer = card_answer(access, StartCard(access, start["plan_id"], request_id, value), messages)
             running = {"state": "running", "request_id": request_id, "goal": answer.get("goal", {})}
-            return running if live is None else {**running, "live": live(value["fleet"]) or "unknown"}
+            if live is None:
+                return running
+            seen = live(value["fleet"])
+            if seen is None:
+                return {**running, "live": "unknown", "down": None}
+            return {**running, "live": seen["live"], "down": _bots_down(root, installation, value["fleet"], seen["down"])}
         if finish_running(root, request_id) or finish_running(root, request_id, "alive"):
             return {"state": "launching", "request_id": request_id}
         # A start with no goal has no goal to send: its finish only lets the person and the team message
@@ -665,4 +890,4 @@ def team_state(access, installation, live=None):
         return {"state": "unfinished" if value.get("goal") is None else "goal_unsent", "request_id": request_id}
     if any(now < row["expires_at"] for row in plans):
         return {"state": "planned"}
-    return {"state": "planning" if _planning_now(root) else "none"}
+    return {"state": "planning"} if _planning_now(root) else {"state": "none", **never_began}

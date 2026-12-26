@@ -311,7 +311,6 @@ _post_manager_alert() {
 # session holding that task id is gone, so it can never be echoed and the row
 # would alarm every cycle until it aged out.
 _overdue_cache=$(safe_mktemp)
-_orphan_cache=$(safe_mktemp)
 # The overdue reader's rc and stderr are KEPT (chunk 5): once the reader is
 # flipped to the plane, a refusal (rc 3 -- the plane unreachable, or holding no
 # bot of this fleet) leaves the cache EMPTY, and an empty cache reads as "nothing
@@ -322,10 +321,11 @@ _overdue_reader_err=$(safe_mktemp)
 # The matcher reads the plane of THIS fleet (F18 R2a): no ledger paths, no
 # file-exists gate — a gate on the retired file once switched the whole
 # pre-sweep OFF on a host whose files were gone (found by the R1 harness port).
+# One run answers both questions: a row's verdict says whether it is overdue
+# (_check_overdue) or orphaned (_emit_new_orphans).
 python3 "$LIB_DIR/dispatch-overdue.py" --all --fleet "$fleet" \
-    --bots-dir "$BOTS_DIR" 2>"$_overdue_reader_err" > "$_overdue_cache" || _overdue_reader_rc=$?
-python3 "$LIB_DIR/dispatch-overdue.py" --orphans --fleet "$fleet" \
-    --bots-dir "$BOTS_DIR" 2>/dev/null > "$_orphan_cache" || unset CLAUDLOBBY_JOB_FD
+    --bots-dir "$BOTS_DIR" 2>"$_overdue_reader_err" > "$_overdue_cache" ||
+    { _overdue_reader_rc=$?; unset CLAUDLOBBY_JOB_FD; }
 
 # --- Pre-sweep: compactions (#2206), once, not per bot ---
 # Each bot's Claude Code compactions go onto the plane as `compaction` events,
@@ -417,16 +417,17 @@ _overdue_reader_guard() {
 # Recorded to the event ledger only; deliberately no manager push, because the
 # whole point is that these are not the operator's emergency.
 _emit_new_orphans() {
-    local _o_dir="$1" _o_bot="$2" _seen="$state_dir/${2}.orphaned" _tid
-    [ -s "$_orphan_cache" ] || return 0
-    while read -r _ob _oda _oexp _oel _tid; do
+    local _o_dir="$1" _o_bot="$2" _seen="$state_dir/${2}.orphaned" _oasg _overdict _tid
+    [ -s "$_overdue_cache" ] || return 0
+    while read -r _ob _oda _oexp _oel _oasg _overdict _tid; do
+        [ "$_overdict" = orphaned ] || continue
         [ "${_tid:--}" != "-" ] || continue
         grep -qxF "$_tid" "$_seen" 2>/dev/null && continue
         printf '%s\n' "$_tid" >> "$_seen"
         emit_fleet_event "dispatch_orphaned" "pulse" \
             '{"dispatched_at":'"$_oda"',"expected_by":'"$_oexp"',"task_id":"'"$_tid"'","reason":"worker respawned after dispatch"}' \
             "$_o_dir" "$_o_bot"
-    done < <(grep "^${_o_bot} " "$_orphan_cache" || true)
+    done < <(grep "^${_o_bot} " "$_overdue_cache" || true)
 }
 
 # _check_overdue <bot_dir> <bot_id>
@@ -642,12 +643,13 @@ _wip_payload() {   # <state_dir> <bot_id> <repo_name> <porcelain-text>
 
     # THE BOUND IS STATED, never implied (#1742 estate-wide): paths_shown beside
     # paths_total, so a capped list can never read as the whole of the dirt.
+    # The loop can stop before the text ends, hence `|| true`, as in pane_is_idle.
     while IFS= read -r line; do
         [ "$shown" -lt "$max" ] || break
         [ -z "$paths" ] || paths="$paths,"
         paths="$paths\"$(json_escape "$line")\""
         shown=$(( shown + 1 ))
-    done < <(printf '%s\n' "$porcelain")
+    done < <(printf '%s\n' "$porcelain" 2>/dev/null || true)
 
     # How long this EXACT state has been true, by the hash+timestamp idiom
     # check 3 already uses for pane_stuck -- one idiom in this file, not two.
@@ -835,7 +837,9 @@ for bot_dir in "$BOTS_DIR"/*/; do
     _session_alive=0
     if check_tmux_session "$session_name" "$_bot_socket"; then
         _session_alive=1
-        _pane_buf=$(bot_tmux "$_bot_socket" capture-pane -t "=${session_name}:" -p 2>/dev/null) || _member_observed=0
+        # Not the plain capture: Check 3 asks whether the input box is empty, and a
+        # hint whose words no list holds would read as typed text there.
+        _pane_buf=$(pane_capture "$_bot_socket" "=${session_name}:" 2>/dev/null) || _member_observed=0
     fi
 
     # --- No installed unit: stopped on purpose, or a unit gone missing (#2243) ---
@@ -1144,15 +1148,15 @@ for bot_dir in "$BOTS_DIR"/*/; do
                     #     its interrupt hint or its activity line (a long tool call,
                     #     a subagent, or a long-thinking turn whose timer ticks
                     #     above the five lines hashed here); or
-                    #   - at its prompt: pane_compact_ready reads the whole screen
-                    #     as idle with an empty box, whether or not keepalive left
-                    #     its idle marker.
+                    #   - at its prompt: pane_at_rest reads the whole screen as
+                    #     idle with an empty box, or one that only holds a
+                    #     suggestion, whether or not keepalive left its idle marker.
                     # Any of these means busy/idle, NOT stuck.
                     if [ "$elapsed" -ge "$pane_stuck_threshold" ] \
                         && ! marker_is_newer "$bot_dir/data/.idle" "$bot_dir/data/.last-tool-call" \
                         && ! marker_age_within "$bot_dir/data/.last-tool-call" "${KEEPALIVE_ACTIVE_WINDOW_S:-$_ACTIVE_WINDOW_DEFAULT}" \
                         && ! pane_is_busy "$_pane_buf" \
-                        && ! pane_compact_ready "$_pane_buf" >/dev/null; then
+                        && ! pane_at_rest "$_pane_buf"; then
                         _pane_stuck='{"unchanged_since_epoch":'"$prev_ts"',"quiet_since_epoch":'"$quiet_since"',"elapsed_seconds":'"$elapsed"'}'
                     fi
                 else
@@ -1208,13 +1212,12 @@ for bot_dir in "$BOTS_DIR"/*/; do
     # a hang (an Enter submits the text, a restart discards it), so it keeps
     # activity_stuck quiet, page or no page; a running turn is still judged.
     held_marker="$bot_dir/data/.held"
-    # A bot with no session that was stopped on purpose, or that the checks above
-    # report as down (no unit, a down unit, a crash loop), has no turn to be stuck
-    # in: its markers stopped with the session, and reading them would call the
-    # stop, or the outage, a hang as well (#2704).
+    # A bot that names a service and has no session has no turn to be stuck in:
+    # its markers stopped with the session, and reading them would call the stop,
+    # or the outage that the checks above report, a hang as well (#2704). One that
+    # names none is judged by its markers alone.
     _no_turn=0
-    if [ "$_session_alive" -eq 0 ] \
-        && [ $(( _stopped + _unit_missing + _svc_down + _svc_crashloop )) -gt 0 ]; then _no_turn=1; fi
+    if [ "$_session_alive" -eq 0 ] && [ -n "$BOT_SERVICE" ]; then _no_turn=1; fi
     _held_turn=""
     if [ "$_no_turn" -eq 0 ] && marker_age_within "$held_marker" "$_HELD_FRESH_S"; then
         _held_turn=none
@@ -1662,7 +1665,9 @@ _task_escalations() {
             _msg="NEEDS YOU ($fleet): task $_tid escalated by $_by (question not recorded - ask them)"
         fi
         _esc_rc=0
-        _esc_err=$(TELEGRAM_GROUP_CHAT_ID="$_ESCALATION_CHAT_ID" \
+        # `trap - ERR`: a send that fails is recorded below, and bash 3.2 would fire
+        # the inherited trap in here too.
+        _esc_err=$(trap - ERR; TELEGRAM_GROUP_CHAT_ID="$_ESCALATION_CHAT_ID" \
             TELEGRAM_STATE_DIR="${_ESCALATION_STATE_DIR:-}" \
             TELEGRAM_BOT_TOKEN="${_ESCALATION_TOKEN:-}" \
             "$LIB_DIR/tg-post.sh" "$_msg" 2>&1) || _esc_rc=$?
@@ -1831,7 +1836,8 @@ if [ -n "$_ESCALATION_CHAT_ID" ]; then
         if [ -n "$_esc_fire_types" ]; then
             _msg="FLEET ALERT: ${_esc_fire_parts}. Check ${fleet} fleet health immediately."
             _esc_rc=0
-            _esc_err=$(TELEGRAM_GROUP_CHAT_ID="$_ESCALATION_CHAT_ID" \
+            # `trap - ERR` as at the page of a raised task above.
+            _esc_err=$(trap - ERR; TELEGRAM_GROUP_CHAT_ID="$_ESCALATION_CHAT_ID" \
             TELEGRAM_STATE_DIR="${_ESCALATION_STATE_DIR:-}" \
             TELEGRAM_BOT_TOKEN="${_ESCALATION_TOKEN:-}" \
                 "$LIB_DIR/tg-post.sh" "$_msg" 2>&1) || _esc_rc=$?

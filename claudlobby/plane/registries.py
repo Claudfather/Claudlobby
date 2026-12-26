@@ -73,6 +73,8 @@ FIELD_POLICY: dict[tuple[str, str], dict] = {
     # for a task never filed into one. No cap, like `pr_role`: the door reads
     # it from the task's own record, never from anything a caller types.
     ("task", "workstream_id"): {"class": "METADATA"},
+    # Same class, same reason: without it a question stops waiting at the task's next event. No cap: it is `true`.
+    ("task", "stays"): {"class": "METADATA"},
     ("workstream_event", "note"): {"class": "CONTENT", "cap": 4_096},
     ("workstream_event", "waiting_on"): {"class": "METADATA"},
     ("workstream_event", "next_step"): {"class": "CONTENT", "cap": 4_096},
@@ -216,6 +218,10 @@ SYSTEM_EVENT_SEVERITY: dict[str, str] = {
     # (data.by, data.reason). fleet-pulse reads the stop door's local record, never these.
     "bot_stopped": "notice",
     "bot_started": "notice",
+    # #2065: who paused or resumed a fleet, and why. The check-in beat holds on the
+    # local pause record; `fleet_resumed` counts as a change for its quiet gate.
+    "fleet_paused": "notice",
+    "fleet_resumed": "notice",
     # #1924: historical launchd reenrollment deferral, retained for old facts.
     "job_reenroll_deferred": "notice",
     "alert_delivery_failed": "notice",
@@ -483,6 +489,9 @@ SYSTEM_EVENT_SEVERITY: dict[str, str] = {
     # value or anything about it. Kept for good, as the record of when each
     # key changed.
     "key_changed": "notice",
+    # A person wrote down how much of the week's limit is used (usage_reading, #2461). An event of no team,
+    # because all teams on the computer can use the same login. Kept for good.
+    "usage_reading": "notice",
 }
 
 # ---------------------------------------------------------------------------

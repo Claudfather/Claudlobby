@@ -827,10 +827,8 @@ val_start_fixture_daemon "$RB_ROOT"
 RB_PLANE_SOCKET="$VAL_LAST_PLANE_SOCKET"
 RB_DIR="$RB_ROOT/local/$FLEET/runtime/bots/valrb"
 mkdir -p "$RB_DIR/.claude" "$RB_DIR/logs" "$RB_ROOT/bin" "$RB_ROOT/tmp"
-# Controlled HOME with consent pre-accepted. start-bot.sh's consent block runs
-# with_lock on $HOME/.claude/settings.json.lock, which fails on a fresh HOME (no
-# .claude dir yet) under set -e — a CI runner's empty HOME would abort start-bot.sh
-# before the resume injection ever fires. Pinning HOME keeps the scenario hermetic.
+# Controlled HOME with consent pre-accepted, so the start enters nothing in the
+# Claude files of whoever runs this.
 RB_HOME="$RB_ROOT/home"
 mkdir -p "$RB_HOME/.claude"
 printf '{"skipAutoPermissionPrompt":true,"skipDangerousModePermissionPrompt":true}\n' > "$RB_HOME/.claude/settings.json"
@@ -1010,6 +1008,8 @@ if [ -n "$_rcev" ]; then
     printf '%s' "$_rcev" | python3 -c "import sys,json; e=json.loads(sys.stdin.readline()); sys.exit(0 if e['type']=='rc_timeout' and e['ts'] else 1)" 2>/dev/null && r=yes || r=no
 else r=no; fi
 harness_check "rc_timeout event is valid JSON with ts+type (fleet-pulse-readable)" "$r"
+[ -z "$(val_events "$RB_ROOT" "$FLEET" valrb script_error)" ] && r=yes || r=no
+harness_check "  ...and neither this start nor one before it recorded a script_error (#1707)" "$r"
 
 # --- #1358: a host-global MCP auth-cache skip must be VISIBLE at TIMEOUT ------
 # The TIMEOUT above is accurate and tells an operator nothing. When Claude Code
@@ -1068,17 +1068,17 @@ harness_check "#1358 the line states the cache is not this bot's own credential"
 case "$_acline" in *"printf '{}' > $RB_HOME/"*) r=yes ;; *) r=no ;; esac
 harness_check "#1358 the line carries the remedy, addressed at the file it read" "$r"
 # The heal advice further down the same boot must not contradict the line above
-# it. "keepalive owns heal" is right for every other cause and precisely wrong
-# for this one, because the restart it prescribes re-reads the same cache.
+# it: no restart helps here, because it re-reads the same cache.
 _bmline="$(grep 'BRIDGE_MISSING' "$RB_DIR/logs/startup.log" 2>/dev/null | tail -1 || true)"
 case "$_bmline" in *"keepalive CANNOT heal this one"*) r=yes ;; *) r=no ;; esac
 harness_check "#1358 armed cache -> BRIDGE_MISSING withdraws the keepalive remedy" "$r"
-# ...and the unarmed boot earlier in this same log still carries it, so the
-# withdrawal is conditional rather than a blanket rewrite of the advice.
+# ...and the unarmed boot earlier in this same log names no cache, so that is
+# conditional rather than a blanket rewrite of the advice. This bot has no
+# bridge_heal, and the line says so instead of promising a heal (#1613).
 case "$(grep 'BRIDGE_MISSING' "$RB_DIR/logs/startup.log" | head -1)" in
-    *"keepalive owns heal"*) r=yes ;; *) r=no ;;
+    *"keepalive does NOT heal this one: bridge_heal is off"*) r=yes ;; *) r=no ;;
 esac
-harness_check "#1358 unarmed cache -> BRIDGE_MISSING keeps the normal keepalive remedy" "$r"
+harness_check "#1358 unarmed cache -> BRIDGE_MISSING names the bridge_heal gate, not the cache" "$r"
 
 # The same read, carried onto the event: an rc_timeout that reaches fleet-pulse
 # escalation should arrive already naming its most likely cause.

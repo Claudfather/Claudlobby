@@ -65,10 +65,12 @@ claudlobby canary manager <ID> accept-input   # resume input on that same offlin
 claudlobby canary down <ID>  # only the ID printed by up or list; up prints this command with the CLI to use
 
 # Operations
-claudlobby bot start <bot>  # start a declared bot through the lifecycle owner
-claudlobby fleet start  # enroll and start the selected fleet's bots
+claudlobby bot start <bot>  # start a declared bot through the lifecycle owner; one that waits at Claude's first-use screens is started again
+claudlobby fleet start  # enroll and start the selected fleet's bots; on Linux they come up together, also when this command is ended before they are up
 claudlobby fleet reconcile  # audit the fleet's supervision state
 claudlobby fleet status  # fleet health dashboard
+claudlobby --fleet F fleet pause --reason "…"  # hold the check-in beat until resume (a person or the fleet's manager); no bot is stopped, and other timers keep running (the health check, scheduled briefings, the audit sweep)
+claudlobby --fleet F fleet resume  # end the pause; a manager cannot end one that a person set
 claudlobby bot status <name>  # one bot in detail
 claudlobby bot capabilities <name>  # one bot's effective skills, plugins and other equipment
 claudlobby bot automation status <name>  # a runner's state; pause, resume and record change it
@@ -78,6 +80,8 @@ claudlobby host channels check  # computer-wide channel-plugin approvals; "appro
 claudlobby plane schema  # JSON Schemas of the plane's event envelope and families
 claudlobby host doctor [--switches] [--live]  # pre-flight diagnostic; --switches: every switch and its arming line; --live: test the fleet's keys now instead of reading the key check's record
 claudlobby host spec  # the host's facts with their sources, and what its OS can enforce; changes nothing
+claudlobby host usage-reading record --used 90 --source "usage page" [--read-at TIME] [--resets-at TIME] [--login LABEL]  # write down the weekly-limit figure that you read; every manager's full brief shows it with its age
+claudlobby host usage-reading show  # the readings that stand now, with their age
 claudlobby host credentials reconcile  # declared vs stored vs equipped credentials
 claudlobby --fleet F connector keys list [--bot BOT]  # where each key comes from, its last test and the running bots without it
 claudlobby --fleet F connector keys test [NAME]  # test the saved keys now, or one of them, and record the answers
@@ -92,6 +96,7 @@ claudlobby fleet compactions record [--dry-run]  # record new compactions and fi
 claudlobby event list  # the fleet's events (rc 3 when the plane cannot answer)
 claudlobby event show EVENT_ID  # one event
 claudlobby message reply MESSAGE_ID --text TEXT --request-id UUID  # reply to a recorded message
+claudlobby message send --to BOT --text TEXT --when-idle 60 --request-id UUID  # bots only: goes in once BOT is free, within 60 minutes (120 without a number); `message reply` and `assignment deliver` take it too
 claudlobby --fleet F fleet move --system NAME  # only before the first update: move a fleet folder into a system folder
 claudlobby workstream list  # the fleet's workstream registry
 claudlobby workstream show ID  # one workstream
@@ -102,7 +107,7 @@ claudlobby bot move <bot> --to <fleet> # refuses today: Git roster changes are n
 
 # A manager's acts on one open task (#1481), and the check-in
 claudlobby --json task withdraw TASK_ID --reason "…" --request-id UUID  # terminal withdrawal
-claudlobby --json task escalate TASK_ID --question "…" --request-id UUID  # non-terminal: ask a human
+claudlobby --json task escalate TASK_ID --question "…" --request-id UUID  # non-terminal: ask a human; it waits until answered, taken back or the task ends (at most 10 on a task)
 claudlobby --fleet F task question answer QUESTION_ID --text "…" --request-id UUID  # a person's answer, at this computer's terminal; the bot that asked is told
 claudlobby --fleet F task question show QUESTION_ID  # the question and its answer; `fleet inbox` lists the IDs
 claudlobby --json task question withdraw QUESTION_ID --request-id UUID  # the bot that asked, or the lead, takes it back
@@ -253,6 +258,26 @@ When a key that a bot needs is not set, or a key's last test failed, the last li
 steps](runbooks/replace-a-key.md).
 
 A bot that asks sees no part of a value, and for what only a person may do it reads that a person does it.
+
+`message send --when-idle [MINUTES]` and `message reply --when-idle [MINUTES]` are for bots. When the other bot is free, the
+message goes in at once. Otherwise the command returns with `delivery=held`, `held_for=idle`, `held_until` and
+`waiting_before`, and the framework types the message once the bot is between turns with an empty input box. It goes in once,
+behind older messages that wait for the same bot. While a menu, typed text, a usage limit or a restart has the bot, it goes on
+waiting. A message without the option goes in before it. The same command with the same request UUID says how the message
+stands and sends nothing; `message receipt` and `request show` say it under `waiting`. When the time is over, or the bot is
+stopped on purpose, nothing is typed and the sender gets a message that says why. A sender whose input box holds text, or whose
+session is down, is tried again once a minute for a day. Until the message is in or has ended, its text lies in
+`state/waiting-messages/<team>/<bot>/`, which only the user that runs the bots can read. keepalive's every-minute job of the
+other bot's team does all this: while that job does not run, the message waits, past its time too. The option is refused when
+nothing could deliver the message later: the bot is stopped, keepalive does not look at it, or the team keeps no message texts.
+
+`assignment deliver ASSIGNMENT_ID --when-idle [MINUTES]` lets the instructions of an assignment wait in the same way, in one
+line with the messages for that bot. They go in only while the assignment is still that bot's. So the wait also ends when the
+assignment ends or goes to another bot, and when its deadline passes; a deadline that is moved in time moves that end with it.
+Newer instructions for the same assignment, with the option or without it, take the place of those that wait, and the answer
+names them under `replaces`. This is also so when the newer ones then don't go in: the bot has neither, and the failed answer
+says that you deliver the newer ones again. While they wait, `instructions_state` reads `waits`. When the deadline has passed
+already, the option is refused.
 
 `connector keys test` is the same check as `host credentials check`, with the same record and messages. With a name it
 tests that key, and each key whose test uses that value. When a bot has neither the key nor the one that can take its

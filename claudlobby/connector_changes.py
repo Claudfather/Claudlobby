@@ -71,6 +71,7 @@ from .key_checks import (_ALIKE, _HOME, CHANNEL_TOKEN_FILE, Answer, FleetCheck, 
                          _openssl, _set_unseen, ask, channel_token, plan_fleet)
 from .operation_context import resolve_operation_scope
 from .paths import managed_settings_path
+from .reference_hints import APPLY_SETTINGS
 
 SOURCE = "connector-keys"
 
@@ -261,7 +262,8 @@ class Seen:
 @dataclass(frozen=True)
 class KeyFiles:
     """Files that an old key is in, and what tells one of them wherever it is named: the path that it had, the one that this
-    led to, and the file itself, as they were when it was looked at. One that is moved or deleted since is told all the same."""
+    led to, and the file itself, as they were when it was looked at. One that is moved or deleted since is told all the same,
+    a deleted one by its path alone once a file was written with its number (``before``)."""
 
     names: frozenset[str] = frozenset()
     ids: frozenset[tuple[int, int]] = frozenset()
@@ -276,6 +278,11 @@ class KeyFiles:
 
     def __or__(self, others: KeyFiles) -> KeyFiles:
         return KeyFiles(self.names | others.names, self.ids | others.ids)
+
+    def before(self, made: KeyFiles) -> KeyFiles:
+        """The same ones, now that ``made`` were written. A number of theirs is no old file's any more: the disk gives a deleted
+        file's to a new one, and one that is only moved still has its own."""
+        return KeyFiles(self.names, self.ids - made.ids)
 
     def has(self, path: Path) -> bool:
         """Whether ``path`` is one of them, or a folder with one that is its ``.env``."""
@@ -900,6 +907,9 @@ class KeyChange:
     def take_back(self) -> None:
         """Take that away again, when the new value was not saved."""
 
+    def tell_from_old(self, made: KeyFiles) -> None:
+        """Take none of ``made``, which were written just now, for an old file. A key that is a value is in none."""
+
     @property
     def another(self) -> str:
         """How to call what a bot runs with that is neither the new one nor an old one."""
@@ -1324,6 +1334,9 @@ class KeyFileChange(KeyChange):
         if self.copied is not None and self.value and not self._holds(self.value):
             Path(self.value).unlink(missing_ok=True)
 
+    def tell_from_old(self, made: KeyFiles) -> None:
+        self.had = {path: was._replace(files=was.files.before(made)) for path, was in self.had.items()}
+
     @property
     def shown(self) -> str:
         return f"the one in {self.file}" if self.text else super().shown
@@ -1398,7 +1411,7 @@ class KeyFileChange(KeyChange):
             if (text := next((one for one in texts if its.named_by(one, folder)), None)) is not None:
                 self.leads.add(where)
                 self.naming.append(f"{where} still names {self._called(text, [folder])}, so change that first, and run "
-                                   "`claudlobby host update apply`")
+                                   f"`{APPLY_SETTINGS}`")
             elif any(its.may_be_meant_by(one, [folder]) for one in texts):
                 self.skipped.append(f"what {where} means, {not_told}")
         self.skipped += [f"what {name} of {who} means, {not_told}" for who, had, folder in sessions for name, text in had.items()
@@ -1632,8 +1645,10 @@ class KeyChanges:
         """``write`` the file, which ``is_done`` can tell of afterwards, and say in each change when that was."""
         def now() -> None:
             at = datetime.now(timezone.utc).timestamp()
+            made = reduce(or_, map(KeyFiles.at, (self.path, *(one.value for one in self.keys if one.copies_to))))
             for one in self.keys:
                 one.changed_at = None if one.kept else at
+                one.tell_from_old(made)
 
         try:
             write()
@@ -1853,7 +1868,7 @@ def bots_using(plan, name: str, done: str, besides=(), bot: str | None = None, r
     raise CommandFailure(
         "not_found", f"{who} key by {by}, so nothing was {done}",
         hint=(f"{theirs} {', '.join(known) or 'no key'}. A connector just added to fleet.yaml counts "
-              "once that is applied with claudlobby host update apply")
+              f"once that is applied with {APPLY_SETTINGS}")
         + (f". Which keys these tools read cannot be told: {', '.join(unread)}" if unread else "")
         + (f". {KEY_TYPED}" if by != "that name" else ""))
 

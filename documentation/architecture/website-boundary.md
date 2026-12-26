@@ -232,10 +232,13 @@ The computer run asks for it only with its team intent
 ([the contract](../first-team-setup.md#the-computer-runs-team-intent)):
 `start_team: true` on the prelude's first line, and on the start an object,
 `{"goal": "<text>"}` to start a team or `{}` to send the goal of one whose finish
-never sent it. It never comes with `link_claude`. The goal is 1 to 2000 code
+never sent it. Either may carry `"again": true`, which passes over a failed
+start that left only a changed team file (`kept_file` in `team.start`). It never
+comes with `link_claude`. The goal is 1 to 2000 code
 points, well formed and with no NUL, so this one start may be up to 32,768
 bytes, and the relay's input limit must admit it; every other input frame stays
-at 16,384. The prelude's `start_team: true` is advisory: core acts on the
+at 16,384. A start with a person's own team (`choices` and `team_id`, and `again` as above), and the card
+that answers it, may each be up to 131,072 bytes. The prelude's `start_team: true` is advisory: core acts on the
 start's intent alone, so a rule that a connection may not start teams belongs to
 the relay. A team run sends only the hello,
 one card (`start_team` with a goal, `finish_team` without), the result
@@ -245,8 +248,9 @@ take the marked answer, which carries `actor_alias`; the finish's must be the
 name its card shows. Its longest card line, a 2000-code-point astral goal with
 the whole card, is about 28,000 bytes, inside the 32 KiB output line. Core names
 every refusal; the order and the words are in the contract. `team_start_failed`
-means a start that stopped or failed and needs help the website cannot give
-yet.
+means a start that stopped or failed. When `team.start` has `kept_file`, a run
+with `again` starts the team, and its card names the kept file; otherwise the
+start goes on by its `request_id` (`update-continue`).
 
 ### After a run approves Claude sign-ins
 
@@ -298,7 +302,25 @@ reviewed update, answering `projects_changing` with its request ID without
 waiting for the restart. Once a repository was made or guarded, a later refusal
 is prefixed `ready_` (`change_unconfirmed` is not).
 
-Either intent may be the first guide a page sends to a started computer
+### A team's stop and its start
+
+The `run_team` intent stops one whole team, takes its stop back or starts it again: the start carries
+`{"fleet", "do"}`, `do` being `stop`, `stop_now`, `keep` or `start`. It is refused `not_here`
+or `not_started` as above, then by the computer's operator gate, then by
+`plan_running` in `plane/team_running.py`, which lists those refusals in order. A stop
+shows one `stop_team` card that names every bot. Its `decide` carries `now`, whether to
+cut the bots off, and the yes covers that team, once: if the owner, the workspace link
+or the computer's configuration changed meanwhile, it is `preview_lapsed` and nothing
+is stopped or started. The run then calls what `fleet stop` calls, so the stop is on record for
+every bot before one is touched. A stop with nothing left to approve, and `keep`, show
+no card. The result names what became of each bot. A start shows one `start_again` card
+and runs `fleet start` in a process of its own, made to outlive the page's line. While it
+is under way, that team's next start shows no card and another team's start is refused. A
+stop of that team says on its card that the team is starting. Its yes writes the whole
+stop down, ends that process and then stops every bot. A bot stopped after a start's card
+was made lapses that card too.
+
+Each of these intents may be the first guide a page sends to a started computer
 ([intent-first](owner-ssh-carrier.md#the-computer-run)).
 
 ## Setup, availability and current limits

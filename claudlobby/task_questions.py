@@ -35,6 +35,12 @@ _REF = "question:"
 #: What ends a question: the state it leaves, and the operation whose receipt proves it.
 _ENDS = {"question_answered": ("answered", "task.question.answer"),
          "question_withdrawn": ("withdrawn", "task.question.withdraw")}
+#: Who can end a question: a person, or a bot of its team. An alias never goes to somebody else, so a bot that has
+#: left is still among them. ';' comes after ':' and '0' after '/': each half is one stretch of the aliases' index.
+_WHO_CAN_END = (
+    "SELECT uid FROM identity_registry WHERE kind='actor' AND alias>='human:' AND alias<'human;'"
+    " UNION ALL SELECT a.uid FROM identity_registry f JOIN identity_registry a ON a.kind='actor'"
+    " AND a.alias>='bot:' || f.alias || '/' AND a.alias<'bot:' || f.alias || '0' WHERE f.uid=:fleet")
 _CLOSED = {"withdrawn": "This question was taken back, so it needs no answer.",
            "task_ended": "The task has ended, so this question needs no answer.",
            "passed": "The task moved on, so this question no longer waits."}
@@ -108,16 +114,19 @@ def _end(conn, root, row, question_id) -> QuestionEnd | None:
 def question_ends(conn: sqlite3.Connection, question_ids, *, root, fleet_uid) -> tuple[dict, set]:
     """How each of these questions ended, by its ID, and the IDs of those where that cannot be read.
 
-    Looked up by the order of recording and not by time, since a computer's clock can step back."""
+    Looked up by the order of recording and not by time, since a computer's clock can step back. No index leads to a
+    question's own answers, so this goes through what those who can end one did since it was asked, and through
+    nobody else's events."""
     ids = list(question_ids)
     if not ids:
         return {}, set()
     ends, unread = {}, set()
-    for row in _rows(conn, "SELECT * FROM events WHERE kind='system' AND emitter=? AND fleet_uid=?"
-                           " AND source_ref IN (SELECT ? || value FROM json_each(?))"
+    for row in _rows(conn, "SELECT * FROM events INDEXED BY idx_events_subject WHERE kind='system'"
+                           f" AND subject_uid IN ({_WHO_CAN_END}) AND emitter=:emitter AND fleet_uid=:fleet"
+                           " AND source_ref IN (SELECT :ref || value FROM json_each(:ids))"
                            " AND ingest_seq > (SELECT MIN(ingest_seq) FROM events"
-                           "  WHERE event_id IN (SELECT value FROM json_each(?))) ORDER BY ingest_seq",
-                     (EMITTER, fleet_uid, _REF, json.dumps(ids), json.dumps(ids))):
+                           "  WHERE event_id IN (SELECT value FROM json_each(:ids))) ORDER BY ingest_seq",
+                     dict(emitter=EMITTER, fleet=fleet_uid, ref=_REF, ids=json.dumps(ids))):
         question_id = row["source_ref"].removeprefix(_REF)
         if question_id in ends:
             continue
@@ -187,8 +196,12 @@ def read_questions(conn, question_ids, *, root, host_uid, fleet_uid) -> dict[str
     """Each of these questions by its ID, or why it can't be read, so one damaged task hides no other. The records
     are gone through once for all of them."""
     found, rows, tasks = dict.fromkeys(question_ids), {}, {}
-    for row in _rows(conn, "SELECT * FROM events WHERE event_id IN (SELECT value FROM json_each(?)) AND kind='task'"
-                           " AND event='escalated' AND host_uid=? AND fleet_uid=?",
+    # It starts at the IDs (CROSS JOIN keeps that order) and seeks each event by the index of `event_id`, which SQLite
+    # named itself. Left to choose, SQLite goes by what it knows of the record's size. That can be missing, or be the
+    # size of its first few events, and then it went through every task event, or every event.
+    for row in _rows(conn, "SELECT e.* FROM json_each(?) j"
+                           " CROSS JOIN events e INDEXED BY sqlite_autoindex_events_2 ON e.event_id = j.value"
+                           " WHERE e.kind='task' AND e.event='escalated' AND e.host_uid=? AND e.fleet_uid=?",
                      (json.dumps(list(found)), host_uid, fleet_uid)):
         rows[row["event_id"]] = row
         try:

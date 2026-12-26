@@ -395,7 +395,23 @@ def test_actual_shell_admission_holds_lock_and_resolves_recorded_python(native_s
         process.communicate(timeout=10)
 
 
-@pytest.mark.parametrize("change", ["configuration", "directory", "label", "fleet", "native", "installation", "operation", "quiesce", "maintenance"])
+@pytest.mark.parametrize("operation", ["start-bot", "keepalive"])
+def test_the_launcher_starts_once_for_a_whole_admission(native_shell, operation):
+    """#907. The watchdog runs every minute for every bot. One start checks everything and locks; the shell
+    then knows the runtime's Python and unlocks with it."""
+    installation, _, _, start = native_shell
+    starts = installation.data_root / "starts"
+    head, entry, tail = installation.cli.read_text().rpartition('if __name__ == "__main__":\n')  # the last is its own
+    installation.cli.write_text(f"{head}{entry}    open({str(starts)!r}, 'a').write(sys.argv[4] + '\\n')\n{tail}")
+    process = start(operation)
+    _, errors = process.communicate("finish\n", timeout=10)
+    assert process.returncode == 0 and "lock cleanup failed" not in errors, errors
+    assert starts.read_text().split() == ["acquire"]
+    with native_start_fence(installation):
+        pass
+
+
+@pytest.mark.parametrize("change", ["configuration", "directory", "label", "fleet", "native", "installation", "operation", "python", "quiesce", "maintenance"])
 def test_actual_shell_refuses_stale_binding_and_update_fence(native_shell, change):
     installation, directory, _, start = native_shell
     extra = {}
@@ -414,11 +430,15 @@ def test_actual_shell_refuses_stale_binding_and_update_fence(native_shell, chang
         extra["CLAUDLOBBY_INSTALLATION"] = str(directory)
     elif change == "operation":
         operation = "unrecognized-start"
+    elif change == "python":
+        (installation.environment / "bin/python").unlink()
+        operation = "keepalive"
     else:
         _write_update(installation, "quiesce" if change == "quiesce" else "git", change == "maintenance")
     process = start(operation, **extra)
     _, errors = process.communicate("finish\n", timeout=10)
-    assert process.returncode != 0
+    assert process.returncode == (75 if change == "quiesce" else 6), errors
+    assert ("recorded runtime Python is unavailable" in errors) is (change == "python")
     assert not (installation.data_root / "acquired").exists()
     assert "Traceback" not in errors
     with native_start_fence(installation):
@@ -426,25 +446,30 @@ def test_actual_shell_refuses_stale_binding_and_update_fence(native_shell, chang
 
 
 @pytest.mark.parametrize("held", [False, True], ids=["free", "held"])
-@pytest.mark.parametrize("step", ["start-bot", "keepalive", "python-step"])
-def test_actual_shell_exits_75_under_the_fence_and_leaves_no_lock(native_shell, step, held):
+@pytest.mark.parametrize("operation", ["start-bot", "keepalive"])
+def test_actual_shell_exits_75_under_the_fence_and_leaves_no_lock(native_shell, operation, held):
     installation, directory, _, start = native_shell
     _write_update(installation, "quiesce")
     with native_start_fence(installation) if held else contextlib.nullcontext():
-        if step == "python-step":
-            body = '''set -euo pipefail
-exec 9<"$CLAUDLOBBY_ROOT/state/runtime-use.lock"
-"$CLAUDLOBBY_CLI" --root "$CLAUDLOBBY_ROOT" _native-shell python 9
-'''
-            process = start(body=body)
-        else:
-            process = start(step)
+        process = start(operation)
         _, errors = process.communicate("finish\n", timeout=10)
     assert process.returncode == 75, errors
     assert not (installation.data_root / "acquired").exists()
     assert "Traceback" not in errors
     with native_start_fence(installation):
         pass
+
+
+@pytest.mark.parametrize("phase", ["quiesce", "git", "environment", "publish"])
+def test_the_launcher_is_turned_away_while_the_files_are_switched(native_shell, phase):
+    """From the first stop until every file is in place, also when the updater is gone, as after a restart of the
+    computer: then nothing holds the runtime lock, and only the record is left."""
+    installation, _directory, _, start = native_shell
+    _write_update(installation, phase)
+    process = start("start-bot")
+    _, errors = process.communicate("finish\n", timeout=10)
+    assert process.returncode == 75 and "fenced" in errors, errors
+    assert not (installation.data_root / "acquired").exists()
 
 
 @pytest.mark.parametrize("phase, restore, back, operation, held", [

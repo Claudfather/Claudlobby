@@ -96,7 +96,8 @@
                   "shown": 2,
                   "limit": 100,
                   "truncated": false
-                }
+                },
+                "brief": "Please write the welcome page."
               }
             ],
             "history": [
@@ -322,7 +323,9 @@
                 "shown": 2,
                 "limit": 100,
                 "truncated": false
-              }
+              },
+              "instructions_state": "none",
+              "brief": null
             },
             "assignments": [
               {
@@ -372,7 +375,8 @@
                   "shown": 2,
                   "limit": 100,
                   "truncated": false
-                }
+                },
+                "brief": null
               }
             ],
             "history": [
@@ -587,7 +591,8 @@
                   "shown": 1,
                   "limit": 100,
                   "truncated": false
-                }
+                },
+                "brief": null
               }
             ],
             "history": [
@@ -800,7 +805,9 @@
                 "shown": 2,
                 "limit": 100,
                 "truncated": false
-              }
+              },
+              "instructions_state": "none",
+              "brief": null
             },
             "assignments": [
               {
@@ -850,7 +857,8 @@
                   "shown": 2,
                   "limit": 100,
                   "truncated": false
-                }
+                },
+                "brief": null
               }
             ],
             "history": [
@@ -1053,7 +1061,9 @@
                 "shown": 1,
                 "limit": 100,
                 "truncated": false
-              }
+              },
+              "instructions_state": "none",
+              "brief": null
             },
             "assignments": [
               {
@@ -1090,7 +1100,8 @@
                   "shown": 1,
                   "limit": 100,
                   "truncated": false
-                }
+                },
+                "brief": null
               }
             ],
             "history": [
@@ -1404,7 +1415,7 @@
                   "event": "escalated",
                   "actor_uid": "actor_00000000000000000000000000000007",
                   "occurred_at": "2027-01-15T07:30:00.123456+00:00",
-                  "detail": "{\"question\": \"Is the shop open on Sundays?\", \"by\": \"bot:web-app/lead\", \"workstream_id\": \"ws_00000000000000000000000000000036\"}",
+                  "detail": "{\"question\": \"Is the shop open on Sundays?\", \"stays\": true, \"by\": \"bot:web-app/lead\", \"workstream_id\": \"ws_00000000000000000000000000000036\"}",
                   "deadline": null,
                   "successor_id": null,
                   "actor_alias": "bot:web-app/lead",
@@ -1416,7 +1427,9 @@
                 "shown": 1,
                 "limit": 100,
                 "truncated": false
-              }
+              },
+              "instructions_state": "none",
+              "brief": null
             },
             "assignments": [
               {
@@ -1441,7 +1454,7 @@
                     "event": "escalated",
                     "actor_uid": "actor_00000000000000000000000000000007",
                     "occurred_at": "2027-01-15T07:30:00.123456+00:00",
-                    "detail": "{\"question\": \"Is the shop open on Sundays?\", \"by\": \"bot:web-app/lead\", \"workstream_id\": \"ws_00000000000000000000000000000036\"}",
+                    "detail": "{\"question\": \"Is the shop open on Sundays?\", \"stays\": true, \"by\": \"bot:web-app/lead\", \"workstream_id\": \"ws_00000000000000000000000000000036\"}",
                     "deadline": null,
                     "successor_id": null,
                     "actor_alias": "bot:web-app/lead",
@@ -1453,7 +1466,8 @@
                   "shown": 1,
                   "limit": 100,
                   "truncated": false
-                }
+                },
+                "brief": null
               }
             ],
             "history": [
@@ -1464,7 +1478,7 @@
                 "event": "escalated",
                 "actor_uid": "actor_00000000000000000000000000000007",
                 "occurred_at": "2027-01-15T07:30:00.123456+00:00",
-                "detail": "{\"question\": \"Is the shop open on Sundays?\", \"by\": \"bot:web-app/lead\", \"workstream_id\": \"ws_00000000000000000000000000000036\"}",
+                "detail": "{\"question\": \"Is the shop open on Sundays?\", \"stays\": true, \"by\": \"bot:web-app/lead\", \"workstream_id\": \"ws_00000000000000000000000000000036\"}",
                 "deadline": null,
                 "successor_id": null,
                 "actor_alias": "bot:web-app/lead",
@@ -1585,7 +1599,9 @@
                 "shown": 0,
                 "limit": 100,
                 "truncated": false
-              }
+              },
+              "instructions_state": "none",
+              "brief": null
             },
             "assignments": [
               {
@@ -1608,7 +1624,8 @@
                   "shown": 0,
                   "limit": 100,
                   "truncated": false
-                }
+                },
+                "brief": null
               }
             ],
             "history": [],
@@ -1736,7 +1753,7 @@
                 "event": "escalated",
                 "actor_uid": "actor_00000000000000000000000000000003",
                 "occurred_at": "2027-01-15T08:03:00.123456+00:00",
-                "detail": "{\"question\": \"Shall the page show the holidays?\", \"by\": \"bot:web-app/lead\", \"workstream_id\": \"ws_00000000000000000000000000000008\"}",
+                "detail": "{\"question\": \"Shall the page show the holidays?\", \"stays\": true, \"by\": \"bot:web-app/lead\", \"workstream_id\": \"ws_00000000000000000000000000000008\"}",
                 "deadline": null,
                 "successor_id": null,
                 "actor_alias": "bot:web-app/lead",

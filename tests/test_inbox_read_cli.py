@@ -15,7 +15,7 @@ from tests.fixtures.current_runtime import current_runtime as cold, tmp_path  # 
 from tests.test_releases import installed  # noqa: F401 — cold fixture dependency
 from tests.test_task_read_cli import active  # noqa: F401 — selected private release
 from tests.test_task_read_cli import TASK_HEX, _check_page, _event_plane, _events_printed
-from tests.test_task_state import _assignment, _event, _task
+from tests.test_task_state import _assignment, _event, _insert, _task
 
 
 def test_inbox_keeps_fleet_work_and_viewer_reports_separate(active, monkeypatch, capsys):  # noqa: F811
@@ -119,6 +119,74 @@ def test_inbox_keeps_fleet_work_and_viewer_reports_separate(active, monkeypatch,
     assert counts() == before  # reads never register a human or ACK a report
 
 
+def test_inbox_loads_the_tasks_of_the_fleet_once(active, monkeypatch, capsys):  # noqa: F811
+    """The open work, the waiting questions and the blocked workstreams come from one read of the fleet's tasks."""
+    root, host = active
+    fleet = read_current_identity_bindings(root, "example", package=host.package)["fleet_uid"]
+    with sqlite3.connect(db_file(root)) as conn:
+        for tid, wid, event in (("wi_asked", "ws_waits", "escalated"), ("wi_ended", "ws_ended", "cancelled")):
+            _insert(conn, "workstreams", workstream_id=wid, title=wid, opened_by_uid="actor_manager", fleet_uid=fleet)
+            _insert(conn, "events", kind="workstream", workstream_id=wid, event="blocked", fleet_uid=fleet)
+            _task(conn, tid, fleet_uid=fleet)
+            conn.execute("UPDATE work_items SET workstream_id=? WHERE work_item_id=?", (wid, tid))
+            _event(conn, tid, None, event, fleet_uid=fleet)
+    doors, loads = load_lib_module(source_package().native, "dispatch-overdue.py"), []
+    open_plane = doors.open_plane
+
+    def watched(**scope):
+        session = open_plane(**scope)
+        session.conn.set_trace_callback(lambda sql: loads.append(sql) if sql.startswith("SELECT * FROM work_items") else None)
+        return session
+
+    monkeypatch.setattr(doors, "open_plane", watched)
+    monkeypatch.setattr(brief, "load_dispatch_doors", lambda paths: doors)
+    assert main(["--root", str(root), "--json", "fleet", "inbox"]) == 0
+    data = json.loads(capsys.readouterr().out)["data"]
+    assert [item["task_id"] for item in data["work"]["items"]] == ["wi_asked"]
+    assert [row["task_id"] for row in data["attention"]["recorded_escalations"]] == ["wi_asked"]
+    # Both workstreams were blocked; the other one ended with its only task.
+    assert [row["id"] for row in data["attention"]["blocked_workstream_waits"]] == ["ws_waits"]
+    assert len(loads) == 1
+
+
+def test_inbox_says_which_instructions_wait_and_a_failed_lookup_costs_only_that(active, monkeypatch, capsys):  # noqa: F811
+    from claudlobby import task_queries
+    root, host = active
+    fleet = read_current_identity_bindings(root, "example", package=host.package)["fleet_uid"]
+    with sqlite3.connect(db_file(root)) as conn:
+        _task(conn, "wi_one", fleet_uid=fleet)
+        _assignment(conn, "asg_one", "wi_one", fleet_uid=fleet)
+    monkeypatch.setattr(brief, "load_dispatch_doors",
+                        lambda paths: load_lib_module(source_package().native, "dispatch-overdue.py"))
+    copy = root / "state/waiting-messages/example/worker" / f"0-msg_{'a' * 32}.json"
+    copy.parent.mkdir(parents=True)
+    copy.write_text("{}")
+
+    def inbox():
+        assert main(["--root", str(root), "--json", "fleet", "inbox"]) == 0
+        data = json.loads(capsys.readouterr().out)["data"]
+        assert main(["--root", str(root), "fleet", "inbox"]) == 0
+        lines = capsys.readouterr().out.splitlines()
+        assert [item["task_id"] for item in data["work"]["items"]] == ["wi_one"]
+        (row,) = (line for line in lines if line.startswith("task wi_one\tassigned\t"))
+        lost = [one for one in data["attention"]["degraded"] if one["field"].startswith("work.")]
+        return data["work"]["instructions_states"], row.rpartition("\t")[2], lost, lines
+
+    monkeypatch.setattr(task_queries, "read_instructions", lambda conn, assignments, waiting: {
+        one.assignment_id: task_queries.Instructions("waits", None, None) for one in assignments if waiting == {copy.stem[2:]}})
+    assert inbox()[:3] == ({"asg_one": "waits"}, "instructions waits", [])
+
+    def broken(conn, assignments, waiting):
+        raise sqlite3.OperationalError("no such column")
+
+    monkeypatch.setattr(task_queries, "read_instructions", broken)
+    states, last, (lost,), lines = inbox()
+    assert states == {} and "instructions" not in last
+    assert (lost["field"], lost["mode"]) == ("work.instructions_states", "labeled") and "no such column" in lost["reason"]
+    assert f"inbox work.instructions_states labeled: {lost['reason']}" in lines
+
+
+
 def test_git_inbox_cursor_binds_committed_config_not_null_release(active, monkeypatch, capsys):
     from tests.test_task_read_cli import _use_git_current
     from claudlobby import active_config
@@ -164,7 +232,18 @@ def test_inbox_work_prints_each_event_once_and_keeps_every_fact(active, monkeypa
     # assignment's and under its current assignment.
     (hexed,) = [e["event_id"] for e in work["events"] if e["task_id"] == TASK_HEX]
     assert _events_printed(old).count(hexed) == 3
+    # Beside the items, by the ID of each current assignment: how far its instructions got.
+    current = [item["current_assignment_id"] for item in work["items"] if item["current_assignment_id"]]
+    assert current and work.pop("instructions_states") == dict.fromkeys(current, "none")
     # The open work is the page task list prints, in the same shape.
     assert main(["--root", str(root), "--json", "task", "list"]) == 0
     listed = json.loads(capsys.readouterr().out)["data"]
     assert work == {key: listed[key] for key in ("items", "events", "issues")}
+    # The text names it while the assignment is not accepted, and leaves every other row as it was.
+    assert main(["--root", str(root), "fleet", "inbox"]) == 0
+    rows = [line for line in capsys.readouterr().out.splitlines() if line.startswith("task wi_")]
+    states = {item["task_id"]: item["state"] for item in work["items"]}
+    assert "assigned" in states.values()
+    for row in rows:
+        assert row.endswith("\tinstructions none") is (
+            states[row.split("\t")[0].removeprefix("task ")] == "assigned")

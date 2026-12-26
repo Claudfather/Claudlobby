@@ -495,6 +495,17 @@ def test_5_a_delivery_recorded_on_the_plane_drops_the_request(rig):
     assert row["data"]["reason"] == "delivered_since_request"
 
 
+def test_5_instructions_that_still_wait_until_the_bot_is_free_do_not_drop_it(rig):
+    """`assignment deliver --when-idle` (#3578): on record since the hand-over, and typed only once the compaction is done."""
+    rig.request(ago=60)
+    rig.message(message_class="task_request", command_type="task")
+    copy = rig.tmp / "state/waiting-messages/kfleet/b1" / f"0-msg_{'1' * 32}.json"
+    copy.parent.mkdir(parents=True)
+    copy.write_text("{}")
+    rig.tick()
+    assert _sent(rig.keys()) == 1 and rig.rows("compaction_skipped") == []
+
+
 def test_5_a_plane_it_cannot_read_keeps_the_request_and_sends_nothing(rig):
     del rig.env["COMPACT_GUARD_DELIVERIES"]   # and no plane under the root
     rig.request()
@@ -948,12 +959,14 @@ def test_the_guards_package_modules_load_under_the_hosts_system_python():
     transcript_usage.py lacking this read every tick as a failed guard)."""
     import ast
     for rel in ("claudlobby/transcript_usage.py", "claudlobby/compact_request.py", "claudlobby/turn_marks.py",
+                "claudlobby/waiting_messages.py", "claudlobby/plane/ids.py", "claudlobby/stop_record.py",
                 "claudlobby/_runtime_scripts/compact-guard.py"):
         tree = ast.parse((REPO / rel).read_text(encoding="utf-8"))
         futures = [n for n in tree.body if isinstance(n, ast.ImportFrom) and n.module == "__future__"]
         assert any(a.name == "annotations" for n in futures for a in n.names), rel
     src = (LIB / "compact-guard.py").read_text(encoding="utf-8")
-    assert set(re.findall(r'_package_module\("([a-z_]+)"\)', src)) == {"compact_request", "transcript_usage", "turn_marks"}
+    assert set(re.findall(r'_package_module\("([a-z_]+)"\)', src)) == {
+        "compact_request", "transcript_usage", "turn_marks", "waiting_messages"}
 
 
 # --- the whole-screen test on every captured frame --------------------------------
@@ -978,3 +991,18 @@ def test_the_whole_screen_test_reads_each_real_frame_under_any_ambient_locale(na
                        env={"PATH": "/usr/bin:/bin", "LC_ALL": ambient})
     want = "rc=0" if name in READY else f"{VETO[name]} rc=1"
     assert r.stdout.strip() == want, (name, r.stdout, r.stderr)
+
+
+def test_a_box_with_a_suggestion_is_at_rest_but_takes_no_compact():
+    """pane_at_rest says yes where pane_compact_ready does, and to an empty box that holds a
+    suggestion. The queue's hint and the line after an API error ask for something: no rest."""
+    script = (f'. "{LIB}/lib-common.sh"; for f in "$1"/*.txt; do t=$(cat "$f"); '
+              'pane_compact_ready "$t" >/dev/null && echo "ready $(basename "$f" .txt)"; '
+              'pane_at_rest "$t" && echo "rest $(basename "$f" .txt)"; done; exit 0')
+    r = subprocess.run(["bash", "-c", script, "_", str(FIXTURES)], capture_output=True, text=True, timeout=120,
+                       env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"})
+    said = [line.split(" ", 1) for line in r.stdout.splitlines()]
+    ready, rest = ({name for word, name in said if word == want} for want in ("ready", "rest"))
+    assert "idle-chevron" in ready, r.stderr
+    assert rest - ready == {"idle-placeholder", "input-placeholder-hint", "signed-out-idle"}
+    assert ready <= rest and not rest & {"idle-resend-placeholder", "input-queued-hint"}

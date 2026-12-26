@@ -14,7 +14,6 @@ import pytest
 from claudlobby import update_operation as operation
 from claudlobby import bot_operations, env_tiers
 from claudlobby.git_update import UpdateError
-from claudlobby.supervision_runtime import RuntimeEvidenceError
 from tests.test_config_staging import FAKE_KEY, _env, _write
 from tests.test_update_connectors import STAGE, _real_stage
 
@@ -122,6 +121,8 @@ class SessionAdapter:
         if function == "svc_bot_session_observe":
             self.calls.append((function, args))
             return SimpleNamespace(returncode=0, stdout=self.answer, stderr="")
+        if function == "svc_bot_native_session" and self.inner is None:  # a ready session has no turn to end here
+            return SimpleNamespace(returncode=0 if self.answer == "ready" else 3, stdout="11\t22\tidle", stderr="")
         return self.inner.call(function, *args, timeout=timeout)
 
 
@@ -150,7 +151,7 @@ def _bind(private_dir, listening):
     sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     sock.bind(str(private_dir / f"tmux-{os.getuid()}" / "bot"))
     if listening:
-        sock.listen(1)
+        sock.listen(8)
         return sock
     sock.close()
 
@@ -158,7 +159,8 @@ def _bind(private_dir, listening):
 def _bound_record(private_dir):
     """The bot's binding points at the test's private directory."""
     data = _gone_record()
-    data["consumers"]["bot"]["intent"]["bot_binding"] = ["/data/bot", "bot", str(private_dir)]
+    data["consumers"]["bot"]["intent"].update(bot_binding=["/data/bot", "bot", str(private_dir)],
+                                              declaration={"scope": "bot", "fleet": "example", "bot": "lead"})
     data["scope"] = _scope(data["consumers"])
     return data
 
@@ -201,7 +203,7 @@ def test_a_bot_whose_server_exited_leaving_a_refusing_socket_is_marked_and_stopp
     run()
     assert store.load()["consumers"]["bot"]["session_gone"] is True
     assert events == ["timer", "job", "bot", "owner", "recorder"]
-    assert [call[1] for call in adapter.calls] == _bot_binding(private_dir)
+    assert [call[1] for call in adapter.calls] == _bot_binding(private_dir) * 2  # before any stop, and before its own
 
 
 def test_a_bot_whose_socket_is_missing_is_marked_and_stopped_without_a_checkpoint(monkeypatch, private_dir):
@@ -210,7 +212,7 @@ def test_a_bot_whose_socket_is_missing_is_marked_and_stopped_without_a_checkpoin
     run()
     assert store.load()["consumers"]["bot"]["session_gone"] is True
     assert events == ["timer", "job", "bot", "owner", "recorder"]
-    assert [call[1] for call in adapter.calls] == _bot_binding(private_dir)
+    assert [call[1] for call in adapter.calls] == _bot_binding(private_dir) * 2  # before any stop, and before its own
 
 
 @pytest.mark.parametrize("redispatch", [True, False])
@@ -252,41 +254,39 @@ def test_a_frozen_running_bot_with_a_ready_session_is_checkpointed_not_marked(mo
         server.close()
 
 
-def test_a_server_that_still_accepts_keeps_its_checkpoint_attempt_and_is_not_marked(monkeypatch, private_dir):
+def test_a_server_that_still_accepts_is_not_marked_and_refuses_before_any_stop(monkeypatch, private_dir):
     server = _bind(private_dir, listening=True)
     try:
         store, adapter = Store(_bound_record(private_dir)), SessionAdapter("unknown")
-        def refuse(*_args, **_kwargs):
-            raise bot_operations.BotLifecycleError("no live session")
-        events, run = _quiesce_with(monkeypatch, store, adapter, refuse)
-        with pytest.raises(bot_operations.BotLifecycleError, match="no live session"):
+        events, run = _quiesce_with(monkeypatch, store, adapter, _no_checkpoint)
+        with pytest.raises(UpdateError, match="could not be looked at: .* Nothing was stopped[.]"):
             run()
         assert "session_gone" not in store.load()["consumers"]["bot"]
-        assert "bot" not in events
+        assert events == []
     finally:
         server.close()
 
 
-def test_a_socket_path_that_is_a_regular_file_keeps_its_checkpoint_attempt_and_is_not_marked(
+def test_a_socket_path_that_is_a_regular_file_is_not_marked_and_refuses_before_any_stop(
         monkeypatch, private_dir):
     (private_dir / f"tmux-{os.getuid()}" / "bot").write_text("not a socket")
     store, adapter = Store(_bound_record(private_dir)), SessionAdapter("unknown")
-    def refuse(*_args, **_kwargs):
-        raise bot_operations.BotLifecycleError("no live session")
-    events, run = _quiesce_with(monkeypatch, store, adapter, refuse)
-    with pytest.raises(bot_operations.BotLifecycleError, match="no live session"):
+    events, run = _quiesce_with(monkeypatch, store, adapter, _no_checkpoint)
+    with pytest.raises(UpdateError, match="could not be looked at: .* Nothing was stopped[.]"):
         run()
     assert "session_gone" not in store.load()["consumers"]["bot"]
-    assert "bot" not in events
+    assert events == []
 
 
 def test_a_failing_session_observer_raises_and_marks_nothing(monkeypatch, private_dir):
     store, adapter = Store(_bound_record(private_dir)), FailingObserver()
     events, run = _quiesce_with(monkeypatch, store, adapter, _no_checkpoint)
-    with pytest.raises(RuntimeEvidenceError):
+    with pytest.raises(UpdateError, match="could not be looked at: .* Nothing was stopped[.]"):
         run()
     assert "session_gone" not in store.load()["consumers"]["bot"]
-    assert len(adapter.calls) == 1 and "bot" not in events
+    # The look at the bot, and then the one that decides whether the update may close itself.
+    assert [name for name, _ in adapter.calls] == ["svc_bot_native_session", *["svc_bot_session_observe"] * 2]
+    assert events == []  # it is found before the first stop
 
 
 def test_a_bot_frozen_stopped_is_never_read_for_a_gone_session(monkeypatch):
@@ -356,7 +356,7 @@ def test_resume_before_stop_rechecks_original_native_identity_without_replaying(
         raise bot_operations.BotLifecycleError("native process differs from retained identity")
     monkeypatch.setattr(bot_operations, "save_planned_checkpoint", recheck)
     monkeypatch.setattr(operation, "quiesce_consumer", lambda *_: pytest.fail("must not stop on changed native identity"))
-    with pytest.raises(bot_operations.BotLifecycleError, match="native process differs"):
+    with pytest.raises(UpdateError, match="^bot did not stop: native process differs"):
         operation.quiesce_operation(store, SessionAdapter())
     assert events == ["original"]
     assert store.load()["consumers"]["bot"].get("stop") is None
@@ -618,7 +618,7 @@ def test_failed_consumer_keeps_committed_configuration_and_other_consumers_resto
     data.update(phase="restore", config_committed=True)
     store, events = Store(data), []
     monkeypatch.setattr(operation, "read_current_config", lambda *_args, **_kwargs: data["candidate_config"])
-    def restore(store, key, *_):
+    def restore(store, key, *_, **__):
         events.append(key)
         if key == "bot":
             raise UpdateError("bot readiness pending")
@@ -704,7 +704,7 @@ def test_the_owner_service_starts_first_after_the_recorder(monkeypatch):
     store, events = Store(data), []
     monkeypatch.setattr(operation, "read_current_config", lambda *_args, **_kwargs: data["candidate_config"])
     monkeypatch.setattr(operation, "_resume_restarted", lambda *_args: None)
-    def restore(store, key, *_):
+    def restore(store, key, *_, **__):
         events.append(key)
         current = store.load()
         current["consumers"][key]["restore"] = "done"
@@ -889,6 +889,79 @@ def test_initial_unit_directory_leaves_unsafe_or_unrelated_placements_untouched(
     assert not units.exists() and list(outside.iterdir()) == []
     if placement in {"unobserved", "nonpersistent", "outside-home", "relative-xdg", "darwin", "other-owner"}:
         assert list(home.iterdir()) == []
+
+
+MACS_OWN = (Path("/Library/LaunchAgents"), Path("/System/Library/LaunchAgents"))
+
+
+@pytest.mark.parametrize("missing", ["LaunchAgents", "Library"])
+def test_a_new_mac_account_gets_its_folder_for_services(tmp_path, monkeypatch, missing):
+    """Such an account has no LaunchAgents folder, though its service manager names one."""
+    home = tmp_path / "operator"
+    agents = home / "Library/LaunchAgents"
+    home.mkdir(mode=0o700)
+    if missing == "LaunchAgents":
+        agents.parent.mkdir(mode=0o700)
+    monkeypatch.setattr("pwd.getpwuid", lambda _: SimpleNamespace(pw_dir=str(home)))
+
+    operation._prepare_initial_unit_directory(agents, "Darwin", (agents, *MACS_OWN))
+
+    assert [path.relative_to(home).as_posix() for path in sorted(home.rglob("*"))] == ["Library", "Library/LaunchAgents"]
+    assert agents.stat().st_mode & 0o777 == agents.parent.stat().st_mode & 0o777 == 0o700
+
+
+@pytest.mark.parametrize("unsafe", ["link to Library", "link to nowhere", "writable Library", "writable home", "other owner"])
+def test_a_mac_folder_for_services_is_not_made_in_an_unsafe_place(tmp_path, monkeypatch, unsafe):
+    home, outside = tmp_path / "operator", tmp_path / "outside"
+    agents = home / "Library/LaunchAgents"
+    for directory in (home, outside):
+        directory.mkdir(mode=0o700)
+    if unsafe == "link to Library":
+        agents.parent.symlink_to(outside, target_is_directory=True)
+    else:
+        agents.parent.mkdir(mode=0o700)
+    if unsafe == "link to nowhere":
+        agents.symlink_to(outside / "gone", target_is_directory=True)
+    if unsafe.startswith("writable"):
+        (home if unsafe == "writable home" else agents.parent).chmod(0o770)
+    if unsafe == "other owner":
+        uid = os.getuid()
+        monkeypatch.setattr(operation.os, "getuid", lambda: uid + 1)
+    monkeypatch.setattr("pwd.getpwuid", lambda _: SimpleNamespace(pw_dir=str(home)))
+
+    with pytest.raises(UpdateError, match="initial native directory"):
+        operation._prepare_initial_unit_directory(agents, "Darwin", (agents, *MACS_OWN))
+
+    assert not agents.exists() and list(outside.iterdir()) == []
+
+
+@pytest.mark.parametrize("place", ["another home's", "not named by the catalog", "a Linux one", "another folder at home"])
+def test_no_other_mac_folder_is_made(tmp_path, monkeypatch, place):
+    home, other = tmp_path / "operator", tmp_path / "other"
+    for directory in (home, other):
+        directory.mkdir(mode=0o700)
+    agents = home / "Library/LaunchAgents"
+    asked = {"another home's": other / "Library/LaunchAgents", "not named by the catalog": agents,
+             "a Linux one": home / ".config/systemd/user", "another folder at home": home / "LaunchAgents"}[place]
+    named = MACS_OWN if place == "not named by the catalog" else (asked, *MACS_OWN)
+    monkeypatch.setattr("pwd.getpwuid", lambda _: SimpleNamespace(pw_dir=str(home)))
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+
+    operation._prepare_initial_unit_directory(asked, "Darwin", named)
+
+    assert list(home.iterdir()) == list(other.iterdir()) == []
+
+
+def test_a_mac_folder_for_services_that_is_there_keeps_its_rights(tmp_path, monkeypatch):
+    home = tmp_path / "operator"
+    agents = home / "Library/LaunchAgents"
+    agents.mkdir(parents=True)
+    agents.chmod(0o775)
+    monkeypatch.setattr("pwd.getpwuid", lambda _: SimpleNamespace(pw_dir=str(home)))
+
+    operation._prepare_initial_unit_directory(agents, "Darwin", (agents, *MACS_OWN))
+
+    assert agents.stat().st_mode & 0o777 == 0o775
 
 
 @pytest.mark.parametrize("writable", [".config", ".config/systemd/user"])
@@ -1368,6 +1441,199 @@ def test_a_computer_starts_with_no_team(tmp_path, monkeypatch, owner):
     assert {path.name for path in case.directory.iterdir() if path.is_file()} == set(result["consumers"])
 
 
+OWNER, RECORDER = "claudlobby-plane-owner.service", "claudlobby-plane-daemon.service"
+
+
+class _Clock:
+    """The time of the look alone, which costs no test any."""
+
+    def __init__(self, monkeypatch):
+        self.now, self.at = 0, {}
+        monkeypatch.setattr(operation, "time", self)
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+        self.at.pop(self.now, lambda: None)()
+
+
+def _first_start(tmp_path, monkeypatch, *, named=True, state=None, **answers):
+    """A computer whose owner service reads as *state* once every service was started."""
+    from tests.no_team_start import Case
+    case = Case(tmp_path, monkeypatch, owner="on")
+    if not named:
+        case.settings.write_text("".join(line for line in case.settings.read_text().splitlines(True) if "origin: https://host" not in line))
+    vars(case).update(answers)
+    call = case.native.call
+
+    def crashes(name, *args, **kwargs):
+        result = call(name, *args, **kwargs)
+        if state and name == "svc_activation_start" and args[1].endswith(".timer"):
+            case.native.states[OWNER] = f"enabled loaded {state}"
+        return result
+    monkeypatch.setattr(case.native, "call", crashes)
+    return case, _Clock(monkeypatch)
+
+
+def _try_again(case):
+    from claudlobby import git_update as updater
+    updater.apply_or_continue(case.installation)
+    return case.run_job()
+
+
+SILENT_RECORDER, SILENT_OWNER = {"recorder_answers": False}, {"owner_answers": False}
+
+
+@pytest.mark.parametrize("silent, named, state, down, seconds", [
+    ({}, True, "active", set(), 0),
+    (SILENT_RECORDER, True, "active", {RECORDER}, 15),
+    (SILENT_OWNER, True, "activating", {OWNER}, 15),
+    # With its address in the settings it has nothing to wait for.
+    (SILENT_OWNER, True, "active", {OWNER}, 15),
+    # Without one it runs all the time and only waits for this computer's name on Tailscale.
+    (SILENT_OWNER, False, "active", set(), 15),
+    (SILENT_OWNER, False, "activating", {OWNER}, 15),
+    (SILENT_OWNER, False, "failed", {OWNER}, 15),
+    ({**SILENT_RECORDER, **SILENT_OWNER}, True, "activating", {RECORDER, OWNER}, 15),
+])
+def test_a_first_start_asks_its_own_services_once_more(tmp_path, monkeypatch, silent, named, state, down, seconds):
+    case, clock = _first_start(tmp_path, monkeypatch, named=named, state=state, **silent)
+    result = case.start()
+    assert result["phase"] == "done" and set(result["health_errors"]) == down and clock.now == seconds
+    assert all(item["restore"] == "done" for item in result["consumers"].values())
+    if not down:
+        return
+    # "Try again" asks both again, and starts nothing.
+    started = [args for name, args in case.native.calls if name == "svc_activation_start"]
+    assert set(_try_again(case)["health_errors"]) == down
+    vars(case).update(recorder_answers=True, owner_answers=True)
+    well = _try_again(case)
+    assert well["phase"] == "done" and well["health_errors"] == {}
+    assert [args for name, args in case.native.calls if name == "svc_activation_start"] == started
+
+
+def test_a_service_that_answers_late_answers(tmp_path, monkeypatch):
+    case, clock = _first_start(tmp_path, monkeypatch, **SILENT_RECORDER, **SILENT_OWNER)
+    clock.at = {3: lambda: vars(case).update(owner_answers=True), 9: lambda: vars(case).update(recorder_answers=True)}
+    assert case.start()["health_errors"] == {} and clock.now == 9
+
+
+@pytest.mark.parametrize("first, then, last, down", [
+    ("activating", "active", "active", set()),     # one end before it began to wait
+    ("active", "activating", "active", {OWNER}),   # it ran, stopped and was started again
+    ("active", "active", "activating", {OWNER}),
+])
+def test_a_service_that_keeps_stopping_is_told_from_one_that_waits(tmp_path, monkeypatch, first, then, last, down):
+    case, clock = _first_start(tmp_path, monkeypatch, named=False, state=first, **SILENT_OWNER)
+
+    def reads(state):
+        return lambda: case.native.states.update({OWNER: f"enabled loaded {state}"})
+    clock.at = {5: reads(then), 10: reads(last)}
+    assert set(case.start()["health_errors"]) == down
+
+
+@pytest.mark.parametrize("change, asked", [
+    ({}, True), ({"enroll": False}, False), ({"enabled": False}, False), ({"kind": "installed"}, False),
+    ({"phase": "health"}, False), ({"manager": "Darwin"}, False), ({"initialization_scope": None}, False),
+    ({"initialization_scope": {"manifests": ["local/a-team/fleet.yaml"]}}, False),
+])
+def test_only_a_service_that_a_first_start_without_a_team_started_is_asked(change, asked):
+    row = {"kind": "added", "enroll": True, "enabled": True, "phase": "ingest", "bot_binding": None, "scheduled": False,
+           "manager": "Linux"}
+    record = {"initialization_scope": {"manifests": []}, **change}
+    assert operation._is_asked(record, {**row, **{key: change[key] for key in change if key in row}}) is asked
+
+
+@pytest.mark.parametrize("other", [None, OWNER, "another"])
+def test_a_try_again_that_is_cut_off_never_reads_as_finished(tmp_path, monkeypatch, other):
+    """Also when the only error was that of a unit which this try brought back."""
+    from claudlobby.git_update import UpdateStore, read_update
+    case, _ = _first_start(tmp_path, monkeypatch, **SILENT_RECORDER)
+    assert set(case.start()["health_errors"]) == {RECORDER}
+    if other:
+        with UpdateStore(case.installation) as store:
+            record = store.load()
+            key = OWNER if other == OWNER else next(key for key in record["consumers"] if "plane-view" in key)
+            record["consumers"][RECORDER].pop("restore_error")
+            record["consumers"][key].update(restore="pending", restore_error="it did not start")
+            record["health_errors"] = {key: "it did not start"}
+            store.save(record)
+    case.recorder_answers = True
+    with monkeypatch.context() as patch:
+        def cut(*_args):
+            assert read_update(case.installation)["health_errors"]
+            raise InterruptedError("cut off before the look")
+        patch.setattr(operation, "_ask_first_services", cut)
+        with pytest.raises(InterruptedError):
+            _try_again(case)
+    assert {RECORDER, OWNER} <= set(read_update(case.installation)["health_errors"])
+    assert _try_again(case)["health_errors"] == {}
+
+
+def test_an_owner_service_whose_settings_cannot_be_read_is_named(tmp_path, monkeypatch):
+    from claudlobby.plane import owner_service
+
+    def drifted(*_args):
+        raise ValueError("a generated file was edited")
+    case, clock = _first_start(tmp_path, monkeypatch)
+    monkeypatch.setattr(owner_service, "enrolled", drifted)
+    assert case.start()["health_errors"] == {
+        OWNER: "it was started, but its settings can't be read: a generated file was edited"} and clock.now == 0
+
+
+@pytest.mark.parametrize("step", ["_ask_first_services", "_record_changed_teams"])
+def test_a_first_start_that_is_cut_off_before_its_end_asks_again(tmp_path, monkeypatch, step):
+    from claudlobby.git_update import read_update
+    case, _ = _first_start(tmp_path, monkeypatch, **SILENT_RECORDER)
+    with monkeypatch.context() as patch:
+        def cut(*_args):
+            if step == "_ask_first_services":  # nothing is wrong so far, so nothing says so
+                assert not any("restore_error" in item for item in read_update(case.installation)["consumers"].values())
+            raise InterruptedError("cut off")
+        patch.setattr(operation, step, cut)
+        with pytest.raises(InterruptedError):
+            case.start()
+    assert read_update(case.installation)["phase"] == "restore"
+    assert set(case.run_job()["health_errors"]) == {RECORDER}
+
+
+@pytest.mark.parametrize("owner", [None, "off"])
+def test_a_first_start_asks_no_owner_service_that_is_off(tmp_path, monkeypatch, owner):
+    from tests.no_team_start import Case
+    case = Case(tmp_path, monkeypatch, owner=owner)
+    case.owner_answers = False
+    assert case.start()["health_errors"] == {}
+
+
+def test_an_ordinary_update_asks_no_service_again(tmp_path, monkeypatch):
+    case, _ = _first_start(tmp_path, monkeypatch)
+    assert case.start()["health_errors"] == {}
+    vars(case).update(**SILENT_RECORDER, **SILENT_OWNER)
+    assert case.update(case.add_target())["health_errors"] == {}
+
+
+@pytest.mark.parametrize("origin", [None, "https://computer.example.ts.net"])
+def test_an_owner_service_answers_on_its_own_socket(monkeypatch, origin):
+    import socket
+    import tempfile
+    from claudlobby.commands import host_owner_setup
+    asked = []
+    monkeypatch.setattr(host_owner_setup, "_ready", lambda *args: asked.append(args) or True)
+    with tempfile.TemporaryDirectory(dir="/tmp") as folder:  # a socket's path has to be short
+        path, settings = Path(folder) / "owner.sock", {"origin": origin} if origin else {}
+        if origin:
+            assert operation._owner_answers((settings, path)) and asked == [(path, origin)]
+            return
+        assert not operation._owner_answers((settings, path))
+        with socket.socket(socket.AF_UNIX) as listener:
+            listener.bind(str(path))
+            assert not operation._owner_answers((settings, path))
+            listener.listen()
+            assert operation._owner_answers((settings, path)) and asked == []
+
+
 def test_an_ordinary_update_of_a_computer_started_with_no_team_reaches_done(tmp_path, monkeypatch):
     """The ground phase 2 stands on: a started computer with no team is updated from one revision to the next."""
     from claudlobby.active_config import read_current_config
@@ -1454,7 +1720,8 @@ def test_a_bot_lost_after_render_is_frozen_stopped_and_the_legacy_update_dispatc
 
 @pytest.mark.parametrize("finished", [False, True], ids=["unchanged", "oneshot-finished"])
 def test_retry_after_finalization_before_consumer_save_keeps_the_frozen_scope(tmp_path, monkeypatch, finished):
-    """This in-process check freezes intent. A failed child can also record a stage error."""
+    """This in-process check freezes intent. A failed child can also record a stage error. One whose consent
+    no longer fits what is there is refused, and closed: it never takes the new state as consented."""
     from claudlobby import git_update as updater
     from tests.no_team_start import Case
     from tests.test_git_update import _saves
@@ -1490,16 +1757,17 @@ def test_retry_after_finalization_before_consumer_save_keeps_the_frozen_scope(tm
     saves = _saves(monkeypatch)
     if finished:
         case.native.states[service] = "static loaded inactive"
-        with pytest.raises(UpdateError, match="current frozen update consent differs"):
+        with pytest.raises(UpdateError, match="current frozen update consent differs.* the update was closed"):
             updater.apply_or_continue(case.installation)
-        assert updater.read_update(case.installation) == frozen and not case.dispatches
-        assert all(row == frozen for row in saves)
+        assert updater.read_update(case.installation)["request_id"] == started["request_id"] and not case.dispatches
+        assert saves and all(row["scope"] == frozen["scope"] and "consumers" not in row for row in saves
+                             if row["request_id"] == frozen["request_id"])
     else:
         retried = updater.apply_or_continue(case.installation)["update"]
         assert retried["phase"] == "quiesce" and retried["scope"] == frozen["scope"]
         assert retried["request_id"] == frozen["request_id"] and case.dispatches == [frozen["request_id"]]
         assert retried["consumers"][service]["intent"] == observed[-1]
-    assert case.trace == ["authorize", "prepare"]
+    assert case.trace == ["authorize", "prepare", *["retire-render"] * finished]
     first, second = observed
     assert first["scheduled"] and first["saved_native"] == "static loaded active"
     assert first["restore_native"] == second["restore_native"] == "static loaded inactive"
@@ -1745,7 +2013,7 @@ def test_the_update_renders_this_computers_settings_through_the_built_environmen
     """Without the settings variable the render takes the packaged default and drops the lasting service.
 
     The updater then refuses the update before maintenance (it never removes a
-    consumer), and leaves its record at `prepare`. With the variable, the same
+    consumer), and closes it. With the variable, the same
     computer's update renders the service and reaches `done`
     (`test_a_started_computer_moves_to_a_named_revision`).
     """
@@ -1758,62 +2026,70 @@ def test_the_update_renders_this_computers_settings_through_the_built_environmen
     with pytest.raises(UpdateError, match="candidate removes native consumers"):
         _as_the_script_runs(case, monkeypatch, "apply", later, without=("CLAUDLOBBY_HOST_SYSTEM_YAML",))
     record = read_update(case.installation)
-    assert (record["target"], record["phase"], record["maintenance"]) == (later, "prepare", False)
-    assert record.get("job_dispatch") is None and case.installation.preflight() == case.target
+    assert (record["request_id"], record["phase"]) == (started["request_id"], "done")
+    assert case.installation.preflight() == case.target
 
 
 SETTINGS = ("CLAUDLOBBY_HOST_SYSTEM_YAML",)
 
 
 def _refused_without_settings(tmp_path, monkeypatch):
-    """A started computer whose update to a later revision was refused at prepare, its settings unnamed."""
+    """A started computer whose update to a later revision was refused at prepare, its settings unnamed, by an
+    updater from before such an update closed itself: its record is still there."""
+    from claudlobby import git_update as updater
     from claudlobby.git_update import read_update
     from tests.no_team_start import Case
     case = Case(tmp_path, monkeypatch, owner="on", home=tmp_path / "account")
     case.start()
     later, _ = _recorded_source(case, tmp_path)
-    with pytest.raises(UpdateError, match=f"removal is unsupported in this update: {LASTING}; "
-                                          ".*check that CLAUDLOBBY_HOST_SYSTEM_YAML names that file"):
-        _as_the_script_runs(case, monkeypatch, "apply", later, without=SETTINGS)
+    with monkeypatch.context() as patch:
+        patch.setattr(updater, "close_refused_update", lambda *_args: None)
+        with pytest.raises(UpdateError, match=f"removal is unsupported in this update: {LASTING}; "
+                                              ".*check that CLAUDLOBBY_HOST_SYSTEM_YAML names that file"):
+            _as_the_script_runs(case, monkeypatch, "apply", later, without=SETTINGS)
     refused = read_update(case.installation)
     assert (refused["target"], refused["phase"], refused["finalized"]) == (later, "prepare", False)
     assert refused["candidate_render"] and refused.get("job_dispatch") is None
     return case, later, refused
 
 
-def test_a_refused_candidate_renders_again_once_its_cause_is_fixed(tmp_path, monkeypatch):
+@pytest.mark.parametrize("fixed", [True, False], ids=["cause fixed", "cause still there"])
+def test_a_refused_candidate_renders_again_once_its_cause_is_fixed(tmp_path, monkeypatch, fixed):
     """A prepare refusal before consent does not replay its stale render for good (2026-12-10).
 
-    Continuing with the cause unfixed renders again and refuses the same way; a
-    different target still waits for this one; continuing with the settings named
-    renders afresh and finishes the same request.
+    Continuing with the settings named renders afresh and finishes the same request. With the cause unfixed it
+    renders again, refuses the same way and is closed, so the same command to update starts anew.
     """
     from claudlobby.git_update import read_update
     case, later, refused = _refused_without_settings(tmp_path, monkeypatch)
     case.trace.clear()
-    with pytest.raises(UpdateError, match=f"removal is unsupported in this update: {LASTING}"):
-        _as_the_script_runs(case, monkeypatch, "continue", without=SETTINGS)
-    assert case.trace == ["authorize", "retire-render", "render", "connectors", "prepare"]
-    again = read_update(case.installation)
-    assert again["request_id"] == refused["request_id"] and again["candidate_render"] == refused["candidate_render"]
-    assert "render_retirement" not in again
-    with pytest.raises(UpdateError, match="continue the existing frozen target"):
-        _as_the_script_runs(case, monkeypatch, "apply", case.add_target())
-    case.trace.clear()
-    code, continued = _as_the_script_runs(case, monkeypatch, "continue")
+    command = ["continue"]
+    if not fixed:
+        with pytest.raises(UpdateError, match=f"removal is unsupported in this update: {LASTING};.*"
+                                              " Nothing was stopped, and the update was closed"):
+            _as_the_script_runs(case, monkeypatch, "continue", without=SETTINGS)
+        assert case.trace == ["authorize", "retire-render", "render", "connectors", "prepare", "retire-render"]
+        stands = read_update(case.installation)
+        assert stands["phase"] == "done" and stands["request_id"] != refused["request_id"]
+        case.trace.clear()
+        command = ["apply", later]
+    code, continued = _as_the_script_runs(case, monkeypatch, *command)
     assert code == 0 and continued["job"] == {"dispatch": "started"}
     assert case.trace[:5] == ["authorize", "retire-render", "render", "connectors", "prepare"]
     record = continued["update"]
-    assert (record["request_id"], record["target"], record["phase"]) == (refused["request_id"], later, "quiesce")
+    assert (record["request_id"] == refused["request_id"]) is fixed
+    assert (record["target"], record["phase"]) == (later, "quiesce")
     assert record["config_fingerprint"] != refused["candidate_render"] and LASTING in record["consumers"]
     finished = case.run_job()
     assert finished["phase"] == "done" and finished["health_errors"] == {} and LASTING in finished["consumers"]
     assert case.installation.preflight() == later
 
 
-@pytest.mark.parametrize("held", ["finalized", "dispatched", "bound", "job support"])
-def test_a_refused_candidate_with_consent_or_a_job_keeps_its_render(tmp_path, monkeypatch, held):
-    """Once finalized, dispatched or bound to its job, a refused operation never re-renders."""
+@pytest.mark.parametrize("held", [pytest.param("finalized", id="finalized-closes-and-its-render-goes"),
+                                  "dispatched", "bound", "job support"])
+def test_a_refused_candidate_with_consent_or_a_job_is_never_rendered_again(tmp_path, monkeypatch, held):
+    """Once finalized, dispatched or bound to its job, a refused operation never re-renders. One that nothing
+    dispatched closes, its render included."""
     from claudlobby import update_entry
     from claudlobby.git_update import UpdateStore, read_update, unconsented_candidate
     case, _, refused = _refused_without_settings(tmp_path, monkeypatch)
@@ -1834,8 +2110,12 @@ def test_a_refused_candidate_with_consent_or_a_job_keeps_its_render(tmp_path, mo
     # The cause is fixed, but this render is the operation's: it is never replaced.
     with pytest.raises(UpdateError, match="removal is unsupported"):
         _as_the_script_runs(case, monkeypatch, "continue")
-    assert "retire-render" not in case.trace and "render" not in case.trace
-    assert (render / "render.json").read_bytes() == manifest
+    assert "render" not in case.trace
+    if held == "finalized":
+        assert case.trace[-2:] == ["prepare", "retire-render"] and not render.exists()
+        assert read_update(case.installation)["request_id"] != refused["request_id"]
+        return
+    assert "retire-render" not in case.trace and (render / "render.json").read_bytes() == manifest
     assert read_update(case.installation)["candidate_render"] == refused["candidate_render"]
 
 
@@ -2548,7 +2828,7 @@ def test_restore_clears_markers_delivers_held_and_tells_the_lead_once(tmp_path, 
         planned_restart.write_marker(tmp_path / bot, request_id="original", reason="projects change")
     store = Store(data)
     monkeypatch.setattr(operation, "read_current_config", lambda *_args, **_kwargs: data["candidate_config"])
-    def restore(store, key, *_):
+    def restore(store, key, *_, **__):
         current = store.load()
         current["consumers"][key]["restore"] = "done"
         store.save(current)
@@ -2772,8 +3052,8 @@ def _unopened(level):
 @pytest.mark.skipif(os.geteuid() == 0, reason="root opens any file")
 @pytest.mark.parametrize("whose", ["team", "bot"])
 def test_a_level_that_cannot_be_opened_stops_an_update_while_every_bot_runs(tmp_path, monkeypatch, capsys, whose):
-    """The bots it would stop could not start again. `apply`, `continue` and `status` each name the file and what
-    to do, and `continue` goes on with the same update once that is done."""
+    """The bots it would stop could not start again. `apply` and `status` each name the file and what to do, and
+    `apply` goes in once that is done."""
     from claudlobby import git_update as updater
     case, level = _switched_team(tmp_path, monkeypatch)
     if whose == "bot":
@@ -2791,22 +3071,24 @@ def test_a_level_that_cannot_be_opened_stops_an_update_while_every_bot_runs(tmp_
         return result
     monkeypatch.setattr(updater, "_application_stage", stage)
     later, _ = _recorded_source(case, tmp_path)
-    for command, renders in ((("apply", later), 2), (("continue",), 1)):
+    earlier = updater.read_update(case.installation)["request_id"]
+    said = (f"The update to {later} was refused while it was being prepared: {_unopened(level)}. Nothing was stopped, "
+            "and the update was closed. Once that is put right, run host update apply."
+            ).replace(str(case.root), "<data root>")
+    for renders in (2, 1):
         case.trace.clear()
-        code, told = _command(case, monkeypatch, capsys, *command)
+        code, told = _command(case, monkeypatch, capsys, "apply", later)
         assert (code, case.trace.count("render")) == (6, renders)
-        said = f"The update stopped during render: {_unopened(level)}".replace(str(case.root), "<data root>")
         assert told == ("update: a .env file cannot be opened: rendering again\n" * (renders - 1)
-                        + f"claudlobby update: {said}. Once that is put right, run host update continue.\n")
+                        + f"claudlobby update: {said}\n")
         record = updater.read_update(case.installation)
-        assert (record["phase"], record["finalized"], record.get("job_dispatch")) == ("prepare", False, None)
+        assert (record["phase"], record["request_id"]) == ("done", earlier)
         assert "quiesce" not in case.trace and case.native.states == before
-        view = updater._status(case.installation, "status")
-        assert view["stopped"] == {"message": said, "next": "claudlobby host update continue"}
+        assert updater._status(case.installation, "status")["closed"]["message"].endswith(f": {said}")
     level.chmod(0o600)
-    assert _command(case, monkeypatch, capsys, "continue") == (0, "")
+    assert _command(case, monkeypatch, capsys, "apply", later) == (0, "")
     done = case.run_job()
-    assert (done["phase"], done["health_errors"], done["request_id"]) == ("done", {}, record["request_id"])
+    assert (done["phase"], done["health_errors"], done["target"]) == ("done", {}, later)
     assert _said(case) is None
 
 

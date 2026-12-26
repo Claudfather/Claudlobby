@@ -1,6 +1,7 @@
 """Public setup routes delegate to their canonical preparation and lifecycle owners."""
 
 from pathlib import Path
+import re
 from types import SimpleNamespace
 
 import pytest
@@ -206,6 +207,28 @@ def test_first_setup_dispatch_refuses_replacement_operation(team_setup, monkeypa
     assert refused.value.data == {"request_id": original, "config_declaration": "retained"}
     assert args.retained["record"] == replacement and not args.dispatches
     assert (root / "local/shop/fleet.yaml").is_file() and len(effects) == 1
+
+
+@pytest.mark.parametrize("refusal, says", [
+    ("application stage prepare refused; continue the retained operation", ": the service x is already there"),
+    # not the stage's own refusal, so the reason that the record keeps may be an earlier one's
+    ("first-install preparation has not finalized its configuration", "; retained state requires inspection"),
+])
+def test_first_setup_says_why_its_preparation_refused(team_setup, monkeypatch, refusal, says):
+    from claudlobby import git_update
+    args, _, _ = team_setup
+
+    def refused(_store, **_options):
+        args.retained["record"] = {"request_id": "original", "phase": "prepare", "stage_error": {
+            "stage": "prepare", "detail": "building\nthe service x is already there\n"}}
+        raise git_update.UpdateError(refusal)
+    monkeypatch.setattr(git_update, "_prepare_update_locked", refused)
+    with pytest.raises(CommandFailure) as told:
+        setup.dispatch(args)
+    error = told.value.error
+    assert (error.code, error.message) == ("conflict", "first fleet preparation refused" + says)
+    assert "host update status" in error.hint
+    assert told.value.data == {"request_id": "original", "config_declaration": "retained"} and not args.dispatches
 
 
 @pytest.mark.parametrize("fail_before_record", [False, True])
@@ -552,6 +575,28 @@ def test_first_apply_requires_install_directory_before_declaration(team_setup, p
     with pytest.raises(CommandFailure, match="--install-directory is required"):
         setup.dispatch(args)
     assert not (root / "local").exists() and not effects
+
+
+@pytest.mark.parametrize("plan_only", [False, True])
+@pytest.mark.parametrize("xdg", [None, "config"])
+def test_the_folder_keepalive_never_reads_is_refused_and_the_right_one_taken(team_setup, monkeypatch, xdg, plan_only):
+    """systemd lists user.control first, so whoever takes the first folder gets it. Keepalive does not read
+    XDG_CONFIG_HOME, so the right folder is the same with it."""
+    args, root, effects = team_setup
+    monkeypatch.setattr(setup, "sys", SimpleNamespace(platform="linux"), raising=False)
+    monkeypatch.setenv("HOME", str(root.parent))
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    if xdg:
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(root.parent / xdg))
+    units = root.parent / ".config/systemd/user"
+    args.plan_only = plan_only
+    args.install_directory = str(root.parent / (xdg or ".config") / "systemd/user.control")
+    with pytest.raises(CommandFailure, match=re.escape(f"the install directory is {units}") + "$"):
+        setup.dispatch(args)
+    assert not (root / "local").exists() and not effects
+    args.install_directory = str(units)
+    setup.dispatch(args)
+    assert effects[0]["initialization"]["directory"] == str(units)
 
 
 def test_plan_only_parser_requires_native_directory_and_no_activation_id(monkeypatch):

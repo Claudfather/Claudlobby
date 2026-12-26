@@ -42,7 +42,8 @@ class Channel:
         self.answer, self.decline, self.during = answer, decline, during
         self.cards, self.scopes, self.expiries = [], [], []
 
-    def approve(self, action, scope, *, original=True, expires_at=None):
+    def approve(self, action, scope, *, original=True, expires_at=None, long=False):
+        self.long = long
         self.cards.append(action)
         self.scopes.append(scope)
         self.expiries.append(expires_at)
@@ -180,6 +181,21 @@ def _goal_unsent(computer):
     return result["request_id"]
 
 
+def _changed_and_cleared(computer, monkeypatch):
+    """A start cut off before it was handed over, whose team file the person then changed, and which
+    `host update continue` cleared. Returns where the file is, as it is named."""
+    from claudlobby import git_update
+    _stopped(computer, monkeypatch, "after the team file")
+    request_id, path = read_update(computer.case.installation)["request_id"], computer.root / "local/web-app/fleet.yaml"
+    path.write_bytes(path.read_bytes() + b"# mine\n")
+    assert git_update.apply_or_continue(computer.case.installation)["dispatch"] == "nothing_pending"
+    kept = computer.kept(request_id)
+    assert computer.team() == {"state": "failed", "request_id": request_id, "kept_file": kept,
+                               "line": f"The team file was changed after its start stopped; it was kept at {kept}.",
+                               "bots": []}
+    return kept
+
+
 def _refusal_setup(computer, refusal, monkeypatch):
     """Make the started computer one that refuses ``refusal``; returns the goal to send."""
     from claudlobby.plane import owner_access, owner_setup
@@ -206,8 +222,7 @@ def _refusal_setup(computer, refusal, monkeypatch):
         computer.projects.rmdir()  # the folders card made it
         computer.projects.symlink_to(elsewhere)
     elif refusal == "team_start_failed":
-        _stopped(computer, monkeypatch, "after finalizing")
-        assert computer.team()["state"] == "failed"
+        _changed_and_cleared(computer, monkeypatch)
     return goal
 
 
@@ -822,8 +837,43 @@ def test_a_finish_carried_on_from_another_finisher_records_who_finished_it(start
 
 def test_a_failed_start_refuses_the_finish_too(started, monkeypatch):
     computer = started
-    _stopped(computer, monkeypatch, "after finalizing")
+    _changed_and_cleared(computer, monkeypatch)
     _refused(computer, {}, "team_start_failed")
+
+
+@pytest.mark.parametrize("goal", [{"goal": GOAL}, {}], ids=["with a goal", "with none"])
+def test_a_start_that_left_a_changed_file_is_started_again(started, monkeypatch, goal):
+    """``again`` passes over it: the card names the file, which stays, and a yes starts the team."""
+    computer = started
+    kept = _changed_and_cleared(computer, monkeypatch)
+    channel = Channel()
+    assert _run(computer, {**goal, "again": True}, channel)["state"] == "team_starting"
+    assert channel.cards == ["start_team"] and channel.scopes[0]["kept_file"] == kept
+    assert [state for _request, state in computer.rows()] == ["cleared", "dispatched"]
+    computer.case.run_job()
+    assert computer.fleets() == {"web-app"} and list((computer.root / "local/web-app").glob("fleet.yaml.set-aside-*"))
+
+
+@pytest.mark.parametrize("goal", [GOAL, None], ids=["a goal to send", "no goal"])
+def test_again_with_nothing_to_pass_over_still_finishes_a_start(started, goal):
+    computer = started
+    _run(computer, {} if goal is None else {"goal": goal}, Channel())
+    computer.case.run_job()
+    assert computer.team()["state"] == ("unfinished" if goal is None else "goal_unsent")
+    channel = Channel()
+    assert _run(computer, {"again": True}, channel)["state"] == "team_running" and channel.cards == ["finish_team"]
+
+
+def test_a_no_to_starting_again_leaves_no_failed_start_behind(started, monkeypatch):
+    computer = started
+    kept = _changed_and_cleared(computer, monkeypatch)
+    with pytest.raises(StdioRefused, match="^declined$"):
+        _run(computer, {"goal": GOAL, "again": True}, Channel(decline=True))
+    assert computer.team() == {"state": "none"}
+    # Pressed as an ordinary start now; the card still says where the file is.
+    channel = Channel()
+    assert _run(computer, {"goal": GOAL}, channel)["state"] == "team_starting"
+    assert channel.scopes[0]["kept_file"] == kept
 
 
 def test_a_dispatched_addition_that_failed_refuses_team_start_failed(started, monkeypatch):
@@ -835,7 +885,7 @@ def test_a_dispatched_addition_that_failed_refuses_team_start_failed(started, mo
     from claudlobby import git_update
     monkeypatch.setattr(git_update, "read_update", lambda installation: failed)
     assert computer.state() == "team_added" and computer.team()["state"] == "failed"
-    for intent in ({"goal": GOAL}, {}):
+    for intent in ({"goal": GOAL}, {}, {"goal": GOAL, "again": True}):  # only a kept file is passed over
         _refused(computer, intent, "team_start_failed")
 
 

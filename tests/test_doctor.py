@@ -6,6 +6,8 @@ from tests.plane_setup import initialize_plane
 
 import json
 import os
+import re
+import shlex
 import subprocess
 from dataclasses import replace
 from datetime import datetime, timezone
@@ -345,6 +347,63 @@ class TestCheckEnvModes:
                     "env-tiers.sh exited 1")
 
 
+class TestCheckJq:
+    """The hooks need jq 1.6 or newer, so an older one on the PATH that a bot's start builds is named."""
+
+    @staticmethod
+    def _rows(tmp_path, monkeypatch, *, says: str | None, callers: str | None = None):
+        """The check's rows with `says`, a stand-in jq's answer, on the bots' PATH, and `callers` first
+        on the caller's."""
+        for name, answer in (("bots-bin", says), ("callers-bin", callers)):
+            (tmp_path / name).mkdir()
+            if answer is not None:
+                (tmp_path / name / "jq").write_text(f"#!/bin/sh\necho '{answer}'\n")
+                (tmp_path / name / "jq").chmod(0o755)
+        bots = tmp_path / "bots-bin"
+        monkeypatch.setattr("claudlobby.composer._scheduler_tool_path", lambda paths=None: str(bots))
+        monkeypatch.setenv("PATH", f"{tmp_path / 'callers-bin'}{os.pathsep}{bots}")
+        report = DoctorReport()
+        doctor_module.check_jq(None, report)
+        return [(row.name, row.status, row.detail) for row in report.checks], bots / "jq"
+
+    @pytest.mark.parametrize("says,version", [("jq-1.5", "1.5"), ("jq-1.5-1-a5b5cbe", "1.5")])
+    def test_an_older_jq_is_named(self, tmp_path, monkeypatch, says, version):
+        rows, jq = self._rows(tmp_path, monkeypatch, says=says)
+        assert rows == [("jq", "warn", f"jq {version} at {jq}: the hooks need jq 1.6 or newer")]
+
+    @pytest.mark.parametrize("says,version", [("jq-1.6", "1.6"), ("jq-1.7.1-apple", "1.7"),
+                                              ("jq-1.10", "1.10")])
+    def test_a_new_enough_jq_passes(self, tmp_path, monkeypatch, says, version):
+        rows, jq = self._rows(tmp_path, monkeypatch, says=says)
+        assert rows == [("jq", "pass", f"jq {version} at {jq}")]
+
+    def test_a_version_it_cannot_read_is_said(self, tmp_path, monkeypatch):
+        rows, jq = self._rows(tmp_path, monkeypatch, says="not a version")
+        assert rows == [("jq", "warn", f"the version of {jq} could not be read; "
+                                       "the hooks need jq 1.6 or newer")]
+
+    def test_a_newer_jq_on_the_callers_path_hides_none_of_the_bots(self, tmp_path, monkeypatch):
+        rows, jq = self._rows(tmp_path, monkeypatch, says="jq-1.5", callers="jq-1.7.1")
+        assert rows == [("jq", "warn", f"jq 1.5 at {jq}: the hooks need jq 1.6 or newer")]
+
+    def test_no_jq_on_the_bots_path_adds_no_line(self, tmp_path, monkeypatch):
+        rows, _ = self._rows(tmp_path, monkeypatch, says=None, callers="jq-1.7.1")
+        assert rows == []
+
+    def test_the_whole_run_has_the_line(self, doctor_fleet, tmp_path, monkeypatch):
+        _, fleet, paths = doctor_fleet
+        TestCheckEnvVars._home(tmp_path, monkeypatch)
+        monkeypatch.delenv("FLEET_NAME", raising=False)
+        TestCheckClaudron._stub_cli(tmp_path, monkeypatch, body="#!/bin/sh\nexit 0\n")
+        jq = tmp_path / "bin" / "jq"
+        jq.write_text("#!/bin/sh\necho jq-1.5\n")
+        jq.chmod(0o755)
+        monkeypatch.setattr("claudlobby.composer._scheduler_tool_path",
+                            lambda paths=None: f"{tmp_path / 'bin'}{os.pathsep}/usr/bin{os.pathsep}/bin")
+        report = run_doctor(fleet, paths)
+        assert ("jq", "warn") in [(row.name, row.status) for row in report.checks]
+
+
 class TestCheckMcpConfigs:
     def test_pass_when_fragments_exist(self, doctor_fleet):
         _, fleet, paths = doctor_fleet
@@ -624,6 +683,41 @@ class TestCheckClaudron:
         loop = [c for c in report.checks if c.name == "claudron-loop"][0]
         assert loop.status == "pass"
         assert "no hook degradation logged" in loop.detail
+        assert "no upstream — pushes are not configured" in loop.detail
+
+    @pytest.mark.parametrize("commands, place, said, then", [
+        ("git checkout -q --detach", ".", "HEAD is detached", " switch BRANCH`"),
+        ("! git rebase -q --exec false --root", ".", "a rebase is part-way", " status`"),
+        ("git commit -q --allow-empty -m next; echo a > note; git add note; git commit -q -m a; "
+         "git checkout -q -b side HEAD~1; echo b > note; git add note; git commit -q -m b; ! git rebase -q --apply -",
+         ".", "a rebase is part-way", " status`"),
+        ("! git rebase -q --exec false --root", "_shared", "a rebase is part-way", " status`"),
+        ("git worktree add -q -b side '../linked vault'; cd '../linked vault'; ! git rebase -q --exec false --root",
+         "../linked vault", "a rebase is part-way", " status`"),
+    ], ids=["detached-head", "stopped-rebase", "apply-backend", "vault-in-a-subfolder", "linked-worktree"])
+    def test_loop_evidence_names_what_took_the_vault_off_its_branch(
+        self, doctor_fleet, tmp_path, monkeypatch, commands, place, said, then
+    ):
+        """Each fails the count of unpushed commits, and a push that is configured is no remedy for any. The line first
+        says how to keep the commits, since `switch` and an abort can leave them on no branch."""
+        root, _fleet, paths = doctor_fleet
+        repo = self._vault(tmp_path, git=True)
+        subprocess.run(["bash", "-ec", "git config user.name t; git config user.email t@e; "
+                        f"git config commit.gpgsign false; {commands}"], cwd=repo, capture_output=True, check=True)
+        vault = (repo / place).resolve()
+        fleet = self._wire(root, vault)
+        self._stub_cli(tmp_path, monkeypatch, body="#!/bin/sh\nexit 0\n")
+        report = DoctorReport()
+        check_claudron(fleet, paths, report)
+        loop = [c for c in report.checks if c.name == "claudron-loop"][0]
+        assert loop.status == "warn"
+        assert said in loop.detail and "pushes are not configured" not in loop.detail
+        keep = re.search("`([^`]* branch NAME)`", loop.detail)[1]
+        assert loop.detail.index(keep) < loop.detail.index(then)
+        subprocess.run([*shlex.split(keep)[:-1], "kept"], check=True)
+        head, kept = (subprocess.run(["git", "-C", str(vault), "rev-parse", name], capture_output=True, text=True,
+                                     check=True).stdout for name in ("HEAD", "kept"))
+        assert kept == head
 
     def test_loop_evidence_warns_when_the_vault_is_absent(
         self, doctor_fleet, tmp_path, monkeypatch
@@ -1651,7 +1745,7 @@ def _pin_plugin_manifest(tmp_path: Path, monkeypatch, fleet) -> None:
     plugins_dir.mkdir(parents=True, exist_ok=True)
     (plugins_dir / "installed_plugins.json").write_text(
         json.dumps(
-            {"plugins": {name: {"version": "0.0.0"} for name in fleet.plugins.required}}
+            {"plugins": {name: [{"scope": "user"}] for name in fleet.plugins.required}}
         )
     )
     monkeypatch.setenv("HOME", str(fake_home))
@@ -1892,7 +1986,7 @@ class TestCoRequisiteCrossReference:
         that order for both surfaces."""
         detail = _doctor_rungs(tmp_path, monkeypatch, _fleet_yaml())["ignition"].detail
         assert detail.index("co-requisite") < detail.index("Cheapest to arm:")
-        assert detail.rstrip().endswith("host update apply FULL_COMMIT_SHA"), detail
+        assert detail.rstrip().endswith("claudlobby host update apply"), detail
 
 
 class TestIgnitionGapIsTheRungsOwnPredicate:

@@ -413,7 +413,9 @@ def assignment_attention(plane: _Plane, tasks, *, now: int, max_age: int,
                 item["spawn_at"] = spawn
                 if spawn is None:
                     item["reason"] = "spawn_unavailable"
-                elif spawn > dispatched:
+                elif spawn > dispatched and spawn > (
+                        p.pr.instructions_typed_epoch(p.conn, task.task_id, aid) or dispatched):
+                    # The session that got the instructions has ended. One that started before they went in has them (#3578).
                     item.update(status="orphaned", reason="respawned_after_dispatch")
                 else:
                     item.update(status="overdue", reason="none")
@@ -586,9 +588,9 @@ def _refuse_undeterminable_orphans(bots_dir: str | None) -> bool:
     — a dir that stats but cannot be listed — was found in review, #1227).
     `orphaned_all` itself keeps returning {} without a bots dir (brief calls
     it directly and labels the gap its own way); the refusal lives in the CLI
-    mode, on STDERR because this mode's stdout is parsed (fleet-pulse reads it
-    into an orphan cache). rc 3, not 2: the flag is optional in the grammar,
-    so this is not a malformed call — it is a question this run cannot answer.
+    mode, on STDERR because every mode's stdout is rows only. rc 3, not 2: the
+    flag is optional in the grammar, so this is not a malformed call — it is a
+    question this run cannot answer.
     """
     if bots_dir is None:
         print(

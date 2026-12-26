@@ -5,11 +5,13 @@ before it stops any of them, and its restore removes the markers once every bot 
 A marker counts only while ``state/update.json`` still names the same update and that
 update has not finished, so one left behind by a crash says nothing.
 
-While a recipient's marker counts, a send that found its session gone is held rather
-than failed: the request keeps its UUID and message ID, and the held copy (the sender,
-the recipient and the text the recorded message already holds) waits in
-``state/held-messages`` until the restore delivers it once, in the order held, through
-the ordinary send path. fleet-pulse.sh reads ``started_epoch`` from the marker with sed.
+While a recipient's marker counts, a send that found its session gone, or that its
+compaction refused, is held rather than failed: the request keeps its UUID and message
+ID, and the held copy (the sender, the recipient and the text the recorded message
+already holds) waits in ``state/held-messages`` until the restore delivers it once, in
+the order held, through the ordinary send path. Until then another run of the request
+sends nothing and answers ``held`` again. fleet-pulse.sh reads ``started_epoch`` from the
+marker with sed.
 """
 from __future__ import annotations
 
@@ -91,7 +93,7 @@ def holding(bot_dir: Path, root: Path) -> bool:
 
 def held_by_update(bot_dir: Path, root: Path) -> bool:
     """Must a stop wait, because the update stops this bot and starts it again itself? Its
-    restore then finds the stop on record and leaves the bot down."""
+    restore then finds the stop on record and leaves the bot down, unless it has asked for its start already."""
     return active(bot_dir, root) is not None or holding(bot_dir, root)
 
 
@@ -117,7 +119,8 @@ def _held_dir(root: Path, *, create: bool) -> Path:
 
 def hold(root: Path, record: dict) -> Path:
     """Keep one held send, atomically and private to this user. Names sort in held order and
-    carry the message ID, so the view reads which messages wait without opening any."""
+    carry the message ID, so the view reads which messages wait without opening any. A message
+    has one copy: a new one takes the place of one that an update which failed left behind."""
     request_id, message_id = record.get("request_id"), record.get("message_id")
     try:
         canonical = str(UUID(request_id)) == request_id
@@ -126,6 +129,8 @@ def hold(root: Path, record: dict) -> Path:
     if not canonical or not isinstance(message_id, str) or not re.fullmatch(ID_PATTERNS["msg"], message_id):
         raise ValueError("held message requires its canonical request UUID and message ID")
     directory = _held_dir(root, create=True)
+    for left in directory.glob(f"*-{request_id}-{message_id}.json"):
+        left.unlink(missing_ok=True)
     name = f"{time.time_ns():020d}-{request_id}-{message_id}.json"
     replace_json(directory, name, record)
     return directory / name
@@ -163,17 +168,36 @@ def held_message_ids(root: Path) -> set[str]:
     return ids
 
 
-def held_record(route, *, request_id: str, message_id: str, kind: str,
-                parent_message_id: str | None, body: str, marker: dict) -> dict:
+def message_copy(route, *, request_id: str, message_id: str, kind: str, parent_message_id: str | None, body: str,
+                 assignment_id: str | None = None) -> dict:
     """What redelivery needs. The frozen parties come back from the request itself; the
-    text is kept only where the fleet keeps message bodies (the caller checks)."""
+    text is kept only where the fleet keeps message bodies (the caller checks).
+    ``assignment_id`` names the assignment whose instructions these are."""
     return {"request_id": request_id, "message_id": message_id, "kind": kind, "parent_message_id": parent_message_id, "body": body,
             "fleet_uid": route.selected_fleet_uid, "selected_fleet": route.selected.fleet.name,
             "sender_fleet": route.origin.fleet.name if route.origin is not None else None,
             "sender_bot": route.origin.bot_id if route.origin is not None else None,
             "human_alias": route.caller.alias if route.origin is None else None,
-            "recipient": route.peer.alias, "update_request_id": marker["request_id"],
-            "held_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+            "recipient": route.peer.alias, "held_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            **({} if assignment_id is None else {"assignment_id": assignment_id})}
+
+
+def held_record(route, *, marker: dict, **message) -> dict:
+    """The copy of a message held for the update that restarts its recipient."""
+    return {**message_copy(route, **message), "update_request_id": marker["request_id"]}
+
+
+def route_again(root: Path, package, item: dict, *, resolve=None):
+    """The route that a kept message's request froze, resolved again. Raises when the request is another's."""
+    from .message_context import resolve_held_route
+    from .request_queries import read_request
+
+    receipt = read_request(Path(root), item["fleet_uid"], item["request_id"])
+    if receipt.message_id != item["message_id"] or receipt.route is None:
+        raise ValueError("held message differs from its request")
+    return (resolve or resolve_held_route)(
+        receipt.route, root=Path(root), package=package, selected_fleet=item["selected_fleet"],
+        sender_fleet=item.get("sender_fleet"), sender_bot=item.get("sender_bot"), human_alias=item.get("human_alias"))
 
 
 def deliver_held(root: Path, package, *, resolve=None, send=None) -> dict[str, list[str]]:
@@ -186,12 +210,9 @@ def deliver_held(root: Path, package, *, resolve=None, send=None) -> dict[str, l
     recipients, keyed by selected fleet.
     """
     from .application_messages import _alert_tiers
-    from .message_context import resolve_held_route
     from .message_operations import send_message
     from .message_payload import MessageBody
-    from .request_queries import read_request
 
-    resolve = resolve_held_route if resolve is None else resolve
     send = send_message if send is None else send
     report: dict[str, dict[str, list[str]]] = {}
     for path, item in held(root):
@@ -200,17 +221,12 @@ def deliver_held(root: Path, package, *, resolve=None, send=None) -> dict[str, l
         recipient = bot_of(str(item.get("recipient", ""))) or "a teammate"
         delivered = False
         try:
-            receipt = read_request(Path(root), item["fleet_uid"], item["request_id"])
-            if receipt.message_id != item["message_id"] or receipt.route is None:
-                raise ValueError("held message differs from its request")
-            route = resolve(receipt.route, root=Path(root), package=package,
-                            selected_fleet=item["selected_fleet"], sender_fleet=item.get("sender_fleet"),
-                            sender_bot=item.get("sender_bot"), human_alias=item.get("human_alias"))
+            route = route_again(root, package, item, resolve=resolve)
             tiers, _ = _alert_tiers(route)
             result = send(route, package, MessageBody.from_input(item["body"]),
                           request_id=item["request_id"], kind=item["kind"],
                           parent_message_id=item.get("parent_message_id"),
-                          retry_uncertain=True, trusted_tiers=tiers)
+                          retry_uncertain=True, held_copy=True, trusted_tiers=tiers)
             delivered = result.delivery == "submitted"
         except Exception as exc:  # One held message never stops the others.
             print(f"held-messages: one held message was not delivered ({type(exc).__name__})",
@@ -227,6 +243,15 @@ def deliver_held(root: Path, package, *, resolve=None, send=None) -> dict[str, l
 def restart_reason(record: dict) -> str:
     """What an update record restarts the team for, in the words the lead reads."""
     return "projects change" if (record.get("mission_edit") or {}).get("kind") == "projects" else "update"
+
+
+def lead_warning(*, reason: str, off: bool = False) -> str:
+    """What each team's lead reads before the restart, and what it reads when that does not come after all."""
+    if off:
+        return (f"The {reason} did not start, and nothing was restarted. Carry on with your work, and tell the bots "
+                "that you asked to stop.")
+    return (f"{'A projects change' if reason == 'projects change' else 'An update'} is about to restart your team. "
+            "Finish the step you are in, commit, start nothing new, and tell your busy bots.")
 
 
 def lead_notice(delivered: int, undelivered: int, *, reason: str, down: str = "") -> str:

@@ -452,10 +452,11 @@ svc_disenroll() {
 # saved installed placement and target from the active activation journal after
 # checking the complete native inventory. These verbs never discover a label
 # from mutable bot.conf and never remove a differently owned definition.
-# SOURCE INSTALLED TARGET [BOT_DIR CAUSE]: the call that starts the unit notes
-# CAUSE for its start-bot.sh (_svc_noted_start).
+# SOURCE INSTALLED TARGET [BOT_DIR CAUSE [ask]]: the call that starts the unit notes
+# CAUSE for its start-bot.sh (_svc_noted_start). With "ask", on Linux, systemd takes
+# the start and answers at once: the unit may still wait out its delay.
 svc_bot_enroll_exact() {
-    local source="$1" installed="$2" target="$3" bot_dir="${4:-}" cause="${5:-}" state
+    local source="$1" installed="$2" target="$3" bot_dir="${4:-}" cause="${5:-}" ask="${6:-}" state
     case "$source" in /*) ;; *) return 3 ;; esac
     case "$installed" in /*) ;; *) return 3 ;; esac
     [ "${source##*/}" = "${installed##*/}" ] || return 3
@@ -478,14 +479,14 @@ svc_bot_enroll_exact() {
     case "$_OS:$state" in
         Linux:*' loaded active')
             systemctl --user enable "$target" || return $?
-            _svc_noted_start "$bot_dir" "$cause" systemctl --user restart "$target" || return $?
+            _svc_noted_start "$bot_dir" "$cause" systemctl --user restart ${ask:+--no-block} "$target" || return $?
             ;;
         Linux:*' loaded inactive')
-            _svc_noted_start "$bot_dir" "$cause" systemctl --user enable --now "$target" || return $?
+            _svc_noted_start "$bot_dir" "$cause" systemctl --user enable --now ${ask:+--no-block} "$target" || return $?
             ;;
         Linux:*' loaded failed')
             systemctl --user reset-failed "$target" || return $?
-            _svc_noted_start "$bot_dir" "$cause" systemctl --user enable --now "$target" || return $?
+            _svc_noted_start "$bot_dir" "$cause" systemctl --user enable --now ${ask:+--no-block} "$target" || return $?
             ;;
         Darwin:'unchanged unloaded inactive')
             _svc_noted_start "$bot_dir" "$cause" launchctl bootstrap "${target%/*}" "$installed" || return $? ;;
@@ -658,6 +659,17 @@ svc_bot_session_observe() (
         printf 'unknown\n'; return 0;
     }
     case "$state" in up|no_handle|no_token) printf 'ready\n' ;; *) printf 'unknown\n' ;; esac
+)
+
+# svc_bot_first_use <bot_dir> <tmpdir>
+# bot_first_use's line for a bot that runs, nothing for a window that shows none of
+# the screens. claudlobby/first_use.py asks, and only of a launch whose session has not
+# reported its start.
+svc_bot_first_use() (
+    case "$1:$2" in /*:/*) ;; *) return 3 ;; esac
+    export TMUX_TMPDIR="$2"
+    . "$_SUPERVISOR_LIB_DIR/lib-common.sh" || return 3
+    bot_first_use "$1" || return 0
 )
 
 # svc_refused <bot_dir>
@@ -1429,10 +1441,11 @@ svc_activation_pause() {
     case "$_OS:$SVC_ACT_LOAD" in Linux:masked|Darwin:unloaded) return 0 ;; *) return 3 ;; esac
 }
 
-# FILE TARGET SAVED [BOT_DIR CAUSE]: the call that starts a bot's unit notes
-# CAUSE for its start-bot.sh (_svc_noted_start).
+# FILE TARGET SAVED [BOT_DIR CAUSE [ask]]: the call that starts a bot's unit notes
+# CAUSE for its start-bot.sh (_svc_noted_start). With `ask`, Linux is asked for
+# that start and it is not waited for: the unit's boot delay goes by meanwhile.
 svc_activation_resume() {
-    local file="$1" target="$2" saved="$3" bot_dir="${4:-}" cause="${5:-}"
+    local file="$1" target="$2" saved="$3" bot_dir="${4:-}" cause="${5:-}" ask="${6:-}"
     [ -f "$file" ] || { _svc_activation_unknown "restore installed file before resume: $file"; return 3; }
     _svc_activation_saved "$saved" || return 3
     _svc_activation_read "$file" "$target" || return 3
@@ -1444,7 +1457,7 @@ svc_activation_resume() {
             _svc_activation_read "$file" "$target" || return 3
             [ "$SVC_ACT_FILE_STATE $SVC_ACT_LOAD" = "$SVC_ACT_OLD_FILE $SVC_ACT_OLD_LOAD" ] || return 3
             if [ "$SVC_ACT_OLD_ACTIVE" = active ]; then
-                _svc_noted_start "$bot_dir" "$cause" systemctl --user start "$target" || return $?
+                _svc_noted_start "$bot_dir" "$cause" systemctl --user start ${ask:+--no-block} "$target" || return $?
             fi
             ;;
         Darwin)
@@ -1455,6 +1468,8 @@ svc_activation_resume() {
     esac
     _svc_activation_read "$file" "$target" || return 3
     [ "$SVC_ACT_LOAD" = "$SVC_ACT_OLD_LOAD" ] || return 3
+    # Nothing can be said yet of a start that was only asked for.
+    [ -z "$ask" ] || return 0
     # Restoring a launchd definition also restores its normal launch policy;
     # the activation owner sequences those starts and owns readiness checks.
     [ "$_OS" = Darwin ] || [ "$SVC_ACT_ACTIVE" = "$SVC_ACT_OLD_ACTIVE" ]
@@ -1463,10 +1478,10 @@ svc_activation_resume() {
 # Exact candidate start after the publication owner verified bytes and quiet
 # ownership. The coordinator holds EX and arms the release-bound unit grant.
 # No enable/install/discovery: timers are started by their exact .timer target.
-# FILE TARGET [BOT_DIR CAUSE]: the call that starts a bot's unit notes CAUSE
-# for its start-bot.sh (_svc_noted_start).
+# FILE TARGET [BOT_DIR CAUSE [ask]]: the call that starts a bot's unit notes CAUSE
+# for its start-bot.sh (_svc_noted_start). `ask` is svc_activation_resume's.
 svc_activation_start() {
-    local file="$1" target="$2" bot_dir="${3:-}" cause="${4:-}"
+    local file="$1" target="$2" bot_dir="${3:-}" cause="${4:-}" ask="${5:-}"
     [ -f "$file" ] || { _svc_activation_unknown "missing candidate: $file"; return 3; }
     case "$_OS" in
         Linux)
@@ -1489,7 +1504,7 @@ svc_activation_start() {
             }
             _svc_activation_read "$file" "$target" || return 3
             [ "$SVC_ACT_LOAD $SVC_ACT_ACTIVE" = 'loaded inactive' ] || return 3
-            _svc_noted_start "$bot_dir" "$cause" systemctl --user start "$target" || return $?
+            _svc_noted_start "$bot_dir" "$cause" systemctl --user start ${ask:+--no-block} "$target" || return $?
             ;;
         Darwin)
             _svc_activation_read "$file" "$target" || return 3
@@ -1653,8 +1668,11 @@ svc_activation_bot_ready() (
     fi
     wait_bridge_ready "$bot_dir" "$ceiling" "$token" "$outcome" || {
         status=$?
-        # Answered, and not ready: the caller names the missing token to the person.
-        [ "$WAIT_BRIDGE_READY_OUTCOME" != no_token ] || { printf 'no-token\n'; return 0; }
+        # Answered, and not ready: the caller names the missing token or the screen to the person.
+        case "$WAIT_BRIDGE_READY_OUTCOME" in
+            no_token) printf 'no-token\n'; return 0 ;;
+            first-use*) printf '%s\n' "$WAIT_BRIDGE_READY_OUTCOME"; return 0 ;;
+        esac
         return "$status"
     }
     socket=$(tmux_socket_for_bot "$bot_dir") || return 3
@@ -1667,7 +1685,9 @@ svc_activation_bot_ready() (
         "$cli" --root "$CLAUDLOBBY_ROOT" _native-session confirm "$bot_dir" "$socket" "$tmpdir" || confirmation=$?
         case "$confirmation" in
             0) break ;;
-            75) ;; # Only a retained launch waiting for its SessionStart hook.
+            # Only a retained launch waiting for its SessionStart hook, which Claude
+            # does not run before its first-use screens are past.
+            75) ! bot_first_use "$bot_dir" || return 0 ;;
             *) return 3 ;;
         esac
         # Share the original readiness ceiling, including the bridge wait.

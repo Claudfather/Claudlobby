@@ -124,6 +124,47 @@
         "state": "refused"
       }
     },
+    "refused-and-closed": {
+      "about": "Asked with `closed_version`: the computer refused the update while it prepared it, and closed it. Nothing was stopped. `an-update-closed-itself` in `runs/check` is the look after it. Without the key this is `unavailable`, exit 6.",
+      "world": "updates",
+      "request": {
+        "action": "update",
+        "input": {
+          "schema_version": 1,
+          "expected_uid": 1000,
+          "closed_version": 1,
+          "expected_installed_revision": "0000000000000000000000000000000000000003",
+          "target_revision": "0000000000000000000000000000000000000004"
+        }
+      },
+      "exit": 4,
+      "answer": {
+        "code": "closed",
+        "operation": "host-update-v1",
+        "schema_version": 1,
+        "state": "refused"
+      }
+    },
+    "that-one-was-closed": {
+      "about": "Asked with `closed_version`: this update was closed, by itself or by a person, so there is nothing to go on with. Without the key this is `no_such_request`.",
+      "world": "updates",
+      "request": {
+        "action": "update-continue",
+        "input": {
+          "schema_version": 1,
+          "expected_uid": 1000,
+          "request_id": "00000000-0000-4000-8000-000000000003",
+          "closed_version": 1
+        }
+      },
+      "exit": 4,
+      "answer": {
+        "code": "closed",
+        "operation": "host-update-continue-v1",
+        "schema_version": 1,
+        "state": "refused"
+      }
+    },
     "what-the-page-is-asked-and-says": {
       "about": "How the website's page and the view inside it do this today; a screen in the website itself needs only the same fields and endings. The view sends `ask`, on a press only, and gets one of `outcomes` back. `ended` has two examples. `reason` is null unless the outcome is `refused`, and is then one of `reasons`. Asking for an update starts nothing: `stopped` means the page brought its own Update offer into view, `refused` with `other` that it has none to show.",
       "by_hand": "Written from the website's lib/workspace-runs.ts, lib/connected-workspace.ts and lib/workspace-update.ts at 07966110; no computer answers this.",
@@ -171,6 +212,26 @@
         "behind": "A check found an older version. The check never updates: offer the update.",
         "current": "It has this version already. Nothing was changed.",
         "updated": "It has this version, by this update."
+      }
+    },
+    "a-start-goes-on": {
+      "about": "A first start that was never handed over goes on, by its `request_id`.",
+      "world": "updates",
+      "request": {
+        "action": "update-continue",
+        "input": {
+          "schema_version": 1,
+          "expected_uid": 1000,
+          "request_id": "00000000-0000-4000-8000-000000000001"
+        }
+      },
+      "exit": 0,
+      "answer": {
+        "operation": "host-update-continue-v1",
+        "request_id": "00000000-0000-4000-8000-000000000001",
+        "schema_version": 1,
+        "state": "updating",
+        "target": "0000000000000000000000000000000000000003"
       }
     }
   }

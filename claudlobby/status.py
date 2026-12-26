@@ -30,10 +30,12 @@ from .config import FleetConfig
 from .plane.presence import derive_presence
 from .paths import Paths, tmux_socket_for_bot
 from .claude_signin import signed_out
-from . import stop_request
+from . import first_use, stop_request
 from .stop_record import read_stop, stop_evidence, unit_installed
+from .task_queries import read_instructions
 from .task_work_queries import CurrentWork, read_fleet_work
 from .uptime import _fmt_duration
+from .waiting_messages import message_ids
 
 log = logging.getLogger("claudlobby.status")
 
@@ -85,18 +87,26 @@ def _bold(t: str) -> str:
 _SVC_UNDETERMINED = "undetermined"
 
 
+@dataclass(frozen=True)
+class OpenAssignment(CurrentWork):
+    #: How far its instructions got (task_queries.read_instructions); None when the record can't tell.
+    instructions_state: str | None = None
+
+
 @dataclass
 class BotStatus:
     name: str
-    state: str = "unknown"  # idle/working/blocked/signed_out/offline/unknown/stopped
+    state: str = "unknown"  # idle/working/blocked/signed_out/first_use/offline/unknown/stopped
     current_task: str | None = None
     # How many assignments are open: more than one means current_task is the
     # first by state, then latest transition, of several (#2179).
     open_assignments: int | None = None
     last_completed: str | None = None
-    work_assignments: tuple[CurrentWork, ...] = ()
+    work_assignments: tuple[OpenAssignment, ...] = ()
     work_issues: tuple[dict, ...] = ()
     work_unavailable: str = ""
+    #: Why no assignment's instructions_state could be read; "" when the read answered.
+    instructions_unavailable: str = ""
 
     @property
     def work_unresolved(self) -> bool:
@@ -130,6 +140,10 @@ class BotStatus:
     stopping_nobody_looks: bool = False
     # state "signed_out": when Claude first refused this bot's sign-in
     signed_out_since: str | None = None
+    # state "first_use": the screen of Claude's that its window waits at (first_use.py)
+    # and what a person does about it
+    first_use: first_use.FirstUse | None = None
+    first_use_do: str | None = None
     # the live context (#2206): transcript_usage.current_context's answer,
     # tokens None with its reason when the transcript cannot answer; model
     # (#2979) is the same call's, None with them
@@ -180,10 +194,24 @@ def _current_service_observations(fleet, paths, bots):
             state = props.get("ActiveState")
             if state not in {"active", "inactive", "failed", "activating", "deactivating"}:
                 continue
+            if props.get("LoadState") == "unloaded":
+                state = "unloaded"  # launchd does not have the job, which is not a job whose launcher ended
             result[bot] = (state == "active", state, bool(unit.installed))
         return result
     except (OSError, ValueError, RuntimeError):
         return unknown
+
+
+def service_running(observed: tuple, live: bool) -> bool:
+    """Whether one bot's service runs, from its ``_current_service_observations`` answer and
+    whether its session is live: the one rule of ``fleet status``, ``bot status`` and ``host doctor``.
+
+    launchd's launcher may end while the bot's private session goes on, so on a Mac an enrolled,
+    loaded job that reads inactive runs as long as its session does. The lifecycle owner's
+    ``_confirm_running`` accepts the same case.
+    """
+    active, state, enrolled = observed
+    return active or bool(enrolled and live and state == "inactive" and platform.system() == "Darwin")
 
 
 def _check_tmux_sessions(fleet, paths, bots=None) -> set[str]:
@@ -499,6 +527,8 @@ def collect_fleet_status(
     plane_fleet = ""
     work = None
     work_unavailable = ""
+    instructions: dict[str, str | None] = {}
+    instructions_unavailable = ""
     plane, plane_unreachable = plane_session(paths)      # the overlay's fleet, else the manifest's
     if plane is not None:
         try:
@@ -518,6 +548,13 @@ def collect_fleet_status(
         try:
             work = read_fleet_work(plane.conn, fleet_uid=plane.pr.fleet_uid(plane.conn, plane.fleet),
                                    fleet=plane.fleet, bot_names=list(fleet.bots))
+            try:
+                instructions = {assignment_id: one.state for assignment_id, one in read_instructions(
+                    plane.conn, [task.current_assignment for task in work.tasks
+                                 if task.open and task.current_assignment is not None],
+                    message_ids(paths.root)).items()}
+            except Exception as exc:             # the work itself was read: only this field is unknown
+                instructions_unavailable = str(exc)
         except Exception as exc:
             work_unavailable = f"the Task snapshot could not answer: {exc}"
         finally:
@@ -536,7 +573,10 @@ def collect_fleet_status(
             bs.current_task = bot_work.current_task
             bs.open_assignments = bot_work.open_assignments
             bs.last_completed = bot_work.last_completed
-            bs.work_assignments = bot_work.assignments
+            bs.work_assignments = tuple(
+                OpenAssignment(**asdict(one), instructions_state=instructions.get(one.assignment_id))
+                for one in bot_work.assignments)
+            bs.instructions_unavailable = instructions_unavailable
             bs.work_issues = tuple(asdict(issue) for issue in work.issues)
             bs.work_unavailable = bot_work.unavailable
         else:
@@ -549,7 +589,8 @@ def collect_fleet_status(
         # names the unit after (com.<fleet>.<bot>), not the bare bot id.
         label = _read_service_label(bot_dir) if current_services is None else ""
         if current_services is not None:
-            bs.service_active, bs.service_sub, _ = current_services[bot_id]
+            bs.service_sub = current_services[bot_id][1]
+            bs.service_active = service_running(current_services[bot_id], bs.tmux_alive)
         elif is_linux:
             bs.service_active, bs.service_sub = _check_systemd_service(bot_id, label)
         elif label:
@@ -588,6 +629,11 @@ def collect_fleet_status(
         refused = signed_out(bot_dir) if bs.tmux_alive else None
         if refused is not None:  # its own record, so it holds with the plane unreachable too
             bs.state, bs.signed_out_since = "signed_out", refused["since"]
+        if bs.tmux_alive and current_services is not None:
+            from .supervision_inventory import Adapter
+            if seen := first_use.waiting(Adapter(paths.package), bot_dir):
+                bs.state, bs.first_use = "first_use", seen
+                bs.first_use_do = seen.way_on(bot_id, fleet.name, bot_dir)
         if not bs.tmux_alive:
             if current_services is not None:
                 installed = current_services[bot_id][2]
@@ -616,8 +662,8 @@ def collect_fleet_status(
 
 
 def _health_indicator(bs: BotStatus) -> str:
-    """Single-char health: o healthy, ~ stale, ! blocked or signed out of Claude, x down, ? not known,
-    - stopped on purpose (#2243)."""
+    """Single-char health: o healthy, ~ stale, ! blocked, signed out of Claude or at its first-use screens, x down,
+    ? not known, - stopped on purpose (#2243)."""
     if bs.state == "stopped":
         return _dim("-")
     if not bs.tmux_alive:
@@ -627,7 +673,7 @@ def _health_indicator(bs: BotStatus) -> str:
         # never undetermined, so the sentinel is only consulted once we know
         # the unit was not reported active.
         return _yellow("?") if bs.service_undetermined else _red("x")
-    if bs.state == "signed_out":
+    if bs.state in {"signed_out", "first_use"}:
         return _red("!")
     if bs.plane_unreachable or bs.work_unavailable or bs.work_unresolved:
         # up by tmux and the service, but the recorded half is unreadable:
@@ -654,7 +700,7 @@ def _state_display(bs: BotStatus) -> str:
         return _green(s)
     if s == "blocked":
         return _yellow(s)
-    if s in {"offline", "down", "signed_out"}:
+    if s in {"offline", "down", "signed_out", "first_use"}:
         return _red(s)
     if s == "stale" or s == "sampling":
         return _yellow(s)      # the record went quiet / not yet polled -- NOT idle
@@ -945,6 +991,8 @@ def format_table(statuses: list[BotStatus], fleet_name: str,
     refused = sum(1 for bs in statuses if bs.state == "signed_out")
     if refused:
         summary_parts.append(_red(f"{refused} signed out of Claude"))
+    if waits := sum(1 for bs in statuses if bs.first_use):
+        summary_parts.append(_red(f"{waits} at Claude's first-use screens (bot status BOT says what to do)"))
     lines.append("  " + ", ".join(summary_parts))
 
     return "\n".join(lines) + "\n"
@@ -984,7 +1032,12 @@ def format_bot_detail(bs: BotStatus) -> str:
                 nobody=bs.stopping_nobody_looks, begun=bs.stopping.begun)]
     if bs.state == "signed_out":
         lines.append(f"  Claude:     signed out since {bs.signed_out_since or 'unknown'}; it needs a new sign-in")
-    lines.append(f"  Service:    {_service_display(bs)} ({bs.service_sub})")
+    if bs.first_use:
+        lines.append(f"  Claude:     {bs.first_use}, and does not get past it by itself:")
+        lines.append(f"              {bs.first_use_do}")
+    ended = bs.service_active and bs.service_sub == "inactive"
+    lines.append(f"  Service:    {_service_display(bs)} "
+                 f"({'its launcher has ended, the session goes on' if ended else bs.service_sub})")
     lines.append(f"  Tmux:       {_tmux_display(bs)}")
     lines.append(f"  Heartbeat:  {_heartbeat_display(bs)}"
                  + (f" (plane unreachable: {bs.plane_unreachable})" if bs.plane_unreachable else ""))
@@ -1000,7 +1053,11 @@ def format_bot_detail(bs: BotStatus) -> str:
               if bs.open_assignments and bs.open_assignments > 1 else "")
         lines.append(f"  Task:       {bs.current_task}{of}")
     for assignment in bs.work_assignments:
-        lines.append(f"  Assignment: {assignment.assignment_id} / {assignment.task_id} ({assignment.state})")
+        told = (f", instructions {assignment.instructions_state}"
+                if assignment.state == "assigned" and assignment.instructions_state else "")
+        lines.append(f"  Assignment: {assignment.assignment_id} / {assignment.task_id} ({assignment.state}{told})")
+    if bs.instructions_unavailable and bs.work_assignments:
+        lines.append(f"  Instructions: unknown ({bs.instructions_unavailable})")
     if bs.last_completed:
         lines.append(f"  Last:       {bs.last_completed}")
     if bs.work_unavailable:
@@ -1024,6 +1081,8 @@ def format_json(statuses: list[BotStatus], fleet_name: str,
                 "name": bs.name,
                 "state": bs.state,
                 "service_active": bs.service_active,
+                # "inactive" beside a true service_active: a Mac launcher that has
+                # ended while its session goes on (service_running)
                 "service_sub": bs.service_sub,
                 # Explicit: the obvious scripted read is `if not
                 # service_active`, which is the same collapse this fixes.
@@ -1050,6 +1109,8 @@ def format_json(statuses: list[BotStatus], fleet_name: str,
                 "work_issues": list(bs.work_issues),
                 "work_unresolved": bs.work_unresolved,
                 "work_unavailable": bs.work_unavailable or None,
+                # why every instructions_state above is null, else null
+                "instructions_unavailable": bs.instructions_unavailable or None,
                 # #2243: null unless state is "stopped"
                 "stopped_since": bs.stopped_since,
                 "stopped_by": bs.stopped_by,
@@ -1066,6 +1127,8 @@ def format_json(statuses: list[BotStatus], fleet_name: str,
                 "stopping_nobody_looks": stop and bs.stopping_nobody_looks,
                 # null unless state is "signed_out"
                 "signed_out_since": bs.signed_out_since,
+                # null unless state is "first_use": the screen, and what to do
+                "first_use": bs.first_use and {"screen": bs.first_use.screen, "do": bs.first_use_do},
             }
         )
     payload: dict = {"fleet": fleet_name, "bots": bots}

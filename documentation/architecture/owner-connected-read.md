@@ -32,10 +32,10 @@ Under `/api/owner/connected/`:
 
 | Door | Input | Success |
 | --- | --- | --- |
-| POST challenge | JSON `{}`, no credential | 202 awaiting_session_assertion, version1, nonce, issuer, host_uid, operational_origin, binding_revision/generation, expires_at |
+| POST challenge | JSON `{}` or `{"session":"lent"}` ([below](#a-session-for-a-connection-over-the-websites-page)), no credential | 202 awaiting_session_assertion, version1, nonce, issuer, host_uid, operational_origin, binding_revision/generation, expires_at |
 | POST issue | exactly `{nonce,assertion}`, no credential | 200 ready plus token |
 | GET status | one Authorization: Bearer token | 200 ready without token |
-| POST renew | bearer and JSON `{}` | 200 ready plus replacement token, old token invalid; 403 once the session is 30 days past its sign-in |
+| POST renew | bearer and JSON `{}` | 200 ready plus replacement token, old token invalid; 403 once the session is 30 days past its sign-in (a lent one: 11 h 45 min) |
 | POST logout | bearer and JSON `{}` | 200 version1 signed_out |
 | GET/HEAD read/<suffix> | bearer, canonical queries | unchanged canonical read envelope or SSE |
 
@@ -78,10 +78,37 @@ binding_generation,operational_origin. The profile names the canonical
 direct-to-host read protocol, not cookie authentication. Holding a profile is not
 authentication.
 
+## A session for a connection over the website's page
+
+A device that isn't on Tailscale can reach a computer over the website's page. That
+connection gets a session of its own kind, a lent one. It can read what the app shows and
+send where the person allowed it, and it is over 12 hours after its sign-in.
+
+- **Asking:** the app sends `{"session":"lent"}` with the challenge and gets the usual answer
+  plus `"session":"lent"`. A version that doesn't know the kind answers 400 `invalid_request`
+  to a linked owner. An app that gets that answer says that the computer needs an update; it
+  never asks for an ordinary session over this connection instead.
+- **The statement:** the 14 claims above plus `endpoint_origin`, the address the website has
+  saved for this computer. Its purpose is `claudfather-workspace-host-lent-session-v1`. The
+  host accepts it only when `endpoint_origin` is exactly its own configured address:
+  lower case, and a port only when it isn't 443. The challenge and the statement have to name
+  the same kind: a session is always of the kind that was asked for. The website can't widen
+  what the session may do: the lists are the host's.
+- **Reads:** overview, fleets, waiting, keys, jobs, finished, presence, tasks, tasks/wi_ID,
+  channel, inventory, org and equipment.
+- **Actions:** context, send and receipt, for a message and for an answer to a bot's question,
+  each under the person's own permission for that team.
+- **Everything else answers 403,** setup and Claude's sign-in included. A door added later is
+  closed to such a session until it is opened to one by name.
+- **Its end:** renewal keeps the kind and stops 15 minutes before the 12 hours are over, so the
+  last token ends with them, by the computer's clock. The answers to issue, status and renew carry `"session":"lent"`.
+- **Stored** in the same tables, the challenge and the session each under `lent:` and its
+  digest. An older version finds neither there and refuses.
+
 ## Canonical reads and loss
 
 The read prefix maps once onto the SAME canonical view instance and sampler:
-summary,overview,fleets,channel,tasks,exact tasks/wi_ID,waiting,finished,identities,inventory,org,
+summary,overview,fleets,channel,tasks,exact tasks/wi_ID,waiting,keys,jobs,finished,identities,inventory,org,
 utilization,equipment,search,grid,presence,trust,stream. No action, root, asset or
 arbitrary added route is exposed. Canonical query/window/ownership/source
 snapshot contracts remain authoritative, including detail beyond the board cap.
@@ -183,7 +210,7 @@ SSH route). It is admitted by the
 connected session alone, checked before and after, and it writes nothing. It
 answers
 
-`{"version":1,"revision":<installed source revision>,"computer":"started"|"not_started","provider":{"state":"not_linked"|"linked"|"signed_out"|"unknown","link":"available"|"not_here"},"team":{"state":"none","start":{"state":"none"},"requests_waiting":<count>|null,"projects_change":null},"teams":<count>|null,"bots":[],"helper":{"state":"asleep"|"later"}}`
+`{"version":1,"revision":<installed source revision>,"computer":"started"|"not_started","provider":{"state":"not_linked"|"linked"|"signed_out"|"unknown","link":"available"|"not_here"},"team":{"state":"none","start":{"state":"none"},"choices":1,"requests_waiting":<count>|null,"projects_change":null},"teams":<count>|null,"bots":[],"helper":{"state":"asleep"|"later"}}`
 
 `revision` is the installed source revision, so a view can tell when the
 computer is behind the website. `computer` is `started` for a computer started with
@@ -254,17 +281,26 @@ A team start's update is a team preparation too, so `team.state` reads
 `launch_unfinished` while one is unfinished after its dispatch, and the starter
 team read is null then. `team.start` says where a team start on this computer
 stands ([first-team setup](../first-team-setup.md#a-first-team-on-a-started-computer)):
-`none`; `planning` while a plan is being made; `planned` while an unexpired plan
-is kept and nothing started; `launching` from dispatch until the team runs and
+`none`, with a `line` when the last start was cut off before it was handed to the
+updater (nothing of it runs, and the next start clears it); `planning` while a
+plan is being made; `planned` while an unexpired plan is kept and nothing started;
+`launching` while a start is prepared, and from dispatch until the team runs and
 its finish settles; `goal_unsent` when the team runs and no finish is running or
 settled (the computer run's team intent with no goal sends it:
 [first-team setup](../first-team-setup.md#the-computer-runs-team-intent));
 `unfinished`, the same for a start with no goal (the same intent finishes it, and
 nothing is sent; both also after a later update);
-`failed` with `request_id` and core's `line` (an update that stopped, a
-start that stopped after its preparation finished, or a team file kept aside, whose line
-names where); `running` once the finish settled, with its `goal`
-(`state` and `reason` only; `state` is `none` for a start with no goal); and
+`failed` with `request_id`, core's `line` and `bots`: an update that stopped, or whose job
+is seen to be gone (killed, or the computer restarted), which goes on by that
+request; or a cleared start whose changed team file was kept, with `kept_file`
+naming where, which a team run with `again` passes over. `bots` lists the bots this start recorded as
+not brought up, `{"name", "why"}` each. It is empty when there is none on record, also when only something
+other than a bot is down. `why` is `waits_at_a_question` (its window shows a question that Claude asks before
+its first use), `signed_out` (Claude refused its sign-in, and no other was saved since), `not_started` (it did
+not come up, or did not report in time) or `other`; `running` once the finish settled, with its `goal`
+(`state` and `reason` only; `state` is `none` for a start with no goal), `live`
+(`up`, `down`, `sampling` or `unknown`) and `down`, the names of the team's bots
+that were found down, or null when nobody can say; and
 `unknown` when it cannot be read. A start cleared before dispatch reads as nothing
 started. A view that finds no `start` key is talking to an older core. `helper` is
 `asleep` until Claude is linked, then `later`. Later versions add keys and states

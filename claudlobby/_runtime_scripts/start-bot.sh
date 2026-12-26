@@ -148,58 +148,16 @@ fi
 
 cd "$BOT_DIR"
 
-# --- Headless consent pre-acceptance -----------------------------------------
-# Claude Code prompts for TOS/permission-mode consent on first run. In headless
-# (tmux-supervised) mode this blocks indefinitely — no human to click "accept".
-# Pre-set the skip flags in ~/.claude/settings.json so the prompt never fires.
-CLAUDE_SETTINGS="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json"
-if command -v jq >/dev/null 2>&1; then
-    _consent_ok=0
-    [ -f "$CLAUDE_SETTINGS" ] && \
-        jq -e '.skipAutoPermissionPrompt == true and .skipDangerousModePermissionPrompt == true' \
-            "$CLAUDE_SETTINGS" >/dev/null 2>&1 && _consent_ok=1
-
-    if [ "$_consent_ok" -eq 0 ]; then
-        # Serialize with other bots — mass restart can race on this file.
-        _do_consent_update() {
-            _tmp=$(safe_mktemp)
-            if [ -f "$CLAUDE_SETTINGS" ] && jq -e '.' "$CLAUDE_SETTINGS" >/dev/null 2>&1; then
-                jq '.skipAutoPermissionPrompt = true | .skipDangerousModePermissionPrompt = true' \
-                    "$CLAUDE_SETTINGS" > "$_tmp" && mv "$_tmp" "$CLAUDE_SETTINGS"
-            else
-                printf '{"skipAutoPermissionPrompt":true,"skipDangerousModePermissionPrompt":true}\n' > "$CLAUDE_SETTINGS"
-            fi
-            echo "$(ts_iso) CONSENT pre-accepted permission prompts in $CLAUDE_SETTINGS" >> "$BOT_DIR/logs/startup.log" 2>/dev/null || true
-        }
-        # with_lock opens the lock file before calling the updater.
-        mkdir -p "$(dirname "$CLAUDE_SETTINGS")"
-        with_lock "${CLAUDE_SETTINGS}.lock" _do_consent_update
-    fi
-fi
-# --- end headless consent ----------------------------------------------------
-
-# --- Workspace trust for the bot's own dir (#970) ----------------------------
-# Without projects["<bot dir>"].hasTrustDialogAccepted, Claude Code ignores the
-# composed .claude/settings.local.json. Measured on this host: 21 of 21
-# production bot dirs had no project entry at all, while the throwaway bots the
-# validation harnesses create DID — because those harnesses seed trust and the
-# production boot path never did. The test environment differed from production
-# in exactly the variable under test, which is why this survived.
-#
-# Merges one key into the existing config; never rewrites it. Non-fatal.
-seed_workspace_trust "$BOT_DIR" || true
-# --- end workspace trust -----------------------------------------------------
-
-# --- First-run onboarding in a profile kept for the bots ----------------------
-# On a browser installation, website setup signs the bots profile in
-# (CLAUDE_CONFIG_DIR from bot.conf) and nothing else ever opens it, so claude
-# starts on its first-run screens: a colour theme, then a notice. Headless,
-# they wait for a key nobody presses and the start times out. Neither is a
-# consent, so mark onboarding done for the version this bot launches. Every
-# terminal installation, and any default ~/.claude, is left alone.
-# Merges two keys, never rewrites the file. Non-fatal.
-seed_account_onboarding || true
-# --- end first-run onboarding --------------------------------------------------
+# --- What this bot's Claude would otherwise ask -------------------------------
+# Nobody sits at a supervised window, so a question there stops the start.
+# seed_claude_profile (lib-common.sh) answers them in Claude's own files: the
+# permission prompts, the bot's folder (#970: until it is trusted, Claude also
+# ignores the composed .claude/settings.local.json) and, on a browser
+# installation, the first-run screens. Here for the plugin commands below, and
+# once more right before the launch: every other Claude of this account saves the
+# same files in between. Without the log when that cannot be opened.
+setup_log_dir "$BOT_DIR/logs/startup.log" 2>/dev/null || true
+seed_claude_profile "$BOT_DIR" 2>>"$BOT_DIR/logs/startup.log" || seed_claude_profile "$BOT_DIR" || true
 
 # --- Copies of the declared git projects ---------------------------------------
 # Clone each declared project this bot has no copy of into projects/<name>,
@@ -338,9 +296,13 @@ chmod 600 "$BOT_ENV_FILE"
 # tooling cannot come to disagree with the runtime about where a credential
 # resolves from (#1214 / #1226). This block is now a consumer, not a second
 # copy of the answer.
+#
+# Each tier is sourced under `set -a`, so a line may be written with or without
+# `export` (#1664). A new tmux server also has what source_env_tiered exported
+# above; one that outlived the last session has only what it was started with.
 while IFS= read -r _sb_env_tier; do
     [ -n "$_sb_env_tier" ] || continue
-    printf '. %q\n' "$_sb_env_tier" >> "$BOT_ENV_FILE"
+    printf 'set -a\n. %q\nset +a\n' "$_sb_env_tier" >> "$BOT_ENV_FILE"
 done < <(env_tier_present_files "$BOT_DIR" "${FLEET_NAME:-}")
 
 # Source bot.conf — the SSOT for all compositor-generated config.
@@ -489,6 +451,9 @@ if [ "$_sb_plugin_startup_policy" = manage ] && command -v "$CLAUDE" >/dev/null 
     done
 fi
 
+# The last look at Claude's own files, minutes after the first at times.
+seed_claude_profile "$BOT_DIR" 2>>"$BOT_DIR/logs/startup.log" || seed_claude_profile "$BOT_DIR" || true
+
 bot_session_spawn "$TMUX_SOCKET" "$TMUX_SESSION" "$CLAUDE_CMD"
 
 # Spawn marker — its mtime is this bot's last session (re)start. fleet-pulse
@@ -583,7 +548,10 @@ fi
 # stretching the ceiling itself (a "90s" wait once ran five minutes this way).
 # It logs nothing and never exits — every line below and the exit on a crashed
 # session are this script's own, exactly as they were when the loop was inline.
-if _bstate="$(wait_bridge_ready_state "$BOT_DIR" "$_rc_timeout_s" "$_session_pid" "$_pretoken" "$TMUX_SESSION" "$TMUX_SOCKET")"; then
+# trap - ERR as at the launch above, here and in the two reads of the bridge below: a
+# bridge that is not there is an answer, recorded as such, and bash 3.2 would add a
+# critical script_error.
+if _bstate="$(trap - ERR; wait_bridge_ready_state "$BOT_DIR" "$_rc_timeout_s" "$_session_pid" "$_pretoken" "$TMUX_SESSION" "$TMUX_SOCKET")"; then
     _wait_rc=0
 else
     _wait_rc=$?
@@ -617,6 +585,8 @@ case "$_wait_rc" in
             # remedy differs: this one usually means the outgoing session never
             # released the slot, not that bring-up failed.
             echo "$(ts_iso) TIMEOUT — ${_elapsed}s elapsed (wall clock), a Telegram poller is up but owned by another session (not ours), proceeding anyway" >> "$LOG"
+        elif [ "$_bstate" = first_use ] && _first_use="$(trap - ERR; first_use_note "$TMUX_SOCKET" "$TMUX_SESSION")"; then
+            echo "$(ts_iso) $_first_use" >> "$LOG"
         else
             echo "$(ts_iso) TIMEOUT — ${_elapsed}s elapsed (wall clock), last bridge_state=${_bstate}, proceeding anyway" >> "$LOG"
         fi
@@ -633,7 +603,7 @@ case "$_wait_rc" in
         # it and say so. A plain file read: no matching, no attribution, no causal
         # claim -- see mcp_auth_cache_note. Silence here is informative in its own
         # right, telling the operator this timeout is NOT that signature.
-        _auth_cache_note="$(mcp_auth_cache_note "$BOT_DIR" 2>/dev/null || true)"
+        _auth_cache_note="$(trap - ERR; mcp_auth_cache_note "$BOT_DIR" 2>/dev/null || true)"
         [ -z "$_auth_cache_note" ] || echo "$(ts_iso) $_auth_cache_note" >> "$LOG"
         # THREE states, because there are three answers and a boolean carries two.
         # A cache that could not be READ is not a cache that is CLEAR, and `false`
@@ -712,7 +682,7 @@ rm -f "${_starting:-}" 2>/dev/null || true
 # Code's decision in it (CHANNEL_DECISION_WAIT_S, #2423). The log can come after
 # the poller, and the decision follows the server's connect by a fraction of a
 # second; a session whose log never comes takes the whole wait.
-_bridge_out="$(bridge_bringup_verify "$BOT_DIR" "$(dirname "$BOT_DIR")" 0 "$_session_pid")"
+_bridge_out="$(trap - ERR; bridge_bringup_verify "$BOT_DIR" "$(dirname "$BOT_DIR")" 0 "$_session_pid")"
 # The channel verdicts carry their detail after a tab (#2423).
 IFS=$'\t' read -r _bridge_verdict _bridge_detail <<<"$_bridge_out"
 case "$_bridge_verdict" in
@@ -725,10 +695,25 @@ case "$_bridge_verdict" in
     missing:no_token) # keepalive never restarts a bot for this: no restart brings a token
         echo "$(ts_iso) BRIDGE_MISSING no_token — escalated tmux-first; keepalive CANNOT heal this one: start-bot.sh found no Telegram token for this bot; set it in the bot's own .env file, then stop and start the bot" >> "$LOG" ;;
     missing:*)
-        # "keepalive owns heal" is right for every other cause of a missing bridge
-        # but one. With the host-global MCP auth cache armed, keepalive restarts the
-        # bot, the restart re-reads the SAME cache, the poller is skipped again,
-        # and the ladder cannot converge -- the restart-immunity in #1358. An
+        # keepalive restarts a bot for a missing poller only where bridge_heal
+        # is on, which it reads from bot.conf and never from a .env file, and
+        # only once no other session's poller is up (#1613). And a window at a
+        # first-use screen of Claude's comes back to it at a restart.
+        _bridge_heal="$(bot_conf_get "$BOT_DIR" OBSERVABILITY_BRIDGE_HEAL 0)"
+        if [ -n "${_first_use:-}" ]; then
+            _bridge_remedy="keepalive CANNOT heal this one: see the FIRST_USE line above"
+        elif [ "$_bridge_verdict:$_bridge_heal" = missing:not_mine:1 ]; then
+            _bridge_remedy="keepalive does NOT heal this one yet: another session holds the poller, and keepalive restarts this bot once that one exits"
+        elif [ "$_bridge_verdict" = missing:not_mine ]; then
+            _bridge_remedy="keepalive does NOT heal this one: bridge_heal is off, so inbound stays dark until the session that holds the poller exits and this bot is restarted"
+        elif [ "$_bridge_heal" = 1 ]; then
+            _bridge_remedy="keepalive owns heal"
+        else
+            _bridge_remedy="keepalive does NOT heal this one: bridge_heal is off, so inbound stays dark until a restart"
+        fi
+        # With the host-global MCP auth cache armed no restart helps: it re-reads
+        # the SAME cache and the poller is skipped again, so the ladder cannot
+        # converge -- the restart-immunity in #1358. An
         # operator reading this line during a stall is being pointed at the one
         # remedy that provably cannot work, which is worse than saying nothing.
         #
@@ -741,13 +726,13 @@ case "$_bridge_verdict" in
                 echo "$(ts_iso) BRIDGE_MISSING ${_bridge_verdict#missing:} — escalated tmux-first; keepalive CANNOT heal this one: see the AUTH_CACHE_ARMED line above" >> "$LOG"
                 ;;
             null)
-                # Undetermined is not clear. Promising the keepalive remedy here
+                # Undetermined is not clear. Promising the restart remedy here
                 # would be the same over-claim as auth_cache_armed:false, on the
                 # line an operator reads mid-stall.
-                echo "$(ts_iso) BRIDGE_MISSING ${_bridge_verdict#missing:} — escalated tmux-first; keepalive owns heal UNLESS the auth cache is armed, which could NOT be determined: see the AUTH_CACHE_UNKNOWN line above" >> "$LOG"
+                echo "$(ts_iso) BRIDGE_MISSING ${_bridge_verdict#missing:} — escalated tmux-first; $_bridge_remedy. No restart helps if the auth cache is armed, which could NOT be determined: see the AUTH_CACHE_UNKNOWN line above" >> "$LOG"
                 ;;
             *)
-                echo "$(ts_iso) BRIDGE_MISSING ${_bridge_verdict#missing:} — escalated tmux-first; keepalive owns heal" >> "$LOG"
+                echo "$(ts_iso) BRIDGE_MISSING ${_bridge_verdict#missing:} — escalated tmux-first; $_bridge_remedy" >> "$LOG"
                 ;;
         esac
         ;;

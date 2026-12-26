@@ -16,7 +16,7 @@ from tests.deadline_clock import bounded, move_clock, status
 from tests.test_plane_owner_feedback import gateway  # noqa: F401
 from tests.fixtures.current_runtime import current_runtime as cold, tmp_path  # noqa: F401
 from tests.test_task_read_cli import active  # noqa: F401
-from tests.connected_session import ACTIONS as PREFIX, HOST, ORIGIN, OWNER, owner_service
+from tests.connected_session import ACTIONS as PREFIX, HOST, ORIGIN, OWNER, issue, owner_service
 
 
 ConnectedGateway = namedtuple(
@@ -153,6 +153,11 @@ def test_website_roads_carry_no_permission_actions_even_with_a_grant(connected_a
         response = post(fixture, operation, proposal)
         assert response.status_code == 403, operation
         assert response.json() == {"state": "denied", **({"effect": "not_started"} if operation == "send" else {})}
+    # Stopping and starting a team is the computer run's too: no connected session has a name for it.
+    for kind in ("stop", "stop_team", "start", "start_again", "run_team"):
+        assert post(fixture, "context", {"room": "example", "kind": kind}).status_code in (400, 403, 422), kind
+        for operation in ("prepare", "send", "receipt"):
+            assert post(fixture, operation, {**proposal, "kind": kind}).status_code in (400, 403, 422), (kind, operation)
     for kind in ("mission", "Permission", "", None, 7):
         assert post(fixture, "context", {**task, "kind": kind}).status_code == 403
     # The SSH carrier compiles messages and answers only; a permission payload never reaches the app.
@@ -469,3 +474,32 @@ def test_the_ssh_road_carries_an_answer_and_no_other_shape_of_one(connected_acti
     for kind in ("message", "nudge", "feedback", "permission"):
         with pytest.raises(ValueError):
             operation_request("action-context", {**room, "kind": kind}, "A" * 43, None)
+
+
+def test_a_lent_session_sends_where_the_person_allowed_it_and_does_nothing_else(connected_actions, monkeypatch):
+    calls = receiver(monkeypatch)
+    lent = connected_actions._replace(token=issue(connected_actions.access, connected_actions.owner.principal, lent=True).token)
+    assert post(lent, "context", {"room": "example"}).status_code == 403  # no permission for the team yet
+    for kind in ("message", "nudge", "feedback", "answer"):
+        allow(connected_actions, kind)
+    message = row(lent, "message")
+    sent = post(lent, "send", {**message, "body": "Hello"})
+    assert sent.status_code == 200 and sent.json()["status"] == "delivered", sent.text
+    assert post(lent, "receipt", message).json()["status"] == "delivered"
+    # An answer gets as far as with any other session: here, to a question that isn't there.
+    told = context(lent, "answer")
+    press = {"request_id": str(uuid4()), "kind": "answer", "scope": told["scope"], "submitted_at": "2027-01-15T08:00:00Z",
+             "target": {"recipient": "actor_" + "1" * 32, "task_id": "wi_" + "1" * 32, "question_id": "ev_" + "1" * 32}}
+    assert post(lent, "send", {**press, "body": "Yes."}).json()["status"] == "not_found"
+    assert post(lent, "receipt", press).json()["status"] == "unknown"
+    before = len(calls)
+    for kind in ("nudge", "feedback"):
+        payload = row(connected_actions, kind)
+        assert post(lent, "context", {"room": "example", "kind": kind}).status_code == 403
+        for operation in ("prepare", "receipt", "send"):
+            assert post(lent, operation, payload).status_code == 403
+    for operation in ("prepare", "mission-read", "mission-preview", "mission-recompose", "mission-status"):
+        assert post(lent, operation, message).status_code == 403
+    assert len(calls) == before
+    connected_actions.access.revoke_messages(expected_owner=connected_actions.owner, fleet_uid=connected_actions.ctx.fleet_uid)
+    assert post(lent, "send", {**message, "request_id": str(uuid4()), "body": "Hello"}).status_code == 403

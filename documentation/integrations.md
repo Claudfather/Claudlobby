@@ -2,7 +2,7 @@
 
 Every bot connects to external services via MCP (Model Context Protocol) servers configured in `.mcp.json`. This guide covers setup for each integration.
 
-`.mcp.json` is generated, so don't write it by hand: add the name to the bot's `mcp:` list in `fleet.yaml`, set its variables in `.env` (`chmod 600` a `.env` you make by hand, so it is for your user only), and apply with `host update apply FULL_COMMIT`. The JSON blocks below show the shape; the entries claudlobby composes, with their pinned versions, are in `library/mcp/`.
+`.mcp.json` is generated, so don't write it by hand: add the name to the bot's `mcp:` list in `fleet.yaml`, set its variables in `.env` (`chmod 600` a `.env` you make by hand, so it is for your user only), and apply with `claudlobby host update apply`. The JSON blocks below show the shape; the entries claudlobby composes, with their pinned versions, are in `library/mcp/`.
 
 ## Core Integrations
 
@@ -368,7 +368,7 @@ Database branches, queries, project management.
 
 **Skills:** `/claudna:neon info` (schema overview), `/claudna:neon query` (run SQL), `/claudna:neon branch` (create/list/delete branches — copy-on-write, cents per branch).
 
-**Setup:** set `NEON_API_KEY` — fleet-tier env var, no `neon auth` needed. See [library/integrations/neon.md](../library/integrations/neon.md).
+**Setup:** set `NEON_API_KEY` — fleet-tier env var, no `neon auth` needed. For an account in an organization, set `NEON_ORG_ID` too. See [library/integrations/neon.md](../library/integrations/neon.md).
 
 ### DigitalOcean
 

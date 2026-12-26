@@ -29,6 +29,19 @@ On the brief's `work`:
 Each item names its task's workstream (`workstream_id`, null for a task in no
 workstream), and the text view groups the open tasks by workstream.
 
+How far an assignment's instructions got is its `instructions_state`: in `assignment show`,
+in the brief's `work.items[].assignment`, in `fleet status`'s `work_assignments`, and by
+assignment ID in the inbox's `work.instructions_states`. The newest delivery counts.
+- `none`: no delivery is on record.
+- `waits`: nothing was typed yet, and they go in by themselves once the bot is free
+  (`assignment deliver --when-idle`). `assignment show` has the end of the wait under
+  `delivery.waiting`.
+- `typed`: they were typed, or may have been, and nothing shows yet that they arrived.
+- `received`: they arrived. That is not the bot's acceptance.
+- `not_in`: every attempt failed, or they arrived cut or altered.
+- null: the record can't tell (an older assignment that names no message, or a delivery
+  without an attempt on record), or a person holds the assignment.
+
 On the brief's `reports`:
 Unacknowledged report rows (`reports.unacked`) are in the fleet manager's view only, the
 oldest 50; any other view carries their number (`reports.count`) and the command that
@@ -47,8 +60,14 @@ the selected private session and native enrollment; it does not inspect another
 process by name. Use `claudlobby --json bot logs BOT` or the manager's
 `claudlobby --json fleet logs` for bounded file tails.
 
-`claudlobby --json fleet utilization` reports busy share and observed seconds from
-Plane heartbeat samples alongside canonical task assignments.
+`claudlobby --json fleet utilization` says who got the fleet's work: for each bot,
+over the last 24 hours and the last 7 days, the tasks it got, how they ended, the
+median time to that end and the time it had no open task, beside its busy share and
+observed seconds from Plane heartbeat samples. Useful before several tasks are handed
+out, and for a look back at the week: `got_nothing` names the bots that got no task,
+the manager left out, and `secs_without_open_work` shows who had room. `work_meaning`
+says what each count is; null is unknown, never 0, and a median is also null when
+nothing ended.
 
 `claudlobby --json fleet reconcile` reads declared, enrolled, and session state
 separately without repairing it.
@@ -156,7 +175,7 @@ The manager can run `claudlobby --json fleet reload` to refresh the selected
 plugins and mark running bots for reload when idle. Read `plugins_refreshed`
 and `bots_marked` in the result. This command does not compose configuration
 or change enrollment; authored configuration changes need the operator's
-`host update apply FULL_COMMIT`.
+`claudlobby host update apply`.
 
 The manager can run `claudlobby --json fleet pulse` for a fleet health sweep.
 `data.tick == "completed"` means the sweep finished; inspect its summary for bot health.
@@ -230,7 +249,26 @@ manager moves its deadline on the same assignment, recording only:
 The manager records a request for human guidance, including before assignment,
 with `task escalate TASK_ID --question "The decision needed" --request-id UUID`.
 Escalation leaves the task open; recording it does not prove a human was
-notified. The manager records a nudge on an open task, such as one an operator
+notified. The question then waits until a person answers it, it is taken back or
+the task ends, whatever else is recorded on the task. At most 10 questions wait on
+one task, and `task escalate` refuses the next: take one back, or put what you want
+to ask into one question.
+
+```bash
+claudlobby --json task question show QUESTION_ID
+claudlobby --json task question withdraw QUESTION_ID --request-id UUID
+```
+
+`fleet inbox` lists each waiting question with its `question_id`. `show` gives its
+`state`: `waiting`, `answered` with the `answer` and who gave it in `ended_by`,
+`withdrawn`, `task_ended`, or `passed` for an older question whose task moved on.
+`answer_withheld` means that the team keeps no words, so only the message has them.
+Take a question back when the answer reached you another way or you no longer need
+it: nothing else closes it while its task is open. An answer that says yes to a
+merge, deploy, spend or delete is still not that permission: request it with
+`task permission request`.
+
+The manager records a nudge on an open task, such as one an operator
 asks for, with
 `claudlobby --json task nudge TASK_ID --reason "Why this needs attention" --request-id UUID`;
 `--by ACTOR` records whose request it was. The task fact and manager request
@@ -271,7 +309,7 @@ On the guide's deadline watch (`work.items[].attention` in the brief):
 | --- | --- | --- |
 | `not_due` | Before its deadline, or open-ended. | The deadline passes. |
 | `overdue` | Past its deadline, no progress since its dispatch in the last 45 minutes, and your session has run since the dispatch. | You record progress, or the assignment ends. |
-| `orphaned` (`respawned_after_dispatch`) | The same, but your session started after the dispatch, so the session that received it has ended. The assignment is still open and still yours. | You record progress, or the assignment ends. |
+| `orphaned` (`respawned_after_dispatch`) | The same, but your session started after the dispatch, and after its instructions last went in, so the session that received them has ended. The assignment is still open and still yours. | You record progress, or the assignment ends. |
 | `past_due` (`progress_grace`) | Past its deadline, held back by a progress report made since its dispatch and under 45 minutes old. | 45 minutes after that report it reads `overdue` or `orphaned` again; a newer report holds it back again. |
 | `past_due` (`max_age_cap`) | More than 24 hours after the dispatch or, once the manager has moved the deadline, after the move or the new deadline, whichever is later: aged out, no longer flagged, and not resolved. | The assignment ends. |
 | `unknown` | The watch could not read some of its evidence (the brief's `DEGRADED` section says which). It says nothing about the assignment. | The evidence becomes readable. |

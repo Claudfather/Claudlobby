@@ -13,6 +13,7 @@ from tests.plane_setup import initialize_plane
 
 import json
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -153,7 +154,7 @@ def test_connections_are_query_only(tmp_path):
 
 @pytest.mark.parametrize("path", ["/api/summary", "/api/channel",
                                   "/api/tasks", "/api/waiting", "/api/identities",
-                                  "/api/fleets", "/api/overview"])
+                                  "/api/fleets", "/api/overview", "/api/keys", "/api/jobs"])
 def test_absent_db_is_a_typed_state(client, path):
     body = client.get(path).json()
     assert body["state"] == "absent"
@@ -1441,7 +1442,8 @@ def test_overview_is_one_row_per_fleet_plus_the_host(tmp_path, monkeypatch):
         conn.set_trace_callback(queries.append)
         return conn
     monkeypatch.setattr(view, "_ro_conn", traced_connect)
-    client = TestClient(create_app(tmp_path, sampler=_TwinSampler(), package=source_package()))
+    package = replace(source_package(), source_revision="b" * 40)
+    client = TestClient(create_app(tmp_path, sampler=_TwinSampler(), package=package))
     ov = client.get("/api/overview").json()
     assert not any("COUNT(" in query.upper() and "INGEST_LEDGER" in query.upper()
                    for query in queries)
@@ -1468,6 +1470,7 @@ def test_overview_is_one_row_per_fleet_plus_the_host(tmp_path, monkeypatch):
     assert (h["spool_files"], h["spool_state"]) == (0, "ok")
     assert isinstance(h["ingest_lag_s"], float)
     assert h["rows"] is None and h["rows_reason"] == "not_counted"
+    assert h["version"] == "b" * 40
     # Exact counts remain available when the operator requests diagnostics.
     summary = client.get("/api/summary?counts=true").json()
     assert summary["state"] == "ok" and summary["data"]["counts"]["ingest_ledger"] > 0
@@ -1553,6 +1556,7 @@ def test_overview_discloses_a_missing_live_poll_and_a_malformed_policy(tmp_path)
     # nothing at all under a malformed file — CaptureConfigError — so no body is
     # stored on the strength of this display.)
     assert {r["capture"] for r in ov["fleets"]} == {"full"}
+    assert ov["host"]["version"] is None, "this copy has no commit to name"
 
 
 # --- chunk L (#1479): what the operator reads ---------------------------------
@@ -1747,6 +1751,14 @@ def test_board_joins_canonical_task_delivery_not_only_dispatch_msg_id(tmp_path):
     assert rows[fine]["attention"] is False
     assert rows[fine]["delivery"]["integrity"] == "unconfirmed"
     assert rows[stray]["attention"] is False and rows[stray]["delivery"] is None
+    # How far the instructions got (#3578), on the card and on the task's own page. Without a delivery an older
+    # producer's assignment can't tell.
+    assert {name: rows[name]["current_assignment"]["instructions_state"] for name in (failed, queued, fine, stray)} == {
+        failed: "not_in", queued: "typed", fine: "typed", stray: None}
+    client = TestClient(create_app(tmp_path, package=source_package()))
+    page = client.get("/api/tasks/wi_" + "c1" * 16 + "?fleet=f").json()["data"]["task"]
+    assert page["delivery"] == {"message_id": "msg_" + "c1" * 16, "integrity": None}
+    assert page["current_assignment"]["instructions_state"] == "not_in"
 
 
 def test_overview_attention_is_the_boards_owning_fleet_count(tmp_path):
@@ -1781,9 +1793,9 @@ def test_overview_summary_skips_board_presentation_and_delivery_evidence(tmp_pat
     # only the board's presentation and extra evidence reads are unnecessary.
     def no_cards(*args, **kwargs):
         pytest.fail("overview constructed board presentation")
-    for name in ("_fetch_tasks", "_task_assignment", "_task_event"):
+    for name in ("_fetch_tasks", "_task_assignment", "_task_event", "read_instructions"):
         monkeypatch.setattr(view, name, no_cards)
-    for name in ("NUDGE_STATE_SQL", "ASSIGNMENT_DELIVERY_MSG_SQL", "DELIVERY_STATUS_SQL"):
+    for name in ("NUDGE_STATE_SQL", "DELIVERY_STATUS_SQL"):
         monkeypatch.setattr(view, name, "INVALID presentation-only SQL")
     body = client.get("/api/overview").json()
     assert body["state"] == "ok"

@@ -60,6 +60,7 @@ from .known_values import (
 )
 from .mcp_resolve import required_vars as _mcp_required_vars
 from .paths import Paths, _iter_fleet_dirs, detect_vault
+from .reference_hints import APPLY_SETTINGS
 
 _CADENCE_RE = re.compile(r"^\d+[mhd]$")
 _ORG_REPO_RE = re.compile(r"^[\w.-]+/[\w.-]+$")
@@ -186,6 +187,7 @@ WARNING_CATEGORIES: dict[str, str] = {
     "grant-malformed": "a grant is not an mcp__ glob, a Bash(...) grant or a bare tool name",
     "grant-migration": "an MCP fragment grants tools its paired integration does not carry as tool_grants",
     "grant-conflict": "tools.deny removes a tool the expertise needs, or a tool is both allowed and denied",
+    "skill-grants": "a fleet's own copy of a shared skill lacks grants or rules that the shared one lists",
     # roles and names
     "checkin-role": "the checkin protocol is declared on a bot that is not a leaf manager",
     "topology": "reports_to, manages or a team member names a bot this fleet does not have",
@@ -198,7 +200,7 @@ WARNING_CATEGORIES: dict[str, str] = {
     "claudron-migration": "a session-loop vault has pending migrations or unequal vault and engine formats",
     "claudron-doctor": "a session-loop vault's migration state could not be checked",
     "claudron-path": "a vault is wired but the claudron CLI is not on PATH",
-    "vault-path": "claudron_vault_path is not a directory, or does not resolve to a vault",
+    "vault-path": "claudron_vault_path is not a full path, is not a directory, or does not resolve to a vault",
     "git-identity": "the operator gitconfig the composed .gitconfig includes sets no identity",
     "git-rewrite": "the operator gitconfig forces ssh for github.com, bypassing composed credentials",
     "github-app": "github_app routing is configured inconsistently",
@@ -736,6 +738,7 @@ def _validate_bots(
         iter_guardrail_permissions,
         iter_integration_grants,
         iter_skill_grants,
+        skill_copy_lacks,
     )
 
     # The L1 source guard runs at generate-time (composer.compose_bot); mirror it
@@ -1135,6 +1138,16 @@ def _validate_bots(
                 translated_skill_md(source, bot, leaf)
             except (OSError, UnicodeDecodeError, ValueError) as exc:
                 report.errors.append(f"bot '{bot_name}': {exc}")
+            lacks = skill_copy_lacks(paths, source)
+            if lacks:
+                counts = " and ".join(f"{len(entries)} of its {key}" for key, entries in lacks.items())
+                shared.add(
+                    "skill-grants",
+                    f"skill '{leaf}': the fleet's own copy at {source} replaces the shared skill and lacks "
+                    f"{counts} — its bots do not get them from this skill: add them to the copy's SKILL.md, "
+                    "or remove the copy",
+                    bot_name,
+                )
         # ask_grants and deny_grants (#2476). The reader refuses a list that would
         # not compose as written, naming its source, and compose_settings_local
         # above meets the same refusal, so each is reported once. A list that reads
@@ -1526,7 +1539,17 @@ def _validate_bots(
                     bot_name,
                 )
             vault_path = Path(bot.claudron_vault_path).expanduser()
-            if not vault_path.is_dir():
+            if not os.path.isabs(bot.claudron_vault_path) or "${" in bot.claudron_vault_path:
+                # Whether it is found from here says nothing: a bot looks from other folders (#1941).
+                shared.add(
+                    "vault-path",
+                    f"claudron_vault_path "
+                    f"'{bot.claudron_vault_path}' is not a full path — a bot's claudron CLI takes it as "
+                    f"written, from the folder it runs in, and fills in neither '~' nor '${{...}}': "
+                    f"write it out from '/' on (see {CLAUDRON_INTEGRATION_URL})",
+                    bot_name,
+                )
+            elif not vault_path.is_dir():
                 shared.add(
                     "vault-path",
                     f"claudron_vault_path "
@@ -1534,7 +1557,7 @@ def _validate_bots(
                     f"the bots naming it get no vault (see {CLAUDRON_INTEGRATION_URL})",
                     bot_name,
                 )
-            else:
+            if vault_path.is_dir():
                 # Memo the scan, not just its result: guard the call so
                 # detect_vault (a full walk-up) runs once per distinct path, not
                 # once per bot. `setdefault(k, detect_vault(...))` evaluates the
@@ -1860,17 +1883,19 @@ def _validate_fleet(fleet: FleetConfig, report: ValidationReport) -> None:
         return
 
     try:
-        installed = json.loads(installed_path.read_text())
-    except (json.JSONDecodeError, OSError) as exc:
+        installed = json.loads(installed_path.read_text())["plugins"]
+        # The question a bot's start asks (_plugin_user_entry): an entry for one directory is no install.
+        missing = [plugin for plugin in fleet.plugins.required
+                   if not any(entry["scope"] == "user" for entry in installed.get(plugin, []))]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         report.warn(
             "plugin-state-unknown",
-            f"could not read {installed_path}: {exc} — plugin state unknown"
+            f"could not read {installed_path}: {exc!r} — plugin state unknown"
         )
         return
 
-    installed_plugins = installed.get("plugins", {})
     for plugin in fleet.plugins.required:
-        if plugin not in installed_plugins:
+        if plugin in missing:
             # Say when it resolves itself. Declared-but-absent is the NORMAL
             # state before a bot has ever started: start-bot.sh installs declared
             # plugins at launch. Without that context the warning reads as a
@@ -1878,9 +1903,9 @@ def _validate_fleet(fleet: FleetConfig, report: ValidationReport) -> None:
             # no manual setup needed", and sends users to install by hand.
             report.warn(
                 "plugin-uninstalled",
-                f"plugin '{plugin}' declared in fleet.yaml but not installed yet — "
+                f"plugin '{plugin}' declared in fleet.yaml but not installed at user scope yet — "
                 "bots install declared plugins at startup, so this usually clears "
-                "on first start; to install now, run "
+                "on the next start; to install now, run "
                 f"'claude plugin install {plugin}'"
             )
 
@@ -2438,7 +2463,7 @@ def _validate_timers(fleet: FleetConfig, report: ValidationReport) -> None:
             "operator sends /checkin by hand. Arm it with `defaults: { "
             "jobs: { manager-checkin: { enroll: true } } }` in fleet.yaml, "
             "then ask the operator to apply it with "
-            "`claudlobby --root <data-root> host update apply FULL_COMMIT_SHA`."
+            f"`{APPLY_SETTINGS}`."
         )
 
 

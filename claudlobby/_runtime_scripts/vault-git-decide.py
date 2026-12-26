@@ -96,6 +96,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import shlex
 import sys
 
@@ -272,6 +273,66 @@ def _resolve(path: str, cwd: str | None) -> str | None:
         return None
 
 
+class _Word(list):
+    """A word while shlex reads it: its characters, joined at its end. A string
+    would be copied whole for every character that shlex adds."""
+
+    def __eq__(self, other) -> bool:
+        return "".join(self) == other
+
+
+class _Lexer(shlex.shlex):
+    """shlex's reading of the words, with two changes.
+
+    A `#` opens a comment only where a word starts, as in bash. Inside a word
+    (`a#b`, `${x#y}`, `$#`) it is a character like any other. Directly behind a
+    `)` it counts as inside one, because the `)` can end a `$(...)`. shlex's own
+    rule, any `#` outside quotes, stays at hand as `comment_in_word`.
+
+    A word is gathered in a `_Word`, so the time it takes grows with its length
+    and not with the square of it.
+    """
+
+    comment_in_word = False
+    behind_bracket = False
+
+    @property
+    def commenters(self) -> str:
+        starts = self.state == " " and not self.behind_bracket
+        return "#" if self.comment_in_word or starts else ""
+
+    @commenters.setter
+    def commenters(self, value: str) -> None:
+        """shlex sets its own on the way up. It does not count."""
+
+    @property
+    def token(self) -> _Word:
+        return self._word
+
+    @token.setter
+    def token(self, value) -> None:
+        self._word = value if isinstance(value, _Word) else _Word(value)
+
+    def read_token(self) -> str | None:
+        word = super().read_token()
+        word = None if word is None else "".join(word)
+        # shlex pushes a character back when it ends an operator without a blank.
+        self.behind_bracket = bool(self._pushback_chars) and (word or "").endswith(")")
+        return word
+
+
+def _lexed(command: str, comment_in_word: bool = False) -> list[str] | None:
+    """The words as `_Lexer` splits them, or None when a quote never closes or
+    the last character is a backslash."""
+    lex = _Lexer(command, posix=True, punctuation_chars=True)
+    lex.whitespace_split = True
+    lex.comment_in_word = comment_in_word
+    try:
+        return list(lex)
+    except ValueError:
+        return None
+
+
 def _shell_words(command: str) -> list[str]:
     """Tokenise a command line with shell OPERATORS split off as their own
     tokens, so a metacharacter abutting a word cannot hide the word.
@@ -293,14 +354,51 @@ def _shell_words(command: str) -> list[str]:
     separator sits mid-token. It does NOT make the guard a boundary; see the
     ceiling stated at the top of this module.
     """
-    lex = shlex.shlex(command, posix=True, punctuation_chars=True)
-    lex.whitespace_split = True
-    try:
-        return list(lex)
-    except ValueError:
-        # Unbalanced quotes: unparseable, so no claim can be made about where
-        # it points. Falls through to the cwd fallback rather than to "allow".
-        return command.split()
+    words = _lexed(command, comment_in_word=True)
+    # Unbalanced quotes: unparseable, so no claim can be made about where
+    # it points. Falls through to the cwd fallback rather than to "allow".
+    return command.split() if words is None else words
+
+
+#: Where a heredoc starts: `<<` or `<<-`, then the word its last line consists of.
+_HEREDOC = re.compile(
+    r"""(?<!<)<<(-?)[ \t]*(?:'([^'\n]+)'|"([^"\n]+)"|\\?([^\s'"\\;&|()<>]+))"""
+)
+_OPERATORS = re.compile(r"[();<>|&]+")
+
+
+def _without_heredocs(command: str) -> str:
+    """The command without the texts of its heredocs, or all of it when one of
+    them never ends. A `<<` in quotes counts as well, and can take lines along that
+    are commands: `_readings` judges the whole text beside this."""
+    kept: list[str] = []
+    ends: list[tuple[str, str]] = []
+    for line in command.split("\n"):
+        if ends:
+            tabs, end = ends[0]
+            if (line.lstrip("\t") if tabs else line) == end:
+                del ends[0]
+            continue
+        kept.append(line)
+        ends = [(m[1], m[2] or m[3] or m[4]) for m in _HEREDOC.finditer(line)]
+    return command if ends else "\n".join(kept)
+
+
+def _readings(command: str) -> list[list[str]]:
+    """The words, once for each of the two ways this guard reads a command. A
+    refusal that either of them gives stands.
+
+    The first reading takes the whole text, by shlex's own rules: the text of a
+    heredoc can be the input of a shell. The second takes the commands without
+    those texts, and a comment opens where bash opens it. With a quote that never
+    closes, the first splits at blanks, and the second splits off every operator
+    as well.
+    """
+    commands = _without_heredocs(command)
+    words = _lexed(commands)
+    if words is None:
+        words = _OPERATORS.sub(r" \g<0> ", commands).split()
+    return [_shell_words(command), words]
 
 
 def _unseparate(tok: str) -> str:
@@ -403,8 +501,15 @@ def decide(command: str, vault: str, cwd: str | None) -> tuple[str, str]:
     if canonical_vault is None:
         return "unresolved", "configured vault path cannot be resolved"
     vault = canonical_vault
-    tokens = _shell_words(command)
+    verdicts = [_walk(words, vault, cwd) for words in _readings(command)]
+    return next(
+        (v for wanted in ("deny", "unresolved") for v in verdicts if v[0] == wanted),
+        ("allow", ""),
+    )
 
+
+def _walk(tokens: list[str], vault: str, cwd: str | None) -> tuple[str, str]:
+    """The first verdict on these words' git invocations that is not `allow`."""
     last_cd: str | None = None
     env: dict[str, str] = {}
     i = 0

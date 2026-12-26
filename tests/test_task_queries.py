@@ -8,10 +8,11 @@ import sqlite3
 import pytest
 
 from claudlobby.plane.migrations import migrate
-from claudlobby.plane.queries import ASSIGNMENT_DELIVERY_MSG_SQL
+from claudlobby.plane.queries import _DELIVERY_MSG
 from claudlobby import task_queries
 from claudlobby.task_queries import (
     AmbiguousTaskReferenceError,
+    AssignmentView,
     InvalidTaskCursorError,
     TaskNotFoundError,
     TaskQueryError,
@@ -21,6 +22,7 @@ from claudlobby.task_queries import (
     show_assignment,
     show_task,
 )
+from claudlobby.task_state import read_tasks
 from tests.test_task_state import _assignment, _event, _insert, _task
 
 
@@ -137,6 +139,73 @@ def test_ambiguous_reference_keeps_closed_candidates_and_bounds_hints(conn):
         ("wi_retry", None), ("wi_retry", "asg_retry")}
 
 
+def test_one_task_reads_alone_as_it_does_with_its_fleet(conn):
+    """Every way a task's state can hang on other rows, among them other tasks' rows."""
+    for tid in ("wi_plain", "wi_double", "wi_ended", "wi_cross", "wi_unscoped", "wi_events", "wi_expired",
+                "wi_closed", "wi_names_expired", "wi_names_closed", "wi_closes", "wi_gone", "wi_closes_gone"):
+        _task(conn, tid)
+    for aid, tid in (("asg_plain", "wi_plain"), ("asg_double_1", "wi_double"), ("asg_double_2", "wi_double"),
+                     ("asg_ended", "wi_ended"), ("asg_expired", "wi_expired"), ("asg_closed", "wi_closed")):
+        _assignment(conn, aid, tid)
+    _task(conn, "wi_future", emitter="claudlobby.tasks.v2")
+    _assignment(conn, "asg_cross", "wi_cross", fleet_uid="fleet_b")
+    _assignment(conn, "asg_unscoped", "wi_unscoped", fleet_uid=None)
+    _event(conn, "wi_plain", "asg_plain", "accepted")
+    _event(conn, "wi_ended", None, "completed")
+    _event(conn, "wi_events", None, "accepted")
+    _event(conn, "wi_events", None, "nudged", fleet_uid="fleet_b")
+    _event(conn, "wi_events", None, "nudged", fleet_uid=None)
+    # One old display ID on three tasks, one of them closed.
+    for name in ("live", "peer", "over"):
+        _task(conn, f"wi_{name}", emitter="dispatch-task", source_ref="dispatch-log:shared")
+        _assignment(conn, f"asg_{name}", f"wi_{name}", emitter="dispatch-task", source_ref="dispatch-log:shared")
+    _event(conn, "wi_over", "asg_over", "returned_blocked", emitter="report-back")
+    # The sweep's expiry leaves its task open, so the event that names this assignment still blocks.
+    _event(conn, "wi_expired", "asg_expired", "expired", emitter="report-back")
+    _event(conn, "wi_names_expired", "asg_expired", "progress")
+    # A third task's event closed the assignment that the second one names.
+    _event(conn, "wi_closed", None, "completed")
+    _event(conn, "wi_names_closed", "asg_closed", "progress")
+    _event(conn, "wi_closes", "asg_closed", "failed", emitter="report-back")
+    # The same for an assignment that is not on record at all.
+    _event(conn, "wi_gone", "asg_gone", "progress")
+    _event(conn, "wi_closes_gone", "asg_gone", "failed", emitter="report-back")
+
+    fleet = read_tasks(conn, fleet_uid="fleet_a")
+    assert {issue.code for task in fleet.tasks for issue in task.issues} == {
+        "unknown_task_producer", "cross_fleet_assignment", "unscoped_assignment", "cross_fleet_task_event",
+        "unscoped_task_event", "unlinked_assignment_event", "multiple_current_assignments",
+        "current_assignment_on_terminal_task", "legacy_display_closure_disagreement",
+        "ambiguous_active_display_id", "mismatched_task_event", "dangling_task_event"}
+    for task in fleet.tasks:
+        assert show_task(conn, task.task_id, fleet_uid="fleet_a") == task
+        for assignment in task.assignments:
+            if assignment.fleet_uid == "fleet_a":
+                view = show_assignment(conn, assignment.assignment_id, fleet_uid="fleet_a")
+                assert view == AssignmentView(assignment, task)
+
+
+def test_a_full_id_costs_less_than_a_step_for_each_task_more_in_the_fleet(conn):
+    """A command that changes a task shows it more than once, and each time read every task of the fleet."""
+    def costs():
+        for query, reference in ((show_task, "wi_0"), (show_assignment, "asg_0")):
+            steps: list[None] = []
+            conn.set_progress_handler(lambda: steps.append(None), 1)
+            query(conn, reference, fleet_uid="fleet_a")
+            conn.set_progress_handler(None, 0)
+            yield len(steps)
+
+    taken = []
+    for more in (range(2), range(2, 60)):
+        for n in more:
+            _task(conn, f"wi_{n}")
+            _assignment(conn, f"asg_{n}", f"wi_{n}")
+            _event(conn, f"wi_{n}", f"asg_{n}", "accepted")
+        taken.append(tuple(costs()))
+    for small, large in zip(*taken):
+        assert small and large - small < 58, "less than one step for each task that the larger fleet holds more"
+
+
 def test_escalations_follow_current_work_and_expose_broken_history(conn):
     _task(conn, "wi_future", emitter="claudlobby.tasks.v2")
     _task(conn, "wi_double")
@@ -248,7 +317,12 @@ def _transmission(conn, msg_id, event, attempt_no, *, occurred_at=None, host_uid
 
 def _board_message(conn, assignment_id):
     """The delivery message the plane's board names for the same assignment."""
-    return conn.execute(ASSIGNMENT_DELIVERY_MSG_SQL.format(ph="?"), (assignment_id,)).fetchone()[1]
+    assignment = show_assignment(conn, assignment_id, fleet_uid="fleet_a").assignment
+    shown = task_queries.read_instructions(conn, [assignment])[assignment_id].message_id
+    # What its attention and its task states look at is the same message.
+    assert shown == conn.execute(f"SELECT {_DELIVERY_MSG} FROM assignments a WHERE a.assignment_id = ?",
+                                 (assignment_id,)).fetchone()[0]
+    return shown
 
 
 def test_assignment_delivery_reads_each_delivery_message_and_its_attempts(conn):
@@ -298,6 +372,82 @@ def test_assignment_delivery_names_a_legacy_dispatch_message(conn):
     assert (got.message_id, got.recorded_at) == (legacy, "2026-09-01T00:00:00Z")
     assert got.message_ids == (legacy, "msg_" + "6" * 32)
     assert got.message_id == _board_message(conn, "asg_old")
+
+
+def test_instructions_say_how_far_they_got_for_each_assignment(conn):
+    """#3578: one answer for every read of open work, by assignment ID."""
+    conn.execute("INSERT INTO identity_registry VALUES ('fleet_a', 'fleet', 'a', NULL, 0, 't', 't')")
+    for uid, alias in (("actor_worker", "bot:a/worker"), ("actor_person", "human:pat")):
+        conn.execute("INSERT INTO identity_registry VALUES (?, 'actor', ?, NULL, 0, 't', 't')", (uid, alias))
+    wire = {"wire_sha256": "a" * 64, "wire_bytes": 40}
+    whole, cut = ({"received_sha256": digest * 64, "received_bytes": size, "destination": "worker"}
+                  for digest, size in (("a", 40), ("b", 12)))
+    # What is on record of each assignment's deliveries, message by message, and the answer.
+    cases = {
+        "nothing": ([], "none"),
+        "recorded": ([[]], None),  # a delivery without an attempt on record: it may have been typed
+        "typed": ([[("pane_submitted", wire)]], "typed"),
+        "perhaps": ([[("unknown", None)]], "typed"),
+        "failed": ([[("failed", None)]], "not_in"),
+        "again": ([[("failed", None), ("pane_submitted", wire)]], "typed"),
+        "refused": ([[("unknown", None), ("failed", None)]], "typed"),  # the first try may still have typed them
+        "arrived": ([[("pane_submitted", wire), ("received", whole)]], "received"),
+        "late": ([[("failed", None), ("received", whole)]], "received"),
+        "cut": ([[("pane_submitted", wire), ("received", cut)]], "not_in"),
+        "newest": ([[("pane_submitted", wire), ("received", whole)], [("failed", None)]], "not_in"),
+    }
+    number = 0
+    for name, (messages, _state) in cases.items():
+        _task(conn, f"wi_{name}")
+        _assignment(conn, f"asg_{name}", f"wi_{name}")
+        for rows in messages:
+            number += 1
+            message = f"msg_{number:032x}"
+            _delivery_message(conn, message, f"wi_{name}", f"asg_{name}")
+            for attempt, (event, detail) in enumerate(rows, 1):
+                _insert(conn, "events", kind="transmission", event=event, msg_id=message, carrier="tmux",
+                        attempt_no=attempt, detail=None if detail is None else json.dumps(detail))
+    _task(conn, "wi_person")
+    _assignment(conn, "asg_person", "wi_person")
+    conn.execute("UPDATE assignments SET assignee_uid='actor_person' WHERE assignment_id='asg_person'")
+    # An assignment of an older producer that names no message: its instructions may have gone out unlinked.
+    _task(conn, "wi_older", emitter="dispatch-task")
+    _assignment(conn, "asg_older", "wi_older", emitter="dispatch-task")
+    assignments = [show_assignment(conn, f"asg_{name}", fleet_uid="fleet_a").assignment
+                   for name in (*cases, "person", "older")]
+    found = task_queries.read_instructions(conn, assignments)
+    assert {assignment_id: one.state for assignment_id, one in found.items()} == {
+        **{f"asg_{name}": state for name, (_messages, state) in cases.items()},
+        "asg_person": None, "asg_older": None}
+    for one in assignments:  # the message is the one `assignment show` names
+        delivery = task_queries.assignment_delivery(conn, one)
+        assert found[one.assignment_id].message_id == (delivery.message_id if delivery else None)
+    assert task_queries.read_instructions(conn, []) == {}
+
+
+def test_instructions_take_four_statements_at_most_however_many_assignments(conn):
+    """#3578: `brief`, the inbox, the status and the board pay this on every call. A scan, or a seek on a fleet or
+    an event kind alone, walks the fleet's history."""
+    for n in range(30):
+        _task(conn, f"wi_{n}")
+        _assignment(conn, f"asg_{n}", f"wi_{n}")
+        if n % 2:
+            _delivery_message(conn, f"msg_{n:032x}", f"wi_{n}", f"asg_{n}")
+            _insert(conn, "events", kind="transmission", event="pane_submitted", msg_id=f"msg_{n:032x}",
+                    carrier="tmux", attempt_no=1)
+    assignments = [show_assignment(conn, f"asg_{n}", fleet_uid="fleet_a").assignment for n in range(30)]
+    for some in (assignments[:2], assignments):
+        ran = []
+        conn.set_trace_callback(ran.append)
+        found = task_queries.read_instructions(conn, some)
+        conn.set_trace_callback(None)
+        assert [one.state for one in found.values()] == ["none", "typed"] * (len(some) // 2)
+        assert len(ran) == 4
+        for sql in ran:
+            plan = [row[3] for row in conn.execute("EXPLAIN QUERY PLAN " + sql)]
+            walks = [step for step in plan
+                     if step.startswith("SCAN") or re.search(r"\((fleet_uid|kind)=\?\)", step)]
+            assert plan and not walks, (sql, plan)
 
 
 def test_assignment_delivery_reads_by_index_never_a_scan(conn):

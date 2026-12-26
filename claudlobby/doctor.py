@@ -11,6 +11,8 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -34,6 +36,7 @@ from .claudron_compat import (
 from .config import FleetConfig, declared_project_source, derived_project_sources
 from .context import native_environment
 from .paths import Paths, tmux_socket_for_bot, vault_api_available
+from .reference_hints import APPLY_SETTINGS
 from .validator import validate, warning_summary
 
 log = logging.getLogger(__name__)
@@ -221,6 +224,45 @@ def check_env_modes(fleet: FleetConfig, paths: Paths, report: DoctorReport) -> N
     else:
         report.add("env-modes", "pass",
                    f"{looked} .env file(s), each for its owner only" if looked else "no .env file to check")
+
+
+# ----------------------------------------------------------------------
+# Check: jq
+# ----------------------------------------------------------------------
+
+
+#: The oldest jq the hooks work with.
+_JQ_FLOOR = (1, 6)
+
+
+def check_jq(paths: Paths, report: DoctorReport) -> None:
+    """The `jq` the hooks find is 1.6 or newer, which they need.
+
+    A bot's session, and every hook in it, gets the PATH that its start builds, so `jq` is looked
+    for and asked there, not on the caller's PATH. Adds no row where that PATH has no `jq`."""
+    from .composer import _scheduler_tool_path
+
+    bots_path = _scheduler_tool_path(paths)
+    jq = shutil.which("jq", path=bots_path)
+    if jq is None:
+        return
+    needs = "the hooks need jq {}.{} or newer".format(*_JQ_FLOOR)
+    try:
+        result = subprocess.run(["jq", "--version"], capture_output=True, text=True, timeout=10,
+                                env={**os.environ, "PATH": bots_path})
+        said = result.stdout if result.returncode == 0 else ""
+    except (OSError, UnicodeError, subprocess.TimeoutExpired):
+        said = ""
+    found = re.match(r"jq-(\d+)\.(\d+)", said.strip())
+    if found is None:
+        report.add("jq", "warn", f"the version of {jq} could not be read; {needs}")
+        return
+    version = (int(found[1]), int(found[2]))
+    named = f"jq {found[1]}.{found[2]} at {jq}"
+    if version < _JQ_FLOOR:
+        report.add("jq", "warn", f"{named}: {needs}")
+    else:
+        report.add("jq", "pass", named)
 
 
 # ----------------------------------------------------------------------
@@ -499,18 +541,16 @@ def check_services(fleet: FleetConfig, paths: Paths, report: DoctorReport) -> No
     import platform
 
     if paths.package.installation is not None:
-        from .status import _current_service_observations, _check_tmux_sessions, _SVC_UNDETERMINED
+        from .status import (_current_service_observations, _check_tmux_sessions, _SVC_UNDETERMINED,
+                             service_running)
         bots = list(fleet.bots)
         observed = _current_service_observations(fleet, paths, bots)
         live = _check_tmux_sessions(fleet, paths, bots)
         unknown = [bot for bot, (_, state, enrolled) in observed.items()
                    if state == _SVC_UNDETERMINED or enrolled is None]
         absent = [bot for bot, (_, _, enrolled) in observed.items() if enrolled is False]
-        # launchd's launcher may exit while its private bot session survives;
-        # the lifecycle owner's _confirm_running accepts this same native case.
-        down = [bot for bot, (active, state, enrolled) in observed.items()
-                if enrolled and (bot not in live or not active and not (
-                    platform.system() == "Darwin" and state == "inactive"))]
+        down = [bot for bot, seen in observed.items()
+                if seen[2] and (bot not in live or not service_running(seen, True))]
         if unknown:
             report.add("services", "warn", "native binding/state unverified: " + ", ".join(unknown))
         if absent:
@@ -811,6 +851,27 @@ def _floor_row_state(cap, cli_present: bool) -> tuple[str, str]:
     )
 
 
+def _why_uncounted(root: Path) -> tuple[str, bool]:
+    """Why git has no count of unpushed commits here, and whether somebody has to act.
+
+    Off its branch the vault has no upstream to count against, however well its
+    pushes are configured. Each way back can lose commits that no branch holds,
+    so the line first says how to keep them. A bot then reports it: the vault
+    guard refuses it the rest.
+    """
+    git = ["git", "-C", str(root)]
+    if _run([*git, "symbolic-ref", "-q", "HEAD"], 5.0)[0] != 1:
+        return "no upstream — pushes are not configured", False
+    git_dir = Path(_run([*git, "rev-parse", "--absolute-git-dir"], 5.0)[1].strip())
+    at = shlex.join(git)
+    if (git_dir / "rebase-merge").is_dir() or (git_dir / "rebase-apply" / "rebasing").is_file():
+        return (f"a rebase is part-way (stopped, or still running) — `{at} branch NAME` keeps its commits."
+                f" Then a bot reports it, and a person finishes it: `{at} status` says how,"
+                " and an abort drops what is not committed"), True
+    return (f"HEAD is detached, on no branch — `{at} branch NAME` keeps the commits that only it holds."
+            f" Then a bot reports it, and a person goes back to a branch with `{at} switch BRANCH`"), True
+
+
 def _loop_evidence(vault: str) -> tuple[str, str]:
     """Loop-execution evidence for one vault: is a wired loop actually running?
 
@@ -844,7 +905,8 @@ def _loop_evidence(vault: str) -> tuple[str, str]:
             ["git", "-C", str(root), "rev-list", "--count", "@{upstream}..HEAD"], 5.0
         )
         if rc != 0:
-            bits.append("no upstream — pushes are not configured")
+            why, degraded = _why_uncounted(root)
+            bits.append(why)
         elif out.strip() not in ("0", ""):
             bits.append(f"{out.strip()} commit(s) unpushed")
             degraded = True
@@ -1288,13 +1350,13 @@ def check_manifest_provenance(
     prov = read_manifest_provenance(paths)
     if prov is None:
         report.add("manifest-provenance", "warn",
-                   "composed by a claudlobby without provenance — apply the configuration with `claudlobby --root <data-root> host update apply FULL_COMMIT_SHA` to record its source")
+                   f"composed by a claudlobby without provenance — apply the configuration with `{APPLY_SETTINGS}` to record its source")
         return
     if prov.get("schema") != MANIFEST_PROVENANCE_SCHEMA:
         report.add("manifest-provenance", "warn",
                    f"provenance schema {prov.get('schema')!r} is not the "
                    f"{MANIFEST_PROVENANCE_SCHEMA} this build reads — not "
-                   "interpreting it; apply the configuration with `claudlobby --root <data-root> host update apply FULL_COMMIT_SHA` to record it again")
+                   f"interpreting it; apply the configuration with `{APPLY_SETTINGS}` to record it again")
         return
 
     changed = changed_manifest_inputs(fleet, paths, prov)
@@ -1306,7 +1368,7 @@ def check_manifest_provenance(
                    f"manifest changed since the running fleet was composed "
                    f"({', '.join(changed)}; composed {prov.get('composed_at')})"
                    + (f"; {how}" if how else "") +
-                   " — apply it with `claudlobby --root <data-root> host update apply FULL_COMMIT_SHA`; a bot reads bot.conf and CLAUDE.md at session start, so a running bot takes the change at its next restart")
+                   f" — apply it with `{APPLY_SETTINGS}`; a bot reads bot.conf and CLAUDE.md at session start, so a running bot takes the change at its next restart")
         return
 
     # Compose-time conditions are reported even when nothing has changed since:
@@ -1409,9 +1471,11 @@ def check_goal_binding(
 
 
 def run_doctor(fleet: FleetConfig, paths: Paths, *,
-               delivery: bool = True, live: bool = False) -> DoctorReport:
+               delivery: bool = True, live: bool = False, claude=None) -> DoctorReport:
     """Run all doctor checks and return the report. Only ``live`` lets the
-    `credentials` rung contact a provider (`check_credentials`)."""
+    `credentials` rung contact a provider (`check_credentials`). ``claude`` is
+    the run's `claude_doctor.ClaudeCode`; without one, nothing about Claude
+    Code is checked and no program is started for it."""
     report = DoctorReport()
     # Resolved ONCE for the three rungs that ask the same question (#1680):
     # ignition_doors goes through the switch cascade, which shells out to
@@ -1439,6 +1503,7 @@ def run_doctor(fleet: FleetConfig, paths: Paths, *,
     declared = _read_declared(fleet, paths)
     check_env_vars(fleet, paths, report, declared)
     check_env_modes(fleet, paths, report)
+    check_jq(paths, report)
     check_mcp_configs(fleet, paths, report)
     check_mcp_packages(fleet, paths, report)
     check_npx_cache(paths, report)
@@ -1447,6 +1512,8 @@ def run_doctor(fleet: FleetConfig, paths: Paths, *,
     check_credentials(fleet, paths, report, live=live, declared=declared)
     check_claudron(fleet, paths, report, migration_reader=migration_reader)
     check_workstream_residual(fleet, paths, report)
+    if claude is not None:
+        claude.check_fleet(fleet, report, paths)
     return report
 
 

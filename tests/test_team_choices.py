@@ -56,6 +56,11 @@ def test_one_bot_leads_itself_and_only_an_engineer_gets_a_project():
     assert called(alone("cast.kay", "Kay")).project is None
 
 
+@pytest.mark.parametrize("raw", [choices(bots=choices()["bots"][:2]), choices(lead="b3")])
+def test_a_team_may_work_without_a_checker(raw):
+    assert read(raw, PLACES).needs_project
+
+
 def changed(number, **more):
     raw = choices()
     raw["bots"][number - 1].update(more)
@@ -96,11 +101,11 @@ REFUSED = [
         "Owner", "YOU", "human", "System", "Admin", "Claude", "O w n e r!", "Öwner", "Оwnеr", "ΟWNER", "0wner",
         "ＯＷＮＥＲ", "𝐎𝐰𝐧𝐞𝐫", "Сlаudе", "C1aude", "ΗUMAN", "Ow\u200dner", "аdmіn", "Øwner",
         "Systern", "Ovvner", "C|aude", "ϲlaude", "ϹLAUDE", "Cӏaude", "ɑdmin", "օwner", "γου", "ᴏᴡɴᴇʀ")),
+    ("name_has_at_sign", "name", None, choices(name="@shop")),
+    *(("name_has_at_sign", "name", "b2", changed(2, name=name)) for name in ("Ivo @shop", "(@shop)", "@Ivo", "Ivo @/x")),
     ("no_project_needed", "projects", None, {**alone("cast.kay", "Kay"), "projects": ["shop"]}),
     ("no_project_needed", "projects", None, {**alone("cast.kay", "Kay"), "projects": ["shop", "blog"]}),
     ("too_many_projects", "projects", None, choices(projects=["shop", "blog"])),
-    ("no_reviewer", "bots", None, choices(bots=choices()["bots"][:2])),
-    ("no_reviewer", "bots", None, choices(lead="b3")),
 ]
 
 
@@ -125,6 +130,11 @@ def test_everything_as_long_as_it_may_be():
 @pytest.mark.parametrize("name", ["Mia", "Rooty", "Owen", "Adam", "Ömer", "Аня", "Γιώργος", "李雷", "Claudia", "Lead"])
 def test_a_name_that_only_starts_like_one_of_those_words_is_fine(name):
     assert read(changed(2, name=name), PLACES).bots[1].name == name
+
+
+@pytest.mark.parametrize("name", ["Tea@Home", "Tea @ Home", "Ivo@"])
+def test_a_name_may_have_an_at_sign_elsewhere(name):
+    assert read(choices(name=name), PLACES).name == name
 
 
 def test_a_team_that_started_before_is_named():

@@ -55,9 +55,10 @@ a start still has its own first input to type.
     input to type? By `turn_marks.still_starting`, as the message door asks it.
 
 The request, the transcript and a start's mark are read by the package's own
-stdlib modules, `compact_request`, `transcript_usage` and `turn_marks`, loaded
-from this script's build (the `plane-readers.py` rule: never an installed
-package or PYTHONPATH); the plane by `plane-readers.py` beside it, read-only. A
+stdlib modules, `compact_request`, `transcript_usage` and `turn_marks`, and the
+messages that still wait by `waiting_messages`, loaded from this script's build
+(the `plane-readers.py` rule: never an installed package or PYTHONPATH); the
+plane by `plane-readers.py` beside it, read-only. A
 plane that holds no identity for the fleet is a wrong root, read as unknown,
 never as no delivery.
 
@@ -88,6 +89,7 @@ from typing import Optional
 
 MAX_AGE_S = 7200          # a request 2 hours old or more expires unsent
 VERSION_TIMEOUT_S = 5.0   # the engine's `version`, read once per request
+DAY_S = 86400             # what a clock set back may take from the time a message landed
 FIXED_ENGINE = (0, 10, 0)  # Claudron's hook stopped refusing in 0.10.0
 CACHE_NAME = ".compact-guard-cache"
 HERE = os.path.dirname(os.path.realpath(__file__))
@@ -100,7 +102,7 @@ class GuardError(Exception):
 
 def _package_module(name: str):
     """One of the package's stdlib modules, from this script's own build."""
-    if name not in {"compact_request", "transcript_usage", "turn_marks"}:
+    if name not in {"compact_request", "transcript_usage", "turn_marks", "waiting_messages"}:
         raise GuardError(f"unsupported package module {name}")
     if (os.path.basename(HERE) != "_runtime_scripts"
             or os.path.basename(os.path.dirname(HERE)) != "claudlobby"):
@@ -144,6 +146,8 @@ def deliveries_since(root: str, fleet: str, bot: str, since: int) -> list:
     bot as its recipient, with the ``command_type`` ``task`` that only
     `assignment deliver` writes. A report, a nudge, a comment and the overdue
     digest name an assignment too and go to the manager: none is a delivery.
+    Nor are instructions that still wait until the bot is free (#3578): they are
+    on record, and nothing was typed yet.
     Raises when the plane cannot answer."""
     seam = os.environ.get("COMPACT_GUARD_DELIVERIES")
     if seam:
@@ -159,14 +163,24 @@ def deliveries_since(root: str, fleet: str, bot: str, since: int) -> list:
         if entry is None:  # no identity: nothing was ever recorded to the bot
             return []
         uids = entry["uids"]
-        sql = ("SELECT msg_id, occurred_at FROM communications"
-               " WHERE assignment_id IS NOT NULL AND command_type = 'task' AND occurred_at > ?"
+        # Only the messages to the fleet that landed since a day before the request, back
+        # from the newest by the index on them: a message lands after it was written. No
+        # index serves the conditions below, and by them alone this read, which runs once
+        # a minute while a request waits, went through every message on record.
+        sql = ("SELECT msg_id, occurred_at FROM communications INDEXED BY idx_intents_recipient_fleet"
+               " WHERE recipient_fleet = ? AND ingest_seq > COALESCE(("
+               "SELECT ingest_seq FROM communications INDEXED BY idx_intents_recipient_fleet"
+               " WHERE recipient_fleet = ? AND ingested_at < ? ORDER BY ingest_seq DESC LIMIT 1), 0)"
+               " AND assignment_id IS NOT NULL AND command_type = 'task' AND occurred_at > ?"
                " AND recipient_uid IN (" + ",".join("?" * len(uids)) + ")"
-               " ORDER BY occurred_at LIMIT 5")
-        rows = conn.execute(sql, (readers.since_form(_iso(since)), *uids)).fetchall()
+               " ORDER BY occurred_at")
+        rows = conn.execute(sql, (fleet, fleet, readers.since_form(_iso(since - DAY_S)),
+                                  readers.since_form(_iso(since)), *uids)).fetchall()
     finally:
         conn.close()
-    return [{"msg_id": msg, "occurred_at": at} for msg, at in rows]
+    # Looked up after the read: instructions that go in between the two are a delivery.
+    waiting = _package_module("waiting_messages").message_ids(root)
+    return [{"msg_id": msg, "occurred_at": at} for msg, at in rows if msg not in waiting][:5]
 
 
 def _settings_precompact(bot_dir: Path) -> tuple:

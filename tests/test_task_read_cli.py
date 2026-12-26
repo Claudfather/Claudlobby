@@ -14,6 +14,7 @@ from claudlobby import context
 from claudlobby.__main__ import main
 from claudlobby.plane.db import db_file
 from tests.fixtures.current_runtime import current_runtime as cold, tmp_path  # noqa: F401 — activation and short socket root
+from tests.plane_fixtures import with_messages
 from tests.test_releases import installed  # noqa: F401 — dependency of cold
 from tests.test_task_state import _assignment, _event, _task
 
@@ -124,6 +125,9 @@ def test_list_show_assignment_and_scoped_reference_hints_are_read_only(active, c
     assert shown["display_ids"] == ["old-17"]
     assignment = _call(capsys, root, "assignment", "show", "asg_first")["data"]
     assert assignment["assignment"]["task_id"] == shown["task_id"]
+    assert assignment["delivery"] is None and assignment["instructions_state"] == "none"
+    assert main(["--root", str(root), "assignment", "show", "asg_first"]) == 0
+    assert "instructions_state\tnone" in capsys.readouterr().out.splitlines()
     wrong = _call(capsys, root, "task", "show", "asg_first", expected=4)["error"]
     assert wrong["code"] == "wrong_reference"
     assert wrong["hint"]["next_command"] == ["task", "show", "wi_first"]
@@ -181,7 +185,7 @@ def test_task_reviews_reads_host_evidence_without_writing_and_refuses_plane_outa
     anchor = review_rules.parse_anchor(doc_header)
     assert anchor and review_rules.parse_header_identity(doc_header) == "alex"
     doc_head = anchor + "0" * (40 - len(anchor))
-    emit_batch(root, [
+    emit_batch(root, with_messages([
         {"event_type": "system", "emitter": "report-back", "fleet": "other",
          "source_ref": f"report-back:msg_{'8':0>32}", "occurred_at": ts,
          "payload": {"event": "report_status", "subject_kind": "actor",
@@ -201,7 +205,7 @@ def test_task_reviews_reads_host_evidence_without_writing_and_refuses_plane_outa
                      "data": {"status": "completed",
                               "pr_url": "https://github.com/org/repo/pull/1913",
                               "pr_role": "reviewed"}}},
-    ])
+    ]))
     head = "b27ffc2c16e9dc3972332a550925b33f1b6143b1"
     payload = {"number": 1046, "title": "Review", "headRefOid": head,
                "reviews": [{"submittedAt": "2026-09-02T13:59:52Z",

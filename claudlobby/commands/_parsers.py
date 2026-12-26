@@ -172,6 +172,10 @@ def register_subparsers(sub, argv=()) -> None:
     answers_tick.add_argument("tick_fleet", metavar="FLEET")
     answers_tick.set_defaults(func=_command("task_questions", "tick"))
 
+    waiting_tick = sub.add_parser("_waiting-messages-tick")
+    waiting_tick.add_argument("tick_fleet", metavar="FLEET")
+    waiting_tick.set_defaults(func=_command("waiting_messages", "tick"))
+
     creds_tick = sub.add_parser("_creds-check-tick")
     creds_tick.add_argument("tick_fleet", metavar="FLEET")
     creds_tick.set_defaults(func=_command("host_credentials", "tick"))
@@ -243,12 +247,12 @@ def register_subparsers(sub, argv=()) -> None:
     psc.set_defaults(func=_command("plane", "cmd_plane_schema"))
     ppr = psub.add_parser(
         "prune",
-        help="Age out raw metric_samples past the retention window (30d;"
-        " family-scoped, never the ledger)")
+        help="Age out raw metric_samples, and tool_call and wip_uncommitted"
+        " events, past the retention window (30d; never the ledger)")
     ppr.add_argument("--days", type=int, default=None,
                      help="Retention window in days (default 30)")
     ppr.add_argument("--dry-run", action="store_true",
-                     help="Report the count without deleting")
+                     help="Say what the clean-up would do, without doing it")
     ppr.add_argument("--json", action="store_true", help="Schema-1 result")
 
     def _prune_dispatch(args):

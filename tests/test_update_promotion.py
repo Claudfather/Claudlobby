@@ -11,7 +11,9 @@ import pytest
 from claudlobby import git_update
 from claudlobby.git_update import UpdateError, UpdateStore, read_update, start_addition
 from tests.no_team_start import Case
-from tests.test_update_operation import SETTINGS, _as_the_script_runs, _fail_once, _recorded_source
+from tests.test_update_operation import (
+    SETTINGS, _as_the_script_runs, _fail_once, _recorded_source, _refused_without_settings,
+)
 
 
 def _review(directory, record, **changes):
@@ -133,12 +135,9 @@ def test_review_survives_a_transient_preflight_error_but_never_changed_inputs(tm
     from claudlobby import update_operation
     from claudlobby.config_plan import ConfigInputChanged
 
-    case, target, directory = _start(tmp_path, monkeypatch)
-    directory.rmdir()
-    with pytest.raises(UpdateError, match="candidate removes native consumers"):
-        _as_the_script_runs(case, monkeypatch, "apply", target, without=SETTINGS)
-    original = read_update(case.installation)
+    case, _, original = _refused_without_settings(tmp_path, monkeypatch)
     assert "promotion" not in original
+    directory = case.root / "state/canary-promotion"
     directory.mkdir(mode=0o700)
     with pytest.raises(UpdateError, match="canary approval"):
         _as_the_script_runs(case, monkeypatch, "continue")
@@ -302,6 +301,10 @@ def test_held_team_keeps_running_until_the_same_render_is_approved(tmp_path, mon
     with pytest.raises(UpdateError, match="canary approval"):
         git_update.apply_or_continue(case.installation, target=target)
     held = read_update(case.installation)
+    assert held["awaiting_review"] == held["candidate_render"]
+    with pytest.raises(UpdateError, match="continue the existing frozen target"):
+        git_update.apply_or_continue(case.installation, target=held["before"])
+    assert read_update(case.installation)["request_id"] == held["request_id"]
     assert not held["maintenance"] and case.dispatches == dispatches
     assert not any(name == "svc_activation_pause" for name, _ in case.native.calls)
     assert all(case.native.states[name].endswith(" active") for name in bots)

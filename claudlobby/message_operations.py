@@ -24,8 +24,8 @@ from .message_payload import (MESSAGE_EMITTER, PERMISSION_NOTICE_EMITTER, Messag
                               native_message_envelope, native_unlinked_report_envelope)
 from .message_queries import pending_transmission_proof
 from . import message_transport as _native_transport
-from .message_transport import SESSION_ABSENT, TransportOutcome, send as native_send
-from . import planned_restart, stop_request
+from .message_transport import COMPACTING, SESSION_ABSENT, TransportOutcome, send as native_send
+from . import planned_restart, stop_request, waiting_messages
 from .planned_restart import HELD_CODE
 from .plane.capture_policy import capture_mode
 from .plane.db import connect_ro, db_file
@@ -187,13 +187,27 @@ def _idle_only(transport: Callable) -> Callable:
     before it types, since a turn can start while it waits for that lock or for a
     compaction. A busy or unreadable pane is a failed attempt that typed nothing.
     The native send keeps its own refusals of a box holding text or a menu. A
-    report's uncertain retry sends through this."""
+    report's uncertain retry sends through this, unless _refused_while_compacting."""
     def send(package, destination, **options):
         box = _native_transport.read_box(package, destination, busy=True)
         if box in _native_transport.NOT_IDLE:
             return TransportOutcome("failed", reason=_native_transport.NOT_IDLE[box])
         return transport(package, destination, idle_only=True, **options)
     return send
+
+
+def _refused_while_compacting(receipt: RequestReceipt | None) -> bool:
+    """Did a compaction refuse this request, and was nothing of it ever typed? A ``failed``
+    attempt typed nothing. Then its retry is the first send it never had (#3041)."""
+    seen = [item.observation for item in receipt.message_attempts] if receipt is not None else []
+    return (all(item is not None and item.status == "failed" for item in seen)
+            and any(item.reason == COMPACTING for item in seen))
+
+
+def _may_be_in(receipt: RequestReceipt | None) -> bool:
+    """Was this message ever typed, or can nobody tell? Only a recorded ``failed`` attempt typed nothing."""
+    return receipt is not None and any(item.observation is None or item.observation.status != "failed"
+                                       for item in receipt.message_attempts)
 
 
 def _retry_has_no_submission_proof(root: Path, route: MessageRoute,
@@ -359,6 +373,9 @@ def send_committed_native_attempt(route: MessageRoute, package: PackageResources
     batch. No request lock is acquired here, and no O1 best-effort path applies.
     With ``idle_only`` (a report's uncertain retry) the send types only into an
     idle pane (_idle_only).
+    A linked report and an assignment delivery can be run again with --retry-uncertain,
+    so a compaction that outlives the wait refuses them (``send``'s ``repeatable``). A
+    nudge, a feedback and a recheck digest go out once, so they go in then.
     """
     if (not isinstance(store, RequestStore) or not isinstance(receipt, RequestReceipt)
             or receipt.request_id != request_id or receipt.intent.operation not in {
@@ -395,7 +412,9 @@ def send_committed_native_attempt(route: MessageRoute, package: PackageResources
                                          persistence=persistence, strict=True)
     at = datetime.now(timezone.utc)
     parties = {route.caller.alias: route.caller.uid, route.peer.alias: route.peer.uid}
-    if idle_only:
+    if intent.operation.startswith("assignment."):
+        transport = partial(transport, repeatable=True)
+    if idle_only and not _refused_while_compacting(receipt):
         transport = _idle_only(transport)
     if intent.operation == "task.feedback":
         # JSON quoting can expand the accepted 16 KiB comment to about 96 KiB.
@@ -413,14 +432,15 @@ def _held_for_restart(route: MessageRoute, result: NativeAttemptResult, *, reque
                       body: MessageBody, modes: dict) -> bool:
     """Hold a send whose recipient's session was gone because an update is restarting it.
 
-    Only the transport's own "session not found" counts, and only while the
-    recipient's planned-restart marker names the update still running. The
+    Only the transport's own "session not found" counts, or its refusal during a
+    compaction, whose lease can outlive that session; both typed nothing. And only
+    while the recipient's planned-restart marker names the update still running. The
     restore delivers the held copy once; anything that cannot be kept is the
     ordinary failure it was. A fleet that keeps message metadata only keeps no
     held text either: its sends fail as before.
     """
     if (result.delivery != "failed" or result.observation is None
-            or result.observation.reason != SESSION_ABSENT
+            or result.observation.reason not in (SESSION_ABSENT, COMPACTING)
             or capture_mode(modes, route.selected.fleet.name) != "full"):
         return False
     root = route.selected.paths.root
@@ -447,8 +467,9 @@ def send_message(route: MessageRoute, package: PackageResources, body: MessageBo
                  request_id: str, kind: str = "chat", retry_uncertain: bool = False,
                  parent_message_id: str | None = None,
                  require_durable_request: bool = False, replay_only: bool = False,
-                 trusted_tiers: Mapping[str, str],
-                 transport: Callable = native_send,
+                 trusted_tiers: Mapping[str, str], repeatable: bool = False, idle_only: bool = False,
+                 held_copy: bool = False, keep: Callable[[str], None] | None = None, waiting: bool = False,
+                 ended: str | None = None, transport: Callable = native_send,
                  notify: Callable = notify_recording_degraded,
                  clear: Callable = clear_recording_degraded,
                  _report: ReportPayload | None = None,
@@ -463,6 +484,22 @@ def send_message(route: MessageRoute, package: PackageResources, body: MessageBo
     the native reservation were durably retained. Later recording failures still
     leave an uncertain outcome to inspect, never permission to send again.
     ``provenance`` goes on a newly prepared receipt only, outside its intent.
+    ``repeatable`` says that the caller can run this request again (``retry_uncertain``):
+    a compaction that outlives the transport's wait then refuses the send, and nothing is
+    typed. A person's message and one held for an update go out once, so they go in, and
+    so does a send whose recording failed, since a retry needs that record.
+    With ``idle_only`` (a report's uncertain retry) the send types only into an idle pane
+    (_idle_only), unless _refused_while_compacting.
+    A message held for an update (_held_for_restart) goes out once, by the update's restore
+    (``held_copy``). While its copy waits, any other run of the request sends nothing, the
+    uncertain retry included, and answers ``held`` as the first one did.
+    ``keep`` makes a new message wait until its recipient is free (#3578): it is called with the
+    message's ID just before the message goes on record, so that a process killed in between leaves
+    no message on record that nothing delivers, and nothing is tried. Until its copy
+    (waiting_messages) is gone, every run of the request answers ``held`` and sends nothing, but for
+    the framework's own delivery from that copy (``waiting``). That one types only into an idle pane,
+    and never again once an attempt may have reached it. With ``ended`` it does not look at the pane
+    and types nothing: the message has ended, and this is the reason that its failed attempt records.
     """
     if not isinstance(route, MessageRoute) or not isinstance(body, MessageBody):
         raise MessageConflict("frozen route and validated body required")
@@ -544,7 +581,8 @@ def send_message(route: MessageRoute, package: PackageResources, body: MessageBo
                     or old.semantic_sha256 != semantic
                     or not same_native_route(old.route, route.receipt_binding())):
                 raise ReceiptConflict("request UUID already has different message semantics or route")
-            if not existing.message_attempts and not retry_uncertain:
+            waits = not waiting and waiting_messages.find(root, old.message_id) is not None
+            if not existing.message_attempts and not retry_uncertain and not waits:
                 # An O1 invocation might have sent after a failed reservation.
                 # A prepared-only receipt therefore cannot authorize a resend.
                 raise ReceiptConflict("prepared message requires an explicit uncertain retry")
@@ -555,7 +593,7 @@ def send_message(route: MessageRoute, package: PackageResources, body: MessageBo
         else:
             if _report is not None:
                 refuse_bot_folder_artifacts(_report)
-            message_id = mint_msg_id()
+            waits, message_id = keep is not None, mint_msg_id()
             event_ids = (mint_event_id(), mint_event_id()) if _report is not None else (mint_event_id(),)
         frozen_route = existing.intent.route if existing is not None else route.receipt_binding()
         intent = RequestIntent(operation, 1, route.host_uid, route.selected_fleet_uid,
@@ -594,6 +632,8 @@ def send_message(route: MessageRoute, package: PackageResources, body: MessageBo
                                route.caller.uid, route.peer.uid, semantic,
                                (StagePlan("recording", facts), StagePlan("delivery")),
                                message_id=message_id, route=frozen_route)
+        if keep is not None and existing is None:
+            keep(message_id)
         if existing is not None:
             if existing.intent.stages[0].facts != facts:
                 raise ReceiptConflict("capture policy or communication projection changed")
@@ -614,9 +654,21 @@ def send_message(route: MessageRoute, package: PackageResources, body: MessageBo
         else:
             receipt = None
 
+        if waits:
+            # No attempt has begun, so the request's own stages stay prepared until the delivery.
+            comm_status = _record(root, route, raw, facts, store=None, stage=None,
+                                  attempt_no=None, persistence=persistence)
+            return MessageSendResult(request_id, message_id, "held", comm_status, persistence[0],
+                                     existing is not None, True, waiting_messages.CODE, 0)
+
+        def copy_waits() -> bool:
+            return (existing is not None and not held_copy
+                    and message_id in planned_restart.held_message_ids(root))
+
         try:
             reservation = reserve_native_attempt(store, route, receipt,
-                                                 retry_uncertain=retry_uncertain,
+                                                 retry_uncertain=(retry_uncertain and not copy_waits()
+                                                                  and not (waiting and _may_be_in(receipt))),
                                                  persistence=persistence,
                                                  strict=require_durable_request)
         except OSError as exc:
@@ -635,10 +687,18 @@ def send_message(route: MessageRoute, package: PackageResources, body: MessageBo
                     kind=None if parent_message_id else kind,
                     parent_message_id=parent_message_id,
                     recording_degraded=(comm_status != "committed" or not persistence[0]))))
+        native = transport
+        if repeatable and comm_status == "committed" and persistence[0]:
+            native = partial(native, repeatable=True)
+        if ended is not None:
+            def native(*_args, **_options):
+                return TransportOutcome("failed", reason=ended)
+        elif waiting or idle_only and not _refused_while_compacting(receipt):
+            native = _idle_only(native)
         native_result = transmit_native_attempt(route, package, intent, request_id=request_id,
                                                 reservation=reservation, envelope=envelope,
                                                 modes=modes, parties=parties, persistence=persistence,
-                                                store=store, at=at, transport=transport)
+                                                store=store, at=at, transport=native)
         delivery, tx_status = native_result.delivery, native_result.transmission_recording
         # A process killed during transport left no observation to record. That
         # is unknown delivery, not evidence of a recording outage. Do not invent
@@ -674,11 +734,13 @@ def send_message(route: MessageRoute, package: PackageResources, body: MessageBo
                 pass
         code = ("recording_degraded" if degraded else
                 "submitted" if delivery == "submitted" else "transport_" + delivery)
-        # Only a fresh, clean, retained message send is held; a report or a replay never is.
-        if (not degraded and _report is None and reservation.new and store is not None
+        # Only a fresh, clean, retained message send is held; a report never is. A replay answers so while its
+        # copy waits. That is looked up again here, since the restore may have taken the copy meanwhile.
+        if not degraded and delivery == "failed" and (copy_waits() or (
+                _report is None and not waiting and reservation.new and store is not None
                 and _held_for_restart(route, native_result, request_id=request_id, message_id=message_id,
                                       kind=kind, parent_message_id=parent_message_id, body=body,
-                                      modes=modes)):
+                                      modes=modes))):
             delivery, code = "held", HELD_CODE
         accepted = not degraded and delivery in ("submitted", "held")
         return MessageSendResult(request_id, message_id, delivery, recording,
@@ -727,12 +789,12 @@ def send_unlinked_report(route: MessageRoute, package: PackageResources, report:
                          clear: Callable = clear_recording_degraded) -> MessageSendResult:
     """Report to this fleet's manager without consulting or changing task state.
 
-    Its uncertain retry types only into an idle pane (_idle_only)."""
+    Its uncertain retry types only into an idle pane (send_message's ``idle_only``)."""
     if not isinstance(report, ReportPayload):
         raise MessageConflict("typed report payload required")
     return send_message(route, package, MessageBody(report.to_body()), request_id=request_id,
-                        retry_uncertain=retry_uncertain, trusted_tiers=trusted_tiers,
-                        transport=_idle_only(transport) if retry_uncertain else transport,
+                        retry_uncertain=retry_uncertain, trusted_tiers=trusted_tiers, repeatable=True,
+                        idle_only=retry_uncertain, transport=transport,
                         notify=notify, clear=clear, _report=report)
 
 

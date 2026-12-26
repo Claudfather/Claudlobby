@@ -61,10 +61,18 @@ def stop_fleet(*, root: Path, fleet: str | None, workers_only: bool = False,
             f"not every bot is down: {names}" if now else
             f"a stop did not work for {names}. The others go on, and what is still on record is tried again "
             "every minute" + "".join(f"; {bot} keeps running" for bot in kept), completed=rows, bot=bot,
+            failed=[bot for bot, _ in failed],
             effect_attempted=any(getattr(exc, "effect_attempted", False) for _, exc in failed),
             unavailable=getattr(first, "unavailable", True),
             **runtime_provenance(selected)) from first
     return FleetLifecycleResult(fleet, None, "stop", workers_only, tuple(rows), **runtime_provenance(selected))
+
+
+def record_fleet_stop(*, root: Path, fleet: str | None) -> None:
+    """Write the whole team's stop down and touch no bot: every bot's, or none. For whoever then cuts the
+    team off: when that is cut short, nobody runs on, since the every-minute job has a stop for each."""
+    destination, by, _, targets = scope_for_sweep(root, fleet, workers_only=False)
+    _record(destination.paths.root, destination.fleet.name, destination, targets, by)
 
 
 def _state(destination, bot: str) -> str:
@@ -83,7 +91,7 @@ def _record(root: Path, fleet: str, destination, targets, by: str) -> None:
             written.append(label)
             stop_request.ask(root, label, request_id=mine, fleet=fleet, bot=bot, mode=stop_request.AFTER_STEP,
                              by=by, team=bot == lead)
-    except (OSError, stop_request.StopRequestError) as exc:
+    except BaseException as exc:  # also when the run itself is ended here
         for label in written:
             try:
                 standing = stop_request.read_request(root, label)
@@ -91,6 +99,8 @@ def _record(root: Path, fleet: str, destination, targets, by: str) -> None:
                     stop_request.withdraw(root, label, asked=standing)
             except (OSError, stop_request.StopRequestError):
                 pass
+        if not isinstance(exc, (OSError, stop_request.StopRequestError)):
+            raise
         why = f": {exc}" if isinstance(exc, stop_request.StopRequestError) else ""  # fixed words
         raise FleetLifecycleError(f"the team's stop could not be recorded, so nothing was stopped{why}",
                                   bot=bot, unavailable=True) from exc

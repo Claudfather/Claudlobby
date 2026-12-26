@@ -298,3 +298,15 @@ class TestProtocolDefaults:
         assert _effective_protocols(fleet_dir, "worker-1") == [
             "report-back", "extra-proto", *PROTOCOLS,
         ]
+
+
+def test_the_timezone_rule_reads_the_day_from_plain_date():
+    """`TZ="$TZ" date` answers in UTC when no TZ is set, so the shared rule names plain `date`."""
+    library = Path(__file__).resolve().parents[1] / "library"
+    rule = (library / "resources/timezone.md").read_text().strip()
+    assert "run plain `date` first" in rule
+    # The README shows this file as its example, word for word.
+    assert rule in (library / "resources/README.md").read_text()
+    told = [str(path.relative_to(library)) for path in library.rglob("*.md")
+            if re.search(r'(?<!Never write `)TZ="?\$\{?TZ', path.read_text())]
+    assert not told, "these files still tell a bot to run the command that answers in UTC"

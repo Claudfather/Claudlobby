@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from claudlobby import bot_operations, bot_stop, planned_restart, stop_request, update_operation
+from claudlobby import bot_operations, bot_stop, fleet_stop, planned_restart, stop_request, update_operation
 from claudlobby.bot_operations import BotLifecycleError, BotLifecycleResult
 from claudlobby.stop_record import read_stop, write_stop
 from tests.conftest import constructed_env
@@ -229,6 +229,7 @@ def test_a_bot_that_cannot_stop_holds_up_no_other_and_the_answer_names_it(team):
     assert "a stop did not work for worker" in refused["error"]["message"]
     assert "private detail" not in json.dumps(refused)
     assert team.stopped == ["worker-b"] and refused["data"]["failed_bot"] == "worker"
+    assert refused["data"]["failed_bots"] == ["worker"]
     assert _states(refused)["manager"] == ("stopping", "team")
     assert "every minute" in refused["error"]["message"]
     team.fails = {}
@@ -251,6 +252,19 @@ def test_a_stop_that_cannot_be_recorded_for_all_is_recorded_for_none(team, monke
     refused = team.call("fleet", "stop", expected=6)
     assert refused["error"]["message"].count("nothing was stopped") == 1
     assert team.waits() == {"worker": "step"} and team.stopped == [], "the stop pressed earlier stays"
+
+
+def test_a_run_that_is_ended_while_it_records_leaves_no_half_team_to_stop(team, monkeypatch):
+    ask = stop_request.ask
+
+    def ended(root, label, **how):
+        if how["bot"] == "manager":
+            raise KeyboardInterrupt
+        return ask(root, label, **how)
+    monkeypatch.setattr(stop_request, "ask", ended)
+    with pytest.raises(KeyboardInterrupt):
+        fleet_stop.record_fleet_stop(root=team.root, fleet="example")
+    assert team.waits() == {} and team.stopped == []
 
 
 def test_the_lead_stops_its_workers_and_never_undoes_or_hurries_a_persons_stop(team, monkeypatch):

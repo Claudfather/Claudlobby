@@ -48,6 +48,7 @@ from .config import TELEGRAM_PLUGIN_TOKEN_VAR
 from .env_tiers import IN_FLEET_YAML, YAML_FILE
 from .key_checks import ALERT_CHAT, DEFINITE, SIGN_IN, TOOL_FILE, FleetCheck, KeyResult
 from .plane.ids import derive_uid
+from .reference_hints import APPLY_SETTINGS
 
 OPENED = "key_problem_opened"
 REMINDED = "key_problem_reminded"
@@ -194,7 +195,7 @@ def _fix(group: Group, fleet: str) -> str:
     if group.level in IN_FLEET_YAML:
         file = f"replace the file that {group.where} names for {key}, or " if group.level == YAML_FILE else ""
         return (f"{file}{'correct' if group.at_fault or file else 'set'} {key} under {group.where}, which a person applies "
-                f"with `claudlobby host update apply`, then {again}")
+                f"with `{APPLY_SETTINGS}`, then {again}")
     # Another value at fault may stand at another level than the bot's own, where a new one would only hide it.
     alone = group.bots[0] if group.level == "bot" and not group.at_fault and group.bots else ""
     if group.level in ("host", "root", "bot") and not alone or key == TELEGRAM_PLUGIN_TOKEN_VAR:
@@ -332,15 +333,26 @@ def _parse(at: str) -> datetime:
     return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
 
 
+#: Every record of this module is about the fleet itself, and the read seeks
+#: the events with that subject, as the one of a task's moves does. No index
+#: serves these names: by them alone it went through the fleet's whole history.
 _EVENTS_SQL = (
-    "SELECT e.event, e.detail FROM events e WHERE e.kind = 'system' AND e.fleet_uid = ?"
-    " AND e.source_ref LIKE 'fleet-events:%' AND e.event IN (?, ?, ?, ?)"
+    "SELECT e.event, e.detail FROM events e INDEXED BY idx_events_subject"
+    " WHERE e.kind = 'system' AND e.subject_uid = ?1 AND e.fleet_uid = ?1"
+    " AND e.source_ref LIKE 'fleet-events:%' AND e.event IN (?2, ?3, ?4, ?5)"
     " ORDER BY julianday(e.occurred_at), e.ingest_seq")
-_SAMPLES_SQL = (
-    "SELECT json_extract(value, '$.problem') AS problem,"
+#: The samples of a fleet's bots, through the samples' subject index. ``whole``
+#: is NULL for a value that is no JSON, which does not say what run it is of:
+#: it is neither, and ``_answers`` skips it.
+_SAMPLES_OF = (
+    "WITH s AS (SELECT m.ingest_seq, m.occurred_at, m.value, i.alias,"
+    " CASE WHEN json_valid(m.value) THEN json_extract(m.value, '$.partial') IS NULL END AS whole FROM identity_registry i"
+    " JOIN metric_samples m ON m.subject_uid = i.uid AND m.metric = 'env.key_state'"
+    " WHERE i.kind = 'bot_instance' AND i.parent_uid = ? AND m.fleet_uid = ?)")
+_SAMPLES_SQL = _SAMPLES_OF + (
+    " SELECT json_extract(value, '$.problem') AS problem,"
     " MAX(CASE WHEN json_extract(value, '$.result') IN (%s) THEN julianday(occurred_at) END),"
-    " MIN(julianday(occurred_at))"
-    " FROM metric_samples WHERE fleet_uid = ? AND metric = 'env.key_state' AND json_valid(value) GROUP BY problem"
+    " MIN(julianday(occurred_at)) FROM s WHERE json_valid(value) GROUP BY problem"
     % ", ".join(f"'{result}'" for result in sorted(DEFINITE)))
 
 
@@ -408,12 +420,12 @@ def read_record(root, fleet: str, *, samples: bool = True) -> Record:
     """The newest problem and no-answer record of each identity in ``fleet``,
     and, with ``samples``, when each was last answered definitely and first
     seen (only a no-answer reminder needs them, and they cost a pass over the
-    samples). Raises ``RecordUnusable`` when the Plane cannot answer: an
+    bots' key samples). Raises ``RecordUnusable`` when the Plane cannot answer: an
     unreadable record is never read as an empty one, which would open every
     problem again."""
     def read(conn):
         uid = _fleet_uid(conn, fleet)
-        seen = conn.execute(_SAMPLES_SQL, (uid,)).fetchall() if uid and samples else []
+        seen = conn.execute(_SAMPLES_SQL, (uid, uid)).fetchall() if uid and samples else []
         return _records(conn, uid), seen
 
     events, seen = _read_plane(root, read)
@@ -466,14 +478,6 @@ class LastRun:
     times: dict[tuple[str, str], datetime] = field(default_factory=dict)
 
 
-#: The samples of a fleet's bots, through the samples' subject index. ``whole``
-#: is NULL for a value that is no JSON, which does not say what run it is of:
-#: it is neither, and ``_answers`` skips it.
-_SAMPLES_OF = (
-    "WITH s AS (SELECT m.ingest_seq, m.occurred_at, m.value, i.alias,"
-    " CASE WHEN json_valid(m.value) THEN json_extract(m.value, '$.partial') IS NULL END AS whole FROM identity_registry i"
-    " JOIN metric_samples m ON m.subject_uid = i.uid AND m.metric = 'env.key_state'"
-    " WHERE i.kind = 'bot_instance' AND i.parent_uid = ? AND m.fleet_uid = ?)")
 #: The newest whole run's (every sample of one run carries the run's time, the
 #: last column), then those of the runs cut to one key since, which take the
 #: place of its answers. With no whole run, every sample, and no such time.
@@ -689,41 +693,7 @@ def _notify(context, check: FleetCheck, event: str, text: str) -> str:
 
 
 def _deliver(context, bot: str, text: str) -> str:
-    """One bot's session, through the message transport.
-
-    The notice is recorded before it is typed, so the receipt line it ends in
-    names a message the Plane holds. One the Plane cannot record is typed
-    without that line: the problem's own record is already committed, so no
-    later run would tell this bot again."""
-    from .message_context import _transport
-    from .message_transport import send
-    from .plane.emit_api import emit_batch
-    from .plane.ids import mint_msg_id
-
-    def fact(family: str, **payload) -> dict:
-        return {"event_type": family, "emitter": SOURCE, "fleet": context.fleet.name,
-                "payload": {"msg_id": message_id, **payload}}
-
-    message_id, gap = mint_msg_id(), ""
-    try:
-        destination = _transport(context, bot)
-        try:
-            emit_batch(context.paths.root, [fact(
-                "communication", sender=f"system:{SOURCE}", recipient=f"bot:{context.fleet.name}/{bot}",
-                recipient_raw=bot, message_class="notice", body=text)], require_commit=True)
-        except Exception as exc:  # noqa: BLE001 - the notice still goes, without an ID
-            message_id, gap = None, f", not recorded ({type(exc).__name__})"
-        outcome = send(context.paths.package, destination, message_id=message_id, body=text)
-    except Exception as exc:  # noqa: BLE001 - as above
-        return f"{bot}: not sent ({type(exc).__name__})"
-    if message_id is not None:
-        # What went on the wire, which the receiver's own record is judged against.
-        proof = ({"wire_sha256": outcome.wire_sha256, "wire_bytes": outcome.wire_bytes}
-                 if outcome.wire_sha256 is not None else {})
-        try:
-            emit_batch(context.paths.root, [fact(
-                "transmission", attempt_no=1, carrier="tmux", destination=destination.session,
-                state="pane_submitted" if outcome.status == "submitted" else outcome.status, **proof)])
-        except Exception as exc:  # noqa: BLE001 - the message itself is recorded
-            gap = f", its sending not recorded ({type(exc).__name__})"
-    return f"{bot}: {outcome.status}{gap}"
+    """One bot's session. One notice that the Plane cannot record is typed all the same: the problem's own
+    record is already committed, so no later run would tell this bot again."""
+    from .system_notice import deliver
+    return deliver(context, bot, text, source=SOURCE)

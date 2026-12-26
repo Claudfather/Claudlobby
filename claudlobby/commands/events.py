@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+from datetime import datetime, timezone
 import json
 import sqlite3
 
@@ -114,18 +115,25 @@ def _events_coverage_line(conn, paths, since) -> str:
     were covered; on a plane younger than the window that is an artifact of the
     record's age. See `plane-readers.coverage_line` for why this states rather
     than refuses -- refusal here is already reserved for an UNREACHABLE plane
-    (rc 3 above), and under-covered is not unreachable."""
+    (rc 3 above), and under-covered is not unreachable. Events of two types are
+    not kept for good: a window that reaches further back says so."""
+    from .checkins import _since
+    from .status_read import coverage_unknown
     try:
         from ..paths import load_lib_module
+        from ..plane.retention import PRUNABLE_SYSTEM_EVENTS, first_pass_complete, pruned_before
         pr = load_lib_module(paths.lib, "plane-readers.py")
         window_s = _window_seconds(since)
-        first, last, rows = pr.coverage(conn, None)
-        return pr.coverage_line(first, last, rows, window_s)
-    except AttributeError:
-        return ("coverage: unknown — the readers installed at this root predate"
-                " the coverage derivation (#1658)")
-    except Exception as exc:                       # pragma: no cover - defensive
-        return f"coverage: unknown — {exc}"
+        first, last, rows = pr.coverage(conn, count=window_s is None)
+        line = pr.coverage_line(first, last, rows, window_s)
+        cutoff = pruned_before(conn)
+        if cutoff and (not since or _since(since).astimezone(timezone.utc).isoformat() < cutoff):
+            line += (f"; {' and '.join(sorted(PRUNABLE_SYSTEM_EVENTS))} events from before"
+                     f" {cutoff[:16].replace('T', ' ')}Z are "
+                     + ("no longer kept" if first_pass_complete(conn) else "being deleted"))
+        return line
+    except Exception as exc:
+        return coverage_unknown(exc)
 
 
 def _window_seconds(since) -> float | None:
@@ -141,7 +149,6 @@ def _window_seconds(since) -> float | None:
         except ValueError:
             return None
     try:
-        from datetime import datetime, timezone
         t = datetime.fromisoformat(raw.replace("Z", "+00:00"))
         if t.tzinfo is None:
             t = t.replace(tzinfo=timezone.utc)

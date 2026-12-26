@@ -14,6 +14,7 @@ import time
 from urllib.parse import urlsplit
 
 from . import review_rules
+from .plane.time import first_ledger_row
 from .report_payload import decode_report_body
 from .task_state import TASK_EMITTER, Task, TaskEvent
 
@@ -413,6 +414,12 @@ def verdict_links(payload: dict, rows: list[dict], repo: str) -> tuple[dict, dic
 # select the reviewed reports; a role absent from older rows is unknown, never
 # reviewed. A report's --artifact URLs are content, so they live only in its own
 # communication body, joined here by the companion's ref and sender (#1537).
+# Only rows from `:since` on are read (first_answering_row). INDEXED BY keeps the
+# reports on a task there: with the statistics that a newer SQLite collects, the
+# planner may start from the names, and walk through every task event of each
+# bot. No index holds an event's name or ref, so a marker is found through its
+# message: every report door writes the two in one batch, the message first, and
+# the marker is among the next hundred rows.
 _REPORT_BODY = (
     " LEFT JOIN communications c ON c.msg_id = substr(e.source_ref, instr(e.source_ref, ':') + 1)"
     " AND c.source_ref = e.source_ref AND c.sender_uid = i.uid AND c.message_class = 'report'"
@@ -420,16 +427,19 @@ _REPORT_BODY = (
 REVIEW_ROWS_SQL = (
     "SELECT e.occurred_at, i.alias, e.event, e.detail, e.work_item_id, e.assignment_id,"
     " c.msg_id, c.body, c.privacy, c.truncated"
-    " FROM events e JOIN identity_registry i ON i.uid = e.actor_uid" + _REPORT_BODY +
-    " WHERE e.kind = 'task' AND e.detail_truncated = 0"
+    " FROM events e INDEXED BY idx_events_kind_seq JOIN identity_registry i ON i.uid = e.actor_uid" + _REPORT_BODY +
+    " WHERE e.kind = 'task' AND e.ingest_seq >= :since AND e.detail_truncated = 0"
     " AND (e.source_ref LIKE 'report:%' OR e.source_ref LIKE 'report-back:%')"
     " AND json_extract(e.detail, '$.pr_role') = 'reviewed'"
     " AND json_extract(e.detail, '$.pr_url') IS NOT NULL"
     " UNION ALL"
     " SELECT e.occurred_at, i.alias, json_extract(e.detail, '$.status'),"
     " e.detail, NULL, NULL, c.msg_id, c.body, c.privacy, c.truncated"
-    " FROM events e JOIN identity_registry i ON i.uid = e.subject_uid" + _REPORT_BODY +
-    " WHERE e.kind = 'system' AND e.event = 'report_status'"
+    " FROM communications c CROSS JOIN events e ON e.kind = 'system' AND e.subject_uid = c.sender_uid"
+    " AND e.ingest_seq > c.ingest_seq AND e.ingest_seq <= c.ingest_seq + 100"
+    " AND e.source_ref = c.source_ref AND e.event = 'report_status'"
+    " JOIN identity_registry i ON i.uid = e.subject_uid"
+    " WHERE c.message_class = 'report' AND c.ingest_seq >= :since"
     " AND e.detail_truncated = 0"
     " AND (e.source_ref LIKE 'report:%' OR e.source_ref LIKE 'report-back:%')"
     " AND json_extract(e.detail, '$.pr_role') = 'reviewed'"
@@ -457,11 +467,27 @@ def report_artifacts(msg_id, body, privacy, truncated, pr_url) -> tuple[tuple[st
     return payload.artifacts, decoded.state
 
 
-def load_review_rows(conn: sqlite3.Connection) -> list[dict]:
-    """Return host-wide, explicitly reviewed report metadata from one snapshot."""
+#: What a clock may have run behind when it stamped a row: a day.
+_CLOCK_SPARE_S = 86400
+
+
+def first_answering_row(conn: sqlite3.Connection, payloads: list[dict]) -> int:
+    """The first ingest_seq that can hold a report on these payloads' reviews and comments.
+
+    A report names, or follows, something that stands on GitHub already, so none
+    was written before the oldest of them. When one of them has no readable time,
+    the whole record is read.
+    """
+    first = min((parse_ts(event["ts"]) or 0 for payload in payloads
+                 for event in review_rules.events_from_payload(payload)), default=float("inf"))
+    return first_ledger_row(conn, lambda written: (parse_ts(written) or 0) >= first - _CLOCK_SPARE_S)
+
+
+def load_review_rows(conn: sqlite3.Connection, since: int) -> list[dict]:
+    """Return host-wide, explicitly reviewed report metadata from one snapshot, from row *since* on."""
     rows = []
     for (ts, actor, status, detail, work_id, assignment_id,
-         msg_id, body, privacy, truncated) in conn.execute(REVIEW_ROWS_SQL):
+         msg_id, body, privacy, truncated) in conn.execute(REVIEW_ROWS_SQL, {"since": since}):
         if not isinstance(actor, str) or not actor.startswith("bot:") or "/" not in actor:
             continue
         fleet, bot = actor[4:].split("/", 1)
@@ -543,8 +569,12 @@ def newest_review(task: Task, reviewer_uid: str) -> dict | None:
 
 
 def plane_epoch(conn: sqlite3.Connection) -> str | None:
-    """Earliest Plane fact, not earliest PR-citing fact."""
-    row = conn.execute("SELECT MIN(occurred_at) FROM events").fetchone()
+    """When the Plane took in its first row, whatever that was.
+
+    From the ledger, which keeps the line of every row: the event itself may be
+    one of those that go after 30 days (`plane/retention.py`).
+    """
+    row = conn.execute("SELECT ingested_at FROM ingest_ledger ORDER BY ingest_seq LIMIT 1").fetchone()
     return row[0] if row else None
 
 
@@ -638,7 +668,7 @@ def fetch_payloads(repo: str, *, pr: int | None, limit: int) -> list[dict]:
 
 def assess_payloads(conn: sqlite3.Connection, payloads: list[dict], repo: str) -> dict:
     """Join one GitHub read to one host-wide Plane snapshot and assess verdicts."""
-    rows = load_review_rows(conn)
+    rows = load_review_rows(conn, first_answering_row(conn, payloads))
     epoch = plane_epoch(conn)
     results = []
     attribution = []

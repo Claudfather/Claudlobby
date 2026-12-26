@@ -149,6 +149,7 @@ def test_the_card_lists_everything_the_start_installs(tmp_path, monkeypatch, own
     assert record["initialization_scope"] == {"directory": str(case.directory), "manifests": []}
 
 
+@pytest.mark.every_push(reason="it guards that nothing is written before a yes")
 def test_a_planned_settings_change_is_on_the_card_and_written_only_after_approval(tmp_path, monkeypatch):
     from claudlobby.config import load_host_jobs
 
@@ -338,7 +339,7 @@ def test_a_stopped_start_returns_failed_with_its_request(tmp_path, monkeypatch):
     again = Consent()
     state, failure = _start(case, paths, again)
     assert state == "failed" and failure["request_id"] == ids["request_id"]
-    assert "The recorder (plane-daemon) of this computer could not start" in failure["line"]
+    assert "The recorder (plane-daemon) of this computer was started, but it does not answer" in failure["line"]
     assert f"host update continue --expected-request {ids['request_id']}" in failure["line"]
     assert again.calls == [] and len(case.dispatches) == 1
 

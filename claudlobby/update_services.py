@@ -16,7 +16,9 @@ import shlex
 import stat
 import subprocess
 import tempfile
+import time
 
+from . import first_use
 from .config_units import current_git_declarations, staged_git_declarations
 from .git_update import UpdateError, _sync, healthy_done, own_setting, record_coverage, this_run
 from .supervision_inventory import (
@@ -59,8 +61,8 @@ def _bots_taken_out(old_snapshot, candidate_snapshot, candidate, gone):
     one = len(bots) == 1
     told = " ".join(f"{', '.join(names)} {'was' if len(names) == 1 else 'were'} taken out of {path}."
                     for path, names in files.items())
-    return (f"{told} Taking a bot out isn't supported yet. Put {'it' if one else 'them'} back, then run host update "
-            f"continue. To leave {'it' if one else 'one'} down, use bot stop.")
+    return (f"{told} Taking a bot out isn't supported yet. Put {'it' if one else 'them'} back. "
+            f"To leave {'it' if one else 'one'} down, use bot stop.")
 
 
 def validate_candidate_consumers(old_snapshot, candidate_snapshot, manager, *, baseline=None):
@@ -197,8 +199,7 @@ def _enabling_links(installed):
 def _assert_no_earlier_link(installed):
     if links := _enabling_links(installed):
         raise UpdateError(f"{installed.stem} is turned on in the team's file, but a link from its earlier "
-                          f"install is still there. Remove {links[0]}, run systemctl --user daemon-reload, "
-                          "then run claudlobby host update continue")
+                          f"install is still there. Remove {links[0]}, then run systemctl --user daemon-reload")
 
 
 def _follow_switches(rows, current, candidate, adapter, directory, staged, paired, manager):
@@ -271,7 +272,52 @@ def _in_groups(adapter):
     return adapter.one_pass(adapter.read("svc_inventory_catalog"))
 
 
-def freeze_service_intent(current_snapshot, adapter, install_directory, *, candidate_snapshot=None, rendered=None, baseline=None):
+def _host_service(row):
+    """One of the computer's own services that systemd keeps running, such as the recorder."""
+    return (row["manager"] == "Linux" and row["declaration"]["scope"] == "host" and row["target"].endswith(".service")
+            and not row["scheduled"] and not row["bot_binding"])
+
+
+def _cannot_pause(row):
+    """Whether the stop would refuse this unit: it takes one that runs or one that is stopped, and no other. Of a bot
+    its session has to say which: while it starts, or keeps failing to, the service manager can call it active."""
+    return (row["disposition"] == "unknown" or bool(row["installed"]) and row["restore_native"] is not None
+            and row["restore_native"].split()[2] not in ("active", "inactive"))
+
+
+def _pause_refusal(rows, *, converts=False):
+    """What a person reads. Whoever calls the preparation adds the command that goes on."""
+    if converts:  # An older update that was cut off can have stopped some of them, and its way to start them is another.
+        names = [f"the bot {row['declaration']['bot']}" if row["declaration"]["bot"] else row["target"].rsplit("/", 1)[-1]
+                 for row in rows]
+        return UpdateError("This older installation can't be converted while it is not clear whether these run or are stopped: "
+                           f"{', '.join(names)}. The conversion itself has stopped nothing.")
+    words = []
+    for row in rows:
+        state, key, declaration = row["restore_native"].split()[2], row["target"].rsplit("/", 1)[-1], row["declaration"]
+        name, bot, linux = key, declaration["bot"], row["manager"] == "Linux"
+        start, stop = f"systemctl --user restart {key}", f"systemctl --user stop {key}" if linux else ""
+        if state == "failed":
+            stop = f"systemctl --user reset-failed {key}"
+        if bot:
+            state = "unclear" if state in ("active", "inactive") else state
+            name, command = f"The bot {bot}", f"claudlobby --fleet {declaration['fleet']} bot"
+            start, stop = f"{command} start {bot}", f"{command} stop {bot} --now"
+        off = f" To leave it off instead, run {stop}. The update then leaves it off too." if stop else ""
+        words.append({
+            "unclear": f"{name} is not ready, and the update can't tell whether it runs. It may still be starting: wait a "
+                       f"moment. If it stays that way, look at why.{off}",
+            "activating": f"{name} is starting, or keeps failing to start. Wait a moment. If it stays that way, look at "
+                          f"why it stops.{off}" if linux else
+                          f"{name} keeps stopping and being started again. Look at why it stops.{off}",
+            "deactivating": f"{name} is stopping right now. Wait a moment.",
+            "failed": f"{name} has failed and was given up. Look at why, and start it again with {start}.{off}",
+        }.get(state, f'{name} is in a state this update does not know ("{state}").'))
+    return UpdateError(f"Nothing was stopped or changed. {' '.join(words)}")
+
+
+def freeze_service_intent(current_snapshot, adapter, install_directory, *, candidate_snapshot=None, rendered=None, baseline=None,
+                          _second_look=False):
     """Freeze complete current declarations and actual native disposition."""
     install_directory = Path(install_directory)
     if not install_directory.is_absolute() or install_directory.resolve() != install_directory:
@@ -381,9 +427,7 @@ def freeze_service_intent(current_snapshot, adapter, install_directory, *, candi
                     row["disposition"] = "running"
                 else:
                     observed = _native(adapter, row, "svc_bot_session_observe", *binding, _file(row), row["target"])
-                    if observed not in {"ready", "absent", "dead"}:
-                        raise UpdateError("bot disposition is unknown")
-                    row["disposition"] = "running" if observed == "ready" else "stopped"
+                    row["disposition"] = {"ready": "running", "absent": "stopped", "dead": "stopped"}.get(observed, "unknown")
                 if manager == "Darwin" and not row["scheduled"]:
                     row["defer_native_load"] = (observed != "ready"
                         and props.get("LoadState") == "loaded"
@@ -397,6 +441,21 @@ def freeze_service_intent(current_snapshot, adapter, install_directory, *, candi
                 row["disposition"] = "stopped" if masked else "uninstalled"
         if len(row["installed"]) > 1:
             raise UpdateError("consumer has multiple installed definitions")
+        if (_host_service(row) and row["saved_native"] is not None
+                and row["saved_native"].split()[1:] == ["loaded", "activating"]):
+            # Between two restarts, or on its way up: it is meant to run, so the restore starts it.
+            for name in ("saved_native", "restore_native"):
+                row[name] = row[name].removesuffix("activating") + "active"
+    if refused := [row for row in rows if _cannot_pause(row)]:
+        if manager == "Darwin" and not _second_look:
+            # launchd waits this long before it starts a job again, also one that ended normally. A job that waits
+            # longer than a minute is refused.
+            import plistlib
+            time.sleep(min(60, max(plistlib.loads(_content(row["installed"][0])).get("ThrottleInterval", 10)
+                                   for row in refused)))
+            return freeze_service_intent(current_snapshot, adapter, install_directory, rendered=rendered,
+                                         candidate_snapshot=candidate_snapshot, baseline=baseline, _second_look=True)
+        raise _pause_refusal(refused, converts=baseline is not None)
     if candidate_snapshot is not None:
         validate_candidate_consumers(current_snapshot, candidate_snapshot, manager, baseline=baseline)
         if rendered is None:
@@ -452,16 +511,25 @@ def _prepare_bot_readiness(store, record, progress, row, adapter, root):
         store.save(record)
 
 
-def _start_cause(row, starts):
+def _start_cause(row, starts, ask=False):
     """The bot directory and the start's cause, update, for a native verb whose
     call *starts* a bot's unit. The verb notes the cause for the unit's
     start-bot.sh just before that call and drops it if the call fails. Nothing
-    for a call that starts no bot."""
-    return (row["bot_binding"][0], "update") if row["bot_binding"] and starts else ()
+    for a call that starts no bot. With `ask`, the verb doesn't wait for the start."""
+    return (row["bot_binding"][0], "update", *(("ask",) if ask else ())) if row["bot_binding"] and starts else ()
 
 
 class NoTelegramToken(UpdateError):
     """The bot answered that it is up without the bridge its configuration asks for."""
+
+
+class WaitsAtFirstUse(UpdateError):
+    """The bot's window waits at one of Claude's first-use screens, which it does not get past by itself (first_use.py)."""
+
+    def __init__(self, seen, failed=None):
+        self.seen = seen
+        super().__init__(f"bot {seen}; " + (f"starting it again failed: {failed}" if failed
+                                            else "its original start remains pending"))
 
 
 def service_is_back(adapter, progress):
@@ -484,17 +552,76 @@ def service_is_back(adapter, progress):
         return None
 
 
+def added_is_down(adapter, row):
+    """Whether the service manager has a unit that a first start added as anything but running; False when it can't tell."""
+    try:
+        return not _native(adapter, row, "svc_inventory_state", row["destination"], row["target"]).endswith(" active")
+    except (OSError, ValueError, RuntimeError):
+        return False
+
+
+def _start_past_first_use(store, record, progress, row, adapter, root, source, installed):
+    """Start a bot again that the last try found at one of Claude's first-use screens, if it still waits there. Its
+    process never learns that a person has been past them since, and no work of its own is lost with it. The start gets
+    a fence of its own: behind the first one stand the lines of the start that it replaces. When it fails, the bot still
+    counts as waiting there, so the next try starts it again."""
+    if progress.get("first_use") and (seen := first_use.waiting(adapter, row["bot_binding"][0])):
+        progress["readiness"] = None
+        try:
+            _prepare_bot_readiness(store, record, progress, row, adapter, root)
+            _native(adapter, row, "svc_bot_enroll_exact", source, installed, row["target"], *_start_cause(row, True),
+                    timeout=unit_start_budget(source, source.read_bytes()))
+        except (OSError, ValueError, RuntimeError) as exc:
+            raise WaitsAtFirstUse(seen, exc) from exc
+
+
+def boot_delay(unit, content):
+    """How many seconds this bot's unit waits before it starts, so that not all start at the same moment."""
+    return unit_start_budget(Path(unit), content) - 30
+
+
+def asks_first(progress):
+    """Is this a bot that the restore still has to start, on a computer where a start can be asked for without waiting?"""
+    row = progress["intent"]
+    return (row["manager"] == "Linux" and bool(row["bot_binding"]) and row["disposition"] == "running"
+            and not row.get("preserved_mask") and not progress.get("stop_asked")
+            and progress.get("restore") in (None, "files"))
+
+
+def ask_again(store, key, adapter):
+    """An earlier run asked for this bot's start and was cut off before it looked at it. When the bot neither runs nor
+    starts by now, that start is lost, as after a restart of the computer when nothing else starts its unit. The bot
+    then gets a start of its own again, with a fence from right before it."""
+    progress = store.load()["consumers"][key]
+    if (progress.get("restore") != "pending" or "restore_error" in progress
+            or not asks_first({**progress, "restore": "files"})):
+        return
+    try:
+        record, progress, row = _row(store, key)
+        observed = _native(adapter, row, "svc_inventory_state",
+                           row["destination"] if row.get("kind") == "added" else _file(row), row["target"])
+    except (OSError, ValueError, RuntimeError):
+        return  # its turn says what is wrong with it
+    if observed.split()[1:] == ["loaded", "inactive"]:
+        progress.update(restore="files", readiness=None)
+        store.save(record)
+
+
 def _wait_bot_readiness(progress, row, adapter, root, installed):
-    """Observe the original fenced start using the shared lifecycle's full budget."""
+    """Observe the original fenced start using the shared lifecycle's full budget. What the unit waits before its start
+    comes on top: a start that was only asked for may still have all of it ahead."""
     fence = progress.get("readiness")
     if (not isinstance(fence, dict) or set(fence) != {"ceiling", "token"}
             or type(fence["ceiling"]) is not int or fence["ceiling"] <= 0
             or not isinstance(fence["token"], str) or not fence["token"]):
         raise UpdateError("original bot readiness fence is unavailable; start remains pending")
+    limit = fence["ceiling"] + boot_delay(installed, Path(installed).read_bytes())
     readiness = _native(adapter, row, "svc_activation_bot_ready", root, row["bot_binding"][0],
-                        str(fence["ceiling"]), fence["token"], row["bot_binding"][2], timeout=fence["ceiling"] + 30)
+                        str(limit), fence["token"], row["bot_binding"][2], timeout=limit + 30)
     if readiness == "no-token":
         raise NoTelegramToken("bot has no Telegram bot token; its original start remains pending")
+    if seen := first_use.answered(readiness):
+        raise WaitsAtFirstUse(seen)
     if readiness not in {"bridge-ready", "session-ready"}:
         raise UpdateError("bot readiness outcome is unknown; original start remains pending")
     return _native(adapter, row, "svc_bot_session_observe", *row["bot_binding"], installed, row["target"]) == "ready"
@@ -518,7 +645,9 @@ def _darwin(adapter, row):
 
 
 def _park_path(store, row):
-    return store.work / "native" / _hash(row)
+    # ``session_gone`` says how a stop went, not what the bot is. Left in, it would name another place, where the
+    # restore does not look, and the bot would not come back.
+    return store.work / "native" / _hash({name: value for name, value in row.items() if name != "session_gone"})
 
 
 def retire_native_parking(store, record):
@@ -717,15 +846,23 @@ def observe_quiet(store, key, adapter):
 def native_state_matches(row, observed, *, stopping=False):
     """Enrollment and load stay fixed. Scheduled work may finish between observations. At the stop, a timer or
     non-bot service that has gone down to inactive is also as the stop needs it, and so is a failed timer, which
-    the pause resets; the restore brings each back as frozen. A failed or activating service is not: the pause
-    does not reset a failed service, and one still activating ends failed once it is masked."""
+    the pause resets; the restore brings each back as frozen. So is one of the computer's own services that keeps
+    stopping: it reads activating between two starts, ends failed once it is masked, and the pause resets it. No
+    other failed or activating service is: the pause does not reset it.
+
+    A bot whose session is proven gone (``session_gone``) passes whatever its unit is doing. After a restart of the
+    computer the fence turns its launcher away again and again, so the unit alternates between states; the stop that
+    follows takes the unit away and so ends these tries."""
     before, after = row["saved_native"].split(), observed.split()
     if row["scheduled"]:
         return before[:2] == after[:2] and len(after) == 3 and after[2] in {"active", "activating", "inactive", "failed"}
     if observed == row["saved_native"]:
         return True
-    down = {"inactive", "failed"} if row["target"].endswith(".timer") else {"inactive"}
-    return (stopping and not row["bot_binding"] and before[:2] == after[:2] and len(after) == 3
+    if row["bot_binding"]:
+        return bool(stopping and row.get("session_gone") and before[:2] == after[:2] and len(after) == 3)
+    down = ({"inactive", "failed", "activating"} if _host_service(row) else
+            {"inactive", "failed"} if row["target"].endswith(".timer") else {"inactive"})
+    return (stopping and before[:2] == after[:2] and len(after) == 3
             and before[2] == "active" and after[2] in down)
 
 
@@ -735,8 +872,9 @@ _NO_BOT_START = "A bot cannot start while the update's fence is up, so no comman
 def _drift_remedy(row, key, observed):
     """What clears a drift. A command is named only where it is known to run no launcher, so it works under the fence."""
     saved, now = row["saved_native"].split(), observed.split()
-    step = f'Put {key} back to "{row["saved_native"]}"'
-    if row["bot_binding"] and saved[2] == "active" and (len(now) != 3 or now[2] != "active"):
+    gone = row.get("session_gone")  # such a bot need not run again for its stop to pass (``native_state_matches``)
+    step = f'Put {key} back to "{" ".join(saved[:2]) if gone else row["saved_native"]}"'
+    if row["bot_binding"] and not gone and saved[2] == "active" and (len(now) != 3 or now[2] != "active"):
         return _NO_BOT_START
     if len(now) == 3 and row["manager"] == "Linux":
         if now[1] == "masked" and saved[1] != "masked":
@@ -781,6 +919,20 @@ def bots_that_went_down(record, adapter):
                   ((key, item["intent"]) for key, item in record["consumers"].items())
                   if row["bot_binding"] and row.get("kind") != "added" and row["disposition"] == "running"
                   and read_stop(Path(row["bot_binding"][0])) is None and session_gone(row, key, adapter))
+
+
+def past_finishing(record, adapter):
+    """Whether this update no longer finishes by itself: the unit of a bot that it froze running, and that nobody
+    stopped, is not as it was, as after a restart of the computer. A person could still end it with `continue`, but
+    until then no bot starts. Closed, it lets them start at once, and nobody has to be there."""
+    from .stop_record import read_stop
+    for key, item in record["consumers"].items():
+        row = item["intent"]
+        if (row["bot_binding"] and row.get("kind") != "added" and row["disposition"] == "running"
+                and read_stop(Path(row["bot_binding"][0])) is None
+                and not native_state_matches(row, _native(adapter, row, "svc_activation_snapshot", _file(row), key))):
+            return True
+    return False
 
 
 def mark_session_gone(store, key, adapter):
@@ -832,6 +984,8 @@ def quiesce_consumer(store, key, adapter):
         progress.update(stop="done", stop_asked=True, session_gone=True)
         store.save(record)
         return progress
+    if progress.get("session_gone"):
+        row = {**row, "session_gone": True}
     _check(row["generated"])
     _darwin(adapter, row)
     if not is_unit_template(key) and progress.get("stop") is None and (progress.get("park") is None or row.get("legacy_parked")):
@@ -881,8 +1035,8 @@ def quiesce_consumer(store, key, adapter):
         capability = ()
         if row["bot_binding"]:
             capability = ("bot-owned", *row["bot_binding"])
-        elif row["manager"] == "Linux" and row["scheduled"]:
-            capability = ("timer-owned",)
+        elif row["manager"] == "Linux" and (row["scheduled"] or _host_service(row)):
+            capability = ("timer-owned",)  # the pause may clear a failure that is left
         _native(adapter, row, "svc_activation_pause", _file(row), key, row["restore_native"],
                 str(os.getpid()), *capability, timeout=120)
     observe_quiet(store, key, adapter)
@@ -892,6 +1046,19 @@ def quiesce_consumer(store, key, adapter):
     record_coverage(record, "quiet", key)
     store.save(record)
     return progress
+
+
+def unload_again(store, key, adapter):
+    """On a Mac, stop once more what launchd has loaded again since its stop. macOS keeps the file of a stopped job in
+    its place, so the next start of the computer loads it, and the restore would then keep the old definition. A bot
+    whose session answers is left to the quiet check, which refuses it."""
+    _record, progress, row = _row(store, key)
+    if (not progress.get("stop") or row.get("kind") == "added" or not row["installed"]
+            or _native(adapter, row, "svc_inventory_state", _file(row), key).split()[1] != "loaded"
+            or row["bot_binding"] and not session_gone(row, key, adapter)):
+        return
+    _native(adapter, row, "svc_activation_pause", _file(row), key, row["restore_native"], str(os.getpid()),
+            *(("bot-owned", *row["bot_binding"]) if row["bot_binding"] else ()), timeout=120)
 
 
 #: The outcome of a bot that was asked to stop, and that somebody started before the restore ended.
@@ -976,7 +1143,9 @@ def _turn_off(store, record, progress, row, adapter):
     return progress
 
 
-def restore_consumer(store, key, adapter, current_snapshot):
+def restore_consumer(store, key, adapter, current_snapshot, *, ask=False):
+    """Put one unit back as it was. With `ask`, a bot's start (`asks_first`) is only asked for, and it stays "pending":
+    the next call for it then watches that start, as it does for one that an earlier run was cut off at."""
     record, progress, row = _row(store, key)
     if row.get("switch") == "off":
         return progress if progress.get("restore") == "done" else _turn_off(store, record, progress, row, adapter)
@@ -1003,7 +1172,7 @@ def restore_consumer(store, key, adapter, current_snapshot):
     if asked:  # restored as a bot that was stopped before (update_operation.py)
         row = {**row, "disposition": "stopped"}
     if row.get("kind") == "added":
-        return _restore_added(store, record, progress, row, adapter, current_snapshot)
+        return _restore_added(store, record, progress, row, adapter, current_snapshot, ask)
     if row.get("preserved_mask"):
         if progress.get("restore") != "done":
             _preserved_mask_quiet(row, adapter)
@@ -1130,8 +1299,10 @@ def restore_consumer(store, key, adapter, current_snapshot):
         # on launchd when the definition launches at load.
         running = bool(row["bot_binding"]) and row["disposition"] == "running"
         _native(adapter, row, "svc_activation_resume", source, key, desired,
-                *_start_cause(row, running and (row["manager"] == "Linux" or launches_at_load)),
+                *_start_cause(row, running and (row["manager"] == "Linux" or launches_at_load), ask),
                 timeout=unit_start_budget(source, source.read_bytes()))
+        if ask:
+            return progress
         if held:
             _await_held_elapse(adapter, row, held)
         observed = _native(adapter, row, "svc_activation_snapshot", source, key)
@@ -1150,6 +1321,8 @@ def restore_consumer(store, key, adapter, current_snapshot):
     if row["manager"] == "Darwin" and row["scheduled"]:
         expected = observed.split()[:2] == desired.split()[:2]
     if row["bot_binding"] and row["disposition"] == "running":
+        _start_past_first_use(store, record, progress, row, adapter, current_snapshot["data_root"],
+                              declaration.source, source)
         expected = _wait_bot_readiness(progress, row, adapter, current_snapshot["data_root"], source)
     if not expected:
         raise UpdateError("native restoration remains pending; observation only on retry")
@@ -1272,7 +1445,6 @@ def _hold_start(adapter, row, held):
 
 def _await_held_elapse(adapter, row, held):
     """The started timer's one elapse, marked by its held service."""
-    import time
     if _drop_ins(adapter, row, row["target"]) != [str(held["timer_hold"])]:
         raise UpdateError("restored timer has not taken its held start: its hold did not load")
     deadline = time.monotonic() + _HELD_START_WAIT_S
@@ -1328,11 +1500,13 @@ def observe_added_absence(row, adapter):
         raise UpdateError("added native placement differs from observed manager/search path")
     if manager == "Darwin" and row["target"].rsplit("/", 1)[0] != domain:
         raise UpdateError("added native domain differs from observed domain")
+    taken = (f"the service {row['target'].rsplit('/', 1)[-1]} is already there on this account: another installation has it, "
+             "or left it behind")
     if any((directory / source.name).exists() or (directory / source.name).is_symlink() for directory in directories):
-        raise UpdateError("added native definition already exists")
+        raise UpdateError(taken)
     if source.name in names or source.name in loaded or (is_unit_template(source.name) and any(
             name.startswith(source.name.split("@", 1)[0] + "@") for name in loaded)):
-        raise UpdateError("added native target is already observed")
+        raise UpdateError(taken)
     if [str(item) for item in directories] != row["search_directories"]:
         raise UpdateError("added native search path changed")
     binding = row["bot_binding"]
@@ -1395,7 +1569,7 @@ def _forget_last_run(timer):
     (data / "systemd/timers" / f"stamp-{timer}").unlink(missing_ok=True)
 
 
-def _restore_added(store, record, progress, row, adapter, snapshot):
+def _restore_added(store, record, progress, row, adapter, snapshot, ask=False):
     source, installed = Path(row["declaration"]["source"]), Path(row["destination"])
     candidates = current_git_declarations(snapshot, row["manager"])
     declaration = next((item for item in candidates if item.source == source), None)
@@ -1472,8 +1646,10 @@ def _restore_added(store, record, progress, row, adapter, snapshot):
                     *_start_cause(row, should_start and row["run_at_load"]),
                     timeout=unit_start_budget(source, content))
         elif should_start:
-            _native(adapter, row, "svc_activation_start", installed, row["target"], *_start_cause(row, True),
+            _native(adapter, row, "svc_activation_start", installed, row["target"], *_start_cause(row, True, ask),
                     timeout=unit_start_budget(source, content))
+            if ask:
+                return progress
         observed = _native(adapter, row, "svc_inventory_state", installed, row["target"])
     if row["manager"] == "Darwin" and should_start and not row["scheduled"] and not row["run_at_load"] and observed == "unchanged loaded inactive":
         if progress.get("start") is None:
@@ -1486,6 +1662,7 @@ def _restore_added(store, record, progress, row, adapter, snapshot):
                 observed == "unchanged unloaded inactive" if row["manager"] == "Darwin" else
                 observed.endswith(" active") if source.suffix == ".timer" else observed.endswith(" inactive"))
     if row["bot_binding"] and should_start:
+        _start_past_first_use(store, record, progress, row, adapter, snapshot["data_root"], source, installed)
         expected = _wait_bot_readiness(progress, row, adapter, snapshot["data_root"], installed)
     if not expected:
         raise UpdateError("added consumer restoration pending; retry observes original native action")

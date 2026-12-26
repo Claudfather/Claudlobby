@@ -615,7 +615,7 @@ DEFAULT_RESOURCES: list[str] = resolve("resources")
 
 #: An expertise file and the one that carries its lead's rules. Not a default: it follows a file the
 #: fleet already lists, so no switch turns it off.
-LEAD_EXPERTISE = {"project-team": "project-team-lead"}
+LEAD_EXPERTISE = {"project-team": "project-team-lead", "specialist-team": "specialist-team-lead"}
 
 
 def with_lead_expertise(expertise: list[str], *, manager: bool) -> list[str]:

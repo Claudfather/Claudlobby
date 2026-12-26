@@ -20,8 +20,7 @@ prerequisite has not landed, the affected field is either
 
   * **LABELED** — served, with its bound stated: the value is real but provably
     incomplete; or
-  * **OMITTED** — absent, because serving it would print a retention artifact
-    as truth.
+  * **OMITTED** — absent from the answer, and the entry says why.
 
 Both land in the envelope's ``degraded`` list, so a consumer reading only
 ``--json`` still sees every bound. A field that is neither present nor listed
@@ -47,13 +46,12 @@ class of untruth it was added to prevent:
       critical is the one registry, ``plane.registries.SYSTEM_EVENT_SEVERITY``
       (#903); the label goes when this read takes those rows too, not before.
 
-  ``#891`` uptime windows
-      OMITTED. ``claudlobby fleet uptime`` counts missing keepalive history as
-      downtime, so its percentages are retention artifacts. The cost/utilization
-      section is cut from v1 for that reason and the YAGNI one (nothing
-      meaningfully writes the utilization file). Recorded as an explicit
-      omission rather than left to be inferred from absence, so a consumer
-      asking "where is utilization?" gets an answer instead of archaeology.
+  ``#2106`` utilization
+      OMITTED, by design. The brief serves no utilization figure;
+      ``claudlobby fleet utilization`` reports each bot's busy share and the
+      time observed, from the plane. Recorded as an explicit omission rather
+      than left to be inferred from absence, so a consumer asking "where is
+      utilization?" gets an answer instead of archaeology.
 
   ``#894`` fleet-state keying
       NOT REACHED. No field served here reads ``fleet-state.json``; the door's
@@ -86,6 +84,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from .paths import Paths, load_lib_module
+from .pause_record import brief_pause_line, read_pause
 from .source_state import (
     SOURCE_ABSENT,
     SOURCE_OK,
@@ -93,6 +92,7 @@ from .source_state import (
     probe_dir,
     probe_source,
 )
+from .usage_reading import reading_line, usage_readings
 
 SCHEMA_VERSION = 2
 
@@ -393,6 +393,7 @@ def _work_section(
     *snapshot* is the fleet's reducer read, taken once in the brief's snapshot
     for this section and the workstream section; None reads it here."""
     import sqlite3
+    from . import task_queries, waiting_messages
     from .task_state import TaskStateError, read_tasks
 
     try:
@@ -448,6 +449,16 @@ def _work_section(
                         f"bots directory at {paths.runtime_bots} cannot be listed")
                        + "; session-restart observations are unavailable"))
 
+    try:
+        instructions = {assignment_id: one.state for assignment_id, one in task_queries.read_instructions(
+            plane.conn, [task.current_assignment for task in assigned_tasks],
+            waiting_messages.message_ids(paths.root)).items()}
+    except sqlite3.Error as exc:
+        instructions = {}
+        degraded.append(Degradation(
+            field="work.instructions_state", mode="labeled", issue="#3578",
+            reason=f"how far the instructions of open assignments got could not be read: {exc}"))
+
     items = []
     missing_attention = False
     unknown_attention: set[str] = set()
@@ -469,6 +480,7 @@ def _work_section(
                 "assigned_by_uid": assignment.assigned_by_uid,
                 "state": assignment.state,
                 "dispatched_at": assignment.occurred_at,
+                "instructions_state": instructions.get(assignment.assignment_id),
             } if assignment else None),
             "attention": attention,
             "historical_references": list(task.display_ids),
@@ -724,6 +736,20 @@ def _key_problems_section(fleet, bot_id: str, degraded: list[Degradation], plane
     return [p for p in problems if manager or bot_id in p.get("bots", ())]
 
 
+def _usage_readings_section(fleet, bot_id: str, now: int, degraded: list[Degradation], plane) -> list[dict]:
+    """The weekly-limit readings a person wrote down (#2461), for the fleet's manager, who hands out the work."""
+    import sqlite3
+
+    if not _manages_fleet(fleet, bot_id):
+        return []
+    try:
+        return usage_readings(plane.conn, datetime.fromtimestamp(now, timezone.utc))
+    except (sqlite3.Error, RuntimeError) as exc:
+        degraded.append(Degradation(field="usage_readings", mode="omitted", issue="#2461",
+                                    reason=f"the plane cannot answer: {exc}"))
+        return []
+
+
 def _emit_losses_label(paths: Paths, now: int, degraded: list[Degradation]) -> None:
     """#2165: the emits this host did NOT record label `alerts`.
 
@@ -790,11 +816,12 @@ def build_brief(fleet, paths: Paths, bot_id: str, now: int, *,
     # cannot answer omits every plane-served section, each field named.
     plane, note = plane_session(paths, fleet.name)
     if plane is None:
-        for field in ("work", "workstreams", "reports", "alerts", "key_problems"):
+        for field in ("work", "workstreams", "reports", "alerts", "key_problems", "usage_readings"):
             degraded.append(Degradation(field=field, mode="omitted", issue="#1467",
                                         reason=f"the plane cannot answer: {note} — no state is"
                                                " served rather than a wrong one"))
-        sections = {"work": {}, "workstreams": {}, "reports": {}, "alerts": [], "key_problems": []}
+        sections = {"work": {}, "workstreams": {}, "reports": {}, "alerts": [], "key_problems": [],
+                    "usage_readings": []}
     else:
         with plane:
             # The native adapter caches a roster before entering the context.
@@ -815,11 +842,14 @@ def build_brief(fleet, paths: Paths, bot_id: str, now: int, *,
                                             manager=_manages_fleet(fleet, bot_id)),
                 "alerts": _alerts_section(paths, bot_id, now, degraded, plane=plane),
                 "key_problems": _key_problems_section(fleet, bot_id, degraded, plane),
+                "usage_readings": _usage_readings_section(fleet, bot_id, now, degraded, plane),
             }
     brief = {
         "schema": SCHEMA_VERSION,
         "bot": bot_id,
         "fleet": fleet.name,
+        # #2065: a local record, so it is read when the Plane cannot answer too.
+        "pause": read_pause(paths.root, fleet.name),
         "generated_at": _iso(now),
         "mission": _mission_section(fleet, bot, paths),
         **sections,
@@ -827,19 +857,16 @@ def build_brief(fleet, paths: Paths, bot_id: str, now: int, *,
 
     _emit_losses_label(paths, now, degraded)
 
-    # Cut from v1 with two independent reasons pointing the same way; recorded
-    # so its absence is an answer rather than a gap.
+    # Not served here; recorded so its absence is an answer rather than a gap.
     degraded.append(
         Degradation(
             field="utilization",
             mode="omitted",
             reason=(
-                "uptime/utilization percentages count missing keepalive history "
-                "as downtime, and nothing meaningfully writes the utilization "
-                "file; the door serves no cost signal rather than a retention "
-                "artifact"
+                "the brief serves no utilization figure; `claudlobby --json "
+                "fleet utilization` reports each bot's busy share and the time observed"
             ),
-            issue="#891",
+            issue="#2106",
         )
     )
 
@@ -873,6 +900,15 @@ _WATCH_NOTES = {
     ("past_due", "max_age_cap"):
         "past_due: more than 24 hours after the dispatch or, once the manager has moved the deadline, after the "
         "move or the new deadline, whichever is later (the default); no longer flagged, and not resolved",
+}
+
+
+#: Shown until the bot accepts its assignment. The other two states need no explanation.
+_INSTRUCTIONS_NOTES = {
+    "none": "instructions none: no delivery of this assignment is on record",
+    "waits": "instructions waits: nothing was typed yet, they go in by themselves once the bot is free",
+    "not_in": "instructions not_in: they did not arrive, or not as they were written; "
+              "`assignment show` has the last attempt",
 }
 
 
@@ -938,6 +974,9 @@ def format_brief(brief: dict) -> str:
     out.append(
         f"BRIEF — {brief['bot']} @ {brief['fleet']}   {_short(brief['generated_at'])}"
     )
+    if brief.get("pause"):
+        out.append(f"  {brief_pause_line(brief['pause'])}")
+    out.extend(f"  {reading_line(reading)}" for reading in brief.get("usage_readings", ()))
     if deg:
         out.append(f"  ! {len(deg)} degraded field(s) — see DEGRADED below")
     out.append("")
@@ -980,10 +1019,14 @@ def format_brief(brief: dict) -> str:
             if assignment:
                 attention = item["attention"]
                 status = attention["status"] if attention else "unavailable"
+                told = assignment["instructions_state"] if assignment["state"] == "assigned" else None
                 out.append(
                     f"      assignment {assignment['assignment_id']}"
                     f"  due {_short(item['deadline'])}  attention {status}"
+                    + (f"  instructions {told}" if told else "")
                 )
+                if told in _INSTRUCTIONS_NOTES:
+                    out.append(f"      {_INSTRUCTIONS_NOTES[told]}")
                 if attention and attention.get("past_due"):
                     out.append("      PAST DUE (literal deadline; watchdog status above)")
                 note = _WATCH_NOTES.get((status, attention.get("reason"))) if attention else None
@@ -1173,6 +1216,9 @@ BOOT_CHAR_BUDGET = 1000
 # else), then overdue, then open oldest-first.
 BOOT_DETAIL_LIMIT = 3
 
+# The pause line is cap-exempt, so its reason is clipped as a row's title is (#2065).
+BOOT_PAUSE_REASON_LIMIT = 80
+
 # What an ORPHANED row means, said once above the rows (#2546). The session reading
 # this payload holds the assignment, and its own progress report is what clears
 # the status. Cap-exempt like the header; the 45 minutes is the matcher's
@@ -1265,6 +1311,8 @@ def format_boot_brief(brief: dict, prov: dict) -> str:
     mark = f" [degraded: {issues}]" if issues else ""
     work = brief.get("work")
     exempt: list[str] = [header]
+    if brief.get("pause"):
+        exempt.append(brief_pause_line(brief["pause"], limit=BOOT_PAUSE_REASON_LIMIT))
     detail: list[str] = []
 
     if not work:

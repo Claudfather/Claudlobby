@@ -1093,18 +1093,16 @@ def _a_path(values: dict, name: str) -> Answer | None:
                              "and this check takes the value itself")
 
 
-def _bot_value(session: _Session, values: dict, name: str, *, exported: bool = True) -> str | Answer:
+def _bot_value(session: _Session, values: dict, name: str) -> str | Answer:
     """What the bot has for ``name``: its value, or the answer when it has
     none (``missing``) or what it has is not known here (``unknown``).
 
     ``values`` come from ``dotenv.read``, while the bot's session sources each
     level in a shell. A value is taken only in a form both read alike
     (``_ALIKE``), and a key file's path may begin with ``~/`` or ``$HOME/``.
-    start-bot.sh exports each level line its own reader takes, and that reader
-    refuses ``$(``, a backtick, ``|`` and ``;``: such a line without
-    ``export`` reaches a bot that reads ``name`` from its environment
-    (``exported``) only if another line exports the name. What fleet.yaml gives
-    is taken as it is: the composer quotes it, and no level wins over it."""
+    That shell exports what it reads, so a line needs no ``export``. What
+    fleet.yaml gives is taken as it is: the composer quotes it, and no level
+    wins over it."""
     res = values.get(name)
     if _in_fleet_yaml(values, name):
         if not res.value:
@@ -1122,10 +1120,10 @@ def _bot_value(session: _Session, values: dict, name: str, *, exported: bool = T
     if getattr(res, "path", None) is None:  # no level file to read it from
         return os.path.expanduser(res.value) if path else res.value
     line = session.level(res.path)[0].get(name, "")
-    m = re.fullmatch(rf"[ \t]*(export +)?{name}=(.*)", line)
+    m = re.fullmatch(rf"[ \t]*(?:export +)?{name}=(.*)", line)
     if m is None:
         return Answer("unknown", f"{name} is not set as {name}=value on a line of its own")
-    raw, home = m[2], ""
+    raw, home = m[1], ""
     if path and (h := _HOME.match(raw)):
         if "HOME" in values:
             return Answer("unknown", f"{name} begins with ~ or $HOME, which a level sets")
@@ -1133,9 +1131,6 @@ def _bot_value(session: _Session, values: dict, name: str, *, exported: bool = T
     alike = _ALIKE.fullmatch(raw)
     if alike is None:
         return Answer("unknown", f"{name} {next(why for rx, why in _OTHERWISE if re.search(rx, raw))}")
-    if exported and not m[1] and re.search(r"\$\(|`|[|;]", line):
-        return Answer("unknown", f"{name} is set without `export` on a line start-bot.sh does not export, "
-                      "so the bot gets it only if another line exports it")
     value = home + next(g for g in alike.groups() if g is not None)
     if not value:
         return Answer("missing", f"the {res.tier} level sets {name} empty")
@@ -1278,8 +1273,7 @@ def _telegram_target(session: _Session, bot_id: str, bot, values: dict) -> tuple
         return None  # not a channel bot, or one that runs without a token by design
     name = bot.telegram.token_env or TELEGRAM_PLUGIN_TOKEN_VAR
     level = _level(values.get(name))
-    # A token_env token is read by the session's own shell, exported or not.
-    token = _bot_value(session, values, name, exported=not bot.telegram.token_env)
+    token = _bot_value(session, values, name)
     if isinstance(token, Answer) and token.result == "unknown":
         target = _Target(bot_id, name, "telegram", level)
         not_a_key = _a_path(values, name)

@@ -25,7 +25,7 @@ library/skills/
 ---
 name: status
 description: "Use when the human asks a manager what's the latest, what moved, or what is waiting on them. Manager readout for the human: what moved, and what is waiting on their decision."
-argument-hint: "[24h|7d|since <ISO>]"
+argument-hint: "[<N>h|7d|since <ISO>]"
 ---
 
 # Status
@@ -79,6 +79,8 @@ Two more lists in the same frontmatter, `ask_grants:` and `deny_grants:`, take C
 - **`deny_grants:`** — appended to `permissions.deny`. A matching call is refused in every permission mode, and no allow rule overrides it. Use it to stop a hand-written route around a skill's helper: `gitguardian/SKILL.md` denies `Bash(curl *gitguardian.com*)` and `Bash(wget *gitguardian.com*)`.
 
 A rule matches the command's text, so it stops the plain form of a call and not every way of making it (another client, an absolute path, `bash <script>`). Do not present one as the only gate on a change.
+
+A fleet's own copy of a skill, `library/skills/<name>/` in the fleet's folder, replaces the shared one whole, these three lists included. A grant or a rule that the copy does not repeat reaches none of its bots. `claudlobby config validate` names each copy that lacks entries of the shared skill's lists (`skill-grants`).
 
 ## Shared partials (leading underscore)
 

@@ -152,8 +152,17 @@ def fleet(test_cli, request):
         assert all(item["id"] != identifier for item in result(test_cli, outer, "canary", "list")["items"])
 
 
-def roster(fleet):
-    return {row["bot"]: row for row in fleet("fleet", "reconcile")["bots"]}
+def roster(fleet, tries=5):
+    """Every bot's row. launchd can change a job's activity during one read, so that read alone is done again.
+    A caller with a deadline of its own takes one try at a time."""
+    while True:
+        tries -= 1
+        try:
+            return {row["bot"]: row for row in fleet("fleet", "reconcile")["bots"]}
+        except ChangingInventory:
+            if tries <= 0:
+                raise
+            time.sleep(1)
 
 
 def bot_log(fleet, bot, filename):
@@ -339,12 +348,14 @@ def test_pane_stuck_spares_busy_worker(fleet, activity):
     assert sample["state"] == "BUSY"
     if activity == "tool":
         assert 0 <= sample["marker_age_s"] < 180
-        # The BUSY tick left no idle marker. Age only the tool activity for
-        # one pulse (#7, #611): the empty prompt alone spares the worker (#3502).
+        # The BUSY tick left no idle marker, and the pane shows no turn and no
+        # prompt, so the Read alone spares the worker. Age it for one pulse
+        # (#7, #611), and that pulse names the same pane.
         assert fleet.pulse()["tick"] == "completed"
         assert not bot_events(fleet, "worker", "pane_stuck")
         assert fleet.pulse(shorten="KEEPALIVE_ACTIVE_WINDOW_S")["tick"] == "completed"
-        assert not bot_events(fleet, "worker", "pane_stuck")
+        stuck, = bot_events(fleet, "worker", "pane_stuck")
+        assert stuck["source"] == "pulse"
         assert bot_log(fleet, "worker", "canary-input.log") == worker_input
     else:
         assert "marker_age_s" not in sample
@@ -732,7 +743,7 @@ def wait_for_session(fleet, state, deadline):
     worker = None
     while time.monotonic() < deadline:
         try:
-            worker = roster(fleet)["worker"]
+            worker = roster(fleet, tries=1)["worker"]
         except ChangingInventory:
             # Retry only this read, never the crash or sweep.
             if time.monotonic() >= deadline:

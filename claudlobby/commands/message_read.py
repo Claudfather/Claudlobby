@@ -32,6 +32,7 @@ def _read(args) -> CommandOutput:
     from ..plane.migrations import DowngradeError
     from ..plane.schema_state import PendingMigrationError
     from ..releases import ReleaseError
+    from ..waiting_messages import standing
 
     release_id = None
     try:
@@ -71,8 +72,14 @@ def _read(args) -> CommandOutput:
         elif args.public_command == "message.receipt":
             observation = receipt(ctx, message_id, destination=args.destination, wait=args.wait)
             data = _receipt_data(observation)
+            waits = standing(destination.paths.root, message_id)
+            if waits is not None:
+                data["waiting"] = waits
             if observation.code is not None:
                 failure = (observation.code, observation.reason or "message receipt is incomplete")
+                if waits is not None:
+                    failure = (observation.code, "the message was not typed yet: it waits until its recipient is free, at the "
+                                                 f"latest until {waits['held_until']}")
             lines = note_prefix(data, (f"{observation.message_id}\t{observation.receipt_observation}\t"
                                        f"{observation.integrity_verdict}",),
                                 args.message_id, observation.message_id)

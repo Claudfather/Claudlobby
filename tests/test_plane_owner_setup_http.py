@@ -69,6 +69,27 @@ def test_setup_only_real_session_no_read_or_action_handle_and_no_http_grant_repa
         assert 'set-cookie' not in context.headers and 'access-control-allow-credentials' not in context.headers
 
 
+def test_a_lent_session_opens_no_part_of_setup_even_under_an_approval(setup_http):
+    from claudlobby.plane.owner_setup_http import OPERATIONS
+    from claudlobby.plane.session_assertion import LENT_PURPOSE
+    from tests.test_plane_owner_connected_http import post as connected
+    app,access,_,_,_,grant=setup_http
+    app.connected_setup.engine.store.allow(grant)
+    with TestClient(app,base_url=HOST) as client:
+        c=connected(client,'challenge',{'session':'lent'}).json()
+        lent=connected(client,'issue',{'nonce':c['nonce'],'assertion':assertion(setup_http[:5],c,sub=USER,
+            workspace_id=WORKSPACE,purpose=LENT_PURPOSE,endpoint_origin=HOST)}).json()
+        assert lent['session']=='lent'
+        full=session(client,setup_http)['token']
+        assert post(client,'context',full).status_code==200 and post(client,'state',full).status_code==200
+        ids={'generation':grant.generation,'attempt_id':str(uuid4())}
+        launch={'generation':grant.generation,'request_id':str(uuid4()),'config_fingerprint':'0'*64,'source_revision':'0'*40}
+        bodies={'preview':{'generation':grant.generation,'goal':'Improve checkout tests'},'launch':launch,'receipt':launch,
+            'instructions':{'bot':'lead'},'signin-begin':ids,'signin-status':ids,'signin-cancel':ids,'signin-code':{**ids,'code':'x'}}
+        assert {op:post(client,op,lent['token'],bodies.get(op)).status_code for op in OPERATIONS}==dict.fromkeys(OPERATIONS,403)
+        assert not (access.root/'local').exists()
+
+
 def test_http_plan_exact_launch_pure_original_receipt_and_partial_source_transition(setup_http,monkeypatch):
     from claudlobby import git_update
     from claudlobby.plane.db import db_file
@@ -339,7 +360,7 @@ def test_state_says_when_a_dispatched_launch_has_not_finished(setup_http,monkeyp
         answer=post(client,'state',session(client,setup_http)['token'])
     assert answer.status_code==200,answer.text
     unread=record=='unreadable'  # said as such, never as "nothing started" and "no change"
-    assert answer.json()['team']=={"state":team,"start":{"state":"unknown" if unread else "none"},"requests_waiting":0,
+    assert answer.json()['team']=={"state":team,"start":{"state":"unknown" if unread else "none"},"choices":1,"requests_waiting":0,
         "projects_change":{"state":"unknown","request_id":None} if unread else None} and answer.json()['computer']=='started'
     assert 'home' not in answer.text and 'shop' not in answer.text
 
@@ -470,7 +491,7 @@ def _today(answer):
     assert body['team']['projects_change'] is None
     content=answer.content
     for marker in (b',"link":'+_wire(link),b'"revision":'+_wire(body['revision'])+b',',b',"start":'+_wire(body['team']['start']),
-                   b',"requests_waiting":'+_wire(body['team']['requests_waiting']),b',"projects_change":null'):
+                   b',"requests_waiting":'+_wire(body['team']['requests_waiting']),b',"projects_change":null',b',"choices":1'):
         assert content.count(marker)==1
         content=content.replace(marker,b'')
     return content.replace(b',"can_replace":true',b'')  # there only while a saved sign-in can be replaced
@@ -541,7 +562,7 @@ def test_team_state_approved_says_the_guide_holds_an_approval_nothing_runs_from(
     assert answer.status_code==200,answer.text
     listed=len(next((value for key,value in fleets.items() if key in case),{}))
     assert answer.json()['team']=={"state":team,"start":{"state":"none"},  # no team start here
-        "requests_waiting":None if listed else 0,"projects_change":None}  # a listed team has no records here: not read
+        "choices":1,"requests_waiting":None if listed else 0,"projects_change":None}  # a listed team has no records here: not read
     assert answer.json()['provider']['link']==('available' if case=='no approval' else 'not_here')
     assert answer.json()['teams']==listed
 
@@ -559,11 +580,11 @@ def test_link_marker_does_not_depend_on_an_approval(link_signin,profile,monkeypa
     assert signin['phase']=='approved' and shown==without.json() and shown['provider']['link']=='available'
 
 
-def _link_app(link,profile):
+def _link_app(link,profile,package=None):
     """The lasting service's door on link_signin's computer, and the tuple session() reads."""
     async def verify(scope):return OWNER
     app=create_owner_browser_app(link.access.root,verify_principal=verify,expected_origin=HOST,
-        sampler=_Sampler({}),workspace_bootstrap=WorkspaceBootstrapConfig(ISSUER,ORIGIN))
+        sampler=_Sampler({}),workspace_bootstrap=WorkspaceBootstrapConfig(ISSUER,ORIGIN),package=package)
     app.access._clock=link.access._clock
     async def keys(_):return json.dumps({'keys':[profile[1]]}).encode()
     app.workspace_bootstrap.keys.get=keys

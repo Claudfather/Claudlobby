@@ -175,6 +175,7 @@ def test_one_refused_late_in_preparation_changes_nothing(tmp_path, monkeypatch, 
     # First what matters most: a plain `continue` has nothing to start.
     assert updater.apply_or_continue(case.installation).get("dispatch") == "nothing_pending"
     assert _state(case) == before
+    assert "closed" not in updater._status(case.installation, "status")  # that is the word for an ordinary update
     assert case.update(case.add_target())["phase"] == "done" and len(_bots(case)) == bots
 
 
@@ -384,8 +385,9 @@ def test_a_bot_stopped_after_the_update_looked_stays_down_and_the_update_goes_on
                for fleet, name in _bots(case) - {("web-app", bot)})
 
 
-def test_a_bot_taken_out_by_hand_is_named_and_put_back_the_update_goes_on(tmp_path, monkeypatch):
+def test_a_bot_taken_out_by_hand_is_named_and_put_back_the_update_goes_in(tmp_path, monkeypatch):
     case = _in_use(tmp_path, monkeypatch)
+    later = case.add_target()
     before, stage = _config(case), updater._application_stage
 
     def told(store, name, **options):
@@ -403,13 +405,13 @@ def test_a_bot_taken_out_by_hand_is_named_and_put_back_the_update_goes_on(tmp_pa
     document["fleet"]["bots"]["lead"]["manages"].remove("reviewer")
     document["fleet"]["teams"]["project"]["workers"].remove("reviewer")
     path.write_bytes(yaml.safe_dump(document, sort_keys=False).encode())
-    said = "^The update stopped during prepare: reviewer was taken out of .*web-app/fleet.yaml. Taking a bot out " \
-           "isn't supported yet. Put it back, then run host update continue. To leave it down, use bot stop.$"
-    with pytest.raises(updater.UpdateError, match=said):
-        updater.apply_or_continue(case.installation, target=case.add_target())
-    with pytest.raises(updater.UpdateError, match=said):
-        updater.apply_or_continue(case.installation)
+    said = f"^The update to {later} was refused while it was being prepared: reviewer was taken out of " \
+           ".*web-app/fleet.yaml. Taking a bot out isn't supported yet. Put it back. To leave it down, use bot stop. " \
+           "Nothing was stopped, and the update was closed. Once that is put right, run host update apply.$"
+    for _ in range(2):
+        with pytest.raises(updater.UpdateError, match=said):
+            updater.apply_or_continue(case.installation, target=later)
     assert _config(case) == before
     path.write_bytes(whole)
-    assert updater.apply_or_continue(case.installation)["job"] == {"dispatch": "started"}
+    assert updater.apply_or_continue(case.installation, target=later)["job"] == {"dispatch": "started"}
     assert case.run_job()["phase"] == "done" and len(_bots(case)) == 3

@@ -93,23 +93,24 @@ def discover_panes(root: Path) -> list[dict]:
     return out
 
 
-def team_live(sampler, fleet: str) -> str | None:
-    """The parts read's ``team.start.live``, from the live poll's cache (no tmux call): ``up`` when one of the
-    team's panes is up, ``down`` when the poll found every one down, ``sampling`` until it has reached them
-    (discovery looks again every DISCOVER_INTERVAL, and at once when asked for a team it has not found),
-    None when no live poll runs here."""
+def team_live(sampler, fleet: str) -> dict | None:
+    """The parts read's ``team.start.live`` and ``down``, from the live poll's cache (no tmux call). ``live`` is
+    ``up`` when one of the team's panes is up, ``down`` when the poll found every one down, ``sampling`` until it
+    has reached them (discovery looks again every DISCOVER_INTERVAL, and at once when asked for a team it has not
+    found). ``down`` names the bots it found down, also while others are up, and is None before it has found the
+    team. None instead of both when no live poll runs here."""
     try:
         snap = sampler.snapshot() if sampler.available else {}
     except Exception:  # noqa: BLE001 - liveness is a fact or nothing, never a failed read
         return None
     if not snap.get("sampler_running"):
         return None
-    states = [pane.get("status") for pane in snap.get("panes", []) if pane.get("fleet") == fleet]
+    panes = [pane for pane in snap.get("panes", []) if pane.get("fleet") == fleet]
+    states = [pane.get("status") for pane in panes]
     if not states:  # a team just started has bots the last discovery never saw: look again now, not at the minute
         getattr(sampler, "rediscover", lambda: None)()
-    if "up" in states:
-        return "up"
-    return "down" if states and all(state == "down" for state in states) else "sampling"
+    live = "up" if "up" in states else "down" if states and all(state == "down" for state in states) else "sampling"
+    return {"live": live, "down": [pane["bot"] for pane in panes if pane.get("status") == "down"] if panes else None}
 
 
 @dataclass
@@ -302,3 +303,21 @@ class PaneSampler:
                     _one(p) for p in self._panes
                     if (p["fleet"], p["bot"]) != focused])
             await asyncio.sleep(FOCUS_INTERVAL)
+
+
+def look_once(root: Path, panes: list[dict]) -> list[dict]:
+    """One look at each of these panes, now, as `snapshot()` answers it: for a
+    command, which has no poll running. Empty without tmux."""
+    sampler = PaneSampler(root, _panes=panes)
+    if not sampler.available:
+        return []
+
+    async def _look():
+        sem = asyncio.Semaphore(THUMB_CONCURRENCY)
+
+        async def _one(pane):
+            async with sem:
+                await sampler._capture(pane, THUMB_LINES)
+        await asyncio.gather(*[_one(pane) for pane in panes])
+    asyncio.run(_look())
+    return sampler.snapshot()["panes"]

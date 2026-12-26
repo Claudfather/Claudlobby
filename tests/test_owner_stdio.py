@@ -1317,6 +1317,47 @@ def test_dispatch_runs_the_computer_run_for_its_flag(fixed_profile, monkeypatch,
             "type": "error", "code": "start_failed", "line": "core's line", "request_id": "id"}
 
 
+@pytest.mark.parametrize("record, lock, refusal, said", [
+    ("quiesce", "held", "unavailable", "busy"), ("restore", "held", "unavailable", "busy"),
+    ("quiesce", "free", "unavailable", "unavailable"),  # an update that stopped part way
+    ("quiesce", "absent", "unavailable", "unavailable"), ("done", "held", "unavailable", "unavailable"),
+    ("done, a bot is down", "held", "unavailable", "busy"),  # continued, to start that bot again
+    ("done, a bot is down", "free", "unavailable", "unavailable"),
+    (None, "held", "unavailable", "unavailable"), ("unreadable", "held", "unavailable", "unavailable"),
+    ("quiesce", "held", "conflict", "conflict"),
+])
+def test_a_run_that_meets_the_updater_at_work_reads_busy(fixed_profile, monkeypatch, record, lock, refusal, said):
+    """The gate can't verify services that the updater is just stopping. Only while it works is that `busy`."""
+    import fcntl
+    from claudlobby import git_update, resources
+    from claudlobby.command_result import CommandFailure
+    paths, request, *_ = fixed_profile
+
+    def read(installation):
+        assert installation is paths.package.installation
+        if record == "unreadable":
+            raise git_update.UpdateError("current update record cannot be read")
+        if record is None:
+            return None
+        phase, _, down = record.partition(", ")
+        return {"phase": phase, **({"health_errors": {"bot": down} if down else {}} if phase == "done" else {})}
+
+    def refused(*_args, **_kwargs):
+        raise CommandFailure(refusal, "operator ancestry could not be verified")
+
+    monkeypatch.setattr(resources, "_installation", lambda explicit: paths.package.installation)
+    monkeypatch.setattr(git_update, "read_update", read)
+    (paths.root / "state").mkdir(exist_ok=True)
+    path = paths.root / "state/update.lock"
+    if lock != "absent":
+        path.touch(mode=0o600)
+    with open(path if lock != "absent" else os.devnull) as holder:
+        if lock == "held":
+            fcntl.flock(holder, fcntl.LOCK_EX)
+        code, frames = _dispatch_computer(fixed_profile, monkeypatch, request, refused, admit=refused)
+    assert code == 4 and frames[-1]["type"] == "error" and frames[-1]["code"] == said
+
+
 @pytest.mark.parametrize("refusal, extra", [
     ("declined", []), ("source_mismatch", []), ("provider_install_failed", ["next"]),
     ("interrupted_unknown", ["next"]), ("conflict", []),
@@ -1490,13 +1531,13 @@ def test_stdio_proposes_the_link_card(pipes):
     assert not thread.is_alive() and outcome == ["approved"]
 
 
-def _dispatch_computer(fixed_profile, monkeypatch, request, run_computer):
+def _dispatch_computer(fixed_profile, monkeypatch, request, run_computer, *, admit=None):
     from claudlobby.commands import host_owner_setup, owner_stdio
     paths = fixed_profile[0]
     monkeypatch.setattr(host_owner_setup, "run", lambda *a, **k: pytest.fail("ran today's guide"))
     monkeypatch.setattr(host_owner_setup, "run_computer", run_computer)
     monkeypatch.setattr(owner_stdio, "_selectors", lambda args: None)
-    monkeypatch.setattr(owner_stdio, "_admit", lambda args, value: paths)
+    monkeypatch.setattr(owner_stdio, "_admit", admit or (lambda args, value: paths))
     incoming, client = os.pipe()
     observer, outgoing = os.pipe()
 
@@ -2144,3 +2185,104 @@ def test_project_in_use_on_the_wire_names_the_open_work(fixed_profile, monkeypat
     code, frames = _dispatch_computer(fixed_profile, monkeypatch, request, run_computer)
     assert code == 4 and frames[-1]["code"] == "project_in_use" and frames[-1]["task_title"] == "Add the shop page"
     assert sorted(frames[-1]) == ["code", "retry", "seq", "session_id", "state", "task_title", "type", "version"]
+
+
+# The computer run's running-team intent: a team's stop, its taking back or a start. The answer to a stop's
+# card says whether the bots may finish their step.
+RUNNING = {"fleet": "web-app", "do": "stop"}
+
+
+@pytest.mark.parametrize("value", [RUNNING, {"fleet": "A_b-9", "do": "stop_now"}, {"fleet": "a" * 64, "do": "keep"},
+                                   {"fleet": "web-app", "do": "start"}])
+@pytest.mark.parametrize("first", [False, True])
+def test_stdio_computer_start_takes_the_running_team_intent(pipes, value, first):
+    how = {"binding_sha256": None} if first else {}
+    console, session, _raw = _computer_console(pipes, **how, run_team=value)
+    assert console.start(computer=True) == start(session, update_record=None, **how, run_team=value)
+
+
+@pytest.mark.parametrize("extra", [
+    *[{"run_team": value} for value in (True, None, 1, "stop", [], {}, {"fleet": "web-app"}, {"do": "stop"},
+                                        {**RUNNING, "bot": "ivo"}, {**RUNNING, "do": "restart"}, {**RUNNING, "do": "Stop"},
+                                        {**RUNNING, "do": None}, {**RUNNING, "do": ["stop"]}, {**RUNNING, "fleet": ""},
+                                        {**RUNNING, "fleet": "-web"}, {**RUNNING, "fleet": "a" * 65},
+                                        {**RUNNING, "fleet": "web/app"}, {**RUNNING, "fleet": 1})],
+    {"run_team": RUNNING, "link_claude": True},
+    {"run_team": RUNNING, "start_team": {}},
+    {"run_team": RUNNING, "answer": {"permission_id": PERMISSION, "decision": "approve"}},
+    {"run_team": RUNNING, "project": PROJECT},
+])
+def test_stdio_computer_start_refuses_any_other_running_team_intent(pipes, extra):
+    from claudlobby.commands.owner_stdio import StdioRefused
+    console, _session, _raw = _computer_console(pipes, **extra)
+    with pytest.raises(StdioRefused) as refused:
+        console.start(computer=True)
+    assert refused.value.code == "invalid_request" and refused.value.data == {}
+
+
+@pytest.mark.parametrize("offers_only_now, answer, expected", [
+    (False, {"approve": True, "now": False}, False),
+    (False, {"approve": True, "now": True}, True),
+    (True, {"approve": True, "now": True}, True),
+    (True, {"approve": True, "now": False}, "invalid_request"),  # not what the card offers
+    (True, {"approve": False, "now": False}, "declined"),
+    (False, {"approve": True}, "invalid_request"),  # a yes that does not say which
+    (False, {"approve": False}, "invalid_request"),
+    *[(False, {"approve": True, "now": now}, "invalid_request") for now in (None, 1, 0, "true")],
+    (False, {"approve": True, "now": False, "actor_alias": "human:ada-lovelace"}, "invalid_request"),
+])
+def test_stdio_the_answer_to_a_stop_says_whether_to_cut_the_bots_off(pipes, offers_only_now, answer, expected):
+    from claudlobby.commands.owner_stdio import StdioRefused
+    console, session, _raw = _computer_console(pipes, run_team=RUNNING)
+    console.start(computer=True)
+    outcome = []
+
+    def proposal():
+        try:
+            outcome.append(console.approve("stop_team", {"fleet": "web-app", "now": offers_only_now}))
+        except StdioRefused as error:
+            outcome.append(error)
+    thread = threading.Thread(target=proposal)
+    thread.start()
+    pending = read_frame(pipes[3])
+    os.write(pipes[2], wire({"version": 1, "type": "decide", "seq": 2, "session_id": session,
+        "proposal_id": pending["proposal_id"], "digest": pending["digest"], **answer}))
+    thread.join(2)
+    assert not thread.is_alive() and len(outcome) == 1
+    if isinstance(expected, bool):
+        assert outcome[0] is expected and console.approved == pending["digest"]
+    else:
+        assert isinstance(outcome[0], StdioRefused) and outcome[0].code == expected and console.approved is None
+
+
+def test_stdio_no_other_card_takes_a_now(pipes):
+    from claudlobby.commands.owner_stdio import StdioRefused
+    console, session, _raw = _computer_console(pipes, project=PROJECT)
+    console.start(computer=True)
+    outcome = []
+
+    def proposal():
+        try:
+            outcome.append(console.approve("new_project", {"name": "notes"}))
+        except StdioRefused as error:
+            outcome.append(error)
+    thread = threading.Thread(target=proposal)
+    thread.start()
+    pending = read_frame(pipes[3])
+    os.write(pipes[2], wire({"version": 1, "type": "decide", "seq": 2, "session_id": session, "approve": True,
+        "proposal_id": pending["proposal_id"], "digest": pending["digest"], "now": True}))
+    thread.join(2)
+    assert not thread.is_alive() and outcome[0].code == "invalid_request"
+
+
+@pytest.mark.parametrize("sent", [RUNNING, None])
+def test_dispatch_carries_the_running_team_intent_only_when_sent(fixed_profile, monkeypatch, sent):
+    from claudlobby.command_result import CommandOutput
+    request = dict(fixed_profile[1], update_record=None, **({"run_team": sent} if sent is not None else {}))
+    seen = []
+
+    def run_computer(args, admitted, store, *, consent, profile):
+        seen.append(args.run_team)
+        return CommandOutput({"state": "team_stopped", "fleet": "web-app", "bots": []})
+    code, frames = _dispatch_computer(fixed_profile, monkeypatch, request, run_computer)
+    assert code == 0 and seen == [sent] and frames[-1]["state"] == "team_stopped"

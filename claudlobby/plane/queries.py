@@ -239,12 +239,6 @@ _TX_ACTIVATED = ("EXISTS (SELECT 1 FROM events e WHERE e.kind='transmission'"
 _TX_FAILED = ("EXISTS (SELECT 1 FROM events e WHERE e.kind='transmission'"
               f" AND e.msg_id = {_DELIVERY_MSG} AND e.event='failed')")
 
-# The resolved delivery message per assignment, for the board's delivery field.
-# Format with ph = the assignment_id placeholders.
-ASSIGNMENT_DELIVERY_MSG_SQL = (
-    f"SELECT a.assignment_id, {_DELIVERY_MSG} AS msg_id FROM assignments a"
-    " WHERE a.assignment_id IN ({ph})")
-
 # One assignment's delivery messages for `assignment show` (#2379), oldest
 # first: each communication _DELIVERY_MATCH accepts. With the row's legacy
 # dispatch_msg_id they name _DELIVERY_MSG's message: the legacy one where the
@@ -265,6 +259,17 @@ DELIVERY_ATTEMPTS_SQL = (
     "SELECT e.attempt_no, e.event, e.occurred_at FROM events e"
     " WHERE e.kind = 'transmission' AND e.msg_id = ? AND e.event <> 'received'"
     " AND e.host_uid = ? AND e.fleet_uid IS ? ORDER BY e.ingest_seq")
+# The same facts for many assignments at once (task_queries.read_instructions): the delivery messages of each and
+# the attempts at each message, oldest first. Both indexes are named: without planner statistics SQLite answers the
+# first from the fleet's index and the second from every transmission. Format each with ph = its placeholders.
+DELIVERIES_OF_ASSIGNMENTS_SQL = (
+    "SELECT a.assignment_id, c.msg_id FROM assignments a"
+    " JOIN communications c INDEXED BY idx_intents_work_item ON" + _DELIVERY_MATCH
+    + " WHERE a.assignment_id IN ({ph}) ORDER BY c.ingest_seq")
+ATTEMPTS_AT_DELIVERIES_SQL = (
+    "SELECT e.msg_id, e.host_uid, e.fleet_uid, e.attempt_no, e.event FROM events e INDEXED BY idx_events_msg"
+    " WHERE e.kind = 'transmission' AND e.msg_id IN ({ph}) AND e.event <> 'received' ORDER BY e.ingest_seq")
+PEOPLE_SQL = "SELECT uid FROM identity_registry WHERE uid IN ({ph}) AND kind = 'actor' AND alias LIKE 'human:%'"
 # When one ingested event happened, by its sequence (a receipt's instant).
 EVENT_OCCURRED_AT_SQL = "SELECT occurred_at FROM events WHERE ingest_seq = ?"
 
@@ -347,8 +352,12 @@ _RECEIPT_PARTIES_SQL = (
     "  AND recipient_fleet.alias=substr(recipient.alias, 5, instr(recipient.alias, '/') - 5)"
 )
 
+# The newest matching receipt is looked for first: a bot that confirms receipts
+# did so lately, while from the oldest every delivery recorded before its first
+# receipt is walked. A bot that never confirmed one still costs the whole walk.
 RECEIPT_HISTORY_SQL = (
-    "SELECT EXISTS (SELECT 1 FROM events e WHERE" + _RECEIPT_MATCH_SQL + ")"
+    "SELECT (SELECT e.ingest_seq FROM events e WHERE" + _RECEIPT_MATCH_SQL
+    + " ORDER BY e.ingest_seq DESC LIMIT 1) IS NOT NULL"
     + _RECEIPT_PARTIES_SQL + " WHERE c.msg_id=?"
 )
 
@@ -394,7 +403,9 @@ DELIVERY_STATUS_SQL = (
 # Two acts a person takes on ONE task, both already just task events: a
 # manager's `escalated` (it asks the human a question, and is NON-terminal —
 # the task stays open while the human decides) and the operator's `nudged`
-# (it asks the manager to act). Each holds only while it is the assignment's
+# (it asks the manager to act). A question that ``stays`` holds until it is
+# answered, taken back or its task ends, which SQL cannot prove: see
+# ``task_questions``. For an older question and a nudge, each holds only while it is the assignment's
 # NEWEST task event, so a later `progress`, a re-dispatch's `superseded`, a
 # withdrawal's `cancelled` or any terminal event clears it with no second
 # door and no state to reconcile. "Newest" is TASK_STATUS_SQL's own rule —
@@ -908,12 +919,16 @@ _F11_COMPLETION_JOIN = (
 # MATERIALIZED arrived in SQLite 3.35.0, and an older library rejects it as a
 # syntax error. There the hint is left out: the same text returns the same
 # rows and computes the key at each reference, as before #2887.
+#
+# Only a removed entry is checked for a finished scan, and the check walks the
+# declarations on record. CASE runs it for a removed entry alone; `tombstone = 0
+# OR EXISTS (...)` ran it for every row.
 _REG_MATERIALIZED = "MATERIALIZED " if sqlite3.sqlite_version_info >= (3, 35, 0) else ""
 _REG_EFFECTIVE_ROWS = (
     "effective AS " + _REG_MATERIALIZED + "("
     " SELECT rs.ingest_seq, rs.host_uid, rs.entity_type, rs.entity_uid,"
     "  rs.tombstone, claudlobby_instant_key(rs.occurred_at) AS instant_key,"
-    "  (rs.tombstone = 0 OR " + _F11_COMPLETION_JOIN + ") AS f11_valid"
+    "  CASE WHEN rs.tombstone = 0 THEN 1 ELSE " + _F11_COMPLETION_JOIN + " END AS f11_valid"
     " FROM registry_snapshots rs"
 )
 _REG_EFFECTIVE = _REG_EFFECTIVE_ROWS + ")"
