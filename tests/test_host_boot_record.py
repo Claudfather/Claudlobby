@@ -1,0 +1,337 @@
+"""Each start of the computer goes on record once, with how the boot before it ended (#1644, #995).
+
+The computer is made up throughout: a test states what the boot ID, the journal and the clock answer, and the
+Mac answers are outputs saved in the form its tools print them. Nothing here reads this computer's own boot.
+"""
+
+from __future__ import annotations
+
+import fcntl
+import json
+from pathlib import Path
+
+import pytest
+
+from claudlobby import host_boot_record as boot_record
+from claudlobby.__main__ import main
+from claudlobby.plane import emit_api
+from claudlobby.plane.registries import SYSTEM_EVENT_SEVERITY
+from claudlobby.plane.retention import PRUNABLE_SYSTEM_EVENTS
+from tests.plane_setup import initialize_plane
+
+NOW = 1_800_000_000.0  # 2027-01-15T08:00:00Z
+A = "aaaaaaaa-0000-4000-8000-000000000001"
+B = "bbbbbbbb-0000-4000-8000-000000000002"
+C = "cccccccc-0000-4000-8000-000000000003"
+
+
+class Computer:
+    """What the computer answers, as a test states it."""
+
+    def __init__(self, boot=A, up=100.0, synced=True, ended=("clean", "2027-01-15T07:59:00Z"), between=0):
+        self.boot, self.up, self.synced, self.how, self.missed = boot, up, synced, ended, between
+        self.journal_reads = []
+
+    def boot_id(self):
+        return self.boot
+
+    def uptime(self):
+        return self.up
+
+    def clock_synced(self):
+        return self.synced
+
+    def ended(self, before):
+        self.journal_reads.append(before)
+        return self.how
+
+    def between(self, before, current):
+        return self.missed
+
+
+def tick(root, computer, taken, now=NOW):
+    return boot_record.tick(root, computer, record=taken.append, now=now)
+
+
+def told(request):
+    return request["payload"]["data"]["data"]
+
+
+def refuse(request):
+    raise RuntimeError("the database is locked")
+
+
+def test_the_first_pass_ever_records_this_boot_and_knows_nothing_before_it(tmp_path):
+    computer, taken = Computer(), []
+    tick(tmp_path, computer, taken)
+    (request,) = taken
+    assert told(request) == {"boot_id": A, "started_at": "2027-01-15T07:58:20Z", "clock": "confirmed",
+                             "before_boot_id": None, "ended": "not known", "last_wrote": None,
+                             "last_wrote_by": None, "boots_between": None}
+    assert computer.journal_reads == []
+
+
+def test_a_second_pass_in_the_same_boot_records_nothing(tmp_path):
+    taken = []
+    tick(tmp_path, Computer(), taken)
+    said = tick(tmp_path, Computer(up=1000.0), taken, now=NOW + 900)
+    assert len(taken) == 1 and "nothing new" in said
+
+
+def test_a_new_boot_is_recorded_with_how_the_one_in_the_state_file_ended(tmp_path):
+    taken = []
+    tick(tmp_path, Computer(boot=A), taken)
+    computer = Computer(boot=B, ended=("not clean", "2027-01-15T08:10:00Z"), between=2)
+    tick(tmp_path, computer, taken, now=NOW + 3600)
+    assert computer.journal_reads == [A]  # the boot the state file holds, not "the one before"
+    data = told(taken[1])
+    assert data["boot_id"] == B and data["before_boot_id"] == A
+    assert (data["ended"], data["last_wrote"], data["last_wrote_by"]) == ("not clean", "2027-01-15T08:10:00Z",
+                                                                         "journal")
+    assert data["boots_between"] == 2
+
+
+def test_a_journal_that_says_nothing_leaves_the_last_pass_as_the_last_trace(tmp_path):
+    taken = []
+    tick(tmp_path, Computer(boot=A), taken)
+    tick(tmp_path, Computer(boot=A, up=1000.0), taken, now=NOW + 900)
+    tick(tmp_path, Computer(boot=B, ended=("not known", None)), taken, now=NOW + 3600)
+    data = told(taken[1])
+    assert (data["ended"], data["last_wrote"], data["last_wrote_by"]) == ("not known", "2027-01-15T08:15:00Z",
+                                                                         "health check")
+
+
+def test_an_unconfirmed_clock_is_waited_for_an_hour_and_then_recorded_as_such(tmp_path):
+    taken = []
+    assert "clock" in tick(tmp_path, Computer(synced=False, up=600.0), taken)
+    assert taken == []
+    tick(tmp_path, Computer(synced=False, up=3700.0), taken, now=NOW + 3100)
+    assert told(taken[0])["clock"] == "not confirmed"
+
+
+def test_a_clock_that_comes_right_gives_the_start_from_the_right_time(tmp_path):
+    taken = []
+    tick(tmp_path, Computer(synced=False, up=600.0), taken, now=NOW - 86_400)  # a day behind
+    tick(tmp_path, Computer(synced=True, up=1500.0), taken, now=NOW)
+    assert (told(taken[0])["started_at"], told(taken[0])["clock"]) == ("2027-01-15T07:35:00Z", "confirmed")
+
+
+def test_a_clock_that_cannot_be_asked_is_not_waited_for_and_not_called_confirmed(tmp_path):
+    taken = []
+    tick(tmp_path, Computer(synced=None), taken)
+    assert told(taken[0])["clock"] == "not confirmed"
+
+
+def test_a_record_that_fails_is_tried_again_without_reading_the_journal_twice(tmp_path):
+    tried = []
+    tick(tmp_path, Computer(boot=A), [])
+
+    def keep_and_refuse(request):
+        tried.append(request)
+        refuse(request)
+
+    computer = Computer(boot=B)
+    assert "did not take" in boot_record.tick(tmp_path, computer, record=keep_and_refuse, now=NOW + 60)
+    taken = []
+    tick(tmp_path, computer, taken, now=NOW + 960)
+    assert computer.journal_reads == [A]
+    assert taken[0]["event_id"] == tried[0]["event_id"] and told(taken[0])["before_boot_id"] == A
+
+
+def test_a_boot_that_could_not_be_recorded_is_still_recorded_after_the_next_start(tmp_path):
+    taken = []
+    tick(tmp_path, Computer(boot=A), taken)
+    boot_record.tick(tmp_path, Computer(boot=B), record=refuse, now=NOW + 3600)
+    tick(tmp_path, Computer(boot=C), taken, now=NOW + 7200)
+    assert [told(request)["boot_id"] for request in taken] == [A, B, C]
+    assert told(taken[2])["before_boot_id"] == B
+
+
+def test_one_boot_has_one_event_id_whatever_is_read_about_it(tmp_path):
+    first, second = [], []
+    tick(tmp_path / "one", Computer(), first)
+    tick(tmp_path / "two", Computer(up=900.0), second, now=NOW + 900)
+    assert first[0]["event_id"] == second[0]["event_id"]
+
+
+def test_a_state_file_that_cannot_be_read_or_written_fails_nothing(tmp_path):
+    (tmp_path / boot_record.STATE).mkdir(parents=True)  # neither readable as a file nor replaceable
+    taken = []
+    tick(tmp_path, Computer(), taken)
+    assert told(taken[0])["ended"] == "not known"
+
+
+def test_a_state_file_with_other_content_is_read_as_no_state(tmp_path):
+    state = tmp_path / boot_record.STATE
+    state.parent.mkdir(parents=True)
+    state.write_text("[1, 2")
+    taken = []
+    tick(tmp_path, Computer(), taken)
+    assert told(taken[0])["before_boot_id"] is None
+    assert json.loads(state.read_text())["boot_id"] == A
+
+
+def test_a_pass_while_another_holds_the_lock_records_nothing(tmp_path):
+    lock = tmp_path / boot_record.LOCK
+    lock.parent.mkdir(parents=True)
+    with lock.open("a") as held:
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        taken = []
+        assert "another" in tick(tmp_path, Computer(), taken)
+    assert taken == []
+
+
+def test_a_computer_that_gives_no_boot_id_records_nothing(tmp_path):
+    taken = []
+    assert "cannot be identified" in tick(tmp_path, Computer(boot=None), taken)
+    assert taken == []
+
+
+def test_the_event_is_a_notice_about_the_computer_and_is_never_pruned(tmp_path):
+    taken = []
+    tick(tmp_path, Computer(), taken)
+    (request,) = taken
+    assert request["fleet"] == "_host" and request["payload"]["subject_kind"] == "host"
+    assert SYSTEM_EVENT_SEVERITY["host_rebooted"] == "notice"
+    assert "host_rebooted" not in PRUNABLE_SYSTEM_EVENTS
+
+
+# --- Linux: what the journal and the clock answer -----------------------------------------------------------
+
+def linux(**answers):
+    """A Linux probe whose commands answer what is given, keyed by the program's name; None is a failure."""
+    asked = []
+
+    def run(argv):
+        asked.append(argv)
+        return answers.get("list_boots" if "--list-boots" in argv else argv[0])
+
+    probe = boot_record.LinuxBoot(run=run)
+    probe.asked = asked
+    return probe
+
+
+def journal(*rows):
+    return "".join(json.dumps({"__REALTIME_TIMESTAMP": str(int((NOW + i) * 1e6)), **row}) + "\n"
+                   for i, row in enumerate(rows))
+
+
+_WORK = {"SYSLOG_IDENTIFIER": "kernel", "MESSAGE": "usb 1-1: new device"}
+_TARGET = {"_PID": "1", "SYSLOG_IDENTIFIER": "systemd", "UNIT": "poweroff.target",
+           "MESSAGE": "Reached target poweroff.target - System Power Off."}
+_STOPPED = {"SYSLOG_IDENTIFIER": "systemd-journald", "MESSAGE": "Journal stopped"}
+_STARTED = {"SYSLOG_IDENTIFIER": "systemd-journald", "MESSAGE": "Journal started"}
+
+
+@pytest.mark.parametrize("rows", [
+    (_WORK, _TARGET, _WORK),
+    (_WORK, _STOPPED),
+    (_WORK, {"SYSLOG_IDENTIFIER": "systemd-shutdown", "MESSAGE": "Syncing filesystems and block devices."}),
+])
+def test_a_tail_with_a_sign_of_an_orderly_shutdown_is_clean(rows):
+    ended, last = linux(journalctl=journal(*rows)).ended(A)
+    assert ended == "clean" and last == f"2027-01-15T08:00:0{len(rows) - 1}Z"
+
+
+@pytest.mark.parametrize("rows", [
+    (_WORK, _WORK),
+    (_WORK, {"_PID": "1", "SYSLOG_IDENTIFIER": "systemd", "MESSAGE": "Stopping cron.service..."}),
+    (_STOPPED, _STARTED, _WORK),  # the journal service was restarted, and then it just ends
+    (_WORK, {**_TARGET, "_PID": "812"}),  # a user's own service manager reaching its target
+])
+def test_a_tail_without_one_is_not_clean(rows):
+    assert linux(journalctl=journal(*rows)).ended(A)[0] == "not clean"
+
+
+@pytest.mark.parametrize("answer", [None, "", "no journal files were found\n"])
+def test_a_journal_that_cannot_be_read_is_not_known(answer):
+    assert linux(journalctl=answer).ended(A) == ("not known", None)
+
+
+def test_the_journal_is_asked_for_the_boot_by_its_id_and_for_the_last_lines_only():
+    probe = linux(journalctl=journal(_WORK))
+    probe.ended(A)
+    (argv,) = probe.asked
+    assert argv[0] == "journalctl" and f"--boot={A.replace('-', '')}" in argv and "--lines=200" in argv
+
+
+def test_the_boots_between_are_counted_from_the_list():
+    listed = "IDX BOOT ID                          FIRST ENTRY                 LAST ENTRY\n" + "".join(
+        f" {i} {boot.replace('-', '')} Fri 2027-01-15 0{i} Fri 2027-01-15 0{i}\n" for i, boot in enumerate((A, B, C)))
+    assert linux(list_boots=listed).between(A, C) == 1
+    assert linux(list_boots=listed).between(B, C) == 0
+    assert linux(list_boots=listed).between("dddddddd-0000-4000-8000-000000000004", C) is None
+    assert linux(list_boots=None).between(A, C) is None
+
+
+@pytest.mark.parametrize("answer, synced", [("yes\n", True), ("no\n", False), ("", None), (None, None)])
+def test_the_clock_is_asked_of_the_service_manager(answer, synced):
+    assert linux(timedatectl=answer).clock_synced() is synced
+
+
+def test_the_boot_id_and_the_time_up_are_read_from_proc(tmp_path):
+    (tmp_path / "sys/kernel/random").mkdir(parents=True)
+    (tmp_path / "sys/kernel/random/boot_id").write_text(A + "\n")
+    (tmp_path / "uptime").write_text("100.25 350.00\n")
+    probe = boot_record.LinuxBoot(run=lambda argv: None, proc=tmp_path)
+    assert (probe.boot_id(), probe.uptime()) == (A, 100.25)
+    empty = boot_record.LinuxBoot(run=lambda argv: None, proc=tmp_path / "none")
+    assert (empty.boot_id(), empty.uptime()) == (None, None)
+
+
+# --- Mac: outputs in the form its tools print ---------------------------------------------------------------
+
+def mac(last=None, uuid="0F1E2D3C-4B5A-6978-8796-A5B4C3D2E1F0\n",
+        boottime="{ sec = 1799999900, usec = 250000 } Fri Jan 15 08:58:20 2027\n"):
+    answers = {"kern.bootsessionuuid": uuid, "kern.boottime": boottime, "reboot": last}
+    return boot_record.MacBoot(run=lambda argv: answers.get(argv[-2 if argv[-1] == "shutdown" else -1]),
+                               clock=lambda: NOW)
+
+
+def test_a_mac_gives_its_boot_id_and_the_time_since_its_start():
+    probe = mac()
+    assert (probe.boot_id(), probe.uptime()) == ("0F1E2D3C-4B5A-6978-8796-A5B4C3D2E1F0", 100.0)
+    assert probe.clock_synced() is None and probe.between("x", "y") is None
+    assert mac(uuid=None).boot_id() is None and mac(boottime="nothing\n").uptime() is None
+
+
+@pytest.mark.parametrize("lines, ended", [
+    (("reboot time", "shutdown time", "reboot time"), "clean"),
+    (("reboot time", "reboot time", "shutdown time"), "not clean"),
+    (("reboot time",), "not known"),
+    ((), "not known"),
+])
+def test_a_mac_tells_from_last_whether_a_shutdown_came_before_this_start(lines, ended):
+    printed = "".join(f"{kind:<41}Thu Jan 14 09:12\n" for kind in lines) + "\nwtmp begins Thu Jan  7 10:00\n"
+    assert mac(last=printed).ended("x") == (ended, None)
+
+
+# --- `host boots` -------------------------------------------------------------------------------------------
+
+def said(capsys, *argv):
+    assert main(list(argv)) == 0
+    return capsys.readouterr().out
+
+
+def recorded(root, computer, now):
+    boot_record.tick(root, computer, now=now,
+                     record=lambda request: emit_api.emit_batch(root, [request], require_commit=True))
+
+
+def test_host_boots_lists_the_starts_newest_first_and_since_when(tmp_path, capsys):
+    initialize_plane(tmp_path)
+    recorded(tmp_path, Computer(boot=A), NOW)
+    recorded(tmp_path, Computer(boot=B, synced=None, ended=("not clean", "2027-01-15T08:30:00Z"), between=1),
+             NOW + 3600)
+    printed = said(capsys, "--root", str(tmp_path), "host", "boots").splitlines()
+    assert printed[0] == "Starts of this computer on record since 2027-01-15T07:58:20Z, newest first:"
+    assert printed[1] == ("2027-01-15T08:58:20Z (clock not confirmed)  before it: not clean, last wrote "
+                          "2027-01-15T08:30:00Z (journal), 1 start between not on record")
+    assert printed[2] == "2027-01-15T07:58:20Z  before it: not known"
+    data = json.loads(said(capsys, "--root", str(tmp_path), "host", "boots", "--json"))["data"]
+    assert [boot["boot_id"] for boot in data["boots"]] == [B, A] and data["since"] == "2027-01-15T07:58:20Z"
+
+
+def test_host_boots_says_when_nothing_is_on_record_yet(tmp_path, capsys):
+    initialize_plane(tmp_path)
+    assert "No start of this computer is on record" in said(capsys, "--root", str(tmp_path), "host", "boots")
