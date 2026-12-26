@@ -145,6 +145,11 @@ ALERT_PROBLEM_LIMIT = 20
 # can give a line too many, never one that hides a problem.
 _MEASURES = re.compile(r"(_seconds|_epoch|_at)$|^(expected_by|restarts|turn|screen|resume)$")
 
+# What a repeat of a team's alert adds at the end of its reason: how long the problem has lasted and how many
+# notices of it went out. ``episode_words`` in lib-common.sh writes it; keep the two alike. With other words
+# there, each repeat would be counted as a problem of its own.
+_REPEAT_WORDS = re.compile(r" Still true after \d+ (d|h|min)( \d+ (h|min))?, \d+(st|nd|rd|th) notice\.$")
+
 # The detail that names a problem in the text form, the first of these it has. The other
 # details that tell it apart follow, and each of the two is cut at this many characters.
 _PROBLEM_NAMES = ("task_id", "unit", "repo", "project", "server", "script", "event")
@@ -711,7 +716,8 @@ def _problems(events: list[dict]) -> list[dict]:
     One problem is one type, bot and source with the same details, but for those
     that only measure or say how it stands just now (``_MEASURES``). The ``state`` of a
     unit is one of those; where no unit is named, as in ``bridge_down``, it is the fault itself.
-    A ``fleet_alert`` has its moment and its request besides (``_ALERT_STAMPS``).
+    A ``fleet_alert`` has its moment and its request besides (``_ALERT_STAMPS``), and the reason of an
+    alert that came again ends in ``_REPEAT_WORDS``, after a full stop that the first notice may lack.
     """
     found: dict[tuple, dict] = {}
     for at, event in enumerate(events):
@@ -719,12 +725,15 @@ def _problems(events: list[dict]) -> list[dict]:
         about = {name: value for name, value in data.items()
                  if not (_MEASURES.search(name) or (name == "state" and "unit" in data)
                          or (event["type"] == "fleet_alert" and name in _ALERT_STAMPS))}
+        same = about
+        if isinstance(reason := about.get("reason"), str):
+            same = about | {"reason": _REPEAT_WORDS.sub("", reason).removesuffix(".")}
         # An event whose details were cut does not say what it is about: it is never counted with another.
         key = (at,) if event["_truncated"] else (
-            event["type"], event["bot"], event["source"], json.dumps(about, sort_keys=True))
+            event["type"], event["bot"], event["source"], json.dumps(same, sort_keys=True))
         one = found.pop(key, {"type": event["type"], "bot": event["bot"], "source": event["source"],
-                              "about": about, "count": 0, "first": event["ts"]})
-        found[key] = one | {"count": one["count"] + 1, "last": event["ts"], "data": data}
+                              "count": 0, "first": event["ts"]})
+        found[key] = one | {"about": about, "count": one["count"] + 1, "last": event["ts"], "data": data}
     return list(reversed(found.values()))
 
 
