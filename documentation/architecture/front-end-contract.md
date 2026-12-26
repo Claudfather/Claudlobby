@@ -612,6 +612,10 @@ two bots may share one.
 the bot's alias is `bot:TEAM/BOT`. `bots` also counts bots that were removed and those known only by a message, so don't
 compare the two; an empty `crew` means that none is on record.
 
+`host.version` in `overview` is the commit of Claudlobby that this computer runs, 40 or 64 hexadecimal digits, for a page that
+offers an update. Null means that the computer doesn't know it, and one that was not updated leaves the field out: both are
+"can't tell", never "up to date". The answer says nothing about newer versions; which one is offered is the page's to know.
+
 `made_from`, in `crew` and in `inventory`, is the offered bot that a person chose this one as: a mark to draw a face by, null
 without one. Read no rule, permission or job from it, and treat an unknown one like none.
 
@@ -648,6 +652,7 @@ too. `body_words`, `delivery_state` and every `line` are text to show, not value
 | `presence`'s `live` | `up`, `down`, *`sampling`* |
 | `presence`'s `step` | `running`, `none`, `cant_tell` |
 | a check-in's `action` | `ask`, `nothing`, *`dispatch`* |
+| `host.version` in `overview` | a commit, *null*: can't tell |
 | `live_poll` in `overview` | `ok`, *`degraded`*, *`unavailable`* |
 | `checkins_state` in `channel` | `ok`, *`unavailable`*: the check-ins can't all be read |
 | a change's `kind` in `equipment` | `updated`, *`deleted`*, *`recreated`* |
