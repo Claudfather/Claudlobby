@@ -12,6 +12,8 @@
 #                                                on an error (a usage limit,
 #                                                an API error)
 #                      removes data/.turn-open   no turn is open
+#   Stop               writes data/.turn-tasks   a command or a monitor still
+#                                                runs in the background
 #
 # The fact is the file's modification time. Its one line names the event that
 # last wrote it, and after a StopFailure the error too ("StopFailure
@@ -34,13 +36,22 @@
 # attached pane leaves it, so a later resumed start sends a recovery prompt
 # for that turn.
 #
+# data/.turn-tasks names that work by its kind and the bot's own description
+# (background_note in claudlobby/turn_marks.py), never by its command, which can
+# hold a key; its owner alone can read it. A restart ends the work without a word
+# to the bot, so start-bot.sh turns the note into data/.interrupted at a resumed
+# start. Every end of a turn replaces it: work that ends by itself starts a turn.
+# A StopFailure's input has no such list, so it only takes the note away, and so
+# does a list in a form this cannot read.
+#
 # stdout stays empty and every path exits 0: a UserPromptSubmit hook's stdout
 # is added to the model's context, a Stop hook's can be read as a decision, and
 # exit 2 from either would block the prompt or the stop. No -e for that reason.
 # Refuses without an absolute BOT_DIR (never a cwd write: a bot's working
 # directory is its project, #874), and writes nothing when data/ is missing.
-# Nothing here starts a process but cat, and rm at a turn's end: the payload is
-# read whole, as a pipe must be, and each marker is written by a shell builtin.
+# Nothing here starts a process but cat, rm at a turn's end, and one Python when
+# work still runs in the background: the payload is read whole, as a pipe must
+# be, and each marker is written by a shell builtin.
 
 set -uo pipefail
 # Read first, on every path: the writer must not meet a closed pipe. A closed
@@ -77,6 +88,13 @@ fi
 if [ "$marker" = .turn-input ]; then
     { : >"$BOT_DIR/data/.turn-open"; } 2>/dev/null || true
 else
-    rm -f "$BOT_DIR/data/.turn-open" 2>/dev/null || true
+    rm -f "$BOT_DIR/data/.turn-open" "$BOT_DIR/data/.turn-tasks" 2>/dev/null || true
+fi
+# What still runs in the background. The payload's own key again, with an entry
+# after it: an empty list costs no Python.
+re='"background_tasks"[[:space:]]*:[[:space:]]*\[[[:space:]]*\{'
+if [ "$event" = Stop ] && [[ $PAYLOAD =~ $re ]]; then
+    note=$({ printf '%s' "$PAYLOAD" | python3 -I -S -B "${BASH_SOURCE[0]%/*}/../turn_marks.py"; } 2>/dev/null) || note=""
+    [ -z "$note" ] || { (umask 177; printf '%s\n' "$note" >"$BOT_DIR/data/.turn-tasks"); } 2>/dev/null || true
 fi
 exit 0

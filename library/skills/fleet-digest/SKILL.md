@@ -218,7 +218,8 @@ the event yet.
 When a restart cuts off a bot's turn, or Claude refuses it for its sign-in,
 keepalive sends the bot one recovery prompt once it is idle and records `work_resume_prompt`. The measure is the time from
 each such prompt to that bot's next task event: its first report after the
-prompt.
+prompt. Leave out a prompt whose data has `"owed": "background"`: that bot's turn
+had ended, so no report has to follow.
 
 ```bash
 claudlobby --json event list --type work_resume_prompt --since "${DAYS}d" --limit 1000
