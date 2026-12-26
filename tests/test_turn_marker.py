@@ -140,7 +140,10 @@ def test_a_turns_end_notes_what_still_runs_in_the_background(bot):
     """Its kind and the bot's own words, for the bot's owner alone. Never the command: it can hold a key."""
     named = _named('shell "run the new tests"', 'monitor "watch the pull request\'s jobs"')
     assert _ends(bot, [SHELL, MONITOR]) == named
-    assert (bot / "data/.turn-tasks").stat().st_mode & 0o777 == 0o600
+    note = (bot / "data/.turn-tasks").stat()
+    assert note.st_mode & 0o777 == 0o600
+    # keepalive drops a note that is older than the end of a turn.
+    assert note.st_mtime_ns >= (bot / "data/.turn-ended").stat().st_mtime_ns
 
 
 @pytest.mark.parametrize("payload", [
@@ -186,17 +189,43 @@ def test_no_more_than_three_are_named(bot):
     assert _ends(bot, tasks) == _named(*[f'shell "job {number}"' for number in range(3)], "and 2 more", count=5)
 
 
-@pytest.mark.parametrize("kind, ends_with_the_session", [
-    ("shell", True), ("monitor", True), ("subagent", True), ("workflow", True),
-    ("cloud session", False), ("MCP task", False), ("teammate", False), ("something new", False)])
-def test_only_what_ends_with_the_session_is_noted(bot, kind, ends_with_the_session):
-    note = _ends(bot, [{**SHELL, "type": kind}])
-    assert note == (_named(f'{kind} "run the new tests"') if ends_with_the_session else None)
+@pytest.mark.parametrize("kind", ["subagent", "workflow", "cloud session", "MCP task", "teammate", "something new"])
+def test_only_a_command_and_a_monitor_are_noted(bot, kind):
+    """A helper's own tool calls leave the marks of an open turn, and a workflow can go on by itself."""
+    other = {**SHELL, "type": kind}
+    assert _ends(bot, [other]) is None
+    assert _ends(bot, [other, MONITOR, other]) == _named('monitor "watch the pull request\'s jobs"')
+
+
+LONG = 'pytest  -q -k "one or two"\n  tests/test_one.py \\\n  tests/test_two.py'
+
+
+@pytest.mark.parametrize("job", [
+    {}, {"description": ""}, {"description": " \n"}, {"description": None}, {"description": 7},
+    {"description": "\ud83d"},
+    {"command": "watch.sh 12", "description": "watch.sh 12"},
+    {"command": LONG, "description": LONG},
+    {"command": LONG, "description": " ".join(LONG.split())},
+    {"command": LONG, "description": 'pytest -q -k "one or two" tests/te…'},
+    {"command": LONG, "description": 'pytest  -q -k "one or two"\n ...'},
+    {"command": LONG, "description": 'pytest -q -k "one or two"'},
+    {"command": "watch.sh 12", "description": "watch.sh 12 (persistent)"},
+    {"command": None, "description": "watch.sh 12"},
+])
+@pytest.mark.parametrize("kind", ["shell", "monitor"])
+def test_a_job_without_a_description_of_its_own_is_named_by_its_kind(bot, kind, job):
+    bare = {key: SHELL[key] for key in ("id", "status", "command")}
+    assert _ends(bot, [{**bare, "type": kind, **job}, MONITOR]) == _named(
+        f"{kind} (no description)", 'monitor "watch the pull request\'s jobs"')
+
+
+def test_a_description_that_only_speaks_of_the_command_is_shown(bot):
+    assert _ends(bot, [{**SHELL, "command": "make docs", "description": "build with make docs..."}]) == _named(
+        'shell "build with make docs..."')
 
 
 @pytest.mark.parametrize("tasks", [
-    [{}], [["shell"]], [{**SHELL, "type": ["shell"]}], [{**SHELL, "description": 7}], [{**SHELL, "description": " \n"}],
-    [{"type": "shell"}], {"one": SHELL}, [{**SHELL, "description": "\ud83d"}], "shell", None])
+    [{}], [["shell"]], [{**SHELL, "type": ["shell"]}], {"one": SHELL}, "shell", None])
 def test_a_list_in_another_form_is_no_note_and_no_error(bot, tasks):
     assert _ends(bot, [SHELL])
     assert _ends(bot, tasks) is None

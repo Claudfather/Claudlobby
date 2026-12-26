@@ -414,6 +414,38 @@ def test_a_line_about_background_work_that_is_put_back_stays_whole_and_private(r
     assert rig.keys() == ["TEXT " + CUT_PROMPT, "KEY Enter"]
 
 
+def _turn_ended(rig: Rig, after_s: int) -> None:
+    """A turn's end, this long after the marker was left."""
+    left = (rig.data / ".interrupted").stat().st_mtime
+    (rig.data / ".turn-ended").write_text("Stop\n")
+    os.utime(rig.data / ".turn-ended", (left + after_s, left + after_s))
+
+
+@pytest.mark.parametrize("owed, after_s, sent", [
+    (NOTE, 5, []), (NOTE, -5, [CUT_PROMPT]), (NOTE, 0, [CUT_PROMPT]), ("", 5, [PROMPT])])
+def test_a_turn_since_the_restart_drops_only_a_line_about_background_work(rig, owed, after_s, sent):
+    """The bot has worked since the restart, and may have started the same job again."""
+    (rig.data / ".interrupted").write_text(owed)
+    _turn_ended(rig, after_s)
+    rig.tick()
+    assert [key for key in rig.keys() if key.startswith("TEXT ")] == ["TEXT " + text for text in sent]
+    assert not (rig.data / ".interrupted").exists() and rig.rows("work_resume_failed") == []
+    assert len(rig.rows("work_resume_prompt")) == len(sent)
+    [line] = _resume_log(rig)
+    assert ("not needed" in line) == (not sent) and "run the new tests" not in line
+
+
+def test_a_line_put_back_while_a_turn_runs_is_dropped_at_its_end(rig):
+    (rig.data / ".interrupted").write_text(NOTE)
+    rig.queue(_frame("idle-before-turn"), _frame("running-turn"))
+    rig.tick()
+    assert (rig.data / ".interrupted").read_text().split() == NOTE.split()
+    _turn_ended(rig, 5)
+    rig.show("idle-before-turn", on_submit="running-turn")
+    rig.tick()
+    assert rig.keys() == [] and not (rig.data / ".interrupted").exists()
+
+
 def test_a_line_about_background_work_that_is_not_sent_is_one_fleet_alert(rig):
     (rig.data / ".interrupted").write_text(NOTE)
     (rig.stub_dir / "fault").write_text("fail " + CUT_PROMPT)
