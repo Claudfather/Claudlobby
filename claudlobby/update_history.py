@@ -113,9 +113,13 @@ def _earlier(state, newest: str | None) -> tuple[list[dict], int]:
 
 
 def _complete_since(updates) -> str | None:
-    """The start of the oldest update up to which each one, from the newest on, has its times."""
+    """The start of the oldest update up to which each one, from the newest on, has its times and starts from the version the
+    one before it ended with. Where it does not, something between the two is missing: a change by hand, or an update whose
+    times an older updater did not keep."""
     since = None
-    for one in updates:
+    for one, after in zip(updates, (None, *updates)):
+        if after is not None and after["from"] != one["to"]:
+            break
         if one["started"] is None and one["result"] in ("refused", "unfinished"):
             continue  # it has stopped no bot
         if one["started"] is None or one["ended"] is None and one["result"] != "unfinished":
