@@ -21,7 +21,7 @@ TEAMS = Path(__file__).resolve().parents[1] / "examples/teams"
 FRONTS = ("git push", "git -C ../app push", "git -c push.default=current push")
 TO_MAIN = (
     "origin main", "origin master", "-u origin main", "origin feature main", "origin main --tags",
-    "origin HEAD:main", "origin HEAD:master --no-verify", "origin :main", "origin --delete main",
+    "origin HEAD:main", "origin HEAD:master", "origin HEAD:master --no-verify", "origin :main", "origin --delete main",
     "origin refs/heads/main", "origin HEAD:refs/heads/master", "origin HEAD:refs/heads/main --tags",
 )
 FORCED = (
@@ -100,6 +100,7 @@ def test_every_bot_of_a_ready_made_team_has_both_groups(tmp_path, team):
         for front in FRONTS:
             assert _refused(deny, f"{front} origin main") and _refused(deny, f"{front} origin master"), (bot_id, front)
             assert _refused(deny, f"{front} --force origin feature"), (bot_id, front)
+            assert not _refused(deny, f"{front} -u origin feature"), (bot_id, front)
 
 
 def test_a_team_takes_a_block_away_with_a_page_of_its_own(tmp_path):
