@@ -20,6 +20,7 @@ from claudlobby.command_result import CommandFailure
 from claudlobby.message_payload import MessageBody
 from claudlobby.message_queries import ReceiptObservation
 from claudlobby.message_transport import NOT_IDLE, SESSION_ABSENT, TransportOutcome
+from claudlobby.plane.identity import resolve, resolve_party
 from claudlobby.plane.view import WAITS_PHRASE, _mark_held
 from tests.conftest import constructed_env
 from tests.package_fixtures import source_package
@@ -345,6 +346,56 @@ def test_a_command_killed_before_its_message_is_on_record_leaves_no_gap(desk, mo
     said, = desk.minute()
     assert said.endswith("ended") and desk.files() == [] == desk.typed
     assert "its command ended before the message was on record" in desk.notices[0][1]
+
+
+def test_one_sender_can_queue_the_same_request_id_in_two_fleets_for_one_bot(desk, estate, monkeypatch):  # noqa: F811
+    """A qualified target and an explicit fleet can select different receipts for the same sender and recipient."""
+    _, _, conn = estate
+    route = desk.route
+    now = "2026-09-28T00:00:00Z"
+    uid = resolve(conn, "fleet", "other", now=now)
+    origin = replace(route.origin, fleet=replace(route.origin.fleet, name="other"))
+    caller = replace(route.caller, alias="bot:other/caller",
+                     uid=resolve_party(conn, "bot:other/caller", now, uid))
+    manager = replace(route.manager, alias="bot:other/manager",
+                      uid=resolve_party(conn, "bot:other/manager", now, uid))
+    local = replace(route, origin=origin, caller=caller, caller_fleet_uid=uid)
+    foreign = replace(local, selected=origin, selected_fleet_uid=uid, manager=manager,
+                      manager_destination=replace(route.manager_destination, fleet="other", socket="other-manager"))
+    routes = {uid: foreign, local.selected_fleet_uid: local}
+    monkeypatch.setattr(planned_restart, "route_again", lambda root, package, item: routes[item["fleet_uid"]])
+    desk.turn(True)
+    desk.route = foreign
+    first = desk.send("first")
+    desk.time += 1
+    desk.route = local
+    second = desk.send("second", request_id=desk.request_id)
+    assert desk.copies() == ["first", "second"] and second["waiting_before"] == 1
+    assert first["message_id"] != second["message_id"]
+    desk.route = foreign
+    assert desk.send("first", request_id=desk.request_id)["message_id"] == first["message_id"]
+    desk.route = local
+    for owner, answer in ((foreign, first), (local, second)):
+        desk.turn(False)
+        assert desk.minute() == [f"{answer['message_id']} to worker: in"]
+        receipt = _receipt(owner, desk.request_id)
+        assert receipt.intent.message_id == answer["message_id"] and len(receipt.message_attempts) == 1
+    assert len(desk.typed) == 2 and desk.copies() == desk.notices == []
+
+
+@pytest.mark.parametrize("damage", ["unreadable", "fleet_uid", "request_id", "message_id"])
+def test_replacement_leaves_a_copy_whose_ownership_is_unclear(desk, monkeypatch, damage):
+    desk.turn(True)
+    with monkeypatch.context() as killed:
+        killed.setattr(message_operations.RequestStore, "prepare", lambda *a, **k: (_ for _ in ()).throw(KeyboardInterrupt()))
+        with pytest.raises(KeyboardInterrupt):
+            desk.send()
+    copy, = desk.files()
+    damaged = "{" if damage == "unreadable" else json.dumps({**waiting_messages.read(copy), damage: None})
+    copy.write_text(damaged)
+    desk.time += 1
+    assert desk.send(request_id=desk.request_id)["delivery"] == "held"
+    assert copy.read_text() == damaged and len(desk.files()) == 2
 
 
 def test_a_command_killed_once_its_message_is_on_record_leaves_it_waiting(desk, monkeypatch):

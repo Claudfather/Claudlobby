@@ -54,8 +54,8 @@ def _private(path: Path, *, create: bool) -> Path:
 def keep(root: Path, record: dict, *, team: str, bot: str, minutes: int, now: float | None = None) -> Path:
     """Write one message's copy behind those that wait already. ``record`` is planned_restart.message_copy's.
 
-    It is written before the message is on record. So a copy of the same request that lies here is one of a command that
-    was killed in between: nothing was typed for it, and this one takes its place."""
+    The caller holds the selected fleet's request lock and found no receipt. Only a copy of that same request
+    can be left from an interrupted preparation. Other fleets may use the same UUID for this recipient."""
     now = time.time() if now is None else now
     if not re.fullmatch(ID_PATTERNS["msg"], record["message_id"]):
         raise ValueError("a waiting message needs its message ID")
@@ -63,7 +63,19 @@ def keep(root: Path, record: dict, *, team: str, bot: str, minutes: int, now: fl
     for step in (folder, folder / team, folder / team / bot):
         _private(step, create=True)
     for left in step.glob(f"*-{record['request_id']}-*.json"):
-        left.unlink(missing_ok=True)
+        match = _NAME.fullmatch(left.stem)
+        if not match or match[2] != record["request_id"]:
+            continue
+        try:
+            if not stat.S_ISREG(left.lstat().st_mode):
+                continue
+            old = read(left)
+        except (OSError, ValueError):
+            continue
+        if (old is not None and old.get("sender_bot") == match[3] and old.get("sender_fleet") == match[4]
+                and all(old.get(key) == record[key] for key in
+                        ("fleet_uid", "request_id", "selected_fleet", "sender_fleet", "sender_bot", "recipient"))):
+            left.unlink(missing_ok=True)
     name = (f"{int(now * 10**9):020d}-{record['request_id']}-{record['sender_bot']}@{record['sender_fleet']}"
             f"-{record['message_id']}.json")
     replace_json(step, name, {**record, "until": int(now) + minutes * 60})
