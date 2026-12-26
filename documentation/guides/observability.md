@@ -37,7 +37,8 @@ same for a script.
 
 - **While an update is at work** it stops the bots, switches the files and starts the bots again. No bot runs across the switch,
   so there is one version for each moment, but some bots were not back yet. The answer says so (`during_update`). The updater
-  keeps these times for its newest update only. For an earlier time the answer says that this is not on record (`null`).
+  keeps these times for its newest update and for each one that was replaced since it writes them down. For a time before the
+  first of those the answer says that this is not on record (`null`).
 - **A change by hand** shows with the kind of Git command: `commit`, `reset`, `checkout`, `merge` or `other`. Bots that ran then
   kept the version from before until they started again. An edit of a file without a commit is not in the list. The updater's
   own `git merge` typed by hand looks like an update.
