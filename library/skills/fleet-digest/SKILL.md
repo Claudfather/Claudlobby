@@ -178,6 +178,8 @@ These answer "was the fleet even working?" — the denominator for anything the
 digest rows suggest. A spike in `failed` rows across a week when utilization
 halved is a different story from the same spike at steady load.
 
+A stretch in `data.gaps` that names an update is no finding: the update stopped the team.
+
 If a rollup command fails, report the failure verbatim and continue with the
 rest. Never synthesise a rollup you did not get.
 
