@@ -339,7 +339,7 @@ class Store:
         path.with_suffix(".new").write_text(json.dumps(record))
         os.replace(path.with_suffix(".new"), path)
 
-def restore(store, key, *_):
+def restore(store, key, *_, **__):
     record = store.load()
     row = record["consumers"][key]
     if row["intent"]["bot_binding"]:
@@ -407,7 +407,7 @@ def test_a_continue_that_is_cut_off_leaves_a_true_list_of_what_is_down(monkeypat
     class Cut(BaseException):
         pass
 
-    def restore(store, key, *_):
+    def restore(store, key, *_, **__):
         if key == ADA:
             raise Cut()
         record = store.load()
@@ -584,11 +584,11 @@ def test_a_bot_that_cannot_start_keeps_no_schedule_off_and_continue_tries_it_alo
     class Cut(BaseException):
         pass
 
-    def cut(store, key, *args):
+    def cut(store, key, *args, **options):
         if key == LAST:
             raise Cut()
         tried.append(key)
-        return restore(store, key, *args)
+        return restore(store, key, *args, **options)
 
     def answers(function, *args, **options):
         result = call(function, *args, **options)
@@ -614,8 +614,8 @@ def test_a_bot_that_cannot_start_keeps_no_schedule_off_and_continue_tries_it_alo
     token.append("there")
     restore_one = operation._restore_one
 
-    def last(*args):
-        restore_one(*args)
+    def last(*args, **options):
+        restore_one(*args, **options)
         raise Cut()
     monkeypatch.setattr(operation, "_restore_one", last)
     updater.apply_or_continue(case.installation)

@@ -203,6 +203,13 @@ def _image(value, *, prefix=None):
             "tail_sha256": hashlib.sha256(tail).hexdigest()}
 
 
+def _is_still(value, saved):
+    """Whether the transcript is still the one of this saved image. Its device number does not count: macOS gives a
+    volume one when it mounts it, so after a restart the same file can have another. The inode, the size and the hash
+    of its end still have to be the same, and the path is part of the session."""
+    return {**_image(value, prefix=saved["size"]), "device": saved.get("device")} == saved
+
+
 def observe(adapter, bot_dir, label, tmpdir, *, caller=None, process_start=False):
     args = ((str(caller) if caller is not None else "", "start") if process_start
             else (str(caller),) if caller is not None else ())
@@ -355,7 +362,7 @@ def verify(bot_dir, proof):
         raise NativeSessionError("native checkpoint proof is invalid")
     value = proof["session"]
     _binding(value, bot_dir, value["label"], value["tmpdir"])
-    if read(bot_dir) != value or _image(value, prefix=proof["transcript"]["size"]) != proof["transcript"]:
+    if read(bot_dir) != value or not _is_still(value, proof["transcript"]):
         raise NativeSessionError("native checkpoint session/transcript differs from the original proof")
 
 
@@ -416,7 +423,7 @@ def launch(bot_dir, label, tmpdir, account):
         else:
             # A recorded process, or a launch whose session wrote its transcript though its
             # capture never landed (#2748): --session-id refuses an id already in use.
-            if value["checkpoint"] is not None and _image(value, prefix=value["checkpoint"]["size"]) != value["checkpoint"]:
+            if value["checkpoint"] is not None and not _is_still(value, value["checkpoint"]):
                 raise NativeSessionError("native transcript changed before continuation launch")
             _image(value)
             mode = "resume"
