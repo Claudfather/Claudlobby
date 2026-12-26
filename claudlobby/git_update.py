@@ -928,6 +928,21 @@ def settled_update(record):
             and (error is None or isinstance(error, dict) and error.get("stage") in {"render", "prepare", "quiesce"}))
 
 
+def ended_update(record):
+    """What stays of an update once the next one begins: its versions, when it began to stop the bots, when its run ended
+    (epoch seconds, None when not on record), and how. Read from the record alone, also for the update still on record."""
+    coverage, outcome, dispatch = (value if isinstance(value, dict) else {} for value in map(
+        record.get, ("coverage", "job_outcome", "job_dispatch")))
+    fenced = coverage.get("fenced") if coverage.get("request_id") == record["request_id"] else None
+    started = fenced.get("at") if isinstance(fenced, dict) else None
+    done = record["phase"] == "done"
+    ended = outcome.get("at") if done and outcome.get("attempt") == dispatch.get("attempt") else None
+    return {"request_id": record["request_id"], "from": record["before"], "to": record["target"],
+            "started": started if type(started) is int else None, "ended": ended if type(ended) is int else None,
+            "result": ("refused" if record.get("mission_refused") else "unfinished" if not done
+                       else "finished" if healthy_done(record) else "finished with errors")}
+
+
 #: The parts of the record that can be large. No check of `UpdateStore.save` compares one with the record on disk.
 _LARGE = {"candidate_config", "consumers", "publication"}
 
@@ -1004,6 +1019,11 @@ class UpdateStore:
             history = _plain(self.state / "mission-operations")
             history.mkdir(mode=0o700, exist_ok=True)
             _write(_plain(history / (current["request_id"] + ".json")), json.dumps(mission_outcome(current)).encode())
+        if current and current["request_id"] != record["request_id"] and not current.get("mission_refused"):
+            # The record goes now, and with it when this update was at work (#2811).
+            ended = _plain(self.state / "ended-updates")
+            ended.mkdir(mode=0o700, exist_ok=True)
+            _write(_plain(ended / (current["request_id"] + ".json")), json.dumps(ended_update(current)).encode())
         # Compact separators: lib-common.sh's bot_planned_restart matches "request_id":"…" and "phase":"done".
         content = json.dumps(record, sort_keys=True, separators=(",", ":")).encode()
         kept = self._kept(content, record)

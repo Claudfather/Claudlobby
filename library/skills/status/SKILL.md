@@ -31,7 +31,7 @@ claudlobby --json brief
 ```
 
 Run it as one literal command. The generated bot context selects your fleet and
-your bot, so there is no `--fleet` or `--bot` to add. The schema-1 result carries the schema-2 document in `data.brief`; check `ok`
+your bot, so there is no `--fleet` or `--bot` to add. The schema-1 result carries the schema-3 document in `data.brief`; check `ok`
 before reading it. `brief` is the fleet's one read door. **Do not hand-roll greps over `state/` — and there are no event files to grep: the events are on the plane** — a
 hand-rolled reader silently disagrees with the framework's own, and yours is the one that is wrong.
 

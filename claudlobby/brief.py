@@ -46,6 +46,13 @@ class of untruth it was added to prevent:
       critical is the one registry, ``plane.registries.SYSTEM_EVENT_SEVERITY``
       (#903); the label goes when this read takes those rows too, not before.
 
+  ``#1600`` one entry for each problem
+      LABELED only where the entries are not the whole answer: the list is cut
+      (the count and the command that lists every event are named), the details
+      of an event were cut when it was recorded, or the record begins later
+      than the window. Without a label of this kind or of ``#2165``, no entry
+      means that this bot had no critical event.
+
   ``#2106`` utilization
       OMITTED, by design. The brief serves no utilization figure;
       ``claudlobby fleet utilization`` reports each bot's busy share and the
@@ -79,12 +86,15 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
+import sqlite3
 from dataclasses import asdict, dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 
 from .paths import Paths, load_lib_module
 from .pause_record import brief_pause_line, read_pause
+from .plain_words import visible
 from .source_state import (
     SOURCE_ABSENT,
     SOURCE_OK,
@@ -94,7 +104,7 @@ from .source_state import (
 )
 from .usage_reading import reading_line, usage_readings
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 
 class BriefIdentityMismatch(ValueError):
@@ -119,18 +129,39 @@ def _assert_selected_identity(plane, fleet: str, bot_id: str,
 # row on the plane records.
 ALERT_WINDOW_H = 24
 
+# A fault that lasts is recorded again on every sweep, so the alerts are one entry
+# for each problem: how often, since when, last seen (#1600). `--json` keeps the
+# ALERT_PROBLEM_LIMIT problems seen last, and a cut is labeled in `degraded[]`, with
+# the count and the command that lists the single events.
+ALERT_PROBLEM_LIMIT = 20
+
+# The details of an event that only measure (how long, a moment, how often it was
+# started again) or that say how it stands just now (whether a turn was running, what
+# the screen showed, whether it was resumed; the `state` of a unit too, see `_problems`).
+# They differ from one sweep to the next, so they do not tell two problems apart; `data`
+# has the newest. Every other detail does, one that no reader knows yet included: that
+# can give a line too many, never one that hides a problem.
+_MEASURES = re.compile(r"(_seconds|_epoch|_at)$|^(expected_by|restarts|turn|screen|resume)$")
+
+# The detail that names a problem in the text form, the first of these it has. The other
+# details that tell it apart follow, and each of the two is cut at this many characters.
+_PROBLEM_NAMES = ("task_id", "unit", "repo", "project", "server", "script")
+_PROBLEM_WIDTH = 60
+
 # Rows any ONE text section will print before truncating. The JSON envelope is
-# not capped, except its reports and workstreams sections (``REPORT_ROW_LIMIT``
-# and ``WORKSTREAM_ROW_LIMIT``, below).
+# not capped, except its reports, workstreams and alerts sections
+# (``REPORT_ROW_LIMIT`` and ``WORKSTREAM_ROW_LIMIT``, below, and
+# ``ALERT_PROBLEM_LIMIT``, above).
 #
 # Measured need, not a round number: this fleet's live brief rendered 335 unacked
 # reports as 335 lines. The read door's job is to route attention, and a section
 # that has to be scrolled past has already failed at it — the 2026-08-02
 # assessment named exactly this ("reinvented the wall-of-text problem at the boot
 # layer"), where the payload is re-read for the life of every session that
-# carries it. Rows are ordered oldest-first everywhere, so the head of a
-# truncated list is the end that is rotting: the report that has gone unacted-on
-# longest is the #1024 incident shape, not the one that just arrived.
+# carries it. Rows are ordered oldest-first, so the head of a truncated list is
+# the end that is rotting: the report that has gone unacted-on longest is the
+# #1024 incident shape, not the one that just arrived. Only the alerts begin with
+# the problem seen last: a cut must never hide one that is still going on.
 TEXT_ROW_LIMIT = 10
 
 # The fleet's unacknowledged reports are the fleet manager's to act on (#2159). A
@@ -202,7 +233,7 @@ class Degradation:
 
 # Re-exported from ``source_state``, which owns the rule now that five other
 # readers need it too (#1216/#1014). Aliases rather than fresh literals so the
-# two can never drift: these strings are emitted verbatim in the schema-2
+# two can never drift: these strings are emitted verbatim in the schema-3
 # envelope (``provenance.*.state``) and asserted on by tests, so a second
 # definition would be a wire-format fork waiting to happen.
 def _iso(epoch: int | None) -> str | None:
@@ -655,13 +686,36 @@ def _reports_section(
     return section
 
 
+def _problems(events: list[dict]) -> list[dict]:
+    """The events, oldest first, as one entry for each problem, the one seen last first.
+
+    One problem is one type, bot and source with the same details, but for those
+    that only measure or say how it stands just now (``_MEASURES``). The ``state`` of a
+    unit is one of those; where no unit is named, as in ``bridge_down``, it is the fault itself.
+    """
+    found: dict[tuple, dict] = {}
+    for at, event in enumerate(events):
+        data = event["data"]
+        about = {name: value for name, value in data.items()
+                 if not (_MEASURES.search(name) or (name == "state" and "unit" in data))}
+        # An event whose details were cut does not say what it is about: it is never counted with another.
+        key = (at,) if event["_truncated"] else (
+            event["type"], event["bot"], event["source"], json.dumps(about, sort_keys=True))
+        one = found.pop(key, {"type": event["type"], "bot": event["bot"], "source": event["source"],
+                              "about": about, "count": 0, "first": event["ts"]})
+        found[key] = one | {"count": one["count"] + 1, "last": event["ts"], "data": data}
+    return list(reversed(found.values()))
+
+
 def _alerts_section(
     paths: Paths, bot_id: str, now: int, degraded: list[Degradation], plane=None
-) -> list[dict]:
-    """This bot's own critical events within the lookback window.
+) -> dict:
+    """This bot's own critical events within the lookback window, one entry for each problem.
 
-    Labeled on every call: fleet- and host-level alerts are not read here
-    (#2109) — see the module docstring.
+    ``events`` and ``problems`` count the whole window; ``shown`` holds the
+    ALERT_PROBLEM_LIMIT problems seen last. Labeled on every call: fleet- and
+    host-level alerts are not read here (#2109) — see the module docstring. Labeled
+    too when this host lost emits (#2165), for every door that shows this section.
     """
     degraded.append(
         Degradation(
@@ -677,44 +731,47 @@ def _alerts_section(
         )
     )
 
-    cutoff = (
-        (datetime.fromtimestamp(now, timezone.utc) - timedelta(hours=ALERT_WINDOW_H))
-        .isoformat()
-        .replace("+00:00", "Z")
-    )
+    _emit_losses_label(paths, now, degraded)
+    cutoff = _iso(now - ALERT_WINDOW_H * 3600)
 
     # The plane, the only source (F18 R2b): no flag, no bots dir, no files. A
     # plane that cannot answer OMITS — an empty list would mean "could not
     # look", not "nothing is wrong", and a false all-clear here is worse than
     # anywhere else in this module.
-    from .commands.events import collect_plane_events
     session, note = (plane, None) if plane is not None else plane_session(paths)
     if session is None:
         degraded.append(Degradation(field="alerts", mode="omitted",
                                     reason=f"the plane cannot answer: {note} — an empty list would mean"
                                            " 'could not look', not 'nothing is wrong'",
                                     issue="#1467"))
-        return []
+        return {}
     try:
-        events = collect_plane_events(session.conn, paths, fleet=session.fleet, pr=session.pr,
-                                      bot=bot_id, critical_only=True, since=cutoff)
-    except RuntimeError as exc:
+        events = session.pr.fleet_events(session.conn, session.fleet, since=cutoff, bot=bot_id, critical_only=True)
+        began = session.pr.coverage(session.conn, count=False)[0] or _iso(now)
+        starts_later = began > session.pr.since_form(cutoff)
+    except (session.pr.PlaneUnreachable, sqlite3.Error, ValueError) as exc:
         degraded.append(Degradation(field="alerts", mode="omitted",
                                     reason=f"the plane cannot answer: {exc}", issue="#1467"))
-        return []
+        return {}
     finally:
         if plane is None:
             session.close()
-    return [
-        {
-            "ts": e.get("ts"),
-            "type": e.get("type"),
-            "source": e.get("source"),
-            "data": e.get("data", {}),
-        }
-        for e in events
-        if isinstance(e.get("ts"), str)
-    ]
+
+    def label(reason: str, count: int | None = None) -> None:
+        degraded.append(Degradation(field="alerts", mode="labeled", reason=reason, issue="#1600", count=count))
+
+    problems = _problems(events)
+    command = f"claudlobby --json event list --bot {bot_id} --critical --since {cutoff} --limit 1000"
+    if starts_later:
+        label(f"the record begins {began[:19]}, later than the {ALERT_WINDOW_H} h window; "
+              "what happened before is unknown")
+    if cut := sum(event["_truncated"] for event in events):
+        label(f"the details were cut in {cut} of these events, so they do not say what they are about; "
+              "each has an entry of its own", cut)
+    if len(problems) > ALERT_PROBLEM_LIMIT:
+        label(f"the {ALERT_PROBLEM_LIMIT} problems seen last of {len(problems)}; every event: {command}", len(problems))
+    return {"window_hours": ALERT_WINDOW_H, "events": len(events), "problems": len(problems),
+            "list_command": command, "shown": problems[:ALERT_PROBLEM_LIMIT]}
 
 
 def _key_problems_section(fleet, bot_id: str, degraded: list[Degradation], plane) -> list[dict]:
@@ -797,7 +854,7 @@ def _fleet_tasks(plane):
 
 def build_brief(fleet, paths: Paths, bot_id: str, now: int, *,
                 selected_identity: tuple[str, str] | None = None) -> dict:
-    """Compose the schema-2 brief document for one bot.
+    """Compose the schema-3 brief document for one bot.
 
     ``now`` is injected rather than read here so the whole door is a pure
     function of (the plane, clock) and every section is testable without
@@ -820,7 +877,8 @@ def build_brief(fleet, paths: Paths, bot_id: str, now: int, *,
             degraded.append(Degradation(field=field, mode="omitted", issue="#1467",
                                         reason=f"the plane cannot answer: {note} — no state is"
                                                " served rather than a wrong one"))
-        sections = {"work": {}, "workstreams": {}, "reports": {}, "alerts": [], "key_problems": [],
+        _emit_losses_label(paths, now, degraded)
+        sections = {"work": {}, "workstreams": {}, "reports": {}, "alerts": {}, "key_problems": [],
                     "usage_readings": []}
     else:
         with plane:
@@ -854,8 +912,6 @@ def build_brief(fleet, paths: Paths, bot_id: str, now: int, *,
         "mission": _mission_section(fleet, bot, paths),
         **sections,
     }
-
-    _emit_losses_label(paths, now, degraded)
 
     # Not served here; recorded so its absence is an answer rather than a gap.
     degraded.append(
@@ -914,6 +970,27 @@ _INSTRUCTIONS_NOTES = {
 
 def _short(ts: str | None) -> str:
     return (ts or "—")[:19].replace("T", " ")
+
+
+def problems_text(alerts: dict, event: str) -> str:
+    """``3 problems in 17 events``: both totals of an alerts section, with the caller's word for an event."""
+    problems, events = alerts["problems"], alerts["events"]
+    return f"{problems} problem{'s' * (problems != 1)} in {events} {event}{'s' * (events != 1)}"
+
+
+def _problem_line(one: dict) -> str:
+    """One problem: its type, its name, the other details that tell it apart, how often, since when and last seen."""
+    from .task_recheck import _clip
+    about = dict(one["about"])
+    name = next((about.pop(known) for known in _PROBLEM_NAMES if about.get(known)), "")
+    details = ", ".join(f"{detail} {value}" for detail, value in about.items())
+    said = [_clip(visible(str(part)), _PROBLEM_WIDTH) for part in (name, details) if part]
+    first, last = (_short(one[end])[5:16] for end in ("first", "last"))
+    if one["count"] == 1:
+        seen = f"once, {last}"
+    else:
+        seen = f"{one['count']} times, {first} to {last[6:] if last[:5] == first[:5] else last}"
+    return "  ".join(["", f"{one['type']:<20}", *said, seen])
 
 
 def _by_workstream(shown: list, items: list):
@@ -1119,18 +1196,23 @@ def format_brief(brief: dict) -> str:
                 out.append("     claudlobby fleet reports ack --through ACK_CURSOR --request-id UUID")
     out.append("")
 
-    alerts = brief.get("alerts", [])
-    if any(entry["mode"] == "omitted" for entry in _section_degraded(deg, "alerts")):
+    alerts, gaps = brief.get("alerts") or {}, _section_degraded(deg, "alerts")
+    if not alerts or any(entry["mode"] == "omitted" for entry in gaps):
         out.append(f"ALERTS{mark('alerts')}")
         out.append("  (unavailable — see DEGRADED)")
     else:
-        out.append(
-            f"ALERTS — critical events, last {ALERT_WINDOW_H}h ({len(alerts)}), UTC{mark('alerts')}"
-        )
-        shown, more = rows(alerts)
-        for a in shown:
-            out.append(f"  {_short(a['ts'])}  {a['type']:<20} {a.get('source') or ''}")
-        out.extend(more)
+        window = f"last {alerts['window_hours']}h, UTC{mark('alerts')}"
+        if alerts["problems"]:
+            out.append(f"ALERTS: {problems_text(alerts, 'critical event')}, {window}")
+        elif all(entry["issue"] == "#2109" for entry in gaps):  # this section's own bound, always there
+            out.append(f"ALERTS: none in the {window}")
+        else:
+            out.append(f"ALERTS: no critical event in what could be read of the {window}")
+        shown = alerts["shown"][:TEXT_ROW_LIMIT]
+        out.extend(_problem_line(one) for one in shown)
+        if alerts["problems"] > len(shown):
+            out.append(f"    ... the {len(shown)} seen last of {alerts['problems']} problems; "
+                       f"every event: {alerts['list_command']}")
     out.append("")
     problems = brief.get("key_problems", [])
     if any(entry["mode"] == "omitted" for entry in _section_degraded(deg, "key_problems")):
