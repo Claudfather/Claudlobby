@@ -21,6 +21,7 @@ from claudlobby.commands.core import connector_packages
 from claudlobby.composer import (_resolve_integration_grants, _resolve_mcp_permissions, claude_md_items,
                                  collect_env_contracts, compose_mcp_json)
 from claudlobby.config import BotConfig, FleetConfig, McpEntry
+from claudlobby.env_tiers import Resolution
 from claudlobby.mcp_grammar import grammar
 from claudlobby.mcp_resolve import required_vars
 from claudlobby.paths import Paths
@@ -188,6 +189,9 @@ class TestAFolder:
                 compose_mcp_json(bot("acme", "mine"), paths)["mcpServers"].items()}
         assert args["acme"][:5] == ["acme", "--needs", "ACME_HOST,ACME_TOKEN", "--required", "ACME_TOKEN"]
         assert args["mine"][:3] == ["mine", "--needs", "ACME_TOKEN"] and "--required" not in args["mine"]
+        # What `config validate` says of the missing key follows the same rule.
+        needs = {var.origin: var.required for var in required_vars(bot("acme", "mine"), paths) if var.name == "ACME_TOKEN"}
+        assert needs == {"mcp/acme": True, "mcp/mine": False}
 
 
 class TestTheFormat:
@@ -286,9 +290,10 @@ class TestHowAKeyIsTested:
         guide(paths, "acme", GUIDE.replace("secret: true}", f"secret: true, check: {json.dumps(check)}}}"))
         text = PACK.replace("acme.example.com", "elsewhere.example.com")
         _write(paths.overlay_library / "connectors/acme/connector.yaml", text)
-        planned = key_checks.plan_fleet(paths, fleet("acme"), gh=None)
         assert key_checks.load_table(paths.base_library) == table
-        assert "elsewhere" not in repr(planned)
+        value = {"ACME_TOKEN": Resolution("ACME_TOKEN", "made-up", "bot", None)}
+        planned = key_checks.plan_fleet(paths, fleet("acme"), gh=None, resolve=lambda *_, **__: value)
+        assert [target.hosts for target in planned.targets if target.key == "ACME_TOKEN"] == [("acme.example.com",)]
 
 
 class TestAFleetsOwnFile:
