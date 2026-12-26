@@ -270,14 +270,13 @@ def test_a_team_that_cannot_be_read_is_named_and_the_rest_are_listed(computer, h
     computer.team("web-app", entry)
     computer.team("broken", entry)
     computer.team("no-file", entry)
-    computer.team("seed", entry, under=None)  # not one this read lists, so nothing is missing without it
     computer.teams["broken"]["fleet"] = "fleet: ["
     del computer.teams["no-file"]["manifest"]
     answer = computer.read()
     assert [team["fleet"] for team in answer["teams"]] == ["web-app"] and answer["unread"] == ["broken", "no-file"]
 
 
-def test_only_teams_under_local_are_listed_and_editable_says_why_not(computer, home):
+def test_editable_says_why_a_teams_projects_cannot_be_changed_here(computer, home):
     shop = shared(home, "shop")
     entry = [local_entry(shop, "shop")]
     computer.team("web-app", entry)
@@ -286,8 +285,31 @@ def test_only_teams_under_local_are_listed_and_editable_says_why_not(computer, h
     computer.team("no-projects", None)
     computer.team("edited", entry)
     (computer.root / "local/edited/fleet.yaml").write_text("# changed\n" + (computer.root / "local/edited/fleet.yaml").read_text())
-    teams = {team["fleet"]: team["editable"] for team in computer.read()["teams"]}
-    assert teams == {"web-app": None, "own-lists": "bot_projects", "no-projects": "not_a_project_team", "edited": "team_file_edited"}
+    answer = computer.read()
+    assert {team["fleet"]: team["editable"] for team in answer["teams"]} == {
+        "web-app": None, "seed": "team_file_elsewhere", "own-lists": "bot_projects",
+        "no-projects": "not_a_project_team", "edited": "team_file_edited"}
+    # A team that keeps its file elsewhere still keeps the repository, and the list says so.
+    assert "seed" in answer["local"][0]["teams"]
+
+
+@pytest.mark.parametrize("written", [
+    "projects: [{{name: shop, origin: {{local: {path}}}}}]",
+    "projects: &ours\n    - name: shop\n      origin: {{local: {path}}}",
+    "projects:\n    - &shop\n      name: shop\n      origin: {{local: {path}}}",
+], ids=["on one line", "an anchor on the list", "an anchor in it"])
+def test_a_list_that_the_change_cannot_take_is_not_offered(computer, home, written):
+    from claudlobby.projects_edit import ProjectsRefused, splice_projects
+    path = shared(home, "shop")
+    text = ("fleet:\n  name: web-app\n  manager: lead\n  service_prefix: com.example.web-app\n  defaults:\n    "
+            + written.format(path=path).replace("\n", "\n  ") + "\n  bots:\n    lead: {expertise: [project-team]}\n")
+    computer.team("web-app", [local_entry(path, "shop")], bots=("lead",), edit=text)
+    computer.teams["web-app"]["fleet"] = text
+    (team,) = computer.read()["teams"]
+    assert team["editable"] == "team_file_edited" and [row["name"] for row in team["projects"]] == ["shop"]
+    # The change itself says the same.
+    with pytest.raises(ProjectsRefused, match="^team_file_edited$"):
+        splice_projects(text.encode(), {"op": "add", "name": "notes", "origin": {"local": str(path)}})
 
 
 def test_a_team_lists_at_most_20_projects_and_local_at_most_50(computer, home, monkeypatch):
@@ -298,7 +320,7 @@ def test_a_team_lists_at_most_20_projects_and_local_at_most_50(computer, home, m
     folder = home / "claudfather-projects"
     for index in range(55):
         (folder / f"r{index:02d}.git").mkdir(parents=True, exist_ok=True)
-    monkeypatch.setattr(projects_read, "branch_tip", lambda path, branch: "a" * 40)
+    monkeypatch.setattr(projects_read, "usable_local_project", lambda path, root: True)
     answer = computer.read()
     assert [[row["name"] for row in team["projects"]] for team in answer["teams"]] == [names[:20], names[:20]]
     assert [team["more"] for team in answer["teams"]] == [True, False], "only the team with a 21st has others"
@@ -310,9 +332,15 @@ def test_a_team_lists_at_most_20_projects_and_local_at_most_50(computer, home, m
     assert answer["more"] is False and len(answer["local"]) == 5 and answer["teams"][0]["more"] is True
 
 
-def test_a_repository_without_main_a_link_a_bad_name_or_another_owner_is_not_listed(computer, home, monkeypatch):
+def test_a_repository_that_no_team_can_be_given_is_not_listed(computer, home, monkeypatch):
     shared(home, "good")
     folder = home / "claudfather-projects"
+    # One with a hook of its own: the change would refuse it, so it isn't offered.
+    hook = shared(home, "hooked") / "hooks/post-receive"
+    hook.parent.mkdir(exist_ok=True)
+    hook.write_text("#!/bin/sh\n")
+    hook.chmod(0o755)
+    subprocess.run(["git", "clone", "--quiet", str(folder / "good.git"), str(folder / "worktree.git")], check=True)
     (folder / "empty.git").mkdir()
     subprocess.run(["git", "init", "--bare", "--quiet", str(folder / "empty.git")], check=True)
     (folder / "linked.git").symlink_to(folder / "good.git")
@@ -320,8 +348,8 @@ def test_a_repository_without_main_a_link_a_bad_name_or_another_owner_is_not_lis
     (folder / "file.git").write_text("x")
     computer.team("web-app", [local_entry(folder / "good.git", "good")])
     assert [row["name"] for row in computer.read()["local"]] == ["good"]
-    real = projects_read.os.getuid()
-    monkeypatch.setattr(projects_read.os, "getuid", lambda: real + 1)
+    real = gp.os.getuid()
+    monkeypatch.setattr(gp.os, "getuid", lambda: real + 1)
     assert computer.read()["local"] == []
 
 
@@ -340,11 +368,11 @@ def test_a_repository_git_cannot_read_is_skipped_and_the_rest_are_listed(compute
     for name in ("alpha", "beta", "gamma"):
         (folder / f"{name}.git").mkdir(parents=True, exist_ok=True)
 
-    def tip(path, branch):
+    def usable(path, root):
         if path.name == "beta.git":
             raise gp.ProjectGitError("git_timeout", "timed out")
-        return "a" * 40
-    monkeypatch.setattr(projects_read, "branch_tip", tip)
+        return True
+    monkeypatch.setattr(projects_read, "usable_local_project", usable)
     answer = computer.read()
     assert [row["name"] for row in answer["local"]] == ["alpha", "gamma"] and answer["more"] is True
 

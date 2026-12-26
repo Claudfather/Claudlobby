@@ -314,7 +314,8 @@ def dispatch(args) -> CommandOutput:
         coverage = _events_coverage_line(conn, paths, typed)
         items = [_item(row, fleet) for row in page]
         lines = tuple(f"{item['event_id']}\t{item['occurred_at']}\t{item['bot']}\t{item['type']}\t{item['source']}"
-                      + (f"\t{json.dumps(item['data'])}" if computer else "")
+                      + ("" if not computer else
+                         "\t(truncated)" if item["detail_truncated"] else f"\t{json.dumps(item['data'])}")
                       for item in items) or ("No events found.", *_looked_at(paths, fleet, filters))
         if next_cursor:
             lines += (f"next_cursor: {next_cursor}",)

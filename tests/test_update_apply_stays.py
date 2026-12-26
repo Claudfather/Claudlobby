@@ -136,7 +136,7 @@ def test_a_good_end_says_how_long_the_bots_were_away_and_exits_0(terminal, monke
 @pytest.mark.parametrize("scope, name", [
     ({"addition_scope": {"bot": {"name": "helper"}}}, "The start of a new bot"),
     ({"addition_scope": {"bot": None}}, "The start of a new team"),
-    ({"mission_edit": {"fleet": "studio"}}, "The change to a mission or project"),
+    ({"mission_edit": {"fleet": "studio"}}, "The change to a team"),
     ({"initialization_scope": {"manifests": []}}, "The first setup of this computer"),
     ({"conversion_scope": {}}, "The conversion of this installation")])
 def test_another_kind_of_run_is_not_called_an_update(scope, name):

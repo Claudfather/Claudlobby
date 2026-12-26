@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from claudlobby import brief as brief_module
+from claudlobby import key_problems
 from claudlobby.brief import build_brief, format_brief
 from claudlobby.plane import ingest
 from claudlobby.plane.emit_api import emit_batch
@@ -20,15 +21,16 @@ OWN_NOTE = ("alerts shown are this bot's own critical events; fleet- and host-le
             "reload_failed, ...) are not read here, so absence of an alert is not evidence of health")
 
 
-def _record(paths, *events, fleet=TEAM):  # noqa: F811
+def _record(paths, *events, fleet=TEAM, clock_of=timezone.utc):  # noqa: F811
     """Events: (type, whom it is recorded for, minutes before NOW, details[, source]); the team itself is "fleet",
-    the computer "host" with ``fleet="_host"``. The record begins 25 hours before NOW."""
+    the computer "host" with ``fleet="_host"``. Their time is written in the zone *clock_of*. The record begins
+    25 hours before NOW."""
     initialize_plane(paths.root)
     first = [("keepalive", MANAGER, BEGAN, {"state": "IDLE"})] if fleet != "_host" else []
     for written, rows in ((BEGAN, first), (0, events)):
         raw = [{"event_type": "system", "emitter": "test", "fleet": fleet,
                 "source_ref": f"fleet-events:sha:{fleet}-{written}-{at}",
-                "occurred_at": (NOW - timedelta(minutes=ago)).isoformat(),
+                "occurred_at": (NOW - timedelta(minutes=ago)).astimezone(clock_of).isoformat(),
                 "payload": {"event": event, "subject_kind": whom if whom in ("fleet", "host") else "actor",
                             "subject": {"fleet": fleet, "host": "a-computer"}.get(whom, f"bot:{fleet}/{whom}"),
                             "data": {"source": source[0] if source else "test", "data": details}}}
@@ -105,6 +107,26 @@ def test_an_alert_told_again_and_again_is_one_line(paths):  # noqa: F811
                         "  COMPUTER: none"]
 
 
+def test_what_a_repeat_says_of_time_and_number_makes_no_other_problem(paths):  # noqa: F811
+    again = "keepalive failed for alex. Still true after {} notice."
+    texts = ["keepalive failed for alex", *map(again.format, ("15 min, 2nd", "1 h 5 min, 3rd", "2 d, 11th"))]
+    _record(paths, *[("keepalive_failed", "fleet", 90 - 10 * at, {"reason": one}, "alert")
+                     for at, one in enumerate(texts)])
+    team = _brief(paths)[0]["alerts"]["team"]
+    assert (team["events"], team["problems"]) == (4, 1)
+    [one] = team["shown"]
+    assert one["count"] == 4 and one["about"] == one["data"] == {"reason": texts[-1]}
+
+
+@pytest.mark.parametrize("other", ["keepalive failed for ari. Still true after 15 min, 2nd notice.",
+                                   "keepalive failed for alex. Still true after 15 min, 2nd notice. Look at its timer.",
+                                   "keepalive failed for alex. Still true after a while, 2nd notice."])
+def test_only_that_form_at_the_end_is_left_out_of_the_comparison(paths, other):  # noqa: F811
+    _record(paths, *[("keepalive_failed", "fleet", ago, {"reason": one}, "alert")
+                     for ago, one in ((40, "keepalive failed for alex"), (30, other))])
+    assert _brief(paths)[0]["alerts"]["team"]["problems"] == 2
+
+
 def test_the_request_of_another_event_still_tells_two_problems_apart(paths):  # noqa: F811
     _record(paths, *[("compaction_not_proven", WORKER, 50 - n, {"request_id": f"request-{n}"}) for n in (1, 2)])
     assert _brief(paths, WORKER)[0]["alerts"]["problems"] == 2
@@ -115,6 +137,22 @@ def test_a_key_problem_has_its_own_section_and_is_not_told_twice(paths, event): 
     _record(paths, (event, "fleet", 40, {"key": "SOME_KEY"}), ("reload_failed", "fleet", 30, NO_ROOM))
     team = _brief(paths)[0]["alerts"]["team"]
     assert [one["type"] for one in team["shown"]] == ["reload_failed"] and team["events"] == 1
+
+
+@pytest.mark.parametrize(("refused", "event"), [(False, "alert_pair_unreachable"), (True, "alert_target_refused")])
+def test_the_key_checks_alert_on_the_alert_chat_is_left_out_and_the_pulses_stays(paths, refused, event):  # noqa: F811
+    _record(paths, (event, "fleet", 30, {"message": "of the pulse"}, "alert"))
+    at = NOW - timedelta(minutes=40)
+    group = key_problems.Group("a-problem", key_problems.ALERT_CHAT, "The alert chat", "", "team", "Telegram",
+                               "failing", "rejected", "chat not found", None, (), ())
+    raw = key_problems.events(TEAM, [key_problems.Notice(key_problems.OPENED, group, at, 0, "It fails.")], at,
+                              refused=refused)
+    assert {one.status for one in emit_batch(paths.root, raw)} == {"committed"}
+    with brief_module.plane_session(paths, TEAM)[0] as plane:
+        both = [row["source"] for row in plane.pr.fleet_events(plane.conn, TEAM, event_type=event)]
+    assert both == [key_problems.SOURCE, "alert"]
+    team = _brief(paths)[0]["alerts"]["team"]
+    assert [(one["type"], one["source"]) for one in team["shown"]] == [(event, "alert")] and team["events"] == 1
 
 
 def test_a_managers_note_says_what_is_read_and_what_a_missing_alert_means(paths):  # noqa: F811
@@ -149,13 +187,24 @@ def test_a_window_with_a_gap_never_says_that_the_team_has_none(paths, monkeypatc
         f"  {whose}: no critical event in what could be read" for whose in ("TEAM", "COMPUTER")]
 
 
+@pytest.mark.parametrize(("cut", "others"), [("fleet", ["ALERTS", "  COMPUTER"]), (MANAGER, ["  TEAM", "  COMPUTER"])])
+@pytest.mark.parametrize("details", [[{"reason": f"cause {n}"} for n in range(25)], [{"reason": "x" * 20_000}]],
+                         ids=["more than fit", "details cut"])
+def test_a_group_that_was_read_whole_says_none_though_another_was_cut(paths, cut, others, details):  # noqa: F811
+    _record(paths, *[("reload_failed", cut, 200 - at, one) for at, one in enumerate(details)])
+    brief, text = _brief(paths)
+    assert len(_find(brief, "alerts", "#1600")) == 1
+    said = [line.split(": ", 1) for line in text if ": n" in line]
+    assert [whose for whose, _ in said] == others and all(words.split(" ")[0] == "none" for _, words in said)
+
+
 def test_a_managers_brief_has_the_computers_alerts_by_type_and_never_their_text(paths):  # noqa: F811
     _record(paths, ("reload_failed", "fleet", 40, NO_ROOM))
     _record(paths, ("disk_high", "host", 90, {"mount": "/"}, "disk-monitor"), ("info_only", "host", 80, {}),
             ("disk_high", "host", 30, {"mount": "/backup"}, "disk-monitor"),
             ("unit_failed", "host", 20, {"unit": "a-job.service"}, "a-job"), fleet="_host")
     brief, text = _brief(paths)
-    at = {ago: (NOW - timedelta(minutes=ago)).isoformat() for ago in (90, 30, 20)}
+    at = {ago: f"2026-09-02T{clock}:00Z" for ago, clock in ((90, "10:35"), (30, "11:35"), (20, "11:45"))}
     assert brief["alerts"]["computer"] == {
         "events": 3, "operator_command": "claudlobby event list --host",
         "shown": [{"type": "unit_failed", "count": 1, "first": at[20], "last": at[20]},
@@ -168,6 +217,15 @@ def test_a_managers_brief_has_the_computers_alerts_by_type_and_never_their_text(
     assert brief["alerts"]["team"]["events"] == 1 and brief["alerts"]["events"] == 0
     brief, text = _brief(paths, WORKER)
     assert "computer" not in brief["alerts"] and "COMPUTER" not in "".join(text)
+
+
+def test_the_computers_times_have_the_form_of_the_other_groups(paths):  # noqa: F811
+    _record(paths, ("reload_failed", "fleet", 40, NO_ROOM))
+    _record(paths, ("disk_high", "host", 40, {}), fleet="_host", clock_of=timezone(timedelta(hours=-4)))
+    brief, text = _brief(paths)
+    team, computer = (brief["alerts"][whose]["shown"][0] for whose in ("team", "computer"))
+    assert computer["first"] == computer["last"] == team["first"] == "2026-09-02T11:25:00Z"
+    assert "    disk_high             once, 09-02 11:25" in text
 
 
 def test_the_computers_alerts_name_no_bot_no_team_and_no_folder(paths):  # noqa: F811

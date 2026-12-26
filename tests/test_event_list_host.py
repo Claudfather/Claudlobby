@@ -63,6 +63,13 @@ def test_the_operator_reads_the_computers_events_with_their_text(scene, operator
         event_id, "2026-06-10T10:00:00Z", "host", "disk_high", "disk-monitor", '{"mount": "/backup"}']
 
 
+def test_an_event_whose_details_were_cut_says_so(scene, operators_list):
+    _host_row(scene, data={"message": "x" * 20_000})
+    [item] = json.loads(operators_list("--json"))["data"]["items"]
+    assert item["detail_truncated"] and item["data"] == {}
+    assert operators_list().splitlines()[0].split("\t")[-1] == "(truncated)"
+
+
 def test_a_bot_is_refused_before_anything_is_read(scene):
     _host_row(scene)
     for plane in ("there", "gone"):

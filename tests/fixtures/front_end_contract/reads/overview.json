@@ -81,7 +81,7 @@
               "display_name": "Büro am Markt",
               "mission": "Keep the shop's website up to date.",
               "mission_more": false,
-              "mission_change": null,
+              "settings_change": null,
               "projects_change": null,
               "crew": [
                 {
@@ -188,7 +188,7 @@
               "display_name": "Büro am Markt",
               "mission": "Keep the shop's website up to date.",
               "mission_more": false,
-              "mission_change": null,
+              "settings_change": null,
               "projects_change": null,
               "crew": [
                 {

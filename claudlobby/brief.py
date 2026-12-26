@@ -147,6 +147,11 @@ ALERT_PROBLEM_LIMIT = 20
 # can give a line too many, never one that hides a problem.
 _MEASURES = re.compile(r"(_seconds|_epoch|_at)$|^(expected_by|restarts|turn|screen|resume)$")
 
+# What a repeat of a team's alert adds at the end of its reason: how long the problem has lasted and how many
+# notices of it went out. ``episode_words`` in lib-common.sh writes it; keep the two alike. With other words
+# there, each repeat would be counted as a problem of its own.
+_REPEAT_WORDS = re.compile(r" Still true after \d+ (d|h|min)( \d+ (h|min))?, \d+(st|nd|rd|th) notice\.$")
+
 # The detail that names a problem in the text form, the first of these it has. The other
 # details that tell it apart follow, and each of the two is cut at this many characters.
 _PROBLEM_NAMES = ("task_id", "unit", "repo", "project", "server", "script", "event")
@@ -155,8 +160,10 @@ _PROBLEM_WIDTH = 60
 # What `fleet notify` writes anew into each alert: the same alert told twice differs in these alone.
 _ALERT_STAMPS = ("at", "request_id")
 
-# The fleet's events that the brief's key problems section already tells.
+# The fleet's events that the brief's key problems section already tells. For the alert chat the key check
+# records its message a second time, under a type that fleet-pulse can write too: there only the key check's own.
 _KEY_PROBLEM_EVENTS = ("key_problem_opened", "key_problem_reminded")
+_ALERT_CHAT_EVENTS = ("alert_pair_unreachable", "alert_target_refused")
 
 _OWN_ALERTS = ("alerts shown are this bot's own critical events; fleet- and host-level alerts (disk_high, "
                "memory_high, reload_failed, ...) are not read here, so absence of an alert is not evidence of health")
@@ -711,7 +718,8 @@ def _problems(events: list[dict]) -> list[dict]:
     One problem is one type, bot and source with the same details, but for those
     that only measure or say how it stands just now (``_MEASURES``). The ``state`` of a
     unit is one of those; where no unit is named, as in ``bridge_down``, it is the fault itself.
-    A ``fleet_alert`` has its moment and its request besides (``_ALERT_STAMPS``).
+    A ``fleet_alert`` has its moment and its request besides (``_ALERT_STAMPS``), and the reason of an
+    alert that came again ends in ``_REPEAT_WORDS``, after a full stop that the first notice may lack.
     """
     found: dict[tuple, dict] = {}
     for at, event in enumerate(events):
@@ -719,12 +727,15 @@ def _problems(events: list[dict]) -> list[dict]:
         about = {name: value for name, value in data.items()
                  if not (_MEASURES.search(name) or (name == "state" and "unit" in data)
                          or (event["type"] == "fleet_alert" and name in _ALERT_STAMPS))}
+        same = about
+        if isinstance(reason := about.get("reason"), str):
+            same = about | {"reason": _REPEAT_WORDS.sub("", reason).removesuffix(".")}
         # An event whose details were cut does not say what it is about: it is never counted with another.
         key = (at,) if event["_truncated"] else (
-            event["type"], event["bot"], event["source"], json.dumps(about, sort_keys=True))
+            event["type"], event["bot"], event["source"], json.dumps(same, sort_keys=True))
         one = found.pop(key, {"type": event["type"], "bot": event["bot"], "source": event["source"],
-                              "about": about, "count": 0, "first": event["ts"]})
-        found[key] = one | {"count": one["count"] + 1, "last": event["ts"], "data": data}
+                              "count": 0, "first": event["ts"]})
+        found[key] = one | {"about": about, "count": one["count"] + 1, "last": event["ts"], "data": data}
     return list(reversed(found.values()))
 
 
@@ -738,7 +749,7 @@ def _computer_alerts(session, cutoff: str) -> dict:
     found: dict[str, dict] = {}
     if session.conn.execute(session.pr.FLEET_UID_SQL, ("_host",)).fetchone():  # else nothing was ever recorded for it
         for event in session.pr.fleet_events(session.conn, "_host", since=cutoff, critical_only=True):
-            kind, at = event["type"], event["_occurred_at"]
+            kind, at = event["type"], event["ts"]
             one = found.pop(kind, {"type": kind, "count": 0, "first": at})
             found[kind] = one | {"count": one["count"] + 1, "last": at}
     return {"events": sum(one["count"] for one in found.values()), "operator_command": _OPERATOR_COMMAND,
@@ -808,9 +819,11 @@ def _alerts_section(
               "what happened before is unknown")
     if not team:
         return {"window_hours": ALERT_WINDOW_H, **group(events, bot_id)}
+    from .key_problems import SOURCE as KEY_CHECK
     names = (bot_id.lower(), f"bot:{session.fleet}/{bot_id}".lower())  # an alias in another case keeps its prefix
     own = [event for event in events if event["bot"].lower() in names]
-    shared = [event for event in events if event["bot"] == "fleet" and event["type"] not in _KEY_PROBLEM_EVENTS]
+    shared = [event for event in events if event["bot"] == "fleet" and event["type"] not in _KEY_PROBLEM_EVENTS
+              and not (event["type"] in _ALERT_CHAT_EVENTS and event["source"] == KEY_CHECK)]
     return {"window_hours": ALERT_WINDOW_H, **group(own, bot_id),
             "team": group(shared, "fleet", "in the team's alerts, "), "computer": computer}
 
@@ -1280,7 +1293,9 @@ def format_brief(brief: dict) -> str:
         out.append("  (unavailable — see DEGRADED)")
     else:
         window = f"last {alerts['window_hours']}h, UTC{mark('alerts')}"
-        whole = all(entry["issue"] == "#2109" for entry in gaps)  # this section's own bound, always there
+        # #2109 is this section's own bound, always there. #1600 with a number is a group whose list was cut:
+        # such a group is never empty, so what is said of an empty one does not hang on it.
+        whole = all(entry["issue"] == "#2109" or (entry["issue"] == "#1600" and entry["count"]) for entry in gaps)
         if alerts["problems"]:
             out.append(f"ALERTS: {problems_text(alerts, 'critical event')}, {window}")
         elif whole:
