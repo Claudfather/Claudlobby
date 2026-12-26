@@ -188,19 +188,22 @@ def _interrupt(number, still):
 
 
 def _end_start(root, fleet):
-    """End this team's start that is under way, as Ctrl-C ends the command in a terminal: what it runs for one bot
-    ends with it (``Adapter._run``) before the lock is free, and it starts no other. True once it has ended, by this
-    or by itself. Only the process that holds the lock is told: with a handle on it, the lock has to be held and the
-    file has to name it still."""
-    fd, told, until = _private(root, ALIVE, os.O_RDONLY), False, time.monotonic() + END_SECONDS
+    """End this team's start that is under way, as Ctrl-C ends the command in a terminal: it starts no other bot, and
+    a native call that runs for one ends before the lock is free (``Adapter._run``; one that is only just being made at
+    that moment may outlive it). True once it has ended, by this or by itself. Only the process that holds the lock is
+    told: with a handle on it, the lock has to be held and the file has to name it still. One that has just taken the
+    lock hasn't cleared an earlier start's number yet, so a number counts at the second look."""
+    fd, seen, told = _private(root, ALIVE, os.O_RDONLY), None, False
+    until = time.monotonic() + END_SECONDS
     try:
         while _held(fd, fcntl.LOCK_SH):
             whose, number = _whose(fd)
             if whose not in ("", fleet):
                 return True  # another team's by now
-            if number and not told:
+            if number and number == seen and not told:
                 with suppress(OSError):  # it has just ended, or it cannot be told
                     told = _interrupt(number, lambda: _held(fd, fcntl.LOCK_SH) and _whose(fd) == (fleet, number))
+            seen = number
             if time.monotonic() >= until:
                 return False
             time.sleep(0.05)
@@ -255,8 +258,7 @@ def plan_running(access, package, fleet, do):
     computer runs); for ``keep`` then ``none_waiting``, and it has no card. Where nothing is left to
     approve there is no card either, but the answer (``said``): for a stop when every bot is stopped or stopping, and
     for ``stop_now`` none of them still waits for its step; for a start when that team's is under way or every bot is
-    up. While the team is being started, a bot that is down is no reason to leave the stop's card out. Otherwise
-    ``busy`` while an update has not ended, and for a start ``starting`` while another team's is under way."""
+    up. While the team is being started a stop always has its card: there is that start to end. Otherwise ``busy`` while an update has not ended, and for a start ``starting`` while another team's is under way."""
     from ..active_config import runtime_read_stamp
     from .owner_setup import PLAN_SECONDS
     from .team_answer import _owner
@@ -281,8 +283,8 @@ def plan_running(access, package, fleet, do):
         if all(bot.up and bot.waits is None for bot in bots):
             plan.said = {"state": "team_running", "fleet": fleet}
             return plan
-    elif all(bot.state == "stopped" and starting != fleet
-             or bot.goes and (do == STOP or bot.goes.mode == NOW or bot.goes.begun) for bot in bots):
+    elif starting != fleet and all(bot.state == "stopped" or bot.goes and (
+            do == STOP or bot.goes.mode == NOW or bot.goes.begun) for bot in bots):
         plan.said = _said(fleet, [(bot.name, bot.state, bot.goes and bot.goes.waits_for) for bot in bots])
         return plan
     if _busy(package.installation):

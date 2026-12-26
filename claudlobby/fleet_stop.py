@@ -90,7 +90,7 @@ def _record(root: Path, fleet: str, destination, targets, by: str) -> None:
             written.append(label)
             stop_request.ask(root, label, request_id=mine, fleet=fleet, bot=bot, mode=stop_request.AFTER_STEP,
                              by=by, team=bot == lead)
-    except (OSError, stop_request.StopRequestError) as exc:
+    except BaseException as exc:  # also when the run itself is ended here
         for label in written:
             try:
                 standing = stop_request.read_request(root, label)
@@ -98,6 +98,8 @@ def _record(root: Path, fleet: str, destination, targets, by: str) -> None:
                     stop_request.withdraw(root, label, asked=standing)
             except (OSError, stop_request.StopRequestError):
                 pass
+        if not isinstance(exc, (OSError, stop_request.StopRequestError)):
+            raise
         why = f": {exc}" if isinstance(exc, stop_request.StopRequestError) else ""  # fixed words
         raise FleetLifecycleError(f"the team's stop could not be recorded, so nothing was stopped{why}",
                                   bot=bot, unavailable=True) from exc

@@ -443,7 +443,8 @@ has the cards, the answers and one whole exchange.
 - **The `decide` says how.** It carries `now` beside the usual fields: `false` lets the bots finish their step, `true`
   cuts them off. So one card can offer both. Where the card's own `now` is `true` it offers only that, and a yes with
   `false` is refused.
-- **There is no card when nothing is left to approve.** The answer then says how the team stands. `keep` never has one.
+- **There is no card when nothing is left to approve.** The answer then says how the team stands. `keep` never has one,
+  and a stop always has one while the team is being started.
 - **The answer is how the team stands at that moment:** `team_stopping` while any bot isn't down, `team_stopped` only when
   all are. A bot is `stopped`, `stopping` with what it `waits_for`, `running`, or `failed`: this try didn't prove it down
   (`a-bot-cannot-be-stopped`). Whether the computer tries again by itself is not in the answer: it does while `presence`
@@ -459,9 +460,10 @@ has the cards, the answers and one whole exchange.
   yet. `presence` shows each bot come up.
 - **A start under way** answers `team_starting` again with no card. A stop of that team wins over it: the computer writes
   the whole team's stop down, ends the start as Ctrl-C would, and stops every bot, the one that was just coming up too
-  (`a-stop-while-it-starts`). If the start doesn't end within a few seconds, the answer is `team_stopping` and the
-  computer goes on with the stop by itself. A start of another team is refused as `starting`: a computer starts its bots
-  one at a time.
+  (`a-stop-while-it-starts`). That bot often answers `stopping` first. If the start doesn't end within a few
+  seconds, the answer is `team_stopping`, also when every bot in it is `stopped`: one may still come up. The computer goes
+  on by itself with each stop that is still on record, and another `stop` tries once more to end the start. A start of
+  another team is refused as `starting`: a computer starts its bots one at a time.
 - **A start ends** when every bot is up, or at the first one that doesn't come up. It can also end at once, when another
   command changes a bot of that computer at that moment. Nothing says why, so go by `presence`. The next `start` then has a
   card again, which shows who is up and who isn't, and starts the rest; or it answers `team_running` when every bot's

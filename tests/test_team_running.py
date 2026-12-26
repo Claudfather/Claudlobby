@@ -421,8 +421,34 @@ def test_a_stop_ends_the_start_that_is_under_way_and_leaves_every_bot_down(press
 
 
 def test_a_stop_also_wins_over_a_start_that_began_while_its_card_was_open(press, starts):
-    assert _said(press.run("stop", during=lambda: press.run("start") == STARTING)) == ALL_DOWN
+    def begins():
+        assert press.run("start") == STARTING and team_running._starting(press.team.root) == "example"
+    assert _said(press.run("stop", during=begins)) == ALL_DOWN
     assert team_running._starting(press.team.root) is None and press.team.down() == list(BOTS)
+
+
+def test_a_stop_that_is_on_record_for_every_bot_still_has_a_start_to_end(press, starts):
+    # The engineer still finishes its step when the team is started, and stopped again before that has begun.
+    press.up, press.team.looks = set(BOTS), {"worker": "step"}
+    press.run("stop")
+    assert set(press.team.waits()) >= {"worker", "manager"}
+    assert press.run("start") == STARTING
+    assert press.run("stop")["state"] == "team_stopping"
+    assert press.channel.cards == ["stop_team"] and press.card["starting"] is True
+    assert team_running._starting(press.team.root) is None
+
+
+def test_a_run_that_is_cut_as_it_ends_the_start_has_every_bots_stop_on_record(press, starts, monkeypatch):
+    press.run("stop")
+    press.run("start")
+    _half_up(press)
+
+    def cut(root, fleet):
+        raise KeyboardInterrupt
+    monkeypatch.setattr(team_running, "_end_start", cut)
+    with pytest.raises(KeyboardInterrupt):
+        press.run("stop")
+    assert set(press.team.waits()) == set(BOTS)
 
 
 def test_a_start_that_does_not_end_at_once_has_the_whole_teams_stop_after_it(press, starts, monkeypatch):
@@ -437,7 +463,8 @@ def test_a_start_that_does_not_end_at_once_has_the_whole_teams_stop_after_it(pre
                                  "manager": ("stopping", "team")}
     assert _said(press.run("stop")) == stopping
     assert set(press.team.waits()) == set(BOTS)
-    assert press.run("stop")["state"] == "team_stopping" and press.channel.cards == []  # all of it is on record
+    press.refuses("declined", decline=True)  # all of it is on record, and there is still the start to end
+    assert press.channel.cards == ["stop_team"] and press.card["starting"] is True
     press.team.fails = {}
     assert press.run("stop_now", now=True)["state"] == "team_stopping"  # every bot is down, and still one could come up
     assert press.team.down() == list(BOTS)
@@ -460,7 +487,7 @@ def test_a_start_that_was_killed_is_over(press, starts):
     assert press.run("start") == STARTING and press.channel.cards == ["start_again"]
 
 
-def test_only_the_process_that_holds_the_lock_is_ever_told(press):
+def test_only_the_process_that_holds_the_lock_is_ever_told(press, monkeypatch):
     root, bystander = press.team.root, subprocess.Popen(["/bin/sleep", "600"])
     try:
         # The number in the file is somebody else's by now: that start is over, or another team's has the lock.
@@ -472,6 +499,16 @@ def test_only_the_process_that_holds_the_lock_is_ever_told(press):
         os.close(alive)
         assert team_running._starting(root) is None and team_running._end_start(root, "example") is True
         assert press.run("stop")["state"] == "team_stopped" and press.card["starting"] is False
+        # A start that has only just taken the lock: the file still names an earlier one.
+        alive = _another_team_starts(root)
+        os.pwrite(alive, f"example\n{bystander.pid}".encode(), 0)
+
+        def clears(_seconds):
+            os.ftruncate(alive, 0)
+            os.close(alive)
+        with monkeypatch.context() as meanwhile:
+            meanwhile.setattr(team_running.time, "sleep", clears)
+            assert team_running._end_start(root, "example") is True
         with pytest.raises(subprocess.TimeoutExpired):
             bystander.wait(0.2)
     finally:
