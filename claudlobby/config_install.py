@@ -215,6 +215,12 @@ def _identity(path: Path) -> list[int]:
     return [info.st_dev, info.st_ino]
 
 
+def _is_still(path: Path, saved: list[int] | None) -> bool:
+    """Whether this is still the folder of the saved identity. Its device number does not count: macOS
+    gives a volume that number when it mounts it, so a restart of the computer can change it."""
+    return saved is not None and _identity(path)[1] == saved[1]
+
+
 def _matches(row: dict, node: dict) -> bool:
     target = Path(row["target"])
     return str(target.parent.resolve()) == row["parent"] and path_state(target)["node"] == node
@@ -223,7 +229,7 @@ def _matches(row: dict, node: dict) -> bool:
 def _ensured(row: dict) -> bool:
     target = Path(row["target"])
     return (str(target.parent.resolve()) == row["parent"] and target.is_dir()
-            and not target.is_symlink() and _identity(target) == row.get("identity")
+            and not target.is_symlink() and _is_still(target, row.get("identity"))
             and target.stat().st_mode & 0o777 == row["after"]["mode"])
 
 
@@ -243,7 +249,7 @@ def _workspace(row: dict) -> Path | None:
             and path_state(path)["node"]["kind"] == "absent"):
         return None  # deletion completed before its final journal update
     if (path.parent != Path(row["target"]).parent or path.is_symlink()
-            or not path.is_dir() or _identity(path) != work["identity"]):
+            or not path.is_dir() or not _is_still(path, work["identity"])):
         raise ConfigInstallError(f"replacement workspace changed: {path}")
     allowed = {"next": work["desired"], "previous": work["original"]}
     for child in path.iterdir():

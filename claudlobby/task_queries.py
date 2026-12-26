@@ -14,13 +14,16 @@ import binascii
 import json
 import sqlite3
 from dataclasses import dataclass
-from typing import Literal, NoReturn
+from datetime import datetime, timezone
+from typing import Literal, NamedTuple, NoReturn
 from uuid import UUID
 
-from .plane.queries import (ASSIGNMENT_DELIVERIES_SQL, DELIVERY_ATTEMPTS_SQL, DELIVERY_MESSAGE_SQL,
-                            DELIVERY_STATUS_SQL, ESCALATION_IGNORED, EVENT_OCCURRED_AT_SQL)
+from .plane.queries import (ASSIGNMENT_DELIVERIES_SQL, ATTEMPTS_AT_DELIVERIES_SQL, DELIVERIES_OF_ASSIGNMENTS_SQL,
+                            DELIVERY_ATTEMPTS_SQL, DELIVERY_MESSAGE_SQL, DELIVERY_STATUS_SQL, ESCALATION_IGNORED,
+                            EVENT_OCCURRED_AT_SQL, PEOPLE_SQL)
+from .plane.time import instant_key
 from .reference_hints import PREFIX_MIN_HEX, ReferenceCandidate, ReferenceHint, id_shape
-from .task_state import Assignment, Task, TaskIssue, TaskSnapshot, legacy_display_id, read_tasks
+from .task_state import TASK_EMITTER, Assignment, Task, TaskIssue, TaskSnapshot, legacy_display_id, read_tasks
 
 ListState = Literal["open", "queued", "assigned", "active", "blocked", "completed", "failed", "cancelled", "all"]
 _STATES = {"open", "queued", "assigned", "active", "blocked", "completed", "failed", "cancelled", "all"}
@@ -62,6 +65,10 @@ class ShortTaskPrefixError(TaskQueryError):
 
 class InvalidTaskCursorError(TaskQueryError):
     pass
+
+
+class PastMomentError(TaskQueryError):
+    public_message = True
 
 
 @dataclass(frozen=True)
@@ -188,9 +195,29 @@ def _matches_bot(task: Task, bot_uid: str) -> bool:
                for assignment in task.assignments)
 
 
+def past_moment(conn: sqlite3.Connection, asked: str) -> tuple[str, str]:
+    """*asked* as an ``instant_key``, and when this computer's record starts.
+
+    The record answers only for the time it was being written: before its first ledger row it knows
+    nothing, and the future has not happened. The nightly clean-up leaves the ledger alone."""
+    moment = instant_key(asked)
+    if moment is None:
+        raise PastMomentError("--as-of needs a time with its zone, such as 2026-12-23T00:00:00+01:00")
+    row = conn.execute("SELECT ingested_at FROM ingest_ledger ORDER BY ingest_seq LIMIT 1").fetchone()
+    starts = instant_key(row[0]) if row else None
+    if starts is None:
+        raise PastMomentError("this computer's record does not say when it starts, so --as-of cannot be answered")
+    if moment < starts:
+        raise PastMomentError(f"this computer's record starts at {starts}: --as-of needs a time from then on")
+    if moment > instant_key(datetime.now(timezone.utc).isoformat()):
+        raise PastMomentError("--as-of needs a time that has passed")
+    return moment, starts
+
+
 def list_tasks(conn: sqlite3.Connection, *, fleet_uid: str, state: ListState = "open",
                bot_uid: str | None = None, limit: int = 100,
-               cursor: str | None = None, snapshot: TaskSnapshot | None = None) -> TaskPage:
+               cursor: str | None = None, snapshot: TaskSnapshot | None = None,
+               as_of: str | None = None) -> TaskPage:
     """Oldest admitted work first, then canonical ID; default is open intake.
 
     Unknown states appear with ``state='all'`` and through canonical show;
@@ -198,7 +225,8 @@ def list_tasks(conn: sqlite3.Connection, *, fleet_uid: str, state: ListState = "
     Lifecycle/filter changes between pages can change membership; already
     passed admission keys cannot reappear. Newer admissions may appear later.
     *snapshot* is the fleet's ``read_tasks`` that a caller already holds in the
-    same transaction; None reads it here.
+    same transaction; None reads it here. *as_of*, from ``past_moment``, reads
+    the tasks as they stood then, and a cursor belongs to that moment.
     """
     _scope(fleet_uid, bot_uid)
     if not isinstance(state, str) or state not in _STATES:
@@ -206,9 +234,11 @@ def list_tasks(conn: sqlite3.Connection, *, fleet_uid: str, state: ListState = "
     if type(limit) is not int or not 1 <= limit <= 1000:
         raise TaskQueryError("limit must be between 1 and 1000")
     scope = {"fleet_uid": fleet_uid, "state": state, "bot_uid": bot_uid, "limit": limit}
+    if as_of is not None:
+        scope["as_of"] = as_of
     after = _after(cursor, scope)
     if snapshot is None:
-        snapshot = read_tasks(conn, fleet_uid=fleet_uid)
+        snapshot = read_tasks(conn, fleet_uid=fleet_uid, as_of=as_of)
     matches = sorted((task for task in snapshot.tasks
                       if (state == "all" or (task.open if state == "open" else task.state == state))
                       and (bot_uid is None or _matches_bot(task, bot_uid))
@@ -542,3 +572,62 @@ def assignment_delivery(conn: sqlite3.Connection, assignment: Assignment) -> Ass
         # The verdict as message_queries.receipt reads the same row.
         (proof[3] if proof else None) or ("unconfirmed" if received is not None else "unknown"),
         conn.execute(EVENT_OCCURRED_AT_SQL, (received,)).fetchone()[0] if received is not None else None)
+
+
+class Instructions(NamedTuple):
+    """How far one assignment's instructions got, and the message that carried them (read_instructions)."""
+
+    state: Literal["none", "typed", "received", "not_in"] | None
+    message_id: str | None
+    #: DELIVERY_STATUS_SQL's verdict on that message.
+    integrity: str | None
+
+
+def _instructions_state(assignment: Assignment, person: bool, message_id: str | None, attempts, proof):
+    if message_id is None:
+        # An older producer did not always link the message to its assignment, so there no link says nothing.
+        return "none" if assignment.emitter == TASK_EMITTER and not person else None
+    if proof is not None and proof[4] is not None:  # the receiver's own row
+        return "not_in" if proof[3] in ("truncated", "altered") else "received"
+    if not attempts:
+        return None
+    return "not_in" if set(attempts.values()) == {"failed"} else "typed"
+
+
+def read_instructions(conn: sqlite3.Connection, assignments) -> dict[str, Instructions]:
+    """By assignment ID, how far the instructions of these assignments got: one answer for every read (#3578).
+
+    The newest delivery counts, as in assignment_delivery.
+    ``none``: no delivery is on record.
+    ``typed``: an attempt typed them, or may have, and nothing shows yet that they arrived.
+    ``received``: they arrived.
+    ``not_in``: every attempt failed, or they arrived cut or altered.
+    None: the record can't tell (an older assignment that names no message, or a delivery without an attempt on
+    record), or a person holds the assignment, and nothing is typed to a person.
+
+    At most four statements for up to 400 assignments, each by index, so no read grows with the fleet's history.
+    """
+    assignments, found = list(assignments), {}
+    for start in range(0, len(assignments), 400):  # SQLite limits the variables of one statement
+        batch = assignments[start:start + 400]
+
+        def rows(sql: str, values):
+            values = sorted(set(values))
+            return conn.execute(sql.format(ph=",".join("?" * len(values))), values).fetchall() if values else ()
+
+        messages = {row[0]: row[1] for row in rows(DELIVERIES_OF_ASSIGNMENTS_SQL, (one.assignment_id for one in batch))}
+        messages.update((one.assignment_id, one.dispatch_message_id) for one in batch if one.dispatch_message_id)
+        attempts: dict[tuple, dict] = {}
+        for message_id, host_uid, fleet_uid, number, event in rows(ATTEMPTS_AT_DELIVERIES_SQL, messages.values()):
+            attempts.setdefault((message_id, host_uid, fleet_uid), {})[number] = event  # each attempt's newest fact
+        proofs = {row[0]: row for row in rows(DELIVERY_STATUS_SQL, messages.values())}
+        people = {row[0] for row in rows(PEOPLE_SQL, (one.assignee_uid for one in batch
+                                                      if one.assignment_id not in messages))}
+        for one in batch:
+            message_id = messages.get(one.assignment_id)
+            proof = proofs.get(message_id)
+            found[one.assignment_id] = Instructions(
+                _instructions_state(one, one.assignee_uid in people, message_id,
+                                    attempts.get((message_id, one.host_uid, one.fleet_uid)), proof),
+                message_id, proof[3] if proof else None)
+    return found

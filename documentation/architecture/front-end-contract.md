@@ -675,6 +675,7 @@ too. `body_words`, `delivery_state` and every `line` are text to show, not value
 | `stale_tier` | null, *`amber`*, *`red`*: how long a `stale_task` has been quiet |
 | a message's `delivery` | `delivered`, `unconfirmed`, `truncated`, `altered`, or null when nothing was sent to a terminal |
 | a task card's `delivery` | null, or *`message_id` and `integrity`*, which holds one of the values above |
+| `instructions_state` of a `current_assignment`: how far its instructions got | `none` (no delivery is on record), *`typed`* (typed, or perhaps typed, and nothing shows yet that they arrived), *`received`*, *`not_in`* (every attempt failed, or they arrived cut or altered), *null* (the record can't tell, or a person holds the assignment) |
 | `delivery_state` | null, or ready words for a message's `delivery`: "Delivered", "sent, not yet confirmed", "ARRIVED ALTERED", "ARRIVED SHORT by 44 bytes", *"Waiting — teammate restarting"*, *"Waiting — until it is free"*. Branch on `delivery`. |
 | a message's `recheck.state` | *`sent`*, *`not_sent`*, *`unknown`*; most messages have no `recheck` |
 | a message's `report.state` | `captured`; *`withheld`*, *`truncated`*, *`legacy`*, *`invalid`*, *`unsupported`*: its words can't be shown, or only in part |

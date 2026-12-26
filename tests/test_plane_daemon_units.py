@@ -261,7 +261,7 @@ def test_prune_only_touches_the_disarmed_service_units(tmp_path, monkeypatch):
     )
 
 
-def test_example_system_yaml_ships_the_daemon_ARMED():
+def test_system_yaml_ships_the_daemon_ARMED():
     """The defaults flip (chunk N): the ingest daemon ships ON.
 
     The plane has been the estate's only record since the F18 closure, so a
@@ -270,7 +270,7 @@ def test_example_system_yaml_ships_the_daemon_ARMED():
     latency on the cheapest hardware the north star names. The COMPOSE-time
     dormancy machinery is untouched and still pinned by the tests above; only
     the shipped value moved."""
-    text = (REPO / "system.yaml.example").read_text()
+    text = (REPO / "claudlobby" / "system.yaml").read_text()
     assert "plane-daemon:" in text
     block = text.split("plane-daemon:", 1)[1]
     assert block.splitlines()[1].strip() == "enroll: true"

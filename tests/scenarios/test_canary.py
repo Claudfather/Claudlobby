@@ -152,8 +152,17 @@ def fleet(test_cli, request):
         assert all(item["id"] != identifier for item in result(test_cli, outer, "canary", "list")["items"])
 
 
-def roster(fleet):
-    return {row["bot"]: row for row in fleet("fleet", "reconcile")["bots"]}
+def roster(fleet, tries=5):
+    """Every bot's row. launchd can change a job's activity during one read, so that read alone is done again.
+    A caller with a deadline of its own takes one try at a time."""
+    while True:
+        tries -= 1
+        try:
+            return {row["bot"]: row for row in fleet("fleet", "reconcile")["bots"]}
+        except ChangingInventory:
+            if tries <= 0:
+                raise
+            time.sleep(1)
 
 
 def bot_log(fleet, bot, filename):
@@ -734,7 +743,7 @@ def wait_for_session(fleet, state, deadline):
     worker = None
     while time.monotonic() < deadline:
         try:
-            worker = roster(fleet)["worker"]
+            worker = roster(fleet, tries=1)["worker"]
         except ChangingInventory:
             # Retry only this read, never the crash or sweep.
             if time.monotonic() >= deadline:

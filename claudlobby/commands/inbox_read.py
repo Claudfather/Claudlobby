@@ -38,7 +38,7 @@ def dispatch(args) -> CommandOutput:
     from ..plane.question_reads import answerable_now
     from ..plane.schema_state import PendingMigrationError, require_current_schema
     from ..releases import ReleaseError
-    from ..task_queries import TaskQueryError
+    from ..task_queries import TaskQueryError, read_instructions
     from ..task_state import TaskStateError
     from .report_read import _item as report_item
     from .task_read import _task_page
@@ -100,6 +100,9 @@ def dispatch(args) -> CommandOutput:
             page = project_inbox(session.conn, session.pr, root=destination.paths.root, fleet=destination.fleet.name,
                                  fleet_uid=bindings["fleet_uid"], viewer_uids=entry["uids"],
                                  scope=scope, limit=args.limit, cursor=args.cursor)
+            instructions = {assignment_id: one.state for assignment_id, one in read_instructions(
+                session.conn, [task.current_assignment for task in page.work
+                               if task.current_assignment is not None]).items()}
             questions = answerable_now(session.conn, destination.paths.root, destination.fleet.name,
                                        bindings["fleet_uid"], page.recorded_escalations)
             from ..workstreams import blocked_waits
@@ -124,7 +127,7 @@ def dispatch(args) -> CommandOutput:
         viewer = f"bot:{destination.fleet.name}/{viewer_bot}"
         data = {"fleet": destination.fleet.name, "manager": bindings["manager"],
                 "viewer": viewer, "viewer_uid": viewer_uid, "viewer_selection": selected_by,
-                "work": {**_task_page(page.work),
+                "work": {**_task_page(page.work), "instructions_states": instructions,
                          "issues": [asdict(issue) for issue in page.issues]},
                 "reports": {"items": reports, "ack_cursor": None,
                             "read_position": {"acked_through_seq": page.prior_seq,
@@ -146,7 +149,11 @@ def dispatch(args) -> CommandOutput:
                  f"currently open task escalations (including queued work): {len(questions)}; "
                  f"critical alerts in last {ALERT_WINDOW_H}h: "
                  f"{'unavailable' if alert_omitted else len(alerts)}")
+        # Until a bot accepts its assignment, the row also says how far its instructions got.
+        fresh = {task.task_id: instructions[task.current_assignment.assignment_id] for task in page.work
+                 if task.state == "assigned" and task.current_assignment is not None}
         lines += tuple(f"task {task.task_id}\t{task.state or 'unresolved'}\t{visible(task.title)}"
+                       + (f"\tinstructions {fresh[task.task_id]}" if fresh.get(task.task_id) else "")
                        for task in page.work)
         if page.issues:
             blocking = sum(issue.blocking for issue in page.issues)

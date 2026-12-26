@@ -42,7 +42,7 @@ from .update_services import (
     bots_that_went_down, past_finishing,
     freeze_service_intent, bind_native_parking, consumer_scope, validate_candidate_consumers,
     quiesce_consumer, mark_session_gone, session_gone, observe_quiet, restore_consumer, native_state_matches,
-    NoTelegramToken, WaitsAtFirstUse, added_is_down, service_is_back, STARTED_SINCE,
+    NoTelegramToken, WaitsAtFirstUse, added_is_down, service_is_back, STARTED_SINCE, unload_again,
 )
 
 
@@ -684,8 +684,8 @@ def _give_up(store, adapter, **why):
 def _may_close(store, record, adapter):
     """Whether an update that gave up before its first stop may close itself, and the bots that went down since. While
     only their sessions are gone, this update can start them again, and a new one would take them as stopped, so it
-    stays. Once it can't, only closing it lets them start. A person approved an addition and a projects change, so
-    neither goes away by itself."""
+    stays. Once their units are down too, closing it lets them start without a person (``past_finishing``). A person
+    approved an addition and a projects change, so neither goes away by itself."""
     try:
         down = bots_that_went_down(record, adapter)
         stays = bool(down) and not past_finishing(record, adapter)
@@ -965,6 +965,10 @@ def _quiesce(store, adapter):
         lead = managers.get(declaration.get("fleet")) == declaration.get("bot")
         return (0 if _schedule(row) else 1 if row["scheduled"] else 2 if row["bot_binding"] else
                 5 if _recorder(row) else 4 if _owner(row) else 3, not lead, key)
+    # What an earlier run stopped stays stopped, except on a Mac that has started again since.
+    for key in sorted((key for key, item in store.load()["consumers"].items()
+                       if item.get("stop") and item["intent"].get("manager") == "Darwin"), key=order):
+        unload_again(store, key, adapter)
     left = sorted((key for key, item in store.load()["consumers"].items() if item.get("stop") != "done"), key=order)
     for (turn, _not_lead), keys in groupby(left, key=lambda key: order(key)[:2]):
         if turn == 2:  # the bots: all leads are down before the first of the others stops
