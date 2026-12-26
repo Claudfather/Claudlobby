@@ -1382,16 +1382,17 @@ for bot_dir in "$BOTS_DIR"/*/; do
                     stall_since=$_since
                 fi
             done
-            gap=$(( now_epoch - stall_since ))
+            gap=$(( now_epoch - stall_since )) charged=$gap
             # #3229: a turn that waits on a command the bot started (a CI watch, a
             # wait for a reply) makes no tool call either. It has an hour, or the
             # bot's own threshold where that is longer: a command that never ends
             # must not hide a hang for good. Asked from ten minutes on: a command that
             # a turn runs in the foreground has ended by then (Claude Code's usual limit
-            # for one). state/pulse/<bot>.turn_wait is stamped on each sweep that sees the
-            # wait, so the threshold starts again when the command ends; it holds the
-            # start of the stall whose activity_waiting row is written.
-            wait_marker="$state_dir/${bot_id}.turn_wait"
+            # for one). state/pulse/<fleet>.<bot>.turn_wait is stamped on each sweep that
+            # sees the wait, so the threshold starts again when the command ends (the alert
+            # still gives the whole gap); it holds the start of the stall whose
+            # activity_waiting row is written.
+            wait_marker="$state_dir/${fleet}.${bot_id}.turn_wait"
             wait_data=""
             stuck_why="while not idle (likely hung mid-task)"
             if [ "$gap" -ge 600 ] && _wait_name=$(_turn_waits_on); then
@@ -1409,9 +1410,9 @@ for bot_dir in "$BOTS_DIR"/*/; do
                 [ "$threshold" -ge 3600 ] || threshold=3600
             else
                 _wait_seen=$(stat_mtime "$wait_marker" 2>/dev/null || echo 0)
-                [ "$_wait_seen" -le "$stall_since" ] || gap=$(( now_epoch - _wait_seen ))
+                [ "$_wait_seen" -le "$stall_since" ] || charged=$(( now_epoch - _wait_seen ))
             fi
-            if [ "$gap" -ge "$threshold" ]; then
+            if [ "$charged" -ge "$threshold" ]; then
                 emit_fleet_event "activity_stuck" "pulse" \
                     '{"last_tool_call_epoch":'"$last_epoch"',"last_no_turn_epoch":'"$last_no_turn_epoch"',"observed_since_epoch":'"$observed_since_epoch"',"spawn_epoch":'"$spawn_epoch"',"elapsed_seconds":'"$gap$wait_data"'}' "$bot_dir" "$bot_id"
                 _alert_current_bot "activity_alerted" activity_stuck \

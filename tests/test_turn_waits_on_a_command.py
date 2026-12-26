@@ -57,10 +57,10 @@ class Scene(Fleet):
         for marker, age in (ages | ({".turn-open": quiet} if is_open else {})).items():
             _age(self.data(name, marker), now, age)
 
-    def waited_until(self, name, ago):
-        """The last sweep that saw *name* wait on a command was *ago* seconds back."""
+    def waited_until(self, name, ago, team=F):
+        """The last sweep of *team* that saw its bot *name* wait on a command was *ago* seconds back."""
         self.state.mkdir(parents=True, exist_ok=True)
-        _age(self.state / f"{name}.turn_wait", int(time.time()), ago)
+        _age(self.state / f"{team}.{name}.turn_wait", int(time.time()), ago)
 
     def pids(self, name):
         said = [path.read_text() for path in (self.root / "shell-snapshots").glob(f"{name}-*.pid")]
@@ -106,10 +106,15 @@ def test_a_turn_that_waits_has_an_hour_and_every_other_half_an_hour(scene, *, sc
     scene.turn("q", WATCH, quiet=5 * MIN, conf=_limit(MIN))
     scene.turn("over", quiet=80 * MIN)  # its command ended half an hour ago, and it did not go on
     scene.waited_until("over", 31 * MIN)
-    stuck = scene.swept(scratch_plane_env, stuck=6)
+    scene.turn("just", quiet=80 * MIN)  # its command ended a short time ago
+    scene.waited_until("just", 15 * MIN)
+    scene.turn("twin", quiet=45 * MIN)  # hangs, while another team's bot of the same name waits
+    scene.waited_until("twin", 0, team="other")
+    stuck = scene.swept(scratch_plane_env, stuck=7)
     assert {name: data.get("waits_on", "-") for name, data in stuck.items()} == {
-        "m": "sleep", "s": None, "n": "-", "e": "-", "q": "-", "over": "-"}
-    assert 31 * MIN <= stuck["over"]["elapsed_seconds"] < 45 * MIN
+        "m": "sleep", "s": None, "n": "-", "e": "-", "q": "-", "over": "-", "twin": "-"}
+    assert 80 * MIN <= stuck["over"]["elapsed_seconds"] < 95 * MIN  # the whole time without a tool call
+    assert (scene.state / f"{F}.w.turn_wait").exists()
     waiting = scene.found("activity_waiting")
     assert waiting.keys() == {"w"}
     assert waiting["w"]["waits_on"] == "sleep"
