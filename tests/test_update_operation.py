@@ -3086,7 +3086,9 @@ def test_a_level_that_cannot_be_opened_stops_an_update_while_every_bot_runs(tmp_
         assert "quiesce" not in case.trace and case.native.states == before
         assert updater._status(case.installation, "status")["closed"]["message"].endswith(f": {said}")
     level.chmod(0o600)
-    assert _command(case, monkeypatch, capsys, "apply", later) == (0, "")
+    assert _command(case, monkeypatch, capsys, "apply", later) == (
+        0, "update: the check of the configuration has 1 warning, and it is not new since the last update. "
+           "To read it: claudlobby --fleet web-app config validate\n")
     done = case.run_job()
     assert (done["phase"], done["health_errors"], done["target"]) == ("done", {}, later)
     assert _said(case) is None

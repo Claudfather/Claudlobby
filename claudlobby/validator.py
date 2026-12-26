@@ -12,6 +12,7 @@ import re
 import shutil
 import subprocess
 from collections import Counter
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -247,6 +248,10 @@ WARNING_CATEGORIES: dict[str, str] = {
 #: the warnings; nothing in this module emits one.
 UNCATEGORIZED = "uncategorized"
 
+#: What a variable's name looks like. A person writes it into a file and can paste the token itself there, so
+#: anything else is kept out of what a warning says without its text.
+_VARIABLE = re.compile(r"[A-Z][A-Z0-9]*_[A-Z0-9_]*")
+
 _REF_MISSING = {
     "guardrails": "guardrail-missing",
     "protocols": "protocol-missing",
@@ -264,10 +269,17 @@ class ValidationReport:
     # parallel list, so a warning appended directly cannot shift every later
     # category onto the wrong message: it has no entry and reads UNCATEGORIZED.
     _kinds: dict[int, str] = field(default_factory=dict, repr=False)
+    # The bots each warning is about and the variable it names, by the same index.
+    _about: dict[int, tuple[list[str], str | None]] = field(default_factory=dict, repr=False)
+    #: The bot whose own checks run now: a warning that names no other is about it.
+    bot: str | None = None
 
-    def warn(self, kind: str, message: str) -> None:
-        """Record a warning under its category slug (``WARNING_CATEGORIES``)."""
+    def warn(self, kind: str, message: str, *, bots: Iterable[str] = (), key: str | None = None) -> None:
+        """Record a warning under its category slug (``WARNING_CATEGORIES``). ``key`` is the name of the
+        variable that a check of a credential or a flag is about."""
+        named = key if isinstance(key, str) and _VARIABLE.fullmatch(key) else None
         self._kinds[len(self.warnings)] = kind
+        self._about[len(self.warnings)] = (list(bots) or [self.bot] * (self.bot is not None), named)
         self.warnings.append(message)
 
     def categorized(self) -> list[tuple[str, str]]:
@@ -275,6 +287,16 @@ class ValidationReport:
         return [
             (self._kinds.get(i, UNCATEGORIZED), w) for i, w in enumerate(self.warnings)
         ]
+
+    def without_text(self, team: str) -> list[dict]:
+        """Every warning of ``team`` as its category, that category's fixed line, its bots and the variable
+        it names, for a place where the text must not go: it can quote what a person wrote."""
+        rows = []
+        for at, (kind, _) in enumerate(self.categorized()):
+            bots, key = self._about.get(at, ([], None))
+            rows.append({"category": kind, "meaning": WARNING_CATEGORIES.get(kind, "a warning of no known kind"),
+                         "team": team, "bots": bots, "key": key})
+        return rows
 
     @property
     def warning_categories(self) -> dict[str, int]:
@@ -331,14 +353,14 @@ class _Fold:
     """
 
     def __init__(self) -> None:
-        self._bots: dict[tuple[str, str], list[str]] = {}
+        self._bots: dict[tuple[str, str, str | None], list[str]] = {}
 
-    def add(self, kind: str, message: str, bot: str) -> None:
-        self._bots.setdefault((kind, message), []).append(bot)
+    def add(self, kind: str, message: str, bot: str, *, key: str | None = None) -> None:
+        self._bots.setdefault((kind, message, key), []).append(bot)
 
     def emit(self, report: ValidationReport) -> None:
-        for (kind, message), bots in self._bots.items():
-            report.warn(kind, f"{message} — affects {_name_bots(bots)}")
+        for (kind, message, key), bots in self._bots.items():
+            report.warn(kind, f"{message} — affects {_name_bots(bots)}", bots=bots, key=key)
 
 
 def _available_names(paths: Paths, kind: str, ext: str = ".md") -> set[str]:
@@ -765,6 +787,7 @@ def _validate_bots(
         defaults_obs = {}
 
     for bot_name, bot in fleet.bots.items():
+        report.bot = bot_name
         bot_env = _env_settings(paths.bot_runtime(bot_name) / ".env", report)
         effective_env: dict[str, str] = {**os.environ, **fleet_env, **bot_env}
 
@@ -1014,11 +1037,11 @@ def _validate_bots(
             )
             if req.name in bot_env:
                 # The bot's OWN .env assigns it: that line is this bot's cause.
-                report.warn(env_kind, f"bot '{bot_name}': {finding}")
+                report.warn(env_kind, f"bot '{bot_name}': {finding}", key=req.name)
             else:
                 # Assigned above the bot tier, or nowhere: one cause, and one
                 # line fixes it for every bot that equips the server.
-                shared.add(env_kind, finding, bot_name)
+                shared.add(env_kind, finding, bot_name, key=req.name)
 
         # Per-scope credential source overrides (#1214 F6c). Held to the SAME
         # closed registry as a contract's own `source`, and that is the point:
@@ -1050,7 +1073,8 @@ def _validate_bots(
                     f"claudlobby/_runtime_scripts/git-credential-github-app, see mcp: [github-app] "
                     f"and claudlobby/_runtime_scripts/mint-github-token.sh). Supply {var_name} in a "
                     f".env tier or adopt App mode; the resolver arm belongs "
-                    f"to #252's per-bot sidecar"
+                    f"to #252's per-bot sidecar",
+                    key=var_name,
                 )
 
         # Integrations (warn). Accepts `name`, `dir/name`, or `dir/`.
@@ -1268,7 +1292,8 @@ def _validate_bots(
                     report.warn(
                         "env-unset",
                         f"bot '{bot_name}': tool '{tool_entry.name}' requires {var} but it's not set — "
-                        f"add to a .env tier (script will fail at runtime)"
+                        f"add to a .env tier (script will fail at runtime)",
+                        key=var,
                     )
 
         # Telegram token env (warn). Value-based, not mere presence: warn when the
@@ -1289,7 +1314,8 @@ def _validate_bots(
         ):
             report.warn(
                 "env-unset",
-                f"bot '{bot_name}': telegram.token_env '{bot.telegram.token_env}' not set in any tier of .env — bot won't connect to Telegram"
+                f"bot '{bot_name}': telegram.token_env '{bot.telegram.token_env}' not set in any tier of .env — bot won't connect to Telegram",
+                key=bot.telegram.token_env,
             )
 
         # Git credential env (warn, never fail). Same value-based shape as
@@ -1306,7 +1332,8 @@ def _validate_bots(
                     f"not set in any tier of .env — the org helper answers with an "
                     f"EMPTY password, which git presents and GitHub 401s; later "
                     f"helpers (App or host default) are NOT consulted (D2: a "
-                    f"declared org wins by declaration, not by having a value)"
+                    f"declared org wins by declaration, not by having a value)",
+                    key=env_name,
                 )
 
         # The other half of the same declaration: routing composes an [include] of
@@ -1334,7 +1361,8 @@ def _validate_bots(
                         f"not set in any tier of .env — the composed helper will "
                         f"fail loudly (quit=1) at the first git auth; set it, or "
                         f"run claudlobby host github-app setup (its config-file fallback "
-                        f"covers operator shells only, never bot sessions)"
+                        f"covers operator shells only, never bot sessions)",
+                        key=var_name,
                     )
             if bool(app.slug) != bool(app.bot_user_id):
                 have, need = (
@@ -1365,7 +1393,8 @@ def _validate_bots(
                         f"mints only when neither GH_TOKEN nor GITHUB_TOKEN is "
                         f"set, so an ambient value silently makes `gh` run as "
                         f"THAT identity, not the App (the silent operator-"
-                        f"identity substitution the wrapper exists to stop)"
+                        f"identity substitution the wrapper exists to stop)",
+                        key=shadow,
                     )
             if reverse_insteadof_problem:
                 shared.add(
@@ -1721,6 +1750,7 @@ def _validate_bots(
                         f"/claudna: skill — hooks should be clauDNA skill names"
                     )
 
+    report.bot = None
     shared.emit(report)
 
 
@@ -1731,14 +1761,16 @@ def _validate_teams(fleet: FleetConfig, report: ValidationReport) -> None:
         if bot.reports_to and bot.reports_to not in fleet.bots:
             report.warn(
                 "topology",
-                f"bot '{bot_name}': reports_to '{bot.reports_to}' not found in fleet.bots"
+                f"bot '{bot_name}': reports_to '{bot.reports_to}' not found in fleet.bots",
+                bots=[bot_name],
             )
         if bot.manages:
             for managed_id in bot.manages:
                 if managed_id not in fleet.bots:
                     report.warn(
                         "topology",
-                        f"bot '{bot_name}': manages '{managed_id}' not found in fleet.bots"
+                        f"bot '{bot_name}': manages '{managed_id}' not found in fleet.bots",
+                        bots=[bot_name],
                     )
 
     # Team integrity (warn)
@@ -2384,7 +2416,8 @@ def _validate_cross_fleet_collisions(
                 report.warn(
                     "name-collision",
                     f"bot '{bot_dir.name}' also exists in fleet '{fleet_dir.name}' "
-                    f"— tmux session names will collide on this host"
+                    f"— tmux session names will collide on this host",
+                    bots=[bot_dir.name],
                 )
 
 
@@ -2852,7 +2885,8 @@ def _warn_dead_flags(fleet_env: dict, paths: Paths, report: ValidationReport) ->
             report.warn(
                 "dead-flag",
                 f"{paths.env_file}: {key} is a DEAD flag — {_sw.RETIRED[key]};"
-                " remove the line"
+                " remove the line",
+                key=key,
             )
             continue
         prefix_hit = next(
@@ -2862,7 +2896,8 @@ def _warn_dead_flags(fleet_env: dict, paths: Paths, report: ValidationReport) ->
         if prefix_hit:
             report.warn(
                 "dead-flag",
-                f"{paths.env_file}: {key} is {prefix_hit} — remove the line"
+                f"{paths.env_file}: {key} is {prefix_hit} — remove the line",
+                key=key,
             )
             continue
         if key.endswith("_ENABLED") and key.split("_", 1)[0] in namespaces:
@@ -2871,7 +2906,8 @@ def _warn_dead_flags(fleet_env: dict, paths: Paths, report: ValidationReport) ->
                 f"{paths.env_file}: {key} is a DEAD flag — no shipped door"
                 " reads it (every switch claudlobby ships is listed by"
                 " `claudlobby host doctor --switches`); remove the line, or fix the"
-                " spelling if you meant one of those"
+                " spelling if you meant one of those",
+                key=key,
             )
 
 
