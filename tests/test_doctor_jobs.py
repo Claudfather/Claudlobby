@@ -223,14 +223,33 @@ def test_a_file_that_differs_is_shown_beside_the_generated_one_and_never_copied(
     assert passed(report).startswith("1 timed job(s) scheduled")
 
 
-@pytest.mark.parametrize("state", ["missing", "masked", "off", "differs"])
+@pytest.mark.parametrize("state", ["missing", "masked", "differs"])
 def test_while_an_update_is_open_its_pauses_are_one_pass_line(tmp_path, monkeypatch, state):
     jobs = Jobs(tmp_path, monkeypatch)
     jobs.states = {"keepalive": state}
-    jobs.update = {"request_id": "r", "phase": "stopping"}
+    jobs.update = {"request_id": "r", "phase": "quiesce"}
     report = jobs.report()
     assert warned(report) == ""
     assert "paused for an update: keepalive (`claudlobby host update status`)" in passed(report)
+
+
+def test_on_a_mac_a_job_the_open_update_unloaded_is_paused(tmp_path, monkeypatch):
+    jobs = Jobs(tmp_path, monkeypatch, system="Darwin")
+    jobs.states = {"keepalive": "unloaded"}
+    jobs.update = {"request_id": "r", "phase": "quiesce"}
+    report = jobs.report()
+    assert warned(report) == ""
+    assert "paused for an update: keepalive (`claudlobby host update status`)" in passed(report)
+
+
+@pytest.mark.parametrize("state", ["off", "masked_for_good"])
+def test_what_no_update_does_is_still_warned_while_one_is_open(tmp_path, monkeypatch, state):
+    jobs = Jobs(tmp_path, monkeypatch)
+    jobs.states = {"keepalive": state}
+    jobs.update = {"request_id": "r", "phase": "quiesce"}
+    report = jobs.report()
+    assert "keepalive" in warned(report)
+    assert "paused for an update" not in passed(report)
 
 
 def test_a_failed_last_run_is_named_with_the_command_that_shows_it(tmp_path, monkeypatch):
