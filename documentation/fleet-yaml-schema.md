@@ -813,7 +813,7 @@ Controls fleet observability thresholds for heartbeat pulses and stuck-detection
 ```yaml
 observability:
   pulse_interval: 300           # seconds between heartbeat pulses (default: 300)
-  activity_stuck_threshold: 1800  # seconds of no tool-call activity before flagged (default: 1800)
+  activity_stuck_threshold: 1800  # seconds of no tool-call activity before flagged (default: 1800; from ten minutes on at least an hour, while the turn waits on a command the bot started)
   dispatch_deadline: 86400      # default deadline, in seconds, for task assign/reassign without --expected-by (default: 86400 = 24h; 0 = open-ended)
   bridge_heal: true             # enable the keepalive Telegram-bridge auto-heal ladder (default: off)
   bridge_heal_max_attempts: 3   # heal bounce cap before escalation (keepalive default: 3)

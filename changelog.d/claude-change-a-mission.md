@@ -9,7 +9,3 @@ tells each team's mission and how its last change stands.
 
 That holds for a team's mission and for a bot's own. Instructions of teams whose missions are ordinary text stay as they
 are.
-
-### Changed — The first words to a new team's lead hold when its mission changes
-
-They no longer say that the team has no mission. They say where to find it, if there is one, and to wait for the person.

@@ -244,6 +244,13 @@ def test_only_a_generated_file_changed_by_hand_is_something_to_do(case):
         path.chmod(mode)
 
 
+def test_a_bot_conf_that_is_gone_is_something_to_do(case):
+    """`host doctor` sends a bot with no bot.conf to `host update apply` (#944): the update must write it."""
+    path = case.folder(case.bots[0]) / "bot.conf"
+    path.unlink()
+    assert _look(case) == f"An update would write {path} anew."
+
+
 # The bots: what one reads only when it starts
 
 def _env_files(case, bot):
