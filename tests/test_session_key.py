@@ -4,6 +4,7 @@ reader under it, on real processes that this test starts. Every key is made up."
 from __future__ import annotations
 
 import ctypes
+from functools import partial
 import json
 import os
 from pathlib import Path
@@ -161,6 +162,41 @@ def test_a_bots_session_is_asked_for_its_process_and_a_claude_beside_it_is_not(t
             assert process() != first and _comes(lambda: session_environment.read(process()))[KEY] == NEW_KEY
         finally:
             tmux("kill-server")
+
+
+@pytest.mark.parametrize("bots", [1, 20])
+def test_one_look_sees_every_running_bot(tmp_path, claude, monkeypatch, record_property, bots):
+    """Each on a tmux server of its own, as bots are. The run's report keeps how long the look took, without the part
+    before it that finds the sessions."""
+    names = [f"bot-{number}" for number in range(bots)]
+    with TemporaryDirectory(dir="/tmp") as folder:  # a socket's path has to be short
+        env = {"PATH": os.environ["PATH"], "TMUX_TMPDIR": folder, "HOME": folder}
+
+        def tmux(name, *words):
+            command = ["tmux", "-L", f"t-{name}", *words]
+            return subprocess.run(command, env=env, capture_output=True, text=True, timeout=30)
+
+        asks = {name: partial(Adapter(SimpleNamespace()).session_process, tmp_path / name, f"t-{name}", folder)
+                for name in names}
+        monkeypatch.setattr(connector_changes, "_sessions", lambda: (
+            (), {("example", name): ("ready", ask) for name, ask in asks.items()}))
+        try:
+            for name in names:
+                made = tmux(name, "-f", "/dev/null", "new-session", "-d", "-s", name,
+                            f"export {KEY}=made-up-{name}; exec '{claude}' -c 'input()'")
+                assert made.returncode == 0, made.stderr
+            for ask in asks.values():  # its shell has become Claude
+                assert _comes(lambda: session_environment.read(ask()))
+            begun = time.monotonic()
+            look = connector_changes.Look()
+            missed = look.missed()
+            record_property("seconds of one look", round(time.monotonic() - begun, 3))
+        finally:
+            for name in names:
+                tmux(name, "kill-server")
+    assert {bot: had and had[KEY] for (_, bot), had in look.had.items()} == {
+        name: f"made-up-{name}" for name in names}
+    assert set(missed.values()) == {None}
 
 
 # --- what a session has --------------------------------------------------------
