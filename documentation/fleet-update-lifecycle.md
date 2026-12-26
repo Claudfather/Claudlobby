@@ -369,8 +369,36 @@ The update that installs these changes still behaves as before: a job run keeps 
 
 ### Read an uptime gap
 
-Run `claudlobby --fleet sample fleet uptime --window 24h --json` for a
-published fleet. Each bot and window includes `update_overlap_seconds`. This
+`claudlobby fleet uptime` and `claudlobby fleet utilization` list each stretch
+of more than 10 minutes in which no bot of the team has a sample of keepalive,
+the newest first, with the updates on record that ran in it (#2810):
+
+```
+Not observed for more than 10 minutes, no bot of the team has a sample:
+  2026-05-28T04:12:09Z to 2026-05-28T04:38:40Z  26m  an update ran in it (1f3a9c2e7 to b70d41e55)
+  2026-05-24T13:02:11Z to 2026-05-24T13:40:52Z  38m  no update on record ran in it
+```
+
+A gap is normal for an update: while the bots are stopped, the job that takes
+the samples is turned away. "Ran in it" says that both fell into the same
+stretch, not that one caused the other. With `--bot`, `fleet uptime` lists the
+gaps of that one bot. A bot that keepalive found without a session was
+observed, so that is no gap.
+
+In `--json` the list is `gaps`, beside the bots. `to` is null while a gap has
+not ended. `updates` is null where the updates could not be read, and
+`gaps_unread` says what was missing. `at` is the moment at which the update
+switched the version, null where it did not switch the files.
+
+An older update is found by that moment, which Git's own log of the
+installation has. Only the newest update has a start and an end on record, and
+they count too. So an older update that changed only settings is not named.
+`fleet uptime` looks back 30 days, also for a gap that began before its window.
+`fleet utilization` reads the samples of its seven days, so a gap that began
+before them stands in `fleet uptime` alone.
+
+For a published fleet, `claudlobby --fleet sample fleet uptime --window 24h
+--json` also gives `update_overlap_seconds` for each bot and window. This
 is a lower bound on unobserved time that coincided with verified monitor
 pauses in the current update. It adds no samples and leaves every uptime,
 coverage and restart calculation unchanged. Overlap alone cannot establish
