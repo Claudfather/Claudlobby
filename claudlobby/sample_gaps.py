@@ -37,33 +37,34 @@ def find_gaps(moments, since: datetime, now: datetime) -> list[dict]:
 
 
 def _on_record(history) -> list[tuple[str, str, dict]]:
-    """Each update with its first and last moment. Only the newest has its own times: for an older one both are the switch, for
-    a closed one the time it was closed, which its wait for the bots comes before.
+    """Each update with its first and last moment: its own times where the updater kept them. For one from before that both are
+    the switch, for a closed one the time it was closed, which its wait for the bots comes before.
 
-    The newest can be without an end, because it is at work or stopped half way, and then bots it had started again are sampled.
+    An update can be without an end, because it is at work or stopped half way, and then bots it had started again are sampled.
     So it counts up to its switch, and for 10 minutes from its start: a sample that was being taken can come in just after."""
-    rows, before = [], history.older
+    rows, timed, before = [], [], history.older
     for one in history.versions:
         if one.by == "update":
             rows.append((one.since, one.since, {"from": before, "to": one.version, "at": one.since, "closed": False}))
         before = None if one.lines_missing else one.version
-    for newest in history.updates:
-        started = newest["started"]
+    for one in history.updates:
+        started, ended = one["started"], one["ended"]
         if started is None:
             continue  # it stopped no bot, or when it did is not on record
-        row = next((row for row in rows if row[2]["to"] == newest["to"] and row[0] >= started), None)
+        row = next((row for row in rows if row[2]["to"] == one["to"] and started <= row[0] <= (ended or row[0])), None)
         if row:
             rows.remove(row)
         else:
-            row = (started, started, {"from": newest["from"], "to": newest["to"], "at": None, "closed": False})
+            row = (started, started, {"from": one["from"], "to": one["to"], "at": None, "closed": False})
         soon = _told(datetime.fromisoformat(started.replace("Z", "+00:00")) + _LIMIT)
-        rows.append((started, newest["ended"] or max(row[1], soon), row[2]))
-    rows += [(one["at"], one["at"], {"from": None, "to": one["version"], "at": None, "closed": True}) for one in history.closed]
-    return sorted(rows, key=lambda row: row[0])
+        timed.append((started, ended or max(row[1], soon), row[2]))
+    timed += [(one["at"], one["at"], {"from": None, "to": one["version"], "at": None, "closed": True}) for one in history.closed]
+    return sorted(rows + timed, key=lambda row: row[0])
 
 
 def _whole(history, first: str, last: str) -> bool:
-    """Whether the record has no hole between the two times. An older update that changed only settings is on none."""
+    """Whether the record has no hole between the two times. An update that changed only settings is on none from before the
+    updater kept its times."""
     return not history.unread and min(one.since for one in history.versions) <= first and not any(
         one.lines_missing and one.since <= last and (one.until is None or one.until >= first) for one in history.versions)
 
