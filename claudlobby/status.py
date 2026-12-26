@@ -219,8 +219,10 @@ def service_running(observed: tuple, live: bool) -> bool:
     return active or bool(enrolled and live and state == "inactive" and platform.system() == "Darwin")
 
 
-def _check_tmux_sessions(fleet, paths, bots=None) -> set[str]:
+def _check_tmux_sessions(fleet, paths, bots=None, unanswered: set[str] | None = None) -> set[str]:
     """Live bot session names across every per-bot tmux server.
+
+    A bot whose look got no answer is not among them either; ``unanswered`` takes its name.
 
     Each bot runs its own server (``tmux -L <socket>``, socket == BOT_SERVICE),
     so a single global ``tmux ls`` is blind to every other socket. Query each
@@ -229,6 +231,7 @@ def _check_tmux_sessions(fleet, paths, bots=None) -> set[str]:
     name resolves to the server start-bot.sh created it on.
     """
     alive: set[str] = set()
+    unanswered = set() if unanswered is None else unanswered
     for bot_id in (fleet.bots if bots is None else bots):
         environment = None
         try:
@@ -243,6 +246,7 @@ def _check_tmux_sessions(fleet, paths, bots=None) -> set[str]:
                 )
         except (ValueError, OSError, RuntimeError) as exc:
             if paths.package.installation is not None:
+                unanswered.add(bot_id)
                 continue  # A missing committed target is not a guessed socket.
             if not isinstance(exc, ValueError):
                 raise
@@ -259,7 +263,7 @@ def _check_tmux_sessions(fleet, paths, bots=None) -> set[str]:
             if out.returncode == 0:
                 alive.add(bot_id)
         except (FileNotFoundError, subprocess.TimeoutExpired):
-            continue
+            unanswered.add(bot_id)
     return alive
 
 
@@ -544,7 +548,8 @@ def collect_fleet_status(
     the Task snapshot stays fleet-wide so work facts read the same either way."""
     from .utilization import compute_bot_utilization, fleet_heartbeat_series
     bots = list(fleet.bots) if only is None else [only]
-    tmux_sessions = _check_tmux_sessions(fleet, paths, bots)
+    unanswered: set[str] = set()
+    tmux_sessions = _check_tmux_sessions(fleet, paths, bots, unanswered)
     current_services = (_current_service_observations(fleet, paths, bots)
                         if paths.package.installation is not None else None)
     is_linux = platform.system() == "Linux"
@@ -685,7 +690,8 @@ def collect_fleet_status(
                 for value in (record.get("stopped_at"), record.get("by"), record.get("reason")))
             if bs.state != "stopped" and (update := planned_restart.active(bot_dir, paths.root)):
                 bs.state, bs.restarting_since = "restarting", update.get("started_at")
-        bs.turn = _turn(bs, bot_dir, verdicts.get(bot_id.lower(), {}), now)
+        if bot_id not in unanswered:  # a look that failed says nothing about the turn
+            bs.turn = _turn(bs, bot_dir, verdicts.get(bot_id.lower(), {}), now)
 
         if bs.state != "stopped":
             bs.stopping = stop_request.on_record(paths.root, bot_dir)
