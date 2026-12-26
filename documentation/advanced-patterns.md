@@ -347,7 +347,7 @@ Add `visual-crawl` to a designer/QA bot, then apply the reviewed configuration t
 
 ### Browser automation
 
-The skill needs a way to drive a browser. There is no `library/mcp/` fragment for this — browser control comes from the separate `claude-in-chrome` MCP server/skill (or, as a fallback, Playwright/Puppeteer invoked via Bash). Wire that into the designer bot, not via a `mcp:` library fragment.
+The skill needs a way to drive a browser. There is no service in `library/connectors/` for this — browser control comes from the separate `claude-in-chrome` MCP server/skill (or, as a fallback, Playwright/Puppeteer invoked via Bash). Wire that into the designer bot, not via the bot's `mcp:` list.
 
 ### Scheduling
 

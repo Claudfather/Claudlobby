@@ -87,8 +87,8 @@ In the private installation, `host credentials reconcile` should exit 4.
 Require an OK finding for `GITHUB_PAT` from the host tier. The only failures
 should be the six undeclared `CANARY_TIER_` keys visible to the fleet.
 The bot-only key is outside that report. The fixture declares the variable
-through `git_credentials` for a synthetic organization. No GitHub request
-is involved, and reload fixtures can keep their empty MCP catalog.
+through `git_credentials` for a synthetic organization, so no server is
+equipped and no GitHub request is involved.
 
 For the roster check, start a fresh fixture with
 `claudlobby --json canary up --with-undeclared-dir`. The fixture has an

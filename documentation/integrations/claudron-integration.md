@@ -72,7 +72,7 @@ SSOT: `claudlobby/claudron_compat.py` — `claudlobby host doctor`'s `check_clau
 | Agent vault lookup (composed instructions and check-in skill) | claudron lookup CLI | 0.3.0 | probed (`claudron lookup`) |
 | fleet session loop — engine hooks installed per bot (plan L2) | claudron hooks install + per-event hook dispatch | 0.4.0 | probed (`claudron hooks`) |
 | clauDNA harvest from a composed bot (CLAUDNA_HARVEST=1 → claudron capture --stdin / amend) | capture --stdin + amend --stdin with expect_trust (subject-filing), memory homes | 0.8.0 | probed (`claudron amend`) |
-| MCP fragment library/mcp/claudron.json | claudron-mcp stdio server | unbuilt — demand-gated | **parked (decision C)** — never "unmet" |
+| MCP fragment library/connectors/claudron/connector.yaml | claudron-mcp stdio server | unbuilt — demand-gated | **parked (decision C)** — never "unmet" |
 
 **Parked ≠ unmet.** A parked row is a surface deliberately *not built* under a recorded decision. Doctor never probes it and never renders it as a deficiency: warning about a door nobody shipped is the failure this check exists to stop making. The `librarian review sweep` row was **dropped** in this revision — `claudron review` does not exist at Claudron head, and its Claudlobby consumer (`lib/claudron-review-sweep.sh`) does not exist either, so the row gated nothing. It re-enters the floor when Claudron's E5 review queue ships and a consumer is built; it is tracked below until then.
 
@@ -91,7 +91,7 @@ The decision doc itself is amended in Claudron's boundary phase C1; this section
 
 Tracked, not built. Nothing here is a defect in a fleet that lacks it:
 
-- **MCP fragment** (#511/#513, #251): `library/mcp/claudron.json` and the `setup-system --with-claudron` host-level server install. **Parked under decision C** with the re-scoped trigger above — not merely "awaiting a release".
+- **MCP fragment** (#511/#513, #251): `library/connectors/claudron/connector.yaml` and the `setup-system --with-claudron` host-level server install. **Parked under decision C** with the re-scoped trigger above — not merely "awaiting a release".
 - **Librarian standing job** (#514): `lib/claudron-review-sweep.sh` draining `claudron review --json` weekly into a designated librarian bot. Waits on Claudron's E5 review queue.
 
 ## References

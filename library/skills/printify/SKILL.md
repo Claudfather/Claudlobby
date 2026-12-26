@@ -14,7 +14,7 @@ tool_grants:
 
 # Printify
 
-Direct reads **and draft-first writes** against the Printify v1 REST API. This skill is the tool of the `printify` integration (`library/integrations/printify.md`), which declares the env contract and carries the API reference. The Printify MCP server is deprecated; [mcp-vs-api.md](./mcp-vs-api.md) says what that means for a bot that still lists it.
+Direct reads **and draft-first writes** against the Printify v1 REST API. This skill is the tool of the `printify` integration (`library/connectors/printify/`), which declares the env contract and carries the API reference. The Printify MCP server is deprecated; [mcp-vs-api.md](./mcp-vs-api.md) says what that means for a bot that still lists it.
 
 The **read** doors are always safe and run without a prompt. The **write** doors (`create` / `migrate` / `publish`) return clean JSON, control the full product model, and surface the real HTTP error on failure. **Every write leaves the product as a DRAFT — nothing auto-publishes** — and each one asks before it runs.
 
