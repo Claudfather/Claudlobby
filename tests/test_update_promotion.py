@@ -132,7 +132,8 @@ def test_an_addition_cannot_open_a_request_it_will_clear_before_review(tmp_path,
     assert not path.exists() and read_update(case.installation) == original
 
 
-def test_review_survives_a_transient_preflight_error_but_never_changed_inputs(tmp_path, monkeypatch):
+@pytest.mark.parametrize("during_inventory", [False, True])
+def test_review_survives_a_transient_preflight_error_but_never_changed_inputs(tmp_path, monkeypatch, during_inventory):
     from claudlobby import update_operation
     from claudlobby.config_plan import ConfigInputChanged
 
@@ -155,11 +156,25 @@ def test_review_survives_a_transient_preflight_error_but_never_changed_inputs(tm
         with pytest.raises(UpdateError, match="inventory unavailable"):
             _as_the_script_runs(case, monkeypatch, "continue")
     assert read_update(case.installation)["awaiting_review"] == waiting["candidate_render"]
-    (directory / "decision.json").unlink()
-    case.settings.write_text(case.settings.read_text() + "\n# changed since review\n")
-    with pytest.raises(ConfigInputChanged):
-        _as_the_script_runs(case, monkeypatch, "continue")
-    assert "awaiting_review" not in read_update(case.installation)
+    edited = case.settings.read_text() + "\n# changed since review\n"
+    freeze = update_operation.freeze_service_intent
+
+    def edit(*args, **kwargs):
+        rows = freeze(*args, **kwargs)
+        case.settings.write_text(edited)
+        return rows
+
+    with monkeypatch.context() as patch:
+        if during_inventory:
+            patch.setattr(update_operation, "freeze_service_intent", edit)
+        else:
+            (directory / "decision.json").unlink()
+            case.settings.write_text(edited)
+        with pytest.raises(ConfigInputChanged):
+            _as_the_script_runs(case, monkeypatch, "continue")
+    blocked = read_update(case.installation)
+    assert not blocked["finalized"] and "awaiting_review" not in blocked and "job_dispatch" not in blocked
+    assert case.settings.read_text() == edited
     with pytest.raises(UpdateError, match="canary approval"):
         _as_the_script_runs(case, monkeypatch, "continue")
     latest = read_update(case.installation)
@@ -167,12 +182,26 @@ def test_review_survives_a_transient_preflight_error_but_never_changed_inputs(tm
     assert latest["request_id"] == waiting["request_id"] and "job_dispatch" not in latest
 
 
-def test_an_operator_can_decline_a_held_render_and_prepare_another_request(tmp_path, monkeypatch):
+@pytest.mark.parametrize("late", [False, True])
+def test_an_operator_can_decline_a_held_render_and_prepare_another_request(tmp_path, monkeypatch, late):
     case, target, directory = _start(tmp_path, monkeypatch)
     with pytest.raises(UpdateError, match="canary approval"):
         _as_the_script_runs(case, monkeypatch, "apply", target)
     first = read_update(case.installation)
     path, decision = _decline(directory, first)
+    if late:
+        replacement = directory / "decline"
+        path.rename(replacement)
+        _review(directory, first)
+        verify = UpdateStore.verify_dependencies
+
+        def withdraw(store):
+            result = verify(store)
+            if replacement.exists():
+                replacement.replace(path)
+            return result
+
+        monkeypatch.setattr(UpdateStore, "verify_dependencies", withdraw)
 
     def interrupted(*_):
         raise RuntimeError("fixture interrupted retirement")
@@ -292,6 +321,38 @@ def _enrolled_team(tmp_path, monkeypatch):
     directory = case.root / "state/canary-promotion"
     directory.mkdir(mode=0o700)
     return case, directory
+
+
+def test_authored_edit_after_consent_can_close_before_dispatch(tmp_path, monkeypatch):
+    from claudlobby import update_operation
+    from claudlobby.config_plan import ConfigInputChanged
+
+    case, directory = _enrolled_team(tmp_path, monkeypatch)
+    target, runs = case.add_target(), list(case.dispatches)
+    with pytest.raises(UpdateError, match="canary approval"):
+        git_update.apply_or_continue(case.installation, target=target)
+    held = read_update(case.installation)
+    _review(directory, held)
+    edited = case.settings.read_text() + "\n# new draft\n"
+    prepare = update_operation.prepare_publication
+
+    def edit(rendered, store):
+        assert store.load()["finalized"]
+        case.settings.write_text(edited)
+        try:
+            prepare(rendered, store)
+        except ConfigInputChanged as exc:
+            # The stable updater sees a refused application stage.
+            raise UpdateError(str(exc)) from exc
+
+    with monkeypatch.context() as patch:
+        patch.setattr(update_operation, "prepare_publication", edit)
+        with pytest.raises(UpdateError, match="update was closed"):
+            git_update.apply_or_continue(case.installation)
+    assert case.settings.read_text() == edited and case.dispatches == runs
+    with pytest.raises(UpdateError, match="canary approval"):
+        git_update.apply_or_continue(case.installation, target=target)
+    assert read_update(case.installation)["request_id"] != held["request_id"]
 
 
 def test_held_team_keeps_running_until_the_same_render_is_approved(tmp_path, monkeypatch):

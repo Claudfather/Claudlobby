@@ -807,6 +807,19 @@ def _finish_refusal(store, record):
     store.save(record)
 
 
+def _decline_if_requested(store, record):
+    """A decision can change while preflight runs. Only the exact held proposal may be declined."""
+    if not record.get("awaiting_review"):
+        return
+    try:
+        decision = _review_decision(store.installation)
+    except UpdateError:
+        return  # The mandatory check at consent will refuse a missing or invalid approval.
+    if decision == {"purpose": "decline-git-render-v1", "request_id": record["request_id"],
+                    "target": record["target"], "render": record["candidate_render"]}:
+        _decline_promotion(store, record)
+
+
 def _decline_promotion(store, record):
     """End this unconsented operation. An interruption resumes the same refusal."""
     if "declined_render" not in record:
@@ -1212,7 +1225,7 @@ class UpdateStore:
         self.save(record)
         return record
 
-    def finalize_prepare(self, *, config_fingerprint, scope):
+    def finalize_prepare(self, *, config_fingerprint, scope, check_review_inputs=None):
         """Bind reviewed render/scope once; dependencies alone never authorize stop."""
         self._assert_locked()
         record = self.load()
@@ -1239,6 +1252,8 @@ class UpdateStore:
             decision = _review_decision(self.installation)
             if not _matches_render(decision, record, config_fingerprint):
                 raise UpdateError("canary approval differs from the pending request or render")
+            if check_review_inputs is None:
+                raise UpdateError("canary approval requires a fresh check of the held inputs")
             # The hold may have outlived the prepared wheel cache. Leave a
             # failed recheck unconsented so the operator can still decline.
             self.verify_dependencies()
@@ -1249,6 +1264,9 @@ class UpdateStore:
                 if record.get("mission_edit") is not None:
                     raise MissionConflict("a switch changed during review; preview the change again")
                 raise UpdateError("a switch changed during review; continue to render again")
+            check_review_inputs()
+            if _review_decision(self.installation) != decision:
+                raise UpdateError("canary approval changed during preparation; review the held render again")
             record["promotion"] = decision
             del record["awaiting_review"]
         record.update(config_fingerprint=config_fingerprint, scope=deepcopy(scope), finalized=True)
@@ -3656,6 +3674,8 @@ def _closes_unprepared(store, record, *, replacing=False):
         return False
     # An enrolled update can retry preparation or give way to an explicit repair before consent.
     if "promotion" in record and record.get("mission_edit") is None:
+        if record.get("finalized", True):
+            return not replacing and can_end(store, record)  # A hard refusal before dispatch, never a cut.
         return replacing and unconsented_candidate(record) and can_end(store, record)
     return can_end(store, record)
 
@@ -3887,15 +3907,7 @@ def _prepare_update_locked(store, *, target=None, initialization=None, prepare_o
                 if record.get("declined_render"):
                     _decline_promotion(store, record)
                 if record.get("awaiting_review") and record.get("render_retirement") is None:
-                    # Approval is mandatory at finalization. A missing decision
-                    # must still let preflight notice stale inputs.
-                    try:
-                        decision = _review_decision(installation)
-                    except UpdateError:
-                        decision = None
-                    if decision == {"purpose": "decline-git-render-v1", "request_id": record["request_id"],
-                                    "target": record["target"], "render": record["candidate_render"]}:
-                        _decline_promotion(store, record)
+                    _decline_if_requested(store, record)
                     if record.get("mission_edit") is None and _held_switch_moved(store, record):
                         record = _retire_candidate_render(store, record)
                 else:
@@ -3906,6 +3918,7 @@ def _prepare_update_locked(store, *, target=None, initialization=None, prepare_o
                 prepare_application_operation(store, install_directory=Path(authorized["directory"]),
                                               interpreter=Path(authorized["interpreter"]))
             except UpdateError as exc:
+                _decline_if_requested(store, store.load())
                 edits = record.get("mission_edit") is not None
                 if (closed := close_refused_update(store, exc)) is None or isinstance(exc, MissionConflict):
                     raise

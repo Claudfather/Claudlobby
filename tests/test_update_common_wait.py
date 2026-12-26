@@ -715,7 +715,8 @@ def _goes_through(case):
     return case.wanted in case.team_file.read_text()
 
 
-def test_a_reviewed_change_that_times_out_keeps_enrollment(change, monkeypatch):
+@pytest.mark.parametrize("failure", ["timeout", "publication"])
+def test_a_refused_reviewed_change_keeps_enrollment(change, monkeypatch, failure):
     from tests.test_update_operation import _reads_the_levels
     from tests.test_update_promotion import _review
 
@@ -732,9 +733,20 @@ def test_a_reviewed_change_that_times_out_keeps_enrollment(change, monkeypatch):
         change.ask()
     held = read_update(change.installation)
     _review(directory, held)
-    updater.apply_or_continue(change.installation, expected_request_id=held["request_id"])
+    if failure == "publication":
+        def full(*args, **kwargs):
+            raise UpdateError("the disk is full")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(operation, "prepare_publication", full)
+            with pytest.raises(UpdateError, match="disk is full"):
+                updater.apply_or_continue(change.installation, expected_request_id=held["request_id"])
+        assert held["request_id"] not in change.dispatches
+    else:
+        updater.apply_or_continue(change.installation, expected_request_id=held["request_id"])
     directory.rename(directory.with_name("aside"))
-    _run(change)
+    if failure == "timeout":
+        _run(change)
     assert _is_refused(change, held["request_id"])
     with pytest.raises(UpdateError, match="canary approval"):
         change.ask()
