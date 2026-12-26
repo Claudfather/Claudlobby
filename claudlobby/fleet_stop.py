@@ -67,6 +67,13 @@ def stop_fleet(*, root: Path, fleet: str | None, workers_only: bool = False,
     return FleetLifecycleResult(fleet, None, "stop", workers_only, tuple(rows), **runtime_provenance(selected))
 
 
+def record_fleet_stop(*, root: Path, fleet: str | None) -> None:
+    """Write the whole team's stop down and touch no bot: every bot's, or none. For whoever then cuts the
+    team off: when that is cut short, nobody runs on, since the every-minute job has a stop for each."""
+    destination, by, _, targets = scope_for_sweep(root, fleet, workers_only=False)
+    _record(destination.paths.root, destination.fleet.name, destination, targets, by)
+
+
 def _state(destination, bot: str) -> str:
     """Of a bot with no stop on record."""
     return "running" if read_stop(destination.paths.bot_runtime(bot)) is None else "stopped"
