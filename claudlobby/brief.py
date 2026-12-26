@@ -104,7 +104,7 @@ from .source_state import (
 )
 from .usage_reading import reading_line, usage_readings
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 
 class BriefIdentityMismatch(ValueError):
@@ -136,15 +136,17 @@ ALERT_WINDOW_H = 24
 ALERT_PROBLEM_LIMIT = 20
 
 # The details of an event that only measure (how long, a moment, how often it was
-# started again) or that say how it stands just now (the unit's state, whether a turn
-# was running, what the screen showed, whether it was resumed). They differ from one
-# sweep to the next, so they do not tell two problems apart; `data` has the newest.
-# Every other detail does, one that no reader knows yet included: that can give a line
-# too many, never one that hides a problem.
-_MEASURES = re.compile(r"(_seconds|_epoch|_at)$|^(expected_by|restarts|state|turn|screen|resume)$")
+# started again) or that say how it stands just now (whether a turn was running, what
+# the screen showed, whether it was resumed; the `state` of a unit too, see `_problems`).
+# They differ from one sweep to the next, so they do not tell two problems apart; `data`
+# has the newest. Every other detail does, one that no reader knows yet included: that
+# can give a line too many, never one that hides a problem.
+_MEASURES = re.compile(r"(_seconds|_epoch|_at)$|^(expected_by|restarts|turn|screen|resume)$")
 
-# The detail that names a problem in the text form, the first of these it has.
+# The detail that names a problem in the text form, the first of these it has. The other
+# details that tell it apart follow, and each of the two is cut at this many characters.
 _PROBLEM_NAMES = ("task_id", "unit", "repo", "project", "server", "script")
+_PROBLEM_WIDTH = 60
 
 # Rows any ONE text section will print before truncating. The JSON envelope is
 # not capped, except its reports, workstreams and alerts sections
@@ -231,7 +233,7 @@ class Degradation:
 
 # Re-exported from ``source_state``, which owns the rule now that five other
 # readers need it too (#1216/#1014). Aliases rather than fresh literals so the
-# two can never drift: these strings are emitted verbatim in the schema-2
+# two can never drift: these strings are emitted verbatim in the schema-3
 # envelope (``provenance.*.state``) and asserted on by tests, so a second
 # definition would be a wire-format fork waiting to happen.
 def _iso(epoch: int | None) -> str | None:
@@ -688,17 +690,20 @@ def _problems(events: list[dict]) -> list[dict]:
     """The events, oldest first, as one entry for each problem, the one seen last first.
 
     One problem is one type, bot and source with the same details, but for those
-    that only measure or say how it stands just now (``_MEASURES``).
+    that only measure or say how it stands just now (``_MEASURES``). The ``state`` of a
+    unit is one of those; where no unit is named, as in ``bridge_down``, it is the fault itself.
     """
     found: dict[tuple, dict] = {}
     for at, event in enumerate(events):
-        about = {name: value for name, value in event["data"].items() if not _MEASURES.search(name)}
+        data = event["data"]
+        about = {name: value for name, value in data.items()
+                 if not (_MEASURES.search(name) or (name == "state" and "unit" in data))}
         # An event whose details were cut does not say what it is about: it is never counted with another.
         key = (at,) if event["_truncated"] else (
             event["type"], event["bot"], event["source"], json.dumps(about, sort_keys=True))
         one = found.pop(key, {"type": event["type"], "bot": event["bot"], "source": event["source"],
                               "about": about, "count": 0, "first": event["ts"]})
-        found[key] = one | {"count": one["count"] + 1, "last": event["ts"], "data": event["data"]}
+        found[key] = one | {"count": one["count"] + 1, "last": event["ts"], "data": data}
     return list(reversed(found.values()))
 
 
@@ -709,7 +714,8 @@ def _alerts_section(
 
     ``events`` and ``problems`` count the whole window; ``shown`` holds the
     ALERT_PROBLEM_LIMIT problems seen last. Labeled on every call: fleet- and
-    host-level alerts are not read here (#2109) — see the module docstring.
+    host-level alerts are not read here (#2109) — see the module docstring. Labeled
+    too when this host lost emits (#2165), for every door that shows this section.
     """
     degraded.append(
         Degradation(
@@ -725,6 +731,7 @@ def _alerts_section(
         )
     )
 
+    _emit_losses_label(paths, now, degraded)
     cutoff = _iso(now - ALERT_WINDOW_H * 3600)
 
     # The plane, the only source (F18 R2b): no flag, no bots dir, no files. A
@@ -847,7 +854,7 @@ def _fleet_tasks(plane):
 
 def build_brief(fleet, paths: Paths, bot_id: str, now: int, *,
                 selected_identity: tuple[str, str] | None = None) -> dict:
-    """Compose the schema-2 brief document for one bot.
+    """Compose the schema-3 brief document for one bot.
 
     ``now`` is injected rather than read here so the whole door is a pure
     function of (the plane, clock) and every section is testable without
@@ -870,6 +877,7 @@ def build_brief(fleet, paths: Paths, bot_id: str, now: int, *,
             degraded.append(Degradation(field=field, mode="omitted", issue="#1467",
                                         reason=f"the plane cannot answer: {note} — no state is"
                                                " served rather than a wrong one"))
+        _emit_losses_label(paths, now, degraded)
         sections = {"work": {}, "workstreams": {}, "reports": {}, "alerts": {}, "key_problems": [],
                     "usage_readings": []}
     else:
@@ -904,8 +912,6 @@ def build_brief(fleet, paths: Paths, bot_id: str, now: int, *,
         "mission": _mission_section(fleet, bot, paths),
         **sections,
     }
-
-    _emit_losses_label(paths, now, degraded)
 
     # Not served here; recorded so its absence is an answer rather than a gap.
     degraded.append(
@@ -973,14 +979,18 @@ def problems_text(alerts: dict, event: str) -> str:
 
 
 def _problem_line(one: dict) -> str:
-    """One problem: its type, what it is about where that has a name, how often, since when and last seen."""
-    name = next((visible(str(one["about"][known])) for known in _PROBLEM_NAMES if one["about"].get(known)), "")
+    """One problem: its type, its name, the other details that tell it apart, how often, since when and last seen."""
+    from .task_recheck import _clip
+    about = dict(one["about"])
+    name = next((about.pop(known) for known in _PROBLEM_NAMES if about.get(known)), "")
+    details = ", ".join(f"{detail} {value}" for detail, value in about.items())
+    said = [_clip(visible(str(part)), _PROBLEM_WIDTH) for part in (name, details) if part]
     first, last = (_short(one[end])[5:16] for end in ("first", "last"))
     if one["count"] == 1:
         seen = f"once, {last}"
     else:
         seen = f"{one['count']} times, {first} to {last[6:] if last[:5] == first[:5] else last}"
-    return "  ".join(["", f"{one['type']:<20}", *([name] if name else []), seen])
+    return "  ".join(["", f"{one['type']:<20}", *said, seen])
 
 
 def _by_workstream(shown: list, items: list):
