@@ -463,9 +463,10 @@ has the cards, the answers and one whole exchange.
   (`a-stop-while-it-starts`). That bot often answers `stopping` first. If the start doesn't end within a few
   seconds, the answer is `team_stopping`, also when every bot in it is `stopped`: one may still come up. The computer goes
   on by itself with each stop that is still on record, and another `stop` tries once more to end the start. A start of
-  another team is refused as `starting`: a computer starts its bots one at a time.
-- **A start ends** when every bot is up, or at the first one that doesn't come up. It can also end at once, when another
-  command changes a bot of that computer at that moment. Nothing says why, so go by `presence`. The next `start` then has a
+  another team is refused as `starting`: one lock guards every start on a computer.
+- **A start ends** when every bot is up or has failed. The bots come up together, and one that fails holds none of the
+  others up. (On a Mac they come up one after the other, and the start ends at the first one that doesn't.) A bot can also
+  stay down because another command changes a bot of that computer at that moment. Nothing says why, so go by `presence`. The next `start` then has a
   card again, which shows who is up and who isn't, and starts the rest; or it answers `team_running` when every bot's
   window answers. A bot that waits at one of Claude's first screens counts as up there. A line that broke: send `start`
   again.

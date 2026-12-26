@@ -48,7 +48,7 @@ systemctl() {
             active="${STOP_RESULT:-inactive}"; group="${STOP_GROUP-$group}"
             main_pid="${STOP_MAIN_PID-${main_pid:-0}}"; control_pid="${STOP_CONTROL_PID-${control_pid:-0}}"
             QUERY_FAIL="${STOP_QUERY_FAIL:-$QUERY_FAIL}" ;;
-        enable) active=active ;;
+        enable|restart) active=active ;;
         reset-failed) [ "$active" != failed ] || active=inactive ;;
         daemon-reload) ;;
         *) return 98 ;;
@@ -253,6 +253,17 @@ loop_result=$(svc_bot_disenroll_exact "$loop_source" "$loop_installed" "$target"
 expect 0 svc_bot_enroll_exact "$loop_source" "$loop_installed" "$target"
 [ -f "$loop_installed" ]
 [ "$(cat "$TRACE")" = "$(printf 'daemon-reload\nreset-failed worker.service\nenable --now worker.service')" ]
+# A start that is only asked for does not wait, however the unit was found.
+for found in inactive failed active; do
+    load=loaded; active="$found"; sub="$found"; : > "$TRACE"
+    expect 0 svc_bot_enroll_exact "$loop_source" "$loop_installed" "$target" "$T/loop-bot" operator ask
+    case "$found" in
+        inactive) asked='enable --now --no-block worker.service' ;;
+        failed) asked=$(printf 'reset-failed worker.service\nenable --now --no-block worker.service') ;;
+        active) asked=$(printf 'enable worker.service\nrestart --no-block worker.service') ;;
+    esac
+    [ "$(grep -v daemon-reload "$TRACE")" = "$asked" ] || { echo "FAIL: ask, $found: $(cat "$TRACE")"; exit 1; }
+done
 
 # A stop that leaves the unit failed resets it before it removes the file. The
 # unit's processes are looked for in the cgroup it had before the stop, which
