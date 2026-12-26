@@ -1,0 +1,294 @@
+"""`host doctor` names every bot that should run and does not, and says what to type (#944)."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import platform
+import re
+import shlex
+from textwrap import dedent
+from types import SimpleNamespace
+
+import pytest
+
+from claudlobby import composer, doctor, planned_restart, status
+from claudlobby.commands._parsers import register_subparsers
+from claudlobby.reference_hints import APPLY_SETTINGS
+from claudlobby.stop_record import record_path, write_stop
+from claudlobby.supervision_inventory import Adapter
+
+_RUNNING = (True, "active", True)
+_ENDED = (False, "inactive", True)
+_UNENROLLED = (False, "inactive", False)
+
+
+class Estate:
+    """An installed team whose native facts each test states itself."""
+
+    def __init__(self, root, monkeypatch, *bots, system="Linux"):
+        self.root, self.monkeypatch, self.observed, self.live = root, monkeypatch, {}, set()
+        self.verdict = None
+        bots = bots or ("worker",)
+        for bot in bots:
+            (self.bot_dir(bot) / "data").mkdir(parents=True)
+            (self.bot_dir(bot) / "logs").mkdir()
+            (self.bot_dir(bot) / "logs" / "startup.log").write_text("boot\n")
+            (self.bot_dir(bot) / "bot.conf").write_text(f'BOT_SERVICE="com.test.{bot}"\n')
+            self.observed[bot] = _RUNNING
+            self.live.add(bot)
+        self.paths = SimpleNamespace(package=SimpleNamespace(installation=object()), root=root,
+                                     bot_runtime=self.bot_dir, runtime_bots=root / "bots",
+                                     fleet_yaml=root / "fleet.yaml", projects_yaml=root / "projects.yaml")
+        self.fleet = SimpleNamespace(name="example", service_prefix="com.test",
+                                     bots={bot: object() for bot in bots})
+        self.declare(*bots)
+        monkeypatch.setattr(platform, "system", lambda: system)
+        monkeypatch.setattr(status, "_current_service_observations", lambda *args: dict(self.observed))
+        monkeypatch.setattr(status, "_check_tmux_sessions", lambda *args: set(self.live))
+        monkeypatch.setattr(doctor, "_start_verdict", lambda paths, label: self.verdict)
+
+    def bot_dir(self, bot):
+        return self.root / "bots" / bot
+
+    def declare(self, *bots):
+        rows = "".join(f"    {bot}:\n      expertise: [eng]\n" for bot in bots)
+        (self.root / "fleet.yaml").write_text(dedent(f"""\
+            fleet:
+              name: example
+              manager: {bots[0]}
+              service_prefix: com.test
+              bots:
+            """) + rows)
+
+    def state(self, bot, observed, *, live=False):
+        self.observed[bot] = observed
+        (self.live.add if live else self.live.discard)(bot)
+
+    def report(self):
+        report = doctor.DoctorReport()
+        doctor.check_services(self.fleet, self.paths, report)
+        assert {check.name for check in report.checks} == {"services"}  # the name --json has today
+        for command in commands(report):
+            accepted(command)
+        return report
+
+
+def commands(report):
+    return [found for check in report.checks for found in re.findall(r"`(claudlobby [^`]+)`", check.detail)]
+
+
+def accepted(command):
+    """The CLI takes this command as printed; an unknown verb or option ends in SystemExit."""
+    if command == APPLY_SETTINGS:  # the launcher gives `host update apply` to the updater, not this parser
+        return
+    parser = argparse.ArgumentParser(prog="claudlobby")
+    parser.add_argument("--fleet")
+    register_subparsers(parser.add_subparsers(dest="cmd", required=True))
+    return parser.parse_args(shlex.split(command)[1:])
+
+
+def said(report):
+    return "\n".join(f"{check.status}: {check.detail}" for check in report.checks)
+
+
+def quiet(report):
+    return not report.warnings and not report.failures
+
+
+def test_every_bot_running_passes_with_no_command(tmp_path, monkeypatch):
+    report = Estate(tmp_path, monkeypatch, "lead", "worker").report()
+    assert quiet(report) and commands(report) == []
+    assert "2 bot(s) observed enrolled and running" in said(report)
+
+
+def test_a_bot_restarting_for_an_update_gets_no_command(tmp_path, monkeypatch):
+    estate = Estate(tmp_path, monkeypatch)
+    estate.state("worker", _UNENROLLED)
+    monkeypatch.setattr(planned_restart, "active", lambda bot_dir, root, **kw: {"reason": "an update"})
+    report = estate.report()
+    assert quiet(report) and commands(report) == []
+    assert "restarting for an update" in said(report) and "worker" in said(report)
+
+
+def test_what_cannot_be_read_says_not_known(tmp_path, monkeypatch):
+    estate = Estate(tmp_path, monkeypatch)
+    estate.state("worker", (False, status._SVC_UNDETERMINED, None))
+    report = estate.report()
+    assert len(report.warnings) == 1 and not report.failures and commands(report) == []
+    assert "unverified" in said(report) and "not known" in said(report) and "worker" in said(report)
+
+
+def test_a_session_without_a_service_is_looked_at_first(tmp_path, monkeypatch):
+    estate = Estate(tmp_path, monkeypatch)
+    estate.state("worker", _UNENROLLED, live=True)
+    report = estate.report()
+    assert report.warnings and not report.failures
+    assert commands(report) == ["claudlobby --fleet example bot status worker"]
+
+
+def test_a_bot_stopped_on_purpose_is_listed_and_not_a_fault(tmp_path, monkeypatch):
+    estate = Estate(tmp_path, monkeypatch, "lead", "worker")
+    record = write_stop(estate.bot_dir("worker"), by="operator", request_id="r1", reason="maintenance")
+    estate.state("worker", _UNENROLLED)
+    report = estate.report()
+    assert quiet(report) and commands(report) == []
+    assert f"worker (by operator since {record['stopped_at']}: maintenance)" in said(report)
+    assert "1 bot(s) observed enrolled and running, 1 stopped on purpose" in said(report)
+
+
+def test_a_damaged_stop_record_is_not_known(tmp_path, monkeypatch):
+    estate = Estate(tmp_path, monkeypatch)
+    record_path(estate.bot_dir("worker")).write_text("{ damaged")
+    estate.state("worker", _UNENROLLED)
+    report = estate.report()
+    assert report.warnings and commands(report) == ["claudlobby --fleet example bot status worker"]
+    assert "not known" in said(report)
+
+
+def test_a_bot_never_set_up_gets_the_command_that_sets_it_up(tmp_path, monkeypatch):
+    estate = Estate(tmp_path, monkeypatch)
+    estate.state("worker", _UNENROLLED)
+    report = estate.report()
+    assert report.warnings and not report.failures
+    assert commands(report) == ["claudlobby --fleet example bot start worker"]
+    assert "not enrolled" in said(report)
+
+
+def test_a_bot_whose_settings_file_is_gone_gets_the_update_that_writes_it(tmp_path, monkeypatch):
+    estate = Estate(tmp_path, monkeypatch)
+    (estate.bot_dir("worker") / "bot.conf").unlink()
+    estate.state("worker", _UNENROLLED)
+    report = estate.report()
+    assert commands(report) == ["claudlobby host update apply"]
+    assert "bot.conf" in said(report)
+
+
+@pytest.mark.parametrize("system, state, verdict, words", [
+    ("Linux", "failed", None, "failed to start"),
+    ("Linux", "activating", "looping", "failing to start"),
+    ("Darwin", "activating", None, "launchd waits to try again"),
+])
+def test_a_bot_that_cannot_start_gets_its_startup_log_and_no_start(tmp_path, monkeypatch, system, state,
+                                                                  verdict, words):
+    estate = Estate(tmp_path, monkeypatch, system=system)
+    estate.verdict = verdict
+    estate.state("worker", (False, state, True))
+    report = estate.report()
+    assert report.has_failures and words in said(report)
+    assert commands(report) == ["claudlobby --fleet example bot logs worker"]
+    (estate.bot_dir("worker") / "logs" / "startup.log").unlink()
+    assert commands(estate.report()) == ["claudlobby --fleet example bot status worker"]
+
+
+def test_a_start_still_in_progress_is_no_fault(tmp_path, monkeypatch):
+    estate = Estate(tmp_path, monkeypatch)
+    estate.verdict = "starting"
+    estate.state("worker", (False, "activating", True))
+    report = estate.report()
+    assert quiet(report) and commands(report) == []
+    assert "starting now" in said(report)
+
+
+def test_a_start_nobody_can_judge_says_not_known(tmp_path, monkeypatch):
+    estate = Estate(tmp_path, monkeypatch)
+    estate.verdict = None
+    estate.state("worker", (False, "activating", True))
+    report = estate.report()
+    assert report.warnings and "not known" in said(report)
+    assert commands(report) == ["claudlobby --fleet example bot logs worker"]
+
+
+def test_a_service_down_beside_an_open_session_is_looked_at(tmp_path, monkeypatch):
+    estate = Estate(tmp_path, monkeypatch)
+    estate.state("worker", _ENDED, live=True)
+    report = estate.report()
+    assert report.has_failures and "enrolled but not running" in said(report)
+    assert commands(report) == ["claudlobby --fleet example bot status worker"]
+
+
+@pytest.mark.parametrize("observed", [_ENDED, _RUNNING])
+def test_an_enrolled_bot_with_no_session_gets_start(tmp_path, monkeypatch, observed):
+    estate = Estate(tmp_path, monkeypatch)
+    estate.verdict = "over"  # the unit settled after a start: whatever ran has ended
+    estate.state("worker", observed)
+    report = estate.report()
+    assert report.has_failures and "enrolled but not running" in said(report)
+    assert commands(report) == ["claudlobby --fleet example bot start worker"]
+
+
+def test_a_bot_written_in_by_hand_gets_the_door_that_adds_it(tmp_path, monkeypatch):
+    estate = Estate(tmp_path, monkeypatch)
+    estate.declare("worker", "designer")
+    report = estate.report()
+    assert report.warnings and not report.failures
+    assert "designer" in said(report) and "never added" in said(report) and "take it out" in said(report)
+    assert commands(report) == ["claudlobby --fleet example bot add --config FILE"]
+
+
+def test_a_bot_an_update_is_adding_now_is_not_called_never_added(tmp_path, monkeypatch):
+    estate = Estate(tmp_path, monkeypatch)
+    estate.declare("worker", "designer")
+    (tmp_path / "state").mkdir()
+    (tmp_path / "state" / "update.json").write_text(json.dumps(
+        {"phase": "quiesce", "addition_scope": {"bot": "designer"}}))
+    assert quiet(estate.report())
+
+
+def test_a_team_file_that_cannot_be_read_is_not_known(tmp_path, monkeypatch):
+    estate = Estate(tmp_path, monkeypatch)
+    (tmp_path / "fleet.yaml").write_text("fleet: [unclosed\n")
+    report = estate.report()
+    assert len(report.warnings) == 1 and "not known" in said(report) and "fleet.yaml" in said(report)
+
+
+@pytest.mark.parametrize("added", [(), ("designer",)])
+def test_the_changed_manifest_line_offers_no_update_that_would_refuse(tmp_path, monkeypatch, added):
+    estate = Estate(tmp_path, monkeypatch)
+    estate.declare("worker", *added)
+    monkeypatch.setattr(composer, "read_manifest_provenance", lambda paths:
+                        {"schema": composer.MANIFEST_PROVENANCE_SCHEMA, "composed_at": "2026-01-01T00:00:00Z"})
+    monkeypatch.setattr(composer, "changed_manifest_inputs", lambda *args: ["fleet.yaml"])
+    monkeypatch.setattr(composer, "manifest_change_attribution", lambda *args: "")
+    report = doctor.DoctorReport()
+    doctor.check_manifest_provenance(estate.fleet, estate.paths, report)
+    check, = report.checks
+    printed = commands(report)
+    for command in printed:
+        accepted(command)
+    if added:
+        assert printed == ["claudlobby --fleet example bot add --config FILE"]
+        assert "designer" in check.detail and "take it out" in check.detail
+    else:
+        assert printed == ["claudlobby host update apply"]
+        assert "apply it with `claudlobby host update apply`" in check.detail
+
+
+def test_a_source_checkout_names_the_unenrolled_beside_the_down(tmp_path, monkeypatch):
+    """The second list was dropped whenever the first had a name (#944)."""
+    paths = SimpleNamespace(package=SimpleNamespace(installation=None), bot_runtime=lambda bot: tmp_path / bot)
+    fleet = SimpleNamespace(service_prefix="t", bots={"down": object(), "new": object()})
+    monkeypatch.setattr(platform, "system", lambda: "Linux")
+    monkeypatch.delenv("FLEET_NAME", raising=False)
+    monkeypatch.setattr(doctor.subprocess, "run", lambda argv, **kw: SimpleNamespace(
+        returncode=0 if "is-enabled" in argv and argv[-1] == "t.down" else 1, stdout="", stderr=""))
+    report = doctor.DoctorReport()
+    doctor.check_services(fleet, paths, report)
+    assert [(check.status, check.detail.split(": ")[-1]) for check in report.checks] == [
+        ("fail", "down"), ("warn", "new")]
+
+
+@pytest.mark.parametrize("state, restarts, word", [
+    ("activating", 2, "looping"), ("activating", 0, "starting"), ("active", 0, "over"),
+])
+def test_the_start_verdict_is_the_one_the_watchdogs_use(tmp_path, monkeypatch, state, restarts, word):
+    """`svc_bot_start_loop` answers with `service_is_crash_looping`'s word, from the same unit facts."""
+    sub = {"activating": "auto-restart", "active": "exited"}[state]
+    for name, script in (("uname", "echo Linux"),
+                         ("systemctl", f"printf 'ActiveState={state}\\nSubState={sub}\\nNRestarts={restarts}\\n'")):
+        (tmp_path / name).write_text(f"#!/bin/sh\n{script}\n")
+        (tmp_path / name).chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}:/usr/bin:/bin")
+    result = Adapter().call("svc_bot_start_loop", "com.test.worker.service")
+    assert (result.returncode, result.stdout.strip()) == (0, word)
+    assert doctor._start_verdict(SimpleNamespace(package=Adapter().package), "com.test.worker") == word

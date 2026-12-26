@@ -1,0 +1,3 @@
+### Fixed — `host doctor` names each bot that should run and does not, and what to type (#944)
+
+On an installed computer the `services` lines now tell the cases apart, each with its own command: a bot never set up, a bot whose start keeps failing (its startup log, not another start), a service down beside an open session, and a bot written into `fleet.yaml` by hand, which only `bot add` can add. A bot that somebody stopped on purpose is listed as stopped, with who and since when, and is no fault. The `manifest-provenance` line no longer offers `host update apply` where that update would refuse.

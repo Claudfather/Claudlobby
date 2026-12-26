@@ -215,6 +215,14 @@ svc_start_cause_note() {
 # The note itself, in a subshell that loads lib-common.sh (a no-op where it is
 # already loaded). Every refusal is said here and returns 0, so a nonzero rc
 # means the load itself failed: lib-common.sh exits when it cannot start.
+# svc_bot_start_loop <unit>: the one word service_is_crash_looping (lib-common.sh) has for this unit,
+# for the Python readers (host doctor). Reads only.
+svc_bot_start_loop() (
+    . "$_SUPERVISOR_LIB_DIR/lib-common.sh" || return 3
+    service_is_crash_looping "$1" || true
+    printf '%s\n' "$CRASH_LOOP_VERDICT"
+)
+
 _svc_start_cause_write() (
     local bot_dir="$1" cause="$2" boot
     . "$_SUPERVISOR_LIB_DIR/lib-common.sh" || return 3

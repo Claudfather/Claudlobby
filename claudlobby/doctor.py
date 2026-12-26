@@ -536,29 +536,150 @@ def check_mcp_launch(fleet: FleetConfig, paths: Paths, report: DoctorReport) -> 
                    " npx or uvx")
 
 
+def _never_added(fleet: FleetConfig, paths: Paths) -> list[str]:
+    """Bots the team's fleet.yaml names that the applied configuration does not hold, without the one an
+    unfinished update is adding now. Raises when fleet.yaml cannot be read."""
+    from .config import load_fleet
+    from .planned_restart import _running_update
+
+    declared, _ = load_fleet(paths.fleet_yaml)
+    adding = (_running_update(paths.root).get("addition_scope") or {}).get("bot")
+    return [bot for bot in declared.bots if bot not in fleet.bots and bot != adding]
+
+
+def _never_added_remedy(fleet: FleetConfig, added: list[str]) -> str:
+    """What to do about a bot written into fleet.yaml by hand: an update refuses it, `bot add` adds it."""
+    them, each = ("it", "") if len(added) == 1 else ("them", " for each")
+    return (f"written in fleet.yaml but never added: {', '.join(added)} — an update refuses a bot written in "
+            f"by hand; take {them} out of fleet.yaml and every team list, then "
+            f"`claudlobby --fleet {fleet.name} bot add --config FILE`{each}")
+
+
+def _start_verdict(paths: Paths, label: str) -> str | None:
+    """What the watchdogs' own predicate (lib-common.sh ``service_is_crash_looping``) says of one unit:
+    "looping", "starting", "over" or "none"; None when it cannot be asked."""
+    from .supervision_inventory import Adapter, InventoryError
+
+    try:
+        result = Adapter(paths.package).call("svc_bot_start_loop", f"{label}.service", timeout=10)
+    except (OSError, subprocess.SubprocessError, InventoryError):
+        return None
+    word = result.stdout.strip()
+    return word if result.returncode == 0 and word in {"looping", "starting", "over", "none"} else None
+
+
+# What the service check finds, in the order it says it: each finding's level and first words.
+_SERVICE_FINDINGS = (
+    ("unknown", "warn", "native binding/state unverified, so whether it runs is not known: "),
+    ("unreadable", "warn", "stop record cannot be read, so whether the stop was meant is not known: "),
+    ("open", "warn", "bot(s) not enrolled, with a session open: "),
+    ("unwritten", "fail", "bot(s) whose bot.conf is gone: "),
+    ("unset", "warn", "bot(s) not enrolled: "),
+    ("cannot_start", "fail", "bot(s) not starting: "),
+    ("unjudged", "warn", "starting, or failing to start (which is not known): "),
+    ("beside", "fail", "bot(s) enrolled but not running, beside an open session: "),
+    ("down", "fail", "bot(s) enrolled but not running: "),
+    ("starting", "pass", "starting now: "),
+    ("restarting", "pass", "restarting for an update: "),
+    ("stopped", "pass", "stopped on purpose: "),
+)
+
+
+def _check_installed_services(fleet: FleetConfig, paths: Paths, report: DoctorReport) -> None:
+    """Every bot that should run and does not, each with the command for its case (#944). Reads only."""
+    import platform
+
+    from . import planned_restart
+    from .status import (_SVC_UNDETERMINED, _check_tmux_sessions, _current_service_observations,
+                         _read_service_label, _recorded_stop, service_running)
+
+    bots = list(fleet.bots)
+    observed = _current_service_observations(fleet, paths, bots)
+    live = _check_tmux_sessions(fleet, paths, bots)
+    linux = platform.system() == "Linux"
+    found: dict[str, list[str]] = {}
+
+    def say(finding: str, bot: str, verb: str = "", why: str = "") -> None:
+        command = f" (`claudlobby --fleet {fleet.name} bot {verb} {bot}`)" if verb else ""
+        found.setdefault(finding, []).append(f"{bot}{why}{command}")
+
+    for bot in bots:
+        seen = observed[bot]
+        _, state, enrolled = seen
+        bot_dir = paths.bot_runtime(bot)
+        if planned_restart.active(bot_dir, paths.root):
+            say("restarting", bot)
+        elif state == _SVC_UNDETERMINED or enrolled is None:
+            say("unknown", bot)
+        elif not enrolled:
+            if bot in live:
+                say("open", bot, "status")
+                continue
+            recorded, record = _recorded_stop(bot_dir, False)
+            if recorded == "stopped":
+                reason = f": {record['reason']}" if record.get("reason") else ""
+                say("stopped", bot, why=f" (by {record['by']} since {record['stopped_at']}{reason})")
+            elif recorded == "unknown":
+                say("unreadable", bot, "status")
+            elif not (bot_dir / "bot.conf").is_file():
+                say("unwritten", bot)
+            else:
+                say("unset", bot, "start")
+        elif bot not in live and not (bot_dir / "bot.conf").is_file():
+            say("unwritten", bot)
+        else:
+            # A unit that failed, waits to be relaunched, or reads active with no session may be failing
+            # its start. On Linux the watchdogs' predicate tells a boot in progress from a loop.
+            verdict = None
+            if linux and (state == "activating" or (state == "active" and bot not in live)):
+                verdict = _start_verdict(paths, _read_service_label(bot_dir) or f"{fleet.service_prefix}.{bot}")
+            failing = (" is failing to start" if verdict == "looping"
+                       else "" if bot in live
+                       else " failed to start" if state == "failed"
+                       else " ended and launchd waits to try again" if not linux and state == "activating"
+                       else "")
+            look = "logs" if (bot_dir / "logs" / "startup.log").is_file() else "status"
+            if failing:
+                say("cannot_start", bot, look, failing)
+            elif verdict == "starting":
+                say("starting", bot)
+            elif linux and state == "activating":
+                say("unjudged", bot, look)
+            elif bot not in live:
+                say("down", bot, "start")
+            elif not service_running(seen, True):
+                say("beside", bot, "status")
+
+    for finding, level, words in _SERVICE_FINDINGS:
+        if finding not in found:
+            continue
+        text = words + ", ".join(found[finding])
+        if finding == "unwritten":
+            text += f" — `{APPLY_SETTINGS}` writes it again"
+        report.add("services", level, text)
+    try:
+        added = _never_added(fleet, paths)
+    except Exception:  # noqa: BLE001 — a health command says what it cannot read and goes on
+        report.add("services", "warn", "fleet.yaml cannot be loaded, so whether it names a bot that was "
+                                       "never added is not known")
+        added = []
+    if added:
+        report.add("services", "warn", _never_added_remedy(fleet, added))
+
+    if all(check.status == "pass" for check in report.checks if check.name == "services"):
+        away = sum(len(found.get(key, ())) for key in ("starting", "restarting", "stopped"))
+        stopped = len(found.get("stopped", ()))
+        note = f", {stopped} stopped on purpose" if stopped else ""
+        report.add("services", "pass",
+                   f"{len(bots) - away} bot(s) observed enrolled and running{note}; process source revision unobserved")
+
+
 def check_services(fleet: FleetConfig, paths: Paths, report: DoctorReport) -> None:
     """Check systemd/launchd enrollment and tmux session presence per bot."""
     import platform
 
     if paths.package.installation is not None:
-        from .status import (_current_service_observations, _check_tmux_sessions, _SVC_UNDETERMINED,
-                             service_running)
-        bots = list(fleet.bots)
-        observed = _current_service_observations(fleet, paths, bots)
-        live = _check_tmux_sessions(fleet, paths, bots)
-        unknown = [bot for bot, (_, state, enrolled) in observed.items()
-                   if state == _SVC_UNDETERMINED or enrolled is None]
-        absent = [bot for bot, (_, _, enrolled) in observed.items() if enrolled is False]
-        down = [bot for bot, seen in observed.items()
-                if seen[2] and (bot not in live or not service_running(seen, True))]
-        if unknown:
-            report.add("services", "warn", "native binding/state unverified: " + ", ".join(unknown))
-        if absent:
-            report.add("services", "warn", "bot(s) not enrolled: " + ", ".join(absent))
-        if down:
-            report.add("services", "fail", "bot(s) enrolled but not running: " + ", ".join(down))
-        if not unknown and not absent and not down:
-            report.add("services", "pass", f"{len(bots)} bot(s) observed enrolled and running; process source revision unobserved")
+        _check_installed_services(fleet, paths, report)
         return
 
     is_linux = platform.system() == "Linux"
@@ -624,13 +745,13 @@ def check_services(fleet: FleetConfig, paths: Paths, report: DoctorReport) -> No
             "fail",
             f"{len(down)} bot(s) enrolled but not running: {', '.join(down)}",
         )
-    elif not_enrolled:
+    if not_enrolled:
         report.add(
             "services",
             "warn",
             f"{len(not_enrolled)} bot(s) not enrolled: {', '.join(not_enrolled)}",
         )
-    else:
+    if not down and not not_enrolled:
         report.add("services", "pass", f"{len(fleet.bots)} bot(s) enrolled and running")
 
     if misconfigured:
@@ -1364,11 +1485,16 @@ def check_manifest_provenance(
         # HOW it changed, asked of the tree NOW — the compose-time record is a
         # snapshot and cannot answer this once the git state has been repaired.
         how = manifest_change_attribution(fleet, paths)
+        try:
+            added = _never_added(fleet, paths) if "fleet.yaml" in changed else []
+        except Exception:  # noqa: BLE001 — the service check says that fleet.yaml cannot be read
+            added = []
+        remedy = (_never_added_remedy(fleet, added) if added else
+                  f"apply it with `{APPLY_SETTINGS}`; a bot reads bot.conf and CLAUDE.md at session start, so a running bot takes the change at its next restart")
         report.add("manifest-provenance", "warn",
                    f"manifest changed since the running fleet was composed "
                    f"({', '.join(changed)}; composed {prov.get('composed_at')})"
-                   + (f"; {how}" if how else "") +
-                   f" — apply it with `{APPLY_SETTINGS}`; a bot reads bot.conf and CLAUDE.md at session start, so a running bot takes the change at its next restart")
+                   + (f"; {how}" if how else "") + f" — {remedy}")
         return
 
     # Compose-time conditions are reported even when nothing has changed since:
