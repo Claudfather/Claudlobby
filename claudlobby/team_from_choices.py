@@ -194,7 +194,7 @@ def _file(choices: Choices, named: Names, seats: Mapping[str, Seat], shipped: Ma
     group, = shipped[choices.made_from]["teams"] if choices.made_from in shipped else ("team",)
     body["manager"], body["teams"] = lead, {group: {"manager": lead, "workers": [name for name in body["bots"] if name != lead]}}
     leads = body["bots"][lead]
-    leads["startup_prompt"] += " " + kickoff(choices.name, leads["display_name"], choices.mission, alone)
+    leads["startup_prompt"] += " " + kickoff(choices.name, leads["display_name"], alone)
     allowed = leads["tool_permissions"]
     allowed["allow"] = [*allowed.get("allow", ()), OPENING_RULE]
     return yaml.safe_dump(document, sort_keys=False, allow_unicode=True).encode("utf-8")
