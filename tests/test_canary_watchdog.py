@@ -369,6 +369,27 @@ def test_rearming_during_the_launch_delay_does_not_inherit_an_exit(fixture):
     assert not fault.read_bytes()
 
 
+def test_a_roster_read_that_straddles_a_change_is_done_again_and_not_forever(monkeypatch):
+    from tests.scenarios import test_canary as canary
+
+    reads = []
+
+    def fleet(*args):
+        reads.append(args)
+        if len(reads) < 3:
+            raise canary.ChangingInventory("launchd activity changed")
+        return {"bots": [{"bot": "worker"}]}
+
+    monkeypatch.setattr(canary.time, "sleep", lambda seconds: None)
+    assert canary.roster(fleet) == {"worker": {"bot": "worker"}}
+    assert reads == [("fleet", "reconcile")] * 3
+    for tries in (1, 2):
+        reads.clear()
+        with pytest.raises(canary.ChangingInventory):
+            canary.roster(fleet, tries=tries)
+        assert len(reads) == tries
+
+
 def test_only_reconcile_can_retry_inventory_transition(monkeypatch):
     from tests.scenarios.test_canary import ChangingInventory, result
     import json
