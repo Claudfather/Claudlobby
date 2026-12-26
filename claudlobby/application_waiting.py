@@ -303,7 +303,10 @@ def _take(selected, path: Path, item: dict, ended: str | None, now: float) -> st
 def _tell(selected, notice: Path, now: float) -> None:
     """Try once to tell a sender how its message ended. While its session takes nothing, the notice stays."""
     from .active_config import resolve_active_context
+    from .message_context import _transport
+    from .message_transport import compaction_lease
     from .system_notice import attempt
+    from .turn_marks import still_starting
 
     try:
         item = waiting_messages.read(notice)
@@ -312,6 +315,13 @@ def _tell(selected, notice: Path, now: float) -> None:
         item = None
     if item is not None and now < item["until"]:
         context = resolve_active_context(root=selected.paths.root, fleet=item["sender_fleet"], package=selected.paths.package)
+        # A transport wait can outlast the whole watch. Leave this notice for the next minute
+        # so other bots get their second look. Transport still checks again before sending.
+        destination = _transport(context, item["sender_bot"])
+        if (still_starting(destination.root, destination.socket, destination.session)
+                or compaction_lease(selected.paths.package, destination) is not None):
+            _log(f"notice to {destination.fleet}/{destination.session} deferred: starting or compacting")
+            return
         tried = attempt(context, item["sender_bot"], item["text"], source="waiting-messages", again=item["notice_id"],
                         repeatable=True)
         _log(f"notice to {tried.said}")
