@@ -319,14 +319,16 @@ class TestDataSweep:
         assert not (bots / "c" / "data" / "old.bak").exists()
         _one_script_error(root, "data-sweep.sh", "could not read b/data")
 
+    @pytest.mark.parametrize("end", ["exit 1", f'echo "find: x: {GONE}" >&2; kill -KILL $$'], ids=["fails", "killed"])
     def test_a_list_of_old_files_cut_short_never_deletes_a_file_to_keep(
-            self, tmp_path, three_bots, *, scratch_plane_env):
-        """As on a full disk: the list for bot b ends inside `notes.md.bak`, at `notes.md`."""
+            self, tmp_path, three_bots, end, *, scratch_plane_env):
+        """The list for bot b ends inside `notes.md.bak`, at `notes.md`: as on a full disk, or in a search
+        that is killed after it met a file that had just gone away."""
         root, bots, _ = three_bots
         bindir = tmp_path / "bin"
         bindir.mkdir()
         _write_exec(bindir / "find", '#!/bin/bash\ncase "$1 $*" in */b/data*-mtime*)\n'
-                                     'printf "%s\\0%s" "$1/old.bak" "$1/notes.md"; exit 1 ;; esac\n'
+                                     f'printf "%s\\0%s" "$1/old.bak" "$1/notes.md"; {end} ;; esac\n'
                                      f'exec {shutil.which("find")} "$@"\n')
         r = _run("data-sweep.sh", ["--purge", "f7"], root, tmp_path,
                  {"PATH": f"{bindir}:{os.environ['PATH']}"},
@@ -569,6 +571,12 @@ class TestDiskMonitor:
                                os.environ["PATH"])
         assert r.returncode == ends and r.stderr == "", r.stdout + r.stderr
         assert (str(tmp_path / "here") in r.stdout) == (ends == 0)
+
+    def test_a_command_that_was_killed_did_not_read_the_folder(self, tmp_path):
+        """Whatever it had said before: only its own end tells that it saw the whole folder."""
+        r = _source_lib_common(tmp_path, f'read_changing_folder "{tmp_path}" sh -c \'echo "du: x: {GONE}" >&2; '
+                                         "kill -KILL $$'", os.environ["PATH"])
+        assert r.returncode == 137, r.stdout + r.stderr
 
 
 class TestFleetMemoryCheck:
