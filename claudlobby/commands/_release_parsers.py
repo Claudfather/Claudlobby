@@ -272,6 +272,12 @@ def register_release_subparsers(sub, *, stdio_only=False):
     siblings.add_argument("--dry-run", action="store_true", help="Report without a checkout merge or notices")
     siblings.add_argument("--json", action="store_true", help="One schema-1 result object")
     siblings.set_defaults(func=_dispatch_host_update, public_command="host.update.siblings")
+    history = _route(updates, "history", "host.update.history",
+                     "List the versions of Claudlobby that were on this computer, and when")
+    history.add_argument("--as-of", metavar="TIME",
+                         help="Only the version that was there at TIME, which needs its zone "
+                              "(2026-12-23T00:00:00+01:00), has passed and is not before the record's start")
+    history.set_defaults(func=lazy(".host_update_history"))
     doctor = _route(hosts, "doctor", "host.doctor", "Diagnose configured fleets on this host")
     doctor.set_defaults(func=_dispatch_doctor)
     doctor.add_argument("--switches", action="store_true", help="Only show resolved opt-in/out switches")
