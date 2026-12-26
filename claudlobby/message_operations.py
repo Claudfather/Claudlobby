@@ -469,7 +469,7 @@ def send_message(route: MessageRoute, package: PackageResources, body: MessageBo
                  require_durable_request: bool = False, replay_only: bool = False,
                  trusted_tiers: Mapping[str, str], repeatable: bool = False, idle_only: bool = False,
                  held_copy: bool = False, keep: Callable[[str], None] | None = None, waiting: bool = False,
-                 transport: Callable = native_send,
+                 ended: str | None = None, transport: Callable = native_send,
                  notify: Callable = notify_recording_degraded,
                  clear: Callable = clear_recording_degraded,
                  _report: ReportPayload | None = None,
@@ -494,10 +494,12 @@ def send_message(route: MessageRoute, package: PackageResources, body: MessageBo
     (``held_copy``). While its copy waits, any other run of the request sends nothing, the
     uncertain retry included, and answers ``held`` as the first one did.
     ``keep`` makes a new message wait until its recipient is free (#3578): it is called with the
-    message's ID once the message is on record, and nothing is tried. Until its copy
+    message's ID just before the message goes on record, so that a process killed in between leaves
+    no message on record that nothing delivers, and nothing is tried. Until its copy
     (waiting_messages) is gone, every run of the request answers ``held`` and sends nothing, but for
     the framework's own delivery from that copy (``waiting``). That one types only into an idle pane,
-    and never again once an attempt may have reached it.
+    and never again once an attempt may have reached it. With ``ended`` it does not look at the pane
+    and types nothing: the message has ended, and this is the reason that its failed attempt records.
     """
     if not isinstance(route, MessageRoute) or not isinstance(body, MessageBody):
         raise MessageConflict("frozen route and validated body required")
@@ -630,6 +632,8 @@ def send_message(route: MessageRoute, package: PackageResources, body: MessageBo
                                route.caller.uid, route.peer.uid, semantic,
                                (StagePlan("recording", facts), StagePlan("delivery")),
                                message_id=message_id, route=frozen_route)
+        if keep is not None and existing is None:
+            keep(message_id)
         if existing is not None:
             if existing.intent.stages[0].facts != facts:
                 raise ReceiptConflict("capture policy or communication projection changed")
@@ -654,8 +658,6 @@ def send_message(route: MessageRoute, package: PackageResources, body: MessageBo
             # No attempt has begun, so the request's own stages stay prepared until the delivery.
             comm_status = _record(root, route, raw, facts, store=None, stage=None,
                                   attempt_no=None, persistence=persistence)
-            if existing is None:
-                keep(message_id)
             return MessageSendResult(request_id, message_id, "held", comm_status, persistence[0],
                                      existing is not None, True, waiting_messages.CODE, 0)
 
@@ -688,7 +690,10 @@ def send_message(route: MessageRoute, package: PackageResources, body: MessageBo
         native = transport
         if repeatable and comm_status == "committed" and persistence[0]:
             native = partial(native, repeatable=True)
-        if waiting or idle_only and not _refused_while_compacting(receipt):
+        if ended is not None:
+            def native(*_args, **_options):
+                return TransportOutcome("failed", reason=ended)
+        elif waiting or idle_only and not _refused_while_compacting(receipt):
             native = _idle_only(native)
         native_result = transmit_native_attempt(route, package, intent, request_id=request_id,
                                                 reservation=reservation, envelope=envelope,

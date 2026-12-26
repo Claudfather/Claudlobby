@@ -443,7 +443,7 @@ def test_a_message_that_waits_is_kept_shown_and_sent_by_the_minute_job(active, m
     _native(monkeypatch, calls)
     monkeypatch.setattr(message_transport, "at_rest", lambda package, destination: True)
     monkeypatch.setattr(message_transport, "read_box", lambda *a, **k: "empty")
-    monkeypatch.setattr(message_transport, "send", lambda package, to, *, message_id, body: notices.append(
+    monkeypatch.setattr(message_transport, "send", lambda package, to, *, message_id, body, repeatable: notices.append(
         (to.session, message_id, body)) or TransportOutcome("submitted", "sha256:" + "a" * 64, 99, 0))
 
     def marks(bot, *names):
@@ -475,9 +475,9 @@ def test_a_message_that_waits_is_kept_shown_and_sent_by_the_minute_job(active, m
     assert minute("worker") == f"waiting-messages: {sent} to worker: unclear\n"
     assert len(calls) == 1 and "Private waiting message" in calls[0]
     (_session, notice, text), = notices
-    assert text.startswith(f"Your message {sent} to example/worker was typed, but nothing shows yet") and notice != sent
+    assert text.startswith(f"Your message {sent} to example/worker may have been typed, but nothing shows yet") and notice != sent
     assert _facts(root) == (2, 2), "the notice is on record too"
-    assert minute("worker") == "waiting-messages: none went in\n" and not list((root / "state/waiting-messages").glob("*/*/*.json"))
+    assert minute("worker") == "waiting-messages: none went in\n" and not list((root / "state/waiting-messages").glob("*/*/0*"))
     assert "waiting" not in read("message", "receipt", sent, "--destination", "example/worker", expected=9)["data"]
     assert _call(capsys, root, *argv, expected=5)["data"]["replayed"] and len(calls) == 1
 

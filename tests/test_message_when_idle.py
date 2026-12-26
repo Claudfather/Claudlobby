@@ -39,6 +39,7 @@ class Desk:
         self.data.mkdir(parents=True)
         self.time, self.at_rest, self.looks = time.time(), True, 0
         self.typed, self.notices, self.answers, self.each_second = [], [], [], lambda: None
+        self.sender_takes_it, self.told_as = True, []
         self.keepalive_looks()
         send = message_operations.send_message
 
@@ -53,7 +54,7 @@ class Desk:
                 (active_config, "resolve_active_context", lambda **k: SimpleNamespace(fleet=k["fleet"])),
                 (message_context, "_transport", lambda context, bot: route.peer_destination),
                 (planned_restart, "route_again", lambda root, package, item, resolve=None: route),
-                (system_notice, "deliver", lambda _c, bot, text, source: self.notices.append((bot, text)) or bot)):
+                (system_notice, "attempt", self.notice)):
             monkeypatch.setattr(owner, name, stand_in)
 
     def keepalive_looks(self):
@@ -82,6 +83,20 @@ class Desk:
                                   0 if verdict == "delivered" else 8, None if verdict == "delivered" else "timeout", None)
 
     arrives = True
+
+    def notice(self, context, bot, text, *, source, again=None, repeatable=False):
+        """What the sender is told. While its session takes nothing, the attempt is a failed one."""
+        assert repeatable and source == "waiting-messages"
+        self.told_as.append(again)
+        if not self.sender_takes_it:
+            return system_notice.Attempt("failed", again or f"notice {len(self.told_as)}", bot)
+        self.notices.append((bot, text))
+        return system_notice.Attempt("submitted", again or "notice", bot)
+
+    def files(self):
+        """Every file that lies in this team's folder, but for the two locks."""
+        return [path for path in (self.root / waiting_messages.FOLDER).rglob("*")
+                if path.is_file() and path.name not in (".try", ".watch")]
 
     def turn(self, running):
         mark = self.data / ".turn-open"
@@ -203,20 +218,156 @@ def test_waiting_messages_go_in_oldest_first_and_one_for_each_free_moment(desk):
 
 @pytest.mark.parametrize("how", ["time", "stop"])
 def test_one_that_does_not_go_in_ends_once_and_its_sender_is_told_why(desk, how):
+    """The screen is busy too, as in a real turn: the record names the end, not the screen."""
     desk.turn(True)
+    desk.at_rest = False
     answer = desk.send(minutes=1)
     if how == "stop":
         stop_record.write_stop(desk.data.parent, by="bot:example/manager", reason=None, request_id=str(uuid4()))
         why = "worker was stopped"
     else:
         desk.time += MINUTE
-        why = "its time was up and worker was not free before"
+        why = "its time was up"
     assert desk.minute() == [f"{answer['message_id']} to worker: ended"]
     assert desk.attempts() == [("failed", why)]
     (bot, text), = desk.notices
     assert bot == "caller" and text.startswith(f"Your message {answer['message_id']} to example/worker did not go in: {why}.")
     desk.turn(False)
-    assert desk.minute() == [] == desk.typed == desk.copies() and len(desk.notices) == 1
+    desk.at_rest = True
+    assert desk.minute() == [] == desk.typed == desk.files() and len(desk.notices) == 1
+
+
+@pytest.mark.parametrize("fault", ["route", "texts"])
+def test_one_that_cannot_be_sent_stops_no_other_and_ends_at_its_time(desk, monkeypatch, capsys, fault):
+    """The way to it is gone, or its team stopped keeping message texts: each attempt raises, and so does the record of
+    the end."""
+    desk.turn(True)
+    first = {**desk.send("first", minutes=2), "request_id": desk.request_id}
+    desk.time += 1
+    desk.send("second")
+    desk.turn(False)
+    if fault == "route":
+        ways = planned_restart.route_again
+
+        def way(root, package, item, resolve=None):
+            if item["message_id"] == first["message_id"]:
+                raise ValueError("no way to it")
+            return ways(root, package, item)
+
+        monkeypatch.setattr(planned_restart, "route_again", way)
+        assert len(desk.minute()) == 1 == len(desk.typed) and desk.copies() == ["first"], "the second did not wait for it"
+        desk.turn(False)
+    else:
+        monkeypatch.setattr(message_operations, "_load_capture_config", lambda root: {"example": "metadata"})
+        assert desk.minute() == [] == desk.typed and desk.copies() == ["first", "second"]
+        assert capsys.readouterr().err.count("projection changed") == 2, "each is tried once in a minute"
+    assert desk.notices == []
+    desk.time += 2 * MINUTE
+    assert desk.minute() == [f"{first['message_id']} to worker: ended"] and "first" not in desk.copies()
+    (_bot, text), = desk.notices
+    assert text == (f"Your message {first['message_id']} to example/worker did not go in: its time was up. Nothing was typed, "
+                    "and it is not tried again.")
+    with pytest.raises(CommandFailure) as again:
+        desk.send("first", request_id=first["request_id"])
+    assert "does not wait any more" in str(again.value) and "new request ID" in again.value.error.hint
+
+
+def test_a_sender_that_takes_nothing_is_told_later_and_the_text_does_not_wait_for_it(desk):
+    desk.turn(True)
+    desk.send("the order", minutes=1)
+    desk.time += MINUTE
+    desk.sender_takes_it = False
+    assert len(desk.minute()) == 1 and desk.notices == []
+    owed, = desk.files()
+    assert "the order" not in owed.read_text() and stat.S_IMODE(owed.stat().st_mode) == 0o600
+    assert waiting_messages.message_ids(desk.root) == frozenset(), "for every reader the message has ended"
+    began = desk.time
+    assert desk.minute() == [] and desk.time - began <= 1, "one try a minute, and no look goes on for it"
+    assert desk.told_as == [None, "notice 1"], "the second try is made under the first one's record"
+    desk.sender_takes_it = True
+    desk.minute()
+    assert len(desk.notices) == 1 and desk.told_as[2:] == ["notice 1"] and desk.files() == []
+    desk.minute()
+    assert len(desk.notices) == 1
+
+
+def test_a_notice_is_tried_for_a_day(desk):
+    desk.turn(True)
+    desk.send(minutes=1)
+    desk.time += MINUTE
+    desk.sender_takes_it = False
+    desk.minute()
+    desk.time += 24 * 60 * MINUTE - 5
+    desk.minute()
+    assert len(desk.told_as) == 2 and len(desk.files()) == 1
+    desk.time += 10
+    desk.minute()
+    assert len(desk.told_as) == 2 and desk.files() == [] == desk.notices
+
+
+def test_a_process_killed_between_an_end_and_its_copy_leaves_one_notice(desk, monkeypatch):
+    desk.turn(True)
+    desk.send(minutes=1)
+    desk.time += MINUTE
+    remove = Path.unlink
+
+    def cut_off(path, **options):
+        if path.suffix == ".json" and path.parent.name == "worker":
+            raise KeyboardInterrupt
+        remove(path, **options)
+
+    with monkeypatch.context() as killed:
+        killed.setattr(Path, "unlink", cut_off)
+        with pytest.raises(KeyboardInterrupt):
+            desk.minute()
+    assert len(desk.files()) == 2 and desk.notices == []
+    assert desk.minute() == [] == desk.files() and len(desk.notices) == 1 == len(desk.attempts())
+
+
+@pytest.mark.parametrize("again", [True, False])
+def test_a_command_killed_before_its_message_is_on_record_leaves_no_gap(desk, monkeypatch, again):
+    """The copy comes first. The same command keeps the message anew; without it the sender is told."""
+    desk.turn(True)
+    with monkeypatch.context() as killed:
+        killed.setattr(message_operations.RequestStore, "prepare", lambda *a, **k: (_ for _ in ()).throw(KeyboardInterrupt()))
+        with pytest.raises(KeyboardInterrupt):
+            desk.send()
+    assert desk.copies() == ["the order"] and _receipt(desk.route, desk.request_id) is None
+    if again:
+        assert desk.send(request_id=desk.request_id)["delivery"] == "held" and desk.copies() == ["the order"]
+        desk.turn(False)
+        assert len(desk.minute()) == 1 == len(desk.typed) and desk.files() == [] == desk.notices
+        return
+    desk.turn(False)
+    said, = desk.minute()
+    assert said.endswith("waits") and desk.notices == [], "its command may still be at it"
+    desk.time += MINUTE
+    said, = desk.minute()
+    assert said.endswith("ended") and desk.files() == [] == desk.typed
+    assert "its command was cut off before the message was on record" in desk.notices[0][1]
+
+
+def test_a_command_killed_once_its_message_is_on_record_leaves_it_waiting(desk, monkeypatch):
+    with monkeypatch.context() as killed:
+        killed.setattr(message_operations, "_record", lambda *a, **k: (_ for _ in ()).throw(KeyboardInterrupt()))
+        with pytest.raises(KeyboardInterrupt):
+            desk.send()
+    assert _receipt(desk.route, desk.request_id) is not None and desk.attempts() == []
+    assert desk.send(request_id=desk.request_id)["delivery"] == "held" and desk.copies() == ["the order"]
+    assert len(desk.minute()) == 1 == len(desk.typed) and desk.files() == [] == desk.notices
+
+
+def test_what_a_killed_process_wrote_halfway_goes(desk):
+    desk.turn(True)
+    desk.send()
+    copy, = desk.files()
+    half = copy.with_name(f".{copy.name}.abcd.tmp")
+    half.write_text("the order")
+    desk.minute()
+    assert half.exists(), "it may be written right now"
+    os.utime(half, (desk.time - MINUTE, desk.time - MINUTE))
+    desk.minute()
+    assert desk.files() == [copy]
 
 
 def test_a_process_killed_before_it_typed_leaves_the_message_waiting(desk, monkeypatch):
@@ -238,8 +389,8 @@ def test_after_an_attempt_that_may_have_typed_it_is_never_typed_again(desk, arri
     assert desk.copies() == ["the order"]
     said, = desk.minute()
     assert said.endswith("in" if arrives else "unclear") and desk.typed == ["half of it"] and desk.copies() == []
-    assert ["Its receipt says whether it arrived: claudlobby " in text for _bot, text in desk.notices] == (
-        [] if arrives else [True])
+    assert ["may have been typed" in text and "Its receipt says whether it arrived: claudlobby " in text
+            for _bot, text in desk.notices] == ([] if arrives else [True])
     assert desk.minute() == [] and desk.typed == ["half of it"]
 
 
@@ -316,16 +467,30 @@ def test_a_message_to_another_teams_bot_says_where_its_text_lies(desk):
     assert answer["held_in"] == "state/waiting-messages/other/worker" and answer["held_in"] in answer["delivery_note"]
 
 
-def test_a_copy_that_cannot_be_read_stops_no_other(desk, capsys):
+def test_a_copy_that_cannot_be_read_stops_no_other_and_its_sender_is_told(desk, capsys):
+    desk.turn(True)
+    lost = desk.send("lost")
+    damaged, = desk.files()
+    damaged.write_text("{")
+    desk.time += 1
+    desk.send()
+    desk.turn(False)
+    assert len(desk.minute()) == 1 == len(desk.typed) and desk.files() == []
+    assert capsys.readouterr().err.count(str(damaged)) == 1
+    (bot, text), = desk.notices
+    assert bot == "caller" and text.startswith(f"Your message {lost['message_id']} to example/worker is not tried any more: "
+                                               "its copy cannot be read")
+
+
+def test_a_file_that_is_no_copy_stays_and_stops_nothing(desk):
     desk.turn(True)
     desk.send()
-    damaged = desk.root / "state/waiting-messages/example/worker/0-damaged.json"
-    damaged.write_text("{")
+    stray = desk.root / "state/waiting-messages/example/worker/0-stray.json"
+    stray.write_text("{")
     desk.turn(False)
     assert len(desk.minute()) == 1 == len(desk.typed)
     began = desk.time
-    assert desk.minute() == [] and desk.time == began and damaged.exists(), "nothing that can be read waits"
-    assert capsys.readouterr().err.count(str(damaged)) == 2, "once in each run"
+    assert desk.minute() == [] == desk.notices and desk.time == began and desk.files() == [stray]
 
 
 def test_the_look_ends_when_nothing_waits(desk):
@@ -349,11 +514,17 @@ def test_the_owners_page_says_that_it_waits():
 @pytest.mark.parametrize(("screen", "rest"), [
     ("idle-placeholder", True), ("compact-idle-before-turn", True), ("compact-running-turn", False),
     ("compact-question-menu", False), ("usage-limit-menu", False), ("input-typed-unsubmitted", False),
-    ("compact-compacting", False), ("idle-resend-placeholder", False), ("unknown-blank", False),
+    ("compact-compacting", False), ("idle-resend-placeholder", True), ("idle-resend-placeholder newer", True),
+    ("input-queued-hint", False), ("unknown-blank", False),
 ])
 def test_a_recorded_screen_is_at_rest_only_with_no_turn_no_menu_and_an_empty_box(screen, rest):
-    """Screens recorded from Claude Code, read by at_rest's real script. Only the capture is replaced."""
-    frame = (Path(__file__).parent / "fixtures/pane-states" / f"{screen}.txt").read_text()
+    """Screens recorded from Claude Code, read by at_rest's real script. Only the capture is replaced. The box that asks
+    for a message after a failed turn is empty, in its older and its newer words."""
+    name, _, newer = screen.partition(" ")
+    frame = (Path(__file__).parent / "fixtures/pane-states" / f"{name}.txt").read_text()
+    if newer:
+        assert "Resend your message to try again" in frame
+        frame = frame.replace("Resend your message to try again", "Send a message to try again")
 
     def runner(command, *, env, **kwargs):
         script = command[4].replace('pane=$(pane_capture "$2" "=$3:" 2>/dev/null)', 'pane=$FRAME')
@@ -380,6 +551,25 @@ def test_only_an_idle_only_send_calls_a_taken_screen_a_failed_one(estate):  # no
                                        runner=runner, lease=lambda *a: None, idle_only=only) for only in (True, False)]
     assert [(one.status, one.reason == NOT_IDLE["taken"]) for one in outcomes] == [("failed", True), ("unknown", False)]
     assert seen[1] is None and float(seen[0]) < 30
+
+
+def test_a_notice_that_goes_on_being_tried_has_one_record(monkeypatch):
+    """One message and one failed attempt for all that typed nothing, then the attempt that went in."""
+    facts, sent = [], []
+    outcomes = iter([TransportOutcome("failed", reason="held")] * 3 + [TransportOutcome("submitted", "sha256:" + "a" * 64, 9, 0)])
+    context = SimpleNamespace(fleet=SimpleNamespace(name="example"), paths=SimpleNamespace(root=Path("/"), package=None))
+    monkeypatch.setattr(message_context, "_transport", lambda _context, bot: SimpleNamespace(session=bot))
+    monkeypatch.setattr(message_transport, "send",
+                        lambda _p, _d, *, message_id, body, repeatable: sent.append((message_id, repeatable)) or next(outcomes))
+    monkeypatch.setattr("claudlobby.plane.emit_api.emit_batch", lambda root, batch, **options: facts.extend(batch))
+    known = None
+    for status in ("failed", "failed", "failed", "submitted"):
+        came = system_notice.attempt(context, "caller", "text", source="waiting-messages", again=known, repeatable=True)
+        assert came.status == status and came.message_id == (known or came.message_id)
+        known = came.message_id
+    assert set(sent) == {(known, True)} and {fact["payload"]["msg_id"] for fact in facts} == {known}
+    assert [(fact["event_type"], fact["payload"].get("attempt_no"), fact["payload"].get("state")) for fact in facts] == [
+        ("communication", None, None), ("transmission", 1, "failed"), ("transmission", 2, "pane_submitted")]
 
 
 def test_the_minute_job_starts_the_look_only_while_something_waits_for_its_team(tmp_path):
@@ -412,3 +602,11 @@ def test_the_minute_job_starts_the_look_only_while_something_waits_for_its_team(
     for name in ("1.json", "2.json"):
         (copies / "example/worker" / name).touch()
     assert sweep() == [f"--root {tmp_path} _waiting-messages-tick example"]
+    for left in ("1.json", "2.json"):
+        (copies / "example/worker" / left).unlink()
+    (copies / "example/worker/.try").touch()
+    assert sweep() == [], "a lock is nothing that waits"
+    for name in ("1.notice", ".1.json.abcd.tmp"):
+        (copies / "example/worker" / name).touch()
+        assert sweep() == [f"--root {tmp_path} _waiting-messages-tick example"]
+        (copies / "example/worker" / name).unlink()

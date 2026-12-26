@@ -15,7 +15,7 @@ def _add_when_idle(parser):
         help="Bots only. Let the message wait until the recipient is free and its input box is empty, at most this many "
              f"minutes (without a number {WHEN_IDLE_MINUTES}, at most {WHEN_IDLE_MOST_MINUTES}). The command returns at once. "
              "The message goes in once, behind older ones that wait for the same bot; a message without this option goes in "
-             "before it. If it does not go in, you get a message that says why.")
+             "before it. If it does not go in, the framework tries for a day to give you a message that says why.")
 
 
 def register_message_write_subparsers(children):

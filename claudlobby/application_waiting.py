@@ -7,6 +7,9 @@ free, and the send looks once more under the lock of the bot's screen.
 
 What the request has on record decides everything, so a process that is killed at any point changes nothing: an attempt
 recorded as failed typed nothing and the message goes on waiting; after any other attempt it is never typed again.
+
+A message that ends without being in for certain leaves a notice for its sender in place of its text. The notice is typed
+once the sender's session takes it, and is tried once a minute for a day.
 """
 
 from __future__ import annotations
@@ -20,13 +23,23 @@ import time
 
 from . import planned_restart, stop_record, stop_request, waiting_messages
 from .command_result import CommandFailure
+from .stop_record import replace_json
+from .task_defaults import WHEN_IDLE_MOST_MINUTES
 
 #: keepalive looks at every bot once a minute. After this long without a look, nothing would deliver a waiting message.
 _WATCHED_S = 600
 #: A bot that is between turns, but whose screen is no place for a message, is looked at again after this.
 _LOOK_AGAIN_S = 5
+#: A copy with no record, or a file written halfway, may belong to a process that is still at it. After this it does not.
+_STILL_AT_IT_S = 60
+#: A sender whose session takes no notice, because its box holds text or it is down, is tried for this long.
+_TELL_S = 24 * 3600
 #: Something else goes first, or no turn can run: a usage limit, a prompt after a restart, the bot's own compaction.
 _FIRST = (".interrupted", ".compact-request", ".compact-sent")
+
+
+def _log(text: str) -> None:
+    print(f"waiting-messages: {text}", file=sys.stderr, flush=True)
 
 
 def _changed(path: Path) -> float | None:
@@ -102,12 +115,11 @@ def _deliver(route, item: dict, *, ended: str | None = None):
     """One attempt through the ordinary send. ``ended`` types nothing and is the failed attempt's reason."""
     from .application_messages import deliver_bound_message
     from .message_payload import MessageBody
-    from .message_transport import TransportOutcome
 
     return deliver_bound_message(
         route, body=MessageBody.from_input(item["body"]), request_id=item["request_id"], kind=item["kind"],
         parent_message_id=item["parent_message_id"], retry_uncertain=True, require_durable_request=True, waiting=True,
-        transport=None if ended is None else lambda *_a, **_k: TransportOutcome("failed", reason=ended))
+        ended=ended)
 
 
 def _free_twice(root: Path, package, bot_dir: Path, destination, now, sleep) -> bool:
@@ -122,7 +134,8 @@ def _free_twice(root: Path, package, bot_dir: Path, destination, now, sleep) -> 
 def send_when_free(route, *, body, request_id: str, kind: str, minutes: int, parent_message_id: str | None = None,
                    now=time.time, sleep=time.sleep):
     """The command's part, for a bot's message: keep it, put it in now when the recipient is free, else answer that it
-    waits. The same request again answers for the message as it stands and sends nothing."""
+    waits. The same request again answers for the message as it stands and sends nothing. When the first run was killed
+    before the message was on record, it is the first run."""
     from .application_messages import deliver_bound_message, waits_answer
     from .request_queries import RequestNotFoundError, read_request
     from .request_receipts import ReceiptBusy
@@ -131,7 +144,14 @@ def send_when_free(route, *, body, request_id: str, kind: str, minutes: int, par
     team, bot = route.peer_context.fleet.name, planned_restart.bot_of(route.peer.alias)
     kind = "answer" if parent_message_id is not None else kind
     try:
-        read_request(root, route.selected_fleet_uid, request_id)
+        known = read_request(root, route.selected_fleet_uid, request_id).message_id
+        # Read again after the look for the copy: the message may have gone in between the two.
+        if known and waiting_messages.find(root, known) is None and not read_request(
+                root, route.selected_fleet_uid, request_id).transmissions:
+            raise CommandFailure("conflict", "this message does not wait any more, and its request names no attempt to type it",
+                                 hint=f"Read its receipt: claudlobby --json message receipt {known} --destination {team}/{bot}. "
+                                      "If it did not arrive and is still needed, send it under a new request ID.",
+                                 release_id=route.release_id)
     except RequestNotFoundError:
         if why := _cannot_wait(route, now()):
             raise CommandFailure("conflict", f"the message cannot wait: {why}. Nothing was recorded or sent",
@@ -164,53 +184,117 @@ def send_when_free(route, *, body, request_id: str, kind: str, minutes: int, par
     return waits_answer(route, answer.data)
 
 
-def _tell(selected, item: dict, text: str) -> None:
-    """One short message from the framework to the bot that sent a waiting message."""
-    from .active_config import resolve_active_context
-    from .system_notice import deliver
-
-    context = resolve_active_context(root=selected.paths.root, fleet=item["sender_fleet"], package=selected.paths.package)
-    print("waiting-messages: notice to " + deliver(context, item["sender_bot"], text, source="waiting-messages"),
-          file=sys.stderr, flush=True)
-
-
-def _take(selected, path: Path, item: dict, ended: str | None) -> str:
-    """Deliver this copy's message, or end it, and forget the copy unless it goes on waiting."""
+def _outcome(selected, item: dict, ended: str | None) -> str:
+    """Try this message once, or put its end on record. ``in``, ``out`` when nothing was typed, or ``unclear``."""
     from .message_queries import receipt
     from .operation_context import bind_task_context
 
-    root, package, to = selected.paths.root, selected.paths.package, item["recipient"].removeprefix("bot:")
-    route = None
+    root, package, route = selected.paths.root, selected.paths.package, None
     if not _may_be_in(root, item):
         try:
             route = planned_restart.route_again(root, package, item)
             _deliver(route, item, ended=ended)
         except CommandFailure:
             pass  # its request says what came of it
-        except Exception:
-            if ended is None or route is not None:
-                raise
-            # The way to it is gone, with the bot or its team, so no attempt can be recorded. It ends all the same.
-        if not _may_be_in(root, item):
+        except Exception as exc:
             if ended is None:
-                return "waits"
-            _tell(selected, item, f"Your message {item['message_id']} to {to} did not go in: {ended}. Nothing was typed, "
-                                  "and it is not tried again.")
-            path.unlink(missing_ok=True)
-            return "ended"
+                raise
+            # The way to it is gone, or its team keeps no texts any more. It ends all the same, without an attempt on record.
+            _log(f"{item['message_id']}: its end is not on record: {type(exc).__name__}: {exc}")
+        if not _may_be_in(root, item):
+            return "out"
     route = route or planned_restart.route_again(root, package, item)
     seen = receipt(bind_task_context(route.selected, origin=route.origin), item["message_id"], destination=route.peer.alias)
-    if seen.integrity_verdict != "delivered":
-        _tell(selected, item, f"Your message {item['message_id']} to {to} was typed, but nothing shows yet that it "
-                              "arrived. It is not typed again. Its receipt says whether it arrived: claudlobby "
-                              f"--json message receipt {item['message_id']} --destination {to}")
-    path.unlink(missing_ok=True)
     return "in" if seen.integrity_verdict == "delivered" else "unclear"
 
 
-def _copies(root: Path, team: str, items: dict) -> dict[str, list[Path]]:
-    """The copies that wait, by bot, each read once into ``items``. One that cannot be read stays where it is and stops
-    no other: the log names it."""
+def _end(path: Path, what: str, now: float) -> None:
+    """This copy's message has ended: its text goes now, and its sender is told as soon as that is possible."""
+    name = waiting_messages.named(path)
+    waiting_messages.end(path, {
+        "sender_fleet": name.sender_fleet, "sender_bot": name.sender_bot, "notice_id": None, "until": int(now) + _TELL_S,
+        "text": f"Your message {name.message_id} to {path.parent.parent.name}/{path.parent.name} {what}"})
+
+
+def _see_receipt(path: Path) -> str:
+    return (f"Its receipt says whether it arrived: claudlobby --json message receipt {waiting_messages.named(path).message_id} "
+            f"--destination {path.parent.parent.name}/{path.parent.name}")
+
+
+def _take(selected, path: Path, item: dict, ended: str | None, now: float) -> str:
+    """Deliver this copy's message, or end it. The copy goes unless its message goes on waiting. With ``ended`` this never
+    fails for what the message needs: its record, its route or its team's settings."""
+    from .request_queries import RequestNotFoundError
+
+    try:
+        came = _outcome(selected, item, ended)
+    except RequestNotFoundError:
+        if now - waiting_messages.named(path).at < _STILL_AT_IT_S:
+            return "waits"
+        came, ended = "out", "its command was cut off before the message was on record"
+    except Exception as exc:
+        if ended is None:
+            raise
+        _log(f"{item['message_id']}: {type(exc).__name__}: {exc}")
+        came = "unclear"
+    if came == "out" and ended is None:
+        return "waits"
+    if came == "in":
+        path.unlink(missing_ok=True)
+        return came
+    if came == "out":
+        _end(path, f"did not go in: {ended}. Nothing was typed, and it is not tried again.", now)
+        return "ended"
+    _end(path, "may have been typed, but nothing shows yet that it arrived. It is not typed again. " + _see_receipt(path), now)
+    return came
+
+
+def _tell(selected, notice: Path, now: float) -> None:
+    """Try once to tell a sender how its message ended. While its session takes nothing, the notice stays."""
+    from .active_config import resolve_active_context
+    from .system_notice import attempt
+
+    try:
+        item = waiting_messages.read(notice)
+    except ValueError as exc:
+        _log(f"{notice}: {type(exc).__name__}: {exc}")
+        item = None
+    if item is not None and now < item["until"]:
+        context = resolve_active_context(root=selected.paths.root, fleet=item["sender_fleet"], package=selected.paths.package)
+        tried = attempt(context, item["sender_bot"], item["text"], source="waiting-messages", again=item["notice_id"],
+                        repeatable=True)
+        _log(f"notice to {tried.said}")
+        if tried.status == "failed":
+            if tried.message_id != item["notice_id"]:
+                replace_json(notice.parent, notice.name, {**item, "notice_id": tried.message_id})
+            return
+    elif item is not None:
+        _log(f"notice to {item['sender_bot']}: not typed within a day, and not tried again: {item['text']}")
+    notice.unlink(missing_ok=True)
+
+
+def _each(paths, act) -> None:
+    """``act`` on each of these files. One that fails stops no other and is there again in the next minute."""
+    for path in paths:
+        try:
+            act(path)
+        except Exception as exc:
+            _log(f"{path}: {type(exc).__name__}: {exc}")
+
+
+def _clear_up(root: Path, team: str, now: float) -> None:
+    """What a killed process left: a file written halfway, and the copy of a message whose end is written already."""
+    def half(path):
+        if (written := _changed(path)) is not None and now - written >= _STILL_AT_IT_S:
+            path.unlink(missing_ok=True)
+
+    _each(waiting_messages.halves(root, team), half)
+    _each(waiting_messages.notices(root, team), lambda path: path.with_suffix(".json").unlink(missing_ok=True))
+
+
+def _copies(root: Path, team: str, items: dict, now: float) -> dict[str, list[Path]]:
+    """The copies that wait, by bot, each read once into ``items``. One that cannot be read stops no other: the log names
+    it, and its message ends, since its text is lost. Where only the reading failed, that is after the longest wait."""
     found = {}
     for bot, paths in waiting_messages.waiting(root, team).items():
         for path in paths:
@@ -219,7 +303,11 @@ def _copies(root: Path, team: str, items: dict) -> dict[str, list[Path]]:
                     items[path] = waiting_messages.read(path)
                 except (OSError, ValueError) as exc:
                     items[path] = None
-                    print(f"waiting-messages: {path}: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
+                    _log(f"{path}: {type(exc).__name__}: {exc}")
+                    name = waiting_messages.named(path)
+                    if name and (isinstance(exc, ValueError) or now - name.at >= WHEN_IDLE_MOST_MINUTES * 60):
+                        _each([path], lambda path: _end(path, "is not tried any more: its copy cannot be read. "
+                                                        + _see_receipt(path), now))
         if whole := [path for path in paths if items[path] is not None]:
             found[bot] = whole
     return found
@@ -227,21 +315,31 @@ def _copies(root: Path, team: str, items: dict) -> dict[str, list[Path]]:
 
 def watch(selected, admission, *, seconds: float = 55, now=time.time, clock=time.monotonic, sleep=time.sleep) -> list[str]:
     """Look once a second at the bots of this team for which something waits. Ends when nothing waits any more, or after
-    ``seconds``: the next minute's look goes on. ``admission`` is the runtime admission that each effect is made under."""
+    ``seconds``: the next minute's look goes on. ``admission`` is the runtime admission that each effect is made under.
+    A sender that is still to be told of an end is tried once in each run."""
     from .message_context import _transport
 
     root, team, package = selected.paths.root, selected.fleet.name, selected.paths.package
-    items, free, again, said = {}, set(), {}, []
+    items, free, again, told, said = {}, set(), {}, set(), []
     end = clock() + seconds
-    if not waiting_messages.waiting(root, team):
+
+    def tell(notice):
+        told.add(notice)
+        with admission():
+            _tell(selected, notice, now())
+
+    if not any(look(root, team) for look in (waiting_messages.waiting, waiting_messages.notices, waiting_messages.halves)):
         return said
     with _alone(root / waiting_messages.FOLDER / team / ".watch") as mine:
-        while mine and (copies := _copies(root, team, items)):
+        if mine:
+            _clear_up(root, team, now())
+        while mine:
+            copies = _copies(root, team, items, now())
             for bot, paths in copies.items():
                 try:
                     bot_dir = selected.paths.bot_runtime(bot)
                     stopped = stop_record.read_stop(bot_dir) is not None
-                    ended = {path: f"{bot} was stopped" if stopped else f"its time was up and {bot} was not free before"
+                    ended = {path: f"{bot} was stopped" if stopped else "its time was up"
                              for path in paths if stopped or now() >= items[path]["until"]}
                     todo = list(ended)
                     if not todo and clock() >= again.get(bot, 0):
@@ -258,16 +356,24 @@ def watch(selected, admission, *, seconds: float = 55, now=time.time, clock=time
                             free.add(bot)
                     for path in todo:
                         with _alone(path.parent / ".try") as ours:
-                            if ours and path.exists():
+                            if not ours or not path.exists():
+                                continue
+                            try:
                                 with admission():
-                                    what = _take(selected, path, items[path], ended.get(path))
-                                said.append(f"{items[path]['message_id']} to {bot}: {what}")
-                                if what == "waits":  # each attempt goes on record: the next one is the next minute's
-                                    again[bot] = end
+                                    what = _take(selected, path, items[path], ended.get(path), now())
+                            except Exception as exc:  # it stops no other: they go on, and this one is tried in the next minute
+                                _log(f"{items[path]['message_id']} to {bot}: {type(exc).__name__}: {exc}")
+                                items[path] = None
+                                continue
+                            said.append(f"{items[path]['message_id']} to {bot}: {what}")
+                            if what == "waits":  # each attempt goes on record: the next one is the next minute's
+                                again[bot] = end
+                                items[path] = None if path in ended else items[path]
                 except Exception as exc:  # one bot never stops the others, and this one is looked at again
-                    print(f"waiting-messages: {bot}: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
+                    _log(f"{bot}: {type(exc).__name__}: {exc}")
                     again[bot] = clock() + _LOOK_AGAIN_S
-            if clock() >= end:
+            _each([notice for notice in waiting_messages.notices(root, team) if notice not in told], tell)
+            if not copies or clock() >= end:
                 break
             sleep(1)
     return said

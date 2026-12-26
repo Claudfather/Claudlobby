@@ -265,10 +265,11 @@ message goes in at once. Otherwise the command returns with `delivery=held`, `he
 behind older messages that wait for the same bot. While a menu, typed text, a usage limit or a restart has the bot, it goes on
 waiting. A message without the option goes in before it. The same command with the same request UUID says how the message
 stands and sends nothing; `message receipt` and `request show` say it under `waiting`. When the time is over, or the bot is
-stopped on purpose, nothing is typed and the sender gets one message that says why. Until then the text lies in
-`state/waiting-messages/<team>/<bot>/`, which only the user that runs the bots can read, and goes when the message is in or has
-ended. The option is refused when nothing could deliver the message later: the bot is stopped, keepalive does not look at it,
-or the team keeps no message texts.
+stopped on purpose, nothing is typed and the sender gets a message that says why. A sender whose input box holds text, or whose
+session is down, is tried again once a minute for a day. Until the message is in or has ended, its text lies in
+`state/waiting-messages/<team>/<bot>/`, which only the user that runs the bots can read. keepalive's every-minute job of the
+other bot's team does all this: while that job does not run, the message waits, past its time too. The option is refused when
+nothing could deliver the message later: the bot is stopped, keepalive does not look at it, or the team keeps no message texts.
 
 `connector keys test` is the same check as `host credentials check`, with the same record and messages. With a name it
 tests that key, and each key whose test uses that value. When a bot has neither the key nor the one that can take its

@@ -632,7 +632,16 @@ _REST_SCRIPT = r'''
 set -uo pipefail
 . "$1" >/dev/null 2>&1 || { printf 'box-v1\tunknown\n'; exit 3; }
 pane=$(pane_capture "$2" "=$3:" 2>/dev/null) || { printf 'box-v1\tunknown\n'; _lc_cleanup >/dev/null 2>&1; exit 3; }
-if pane_at_rest "$pane"; then rest=yes; else rest=no; fi
+rest=no
+if pane_at_rest "$pane"; then
+    rest=yes
+elif [ "$(pane_compact_ready "$pane")" = no_prompt ]; then
+    # After a failed turn the empty box asks for a message, and a message is what goes in here.
+    box=$(pane_input_region "$pane")
+    case "${box%%$'\n'*}" in
+        *'Resend your message to try again'*|*'Send a message to try again'*) rest=yes ;;
+    esac
+fi
 printf 'box-v1\t%s\n' "$rest"
 _lc_cleanup >/dev/null 2>&1
 exit 0
@@ -640,8 +649,8 @@ exit 0
 
 
 def at_rest(package: PackageResources, destination: TransportDestination, *, timeout: float = 5, runner=None) -> bool:
-    """Does the recipient wait at an empty input box, with no turn running and no menu? A pane that
-    cannot be read does not. Reads only."""
+    """Does the recipient wait at an empty input box, with no turn running and no menu? The box that asks
+    for a message after a failed turn is empty too. A pane that cannot be read does not. Reads only."""
     return _look(package, destination, _REST_SCRIPT, timeout=timeout, runner=runner) == "yes"
 
 

@@ -146,8 +146,10 @@ done
 
 # Messages that wait until a bot of this team is free (claudlobby/waiting_messages.py). While there are any, this
 # starts the one that looks at those bots once a second for just under a minute. It runs beside the sweep, which
-# must not wait for it, and one that still runs keeps a second from starting.
-for note in "$CLAUDLOBBY_ROOT/state/waiting-messages/$_kf_name"/*/*.json; do
+# must not wait for it, and one that still runs keeps a second from starting. It also tells senders whose message
+# ended (*.notice) and removes what a killed process wrote halfway (.*.tmp).
+_waiting="$CLAUDLOBBY_ROOT/state/waiting-messages/$_kf_name"
+for note in "$_waiting"/*/*.json "$_waiting"/*/*.notice "$_waiting"/*/.*.tmp; do
     [ -f "$note" ] || continue
     (claudlobby_cli --root "$CLAUDLOBBY_ROOT" _waiting-messages-tick "$_kf_name" >>"$LOG" 2>&1 </dev/null) &
     break
