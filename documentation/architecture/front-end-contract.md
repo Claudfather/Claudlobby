@@ -75,6 +75,7 @@ services and Tailscale are invented, and only the step that looks at them is rea
 | A question nobody can answer now | `a-team-that-keeps-no-words-is-stopped` in `reads/waiting`; `not-proven` and `start-the-team-first` in `actions/answer` |
 | A waiting approval | `a-team-at-work` in `reads/waiting`; `two-wait` in `setup/requests`; `approval` in `reads/task`; the card in `runs/answer` |
 | A key that doesn't work, or a job that failed | `one-key-that-two-teams-use` in `reads/keys`; `jobs-that-failed` in `reads/jobs` |
+| A team's keys, also those that work | `others` in `one-key-that-two-teams-use` and `every-key-works` in `reads/keys` |
 | Whether the keys and the jobs are well can't be told | `one-key-that-two-teams-use` (`unsure`), `a-check-that-is-off` and `a-team-it-cannot-read-in-full` in `reads/keys`; `it-cannot-tell` in `reads/jobs` |
 
 Four rules follow from them:
@@ -101,7 +102,7 @@ out of range becomes the nearest one allowed. The website's road to a computer i
 | `channel` | `fleet`, `limit` | 120 messages; 1 to 500; no next page; the last 10 check-ins; replies followed 32 steps back, looking up 1,000 older messages at most; the last 50 answers, for one team only | `message list --since TIME`, `message show`; `checkin list` |
 | `tasks` | `fleet`, `cursor` | 200 on a page, then `task_page.next_cursor`; each card's last 5 assignments; 50 issues beside the cards | `task list --state all`, 100 on a page |
 | `waiting` | `fleet` | 100, oldest first, then `more`; no next page | `task permission list` for the requests and `inbox` for the questions, one team at a time |
-| `keys` | `fleet` | 100, oldest first, then `more`; no next page | `connector keys list`, one team at a time |
+| `keys` | `fleet` | 100 that don't work, oldest first, then `more`; 100 others, by service, then `more_others`; no next page | `connector keys list`, one team at a time |
 | `jobs` | nothing | none | `host supervision failed`, which lists bots too |
 | `finished` | `since`, required; `state`, `completed` unless it says `failed` or `cancelled`; `fleet`, `cursor` | 50, newest first, then `next_cursor` | `task list --state completed --since TIME`, one team at a time |
 | `tasks/ID` (`wi_` and 32 hex digits) | `fleet`, one team, required, up to 240 characters | 100 assignments with 100 events each, 500 events, 100 issues, 50 questions (all that wait, then the newest), 8 report messages; past 2 MiB the oldest questions that no longer wait go first, then the oldest reports, then `report_threads` and `reports_window` are missing; an assignment's `brief` that no longer fits is null; a task over 2 MiB without them is `unavailable` | `task show ID`; `task question show` for a question |
@@ -141,9 +142,10 @@ though it can't be approved. Showing a request does not mean that this road can 
 run, and a question the [`answer` action](#answering-a-question).
 
 **`keys` and `jobs` are what a person has to put right on the computer.** Their `data` never has a value or a part of
-one, a line of a log or a path. A row goes away by itself once the thing works again.
-- A row of `keys` is one key in one `place`: `computer` for what every team there reads, `team`, or `bot`. `place_bot`
-  names that bot, and is null when several bots each have one of their own that fails. `teams` are those that have it from
+one, a line of a log or a path. A problem's row goes away by itself once the thing works again. `keys` also lists the keys
+without a problem, in `others`.
+- A row of `problems` is one key in one `place`: `computer` for what every team there reads, `team`, or `bot`. `place_bot`
+  names that bot, and is null when several bots each have one of their own. `teams` are those that have it from
   there, with the bots that need it. `since` is when it was found. `id` names the row: the key and where it is set, and the
   team unless it is one problem for all of them. It can change when `why` does.
 - `why` says what is wrong by the newest answer: the provider refuses the key (`rejected`), the key can't do what the bots need
@@ -154,11 +156,23 @@ one, a line of a log or a path. A row goes away by itself once the thing works a
   no screen takes a key. `sign_in_github` has one too. `change_shared_file`, `change_team_file` and `change_bot_file` name
   the kind of file, with no command: [Replace a key](../runbooks/replace-a-key.md) has the steps. A Telegram token that nothing
   sets has `change_bot_file` with the place `team`. `alert_chat` has no command either.
-- It shows what the last check recorded. That runs hourly, so a key changed in a file stays listed until the next one, or until
+- A row of `others` has the same `id`, `service`, `key`, `place`, `place_bot`, `teams` and `help`, which here says how a person
+  replaces the key. `state` is what the last answer said: `fails` (and that isn't on record as a problem yet: `help` names what
+  to change), `no_answer` (the provider gave none), `works`, or `not_tested` (nothing tests such a key). Where the bots or teams
+  of one row got different answers, it is the first of these in this order. `checked_at` is when that answer came, or the
+  newest of equal ones.
+- A key that is a problem in one of the teams asked about is only in `problems`. Some values are tested only as a part of another
+  key, such as a GitHub App's ID with its private key: they have no row. Of the two that are no key, `github-sign-in` has the
+  command that signs in anew, and a working `alert-chat` has nothing to replace: a team's settings file names that chat.
+- An older computer leaves `others` and `more_others` out: that is "can't tell", never "no keys".
+- For a `place` of `computer`, say on the row that replacing the key replaces it for every team on that computer. Asked for one
+  team, `teams` has that team alone.
+- `keys` shows what the last check recorded. That runs hourly, so a key changed in a file stays listed until the next one, or until
   `claudlobby --fleet TEAM host credentials check`. A key set with the command is tested at once.
 - `checks` has a row for each team. `hourly` says whether its check is switched on, or null when that can't be told.
   `checked_at` is when all its keys were last checked, or null when that isn't on record; a team without any key has none
-  either. `unsure` is how many keys have no row and no answer that they work: the provider gave none, or there is no check for such a key.
+  either. `unsure` is how many keys are not in `problems` and have no answer that they work. `others` says which they are. A
+  bot's tool whose keys can't be told is counted too, and has no row.
 - `unread` names each team with a record that isn't in the expected shape. Nothing of that record is shown.
 - Say "every key works" only when `problems` and `unread` are empty, `more` is false, and each team has `hourly` true, `unsure` 0
   and a `checked_at` of the last few hours. Say nothing otherwise, or say what can't be told.
@@ -757,8 +771,9 @@ too. `body_words`, `delivery_state` and every `line` are text to show, not value
 | `provider.signin.phase` | `approved` (no try yet, and `state` is null), `waiting`, `ended`; there is no `signin` without a link approval |
 | a sign-in's `state` | `starting`, `waiting`, `connected`, `cancelled`, *`needs_attention`*, *`unknown`* |
 | a key problem's `why` | `rejected`, *`lacks_permission`*, `missing`, *`other_value`* |
-| a key problem's `place` | `computer`, `team`, *`bot`* |
-| a key problem's `help.code` | `set_key`, `change_shared_file`, *`change_team_file`*, *`change_bot_file`*, *`sign_in_github`*, *`alert_chat`* |
+| a key's `place` | `computer`, `team`, *`bot`* |
+| a key's `help.code` | `set_key`, `change_shared_file`, *`change_team_file`*, *`change_bot_file`*, *`sign_in_github`*, *`alert_chat`* |
+| the `state` of a key in `others` | `works`, `no_answer`, `not_tested`, *`fails`* |
 | a team's `hourly` in `keys` | true, false, *null*: can't tell |
 | a job's `help.code` | `show_failed` |
 | `stopping` | null, `waiting`, `unreadable` |
