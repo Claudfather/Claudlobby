@@ -416,9 +416,9 @@ def test_a_line_about_background_work_that_is_put_back_stays_whole_and_private(r
 
 def _turn_ended(rig: Rig, after_s: int) -> None:
     """A turn's end, this long after the marker was left."""
-    left = (rig.data / ".interrupted").stat().st_mtime
+    ended = (rig.data / ".interrupted").stat().st_mtime_ns + after_s * 10**9
     (rig.data / ".turn-ended").write_text("Stop\n")
-    os.utime(rig.data / ".turn-ended", (left + after_s, left + after_s))
+    os.utime(rig.data / ".turn-ended", ns=(ended, ended))
 
 
 @pytest.mark.parametrize("owed, after_s, sent", [
