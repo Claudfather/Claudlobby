@@ -91,7 +91,8 @@ from .writer import PlaneWriter
 from .ids import ensure_host_uid
 from .schema_state import preflight_schema, require_current_schema
 from .migrations import SCHEMA_USER_VERSION, DowngradeError
-from .spool import DrainReport, SpoolWriteError, _mkdir_fsynced, drain, quarantine_entry
+from .spool import (DrainReport, QuarantineMove, SpoolWriteError, _mkdir_fsynced,
+                    drain, move_to_quarantine)
 
 # One line carries one batch; communications bodies cap at 16KiB each, so
 # 4MiB bounds any sane batch while refusing a runaway/hostile writer.
@@ -443,6 +444,7 @@ class PlaneDaemon:
         self._listener: Optional[socket.socket] = None
         self._last_drain = 0.0
         self._next_replay = 0.0
+        self._pending_quarantine: tuple[QuarantineMove, str] | None = None
         self._own_uid = os.geteuid()
         self._lock_fd: Optional[int] = None
         self._sock_stat: Optional[tuple[int, int]] = None
@@ -488,6 +490,12 @@ class PlaneDaemon:
                 or not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)
                 for name, digest in approved[queue].items()):
                 raise ValueError("invalid reviewed queue filename/digest")
+        # A moved automatic batch is no longer in the review inventory, and
+        # an orphan's .tmp name is never approvable. Let automatic replay
+        # finish its outstanding sync before promising a controlled freeze.
+        if not self._controlled_drain and self._pending_quarantine is not None:
+            return {"ok": False, "code": "quarantine_sync_pending",
+                    "serving": serving, "controlled_drain": False}
         self._controlled_drain = True
         deadline = time.monotonic() + timeout
         reports = {}
@@ -507,7 +515,7 @@ class PlaneDaemon:
             reports["spool"]["committed"] = reports["spool"].pop("ingested")
             reports["staged"] = asdict(self._replay_staged(
                 approved=approved["staged"], max_batches=max(0, max_batches - spool.attempted),
-                deadline=deadline) if approved["staged"] else ReplayReport())
+                deadline=deadline) if approved["staged"] or self._pending_quarantine else ReplayReport())
         except DowngradeError:
             raise
         except Exception as exc:  # Partial work cannot be declared zero or rolled back here.
@@ -526,7 +534,8 @@ class PlaneDaemon:
         for queue in ("spool", "staged"):
             if queue in reports:
                 reports[queue]["remaining"] = None if retained[queue] is None else len(retained[queue])
-        return {"ok": "error" not in reports and all(v is not None for v in retained.values())
+        return {"ok": "error" not in reports and self._pending_quarantine is None
+                and all(v is not None for v in retained.values())
                 and not reports.get("staged", {}).get("error")
                 and not any(reports.get(q, {}).get("refused") for q in ("spool", "staged")), "serving": serving,
                 "controlled_drain": True, "counts_unit": "batches", "reports": reports,
@@ -687,6 +696,37 @@ class PlaneDaemon:
         loop bounds each tick; a controlled drain passes its own bounds."""
         self._next_replay = time.monotonic() + 1.0
         report = ReplayReport()
+
+        def pause(exc: Exception) -> ReplayReport:
+            self._next_replay = time.monotonic() + 30.0
+            report.error = type(exc).__name__
+            return report
+
+        # Once renamed, the entry is absent from staged/. Finish its directory
+        # syncs before accepting more staged work. Never move or ingest it twice.
+        if self._pending_quarantine is not None:
+            move, digest = self._pending_quarantine
+            name = move.source.name
+            if approved is not None and approved.get(name) != digest:
+                report.refused = (name,)
+                return report
+            if max_batches == 0 or (deadline is not None and time.monotonic() >= deadline):
+                report.limited = True
+                return report
+            report.attempted += 1
+            try:
+                if not move.matches(digest):
+                    raise OSError("quarantine evidence missing or changed before sync")
+                move.sync()
+            except OSError as exc:
+                print(f"plane-daemon: staged quarantine sync failed ({name}): "
+                      f"{type(exc).__name__}", file=sys.stderr)
+                return pause(exc)
+            self._pending_quarantine = None
+            report.quarantined += 1
+            if approved is not None:
+                approved = {k: v for k, v in approved.items() if k != name}
+
         sd = staged_dir(self.root)
         try:
             if not sd.is_dir():
@@ -742,22 +782,27 @@ class PlaneDaemon:
                          "identity parent conflicts with the existing registry")
                 print(f"plane-daemon: staged replay paused ({f.name}): {fault} — "
                       "batches kept until it is fixed", file=sys.stderr)
-                self._next_replay = time.monotonic() + 30.0
-                report.error = type(exc).__name__
-                return report
+                return pause(exc)
             except (ValueError, KeyError, TypeError) as exc:  # ContractViolation is a ValueError
                 why = "contract violation" if isinstance(exc, ContractViolation) else "malformed batch"
                 # lstrip: an orphan's name is a dotfile, which a listing hides
-                quarantine_entry(self.root, f, f"{why} on replay: {exc}",
-                                 as_name=f.stem.lstrip(".") + ".json")
+                moved = None
+                try:
+                    moved = move_to_quarantine(self.root, f, f"{why} on replay: {exc}",
+                                               as_name=f.stem.lstrip(".") + ".json")
+                    moved.sync()
+                except OSError as storage_error:
+                    if moved is not None:
+                        self._pending_quarantine = (moved, hashlib.sha256(content).hexdigest())
+                    print(f"plane-daemon: staged quarantine failed ({f.name}): "
+                          f"{type(storage_error).__name__}", file=sys.stderr)
+                    return pause(storage_error)
                 report.quarantined += 1
                 continue
             except Exception as exc:  # noqa: BLE001 — disclosed; kept for a later tick
                 print(f"plane-daemon: staged replay failed ({f.name}): {exc}",
                       file=sys.stderr)
-                self._next_replay = time.monotonic() + 30.0
-                report.error = type(exc).__name__
-                return report
+                return pause(exc)
             if any(o.status == "spooled" for o in outcomes):
                 report.spooled += 1
                 self._note_spooled(outcomes)

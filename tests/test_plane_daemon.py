@@ -1274,6 +1274,123 @@ def test_malformed_staged_event_does_not_block_the_next_batch(tmp_path, bad):
         conn.close()
 
 
+def test_failed_staged_quarantine_keeps_serving_until_repair(running, monkeypatch):
+    """#1657: a storage fault must not take down the listener on every replay."""
+    root, sock, daemon = running
+    advance = _move_the_daemon_clock(monkeypatch)
+    staged = root / "state" / "plane" / "staged"
+    quarantine = spool_dir(root) / "quarantine"
+    quarantine.write_text("not a directory")
+    _stage(staged, "1-bad.batch", [1])
+    good = {**_comm("b"), "event_id": mint_event_id()}
+    _stage(staged, "2-good.batch", [good])
+    _stage(staged, "3-retry.batch", [good])
+
+    _until(lambda: daemon._next_replay > time.monotonic() + 10)
+    fresh = send_batch(sock, [_comm("c")])["results"][0]
+    assert fresh["status"] == "committed"
+    assert len(list(staged.glob("*.batch"))) == 3
+
+    quarantine.unlink()
+    advance(30)
+    _one_turn(sock)
+    _until(lambda: not list(staged.glob("*.batch")))
+    assert json.loads((quarantine / "1-bad.json").read_bytes()) == {"events": [1]}
+    assert "malformed batch" in (quarantine / "1-bad.json.reason").read_text()
+    conn = connect(db_path(root))
+    try:
+        ids = [r[0] for r in conn.execute("SELECT event_id FROM communications ORDER BY ingest_seq")]
+        assert ids == [fresh["event_id"], good["event_id"]]
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("failed_parent", ["plane", "spool"])
+def test_staged_quarantine_retries_first_use_parent_sync(tmp_path, monkeypatch, failed_parent):
+    from claudlobby.plane import spool
+
+    plane = initialize_plane(tmp_path).parent
+    staged = plane / "staged"
+    if failed_parent == "spool":
+        spool_dir(tmp_path)
+    _stage(staged, "1-bad.batch", [1])
+    _stage(staged, "2-good.batch", [_comm("b")])
+    sync = spool._fsync_dir
+    broken = True
+    calls = []
+
+    def sync_parent(directory):
+        calls.append(directory.name)
+        if broken and directory.name == failed_parent:
+            raise OSError("failed to sync newly created directory entry")
+        sync(directory)
+
+    monkeypatch.setattr(spool, "_fsync_dir", sync_parent)
+    daemon = PlaneDaemon(tmp_path)
+    try:
+        for _ in range(2):
+            report = daemon._replay_staged()
+            assert report.error == "OSError" and report.quarantined == report.committed == 0
+            assert sorted(p.name for p in staged.iterdir()) == ["1-bad.batch", "2-good.batch"]
+        broken = False
+        calls.clear()
+        repaired = daemon._replay_staged()
+        assert calls.index(failed_parent) < calls.index("quarantine") < calls.index("staged")
+        assert not repaired.error and repaired.quarantined == repaired.committed == 1
+    finally:
+        daemon.writer.close()
+
+
+@pytest.mark.parametrize("failed_dir", ["quarantine", "staged"])
+def test_failed_staged_quarantine_sync_preserves_moved_batch(tmp_path, monkeypatch, failed_dir):
+    from claudlobby.plane import spool
+
+    initialize_plane(tmp_path)
+    staged = tmp_path / "state" / "plane" / "staged"
+    quarantine = staged.parent / "spool" / "quarantine"
+    target = quarantine / "1-bad.json"
+    _stage(staged, "1-bad.batch", [1])
+    _stage(staged, "2-good.batch", [_comm("b")])
+    sync = spool._fsync_dir
+
+    def fail_after_move(directory):
+        if directory.name == failed_dir and target.exists():
+            raise OSError("failed to sync after rename")
+        sync(directory)
+
+    daemon = PlaneDaemon(tmp_path)
+    try:
+        with monkeypatch.context() as fault:
+            fault.setattr(spool, "_fsync_dir", fail_after_move)
+            for _ in range(2):
+                report = daemon._replay_staged()
+                assert report.error == "OSError" and report.attempted == 1
+                assert report.quarantined == report.committed == 0
+                assert [p.name for p in staged.glob("*.batch")] == ["2-good.batch"]
+                assert json.loads(target.read_bytes()) == {"events": [1]}
+                assert "malformed batch" in (quarantine / "1-bad.json.reason").read_text()
+
+        # Retrying a sync still requires the approved bytes and a free slot.
+        refused = daemon._replay_staged(approved={"1-bad.batch": "0" * 64})
+        assert refused.refused == ("1-bad.batch",) and not refused.attempted
+        limited = daemon._replay_staged(max_batches=0)
+        assert limited.limited and not limited.attempted
+        original = target.read_bytes()
+        target.write_bytes(original + b" ")
+        changed = daemon._replay_staged()
+        assert changed.error and not changed.quarantined and not changed.committed
+        target.write_bytes(original)
+
+        repaired = daemon._replay_staged(max_batches=1)
+        assert repaired.quarantined == repaired.attempted == 1 and repaired.limited
+        assert not repaired.error and not repaired.committed
+        following = daemon._replay_staged()
+        assert following.committed == 1 and following.quarantined == 0
+        assert not list(staged.glob("*.batch"))
+    finally:
+        daemon.writer.close()
+
+
 def test_staged_replay_keeps_batches_under_a_broken_capture_config_and_bounds_a_tick(tmp_path):
     """S5a-04: capture.json is an environment fault, so replay keeps the batch
     instead of quarantining it where nothing replays. S5a-01: a bounded tick
@@ -1543,6 +1660,46 @@ def test_a_spooled_proof_is_not_tried_again_once_a_controlled_drain_has_begun(tm
         advance(dm.SPOOLED_PROOF_RETRY_S)
         _one_turn(sock)
         assert (_attempts(entry), _landed(tmp_path, proof)) == (0, 0), "the retry ran after the controlled drain"
+
+
+def test_controlled_drain_waits_for_automatic_orphan_sync(tmp_path, monkeypatch):
+    from claudlobby.plane import daemon as dm, spool
+
+    staged = initialize_plane(tmp_path).parent / "staged"
+    orphan = _orphan(staged, ".torn.tmp", '{"events": [', dm.STAGED_ORPHAN_AGE_S + 60)
+    digest = hashlib.sha256(orphan.read_bytes()).hexdigest()
+    identity = dm._serving_identity(tmp_path)
+    identity.update(source_revision="a" * 40, installation=str(tmp_path / "installation"))
+    monkeypatch.setattr(dm, "_serving_identity", lambda _: identity)
+    advance = _move_the_daemon_clock(monkeypatch)
+    sync = spool._fsync_dir
+
+    def fail_after_move(directory):
+        if directory == staged:
+            raise OSError("failed to sync orphan rename")
+        sync(directory)
+
+    monkeypatch.setattr(spool, "_fsync_dir", fail_after_move)
+    with _serving(tmp_path) as sock:
+        expected = dm.probe_daemon_info(sock, timeout=_ANSWER_S)
+
+        def control(approved):
+            return dm.drain_daemon(sock, expected=expected, approved={"spool": {}, "staged": approved})
+
+        assert not orphan.exists()
+        refused = control({})
+        assert not refused["ok"] and refused["code"] == "quarantine_sync_pending"
+        assert not refused["controlled_drain"]
+        assert control({orphan.name: digest})["code"] == "bad_request"
+        monkeypatch.setattr(spool, "_fsync_dir", sync)
+        advance(30)
+        _one_turn(sock)
+        frozen = control({})
+        assert frozen["ok"] and frozen["retained"]["quarantine"] == ["torn.json"]
+        _stage(staged, "approved.batch", [_comm("b")])
+        path = staged / "approved.batch"
+        approved = control({path.name: hashlib.sha256(path.read_bytes()).hexdigest()})
+        assert approved["ok"] and approved["reports"]["staged"]["committed"] == 1
 
 
 def test_controlled_drain_binds_old_identity_and_reviewed_batches_with_retained_evidence(tmp_path, monkeypatch):
