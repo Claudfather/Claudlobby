@@ -59,7 +59,8 @@ class BotLifecycleError(RuntimeError):
                  target: str | None = None, handoff_reason: str | None = None,
                  busy: bool = False, skip_reason: str | None = None,
                  stop_refused: bool = False, stop_on_record: bool = False,
-                 source_revision: str | None = None, config_fingerprint: str | None = None):
+                 source_revision: str | None = None, config_fingerprint: str | None = None,
+                 recording: str | None = None):
         self.effect_attempted = effect_attempted
         self.unavailable = unavailable
         self.release_id = release_id
@@ -76,6 +77,8 @@ class BotLifecycleError(RuntimeError):
         self.stop_refused, self.stop_on_record = stop_refused, stop_on_record
         # A start that was refused after it took back a stop that was waiting.
         self.stop_withdrawn = False
+        # Whether the record landed of a stop or a restart that was tried and not proved.
+        self.recording = recording
         super().__init__(reason)
 
 
@@ -93,10 +96,10 @@ class SessionStillExiting(BotLifecycleError):
     """
 
     def __init__(self, processes: int, *, settle_s: int, recording: str | None = None, **kwargs):
-        self.processes, self.settle_s, self.recording = processes, settle_s, recording
+        self.processes, self.settle_s = processes, settle_s
         super().__init__(f"the stopped session is still exiting: {processes} "
                          f"{'process' if processes == 1 else 'processes'} left in its unit's cgroup",
-                         unavailable=True, **kwargs)
+                         unavailable=True, recording=recording, **kwargs)
 
 
 class TelegramTokenMissing(BotLifecycleError):
@@ -237,8 +240,8 @@ class BotLifecycleResult:
     request_id: str | None = None
     log_path: str | None = None
     reason: str | None = None
-    # A stop: whether its local record and its plane row landed; a start: whether its
-    # plane row landed (#2243).
+    # A stop: whether its local record and its plane row landed; a start or a restart:
+    # whether its plane row landed (#2243, #1583).
     recording: str | None = None
     # A start that could not remove the stop record (#2243): while it stays, a later
     # loss of the bot's unit reads as a deliberate stop. None when it was removed or
@@ -901,7 +904,7 @@ def _schedule_self_restart(*, root: Path, fleet: str, bot: str,
             _log_self_result(log_fd, request_id, status="complete",
                              release_id=result.release_id, source_revision=result.source_revision,
                              config_fingerprint=result.config_fingerprint, target=result.target,
-                             readiness=result.readiness, handoff=result.handoff)
+                             readiness=result.readiness, handoff=result.handoff, recording=result.recording)
             os._exit(0)
         except BaseException as exc:
             if not admitted:
@@ -914,6 +917,8 @@ def _schedule_self_restart(*, root: Path, fleet: str, bot: str,
                 if isinstance(exc, BotLifecycleError):
                     fields["effect_attempted"] = exc.effect_attempted
                     fields["reason"] = str(exc)
+                    if exc.recording is not None:
+                        fields["recording"] = exc.recording
                 _log_self_result(log_fd, request_id, status="incomplete", **fields)
             except OSError:
                 pass
@@ -1383,19 +1388,34 @@ def _close_interrupted_turn(bot: str, bot_dir: Path) -> None:
 def _record_lifecycle(root: Path, fleet: str, bot: str, event: str, *, by: str,
                       reason: str | None, request_id: str, changed: bool,
                       remaining_processes: int | None = None) -> str:
-    """The plane's audit row for a stop or a start (#2243): "committed", or "degraded"
-    when the plane did not take it. Never raises: a stop must not depend on the plane,
-    and the sweep reads the local stop record, not this row. A stop whose session was
-    still exiting when its wait ended says how many processes were left (#2981)."""
+    """The plane's audit row for a stop or a start (#2243). The sweep reads the local stop
+    record, not this row. A stop whose session was still exiting when its wait ended says
+    how many processes were left (#2981)."""
     data = {"by": by, "reason": reason, "request_id": request_id, "changed": changed}
     if remaining_processes is not None:
         data["remaining_processes"] = remaining_processes
+    return _lifecycle_row(root, fleet, bot, event, data)
+
+
+def _record_restart(root: Path, fleet: str, bot: str, *, by: str, cause: str, fresh: bool, ready: bool,
+                    request_id: str) -> str:
+    """The plane's row for a restart, written once it is over (#1583). ``by`` is ``check_operator``'s answer.
+    ``cause`` comes from the environment, so it counts as it does for the start itself (`_start_cause_word`):
+    one lowercase word, or none was proved. ``ready`` is False when the new session was not proved."""
+    return _lifecycle_row(root, fleet, bot, "bot_restarted", {
+        "by": by, "cause": cause if re.fullmatch("[a-z]+", cause) else "unattributed",
+        "fresh": fresh, "ready": ready, "request_id": request_id})
+
+
+def _lifecycle_row(root: Path, fleet: str, bot: str, event: str, data: dict) -> str:
+    """Record one row: "committed", or "degraded" when the plane did not take it. Never raises:
+    no stop, start or restart may depend on the plane."""
     try:
         from .plane.emit_api import emit_batch
         from .plane.fleet_events import fleet_event_request
 
         raw = fleet_event_request(event, fleet=fleet, subject_kind="actor", subject=f"bot:{fleet}/{bot}",
-                                  source="lifecycle", key=request_id, data=data)
+                                  source="lifecycle", key=data["request_id"], data=data)
         recorded = emit_batch(root, [raw], require_commit=True)[0]
         return "committed" if recorded.status in {"committed", "duplicate"} else "degraded"
     except Exception:
@@ -2046,6 +2066,10 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
             # call fails, so a refusal above leaves no note.
             cause = os.environ.get("CLAUDLOBBY_START_CAUSE") or "operator"
             stopped = read_stop(spec.bot_dir)
+
+            def restarted(ready):  # a bot's own restart gets here in the child that outlives the session
+                return _record_restart(root, destination.fleet.name, bot, by=by, cause=cause, fresh=fresh,
+                                       ready=ready, request_id=request_id) if restart else None
             try:
                 _native(adapter, "svc_bot_enroll_exact", declaration.source, installed, entry["target"],
                         spec.bot_dir, cause, *(["ask"] if _ask else []), timeout=enroll_budget)
@@ -2075,16 +2099,17 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
                     # Proved as a host update proves a continued session: the
                     # session SessionStart confirmed is the identity renewed above.
                     confirm(spec.bot_dir, expected=renewed)
-            except (TelegramTokenMissing, BotWaitsAtFirstUse):
+            except (TelegramTokenMissing, BotWaitsAtFirstUse) as exc:
+                exc.recording = restarted(False)
                 raise
             except (BotLifecycleError, RuntimeEvidenceError, InventoryError, OSError,
                     NativeSessionError) as exc:
                 raise BotLifecycleError("bot restart effect or readiness proof is incomplete" if restart
                                         else "bot start effect or readiness proof is incomplete",
-                                        effect_attempted=True,
+                                        effect_attempted=True, recording=restarted(False),
                                         release_id=_release_id(release), **_provenance(release),
                                         target=entry["target"]) from exc
-            recording, kept = (None, None) if restart else _started(
+            recording, kept = (restarted(True), None) if restart else _started(
                 root, destination.fleet.name, bot, spec.bot_dir, by, request_id, changed=True)
             return _bot_result(BotLifecycleResult, release, destination.fleet.name, bot, _release_id(release),
                                       entry["target"], "running", True,

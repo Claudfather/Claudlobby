@@ -193,6 +193,19 @@ def _item(row: dict, fleet: str) -> dict:
             "detail_truncated": row["_truncated"]}
 
 
+def _line(item: dict, computer: bool) -> str:
+    """One row of the plain list. The computer's rows also have their data (#2109), and a restart's row says who
+    asked, and for which session (#1583)."""
+    columns = [item["event_id"], item["occurred_at"], item["bot"], item["type"], item["source"]]
+    if computer:
+        columns.append("(truncated)" if item["detail_truncated"] else json.dumps(item["data"]))
+    elif item["type"] == "bot_restarted":
+        said = item["data"]
+        columns.append(" ".join(f"{word}={json.dumps(said[word]).strip(chr(34))}"
+                                for word in ("by", "fresh", "ready", "cause") if word in said))
+    return "\t".join(columns)
+
+
 def _not_declared(paths, fleet: str, bot: str) -> bool:
     """True only where the fleet's own manifest was read and has no such bot."""
     from ..context import load_context
@@ -313,10 +326,8 @@ def dispatch(args) -> CommandOutput:
                        if len(rows) > args.limit else None)
         coverage = _events_coverage_line(conn, paths, typed)
         items = [_item(row, fleet) for row in page]
-        lines = tuple(f"{item['event_id']}\t{item['occurred_at']}\t{item['bot']}\t{item['type']}\t{item['source']}"
-                      + ("" if not computer else
-                         "\t(truncated)" if item["detail_truncated"] else f"\t{json.dumps(item['data'])}")
-                      for item in items) or ("No events found.", *_looked_at(paths, fleet, filters))
+        lines = (tuple(_line(item, computer) for item in items)
+                 or ("No events found.", *_looked_at(paths, fleet, filters)))
         if next_cursor:
             lines += (f"next_cursor: {next_cursor}",)
         lines += (coverage,)
