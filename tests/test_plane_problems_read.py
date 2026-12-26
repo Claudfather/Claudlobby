@@ -18,7 +18,7 @@ from fastapi.testclient import TestClient
 
 from claudlobby import key_problems as kp
 from claudlobby.config import TELEGRAM_PLUGIN_TOKEN_VAR
-from claudlobby.key_checks import ALERT_CHAT, SIGN_IN
+from claudlobby.key_checks import ALERT_CHAT, SIGN_IN, TOOL_FILE
 from claudlobby.plane import problems_read, view
 from claudlobby.plane.emit_api import emit_batch
 from claudlobby.plane.fleet_events import fleet_event_request
@@ -67,7 +67,7 @@ def refuses(why):
 
 
 def test_no_row_a_recent_check_and_nothing_unread_is_every_key_works(computer):
-    assert computer.read() == {"problems": [], "more": False, "unread": [], "checks": [
+    assert computer.read() == {"problems": [], "more": False, "others": [], "more_others": False, "unread": [], "checks": [
         {"fleet": "crew", "hourly": True, "checked_at": None, "unsure": 0},
         {"fleet": "shop", "hourly": False, "checked_at": None, "unsure": 0}]}
     computer.crew(check(row()), at())
@@ -159,6 +159,66 @@ def test_the_sign_in_of_github_and_the_alert_chat_have_steps_of_their_own(comput
     assert (chat["place"], chat["help"]) == ("team", {"code": "alert_chat", "command": None})
 
 
+def others(data):
+    return [(one["id"], one["state"], one["checked_at"]) for one in data["others"]]
+
+
+def test_a_key_without_a_problem_is_listed_with_its_place_its_bots_and_what_replaces_it(computer):
+    computer.crew(check(row(), row(bot="writer"), dead(key="DEAD_KEY"),
+                        row(bot="writer", key="SENTRY_TOKEN", level="bot", service="sentry"),
+                        row(key="OTHER", service="other", result="unknown", checked=False),
+                        row(key="SLOW", service="posthog", result="no_answer", detail="timed out for /home/user/.env"),
+                        row(key="tool odd", service="odd", level=TOOL_FILE, result="unknown")), at())
+    data = computer.read()
+    assert [one["key"] for one in data["problems"]] == ["DEAD_KEY"] and data["unread"] == []
+    assert data["others"][0] == {
+        "id": "LINEAR_API_KEY@fleet/crew", "service": "linear", "key": "LINEAR_API_KEY", "place": "team", "place_bot": None,
+        "teams": [{"fleet": "crew", "bots": ["crew/worker", "crew/writer"]}],
+        "help": {"code": "set_key", "command": "claudlobby --fleet crew connector keys set LINEAR_API_KEY"},
+        "state": "works", "checked_at": at().isoformat()}
+    assert [(one["key"], one["state"], one["place"], one["place_bot"]) for one in data["others"][1:]] == [
+        ("OTHER", "not_tested", "team", None), ("SLOW", "no_answer", "team", None), ("SENTRY_TOKEN", "works", "bot", "writer")]
+    assert data["others"][3]["help"]["command"] == "claudlobby --fleet crew connector keys set SENTRY_TOKEN --bot writer"
+    assert "/home/user" not in json.dumps(data) and "timed out" not in json.dumps(data) and "HTTP" not in json.dumps(data)
+
+
+def test_a_key_tested_alone_has_the_time_of_that_answer(computer):
+    computer.crew(check(row(), row(key="SECOND")), at())
+    computer.crew(check(row(), whole=False), at(hours=1))
+    assert others(computer.read()) == [("LINEAR_API_KEY@fleet/crew", "works", at(hours=1).isoformat()),
+                                       ("SECOND@fleet/crew", "works", at().isoformat())]
+
+
+def test_a_key_every_team_reads_is_one_row_with_the_answer_that_says_least_for_it(computer):
+    computer.crew(check(row(level="host")), at())
+    computer.shop(check(row(level="host"), row(level="host", bot="writer")), at(hours=1))
+    one, = computer.read()["others"]
+    assert (one["place"], one["help"], one["checked_at"]) == (
+        "computer", {"code": "change_shared_file", "command": None}, at(hours=1).isoformat())
+    assert one["teams"] == [{"fleet": "crew", "bots": ["crew/worker"]}, {"fleet": "shop", "bots": ["shop/worker", "shop/writer"]}]
+    computer.crew(check(row(level="host", result="no_answer")), at(hours=2))
+    computer.shop(check(row(level="host")), at(hours=3))
+    assert others(computer.read()) == [("LINEAR_API_KEY@host", "no_answer", at(hours=2).isoformat())]
+    computer.crew(check(dead(level="host")), at(hours=4))  # a problem in one team is the row of them all
+    data = computer.read()
+    assert [one["id"] for one in data["problems"]] == ["LINEAR_API_KEY@host"] and data["others"] == []
+    assert others(computer.read("keys?fleet=shop")) == [("LINEAR_API_KEY@host", "works", at(hours=3).isoformat())]
+
+
+def test_a_key_that_fails_without_a_problem_on_record_does_not_read_as_well(computer, monkeypatch):
+    computer.crew(check(dead()), at())
+    monkeypatch.setattr(problems_read, "open_problems", like("claudlobby.key_problems.open_problems", lambda *_: []))
+    data = computer.read()
+    assert others(data) == [("LINEAR_API_KEY@fleet/crew", "fails", at().isoformat())] and data["checks"][0]["unsure"] == 1
+
+
+@pytest.mark.parametrize("part", [{"key": "SOME KEY"}, {"service": "x\ny"}, {"level": "elsewhere"}, {"bot": "two words"}])
+def test_nothing_of_an_answer_in_another_shape_is_passed_on(computer, part):
+    computer.crew(check(row(**part), row(key="GOOD")), at())
+    data = computer.read()
+    assert ([one["key"] for one in data["others"]], data["unread"]) == (["GOOD"], ["crew"])
+
+
 def test_a_record_that_does_not_say_enough_names_its_team_as_unread(computer):
     computer.crew(check(dead()), at())
     computer.shop(check(dead()), at())
@@ -195,7 +255,10 @@ def test_a_long_list_says_there_is_more(computer, monkeypatch):
     computer.crew(check(dead(key="FIRST")), at())
     computer.crew(check(dead(key="FIRST"), dead(key="SECOND")), at(hours=1))
     data = computer.read()
-    assert ([one["key"] for one in data["problems"]], data["more"]) == (["FIRST"], True)
+    assert ([one["key"] for one in data["problems"]], data["more"], data["more_others"]) == (["FIRST"], True, False)
+    computer.shop(check(row(), row(key="SECOND")), at())
+    data = computer.read("keys?fleet=shop")
+    assert ([one["key"] for one in data["others"]], data["more"], data["more_others"]) == (["LINEAR_API_KEY"], False, True)
 
 
 def test_the_teams_are_those_of_the_applied_configuration(computer, monkeypatch):
