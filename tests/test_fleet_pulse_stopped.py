@@ -213,7 +213,7 @@ class Fleet:
         return sorted(
             p.name.split(".", 2)[2]
             for p in (self.root / "state/pulse").glob(f"f.{bot}.*")
-            if not p.name.endswith(("pane_hash", "pane_ts"))
+            if not p.name.endswith(("pane_hash", "pane_ts", ".since"))
         )
 
     def pages(self):

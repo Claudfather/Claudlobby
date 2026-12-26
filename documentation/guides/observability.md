@@ -235,6 +235,7 @@ Readers: claudlobby event list / fleet reports list / fleet uptime / fleet statu
 | `state/fleet-state.json` | Per-bot current status + task | Persistent |
 | `state/host-boot-record.json` | The start the host health check saw last, the time of that pass and any start the plane has not taken yet; `host-boot-record.lock` lies beside it | Persistent |
 | `state/pulse/<fleet>.pulse-summary.txt` | Last fleet-pulse human-readable output | Overwritten each run |
+| `state/pulse/<fleet>.<alert>.since`, `<fleet>.<bot>.<alert>.since` | Beside the marker of an alert that can come again: when its problem began or was first seen, and how many notices of it went out. From the second notice on, the alert's text says both | Until the problem ends |
 | `state/pulse/<fleet>.<bot>.pane_hash` | Pane change detection markers | Persistent |
 | `state/pulse/<fleet>.<bot>.turn_wait` | When a sweep last saw the bot's turn wait on a command it started; it holds the start of the stall whose `activity_waiting` row is written | Overwritten during the next wait |
 | `state/pulse/<fleet>.<bot>.turn_failed_alerted` | The end time of the failed turn the manager was last told about; about the manager itself, that alert's own marker | Until a turn of the bot's ends normally or a sweep finds the bot stopped; the manager's also until it has called a tool since |
