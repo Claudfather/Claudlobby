@@ -64,7 +64,7 @@ def door_path(paths: Paths) -> Path:
     return paths.lib / "claude-version.sh"
 
 
-def _run_door(paths: Paths, args: list[str], launch_path: str | None):
+def _run_door(paths: Paths, args: list[str], launch_path: str | None, *, unpinned: bool = False):
     """Run the door. Returns ``(process, None)``, or ``(None, why)`` when it could not run.
 
     The child's environment is built, not inherited, so a caller's own session
@@ -85,7 +85,7 @@ def _run_door(paths: Paths, args: list[str], launch_path: str | None):
         # The runtime's own context: a browser installation's units carry it,
         # and fleet_claude_bin selects that family's pinned provider from it.
         env["CLAUDLOBBY_INSTALLATION"] = str(installation.directory)
-    if os.environ.get("CLAUDE_BIN"):
+    if os.environ.get("CLAUDE_BIN") and not unpinned:
         env["CLAUDE_BIN"] = os.environ["CLAUDE_BIN"]
     try:
         proc = subprocess.run(  # noqa: S603 — fixed argv, no shell
@@ -124,14 +124,17 @@ def measure(paths: Paths, binary: str | None = None, *, launch_path: str | None 
     )
 
 
-def report(paths: Paths, binary: str | None = None, *, launch_path: str | None = None) -> Report:
+def report(paths: Paths, binary: str | None = None, *, launch_path: str | None = None,
+           unpinned: bool = False) -> Report:
     """The program a start runs (or ``binary``), with its version or why it has none.
 
     A door that cannot be run, or that answers something else, is ``unread``:
-    it says nothing about the program itself.
+    it says nothing about the program itself. ``unpinned`` leaves this
+    process's own ``CLAUDE_BIN`` out: what a start picks when nothing names a
+    program.
     """
     args = ["--report"] + ([] if binary is None else [binary])
-    proc, problem = _run_door(paths, args, launch_path)
+    proc, problem = _run_door(paths, args, launch_path, unpinned=unpinned)
     if proc is None:
         return Report(None, binary, None, "unread", None, problem)
     rows = dict(line.split("=", 1) for line in proc.stdout.splitlines() if "=" in line)

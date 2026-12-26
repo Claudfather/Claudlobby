@@ -33,6 +33,8 @@ _RANK = {"pass": 0, "warn": 1, "fail": 2}
 #: A run of the daily update that reached its end has had its chance to bring the
 #: bots' copy up.
 _ENDED = ("updated", "unchanged", "failed", "blocked")
+#: A daily update whose last run is older than this has stopped running.
+_STALE = timedelta(days=7)
 
 
 def _number(version: str) -> tuple[int, ...]:
@@ -74,6 +76,25 @@ def _landed(path) -> datetime | None:
         return None
 
 
+def _changed(path, zone) -> datetime | None:
+    """When the file at ``path`` was last written to, in ``zone``."""
+    try:
+        return datetime.fromtimestamp(os.stat(path).st_mtime, zone)
+    except OSError:
+        return None
+
+
+def _stopped_running(record, log, now) -> datetime | None:
+    """When the daily update last ran, if that is more than a week ago: by its
+    record, or with none by its log."""
+    ran = datetime.fromisoformat(record["at"]) if record else _changed(log, now.tzinfo)
+    return ran if ran and now - ran > _STALE else None
+
+
+def _when(at) -> str:
+    return f"{at.day} {at:%b %H:%M}"
+
+
 def _missed(newer, record, updates_on) -> list:
     """The newer installs the daily update did not bring the bots up to.
 
@@ -88,7 +109,7 @@ def _missed(newer, record, updates_on) -> list:
     return [other for other in newer if (landed := _landed(other.path)) and landed < ran]
 
 
-def _program(starts, others, record, updates_on) -> tuple[str, list[str]]:
+def _program(starts, others, record, updates_on, *, stale, log) -> tuple[str, list[str]]:
     """What a start runs, when it runs, beside what else is installed."""
     head = f"bots start {starts.version} ({starts.path})"
     pinned = _PINNED.get(starts.source)
@@ -103,17 +124,30 @@ def _program(starts, others, record, updates_on) -> tuple[str, list[str]]:
         parts.append(f"{head}, but {named.version} is also installed ({named.path})")
         if missed:
             status = "warn"
-            parts.append(f"Update the copy bots start: {RETRY}")
-        else:
+            if not updates_on:
+                parts.append(f"Update the copy bots start: {RETRY}")
+            else:
+                # A run has had its chance and bots still start the older copy:
+                # running the same update again is no help.
+                parts.append("The last daily update did not bring the bots' copy up")
+                if not stale and record["outcome"] in ("updated", "unchanged"):
+                    parts.append(f"Log: {log}")  # the other endings name it themselves
+                parts.append("Remove the copy nobody uses, or name one with CLAUDE_BIN")
+        elif not stale:
             parts.append("The next daily update brings the bots' copy up")
         others = [other for other in others if other is not named]
     else:
         parts.append(head)
-    if others:
-        parts.append("Also installed, started by no bot: " + ", ".join(
-            f"{other.version} ({other.path})" if other.version else f"{other.path} (version not readable)"
-            for other in others))
-    return status, parts
+    return status, parts + _also(others)
+
+
+def _also(others) -> list[str]:
+    """The installs that no bot starts, as a part of the line."""
+    if not others:
+        return []
+    return ["Also installed, started by no bot: " + ", ".join(
+        f"{other.version} ({other.path})" if other.version else f"{other.path} (version not readable)"
+        for other in others)]
 
 
 def _update(record, *, record_broken, updates_on, log, now) -> tuple[str, str]:
@@ -121,13 +155,19 @@ def _update(record, *, record_broken, updates_on, log, now) -> tuple[str, str]:
     if record_broken:
         return "pass", "The update record cannot be read"
     if record is None:
-        return "pass", "No update recorded yet" if updates_on else "The daily update is off, so nothing updates it"
+        if not updates_on:
+            return "pass", "The daily update is off, so nothing updates it"
+        ran = _stopped_running(None, log, now)
+        if ran:
+            return "warn", (f"The daily update last ran {_when(ran)}, going by its log. "
+                            f"Log: {log}. Run it by hand: {RETRY}")
+        return "pass", "No update recorded yet"
     at = datetime.fromisoformat(record["at"])
-    when = f"{at.day} {at:%b %H:%M}"
+    when = _when(at)
     age = now - at
-    if age > timedelta(days=7):
+    if age > _STALE:
         if updates_on:
-            return "warn", f"The daily update last ran {when}. Check: claudlobby host job show {JOB}"
+            return "warn", f"The daily update last ran {when}. Log: {log}. Run it by hand: {RETRY}"
         return "pass", f"The daily update is off; it last ran {when}"
     outcome, why = record["outcome"], record["why"] or "no reason recorded"
     if outcome == "running":
@@ -146,16 +186,47 @@ def _update(record, *, record_broken, updates_on, log, now) -> tuple[str, str]:
     return "pass", ""  # skipped: the pin's own words say why nothing moves it
 
 
-def host_line(starts, others, record, *, record_broken, updates_on, log, now) -> tuple[str, str]:
-    """The computer's line: ``(status, text)``."""
-    if starts.state in ("failed", "missing"):
+def _own_part(bots, found, *, listed) -> tuple[str, str] | None:
+    """What is said of a program that some bots name with CLAUDE_BIN, beside the
+    one in the line's head. A program that runs is named only where ``listed``."""
+    who = ", ".join(bots)
+    if found.state in ("failed", "missing"):
+        return "fail", (f"{who}: the program CLAUDE_BIN names does not run ({found.why}), so a restart will not "
+                        f"bring {'it' if len(bots) == 1 else 'them'} back. Set CLAUDE_BIN to a program that runs")
+    if found.state != "measured":
+        return "warn", f"{who}: could not read the version of the program CLAUDE_BIN names: {found.why}"
+    if not listed:
+        return None
+    return "pass", f"{who} start{'s' if len(bots) == 1 else ''} {found.version} ({found.path}), named by CLAUDE_BIN"
+
+
+def host_line(starts, others, record, *, record_broken, updates_on, log, now, own=(), unknown=()) -> tuple[str, str]:
+    """The computer's line: ``(status, text)``.
+
+    ``starts`` is the program in the line's head: what a bot that names none
+    starts, or the one program every other bot names. None when there is no such
+    program. ``own`` holds ``(bots, report)`` for each further program bots name,
+    and ``unknown`` the bots whose CLAUDE_BIN only their shell can read.
+    """
+    stale = updates_on and not record_broken and _stopped_running(record, log, now)
+    if starts is None:
+        status, parts = "pass", _also(others)
+    elif starts.state in ("failed", "missing"):
         status = "fail"
         parts = [f"the program bots start does not run ({starts.why}): a bot that restarts will not come back",
                  f"Repair: {_REPAIR.get(starts.source, RETRY)}"]
     elif starts.state != "measured":
         status, parts = "warn", [f"could not read the version bots start: {starts.why}"]
     else:
-        status, parts = _program(starts, others, record, updates_on)
+        status, parts = _program(starts, others, record, updates_on, stale=stale, log=log)
+    for bots, found in own:
+        said = _own_part(bots, found, listed=starts is None)
+        if said:
+            status = max(status, said[0], key=_RANK.__getitem__)
+            parts.append(said[1])
+    if unknown:
+        parts.append(f"What {', '.join(unknown)} start{'s' if len(unknown) == 1 else ''} is not known: "
+                     "CLAUDE_BIN needs a shell to be read")
     update, sentence = _update(record, record_broken=record_broken, updates_on=updates_on, log=log, now=now)
     status = max(status, update, key=_RANK.__getitem__)
     return status, ". ".join(part.rstrip(".") for part in [*parts, sentence] if part)
@@ -231,18 +302,40 @@ class ClaudeCode:
         self.fleets: dict[str, list[dict]] = {}
         self._reports: dict = {}
         self._own_programs: set[str] = set()
+        #: Each program a bot starts, with those bots; None for what a start picks by itself.
+        self._programs: dict[str | None, list[str]] = {}
+        self._unknown: list[str] = []
         self._shown: dict | None = None
 
-    def _starts(self, own: str | None = None):
-        """The report on the program a start runs, measured once per program.
+    def _program_of(self, name, bot, paths) -> tuple[str | None, bool]:
+        """What a start of this bot gets as CLAUDE_BIN: ``(program, True)``,
+        ``(None, True)`` when nothing names one, ``(None, False)`` when only its
+        shell can read the value.
 
-        ``own`` is a bot's own CLAUDE_BIN; without one a bot starts what the
-        environment being read says.
+        A start reads the ``.env`` levels and then what fleet.yaml gives the bot
+        itself, so this does too.
         """
-        key = ("bot", own) if own else ("default", os.environ.get("CLAUDE_BIN"))
-        if key not in self._reports:
-            self._reports[key] = claude_version.report(self.paths, own or None)
-        return self._reports[key]
+        from .env_tiers import IN_FLEET_YAML, with_fleet_yaml
+        from .path_audit import _anchor_values, _resolve_anchor_tokens
+
+        found = with_fleet_yaml(paths.env_resolved(name), name, bot, paths).get("CLAUDE_BIN")
+        value = found.value if found else ""
+        if "$" in value and found.tier not in IN_FLEET_YAML:  # fleet.yaml's are resolved already
+            value = _resolve_anchor_tokens(value, _anchor_values(bot, paths))
+        if "$" in value:
+            return None, False
+        return value or None, True
+
+    def _starts(self, program: str | None):
+        """The report on what a bot starts, measured once per program: the one its
+        CLAUDE_BIN names, or with None what a start picks by itself."""
+        if program not in self._reports:
+            if program is None:
+                found = claude_version.report(self.paths, unpinned=True)
+            else:
+                found = claude_version.report(self.paths, program)._replace(source="env")
+            self._reports[program] = found
+        return self._reports[program]
 
     def check_fleet(self, fleet, report, paths=None) -> None:
         """Add the fleet's line about its running Claude Code bots."""
@@ -253,11 +346,15 @@ class ClaudeCode:
                     continue
                 self.used = True  # a computer with no such bot gets no line
                 running, version = native_session.running_version((paths or self.paths).bot_runtime(name))
-                own = bot.env.get("CLAUDE_BIN")
-                if own:
-                    self._own_programs.add(os.path.realpath(own))
+                program, known = self._program_of(name, bot, paths or self.paths)
+                if known:
+                    self._programs.setdefault(program, []).append(f"{fleet.name}/{name}")
+                else:
+                    self._unknown.append(f"{fleet.name}/{name}")
+                if program:
+                    self._own_programs.add(os.path.realpath(program))
                 rows.append({"bot": name, "running": running, "version": version,
-                             "starts": self._starts(own).version})
+                             "starts": self._starts(program).version if known else None})
             self.fleets[fleet.name] = [{key: row[key] for key in ("bot", "running", "version")} for row in rows]
             line = bots_line(rows)
             if line:
@@ -268,22 +365,33 @@ class ClaudeCode:
     def host_check(self) -> tuple[str, str]:
         """The computer's line, ``(status, text)``; fills :meth:`as_dict`."""
         try:
-            starts = self._starts()
-            others = [other for other in other_installs(
-                starts, self.paths.root, lambda program: claude_version.report(self.paths, program))
+            # The line's head: what a bot that names no program starts, else the
+            # one program every other bot names. A program nobody starts is no head.
+            head = None if None in self._programs else (
+                next(iter(self._programs)) if len(self._programs) == 1 else False)
+            starts = None if head is False else self._starts(head)
+            own = [(bots, self._starts(program)) for program, bots in self._programs.items()
+                   if program is not None and program != head]
+            first = starts or (own[0][1] if own else None)  # whose launch PATH to look along
+            others = [] if first is None else [other for other in other_installs(
+                first, self.paths.root, lambda program: claude_version.report(self.paths, program))
                 if os.path.realpath(other.path) not in self._own_programs]
             state = Path(self.paths.root) / "state"
             record, broken = read_record(state / "claude-update.json")
             updates_on = _updates_on()
             self._shown = {
-                "starts": {"version": starts.version, "path": starts.path, "why": starts.why,
-                           "pinned_by": {"env": "CLAUDE_BIN", "setup": "website setup"}.get(starts.source)},
+                "starts": None if starts is None else {
+                    "version": starts.version, "path": starts.path, "why": starts.why,
+                    "pinned_by": {"env": "CLAUDE_BIN", "setup": "website setup"}.get(starts.source)},
+                "bot_programs": [{"path": found.path, "version": found.version, "why": found.why, "bots": bots}
+                                 for bots, found in own],
+                "bots_not_known": self._unknown,
                 "other_installs": [{"path": other.path, "version": other.version} for other in others],
                 "last_update": record,
                 "updates_on": updates_on,
             }
             return host_line(starts, others, record, record_broken=broken, updates_on=updates_on,
-                             log=state / "claude-update.log", now=self.now)
+                             log=state / "claude-update.log", now=self.now, own=own, unknown=self._unknown)
         except Exception as exc:  # as above
             self._shown = {"error": str(exc)}
             return "warn", f"could not be checked: {exc}"

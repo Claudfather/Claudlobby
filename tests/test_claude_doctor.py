@@ -96,14 +96,16 @@ def test_an_older_program_that_bots_start_beside_a_newer_one_is_a_warning(tmp_pa
     status, text = beside([other], source=source)
     assert status == "warn"
     assert "bots start 2.1.240 (/usr/bin/claude), but 2.1.358 is also installed" in text
-    assert f"Update the copy bots start: {RETRY}" in text
-    assert "Remove" not in text
+    assert f"The last daily update did not bring the bots' copy up. Log: {LOG}. " in text
+    assert "Remove the copy nobody uses, or name one with CLAUDE_BIN" in text
+    assert RETRY not in text, "the run that did not help is not offered again"
 
 
 @pytest.mark.parametrize("outcome", ["updated", "unchanged", "failed", "blocked"])
 def test_every_way_a_run_ends_counts_as_a_run_since_the_copy_landed(tmp_path, outcome):
     status, text = beside([installed(tmp_path)], outcome)
-    assert status == "warn" and f"Update the copy bots start: {RETRY}" in text
+    assert status == "warn" and "did not bring the bots' copy up" in text
+    assert text.count(LOG) == 1 and "Update the copy bots start" not in text
 
 
 def test_a_newer_copy_that_landed_after_the_last_update_is_information(tmp_path):
@@ -198,11 +200,39 @@ def test_no_record_yet_is_information_and_says_when_nothing_updates():
     assert status == "pass" and text.endswith("The daily update is off, so nothing updates it")
 
 
+def test_a_newer_copy_beside_an_update_that_has_stopped_running_gets_no_promise(tmp_path):
+    now = datetime.now(timezone.utc)
+    last = {"at": (now - timedelta(days=8)).isoformat(), "outcome": "unchanged",
+            "from": "2.1.240", "to": "2.1.240", "why": None}
+    status, text = claude_doctor.host_line(
+        seen("2.1.240", source="path", path="/usr/bin/claude"), [installed(tmp_path)], last,
+        record_broken=False, updates_on=True, log=LOG, now=now)
+    assert status == "warn" and "The next daily update" not in text
+    assert f"Run it by hand: {RETRY}" in text
+
+
+def test_an_update_that_is_on_and_has_no_record_is_dated_by_its_log(tmp_path):
+    log = tmp_path / "claude-update.log"
+    log.write_text("x")
+
+    def at(days, updates_on=True):
+        when = (NOW - timedelta(days=days)).timestamp()
+        os.utime(log, (when, when))
+        return claude_doctor.host_line(seen(), [], None, record_broken=False,
+                                       updates_on=updates_on, log=log, now=NOW)
+
+    assert at(1) == ("pass", "bots start 2.1.358 (/srv/lobby/state/bin/claude). No update recorded yet")
+    status, text = at(8)
+    assert status == "warn"
+    assert f"The daily update last ran 12 Jan 12:00, going by its log. Log: {log}. Run it by hand: {RETRY}" in text
+    assert at(8, updates_on=False)[0] == "pass"
+
+
 def test_an_old_record_warns_only_while_the_daily_update_is_on():
     old = record(age=timedelta(days=8))
     status, text = line(last=old)
     assert status == "warn"
-    assert "The daily update last ran 12 Jan 12:00. Check: claudlobby host job show claude-update" in text
+    assert f"The daily update last ran 12 Jan 12:00. Log: {LOG}. Run it by hand: {RETRY}" in text
     status, text = line(last=old, updates_on=False)
     assert status == "pass" and "The daily update is off" in text
 
@@ -466,7 +496,8 @@ def fleet(**bots):
 def checker(tmp_path, monkeypatch, **options):
     pin = stub(tmp_path, healthy("2.1.358"))
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    monkeypatch.setenv("CLAUDE_BIN", str(pin))
+    monkeypatch.delenv("CLAUDE_BIN", raising=False)
+    (paths(tmp_path).root / ".env").write_text(f"CLAUDE_BIN={pin}\n")
     monkeypatch.setattr(claude_doctor, "other_installs", lambda *a, **k: [])
     return claude_doctor.ClaudeCode(paths(tmp_path), now=NOW, **options)
 
@@ -507,3 +538,99 @@ def test_a_check_that_breaks_is_a_warning_never_a_crash(tmp_path, monkeypatch):
     assert [(c.name, c.status) for c in report.checks] == [("claude-code-running", "warn")]
     assert claude.host_check() == ("warn", "could not be checked: boom")
     assert claude.as_dict() == {"error": "boom"}
+
+
+# --- what each bot starts ------------------------------------------------------
+
+RUNS = seen("2.1.358")
+BROKEN = seen(None, state="failed", source="path", path="/usr/bin/claude", why="exit 1")
+
+
+def own(path, version="2.1.358", **about):
+    return seen(version, source=None, path=path, **about)
+
+
+def computer(tmp_path, monkeypatch, *, default=RUNS, programs=()):
+    """A doctor run whose programs are made up: ``default`` for a bot that names none."""
+    asked, known = [], {one.path: one for one in programs}
+
+    def report(paths, binary=None, **options):
+        asked.append(binary)
+        return default if binary is None else known[binary]
+
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("CLAUDE_BIN", raising=False)
+    monkeypatch.setattr(claude_version, "report", report)
+    monkeypatch.setattr(claude_doctor, "other_installs", lambda *a, **k: [])
+    monkeypatch.setattr(native_session, "running_version", lambda bot_dir: (False, None))
+    return claude_doctor.ClaudeCode(paths(tmp_path), now=NOW), asked
+
+
+def checked(claude, **envs):
+    """The computer's line, after one fleet whose bots have these ``env:`` in fleet.yaml."""
+    from claudlobby.doctor import DoctorReport
+
+    report = DoctorReport()
+    claude.check_fleet(SimpleNamespace(name="alpha", bots={
+        name: SimpleNamespace(agent_cli="claude", bot_id=name, env=env, secret_files={})
+        for name, env in envs.items()}), report)
+    assert not [check for check in report.checks if "could not be checked" in check.detail]
+    return claude.host_check()
+
+
+def test_the_computers_program_that_no_bot_starts_is_no_failure(tmp_path, monkeypatch):
+    claude, asked = computer(tmp_path, monkeypatch, default=BROKEN, programs=[own("/opt/a/claude")])
+    named = {"CLAUDE_BIN": "/opt/a/claude"}
+    status, text = checked(claude, one=named, two=named)
+    assert status == "pass"
+    assert text.startswith("bots start 2.1.358 (/opt/a/claude), pinned by CLAUDE_BIN")
+    assert asked == ["/opt/a/claude"], "one start, and none of the program nobody uses"
+
+
+def test_a_bots_own_program_that_does_not_run_fails_with_its_name(tmp_path, monkeypatch):
+    broken = own("/opt/b/claude", None, state="failed", why="exit 1")
+    claude, _asked = computer(tmp_path, monkeypatch, programs=[broken])
+    status, text = checked(claude, one={}, two={"CLAUDE_BIN": "/opt/b/claude"})
+    assert status == "fail" and text.startswith("bots start 2.1.358")
+    assert ("alpha/two: the program CLAUDE_BIN names does not run (exit 1), "
+            "so a restart will not bring it back") in text
+    assert claude.as_dict()["bot_programs"] == [
+        {"path": "/opt/b/claude", "version": None, "why": "exit 1", "bots": ["alpha/two"]}]
+
+
+def test_claude_bin_from_a_bots_env_file_is_that_bots_program(tmp_path, monkeypatch):
+    broken = own("/opt/b/claude", None, state="missing", why="not found")
+    claude, _asked = computer(tmp_path, monkeypatch, programs=[broken])
+    folder = paths(tmp_path).bot_runtime("two")
+    folder.mkdir(parents=True)
+    (folder / ".env").write_text("CLAUDE_BIN=/opt/b/claude\n")
+    status, text = checked(claude, one={}, two={})
+    assert status == "fail" and "alpha/two: the program CLAUDE_BIN names does not run" in text
+
+
+@pytest.mark.parametrize("level", ["yaml", "env file"])
+def test_claude_bin_under_a_folder_of_the_installation_is_read_as_a_start_reads_it(tmp_path, monkeypatch, level):
+    program = str(tmp_path / "root" / "tools" / "claude")
+    claude, asked = computer(tmp_path, monkeypatch, programs=[own(program)])
+    written = "$CLAUDLOBBY_ROOT/tools/claude"
+    if level == "env file":
+        (paths(tmp_path).root / ".env").write_text(f'CLAUDE_BIN="{written}"\n')
+    status, _text = checked(claude, one={"CLAUDE_BIN": written} if level == "yaml" else {})
+    assert status == "pass" and asked == [program]
+
+
+def test_claude_bin_that_needs_a_shell_is_not_known_and_never_a_failure(tmp_path, monkeypatch):
+    claude, asked = computer(tmp_path, monkeypatch)
+    status, text = checked(claude, one={}, two={"CLAUDE_BIN": "$NOWHERE/claude"})
+    assert status == "pass"
+    assert "What alpha/two starts is not known: CLAUDE_BIN needs a shell to be read" in text
+    assert asked == [None]
+
+
+def test_bots_with_different_programs_and_none_on_the_computers_are_each_named(tmp_path, monkeypatch):
+    claude, asked = computer(tmp_path, monkeypatch, default=BROKEN,
+                             programs=[own("/opt/a/claude"), own("/opt/b/claude", "2.1.350")])
+    status, text = checked(claude, one={"CLAUDE_BIN": "/opt/a/claude"}, two={"CLAUDE_BIN": "/opt/b/claude"})
+    assert status == "pass" and None not in asked
+    assert "alpha/one starts 2.1.358 (/opt/a/claude), named by CLAUDE_BIN" in text
+    assert "alpha/two starts 2.1.350 (/opt/b/claude), named by CLAUDE_BIN" in text
