@@ -230,6 +230,9 @@ SYSTEM_EVENT_SEVERITY: dict[str, str] = {
     # fleet-pulse pushes it to the manager, but as routing, not a fault.
     "worker_unassigned": "notice",
     "pane_stuck": "notice",
+    # #3229: a turn that waits on a command the bot started, past the threshold of
+    # activity_stuck and under its hour; one row for each wait, no push.
+    "activity_waiting": "notice",
     "wip_uncommitted": "notice",
     # #2332: a browser outside a render scope, pushed to the manager once; a report,
     # never a fault the pulse can fix, and the pulse never stops it.
