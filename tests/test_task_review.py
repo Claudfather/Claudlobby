@@ -190,11 +190,15 @@ def test_a_short_commit_or_a_bad_request_id_is_refused_first(team, given):
     assert not team.github.calls
 
 
-@pytest.mark.parametrize("broken", [{"broken": "review"}, {"elsewhere": 5}])
-def test_without_a_confirmed_address_nothing_is_reported_or_set(team, broken):
+@pytest.mark.parametrize("broken, says, again", [
+    ({"broken": "review"}, "GitHub refused the review: gh exit 1, HTTP 422", False),
+    ({"broken": "answer"}, "GitHub did not confirm the review: gh exit 1.", True),
+    ({"elsewhere": 5}, "GitHub did not confirm the review", True)])
+def test_without_a_confirmed_address_nothing_is_reported_or_set(team, broken, says, again):
     team.github.set(**broken)
     error = team.review(expected=6)["error"]
-    assert "GitHub did not confirm the review" in error["message"] and error["retryable"]
+    assert says in error["message"]
+    assert (error["retryable"], "Run the same command again" in (error["hint"] or "")) == (again, again)
     assert not team.doors and not team.github.statuses
 
 
@@ -284,8 +288,9 @@ def test_an_approval_of_another_commit_or_one_not_counted_is_no_status():
         assert review_queries.team_status({"blocking": [], "resolved": resolved}, "bot:f/w1", HEAD, True, str) is None
 
 
-def test_a_login_that_may_not_set_a_status_ends_well_and_says_so(team):
-    team.github.set(broken="no right")
+@pytest.mark.parametrize("broken", ["no right", "not shown"])
+def test_a_login_that_may_not_set_a_status_ends_well_and_says_so(team, broken):
+    team.github.set(broken=broken)
     said = team.said()
     assert 'No "Team review" status: this GitHub login may not set one on org/repo.' in said
     assert "The review and the report stand." in said and "Commit statuses: read and write" in said
@@ -301,6 +306,13 @@ def test_a_status_that_failed_for_another_reason_is_set_by_the_next_run(team, br
     team.github.set(broken="")
     assert team.review()["data"]["status"]["state"] == "success"
     assert len(team.github.sent) == len(team.doors) == 1
+
+
+def test_a_status_that_github_refuses_is_not_asked_for_again(team):
+    team.github.set(broken="refused")
+    out = team.review(expected=6)
+    assert "the review and the report stand, but no status was set: gh exit 1, HTTP 422" in out["error"]["message"]
+    assert (out["error"]["retryable"], out["error"]["hint"]) == (False, None) and out["data"]["report_id"]
 
 
 # --- running it again ----------------------------------------------------------------------------
@@ -353,6 +365,10 @@ def test_opened_by_is_the_bot_whose_record_has_the_pull_requests_address(team):
     team.opened("bot:f/w2", kind="pr edit")          # not its opening
     assert team.assessed()["opened_by"] is None
     team.opened("bot:g/w3", url=LPR_URL.replace("org/repo", "Org/Repo"))
+    team.opened("bot:f/w1", url=LPR_URL + "#" + "x" * 20000)  # a record cut at its limit is no JSON
+    team.opened("bot:f/w1", kind="pr create" + "x" * 20000)
+    with ro(team.root) as conn:
+        assert conn.execute("SELECT count(*) FROM events WHERE detail_truncated = 1").fetchone()[0] == 2
     assert team.assessed()["opened_by"] == "bot:g/w3"
 
 

@@ -312,7 +312,7 @@ claudlobby --json task review OWNER/REPO --pr N --commit FULL_SHA --approve --bo
 claudlobby --json task review OWNER/REPO --pr N --commit FULL_SHA --request-changes --body-file FILE --assignment ASSIGNMENT_ID --request-id UUID
 ```
 
-Bots only, never the bot that opened the PR, and only on the PR's newest commit while it is open.
+Bots only, never the bot on record as having opened the PR, and only on the PR's newest commit while it is open.
 The file holds your findings without a verdict line. In order, the command posts one signed review
 (always as a comment, never as GitHub's own approval), files the reviewed report with its address (on
 the assignment, which ends its whole task, or without one to the fleet manager), and sets the commit
@@ -327,6 +327,7 @@ status `Team review` from what `task reviews` then resolves:
 A bot can set this status itself, the reviewed bot included, so only a person's own approval on
 GitHub is independent. Where the login may not set a status, the review and the report stand and the
 command says so. Run again, it finds what is already done and does only the rest; the status is set again.
+It says what held when the last review was delivered. `task reviews` is what counts.
 
 ## Deadline watch
 

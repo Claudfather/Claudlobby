@@ -3,8 +3,8 @@
 
 It answers the four calls that command makes, from $FAKE_GITHUB/state.json, and refuses any other. What it is
 sent stays there. ``broken`` in the state names what fails: "review" (GitHub refuses it), "answer" (GitHub has
-the review and its answer is lost), "status" (a server error), "no right" (the login may not set a status) and
-"limit" (a rate limit). It never opens a network connection."""
+the review and its answer is lost), "status" (a server error), "no right" and "not shown" (the login may not set a
+status), "refused" (GitHub refuses it) and "limit" (a rate limit). It never opens a network connection."""
 
 import json
 import os
@@ -49,9 +49,11 @@ elif args == ["api", "--method", "POST", f"repos/{REPO}/pulls/{N}/reviews", "--i
     answer = {"id": n, "node_id": f"PRR_{n}", "submitted_at": at, "user": {"login": state["me"] + "[bot]"},
               "html_url": f"https://github.com/{REPO}/pull/{state.get('elsewhere') or N}#pullrequestreview-{n}"}
 elif args[:3] == ["api", "--method", "POST"] and re.fullmatch(f"repos/{REPO}/statuses/[0-9a-f]{{40}}", args[3]):
-    if state["broken"] in ("status", "no right", "limit"):
-        stop({"status": "gh: Server Error (HTTP 502)", "no right": "gh: Resource not accessible by integration (HTTP 403)",
-              "limit": "gh: API rate limit exceeded (HTTP 403)"}[state["broken"]])
+    refusals = {"status": "gh: Server Error (HTTP 502)", "no right": "gh: Resource not accessible by integration (HTTP 403)",
+                "not shown": "gh: Not Found (HTTP 404)", "refused": "gh: Validation Failed (HTTP 422)",
+                "limit": "gh: API rate limit exceeded (HTTP 403)"}
+    if state["broken"] in refusals:
+        stop(refusals[state["broken"]])
     answer = sent()
     state["statuses"].append({"commit": args[3][-40:], **answer})
 else:

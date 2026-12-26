@@ -756,25 +756,24 @@ def assess_payloads(conn: sqlite3.Connection, payloads: list[dict], repo: str) -
 #: The commit status `task review` sets. Any login with the right may set it, the reviewed bot's
 #: included, so only a person's own approval on GitHub is independent.
 STATUS_CONTEXT = "Team review"
-_POST_TIMEOUT_S = 120
 
 
 class NotAccepted(RuntimeError):
-    """GitHub, or the `gh` on PATH, did not take what was sent. ``status`` is the HTTP status gh named."""
+    """GitHub, or the `gh` on PATH, did not take what was sent. ``status`` is the HTTP status gh named, and
+    ``final`` says that GitHub refused it, so the same again gets the same answer."""
 
     def __init__(self, why: str, status: int | None = None):
         super().__init__(why)
-        self.status = status
+        self.status, self.final = status, status is not None and 400 <= status < 500 and status != 429
 
 
 def _post(endpoint: str, document: dict) -> dict:
     """POST one JSON document with the `gh` on PATH: a bot's is the wrapper that signs and records a post.
-    What it says on standard error goes on to this command's."""
+    What it says on standard error goes on to this command's. It has no time limit: a post that is given up on can
+    still arrive."""
     try:
         proc = subprocess.run(["gh", "api", "--method", "POST", endpoint, "--input", "-"],
-                              input=json.dumps(document), capture_output=True, text=True, timeout=_POST_TIMEOUT_S)
-    except subprocess.TimeoutExpired as exc:
-        raise NotAccepted(f"no answer within {_POST_TIMEOUT_S} s") from exc
+                              input=json.dumps(document), capture_output=True, text=True)
     except OSError as exc:
         raise NotAccepted(f"gh could not run ({type(exc).__name__})") from exc
     if proc.stderr:

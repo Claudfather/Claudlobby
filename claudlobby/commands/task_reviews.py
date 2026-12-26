@@ -232,8 +232,9 @@ def _deliver(args, scope, data, lines) -> None:
         else:
             review = {**review, "url": review_queries.fetch_review_urls(repo, args.pr)[review["id"]]}
     except review_queries.NotAccepted as exc:
-        raise CommandFailure("unavailable", f"GitHub did not confirm the review: {exc}. No report was filed and no status set",
-                             hint=_AGAIN, retryable=True) from exc
+        said = "GitHub refused the review" if exc.final else "GitHub did not confirm the review"
+        raise CommandFailure("unavailable", f"{said}: {exc}. No report was filed and no status set",
+                             hint=None if exc.final else _AGAIN, retryable=not exc.final) from exc
     except (review_queries.ReviewUrlsUnavailable, KeyError) as exc:
         why = "GitHub's list doesn't have it yet" if isinstance(exc, KeyError) else str(exc)
         raise CommandFailure("unavailable", f"the review is posted, but its address can't be read: {why}. No report was "
@@ -280,7 +281,8 @@ def _deliver(args, scope, data, lines) -> None:
         lines.append(f'{review_queries.STATUS_CONTEXT} on {commit}: {status[0]}, "{status[1]}"')
     except review_queries.NotAccepted as exc:
         if exc.status not in (403, 404):
-            raise CommandFailure("unavailable", f"no status was set: {exc}", hint=_AGAIN, retryable=True) from exc
+            raise CommandFailure("unavailable", f"the review and the report stand, but no status was set: {exc}",
+                                 hint=None if exc.final else _AGAIN, retryable=not exc.final) from exc
         data["no_status"] = _MAY_NOT_SET.format(context=review_queries.STATUS_CONTEXT, repo=repo)
         lines.append(data["no_status"])
     if failure:
@@ -305,8 +307,9 @@ def _review(args) -> CommandOutput:
     except CommandFailure as exc:
         if data["review_url"] is None:
             raise
-        raise CommandFailure(exc.error.code, exc.error.message, hint=exc.error.hint or _AGAIN, retryable=exc.error.retryable,
-                             data=data, release_id=exc.release_id, partial_lines=tuple(lines)) from exc
+        raise CommandFailure(exc.error.code, exc.error.message, retryable=exc.error.retryable,
+                             hint=exc.error.hint or (_AGAIN if exc.error.retryable else None), data=data,
+                             release_id=exc.release_id, partial_lines=tuple(lines)) from exc
 
 
 def dispatch(args) -> CommandOutput:
