@@ -105,6 +105,8 @@ def test_only_on_a_mac_is_a_stop_that_was_done_looked_at_again(scene, monkeypatc
         item["intent"]["manager"] = manager
         if key in ("job", "timer"):
             item["stop"] = "done"
+    scene.store.record["scope"] = operation.consumer_scope(
+        [item["intent"] for item in scene.store.record["consumers"].values()])
     scene.quiesce()
     assert sorted(key for key, _ in seen) == again and {stops for _, stops in seen} <= {0}
     assert {key for key, _ in scene.stops} == set(scene.store.record["consumers"]) - {"job", "timer"}

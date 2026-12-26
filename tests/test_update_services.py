@@ -405,6 +405,41 @@ def test_a_bot_that_went_down_with_the_computer_is_stopped_as_any_bot(tmp_path, 
         assert native.state == "unchanged unloaded inactive" and installed.exists()
 
 
+@pytest.mark.parametrize("parked_by", ["this stop", "a stop that was cut off", "an older version"])
+def test_a_bot_that_went_down_with_the_computer_is_put_back_and_runs(tmp_path, monkeypatch, parked_by):
+    """Its unit file has one place while it is away, whatever is known about its session: the stop, a second stop and
+    the restore all look there, and so does the cleaning at the end."""
+    request_id = "00000000-0000-4000-8000-000000000001"
+    row = _drifted_row(tmp_path, "enabled loaded active", bot_binding=[str(tmp_path), "example", str(tmp_path)],
+                       disposition="running", parking_request=request_id)
+    declarations(monkeypatch, row)
+    store, native, key = Store(tmp_path, row), Native(), row["target"]
+    installed, parked = Path(services._file(row)), tmp_path / "update-work" / "native" / services._hash(row)
+    store.record["request_id"], unit = request_id, installed.read_bytes()
+    native.state = "enabled loaded activating"
+    assert services.mark_session_gone(store, key, native)
+    if parked_by == "a stop that was cut off":
+        native.fail_pause = True
+        with pytest.raises(RuntimeError):
+            services.quiesce_consumer(store, key, native)
+        native.state = "masked-runtime masked inactive"
+    elif parked_by == "an older version":  # It did not hand the mark on.
+        parked.parent.mkdir(parents=True)
+        installed.rename(parked)
+        store.record["consumers"][key].update(park="done", stop="pending")
+        native.state = "masked-runtime masked inactive"
+    services.quiesce_consumer(store, key, native)
+    assert store.record["consumers"][key]["stop"] == "done" and not installed.exists() and parked.read_bytes() == unit
+
+    monkeypatch.setattr(services, "_prepare_bot_readiness", lambda *_: None)
+    monkeypatch.setattr(services, "_wait_bot_readiness", lambda *_: True)
+    assert services.restore_consumer(store, key, native, {"data_root": str(tmp_path)})["restore"] == "done"
+    assert installed.read_bytes() == unit and native.state == "enabled loaded active"
+    store.record.update(phase="done", health_errors={}, maintenance=False, config_committed=True)
+    services.retire_native_parking(store, store.record)
+    assert list(parked.parent.iterdir()) == []
+
+
 @pytest.mark.parametrize("now, step", [
     ("disabled loaded activating", "Run systemctl --user enable {key}"),
     ("masked-runtime masked inactive", "Run systemctl --user unmask --runtime {key}"),

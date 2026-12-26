@@ -611,7 +611,9 @@ def _darwin(adapter, row):
 
 
 def _park_path(store, row):
-    return store.work / "native" / _hash(row)
+    # ``session_gone`` says how a stop went, not what the bot is. Left in, it would name another place, where the
+    # restore does not look, and the bot would not come back.
+    return store.work / "native" / _hash({name: value for name, value in row.items() if name != "session_gone"})
 
 
 def retire_native_parking(store, record):
