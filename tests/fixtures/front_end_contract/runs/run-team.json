@@ -1,0 +1,415 @@
+{
+  "door": "The computer guide with `run_team`; no page of the website sends it yet",
+  "about": "`cards` are the questions the computer put to the person, in order, as `action` and `scope`; `answer` is what the run came to. The messages around them are in `every-frame-of-a-yes`; in the others a stand-in for the page took the cards and answered. It stops one whole team, or takes its stop back. The stops are real records; what each bot was doing is made up by the test.",
+  "command_line": "`claudlobby --fleet TEAM fleet stop`, with `--now` or with `--cancel`.",
+  "guesses": {
+    "cards[].scope.bots[].step": "Read from the bot's own marks and one look at its screen when the card is made, so it can be over a moment later. `cant_tell` isn't `none`."
+  },
+  "cases": {
+    "said-no": {
+      "about": "The card: every bot, the lead last because it stops last. Nothing changed.",
+      "world": "run_team",
+      "request": {
+        "run_team": {
+          "fleet": "web-app",
+          "do": "stop"
+        }
+      },
+      "cards": [
+        {
+          "action": "stop_team",
+          "scope": {
+            "fleet": "web-app",
+            "now": false,
+            "expires_at": 1800000600.0,
+            "bots": [
+              {
+                "bot": "engineer",
+                "lead": false,
+                "state": "running",
+                "step": "none"
+              },
+              {
+                "bot": "lead",
+                "lead": true,
+                "state": "running",
+                "step": "none"
+              }
+            ]
+          }
+        }
+      ],
+      "refused": {
+        "code": "declined",
+        "data": {}
+      }
+    },
+    "an-update-runs": {
+      "about": "An update stops and starts the bots itself. Refused with no card; try again when it is done.",
+      "world": "run_team",
+      "request": {
+        "run_team": {
+          "fleet": "web-app",
+          "do": "stop"
+        }
+      },
+      "cards": [],
+      "refused": {
+        "code": "busy",
+        "data": {}
+      }
+    },
+    "every-frame-of-a-yes": {
+      "about": "The page's `decide` carries `now`: `false` lets the engineer finish its step. The lead waits for its team.",
+      "world": "run_team",
+      "request": {
+        "run_team": {
+          "do": "stop",
+          "fleet": "web-app"
+        }
+      },
+      "frames": [
+        {
+          "computer": {
+            "profile": "owner-setup-v1",
+            "seq": 1,
+            "session_id": "00000000000000000000000000000001",
+            "type": "hello",
+            "version": 1
+          }
+        },
+        {
+          "page": {
+            "type": "start",
+            "profile": "owner-setup-v1",
+            "expected_uid": 1000,
+            "source_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "binding_sha256": null,
+            "finish_setup": null,
+            "update_record": null,
+            "run_team": {
+              "fleet": "web-app",
+              "do": "stop"
+            },
+            "version": 1,
+            "seq": 1,
+            "session_id": "00000000000000000000000000000001"
+          }
+        },
+        {
+          "computer": {
+            "digest": "0000000000000000000000000000000000000000000000000000000000000001",
+            "proposal": {
+              "action": "stop_team",
+              "expires_at": 1800000300.0,
+              "scope": {
+                "bots": [
+                  {
+                    "bot": "engineer",
+                    "lead": false,
+                    "state": "running",
+                    "step": "running"
+                  },
+                  {
+                    "bot": "lead",
+                    "lead": true,
+                    "state": "running",
+                    "step": "none"
+                  }
+                ],
+                "expires_at": 1800000600.0,
+                "fleet": "web-app",
+                "now": false
+              }
+            },
+            "proposal_id": "00000000000000000000000000000002",
+            "seq": 2,
+            "session_id": "00000000000000000000000000000001",
+            "type": "proposal",
+            "version": 1
+          }
+        },
+        {
+          "page": {
+            "type": "decide",
+            "proposal_id": "00000000000000000000000000000002",
+            "digest": "0000000000000000000000000000000000000000000000000000000000000001",
+            "approve": true,
+            "now": false,
+            "version": 1,
+            "seq": 2,
+            "session_id": "00000000000000000000000000000001"
+          }
+        },
+        {
+          "computer": {
+            "bots": [
+              {
+                "bot": "engineer",
+                "state": "stopping",
+                "waits_for": "step"
+              },
+              {
+                "bot": "lead",
+                "state": "stopping",
+                "waits_for": "team"
+              }
+            ],
+            "fleet": "web-app",
+            "seq": 3,
+            "session_id": "00000000000000000000000000000001",
+            "state": "team_stopping",
+            "type": "result",
+            "version": 1
+          }
+        }
+      ]
+    },
+    "pressed-again-while-it-stops": {
+      "about": "Also from another browser, or after a line that broke: nothing is left to approve, so there is no card.",
+      "world": "run_team",
+      "request": {
+        "run_team": {
+          "fleet": "web-app",
+          "do": "stop"
+        }
+      },
+      "cards": [],
+      "answer": {
+        "state": "team_stopping",
+        "fleet": "web-app",
+        "bots": [
+          {
+            "bot": "engineer",
+            "state": "stopping",
+            "waits_for": "step"
+          },
+          {
+            "bot": "lead",
+            "state": "stopping",
+            "waits_for": "team"
+          }
+        ]
+      }
+    },
+    "kept": {
+      "about": "Both keep running. Taking a stop back needs no card.",
+      "world": "run_team",
+      "request": {
+        "run_team": {
+          "fleet": "web-app",
+          "do": "keep"
+        }
+      },
+      "cards": [],
+      "answer": {
+        "state": "team_kept",
+        "fleet": "web-app",
+        "bots": [
+          {
+            "bot": "engineer",
+            "state": "kept",
+            "waits_for": null
+          },
+          {
+            "bot": "lead",
+            "state": "kept",
+            "waits_for": null
+          }
+        ]
+      }
+    },
+    "nothing-to-take-back": {
+      "about": "No stop waits: the team runs, or it is down already.",
+      "world": "run_team",
+      "request": {
+        "run_team": {
+          "fleet": "web-app",
+          "do": "keep"
+        }
+      },
+      "cards": [],
+      "refused": {
+        "code": "none_waiting",
+        "data": {}
+      }
+    },
+    "a-bot-finishes-its-step": {
+      "about": "Nobody could tell whether the engineer was in the middle of a step when the card was made. The stop itself found that it is.",
+      "world": "run_team",
+      "request": {
+        "run_team": {
+          "fleet": "web-app",
+          "do": "stop"
+        }
+      },
+      "cards": [
+        {
+          "action": "stop_team",
+          "scope": {
+            "fleet": "web-app",
+            "now": false,
+            "expires_at": 1800000600.0,
+            "bots": [
+              {
+                "bot": "engineer",
+                "lead": false,
+                "state": "running",
+                "step": "cant_tell"
+              },
+              {
+                "bot": "lead",
+                "lead": true,
+                "state": "running",
+                "step": "none"
+              }
+            ]
+          }
+        }
+      ],
+      "answer": {
+        "state": "team_stopping",
+        "fleet": "web-app",
+        "bots": [
+          {
+            "bot": "engineer",
+            "state": "stopping",
+            "waits_for": "step"
+          },
+          {
+            "bot": "lead",
+            "state": "stopping",
+            "waits_for": "team"
+          }
+        ]
+      }
+    },
+    "stopped-now": {
+      "about": "The card's own `now` is `true`, so it offers only that. Every bot is down.",
+      "world": "run_team",
+      "request": {
+        "run_team": {
+          "fleet": "web-app",
+          "do": "stop_now"
+        }
+      },
+      "cards": [
+        {
+          "action": "stop_team",
+          "scope": {
+            "fleet": "web-app",
+            "now": true,
+            "expires_at": 1800000600.0,
+            "bots": [
+              {
+                "bot": "engineer",
+                "lead": false,
+                "state": "stopping",
+                "step": "running"
+              },
+              {
+                "bot": "lead",
+                "lead": true,
+                "state": "stopping",
+                "step": "none"
+              }
+            ]
+          }
+        }
+      ],
+      "answer": {
+        "state": "team_stopped",
+        "fleet": "web-app",
+        "bots": [
+          {
+            "bot": "engineer",
+            "state": "stopped",
+            "waits_for": null
+          },
+          {
+            "bot": "lead",
+            "state": "stopped",
+            "waits_for": null
+          }
+        ]
+      }
+    },
+    "stopped-already": {
+      "about": "The team is down, so there is nothing to approve.",
+      "world": "run_team",
+      "request": {
+        "run_team": {
+          "fleet": "web-app",
+          "do": "stop"
+        }
+      },
+      "cards": [],
+      "answer": {
+        "state": "team_stopped",
+        "fleet": "web-app",
+        "bots": [
+          {
+            "bot": "engineer",
+            "state": "stopped",
+            "waits_for": null
+          },
+          {
+            "bot": "lead",
+            "state": "stopped",
+            "waits_for": null
+          }
+        ]
+      }
+    },
+    "a-bot-cannot-be-stopped": {
+      "about": "`failed`: this try didn't prove the engineer down. Its lead waits. The computer tries again by itself while `presence` has the engineer `stopping`; `stop_now` cuts it off.",
+      "world": "run_team",
+      "request": {
+        "run_team": {
+          "fleet": "web-app",
+          "do": "stop"
+        }
+      },
+      "cards": [
+        {
+          "action": "stop_team",
+          "scope": {
+            "fleet": "web-app",
+            "now": false,
+            "expires_at": 1800000600.0,
+            "bots": [
+              {
+                "bot": "engineer",
+                "lead": false,
+                "state": "running",
+                "step": "running"
+              },
+              {
+                "bot": "lead",
+                "lead": true,
+                "state": "running",
+                "step": "none"
+              }
+            ]
+          }
+        }
+      ],
+      "answer": {
+        "state": "team_stopping",
+        "fleet": "web-app",
+        "bots": [
+          {
+            "bot": "engineer",
+            "state": "failed",
+            "waits_for": null
+          },
+          {
+            "bot": "lead",
+            "state": "stopping",
+            "waits_for": "team"
+          }
+        ]
+      }
+    }
+  }
+}
