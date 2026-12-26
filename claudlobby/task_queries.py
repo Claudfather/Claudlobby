@@ -14,13 +14,14 @@ import binascii
 import json
 import sqlite3
 from dataclasses import dataclass
-from typing import Literal, NoReturn
+from typing import Literal, NamedTuple, NoReturn
 from uuid import UUID
 
-from .plane.queries import (ASSIGNMENT_DELIVERIES_SQL, DELIVERY_ATTEMPTS_SQL, DELIVERY_MESSAGE_SQL,
-                            DELIVERY_STATUS_SQL, ESCALATION_IGNORED, EVENT_OCCURRED_AT_SQL)
+from .plane.queries import (ASSIGNMENT_DELIVERIES_SQL, ATTEMPTS_AT_DELIVERIES_SQL, DELIVERIES_OF_ASSIGNMENTS_SQL,
+                            DELIVERY_ATTEMPTS_SQL, DELIVERY_MESSAGE_SQL, DELIVERY_STATUS_SQL, ESCALATION_IGNORED,
+                            EVENT_OCCURRED_AT_SQL, PEOPLE_SQL)
 from .reference_hints import PREFIX_MIN_HEX, ReferenceCandidate, ReferenceHint, id_shape
-from .task_state import Assignment, Task, TaskIssue, TaskSnapshot, legacy_display_id, read_tasks
+from .task_state import TASK_EMITTER, Assignment, Task, TaskIssue, TaskSnapshot, legacy_display_id, read_tasks
 
 ListState = Literal["open", "queued", "assigned", "active", "blocked", "completed", "failed", "cancelled", "all"]
 _STATES = {"open", "queued", "assigned", "active", "blocked", "completed", "failed", "cancelled", "all"}
@@ -542,3 +543,62 @@ def assignment_delivery(conn: sqlite3.Connection, assignment: Assignment) -> Ass
         # The verdict as message_queries.receipt reads the same row.
         (proof[3] if proof else None) or ("unconfirmed" if received is not None else "unknown"),
         conn.execute(EVENT_OCCURRED_AT_SQL, (received,)).fetchone()[0] if received is not None else None)
+
+
+class Instructions(NamedTuple):
+    """How far one assignment's instructions got, and the message that carried them (read_instructions)."""
+
+    state: Literal["none", "typed", "received", "not_in"] | None
+    message_id: str | None
+    #: DELIVERY_STATUS_SQL's verdict on that message.
+    integrity: str | None
+
+
+def _instructions_state(assignment: Assignment, person: bool, message_id: str | None, attempts, proof):
+    if message_id is None:
+        # An older producer did not always link the message to its assignment, so there no link says nothing.
+        return "none" if assignment.emitter == TASK_EMITTER and not person else None
+    if proof is not None and proof[4] is not None:  # the receiver's own row
+        return "not_in" if proof[3] in ("truncated", "altered") else "received"
+    if not attempts:
+        return None
+    return "not_in" if set(attempts.values()) == {"failed"} else "typed"
+
+
+def read_instructions(conn: sqlite3.Connection, assignments) -> dict[str, Instructions]:
+    """By assignment ID, how far the instructions of these assignments got: one answer for every read (#3578).
+
+    The newest delivery counts, as in assignment_delivery.
+    ``none``: no delivery is on record.
+    ``typed``: an attempt typed them, or may have, and nothing shows yet that they arrived.
+    ``received``: they arrived.
+    ``not_in``: every attempt failed, or they arrived cut or altered.
+    None: the record can't tell (an older assignment that names no message, or a delivery without an attempt on
+    record), or a person holds the assignment, and nothing is typed to a person.
+
+    At most four statements for up to 400 assignments, each by index, so no read grows with the fleet's history.
+    """
+    assignments, found = list(assignments), {}
+    for start in range(0, len(assignments), 400):  # SQLite limits the variables of one statement
+        batch = assignments[start:start + 400]
+
+        def rows(sql: str, values):
+            values = sorted(set(values))
+            return conn.execute(sql.format(ph=",".join("?" * len(values))), values).fetchall() if values else ()
+
+        messages = {row[0]: row[1] for row in rows(DELIVERIES_OF_ASSIGNMENTS_SQL, (one.assignment_id for one in batch))}
+        messages.update((one.assignment_id, one.dispatch_message_id) for one in batch if one.dispatch_message_id)
+        attempts: dict[tuple, dict] = {}
+        for message_id, host_uid, fleet_uid, number, event in rows(ATTEMPTS_AT_DELIVERIES_SQL, messages.values()):
+            attempts.setdefault((message_id, host_uid, fleet_uid), {})[number] = event  # each attempt's newest fact
+        proofs = {row[0]: row for row in rows(DELIVERY_STATUS_SQL, messages.values())}
+        people = {row[0] for row in rows(PEOPLE_SQL, (one.assignee_uid for one in batch
+                                                      if one.assignment_id not in messages))}
+        for one in batch:
+            message_id = messages.get(one.assignment_id)
+            proof = proofs.get(message_id)
+            found[one.assignment_id] = Instructions(
+                _instructions_state(one, one.assignee_uid in people, message_id,
+                                    attempts.get((message_id, one.host_uid, one.fleet_uid)), proof),
+                message_id, proof[3] if proof else None)
+    return found

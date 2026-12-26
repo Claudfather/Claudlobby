@@ -11,11 +11,13 @@ in progress while the bot worked on another.
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 
 import pytest
 
 from claudlobby import status as status_mod
-from claudlobby.task_work_queries import BotWork, CurrentWork, read_fleet_work
+from claudlobby.status import OpenAssignment
+from claudlobby.task_work_queries import BotWork, read_fleet_work
 from claudlobby.utilization import compute_bot_utilization
 from tests.test_task_state import _insert, conn  # noqa: F401 — the migrated in-memory plane
 
@@ -101,8 +103,8 @@ def test_one_open_assignment_counts_one_and_unavailable_work_counts_nothing(conn
 
 
 def _two_open():
-    return (CurrentWork("wi_aaaa", "asg_aaaa", "Review Claudlobby #2174 for a merge", "active"),
-            CurrentWork("wi_bbbb", "asg_bbbb", "Review Claudlobby #2176", "assigned"))
+    return (OpenAssignment("wi_aaaa", "asg_aaaa", "Review Claudlobby #2174 for a merge", "active"),
+            OpenAssignment("wi_bbbb", "asg_bbbb", "Review Claudlobby #2176", "assigned"))
 
 
 def test_status_json_carries_the_count_beside_current_task():
@@ -122,6 +124,10 @@ def test_status_table_and_detail_say_when_more_than_one_is_open():
     assert "(+1 open)" in table, "the count must survive the column's truncation"
     detail = status_mod._ANSI_RE.sub("", status_mod.format_bot_detail(bs))
     assert "(1 of 2 open)" in detail
+    # An assignment that is not accepted yet also says how far its instructions got (#3578).
+    typed = tuple(replace(work, instructions_state="typed") for work in _two_open())
+    named = status_mod._ANSI_RE.sub("", status_mod.format_bot_detail(replace(bs, work_assignments=typed)))
+    assert "asg_aaaa / wi_aaaa (active)\n" in named and "asg_bbbb / wi_bbbb (assigned, instructions typed)" in named
     one = status_mod.BotStatus(name="bob", state="working", current_task="Only work", open_assignments=1,
                                work_assignments=_two_open()[:1])
     assert "open)" not in status_mod._ANSI_RE.sub("", status_mod.format_table([one], "f"))

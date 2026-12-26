@@ -103,7 +103,9 @@ A step that fails is **recorded, never guessed around**: add its name to
    read for that bot). With more than one open assignment, `current_task` is the
    first of them (active, then blocked, then assigned, latest transition first), and
    `work_assignments` lists every one with its state: an `assigned` one there may
-   still await delivery. Before dispatching to such a worker, check its `assigned`
+   still await delivery, which its `instructions_state` says (`none`: no delivery is on
+   record; `not_in`: the instructions did not arrive, or not as they were written; `null`:
+   the record can't tell). Before dispatching to such a worker, check its `assigned`
    rows: one still awaiting delivery is delivered with `assignment deliver`, not
    assigned again, and `current_task` is not the only work the worker holds. A
    `null` `pane_state` — with or without `plane_unreachable` set (a fleet with no
