@@ -609,7 +609,7 @@ def test_trial_requires_independent_generation_after_strip_and_rehash(trial):
     before = _read_trial(legacy, package, old)
     after = _read_trial(extended, package, expected)
     assert evidence._compare_evidence(before, after) == {
-        "schedules": "unknown", "policy": "unknown", "models": "unknown"}
+        "schedules": "unknown", "policy": "unknown", "models": "unknown", "effort": "unknown"}
     with pytest.raises(PlanError):
         active_config._validate_snapshot(extended, package.installation)
     with pytest.raises(PlanError):
@@ -630,7 +630,7 @@ def test_trial_requires_independent_generation_after_strip_and_rehash(trial):
     {"schema": "schedule-trial/1"}, {"schema": "schedule-trial/3"},
     {"revision": "b" * 40}, {"render_fingerprint": "d" * 64},
     {"schedules_sha256": None}, {"policy_sha256": "invalid"}, {"models_sha256": "c" * 64},
-    {"other": "private-sentinel"},
+    {"effort_sha256": "c" * 64}, {"other": "private-sentinel"},
     {"schema": True}, {"schedules_sha256": 1}, {"policy_sha256": False},
 ])
 def test_trial_refuses_invalid_evidence_even_when_rehashed(trial, patch):
@@ -703,7 +703,7 @@ def test_trial_compares_renderer_schedules_from_identical_frozen_bytes(
     before = _read_trial(extended, package, expected)
     after = _project_plan(plan, package, before.policy_sha256)
     assert evidence._compare_evidence(before, after) == {
-        "schedules": schedules, "policy": "same", "models": "unknown"}
+        "schedules": schedules, "policy": "same", "models": "unknown", "effort": "unknown"}
     assert (root / "fleet.yaml").read_text() == legacy["fleets"]["example"]["fleet"]
     assert active_config.read_current_config(root, installation=package.installation) == legacy
 
@@ -715,14 +715,14 @@ def test_trial_distinguishes_missing_and_changed_policy(trial):
     for digest, result in ((None, "unknown"), ("d" * 64, "changed"), ("c" * 64, "same")):
         after = _project_plan(plan, package, digest)
         assert evidence._compare_evidence(before, after) == {
-            "schedules": "same", "policy": result, "models": "unknown"}
+            "schedules": "same", "policy": result, "models": "unknown", "effort": "unknown"}
 
 
 def test_trial_never_equates_invalid_digest_types():
-    before = evidence._Projection(True, 0, 1)
-    after = evidence._Projection(1, False, True)
+    before = evidence._Projection(True, 0, 1, False)
+    after = evidence._Projection(1, False, True, 0)
     assert evidence._compare_evidence(before, after) == {
-        "schedules": "unknown", "policy": "unknown", "models": "unknown"}
+        "schedules": "unknown", "policy": "unknown", "models": "unknown", "effort": "unknown"}
 
 
 def test_trial_requires_every_fleet_even_when_no_contexts_are_returned(trial):
@@ -790,7 +790,7 @@ def test_trial_detects_changes_outside_the_merged_job_table(trial, change, resul
         {"example": context}, fleets=("example",), source_revision=expected.revision,
         policy_sha256=before.policy_sha256)
     assert evidence._compare_evidence(before, after) == {
-        "schedules": result, "policy": "same", "models": "unknown"}
+        "schedules": result, "policy": "same", "models": "unknown", "effort": "unknown"}
 
 
 @pytest.mark.parametrize("override", [
@@ -813,6 +813,33 @@ def test_trial_requires_a_known_model_selector_for_every_bot(trial, override):
         {"example": context}, fleets=("example",), source_revision=expected.revision, policy_sha256=None)
     assert projection.models_sha256 is None
     assert projection.schedules_sha256 is not None
+
+
+@pytest.mark.parametrize("override,model,effort", [
+    ({"effort": "high"}, "same", "same"),
+    ({"effort": "max"}, "same", "changed"),
+    ({"effort": None}, "same", "unknown"),
+    ({"model": None}, "unknown", "same"),
+    ({"model": "haiku"}, "changed", "same"),
+    ({"model": "sonnet --"}, "unknown", "unknown"),
+    ({"extra_flags": ["--effort=low"]}, "unknown", "unknown"),
+])
+def test_trial_compares_effort_independently_of_model(trial, override, model, effort):
+    package, legacy, _, expected = trial
+    item = legacy["fleets"]["example"]
+    doc = json.loads(item["fleet"])
+    doc["fleet"]["defaults"] = {"model": "sonnet", "effort": "high"}
+
+    def project():
+        context = active_config.snapshot_context(
+            package.installation.data_root, "example", dict(item, fleet=json.dumps(doc)), bot=None, package=package)
+        return evidence._settings_projection(
+            {"example": context}, fleets=("example",), source_revision=expected.revision, policy_sha256=None)
+
+    before = project()
+    doc["fleet"]["bots"]["worker"].update(override)
+    result = evidence._compare_evidence(before, project())
+    assert (result["models"], result["effort"]) == (model, effort)
 
 
 def test_trial_compares_overridden_and_inherited_defaults_across_installed_revisions(frozen):
@@ -863,9 +890,9 @@ print(json.dumps(asdict(_settings_projection(
     current = commit_source(installation, "The inherited interval changed")
     inherited = project(current)
     assert evidence._compare_evidence(first, overridden) == {
-        "schedules": "same", "policy": "unknown", "models": "same"}
+        "schedules": "same", "policy": "unknown", "models": "same", "effort": "unknown"}
     assert evidence._compare_evidence(first, inherited) == {
-        "schedules": "changed", "policy": "unknown", "models": "same"}
+        "schedules": "changed", "policy": "unknown", "models": "same", "effort": "unknown"}
 
     # Only the worker inherits the model. Pinning its old selector preserves the original choices.
     doc["fleet"]["defaults"]["model"] = "haiku"
@@ -885,7 +912,24 @@ print(json.dumps(asdict(_settings_projection(
         renderer.write_text(source.replace("flags.extend(bot.extra_flags)", f"flags.append({extra!r})"))
         current = commit_source(installation, "Renderer emits ambiguous flags")
         assert evidence._compare_evidence(inherited, project(current)) == {
-            "schedules": "same", "policy": "unknown", "models": "unknown"}
+            "schedules": "same", "policy": "unknown", "models": "unknown", "effort": "unknown"}
+
+    # Only the worker inherits effort. Its emitted selector can also change with identical declarations.
+    doc["fleet"]["defaults"]["effort"] = "high"
+    doc["fleet"]["bots"]["manager"]["effort"] = "max"
+    renderer.write_text(source)
+    current = commit_source(installation, "Restore original renderer")
+    baseline = project(current)
+    doc["fleet"]["defaults"]["effort"] = "medium"
+    assert evidence._compare_evidence(baseline, project(current))["effort"] == "changed"
+    doc["fleet"]["bots"]["worker"]["effort"] = "high"
+    assert evidence._compare_evidence(baseline, project(current))["effort"] == "same"
+    for emitted, verdict in (("--effort low", "changed"), ("--effort invalid", "unknown"),
+                             ("--effort high --effort=low", "unknown")):
+        renderer.write_text(source.replace('flags.append(f"--effort {bot.effort}")', f"flags.append({emitted!r})"))
+        current = commit_source(installation, "Only the rendered effort changed")
+        result = evidence._compare_evidence(baseline, project(current))
+        assert (result["models"], result["effort"]) == ("same", verdict)
 
     # A retained snapshot describes the old revision at the same install path.
     # Its label must not let the new parser vouch for the old defaults.
