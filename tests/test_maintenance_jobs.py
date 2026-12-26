@@ -140,6 +140,24 @@ def _silent_du(tmp_path):
     return {"PATH": f"{bindir}:{os.environ['PATH']}"}
 
 
+GONE, DENIED = "No such file or directory", "Permission denied"
+
+
+def _complains(tmp_path, tool, says, only_for="*"):
+    """PATH on which `tool` does its work, then says this of one file in a bot's data/ and ends with 1. It speaks
+    another language unless it is asked for the plain one."""
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    _write_exec(bindir / tool, f"""#!/bin/bash
+{shutil.which(tool)} "$@"
+case "$*" in {only_for}) ;; *) exit 0 ;; esac
+[ "${{LC_ALL:-}}" = C ] || {{ echo "{tool}: Datei oder Verzeichnis nicht gefunden" >&2; exit 1; }}
+echo "{tool}: cannot access '/x/data/a file': {says}" >&2
+exit 1
+""")
+    return {"PATH": f"{bindir}:{os.environ['PATH']}"}
+
+
 def _blocked_log(root, name, in_the_way):
     """As on a full disk, no line gets into the log: a folder has its name, or a file has its folder's."""
     log = root / "state" / "logs" / name
@@ -391,6 +409,21 @@ class TestDataSweep:
         assert name in log
         assert closed == "." or re.search(r"^  c", log, re.M), log      # and the next bot
 
+    @pytest.mark.parametrize("says", [GONE, DENIED], ids=["gone", "denied"])
+    @pytest.mark.parametrize("tool, only_for", [("du", "*"), ("find", "*-mtime*"), ("find", "*")],
+                             ids=["size", "old-files", "every-search"])
+    def test_a_file_that_goes_away_during_the_scan_is_no_failure(
+            self, tmp_path, three_bots, tool, only_for, says, *, scratch_plane_env):
+        """A bot that works deletes files all the time. Anything else that was not read still fails the job."""
+        root, bots, _ = three_bots
+        r = _run("data-sweep.sh", ["--purge", "f7"], root, tmp_path, _complains(tmp_path, tool, says, only_for),
+                 scratch_plane_env=scratch_plane_env, serve=True)
+        assert r.returncode == (0 if says == GONE else 1), r.stdout + r.stderr
+        assert not list(bots.rglob("*.bak")) and len(list(bots.rglob("notes.md"))) == 4
+        assert ("incomplete" in r.stdout) == (says == DENIED and only_for == "*"), r.stdout
+        _one_script_error(root, "data-sweep.sh", None if says == GONE else
+                          "could not read a/data; could not read b/data; could not read c/data")
+
     def test_a_size_that_cannot_be_read_at_all_says_unknown(self, tmp_path, *, scratch_plane_env):
         root = tmp_path / "root"
         self._fleet_data(root)
@@ -509,6 +542,33 @@ class TestDiskMonitor:
         log = (root / "state" / "logs" / "disk-monitor.log").read_text()
         assert "  tbot/data: unknown (incomplete)\n" in log
         _one_script_error(root, "disk-monitor.sh", "could not read in full: tbot/data")
+
+
+    @pytest.mark.parametrize("says", [GONE, DENIED, f"{GONE}\ndu: cannot read '/x/data/b': {DENIED}"],
+                             ids=["gone", "denied", "both"])
+    def test_a_file_that_goes_away_while_it_is_measured_is_no_failure(
+            self, tmp_path, three_bots, says, *, scratch_plane_env):
+        """A bot that works deletes files all the time. Anything else that was not read still fails the job (#3981)."""
+        root, _, _ = three_bots
+        r = _run("disk-monitor.sh", ["--threshold", "100"], root, tmp_path, _complains(tmp_path, "du", says),
+                 scratch_plane_env=scratch_plane_env, serve=True)
+        assert r.returncode == (0 if says == GONE else 1), r.stdout + r.stderr
+        log = (root / "state" / "logs" / "disk-monitor.log").read_text()
+        mark = "" if says == GONE else r" \(incomplete\)"
+        assert re.findall(rf"^  (.)/data: {SIZE}{mark}$", log, re.M) == ["a", "b", "c"], log
+        _one_script_error(root, "disk-monitor.sh",
+                          None if says == GONE else "could not read in full: a/data, b/data, c/data")
+
+    @pytest.mark.parametrize("command", ['du -sh "$1" "$1/gone"', 'find "$1" "$1/gone" -type f'], ids=["du", "find"])
+    @pytest.mark.parametrize("folder, ends", [("here", 0), ("away", 1)])
+    def test_the_computers_own_tools_name_a_file_that_is_gone(self, tmp_path, command, folder, ends):
+        """Their real words, on Linux and on a Mac. A folder that is itself gone stays a failure."""
+        (tmp_path / "here").mkdir()
+        (tmp_path / "here" / "a").write_text("a\n")
+        r = _source_lib_common(tmp_path, f'set -- "{tmp_path / folder}"; read_changing_folder "$1" {command}',
+                               os.environ["PATH"])
+        assert r.returncode == ends and r.stderr == "", r.stdout + r.stderr
+        assert (str(tmp_path / "here") in r.stdout) == (ends == 0)
 
 
 class TestFleetMemoryCheck:
