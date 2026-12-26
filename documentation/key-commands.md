@@ -96,7 +96,7 @@ claudlobby fleet compactions record [--dry-run]  # record new compactions and fi
 claudlobby event list  # the fleet's events (rc 3 when the plane cannot answer)
 claudlobby event show EVENT_ID  # one event
 claudlobby message reply MESSAGE_ID --text TEXT --request-id UUID  # reply to a recorded message
-claudlobby message send --to BOT --text TEXT --when-idle 60 --request-id UUID  # bots only: goes in once BOT is free, within 60 minutes (120 without a number); `message reply` takes it too
+claudlobby message send --to BOT --text TEXT --when-idle 60 --request-id UUID  # bots only: goes in once BOT is free, within 60 minutes (120 without a number); `message reply` and `assignment deliver` take it too
 claudlobby --fleet F fleet move --system NAME  # only before the first update: move a fleet folder into a system folder
 claudlobby workstream list  # the fleet's workstream registry
 claudlobby workstream show ID  # one workstream
@@ -270,6 +270,14 @@ session is down, is tried again once a minute for a day. Until the message is in
 `state/waiting-messages/<team>/<bot>/`, which only the user that runs the bots can read. keepalive's every-minute job of the
 other bot's team does all this: while that job does not run, the message waits, past its time too. The option is refused when
 nothing could deliver the message later: the bot is stopped, keepalive does not look at it, or the team keeps no message texts.
+
+`assignment deliver ASSIGNMENT_ID --when-idle [MINUTES]` lets the instructions of an assignment wait in the same way, in one
+line with the messages for that bot. They go in only while the assignment is still that bot's. So the wait also ends when the
+assignment ends or goes to another bot, and when its deadline passes; a deadline that is moved in time moves that end with it.
+Newer instructions for the same assignment, with the option or without it, take the place of those that wait, and the answer
+names them under `replaces`. This is also so when the newer ones then don't go in: the bot has neither, and the failed answer
+says that you deliver the newer ones again. While they wait, `instructions_state` reads `waits`. When the deadline has passed
+already, the option is refused.
 
 `connector keys test` is the same check as `host credentials check`, with the same record and messages. With a name it
 tests that key, and each key whose test uses that value. When a bot has neither the key nor the one that can take its

@@ -31,8 +31,11 @@ workstream), and the text view groups the open tasks by workstream.
 
 How far an assignment's instructions got is its `instructions_state`: in `assignment show`,
 in the brief's `work.items[].assignment`, in `fleet status`'s `work_assignments`, and by
-assignment ID in the inbox's `work.instructions_states`.
+assignment ID in the inbox's `work.instructions_states`. The newest delivery counts.
 - `none`: no delivery is on record.
+- `waits`: nothing was typed yet, and they go in by themselves once the bot is free
+  (`assignment deliver --when-idle`). `assignment show` has the end of the wait under
+  `delivery.waiting`.
 - `typed`: they were typed, or may have been, and nothing shows yet that they arrived.
 - `received`: they arrived. That is not the bot's acceptance.
 - `not_in`: every attempt failed, or they arrived cut or altered.
@@ -306,7 +309,7 @@ On the guide's deadline watch (`work.items[].attention` in the brief):
 | --- | --- | --- |
 | `not_due` | Before its deadline, or open-ended. | The deadline passes. |
 | `overdue` | Past its deadline, no progress since its dispatch in the last 45 minutes, and your session has run since the dispatch. | You record progress, or the assignment ends. |
-| `orphaned` (`respawned_after_dispatch`) | The same, but your session started after the dispatch, so the session that received it has ended. The assignment is still open and still yours. | You record progress, or the assignment ends. |
+| `orphaned` (`respawned_after_dispatch`) | The same, but your session started after the dispatch, and after its instructions last went in, so the session that received them has ended. The assignment is still open and still yours. | You record progress, or the assignment ends. |
 | `past_due` (`progress_grace`) | Past its deadline, held back by a progress report made since its dispatch and under 45 minutes old. | 45 minutes after that report it reads `overdue` or `orphaned` again; a newer report holds it back again. |
 | `past_due` (`max_age_cap`) | More than 24 hours after the dispatch or, once the manager has moved the deadline, after the move or the new deadline, whichever is later: aged out, no longer flagged, and not resolved. | The assignment ends. |
 | `unknown` | The watch could not read some of its evidence (the brief's `DEGRADED` section says which). It says nothing about the assignment. | The evidence becomes readable. |

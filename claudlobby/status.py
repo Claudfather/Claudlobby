@@ -35,6 +35,7 @@ from .stop_record import read_stop, stop_evidence, unit_installed
 from .task_queries import read_instructions
 from .task_work_queries import CurrentWork, read_fleet_work
 from .uptime import _fmt_duration
+from .waiting_messages import message_ids
 
 log = logging.getLogger("claudlobby.status")
 
@@ -550,7 +551,8 @@ def collect_fleet_status(
             try:
                 instructions = {assignment_id: one.state for assignment_id, one in read_instructions(
                     plane.conn, [task.current_assignment for task in work.tasks
-                                 if task.open and task.current_assignment is not None]).items()}
+                                 if task.open and task.current_assignment is not None],
+                    message_ids(paths.root)).items()}
             except Exception as exc:             # the work itself was read: only this field is unknown
                 instructions_unavailable = str(exc)
         except Exception as exc:
