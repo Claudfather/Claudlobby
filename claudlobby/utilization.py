@@ -211,11 +211,13 @@ def compute_fleet_utilization(
     now: datetime | None = None,
     *,
     fleet: str | None = None,
+    moments: list[datetime] | None = None,
 ) -> list[BotUtilization]:
     """Compute utilization for all bots (or a subset) in a fleet, from the
     plane. *fleet* names the plane's rows (default: the overlay's name); a
     plane that cannot answer raises ``PlaneUnreachable`` — never a rollup of
-    zeros."""
+    zeros. *moments* gets the time of every sample of these bots, those that
+    found no session too."""
     if now is None:
         now = datetime.now(timezone.utc)
     from .brief import plane_session
@@ -229,6 +231,12 @@ def compute_fleet_utilization(
         )
     try:
         series = fleet_heartbeat_series(plane.conn, plane.fleet, now)
+        if moments is not None:
+            from .plane.utilization import down_moments      # lazy, as above
+            names = {name.lower() for name in bot_names}
+            moments.extend(at for name in names for at, _ in series.get(name, ()))
+            moments.extend(at for alias, seen in down_moments(plane.conn, now=now, fleet=plane.fleet).items()
+                           if alias.rsplit("/", 1)[-1].lower() in names for at in seen)
         work = read_fleet_work(plane.conn, fleet_uid=plane.pr.fleet_uid(plane.conn, plane.fleet),
                                fleet=plane.fleet, bot_names=bot_names, since=now - LONGEST)
         shares = work_shares(work, now)

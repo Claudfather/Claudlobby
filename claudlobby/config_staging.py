@@ -307,11 +307,12 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
         report = validate(context.fleet, paths, migration_reader=migration_reader)
         if report.has_errors:
             raise PlanError("invalid fleet configuration: " + "; ".join(map(str, report.errors)))
-        for kind, warning in report.categorized():
-            if validation_warning is None:
+        if validation_warning is None:
+            for _, warning in report.categorized():
                 log(str(warning))
-            else:
-                validation_warning(kind)
+        else:
+            for row in report.without_text(context.fleet.name):
+                validation_warning(row)
         contexts.append(context)
         source_digests[fleet.name] = {"fleet.yaml": fleet_digest, "projects.yaml": projects_digest}
     names = [context.fleet.name for context in contexts]
@@ -330,10 +331,10 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
             "projects": {"path": str(c.paths.projects_yaml), "sha256": source_digests[c.fleet.name]["projects.yaml"]},
         } for c in contexts},
         "restart_bots": [f"{c.fleet.name}/{bot}" for c in contexts for bot in c.fleet.bots],
-        # Activation never reads restart_bots: it pauses every installed unit
-        # and starts every planned one, so the list is every bot (#2449).
-        "restart_reason": "host activate stops each enrolled bot and starts each declared one, "
-                          "whatever the plan changes",
+        # No update reads restart_bots: one that applies something restarts every
+        # running bot, whatever changed, so the list is every declared bot (#2449).
+        "restart_reason": "an update that has something to apply stops every running bot and "
+                          "starts it again; a stopped bot stays stopped",
         "bot_paths": {},
         "reload_supervision": True,
         "coverage": "declared fleets; activation must reconcile enrolled consumers",

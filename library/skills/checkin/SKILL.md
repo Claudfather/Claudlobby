@@ -28,9 +28,9 @@ the surfacing judgment (DECIDE, below) lets through. **Every read goes through a
 named door and every write through a named door** — never a hand-rolled query,
 never a hand-built plane envelope, never a pipeline. That coupling is what makes
 your reasoning inspectable (the `checkin list` read door) and the edges deterministic.
-Name the fleet on each read and record so an overlay install selects the same
-sealed release throughout the check-in. Canonical task, assignment, and request
-doors also resolve that active selected context.
+Name the fleet on each read and record so an overlay install selects that
+fleet's active configuration throughout the check-in. Canonical task, assignment,
+and request doors also resolve that active selected context.
 
 **You run in your own context, on a light model.** This skill asks for its own
 context and the light model tier; when your bot is composed, core writes the
@@ -78,7 +78,7 @@ A step that fails is **recorded, never guessed around**: add its name to
    record `checkins` as unavailable and `prev_checkin_id` as `null`; the record
    shows both, so a skipped read never poses as a first one.
 1. **The fleet's present** — `claudlobby --fleet "$FLEET_NAME" brief --bot $BOT_ID
-   --json`: read the schema-1 result's `data.brief` (schema 2). Its `work.items` (fleet-owned open tasks for the manager, including
+   --json`: read the schema-1 result's `data.brief` (schema 3). Its `work.items` (fleet-owned open tasks for the manager, including
    queued intake; each row has canonical `task_id`, nullable current
    `assignment.assignment_id`, `state`, `attention` and labeled
    `historical_references`), `work.issues` (unresolved history even when no

@@ -51,6 +51,8 @@ HEARTBEAT_SERIES_SQL = (
     # a stable sort, so samples at one instant keep it.
     " ORDER BY i.alias, m.ingest_seq"
 )
+# The samples that found a bot's session gone.
+SESSION_DOWN_SQL = HEARTBEAT_SERIES_SQL.replace("'bot.heartbeat'", "'bot.session_up'")
 
 
 def _parse(ts: str) -> datetime | None:
@@ -59,6 +61,30 @@ def _parse(ts: str) -> datetime | None:
     except (ValueError, AttributeError):
         return None
     return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
+
+
+def _samples(conn, sql: str, now: datetime, fleet: str | None, days: int, bot: str | None = None) -> list:
+    """The (alias, occurred_at, value) rows of the last *days*."""
+    register_instant_key(conn)
+    start = now - timedelta(days=days)
+    since = instant_key(start.isoformat())
+    if since is None:
+        raise ValueError("heartbeat now must be a timezone-aware instant")
+    floor = (start - timedelta(days=1)).astimezone(timezone.utc).isoformat()
+    # Fetched whole before parsing: over the live cursor, the snapshot would be
+    # held while every one of tens of thousands of rows is parsed (#1905).
+    return conn.execute(sql, (floor, since, fleet, fleet, fleet, bot, bot, bot)).fetchall()
+
+
+def down_moments(conn, *, now: datetime, fleet: str, days: int = 7) -> dict[str, list[datetime]]:
+    """``{alias: [instant, ...]}``: when keepalive looked and found no session.
+    Such a sample has no state, so ``heartbeat_series`` does not have it."""
+    out: dict[str, list[datetime]] = {}
+    for alias, occ, _ in _samples(conn, SESSION_DOWN_SQL, now, fleet, days):
+        ts = _parse(occ)
+        if ts is not None:
+            out.setdefault(alias, []).append(ts)
+    return out
 
 
 def heartbeat_series(conn, *, now: datetime | None = None,
@@ -71,18 +97,8 @@ def heartbeat_series(conn, *, now: datetime | None = None,
     so no two surfaces can disagree about what was recorded."""
     if now is None:
         now = datetime.now(timezone.utc)
-    register_instant_key(conn)
-    start = now - timedelta(days=days)
-    since = instant_key(start.isoformat())
-    if since is None:
-        raise ValueError("heartbeat now must be a timezone-aware instant")
-    floor = (start - timedelta(days=1)).astimezone(timezone.utc).isoformat()
-    like = None if fleet is None else fleet
     series: dict[str, list] = {}
-    # Fetched whole before parsing: over the live cursor, the snapshot would be
-    # held while every one of tens of thousands of rows is parsed (#1905).
-    params = (floor, since, like, like, like, bot, bot, bot)
-    for alias, occ, raw in conn.execute(HEARTBEAT_SERIES_SQL, params).fetchall():
+    for alias, occ, raw in _samples(conn, HEARTBEAT_SERIES_SQL, now, fleet, days, bot):
         ts = _parse(occ)
         try:
             state = (json.loads(raw) if isinstance(raw, str) else raw or {}).get("state")

@@ -29,8 +29,8 @@ def test_alert_window_tz_band_uses_instant_and_preserves_local_clock(paths, monk
                                 "data": {"source": "test", "legacy_ts": at.astimezone(local).isoformat(), "data": {"n": i}}}}])
                 assert result[0].status == "committed"
             brief = build_brief(_fleet(), paths, "alex", int(now.timestamp()))
-            assert len(brief["alerts"]) == 1
-            assert brief["alerts"][0]["ts"] == "2026-09-01T00:01:00Z"
+            [alert] = brief["alerts"]["shown"]
+            assert alert["count"] == 1 and alert["first"] == alert["last"] == "2026-09-01T00:01:00Z"
             assert "UTC" in next(line for line in format_brief(brief).splitlines() if line.startswith("ALERTS"))
             conn, note = plane_events_conn(paths)
             assert conn is not None, note
@@ -39,7 +39,7 @@ def test_alert_window_tz_band_uses_instant_and_preserves_local_clock(paths, monk
             finally:
                 conn.close()
             assert len(events) == 1
-            assert events[0]["ts"] == brief["alerts"][0]["ts"]
+            assert events[0]["ts"] == alert["last"]
             assert events[0]["ts_local"] == instants[1].astimezone(local).isoformat()
             assert "2026-09-01T00:01:00Z" in format_event_table(events)
     finally:

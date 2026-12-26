@@ -16,6 +16,7 @@ from dataclasses import replace
 import shutil
 
 import pytest
+import yaml
 
 from claudlobby import composer, config, config_staging, context, env_tiers, releases, switches
 from claudlobby.config_plan import (ConfigInputChanged, ConfigPlanBuilder, LevelUnopened, PlanError, path_state,
@@ -890,6 +891,9 @@ def test_stage_renders_bots_timers_and_host_guards_without_live_writes(staging_c
     plan.check_fresh()
     changes = _changes(plan)
     assert plan.effects["restart_bots"] == ["primary/primary-manager", "primary/primary-worker"]
+    assert plan.effects["restart_reason"] == (
+        "an update that has something to apply stops every running bot and starts it again; "
+        "a stopped bot stays stopped")
     assert plan.effects["reload_supervision"] is True
     # The proposal's enrollment list covers both native representations, not
     # whichever files happen to remain installed on the development host.
@@ -1708,6 +1712,34 @@ def test_mission_render_releases_only_confirmed_declaration_drift(staging_case, 
     if drift == "unreadable":
         assert isinstance(error.value.__cause__, PermissionError)
     assert not (case.root / "state/update-work/render").exists()
+
+
+@pytest.mark.parametrize("edit", [False, True])
+def test_a_render_records_what_the_check_warned_about_but_for_a_reviewed_edit(staging_case, monkeypatch, edit):
+    """A mission edit has a person waiting for it alone, so it keeps quiet and leaves no list."""
+    from claudlobby import mission_edit, update_entry
+
+    case, render = staging_case, config_staging.render_git_configuration
+    body = yaml.safe_load(case.paths.fleet_yaml.read_text())
+    body["fleet"]["bots"]["primary-worker"]["telegram"] = {"token_env": "TELEGRAM_TOKEN_PRIMARY"}
+    case.paths.fleet_yaml.write_text(yaml.safe_dump(body, sort_keys=False))
+    # An edit is compared with the committed configuration, which this case has not: only the check is asked here.
+    monkeypatch.setattr(mission_edit, "reviewed_declaration", lambda *args: None)
+    monkeypatch.setattr(config_staging, "render_git_configuration",
+                        lambda paths, declaration_edit=None, **options: render(paths, **options))
+    monkeypatch.setattr(update_entry, "_render_paths", lambda *args: [case.paths])
+    saved = []
+    record = {"target": case.package.source_revision, **({"mission_edit": {"fleet": "primary"}} if edit else {})}
+    update_entry._render_candidate(SimpleNamespace(root=case.root, save=lambda kept: saved.append(json.dumps(kept))),
+                                   record, case.package)
+    [kept] = map(json.loads, saved)
+    assert kept["candidate_render"]
+    if edit:
+        assert "render_warnings" not in kept
+        return
+    [row] = [row for row in kept["render_warnings"] if row["key"] == "TELEGRAM_TOKEN_PRIMARY"]
+    assert row == {"category": "env-unset", "meaning": "a required var resolves to no value at any .env tier",
+                   "team": "primary", "bots": ["primary-worker"], "key": "TELEGRAM_TOKEN_PRIMARY"}
 
 
 #: A made-up key beside the switches: it may appear in no file, record, line or error of an update.

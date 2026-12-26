@@ -205,7 +205,8 @@ SYSTEM_EVENT_SEVERITY: dict[str, str] = {
     # tells the manager while the bot sits idle after it (_check_failed_turn).
     "turn_failed": "notice",
     # A turn a restart cut off, or one Claude refused for its sign-in (start-bot.sh
-    # found data/.turn-open or data/.signed-out at a resumed start): keepalive's one recovery prompt once the bot is idle, submitted
+    # found data/.turn-open or data/.signed-out at a resumed start), or background work a restart
+    # ended (data/.turn-tasks): keepalive's one recovery prompt once the bot is idle, submitted
     # (work_resume_prompt, the record the fleet digest times the next report
     # from), or not sent (work_resume_failed, raised through emit_failure_alert,
     # anchored on the fleet like every FLEET ALERT, and never retried).

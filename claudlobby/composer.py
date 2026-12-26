@@ -6170,7 +6170,7 @@ def compose_host_timers(paths: Paths, *, output_dir: Path | None = None,
             continue
         if cfg.get("unit") == "service":
             if name == "plane-owner" and cfg.get("script") != "$CLAUDLOBBY_CLI":
-                raise ValueError("plane-owner uses the sealed owner CLI; configure its origin and paths, not script")
+                raise ValueError("plane-owner runs the installed claudlobby command; configure its origin and paths, not script")
             # Resident host services (first tenant: the plane ingest daemon).
             # Dormancy is COMPOSE-time, not enroll-time, and that is a safety
             # property rather than a style choice: setup-system's macOS leg
