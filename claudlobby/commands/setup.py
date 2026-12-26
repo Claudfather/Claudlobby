@@ -198,17 +198,17 @@ TEAM_KICKOFF = (
     + _OPENING + "project-team rules say.")
 
 
-def kickoff(shown_team: str, shown_lead: str, mission: str, alone: bool) -> str:
+def kickoff(shown_team: str, shown_lead: str, alone: bool) -> str:
     """The first prompt's greeting for the lead of a team made from a person's choices, by the names they typed.
 
-    ``mission`` only decides the wording: its text stands in the lead's instructions, not here. ``alone``: one
-    bot, with nobody to lead. The names are the person's text and arrive as typed: the prompt is rendered as a
-    template, so each opening brace is written as one that a template prints.
+    The mission's text stands in the lead's instructions, not here. These words hold with one and without, because a
+    person can change it later and this prompt stays. ``alone``: one bot, with nobody to lead. The names are the
+    person's text and arrive as typed: the prompt is rendered as a template, so each opening brace is written as one
+    that a template prints.
     """
     team, lead = (name.replace("{", "{{ '{' }}") for name in (shown_team, shown_lead))
     you = f'You work alone, as the team "{team}".' if alone else f'You lead the team "{team}".'
-    asks = ("Its mission is in your instructions. Do not start on it by yourself." if mission
-            else "It has no mission yet.")
+    asks = "Its mission, if it has one, is in your instructions. Do not start on it by yourself."
     return (f'Your person calls you "{lead}". ' f"{you} {asks} Before you wait, once: greet the person who started the team "
             "in one or two short, plain sentences in your own words. Say who you are, name the team, and ask them what "
             f"they want {'you' if alone else 'the team'} to do first. If a name has an apostrophe or a quote mark, "

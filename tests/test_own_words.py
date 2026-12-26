@@ -31,7 +31,7 @@ def composed(tmp_path):
 
 @pytest.mark.parametrize("text", ORDINARY)
 def test_an_ordinary_text_stands_as_it_was_written_and_nothing_is_added(composed, text):
-    line = text.strip().replace("\n", " ")
+    line = "For all: " + text.strip().replace("\n", " ")
     told = composed(line, text)
     assert f"\n\n## Fleet Mission\n\n{line}\n" in told and f"\n\n## Mission\n\n{text.strip()}\n" in told
     template = (composer.Path(composer.__file__).parents[1] / "templates/claude.md.j2").read_text()
@@ -50,3 +50,33 @@ def test_a_text_with_signs_stands_whole_in_a_block_of_its_own(composed, monkeypa
         told = told.replace(block, one)
     monkeypatch.setattr(composer, "_own_words", lambda text: text)
     assert told == composed(team, text), "nothing else in the file changes"
+
+
+#: Texts that stand in a block of their own, and texts that stand as they were written.
+IN_A_BLOCK = ["```", "``` tea", "~~~ mint", "Tea\n\n```\nmint", "~~~\nmint\n```", "````\nmint\n```",
+              "   ```tea", "~~~\u2028~~~", "<pre>tea", "<SCRIPT", "<style>\n\nmint", "Tea\r```\rmint", "<?tea", "<!tea", "# Sell tea", "###", "[tea]: mint",
+              "[te\\]a]: <mint and more> 'fresh'", "~~~\n~~~\xa0", "- tea\n  ```\n```", "<div>\n```\n\n```"]
+AS_WRITTEN = ["Sell tea, `mint` too", "Say ``` when done", "``` tea ``` mint", "#tea", "[tea] mint", "<b>tea</b>", "<present> tea",
+        "    ```", "```\nmint\n```", "~~~\nmint\n~~~~", "# Tea\n\nMint", "a < b",
+        "[Draft]: sell tea to people who like it", "```\n<b>mint</b>\n``` \t"]
+
+
+@pytest.mark.parametrize("text", IN_A_BLOCK)
+def test_a_text_is_always_kept_to_its_own_part(composed, text):
+    team = text.replace("\n", " ")
+    told = composed(team, text)
+    for words in (text.strip(), team.strip()):  # as the template puts them in
+        assert f"\n\n{composer._own_words(words)}\n" in told
+    assert composer._own_words(text.strip()) != text.strip()
+
+
+@pytest.mark.parametrize("text", AS_WRITTEN)
+def test_an_ordinary_text_needs_no_block(text):
+    assert composer._own_words(text) == text
+
+
+@pytest.mark.parametrize("file", sorted((composer.Path(composer.__file__).parents[1] / "examples/teams").glob("*/fleet.yaml")), ids=lambda path: path.parent.name)
+def test_no_ready_made_team_needs_a_block(file):
+    fleet = yaml.safe_load(file.read_bytes())["fleet"]
+    texts = [str(one["mission"]).strip() for one in (fleet, *fleet["bots"].values()) if one.get("mission")]
+    assert texts and [composer._own_words(text) for text in texts] == texts

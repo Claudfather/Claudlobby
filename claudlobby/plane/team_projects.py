@@ -87,16 +87,19 @@ def _shown(origin):
 
 
 def _waiting(access, installation):
-    """``busy`` while an update is pending or ended unhealthy, or a team start is planning or launching;
+    """``busy`` while an update is pending or ended unhealthy, or a team start is planning or launching. One that
+    stopped nobody and is only not closed yet is no reason: the next change closes it (``mission_edit._apply_reviewed``);
     then ``goal_unsent`` while a team on this computer waits for its start's finish (``finish_waits``),
     which a team run with no goal gives it. The start comes first; the change is asked again after it."""
     from ..git_update import UpdateError, read_update
+    from .mission_read import ends_by_itself
     from .team_start import finish_waits, team_state
     try:
         record = read_update(installation)
     except UpdateError:
         raise AccessDenied("busy") from None
-    if record is not None and (record["phase"] != "done" or record.get("health_errors")):
+    if record is not None and (record["phase"] != "done" or record.get("health_errors")) and not ends_by_itself(
+            installation, record):
         raise AccessDenied("busy")
     state = team_state(access, installation)
     if state["state"] in ("planning", "launching"):

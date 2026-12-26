@@ -61,7 +61,8 @@ from tests import (test_host_install as host, test_host_start_again as again, te
                    test_plane_owner_connected_http as reads_door, test_plane_owner_setup_http as setup_door,
                    test_key_problems as key_check, test_plane_problems_read as problem_rows,
                    test_projects_read as projects_read, test_team_answer as answer_run,
-                   test_team_projects as project_run, test_team_run as team_run, test_team_run_choices as by_choice,
+                   test_team_mission as mission_run, test_team_projects as project_run, test_team_run as team_run,
+                   test_team_run_choices as by_choice,
                    test_fleet_stop as fleet_stop, test_team_running as running_team,
                    test_team_start as team_start)
 from tests.connected_session import approve_signin
@@ -80,6 +81,7 @@ from tests.test_plane_workspace_assertion import profile  # noqa: F401
 from tests.test_replace_claude_signin import CODE, replacing  # noqa: F401
 from tests.test_setup_commands import team_setup  # noqa: F401
 from tests.test_task_operations import estate  # noqa: F401
+from tests.test_team_mission import press  # noqa: F401
 from tests.test_team_projects import running  # noqa: F401
 
 READS, ACTIONS, SETUP = reads_door.PREFIX + "read/", actions_door.PREFIX, setup_door.PREFIX
@@ -334,6 +336,8 @@ def reads(tmp_path, profile, monkeypatch, moment):  # noqa: F811
     monkeypatch.setattr(view, "probe_daemon", lambda _: True)
     quiet = computer("quiet")
     team = Team(quiet, moment)
+    monkeypatch.setattr(view, "missions", lambda root, installation: {  # this computer has no saved configuration
+        FLEET: {"mission": "Keep the shop's website up to date.", "mission_more": False, "mission_change": None}})
     moment.ago(minutes=5)
     team.scan(library)
     moment.at = NOW
@@ -1377,6 +1381,32 @@ def project(owner_clock, running, profile, tmp_path, monkeypatch):  # noqa: F811
 
 
 @pytest.fixture
+def mission(owner_clock, press):
+    samples, job = Samples(), press.computer.case.run_job
+
+    def run(case, *asked, **how):
+        text, target = [*asked, "team"][:2]
+        ran(samples, "mission", case, {"mission": {"fleet": FLEET, "target": target, "text": text}},
+            lambda: press.channel, lambda: press(text, target, **how))
+        return press.told()
+
+    run("said-no", "Sell tea to people who like it.", decline=True)
+    told = {"changing": run("a-teams-mission", "Sell tea to people who like it.")}
+    run("a-change-already-runs", "Sell coffee.")
+    job()
+    told["done"] = press.told()
+    run("the-same-words", "Sell tea to people who like it.")
+    run("a-bots-mission", "Build what the lead asks for.", "bot:engineer")
+    job()
+    run("two-paragraphs", "Sell tea.\n\nSell coffee.")
+    run("could-not-start", "Sell coffee.")
+    press.waits_in_vain("web-app/engineer")
+    told["refused"] = press.told()
+    samples.add("runs/mission", "what-the-overview-says", **told)
+    return samples
+
+
+@pytest.fixture
 def answers(moment, setup_authority, profile, estate, tmp_path, monkeypatch):  # noqa: F811
     samples = Samples()
     records = answer_run.Team(estate, tmp_path, monkeypatch)
@@ -1618,7 +1648,7 @@ def start_again(tmp_path, monkeypatch):  # noqa: F811
 
 
 WORLDS = ("reads", "actions", "setup", "projects", "signin", "replacement", "team", "choices", "link", "link_over_run", "first_setup", "root", "project",
-          "answers", "question_answers", "run_team", "updates", "start_again")
+          "mission", "answers", "question_answers", "run_team", "updates", "start_again")
 
 
 @pytest.mark.parametrize("world", WORLDS)

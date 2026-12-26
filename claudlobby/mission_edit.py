@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import json
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 import re
 import stat
@@ -16,7 +16,8 @@ from .active_config import read_current_config
 from .config import load_fleet_snapshot
 from .git_update import (
     ENGINEER, MissionConflict, UpdateError, UpdateStore, _canonical_request_id, _digest,
-    _dispatch_locked, _plain, _prepare_update_locked, _run_dispatched,
+    _dispatch_locked, _plain, _prepare_update_locked, _ran_out, _run_dispatched, clear_unfinalized_addition,
+    closing_update,
     mission_receipt as _receipt, mission_target, mission_target_fields, public_mission_outcome,
     valid_mission_target,
 )
@@ -24,7 +25,13 @@ from .paths import Paths
 
 
 class MissionError(ValueError):
-    """A bounded explanation suitable for the CLI."""
+    """A bounded explanation suitable for the CLI. ``code`` is the same in one fixed word, for a page:
+    ``mission_text``, ``no_team``, ``no_bot``, ``team_file_edited``, ``already_set``, ``busy``, ``preview_lapsed``, and
+    ``not_editable`` for everything that only the team file can change."""
+
+    def __init__(self, message="", code="not_editable"):
+        super().__init__(message)
+        self.code = code
 
 
 class MissionReceiptMissing(MissionError):
@@ -50,7 +57,7 @@ def _mission(team, member):
     if member is None:
         return team.mission or ""
     if member not in team.bots:
-        raise MissionError("Select the team or an existing member from this team's roster.")
+        raise MissionError("Select the team or an existing member from this team's roster.", "no_bot")
     return team.bots[member].mission or ""
 
 
@@ -65,7 +72,7 @@ def _typed(mission):
     from .plane.team_start import _one_paragraph
 
     if not isinstance(mission, str) or len(mission) > 2000 or not _one_paragraph(mission.strip(" ")):
-        raise MissionError("Enter a single paragraph of up to 2000 printable characters.")
+        raise MissionError("Enter a single paragraph of up to 2000 printable characters.", "mission_text")
     return mission
 
 
@@ -125,7 +132,7 @@ def _selected(package, fleet):
     snapshot = read_current_config(installation.data_root, installation=installation, revision=package.source_revision)
     item = snapshot["fleets"].get(fleet)
     if item is None:
-        raise MissionError("The selected team is not launched here.")
+        raise MissionError("The selected team is not launched here.", "no_team")
     path = _plain(Path(item["manifest"]))
     # A workspace grant is authority over the host's team, never a package seed
     # or a declaration supplied by an external vault.
@@ -208,7 +215,8 @@ def _review_inputs(package, fleet):
         present = projects.read_bytes() if projects.exists() else None
         if declared != member["fleet"].encode() or present != (
                 member["projects"].encode() if member["projects"] is not None else None):
-            raise MissionError("The host has unpublished edits. Review those edits before recomposing.")
+            raise MissionError("The host has unpublished edits. Review those edits before recomposing.",
+                               "team_file_edited")
     return snapshot, path, content
 
 
@@ -275,8 +283,8 @@ def _review(package, fleet, mission, request_id, authority, target):
     probe = None
     shown = _shown(mission)
     if shown and (paths.overlay_templates / "claude.md.j2").is_file():
-        # Same length, distinct first character, stable across case transformations.
-        marker = "^" if shown.startswith("~") else "~"
+        # Same length, distinct first character, stable across case transformations, and an ordinary text.
+        marker = "+" if shown.startswith("^") else "^"
         core = mission.strip()
         marked = mission.replace(core, "".join(char if char == "\n" else marker for char in core), 1)
         probe = (_shown(marked), _load(path, _splice_mission(content, marked, member), item["projects"]))
@@ -284,7 +292,8 @@ def _review(package, fleet, mission, request_id, authority, target):
         prior = compose_claude_md(current_team.bots[name], current_team, paths)
         output = str(paths.bot_runtime(name) / "CLAUDE.md")
         if _digest(prior.encode()) != published.get(output, {}).get("sha256"):
-            raise MissionError("The team has unpublished instruction changes. Review those before recomposing.")
+            raise MissionError("The team has unpublished instruction changes. Review those before recomposing.",
+                               "team_file_edited")
         proposed = compose_claude_md(new.bots[name], new, paths)
         if not _renders_mission(proposed, shown, probe, name, paths):
             raise MissionError("The selected template does not render the proposed mission.")
@@ -296,10 +305,41 @@ def _review(package, fleet, mission, request_id, authority, target):
     intent = {"target": target, "fleet": fleet, "snapshot": snapshot["fingerprint"], "mission": mission,
               "source": _digest(content), "proposed": _digest(updated),
               "instructions": _instruction_digest(hashes), "authority": authority}
-    review = _digest(json.dumps([request_id, intent], sort_keys=True).encode())
+    review = _review_of(request_id, intent)
     return ({**mission_target_fields(target), "old": old, "new": mission, "changed": changed, "restart_bots": restart,
              "instruction_restart": affected,
              "request_id": request_id, "review": review}, {**intent, "review": review})
+
+
+def _review_of(request_id, intent):
+    return _digest(json.dumps([request_id, intent], sort_keys=True).encode())
+
+
+def preview_unlabelled(package, fleet, mission, *, target):
+    """``preview_mission`` for an approval whose label is known only once it is given (a card's names that card), and
+    whose card must show all of the text. Returns the preview without its review, and ``review(authority)``, the review that same preview has under that
+    label. Reads only."""
+    from .shown_text import has_hidden, something_to_see
+
+    if has_hidden(_typed(mission)) or not something_to_see(mission):
+        raise MissionError("Enter text that can be seen.", "mission_text")
+    try:
+        mission_texts.texts(package.installation, fleet, target)
+    except mission_texts.DamagedText as exc:  # it would stop the change itself, each time
+        raise MissionError(str(exc)) from exc
+    request_id = str(uuid4())
+    preview, intent = _review(package, fleet, mission, request_id, None, target)
+    if preview["old"].strip() == mission.strip():
+        raise MissionError(_ALREADY_SET, "already_set")
+    frozen = {key: value for key, value in intent.items() if key != "review"}
+
+    def review(authority):
+        return _review_of(request_id, {**frozen, "authority": authority})
+
+    return {key: value for key, value in preview.items() if key != "review"}, review
+
+
+_ALREADY_SET = "This mission is already set."
 
 
 def preview_mission(package, fleet, mission=None, *, earlier=None, target=ENGINEER):
@@ -323,11 +363,16 @@ _MISSION_REFUSALS = {
 
 
 def _mission_refusal(code, detail=None):
-    return MissionError(detail if code == "conflict" else _MISSION_REFUSALS[code])
+    return MissionError(detail if code == "conflict" else _MISSION_REFUSALS[code],
+                        "busy" if code == "busy" else "preview_lapsed")
 
 
-def recompose_mission(package, fleet, mission, request_id, review, *, earlier=None, target=ENGINEER):
-    """Accept the reviewed source under the updater's single writer lock."""
+def recompose_mission(package, fleet, mission, request_id, review, *, earlier=None, target=ENGINEER,
+                      authorize=lambda: _OPERATOR, guard=nullcontext, by=_OPERATOR):
+    """Accept the reviewed source under the updater's single writer lock.
+
+    ``authorize()`` returns the label of the approval, the same at both calls under that lock, or raises; ``guard``
+    is what else must hold there, just before the change is reserved; ``by`` is who the history names."""
     mission, replaced = _wanted(package, fleet, mission, earlier, target), None
 
     def replay(existing):
@@ -340,9 +385,10 @@ def recompose_mission(package, fleet, mission, request_id, review, *, earlier=No
         nonlocal replaced
         preview, intent = _review(package, fleet, mission, request_id, authority, target)
         if preview["review"] != review:
-            raise MissionError("The declaration or approval changed. Preview the current mission again.")
+            raise MissionError("The declaration or approval changed. Preview the current mission again.",
+                               "preview_lapsed")
         if not preview["changed"]:
-            raise MissionError("This mission is already set.")
+            raise MissionError(_ALREADY_SET, "already_set")
         replaced = preview["old"]
         return intent
 
@@ -350,14 +396,15 @@ def recompose_mission(package, fleet, mission, request_id, review, *, earlier=No
     def keeping():
         try:
             mission_texts.keep(package.installation, request_id, fleet=fleet, target=target, before=replaced,
-                               after=mission, by=_OPERATOR)
+                               after=mission, by=by)
         except mission_texts.DamagedText as exc:
             raise MissionError(f"{exc} Nothing was changed.") from exc
         except (OSError, ValueError) as exc:
             raise MissionError("The current mission could not be kept, so nothing was changed.") from exc
-        yield
+        with guard():
+            yield
 
-    return _apply_reviewed(package, fleet, request_id, reviewed=reviewed, replay=replay, authorize=lambda: _OPERATOR,
+    return _apply_reviewed(package, fleet, request_id, reviewed=reviewed, replay=replay, authorize=authorize,
                            guard=keeping, status=mission_status, refuse=_mission_refusal)
 
 
@@ -377,6 +424,12 @@ def _apply_reviewed(package, fleet, request_id, *, reviewed, replay, authorize, 
             return replay(existing)
         intent = reviewed(authority)
         current = store.load()
+        if closing_update(store, current) is not None or _ran_out(current):
+            # One that stopped nobody and was cut off before it was closed.
+            try:
+                current = clear_unfinalized_addition(store)
+            except UpdateError as exc:
+                raise refuse("conflict", str(exc)) from exc
         if current is not None and (current["phase"] != "done" or current.get("health_errors")):
             raise refuse("busy")
         @contextmanager
@@ -407,7 +460,7 @@ def _dispatch_and_read(package, fleet, request_id, dispatch, status=mission_stat
             # The native start can race its acknowledgement. Only the original
             # worker's durable entry proves that this request actually started.
             outcome = status(package, fleet, request_id)
-            if outcome.get("dispatch") in {"entered", "finished"}:
+            if outcome.get("dispatch") in {"entered", "finished"} or outcome["phase"] == "refused":
                 return outcome
             raise UpdateError("Native dispatch could not be confirmed. Inspect the original operation.") from exc
     return status(package, fleet, request_id)

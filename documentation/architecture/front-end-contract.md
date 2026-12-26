@@ -96,7 +96,7 @@ out of range becomes the nearest one allowed. The website's road to a computer i
 | Read | Takes | Limits | The same on the command line |
 | --- | --- | --- | --- |
 | `summary` | nothing | counts nothing: `counts` is null | none; `plane status --json` comes nearest, with counts |
-| `overview` | nothing | one row for each team | none; `fleet list` and `fleet status` come nearest |
+| `overview` | nothing | one row for each team; 2,000 characters of its mission, then `mission_more` | none; `fleet list` and `fleet status` come nearest, and `config mission read` for a mission |
 | `fleets` | nothing | none | none; `fleet list` comes nearest, from the saved configuration |
 | `channel` | `fleet`, `limit` | 120 messages; 1 to 500; no next page; the last 10 check-ins; replies followed 32 steps back, looking up 1,000 older messages at most; the last 50 answers, for one team only | `message list --since TIME`, `message show`; `checkin list` |
 | `tasks` | `fleet`, `cursor` | 200 on a page, then `task_page.next_cursor`; each card's last 5 assignments; 50 issues beside the cards | `task list --state all`, 100 on a page |
@@ -436,7 +436,7 @@ team doesn't have.
 ## Runs
 
 What the session may not do, the person starts with a press, and the website's page runs it over its own
-connection. All but `run_team` are in the website's `lib/workspace-runs.ts`. It runs them on Linux computers only.
+connection. All but `run_team` and `mission` are in the website's `lib/workspace-runs.ts`. It runs them on Linux computers only.
 
 | Run | Carries | Does | A tab may press |
 | --- | --- | --- | --- |
@@ -448,11 +448,12 @@ connection. All but `run_team` are in the website's `lib/workspace-runs.ts`. It 
 | `answer` | `permission_id` (`perm_` and 32 hex digits), `decision` (`approve` or `decline`) | Records a yes or a "not yet" to one approval. | every 10 seconds, 10 in 10 minutes |
 | `project` | `intent` (`add_project`, `new_project` or `remove_project`), `fleet` (up to 64 letters, digits, `-` and `_`, a letter or digit first), `name` (up to 40: lower-case letters, digits and `-`, a letter first) | Adds a repository the computer already has, starts a new one under a free name, or takes a project off. Every bot on the computer restarts. | every 30 seconds, 5 in 10 minutes |
 | `run_team`, which no page sends yet | `fleet` (as for `project`), `do` (`stop`, `stop_now`, `keep` or `start`) | Stops one whole team, takes its stop back, or starts it again. See [Stopping a team and starting it again](#stopping-a-team-and-starting-it-again). | |
+| `mission`, which no page sends yet | `fleet` (as for `project`), `target` (`team`, or `bot:` and a bot's name), `text` (one paragraph, up to 2,000 characters) | Changes the mission of a team or of one of its bots. Every bot on the computer restarts. See [Changing a mission](#changing-a-mission). | |
 
 - **Asking and hearing back.** A run is asked for with the fields above and ends in one of the endings below. `what-the-page-is-asked-and-says`, in the file of each run a person can press, has them all with every reason, as the two messages the website's page trades today with the view inside it. `the-page-stops-the-run` in `runs/check` has what can stop a run before its question.
 - **Endings:** `approved`, `declined`, `timed_out`, `refused` (the only one with a `reason`) and `stopped`. `approved` means the person said yes and the computer took it, not that the work is done. For an `answer` it means the answer is recorded, and a "not yet" ends as `approved` too: keep the `decision` that was asked for. Asking for an `update` starts nothing: `stopped` means the page brought its own Update offer into view.
-- **Cards** come from the computer and say what the yes is for. Show all of it, and take the yes from a real click. A card lapses after 5 minutes, or sooner when what it asks about does. A plan's own `expires_at`, inside the card, is 10 minutes away.
-- **On the wire,** the website's page starts the computer's guide with one of `link_claude` (`true` or `"replace"`; `"signin"` and `"signin_replace"` for [a sign-in over the run](#claudes-sign-in-over-the-run)), `start_team` (`{"goal": …}`, `{"choices": …, "team_id": …}` or `{}`, each also with `"again": true`), `answer`, `project` or `run_team`. Each card arrives as a `proposal`, and the `decide` that answers it must repeat its `proposal_id` and `digest`. A refusal arrives as an `error` with a `code`. `every-frame-of-a-yes` in `runs/answer` is one exchange from start to end; the other examples show only what the cards say and what the run came to.
+- **Cards** come from the computer and say what the yes is for. Show all of it, and take the yes from a real click. A card lapses after 5 minutes, or sooner when what it asks about does. A plan's own `expires_at`, inside the card, is 10 minutes away; `change_mission` stays open until then, because there is more to read.
+- **On the wire,** the website's page starts the computer's guide with one of `link_claude` (`true` or `"replace"`; `"signin"` and `"signin_replace"` for [a sign-in over the run](#claudes-sign-in-over-the-run)), `start_team` (`{"goal": …}`, `{"choices": …, "team_id": …}` or `{}`, each also with `"again": true`), `answer`, `project`, `run_team` or `mission`. Each card arrives as a `proposal`, and the `decide` that answers it must repeat its `proposal_id` and `digest`. A refusal arrives as an `error` with a `code`. `every-frame-of-a-yes` in `runs/answer` is one exchange from start to end; the other examples show only what the cards say and what the run came to.
 - **Time:** a press is good for 30 seconds. The page then gives 60 seconds to connect, 6 minutes to each step and to the first card, 11 minutes to Claude's install and 22 to an update.
 - **Not on Linux,** the page stops with `failed` before any of the six. The computer's own guide says `not_here`.
 - **Tried again by itself:** only a press the page sent straight to the guide, once, when the computer refuses before its card because the page has to look at it first.
@@ -461,7 +462,7 @@ connection. All but `run_team` are in the website's `lib/workspace-runs.ts`. It 
 - **Before an update** the website looks first, and starts it only when nothing else has to come first: `an-update-can-start` and `setup-has-to-come-first` in `runs/check` show both, with every field it goes by. It follows an update that already runs only when that goes to its own version.
 - **An update can close itself:** it was refused while it was being prepared, or its wait for the bots ran out. Nothing was stopped, and the update before it is on record again. The page learns it by sending `closed_version`: `an-update-closed-itself` in `runs/check`, `refused-and-closed` and `that-one-was-closed` in `runs/update`. Every value: [Asking about an update that closed itself](owner-ssh-carrier.md#asking-about-an-update-that-closed-itself).
 - **An update or a check** has a screen of its own on the website's page. `what-the-page-shows` in `runs/update` lists its states. After an update starts, the page looks again after 2, 4, 8 and 16 seconds, then every 5, and stops looking by itself after 10 minutes.
-- **On the command line:** `host update status`, `host update apply` and `host update continue` match `check` and `update`, `fleet setup` starts a team, and `task permission approve` or `decline` answers an approval (`task permission show` gives what they need). `fleet stop`, with `--now` or `--cancel`, and `fleet start` match `run_team`. No command matches `link` or `project`.
+- **On the command line:** `host update status`, `host update apply` and `host update continue` match `check` and `update`, `fleet setup` starts a team, and `task permission approve` or `decline` answers an approval (`task permission show` gives what they need). `fleet stop`, with `--now` or `--cancel`, and `fleet start` match `run_team`. `config mission preview` and `recompose` match `mission`. No command matches `link` or `project`.
 
 ### Stopping a team and starting it again
 
@@ -512,6 +513,35 @@ has the cards, the answers and one whole exchange.
   `use_full_guide` for a start with no binding, `installation_changed` once the update has moved the computer on. An
   update that stopped halfway is `busy` until somebody finishes it; `fleet stop` in a terminal still works.
 - **An older version** doesn't know `run_team` and refuses the start as `invalid_request`.
+
+### Changing a mission
+
+`mission` carries `{"fleet", "target", "text"}`. `runs/mission` has the card, the endings, and what `overview` says while
+a change runs, after it, and after one that could not start.
+
+- **The card is `change_mission`.** It has the words before (`old`, "" for none, cut to 2,000 characters when `more` is
+  true) and after (`new`). Check that `new` is the text the person asked for. `bots` are all bots on the computer that
+  restart, this team's first, each with its `fleet` and its `step`: `running`, `none` or `cant_tell`. A bot somebody
+  stopped isn't among them and stays stopped.
+- **The answer is `mission_changing`** with a `request_id`, as soon as the computer has taken the change on. It then waits
+  until every bot has finished its step. Until all are back, an approval, a stop or another change is refused as `busy`.
+- **Go by `overview`.** A team's `mission` is the saved one: "" for none, null when nobody can tell. `mission_change` is
+  the last change of the team's mission or of one of its bots', with its `request_id`, `target` and `text`: `changing`,
+  `done`, `refused` or `failed`. It is null once another update has taken its place. `refused` means that nothing was
+  stopped or changed; `busy` names the bots that were at work for the whole wait. The same words can be sent again.
+  `failed` means that its run ended before it was through, or that a bot isn't well after it: the computer takes no other
+  change before `host update continue`. Which bots are back is in `presence`.
+- **Refused before the card,** beside `not_here`, `not_started` and `setup_denied`: `no_team`; `busy` while an update
+  hasn't ended; `goal_unsent`; `no_bot`; `mission_text` for anything but one paragraph that can be seen, with nothing but
+  plain spaces at its ends; `team_file_edited` when the team file has changes that were never applied; `not_editable` when
+  it can only be changed on the computer, where `claudlobby config mission` says why; `already_set`, also when only the
+  spaces at its ends differ; `too_many_bots` for more than 64.
+- **Its length is checked with the start.** An empty text, or one over 2,000 Unicode code points (an emoji can be several,
+  and JavaScript's `length` counts differently), refuses the whole start as `invalid_request`.
+- **Refused after it:** `preview_lapsed` when something changed since the card, as when another bot runs now that would
+  restart too; `busy` when an update began. Nothing was changed. `change_unconfirmed` says that the computer took the change on and nobody can say more: go by `overview`.
+- **Longer lines:** this start may be 32,768 bytes, and its card 131,072.
+- **An older version** doesn't know `mission` and refuses the start as `invalid_request`. Its `overview` has none either.
 
 ### A team a person put together
 
@@ -720,6 +750,7 @@ too. `body_words`, `delivery_state` and every `line` are text to show, not value
 | `team.start.live` | `up`, `down` (also for a team stopped on purpose), *`sampling`*, *`unknown`* |
 | `team.start.down` | the names of the bots found down (also those stopped on purpose), or *null* when nobody can say. A bot nobody has looked at yet, or whose folder can't be read, is not named, so an empty list doesn't say that all are up |
 | `team.start.goal.state` | `sent`, `none`, *`not_sent`*, *`unknown`*; the last two carry a `reason` |
+| a `mission_change`'s `state` | `changing`, `done`, `refused`, *`failed`* |
 | a project change's `state` | `none` (null in `setup/state`), `changing`, `done`, *`failed`*, *`refused`*, *`unknown`* (it can't be read) |
 | a project's `copies` | `made`, `missing`, `other`, `waiting` (a change is still making it), *`unknown`* |
 | a team's `editable` | null, *`bot_projects`*, *`not_a_project_team`*, *`team_file_edited`*: why its projects can't be changed here |
