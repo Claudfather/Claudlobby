@@ -1,0 +1,352 @@
+{
+  "door": "GET /api/owner/connected/read/keys?fleet=NAME",
+  "about": "The keys and sign-ins that don't work, oldest problem first, 100 at most: those that one team's bots need, or with no `fleet` those of every team on the computer. One row is one key in one place, with every team that has it from there. It asks no provider: it shows what the last check of the keys recorded, and `checks` says when that was and whether the check runs by itself. Its `data` has names, kinds and times, never a value or a part of one, and no path.",
+  "command_line": "`claudlobby --fleet TEAM connector keys list`, for one team at a time.",
+  "guesses": {
+    "answer.data.problems": "Every key works only when it is empty, `unread` is empty, `more` is false and each team in `checks` has `hourly` true, `unsure` 0 and a recent `checked_at`."
+  },
+  "cases": {
+    "every-key-works": {
+      "about": "Two teams whose keys all worked at the last check, three hours ago.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/keys",
+      "status": 200,
+      "answer": {
+        "state": "ok",
+        "provenance": {
+          "db": "/home/claudlobby/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "checked_at": "2027-01-15T08:00:00.123456+00:00",
+          "last_ingest_seq": 2,
+          "last_ingest_at": "2027-01-15T05:00:00.123456+00:00"
+        },
+        "data": {
+          "problems": [],
+          "more": false,
+          "checks": [
+            {
+              "fleet": "shop",
+              "hourly": true,
+              "checked_at": "2027-01-15T05:00:00+00:00",
+              "unsure": 0
+            },
+            {
+              "fleet": "web-app",
+              "hourly": true,
+              "checked_at": "2027-01-15T05:00:00+00:00",
+              "unsure": 0
+            }
+          ],
+          "unread": []
+        }
+      }
+    },
+    "one-key-that-two-teams-use": {
+      "about": "The provider refuses a key that both teams read from the computer's shared file: one row, since the first team noticed. And web-app has no key for Sentry, which a person sets with the command in `help`. Notion gave no answer about a third key of web-app: it has no row, and `unsure` counts it.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/keys",
+      "status": 200,
+      "answer": {
+        "state": "ok",
+        "provenance": {
+          "db": "/home/claudlobby/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "checked_at": "2027-01-15T08:00:00.123456+00:00",
+          "last_ingest_seq": 11,
+          "last_ingest_at": "2027-01-15T07:12:00.123456+00:00"
+        },
+        "data": {
+          "problems": [
+            {
+              "id": "LINEAR_API_KEY@host",
+              "service": "linear",
+              "key": "LINEAR_API_KEY",
+              "place": "computer",
+              "place_bot": null,
+              "why": "rejected",
+              "fix_key": "LINEAR_API_KEY",
+              "since": "2027-01-15T06:00:00+00:00",
+              "teams": [
+                {
+                  "fleet": "shop",
+                  "bots": [
+                    "shop/lead"
+                  ]
+                },
+                {
+                  "fleet": "web-app",
+                  "bots": [
+                    "web-app/engineer"
+                  ]
+                }
+              ],
+              "help": {
+                "code": "change_shared_file",
+                "command": null
+              }
+            },
+            {
+              "id": "SENTRY_AUTH_TOKEN@/web-app",
+              "service": "sentry",
+              "key": "SENTRY_AUTH_TOKEN",
+              "place": "team",
+              "place_bot": null,
+              "why": "missing",
+              "fix_key": "SENTRY_AUTH_TOKEN",
+              "since": "2027-01-15T07:12:00+00:00",
+              "teams": [
+                {
+                  "fleet": "web-app",
+                  "bots": [
+                    "web-app/lead"
+                  ]
+                }
+              ],
+              "help": {
+                "code": "set_key",
+                "command": "claudlobby --fleet web-app connector keys set SENTRY_AUTH_TOKEN"
+              }
+            }
+          ],
+          "more": false,
+          "checks": [
+            {
+              "fleet": "shop",
+              "hourly": true,
+              "checked_at": "2027-01-15T06:05:00+00:00",
+              "unsure": 0
+            },
+            {
+              "fleet": "web-app",
+              "hourly": true,
+              "checked_at": "2027-01-15T07:12:00+00:00",
+              "unsure": 1
+            }
+          ],
+          "unread": []
+        }
+      }
+    },
+    "one-team": {
+      "about": "The same for the shop alone. `since` is when this team noticed.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/keys?fleet=shop",
+      "status": 200,
+      "answer": {
+        "state": "ok",
+        "provenance": {
+          "db": "/home/claudlobby/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "checked_at": "2027-01-15T08:00:00.123456+00:00",
+          "last_ingest_seq": 11,
+          "last_ingest_at": "2027-01-15T07:12:00.123456+00:00"
+        },
+        "data": {
+          "problems": [
+            {
+              "id": "LINEAR_API_KEY@host",
+              "service": "linear",
+              "key": "LINEAR_API_KEY",
+              "place": "computer",
+              "place_bot": null,
+              "why": "rejected",
+              "fix_key": "LINEAR_API_KEY",
+              "since": "2027-01-15T06:05:00+00:00",
+              "teams": [
+                {
+                  "fleet": "shop",
+                  "bots": [
+                    "shop/lead"
+                  ]
+                }
+              ],
+              "help": {
+                "code": "change_shared_file",
+                "command": null
+              }
+            }
+          ],
+          "more": false,
+          "checks": [
+            {
+              "fleet": "shop",
+              "hourly": true,
+              "checked_at": "2027-01-15T06:05:00+00:00",
+              "unsure": 0
+            }
+          ],
+          "unread": []
+        }
+      }
+    },
+    "a-check-that-is-off": {
+      "about": "The same when somebody turned the shop's hourly check off: `hourly` is false, and the shop's rows are as old as its `checked_at`.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/keys",
+      "status": 200,
+      "answer": {
+        "state": "ok",
+        "provenance": {
+          "db": "/home/claudlobby/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "checked_at": "2027-01-15T08:00:00.123456+00:00",
+          "last_ingest_seq": 11,
+          "last_ingest_at": "2027-01-15T07:12:00.123456+00:00"
+        },
+        "data": {
+          "problems": [
+            {
+              "id": "LINEAR_API_KEY@host",
+              "service": "linear",
+              "key": "LINEAR_API_KEY",
+              "place": "computer",
+              "place_bot": null,
+              "why": "rejected",
+              "fix_key": "LINEAR_API_KEY",
+              "since": "2027-01-15T06:00:00+00:00",
+              "teams": [
+                {
+                  "fleet": "shop",
+                  "bots": [
+                    "shop/lead"
+                  ]
+                },
+                {
+                  "fleet": "web-app",
+                  "bots": [
+                    "web-app/engineer"
+                  ]
+                }
+              ],
+              "help": {
+                "code": "change_shared_file",
+                "command": null
+              }
+            },
+            {
+              "id": "SENTRY_AUTH_TOKEN@/web-app",
+              "service": "sentry",
+              "key": "SENTRY_AUTH_TOKEN",
+              "place": "team",
+              "place_bot": null,
+              "why": "missing",
+              "fix_key": "SENTRY_AUTH_TOKEN",
+              "since": "2027-01-15T07:12:00+00:00",
+              "teams": [
+                {
+                  "fleet": "web-app",
+                  "bots": [
+                    "web-app/lead"
+                  ]
+                }
+              ],
+              "help": {
+                "code": "set_key",
+                "command": "claudlobby --fleet web-app connector keys set SENTRY_AUTH_TOKEN"
+              }
+            }
+          ],
+          "more": false,
+          "checks": [
+            {
+              "fleet": "shop",
+              "hourly": false,
+              "checked_at": "2027-01-15T06:05:00+00:00",
+              "unsure": 0
+            },
+            {
+              "fleet": "web-app",
+              "hourly": true,
+              "checked_at": "2027-01-15T07:12:00+00:00",
+              "unsure": 1
+            }
+          ],
+          "unread": []
+        }
+      }
+    },
+    "a-team-it-cannot-read-in-full": {
+      "about": "The same when one of the records of the shop isn't in the expected shape. What can be read is listed, and `unread` names the team.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/keys",
+      "status": 200,
+      "answer": {
+        "state": "ok",
+        "provenance": {
+          "db": "/home/claudlobby/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "checked_at": "2027-01-15T08:00:00.123456+00:00",
+          "last_ingest_seq": 12,
+          "last_ingest_at": "2027-01-15T08:00:00.123456+00:00"
+        },
+        "data": {
+          "problems": [
+            {
+              "id": "LINEAR_API_KEY@host",
+              "service": "linear",
+              "key": "LINEAR_API_KEY",
+              "place": "computer",
+              "place_bot": null,
+              "why": "rejected",
+              "fix_key": "LINEAR_API_KEY",
+              "since": "2027-01-15T06:00:00+00:00",
+              "teams": [
+                {
+                  "fleet": "shop",
+                  "bots": [
+                    "shop/lead"
+                  ]
+                },
+                {
+                  "fleet": "web-app",
+                  "bots": [
+                    "web-app/engineer"
+                  ]
+                }
+              ],
+              "help": {
+                "code": "change_shared_file",
+                "command": null
+              }
+            },
+            {
+              "id": "SENTRY_AUTH_TOKEN@/web-app",
+              "service": "sentry",
+              "key": "SENTRY_AUTH_TOKEN",
+              "place": "team",
+              "place_bot": null,
+              "why": "missing",
+              "fix_key": "SENTRY_AUTH_TOKEN",
+              "since": "2027-01-15T07:12:00+00:00",
+              "teams": [
+                {
+                  "fleet": "web-app",
+                  "bots": [
+                    "web-app/lead"
+                  ]
+                }
+              ],
+              "help": {
+                "code": "set_key",
+                "command": "claudlobby --fleet web-app connector keys set SENTRY_AUTH_TOKEN"
+              }
+            }
+          ],
+          "more": false,
+          "checks": [
+            {
+              "fleet": "shop",
+              "hourly": false,
+              "checked_at": "2027-01-15T06:05:00+00:00",
+              "unsure": 0
+            },
+            {
+              "fleet": "web-app",
+              "hourly": true,
+              "checked_at": "2027-01-15T07:12:00+00:00",
+              "unsure": 1
+            }
+          ],
+          "unread": [
+            "shop"
+          ]
+        }
+      }
+    }
+  }
+}
