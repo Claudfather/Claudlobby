@@ -16,13 +16,28 @@ Binary updates take effect on the next session start. Framework and authored con
 Use the stable installation CLI (`INSTALL/bin/claudlobby`) and the explicit, separate data root; [Getting started](getting-started.md) defines `CLI`, `INSTALL` and `DATA`. There is one managed installation per host (`INSTALL/src` and `INSTALL/env`), so a framework change moves that installation, never a per-release copy. Edit reviewed authored configuration/library inputs, then run:
 
 ```bash
-"$CLI" --root "$DATA" host update apply --json
+"$CLI" --root "$DATA" host update apply
 "$CLI" --root "$DATA" host update status --json
 "$CLI" --root "$DATA" config diff CONFIG_FINGERPRINT --json
-"$CLI" --root "$DATA" host update continue --json
+"$CLI" --root "$DATA" host update continue
 ```
 
 `apply` is an effectful operator command that prepares and dispatches the update; it is not a preview-only command. Inspect its retained operation and exact pending render fingerprint. First-fleet setup has the explicit `fleet setup --plan-only` preparation gate described in [Getting started](getting-started.md). After interruption, continue the original operation rather than request another target or resend unknown work.
+
+<a id="apply-stays-until-the-end"></a>**At a terminal, `apply` and `continue` stay until the update has ended.** While the update is being prepared, the command itself does the work and every bot still runs. Then it hands over to the updater's own job and says so: `The update to VERSION has been started, as a job of its own. Closing this terminal or Ctrl-C only ends the watching.` From there on, one line shows what the update does, such as `Waiting for acme/ada to finish its turn, 3 minutes so far.` or `Starting: 7 of 18 bots, 40 of 62 jobs and services.` At the end it says how the update went:
+
+| Exit status | What it says at the end |
+|---|---|
+| 0 | The update is done, all that it had to start is running, and [how long each bot was away](#how-long-each-bot-was-away). `continue` also exits 0 when there was nothing to go on with, and says so |
+| 6 | Why the update was refused, stopped or closed itself, or what it left down, with the command that goes on. Also when the command could not read for about five minutes how the update stands. An update that is at work does not need the command |
+| 7 | Another update has taken the place of this one, or this command cannot go on with the one that is open |
+| 130 | You pressed Ctrl-C. If the command was watching, the update goes on. If it was still preparing one, the preparation ended with it, see below |
+
+- **The same command again joins the update that runs.** It names the version. That update works with the files as they were when it was prepared: after a later edit, run `apply` again when it is done. `apply` with another commit is refused while an update runs. At a terminal, so is every `apply` while a new team or bot starts, or a mission or project changes; `continue` follows those too.
+- **Closed, or Ctrl-C, while it was still preparing?** Then the preparation ended with the command: no bot was stopped, and nothing goes on by itself. The same command takes it up again.
+- **After an update that is done, `apply` starts a new one,** and the running bots stop and start again, also when nothing is new.
+- **After a bad end, `apply` can go on with the same update:** once bots were stopped, or when a finished update left something down. It then says `The update to VERSION goes on`, works with the files as they were when that update was prepared, and refuses another commit. A later edit goes in with one more `apply`, when that update is done.
+- **A script sees none of this.** When the output is no terminal, or with `--json`, the command prints the update's record as one line of JSON as soon as the job is started. To wait for the end, a script follows it with `status --watch --json`, [below](#follow-one-update).
 
 **Without a commit**, `host update apply` takes the newest version of Claudlobby that passed every test, Linux and macOS, and names it. It never takes one that only waits for its tests. When you already have that version or a newer one, or no newer one is known to have passed, it keeps your version, says why and still takes in edited settings. Running bots stop and start again, as with every update. The version must be one of the main-line commits of the ref the installation was prepared with. A full commit (`host update apply FULL_COMMIT`) is your own choice and is taken as it is. For a source other than `github.com/Claudfather/Claudlobby`, such as a fork or a local folder, there are no test results: it takes the newest version there and says that it was not checked. Where such an installation was prepared with a fixed tag or commit and runs a later one by now, name the commit that it runs, also when you only edited a setting. An address through an SSH alias of your own counts as another source. The name comes from the file `version` on the branch `tested` (see [release runs](test-suite.md)).
 
@@ -109,7 +124,7 @@ Once the timed jobs are back, the pulses remind of an unfinished update once a d
 
 While the job runs, `status`, `--progress` and `--watch` say what it runs now and since when (`running`), for example `git status` or the quiesce stage. `--full` prints the record alone, without these words.
 
-**How long each bot was away.** Once an update is finished, `status` adds `bots_away`. Its `message` says how long the bots were away and, when the update had to wait for a bot's turn to end, which wait was the longest: `3 bots were away 5 to 8 minutes. The longest wait was 3 minutes, for acme/ada to finish its turn.` `--progress` and `--watch` print the same words, and the updater's job says them at its end. A bot is away from the moment its stop begins until its start reports ready. The update knows that time only for a bot that it stopped and brought back itself. The sentence counts the others that it stopped as well: `3 bots were away 5 to 8 minutes, and 1 more has no time.` Such a bot stayed down, somebody else started it meanwhile, or it came up only after the update had given up waiting for it. Nobody saw when that was, and it may have been away the longest. A bot whose session was already gone is not counted. `status --full` has the times of each bot under `update.consumers.UNIT.times`: `stopping`, `stopped`, `starting` and `ready`, in seconds since 1970, and in `waited_s` the seconds that the update waited for the bot's turn to end, without a wait that was cut off together with the updater. `ready` is null after a start that did not report ready in time. The JSON of `--progress` and `--watch` has no such field, because an installer accepts only the fields that it knows.
+<a id="how-long-each-bot-was-away"></a>**How long each bot was away.** Once an update is finished, `status` adds `bots_away`. Its `message` says how long the bots were away and, when the update had to wait for a bot's turn to end, which wait was the longest: `3 bots were away 5 to 8 minutes. The longest wait was 3 minutes, for acme/ada to finish its turn.` `--progress` and `--watch` print the same words, and the updater's job says them at its end. A bot is away from the moment its stop begins until its start reports ready. The update knows that time only for a bot that it stopped and brought back itself. The sentence counts the others that it stopped as well: `3 bots were away 5 to 8 minutes, and 1 more has no time.` Such a bot stayed down, somebody else started it meanwhile, or it came up only after the update had given up waiting for it. Nobody saw when that was, and it may have been away the longest. A bot whose session was already gone is not counted. `status --full` has the times of each bot under `update.consumers.UNIT.times`: `stopping`, `stopped`, `starting` and `ready`, in seconds since 1970, and in `waited_s` the seconds that the update waited for the bot's turn to end, without a wait that was cut off together with the updater. `ready` is null after a start that did not report ready in time. The JSON of `--progress` and `--watch` has no such field, because an installer accepts only the fields that it knows.
 
 Compact `update.health_errors` carries the complete error map if its JSON fits in 1 KiB. If only the names fit, each failed unit maps to `null`. Larger sets appear as the failed unit count. Missing health evidence at DONE or a malformed health field appears as `"unknown"`. Previously published browser readers can display the complete names or refuse the count or unknown value. A new browser reader requests a bounded projection with aggregate progress, clocks, dispatch outcome and the failed unit names for the original request. It falls back to earlier read-only status commands only when the updater rejects the option as unsupported.
 
@@ -133,8 +148,9 @@ The sealed-release routes (`host activate`, its resume, rollback, adoption and r
 
 ### Follow one update
 
-Run the installed launcher on the selected computer from an operator shell.
-The first command reads once. The second follows the original request even
+`apply` and `continue` [follow their own update at a terminal](#apply-stays-until-the-end).
+To look at an update without starting one, or from a script, run the installed
+launcher on the selected computer from an operator shell. The first command reads once. The second follows the original request even
 when a runner enters the same attempt again.
 
 ```bash
