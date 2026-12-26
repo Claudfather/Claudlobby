@@ -1011,7 +1011,8 @@ def _detail_assignment(assignment, aliases):
         assigned_by_alias=assigner, assigned_by_short=_short(assigner) or assignment.assigned_by_uid,
         terminal_event=_detail_event(assignment.terminal_event, aliases),
         history=[_detail_event(e, aliases) for e in assignment.history[-_TASK_DETAIL_ASSIGNMENT_HISTORY:]],
-        history_window=_detail_window(assignment.history, _TASK_DETAIL_ASSIGNMENT_HISTORY))
+        history_window=_detail_window(assignment.history, _TASK_DETAIL_ASSIGNMENT_HISTORY),
+        brief=None)  # _add_briefs has the texts, once everything else has its room
     return result
 
 
@@ -1072,6 +1073,23 @@ def _add_permission_attention(conn, root, task, card):
     if incomplete:
         card["attention_reason"].append("permission_unavailable")
     card["attention"] = card["attention"] or bool(pending) or incomplete
+
+
+def _add_briefs(conn, data, told):
+    """What each bot is asked to do: the text of the message that brings it the assignment. The newest come first. One
+    that would take the answer past its limit is left at None, like one whose text isn't on record whole."""
+    task = data["task"]
+    rows = [row for row in (task["current_assignment"], *reversed(task["assignments"])) if row]
+    messages = sorted({one.message_id for one in told.values() if one.message_id})
+    texts = dict(conn.execute(f"SELECT msg_id, body FROM communications WHERE msg_id IN ({','.join('?' * len(messages))})"
+                              " AND fleet_uid=? AND work_item_id=? AND truncated=0",
+                              (*messages, task["fleet_uid"], task["task_id"])).fetchall())
+    room = _TASK_DETAIL_BYTES - len(json.dumps(data, ensure_ascii=False).encode("utf-8"))
+    for row in rows:
+        text = body_words(texts.get(told[row["assignment_id"]].message_id))
+        size = len(json.dumps(text, ensure_ascii=False).encode("utf-8"))
+        if size <= room:
+            row["brief"], room = text, room - size
 
 
 def _fetch_task_detail(conn, task_id, fleet, names=None, *, root):
@@ -1137,11 +1155,12 @@ def _fetch_task_detail(conn, task_id, fleet, names=None, *, root):
     result.update(_detail_attention(conn, task, asked, waiting))
     _add_permission_attention(conn, root, task, result)
     result["delivery"] = None
+    told = read_instructions(conn, displayed_assignments, waiting)
     if task.current_assignment:
-        told = read_instructions(conn, [task.current_assignment], waiting)[task.current_assignment.assignment_id]
-        result["current_assignment"]["instructions_state"] = told.state
-        if told.message_id:
-            result["delivery"] = {"message_id": told.message_id, "integrity": told.integrity}
+        now = told[task.current_assignment.assignment_id]
+        result["current_assignment"]["instructions_state"] = now.state
+        if now.message_id:
+            result["delivery"] = {"message_id": now.message_id, "integrity": now.integrity}
     data = {"task": result, "payload_limit_bytes": _TASK_DETAIL_BYTES}
     if len(json.dumps(data, ensure_ascii=False).encode("utf-8")) > _TASK_DETAIL_BYTES:
         raise TaskDetailError("unavailable", "Task detail exceeds this view's size limit; use claudlobby task show for the canonical record.")
@@ -1169,6 +1188,7 @@ def _fetch_task_detail(conn, task_id, fleet, names=None, *, root):
         # Even the added envelope can exceed the remaining budget. Absence is
         # explicitly unavailable to clients, never an assertion of no reports.
         del result["report_threads"], result["reports_window"]
+    _add_briefs(conn, data, told)
     return data
 
 
@@ -2457,6 +2477,26 @@ def create_app(
                  cursor: str | None = None):
         """What the teams finished since the moment the caller names, all of them or one."""
         return JSONResponse(envelope(lambda c: _fetch_finished(c, since, state, fleet, cursor), snapshot=True))
+
+    @app.get("/api/keys")
+    def keys(fleet: str | None = None):
+        """The key problems a person has to put right, all teams or one, as the last key check recorded them."""
+        from .problems_read import read_keys
+        return JSONResponse(envelope(lambda c: read_keys(c, root, paths.package, _fleet_scope(c, fleet)), snapshot=True))
+
+    @app.get("/api/jobs")
+    def jobs():
+        """This installation's own jobs that are failed now, by its service manager."""
+        from .problems_read import read_jobs
+        probe = envelope(lambda c: None)  # who may read is settled before the service manager is asked
+        if probe["state"] != SOURCE_OK:
+            return JSONResponse(probe)
+        found = read_jobs(root, paths.package)
+        about = {"source": "service manager", "checked_at": _now_iso()}
+        if found is None:
+            return JSONResponse({"state": "unavailable", "provenance": about, "remediation":
+                                 "the service manager could not be read; `claudlobby host supervision failed` says why"})
+        return JSONResponse({"state": SOURCE_OK, "provenance": about, "data": found})
 
     @app.get("/api/identities")
     def identities(fleet: str | None = None):

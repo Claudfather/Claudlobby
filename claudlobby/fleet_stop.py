@@ -61,6 +61,7 @@ def stop_fleet(*, root: Path, fleet: str | None, workers_only: bool = False,
             f"not every bot is down: {names}" if now else
             f"a stop did not work for {names}. The others go on, and what is still on record is tried again "
             "every minute" + "".join(f"; {bot} keeps running" for bot in kept), completed=rows, bot=bot,
+            failed=[bot for bot, _ in failed],
             effect_attempted=any(getattr(exc, "effect_attempted", False) for _, exc in failed),
             unavailable=getattr(first, "unavailable", True),
             **runtime_provenance(selected)) from first
