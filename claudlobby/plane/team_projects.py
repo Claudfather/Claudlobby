@@ -96,10 +96,11 @@ def _waiting(access, installation):
     from .team_start import finish_waits, team_state
     try:
         record = read_update(installation)
+        pending = (record is not None and (record["phase"] != "done" or bool(record.get("health_errors")))
+                   and not ends_by_itself(installation, record))
     except UpdateError:
-        raise AccessDenied("busy") from None
-    if record is not None and (record["phase"] != "done" or record.get("health_errors")) and not ends_by_itself(
-            installation, record):
+        pending = True
+    if pending:
         raise AccessDenied("busy")
     state = team_state(access, installation)
     if state["state"] in ("planning", "launching"):

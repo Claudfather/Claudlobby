@@ -46,8 +46,7 @@ def missions(root, installation):
 
 
 def ends_by_itself(installation, record):
-    """Whether this pending record is one that stopped nobody and is closed by its own job or by the next change: its
-    closing was begun, or nothing stands against it."""
+    """Whether this pending record stopped nobody and only waits to be closed, by its own job or by the next change."""
     from ..git_update import UpdateStore, _ran_out, closing_update
     return closing_update(UpdateStore(installation), record) is not None or _ran_out(record)
 

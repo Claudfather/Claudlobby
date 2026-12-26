@@ -19,7 +19,8 @@ from claudlobby.commands import owner_stdio
 from claudlobby.commands.owner_setup_consent import StdioGuideConsent
 from claudlobby.commands.owner_stdio import StdioRefused
 from claudlobby.git_update import UpdateError, UpdateStore, read_update
-from claudlobby.plane import mission_read, team_answer, team_mission, team_running
+from claudlobby.plane import mission_read, team_answer, team_mission, team_projects, team_running
+from claudlobby.plane.owner_access import AccessDenied
 from claudlobby.stdio_json import wire
 from tests.test_team_answer import tmp_path  # noqa: F401
 from tests.test_team_projects import Channel as Cards
@@ -40,6 +41,7 @@ def press(running, monkeypatch):  # noqa: F811
     """``press(text)``: the website's run of one mission change; the cards it showed are in ``press.channel``."""
     steps = {"engineer": "running"}
     monkeypatch.setattr(team_running, "step", lambda marks, pane, now: steps.get(pane["bot"], "none"))
+    monkeypatch.setattr(operation, "bots_that_went_down", lambda *_args: [])  # these bots have no session
 
     def run(text, target="team", *, fleet="web-app", state=None, ssh=None, **channel):
         run.channel = Channel(**channel)
@@ -68,7 +70,6 @@ def press(running, monkeypatch):  # noqa: F811
             patch.setattr(updater, "_retained_job", job)
             patch.setattr(updater, "_send_notice", lambda *_args: ("carrier_accepted", "1"))
             patch.setattr(updater, "_record_event", lambda *_args: None)
-            patch.setattr(operation, "bots_that_went_down", lambda *_args: [])  # these bots have no session
             patch.setattr(operation, "_wait_for_all", lambda store, adapter, *rest, **how: operation._give_up(
                 store, adapter, busy=list(busy), limit_s=1800))
             with pytest.raises(UpdateError, match="still at work"):
@@ -184,20 +185,27 @@ def test_a_change_that_could_not_start_stands_in_nobodys_way_before_it_is_closed
     assert (updater.closing_update(UpdateStore(press.installation), record) is None) is (cut_off == "before its closing")
     assert press.told()["mission_change"] == {"request_id": asked, "target": "team", "text": TEXT, "state": "refused",
                                               "busy": ["web-app/engineer"]}
+    team_projects._waiting(press.computer.access, press.installation)  # nor in a project change's
     again = press(TEXT)["request_id"]
     assert again != asked and press.computer.case.run_job()["phase"] == "done"
     assert (press.told()["mission"], press.told()["mission_change"]["state"]) == (TEXT, "done")
 
 
-def test_a_change_whose_run_ended_and_that_stays_open_needs_somebody(press):
+@pytest.mark.parametrize("why", ["a bot was stopped", "only this change can start a bot again"])
+def test_a_change_whose_run_ended_and_that_stays_open_needs_somebody(press, why):
     asked = press(TEXT)["request_id"]
     with UpdateStore(press.installation) as store:
         record = store.load()
-        store.save({**record, "phase": "quiesce", "looked": {"can_close": False}, "job_outcome": {
+        name = next(iter(record["consumers"]))
+        stands = ({"consumers": {**record["consumers"], name: {**record["consumers"][name], "stop": "done"}}}
+                  if why == "a bot was stopped" else {"looked": {"can_close": False}})
+        store.save({**record, "phase": "quiesce", **stands, "job_outcome": {
             "attempt": record["job_dispatch"]["attempt"], "at": 1, "result": "unfinished"}})
     told = press.told()["mission_change"]
     assert (told["request_id"], told["state"], told["busy"]) == (asked, "failed", [])
     press.refuses("busy", "Something else")
+    with pytest.raises(AccessDenied, match="^busy$"):  # and so does a project change
+        team_projects._waiting(press.computer.access, press.installation)
 
 
 def test_a_change_that_left_a_bot_unwell_needs_somebody(press):

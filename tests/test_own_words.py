@@ -55,7 +55,7 @@ def test_a_text_with_signs_stands_whole_in_a_block_of_its_own(composed, monkeypa
 #: Texts that stand in a block of their own, and texts that stand as they were written.
 IN_A_BLOCK = ["```", "``` tea", "~~~ mint", "Tea\n\n```\nmint", "~~~\nmint\n```", "````\nmint\n```",
               "   ```tea", "~~~\u2028~~~", "<pre>tea", "<SCRIPT", "<style>\n\nmint", "Tea\r```\rmint", "<?tea", "<!tea", "# Sell tea", "###", "[tea]: mint",
-              "[te\\]a]: <mint and more> 'fresh'", "~~~\n~~~\xa0", "- tea\n  ```\n```", "<div>\n```\n\n```"]
+              "[te\\]a]: <mint and more> 'fresh'", "~~~\n~~~\xa0\nmint", "- tea\n  ```\n```", "<div>\n```\n\n```"]
 AS_WRITTEN = ["Sell tea, `mint` too", "Say ``` when done", "``` tea ``` mint", "#tea", "[tea] mint", "<b>tea</b>", "<present> tea",
         "    ```", "```\nmint\n```", "~~~\nmint\n~~~~", "# Tea\n\nMint", "a < b",
         "[Draft]: sell tea to people who like it", "```\n<b>mint</b>\n``` \t"]
