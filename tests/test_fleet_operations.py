@@ -90,6 +90,7 @@ def test_fleet_restart_skips_deliberately_stopped_bot_and_continues(tmp_path, mo
 
 
 def test_fleet_start_does_not_skip_de_enrolled_refusal(tmp_path, monkeypatch):
+    monkeypatch.setattr(fleet, "_TOGETHER", False)
     destination, origin, selected = _scope(tmp_path)
     monkeypatch.setattr(fleet, "_scope", lambda *_a, **_k: (destination, origin, selected))
     def start(**kwargs):
@@ -127,7 +128,9 @@ def test_a_fleet_start_gives_way_to_a_stop_pressed_while_it_runs(tmp_path, monke
     assert [row.stop_withdrawn for row in done.completed] == [True, None, None]
 
 
-def test_a_fleet_start_that_ends_early_names_the_bots_it_took_a_stop_back_from(tmp_path, monkeypatch):
+@pytest.mark.parametrize("together", [True, False])
+def test_a_fleet_start_that_fails_names_the_bots_it_took_a_stop_back_from(tmp_path, monkeypatch, together):
+    monkeypatch.setattr(fleet, "_TOGETHER", together)
     destination, origin, selected = _scope(tmp_path)
     monkeypatch.setattr(fleet, "_scope", lambda *_a, **_k: (destination, origin, selected))
     monkeypatch.setattr(fleet, "_start_ahead_of_stop", lambda _root, _fleet, bot, _at: bot != "manager")

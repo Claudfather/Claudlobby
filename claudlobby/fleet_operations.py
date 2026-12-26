@@ -7,18 +7,24 @@ runtime, proves native effects, and preserves stopped or disabled intent.
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from functools import partial
 from pathlib import Path
+import sys
 import time
 
 from .supervision_runtime import assert_private_endpoint_quiet, assert_quiescent
 from .activation_state import ActivationError
-from .bot_operations import (BotLifecycleError, BotLifecycleResult,
-                             _current_bot_binding, _is_stopping, _start_ahead_of_stop, _stop_recorded, set_bot_running)
+from .bot_operations import (AskedStart, BotLifecycleError, BotLifecycleResult, _current_bot_binding, _is_stopping,
+                             _start_ahead_of_stop, _stop_recorded, set_bot_running, watch_start)
 from .operation_context import resolve_operation_scope
 from .runtime_admission import GitCurrentRuntime, runtime_provenance
 from . import planned_restart
 from .stop_record import read_stop
 from .supervision_inventory import Adapter, InventoryError, collect_enrollment, private_socket_path
+
+
+#: systemd takes a start without waiting for it; launchd has nothing like that.
+_TOGETHER = sys.platform.startswith("linux")
 
 
 class FleetLifecycleError(RuntimeError):
@@ -27,8 +33,10 @@ class FleetLifecycleError(RuntimeError):
     def __init__(self, reason: str, *, completed=(), bot: str | None = None,
                  effect_attempted: bool = False, unavailable: bool = False,
                  release_id: str | None = None, source_revision: str | None = None,
-                 config_fingerprint: str | None = None, stops_withdrawn=()):
+                 config_fingerprint: str | None = None, stops_withdrawn=(), failed=()):
         self.completed = tuple(completed)
+        #: every bot that did not come up, where one failure does not end the sweep; ``bot`` is the first of them
+        self.failed = tuple(failed) or ((bot,) if bot else ())
         #: bots this start took a waiting stop back from, and then never got to
         self.stops_withdrawn = tuple(stops_withdrawn)
         self.bot = bot
@@ -110,55 +118,81 @@ def scope_for_sweep(root: Path, fleet: str | None, *, workers_only: bool):
 
 def set_fleet_running(*, root: Path, fleet: str | None, action: str,
                       workers_only: bool = False) -> FleetLifecycleResult:
-    """Run one bot at a time; a later refusal cannot erase earlier outcomes."""
+    """Start or restart every bot; a later refusal cannot erase earlier outcomes.
+
+    A restart takes one bot at a time and ends at the first that fails. So does a start on a Mac. On Linux a start
+    asks for every bot's start first, the lead last, and only then waits for them one by one. The lock is free
+    between two bots, so a stop pressed meanwhile gets in. A bot that fails holds none of the others up.
+    """
     if action not in {"start", "restart"} or type(workers_only) is not bool:
         raise FleetLifecycleError("select start or restart and a boolean worker scope")
     asked_ns = time.time_ns()
     destination, _, selected, targets = scope_for_sweep(root, fleet, workers_only=workers_only)
-    completed, taken = [], set()
+    team = {"root": destination.paths.root, "fleet": destination.fleet.name, "_asked_ns": asked_ns,
+            "_expected_provenance": (None, runtime_provenance(selected))}
+    together = action == "start" and _TOGETHER
+    rows, asked, failed, taken = {}, {}, {}, set()
 
-    def gone(exc):
-        if getattr(exc, "stop_withdrawn", False):
-            taken.add(bot)
-        return [name for name in sorted(taken)
+    def refused(reason, bot, exc, **known):
+        gone = [name for name in sorted(taken)
                 if not _is_stopping(destination.paths.root, destination.fleet.name, name)]
+        raise FleetLifecycleError(reason, completed=[rows[name] for name in targets if name in rows],
+                                  bot=bot, stops_withdrawn=gone, **known,
+                                  release_id=getattr(exc, "release_id", None) or _release_id(selected),
+                                  **runtime_provenance(selected)) from exc
+
+    def turn(bot, door):
+        try:
+            result = door(**team)
+        except Exception as exc:
+            known = isinstance(exc, BotLifecycleError)
+            if (known and not exc.effect_attempted
+                    and (exc.skip_reason == "stopping"
+                         or action == "restart" and exc.skip_reason in {"de_enrolled", "disabled"})):
+                # Like the native rolling/weekly restart doors, a deliberately
+                # stopped or disabled bot stays untouched; continue past it. So does one
+                # that is stopping, for a start too: its stop came later, or is a person's.
+                taken.discard(bot)
+                rows[bot] = BotLifecycleResult(
+                    destination.fleet.name, bot, exc.release_id or _release_id(selected),
+                    exc.target or "", "skipped", False, "not_checked", reason=exc.skip_reason,
+                    **runtime_provenance(selected))
+                return
+            if getattr(exc, "stop_withdrawn", False):
+                taken.add(bot)
+            if together:
+                failed[bot] = exc
+            elif known:
+                refused("fleet lifecycle stopped at an unverified bot", bot, exc,
+                        effect_attempted=exc.effect_attempted, unavailable=exc.unavailable)
+            else:
+                refused("fleet lifecycle stopped at unavailable bot evidence", bot, exc, unavailable=True)
+            return
+        if isinstance(result, AskedStart):
+            asked[bot] = result
+            if result.stop_withdrawn:
+                taken.add(bot)
+            return
+        rows[bot] = replace(result, stop_withdrawn=True) if bot in taken else result
+        taken.discard(bot)
+
     if action == "start":
-        # All of them first: a busy lock can end the sweep at one bot, while the every-minute
+        # All of them first: a busy lock can keep the sweep from one bot, while the every-minute
         # job is about to carry out another's older stop.
         for bot in targets:
             if _start_ahead_of_stop(destination.paths.root, destination.fleet.name, bot, asked_ns):
                 taken.add(bot)
     for bot in targets:
-        try:
-            result = set_bot_running(root=destination.paths.root, fleet=destination.fleet.name,
-                                     bot=bot, running=True,
-                                     restart=action == "restart", _asked_ns=asked_ns,
-                                     _expected_provenance=(None, runtime_provenance(selected)))
-        except BotLifecycleError as exc:
-            if ((action == "restart" and exc.skip_reason in {"de_enrolled", "disabled"}
-                 or exc.skip_reason == "stopping") and not exc.effect_attempted):
-                # Like the native rolling/weekly restart doors, a deliberately
-                # stopped or disabled bot stays untouched; continue past it. So does one
-                # that is stopping, for a start too: its stop came later, or is a person's.
-                taken.discard(bot)
-                completed.append(BotLifecycleResult(
-                    destination.fleet.name, bot, exc.release_id or _release_id(selected),
-                    exc.target or "", "skipped", False, "not_checked", reason=exc.skip_reason,
-                    **runtime_provenance(selected)))
-                continue
-            raise FleetLifecycleError("fleet lifecycle stopped at an unverified bot",
-                                      completed=completed, bot=bot, stops_withdrawn=gone(exc),
-                                      effect_attempted=exc.effect_attempted,
-                                      unavailable=exc.unavailable,
-                                      release_id=exc.release_id or _release_id(selected), **runtime_provenance(selected)) from exc
-        except Exception as exc:
-            raise FleetLifecycleError("fleet lifecycle stopped at unavailable bot evidence",
-                                      completed=completed, bot=bot, unavailable=True, stops_withdrawn=gone(exc),
-                                      release_id=_release_id(selected), **runtime_provenance(selected)) from exc
-        completed.append(replace(result, stop_withdrawn=True) if bot in taken else result)
-        taken.discard(bot)
-    return FleetLifecycleResult(destination.fleet.name, _release_id(selected), action,
-                                workers_only, tuple(completed), **runtime_provenance(selected))
+        turn(bot, partial(set_bot_running, bot=bot, running=True, restart=action == "restart", _ask=together))
+    for bot, start in asked.items():
+        turn(bot, partial(watch_start, asked=start))
+    if failed:
+        names = tuple(bot for bot in targets if bot in failed)
+        refused(f"{', '.join(names)} did not come up", names[0], failed[names[0]], failed=names,
+                effect_attempted=any(getattr(exc, "effect_attempted", False) for exc in failed.values()),
+                unavailable=getattr(failed[names[0]], "unavailable", True))
+    return FleetLifecycleResult(destination.fleet.name, _release_id(selected), action, workers_only,
+                                tuple(rows[bot] for bot in targets), **runtime_provenance(selected))
 
 
 def _plain_session(config: bytes, label: str, tmpdir: str) -> bool:
