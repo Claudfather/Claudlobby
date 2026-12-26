@@ -75,6 +75,16 @@ def test_two_problems_never_share_a_line(paths, other):  # noqa: F811
     assert [one["count"] for one in alerts["shown"]] == [2, 1]
 
 
+def test_a_held_box_is_one_problem_whether_or_not_a_turn_was_running(paths):  # noqa: F811
+    held = {"held_since_epoch": 1788300000}
+    _record(paths, *(("input_held", 30 - 5 * at, held | {"held_seconds": 1800 + 300 * at, "turn": turn})
+                     for at, turn in enumerate(("none", "running", "none"))))
+    brief, text = _brief(paths)
+    [one] = brief["alerts"]["shown"]
+    assert (one["count"], one["about"], one["data"]["turn"]) == (3, {}, "none")
+    assert text[1:] == ["  input_held            3 times, 09-02 11:35 to 11:45"]
+
+
 def test_events_whose_details_were_cut_are_never_put_together(paths):  # noqa: F811
     _record(paths, *(("script_error", ago, {"message": "x" * 20_000}) for ago in (20, 10)))
     brief, text = _brief(paths)
