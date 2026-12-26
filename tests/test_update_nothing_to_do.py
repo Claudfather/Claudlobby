@@ -13,7 +13,7 @@ from time import perf_counter, sleep, time
 import pytest
 import yaml
 
-from claudlobby import directory, env_tiers, git_update as updater, nothing_to_do, update_entry
+from claudlobby import connector_changes, directory, env_tiers, git_update as updater, nothing_to_do, update_entry
 from claudlobby.projects_edit import _render
 from claudlobby.git_update import read_update
 from tests.prepared_computer import saved_copies_unchanged  # noqa: F401
@@ -21,6 +21,7 @@ from tests.test_add_team_or_bot import _config, _in_use, _second
 from tests.test_team_add import _package
 
 _REAL_LEVELS, _RESERVE_S = env_tiers.read_tiers, nothing_to_do._START_S
+CHECKING = "Checking whether there is anything to do. This can take a few minutes, and no bot is stopped for it."
 
 
 @pytest.fixture
@@ -103,7 +104,8 @@ def test_apply_with_nothing_to_do_stops_nobody_and_says_so(newest, capsys):
         "stopped. To restart them all anyway, for example for a new sign-in or plugin: claudlobby host update apply "
         f"{newest.newest}")
     assert read_update(newest.installation) == before and newest.dispatches == dispatched
-    assert "So the update goes on." not in capsys.readouterr().err
+    said = capsys.readouterr()
+    assert CHECKING in said.err.splitlines() and "So the update goes on." not in said.err and said.out == ""
 
 
 def test_a_person_and_a_script_get_the_same_answer_and_exit_0(newest, monkeypatch, capsys):
@@ -177,6 +179,17 @@ def test_an_update_that_left_something_down_is_not_looked_at(newest):
     assert newest.looks == []
 
 
+def test_a_finished_record_that_is_not_settled_is_not_looked_at(newest):
+    """A change that was refused says nothing about the update before it, which can have left something down."""
+    with updater.UpdateStore(newest.installation) as store:
+        record = store.load()
+        record["config_committed"] = False
+        store.save(record)
+    assert not updater._pending(record) and record["target"] == newest.newest
+    assert _apply(newest)["job"] == {"dispatch": "started"}
+    assert newest.looks == []
+
+
 def test_the_installed_application_answers_the_updater(case, monkeypatch, capsys):
     monkeypatch.setattr(update_entry, "read_installation", lambda _directory: case.installation)
     assert update_entry.main([str(case.installation.directory), "something-to-do"]) == 0
@@ -237,9 +250,13 @@ def test_a_bot_that_started_before_an_env_file_changed_is_something_to_do(case):
 
 
 def test_a_file_that_changed_shortly_before_the_start_is_something_to_do(case, monkeypatch):
-    """A start reads the `.env` files twice, first before it writes its stamp. What an update writes is there before."""
+    """A start reads the `.env` files twice, first before it writes its stamp. What an update writes is there before,
+    and Claude Code's settings are read by the session alone."""
     path, bot = _env_files(case, case.bots[0])["home"], case.bots[0]
     path.write_text("SOME_KEY=made-up-value\n")
+    settings = Path(os.environ["HOME"]) / ".claude/settings.json"
+    settings.parent.mkdir(exist_ok=True)
+    settings.write_text("{}\n")
     for one in case.bots:
         _started(case, one)
     assert _bots(case) is None
@@ -247,6 +264,39 @@ def test_a_file_that_changed_shortly_before_the_start_is_something_to_do(case, m
     assert _bots(case) == f"{case.team}/{bot} started before {path} last changed."
     monkeypatch.setattr(nothing_to_do, "_read_at_start", lambda *_: [])
     assert _bots(case) is None
+
+
+def test_a_bot_that_started_before_claudes_own_settings_changed_is_something_to_do(case, tmp_path, monkeypatch):
+    """The account's, those in the bot's folder, and what an administrator sets for the whole computer."""
+    bot, account, managed = case.bots[0], Path(os.environ["HOME"]) / ".claude", tmp_path / "all/managed-settings.json"
+    for module in (nothing_to_do, connector_changes):
+        monkeypatch.setattr(module, "managed_settings_path", lambda: managed, raising=False)
+    for path in (account / "settings.json", account / "CLAUDE.md", case.folder(bot) / ".claude/settings.json", managed,
+                 managed.with_name("CLAUDE.md"), managed.with_name("managed-mcp.json"),
+                 managed.with_name("managed-settings.d") / "10-one.json"):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("{}\n")
+        assert _bots(case) == f"{case.team}/{bot} started before {path} last changed."
+        for one in case.bots:
+            _started(case, one)
+        assert _bots(case) is None, "they started later"
+
+
+def test_a_start_that_only_sets_the_mode_of_the_channels_token_file_changed_nothing(case, tmp_path, monkeypatch):
+    """The Telegram plugin does that at every start, after the stamp, also when the mode stays the same."""
+    token, bot = tmp_path / "channel.env", case.bots[0]
+    token.write_text("TELEGRAM_BOT_TOKEN=made-up-value\n")
+    token.chmod(0o600)
+    monkeypatch.setattr(nothing_to_do, "telegram_handle", lambda _bot: "made_up_bot")
+    monkeypatch.setattr(nothing_to_do, "_channel_file", lambda _bot: token)
+    for one in case.bots:
+        _started(case, one)
+    sleep(0.02)
+    before = token.stat().st_ctime
+    token.chmod(0o600)
+    assert token.stat().st_ctime > before and _bots(case) is None
+    token.write_text("TELEGRAM_BOT_TOKEN=another-made-up-value\n")
+    assert _bots(case) == f"{case.team}/{bot} started before {token} last changed."
 
 
 def test_a_bot_that_cannot_be_seen_is_something_to_do(case, monkeypatch):
@@ -296,6 +346,18 @@ def test_a_newer_claude_code_is_something_to_do(case):
     """Every bot of this team has run since before it was installed."""
     case.claude.write_text("#!/bin/sh\n# newer\n")
     assert _bots(case) == f"{case.team}/{case.bots[0]} started before {case.link} last changed."
+
+
+def test_the_claude_code_that_a_bot_names_itself_is_the_one_looked_at(case, tmp_path):
+    own, bot = tmp_path / "own-claude", case.bots[0]
+    own.write_text("#!/bin/sh\n")
+    own.chmod(0o755)
+    _env_files(case, bot)["bot"].write_text(f"CLAUDE_BIN={own}\n")
+    for one in case.bots:
+        _started(case, one)
+    assert _bots(case) is None
+    own.write_text("#!/bin/sh\n# newer\n")
+    assert _bots(case) == f"{case.team}/{bot} started before {own} last changed."
 
 
 def test_a_file_changed_when_it_or_a_link_on_the_way_to_it_did(tmp_path):
