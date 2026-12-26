@@ -1,8 +1,8 @@
 """Which version of Claudlobby this computer had at which time (#2811).
 
 Git writes one line into the log of the installation's checkout each time the version there changes. This joins those lines
-with what the updater keeps: its record of the newest update, and the updates that were closed. It changes nothing, takes no
-lock, starts no Git command that writes, and does not need the Plane.
+with what the updater keeps: its record of the newest update, and the updates that were closed. It changes nothing, starts no
+Git command that writes, and does not need the Plane. Like every command it holds the shared runtime lock while it runs.
 """
 
 from __future__ import annotations
@@ -31,7 +31,7 @@ class HistoryError(ValueError):
 class Version:
     version: str
     since: str
-    until: str | None = None   # None: no later line
+    until: str | None = None   # the time of the next line, earlier than since where the clock went back. None: no later line
     by: str = "install"        # install, update or hand
     action: str | None = None  # for hand: commit, reset, checkout, merge or other. Never Git's own words behind it
     lines_missing: bool = False  # the next line starts from another version, so something between the two is not on record
@@ -156,14 +156,19 @@ def version_at(history: History, asked: str) -> tuple[str, Version]:
                            f"this computer's record starts at {history.starts}: --as-of needs a time from then on")
     if moment > instant_key(datetime.now(timezone.utc).isoformat()):
         raise HistoryError("invalid_argument", "--as-of needs a time that has passed")
-    fits = [one for one in history.versions
-            if _key(one.since) <= moment and (one.until is None or moment < _key(one.until))]
+    fits = []
+    for place, one in enumerate(history.versions):
+        began = _key(one.since)
+        # The next line, or where the clock went back a later one: nothing says which of the two times is wrong.
+        ended = next((at for after in history.versions[place + 1:] if (at := _key(after.since)) >= began), None)
+        if began <= moment and (ended is None or moment < ended):
+            fits.append(one)
     if len(fits) == 1 and not fits[0].lines_missing:
         return moment, fits[0]
     if len(fits) == 1:
         why = f"lines are missing in Git's log after {fits[0].since}"
     else:
-        why = "the clock of this computer went back around then"
+        why = "the clock of this computer went back, so more than one fits"
     raise HistoryError("conflict", f"the record does not name one version for that time: {why}")
 
 

@@ -19,6 +19,8 @@ def _how(one) -> str:
 def _update_line(one: dict) -> str:
     what = (f"{one['from'][:9]} to {one['to'][:9]}" if one["from"] != one["to"] else f"{one['to'][:9]}, no change of version")
     when = f"{one['started'] or 'start not on record'} to {one['ended'] or 'end not on record'}"
+    if one["result"] == "refused":
+        return f"Newest update, {what}: refused, no bot was stopped for it."
     if one["result"] == "unfinished":
         when = f"since {one['started']}" if one["started"] else "no bot was stopped yet"
     return f"Newest update, {what}: {when}, {one['result']}."

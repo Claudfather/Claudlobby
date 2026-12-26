@@ -41,8 +41,13 @@ same for a script.
 - **A change by hand** shows with the kind of Git command: `commit`, `reset`, `checkout`, `merge` or `other`. Bots that ran then
   kept the version from before until they started again. An edit of a file without a commit is not in the list. The updater's
   own `git merge` typed by hand looks like an update.
-- **A time without one clear version is refused:** before the record starts, where lines are missing in Git's log, or where the
-  clock went back.
+- **A time without one clear version is refused:** before the record starts, where lines are missing in Git's log, or where
+  more than one version fits because the clock went back. The log does not say which of its two times is wrong, so this lasts
+  until a change that is not earlier than both.
+- **What Git's log does not show, the read can't know.** A commit by hand that was undone again and that no branch holds can
+  drop out of the log after 30 days, when somebody runs Git by hand in the installation. Nothing marks the place, and the time
+  when it was there gets the version from before. The times are those of the computer's clock: if it was wrong when a version
+  changed, a time between the real one and the noted one can get the wrong version.
 - **What it could not read** is named under `unread`. It needs no Plane, and it changes nothing.
 
 ## Event Data Flow
