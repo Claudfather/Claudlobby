@@ -159,7 +159,8 @@ without a problem, in `others`.
 - A row of `others` has the same `id`, `service`, `key`, `place`, `place_bot`, `teams` and `help`, which here says how a person
   replaces the key. `state` is what the last answer said: `fails` (and that isn't on record as a problem yet: `help` names what
   to change), `no_answer` (the provider gave none), `works`, or `not_tested` (nothing tests such a key). Where the bots or teams
-  of one row got different answers, it is the first of these in this order. `checked_at` is when that answer came.
+  of one row got different answers, it is the first of these in this order. `checked_at` is when that answer came, or the
+  newest of equal ones.
 - A key that is a problem in one of the teams asked about is only in `problems`. Some values are tested only as a part of another
   key, such as a GitHub App's ID with its private key: they have no row. Of the two that are no key, `github-sign-in` has the
   command that signs in anew, and a working `alert-chat` has nothing to replace: a team's settings file names that chat.
