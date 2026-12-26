@@ -163,8 +163,9 @@ def test_a_change_that_could_not_start_is_told_with_its_words_and_the_next_one_m
     assert (press.told()["mission"], press.told()["mission_change"]["request_id"]) == (TEXT, again)
 
 
+@pytest.mark.parametrize("then", ["another mission", "a project"])
 @pytest.mark.parametrize("cut_off", ["before its closing", "in its closing"])
-def test_a_change_that_could_not_start_stands_in_nobodys_way_before_it_is_closed(press, monkeypatch, cut_off):
+def test_a_change_that_could_not_start_stands_in_nobodys_way_before_it_is_closed(press, monkeypatch, cut_off, then):
     asked, stage = press(TEXT)["request_id"], updater._application_stage
 
     def killed(store, name, *args, **how):
@@ -179,10 +180,13 @@ def test_a_change_that_could_not_start_stands_in_nobodys_way_before_it_is_closed
     assert (updater.closing_update(UpdateStore(press.installation), record) is None) is (cut_off == "before its closing")
     assert press.told()["mission_change"] == {"request_id": asked, "target": "team", "text": TEXT, "state": "refused",
                                               "busy": ["web-app/engineer"]}
-    team_projects._waiting(press.computer.access, press.installation)  # nor in a project change's
-    again = press(TEXT)["request_id"]
+    again = (_project(press.computer, "new_project", "notes") if then == "a project" else press(TEXT))["request_id"]
     assert again != asked and press.computer.case.run_job()["phase"] == "done"
-    assert (press.told()["mission"], press.told()["mission_change"]["state"]) == (TEXT, "done")
+    told = press.told()
+    if then == "a project":
+        assert (told["mission_change"], told["projects_change"]["state"]) == (None, "done") and told["mission"] != TEXT
+    else:
+        assert (told["mission"], told["mission_change"]["state"]) == (TEXT, "done")
 
 
 @pytest.mark.parametrize("why", ["a bot was stopped", "only this change can start a bot again"])
