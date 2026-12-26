@@ -231,7 +231,7 @@ def _take(selected, path: Path, item: dict, ended: str | None, now: float) -> st
     except RequestNotFoundError:
         if now - waiting_messages.named(path).at < _STILL_AT_IT_S:
             return "waits"
-        came, ended = "out", "its command was cut off before the message was on record"
+        came, ended = "out", "its command ended before the message was on record"
     except Exception as exc:
         if ended is None:
             raise

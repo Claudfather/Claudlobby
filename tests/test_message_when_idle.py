@@ -344,7 +344,7 @@ def test_a_command_killed_before_its_message_is_on_record_leaves_no_gap(desk, mo
     desk.time += MINUTE
     said, = desk.minute()
     assert said.endswith("ended") and desk.files() == [] == desk.typed
-    assert "its command was cut off before the message was on record" in desk.notices[0][1]
+    assert "its command ended before the message was on record" in desk.notices[0][1]
 
 
 def test_a_command_killed_once_its_message_is_on_record_leaves_it_waiting(desk, monkeypatch):
