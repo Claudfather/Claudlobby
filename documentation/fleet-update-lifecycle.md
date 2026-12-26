@@ -104,6 +104,8 @@ This holds only while the update has touched nothing: no bot, timer or other ser
 
 Closing, for whatever reason, first writes `state/closed-updates/REQUEST_ID.json`: the reason, the time and the file that changed, if one did, never a value from it. `host update continue --expected-request REQUEST_ID` answers with it afterwards. From then on the closing is finished before anything else, even when the change is undone meanwhile or the power goes, and until then `status` says that the update was closed. It takes this update's own restart marks off the bots, removes the render, the checkout and an added team's file (one you changed is set aside, as below), and last puts back the record this update had replaced, which waits in `state/update-before-REQUEST_ID.json` until the update ends. It sends no second alert. The small `quiet-REQUEST_ID` folder in `state/update-work` stays, as after any update.
 
+When an update, an addition or a reviewed edit begins, the updater first keeps the times of the update before it in `state/ended-updates/REQUEST_ID.json`: its two versions, when it began to stop the bots, when its run ended, and how. A refused edit is not kept there, because it stopped no bot. `claudlobby host update history` reads these files. Nothing deletes them: there is one small file for each update.
+
 A team start on a computer started with no team is an addition (`addition_scope` in the record). The operator gate admits it first. It checks the committed configuration against the plan the person approved, writes its record, then the team file (a hidden temporary file beside it, then linked into an empty place, never over a file already there), then an unfinalized render, which it checks against the plan: the team file's bytes, the installed revision and the host settings file as that render read it (the updater reads it itself). Only then is it finalized and dispatched. A start whose preparation stops before it finishes, refused or interrupted, never starts later and never blocks the computer: the next `host update apply` or `continue`, start or team start, once the operator gate admits it, first clears it, retiring its render, removing its candidate checkout (by force when a hard stop left it part made), removing the team file when its bytes are still the approved ones, then putting back the record of the last finished update, so `status` shows that one again. A team file whose bytes changed is never deleted: it is renamed beside itself to `fleet.yaml.set-aside-REQUEST_ID`, so renders go on, and the entry prints where it was kept. An addition whose preparation finished (`phase: quiesce`) is consented, because only an approved team start gets that far, after its render matched its plan: its team start dispatches it by its request id, and a plain `continue` dispatches it too, while `continue --expected-request` and `apply` refuse it. When a team start from the workspace was cut off right there, prepared and not dispatched, the next one clears it the way [an update is closed](#a-file-changed-before-the-first-stop), and the person approves a new plan; `fleet add` and `bot add` never clear one. Once dispatched, it is continued like any update. When registering the new team's names fails or is cut short, `continue` registers them again; an entry that is already there is not written twice.
 
 A team can also be added beside the ones already here. Keep its file outside `local/`, read the plan, then start exactly that plan:
@@ -430,12 +432,13 @@ Then a part of it could not be read, which `gaps_unread` names, or Git's own log
 of the installation starts later or has lines missing there. Git drops the lines
 of that log after 90 days.
 
-An older update is found by the moment of its switch, which that log has, and a
-closed one by the time it was closed: while it waits for the bots, the job is
-turned away too. Only the newest update has a start and an end on record, and
-they count too. So an older update that changed only settings is not named. A
-newest update without an end, because it stopped half way, is named in the gap
-that has its start and in no later one.
+An update is found by its own start and end, which the updater keeps for the
+newest one and, in `state/ended-updates/`, for each one that was replaced since
+it writes them down. An update from before that is found by the moment of its
+switch, which Git's log has, so one that changed only settings is not named. A
+closed one is found by the time it was closed: while it waits for the bots, the
+job is turned away too. An update without an end, because it stopped half way,
+is named in the gap that has its start and in no later one.
 `fleet uptime` looks back 30 days, also for a gap that began before its window.
 `fleet utilization` reads the samples of its seven days, so a gap that began
 before them stands in `fleet uptime` alone.
