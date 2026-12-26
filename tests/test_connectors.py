@@ -108,6 +108,13 @@ class TestWhatAFileHolds:
         assert (found.ask_grants, found.deny_grants) == (["mcp__acme__write"], ["mcp__acme__drop"])
         assert found.requires == {"skills": ["acme"], "protocols": ["care"]}
 
+    @pytest.mark.parametrize("title", ["2024", "2024-01-02", "[a, 1]"])
+    def test_a_title_that_yaml_reads_as_something_else_than_text(self, paths, title):
+        shown = title.replace("a", "'a'")
+        guide(paths, "acme", f"---\ntitle: {title}\n---\n\n# {shown}\n\nText.\n")
+        item = connectors.find_guide(paths, "acme").item
+        assert (item.title, item.body) == (shown, "Text.")
+
     def test_a_guide_without_a_header(self, paths):
         guide(paths, "acme", "# Acme\n\nText.\n")
         found = connectors.find_guide(paths, "acme")
@@ -210,7 +217,6 @@ class TestABrokenFile:
 
     @pytest.mark.parametrize("header, field, says", [
         ("env_contract: [x]", "keys", "bad.md: env_contract is not a mapping"),
-        ("title: [x]", "item", "bad.md: title is not text"),
         ("ask_grants: mcp__acme__write", "ask_grants", "integration 'bad' ask_grants"),
         ("deny_grants: [3]", "deny_grants", "integration 'bad' deny_grants"),
     ])
@@ -238,13 +244,14 @@ class TestOneParse:
             connectors.find_guide(paths, "acme"), connectors.guides(paths, ["acme"]), connectors.all_guides(paths)
         assert parsed == ["server", "guide"]
 
-        # The size tells of a change, and so does its time.
+        # Another text of the same size and time.
         path = connectors.find_server(paths, "acme").path
-        for command, changed in (("new", path.stat().st_mtime_ns), ("old", 1)):
-            server(paths, "acme", {"acme": {"command": command}})
-            os.utime(path, ns=(changed, changed))
-            assert connectors.find_server(paths, "acme").wire == {"command": command}
-        assert parsed == ["server", "guide", "server", "server"]
+        before = path.stat()
+        path.write_text(path.read_text().replace("acme-mcp@1.0.0", "acme-mcp@2.0.0"))
+        os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+        assert (path.stat().st_size, path.stat().st_mtime_ns) == (before.st_size, before.st_mtime_ns)
+        assert connectors.find_server(paths, "acme").wire["args"] == ["-y", "acme-mcp@2.0.0"]
+        assert parsed == ["server", "guide", "server"]
 
     def test_what_a_caller_changes_does_not_reach_the_next(self, paths):
         server(paths, "acme"), guide(paths, "acme")
@@ -294,14 +301,15 @@ class TestWhatAReaderDoesWithABrokenFile:
         with pytest.raises(ValueError, match="mcp/list.json is not a mapping"):
             required_vars(self.fleet("list").bots["worker"], broken)
 
-    def test_validate_reports_each_server_once_and_leaves_guides_to_the_header_scan(self, broken):
+    def test_validate_reports_each_file_once_and_leaves_a_guides_header_to_the_header_scan(self, broken):
         (broken.base_library / "mcp/other-name.json").symlink_to("text.json")
-        guide(broken, "bad").write_bytes(b"\xff"), guide(broken, "mail/in", "---\nenv_contract: {A: {}}\n---\n")
+        for name in ("odd", "mail/odd"):  # one in a folder is not checked
+            guide(broken, name, "---\nenv_contract: [x]\n---\n")
+        guide(broken, "bytes").write_bytes(b"\xff"), guide(broken, "header", "---\nenv_contract: [\n---\n")
         report = validator.ValidationReport()
         validator._validate_env_contracts(broken, report)
-        named = [re.search(r"mcp/(\S+)\.json", error)[1] for error in report.errors if "MCP fragment" in error]
-        assert sorted(named) == ["list", "other-name"]
-        assert not [error for error in report.errors if "integrations" in error or "in.md" in error]
+        named = re.findall(r"/((?:mcp|integrations)/\S+\.(?:json|md))", "\n".join(report.errors))
+        assert sorted(named) == ["integrations/odd.md", "mcp/list.json", "mcp/other-name.json"]
 
     def test_doctor_names_it_and_goes_on(self, broken):
         report = doctor.DoctorReport()
@@ -328,18 +336,18 @@ def test_a_guide_that_two_entries_name_composes_once(paths):
 
 
 def test_the_lists_a_person_sees(paths, monkeypatch):
-    server(paths, "acme"), server(paths, "acme", own=True), server(paths, "mine", own=True)
+    server(paths, "acme"), server(paths, "acme-b"), server(paths, "acme", own=True), server(paths, "mine", own=True)
     guide(paths, "acme"), guide(paths, "care"), guide(paths, "acme", own=True), guide(paths, "mail/a", own=True)
     rows = [tuple(row.values()) for row in library._list(paths).data["items"] if row["kind"] in ("integrations", "mcp")]
     assert rows == [("integrations", "acme", "overlay"), ("integrations", "care", "base"),
-                    ("integrations", "mail/a", "overlay"), ("mcp", "acme", "base")]
+                    ("integrations", "mail/a", "overlay"), ("mcp", "acme-b", "base"), ("mcp", "acme", "base")]
 
     offered = {}
     monkeypatch.setattr(newbot, "_ask", lambda *a, default="bot", **kw: default)
     monkeypatch.setattr(newbot, "_ask_yn", lambda *a, **kw: False)
     monkeypatch.setattr(newbot, "_ask_pick", lambda title, options, **kw: offered.setdefault(title, options) and [])
     newbot.interactive_collect(paths)
-    assert offered["MCP servers:"] == ["acme"]
+    assert offered["MCP servers:"] == ["acme", "acme-b"]
 
 
 #: How code finds these files, or reads a part that only they have.
@@ -351,6 +359,7 @@ _READS = re.compile(r"""
 
 
 def test_nothing_else_in_the_package_reads_a_services_files():
+    """A tripwire for the usual ways to write it, not a proof: a loop over the library's kinds gets past it."""
     package = Path(claudlobby.__file__).parent
     found = {path.relative_to(package).as_posix() for path in package.rglob("*.py") if _READS.search(path.read_text())}
     assert found == {

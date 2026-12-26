@@ -637,10 +637,11 @@ def _validate_env_contracts(paths: Paths, report: ValidationReport) -> None:
         try:
             contract = service.keys
         except ValueError as exc:
-            # compose refuses a broken fragment, but validate exists to say so
-            # first. A guide's broken header is _validate_library_frontmatter's to
-            # report; saying it twice would read as two unrelated defects.
-            if is_server:
+            # compose refuses a broken fragment, or a guide whose contract is no
+            # table, but validate exists to say so first. A guide that can't be
+            # parsed (it has a cause) is _validate_library_frontmatter's to report;
+            # saying it twice would read as two unrelated defects.
+            if is_server or exc.__cause__ is None:
                 report.errors.append(str(exc))
             continue
         where = f"{'mcp fragment' if is_server else 'integration'} '{service.path.name}'"

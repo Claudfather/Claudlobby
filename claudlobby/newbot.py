@@ -409,7 +409,7 @@ def interactive_collect(paths: Paths) -> NewBotInputs:
     account = _ask("Account key (default/work/etc)", default="default")
 
     print()
-    mcp = _ask_pick("MCP servers:", [server.name for server in connectors.servers(paths) if server.shipped])
+    mcp = _ask_pick("MCP servers:", sorted(server.name for server in connectors.servers(paths) if server.shipped))
     skills = _ask_pick("Skills:", _list_skills(paths.base_skills))
     guardrails = _ask_pick("Guardrails:", _list_dir(paths.base_guardrails))
     protocols = _ask_pick("Protocols:", _list_dir(paths.base_protocols))

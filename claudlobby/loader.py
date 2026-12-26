@@ -195,7 +195,7 @@ def load_library_item(path: Path) -> LibraryItem | None:
 
 def library_item(path: Path, fm: dict, body: str) -> LibraryItem:
     """:func:`load_library_item`, for a file that is already read."""
-    title = fm.get("title") or _derive_title(path.stem)
+    title = str(fm.get("title") or _derive_title(path.stem))
     description = fm.get("description")
     body = body.rstrip()
     body = _strip_leading_title_heading(body, title)

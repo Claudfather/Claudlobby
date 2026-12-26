@@ -150,7 +150,7 @@ def _guide(paths: Paths, name: str, path: Path) -> Guide:
         name,
         path,
         head=head,
-        item=_held(_item, path, head, body),
+        item=library_item(path, head, body),
         keys=_held(_mapping, head, "env_contract", path),
         **{key: _held(_read_tool_grants, head, key, f"integration '{name}'")
            for key in ("tool_grants", "ask_grants", "deny_grants")},
@@ -173,24 +173,17 @@ def _mapping(document: dict, key: str, path: Path) -> dict:
     return value
 
 
-def _item(path: Path, head: dict, body: str) -> LibraryItem:
-    if not isinstance(head.get("title") or "", str):
-        raise ValueError(f"{path}: title is not text")
-    return library_item(path, head, body)
-
-
-#: What each file held when it was last parsed, with its size and time of change then.
-_PARSED: dict[Path, tuple[tuple[int, int], object]] = {}
+#: Each file's text when it was last parsed, and what that gave.
+_PARSED: dict[Path, tuple[str, object]] = {}
 
 
 def _parsed(path: Path, parse, failed: str):
-    """What ``parse`` makes of a file, which is parsed again only once it has changed. The answer is a
-    copy, so nothing a caller does to it reaches the next caller."""
+    """What ``parse`` makes of a file, which is parsed again only once its text has changed. The answer is
+    a copy, so nothing a caller does to it reaches the next caller."""
     try:
-        stat = path.stat()
-        stamp = (stat.st_size, stat.st_mtime_ns)
-        if path not in _PARSED or _PARSED[path][0] != stamp:
-            _PARSED[path] = (stamp, parse(path.read_text()))
+        text = path.read_text()
+        if path not in _PARSED or _PARSED[path][0] != text:
+            _PARSED[path] = (text, parse(text))
         return copy.deepcopy(_PARSED[path][1])
     except (OSError, ValueError) as exc:  # what is not JSON, or not UTF-8, is a ValueError
         raise ValueError(f"{failed} {path}: {exc}") from exc
