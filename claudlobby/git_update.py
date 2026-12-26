@@ -5518,6 +5518,8 @@ def _progress_text(frame, away=None):
     coverage = frame["coverage"]
     if coverage and coverage["schedules"]:
         schedules = coverage["schedules"]
+        if frame["phase"] in ("restore", "done") and (uncertain := schedules["uncertain"]):
+            parts.append(f'Pause history incomplete for {uncertain} schedule{"s" if uncertain != 1 else ""}.')
         if schedules["release_unconfirmed"]:
             parts.append(f'{schedules["release_unconfirmed"]} timer hold releases unconfirmed.')
         if schedules["longest_quiet_s"] is not None:
