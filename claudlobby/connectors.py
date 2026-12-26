@@ -127,9 +127,22 @@ def _check(value, kind, at: str = "") -> None:
         raise ValueError(f"`{at}` holds {value!r}, which is not {_WORDS[kind]}")
 
 
+class _PackLoader(yaml.SafeLoader):
+    """Refuses a key written twice in one table. Yaml takes the last one and says nothing."""
+
+    def compose_mapping_node(self, anchor):
+        table, seen = super().compose_mapping_node(anchor), set()
+        for key, _ in table.value:
+            if isinstance(key, yaml.ScalarNode):
+                if key.value in seen:
+                    raise ValueError(f"`{key.value}` is written a second time in line {key.start_mark.line + 1}")
+                seen.add(key.value)
+        return table
+
+
 def _read_pack(text: str) -> dict:
     try:
-        pack = yaml.safe_load(text)
+        pack = yaml.load(text, Loader=_PackLoader)
     except yaml.YAMLError as exc:
         raise ValueError(str(exc)) from exc
     _check(pack, _PACK)
@@ -208,8 +221,10 @@ def unread_folder(paths: Paths) -> Path | None:
 # ----------------------------------------------------------------------
 
 
-def _pack_file(library: Path, name: str) -> Path:
-    return library / "connectors" / name / "connector.yaml"
+def _pack_file(library: Path, name: str) -> Path | None:
+    """The folder's connector.yaml, or None. The name is the folder's own, so one with a slash is none."""
+    path = library / "connectors" / name / "connector.yaml"
+    return path if "/" not in name and path.is_file() else None
 
 
 def _names(library: Path) -> list[str]:
@@ -223,7 +238,7 @@ def _all(paths: Paths, read) -> list:
 def _pack_server(paths: Paths, name: str) -> Server | None:
     """The folder's server: None where it has none. A folder that can't be used counts as having one."""
     path = _pack_file(paths.base_library, name)
-    if not path.is_file():
+    if path is None:
         return None
     pack = _held(_parsed, path, _read_pack, "cannot use")
     if isinstance(pack, ValueError):
@@ -249,7 +264,7 @@ def _pack_server(paths: Paths, name: str) -> Server | None:
 
 def _pack_guide(paths: Paths, name: str) -> Guide | None:
     path = _pack_file(paths.base_library, name)
-    if not path.is_file():
+    if path is None:
         return None
     pack = _held(_parsed, path, _read_pack, "cannot use")
     if isinstance(pack, ValueError):

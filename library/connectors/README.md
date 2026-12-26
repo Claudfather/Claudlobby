@@ -36,10 +36,11 @@ server:
     ask: [delete_gadget]
 ```
 
-`title` is the only required field. A field that isn't named on this page, or a value of the wrong kind, is refused with the file's name.
+`title` is the only required field. A field that isn't named on this page, a name written twice in one table, or a value of the wrong kind is refused with the file's name.
 
 **`keys`**: each `${NAME}` the service reads. Put a key that only the server needs under `server.keys`, so a bot with only the guide isn't asked for it.
 
+- `description`, on every key: what the value is, for the person who fills it in.
 - `secret`, required: can the service sign in without this value? No: `true`, a user name and a key file's path included. Yes: `false`, as for a host, a project or a shop.
 - `level`: `host`, `root`, `fleet` or `bot`, where the value conventionally belongs. A value at any level is found, and the most specific one wins. `root` is being wound down.
 - `source`: only where the install can supply the value itself (`known_values.KNOWN_CREDENTIAL_SOURCES`). Leave it out when a person supplies it.

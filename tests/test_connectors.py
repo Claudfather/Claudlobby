@@ -223,6 +223,18 @@ class TestTheFormat:
             with pytest.raises(ValueError, match=re.escape(f"cannot use {path}: {says}")):
                 getattr(found, field)
 
+    @pytest.mark.parametrize("old, new, says", [
+        ("title: Acme", "title: Acme\ntitle: Other", "`title` is written a second time in line 3"),
+        ("server:", "  ACME_TOKEN: {secret: false}\nserver:", "`ACME_TOKEN` is written a second time in line 11"),
+        ("    secret: true", "    secret: true\n    secret: false", "`secret` is written a second time in line 8"),
+    ])
+    def test_a_name_written_twice_in_one_table_is_refused(self, paths, old, new, says):
+        """Yaml takes the last one, so a key would lose its test, or read as no secret."""
+        assert PACK.count(old) == 1
+        path = pack(paths, "acme", PACK.replace(old, new))
+        with pytest.raises(ValueError, match=re.escape(f"cannot use {path}: {says}")):
+            connectors.find_guide(paths, "acme").keys
+
     @pytest.mark.parametrize("text, says", [("[1]", "it is not a table"), ("", "it is not a table"),
                                             ("title: [", "while parsing a flow node")])
     def test_a_file_that_is_no_table(self, paths, text, says):
@@ -235,6 +247,19 @@ class TestTheFormat:
         report = validator.ValidationReport()
         validator._validate_env_contracts(paths, report)
         assert report.errors == [f"cannot use {path}: `keys.ACME_TOKEN.levle` is no field of a connector.yaml"]
+
+    @pytest.mark.parametrize("level, says", [
+        ("flete", "unknown level 'flete' (`default_tier` in a fleet's own file) — one of: host, root, fleet, bot"),
+        ("root", "level 'root' (`default_tier` in a fleet's own file) is the host-shared"),
+    ])
+    def test_a_wrong_level_is_named_in_the_words_of_both_files(self, paths, level, says):
+        pack(paths, "acme", PACK.replace("level: bot", f"level: {level}"))
+        guide(paths, "mine", GUIDE.replace("default_tier: bot", f"default_tier: {level}"))
+        report = validator.ValidationReport()
+        validator._validate_env_contracts(paths, report)
+        assert [error.split(": ")[0] for error in report.errors if f": {says}" in error] == [
+            f"{file} var 'ACME_TOKEN'" for file in ("mcp fragment 'acme/connector.yaml'", "integration 'acme/connector.yaml'",
+                                                    "integration 'mine.md'")]
 
     def test_every_field_is_in_the_readme(self):
         def names(kind):
@@ -371,6 +396,15 @@ class TestWhichFileIsFound:
         with pytest.raises(ValueError, match="path traversal"):
             find(paths, "../acme")
 
+    @pytest.mark.parametrize("name", ["acme/", "./acme", "{library}/connectors/acme"])
+    def test_a_name_with_a_slash_is_no_shipped_service(self, paths, monkeypatch, name):
+        pack(paths, "acme")
+        name = name.format(library=paths.base_library)
+        assert connectors.find_server(paths, name) is connectors.find_guide(paths, name) is None
+        monkeypatch.setattr(validator, "_validate_mcp_packages", lambda *a: None)
+        said = {kind for kind, _ in validator.validate(fleet(name, integrations=[name]), paths).categorized()}
+        assert {"mcp-missing", "integration-missing"} <= said
+
     def test_the_entries_of_a_fleet_file(self, paths):
         pack(paths, "acme"), pack(paths, "care")
         for name in ("mail/b", "mail/a", "mail/deep/c", "mail/README", "care"):
@@ -481,9 +515,9 @@ class TestABrokenFile:
 class TestOneParse:
     def test_a_file_is_parsed_once_until_it_changes(self, paths, monkeypatch):
         parsed = []
-        loads, parse, safe_load = json.loads, connectors.parse_frontmatter, yaml.safe_load
+        loads, parse, load = json.loads, connectors.parse_frontmatter, yaml.load
         monkeypatch.setattr(json, "loads", lambda text: parsed.append("server") or loads(text))
-        monkeypatch.setattr(yaml, "safe_load", lambda text: parsed.append("folder") or safe_load(text))
+        monkeypatch.setattr(yaml, "load", lambda text, Loader: parsed.append("folder") or load(text, Loader))
         monkeypatch.setattr(connectors, "parse_frontmatter", lambda text: parsed.append("guide") or parse(text))
         server(paths, "acme"), pack(paths, "care"), guide(paths, "acme", "# Acme\n")
         for _ in range(3):

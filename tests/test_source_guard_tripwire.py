@@ -87,7 +87,7 @@ _BLESSED_RAW_READS = {
     # feed audit_bot_sources(fragments=...), its guides' frontmatter the grant choke.
     ("connectors.py", "path.read_text()"),
     # The parse of that same text, when it is a connector.yaml.
-    ("connectors.py", "yaml.safe_load(text)"),
+    ("connectors.py", "yaml.load(text,Loader=_PackLoader)"),
     # composer.py — template / prose / runtime-state reads are exempt-as-code
     # (tool .j2 → #703) or non-source.
     ("composer.py", "template_path.read_text()"),

@@ -548,7 +548,7 @@ def _env_contract_errors(contract: object, where: str) -> list[str]:
             )
         elif not isinstance(meta["secret"], bool):
             errors.append(
-                f"{at}: 'secret' must be a JSON boolean, got "
+                f"{at}: 'secret' must be true or false, got "
                 f"{type(meta['secret']).__name__}."
             )
         if "tier" in meta:
@@ -563,7 +563,7 @@ def _env_contract_errors(contract: object, where: str) -> list[str]:
         declared_tier = meta.get("default_tier")
         if declared_tier is not None and declared_tier not in ENV_TIERS:
             errors.append(
-                f"{at}: unknown default_tier {declared_tier!r} — one of: "
+                f"{at}: unknown level {declared_tier!r} (`default_tier` in a fleet's own file) — one of: "
                 f"{', '.join(ENV_TIERS)}. This is a PLACEMENT DEFAULT, not the "
                 f"resolution location: the runtime cascades all four tiers and "
                 f"the most specific one that sets the var wins"
@@ -574,7 +574,7 @@ def _env_contract_errors(contract: object, where: str) -> list[str]:
             # able to report a value found there. Discouraging a NEW declaration
             # is a different act from refusing to describe the estate as it is.
             errors.append(
-                f"{at}: default_tier '{declared_tier}' is the host-shared "
+                f"{at}: level '{declared_tier}' (`default_tier` in a fleet's own file) is the host-shared "
                 f"repo-root .env, which is being wound down — declare 'fleet' "
                 f"(or 'host' for a genuinely machine-wide identity) instead"
             )
