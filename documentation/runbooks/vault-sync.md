@@ -44,8 +44,10 @@ supplies its own engine responses.
 
 ## Cadence
 
-Every 15 minutes. On Linux a randomised delay of up to 120 seconds keeps two
-hosts off the remote at the same instant; macOS has no such delay. The cadence *is* the deliverable: it
+Every 15 minutes, on Linux and macOS. On Linux a randomised delay of up to 120
+seconds keeps two hosts off the remote at the same instant; macOS has no such
+delay. A run that was due while a Linux host was off is not made up for: the next
+one comes about a quarter of an hour after the start at the latest. The cadence *is* the deliverable: it
 bounds how long a wedge can sit unseen, which was twelve days.
 
 ## What it records

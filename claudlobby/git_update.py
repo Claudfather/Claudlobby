@@ -2922,15 +2922,27 @@ def added_bot(record):
     return (record.get("addition_scope") or {}).get("bot")
 
 
-def unfinalized_addition(record):
-    """An addition whose preparation did not finish, so its start was refused or interrupted.
+def _unfinished_preparation(record):
+    """A preparation that was refused or interrupted, or is still at work.
 
     The prepare stage freezes the render and scope, then still checks the publication and the
     dependencies; only its end moves the record on to ``quiesce``. Until then nothing is dispatched
-    or stopped, and the person was told the team did not start."""
-    return (record is not None and record.get("addition_scope") is not None and record.get("phase") == "prepare"
+    or stopped."""
+    return (record is not None and record.get("phase") == "prepare"
             and record.get("maintenance") is False and record.get("git_complete") is False
             and all(record.get(key) is None for key in ("job_dispatch", "updater_job", "job_support")))
+
+
+def unfinalized_addition(record):
+    """An addition whose preparation did not finish: the person was told the team did not start."""
+    return _unfinished_preparation(record) and record.get("addition_scope") is not None
+
+
+def unfinalized_update(record):
+    """An ordinary update whose preparation did not finish. A first install, a sealed conversion and a
+    reviewed edit are never read as one: each has its own way back."""
+    return _unfinished_preparation(record) and all(record.get(key) is None for key in (
+        "addition_scope", "initialization_scope", "conversion_scope", "mission_edit"))
 
 
 def _addition_temporary(path, request_id):
@@ -2974,10 +2986,12 @@ def _clear_team_file(path, digest, request_id):
 
 
 def _discard_candidate_checkout(store, record):
-    """An unfinalized addition's own checkout, which nothing consented to: removed by force, since a
-    hard stop may have left it part made. A stop during ``git worktree add`` leaves it locked
+    """The own checkout of an addition or an update that is being closed, if it has one: removed by force, since
+    a hard stop may have left it part made. A stop during ``git worktree add`` leaves it locked
     ("initializing"), which only a doubled ``--force`` removes. One Git cannot remove stays under this
     request id, which nothing reuses."""
+    if record.get("candidate_source") is None:
+        return
     source = _plain(store.work / ("candidate-" + record["request_id"]))
     if record["candidate_source"] != str(source):
         raise UpdateError("candidate cleanup ownership differs; files retained")
@@ -3182,6 +3196,7 @@ def _read_closed(state, request_id):
 
 def _closed_words(closed):
     return closed["reason"] + (" Plan it again." if closed["addition"] else
+                               " Once that is put right, run host update apply." if closed.get("refused") else
                                _start_again(closed.get("down"), "host update apply"))
 
 
@@ -3196,10 +3211,23 @@ def never_dispatched_start(store, record):
             and replaced_record(store, record["request_id"]).is_file())
 
 
+def _note_closing(store, record, reason, *, file=None, by_itself=False, down=(), refused=False):
+    """Keep why ``record`` is closed: from here on every entry finishes the closing before its own work."""
+    path = _closed_path(store.state, record["request_id"])
+    stands = json.loads(replaced_record(store, record["request_id"]).read_bytes())
+    path.parent.mkdir(mode=0o700, exist_ok=True)
+    _sync(store.state)
+    _write(path, json.dumps({
+        "request_id": record["request_id"], "target": record["target"],
+        "addition": record.get("addition_scope") is not None, "at": _epoch(), "file": file, "reason": reason,
+        "by_itself": by_itself, "down": list(down), "refused": refused,
+        "stands": stands and stands["request_id"]}, sort_keys=True).encode())
+
+
 def close_untouched_update(store):
     """Under the held lock, close an update that touched nothing because a file changed after it was prepared or
-    because its wait for the bots ran out, or a team's start that was never dispatched; returns the record that
-    stands again: the one it had replaced.
+    because its wait for the bots ran out, or a team's start that was never dispatched, or go on with a closing that
+    was begun; returns the record that stands again: the one it had replaced.
 
     The first step is the point of no return: from then on every entry finishes the closing before its own work
     (``clear_unfinalized_addition``), whatever the files say, because the render may be gone. Each step is safe
@@ -3222,20 +3250,79 @@ def close_untouched_update(store):
             file = _redacted(_short_paths(record, changed["path"]))
             reason = (_changed_since(record, changed["path"]) + " No bot was stopped, and "
                       + ("the start was cleared." if adds else "the update was closed."))
-        path = _closed_path(store.state, record["request_id"])
-        stands = json.loads(replaced_record(store, record["request_id"]).read_bytes())
-        path.parent.mkdir(mode=0o700, exist_ok=True)
-        _sync(store.state)
-        _write(path, json.dumps({
-            "request_id": record["request_id"], "target": record["target"], "addition": adds, "at": _epoch(),
-            "file": file, "reason": reason, "by_itself": by_itself, "down": down,
-            "stands": stands and stands["request_id"]}, sort_keys=True).encode())
+        _note_closing(store, record, reason, file=file, by_itself=by_itself, down=down)
     _application_stage(store, "retire-render")  # the marks on the bots, then the render
     _discard_candidate_checkout(store, record)
     kept = _clear_team_files(record)
     standing = _put_back_replaced(store, record["request_id"])
     _say_kept(kept)
     return standing
+
+
+def _cut_off(exc):
+    """Whether something from outside ended the work that ``exc`` tells of, such as a time limit, a signal or a
+    program that could not be started. Nothing was refused then, and going on can succeed."""
+    while exc is not None:
+        if isinstance(exc, (OSError, subprocess.SubprocessError)):
+            return not isinstance(exc, subprocess.CalledProcessError) or exc.returncode < 0
+        exc = exc.__cause__
+    return False
+
+
+def _why_refused(store, record, exc):
+    """Why a preparation refused, in a line a person may read anywhere, short enough that what follows it is read."""
+    detail = _refusal_detail(store, exc)
+    if not detail:
+        while exc.__cause__ is not None:
+            exc = exc.__cause__
+        detail = _redacted(_short_paths(record, _said(exc)))
+    detail = detail.removeprefix("Nothing was stopped or changed. ")  # what follows the reason says so
+    return detail[:750] + "..." if len(detail) > 750 else detail.rstrip(".") + "."
+
+
+def _closes_unprepared(store, record):
+    """An ordinary update that was not prepared to its end and whose replaced record is kept, so it can be closed."""
+    return unfinalized_update(record) and replaced_record(store, record["request_id"]).is_file()
+
+
+def close_refused_update(store, exc):
+    """Close an ordinary update that its own preparation refused with ``exc``, and return what a person reads.
+
+    Nothing was stopped for it. Standing on, it would give the same refusal again and hold back every other
+    update, the one with the repair included (#2733). None for one that was cut off, which `continue` goes on with,
+    and for any record that is not closed here: it stays as it is.
+    """
+    record = store.load()
+    if not _closes_unprepared(store, record) or _cut_off(exc):
+        return None
+    try:
+        _note_closing(store, record, f"The update to {record['target']} was refused while it was being prepared: "
+                      f"{_why_refused(store, record, exc)} Nothing was stopped, and the update was closed.",
+                      by_itself=True, refused=True)
+        close_untouched_update(store)
+    except Exception as failed:
+        _say(f"claudlobby update: this update is not closed to the end: {_reason(record, failed)}")
+        closed = closing_update(store, record)
+        return closed and _closing_view(closed)["message"]
+    return _closed_words(closing_update(store, record))
+
+
+def _admit_another(store, target, from_prepared_remote):
+    """Ask all that can refuse another update before the one on record is closed for it: a refusal here leaves that
+    one as it is. Returns the commit it goes to."""
+    _authorize_operator(store)
+    if from_prepared_remote:
+        target = _fetch_prepared_target(store.installation, target)
+    _require_fast_forward(store.installation, _head(store.installation), target)
+    return target
+
+
+def _close_for_another(store, record):
+    """Close an ordinary update that was cut off while it was being prepared, because another one is asked for;
+    returns the record that stands again."""
+    _note_closing(store, record, f"The update to {record['target']} was still being prepared when another one was "
+                  "asked for. Nothing was stopped, and the update was closed.")
+    return close_untouched_update(store)
 
 
 def clear_unfinalized_addition(store, *, admitted=False, own_starts=(), goes_on=False):
@@ -3274,8 +3361,7 @@ def clear_unfinalized_addition(store, *, admitted=False, own_starts=(), goes_on=
     if not admitted:
         _authorize_operator(store)
     record = _retire_candidate_render(store, record)
-    if record.get("candidate_source") is not None:
-        _discard_candidate_checkout(store, record)
+    _discard_candidate_checkout(store, record)
     kept = _clear_team_files(record)
     standing = _put_back_replaced(store, record["request_id"])
     _say_kept(kept)
@@ -3319,11 +3405,7 @@ def _prepare_update_locked(store, *, target=None, initialization=None, prepare_o
         if applies == adds or not store.load()["changed_input"]["can_close"]:
             raise UpdateError(changed)
         if applies:
-            # All of it before anything is closed: a refusal here leaves the update as it is.
-            _authorize_operator(store)
-            if from_prepared_remote:
-                target, from_prepared_remote = _fetch_prepared_target(installation, target), False
-            _require_fast_forward(installation, _head(installation), target)
+            target, from_prepared_remote = _admit_another(store, target, from_prepared_remote), False
         stopped, record = record["target"], close_untouched_update(store)
         if applies and target != stopped:
             _say(f"The stopped update to {stopped} is closed.")
@@ -3352,6 +3434,12 @@ def _prepare_update_locked(store, *, target=None, initialization=None, prepare_o
             or record.get("updater_job") is not None
             or record.get("job_dispatch") is not None))):
         raise UpdateError("prepare-only requires an undispatched first-install operation")
+    if (pending and target not in (None, record["target"]) and expected_request_id is None
+            and _closes_unprepared(store, record)):
+        target, from_prepared_remote = _admit_another(store, target, from_prepared_remote), False
+        stopped, record = record["target"], _close_for_another(store, record)
+        _say(f"The stopped update to {stopped} is closed.")
+        pending = _pending(record)
     if pending and target is not None and target != record["target"]:
         raise UpdateError(waited_words(record) or "continue the existing frozen target before requesting another")
     if pending and from_prepared_remote and team_preparation(record) and record.get("job_dispatch") is None:
@@ -3417,6 +3505,10 @@ def _prepare_update_locked(store, *, target=None, initialization=None, prepare_o
                     rejected.update(phase="done", mission_refused=True, config_committed=False, health_errors={})
                     store.save(rejected)
                 raise
+            except UpdateError as exc:
+                if (closed := close_refused_update(store, exc)) is None:
+                    raise
+                raise UpdateError(closed) from exc
     record = store.load()
     if prepare_only and (record["phase"] != "quiesce" or not record.get("finalized", True)):
         raise UpdateError("first-install preparation has not finalized its configuration")
@@ -3459,7 +3551,8 @@ def _apply_or_continue(installation, *, target=None, initialization=None, prepar
         if closed is not None and not _pending(record):
             return {"update": record, "dispatch": "closed", "message": _closed_words(closed)}
         if record is None or (target is None and record["phase"] == "done" and not record.get("health_errors")):
-            return {"update": record, "dispatch": "nothing_pending"}
+            said = _closed_since(store, record)  # a person who put it right may try `continue` first
+            return {"update": record, "dispatch": "nothing_pending", **({"message": said} if said else {})}
         if prepare_only:
             return {"update": record, "dispatch": "prepared"}
         observed, dispatch = _dispatch_locked(store, record)
