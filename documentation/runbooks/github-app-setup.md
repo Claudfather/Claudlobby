@@ -45,9 +45,15 @@ Go to `https://github.com/organizations/<org>/settings/apps/new` and set:
 | Contents | Read and write | push branches, read files |
 | Pull requests | Read and write | open PRs, comment, review |
 | Issues | Read and write | file and update issues |
+| Commit statuses | Read and write | show `Team review` on the commit a bot reviewed (`claudlobby task review`) |
 | Metadata | Read-only | mandatory, auto-selected |
 
-Grant nothing else unless a fleet workflow needs it. Then:
+Grant nothing else unless a fleet workflow needs it. An App made before this list held
+"Commit statuses" needs it added (App settings → Permissions), and the App's owner has to approve
+the change on GitHub for each installation. Until then a review is still posted and reported, and
+only the status is missing.
+
+Then:
 
 1. **Generate a private key** (App settings → Private keys → Generate). A `.pem` downloads.
    Treat it as the crown jewel — it mints tokens indefinitely and never expires. Bots run
@@ -63,6 +69,9 @@ Grant nothing else unless a fleet workflow needs it. Then:
    - the **private-key `.pem`** path once it is on the host (Step 3).
 
 ## Step 2 — branch protection on bot-accessible repos
+
+The status `Team review` protects nothing: a bot can set it itself, the reviewed bot included. Only a
+person's own approval is independent, so require that one.
 
 This is the layer that mechanism-enforces "the bot cannot push to main" and "the bot cannot
 merge its own unreviewed PR", independent of the operator's admin powers. On each repo the

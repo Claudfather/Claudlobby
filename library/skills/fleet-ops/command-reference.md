@@ -25,6 +25,10 @@ claudlobby --json assignment show ASSIGNMENT_ID
 claudlobby --json workstream list
 ```
 
+On `task reviews`: `data.prs[].opened_by` is the bot (`bot:FLEET/NAME`) whose recorded
+`gh pr create` opened the PR, and null when no record of this computer names one: a person,
+another computer or another tool opened it.
+
 On the brief's `work`:
 Each item names its task's workstream (`workstream_id`, null for a task in no
 workstream), and the text view groups the open tasks by workstream.
@@ -300,6 +304,29 @@ delivery to another bot. If review requests changes, reassign the still-open
 task to the engineer instead of admitting a duplicate. A completed task cannot
 be reassigned; when all tasks in a workstream have ended, it refuses new tasks
 joining it.
+
+## Delivering a review
+
+```bash
+claudlobby --json task review OWNER/REPO --pr N --commit FULL_SHA --approve --body-file FILE --request-id UUID
+claudlobby --json task review OWNER/REPO --pr N --commit FULL_SHA --request-changes --body-file FILE --assignment ASSIGNMENT_ID --request-id UUID
+```
+
+Bots only, never the bot that opened the PR, and only on the PR's newest commit while it is open.
+The file holds your findings without a verdict line. In order, the command posts one signed review
+(always as a comment, never as GitHub's own approval), files the reviewed report with its address (on
+the assignment, which ends its whole task, or without one to the fleet manager), and sets the commit
+status `Team review` from what `task reviews` then resolves:
+
+| Status | When |
+| --- | --- |
+| `failure` | any reviewer's newest verdict asks for changes, whichever commit it was on |
+| `success` | otherwise, you approved this commit, and somebody else is known to have opened the PR |
+| `pending` | otherwise, you approved this commit, and nothing says who opened the PR |
+
+A bot can set this status itself, the reviewed bot included, so only a person's own approval on
+GitHub is independent. Where the login may not set a status, the review and the report stand and the
+command says so. Run again, it finds what is already done and does only the rest; the status is set again.
 
 ## Deadline watch
 

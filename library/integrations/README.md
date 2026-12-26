@@ -122,7 +122,7 @@ Wire config: `library/mcp/github.json` (uses `${GITHUB_PAT}`).
 
 If you see exactly 30 files in the MCP response, assume truncation and re-fetch via `gh`.
 
-... (Same-Identity Fleet, When `gh` CLI Is Better, and Failure Modes sections follow — see the real file)
+... (Review Verdicts, When `gh` CLI Is Better, and Failure Modes sections follow — see the real file)
 ```
 
 ## Naming

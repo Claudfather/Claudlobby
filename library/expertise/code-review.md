@@ -137,17 +137,21 @@ For every PR:
 2. Read the diff with the description in mind. Does the code actually do what's claimed?
 3. **Mutation-test the assertions in the diff.** If the PR claims "fixes bug X," temporarily revert the fix in your head — would the tests still pass? If yes, the tests are decoys.
 4. Check for: scope creep, missing tests, dead code, naming clarity, error handling at boundaries.
-5. Post a verdict comment with a first-line marker: bracket-tag your identity and anchor the commit you reviewed. `claudlobby --json task reviews OWNER/REPO --pr N` checks whether the verdict is live against the current head. Record the separate review-role fleet report, with the verdict's URL as `--artifact`, so the header's self-claim can be matched to a recorded actor.
-   - `**[alex] [VERDICT] ship it** — reviewed at a1b2c3d` — approve
-   - `**[alex] [VERDICT] mechanical fixes** — reviewed at a1b2c3d` — small, obvious, mechanical (lint, unused vars, typos)
-   - `**[alex] [VERDICT] request changes** — reviewed at a1b2c3d` — substantive issues, must address before merge
-   - `**[alex] [VERDICT] architectural concerns** — reviewed at a1b2c3d` — bigger fork — flag manager + human
+5. Deliver the verdict with one command. Write your findings to a file first, without a verdict line:
 
-   `alex` stands in for your own bot name; `a1b2c3d` stands in for the commit you actually reviewed (the PR's `headRefOid`, or whatever you diffed against) — never drop it, or the verdict reads `NO-SHA-ANCHOR` and a later reader can't tell if it's still live. The older `**Verdict: x**` form still parses — it just carries neither identity nor anchor — so write the bracket-tag form.
+   ```bash
+   claudlobby --json task review OWNER/REPO --pr N --commit FULL_SHA --approve --body-file FILE --request-id UUID
+   ```
 
-## Same-Identity GitHub Fallback
+   `--commit` is the full ID of the commit you read, and it must be the PR's newest. Give `--approve` when the PR can merge as it is, and `--request-changes` for everything else. Then let your text open by saying which it is:
+   - mechanical fixes: small and obvious (lint, unused vars, typos)
+   - changes: substantive, to address before the merge
+   - architectural concerns: a bigger fork, for the manager and a person
 
-The fleet shares one GitHub identity, so GitHub blocks `--approve` and `--request-changes` on same-account PRs. Post a `COMMENT` review through `gh api`, as the `same-identity-fallback` protocol shows, with the verdict header — the full `**[alex] [VERDICT] x** — reviewed at <full sha>` line, not just the verdict word — as the first line. That call returns the review's URL, which your reviewed report names with `--artifact`. The manager parses the header and joins it to your report by that URL.
+   The command writes the first line, `**[alex] [VERDICT] approve** — reviewed at a1b2c3d` or `**[alex] [VERDICT] request changes** — reviewed at a1b2c3d`, with your bot name and the full commit. It posts one signed review, files your reviewed report with the review's address, and sets the commit status `Team review`. After an interruption, run the same command again: it does only what is missing.
+   Add `--assignment ASSIGNMENT_ID` only when this review ends the whole task. Without it the report goes to your manager and your assignment stays open.
+
+Never give a verdict with `gh pr review`: GitHub refuses a formal approval from the login that opened the PR, and where it takes one, a bot's would count as a person's. `Team review` shows the team's own verdict and nothing more: a bot can set that status itself, the reviewed bot included, so only a person's own approval on GitHub is independent.
 
 ## Context Management (Sonnet-Sensitive)
 

@@ -25,7 +25,7 @@ The manager auto-merges PRs when ALL of:
 
    Why it is a mechanism, not a reminder: §Rung 0.
 
-1. **Peer review posted** — a reviewer has posted an `APPROVE` verdict (or `COMMENT` with a `**[<bot>] [VERDICT] approve**` verdict line anchored to the reviewed SHA under same-identity fallback). Read `claudlobby --json task reviews OWNER/REPO --pr N` for current-head verdicts and recorded reviewer attribution; this read does not authorize merging. A verdict counts only when that read attributes it `MATCH` to a recorded review-role report; one it reads `UNKNOWN` or `AMBIGUOUS` never counts.
+1. **Peer review posted** — a reviewer has posted an `approve` verdict, anchored to the reviewed SHA, as `claudlobby task review` does. The commit status `Team review` is not that verdict: a bot can set it itself, the reviewed bot included. Read `claudlobby --json task reviews OWNER/REPO --pr N` for current-head verdicts and recorded reviewer attribution; this read does not authorize merging. A verdict counts only when that read attributes it `MATCH` to a recorded review-role report; one it reads `UNKNOWN` or `AMBIGUOUS` never counts.
 
    **MULTIPLE VERDICTS RESOLVE PER REVIEWER, NEVER GLOBAL-LATEST.** Each reviewer's own latest verdict stands, and the PR is blocked while **any** reviewer's latest is `REQUEST-CHANGES`.
 

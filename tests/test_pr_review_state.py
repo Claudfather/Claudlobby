@@ -1024,18 +1024,10 @@ DOC_PATHS = [
 #: Every verdict WORD these docs teach, normalized the way `parse_verdict`
 #: itself normalizes before its NORM lookup (`.lower()`, then collapse
 #: `[\s-]+` to one space) -- "keep every verdict word the tool reads" made
-#: executable rather than eyeballed. `approve` is `_pr-comment-examples.md`'s;
-#: the other four are `review-flow.md` step 5's (#1895), echoed by
-#: `code-review.md` and (ship it / request changes) by
-#: `verify-before-merge.md`. `comment` is deliberately NOT here -- it is a
-#: taught word the tool does not gate on at all (S1, #1921 review).
-TAUGHT_VERDICT_WORDS = {
-    "approve",
-    "ship it",
-    "mechanical fixes",
-    "request changes",
-    "architectural concerns",
-}
+#: executable rather than eyeballed. `claudlobby task review` writes these two
+#: (#2188). `comment` is deliberately NOT here -- it is a taught word the tool
+#: does not gate on at all (S1, #1921 review).
+TAUGHT_VERDICT_WORDS = {"approve", "request changes"}
 
 #: The bracket-tag SHAPE alone -- `] [VERDICT]` -- independent of whether the
 #: word after it is one `parse_verdict` recognizes. Kept separate from, and
@@ -1060,8 +1052,8 @@ BRACKET_TAG = re.compile(r"\]\s*\[VERDICT\]", re.I)
 #: reads, so it is a counted example here, just one whose `verdict` is
 #: `None` in `_doc_examples()`'s output.
 EXAMPLES_PER_FILE = {
-    "library/expertise/code-review.md": 4,
-    "library/protocols/review-flow.md": 5,
+    "library/expertise/code-review.md": 1,
+    "library/protocols/review-flow.md": 1,
     "library/protocols/verify-before-merge.md": 2,
     "library/skills/_pr-comment-examples.md": 3,
 }
@@ -1168,6 +1160,13 @@ class TestDocsTeachTheParseableHeader:
             said_words.add(re.sub(r"[\s-]+", " ", words.lower()))
         missing = TAUGHT_VERDICT_WORDS - said_words
         assert not missing, f"taught verdict word(s) no longer demonstrated in any doc: {missing}"
+
+
+@pytest.mark.parametrize("words, verdict", [("ship it", prs.APPROVE), ("mechanical fixes", prs.BLOCK),
+                                            ("architectural concerns", prs.BLOCK)])
+def test_a_verdict_in_the_words_taught_before_the_command_is_still_read(words, verdict):
+    line = f"**[alex] [VERDICT] {words}** — reviewed at a1b2c3d"
+    assert (prs.parse_verdict(line), prs.parse_header_identity(line)) == (verdict, "alex")
 
 
 # ---- #2029: a comment's verdict is its header line, never its prose -----------

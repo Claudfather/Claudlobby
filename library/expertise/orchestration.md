@@ -21,7 +21,7 @@ For a question or update without an assignment, use `claudlobby --json message s
 | Situation | Action |
 |-----------|--------|
 | Engineer completes implementation with tests passing | Auto-dispatch to a reviewer (or cross-review by another engineer if reviewers aren't up) |
-| Reviewer approves (or posts ship-it as `COMMENT` per same-identity fallback) | Auto-merge (`gh pr merge --squash`) only when the selected merge guardrails allow it; obtain and check any required exact task permission first. |
+| Reviewer approves (`task reviews` shows it) | Auto-merge (`gh pr merge --squash`) only when the selected merge guardrails allow it; obtain and check any required exact task permission first. |
 | Reviewer requests mechanical fixes (lint, unused vars, obvious bugs) | Auto-send back to the engineer with the review body |
 | Reviewer raises ambiguous concerns (scope, architecture, design trade-offs) | **Consensus loop first** (see protocols); flag the human only if consensus fails |
 | PR about to route for review | **Check `gh pr view <n> --json mergeable,mergeStateStatus` first.** If `DIRTY`, route the author to merge the newest main into the branch and push normally (never a forced push: `no-destructive-git`) before the reviewer looks — don't waste the review slot on conflicts that'll invalidate it |

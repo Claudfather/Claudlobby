@@ -44,7 +44,7 @@
   },
   "bots": {
     "manager": {
-      "instruction_sha256": "db22c073af88b7fc7434a7276658215b0f34b095d402d1dd0404cc1486d2b110",
+      "instruction_sha256": "d3ab1c59264137b7fecb72dc7c8414f40f598a6f41f0edc09ee1f7f16c540951",
       "snippets": [
         {
           "source": "expertise/canary.md",
@@ -79,12 +79,12 @@
         "fleet-ops": {
           "resource": "command-reference.md",
           "files": {
-            "SKILL.md": "383d968808c4bce5389f211fa107794bfc5baa842928b914fd34f3da57417c4b",
+            "SKILL.md": "98a8f1b8afb8a8c37e65667cd04c15452ae1f13d6ac3879ce4f17e7e3f5206be",
             "bootstrap.md": "76f2f19ef1d8ff8595e093f154accd1b9bf76abcbe453b9f8b08be200d9279e1",
-            "command-reference.md": "004dbf20dbaeb240eca3db435f2fdd1376beae530b29508609c10db89c7dc2c5",
+            "command-reference.md": "2951b49e931692a2cf20ff3e42a79f7af492407d5c5170dd57fc1e2bf58afa25",
             "context-reference.md": "356cc5e64a09dc98d52d1aa4754e7d57859f7a1c0311493c0f66ccbd367e13dd",
             "github-reference.md": "e15b4c26d27dc464c45e76acbf70f3476a47401f2de6bb69e1bd722caa088eb8",
-            "merge-policy-reference.md": "8edb5925d424519350c323eea5644a7b39c8c338bab0eed900f0052c84ee89be",
+            "merge-policy-reference.md": "ba9f5bd283db36d5faa65fb1a85a84b0d20e92dcc9e01996a1c982e0f4b18a87",
             "vault-reference.md": "5fea6bb957f44dc96dda084953c09bc99332ef9cbc2771d60b5c3d00b753f677",
             "worker-lifecycle-reference.md": "5d808a6d078752b2c226c7809a0a2a700d31da60c88ae9550a8a55975d8ad117"
           }
@@ -264,6 +264,7 @@
           "Bash(claudlobby --json task question show *)",
           "Bash(claudlobby --json task question withdraw *)",
           "Bash(claudlobby --json task reassign *)",
+          "Bash(claudlobby --json task review *)",
           "Bash(claudlobby --json task reviews *)",
           "Bash(claudlobby --json task show *)",
           "Bash(claudlobby --json task withdraw *)",
@@ -339,6 +340,7 @@
           "Bash(claudlobby task question show --help)",
           "Bash(claudlobby task question withdraw --help)",
           "Bash(claudlobby task reassign --help)",
+          "Bash(claudlobby task review --help)",
           "Bash(claudlobby task reviews --help)",
           "Bash(claudlobby task show --help)",
           "Bash(claudlobby task withdraw --help)",
@@ -409,7 +411,7 @@
       ]
     },
     "worker": {
-      "instruction_sha256": "8043f5932c21008228f23f480ec6c2a24052b9ab80b9e3bae4e0629b6f064065",
+      "instruction_sha256": "00c1d2223873755f9e5abbb188d21adafeaed24459da5923a6d6251eb3af60eb",
       "snippets": [
         {
           "source": "expertise/canary.md",
@@ -444,12 +446,12 @@
         "fleet-ops": {
           "resource": "command-reference.md",
           "files": {
-            "SKILL.md": "383d968808c4bce5389f211fa107794bfc5baa842928b914fd34f3da57417c4b",
+            "SKILL.md": "98a8f1b8afb8a8c37e65667cd04c15452ae1f13d6ac3879ce4f17e7e3f5206be",
             "bootstrap.md": "76f2f19ef1d8ff8595e093f154accd1b9bf76abcbe453b9f8b08be200d9279e1",
-            "command-reference.md": "004dbf20dbaeb240eca3db435f2fdd1376beae530b29508609c10db89c7dc2c5",
+            "command-reference.md": "2951b49e931692a2cf20ff3e42a79f7af492407d5c5170dd57fc1e2bf58afa25",
             "context-reference.md": "356cc5e64a09dc98d52d1aa4754e7d57859f7a1c0311493c0f66ccbd367e13dd",
             "github-reference.md": "e15b4c26d27dc464c45e76acbf70f3476a47401f2de6bb69e1bd722caa088eb8",
-            "merge-policy-reference.md": "8edb5925d424519350c323eea5644a7b39c8c338bab0eed900f0052c84ee89be",
+            "merge-policy-reference.md": "ba9f5bd283db36d5faa65fb1a85a84b0d20e92dcc9e01996a1c982e0f4b18a87",
             "vault-reference.md": "5fea6bb957f44dc96dda084953c09bc99332ef9cbc2771d60b5c3d00b753f677",
             "worker-lifecycle-reference.md": "5d808a6d078752b2c226c7809a0a2a700d31da60c88ae9550a8a55975d8ad117"
           }
@@ -577,6 +579,7 @@
           "Bash(claudlobby --json task permission check *)",
           "Bash(claudlobby --json task permission request *)",
           "Bash(claudlobby --json task permission show *)",
+          "Bash(claudlobby --json task review *)",
           "Bash(claudlobby --json task reviews *)",
           "Bash(claudlobby --json task show *)",
           "Bash(claudlobby --json workstream list)",
@@ -644,6 +647,7 @@
           "Bash(claudlobby task question show --help)",
           "Bash(claudlobby task question withdraw --help)",
           "Bash(claudlobby task reassign --help)",
+          "Bash(claudlobby task review --help)",
           "Bash(claudlobby task reviews --help)",
           "Bash(claudlobby task show --help)",
           "Bash(claudlobby task withdraw --help)",
