@@ -1,0 +1,322 @@
+"""Which timed jobs ran when they were planned, and which the computer missed (#1597). Made-up data only."""
+
+from __future__ import annotations
+
+import os
+import plistlib
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+
+import pytest
+
+from claudlobby import active_config, host_boot_record, job_runs
+
+UTC = timezone.utc
+AHEAD = timezone(timedelta(hours=2))
+
+
+def at(day, hour=0, minute=0, second=0):
+    return datetime(2031, 3, day, hour, minute, second, tzinfo=UTC)
+
+
+def timer(*lines):
+    return "\n".join(["[Unit]", "Description=made up", "", "[Timer]", *lines, ""])
+
+
+DAILY = job_runs.Schedule("daily", None, 5, 0, 0, 0)
+P = at(10, 5)  # the planned run the judged cases are about
+NOW = at(10, 12)
+
+
+# -- what a timer file says ---------------------------------------------------
+
+@pytest.mark.parametrize("lines, expected", [
+    (("OnCalendar=*-*-* 05:15:00", "AccuracySec=60", "Persistent=true", "RandomizedDelaySec=600"),
+     job_runs.Schedule("daily", None, 5, 15, 0, 600, persistent=True)),
+    (("OnCalendar=Sat *-*-* 07:00:00",), job_runs.Schedule("weekly", 5, 7, 0, 0, 0)),
+    (("OnCalendar=*-*-* 03:30",), job_runs.Schedule("daily", None, 3, 30, 0, 0)),
+    (("OnActiveSec=300", "OnUnitActiveSec=300"), job_runs.Schedule("interval")),
+    (("OnCalendar=*-*-* *:01/5:14 UTC",), job_runs.Schedule("interval")),
+    (("OnCalendar=*-*-* 00:03:14 UTC",), job_runs.Schedule("interval")),
+    (("OnCalendar=Mon..Fri *-*-* 05:00:00",), None),
+    (("OnCalendar=*-*-* 05:00:00", "RandomizedDelaySec=1h"), None),
+    ((), None),
+])
+def test_a_systemd_timer_is_read(lines, expected):
+    assert job_runs.systemd_schedule(timer(*lines)) == expected
+
+
+@pytest.mark.parametrize("body, expected", [
+    ({"StartCalendarInterval": {"Hour": 5, "Minute": 15}}, job_runs.Schedule("daily", None, 5, 15, 0, 0)),
+    ({"StartCalendarInterval": {"Weekday": 0, "Hour": 4, "Minute": 30}}, job_runs.Schedule("weekly", 6, 4, 30, 0, 0)),
+    ({"StartCalendarInterval": {"Weekday": 6, "Hour": 7, "Minute": 0}}, job_runs.Schedule("weekly", 5, 7, 0, 0, 0)),
+    ({"StartInterval": 300}, job_runs.Schedule("interval")),
+    ({"StartCalendarInterval": [{"Hour": 1}]}, None),
+    ({"KeepAlive": True}, job_runs.NOT_TIMED),
+])
+def test_a_launchd_file_is_read(body, expected):
+    assert job_runs.launchd_schedule(plistlib.dumps({"Label": "made-up", **body})) == expected
+
+
+def test_the_planned_time_is_the_newest_one_whose_latest_start_is_past():
+    delayed = job_runs.Schedule("daily", None, 5, 0, 0, 600)
+    assert job_runs.planned(delayed, at(10, 5, 24), UTC) == at(9, 5)  # 10 minutes of delay, 15 of slack
+    assert job_runs.planned(delayed, at(10, 5, 25), UTC) == at(10, 5)
+    weekly = job_runs.Schedule("weekly", 5, 7, 0, 0, 0)  # 2031-03-08 is a Saturday
+    assert job_runs.planned(weekly, NOW, UTC) == at(8, 7)
+
+
+def test_a_timer_without_a_time_zone_runs_on_the_computers_clock():
+    assert job_runs.planned(DAILY, NOW, AHEAD) == at(10, 3)
+
+
+# -- the verdict on one job ---------------------------------------------------
+
+OFF_AT_P = [(at(10, 1), at(10, 9))]
+
+
+def judged(*, on=True, written=at(1), offs=(), linux=True, **seen):
+    seen.setdefault("timer_since", at(2))
+    return job_runs.judge(DAILY, P, job_runs.Seen(**seen), on=on, written=written, offs=list(offs), linux=linux)
+
+
+@pytest.mark.parametrize("given, state, why", [
+    (dict(on=False, started=at(10, 5)), "off", "settings"),
+    (dict(running_since=at(10, 5, 1), started=at(10, 5, 1)), "running", ""),
+    (dict(started=at(10, 5, 0, 2), result="success"), "ran", ""),
+    (dict(started=at(10, 11), result="success"), "ran", ""),  # however late
+    (dict(started=at(10, 9, 2), result="success", offs=OFF_AT_P), "caught up", "computer off"),
+    (dict(started=at(9, 5), result="success", offs=OFF_AT_P), "missed", "computer off"),
+    (dict(offs=OFF_AT_P, timer_since=at(10, 9)), "missed", "computer off"),
+    (dict(started=at(9, 5), result="success"), "missed", "was on"),
+    (dict(timer_since=at(10, 9)), "not known", "not run since this start"),
+    (dict(written=at(10, 6)), "not known", "written after"),
+    (dict(written=at(10, 6), offs=OFF_AT_P), "not known", "written after"),
+    (dict(result="start-limit-hit"), "not known", "last start failed"),
+    (dict(linux=False), "not known", "last run"),
+    (dict(linux=False, offs=OFF_AT_P), "missed", "computer off"),
+])
+def test_one_jobs_verdict(given, state, why):
+    verdict = judged(**given)
+    assert verdict.state == state
+    assert why in verdict.why
+
+
+@pytest.mark.parametrize("held_at", [at(10, 11), None])
+def test_a_held_start_after_an_update_never_reads_as_run_when_the_planned_run_never_came(held_at):
+    # The computer was off at 05:00, then an update started the timer: systemd skipped the service and dropped
+    # its start time. Nothing says the planned run happened, so the row must not say it did, and it says why.
+    for offs in ((), OFF_AT_P):
+        verdict = judged(result="exec-condition", inactive_since=held_at, timer_since=at(10, 11), offs=offs)
+        assert verdict.state == "not known"
+        assert "held at the last start" in verdict.why
+
+
+def test_a_planned_run_after_the_held_start_is_judged_again():
+    assert judged(result="exec-condition", inactive_since=at(9, 20)).state == "missed"
+
+
+def test_a_start_is_off_stretches_only_where_the_record_can_say_so():
+    boot = {"started_at": "2031-03-10T09:00:00Z", "last_wrote": "2031-03-10T01:00:00Z", "clock": "confirmed",
+            "last_wrote_by": "shutdown", "boots_between": 0}
+    assert job_runs.off_stretches([boot], linux=True) == [(at(10, 1), at(10, 9))]
+    assert job_runs.off_stretches([{**boot, "last_wrote_by": "health check"}], linux=True) == [(at(10, 2), at(10, 9))]
+    assert job_runs.off_stretches([{**boot, "clock": "unconfirmed"}], linux=True) == []
+    assert job_runs.off_stretches([{**boot, "boots_between": 1}], linux=True) == []
+    unknown = {k: v for k, v in boot.items() if k != "boots_between"}
+    assert job_runs.off_stretches([unknown], linux=True) == []  # a start between may not be on record
+    assert job_runs.off_stretches([unknown], linux=False) == [(at(10, 1), at(10, 9))]  # a Mac cannot tell
+    assert job_runs.off_stretches([{**boot, "last_wrote": None}], linux=True) == []
+
+
+# -- what the service manager says -------------------------------------------
+
+SHOWN = """Id=claudlobby-night.service
+ActiveState=inactive
+Result=success
+ExecMainStartTimestamp=Mon 2031-03-10 05:00:02 UTC
+InactiveEnterTimestamp=Mon 2031-03-10 05:00:09 UTC
+
+Id=claudlobby-night.timer
+ActiveState=active
+ActiveEnterTimestamp=Sun 2031-03-02 10:00:00 UTC
+"""
+
+
+def test_systemds_answer_becomes_what_was_seen():
+    seen = job_runs.seen(job_runs.parse_show(SHOWN), "claudlobby-night")
+    assert seen == job_runs.Seen(started=at(10, 5, 0, 2), result="success", inactive_since=at(10, 5, 0, 9),
+                                 timer_since=at(2, 10))
+
+
+def test_an_answer_that_cannot_be_read_is_an_error_not_a_missing_run():
+    with pytest.raises(job_runs.JobReadError):
+        job_runs.seen(job_runs.parse_show(SHOWN.replace("05:00:02 UTC", "05:00:02 CET")), "claudlobby-night")
+    with pytest.raises(job_runs.JobReadError):
+        job_runs.seen(job_runs.parse_show(SHOWN), "claudlobby-other")
+
+
+# -- the applied jobs, joined -------------------------------------------------
+
+class Computer:
+    """Applied settings, installed unit files and a scheduler, each stated by the test."""
+
+    def __init__(self, root, monkeypatch, system="Linux"):
+        self.root, self.system = root, system
+        self.generated, self.native = root / "generated", root / "native"
+        self.generated.mkdir()
+        self.native.mkdir()
+        self.rows, self.answers, self.boots, self.asked = [], [], [], []
+        monkeypatch.setattr(active_config, "read_current_config", self.snapshot)
+        monkeypatch.setattr(host_boot_record, "read_boots", lambda root: list(self.boots))
+        monkeypatch.setattr(job_runs, "show_units", self.show)
+        monkeypatch.setattr(job_runs, "local_zone", lambda: UTC)
+        self.package = SimpleNamespace(installation=object(), source_revision="0" * 40)
+
+    def job(self, stem, lines, *, fleet=None, on=True, installed=True, written=at(1)):
+        for suffix, text in (("service", "[Service]\n"), ("timer", timer(*lines))):
+            unit = f"{stem}.{suffix}"
+            (self.generated / unit).write_text(text)
+            if installed:
+                (self.native / unit).write_text(text)
+                os.utime(self.native / unit, (written.timestamp(), written.timestamp()))
+            self.rows.append({"source": str(self.generated / unit), "scope": "fleet" if fleet else "host",
+                              "fleet": fleet, "bot": None, "enroll": on, "platform": self.system})
+
+    def ran(self, stem, when=None, result="success", timer_since=at(2)):
+        stamp = f"{when:%a %Y-%m-%d %H:%M:%S} UTC" if when else ""
+        self.answers.append(f"Id={stem}.service\nActiveState=inactive\nResult={result}\n"
+                            f"ExecMainStartTimestamp={stamp}\nInactiveEnterTimestamp={stamp}\n\n"
+                            f"Id={stem}.timer\nActiveState=active\n"
+                            f"ActiveEnterTimestamp={timer_since:%a %Y-%m-%d %H:%M:%S} UTC\n")
+
+    def snapshot(self, root, **kwargs):
+        return {"units": self.rows, "supervision": {"manager": self.system, "directory": str(self.native)}}
+
+    def show(self, units):
+        self.asked.append(units)
+        return "\n".join(self.answers)
+
+    def survey(self, fleet="example"):
+        return job_runs.survey(self.root, self.package, fleet, now=NOW)
+
+
+def test_the_computers_jobs_and_the_teams_are_judged_with_one_question(tmp_path, monkeypatch):
+    computer = Computer(tmp_path, monkeypatch)
+    computer.job("claudlobby-plane-prune", ("OnCalendar=*-*-* 05:00:00", "Persistent=true"))
+    computer.job("com.test.data-sweep", ("OnCalendar=*-*-* 03:30:00",), fleet="example")
+    computer.job("com.test.keepalive", ("OnActiveSec=60", "OnUnitActiveSec=60"), fleet="example")
+    computer.job("com.test.creds-check", ("OnCalendar=*-*-* 04:00:00",), fleet="example", on=False, installed=False)
+    computer.job("com.other.data-sweep", ("OnCalendar=*-*-* 03:30:00",), fleet="other")
+    computer.ran("claudlobby-plane-prune", at(10, 5, 0, 2))
+    computer.ran("com.test.data-sweep", at(9, 3, 30))
+    computer.ran("com.test.keepalive", at(10, 11, 59))
+    survey = computer.survey()
+    states = {job.name: job.verdict.state for job in survey.jobs}
+    assert states == {"plane-prune": "ran", "data-sweep": "missed", "keepalive": "interval", "creds-check": "off"}
+    assert survey.issues == ()
+    assert len(computer.asked) == 1
+    assert "com.other.data-sweep.service" not in computer.asked[0]
+
+
+def test_every_team_is_judged_when_none_is_selected(tmp_path, monkeypatch):
+    computer = Computer(tmp_path, monkeypatch)
+    for fleet in ("example", "other"):
+        computer.job(f"com.{fleet}.data-sweep", ("OnCalendar=*-*-* 03:30:00",), fleet=fleet)
+        computer.ran(f"com.{fleet}.data-sweep", at(10, 3, 30))
+    assert [(job.name, job.fleet) for job in computer.survey(None).jobs] == [("data-sweep", "example"),
+                                                                             ("data-sweep", "other")]
+
+
+def test_a_job_that_should_be_on_and_has_no_installed_file_is_not_known(tmp_path, monkeypatch):
+    computer = Computer(tmp_path, monkeypatch)
+    computer.job("claudlobby-plane-prune", ("OnCalendar=*-*-* 05:00:00",), installed=False)
+    job, = computer.survey().jobs
+    assert job.verdict.state == "not known" and "not installed" in job.verdict.why
+
+
+def test_a_boot_record_that_cannot_be_read_is_said_and_nothing_is_called_missed_for_it(tmp_path, monkeypatch):
+    computer = Computer(tmp_path, monkeypatch)
+    computer.job("claudlobby-plane-prune", ("OnCalendar=*-*-* 05:00:00",))
+    computer.ran("claudlobby-plane-prune", timer_since=at(10, 9))
+
+    def refuse(root):
+        raise host_boot_record.BootRecordError("made up")
+
+    monkeypatch.setattr(host_boot_record, "read_boots", refuse)
+    survey = computer.survey()
+    assert survey.jobs[0].verdict.state == "not known"
+    assert any("record of starts" in issue for issue in survey.issues)
+
+
+def test_a_scheduler_that_cannot_be_read_is_said_and_every_row_is_not_known(tmp_path, monkeypatch):
+    computer = Computer(tmp_path, monkeypatch)
+    computer.job("claudlobby-plane-prune", ("OnCalendar=*-*-* 05:00:00",))
+
+    def refuse(units):
+        raise job_runs.JobReadError("made up")
+
+    monkeypatch.setattr(job_runs, "show_units", refuse)
+    survey = computer.survey()
+    assert [job.verdict.state for job in survey.jobs] == ["not known"]
+    assert any("scheduler" in issue for issue in survey.issues)
+
+
+def test_a_mac_asks_no_scheduler_and_knows_only_what_the_computer_missed_while_off(tmp_path, monkeypatch):
+    computer = Computer(tmp_path, monkeypatch, system="Darwin")
+    body = plistlib.dumps({"Label": "com.test.data-sweep", "StartCalendarInterval": {"Hour": 3, "Minute": 30}})
+    for folder in (computer.generated, computer.native):
+        (folder / "com.test.data-sweep.plist").write_bytes(body)
+    os.utime(computer.native / "com.test.data-sweep.plist", (at(1).timestamp(), at(1).timestamp()))
+    computer.rows.append({"source": str(computer.generated / "com.test.data-sweep.plist"), "scope": "fleet",
+                          "fleet": "example", "bot": None, "enroll": True, "platform": "Darwin"})
+    computer.boots = [{"started_at": "2031-03-10T09:00:00Z", "last_wrote": "2031-03-09T23:00:00Z",
+                       "last_wrote_by": "shutdown", "clock": "confirmed"}]
+    job, = computer.survey().jobs
+    assert job.verdict.state == "missed" and computer.asked == []
+
+
+# -- the words ---------------------------------------------------------------
+
+def test_the_table_says_both_times_of_a_caught_up_run_and_why_a_row_is_not_known(tmp_path, monkeypatch):
+    computer = Computer(tmp_path, monkeypatch)
+    computer.job("claudlobby-plane-prune", ("OnCalendar=*-*-* 05:00:00", "Persistent=true"))
+    computer.job("claudlobby-plane-expire", ("OnCalendar=*-*-* 05:00:00",))
+    computer.ran("claudlobby-plane-prune", at(10, 9, 2))
+    computer.ran("claudlobby-plane-expire", result="exec-condition")
+    computer.boots = [{"started_at": "2031-03-10T09:00:00Z", "last_wrote": "2031-03-10T01:00:00Z",
+                       "last_wrote_by": "shutdown", "clock": "confirmed", "boots_between": 0}]
+    text = "\n".join(job_runs.lines(computer.survey()))
+    assert "caught up: planned 2031-03-10 05:00 UTC (computer off), ran 2031-03-10 09:02 UTC" in text
+    assert "held at the last start" in text
+
+
+def test_the_doctors_line_warns_for_a_miss_and_counts_what_is_not_known(tmp_path, monkeypatch):
+    computer = Computer(tmp_path, monkeypatch)
+    computer.job("claudlobby-plane-prune", ("OnCalendar=*-*-* 05:00:00",))
+    computer.job("claudlobby-plane-expire", ("OnCalendar=*-*-* 05:00:00",))
+    computer.ran("claudlobby-plane-prune", at(9, 5))
+    computer.ran("claudlobby-plane-expire", result="exec-condition")
+    assert job_runs.summary(computer.survey()) == (
+        "warn", "1 timed job(s) missed their last planned run: plane-prune; not known for 1 "
+                "(`claudlobby host job status`)")
+
+
+def test_not_known_alone_is_no_warning_and_is_never_called_fine(tmp_path, monkeypatch):
+    computer = Computer(tmp_path, monkeypatch)
+    computer.job("claudlobby-plane-expire", ("OnCalendar=*-*-* 05:00:00",))
+    computer.ran("claudlobby-plane-expire", result="exec-condition")
+    assert job_runs.summary(computer.survey()) == (
+        "pass", "no daily or weekly job is known to have missed its last planned run; not known for 1 "
+                "(`claudlobby host job status`)")
+
+
+def test_every_run_seen_is_said_as_that(tmp_path, monkeypatch):
+    computer = Computer(tmp_path, monkeypatch)
+    computer.job("claudlobby-plane-prune", ("OnCalendar=*-*-* 05:00:00",))
+    computer.ran("claudlobby-plane-prune", at(10, 5))
+    assert job_runs.summary(computer.survey()) == ("pass", "every daily and weekly job ran at its last planned time")
+
+
+def test_a_computer_with_no_timed_job_gets_no_line(tmp_path, monkeypatch):
+    assert job_runs.summary(Computer(tmp_path, monkeypatch).survey()) is None
