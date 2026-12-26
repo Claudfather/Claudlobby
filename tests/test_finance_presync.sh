@@ -54,12 +54,14 @@ run_in() {
         "$2" > "$1/out" 2> "$1/err"
 }
 
-# run_copy NAME EDIT [FIRST [LAST]]: a copy of the runtime scripts in
+# run_copy NAME EDIT [FIRST [LAST]]: a copy of the runtime's shell scripts in
 # $WORK/NAME, its script changed by the sed program EDIT, run with a HOME of its
-# own (new_home DIR FIRST LAST). Sets rc.
+# own (new_home DIR FIRST LAST). Sets rc. The whole folder is not copied: another
+# test may be compiling in its __pycache__.
 run_copy() {
-    cp -Rp "$LIB_DIR" "$WORK/$1"
-    rm -rf "$WORK/$1/personal/data"
+    mkdir -p "$WORK/$1/personal"
+    cp -p "$LIB_DIR"/*.sh "$WORK/$1/"
+    cp -p "$SHIPPED" "$WORK/$1/personal/"
     sed "$2" "$SHIPPED" > "$WORK/$1/personal/finance-presync.sh"
     new_home "$WORK/$1-home" "${3:-}" "${4:-}"
     rc=0; run_in "$WORK/$1-home" "$WORK/$1/personal/finance-presync.sh" || rc=$?
