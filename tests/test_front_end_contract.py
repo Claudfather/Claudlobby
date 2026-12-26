@@ -27,6 +27,7 @@ import pytest
 from claudlobby import answers_to_send, application_messages, application_questions, git_projects, message_operations, message_transport
 from claudlobby import stop_request, task_operations as tasks, task_questions
 from claudlobby import task_permissions as permissions
+from claudlobby.bot_operations import BotLifecycleError
 from claudlobby.checkin_contract import DELTA_COUNTS
 from claudlobby.checkin_operations import validate_content
 from claudlobby.commands import host_owner_setup as guide, owner_stdio
@@ -1420,7 +1421,10 @@ def run_team(cold, monkeypatch, capsys):  # noqa: F811
     run("nothing-to-take-back", "keep")
     press.steps["worker"] = "cant_tell"
     run("a-bot-finishes-its-step", "stop")
-    press.steps["worker"] = "running"
+    press.run("keep")
+    team.fails["worker"], press.steps["worker"] = BotLifecycleError("private detail", unavailable=True), "running"
+    run("a-bot-cannot-be-stopped", "stop")
+    team.fails.clear()
     run("stopped-now", "stop_now", now=True)
     run("stopped-already", "stop")
     return samples

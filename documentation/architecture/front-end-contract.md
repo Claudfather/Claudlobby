@@ -441,14 +441,21 @@ connection. All but `run_team` are in the website's `lib/workspace-runs.ts`. It 
   `false` is refused.
 - **There is no card when nothing is left to approve.** The answer then says how the team stands. `keep` never has one.
 - **The answer is how the team stands at that moment:** `team_stopping` while any bot isn't down, `team_stopped` only when
-  all are. A bot is `stopped`, `stopping` with what it `waits_for`, `running`, or `failed`, which the computer tries again
-  every minute. `presence` shows the rest. After `keep` it is `team_kept`, and a bot is `kept`, `begun` (it is being
-  stopped right now), `stopped` (it was down already and stays so), `running` (it had no stop) or `failed`.
+  all are. A bot is `stopped`, `stopping` with what it `waits_for`, `running`, or `failed`: this try didn't prove it down
+  (`a-bot-cannot-be-stopped`). Whether the computer tries again by itself is not in the answer: it does while `presence`
+  has the bot `stopping`. After `keep` it is `team_kept`, and a bot is `kept`, `begun` (it is being stopped right now),
+  `stopped` (it was down already and stays so), `running` (it had no stop) or `failed`.
 - **The whole team's stop is written down before any bot is touched,** and the computer goes on with it by itself. After a
-  line that broke, send the same `do` again.
-- **Refused,** beside `not_here`, `not_started` and `setup_denied`: `no_team`; `busy` while an update runs; `none_waiting`
-  for a `keep` with nothing to take back; `preview_lapsed` when something changed before the yes, and `not_recorded` when
-  the stop couldn't be written down. After either of the last two nothing was stopped.
+  yes, only a result, `preview_lapsed` and `not_recorded` say what became of it. Any other ending, `cancelled` and a line
+  that broke included, says nothing: send the same `do` again. That only reads and tries nothing itself, so go by
+  `stopping_looked_at` in `presence` to see that the computer still looks after the stop.
+- **Refused,** beside `not_here`, `not_started` and `setup_denied`: `no_team`; `busy` while an update hasn't ended;
+  `none_waiting` for a `keep` with nothing to take back; `preview_lapsed` when something changed before the yes, and
+  `not_recorded` when the stop couldn't be written down. Neither of the last two stopped anything; a stop that waited
+  before still waits. While an update hasn't ended, most starts are refused before that: `use_full_guide` for a start with
+  no binding, `installation_changed` once the update has moved the computer on. An update that stopped halfway is `busy`
+  until somebody finishes it; `fleet stop` in a terminal still works.
+- **An older version** doesn't know `run_team` and refuses the start as `invalid_request`.
 
 ### A team a person put together
 

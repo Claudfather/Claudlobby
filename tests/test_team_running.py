@@ -12,6 +12,7 @@ from claudlobby import fleet_stop, stop_request
 from claudlobby.bot_operations import BotLifecycleError
 from claudlobby.commands import host_owner_setup as guide, operator_context
 from claudlobby.commands.owner_stdio import StdioRefused
+from claudlobby.config_plan import PlanError
 from claudlobby.plane import sampler, team_answer, team_running
 from claudlobby.plane.owner_access import AccessDenied, AccessUnavailable
 from tests import test_team_run as team_run
@@ -27,10 +28,12 @@ class Pressed:
 
     def __init__(self, team, package, monkeypatch):  # noqa: F811
         self.team, self.package, self.owner, self.steps = team, package, ("owner", "binding"), dict(IDLE)
+        self.up = set()  # the bots whose session answers a look; the others' looks say nothing
         self.access = SimpleNamespace(root=team.root, _now=time.time)
         monkeypatch.setattr(team_answer, "_owner", lambda access: self.owner)
         monkeypatch.setattr(team_running, "step", lambda marks, pane, now: self.steps[pane["bot"]])
-        monkeypatch.setattr(sampler, "look_once", lambda root, panes: panes)
+        monkeypatch.setattr(sampler, "look_once", lambda root, panes: [
+            {**pane, "status": "up" if pane["bot"] in self.up else "sampling"} for pane in panes])
         self.gate = []  # this test process has no unit of its own to prove
         monkeypatch.setattr(operator_context, "require_operator_context", self.gate.append)
         team_run._linux(monkeypatch)
@@ -109,24 +112,60 @@ def test_the_one_card_can_cut_off_the_bots_at_once(press):
     assert press.card["now"] is False
 
 
-def test_a_stop_now_that_is_cut_short_leaves_nobody_running_on(press, monkeypatch):
+@pytest.mark.parametrize("at", BOTS)
+def test_a_stop_now_that_dies_at_any_bot_leaves_nobody_running_on(press, at):
     press.team.looks = dict.fromkeys(BOTS, "step")
-    real = fleet_stop.stop_fleet
-
-    def cut(*, now=False, **how):
-        if now:
-            raise KeyboardInterrupt
-        return real(now=now, **how)
-    monkeypatch.setattr(fleet_stop, "stop_fleet", cut)
+    down, left = BOTS[:BOTS.index(at)], BOTS[BOTS.index(at):]
+    press.team.fails[at] = KeyboardInterrupt()  # the line broke, or the run was ended
     with pytest.raises(KeyboardInterrupt):
         press.run("stop", now=True)
-    assert press.team.waits() == {"worker": "step", "worker-b": "step", "manager": "team"}
+    assert press.team.stopped == list(down)
+    assert {bot: press.team.request(bot).mode for bot in left} == {
+        bot: stop_request.NOW if bot == at else stop_request.AFTER_STEP for bot in left}
+    # Asked again it says who is down and who isn't, and the every-minute job ends it without anybody.
+    answer = press.run("stop")
+    assert answer["state"] == "team_stopping" and press.channel.cards == []
+    assert {row["bot"]: row["state"] for row in answer["bots"]} == {
+        bot: "stopped" if bot in down else "stopping" for bot in BOTS}
+    press.team.fails, press.team.looks = {}, {}
+    for _ in BOTS:
+        press.team.minute()
+    assert sorted(press.team.stopped) == sorted(BOTS) and press.team.waits() == {}
+
+
+def test_a_stop_now_stops_each_bot_once_and_a_cut_after_its_record_is_no_refusal(press, monkeypatch):
+    press.run("stop", now=True)
+    assert press.team.stopped == list(BOTS)
+    for bot in BOTS:
+        (press.team.dir(bot) / "data/.stopped").unlink()  # started again
+
+    def unread(**how):
+        raise fleet_stop.FleetLifecycleError("private detail")
+    monkeypatch.setattr(fleet_stop, "stop_fleet", unread)
+    with pytest.raises(AccessUnavailable):
+        press.run("stop", now=True)
+    assert set(press.team.waits()) == set(BOTS)
+
+
+def test_a_bot_whose_session_answers_runs_whatever_its_stop_on_record_says(press):
+    press.run("stop")
+    press.up, press.steps["worker"] = {"worker"}, "running"
+    for do in ("stop", "stop_now"):
+        press.refuses("declined", do, decline=True)
+        assert [(bot["bot"], bot["state"], bot["step"]) for bot in press.card["bots"]] == [
+            ("worker", "running", "running"), ("worker-b", "stopped", "none"), ("manager", "stopped", "none")]
 
 
 def test_a_bot_that_cannot_stop_is_named_and_the_others_go_on(press):
     press.team.fails["worker"] = BotLifecycleError("private detail", unavailable=True)
     assert _said(press.run("stop")) == ("team_stopping", {"worker": ("failed", None), "worker-b": ("stopped", None),
                                                           "manager": ("stopping", "team")})
+
+
+def test_a_configuration_nobody_can_read_is_not_a_team_that_is_gone(press):
+    (press.team.root / "state/config.json").write_bytes(b"{")
+    with pytest.raises(PlanError):
+        press.run("stop")
 
 
 def test_a_stop_that_cannot_be_written_down_stops_nobody(press, monkeypatch):

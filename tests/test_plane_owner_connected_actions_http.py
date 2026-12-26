@@ -153,7 +153,7 @@ def test_website_roads_carry_no_permission_actions_even_with_a_grant(connected_a
         response = post(fixture, operation, proposal)
         assert response.status_code == 403, operation
         assert response.json() == {"state": "denied", **({"effect": "not_started"} if operation == "send" else {})}
-    # Stopping and starting a team is the computer run's too: no connected session has a name for it.
+    # Stopping a team is the computer run's too: no connected session has a name for it, or for a start.
     for kind in ("stop", "stop_team", "start", "run_team"):
         assert post(fixture, "context", {"room": "example", "kind": kind}).status_code in (400, 403, 422), kind
         for operation in ("prepare", "send", "receipt"):

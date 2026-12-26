@@ -11,11 +11,12 @@ A stop shows one card, ``stop_team``, and its yes says whether to let the bots f
 them off (``now``), so one card can offer both. ``keep`` approves nothing, so it has no card. Nothing here
 stops a bot itself, writes a stop down or waits for one: ``fleet_stop`` writes the whole team's stop down
 before it touches a bot, and the every-minute job goes on with what is on record. So a line that breaks
-after that changes nothing, and asking again says how it stands, with no card when nothing is left to approve.
+after that changes nothing. Asking again only reads: it says how the team stands, with no card when nothing
+is left to approve.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 import time
 
@@ -67,16 +68,19 @@ def _bots(root, package, fleet):
     return bots
 
 
-def _steps(root, fleet, bots):
-    """Who is in the middle of a step, ``running``, ``none`` or ``cant_tell``, as the presence read says it:
-    from each bot's marks and one look at its screen. Only a note: it changes all the time."""
+def _looked_at(root, fleet, bots):
+    """The bots after one look at each one's session, and who is in the middle of a step, both as the
+    presence read has it. A stop on record only explains a session that is down, so a bot whose session
+    answers is ``running``. The step is ``running``, ``none`` or ``cant_tell``, from the bot's marks and its
+    screen. Only a note: it changes all the time."""
     from .sampler import look_once
     panes = {pane["bot"]: pane for pane in look_once(root, [
-        {"fleet": fleet, "bot": bot.name, "socket": bot.label}
-        for bot in bots if bot.label and bot.state != "stopped"])}
+        {"fleet": fleet, "bot": bot.name, "socket": bot.label} for bot in bots if bot.label])}
+    bots = [replace(bot, state="running") if bot.state == "stopped" and panes.get(bot.name, {}).get("status") == "up"
+            else bot for bot in bots]
     now = time.time()
-    return {bot.name: NONE if bot.state == "stopped" else step(turn_marks(bot.folder), panes.get(bot.name, {}), now)
-            for bot in bots}
+    return bots, {bot.name: NONE if bot.state == "stopped" else
+                  step(turn_marks(bot.folder), panes.get(bot.name, {}), now) for bot in bots}
 
 
 def _busy(installation):
@@ -84,8 +88,6 @@ def _busy(installation):
     from ..git_update import UpdateError, read_update
     try:
         record = read_update(installation)
-    except FileNotFoundError:
-        return False
     except UpdateError:
         return True
     return record is not None and record["phase"] != "done"
@@ -113,21 +115,21 @@ def plan_running(access, package, fleet, do):
     if do not in DO:
         raise AccessDenied("invalid_request")
     root, owner = access.root, _owner(access)
+    stamp = runtime_read_stamp(root, package=package)  # first: a configuration nobody can read is no "no_team"
     if fleet not in _committed(root, package.installation):
         raise AccessDenied("no_team")
-    stamp = runtime_read_stamp(root, package=package)
     plan, bots = TeamRun(access, package, fleet, do, owner, stamp), _bots(root, package, fleet)
     if do == KEEP:
         if all(bot.waits is None for bot in bots):
             raise AccessDenied("none_waiting")
         return plan
+    bots, steps = _looked_at(root, fleet, bots)
     if all(bot.state == "stopped" or bot.goes and (do == STOP or bot.goes.mode == NOW or bot.goes.begun)
            for bot in bots):
         plan.said = _said(fleet, [(bot.name, bot.state, bot.goes and bot.goes.waits_for) for bot in bots])
         return plan
     if _busy(package.installation):
         raise AccessDenied("busy")
-    steps = _steps(root, fleet, bots)
     plan.expires_at = access._now() + PLAN_SECONDS
     plan.card = {"fleet": fleet, "now": do == STOP_NOW, "expires_at": plan.expires_at,
                  "bots": [{"bot": bot.name, "lead": bot.lead, "state": bot.state, "step": steps[bot.name]}
@@ -156,23 +158,22 @@ class TeamRun:
             raise AccessDenied("preview_lapsed") from None
 
     def stop(self, now):
-        """Stop the team. ``now`` too writes the whole team's stop down first, so one that is cut short leaves
-        nobody running on: the others finish their step and stop. ``not_recorded`` when it could not be
-        written down for every bot: then nothing is stopped."""
-        rows = self._sweep(False)
-        if not rows:
-            raise AccessDenied("not_recorded")
-        if now and any(row.state != "stopped" for row in rows):
-            rows = self._sweep(True) or rows
-        return _said(self.fleet, [(row.bot, row.state, row.waits_for) for row in rows])
-
-    def _sweep(self, now):
+        """Stop the team. ``now`` too writes the whole team's stop down before it touches a bot, so one that is
+        cut short leaves nobody running on: the bots it didn't reach finish their step and stop.
+        ``not_recorded`` when it could not be written down for every bot: this press then stopped nobody."""
         from ..fleet_operations import FleetLifecycleError
-        from ..fleet_stop import stop_fleet
+        from ..fleet_stop import record_fleet_stop, stop_fleet
+        root, fleet, recorded = self.access.root, self.fleet, False
         try:
-            return stop_fleet(root=self.access.root, fleet=self.fleet, now=now).completed
+            if now:
+                record_fleet_stop(root=root, fleet=fleet)
+                recorded = True
+            rows = stop_fleet(root=root, fleet=fleet, now=now).completed
         except FleetLifecycleError as exc:
-            return exc.completed  # every bot's own result; none when the stop could not be written down
+            rows = exc.completed  # every bot's own result; none when it ended before the first
+        if not rows:
+            raise AccessUnavailable("the team's stop is on record") if recorded else AccessDenied("not_recorded")
+        return _said(fleet, [(row.bot, row.state, row.waits_for) for row in rows])
 
     def keep(self):
         """Take back every stop that still waits, and say for each bot what became of it."""
