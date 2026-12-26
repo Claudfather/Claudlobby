@@ -23,6 +23,7 @@ from claudlobby.message_transport import TransportOutcome
 from claudlobby.plane.db import db_file
 from claudlobby.plane.emit_api import emit_batch
 from claudlobby.plane.owner_access import AccessDenied, OwnerAccess, PrincipalRef, VerifiedReader
+from claudlobby.plane import owner_messages
 from claudlobby.plane.owner_messages import OwnerMessages
 from claudlobby.request_queries import RequestNotFoundError
 from claudlobby.request_receipts import ReceiptConflict, RequestStore
@@ -394,6 +395,28 @@ def test_runtime_exclusion_blocks_authorized_message(gateway, monkeypatch):
         with pytest.raises(ActivationError, match="runtime is in use"):
             adapter.send(reader, **options, text="Wait for update")
     assert calls == []
+
+
+@pytest.mark.parametrize("given, look", [("gateway", False), ("native_owner_gateway", True)])
+def test_a_send_runs_while_the_runtime_is_held(request, monkeypatch, given, look):
+    """The send holds it by itself, and the service through the look as well."""
+    found = request.getfixturevalue(given)
+    adapter, reader, _, _, options = found if given == "gateway" else found[0]
+    native_receiver(monkeypatch)
+    seen = []
+    def held():
+        with (adapter.root / "state/runtime-use.lock").open("a") as marker:
+            try:
+                fcntl.flock(marker, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return True
+            return False
+    def noting(original):
+        return lambda *a, **k: (seen.append(held()), original(*a, **k))[1]
+    monkeypatch.setattr(owner_messages, "deliver_bound_message", noting(owner_messages.deliver_bound_message))
+    monkeypatch.setattr(OwnerMessages, "_inspect", noting(OwnerMessages._inspect))
+    adapter.send_and_inspect(reader, **options, text="Held while it is sent")
+    assert seen == [True, look] and not held()
 
 
 def test_unknown_request_is_not_permission_to_send(gateway, monkeypatch):
