@@ -2493,6 +2493,34 @@ def test_the_launcher_copies_the_host_policy_variable_name():
     assert installation._HOST_POLICY_ENV == config.HOST_OVERRIDE_ENV
 
 
+def test_the_launcher_says_where_the_accounts_service_manager_answers(tmp_path, monkeypatch):
+    """`sudo -iu ACCOUNT` names no XDG_RUNTIME_DIR. What the caller names stays."""
+    import os
+    from claudlobby import installation as launcher
+    place = launcher.Installation(directory=tmp_path / "install", data_root=tmp_path / "data")
+    with monkeypatch.context() as linux:
+        linux.setattr(launcher.sys, "platform", "linux")
+        assert launcher._services_folder(tmp_path) is None, "no such folder"
+        (tmp_path / "elsewhere").mkdir()
+        mine = tmp_path / str(os.getuid())
+        mine.symlink_to(tmp_path / "elsewhere")
+        assert launcher._services_folder(tmp_path) is None, "a link"
+        mine.unlink()
+        mine.mkdir()
+        assert launcher._services_folder(tmp_path) == str(mine)
+        with monkeypatch.context() as another:
+            another.setattr(launcher.os, "getuid", lambda: os.stat(tmp_path).st_uid + 1)
+            (tmp_path / str(launcher.os.getuid())).mkdir()
+            assert launcher._services_folder(tmp_path) is None, "another account's"
+    if launcher.sys.platform == "darwin":
+        assert launcher._services_folder(tmp_path) is None
+    monkeypatch.setattr(launcher, "_services_folder", lambda: "/run/user/7")
+    for named, told in (({}, "/run/user/7"), ({"XDG_RUNTIME_DIR": ""}, "/run/user/7"), ({"XDG_RUNTIME_DIR": "/run/mine"}, "/run/mine")):
+        assert launcher._launch_environment(place, named)["XDG_RUNTIME_DIR"] == told
+    monkeypatch.setattr(launcher, "_services_folder", lambda: None)
+    assert "XDG_RUNTIME_DIR" not in launcher._launch_environment(place, {})
+
+
 def test_the_launcher_names_its_browser_familys_host_policy(tmp_path, monkeypatch):
     """An operator shell names no host policy; a browser-set-up installation's launcher does (2026-12-10).
 

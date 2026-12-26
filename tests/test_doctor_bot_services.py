@@ -7,12 +7,14 @@ import json
 import platform
 import re
 import shlex
+import subprocess
+from pathlib import Path
 from textwrap import dedent
 from types import SimpleNamespace
 
 import pytest
 
-from claudlobby import composer, doctor, planned_restart, status
+from claudlobby import composer, doctor, planned_restart, status, supervision
 from claudlobby.commands._parsers import register_subparsers
 from claudlobby.reference_hints import APPLY_SETTINGS
 from claudlobby.stop_record import record_path, write_stop
@@ -21,6 +23,12 @@ from claudlobby.supervision_inventory import Adapter
 _RUNNING = (True, "active", True)
 _ENDED = (False, "inactive", True)
 _UNENROLLED = (False, "inactive", False)
+_START = "claudlobby --fleet example bot start worker"
+# `bot start` refuses an enrolled bot whose session answers "unknown"; stopped first, it takes the bot.
+_STOP_THEN_START = ["claudlobby --fleet example bot stop worker --now", _START]
+
+
+_LOOK = status._check_tmux_sessions  # the real look: an Estate puts a stand-in over it
 
 
 class Estate:
@@ -228,14 +236,54 @@ def test_on_a_mac_a_launcher_with_no_session_yet_is_not_judged(tmp_path, monkeyp
     assert commands(report) == ["claudlobby --fleet example bot logs worker"]
 
 
-@pytest.mark.parametrize("observed, verdict", [(_ENDED, "over"), (_RUNNING, "over"), (_RUNNING, "overdue")])
-def test_an_enrolled_bot_with_no_session_gets_start(tmp_path, monkeypatch, observed, verdict):
-    estate = Estate(tmp_path, monkeypatch)
-    estate.verdict = verdict  # the start has settled, or run past its time: no session is coming
+@pytest.mark.parametrize("error", [subprocess.TimeoutExpired("tmux", 5), FileNotFoundError("tmux")],
+                         ids=["no-answer-in-time", "no-tmux"])
+@pytest.mark.parametrize("system, observed, verdict", [
+    ("Linux", _RUNNING, "over"), ("Linux", _RUNNING, None), ("Linux", _RUNNING, "overdue"),
+    ("Darwin", _ENDED, None),  # a Mac's job reads inactive while its bot runs
+    ("Linux", _UNENROLLED, None),  # a session open without a service and "not enrolled" look the same
+])
+def test_a_look_that_tmux_did_not_answer_is_no_missing_session(tmp_path, monkeypatch, system, observed,
+                                                               verdict, error):
+    estate = Estate(tmp_path, monkeypatch, system=system)
+    estate.verdict = verdict
+    estate.state("worker", observed)
+
+    def silent(argv, **kwargs):
+        raise error
+
+    monkeypatch.setattr(status, "_check_tmux_sessions", _LOOK)
+    monkeypatch.setattr(supervision, "build_supervision_spec", lambda bot, fleet, paths:
+                        SimpleNamespace(label="com.test.worker", environment={"TMUX_TMPDIR": "/tmp"}))
+    monkeypatch.setattr(status.subprocess, "run", silent)
+    report = estate.report()
+    assert report.warnings and not report.failures and "not known" in said(report)
+    assert commands(report) == []  # the bot may be at work: nothing here may name a stop
+
+
+@pytest.mark.parametrize("system, observed, verdict, expected", [
+    ("Linux", _ENDED, "over", [_START]),  # the unit is only stopped, and `bot start` takes it
+    ("Linux", _RUNNING, "over", _STOP_THEN_START),
+    ("Linux", _RUNNING, None, _STOP_THEN_START),  # nobody could ask the watchdogs
+    ("Darwin", _ENDED, None, _STOP_THEN_START),
+])
+def test_an_enrolled_bot_with_no_session_gets_commands_that_are_accepted(tmp_path, monkeypatch, system,
+                                                                         observed, verdict, expected):
+    estate = Estate(tmp_path, monkeypatch, system=system)
+    estate.verdict = verdict  # the start has settled: no session is coming
     estate.state("worker", observed)
     report = estate.report()
     assert report.has_failures and "enrolled but not running" in said(report)
-    assert commands(report) == ["claudlobby --fleet example bot start worker"]
+    assert commands(report) == expected
+
+
+def test_a_start_past_its_time_in_an_active_unit_gets_its_log_then_stop_and_start(tmp_path, monkeypatch):
+    estate = Estate(tmp_path, monkeypatch)
+    estate.verdict = "overdue"
+    estate.state("worker", _RUNNING)
+    report = estate.report()
+    assert report.has_failures and "longer than a start gets" in said(report)
+    assert commands(report) == ["claudlobby --fleet example bot logs worker", *_STOP_THEN_START]
 
 
 def test_a_bot_written_in_by_hand_gets_the_door_that_adds_it(tmp_path, monkeypatch):
@@ -302,15 +350,20 @@ def test_a_source_checkout_names_the_unenrolled_beside_the_down(tmp_path, monkey
         ("fail", "down"), ("warn", "new")]
 
 
-@pytest.mark.parametrize("state, restarts, word", [
-    ("activating", 2, "looping"), ("activating", 0, "starting"), ("active", 0, "over"),
-    ("activating", 0, "overdue"),
+# The age of a start is read against /proc/uptime. A Mac has none, and an age that cannot be read
+# leaves the state trusted; the doctor asks this question on Linux only.
+_PAST_ITS_TIME = "overdue" if Path("/proc/uptime").exists() else "starting"
+
+
+@pytest.mark.parametrize("state, restarts, long_ago, word", [
+    ("activating", 2, False, "looping"), ("activating", 0, False, "starting"), ("active", 0, False, "over"),
+    ("activating", 0, True, _PAST_ITS_TIME),
 ])
-def test_the_start_verdict_is_the_one_the_watchdogs_use(tmp_path, monkeypatch, state, restarts, word):
+def test_the_start_verdict_is_the_one_the_watchdogs_use(tmp_path, monkeypatch, state, restarts, long_ago, word):
     """`svc_bot_start_loop` answers with `service_is_crash_looping`'s word, from the same unit facts."""
     sub = {"activating": "auto-restart", "active": "exited"}[state]
     # A start long ago, by systemd's own stamp. With no stamp the rule trusts the state: "starting".
-    stamp = "InactiveExitTimestampMonotonic=1\\n" if word == "overdue" else ""
+    stamp = "InactiveExitTimestampMonotonic=1\\n" if long_ago else ""
     monkeypatch.setenv("KEEPALIVE_BOOT_GRACE_S", "0")
     unit = f"printf 'ActiveState={state}\\nSubState={sub}\\nNRestarts={restarts}\\n{stamp}'"
     for name, script in (("uname", "echo Linux"), ("systemctl", unit)):

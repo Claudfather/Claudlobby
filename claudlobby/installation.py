@@ -1720,12 +1720,25 @@ def browser_family_host_policy(installation) -> Path | None:
     return family / "host-policy/system.yaml"
 
 
+def _services_folder(under="/run/user") -> str | None:
+    """Where this account's own service manager answers on Linux, when that folder is there and belongs to it."""
+    if sys.platform != "linux":
+        return None
+    folder = f"{under}/{os.getuid()}"
+    try:
+        found = os.lstat(folder)
+    except OSError:
+        return None
+    return folder if stat.S_ISDIR(found.st_mode) and found.st_uid == os.getuid() else None
+
+
 def _launch_environment(installation, inherited) -> dict:
-    """The launcher's environment: the installation, and its family's host policy when none is named.
+    """The launcher's environment: the installation, and what the caller's shell does not name.
 
     An operator shell carries no host-policy variable, so a render from it would
-    take the shared default and drop every job only that policy arms. An
-    explicit variable always wins.
+    take the shared default and drop every job only that policy arms. `sudo -iu`
+    gives the account no XDG_RUNTIME_DIR, so nothing could ask its service
+    manager (keepalive.sh fills in the same). An explicit variable always wins.
     """
     environment = {**inherited, "CLAUDLOBBY_INSTALLATION": str(installation.directory),
                    "CLAUDLOBBY_ROOT": str(installation.data_root), "PYTHONDONTWRITEBYTECODE": "1"}
@@ -1733,6 +1746,8 @@ def _launch_environment(installation, inherited) -> dict:
         policy = browser_family_host_policy(installation)
         if policy is not None:
             environment[_HOST_POLICY_ENV] = str(policy)
+    if not environment.get("XDG_RUNTIME_DIR") and (folder := _services_folder()):
+        environment["XDG_RUNTIME_DIR"] = folder
     return environment
 
 

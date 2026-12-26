@@ -565,13 +565,13 @@ def test_missing_matcher_omits_every_plane_section_rather_than_reporting_zero(pa
     _land(paths, _dispatch("alex", NOW - 9000, NOW - 3000, task_id="old-work"))
     brief = build_brief(_fleet(), paths, "alex", NOW)
     assert brief["work"] == {} and brief["reports"] == {} and brief["workstreams"] == {}
-    assert brief["alerts"] == []
+    assert brief["alerts"] == {}
     omitted = {x["field"] for x in brief["degraded"]
                if x["mode"] == "omitted" and x["issue"] == "#1467"}
     assert {"work", "reports", "alerts", "workstreams"} <= omitted
     assert "matcher" in _find(brief, "work", "#1467")[0]["reason"]
     text = format_brief(brief)
-    assert "unavailable" in text and "ALERTS — critical events, last 24h (0)" not in text
+    assert "unavailable" in text and "ALERTS: none" not in text
 
 
 # --- unacked reports + the ack cursor -----------------------------------------
@@ -1000,7 +1000,8 @@ def test_format_marks_degraded_sections_inline_and_lists_them(paths: Paths):
     _seed_plane(paths)
     text = format_brief(build_brief(_fleet(), paths, "alex", NOW))
 
-    assert "ALERTS" in text and "[degraded: #2109]" in text
+    # This record was begun long after NOW, which the alerts say too.
+    assert "ALERTS" in text and "[degraded: #1600, #2109]" in text
     assert "DEGRADED — fields this door will not serve as plain truth" in text
     assert "degraded field(s)" in text  # the top-of-output banner
     for section in ("MISSION", "WORK", "WORKSTREAMS", "REPORTS"):
@@ -1529,7 +1530,7 @@ class TestBootCLI:
         assert envelope["schema_version"] == 1 and envelope["command"] == "brief"
         assert envelope["request_id"] is None and envelope["release_id"] == None
         assert envelope["data"]["viewer_selection"] == "manager_default"
-        assert envelope["data"]["brief"]["schema"] == 2
+        assert envelope["data"]["brief"]["schema"] == 3
         assert envelope["data"]["brief"]["bot"] == "manager"
         assert envelope["data"]["brief"]["work"]["items"] == []
         assert "usage" not in envelope["data"]["brief"]
@@ -1669,7 +1670,7 @@ class TestAlertsReadThePlane:
         assert not (paths.root / "state" / "plane" / "plane.db").exists()
         degraded: list = []
         out = _alerts_section(paths, "alex", 1787000000, degraded)
-        assert out == []
+        assert out == {}
         omitted = [d for d in degraded if d.field == "alerts" and d.mode == "omitted"]
         assert omitted and omitted[0].issue == "#1467" and "cannot answer" in omitted[0].reason
 
@@ -1681,7 +1682,7 @@ class TestAlertsReadThePlane:
         _seed_plane(paths)
         degraded: list = []
         out = _alerts_section(paths, "alex", 1787000000, degraded)
-        assert out == []
+        assert (out["events"], out["problems"], out["shown"]) == (0, 0, [])
         assert not [d for d in degraded if d.field == "alerts" and d.mode == "omitted"], (
             f"a plane that holds the fleet was wrongly omitted: {[d.reason for d in degraded]}"
         )

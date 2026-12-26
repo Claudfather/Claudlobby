@@ -599,13 +599,23 @@ def _check_installed_services(fleet: FleetConfig, paths: Paths, report: DoctorRe
 
     bots = list(fleet.bots)
     observed = _current_service_observations(fleet, paths, bots)
-    live = _check_tmux_sessions(fleet, paths, bots)
+    unanswered: set[str] = set()
+    live = _check_tmux_sessions(fleet, paths, bots, unanswered)
     linux = platform.system() == "Linux"
     found: dict[str, list[str]] = {}
 
-    def say(finding: str, bot: str, verb: str = "", why: str = "") -> None:
-        command = f" (`claudlobby --fleet {fleet.name} bot {verb} {bot}`)" if verb else ""
-        found.setdefault(finding, []).append(f"{bot}{why}{command}")
+    def say(finding: str, bot: str, *verbs: str, why: str = "") -> None:
+        """One bot of a finding, with its commands in their order; a flag in a verb goes after the bot."""
+        commands = []
+        for verb in verbs:
+            name, *flags = verb.split()
+            commands.append(" ".join([f"`claudlobby --fleet {fleet.name} bot {name} {bot}", *flags]) + "`")
+        said = f" ({', then '.join(commands)})" if commands else ""
+        found.setdefault(finding, []).append(f"{bot}{why}{said}")
+
+    # `bot start` asks an enrolled bot's session first and refuses "unknown" (bot_operations.py), which a
+    # running unit and a Mac's job answer. `bot stop --now` does not ask, and nor does the start after it.
+    stop_then_start = ("stop --now", "start")
 
     for bot in bots:
         seen = observed[bot]
@@ -613,7 +623,8 @@ def _check_installed_services(fleet: FleetConfig, paths: Paths, report: DoctorRe
         bot_dir = paths.bot_runtime(bot)
         if planned_restart.active(bot_dir, paths.root):
             say("restarting", bot)
-        elif state == _SVC_UNDETERMINED or enrolled is None:
+        elif state == _SVC_UNDETERMINED or enrolled is None or bot in unanswered:
+            # A tmux that gave no answer is not a missing session: the bot may be at work, and a stop would cut it off.
             say("unknown", bot)
         elif not enrolled:
             if bot in live:
@@ -641,14 +652,16 @@ def _check_installed_services(fleet: FleetConfig, paths: Paths, report: DoctorRe
                 verdict = _start_verdict(paths, _read_service_label(bot_dir) or f"{fleet.service_prefix}.{bot}")
             failing = (" is failing to start" if verdict == "looping"
                        else " has been starting longer than a start gets"
-                       if verdict == "overdue" and state == "activating"
+                       if verdict == "overdue" and state in {"activating", "active"}
                        else "" if bot in live
                        else " failed to start" if state == "failed"
                        else " ended and launchd waits to try again" if not linux and state == "activating"
                        else "")
             look = "logs" if (bot_dir / "logs" / "startup.log").is_file() else "status"
             if failing:
-                say("cannot_start", bot, look, failing)
+                # Past its time in a unit that reads active: after its log, the bot is stopped and started.
+                again = stop_then_start if verdict == "overdue" and state == "active" else ()
+                say("cannot_start", bot, look, *again, why=failing)
             elif verdict == "starting":
                 say("starting", bot)
             elif (linux and state == "activating"
@@ -656,7 +669,8 @@ def _check_installed_services(fleet: FleetConfig, paths: Paths, report: DoctorRe
                   or not linux and state == "active" and bot not in live):
                 say("unjudged", bot, look)
             elif bot not in live:
-                say("down", bot, "start")
+                # A Linux unit that is only stopped is the case `bot start` takes by itself.
+                say("down", bot, *(("start",) if linux and state == "inactive" else stop_then_start))
             elif not service_running(seen, True):
                 # `bot restart` takes a unit that is only stopped, and saves the session's handoff first.
                 say("beside", bot, "restart" if linux and state == "inactive" else "status")

@@ -78,7 +78,7 @@ A step that fails is **recorded, never guessed around**: add its name to
    record `checkins` as unavailable and `prev_checkin_id` as `null`; the record
    shows both, so a skipped read never poses as a first one.
 1. **The fleet's present** — `claudlobby --fleet "$FLEET_NAME" brief --bot $BOT_ID
-   --json`: read the schema-1 result's `data.brief` (schema 2). Its `work.items` (fleet-owned open tasks for the manager, including
+   --json`: read the schema-1 result's `data.brief` (schema 3). Its `work.items` (fleet-owned open tasks for the manager, including
    queued intake; each row has canonical `task_id`, nullable current
    `assignment.assignment_id`, `state`, `attention` and labeled
    `historical_references`), `work.issues` (unresolved history even when no
