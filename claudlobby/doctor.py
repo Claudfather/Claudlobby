@@ -17,6 +17,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -898,6 +899,43 @@ def _job_line(state: str, names: list[str], observed: dict) -> str:
     return f"timed job(s) not judged: {listed}"
 
 
+_UPDATE_OPEN_S = 3600  # one hour, as long as the fleet digest reads a stretch that names an update as normal
+
+
+def _began_stopping(record: dict) -> int | None:
+    """When the unfinished update in ``record`` began to stop the bots, in epoch seconds, by the updater's
+    own mark (`coverage.fenced`, which `host update history` reads too). None when that is not on record."""
+    coverage = record.get("coverage")
+    coverage = coverage if isinstance(coverage, dict) else {}
+    fenced = coverage.get("fenced") if coverage.get("request_id") == record.get("request_id") else None
+    at = fenced.get("at") if isinstance(fenced, dict) else None
+    return at if type(at) is int else None
+
+
+def check_update(paths: Paths, report: DoctorReport) -> None:
+    """One line for an update that has not finished: information for an hour from when it began to stop the
+    bots, then a warning. One that stopped half way keeps bots and jobs paused (#1003). Reads only."""
+    if paths.package.installation is None:
+        return
+    from . import planned_restart
+
+    record = planned_restart._running_update(paths.root)
+    if not record:
+        return
+    status = "`claudlobby host update status`"
+    began = _began_stopping(record)
+    if began is None:
+        if record.get("phase") == "prepare":
+            report.add("update", "pass", f"an update has not begun to stop the bots: {status}")
+        else:
+            report.add("update", "warn", f"an update has not finished, since when is not on record: {status}")
+        return
+    when = datetime.fromtimestamp(began, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    recent = time.time() - began < _UPDATE_OPEN_S
+    report.add("update", "pass" if recent else "warn",
+               f"an update that began at {when} {'is under way' if recent else 'has not finished'}: {status}")
+
+
 def check_jobs(fleet: FleetConfig, paths: Paths, report: DoctorReport) -> None:
     """Every timed job of this team that should run and does not, each with the command for its case (#1003, #839).
 
@@ -961,7 +999,8 @@ def check_jobs(fleet: FleetConfig, paths: Paths, report: DoctorReport) -> None:
     except Exception:  # noqa: BLE001
         failures_unread = bool(on)
 
-    updating = bool(planned_restart._running_update(paths.root))
+    record = planned_restart._running_update(paths.root)
+    updating = bool(record) and record.get("phase") != "prepare"  # before that it has stopped nothing
     observed, found, reasons, scheduled = {}, {}, {}, 0
     for name in on:
         members = {Path(row["source"]).name for row in jobs[name]}
@@ -992,7 +1031,11 @@ def check_jobs(fleet: FleetConfig, paths: Paths, report: DoctorReport) -> None:
     if "unjudged" in found:
         report.add("jobs", "warn", "timed job(s) not judged: " + ", ".join(
             f"{name} ({reasons[name]})" for name in found["unjudged"]))
-    report.add("jobs", "pass", f"{scheduled} timed job(s) scheduled" + (f"; off in the settings: {off}" if off else ""))
+    # "0 scheduled" is no good news when some should run: then only what is off.
+    good = [f"{scheduled} timed job(s) scheduled"] if scheduled or not on else []
+    good += [f"off in the settings: {off}"] if off else []
+    if good:
+        report.add("jobs", "pass", "; ".join(good))
     if "paused" in found:
         report.add("jobs", "pass", f"paused for an update: {', '.join(found['paused'])} "
                                    "(`claudlobby host update status`)")
@@ -1815,6 +1858,7 @@ def run_doctor(fleet: FleetConfig, paths: Paths, *,
     check_npx_cache(paths, report)
     check_mcp_launch(fleet, paths, report)
     check_services(fleet, paths, report)
+    check_update(paths, report)
     check_jobs(fleet, paths, report)
     check_credentials(fleet, paths, report, live=live, declared=declared)
     check_claudron(fleet, paths, report, migration_reader=migration_reader)
