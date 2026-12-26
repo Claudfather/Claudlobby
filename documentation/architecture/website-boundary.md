@@ -297,7 +297,7 @@ The `project` intent makes one change to one team's projects: the start carries
 computer's operator gate, then by the change's plan, before any card
 (`plan_change` in `plane/team_projects.py` lists those refusals in order). The one card, named after the intent, shows the team,
 the project and its origin, the team's projects after the change and every bot
-that restarts. On its yes the computer checks that the change still stands,
+that restarts. The yes covers the bots on the card. On it the computer checks that the change still stands,
 makes or guards the repository for a new or added project, and dispatches the
 reviewed update, answering `projects_changing` with its request ID without
 waiting for the restart. Once a repository was made or guarded, a later refusal

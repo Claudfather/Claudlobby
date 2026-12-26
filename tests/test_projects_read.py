@@ -17,7 +17,7 @@ from tests.test_project_create import git
 
 TEAM_KEYS = {"fleet", "editable", "projects", "change", "more"}
 PROJECT_KEYS = {"name", "origin", "merge", "tier", "removable", "why", "copies"}
-CHANGE_KEYS = {"state", "request_id", "line"}
+CHANGE_KEYS = {"state", "request_id", "line", "busy"}
 LOCAL_KEYS = {"name", "path", "teams"}
 
 
@@ -127,7 +127,7 @@ class Computer:
     def __init__(self, root, tmp_path, monkeypatch, home):
         self.root, self.tmp, self.home, self.record = Path(root), tmp_path, home, None
         self.teams = {}
-        self.package = SimpleNamespace(installation=object())
+        self.package = SimpleNamespace(installation=SimpleNamespace(data_root=self.root))
         from claudlobby import active_config, git_update
         monkeypatch.setattr(active_config, "read_current_config", lambda root, *, installation, revision=None: {"fleets": dict(self.teams)})
         monkeypatch.setattr(active_config, "snapshot_context", self._context)
@@ -179,7 +179,7 @@ def test_a_team_lists_its_projects_each_bots_copy_and_the_repositories_here(comp
     assert answer["more"] is False and answer["unread"] == []
     (team,) = answer["teams"]
     assert set(team) == TEAM_KEYS and team["fleet"] == "web-app" and team["editable"] is None and team["more"] is False
-    assert team["change"] == {"state": "none", "request_id": None, "line": None} and set(team["change"]) == CHANGE_KEYS
+    assert team["change"] == {"state": "none", "request_id": None, "line": None, "busy": []} and set(team["change"]) == CHANGE_KEYS
     projects = {project["name"]: project for project in team["projects"]}
     assert set(projects["shop"]) == PROJECT_KEYS and set(projects["site"]) == PROJECT_KEYS
     assert projects["shop"] == {"name": "shop", "origin": {"local": "~/claudfather-projects/shop.git"}, "merge": "ask",
@@ -210,7 +210,7 @@ def test_the_copies_of_a_project_wait_while_its_change_runs(computer, home):
     computer.record = {"request_id": request, "phase": "quiesce",
                        "mission_edit": {"kind": "projects", "fleet": "web-app", "change": {"op": "add", "name": "shop", "origin": {"local": str(shop)}}}}
     team = computer.read()["teams"][0]
-    assert team["change"] == {"state": "changing", "request_id": request, "line": None}
+    assert team["change"] == {"state": "changing", "request_id": request, "line": None, "busy": []}
     assert team["projects"][0]["copies"] == {"lead": "waiting", "engineer": "waiting", "reviewer": "waiting"}
 
 
@@ -234,7 +234,7 @@ def test_the_change_state_comes_from_the_update_record(computer, home, extra, st
 def test_a_mission_edit_or_another_teams_change_says_none(computer, home):
     computer.team("web-app", [local_entry(shared(home, "shop"), "shop")])
     computer.team("other", [local_entry(shared(home, "notes"), "notes")])
-    none = {"state": "none", "request_id": None, "line": None}
+    none = {"state": "none", "request_id": None, "line": None, "busy": []}
     computer.record = {"request_id": str(uuid4()), "phase": "quiesce", "mission_edit": {"fleet": "web-app", "mission": "x"}}
     assert [team["change"] for team in computer.read()["teams"]] == [none, none]
     assert projects_read.change_record(computer.package.installation, computer.root) is None
@@ -253,7 +253,7 @@ def test_a_record_that_cannot_be_read_is_not_a_record_with_no_change(computer, h
         projects_read.change_record(computer.package.installation, computer.root)
     computer.team("other", [local_entry(shared(home, "notes"), "notes")])
     assert [team["change"] for team in computer.read()["teams"]] == [
-        {"state": "unknown", "request_id": None, "line": None}] * 2
+        {"state": "unknown", "request_id": None, "line": None, "busy": []}] * 2
 
 
 def test_a_team_that_cannot_be_read_is_named_and_the_rest_are_listed(computer, home):

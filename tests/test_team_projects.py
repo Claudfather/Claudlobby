@@ -27,7 +27,7 @@ from claudlobby.commands.owner_setup_consent import StdioGuideConsent
 from claudlobby.commands.owner_stdio import StdioRefused
 from claudlobby.config import GitProject
 from claudlobby.git_update import read_update
-from claudlobby.plane import team_answer, team_projects, team_start
+from claudlobby.plane import mission_read, team_answer, team_projects, team_start
 from claudlobby.plane.owner_access import AccessDenied
 from claudlobby.report_payload import ReportPayload
 from claudlobby.task_queries import show_task
@@ -270,7 +270,7 @@ class Plan:
 
     def __init__(self, tmp_path, monkeypatch):
         self.refuse = set()
-        self.restart = ["web-app/lead", "web-app/engineer", "web-app/reviewer"]
+        self.bots = [{"bot": bot, "fleet": "web-app", "step": "none"} for bot in ("engineer", "lead", "reviewer")]
         self.calls = []
         self.access = SimpleNamespace(root=tmp_path, _now=lambda: 1000.0)
         self.package = SimpleNamespace(installation=SimpleNamespace(data_root=tmp_path))
@@ -291,12 +291,17 @@ class Plan:
             self.calls.append(("preview", op, name, origin))
             if "engine" in self.refuse:
                 raise projects_edit.ProjectsRefused("last_project")
-            restart = self.restart + [f"other/bot-{n}" for n in range(62)] if "too_many_bots" in self.refuse else self.restart
             projects = sorted({"first-project", name}) if op == "add" else ["first-project"]
             return ({"fleet": fleet, "change": {"op": op, "name": name, "origin": origin or {"local": str(team_projects.project_path(name))}},
-                     "projects": projects, "restart": restart, "other_teams": False,
+                     "projects": projects, "restart": ["web-app/a-stopped-one"], "other_teams": False,
                      "request_id": "11111111-1111-4111-8111-111111111111"}, lambda authority: "review:" + authority)
         monkeypatch.setattr(projects_edit, "preview_unlabelled", preview)
+
+        def restarting(access, package, fleet):
+            if "too_many_bots" in self.refuse:
+                raise AccessDenied("too_many_bots")
+            return self.bots
+        monkeypatch.setattr(team_projects, "restarting", restarting)
 
         def usable(path, data_root):
             if "project_unavailable" in self.refuse:
@@ -402,7 +407,7 @@ def test_the_card_has_exactly_its_keys(tmp_path, monkeypatch, intent, home):
     assert tuple(sorted(card)) == team_projects.CARD_KEYS
     assert card["origin"] == {"local": "~/claudfather-projects/notes.git"} and card["name"] == "notes"
     assert ("notes" in card["projects"]) is (intent != "remove_project")
-    assert card["restart"] == plan.restart and card["request_id"] == "11111111-1111-4111-8111-111111111111"
+    assert card["bots"] == plan.bots and card["request_id"] == "11111111-1111-4111-8111-111111111111"
     assert card["expires_at"] == 1000.0 + 600 == change.expires_at and card["fleet"] == "web-app"
     origin = {"local": str(team_projects.project_path("notes"))} if intent != "remove_project" else None
     assert plan.calls[0] == ("preview", "add" if intent != "remove_project" else "remove", "notes", origin)
@@ -560,9 +565,11 @@ def test_a_failure_after_the_change_was_reserved_is_unconfirmed(tmp_path, monkey
 
 @pytest.mark.parametrize("intent, refusal", [("remove_project", "project_in_use"), ("add_project", "copy_differs"),
                                              ("new_project", "copy_differs"), ("new_project", "goal_unsent"),
-                                             ("remove_project", "unreadable")])
+                                             ("remove_project", "unreadable"), ("new_project", "preview_lapsed"),
+                                             ("remove_project", "too_many_bots")])
 def test_under_the_update_lock_the_change_is_checked_again(tmp_path, monkeypatch, intent, refusal, home):
-    """Just before the change is reserved: the open work, the old copies and an unsent goal, each by its code."""
+    """Just before the change is reserved: the open work, the old copies and an unsent goal, each by its code, and the
+    bots that restart: all of them must be on the card."""
     plan = Plan(tmp_path, monkeypatch)
     change = plan.plan(intent)
     lead = tmp_path / "bots" / "lead"
@@ -571,13 +578,18 @@ def test_under_the_update_lock_the_change_is_checked_again(tmp_path, monkeypatch
         pass
     if refusal == "copy_differs":
         (lead / "projects" / "notes").mkdir(parents=True)  # a copy made since the copies were read
+    elif refusal == "preview_lapsed":
+        plan.bots = plan.bots[1:]
+        with change._locked():
+            pass  # one of them was stopped since
+        plan.bots = [*plan.bots, {"bot": "writer", "fleet": "other", "step": "none"}]
     else:
         plan.refuse = {refusal}
     del plan.calls[:]
     with pytest.raises(AccessDenied) as refused:
         with change._locked():
             pytest.fail("reserved")
-    assert refused.value.code == refusal
+    assert refused.value.code == ("preview_lapsed" if refusal == "too_many_bots" else refusal)
     if refusal == "project_in_use":
         assert type(refused.value) is team_projects.ProjectInUse and refused.value.title == "Ship the shop"
     if intent != "remove_project":
@@ -770,8 +782,9 @@ class Channel:
         self.cards, self.scopes, self.expiries = [], [], []
         self.approved = self.approved_expires_at = None
 
-    def approve(self, action, scope, *, original=True, expires_at=None):
+    def approve(self, action, scope, *, original=True, expires_at=None, long=False):
         self.cards.append(action)
+        self.long = long
         self.scopes.append(scope)
         self.expiries.append(expires_at)
         if self.during is not None:
@@ -829,6 +842,11 @@ def _declared(computer):
     return [item["name"] for item in yaml.safe_load(path.read_bytes())["fleet"]["defaults"]["projects"]]
 
 
+def _told(computer):
+    """What the overview read tells of the team's last project change."""
+    return mission_read.missions(computer.root, computer.case.installation)["web-app"]["projects_change"]
+
+
 def test_new_then_remove_a_project_on_one_card_each(running):
     computer = running
     owners, before = _owner_rows(computer), read_update(computer.case.installation)
@@ -842,7 +860,11 @@ def test_new_then_remove_a_project_on_one_card_each(running):
     assert card["origin"] == {"local": "~/claudfather-projects/notes.git"} and card["fleet"] == "web-app"
     assert card["name"] == "notes" and card["projects"] == ["first-project", "notes"]
     assert card["request_id"] == record["request_id"]
-    assert all(unit.startswith("web-app/") for unit in card["restart"])
+    assert channel.long
+    assert sorted((bot["fleet"], bot["bot"]) for bot in card["bots"]) == [
+        ("web-app", "engineer"), ("web-app", "lead"), ("web-app", "reviewer")]
+    told = {"request_id": record["request_id"], "does": "add", "name": "notes", "busy": []}
+    assert _told(computer) == {**told, "state": "changing"}
     # Before the update lock, the guarded repository was made; it still holds only its first commit.
     repo = computer.projects / "notes.git"
     assert gp.is_fresh_project(repo, "notes") and gp.usable_local_project(repo, computer.root)
@@ -853,7 +875,7 @@ def test_new_then_remove_a_project_on_one_card_each(running):
         [owner[0], owner[1], card["request_id"], channel.approved], separators=(",", ":")).encode()).hexdigest()
     done = computer.case.run_job()
     assert done["phase"] == "done" and not done.get("health_errors")
-    assert _declared(computer) == ["first-project", "notes"]
+    assert _declared(computer) == ["first-project", "notes"] and _told(computer) == {**told, "state": "done"}
     assert done["registry_scans"] == {"web-app": "recorded"}  # `plane registry` shows the change at once (#3768)
     # No grant was read or written: the owner's records are as they were.
     assert _owner_rows(computer) == owners
@@ -1016,6 +1038,20 @@ def test_a_refusal_once_the_repository_is_ready_says_so_and_a_second_new_reuses_
     monkeypatch.setattr(projects_edit, "apply_projects", apply)
     assert _project(computer, "new_project", "notes")["state"] == "projects_changing"
     assert gp.is_fresh_project(repo, "notes")
+
+
+def test_a_bot_the_card_did_not_name_never_restarts(running, monkeypatch):
+    computer, looks = running, []
+    before, restarting = read_update(computer.case.installation), team_projects.restarting
+
+    def one_starts(*args):
+        looks.append(1)
+        return [row for row in restarting(*args) if len(looks) > 1 or row["bot"] != "reviewer"]
+    monkeypatch.setattr(team_projects, "restarting", one_starts)
+    channel = Channel()
+    _refused(computer, "new_project", "notes", "ready_preview_lapsed", channel)
+    assert [row["bot"] for row in channel.scopes[0]["bots"]] == ["engineer", "lead"] and len(looks) == 2
+    assert read_update(computer.case.installation) == before
 
 
 def test_a_name_taken_after_the_card_lapses(running, monkeypatch):

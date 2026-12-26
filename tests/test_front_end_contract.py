@@ -337,7 +337,8 @@ def reads(tmp_path, profile, monkeypatch, moment):  # noqa: F811
     quiet = computer("quiet")
     team = Team(quiet, moment)
     monkeypatch.setattr(view, "missions", lambda root, installation: {  # this computer has no saved configuration
-        FLEET: {"mission": "Keep the shop's website up to date.", "mission_more": False, "mission_change": None}})
+        FLEET: {"mission": "Keep the shop's website up to date.", "mission_more": False, "mission_change": None,
+                "projects_change": None}})
     moment.ago(minutes=5)
     team.scan(library)
     moment.at = NOW
@@ -1353,7 +1354,7 @@ def root(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def project(owner_clock, running, profile, tmp_path, monkeypatch):  # noqa: F811
+def project(owner_clock, running, press, profile, tmp_path, monkeypatch):  # noqa: F811
     samples = Samples()
     samples.say(tmp_path.resolve() / "home", "/home/claudlobby")
     state = setup_reads(samples, running.access, profile)
@@ -1366,8 +1367,10 @@ def project(owner_clock, running, profile, tmp_path, monkeypatch):  # noqa: F811
     run("the-last-one-stays", "remove_project", "first-project")
     run("said-no", "new_project", "notes", project_run.Channel(decline=True))
     run("a-new-project", "new_project", "notes")
+    told = {"changing": press.told()}
     state("a-project-change-runs")
     running.case.run_job()
+    told["done"] = press.told()
     state("a-project-change-finished")
     state("the-first-team-with-two-projects", "projects")
     run("added-already", "new_project", "notes")
@@ -1377,6 +1380,9 @@ def project(owner_clock, running, profile, tmp_path, monkeypatch):  # noqa: F811
     run("taken-off", "remove_project", "notes")
     running.case.run_job()
     run("added-from-this-computer", "add_project", "notes")
+    press.waits_in_vain("web-app/engineer")
+    told["refused"] = press.told()
+    samples.add("runs/project", "what-the-overview-says", **told)
     return samples
 
 
