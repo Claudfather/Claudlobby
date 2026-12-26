@@ -304,6 +304,14 @@ A refused call tells the worker only that permission was denied, so the same rol
 
 Claude Code checks the rules against the command a PreToolUse hook hands back, not the one typed, so a hook that rewrites a command must not move a word a composed rule keys on out of first place. The heavy-slot hook never looks past a privilege runner, and `tests/test_heavy_slot_compose.py` checks it against every Bash deny the compositor writes for a worker. The hook still puts its wrapper in front of the other runners it looks past and of the heavy tool itself, so a deny an operator adds for one of those (`Bash(pip install *)` in `tool_permissions.deny`) does not see a command the hook rewrites (measured on 2.1.309). The compositor writes no such deny.
 
+### Push denies (guardrails)
+
+`no-push-main` and `no-destructive-git` carry `permissions.deny` rules, and every bot composes both pages unless its team sets `system_defaults.guardrails: false`. The rules refuse `git push` to `main` or `master` and a forced push (`--force`, `-f`, `--force-with-lease`, `--mirror`, `+branch`), also behind `git -C DIR` and `git -c KEY=VALUE`. A person's yes in the chat lifts no deny: the person runs that push in their own terminal.
+
+They read the command's text, like every Bash rule: `bash -c`, a script, an interpreter, and a `git push` that names no branch while `main` is checked out are not seen. Branch protection on the server covers those. Behind `git -C DIR` or `git -c KEY=VALUE` a rule can also match another git command whose text names such a push, a commit message for one: write the message to a file and use `git commit -F FILE`.
+
+A team that needs such a push puts a page of the same name without the `permissions:` header into its own library.
+
 ---
 
 ## Path-Scoped Patterns

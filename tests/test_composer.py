@@ -6450,7 +6450,9 @@ def test_local_project_effective_composition_is_operational_and_folder_scoped(
     assert "Bash(claudlobby assignment *)" not in allow
     # No deny shuts out subagents or the web any more; auto mode judges them.
     assert not {"Agent", "WebFetch", "WebSearch"} & set(deny)
-    assert not any(rule.startswith(("Bash(git push", "Bash(npm", "Bash(pip")) for rule in deny)
+    assert not any(rule.startswith(("Bash(npm", "Bash(pip")) for rule in deny)
+    # Of the pushes only those to main and forced ones are refused (no-push-main, no-destructive-git).
+    assert not {"Bash(git push)", "Bash(git push *)", "Bash(git *)"} & set(deny)
     # Git and GitHub calls go to auto mode's classifier: no broad git or gh allow. The
     # manager's system `status` skill grants only its read `Bash(gh pr list *)`.
     assert not any(rule.startswith(("Bash(git ", "Bash(git)")) for rule in allow)
