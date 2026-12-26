@@ -90,6 +90,8 @@ def test_a_bot_stopped_on_purpose_reads_stopped_not_down(published, monkeypatch)
     stop_record.write_stop(bots["worker"], by="human:operator", reason=None, request_id="r1", now=1791578400)
     monkeypatch.setattr(stop_record, "unit_installed", lambda label: True)  # started since, and down
     assert activities() == ["unknown", "down"]
+    monkeypatch.setattr(stop_record, "unit_installed", Mock(side_effect=PermissionError))
+    assert activities() == ["unknown", "unknown"]
 
 
 def test_a_bot_an_update_took_down_reads_restarting_not_down(published, monkeypatch):
@@ -106,8 +108,6 @@ def test_a_bot_an_update_took_down_reads_restarting_not_down(published, monkeypa
     monkeypatch.setattr(stop_record, "unit_installed", lambda label: False)
     stop_record.write_stop(bots["worker"], by="human:operator", reason=None, request_id="r2", now=1791578400)
     assert activities("quiesce") == ["unknown", "stopped"], "and nobody brings it back"
-    monkeypatch.setattr(stop_record, "unit_installed", Mock(side_effect=PermissionError))
-    assert activities() == ["unknown", "unknown"]
 
 
 def test_direct_session_observations_survive_missing_plane_and_keep_orphans(published):
