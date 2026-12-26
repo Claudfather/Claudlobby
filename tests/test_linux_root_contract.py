@@ -894,9 +894,9 @@ UNRESOLVED = {
     "claudlobby/commands/runtime_read.py": 1, "claudlobby/commands/setup.py": 1, "claudlobby/composer.py": 1,
     "claudlobby/conformance.py": 1, "claudlobby/doctor.py": 1,
     "claudlobby/fleet_pulse.py": 1, "claudlobby/fleet_reload.py": 1,
-    # plan also runs the installed environment's Python for inspection, _head runs the Git command that
-    # installation.py's checkout check hands it, and _changed_switches runs the candidate's Python, twice
-    "claudlobby/git_update.py": 7,
+    # plan runs the installed environment's Python for inspection, and _something_to_do for its look; _head runs the
+    # Git command that installation.py's checkout check hands it, and _changed_switches the candidate's Python, twice
+    "claudlobby/git_update.py": 8,
     # gh, as the bot's wrapper found it, and the installed plane-emit.sh and public-write-guard.sh
     "claudlobby/github_signature.py": 4,
     "claudlobby/host_update_operations.py": 1, "claudlobby/infra/spec.py": 2,

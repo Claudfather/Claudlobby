@@ -1318,7 +1318,8 @@ Presentation keeps the latest 500 task events, 100 assignments and 100 events pe
 assignment, plus up to 100 issues/display IDs. Each of these bounded collections
 discloses its total, shown count and truncation. The latest 8 linked reports
 (`report_threads`) disclose only their limit and whether they were truncated
-(`reports_window`), and are left out when they would not fit the size limit. Lifecycle is reduced from the complete
+(`reports_window`), and are left out when they would not fit the size limit. Each assignment's `brief` is the text of
+the message that brought it to its bot, null when none is on record or it would not fit. Lifecycle is reduced from the complete
 selected canonical history before presentation limits; a window is never used
 to certify task state. Bodies are not silently shortened: a detail payload above
 2 MiB is unavailable with the canonical `task show` remedy. These are response

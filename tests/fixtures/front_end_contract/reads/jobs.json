@@ -1,0 +1,87 @@
+{
+  "door": "GET /api/owner/connected/read/jobs",
+  "about": "The computer's own jobs, and those of its teams, whose last run failed, and its services that keep starting again, as the service manager says now. Only jobs of this installation. A job leaves the list by itself once it ran well. A bot that is down isn't here: `presence` has it.",
+  "command_line": "`claudlobby host supervision failed`, which lists bots too.",
+  "guesses": {
+    "answer.data.jobs[].job": "The job's name in the installation's settings, worked out from the name of its service."
+  },
+  "cases": {
+    "nothing-failed": {
+      "about": "No job is failed.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/jobs",
+      "status": 200,
+      "answer": {
+        "state": "ok",
+        "provenance": {
+          "source": "service manager",
+          "checked_at": "2027-01-15T08:00:00.123456+00:00"
+        },
+        "data": {
+          "jobs": []
+        }
+      }
+    },
+    "jobs-that-failed": {
+      "about": "The computer's check of its disk and the shop's check of its keys failed. The service that records what happens ended with an error and is about to be started again: show that one when a second read, a minute later, still has it.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/jobs",
+      "status": 200,
+      "answer": {
+        "state": "ok",
+        "provenance": {
+          "source": "service manager",
+          "checked_at": "2027-01-15T08:00:00.123456+00:00"
+        },
+        "data": {
+          "jobs": [
+            {
+              "id": "disk-monitor",
+              "job": "disk-monitor",
+              "fleet": null,
+              "state": "failed",
+              "help": {
+                "code": "show_failed",
+                "command": "claudlobby host supervision failed"
+              }
+            },
+            {
+              "id": "plane-daemon",
+              "job": "plane-daemon",
+              "fleet": null,
+              "state": "restarting",
+              "help": {
+                "code": "show_failed",
+                "command": "claudlobby host supervision failed"
+              }
+            },
+            {
+              "id": "creds-check/shop",
+              "job": "creds-check",
+              "fleet": "shop",
+              "state": "failed",
+              "help": {
+                "code": "show_failed",
+                "command": "claudlobby host supervision failed"
+              }
+            }
+          ]
+        }
+      }
+    },
+    "it-cannot-tell": {
+      "about": "The service manager gave no answer. Say that you can't tell, never that all is well.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/jobs",
+      "status": 200,
+      "answer": {
+        "state": "unavailable",
+        "provenance": {
+          "source": "service manager",
+          "checked_at": "2027-01-15T08:00:00.123456+00:00"
+        },
+        "remediation": "the service manager could not be read; `claudlobby host supervision failed` says why"
+      }
+    }
+  }
+}
