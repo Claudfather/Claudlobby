@@ -16,9 +16,10 @@ _LIMIT = timedelta(seconds=_MAX_INTERVAL_SECS)
 
 MEANING = (
     "gaps are the stretches of more than 10 minutes without a keepalive sample of any bot of the team, or of the one bot asked"
-    " for, the newest first. to is null while a gap has not ended. updates are those on record that ran in it, null where they"
-    " could not be read (gaps_unread says what). at is when an update switched the version, null when it did not. That an update"
-    " ran in a gap does not make it the cause.")
+    " for, that reach into the longest window given here, the newest first. to is null while a gap has not ended. updates are"
+    " those on record that ran in it, null where none is found and the record of that time is not whole (gaps_unread says what"
+    " could not be read). at is when an update switched the version, null when it did not. closed is true for an update that was"
+    " closed before it changed anything. That an update ran in a gap does not make it the cause.")
 
 
 def _told(moment: datetime) -> str:
@@ -35,12 +36,16 @@ def find_gaps(moments, since: datetime, now: datetime) -> list[dict]:
             for old, new in reversed(gaps)]
 
 
-def _on_record(history, now: str) -> list[tuple[str, str, dict]]:
-    """Each update with its first and last moment. For an older one both are the switch: only the newest has its own times."""
+def _on_record(history) -> list[tuple[str, str, dict]]:
+    """Each update with its first and last moment. Only the newest has its own times: for an older one both are the switch, for
+    a closed one the time it was closed, which its wait for the bots comes before.
+
+    The newest can be without an end, because it is at work or stopped half way, and then bots it had started again are sampled.
+    So it counts up to its switch, and for 10 minutes from its start: a sample that was being taken can come in just after."""
     rows, before = [], history.older
     for one in history.versions:
         if one.by == "update":
-            rows.append((one.since, one.since, {"from": before, "to": one.version, "at": one.since}))
+            rows.append((one.since, one.since, {"from": before, "to": one.version, "at": one.since, "closed": False}))
         before = None if one.lines_missing else one.version
     for newest in history.updates:
         started = newest["started"]
@@ -50,9 +55,17 @@ def _on_record(history, now: str) -> list[tuple[str, str, dict]]:
         if row:
             rows.remove(row)
         else:
-            row = (started, started, {"from": newest["from"], "to": newest["to"], "at": None})
-        rows.append((started, now if newest["result"] == "unfinished" else newest["ended"] or row[1], row[2]))
+            row = (started, started, {"from": newest["from"], "to": newest["to"], "at": None, "closed": False})
+        soon = _told(datetime.fromisoformat(started.replace("Z", "+00:00")) + _LIMIT)
+        rows.append((started, newest["ended"] or max(row[1], soon), row[2]))
+    rows += [(one["at"], one["at"], {"from": None, "to": one["version"], "at": None, "closed": True}) for one in history.closed]
     return sorted(rows, key=lambda row: row[0])
+
+
+def _whole(history, first: str, last: str) -> bool:
+    """Whether the record has no hole between the two times. An older update that changed only settings is on none."""
+    return not history.unread and min(one.since for one in history.versions) <= first and not any(
+        one.lines_missing and one.since <= last and (one.until is None or one.until >= first) for one in history.versions)
 
 
 def team_gaps(moments, since: datetime, now: datetime, installation) -> tuple[list[dict], list[str]]:
@@ -66,10 +79,11 @@ def team_gaps(moments, since: datetime, now: datetime, installation) -> tuple[li
         history = read_history(installation)
     except (OSError, ValueError):
         return gaps, ["Git's log of the installation, which has the updates"]
-    end = _told(now)
-    updates = _on_record(history, end)
+    updates = _on_record(history)
     for gap in gaps:
-        gap["updates"] = [row for first, last, row in updates if first <= (gap["to"] or end) and last >= gap["from"]]
+        start, end = gap["from"], gap["to"] or _told(now)
+        ran = [row for first, last, row in updates if first <= end and last >= start]
+        gap["updates"] = ran if ran or _whole(history, start, end) else None
     return gaps, list(history.unread)
 
 
@@ -81,7 +95,9 @@ def _ran(updates: list[dict] | None) -> str:
     said = []
     for one in updates:
         old, new = one["from"] and one["from"][:9], one["to"][:9]
-        if one["at"] is None and old == new:
+        if one["closed"]:
+            said.append(f"to {new}, closed, nothing changed")
+        elif one["at"] is None and old == new:
             said.append(f"{new}, no change of version")
         else:
             said.append((f"{old} to {new}" if old else f"to {new}") + ("" if one["at"] else ", the files not switched"))

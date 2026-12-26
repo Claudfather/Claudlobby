@@ -159,14 +159,36 @@ def test_the_newest_update_counts_with_its_own_times(team, case, wanted):
     assert team.updates(*ANN, *BEN) == [wanted]
 
 
-def test_an_update_that_is_at_work_is_in_the_open_gap_and_one_without_an_end_only_where_it_was(team):
+@pytest.mark.parametrize("last", ["04:12:00", "04:12:40"])
+def test_an_update_without_an_end_is_only_in_the_gap_that_has_its_start(team, last):
+    """One that stopped half way can stand for days, while the bots it had started again are sampled. A sample that was being
+    taken when it began can come in just after."""
     team.log(INSTALLED)
-    moments = [*ticks("00:00:00", "04:12:00"), *ticks("05:00:00", "11:33:00")]
+    moments = [*ticks("00:00:00", "04:03:00"), at(last), *ticks("05:00:00", "11:33:00")]
     began = int(at("04:12:10").timestamp())
-    team.record(A, B, started=began, phase="quiesce")
-    assert team.updates(*moments) == [[(A, B, None)], [(A, B, None)]], "it is not finished, so it was at work in both"
-    team.record(A, B, started=began)
-    assert team.updates(*moments) == [[], [(A, B, None)]]
+    for phase in ("restore", "done"):
+        team.record(A, B, started=began, phase=phase)
+        assert team.updates(*moments) == [[], [(A, B, None)]], phase
+    team.record(A, B, started=int(at("11:33:10").timestamp()), phase="quiesce")
+    assert team.updates(*moments) == [[(A, B, None)], []], "at work now"
+
+
+def test_an_update_that_switched_the_files_and_stopped_later_is_in_the_gap_that_has_the_switch(team):
+    team.log(INSTALLED, merge(A, B, "04:45:00"))
+    team.record(A, B, started=int(at("04:12:10").timestamp()), phase="restore")
+    assert team.updates(*ticks("00:00:00", "04:12:00"), *ticks("05:00:00", "11:33:00")) == [
+        [], [(A, B, told("04:45:00"))]]
+
+
+def test_an_update_that_was_closed_is_in_the_gap_that_its_wait_made(team):
+    """The jobs are turned away while it waits for the bots, and then the record of the one before it stands again. Here all
+    three were for the version that is there, so each of them only for its settings."""
+    team.log(INSTALLED)
+    team.record(A, A, started=int(at("09:00:00", 20).timestamp()), ended=int(at("09:10:00", 20).timestamp()))
+    team.close(A, int(at("04:38:20").timestamp()), "The wait for the bots ran out.")
+    team.close(A, int(at("08:00:00").timestamp()), "A file changed.")
+    gaps, unread = team.gaps(*BEN)
+    assert unread == [] and [gap["updates"] for gap in gaps] == [[{"from": None, "to": A, "at": None, "closed": True}]]
 
 
 def test_a_record_that_cannot_be_read_leaves_the_gaps_and_is_named(team, monkeypatch):
@@ -179,8 +201,33 @@ def test_a_record_that_cannot_be_read_leaves_the_gaps_and_is_named(team, monkeyp
     (team.state / "update.json").write_text("not json")
     gaps, unread = team.gaps(*BEN)
     assert gaps[0]["updates"][0]["to"] == B and unread == ["the updater's record of its newest update"]
+    twice = [at("04:12:00", 27), at("04:39:00", 27), *BEN]
+    assert [gap["updates"] and len(gap["updates"]) for gap in team.gaps(*twice)[0]] == [1, None, None]
     monkeypatch.setattr(sample_gaps, "read_history", lambda _: pytest.fail("nothing to look up"))
     assert team.gaps(*ticks("09:00:00", "11:57:00")) == ([], [])
+
+
+@pytest.mark.parametrize("lost, named", [
+    ("the updater's record", True), ("a line of Git's log", True), ("a closed update", True),
+    ("the lines before the gap", False), ("lines around the gap", False)])
+def test_a_gap_without_an_update_is_not_known_where_the_record_has_a_hole(team, lost, named):
+    """Git drops the lines of its log after 90 days, so a gap can be older than the first line that is left."""
+    log = team.source / ".git/logs/HEAD"
+    team.log(INSTALLED, merge(A, B, "09:00:00", 20))
+    assert team.updates(*BEN) == [[]], "all of the record is there"
+    if lost == "the updater's record":
+        (team.state / "update.json").write_text("not json")
+    elif lost == "a line of Git's log":
+        log.write_text(log.read_text() + "no line of Git\n")
+    elif lost == "a closed update":
+        team.close(B, "no time", "reason")
+    elif lost == "the lines before the gap":
+        team.log(merge(A, B, "09:00:00"))
+    else:
+        team.log(INSTALLED, merge(C, D, "09:00:00"))
+    gaps, unread = team.gaps(*BEN)
+    assert [gap["updates"] for gap in gaps] == [None] and bool(unread) is named
+    assert sample_gaps.gap_lines(gaps, unread, WEEK)[1].endswith("whether an update ran in it is not known")
 
 
 def test_the_words_say_what_ran_in_a_gap_and_never_that_it_was_the_cause():
@@ -188,12 +235,15 @@ def test_the_words_say_what_ran_in_a_gap_and_never_that_it_was_the_cause():
         gap = {"from": told("04:12:00"), "to": to, "seconds": 1620, "updates": updates}
         return sample_gaps.gap_lines([gap], [], WEEK)[1]
 
-    first, second = ({"from": A, "to": B, "at": told("04:20:00")}, {"from": B, "to": C, "at": told("04:30:00")})
+    first, second = ({"from": A, "to": B, "at": told("04:20:00"), "closed": False},
+                     {"from": B, "to": C, "at": told("04:30:00"), "closed": False})
     when = "  2026-05-28T04:12:00Z to 2026-05-28T04:39:00Z  27m  "
     assert line([first]) == when + "an update ran in it (aaaaaaaaa to bbbbbbbbb)"
     assert line([first, second]) == when + "2 updates ran in it (aaaaaaaaa to bbbbbbbbb; bbbbbbbbb to ccccccccc)"
     assert line([{**first, "from": None}]) == when + "an update ran in it (to bbbbbbbbb)"
-    assert line([{"from": B, "to": B, "at": None}]) == when + "an update ran in it (bbbbbbbbb, no change of version)"
+    assert line([{**first, "from": B, "at": None}]) == when + "an update ran in it (bbbbbbbbb, no change of version)"
+    assert line([{"from": None, "to": B, "at": None, "closed": True}]) == (
+        when + "an update ran in it (to bbbbbbbbb, closed, nothing changed)")
     assert line([{**first, "at": None}]) == when + "an update ran in it (aaaaaaaaa to bbbbbbbbb, the files not switched)"
     assert line([]) == when + "no update on record ran in it"
     assert line(None) == when + "whether an update ran in it is not known"
@@ -206,7 +256,7 @@ def test_uptime_lists_the_gaps_of_the_team_and_of_one_bot(team):
     team.log(INSTALLED, merge(A, B, "04:25:02"))
     team.serve(ann=ANN, ben=BEN)
     shared = {"from": told("04:12:00"), "to": told("04:39:00"), "seconds": 1620,
-              "updates": [{"from": A, "to": B, "at": told("04:25:02")}]}
+              "updates": [{"from": A, "to": B, "at": told("04:25:02"), "closed": False}]}
     named = "  2026-05-28T04:12:00Z to 2026-05-28T04:39:00Z  27m  an update ran in it (aaaaaaaaa to bbbbbbbbb)"
     data, text = team.run("uptime")
     assert (data["gaps"], data["gaps_unread"], data["gaps_meaning"]) == ([shared], [], sample_gaps.MEANING)
