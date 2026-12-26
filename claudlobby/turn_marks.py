@@ -87,8 +87,10 @@ def last_turn(bot_dir: Path, now: float) -> tuple[float, str] | None:
 def quiet_since(bot_dir: Path, verdict: dict) -> int | None:
     """Since when a bot is quiet in the middle of its turn, by ``verdict``, the data of the newest
     ``activity_stuck`` row about it. When a turn is quiet for too long is fleet-pulse.sh's to say, by its
-    own limit. This only asks whether what it said still stands: until one of the marks it was judged by
-    changes, with a tool call, a look that saw no turn, a new session. None when one has, or can't be read."""
+    own limit. This only asks whether what it said still stands: until the turn ends, or one of the marks it was
+    judged by changes, with a tool call, a look that saw no turn, a new session. None when one can't be read too."""
+    if turn_marks(bot_dir)[0] == NONE:
+        return None
     marks = {}
     for key, name in _TIMED_FROM.items():
         try:

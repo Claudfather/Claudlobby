@@ -525,15 +525,16 @@ def _turn(bs: BotStatus, bot_dir: Path, verdict: dict, now: datetime) -> dict | 
 
     ``quiet``: in the middle of a turn without a tool call for too long, which the pulse alone
     judges (``verdict``). ``failed``: its last turn ended on an error and nothing has come after it, the
-    pulse's question too (last_turn), and its window shows no turn. ``cut_off``: its session is gone,
-    by nobody's order, and a turn was open. ``since`` is null there: nobody saw when."""
+    pulse's question too (last_turn), and the newest look at its window is from after that end and shows none.
+    ``cut_off``: its session is gone, neither stopped on purpose nor for an update, and a turn was open.
+    ``since`` is null there: nobody saw when."""
     if not bs.tmux_alive:
         cut_off = bs.state not in {"stopped", "restarting"} and turn_marks(bot_dir)[0] == RUNNING
         return {"state": "cut_off", "since": None, "error": None} if cut_off else None
     if verdict and (since := quiet_since(bot_dir, verdict)) is not None:
         return {"state": "quiet", "since": stop_request.iso(since * 10**9), "error": None}
     ended = last_turn(bot_dir, now.timestamp()) if bs.pane_state != "BUSY" else None
-    if ended and ended[1]:
+    if ended and ended[1] and bs.last_heartbeat and bs.last_heartbeat.timestamp() > ended[0]:
         return {"state": "failed", "since": stop_request.iso(int(ended[0]) * 10**9), "error": ended[1]}
     return None
 
@@ -1180,6 +1181,8 @@ def format_json(statuses: list[BotStatus], fleet_name: str,
                 "stopped_since": bs.stopped_since,
                 "stopped_by": bs.stopped_by,
                 "stop_reason": bs.stop_reason,
+                # null unless state is "restarting"
+                "restarting_since": bs.restarting_since,
                 # null unless the turn needs a look: `state` is "quiet", "failed" or "cut_off"
                 "turn": bs.turn,
                 # The stop that waits for its step to end, as `presence` names it;
