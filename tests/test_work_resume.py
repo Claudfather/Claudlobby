@@ -52,7 +52,7 @@ NOTE = 'background\n2\nshell "run the new tests"; monitor "watch the pull reques
 CUT_PROMPT = (
     "Recovery check: a restart ended your session while work you had put in the background was still running: "
     'shell "run the new tests"; monitor "watch the pull request\'s jobs". '
-    "It did not finish, and no notice of its end will come."
+    "It may not have finished, and no notice of its end will come."
 )
 
 REFUSED_PROMPT = PROMPT.replace("a restart cut off your last turn", "Claude refused your sign-in during your last turn")

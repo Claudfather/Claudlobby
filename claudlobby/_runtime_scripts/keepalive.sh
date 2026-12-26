@@ -935,7 +935,7 @@ work_resume_tick() {
             echo "$(ts_iso) RESUME-PROMPT — not sent: the note of the background work a restart ended cannot be read" >> "$LOG"
             return 0
         fi
-        prompt="Recovery check: a restart ended your session while work you had put in the background was still running: ${BASH_REMATCH[2]}. It did not finish, and no notice of its end will come."
+        prompt="Recovery check: a restart ended your session while work you had put in the background was still running: ${BASH_REMATCH[2]}. It may not have finished, and no notice of its end will come."
         what="a restart ended work it had running in the background"
         data='{"outcome":"submitted","owed":"background","jobs":'"${BASH_REMATCH[1]}}"
     fi
