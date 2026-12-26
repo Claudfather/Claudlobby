@@ -1250,6 +1250,30 @@ def test_a_refused_staged_batch_is_quarantined_not_retried(running):
     assert send_batch(sock, [_comm("f")])["ok"] is True
 
 
+@pytest.mark.parametrize("bad", [[1], [_comm("a"), None]])
+def test_malformed_staged_event_does_not_block_the_next_batch(tmp_path, bad):
+    """#1657: reject the whole malformed batch and keep replaying in order."""
+    initialize_plane(tmp_path)
+    staged = tmp_path / "state" / "plane" / "staged"
+    _stage(staged, "1-bad.batch", bad)
+    good = {**_comm("b"), "event_id": mint_event_id()}
+    _stage(staged, "2-good.batch", [good])
+    _stage(staged, "3-retry.batch", [good])
+
+    report = _replay(tmp_path)
+
+    assert report.quarantined == report.committed == report.duplicates == 1, report
+    assert not list(staged.glob("*.batch"))
+    quarantine = staged.parent / "spool" / "quarantine"
+    assert json.loads((quarantine / "1-bad.json").read_bytes()) == {"events": bad}
+    assert "malformed batch" in (quarantine / "1-bad.json.reason").read_text()
+    conn = connect(db_path(tmp_path))
+    try:
+        assert [r[0] for r in conn.execute("SELECT event_id FROM communications")] == [good["event_id"]]
+    finally:
+        conn.close()
+
+
 def test_staged_replay_keeps_batches_under_a_broken_capture_config_and_bounds_a_tick(tmp_path):
     """S5a-04: capture.json is an environment fault, so replay keeps the batch
     instead of quarantining it where nothing replays. S5a-01: a bounded tick
