@@ -132,7 +132,7 @@ def test_uptime_joins_only_the_current_fleet_monitors(active, monkeypatch, manag
 
     monkeypatch.setattr(uptime, "datetime", Clock)
     monkeypatch.setattr(git_update, "_point", lambda: dict(at=150, monotonic=60))
-    readers = SimpleNamespace(keepalive_entries=lambda *_: [], PlaneUnreachable=ValueError)
+    readers = SimpleNamespace(keepalive_entries=lambda *_: [], keepalive_restarts=lambda *_: {}, PlaneUnreachable=ValueError)
     plane = SimpleNamespace(pr=readers, conn=None, fleet="example", close=lambda: None)
     monkeypatch.setattr(brief, "plane_session", lambda *_: (plane, None))
     args = SimpleNamespace(root=root, fleet="example", seed=False, public_command="fleet.uptime",
