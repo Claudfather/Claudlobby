@@ -195,6 +195,18 @@ def test_a_finished_record_that_is_not_settled_is_not_looked_at(newest):
     assert newest.looks == []
 
 
+def test_an_update_that_has_not_seen_a_bot_it_told_to_start_is_not_settled(case):
+    """Bots are all told to start before the first one is looked at. An update that is cut off in between can't say
+    whether they run, so `apply` goes on with it and never says that there is nothing to do."""
+    record = read_update(case.installation)
+    assert updater.settled_update(record) and not updater._pending(record)
+    bot = next(row for row in record["consumers"].values() if row["intent"].get("bot_binding"))
+    bot.pop("restore_error", None)
+    record["phase"], bot["restore"] = "restore", "pending"
+    assert updater._not_looked_at(bot) and record["health_errors"] == {}
+    assert updater._pending(record) and not updater.settled_update(record)
+
+
 def test_the_installed_application_answers_the_updater(case, monkeypatch, capsys):
     monkeypatch.setattr(update_entry, "read_installation", lambda _directory: case.installation)
     assert update_entry.main([str(case.installation.directory), "something-to-do"]) == 0
