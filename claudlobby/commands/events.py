@@ -203,11 +203,30 @@ def _not_declared(paths, fleet: str, bot: str) -> bool:
     return bot.lower() not in {name.lower() for name in declared}
 
 
+def _computer_events(paths) -> sqlite3.Connection:
+    """An open plane connection for the events recorded for the computer (fleet ``_host``), or a refusal.
+
+    They are about every fleet here, so no fleet and no bot narrows them, and only the operator reads them:
+    a generated bot session is refused before anything is read.
+    """
+    from ..paths import load_lib_module
+    from .operator_context import require_operator_context
+
+    require_operator_context(paths.root)
+    pr = load_lib_module(paths.lib, "plane-readers.py")
+    if pr is None:
+        raise CommandFailure("unavailable", "selected Plane reader is unavailable", retryable=True)
+    try:
+        return pr.connect(str(paths.root))
+    except (pr.PlaneUnreachable, sqlite3.Error, OSError) as exc:
+        raise CommandFailure("unavailable", f"Plane events are unreachable: {exc}", retryable=True) from exc
+
+
 def _looked_at(paths, fleet: str, filters: dict) -> tuple[str, ...]:
     """What an empty list was searched for, so that it is not read as
     "nothing is recorded"."""
     bot, since = filters["bot"], filters["since"]
-    asked = [f"fleet {fleet}"]
+    asked = ["this computer" if fleet == "_host" else f"fleet {fleet}"]
     if bot:
         asked.append(f"--bot {bot}")
     asked += [f"--{key} {filters[key]}" for key in ("type", "source") if filters[key] is not None]
@@ -233,6 +252,10 @@ def dispatch(args) -> CommandOutput:
         raise CommandFailure("conflict", "seed configuration has no fleet event history")
     if args.event_action == "list" and not 1 <= args.limit <= 1000:
         raise CommandFailure("invalid_argument", "--limit must be from 1 to 1000")
+    computer = getattr(args, "host", False)
+    if computer and (args.fleet or args.bot):
+        raise CommandFailure("invalid_argument", "--host reads what is recorded for this computer,"
+                             " which belongs to no fleet and no bot: leave out --fleet and --bot")
     typed = getattr(args, "since", None)
     since = None
     if typed:
@@ -242,7 +265,7 @@ def dispatch(args) -> CommandOutput:
             raise CommandFailure("invalid_argument", str(exc)) from exc
 
     try:
-        selected_fleet, _ = generated_selectors(fleet=args.fleet, seed=args.seed)
+        selected_fleet = None if computer else generated_selectors(fleet=args.fleet, seed=args.seed)[0]
         paths = resolve_paths(root=args.root, fleet=selected_fleet, seed=args.seed)
     except InvalidPathSelector as exc:
         raise CommandFailure("invalid_argument", str(exc)) from exc
@@ -251,8 +274,8 @@ def dispatch(args) -> CommandOutput:
     except (FileNotFoundError, OSError, RuntimeError) as exc:
         raise CommandFailure("unavailable", "event root or installed package is unavailable",
                              retryable=True) from exc
-    fleet = selected_fleet or resolve_fleet_name(paths)
-    conn, note = plane_events_conn(paths)
+    fleet = "_host" if computer else selected_fleet or resolve_fleet_name(paths)
+    conn, note = (_computer_events(paths), None) if computer else plane_events_conn(paths)
     if conn is None:
         raise CommandFailure("unavailable", f"Plane events are unreachable: {note}", retryable=True)
     try:
@@ -281,16 +304,17 @@ def dispatch(args) -> CommandOutput:
         after = cursor[0] if cursor else None
         if cursor:
             since = cursor[1]
-        rows = pr.fleet_events(conn, fleet, since=since, bot=args.bot,
-                               event_type=args.type, source=args.source,
-                               critical_only=args.critical, descending=True,
-                               after=after, limit=args.limit + 1)
+        nothing = computer and conn.execute(pr.FLEET_UID_SQL, (fleet,)).fetchone() is None
+        rows = [] if nothing else pr.fleet_events(
+            conn, fleet, since=since, bot=args.bot, event_type=args.type, source=args.source,
+            critical_only=args.critical, descending=True, after=after, limit=args.limit + 1)
         page = rows[:args.limit]
         next_cursor = (_cursor(scope, (page[-1]["_occurred_at"], page[-1]["_ingest_seq"]), since)
                        if len(rows) > args.limit else None)
         coverage = _events_coverage_line(conn, paths, typed)
         items = [_item(row, fleet) for row in page]
         lines = tuple(f"{item['event_id']}\t{item['occurred_at']}\t{item['bot']}\t{item['type']}\t{item['source']}"
+                      + (f"\t{json.dumps(item['data'])}" if computer else "")
                       for item in items) or ("No events found.", *_looked_at(paths, fleet, filters))
         if next_cursor:
             lines += (f"next_cursor: {next_cursor}",)
