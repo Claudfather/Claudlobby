@@ -153,7 +153,7 @@ The fleet chat is also where fleet timers' alerts go. It is stamped into their u
 
 The name a person gave the team or the bot, such as `display_name: Zoë`: one line in any script, at most 60
 characters for a team and 40 for a bot. A hidden character is refused, but for the joiners that emoji and some
-scripts need. It is only shown: by `fleet show` and `bot show`, in the `--json` answers of `fleet list` and
+scripts need. It is shown by `fleet show` and `bot show`, in the `--json` answers of `fleet list` and
 `bot list`, and in the [screens' reads](architecture/front-end-contract.md). Commands and folders keep using
 the team's `name` and the bot's key under `bots`, and a bot signs its commits by its own `name`. The team's
 bots are told the shown names, to use them when they write to a person; there each sign of markup in a name is
@@ -1297,7 +1297,7 @@ The generator assembles `runtime/bots/<name>/CLAUDE.md` in this exact order:
 5. **Scope** — `## Scope` section if `scope:` is set.
 6. **Shared Documentation** — `## Shared Documentation` section when the fleet has a shared docs directory configured.
 7. **Model strategy** — `## Model Strategy` section if `model_strategy:` is set.
-8. **Org Structure** — the declared fleet manager, plus optional organizational reporting metadata.
+8. **Org Structure** — the declared fleet manager, plus optional organizational reporting metadata, then the names that people gave the bots and the team (`display_name`), if any.
 9. **System orientation** — `## System orientation`, the same short text on every bot: what the plane is, the doors a bot reads and writes through (only doors every role is granted), and `bot show` for what it has at hand (#2331). Fixed in `templates/claude.md.j2`; its size and its grants are pinned by `tests/test_system_orientation.py`.
 10. **Dispatches framed as pasted text** — `## Dispatches framed as pasted text`, the verify-then-trust check for a framed dispatch, on every bot. Fixed in the template.
 11. **Commands that need root** — `## Commands that need root`, on a worker only (a bot its fleet does not name as manager): the commands its settings deny and what to do when the deny refuses one (#2464). Fixed in the template; its size, its remedy's commands and its reach are pinned by `tests/test_worker_root_steps.py`.

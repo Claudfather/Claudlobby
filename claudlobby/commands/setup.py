@@ -207,7 +207,7 @@ def kickoff(alone: bool) -> str:
     """
     you = "You work alone, as a team of one." if alone else "You lead this team."
     asks = "Its mission, if it has one, is there too. Do not start on it by yourself."
-    return ("Your instructions say what your person calls you and the team. "
+    return ("If your person gave you and the team names, your instructions say them. "
             f"{you} {asks} Before you wait, once: greet the person who started the team "
             "in one or two short, plain sentences in your own words. Say who you are, name the team, and ask them what "
             f"they want {'you' if alone else 'the team'} to do first. If a name has an apostrophe or a quote mark, "

@@ -2199,8 +2199,9 @@ def _compose_org_structure(bot: BotConfig, fleet: FleetConfig) -> str | None:
         *((f"`{bot_id}`", _plain_name(other.display_name)) for bot_id, other in fleet.bots.items() if bot_id != bot.bot_id),
     ) if name]
     if said:
-        lines.append("- **What people call you all:** People see the names below. The short ones are for commands and "
-                     "files. Use these when you write to a person, and yours when you say who you are.")
+        lines.append("- **What people call you all:** People see the names below. Use them when you write to a person, "
+                     "and yours when you tell one who you are. The short ones stay for everything else: commands, files, "
+                     "messages between bots and anything on GitHub. A bot without a name below goes by its short one.")
         lines.extend(f"  - {whose}: {name}" for whose, name in said)
     return "\n".join(lines)
 
@@ -2210,7 +2211,9 @@ _NAME_SIGNS = frozenset("`*_~[]<>\\|@{};")
 
 
 def _plain_name(name: str | None) -> str:
-    """A typed name as plain words on one line: each sign of markup, line break or hidden character is a space."""
+    """A typed name as plain words on one line: each sign of markup, line break or hidden character is a space.
+
+    The joiners that emoji and some scripts need stay, wherever they stand."""
     kept = (" " if char in _NAME_SIGNS or has_hidden(f"a{char}a") else char for char in name or "")
     return " ".join("".join(kept).split())
 

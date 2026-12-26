@@ -41,6 +41,13 @@ def test_each_bot_is_told_its_own_name_the_teams_and_the_others(composed):
     assert _names(told["kay"]) == ["  - This team (`shop`): Zo\u00eb & Co", "  - `pat`: Max", "  - `ivo`: \u8336 24/7"]
 
 
+def test_the_short_names_stay_where_the_computer_reads_them(composed):
+    """A review's header on GitHub and a message's address need the bot's short name (``review_rules``)."""
+    told = composed(None, pat="Max", kay=None)["kay"]
+    assert "commands, files, messages between bots and anything on GitHub" in told
+    assert "A bot without a name below goes by its short one." in told
+
+
 def test_a_team_without_typed_names_has_the_same_instructions_as_before(composed, monkeypatch):
     told = composed(None, pat=None, kay=None)
     assert not any(SAID in one for one in told.values())

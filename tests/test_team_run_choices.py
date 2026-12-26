@@ -404,7 +404,7 @@ def test_the_greeting_fits_the_team_and_holds_after_a_change(alone, says):
     config = SimpleNamespace(bot_id="lead", name="lead", telegram=None, telegram_group_chat_id=None)
     said = kickoff(alone)
     # Names and mission can change later, so it only says where they are.
-    assert f"Your instructions say what your person calls you and the team. {says} Its mission, if it has one, is there too." in said
+    assert f"If your person gave you and the team names, your instructions say them. {says} Its mission, if it has one, is there too." in said
     assert _render_startup_prompt(said, config, config) == said, "nothing in it is left for the template"
 
 
