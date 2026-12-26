@@ -9,7 +9,7 @@ ALERTS: 3 problems in 17 critical events, last 24h, UTC
   unit_missing          ada.service  2 times, 09-01 12:10 to 09-02 08:45
 ```
 
-Events are one problem when their type, bot, source and details agree. Only details that measure are left out of that: how long, a moment, how often a unit was started again, whether a turn was running just then. An event whose details were cut when it was recorded is never put together with another.
+Events are one problem when their type, bot, source and details agree. Left out of that are only details that measure (how long, a moment, how often a unit was started again) and details that say how it stands just now (the unit's state, whether a turn was running, what the screen showed, whether it was resumed). An event whose details were cut when it was recorded is never put together with another.
 
 The text shows 10 problems and `--json` 20. When there are more, both say how many and give the command that lists every event. "none" is said only when the whole window could be read. `claudlobby fleet inbox` counts the same way.
 
