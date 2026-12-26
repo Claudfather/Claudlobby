@@ -108,7 +108,7 @@ Wire config: `library/mcp/github.json` (uses `${GITHUB_PAT}`).
 
 - **List PRs:** `mcp__github__list_pull_requests` — returns open PRs for a repo
 - **Read a PR:** `mcp__github__get_pull_request` + `mcp__github__get_pull_request_files`
-- **Post review:** `mcp__github__create_pull_request_review` — approve, request changes, or comment
+- **Post review:** `mcp__github__create_pull_request_review` — a comment on lines of the diff. A verdict goes through `claudlobby task review`
 
 #### Gotcha: 30-File Pagination
 
