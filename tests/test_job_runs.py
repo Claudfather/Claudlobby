@@ -8,6 +8,7 @@ import os
 import plistlib
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -36,7 +37,7 @@ NOW = at(10, 12)
 
 @pytest.mark.parametrize("lines, expected", [
     (("OnCalendar=*-*-* 05:15:00", "AccuracySec=60", "Persistent=true", "RandomizedDelaySec=600"),
-     job_runs.Schedule("daily", None, 5, 15, 0, 600, persistent=True)),
+     job_runs.Schedule("daily", None, 5, 15, 0, 600)),
     (("OnCalendar=Sat *-*-* 07:00:00",), job_runs.Schedule("weekly", 5, 7, 0, 0, 0)),
     (("OnCalendar=*-*-* 03:30",), job_runs.Schedule("daily", None, 3, 30, 0, 0)),
     (("OnActiveSec=300", "OnUnitActiveSec=300"), job_runs.Schedule("interval")),
@@ -76,6 +77,18 @@ def test_the_planned_time_is_the_newest_one_whose_latest_start_is_past():
 def test_a_timer_without_a_time_zone_runs_on_the_computers_clock():
     assert job_runs.planned(DAILY, NOW, AHEAD) == at(10, 3)
     assert job_runs.planned(job_runs.Schedule("daily", None, 5, utc=True), NOW, AHEAD) == at(10, 5)
+
+
+def test_a_time_the_clock_skips_is_no_planned_run():
+    berlin = ZoneInfo("Europe/Berlin")  # 2031: 02:00 to 03:00 is skipped on 03-30 and comes twice on 10-26
+    daily, weekly = job_runs.Schedule("daily", None, 2, 30), job_runs.Schedule("weekly", 6, 2, 30)
+
+    def newest(schedule, month, day):
+        return job_runs.planned(schedule, datetime(2031, month, day, 12, tzinfo=UTC), berlin)
+
+    assert newest(daily, 3, 30) == datetime(2031, 3, 29, 2, 30, tzinfo=berlin)
+    assert newest(weekly, 4, 5) == datetime(2031, 3, 23, 2, 30, tzinfo=berlin)  # the Sunday before the skipped one
+    assert newest(daily, 10, 26) == datetime(2031, 10, 26, 2, 30, tzinfo=berlin)  # twice is not skipped
 
 
 def test_the_mark_of_the_composers_own_interval_form_is_the_one_it_writes():
@@ -132,9 +145,12 @@ def test_a_planned_run_after_the_held_start_is_judged_again():
 
 def test_a_start_is_off_stretches_only_where_the_record_can_say_so():
     boot = {"started_at": "2031-03-10T09:00:00Z", "last_wrote": "2031-03-10T01:00:00Z", "clock": "confirmed",
-            "last_wrote_by": "shutdown", "boots_between": 0}
+            "ended": "clean", "last_wrote_by": "journal", "boots_between": 0}
     assert job_runs.off_stretches([boot], linux=True) == [(at(10, 1), at(10, 9))]
-    assert job_runs.off_stretches([{**boot, "last_wrote_by": "health check"}], linux=True) == [(at(10, 2), at(10, 9))]
+    # The computer can have gone on for a while after the last thing on record of it.
+    for later in ({"last_wrote_by": "health check"}, {"ended": "not clean"}, {"ended": "not known"},
+                  {"ended": "not clean", "last_wrote_by": "health check"}):
+        assert job_runs.off_stretches([{**boot, **later}], linux=True) == [(at(10, 2), at(10, 9))], later
     assert job_runs.off_stretches([{**boot, "clock": "unconfirmed"}], linux=True) == []
     assert job_runs.off_stretches([{**boot, "boots_between": 1}], linux=True) == []
     unknown = {k: v for k, v in boot.items() if k != "boots_between"}
@@ -276,7 +292,7 @@ def test_a_scheduler_that_cannot_be_read_is_said_and_every_row_is_not_known(tmp_
     assert any("scheduler" in issue for issue in survey.issues)
 
 
-def test_a_mac_asks_no_scheduler_and_knows_only_what_the_computer_missed_while_off(tmp_path, monkeypatch):
+def test_a_mac_asks_no_scheduler_and_calls_no_run_missed_for_a_time_it_was_off(tmp_path, monkeypatch):
     computer = Computer(tmp_path, monkeypatch, system="Darwin")
     body = plistlib.dumps({"Label": "com.test.data-sweep", "StartCalendarInterval": {"Hour": 3, "Minute": 30}})
     for folder in (computer.generated, computer.native):
@@ -284,10 +300,55 @@ def test_a_mac_asks_no_scheduler_and_knows_only_what_the_computer_missed_while_o
     os.utime(computer.native / "com.test.data-sweep.plist", (at(1).timestamp(), at(1).timestamp()))
     computer.rows.append({"source": str(computer.generated / "com.test.data-sweep.plist"), "scope": "fleet",
                           "fleet": "example", "bot": None, "enroll": True, "platform": "Darwin"})
-    computer.boots = [{"started_at": "2031-03-10T09:00:00Z", "last_wrote": "2031-03-09T23:00:00Z",
-                       "last_wrote_by": "shutdown", "clock": "confirmed"}]
+    computer.boots = mac_rows(tmp_path / "record")
+    newest = computer.boots[0]
+    assert (newest["ended"], newest["last_wrote_by"], newest["clock"]) == ("clean", "health check", "not confirmed")
     job, = computer.survey().jobs
-    assert job.verdict.state == "missed" and computer.asked == []
+    # The computer was off at 03:30, but a Mac's clock is never confirmed, so no time off is taken from it.
+    assert job.verdict.state == "not known" and computer.asked == []
+
+
+def mac_rows(root):
+    """The rows a Mac's own passes write around a time off: a pass at 23:00, the next start at 09:00."""
+    rows = []
+    last = "".join(f"{kind:<41}Mon Mar 10 09:00\n" for kind in ("reboot time", "shutdown time", "reboot time"))
+    for boot, started, now in (("before", at(9, 8), at(9, 23)), ("after", at(10, 9), at(10, 9, 1))):
+        answers = {"kern.bootsessionuuid": boot, "kern.boottime": f"{{ sec = {int(started.timestamp())}, usec = 0 }}\n",
+                   "reboot": last}
+        probe = host_boot_record.MacBoot(run=lambda argv: answers.get(argv[-2 if argv[-1] == "shutdown" else -1]),
+                                         clock=now.timestamp)
+        host_boot_record.tick(root, probe, record=lambda request: rows.append(request["payload"]["data"]["data"]),
+                              now=now.timestamp())
+    return rows[::-1]  # newest first, as the record is read
+
+
+@pytest.mark.parametrize("body", [
+    lambda good: good[:60],  # cut off
+    lambda good: plistlib.dumps({"StartCalendarInterval": {"Hour": "3", "Minute": 30}}),
+    lambda good: plistlib.dumps({"StartCalendarInterval": {"Hour": 25, "Minute": 30}}),
+])
+def test_a_bad_launchd_file_costs_its_own_row_only(tmp_path, monkeypatch, body):
+    computer = Computer(tmp_path, monkeypatch, system="Darwin")
+    good = plistlib.dumps({"Label": "made-up", "StartCalendarInterval": {"Hour": 3, "Minute": 30}})
+    for stem, content in (("com.test.data-sweep", good), ("com.test.creds-check", body(good))):
+        for folder in (computer.generated, computer.native):
+            (folder / f"{stem}.plist").write_bytes(content)
+        os.utime(computer.native / f"{stem}.plist", (at(1).timestamp(), at(1).timestamp()))
+        computer.rows.append({"source": str(computer.generated / f"{stem}.plist"), "scope": "fleet",
+                              "fleet": "example", "bot": None, "enroll": True, "platform": "Darwin"})
+    rows = {job.name: job.verdict.why for job in computer.survey().jobs}
+    assert rows == {"data-sweep": "a Mac keeps no record of a job's last run",
+                    "creds-check": "its schedule cannot be read"}
+
+
+def test_a_timer_with_an_hour_no_clock_has_costs_its_own_row_only(tmp_path, monkeypatch):
+    computer = Computer(tmp_path, monkeypatch)
+    computer.job("claudlobby-plane-prune", ("OnCalendar=*-*-* 05:00:00",))
+    computer.job("claudlobby-plane-expire", ("OnCalendar=*-*-* 25:00:00",))
+    computer.ran("claudlobby-plane-prune", at(10, 5))
+    computer.ran("claudlobby-plane-expire", at(10, 5))
+    rows = {job.name: (job.verdict.state, job.verdict.why) for job in computer.survey().jobs}
+    assert rows == {"plane-prune": ("ran", ""), "plane-expire": ("not known", "its schedule cannot be read")}
 
 
 # -- the words ---------------------------------------------------------------
@@ -299,7 +360,7 @@ def test_the_table_says_both_times_of_a_caught_up_run_and_why_a_row_is_not_known
     computer.ran("claudlobby-plane-prune", at(10, 9, 2))
     computer.ran("claudlobby-plane-expire", result="exec-condition")
     computer.boots = [{"started_at": "2031-03-10T09:00:00Z", "last_wrote": "2031-03-10T01:00:00Z",
-                       "last_wrote_by": "shutdown", "clock": "confirmed", "boots_between": 0}]
+                       "last_wrote_by": "journal", "ended": "clean", "clock": "confirmed", "boots_between": 0}]
     text = "\n".join(job_runs.lines(computer.survey()))
     assert "caught up: planned 2031-03-10 05:00 UTC (computer off), ran 2031-03-10 09:02 UTC" in text
     assert "held at the last start" in text
@@ -329,7 +390,8 @@ def test_every_run_seen_is_said_as_that(tmp_path, monkeypatch):
     computer = Computer(tmp_path, monkeypatch)
     computer.job("claudlobby-plane-prune", ("OnCalendar=*-*-* 05:00:00",))
     computer.ran("claudlobby-plane-prune", at(10, 5))
-    assert job_runs.summary(computer.survey()) == ("pass", "every daily and weekly job ran at its last planned time")
+    assert job_runs.summary(computer.survey()) == (
+        "pass", "every daily and weekly job has run since its last planned time")
 
 
 def test_a_computer_with_no_timed_job_gets_no_line(tmp_path, monkeypatch):

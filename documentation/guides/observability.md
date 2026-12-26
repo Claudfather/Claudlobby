@@ -88,13 +88,16 @@ it cannot read. It only reads.
   A planned time is judged once the timer's random delay and 15 minutes more are past.
 - **`missed (computer off)`**: the record of starts shows the computer off at the planned time. **`missed (computer was
   on)`** (Linux): the timer has been active since before the planned time, and the job did not run.
+- **After a shutdown that was not clean** the last thing on record can be well before the computer stopped, so the time
+  it was off is counted from an hour after that: a run planned in that hour is not called `missed (computer off)`.
 - **`caught up`**: the computer was off at the planned time and the job ran afterwards; the row gives both times. On
-  Linux a job with `Persistent=true` in its timer is caught up after the start.
+  Linux a job with `Persistent=true` in its timer is caught up after the start, once its random delay has passed; until
+  then its row can read `missed (computer off)`.
 - **`not known`** is never taken to mean that the job ran, and the row says why. On Linux the last run is the job
   service's own start time, which lasts until the computer starts again. An update starts each job's timer without
   running the job and that drops the start time, so those rows read `not known` until the next run.
-- **On a Mac** no last run is on record: only a run that fell while the computer was off can be called missed, and a
-  time it was off is known only from the starts on record.
+- **On a Mac** a daily or weekly job that fell into a time the computer was off reads `not known`: no last run is on
+  record there, and the record of starts cannot confirm a Mac's clock.
 
 ## Event Data Flow
 

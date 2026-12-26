@@ -14,12 +14,13 @@ import subprocess
 from dataclasses import dataclass, field
 from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
+from xml.parsers.expat import ExpatError
 from zoneinfo import ZoneInfo
 
 from . import active_config, host_boot_record
 
 GRACE = timedelta(minutes=15)  # on top of a timer's random delay, before its planned run is judged
-_HOURLY = timedelta(hours=1)  # the computer can have been up this long after the health check last wrote
+_HOURLY = timedelta(hours=1)  # how long the computer can have gone on after the last thing on record
 _DAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 _CALENDAR = re.compile(rf"(?:({'|'.join(_DAYS)}) )?\*-\*-\* (\d\d):(\d\d)(?::(\d\d))?$")
 _STAMP = re.compile(r"(?:\w{3} )?(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) UTC$")
@@ -42,7 +43,6 @@ class Schedule:
     minute: int = 0
     second: int = 0
     delay: int = 0  # seconds the service manager may add at random
-    persistent: bool = False
     utc: bool = False  # a time on the UTC clock, not the computer's
 
 
@@ -102,8 +102,7 @@ def systemd_schedule(text: str) -> Schedule | None:
         return None
     day, hour, minute, second = match.groups()
     return Schedule("weekly" if day else "daily", _DAYS.index(day) if day else None, int(hour), int(minute),
-                    int(second or 0), int(delay), values.get("Persistent", "").strip() == "true",
-                    calendar.endswith(" UTC"))
+                    int(second or 0), int(delay), calendar.endswith(" UTC"))
 
 
 def launchd_schedule(content: bytes) -> Schedule | str | None:
@@ -126,11 +125,13 @@ def planned(schedule: Schedule, now: datetime, zone) -> datetime | None:
     zone = timezone.utc if schedule.utc else zone
     slack = timedelta(seconds=schedule.delay) + GRACE
     today = now.astimezone(zone).date()
-    for back in range(9):
+    for back in range(16):  # two weeks and a day: a weekly run can fall back over a week the clock skipped
         day = today - timedelta(days=back)
         if schedule.weekday not in (None, day.weekday()):
             continue
         moment = datetime.combine(day, time(schedule.hour, schedule.minute, schedule.second), tzinfo=zone)
+        if moment.astimezone(timezone.utc).astimezone(zone) != moment:
+            continue  # the clock skips this time that day, and the service manager has no run for it
         if moment + slack <= now:
             return moment
     return None
@@ -147,7 +148,8 @@ def off_stretches(boots: list[dict], *, linux: bool) -> list[tuple[datetime, dat
                             for key in ("last_wrote", "started_at"))
         except (KeyError, TypeError, AttributeError, ValueError):
             continue
-        if boot.get("last_wrote_by") == "health check":
+        # The health check writes once an hour, and after an end that was not clean the last lines can be lost.
+        if boot.get("last_wrote_by") == "health check" or boot.get("ended") != "clean":
             began += _HOURLY
         if began < ended:
             stretches.append((began, ended))
@@ -292,8 +294,8 @@ def survey(root: Path, package, fleet: str | None, *, now: datetime | None = Non
             if installed.exists():
                 written = datetime.fromtimestamp(max(installed.lstat().st_mtime, installed.stat().st_mtime),
                                                  timezone.utc)
-        except (OSError, ValueError, plistlib.InvalidFileException):
-            schedule = None
+        except (OSError, ValueError, TypeError, AttributeError, ExpatError, plistlib.InvalidFileException):
+            schedule = None  # one bad file costs its own row, never the answer
         if schedule == NOT_TIMED:
             continue
         timed.append((name, scope, team, stem, on, schedule, written))
@@ -309,8 +311,12 @@ def survey(root: Path, package, fleet: str | None, *, now: datetime | None = Non
 
     jobs = []
     for name, scope, team, stem, on, schedule, written in timed:
-        due = planned(schedule, now, zone) if schedule and schedule.kind != "interval" else None
-        observed, trouble = Seen(), ""
+        due, observed, trouble = None, Seen(), ""
+        if schedule and schedule.kind != "interval":
+            try:
+                due = planned(schedule, now, zone)
+            except (ValueError, TypeError):
+                schedule = None  # a time that no clock has
         if linux and on and written:
             try:
                 observed = seen(answers, stem)
@@ -402,4 +408,4 @@ def summary(found: Survey) -> tuple[str, str] | None:
         return "warn", f"whether timed jobs were missed is not known: {'; '.join(found.issues)}{see}"
     if unknown:
         return "pass", f"no daily or weekly job is known to have missed its last planned run{tail}{see}"
-    return "pass", "every daily and weekly job ran at its last planned time"
+    return "pass", "every daily and weekly job has run since its last planned time"
