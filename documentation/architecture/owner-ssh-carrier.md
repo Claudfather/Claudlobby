@@ -348,10 +348,10 @@ today: the receipt's shape, the binding, the system Python and the installed
 source exactly at the requested revision. `setup`, `status` and `api` keep
 their request keys and their own admission; one more key refuses them.
 
-**Intent-first.** A team, answer, project, `run_team` or `mission` run may be the first guide a page
+**Intent-first.** A team, answer, project, `run_team` or `settings` run may be the first guide a page
 sends to a started computer, with no status read and no plain computer run before it.
 Its admission line and `start` frame carry `binding_sha256: null` and
-`update_record: null`, together with `start_team`, `answer`, `project`, `run_team` or `mission`; a null binding
+`update_record: null`, together with `start_team`, `answer`, `project`, `run_team` or `settings`; a null binding
 with the link intent, with no intent, with a named record or in any other mode
 is `invalid_request`. `expected_uid` and `source_revision` stay required: the
 page takes the account id from its read-only check and the revision from its
@@ -364,7 +364,7 @@ update record on disk, read as strictly as a named one (`installation_changed`
 otherwise). A retained setup approval or an unrecognised state refuses
 `use_full_guide` first. Then, in this order: `not_here` (not Linux, or over SSH),
 `not_started`, `use_full_guide` when the update record is anything but a clean
-finish (an update or a team launch under way, or one that stopped; a mission or
+finish (an update or a team launch under way, or one that stopped; a settings or
 project change refused over a clean finish changed nothing and still counts as
 one, here and at the admission), and
 `start_failed` when the lasting service does not answer within 3 seconds as
@@ -488,7 +488,7 @@ client reads: `request_id`, `kind` (`update`, `start`, `first_team` or
 | `waiting` | boolean | `runtime_wait` is present: the updater is waiting now for the runtime lock |
 | `runtime_busy` | boolean | the latest `runtime_waits` row ended `refused` |
 | `unhealthy_units` | count | the number of `health_errors` |
-| `refused_edit` | boolean | `mission_refused`: a reviewed configuration edit (a mission or projects change) that the updater refused before it changed anything, so the computer stays on its last good install. The browser projection does not carry it, so a status read reads a `done`, failed record with no dispatch and no health errors again with `--full`, for at most 4 s and only when 8 s of its budget remain; a read again that is skipped, fails or names another request leaves it false |
+| `refused_edit` | boolean | `mission_refused`: a reviewed configuration edit (a team's settings, mission or projects) that the updater refused before it changed anything, so the computer stays on its last good install. The browser projection does not carry it, so a status read reads a `done`, failed record with no dispatch and no health errors again with `--full`, for at most 4 s and only when 8 s of its budget remain; a read again that is skipped, fails or names another request leaves it false |
 
 Nothing here looks at the native job: a slow look never reads as stopped.
 `failed` is true for a stage error, for `done` with health errors, for a

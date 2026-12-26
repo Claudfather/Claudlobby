@@ -40,9 +40,9 @@ _ACTIONS = frozenset(("prepare_directories", "initialize_owner", "pair_owner",
     "initialize_workspace", "initialize_connected", "bind_workspace", "provider_signin",
     "allow_setup", "actor_alias", "register_actor", "allow_messages", "install_provider",
     "start_workspace", "initialize_link_storage", "link_provider", "start_team", "finish_team", "answer_request",
-    "add_project", "new_project", "remove_project", "stop_team", "start_again", "change_mission"))
+    "add_project", "new_project", "remove_project", "stop_team", "start_again", "change_settings"))
 #: What the computer run can be asked for beside its own steps, at most one per start.
-_INTENTS = {"link_claude", "start_team", "answer", "project", "run_team", "mission"}
+_INTENTS = {"link_claude", "start_team", "answer", "project", "run_team", "settings"}
 _BASE = {"version", "type", "seq", "session_id"}
 _FIELDS = {
     "start": {"profile", "expected_uid", "source_revision", "binding_sha256", "finish_setup"},
@@ -202,7 +202,7 @@ class OwnerStdio:
         finishes a start that runs, as the computer's state decides; or the
         project intent, ``project``: ``{"intent", "fleet", "name"}``, one change to one team's
         projects; or the running-team intent, ``run_team``: ``{"fleet", "do"}``, a team's stop or its taking back;
-        or the mission intent, ``mission``: ``{"fleet", "target", "text"}``, the words of a team or of one of its bots.
+        or the settings intent, ``settings``: ``{"fleet", "target", "set"}``, a name, a mission, a voice or a model.
         That start alone may be ``START_BYTES`` long, and ``CHOICES_BYTES`` with choices. With any intent but
         the link's and a null ``update_record`` its ``binding_sha256`` may be null: the intent-first
         run, which the computer admits by its own reads (``host_owner_setup._intent_first``)."""
@@ -236,7 +236,7 @@ class OwnerStdio:
                     or "answer" in value and not _answer_intent(value["answer"])
                     or "project" in value and not _project_intent(value["project"])
                     or "run_team" in value and not _running_intent(value["run_team"])
-                    or "mission" in value and not _mission_intent(value["mission"])
+                    or "settings" in value and not _settings_intent(value["settings"])
                     # Intent-first carries an intent, never the link's, and names no record: the page read nothing.
                     or first and (known is not None or not intents - {"link_claude"})
                     or known is not None and (
@@ -427,15 +427,17 @@ def _running_intent(value):
             and isinstance(value["fleet"], str) and _FLEET.fullmatch(value["fleet"]) is not None)
 
 
-def _mission_intent(value):
-    """The start's mission intent: exactly ``{"fleet", "target", "text"}``, a team's name, ``team`` or ``bot:`` and one
-    of its bots, and the new words (``plane/team_mission.py`` says which it takes). One mission per run."""
+def _settings_intent(value):
+    """The start's settings intent: exactly ``{"fleet", "target", "set"}``, a team's name, ``team`` or ``bot:`` and one
+    of its bots, and one to four new values: ``mission``, ``name``, and for a bot ``voice`` (None: no set voice) and
+    ``model`` (``settings_edit`` says which it takes). One team or bot per run."""
     from ..git_update import valid_mission_target
-    return (type(value) is dict and set(value) == {"fleet", "target", "text"}
+    from ..settings_edit import valid
+    return (type(value) is dict and set(value) == {"fleet", "target", "set"}
             and isinstance(value["fleet"], str) and _FLEET.fullmatch(value["fleet"]) is not None
-            and valid_mission_target(value["target"])
-            and isinstance(value["text"], str) and 1 <= len(value["text"]) <= 2000 and "\0" not in value["text"]
-            and not any(0xD800 <= ord(char) <= 0xDFFF for char in value["text"]))
+            and valid_mission_target(value["target"]) and valid(value["target"], value["set"])
+            and all(text is None or 1 <= len(text) <= 2000 and "\0" not in text
+                    and not any(0xD800 <= ord(char) <= 0xDFFF for char in text) for text in value["set"].values()))
 
 
 def _selectors(args):
@@ -558,7 +560,7 @@ def dispatch(args):
                 configured.answer = request.get("answer")
                 configured.project = request.get("project")
                 configured.run_team = request.get("run_team")
-                configured.mission = request.get("mission")
+                configured.settings = request.get("settings")
                 result = run_computer(configured, paths, store, consent=consent, profile=profile,
                                       **({"ssh": ssh} if ssh is not None else {}))
             else:
