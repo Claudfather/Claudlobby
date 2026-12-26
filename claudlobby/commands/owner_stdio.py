@@ -40,7 +40,7 @@ _ACTIONS = frozenset(("prepare_directories", "initialize_owner", "pair_owner",
     "initialize_workspace", "initialize_connected", "bind_workspace", "provider_signin",
     "allow_setup", "actor_alias", "register_actor", "allow_messages", "install_provider",
     "start_workspace", "initialize_link_storage", "link_provider", "start_team", "finish_team", "answer_request",
-    "add_project", "new_project", "remove_project", "stop_team"))
+    "add_project", "new_project", "remove_project", "stop_team", "start_again"))
 #: What the computer run can be asked for beside its own steps, at most one per start.
 _INTENTS = {"link_claude", "start_team", "answer", "project", "run_team"}
 _BASE = {"version", "type", "seq", "session_id"}
@@ -418,8 +418,8 @@ def _project_intent(value):
 
 
 def _running_intent(value):
-    """The start's running-team intent: exactly ``{"fleet", "do"}``, a team's name and ``stop``, ``stop_now``
-    or ``keep`` (``plane/team_running.py``). One whole team per run."""
+    """The start's running-team intent: exactly ``{"fleet", "do"}``, a team's name and ``stop``, ``stop_now``,
+    ``keep`` or ``start`` (``plane/team_running.py``). One whole team per run."""
     from ..plane.team_running import DO
     return (type(value) is dict and set(value) == {"fleet", "do"} and value["do"] in DO
             and isinstance(value["fleet"], str) and _FLEET.fullmatch(value["fleet"]) is not None)

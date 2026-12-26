@@ -410,6 +410,171 @@
           }
         ]
       }
+    },
+    "a-start-said-no": {
+      "about": "Start on a stopped team, and the person says no: nothing starts.",
+      "world": "run_team",
+      "request": {
+        "run_team": {
+          "fleet": "web-app",
+          "do": "start"
+        }
+      },
+      "cards": [
+        {
+          "action": "start_again",
+          "scope": {
+            "fleet": "web-app",
+            "expires_at": 1800000600.0,
+            "bots": [
+              {
+                "bot": "engineer",
+                "lead": false,
+                "state": "stopped"
+              },
+              {
+                "bot": "lead",
+                "lead": true,
+                "state": "stopped"
+              }
+            ]
+          }
+        }
+      ],
+      "refused": {
+        "code": "declined",
+        "data": {}
+      }
+    },
+    "started-again": {
+      "about": "Start and yes. The team is handed to a process of its own, so the answer comes before a bot is up; `presence` says who is.",
+      "world": "run_team",
+      "request": {
+        "run_team": {
+          "fleet": "web-app",
+          "do": "start"
+        }
+      },
+      "cards": [
+        {
+          "action": "start_again",
+          "scope": {
+            "fleet": "web-app",
+            "expires_at": 1800000600.0,
+            "bots": [
+              {
+                "bot": "engineer",
+                "lead": false,
+                "state": "stopped"
+              },
+              {
+                "bot": "lead",
+                "lead": true,
+                "state": "stopped"
+              }
+            ]
+          }
+        }
+      ],
+      "answer": {
+        "state": "team_starting",
+        "fleet": "web-app"
+      }
+    },
+    "pressed-again-while-it-starts": {
+      "about": "The same press while that start is under way: nothing to approve, so no card.",
+      "world": "run_team",
+      "request": {
+        "run_team": {
+          "fleet": "web-app",
+          "do": "start"
+        }
+      },
+      "cards": [],
+      "answer": {
+        "state": "team_starting",
+        "fleet": "web-app"
+      }
+    },
+    "a-stop-while-it-starts": {
+      "about": "A stop of that team while its start is under way: refused before any card. Try again when the start is over.",
+      "world": "run_team",
+      "request": {
+        "run_team": {
+          "fleet": "web-app",
+          "do": "stop"
+        }
+      },
+      "cards": [],
+      "refused": {
+        "code": "starting",
+        "data": {}
+      }
+    },
+    "only-the-engineer-came-up": {
+      "about": "A start ends at the first bot that doesn't come up. The next card says who runs and who doesn't.",
+      "world": "run_team",
+      "request": {
+        "run_team": {
+          "fleet": "web-app",
+          "do": "start"
+        }
+      },
+      "cards": [
+        {
+          "action": "start_again",
+          "scope": {
+            "fleet": "web-app",
+            "expires_at": 1800000600.0,
+            "bots": [
+              {
+                "bot": "engineer",
+                "lead": false,
+                "state": "running"
+              },
+              {
+                "bot": "lead",
+                "lead": true,
+                "state": "stopped"
+              }
+            ]
+          }
+        }
+      ],
+      "refused": {
+        "code": "declined",
+        "data": {}
+      }
+    },
+    "runs-already": {
+      "about": "Every bot is up: nothing to approve, so no card.",
+      "world": "run_team",
+      "request": {
+        "run_team": {
+          "fleet": "web-app",
+          "do": "start"
+        }
+      },
+      "cards": [],
+      "answer": {
+        "state": "team_running",
+        "fleet": "web-app"
+      }
+    },
+    "another-team-starts": {
+      "about": "A start while another team of that computer is being started: refused before any card, because a computer starts its bots one at a time. Try again when that start is over.",
+      "world": "run_team",
+      "request": {
+        "run_team": {
+          "fleet": "web-app",
+          "do": "start"
+        }
+      },
+      "cards": [],
+      "refused": {
+        "code": "starting",
+        "data": {}
+      }
     }
   }
 }
