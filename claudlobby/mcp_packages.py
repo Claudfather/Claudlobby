@@ -48,7 +48,6 @@ from __future__ import annotations
 import os
 import subprocess
 from dataclasses import dataclass
-from pathlib import Path
 from typing import TYPE_CHECKING
 
 from . import connectors
@@ -94,14 +93,14 @@ class Finding:
     """One thing worth saying about one declaration."""
 
     kind: str
-    fragment: str  #: basename, which is what an operator would open
+    fragment: str  #: the file, as `connectors` names it, which is what an operator would open
     server: str
     runtime: str
     spec: str
     detail: str = ""
 
     def message(self) -> str:
-        where = f"mcp/{self.fragment} ({self.server})"
+        where = f"mcp fragment '{self.fragment}' ({self.server})"
         if self.kind == UNPINNED:
             return (
                 f"{where} declares '{self.runtime} {self.spec}' with NO VERSION — "
@@ -142,7 +141,7 @@ def fleet_declarations(fleet: "FleetConfig", paths: "Paths", grammar) -> list[tu
     read = []
     for server in declared_servers(fleet, paths):
         try:
-            read.append((str(server.path), server.entries))
+            read.append((server.file, server.entries))
         except ValueError:
             continue
     return grammar.declared_packages(read)
@@ -153,7 +152,7 @@ def pinning_findings(rows: list[tuple]) -> list[Finding]:
     out = []
     for frag, server, runtime, spec, _bare, pinned, _argv in rows:
         if not pinned:
-            out.append(Finding(UNPINNED, Path(frag).name, server, runtime, spec))
+            out.append(Finding(UNPINNED, frag, server, runtime, spec))
     return out
 
 
@@ -209,5 +208,5 @@ def resolution_findings(rows: list[tuple]) -> list[Finding]:
     for frag, server, runtime, spec, _bare, _pinned, argv in rows:
         kind, detail = _probe(argv)
         if kind:
-            out.append(Finding(kind, Path(frag).name, server, runtime, spec, detail))
+            out.append(Finding(kind, frag, server, runtime, spec, detail))
     return out

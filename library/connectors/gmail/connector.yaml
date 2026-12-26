@@ -1,0 +1,3 @@
+title: Gmail (native connector)
+
+tool_grants: [mcp__claude_ai_Gmail__*]

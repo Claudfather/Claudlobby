@@ -18,12 +18,11 @@ from dataclasses import replace
 from pathlib import Path
 import pytest
 
-from tests.conftest import constructed_env, launched, load_lib_module, write_bot_mcp
+from tests.conftest import constructed_env, launched, load_lib_module, shipped_servers, write_bot_mcp
 from tests.package_fixtures import source_package
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CHECKER = REPO_ROOT / "claudlobby/_runtime_scripts" / "check-npx-cache.sh"
-SHIPPED_MCP = REPO_ROOT / "library" / "mcp"
 
 g = load_lib_module("mcp-package-grammar")
 
@@ -174,17 +173,11 @@ class TestTheShippedFragmentsAreAllReadable:
 
     def test_every_shipped_warmable_fragment_yields_a_target(self):
         seen = {"npx": 0, "uvx": 0}
-        for frag in sorted(SHIPPED_MCP.glob("*.json")):
-            for name, server in json.loads(frag.read_text()).items():
-                if name.startswith("_"):
-                    continue
-                rt = server.get("command")
-                if rt not in g.WARM_RUNTIMES:
-                    continue
+        for name, server in shipped_servers().items():
+            rt = server.wire.get("command")
+            if rt in g.WARM_RUNTIMES:
                 seen[rt] += 1
-                assert g.package_spec(rt, server.get("args", [])) is not None, (
-                    f"{frag.name}:{name} — unreadable arg shape"
-                )
+                assert g.package_spec(rt, server.wire.get("args", [])) is not None, f"{name}: unreadable arg shape"
         # A negative that asserts nothing is not evidence.
         assert seen["uvx"] >= 3 and seen["npx"] >= 10, seen
 

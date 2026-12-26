@@ -52,7 +52,7 @@ gitignored `.env`.
 This trips people up because the var is credential-adjacent and often fleet-specific, which makes
 "put the declaration in the overlay" feel right. It is not: the name is the *interface* the
 validator warns against and an operator provisions from, so it has to be visible. Same rule as
-`library/mcp/*.json`, which are tracked while declaring `${GITHUB_PAT}`. Full statement of the
+`library/connectors/*/connector.yaml`, tracked while declaring `${GITHUB_PAT}`. Full statement of the
 contract: [`documentation/environment-variables.md`](../../documentation/environment-variables.md).
 
 A tool belongs in the shared `library/tools/` whenever the *pattern* generalizes, even if today only

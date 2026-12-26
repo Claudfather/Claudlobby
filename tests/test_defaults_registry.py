@@ -77,8 +77,11 @@ def _library_entity_types() -> set[str]:
     Read rather than restated: a hardcoded list here would be a third source of
     the same fact, and would keep passing on the day someone adds a directory.
     """
+    # A service's folder holds its server and its guide, which a fleet lists apart (#3402).
+    held = {"connectors": ("mcp", "integrations")}
     return {
-        d.name for d in LIBRARY.iterdir() if d.is_dir() and not d.name.startswith(".")
+        etype for d in LIBRARY.iterdir() if d.is_dir() and not d.name.startswith(".")
+        for etype in held.get(d.name, (d.name,))
     } - set(NON_ENTITY_FOLDERS)
 
 

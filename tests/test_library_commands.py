@@ -90,7 +90,8 @@ def test_list_covers_every_library_directory_that_holds_items(monkeypatch, tmp_p
             and not path.stem.lower().startswith("readme")
             for path in directory.rglob("*"))}
     assert "principles" in holding_items
-    assert holding_items - listed == set()
+    # A service's folder holds its server and its guide, which are listed apart (#3402).
+    assert holding_items - listed == {"connectors"} and {"mcp", "integrations"} <= listed
 
 
 def test_create_json_never_prompts_and_preview_stays_in_overlay(monkeypatch, tmp_path, capsys):

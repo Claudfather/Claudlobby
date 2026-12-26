@@ -18,15 +18,14 @@ fleet.yaml          →  managed Git host update  →  runtime/bots/<name>/
 library/                                         ├── CLAUDE.md      (composed instructions)
   expertise/                                     ├── bot.conf       (env vars, sourced at startup)
   skills/                                        ├── .mcp.json      (MCP server config)
-  mcp/                                           ├── .claude/       (settings.local.json, installed skill copies)
+  connectors/                                    ├── .claude/       (settings.local.json, installed skill copies)
   guardrails/                                    ├── *.service      (systemd unit, Linux)
   protocols/                                     ├── *.plist        (launchd unit, macOS)
-  integrations/                                  ├── memory/        (bot-owned persistent state)
-  resources/                                     ├── data/          (bot-owned data — mutable, never regenerated)
-  lessons/                                       ├── tools/         (composited scripts — generated, never hand-edited)
-  principles/                                    ├── logs/          (bot log files)
-  permissions/                                   └── projects/      (git checkouts, gitignored)
-  post_actions/
+  resources/                                     ├── memory/        (bot-owned persistent state)
+  lessons/                                       ├── data/          (bot-owned data — mutable, never regenerated)
+  principles/                                    ├── tools/         (composited scripts — generated, never hand-edited)
+  permissions/                                   ├── logs/          (bot log files)
+  post_actions/                                  └── projects/      (git checkouts, gitignored)
   tools/
   voices/
 templates/claude.md.j2
@@ -42,10 +41,9 @@ The library contains role definitions, skill packages and tool wiring.
 library/
 ├── expertise/          orchestration.md, software-engineering.md, code-review.md, …
 ├── skills/             dispatch/, lifecycle/, prs/, fleet-status/, sweep/, …
-├── mcp/                github.json, notion.json, slack.json, …
+├── connectors/         github/, notion/, vercel/, … (one folder per service: its server, keys, tools and guide)
 ├── guardrails/         no-push-main.md, pii-protection.md, no-fabrication.md, …
 ├── protocols/          report-back.md, dispatch.md, telegram-routing.md, …
-├── integrations/       neon.md, railway.md, vercel.md, … (usage docs, auto-paired with mcp)
 ├── resources/          timezone.md, … (reference docs composed into CLAUDE.md)
 ├── lessons/            tmux-dispatch-shell-expansion.md, … (learned patterns)
 ├── principles/         consolidate-dont-fork.md, … (design principles)
@@ -59,7 +57,7 @@ library/
 
 **Skills** are slash-command-style packages. Each skill is a directory with a `SKILL.md` (and optional helpers). The updater publishes a copy under each selected bot’s `.claude/skills/`. Update the authored source and publish through the managed Git updater. [Skill publication](../fleet-update-lifecycle.md#refreshing-a-skills-installed-copies)
 
-**MCP fragments** are small JSON files containing one (or a few) MCP server definitions, with `${ENV_VAR}` placeholders. The compositor merges them into a single `.mcp.json` per bot.
+**Connectors** are the services a bot can use, one folder each: `connector.yaml` holds the MCP server (if there is one), the keys and the tools, with `${ENV_VAR}` placeholders, and `guide.md` is the text a bot reads. The compositor merges the servers a bot lists into a single `.mcp.json` per bot. [The format](../../library/connectors/README.md)
 
 **Guardrails** are composable rule sets (`no-push-main`, `pii-protection`, `dbt-safety`). Each is appended to the bot's CLAUDE.md as a self-contained section.
 
@@ -131,7 +129,7 @@ The managed Git checkout and Python environment live under the installation dire
 ```
 runtime/bots/<name>/
 ├── CLAUDE.md                ← composed from expertise + voice + all library sections
-├── .mcp.json                ← merged from library/mcp/ fragments
+├── .mcp.json                ← merged from the servers in library/connectors/
 ├── bot.conf                 ← env exports for claudlobby/_runtime_scripts/start-bot.sh
 ├── .claude/
 │   ├── settings.local.json  ← memory dir, permissions, sandbox, hooks
@@ -164,7 +162,7 @@ runtime/bots/<name>/
 14. Workstreams                the fleet manager only
 15. Projects                   auto-generated for managers (from projects.yaml, else derived from the bots)
 16. Resources                  library/resources/<each>.md
-17. Integrations               library/integrations/<each>.md (auto-paired with mcp)
+17. Integrations               library/connectors/<each>/guide.md (auto-paired with mcp)
 18. Principles                 library/principles/<each>.md
 19. Permissions                library/permissions/<each>.md
 20. Protocols                  library/protocols/<each>.md

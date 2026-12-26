@@ -244,6 +244,7 @@ def required_vars(bot: BotConfig, paths: Paths) -> list[RequiredVar]:
 
     # --- MCP fragment contracts ---
     seen_mcp: set[str] = set()
+    said: set[tuple] = set()  # each server's file, with each key it names
     for entry in bot.mcp:
         if entry.name in seen_mcp:
             continue
@@ -265,6 +266,7 @@ def required_vars(bot: BotConfig, paths: Paths) -> list[RequiredVar]:
         # whose permuted slots would mis-bind silently.
         for cv in iter_operator_contract_vars(contract, entry, shipped=server.shipped):
             out.append(cv._replace(origin=f"mcp/{entry.name}"))
+        said |= {(server.path, var_name) for var_name in contract}
 
     # --- Integration doc contracts ---
     # The composer's own effective set: the explicit list plus every
@@ -288,8 +290,8 @@ def required_vars(bot: BotConfig, paths: Paths) -> list[RequiredVar]:
                 _log.warning("failed to parse frontmatter in %s, skipping", guide.path)
             continue
         for var_name, meta in contract.items():
-            if not isinstance(meta, dict):
-                continue
+            if not isinstance(meta, dict) or (guide.path, var_name) in said:
+                continue  # one folder is one declaration: its server has named this key
             default_tier = meta.get("default_tier", "fleet")
             # Integration-doc frontmatter is the OTHER declaration surface for
             # the same two facts, and it is backfilled and gated exactly like
@@ -320,9 +322,9 @@ def required_vars(bot: BotConfig, paths: Paths) -> list[RequiredVar]:
 def _reconcile_secret(records: list[ContractVar]) -> list[ContractVar]:
     """Make ``secret`` independent of traversal order for a both-surface var.
 
-    11 real vars are declared on BOTH surfaces (e.g. ``PRINTIFY_API_KEY`` in
-    both ``library/mcp/printify.json`` and ``library/integrations/printify.md``),
-    and this function emits a record per declaration — so without reconciling,
+    A var can be declared on BOTH surfaces (a fleet's own server file and the
+    shipped guide of the same service, or two services that share a key), and
+    this function emits a record per declaration — so without reconciling,
     the same var arrives twice carrying two different answers to "is this a
     credential", and which one a consumer sees is decided by walk order. **A
     required field whose value depends on file traversal order is not a

@@ -1,0 +1,69 @@
+title: Snowflake
+
+keys:
+  SNOWFLAKE_ACCOUNT:
+    description: Snowflake account identifier
+    level: fleet
+    secret: false
+  SNOWFLAKE_USER:
+    description: Snowflake username
+    level: fleet
+    secret: true
+  SNOWFLAKE_ROLE:
+    description: Snowflake role
+    level: fleet
+    secret: false
+  SNOWFLAKE_WAREHOUSE:
+    description: Snowflake warehouse name
+    level: fleet
+    secret: false
+  SNOWFLAKE_DATABASE:
+    description: Snowflake database name
+    level: fleet
+    secret: false
+  SNOWFLAKE_PRIVATE_KEY_PATH:
+    description: Path to Snowflake RSA private key
+    level: fleet
+    secret: true
+    either: SNOWFLAKE_PRIVATE_KEY
+    docs: &snowflake-docs
+      - https://docs.snowflake.com/en/developer-guide/snowflake-rest-api/authentication
+      - https://docs.snowflake.com/en/developer-guide/sql-api/authenticating
+      - https://docs.snowflake.com/en/developer-guide/snowflake-rest-api/reference/database
+      - https://docs.snowflake.com/en/developer-guide/snowflake-rest-api/setting-context
+      - https://docs.snowflake.com/en/sql-reference/sql/show-databases
+      - https://docs.snowflake.com/en/user-guide/key-pair-auth-troubleshooting
+      - https://raw.githubusercontent.com/snowflakedb/snowflake-rest-api-specs/main/specifications/common.yaml
+    read: 2026-12-19
+    check: &snowflake
+      kind: snowflake
+      # Listing databases starts no warehouse, so it costs nothing.
+      request: GET https://${SNOWFLAKE_ACCOUNT}.snowflakecomputing.com/api/v2/databases?showLimit=1
+      reads: [SNOWFLAKE_USER]
+      send:
+        Accept: application/json
+        X-Snowflake-Authorization-Token-Type: KEYPAIR_JWT
+        X-Snowflake-Role: ${SNOWFLAKE_ROLE:-}
+      shape: {SNOWFLAKE_ACCOUNT: "[A-Za-z0-9][A-Za-z0-9_.-]*"}
+      # Snowflake answers 390144 to every token it refuses, whatever is wrong:
+      # the key, the account, the user, or the clock that dated the token.
+      error: code
+      codes:
+        rejected: [390144]
+      refused: the private key, SNOWFLAKE_ACCOUNT or SNOWFLAKE_USER may be wrong
+      # Half the minute Snowflake allows, for the time the request takes.
+      clock: 30
+      # A role the user does not have can be refused with the same statuses,
+      # which Snowflake's pages do not settle.
+      rejected: []
+      lacks_permission: []
+      reaches: {database: .}
+      needs: sign in as the user, with the bot's role, and read what it may see
+  SNOWFLAKE_PRIVATE_KEY:
+    description: Snowflake RSA private key (inline)
+    level: fleet
+    secret: true
+    either: SNOWFLAKE_PRIVATE_KEY_PATH
+    docs: *snowflake-docs
+    read: 2026-12-19
+    check: *snowflake

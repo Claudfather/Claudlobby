@@ -1,0 +1,13 @@
+title: Granola
+
+server:
+  command: npx
+  args: [-y, mcp-remote@0.1.38, 'https://mcp.granola.ai/mcp', --port, '${GRANOLA_MCP_PORT}']
+  as_of: 2026-07-22
+  keys:
+    GRANOLA_MCP_PORT:
+      description: Port for Granola MCP remote proxy
+      level: fleet
+      secret: false
+  tools:
+    all: [get_meeting_transcript, get_meetings, list_meeting_folders, list_meetings, query_granola_meetings]

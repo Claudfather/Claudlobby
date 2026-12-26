@@ -1,0 +1,11 @@
+title: Docker
+
+server:
+  command: npx
+  args: [-y, docker-mcp@1.0.0]
+  as_of: 2026-05-09
+  tools:
+    all:
+      [list_containers, list_images, list_networks, list_volumes, fetch_container_logs, start_container,
+       stop_container, create_container, remove_container, recreate_container, run_container, build_image, pull_image,
+       push_image, remove_image, create_network, remove_network, create_volume, remove_volume]

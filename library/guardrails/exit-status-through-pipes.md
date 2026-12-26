@@ -27,7 +27,7 @@ The generalisation is stated because it was independently rediscovered, not beca
 
 | tool | shape | where it is recorded |
 |---|---|---|
-| `gh` | `gh api … \| head` returned rc `0` against a body reading `Bad credentials`, under a fleet-wide 401 | `library/integrations/github.md` |
+| `gh` | `gh api … \| head` returned rc `0` against a body reading `Bad credentials`, under a fleet-wide 401 | `library/connectors/github/guide.md` |
 | `pytest` | piping into `grep` captures grep's status, which is only ever 0 or 1, laundering every broken run into "this is evidence" | repo `CLAUDE.md` |
 | `claudron` | `claudron status` on a directory with no vault exits **rc 3**; taken through `\| head` it reads `0` | measured 2026-08-17 |
 
@@ -42,6 +42,6 @@ and why a checked helper is tracked separately (claudlobby #1066). Treat the rul
 not a solved problem.
 
 **Related, and deliberately not restated here:** the `gh`-specific rungs — which `gh` surfaces stay alive
-under a 403, and the 401-versus-403 discriminator — live in `library/integrations/github.md`. The
+under a 403, and the 401-versus-403 discriminator — live in `library/connectors/github/guide.md`. The
 send-side shell hazards (history expansion on `!word`, backticks as command substitution inside
 double quotes) are in the `dispatch` protocol and `library/lessons/tmux-dispatch-shell-expansion.md`.

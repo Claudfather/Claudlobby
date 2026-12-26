@@ -67,7 +67,7 @@ The brain of the fleet. Converses freely, delegates to workers, monitors health.
 | Home Assistant | Smart home (optional) |
 | Docker | Container management (optional) |
 
-Gmail and Google Calendar have no `library/mcp/` fragment: equip `integrations: [gmail, google-calendar]` (the Claude account's connectors) or `mcp: [gws]`.
+Gmail and Google Calendar have no MCP server in `library/connectors/`: equip `integrations: [gmail, google-calendar]` (the Claude account's connectors) or `mcp: [gws]`.
 
 ### Project Skills
 
