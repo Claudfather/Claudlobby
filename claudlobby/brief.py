@@ -153,8 +153,10 @@ _PROBLEM_WIDTH = 60
 # What `fleet notify` writes anew into each alert: the same alert told twice differs in these alone.
 _ALERT_STAMPS = ("at", "request_id")
 
-# The fleet's events that the brief's key problems section already tells.
+# The fleet's events that the brief's key problems section already tells. For the alert chat the key check
+# records its message a second time, under a type that fleet-pulse can write too: there only the key check's own.
 _KEY_PROBLEM_EVENTS = ("key_problem_opened", "key_problem_reminded")
+_ALERT_CHAT_EVENTS = ("alert_pair_unreachable", "alert_target_refused")
 
 _OWN_ALERTS = ("alerts shown are this bot's own critical events; fleet- and host-level alerts (disk_high, "
                "memory_high, reload_failed, ...) are not read here, so absence of an alert is not evidence of health")
@@ -736,7 +738,7 @@ def _computer_alerts(session, cutoff: str) -> dict:
     found: dict[str, dict] = {}
     if session.conn.execute(session.pr.FLEET_UID_SQL, ("_host",)).fetchone():  # else nothing was ever recorded for it
         for event in session.pr.fleet_events(session.conn, "_host", since=cutoff, critical_only=True):
-            kind, at = event["type"], event["_occurred_at"]
+            kind, at = event["type"], event["ts"]
             one = found.pop(kind, {"type": kind, "count": 0, "first": at})
             found[kind] = one | {"count": one["count"] + 1, "last": at}
     return {"events": sum(one["count"] for one in found.values()), "operator_command": _OPERATOR_COMMAND,
@@ -806,9 +808,11 @@ def _alerts_section(
               "what happened before is unknown")
     if not team:
         return {"window_hours": ALERT_WINDOW_H, **group(events, bot_id)}
+    from .key_problems import SOURCE as KEY_CHECK
     names = (bot_id.lower(), f"bot:{session.fleet}/{bot_id}".lower())  # an alias in another case keeps its prefix
     own = [event for event in events if event["bot"].lower() in names]
-    shared = [event for event in events if event["bot"] == "fleet" and event["type"] not in _KEY_PROBLEM_EVENTS]
+    shared = [event for event in events if event["bot"] == "fleet" and event["type"] not in _KEY_PROBLEM_EVENTS
+              and not (event["type"] in _ALERT_CHAT_EVENTS and event["source"] == KEY_CHECK)]
     return {"window_hours": ALERT_WINDOW_H, **group(own, bot_id),
             "team": group(shared, "fleet", "in the team's alerts, "), "computer": computer}
 
@@ -1268,7 +1272,9 @@ def format_brief(brief: dict) -> str:
         out.append("  (unavailable — see DEGRADED)")
     else:
         window = f"last {alerts['window_hours']}h, UTC{mark('alerts')}"
-        whole = all(entry["issue"] == "#2109" for entry in gaps)  # this section's own bound, always there
+        # #2109 is this section's own bound, always there. #1600 with a number is a group whose list was cut:
+        # such a group is never empty, so what is said of an empty one does not hang on it.
+        whole = all(entry["issue"] == "#2109" or (entry["issue"] == "#1600" and entry["count"]) for entry in gaps)
         if alerts["problems"]:
             out.append(f"ALERTS: {problems_text(alerts, 'critical event')}, {window}")
         elif whole:
