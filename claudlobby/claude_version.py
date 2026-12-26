@@ -46,22 +46,34 @@ class Measurement(NamedTuple):
         return self.version is not None
 
 
+class Report(NamedTuple):
+    """The door's account of the program a start runs (``--report``)."""
+
+    source: str | None  #: env, setup, staged or path; None for a binary the caller named
+    path: str | None  #: the file measured; None when nothing resolved
+    launch_path: str | None  #: the PATH a bot session launches under
+    state: str  #: measured, failed, unread (the measurement did not happen) or missing
+    version: str | None  #: X.Y.Z, only when measured
+    why: str | None  #: why there is no version; None when there is one
+
+
+_STATES = ("measured", "failed", "unread", "missing")
+
+
 def door_path(paths: Paths) -> Path:
     return paths.lib / "claude-version.sh"
 
 
-def measure(paths: Paths, binary: str | None = None, *, launch_path: str | None = None) -> Measurement:
-    """Measure ``binary``, or with ``None`` the binary the fleet launches.
+def _run_door(paths: Paths, args: list[str], launch_path: str | None):
+    """Run the door. Returns ``(process, None)``, or ``(None, why)`` when it could not run.
 
     The child's environment is built, not inherited, so a caller's own session
     cannot redirect the answer. ``CLAUDE_BIN`` passes through when set, because
     start-bot.sh launches it when set and the answer must be the runtime's.
-    A lifecycle caller can supply its composed launch PATH so version helpers
-    and executable dependencies resolve as they do in that bot, not its updater.
     """
     script = door_path(paths)
     if not script.is_file():
-        return Measurement(None, f"the version door {script} is not there")
+        return None, f"the version door {script} is not there"
     env = {
         "PATH": launch_path if launch_path is not None else os.environ.get("PATH", "/usr/bin:/bin"),
         "HOME": os.environ.get("HOME", str(Path.home())),
@@ -75,10 +87,9 @@ def measure(paths: Paths, binary: str | None = None, *, launch_path: str | None 
         env["CLAUDLOBBY_INSTALLATION"] = str(installation.directory)
     if os.environ.get("CLAUDE_BIN"):
         env["CLAUDE_BIN"] = os.environ["CLAUDE_BIN"]
-    argv = ["bash", str(script)] + ([] if binary is None else [binary])
     try:
         proc = subprocess.run(  # noqa: S603 — fixed argv, no shell
-            argv,
+            ["bash", str(script), *args],
             capture_output=True,
             text=True,
             env=env,
@@ -86,7 +97,19 @@ def measure(paths: Paths, binary: str | None = None, *, launch_path: str | None 
             check=False,
         )
     except (OSError, subprocess.SubprocessError) as exc:
-        return Measurement(None, f"could not run the version door {script}: {exc}")
+        return None, f"could not run the version door {script}: {exc}"
+    return proc, None
+
+
+def measure(paths: Paths, binary: str | None = None, *, launch_path: str | None = None) -> Measurement:
+    """Measure ``binary``, or with ``None`` the binary the fleet launches.
+
+    A lifecycle caller can supply its composed launch PATH so version helpers
+    and executable dependencies resolve as they do in that bot, not its updater.
+    """
+    proc, problem = _run_door(paths, [] if binary is None else [binary], launch_path)
+    if proc is None:
+        return Measurement(None, problem)
     out = proc.stdout.strip()
     if proc.returncode == 0 and _VERSION.fullmatch(out):
         return Measurement(out, None)
@@ -95,7 +118,29 @@ def measure(paths: Paths, binary: str | None = None, *, launch_path: str | None 
         return Measurement(None, err[len(_REFUSAL_PREFIX) :][:400])
     return Measurement(
         None,
-        f"the version door {script} exited {proc.returncode}"
+        f"the version door {door_path(paths)} exited {proc.returncode}"
         f"{': ' + err[:400] if err else ''}"
         f"{' and printed ' + repr(out[:80]) if out else ''}",
     )
+
+
+def report(paths: Paths, binary: str | None = None, *, launch_path: str | None = None) -> Report:
+    """The program a start runs (or ``binary``), with its version or why it has none.
+
+    A door that cannot be run, or that answers something else, is ``unread``:
+    it says nothing about the program itself.
+    """
+    args = ["--report"] + ([] if binary is None else [binary])
+    proc, problem = _run_door(paths, args, launch_path)
+    if proc is None:
+        return Report(None, binary, None, "unread", None, problem)
+    rows = dict(line.split("=", 1) for line in proc.stdout.splitlines() if "=" in line)
+    state = rows.get("state")
+    version = rows.get("version") if state == "measured" else None
+    if proc.returncode != 0 or state not in _STATES or (
+            state == "measured" and not _VERSION.fullmatch(version or "")):
+        err = proc.stderr.strip()
+        why = f"the version door {door_path(paths)} exited {proc.returncode}{': ' + err[:400] if err else ''}"
+        return Report(None, binary, None, "unread", None, why)
+    return Report(rows.get("source") or None, rows.get("path") or None, rows.get("launch_path") or None,
+                  state, version, rows.get("why", "")[:400] or None)

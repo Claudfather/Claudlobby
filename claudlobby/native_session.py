@@ -268,6 +268,43 @@ def _provider_session(bot_dir, account, current):
     return identity
 
 
+def running_version(bot_dir):
+    """The Claude Code version the bot's running session started with.
+
+    ``(True, "X.Y.Z")`` when Claude Code's own record for the recorded process
+    names this session, ``(False, None)`` when that process is gone, and
+    ``(None, None)`` when it cannot be told. A report for a person (`host
+    doctor`), so nothing here raises or decides anything: it reads the bot's
+    receipt and that one process's record, and never enumerates either.
+    """
+    try:
+        current = read(Path(bot_dir))
+        pid = int(current["process"].split(":")[1])
+        if pid <= 0:
+            return None, None
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False, None
+        path = _plain(Path(current["account"]) / "sessions" / f"{pid}.json")
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as stream:
+            content = stream.read(TAIL_BYTES + 1)
+        record = json.loads(content) if len(content) <= TAIL_BYTES else {}
+        if (record.get("pid") != pid or record.get("sessionId") != current["session_id"]
+                or record.get("cwd") != current["cwd"]
+                or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", record["version"])):
+            return None, None
+        # A process id is reused. Where the record's start is this kernel's tick
+        # count, a process that started at another time is not the session.
+        started, table = str(record.get("procStart", "")), Path(f"/proc/{pid}/stat")
+        if started.isdigit() and table.exists() and table.read_text().rpartition(")")[2].split()[19] != started:
+            return False, None
+        return True, record["version"]
+    except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError):
+        return None, None
+
+
 def _launch_identity(bot_dir, account, launch, current):
     """The provider's proof that the observed pane runs this pending launch (#2748).
 

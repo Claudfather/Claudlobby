@@ -235,7 +235,7 @@ def test_a_fleet_without_claude_bots_has_no_line():
 
 
 def session(tmp_path, *, pid, version="2.1.350", receipt_session=None, record_session=None,
-            record_cwd=None, write_record=True):
+            record_cwd=None, write_record=True, started=None):
     """A bot's receipt and Claude Code's record for the process it names."""
     bot_dir = (tmp_path / "bot").resolve()
     account = (tmp_path / "account").resolve()
@@ -249,13 +249,20 @@ def session(tmp_path, *, pid, version="2.1.350", receipt_session=None, record_se
     if write_record:
         (account / "sessions" / f"{pid}.json").write_text(json.dumps({
             "pid": pid, "sessionId": record_session or sid, "cwd": record_cwd or str(bot_dir),
-            "version": version}))
+            "version": version, **({} if started is None else {"procStart": started})}))
     return bot_dir
 
 
 def test_a_running_session_says_its_version(tmp_path):
     bot_dir = session(tmp_path, pid=os.getpid())
     assert native_session.running_version(bot_dir) == (True, "2.1.350")
+
+
+@pytest.mark.skipif(not Path("/proc/self/stat").exists(), reason="needs a Linux process table")
+def test_a_reused_process_id_is_not_the_bots_session(tmp_path):
+    mine = Path("/proc/self/stat").read_text().rpartition(")")[2].split()[19]
+    assert native_session.running_version(session(tmp_path, pid=os.getpid(), started=mine)) == (True, "2.1.350")
+    assert native_session.running_version(session(tmp_path, pid=os.getpid(), started="1")) == (False, None)
 
 
 def test_a_process_that_is_gone_is_not_running(tmp_path):

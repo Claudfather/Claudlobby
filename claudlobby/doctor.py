@@ -1471,9 +1471,11 @@ def check_goal_binding(
 
 
 def run_doctor(fleet: FleetConfig, paths: Paths, *,
-               delivery: bool = True, live: bool = False) -> DoctorReport:
+               delivery: bool = True, live: bool = False, claude=None) -> DoctorReport:
     """Run all doctor checks and return the report. Only ``live`` lets the
-    `credentials` rung contact a provider (`check_credentials`)."""
+    `credentials` rung contact a provider (`check_credentials`). ``claude`` is
+    the run's `claude_doctor.ClaudeCode`; without one, nothing about Claude
+    Code is checked and no program is started for it."""
     report = DoctorReport()
     # Resolved ONCE for the three rungs that ask the same question (#1680):
     # ignition_doors goes through the switch cascade, which shells out to
@@ -1510,6 +1512,8 @@ def run_doctor(fleet: FleetConfig, paths: Paths, *,
     check_credentials(fleet, paths, report, live=live, declared=declared)
     check_claudron(fleet, paths, report, migration_reader=migration_reader)
     check_workstream_residual(fleet, paths, report)
+    if claude is not None:
+        claude.check_fleet(fleet, report, paths)
     return report
 
 
