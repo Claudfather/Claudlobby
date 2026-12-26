@@ -122,11 +122,18 @@ def _one_line(said: object) -> str:
     return " ".join("".join(char for char in text if char.isprintable() or char.isspace()).split())
 
 
+def _up_to_a_cut(text: str) -> str:
+    """``text`` up to where it was cut: at Claude Code's mark "… [+N chars]", or at a last ellipsis."""
+    return re.sub(r"(?:… ?\[\+.*|…|\.\.\.)$", "", text).rstrip()
+
+
 def _own_description(job: dict) -> str:
     """The bot's own description of a job on one line, "" for a job without one of its own."""
-    said, command = _one_line(job.get("description")), _one_line(job.get("command"))
-    start = re.sub(r"(?:…|\.\.\.)$", "", said).rstrip()
-    return "" if command.startswith(start) or said.startswith(command) else said
+    said = _one_line(job.get("description"))
+    if job["type"] == "monitor" and "command" not in job:  # it listens to a server and runs no command
+        return said
+    start, command = _up_to_a_cut(said), _up_to_a_cut(_one_line(job.get("command")))
+    return "" if command.startswith(start) or start.startswith(command) else said
 
 
 def background_note(stop_input: bytes) -> str:
