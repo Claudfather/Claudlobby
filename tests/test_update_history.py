@@ -193,10 +193,15 @@ def test_an_update_that_is_not_finished_and_one_that_changed_only_settings(compu
 
 
 def test_a_refused_update_says_that_no_bot_was_stopped_for_it(computer):
+    """The updater refuses only a change of a team's mission or projects, and before it stops a bot."""
     computer.log((NONE, A, at("10:00:00"), "checkout"))
-    computer.record(A, B, mission_refused=True)
+    edit = {"kind": "projects", "fleet": "example", "authority": "operator",
+            "change": {"op": "add", "name": "second", "origin": {"local": "/home/example/second.git"}},
+            **dict.fromkeys(("snapshot", "source", "proposed", "review"), "1" * 64)}
+    computer.record(A, A, mission_refused=True, mission_edit=edit, finalized=False, config_fingerprint=None,
+                    config_committed=False, git_complete=False, coverage=None, job_dispatch=None)
     assert computer.ask()["updates"][0]["result"] == "refused"
-    assert "Newest update, aaaaaaaaa to bbbbbbbbb: refused, no bot was stopped for it." in computer.read()
+    assert "Newest update, aaaaaaaaa, no change of version: refused, no bot was stopped for it." in computer.read()
 
 
 @pytest.mark.parametrize("record", ["not json", '{"schema": 1}', "[]", None])
