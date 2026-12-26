@@ -45,10 +45,12 @@ from ..paths import tmux_socket_for_bot
 from ..stop_record import deliberate_stop
 from ..stop_request import NOW, StopRequest, on_record
 from ..turn_marks import NONE, step, turn_marks
+from .mission_read import with_names
 from .owner_access import AccessDenied, AccessUnavailable
 
 STOP, STOP_NOW, KEEP, START = DO = ("stop", "stop_now", "keep", "start")
 #: The stop card's exact keys, and one bot's on it. ``starting``: a start of this team is under way, and ends too.
+#: Both cards have ``names`` beside them where a person gave some (``mission_read.with_names``).
 CARD_KEYS = ("bots", "expires_at", "fleet", "now", "starting")
 BOT_KEYS = ("bot", "lead", "state", "step")
 #: The start card's, where a bot is also ``down``: no session answers and nobody stopped it.
@@ -301,6 +303,7 @@ def plan_running(access, package, fleet, do):
     else:
         plan.card |= {"now": do == STOP_NOW, "starting": starting == fleet, "bots": [
             {"bot": bot.name, "lead": bot.lead, "state": bot.state, "step": bot.step} for bot in bots]}
+    plan.card = with_names(plan.card, root, package.installation, [(fleet, bot.name) for bot in bots])
     return plan
 
 

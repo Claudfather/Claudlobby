@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shlex
 from pathlib import Path
 import shutil
 import sqlite3
@@ -261,14 +262,21 @@ def _candidate_case(tmp_path, monkeypatch):
                             changes={target: SimpleNamespace(after={**state, "sha256": _sha(unspliced[target])}
                                                              if target in unspliced else state)
                                      for target, state in previous.items()})
-    monkeypatch.setattr(edit, "_render", lambda package, snapshot, path, content: prior)
+    # The same teams with the reviewed splice, as this stage renders them itself.
+    ours = {_sha(data): data for data in rendered.values() if data is not None}
+    spliced = SimpleNamespace(inputs=inputs, effects=effects, contents=ours,
+                              changes={target: SimpleNamespace(after={**previous[target], "sha256": _sha(data)}
+                                                               if data is not None else previous[target])
+                                       for target, data in rendered.items()})
+    monkeypatch.setattr(edit, "_render", lambda package, snapshot, path, content, updated=None:
+                        prior if updated is None else spliced)
 
     def check(contents=rendered, extra=None, inputs=inputs, package=None, candidate_source=None, **overrides):
         stand_in = _Rendered(contents, {**previous, **(extra or {})}, effects, inputs)
         edit.check_candidate({**current, **overrides}, candidate, stand_in, edit_record, package=package,
                              candidate_source=candidate_source)
 
-    return SimpleNamespace(check=check, rendered=rendered, prior=prior, previous=previous, bots=bots, other=other,
+    return SimpleNamespace(check=check, rendered=rendered, prior=prior, spliced=spliced, previous=previous, bots=bots, other=other,
                            stamp=stamp, other_stamp=other_stamp, inputs=inputs, package_file=package_file,
                            current=current, candidate=candidate, record=edit_record, effects=effects)
 
@@ -279,7 +287,7 @@ def test_the_candidate_check_allows_the_splice_and_nothing_else(tmp_path, monkey
     case = _candidate_case(tmp_path, monkeypatch)
     case.check()
     lead_conf = str(case.bots["lead"] / "bot.conf")
-    # A projects line other than the reviewed list.
+    # A team file other than the reviewed change gives.
     with pytest.raises(MissionConflict, match="reviewed change"):
         case.check({**case.rendered, lead_conf: _conf("first-project", "second-project")})
     # An output outside the team's files.
@@ -294,17 +302,17 @@ def test_the_candidate_check_allows_the_splice_and_nothing_else(tmp_path, monkey
         case.check({**case.rendered, case.other_stamp: _stamped("other", "e" * 64, "candidate")})
     with pytest.raises(MissionConflict, match="stamp"):
         case.check({**case.rendered, case.stamp: _stamped("sample", "e" * 64, "candidate")})
-    # A stamp whose mode is not the unspliced render's.
-    unspliced = case.prior.changes[case.other_stamp]
-    case.prior.changes[case.other_stamp] = SimpleNamespace(after={**unspliced.after, "mode": 0o600})
+    # A stamp whose mode is not the one this stage renders.
+    ours = case.spliced.changes[case.other_stamp]
+    case.spliced.changes[case.other_stamp] = SimpleNamespace(after={**ours.after, "mode": 0o600})
     with pytest.raises(MissionConflict, match="stamp"):
         case.check()
-    case.prior.changes[case.other_stamp] = unspliced
-    # An output unchanged since publication that the unspliced declaration no longer renders.
-    case.prior.changes[case.other] = SimpleNamespace(after={**case.previous[case.other], "sha256": "0" * 64})
+    case.spliced.changes[case.other_stamp] = ours
+    # An output unchanged since publication that this stage doesn't render so.
+    case.spliced.changes[case.other] = SimpleNamespace(after={**case.previous[case.other], "sha256": "0" * 64})
     with pytest.raises(MissionConflict, match="other generated"):
         case.check()
-    case.prior.changes[case.other] = SimpleNamespace(after=case.previous[case.other])
+    case.spliced.changes[case.other] = SimpleNamespace(after=case.previous[case.other])
     # A team file the unspliced declaration no longer renders as published: only the splice may explain a change.
     case.prior.changes[str(case.bots["engineer"] / "CLAUDE.md")] = SimpleNamespace(after={"sha256": "0" * 64})
     with pytest.raises(MissionConflict, match="published files differ"):
@@ -424,7 +432,9 @@ def _team_files(paths):
 
 
 def _projects_line(paths, bot):
-    return edit._projects_line((paths.bot_runtime(bot) / "bot.conf").read_bytes())
+    (line,) = [line for line in (paths.bot_runtime(bot) / "bot.conf").read_text().splitlines()
+               if line.startswith("export CLAUDLOBBY_PROJECTS=")]
+    return shlex.split(line.removeprefix("export CLAUDLOBBY_PROJECTS="))[0]
 
 
 def test_preview_refusals_on_a_started_computer(tmp_path, monkeypatch, scratch_plane_env):

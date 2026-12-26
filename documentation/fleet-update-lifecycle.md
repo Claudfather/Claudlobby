@@ -365,7 +365,7 @@ The texts stay on the host, in `state/mission-texts/`, readable only by the acco
 Missions replaced before this was added were not kept.
 
 Mission editing is available on the command line (`claudlobby config mission ...`), and from the
-workspace as a run that the person confirms on [one card](architecture/front-end-contract.md#changing-a-mission).
+workspace as a run that the person confirms on [one card](architecture/front-end-contract.md#changing-a-team-or-a-bot).
 The website's connections, both the HTTPS connection and the SSH carrier, refuse every
 `mission-*` operation with 403.
 

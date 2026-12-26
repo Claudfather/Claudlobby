@@ -73,6 +73,12 @@ def test_the_lead_reads_one_plain_line():
     assert planned_restart.lead_notice(2, 0, reason="update") == (
         "Your team restarted for an update and is back. 2 messages sent during the restart "
         "reached their teammates. Carry on with your work.")
+    assert planned_restart.lead_notice(0, 0, reason="team change") == (
+        "Your team restarted for a change of a team and is back. Carry on with your work.")
+    assert [planned_restart.restart_reason({"mission_edit": edit}) for edit in (
+        {"kind": "settings"}, {"kind": "projects"}, {}, None)] == ["team change", "projects change", "update", "update"]
+    assert [planned_restart.lead_warning(reason=reason).split(" is about")[0] for reason in (
+        "team change", "projects change", "update")] == ["A change of a team", "A projects change", "An update"]
     one = planned_restart.lead_notice(1, 1, reason="projects change")
     assert "1 message sent during the restart reached its teammate." in one
     assert "1 message sent during the restart could not be confirmed; ask the teammate before sending again." in one

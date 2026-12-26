@@ -61,7 +61,7 @@ from tests import (test_host_install as host, test_host_start_again as again, te
                    test_plane_owner_connected_http as reads_door, test_plane_owner_setup_http as setup_door,
                    test_key_problems as key_check, test_plane_problems_read as problem_rows,
                    test_projects_read as projects_read, test_team_answer as answer_run,
-                   test_team_mission as mission_run, test_team_projects as project_run, test_team_run as team_run,
+                   test_team_projects as project_run, test_team_run as team_run,
                    test_team_run_choices as by_choice,
                    test_fleet_stop as fleet_stop, test_team_running as running_team,
                    test_team_start as team_start)
@@ -81,8 +81,8 @@ from tests.test_plane_workspace_assertion import profile  # noqa: F401
 from tests.test_replace_claude_signin import CODE, replacing  # noqa: F401
 from tests.test_setup_commands import team_setup  # noqa: F401
 from tests.test_task_operations import estate  # noqa: F401
-from tests.test_team_mission import press  # noqa: F401
 from tests.test_team_projects import running  # noqa: F401
+from tests.test_team_settings import press  # noqa: F401
 
 READS, ACTIONS, SETUP = reads_door.PREFIX + "read/", actions_door.PREFIX, setup_door.PREFIX
 #: Midnight in Berlin before the samples' own moment; a plus sign has to be written as %2B in an address.
@@ -337,7 +337,7 @@ def reads(tmp_path, profile, monkeypatch, moment):  # noqa: F811
     quiet = computer("quiet")
     team = Team(quiet, moment)
     monkeypatch.setattr(view, "missions", lambda root, installation: {  # this computer has no saved configuration
-        FLEET: {"mission": "Keep the shop's website up to date.", "mission_more": False, "mission_change": None,
+        FLEET: {"mission": "Keep the shop's website up to date.", "mission_more": False, "settings_change": None,
                 "projects_change": None}})
     moment.ago(minutes=5)
     team.scan(library)
@@ -1389,28 +1389,33 @@ def project(owner_clock, running, press, profile, tmp_path, monkeypatch):  # noq
 
 
 @pytest.fixture
-def mission(owner_clock, press):
+def settings(owner_clock, press):
     samples, job = Samples(), press.computer.case.run_job
 
-    def run(case, *asked, **how):
-        text, target = [*asked, "team"][:2]
-        ran(samples, "mission", case, {"mission": {"fleet": FLEET, "target": target, "text": text}},
-            lambda: press.channel, lambda: press(text, target, **how))
+    def run(case, wanted, target="team", **how):
+        ran(samples, "settings", case, {"settings": {"fleet": FLEET, "target": target, "set": wanted}},
+            lambda: press.channel, lambda: press(wanted, target, **how))
         return press.told()
 
-    run("said-no", "Sell tea to people who like it.", decline=True)
-    told = {"changing": run("a-teams-mission", "Sell tea to people who like it.")}
-    run("a-change-already-runs", "Sell coffee.")
+    words = {"mission": "Sell tea to people who like it."}
+    run("said-no", words, decline=True)
+    told = {"changing": run("a-teams-mission", words)}
+    run("a-change-already-runs", {"mission": "Sell coffee."})
     job()
     told["done"] = press.told()
-    run("the-same-words", "Sell tea to people who like it.")
-    run("a-bots-mission", "Build what the lead asks for.", "bot:engineer")
+    run("the-same-words", words)
+    run("four-things-of-a-bot", {"mission": "Build what the lead asks for.", "name": "Zo\u00eb", "voice": "deadpan-wit",
+                                 "model": "haiku"}, "bot:engineer")
     job()
-    run("two-paragraphs", "Sell tea.\n\nSell coffee.")
-    run("could-not-start", "Sell coffee.")
+    run("a-name-another-has", {"name": "Reviewer"}, "bot:engineer")
+    run("a-name-that-reads-like-the-person", {"name": "You"}, "bot:engineer")
+    run("a-teams-name", {"name": "B\u00fcro am Markt"})
+    job()
+    run("two-paragraphs", {"mission": "Sell tea.\n\nSell coffee."})
+    run("could-not-start", {"voice": None}, "bot:engineer")
     press.waits_in_vain("web-app/engineer")
     told["refused"] = press.told()
-    samples.add("runs/mission", "what-the-overview-says", **told)
+    samples.add("runs/settings", "what-the-overview-says", **told)
     return samples
 
 
@@ -1656,7 +1661,7 @@ def start_again(tmp_path, monkeypatch):  # noqa: F811
 
 
 WORLDS = ("reads", "actions", "setup", "projects", "signin", "replacement", "team", "choices", "link", "link_over_run", "first_setup", "root", "project",
-          "mission", "answers", "question_answers", "run_team", "updates", "start_again")
+          "settings", "answers", "question_answers", "run_team", "updates", "start_again")
 
 
 @pytest.mark.parametrize("world", WORLDS)

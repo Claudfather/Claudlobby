@@ -67,9 +67,11 @@ class MissionConflict(UpdateError):
 
 
 # The record's `mission_edit` slot holds a reviewed one-team declaration edit: a mission
-# (no `kind`, the original shape) or a team's git projects (`kind: projects`).
+# (no `kind`, the original shape), a team's git projects (`kind: projects`), or what a team or a
+# bot is called, its mission, voice and model (`kind: settings`, only the changed ones in `set`).
 _MISSION_EDIT = {"fleet", "snapshot", "mission", "source", "proposed", "instructions", "authority", "review"}
 _PROJECTS_EDIT = {"kind", "fleet", "snapshot", "source", "proposed", "change", "authority", "review"}
+_SETTINGS_EDIT = {"kind", "target", "fleet", "snapshot", "source", "proposed", "set", "authority", "review"}
 # config.PROJECT_NAME_RE and _PROJECT_PATH_RE, written out: a stage may run another version.
 _PROJECT_NAME = re.compile(r"[a-z][a-z0-9-]{0,39}")
 _PROJECT_PATH = re.compile(r"/[A-Za-z0-9._/@+-]+")
@@ -88,11 +90,21 @@ def valid_projects_change(change):
             and _PROJECT_PATH.fullmatch(origin["local"]) is not None)
 
 
+def _valid_settings(target, values):
+    """`{"mission", "name", "voice", "model"}`, at least one of them, each a text (a voice may be None: no set voice).
+
+    A team has no voice and no model. What the texts may be is checked when the change is reviewed."""
+    return (valid_mission_target(target) and type(values) is dict and values != {}
+            and set(values) <= ({"mission", "name"} if target == "team" else {"mission", "name", "voice", "model"})
+            and all(isinstance(value, str) or key == "voice" and value is None for key, value in values.items()))
+
+
 def _valid_edit(edit):
     if type(edit) is not dict:
         return False
-    if edit.get("kind") == "projects":
-        shape = set(edit) == _PROJECTS_EDIT and valid_projects_change(edit["change"])
+    if edit.get("kind") in {"projects", "settings"}:
+        shape = (set(edit) == _PROJECTS_EDIT and valid_projects_change(edit["change"]) if edit["kind"] == "projects"
+                 else set(edit) == _SETTINGS_EDIT and _valid_settings(edit["target"], edit["set"]))
         digests = ("source", "proposed", "snapshot", "review")
         texts = ("fleet", "authority")
     else:
@@ -867,12 +879,13 @@ def read_update(installation, *, reader=None, written=None):
 def mission_outcome(record):
     """Retained progress plus the digests used to recognize a retry."""
     edit = record["mission_edit"]
-    projects = edit.get("kind") == "projects"
+    kind = edit.get("kind")
     outcome = {"request_id": record["request_id"], "fleet": edit["fleet"],
-               **({"kind": "projects", "change": edit["change"]} if projects
+               **({"kind": kind, "change": edit["change"]} if kind == "projects"
+                  else {"kind": kind, "target": edit["target"], "fields": sorted(edit["set"])} if kind == "settings"
                   else mission_target_fields(mission_target(edit))),
                "review": edit["review"], "phase": "refused" if record.get("mission_refused") else record["phase"]}
-    if not projects:
+    if kind is None:
         # A mission receipt keeps its original key order, so its archive is unchanged.
         outcome["mission_digest"] = _digest(edit["mission"].encode())
     return {**outcome, "config_committed": record.get("config_committed", False),
@@ -897,7 +910,7 @@ def mission_receipt(installation, fleet, request_id):
 
 
 def public_mission_outcome(kept):
-    return {key: kept[key] for key in ("request_id", "fleet", "target", "kind", "change", "phase", "config_committed",
+    return {key: kept[key] for key in ("request_id", "fleet", "target", "kind", "change", "fields", "phase", "config_committed",
                                       "dispatch", "failed_stage", "health_errors") if key in kept}
 
 
@@ -5774,7 +5787,7 @@ def _other_run(record):
     """What this run is, as the beginning of a sentence; None for an ordinary update."""
     if record.get("addition_scope") is not None:
         return "The start of a new bot" if added_bot(record) else "The start of a new team"
-    return next((said for scope, said in (("mission_edit", "The change to a mission or project"),
+    return next((said for scope, said in (("mission_edit", "The change to a team"),
                                           ("initialization_scope", "The first setup of this computer"),
                                           ("conversion_scope", "The conversion of this installation"))
                  if record.get(scope) is not None), None)
