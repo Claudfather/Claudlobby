@@ -120,7 +120,9 @@ DAMAGED = [None, 7, "text", {}, ["text"], [{}], [_row("retired-key") | {"categor
            [_row("retired-key") | {"meaning": 7}], [_row("retired-key") | {"team": ["example"]}],
            [_row("retired-key") | {"bots": "ada"}], [_row("retired-key") | {"bots": [None]}],
            [_row("retired-key") | {"key": 7}], [_row("retired-key") | {"team": "exa\x1b[2Jmple"}],
-           [_row("retired-key") | {"meaning": "two\nlines"}]]
+           [_row("retired-key") | {"meaning": "two\nlines"}],
+           *([{name: said for name, said in _row("retired-key").items() if name != left_out}]
+             for left_out in _row("retired-key"))]
 
 
 @pytest.mark.parametrize("damaged", DAMAGED)
