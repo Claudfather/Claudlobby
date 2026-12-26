@@ -8,6 +8,7 @@ import platform
 import re
 import shlex
 import subprocess
+from pathlib import Path
 from textwrap import dedent
 from types import SimpleNamespace
 
@@ -351,7 +352,9 @@ def test_a_source_checkout_names_the_unenrolled_beside_the_down(tmp_path, monkey
 
 @pytest.mark.parametrize("state, restarts, word", [
     ("activating", 2, "looping"), ("activating", 0, "starting"), ("active", 0, "over"),
-    ("activating", 0, "overdue"),
+    # Without /proc/uptime (a Mac) the shell trusts the state; the doctor asks on Linux only.
+    pytest.param("activating", 0, "overdue", marks=pytest.mark.skipif(
+        not Path("/proc/uptime").exists(), reason="the age of a start is read from /proc/uptime")),
 ])
 def test_the_start_verdict_is_the_one_the_watchdogs_use(tmp_path, monkeypatch, state, restarts, word):
     """`svc_bot_start_loop` answers with `service_is_crash_looping`'s word, from the same unit facts."""
