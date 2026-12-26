@@ -898,8 +898,9 @@ held_press_tick() {
 # closes such a turn itself when it resumes, and does not carry on. A marker that
 # begins with "background" is turn-marker.sh's note of the work that still ran when
 # the last turn had ended: its line only names what the restart ended, and a note
-# this cannot read is dropped. On the
-# first IDLE tick that tried nothing else (no reload, no later press),
+# this cannot read is dropped. So is one older than the end of a turn
+# (data/.turn-ended): the bot has worked since the restart, and the same job may
+# run again. On the first IDLE tick that tried nothing else (no reload, no later press),
 # work_resume_tick removes the marker with a plain rm, and only the run whose
 # rm succeeded types: two overlapping runs send once. It types one fixed
 # prompt, with no time in it, through pane_send_verified, idle only; for a
@@ -915,7 +916,8 @@ _WORK_RESUME_PROMPT="Recovery check: a restart cut off your last turn. Before yo
 
 work_resume_tick() {
     local rc=0 why owed re what="a restart cut off its last turn"
-    local prompt="$_WORK_RESUME_PROMPT" data='{"outcome":"submitted"}'
+    local prompt="$_WORK_RESUME_PROMPT" data='{"outcome":"submitted"}' worked=""
+    [ ! "$BOT_DIR/data/.turn-ended" -nt "$BOT_DIR/data/.interrupted" ] || worked=1
     owed=$(cat "$BOT_DIR/data/.interrupted" 2>/dev/null || true)
     if ! rm "$BOT_DIR/data/.interrupted" 2>/dev/null; then
         echo "$(ts_iso) RESUME-PROMPT — data/.interrupted was not removed (another run took it, or it cannot be removed); no prompt from this run" >> "$LOG"
@@ -928,6 +930,10 @@ work_resume_tick() {
     if [ "$owed" = signed-out ]; then
         prompt="${prompt/a restart cut off your last turn/Claude refused your sign-in during your last turn}"
         what="Claude refused its sign-in during its last turn"
+    fi
+    if [[ $owed = background* ]] && [ -n "$worked" ]; then
+        echo "$(ts_iso) RESUME-PROMPT — not needed: a turn has ended since the restart that ended the background work" >> "$LOG"
+        return 0
     fi
     if [[ $owed = background* ]]; then
         re=$'^background\n([1-9][0-9]*)\n([^\n]+)$'

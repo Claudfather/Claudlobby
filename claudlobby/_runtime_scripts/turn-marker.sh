@@ -12,8 +12,8 @@
 #                                                on an error (a usage limit,
 #                                                an API error)
 #                      removes data/.turn-open   no turn is open
-#   Stop               writes data/.turn-tasks   work the bot put in the
-#                                                background still runs
+#   Stop               writes data/.turn-tasks   a command or a monitor still
+#                                                runs in the background
 #
 # The fact is the file's modification time. Its one line names the event that
 # last wrote it, and after a StopFailure the error too ("StopFailure

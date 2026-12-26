@@ -36,8 +36,9 @@ _TOLD_ELSEWHERE = ("rate_limit", "authentication_failed")
 #: How long after its end a failed turn is news: a manager at its own usage limit takes no line
 #: for hours. Later the plane's row says it.
 _NEWS_S = 24 * 3600
-#: The background work that Claude Code ends with the session. A cloud session, for one, goes on.
-_ENDS_WITH_THE_SESSION = ("shell", "monitor", "subagent", "workflow")
+#: The background work that ends with the session for good: a command and a monitor. A cloud session goes on, a
+#: workflow can go on by itself, and a helper's own tool calls leave the marks of an open turn.
+_ENDS_WITH_THE_SESSION = ("shell", "monitor")
 
 
 def turn_marks(bot_dir: Path) -> tuple[str, float]:
@@ -115,20 +116,32 @@ def still_starting(root: Path, socket: str, session: str) -> bool:
     return True
 
 
+def _one_line(said: object) -> str:
+    """``said`` without control characters, on one line. "" for anything but text."""
+    text = said if isinstance(said, str) else ""
+    return " ".join("".join(char for char in text if char.isprintable() or char.isspace()).split())
+
+
+def _own_description(job: dict) -> str:
+    """The bot's own description of a job on one line, "" for a job without one of its own."""
+    said, command = _one_line(job.get("description")), _one_line(job.get("command"))
+    start = re.sub(r"(?:…|\.\.\.)$", "", said).rstrip()
+    return "" if command.startswith(start) or said.startswith(command) else said
+
+
 def background_note(stop_input: bytes) -> str:
     """What still runs in the background when a turn ends, from the input of its Stop hook: a line
     ``background``, the number of jobs, and in one line the first three by their kind and the bot's own
-    description. "" when none runs. Never the command, which can hold a key. An input in another
-    form than the documented one raises, and the hook then leaves no note."""
+    description; a job without a description of its own is named by its kind. "" when none runs.
+    Never the command, which can hold a key. An input in another form than the documented one raises,
+    and the hook then leaves no note."""
     names = []
     for job in json.loads(stop_input)["background_tasks"]:
         if job["type"] not in _ENDS_WITH_THE_SESSION:
             continue
-        said = "".join(char for char in job["description"] if char.isprintable() or char.isspace())
-        said = " ".join(said.split()).replace('"', "'")
-        if not said:
-            raise ValueError("a job without a description")
-        names.append(f'{job["type"]} "{said if len(said) <= 80 else said[:79] + "…"}"')
+        said = _own_description(job).replace('"', "'")
+        short = said if len(said) <= 80 else said[:79] + "…"
+        names.append(f'{job["type"]} "{short}"' if said else f'{job["type"]} (no description)')
     if len(names) > 3:
         return f"background\n{len(names)}\n{'; '.join(names[:3])}; and {len(names) - 3} more\n"
     return f"background\n{len(names)}\n{'; '.join(names)}\n" if names else ""
