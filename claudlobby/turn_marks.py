@@ -12,13 +12,16 @@ Claude run in the bot's folder leaves the same marks. So "nothing runs" also tak
 after the last turn ended, that shows an empty box and no turn.
 
 ``still_starting`` reads a mark of another kind, the one a start leaves until its own first
-input is in. Stdlib only, Python 3.9: a runtime script loads this module too (compact-guard.py).
+input is in. ``background_note`` words one: the work that still ran when a turn ended. Stdlib only,
+Python 3.9: runtime scripts use this module too (compact-guard.py, turn-marker.sh).
 """
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 import re
+import sys
 
 RUNNING, NONE, CANT_TELL = "running", "none", "cant_tell"
 
@@ -33,6 +36,9 @@ _TOLD_ELSEWHERE = ("rate_limit", "authentication_failed")
 #: How long after its end a failed turn is news: a manager at its own usage limit takes no line
 #: for hours. Later the plane's row says it.
 _NEWS_S = 24 * 3600
+#: The background work that ends with the session for good: a command and a monitor. A cloud session goes on, a
+#: workflow can go on by itself, and a helper's own tool calls leave the marks of an open turn.
+_ENDS_WITH_THE_SESSION = ("shell", "monitor")
 
 
 def turn_marks(bot_dir: Path) -> tuple[str, float]:
@@ -108,3 +114,45 @@ def still_starting(root: Path, socket: str, session: str) -> bool:
     except (OSError, ValueError):
         return False
     return True
+
+
+def _one_line(said: object) -> str:
+    """``said`` without control characters, on one line. "" for anything but text."""
+    text = said if isinstance(said, str) else ""
+    return " ".join("".join(char for char in text if char.isprintable() or char.isspace()).split())
+
+
+def _up_to_a_cut(text: str) -> str:
+    """``text`` up to where it was cut: at Claude Code's mark "… [+N chars]", or at a last ellipsis."""
+    return re.sub(r"(?:… ?\[\+.*|…|\.\.\.)$", "", text).rstrip()
+
+
+def _own_description(job: dict) -> str:
+    """The bot's own description of a job on one line, "" for a job without one of its own."""
+    said = _one_line(job.get("description"))
+    if job["type"] == "monitor" and "command" not in job:  # it listens to a server and runs no command
+        return said
+    start, command = _up_to_a_cut(said), _up_to_a_cut(_one_line(job.get("command")))
+    return "" if command.startswith(start) or start.startswith(command) else said
+
+
+def background_note(stop_input: bytes) -> str:
+    """What still runs in the background when a turn ends, from the input of its Stop hook: a line
+    ``background``, the number of jobs, and in one line the first three by their kind and the bot's own
+    description; a job without a description of its own is named by its kind. "" when none runs.
+    Never the command, which can hold a key. An input in another form than the documented one raises,
+    and the hook then leaves no note."""
+    names = []
+    for job in json.loads(stop_input)["background_tasks"]:
+        if job["type"] not in _ENDS_WITH_THE_SESSION:
+            continue
+        said = _own_description(job).replace('"', "'")
+        short = said if len(said) <= 80 else said[:79] + "…"
+        names.append(f'{job["type"]} "{short}"' if said else f'{job["type"]} (no description)')
+    if len(names) > 3:
+        return f"background\n{len(names)}\n{'; '.join(names[:3])}; and {len(names) - 3} more\n"
+    return f"background\n{len(names)}\n{'; '.join(names)}\n" if names else ""
+
+
+if __name__ == "__main__":  # turn-marker.sh, at the end of a turn that left work running
+    sys.stdout.buffer.write(background_note(sys.stdin.buffer.read()).encode())
