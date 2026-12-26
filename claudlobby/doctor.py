@@ -876,7 +876,6 @@ def _job_state(units: list, linux: bool) -> str:
 
 def _job_line(state: str, names: list[str], observed: dict) -> str:
     """The warning for the jobs that stand like this, with the command for it."""
-    listed = ", ".join(names)
     if state in ("missing", "masked"):
         ways: dict[str, list[str]] = {}
         for name in names:
@@ -904,13 +903,40 @@ def _job_line(state: str, names: list[str], observed: dict) -> str:
             each.append(f"{name} ({command})")
         words = "switched off on this computer" if state == "off" else "installed and not loaded"
         return f"timed job(s) {words}: " + ", ".join(each)
-    if state == "differs":
-        files = [f"{name} (`diff {shlex.quote(saved.path)} {shlex.quote(str(unit.declaration.source))}`)"
-                 for name in names for unit in observed[name] for saved in unit.installed
-                 if saved.content != unit.generated.content]
-        return ("timed job(s) whose installed file differs from the generated one, which an update with changes "
-                f"refuses: {', '.join(files)} — a person decides which is right")
-    return f"timed job(s) not judged: {listed}"
+    files = [f"{name} (`diff {shlex.quote(saved.path)} {shlex.quote(str(unit.declaration.source))}`)"
+             for name in names for unit in observed[name] for saved in unit.installed
+             if saved.content != unit.generated.content]  # "differs": the state that is left
+    return ("timed job(s) whose installed file differs from the generated one, which an update with changes "
+            f"refuses: {', '.join(files)} — a person decides which is right")
+
+
+_NO_INSTALLED_BYTES = "loaded consumer lacks installed source bytes"  # the inventory's words for a file that is gone
+
+
+def _way_out(units: list) -> str:
+    """For a job whose file is gone while systemd still has it: what lets go of it, so that it reads as gone."""
+    timers = sorted(unit.declaration.source.name for unit in units if unit.declaration.source.suffix == ".timer")
+    failed = sorted(unit.declaration.source.name for unit in units
+                    if dict(unit.properties).get("ActiveState") == "failed")
+    steps = [f"`systemctl --user stop {' '.join(timers)}`"] if timers else []
+    steps += [f"`systemctl --user reset-failed {' '.join(failed)}`"] if failed else []
+    return ", ".join([*steps, "`systemctl --user daemon-reload`", "then run the doctor again"])
+
+
+def _gone_before(record: dict) -> set[str]:
+    """The unit files the unfinished update in ``record`` did not take away: gone or masked before it began.
+    Its `intent` for such a unit carries the kept mask, or has no installed file and is not an addition."""
+    consumers = record.get("consumers")
+    gone = set()
+    for item in consumers.values() if isinstance(consumers, dict) else ():
+        intent = item.get("intent") if isinstance(item, dict) else None
+        if not isinstance(intent, dict) or intent.get("kind") == "added":
+            continue
+        declaration = intent.get("declaration")
+        source = declaration.get("source") if isinstance(declaration, dict) else None
+        if isinstance(source, str) and (intent.get("preserved_mask") or not intent.get("installed")):
+            gone.add(Path(source).name)
+    return gone
 
 
 _UPDATE_OPEN_S = 3600  # one hour, as long as the fleet digest reads a stretch that names an update as normal
@@ -989,8 +1015,10 @@ def check_jobs(fleet: FleetConfig, paths: Paths, report: DoctorReport) -> None:
         names = frozenset(Path(row["source"]).name for name in on for row in jobs[name])
         units, issues = (), ()
         if names:
+            adapter = supervision_inventory.Adapter(paths.package)
             inventory = supervision_inventory.collect_enrollment(
-                paths.root, declarations, package=paths.package, only_names=names)
+                paths.root, declarations, package=paths.package, only_names=names,
+                adapter=adapter.one_pass(adapter.read("svc_inventory_catalog")))  # the same reads, fewer processes
             if inventory.manager != manager:
                 raise supervision_inventory.InventoryError("another service manager answered")
             units, issues = inventory.units, tuple(str(issue) for issue in inventory.issues)
@@ -1002,6 +1030,7 @@ def check_jobs(fleet: FleetConfig, paths: Paths, report: DoctorReport) -> None:
         return
 
     failed: set[str] = set()
+    failed_timers: set[str] = set()
     failures_unread = False
     try:
         listed = failed_units.read_failed_units(paths.root, adapter=supervision_inventory.Adapter(paths.package))
@@ -1010,11 +1039,14 @@ def check_jobs(fleet: FleetConfig, paths: Paths, report: DoctorReport) -> None:
                     and unit["template"] is None):
                 stem = Path(unit["unit"]).stem if unit["surface"] == "systemd" else unit["unit"]
                 failed.add(stem.removeprefix(prefix))
+                if unit["surface"] == "systemd" and unit["unit"].endswith(".timer"):
+                    failed_timers.add(stem.removeprefix(prefix))
     except Exception:  # noqa: BLE001
         failures_unread = bool(on)
 
     record = planned_restart._running_update(paths.root)
     updating = bool(record) and record.get("phase") != "prepare"  # before that it has stopped nothing
+    gone_before = _gone_before(record) if updating else set()
     observed, found, reasons, scheduled = {}, {}, {}, 0
     for name in on:
         members = {Path(row["source"]).name for row in jobs[name]}
@@ -1022,14 +1054,20 @@ def check_jobs(fleet: FleetConfig, paths: Paths, report: DoctorReport) -> None:
         refused = [issue.split(": ", 1)[1] for issue in issues if issue.split(": ", 1)[0] in members]
         state = (_job_state(observed[name], manager == "Linux")
                  if len(observed[name]) == len(members) else "unjudged")
-        if state == "scheduled" and refused:
+        # An open update parks, masks, unloads and writes units itself: its doing until it ends, whatever
+        # the inventory says of them meanwhile. A job that was gone or masked before it began is not its doing.
+        paused = updating and state in {"masked", "unloaded", "differs", "missing"} and not members & gone_before
+        # Else a job that looks gone or parked may be one that systemd still has, which an update refuses:
+        # with an objection from the inventory it is not judged.
+        if refused and not paused and state in {"scheduled", "missing", "masked"}:
+            if state == "missing" and manager == "Linux" and _NO_INSTALLED_BYTES in refused:
+                refused = [f"its file is gone while systemd still has it: {_way_out(observed[name])}"]
             state = "unjudged"
-        if state == "scheduled":
-            scheduled += 1
-        elif updating and state in {"masked", "unloaded", "differs", "missing"}:
-            # An open update parks, masks, unloads and writes units itself: its doing until it ends.
+        if paused:
             found.setdefault("paused", []).append(name)
-        elif not (state == "off" and name in failed):  # a failed timer is named by its failure
+        elif state == "scheduled":
+            scheduled += 1
+        elif not (state == "off" and name in failed_timers):  # a failed timer is named by its failure
             found.setdefault(state, []).append(name)
             if state == "unjudged":
                 reasons[name] = refused[0] if refused else "its generated file cannot be read"

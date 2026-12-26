@@ -27,6 +27,7 @@ class Jobs:
         self.generated, self.native = root / "generated", root / "native"
         self.states, self.failed, self.update = {}, [], {}
         self.unreadable = None
+        self.issues, self.props, self.adapter = [], {}, None  # the inventory's objections; a unit's own properties
         on = on or ("keepalive", "fleet-pulse")
         self.rows = [row for name in on for row in self.rows_of(name, True)]
         self.rows += [row for name in off for row in self.rows_of(name, False)]
@@ -40,6 +41,7 @@ class Jobs:
         monkeypatch.setattr(platform, "system", lambda: system)
         monkeypatch.setattr(active_config, "read_current_config", self.snapshot)
         monkeypatch.setattr(supervision_inventory, "collect_enrollment", self.collect)
+        monkeypatch.setattr(supervision_inventory.Adapter, "read", lambda adapter, function, *args: "")
         monkeypatch.setattr(failed_units, "read_failed_units", lambda root, **kwargs: {"units": list(self.failed)})
         monkeypatch.setattr(planned_restart, "_running_update", lambda root: dict(self.update))
 
@@ -64,9 +66,10 @@ class Jobs:
     def collect(self, root, declarations, **kwargs):
         if self.unreadable:
             raise self.unreadable
+        self.adapter = kwargs.get("adapter")
         units = [self.unit(declaration) for declaration in declarations
                  if declaration.source.name in kwargs["only_names"]]
-        return SimpleNamespace(manager=self.system, units=tuple(units), issues=())
+        return SimpleNamespace(manager=self.system, units=tuple(units), issues=tuple(self.issues))
 
     def unit(self, declaration):
         name = declaration.source.name
@@ -92,6 +95,7 @@ class Jobs:
                          "UnitFileState": "masked-runtime" if state == "masked" else "masked"}
         if state in {"missing", "masked"}:
             installed = ()
+        props.update(self.props.get(name, {}))
         if state == "differs" and timer:
             installed = (SimpleNamespace(path=str(self.native / name), content=_UNIT + b"# by hand\n"),)
         return SimpleNamespace(declaration=declaration, target=f"gui/501/{stem}" if self.system == "Darwin" else name,
@@ -222,6 +226,106 @@ def test_a_file_that_differs_is_shown_beside_the_generated_one_and_never_copied(
     assert "a person decides which is right" in line and "refuses" in line
     assert "cp " not in line and "copy" not in line
     assert passed(report).startswith("1 timed job(s) scheduled")
+
+
+_NO_BYTES = "loaded consumer lacks installed source bytes"
+
+
+@pytest.mark.parametrize("failed_run", [False, True])
+def test_a_job_whose_file_is_gone_while_systemd_still_has_it_is_not_judged_and_gets_the_way_out(
+        tmp_path, monkeypatch, failed_run):
+    jobs = Jobs(tmp_path, monkeypatch)
+    jobs.states = {"keepalive": "missing"}
+    jobs.issues = [f"com.test.keepalive.timer: {_NO_BYTES}"]
+    if failed_run:
+        jobs.props["com.test.keepalive.service"] = {"ActiveState": "failed"}
+    line = warned(jobs.report())
+    reset = "`systemctl --user reset-failed com.test.keepalive.service`, " if failed_run else ""
+    assert line == ("timed job(s) not judged: keepalive (its file is gone while systemd still has it: "
+                    f"`systemctl --user stop com.test.keepalive.timer`, {reset}"
+                    "`systemctl --user daemon-reload`, then run the doctor again)")
+
+
+def test_a_runtime_mask_that_the_inventory_objects_to_is_not_judged(tmp_path, monkeypatch):
+    jobs = Jobs(tmp_path, monkeypatch)
+    jobs.states = {"keepalive": "masked"}
+    jobs.issues = ["com.test.keepalive.service: processes are still running"]
+    assert warned(jobs.report()) == "timed job(s) not judged: keepalive (processes are still running)"
+
+
+def test_a_scheduled_job_that_the_inventory_objects_to_is_not_counted_and_says_why(tmp_path, monkeypatch):
+    jobs = Jobs(tmp_path, monkeypatch)
+    jobs.issues = ["com.test.keepalive.service: loaded ownership is unknown"]
+    report = jobs.report()
+    assert warned(report) == "timed job(s) not judged: keepalive (loaded ownership is unknown)"
+    assert passed(report).startswith("1 timed job(s) scheduled")
+
+
+def failed_unit(name):
+    return {"unit": name, "surface": "systemd", "scope": "fleet", "fleet": "example", "state": "failed",
+            "template": None, "detail": ""}
+
+
+def test_a_switched_off_job_whose_last_run_failed_gets_both_facts(tmp_path, monkeypatch):
+    jobs = Jobs(tmp_path, monkeypatch)
+    jobs.states = {"keepalive": "off"}
+    jobs.failed = [failed_unit("com.test.keepalive.service")]
+    line = warned(jobs.report())
+    assert "last run failed: keepalive" in line and "switched off on this computer: keepalive" in line
+
+
+def test_a_failed_timer_is_named_by_its_failure_alone(tmp_path, monkeypatch):
+    jobs = Jobs(tmp_path, monkeypatch)
+    jobs.states = {"keepalive": "off"}
+    jobs.failed = [failed_unit("com.test.keepalive.timer")]
+    assert warned(jobs.report()) == ("timed job(s) whose last run failed: keepalive "
+                                     "(`claudlobby host supervision failed`)")
+
+
+def open_record(jobs, name, **intent):
+    """An update that has stopped the bots, with what it saw of this job's units before it began."""
+    jobs.update = {"request_id": "r", "phase": "quiesce", "consumers": {
+        row["source"]: {"intent": {"declaration": {"source": row["source"]}, "installed": [], **intent}}
+        for row in jobs.rows_of(name, True)}}
+
+
+@pytest.mark.parametrize("state, before, words", [
+    ("missing", {}, "not scheduled: keepalive"),
+    ("masked", {"preserved_mask": {"installed_path": "x"}}, "paused by a runtime mask: keepalive"),
+])
+def test_a_job_that_was_gone_before_the_update_began_is_still_warned(tmp_path, monkeypatch, state, before, words):
+    jobs = Jobs(tmp_path, monkeypatch)
+    jobs.states = {"keepalive": state}
+    open_record(jobs, "keepalive", **before)
+    report = jobs.report()
+    assert words in warned(report)
+    assert "paused for an update" not in passed(report)
+
+
+@pytest.mark.parametrize("before", [{"installed": [{"path": "x"}]}, {"kind": "added"}])
+def test_a_job_the_update_took_away_or_is_adding_is_paused(tmp_path, monkeypatch, before):
+    jobs = Jobs(tmp_path, monkeypatch)
+    jobs.states = {"keepalive": "missing"}
+    open_record(jobs, "keepalive", **before)
+    report = jobs.report()
+    assert warned(report) == ""
+    assert "paused for an update: keepalive" in passed(report)
+
+
+def test_a_job_the_open_update_parked_stays_paused_whatever_the_inventory_says_of_it(tmp_path, monkeypatch):
+    jobs = Jobs(tmp_path, monkeypatch)
+    jobs.states = {"keepalive": "missing"}
+    jobs.issues = [f"com.test.keepalive.timer: {_NO_BYTES}"]
+    open_record(jobs, "keepalive", installed=[{"path": "x"}])
+    report = jobs.report()
+    assert warned(report) == "" and "systemctl" not in said(report)
+    assert "paused for an update: keepalive" in passed(report)
+
+
+def test_the_scheduler_is_read_in_a_few_processes(tmp_path, monkeypatch):
+    jobs = Jobs(tmp_path, monkeypatch)
+    jobs.report()
+    assert isinstance(jobs.adapter, supervision_inventory.OnePassAdapter)
 
 
 @pytest.mark.parametrize("state", ["missing", "masked", "differs"])
