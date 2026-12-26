@@ -25,6 +25,7 @@ _CALENDAR = re.compile(rf"(?:({'|'.join(_DAYS)}) )?\*-\*-\* (\d\d):(\d\d)(?::(\d
 _STAMP = re.compile(r"(?:\w{3} )?(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) UTC$")
 _PROPERTIES = "Id,ActiveState,Result,ExecMainStartTimestamp,InactiveEnterTimestamp,ActiveEnterTimestamp"
 NOT_TIMED = "not timed"
+ANCHORED = "# Anchored to the clock"  # the composer marks its own interval form with this comment
 HELD = ("held at the last start, as an update starts the jobs, so an earlier run is no longer on record: "
         "the next run settles it")
 
@@ -42,6 +43,7 @@ class Schedule:
     second: int = 0
     delay: int = 0  # seconds the service manager may add at random
     persistent: bool = False
+    utc: bool = False  # a time on the UTC clock, not the computer's
 
 
 @dataclass(frozen=True)
@@ -85,19 +87,23 @@ def _now() -> datetime:
 
 def systemd_schedule(text: str) -> Schedule | None:
     """The schedule one timer file states, or None where this cannot read it."""
-    values = dict(line.split("=", 1) for line in text.splitlines() if "=" in line and not line.startswith("#"))
+    rows = [line.split("=", 1) for line in text.splitlines() if "=" in line and not line.startswith("#")]
+    if sum(key == "OnCalendar" for key, _ in rows) > 1:
+        return None  # one of two times is never judged for the whole job
+    values = dict(rows)
     calendar = values.get("OnCalendar", "").strip()
     delay = values.get("RandomizedDelaySec", "0").strip()
     if not calendar:
         return Schedule("interval") if {"OnUnitActiveSec", "OnActiveSec"} & values.keys() else None
-    if calendar.endswith(" UTC") or "/" in calendar or "*:" in calendar:  # spread over the clock, not a time of day
+    if ANCHORED in text or "/" in calendar or "*:" in calendar:  # spread over the clock, not a time of day
         return Schedule("interval")
-    match = _CALENDAR.match(calendar)
+    match = _CALENDAR.match(calendar.removesuffix(" UTC"))
     if not match or not delay.isdigit():
         return None
     day, hour, minute, second = match.groups()
     return Schedule("weekly" if day else "daily", _DAYS.index(day) if day else None, int(hour), int(minute),
-                    int(second or 0), int(delay), values.get("Persistent", "").strip() == "true")
+                    int(second or 0), int(delay), values.get("Persistent", "").strip() == "true",
+                    calendar.endswith(" UTC"))
 
 
 def launchd_schedule(content: bytes) -> Schedule | str | None:
@@ -116,7 +122,8 @@ def launchd_schedule(content: bytes) -> Schedule | str | None:
 
 
 def planned(schedule: Schedule, now: datetime, zone) -> datetime | None:
-    """The newest planned time whose latest start is past, on the computer's own clock."""
+    """The newest planned time whose latest start is past, on the computer's own clock or the UTC one."""
+    zone = timezone.utc if schedule.utc else zone
     slack = timedelta(seconds=schedule.delay) + GRACE
     today = now.astimezone(zone).date()
     for back in range(9):
@@ -171,7 +178,8 @@ def judge(schedule: Schedule, due: datetime, seen: Seen, *, on: bool, written: d
         return Verdict("not known", "a Mac keeps no record of a job's last run")
     if seen.timer_since and seen.timer_since <= due:
         return Verdict("missed", "computer was on")
-    return Verdict("not known", "not run since this start of the computer, and nothing shows it was off then")
+    return Verdict("not known", "no run since the planned time, and nothing shows whether the computer was off "
+                                "or the timer active then")
 
 
 def parse_show(text: str) -> dict[str, dict[str, str]]:

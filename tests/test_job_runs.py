@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from claudlobby import active_config, context, doctor, host_boot_record, job_runs
+from claudlobby import active_config, composer, context, doctor, host_boot_record, job_runs
 from claudlobby.commands import host_jobs
 from claudlobby.commands._parsers import register_subparsers
 
@@ -41,7 +41,10 @@ NOW = at(10, 12)
     (("OnCalendar=*-*-* 03:30",), job_runs.Schedule("daily", None, 3, 30, 0, 0)),
     (("OnActiveSec=300", "OnUnitActiveSec=300"), job_runs.Schedule("interval")),
     (("OnCalendar=*-*-* *:01/5:14 UTC",), job_runs.Schedule("interval")),
-    (("OnCalendar=*-*-* 00:03:14 UTC",), job_runs.Schedule("interval")),
+    (("# Anchored to the clock at this unit's own second on the host.", "OnCalendar=*-*-* 00:03:14 UTC"),
+     job_runs.Schedule("interval")),
+    (("OnCalendar=*-*-* 05:00:00 UTC",), job_runs.Schedule("daily", None, 5, 0, 0, 0, utc=True)),
+    (("OnCalendar=*-*-* 05:00:00", "OnCalendar=*-*-* 17:00:00"), None),
     (("OnCalendar=Mon..Fri *-*-* 05:00:00",), None),
     (("OnCalendar=*-*-* 05:00:00", "RandomizedDelaySec=1h"), None),
     ((), None),
@@ -72,6 +75,11 @@ def test_the_planned_time_is_the_newest_one_whose_latest_start_is_past():
 
 def test_a_timer_without_a_time_zone_runs_on_the_computers_clock():
     assert job_runs.planned(DAILY, NOW, AHEAD) == at(10, 3)
+    assert job_runs.planned(job_runs.Schedule("daily", None, 5, utc=True), NOW, AHEAD) == at(10, 5)
+
+
+def test_the_mark_of_the_composers_own_interval_form_is_the_one_it_writes():
+    assert job_runs.ANCHORED in inspect.getsource(composer)
 
 
 # -- the verdict on one job ---------------------------------------------------
@@ -93,7 +101,9 @@ def judged(*, on=True, written=at(1), offs=(), linux=True, **seen):
     (dict(started=at(9, 5), result="success", offs=OFF_AT_P), "missed", "computer off"),
     (dict(offs=OFF_AT_P, timer_since=at(10, 9)), "missed", "computer off"),
     (dict(started=at(9, 5), result="success"), "missed", "was on"),
-    (dict(timer_since=at(10, 9)), "not known", "not run since this start"),
+    (dict(timer_since=at(10, 9)), "not known", "no run since the planned time"),
+    (dict(started=at(9, 5), result="success", timer_since=at(10, 9)), "not known",
+     "no run since the planned time"),
     (dict(written=at(10, 6)), "not known", "written after"),
     (dict(written=at(10, 6), offs=OFF_AT_P), "not known", "written after"),
     (dict(result="start-limit-hit"), "not known", "last start failed"),
