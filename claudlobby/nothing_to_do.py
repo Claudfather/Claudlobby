@@ -132,8 +132,8 @@ def _token_file(context, name) -> Path | None:
 
 
 def _settings(context, name) -> list[Path]:
-    """Claude Code's own settings and standing instructions for a bot: the account's, those in the bot's folder, and what
-    an administrator sets for the whole computer."""
+    """Claude Code's own settings and standing instructions for a bot: the account's, those in the bot's folder, and
+    what an administrator sets for the whole computer."""
     bot, fleet, paths, managed = context.fleet.bots[name], context.fleet, context.paths, managed_settings_path()
     return [*_settings_files(bot, fleet, paths), account_settings_path(bot, fleet, paths).with_name("CLAUDE.md"),
             *([managed.with_name("CLAUDE.md"), managed.with_name("managed-mcp.json"),
