@@ -306,6 +306,18 @@ def test_a_body_file_glued_to_its_flag_is_read(env, tmp_path):
     assert bash(env, command, tmp_path)[0] == "deny"
 
 
+@pytest.mark.parametrize("flag", ["--body-file body.md", "--body-file=body.md", "--body body.md"])
+def test_the_review_command_posts_its_body_file_too(env, tmp_path, flag):
+    """`claudlobby task review` runs gh in its own process, which no hook sees."""
+    (tmp_path / "body.md").write_text(HIT)
+    command = "claudlobby --json task review {} --pr 7 --commit abc --approve " + flag + " --request-id x"
+    assert bash(env, command.format("pub-org/pub-repo"), tmp_path)[0] == "deny"
+    assert bash(env, command.format("priv-org/priv-repo"), tmp_path)[0] == "allow"
+    assert bash(env, "claudlobby --json task reviews pub-org/pub-repo --pr 7", tmp_path)[0] == "allow"
+    (tmp_path / "body.md").write_text("Nothing listed.")
+    assert bash(env, command.format("pub-org/pub-repo"), tmp_path)[0] == "allow"
+
+
 def test_the_current_repository_is_the_target_without_R(env, tmp_path):
     pub = repo(tmp_path, env, "pub-org/pub-repo")
     priv = repo(tmp_path, env, "priv-org/priv-repo")
