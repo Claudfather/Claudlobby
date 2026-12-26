@@ -433,7 +433,7 @@ def test_mission_edit_waits_for_render_review(tmp_path, monkeypatch, decision):
     assert case.dispatches.count(request) == int(approve)
 
 
-@pytest.mark.parametrize("when", ["before", "unavailable", "during"])
+@pytest.mark.parametrize("when", ["before", "unavailable", "during", "files"])
 def test_switch_withdrawn_during_review_needs_new_consent(tmp_path, monkeypatch, when):
     from tests.test_config_staging import _env
     from tests.test_update_operation import _recorded_switches, _switched_team
@@ -455,17 +455,25 @@ def test_switch_withdrawn_during_review_needs_new_consent(tmp_path, monkeypatch,
             with pytest.raises(UpdateError, match="switch"):
                 git_update.apply_or_continue(case.installation)
         assert read_update(case.installation)["awaiting_review"] == held["candidate_render"]
-    if when == "during":
+    if when in {"during", "files"}:
         from claudlobby import update_operation
-        freeze = update_operation.freeze_service_intent
+        from claudlobby.config_plan import RenderedConfiguration
+
+        owner, method = ((update_operation, "freeze_service_intent") if when == "during"
+                         else (RenderedConfiguration, "check_inputs"))
+        check = getattr(owner, method)
+        remaining = 1 if when == "during" else 2  # Before inventory, then again just before consent.
 
         def withdraw(*args, **kwargs):
-            rows = freeze(*args, **kwargs)
-            _env(level, "SESSION_EXPORT_ENABLED=0")
-            return rows
+            nonlocal remaining
+            result = check(*args, **kwargs)
+            remaining -= 1
+            if not remaining:
+                _env(level, "SESSION_EXPORT_ENABLED=0")
+            return result
 
         with monkeypatch.context() as patch:
-            patch.setattr(update_operation, "freeze_service_intent", withdraw)
+            patch.setattr(owner, method, withdraw)
             with pytest.raises(UpdateError, match="switch"):
                 git_update.apply_or_continue(case.installation)
         assert not read_update(case.installation)["finalized"]

@@ -1257,14 +1257,14 @@ class UpdateStore:
             # The hold may have outlived the prepared wheel cache. Leave a
             # failed recheck unconsented so the operator can still decline.
             self.verify_dependencies()
-            # The native inventory and dependency check can outlast a switch setting.
+            check_review_inputs()
+            # The tracked-file check can take time and deliberately excludes .env switches.
             if _held_switch_moved(self, record):
                 del record["awaiting_review"]
                 self.save(record)
                 if record.get("mission_edit") is not None:
                     raise MissionConflict("a switch changed during review; preview the change again")
                 raise UpdateError("a switch changed during review; continue to render again")
-            check_review_inputs()
             if _review_decision(self.installation) != decision:
                 raise UpdateError("canary approval changed during preparation; review the held render again")
             record["promotion"] = decision
