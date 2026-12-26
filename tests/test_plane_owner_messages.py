@@ -23,7 +23,6 @@ from claudlobby.message_transport import TransportOutcome
 from claudlobby.plane.db import db_file
 from claudlobby.plane.emit_api import emit_batch
 from claudlobby.plane.owner_access import AccessDenied, OwnerAccess, PrincipalRef, VerifiedReader
-from claudlobby.plane import owner_messages
 from claudlobby.plane.owner_messages import OwnerMessages
 from claudlobby.request_queries import RequestNotFoundError
 from claudlobby.request_receipts import ReceiptConflict, RequestStore
@@ -400,6 +399,7 @@ def test_runtime_exclusion_blocks_authorized_message(gateway, monkeypatch):
 @pytest.mark.parametrize("given, look", [("gateway", False), ("native_owner_gateway", True)])
 def test_a_send_runs_while_the_runtime_is_held(request, monkeypatch, given, look):
     """The send holds it by itself, and the service through the look as well."""
+    from claudlobby.plane import owner_messages
     found = request.getfixturevalue(given)
     adapter, reader, _, _, options = found if given == "gateway" else found[0]
     native_receiver(monkeypatch)
