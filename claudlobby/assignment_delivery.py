@@ -1,8 +1,10 @@
 """Commit a linked assignment delivery, then submit one native message attempt.
 
 The public caller holds runtime mutation admission. Request lock precedes the
-task owner's lock; the task lock is released before native transport. This
-operation never changes task state or proves receiver acceptance.
+task owner's lock; the task lock is released before native transport, except for
+instructions that waited until their worker was free (#3578): those are typed
+under it, so their assignment cannot end just before. This operation never
+changes task state or proves receiver acceptance.
 """
 
 from __future__ import annotations
@@ -10,24 +12,37 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import sqlite3
+import time
 from typing import Callable
 
+from . import waiting_messages
 from .message_context import MessageRoute
-from .message_operations import (MessageConflict, RenderedNativeEnvelope, _record,
+from .message_operations import (MessageConflict, RenderedNativeEnvelope, _idle_only, _may_be_in, _record,
                                  send_committed_native_attempt)
 from .message_payload import MessageBody
-from .message_transport import send as native_send
+from .message_transport import TransportOutcome, send as native_send
 from .plane import PLANE_SCHEMA_VERSION
 from .plane.emit_api import _load_capture_config, validate_item
 from .plane.ids import mint_event_id, mint_msg_id
+from .plane.queries import ASSIGNMENT_DELIVERIES_SQL
 from .request_facts import expected_fact, reconcile_facts
 from .request_receipts import (ReceiptConflict, RequestIntent, StagePlan,
                                locked_request, same_native_route, semantic_digest)
 from .resources import PackageResources
 from .task_operations import (TaskConflictError, TaskOperationContext,
                               TaskRecordingError, _identities, _locked_task, _reader)
-from .task_queries import show_assignment
+from .task_queries import read_instructions, show_assignment
 from .task_state import TASK_EMITTER, read_moves
+
+#: Why instructions that wait are over once newer ones are on record. Nobody is told: the answer to the newer ones names them.
+REPLACED = "newer instructions for the same assignment took its place"
+PAST_DEADLINE = "the deadline of its assignment passed"
+_ENDED_AS = {"cancelled": "was withdrawn", "reassigned": "was reassigned", "returned_blocked": "was returned",
+             "completed": "was completed", "failed": "failed"}
+
+
+class NoLongerWanted(Exception):
+    """Instructions that waited must not go in any more. The text says why."""
 
 
 @dataclass(frozen=True)
@@ -44,6 +59,7 @@ class AssignmentDeliveryResult:
     attempt_no: int | None
     reason: str | None = None
     native_returncode: int | None = None  # the transport's, when it observed one
+    replaces: str | None = None   # the message with the older instructions that still waited, and end now
 
 
 def _scope(ctx: TaskOperationContext, route: MessageRoute, package: PackageResources,
@@ -83,6 +99,33 @@ def _current_assignment(ctx: TaskOperationContext, route: MessageRoute, view) ->
     if (not task.open or task.current_assignment != view.assignment
             or view.assignment.assignee_uid != route.peer.uid):
         raise TaskConflictError("assignment is stale, closed or addressed to a different worker")
+
+
+def _epoch(moment: str) -> float:
+    return datetime.fromisoformat(moment.replace("Z", "+00:00")).timestamp()
+
+
+def past_deadline(assignment, now: float) -> bool:
+    """Has the assignment's deadline passed, as the manager last set it?"""
+    return assignment.expected_by is not None and _epoch(assignment.expected_by) <= now
+
+
+def no_longer_wanted(conn, view, message_id: str, *, since: float, now: float) -> str | None:
+    """Why the instructions in this message, which waited since ``since``, must not go in any more, or None.
+
+    They go in only while their assignment is the worker's current one, before its deadline, and only while no newer ones
+    are on record. A message that is not on record itself, because its command was killed, is older than what was recorded
+    after it began to wait."""
+    recorded = conn.execute(ASSIGNMENT_DELIVERIES_SQL, (view.assignment.assignment_id,)).fetchall()
+    known = any(row[0] == message_id for row in recorded)
+    if recorded and recorded[-1][0] != message_id and (known or _epoch(recorded[-1][1]) > since):
+        return REPLACED
+    if (end := view.assignment.terminal_event) is not None:
+        return f"its assignment {_ENDED_AS.get(end.event, 'has ended')}"
+    task = view.task.require_resolved()
+    if not task.open or task.current_assignment != view.assignment:
+        return "its assignment is not the current one any more"
+    return PAST_DEADLINE if past_deadline(view.assignment, now) else None
 
 
 def _communication(route: MessageRoute, body: MessageBody, request_id: str,
@@ -133,9 +176,17 @@ def _native_envelope(route: MessageRoute, body: MessageBody, task_id: str,
 
 def deliver(ctx: TaskOperationContext, route: MessageRoute, package: PackageResources,
             request_id: str, assignment_id: str, body: MessageBody, *,
-            retry_uncertain: bool = False,
-            transport: Callable = native_send) -> AssignmentDeliveryResult:
-    """Record intent under the task lock; send only after exact committed proof."""
+            retry_uncertain: bool = False, keep: Callable[[str], None] | None = None, waiting: bool = False,
+            ended: str | None = None, transport: Callable = native_send) -> AssignmentDeliveryResult:
+    """Record intent under the task lock; send only after exact committed proof.
+
+    ``keep``, ``waiting`` and ``ended`` are for instructions that wait until their worker is free (#3578), as in
+    message_operations.send_message. ``keep`` is called with the new message's ID just before the request is on
+    record, and nothing is typed. While their copy waits, every other run of the request answers ``held`` and types
+    nothing. ``waiting`` is the framework's own delivery from that copy: it types only into an idle pane, never after an
+    attempt that may have typed the text, and raises NoLongerWanted when they must not go in any more
+    (no_longer_wanted). ``ended`` types nothing and records a failed attempt with this reason.
+    """
     _scope(ctx, route, package, body)
     modes = _load_capture_config(ctx.root)
     semantic = semantic_digest({"assignment_id": assignment_id,
@@ -151,11 +202,53 @@ def deliver(ctx: TaskOperationContext, route: MessageRoute, package: PackageReso
                     or old.assignment_id != assignment_id or old.semantic_sha256 != semantic
                     or not same_native_route(old.route, route.receipt_binding())):
                 raise ReceiptConflict("request UUID already has different assignment delivery semantics")
+        # The copies that wait, before anything is read from the record.
+        still_wait, replaces = waiting_messages.message_ids(ctx.root), None
+        waits = keep is not None if previous is None else not waiting and previous.intent.message_id in still_wait
         with _reader(ctx) as conn:
             first = show_assignment(conn, assignment_id, fleet_uid=ctx.fleet_uid)
             task_id = first.task.task_id
         if previous is not None and previous.intent.task_id != task_id:
             raise ReceiptConflict("assignment task differs from frozen delivery")
+
+        def held(recording: str, persisted: bool) -> AssignmentDeliveryResult:
+            return AssignmentDeliveryResult(request_id, task_id, assignment_id, message_id, recording, "held",
+                                            "not_requested", persisted, bool(previous), None, waiting_messages.CODE,
+                                            replaces=replaces)
+
+        def submit() -> AssignmentDeliveryResult:
+            """One native attempt at the delivery on record."""
+            try:
+                receipt = store.load()
+            except OSError:
+                return AssignmentDeliveryResult(request_id, task_id, assignment_id, message_id,
+                                                "committed", "not_requested", "unknown", False,
+                                                bool(previous), None, "request_history_unavailable", replaces=replaces)
+            native_transport = transport
+            if ended is not None:
+                def native_transport(*_args, **_options):
+                    return TransportOutcome("failed", reason=ended)
+            elif waiting:
+                native_transport = _idle_only(transport)
+            envelope = _native_envelope(route, body, task_id, assignment_id, message_id)
+            try:
+                native = send_committed_native_attempt(route, package, store, receipt, envelope,
+                                                       request_id=request_id,
+                                                       retry_uncertain=retry_uncertain and not (waiting and _may_be_in(receipt)),
+                                                       transport=native_transport)
+            except (OSError, sqlite3.Error, MessageConflict) as exc:
+                return AssignmentDeliveryResult(request_id, task_id, assignment_id, message_id,
+                                                "committed", "not_requested", "unknown", True,
+                                                bool(previous), None, type(exc).__name__, replaces=replaces)
+            return AssignmentDeliveryResult(request_id, task_id, assignment_id, message_id,
+                                            "committed", native.delivery,
+                                            native.transmission_recording, native.request_persisted,
+                                            native.replayed, native.attempt_no,
+                                            reason=(native.observation.reason
+                                                    if native.observation else None),
+                                            native_returncode=(native.observation.native_returncode
+                                                               if native.observation else None), replaces=replaces)
+
         with _locked_task(store, task_id) as check:
             with _reader(ctx) as conn:
                 view = show_assignment(conn, assignment_id, fleet_uid=ctx.fleet_uid)
@@ -190,9 +283,21 @@ def deliver(ctx: TaskOperationContext, route: MessageRoute, package: PackageReso
                 if previous is not None and previous.stages[0].status == "committed" and proof != "committed":
                     raise ReceiptConflict("committed delivery fact is absent")
                 prior_native = previous.message_attempts[-1] if previous and previous.message_attempts else None
-                if proof != "committed" or prior_native is None or retry_uncertain:
+                if waiting:
+                    if ended is not None and proof == "unrecorded":
+                        raise TaskConflictError("the delivery is not on record, so its end is not either")
+                    copy = waiting_messages.find(ctx.root, message_id)
+                    if ended is None and not _may_be_in(previous) and (why := no_longer_wanted(
+                            conn, view, message_id, since=waiting_messages.named(copy).at if copy else 0, now=time.time())):
+                        raise NoLongerWanted(why)
+                elif not (waits and previous) and (proof != "committed" or prior_native is None or retry_uncertain):
                     _current_assignment(ctx, route, view)
                 if previous is None:
+                    if still_wait:
+                        older = read_instructions(conn, [view.assignment])[assignment_id].message_id
+                        replaces = older if older in still_wait else None
+                    if keep is not None:
+                        keep(message_id)
                     receipt = store.prepare(intent)
                 else:
                     receipt = previous
@@ -205,39 +310,23 @@ def deliver(ctx: TaskOperationContext, route: MessageRoute, package: PackageReso
                     persisted = [True]
                     proof = _record(ctx.root, route, raw, fact, store=store, stage=0,
                                     attempt_no=None, persistence=persisted)
+                    if waits:
+                        return held(proof, persisted[0])
                     if proof != "committed":
                         raise TaskRecordingError(request_id, "delivery intent did not commit durably")
                     if not persisted[0]:
                         return AssignmentDeliveryResult(
                             request_id, task_id, assignment_id, message_id,
                             "committed", "not_requested", "unknown", False,
-                            bool(previous), None, "request_history_unavailable")
+                            bool(previous), None, "request_history_unavailable", replaces=replaces)
                 elif receipt.stages[0].status == "unknown":
                     receipt = store.outcome(0, "committed")
                 elif receipt.stages[0].status != "committed":
                     raise ReceiptConflict("recorded delivery has no compatible request attempt")
-        # No task lock is held during native transport or any later receipt wait.
-        try:
-            receipt = store.load()
-        except OSError:
-            return AssignmentDeliveryResult(request_id, task_id, assignment_id, message_id,
-                                            "committed", "not_requested", "unknown", False,
-                                            bool(previous), None, "request_history_unavailable")
-        envelope = _native_envelope(route, body, task_id, assignment_id, message_id)
-        try:
-            native = send_committed_native_attempt(route, package, store, receipt, envelope,
-                                                   request_id=request_id,
-                                                   retry_uncertain=retry_uncertain,
-                                                   transport=transport)
-        except (OSError, sqlite3.Error, MessageConflict) as exc:
-            return AssignmentDeliveryResult(request_id, task_id, assignment_id, message_id,
-                                            "committed", "not_requested", "unknown", True,
-                                            bool(previous), None, type(exc).__name__)
-        return AssignmentDeliveryResult(request_id, task_id, assignment_id, message_id,
-                                        "committed", native.delivery,
-                                        native.transmission_recording, native.request_persisted,
-                                        native.replayed, native.attempt_no,
-                                        reason=(native.observation.reason
-                                                if native.observation else None),
-                                        native_returncode=(native.observation.native_returncode
-                                                           if native.observation else None))
+                if waits:
+                    return held("committed", True)
+            if waiting:
+                check()
+                return submit()
+        # No task lock is held during any other native transport or any later receipt wait.
+        return submit()

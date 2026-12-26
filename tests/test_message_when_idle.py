@@ -467,11 +467,12 @@ def test_a_message_to_another_teams_bot_says_where_its_text_lies(desk):
     assert answer["held_in"] == "state/waiting-messages/other/worker" and answer["held_in"] in answer["delivery_note"]
 
 
-def test_a_copy_that_cannot_be_read_stops_no_other_and_its_sender_is_told(desk, capsys):
+@pytest.mark.parametrize("text", ["{", '{"until": 99999999999}'], ids=["cut off", "without its message"])
+def test_a_copy_that_cannot_be_read_stops_no_other_and_its_sender_is_told(desk, capsys, text):
     desk.turn(True)
     lost = desk.send("lost")
     damaged, = desk.files()
-    damaged.write_text("{")
+    damaged.write_text(text)
     desk.time += 1
     desk.send()
     desk.turn(False)
@@ -482,13 +483,19 @@ def test_a_copy_that_cannot_be_read_stops_no_other_and_its_sender_is_told(desk, 
                                                "its copy cannot be read")
 
 
-def test_a_file_that_is_no_copy_stays_and_stops_nothing(desk):
+@pytest.mark.parametrize("text", ["{", '{"until": 99999999999}'])
+def test_a_file_that_is_no_copy_stays_and_stops_nothing(desk, text):
     desk.turn(True)
     desk.send()
     stray = desk.root / "state/waiting-messages/example/worker/0-stray.json"
-    stray.write_text("{")
+    stray.write_text(text)
+    desk.time += 1
+    assert desk.send("the next")["waiting_before"] == 1, "nobody waits behind it"
+    for typed in (1, 2):
+        desk.turn(False)
+        assert len(desk.minute()) == 1 and len(desk.typed) == typed
     desk.turn(False)
-    assert len(desk.minute()) == 1 == len(desk.typed)
+    assert desk.send("at once")["delivery"] == "received"
     began = desk.time
     assert desk.minute() == [] == desk.notices and desk.time == began and desk.files() == [stray]
 
