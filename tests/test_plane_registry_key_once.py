@@ -16,11 +16,14 @@ import pytest
 
 from claudlobby.plane import registry_read as rr
 from claudlobby.plane.emit_api import emit_batch
+from claudlobby.plane.inventory import bot_equipment
 from claudlobby.plane.queries import (
     REG_CHANGES_SQL, REG_CURRENT_KEYS_SQL, REG_CURRENT_POINT_SQL, REG_CURRENT_SQL, REG_HISTORY_SQL,
+    reg_current_types_sql,
 )
 from claudlobby.plane.time import instant_key, register_instant_key
-from tests.test_plane_registry_read import BOT, _bot, _conn, _done, _root, _snap, _tomb
+from tests.test_plane_inventory import _team
+from tests.test_plane_registry_read import BOT, LIB, _bot, _conn, _done, _root, _snap, _tomb
 
 OTHER = "bot:f/gilfoyle"
 # Before SQLite 3.35 queries.py leaves out MATERIALIZED, so a read computes
@@ -94,6 +97,32 @@ def test_full_reads_compute_each_rows_key_at_most_once(tmp_path):
             _assert_at_most_once(calls, every_row, read)
 
 
+def test_current_types_skip_unrelated_keys_and_keep_full_rows(tmp_path):
+    root = _registry(tmp_path)
+    _emit(root, [
+        {**_team("leader"), "occurred_at": "2026-09-01T13:00:00Z"},
+        _snap("shared/skills/status", "library", "2026-09-01T13:01:00Z", LIB, etype="library_item"),
+    ])
+    with _conn(root) as conn:
+        # A caller that rejects an ambiguous alias must still see both hosts.
+        conn.execute("UPDATE registry_snapshots SET host_uid='other-host', entity_uid='other-bot'"
+                     " WHERE scan_id='s0'")
+        all_rows = rr.current_entities(conn)
+        bots = [r for r in all_rows if r["entity_type"] == "bot"]
+        teams = [r for r in all_rows if r["entity_type"] == "fleet"]
+        library = next(r for r in all_rows if r["entity_type"] == "library_item")
+        assert len({r["host_uid"] for r in bots if r["entity_alias"] == BOT}) == 2
+        assert len(teams) == 1
+        calls = _count_keys(conn)
+        assert rr.current_entities(conn, entity_type="bot") == bots
+        assert calls and teams[0]["occurred_at"] not in calls
+        assert rr.current_entities(conn, entity_type=("fleet", "bot")) == bots + teams
+        assert bot_equipment(conn, BOT)["manager"] == "leader"
+        assert library["occurred_at"] not in calls
+        assert rr.current_entities(conn, entity_type=()) == []
+        assert rr.current_entities(conn, entity_type="bot\x00other") == []
+
+
 @hinted
 def test_point_and_history_reads_compute_only_their_entitys_keys(tmp_path):
     root = _registry(tmp_path)
@@ -140,6 +169,7 @@ def test_each_read_returns_the_same_rows_without_the_materialized_hint(tmp_path)
         host, uid = conn.execute("SELECT host_uid, entity_uid FROM registry_snapshots"
                                  " WHERE entity_alias = ? LIMIT 1", (BOT,)).fetchone()
         for sql, params in ((REG_CURRENT_SQL, ()), (REG_CURRENT_KEYS_SQL, (host,)),
+                            (reg_current_types_sql(2), ("fleet", "bot")),
                             (REG_CURRENT_POINT_SQL, (host, "bot", uid)),
                             (REG_HISTORY_SQL, {"ident": BOT}), (REG_CHANGES_SQL, (50,))):
             assert sql.count("effective AS MATERIALIZED (") == 1

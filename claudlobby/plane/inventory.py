@@ -228,7 +228,7 @@ def fleet_inventory(conn, fleet: str | None = None) -> dict:
 def bot_equipment(conn, alias: str) -> dict | None:
     """One bot's composition + its change history. None when the bot has
     no current keyframe (absent ≠ empty: the caller renders panel-state)."""
-    entities = _rr.current_entities(conn)
+    entities = _rr.current_entities(conn, entity_type=("fleet", "bot"))
     current = [e for e in entities
                if e["entity_type"] == "bot" and e["entity_alias"] == alias]
     if not current:

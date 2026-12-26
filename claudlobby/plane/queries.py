@@ -977,12 +977,23 @@ REG_CURRENT_KEYS_SQL = (
     "SELECT entity_type, entity_uid FROM (WITH " + _REG_EFFECTIVE_ROWS
     + " WHERE rs.host_uid = ?)" + _REG_CURRENT_FROM_EFFECTIVE + ")"
 )
+
+
+def reg_current_types_sql(n: int) -> str:
+    """Bind n types before computing instant keys. Enumerating all hosts
+    uses idx_registry_partition without hiding aliases shared by hosts."""
+    ph = ",".join("?" * n)
+    return (
+        "WITH " + _REG_EFFECTIVE_ROWS
+        + " WHERE rs.host_uid IN (SELECT DISTINCT host_uid FROM registry_snapshots)"
+        + f" AND rs.entity_type IN ({ph}))" + _REG_CURRENT_FROM_EFFECTIVE
+    )
+
+
 # One type alone, for a read every open screen repeats: no row of the library is keyed, sorted or parsed.
 # Its cost follows that type's whole history: about 13 ms for 20 bots with 100 versions each.
 REG_CURRENT_OF_TYPE_SQL = (
-    "SELECT entity_alias, payload FROM (WITH " + _REG_EFFECTIVE_ROWS
-    + " WHERE rs.host_uid IN (SELECT DISTINCT host_uid FROM registry_snapshots) AND rs.entity_type = ?)"
-    + _REG_CURRENT_FROM_EFFECTIVE + ")"
+    "SELECT entity_alias, payload FROM (" + reg_current_types_sql(1) + ")"
 )
 
 # SCD2 windows: each F11-valid row opens at its occurred_at and closes at
