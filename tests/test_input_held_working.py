@@ -323,6 +323,8 @@ def test_a_stale_hold_pages_nothing_and_a_cleared_box_ends_the_episode(
     pulse = root / "state" / "pulse"
     assert [m.name for m in pulse.glob("*w1*.held_alerted")], sorted(os.listdir(pulse))
     assert not list(pulse.glob("*w2*.held_alerted"))
+    [since] = pulse.glob("*w1*.held_alerted.since")
+    assert since.read_text() == f"{now - 10 * MIN}|0\n"  # as the box says; no manager got the notice (#1089)
     (paths.runtime_bots / "w1" / "data" / ".held").unlink()
     _sweep(tmp_path, root, scratch_plane_env)
-    assert not list(pulse.glob("*w1*.held_alerted")), sorted(os.listdir(pulse))
+    assert not list(pulse.glob("*w1*.held_alerted*")), sorted(os.listdir(pulse))

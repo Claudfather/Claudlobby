@@ -90,7 +90,9 @@ KEPT = (
     "**`--critical` reads the severity the plane stamped from its registry**",
     # Where an alert is recorded decides who can read it
     "**Where an alert is recorded decides who can read it (#2109).**",
-    "Fleet-pulse's escalation and a bot's `brief` read bot rows only, so neither shows a fleet- or host-recorded alert; this fleet's `event list` shows the fleet's but never the host's.",
+    "Fleet-pulse's escalation and a worker's `brief` read bot rows only, so neither shows a fleet- or host-recorded alert.",
+    "The fleet manager's `brief` shows both, but of a host-recorded one never the text: only its type, how often and when.",
+    "This fleet's `event list` shows the fleet's but never the host's: the operator reads those with `claudlobby event list --host`, which refuses a bot.",
     # A pushed `[FLEET-ALERT]` line is acted on like a linked report
     "Each FLEET ALERT still reaches a manager's pane and Telegram when it is raised: treat a `[FLEET-ALERT]` line like a linked report.",
     # `--critical` misses actionable types: pair it with the per-type loop

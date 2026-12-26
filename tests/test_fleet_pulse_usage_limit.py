@@ -86,6 +86,8 @@ def test_a_bot_held_past_its_reset_pages_usage_limit_held_not_activity_stuck(
         and data["reset"] == "10:50pm (America/New_York)"
     )
     assert data["limit"] == "session limit" and data["resume"] == "off"
+    [since] = (root / "state/pulse").glob("*w1.limit_alerted.since")
+    assert since.read_text() == f"{now - 3600}|0\n"  # the limit's own start (#1089)
     # Both bots have gone two hours without a tool call, past the 1800 s
     # threshold: without the limit both would read activity_stuck.
     assert [a for a, _d in _events(root, "activity_stuck")] == []

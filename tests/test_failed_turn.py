@@ -167,8 +167,10 @@ def test_a_line_that_reached_nobody_is_sent_again(fleet):
 def test_the_managers_own_stop_is_told_once_until_it_works_again(fleet):
     """It goes into the manager's pane and to the channel. The line starts a turn there, and while that
     one fails too neither is told again, or every sweep would tell. The pane is after a turn that called
-    a tool, both are after one that ended normally. The worker is at a usage limit all along."""
-    log = fleet.start_box()
+    a tool, both are after one that ended normally. The worker is at a usage limit all along. The record of
+    a stop runs from its first failed turn (#1089)."""
+    log, since = fleet.start_box(), fleet.state / f"{fleet.team}.mgr.turn_failed_alerted.since"
+    records = []
     _turn(fleet, "w1", "StopFailure", error="rate_limit")
     for told, posted, tool, event in ((1, 1, False, "StopFailure"), (1, 1, False, "StopFailure"),
                                       (2, 1, True, "StopFailure"), (2, 1, False, "Stop"),
@@ -176,8 +178,15 @@ def test_the_managers_own_stop_is_told_once_until_it_works_again(fleet):
         for marker in fleet.state.glob(f"{fleet.team}.mgr.turn_failed_alerted*"):  # the last sweep was a while ago
             os.utime(marker, (time.time() - 60, time.time() - 60))
         _turn(fleet, "mgr", event, tool, **({"error": "server_error"} if event == "StopFailure" else {}))
+        ended = int(time.time())
         fleet.sweep()
+        records.append((since.read_text(), ended) if since.exists() else None)
         assert len(_told(log, "mgr")) == told
         posts = about(fleet.posts(), "mgr turn_failed")
         assert len(posts) == posted and all(p.startswith("FLEET ALERT (") for p in posts), posts
     assert _told(log, "w1") == [] == about(fleet.posts(), "w1 turn_failed")
+    first, still, second, over, third = records
+    assert still[0] == first[0] and over is None
+    for record, ended in (first, second, third):
+        start, notices = record.split("|")
+        assert ended - 5 <= int(start) <= ended and notices == "1\n", records

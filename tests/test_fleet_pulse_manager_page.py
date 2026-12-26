@@ -23,6 +23,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -365,3 +366,71 @@ def test_a_push_the_managers_menu_refused_leaves_the_alert_open(fleet):
     fleet.sweep()
     assert marker.exists()
     assert "w1 activity_stuck" in log.read_text(), log.read_text()
+
+
+def test_a_repeat_in_the_managers_pane_says_how_often_and_how_long(fleet):
+    """#1089. The first sweep finds no manager to tell, so the line of the second is the first notice and
+    reads as it always did. The repeat counts from w1's last tool call, two hours ago."""
+    fleet.stall("w1")
+    fleet.sweep()
+    log = fleet.start_box()
+    fleet.sweep()
+    first, = about(log.read_text().splitlines(), "w1 activity_stuck")
+    assert first.endswith("(likely hung mid-task)"), first
+    marker = fleet.state / f"{F}.w1.activity_alerted"
+    os.utime(marker, (time.time() - 7 * HOUR, time.time() - 7 * HOUR))
+    fleet.sweep()
+    _, again = about(log.read_text().splitlines(), "w1 activity_stuck")
+    assert re.search(r"\(likely hung mid-task\)\. Still true after 2 h( \d+ min)?, 2nd notice\.$", again), again
+
+
+def test_a_repeat_that_did_not_go_out_neither_counts_nor_buys_silence(fleet):
+    """#1089, #900. The overdue reader refuses all along. The repeat of its page fails once, so the next
+    sweep sends it, as the second notice."""
+    _write_exec(fleet.lib / "dispatch-overdue.py",
+                "import sys\nprint('UNREACHABLE: made up', file=sys.stderr)\nsys.exit(3)\n")
+    fleet.sweep()
+    page, = about(fleet.posts(), "the overdue reader")
+    assert page.endswith("(UNREACHABLE: made up)"), page
+    marker, then = fleet.state / f"{F}.overdue_reader_unreachable", time.time() - 20 * 60
+    os.utime(marker, (then, then))
+    Path(f"{marker}.since").write_text(f"{int(then)}|1\n")
+    works = (fleet.lib / "tg-post.sh").read_text()
+    _write_exec(fleet.lib / "tg-post.sh", "#!/bin/bash\nexit 3\n")
+    fleet.sweep()
+    _write_exec(fleet.lib / "tg-post.sh", works)
+    assert about(fleet.posts(), "the overdue reader") == [page]
+    fleet.sweep()
+    _, again = about(fleet.posts(), "the overdue reader")
+    assert re.fullmatch(re.escape(page) + r"\. Still true after 2\d min, 2nd notice\.", again), again
+
+
+def test_a_repeat_of_the_teams_alert_says_it_for_each_cause(fleet):
+    """#1089. The stand-in reader names two causes. One has its record, the other's alert is from before there
+    was one, so its words stay as they were. A cause that is over takes its record along, and only its own."""
+    def sweep(*causes):
+        rows = "".join(f"{bot} {cause} 2026-01-01T00:00:00Z\n" for cause in causes for bot in ("mgr", "w1"))
+        _write_exec(fleet.lib / "plane-lookup.py",
+                    f"import sys\nif '--escalation' in sys.argv:\n    sys.stdout.write({rows!r})\n")
+        fleet.sweep()
+
+    sweep("session_missing", "bridge_down")
+    page, = about(fleet.posts(), "on 2 bots")
+    assert page == ("FLEET ALERT: session_missing on 2 bots (mgr w1); bridge_down on 2 bots (mgr w1). "
+                    f"Check {F} fleet health immediately.")
+    session, bridge = (fleet.state / f"{F}.escalation_{cause}" for cause in ("session_missing", "bridge_down"))
+    record, old = (Path(f"{marker}.since") for marker in (session, bridge))
+    assert record.read_text().endswith("|1\n")
+    then = time.time() - 20 * 60
+    for marker in (session, bridge):
+        os.utime(marker, (then, then))
+    record.write_text(f"{int(then)}|1\n")
+    old.unlink()
+    sweep("session_missing", "bridge_down")
+    _, again = about(fleet.posts(), "on 2 bots")
+    assert re.fullmatch(
+        re.escape("FLEET ALERT: session_missing on 2 bots (mgr w1), still true after ") + r"2\d min, "
+        + re.escape(f"2nd notice; bridge_down on 2 bots (mgr w1). Check {F} fleet health immediately."), again
+    ), again
+    sweep("bridge_down")
+    assert [path.exists() for path in (session, record, bridge)] == [False, False, True]
