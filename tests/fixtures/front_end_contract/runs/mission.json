@@ -239,7 +239,7 @@
       }
     },
     "what-the-overview-says": {
-      "about": "The team's three fields in reads/overview while the first change runs, after it, and after the last one, whose bots never all paused. That one stopped and changed nothing, and the same words can be sent again.",
+      "about": "The team's fields in reads/overview while the first change runs, after it, and after the last one, whose bots never all paused. That one stopped and changed nothing, and the same words can be sent again.",
       "world": "mission",
       "changing": {
         "mission": "Build a \"small\" page: it lists my reading, newest first, and nothing else",
@@ -250,7 +250,8 @@
           "text": "Sell tea to people who like it.",
           "state": "changing",
           "busy": []
-        }
+        },
+        "projects_change": null
       },
       "done": {
         "mission": "Sell tea to people who like it.",
@@ -261,7 +262,8 @@
           "text": "Sell tea to people who like it.",
           "state": "done",
           "busy": []
-        }
+        },
+        "projects_change": null
       },
       "refused": {
         "mission": "Sell tea to people who like it.",
@@ -274,7 +276,8 @@
           "busy": [
             "web-app/engineer"
           ]
-        }
+        },
+        "projects_change": null
       }
     }
   }

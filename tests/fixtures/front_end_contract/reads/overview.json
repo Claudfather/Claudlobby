@@ -82,6 +82,7 @@
               "mission": "Keep the shop's website up to date.",
               "mission_more": false,
               "mission_change": null,
+              "projects_change": null,
               "crew": [
                 {
                   "bot": "engineer",
@@ -188,6 +189,7 @@
               "mission": "Keep the shop's website up to date.",
               "mission_more": false,
               "mission_change": null,
+              "projects_change": null,
               "crew": [
                 {
                   "bot": "engineer",

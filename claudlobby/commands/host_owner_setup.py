@@ -1937,8 +1937,8 @@ def _project_run(paths, store, package, state, project, *, consent, ssh):
     Reached only after the run's own admission, as the answer intent is. Refused first ``not_here``
     (not Linux, or over SSH) and ``not_started``; then the started computer's operator gate; then
     ``plan_change``'s refusals in its order, before any card. The card shows the team, the project,
-    its origin, the team's projects after the change and every bot that restarts, this team's first;
-    it names no one. The yes binds the card itself: its digest is recomputed from the card. On its yes:
+    its origin, the team's projects after the change and every bot that restarts with what it is at, this
+    team's first; it names no person. The yes binds the card itself: its digest is recomputed from the card. On its yes:
     the change still stands (``preview_lapsed``, ``copy_differs``, or ``unreadable``);
     a New makes its guarded repository and an Add guards its own (``project_unavailable``), before the
     update lock; then the reviewed updater dispatches the change and answers ``projects_changing`` with
@@ -1960,7 +1960,7 @@ def _project_run(paths, store, package, state, project, *, consent, ssh):
     ready = False
     try:
         change = team_projects.plan_change(store, package, project["intent"], project["fleet"], project["name"])
-        consent.approve(project["intent"], change.card, expires_at=change.expires_at)
+        consent.approve(project["intent"], change.card, expires_at=change.expires_at, long=True)
         approved = getattr(consent, "approved_proposal", None)
         change.approved(*(approved() if callable(approved) else (None, None)))
         consent.check_cancel()

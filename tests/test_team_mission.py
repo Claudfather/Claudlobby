@@ -19,21 +19,15 @@ from claudlobby.commands import owner_stdio
 from claudlobby.commands.owner_setup_consent import StdioGuideConsent
 from claudlobby.commands.owner_stdio import StdioRefused
 from claudlobby.git_update import UpdateError, UpdateStore, read_update
-from claudlobby.plane import mission_read, team_answer, team_mission, team_projects, team_running
+from claudlobby.plane import mission_read, projects_read, team_answer, team_mission, team_projects, team_running
 from claudlobby.plane.owner_access import AccessDenied
 from claudlobby.stdio_json import wire
 from tests.test_team_answer import tmp_path  # noqa: F401
-from tests.test_team_projects import Channel as Cards
-from tests.test_team_projects import running  # noqa: F401
+from tests.test_team_projects import Channel
+from tests.test_team_projects import _project, running  # noqa: F401
 
 TEXT = "Sell tea to people who like it, and answer them the same day."
 ENGINEER = "bot:engineer"
-
-
-class Channel(Cards):
-    def approve(self, action, scope, *, original=True, expires_at=None, long=False):
-        self.long = long
-        return super().approve(action, scope, original=original, expires_at=expires_at)
 
 
 @pytest.fixture
@@ -110,7 +104,7 @@ def test_a_mission_changes_on_one_card(press, target):
     (after if target == "team" else after["bots"]["engineer"])["mission"] = old
     assert {**after, "mission": after.get("mission") or ""} == {**before, "mission": before.get("mission") or ""}
     assert press.told() == {"mission": TEXT if target == "team" else before.get("mission") or "", "mission_more": False,
-                            "mission_change": {**change, "state": "done"}}
+                            "mission_change": {**change, "state": "done"}, "projects_change": None}
     kept = mission_texts.texts(press.installation, "web-app", target)[0]
     assert (kept["mission"], kept["by"]) == (TEXT, team_mission.BY)
     press.refuses("already_set", f" {TEXT} ", target)
@@ -129,7 +123,7 @@ def test_what_is_refused_before_any_card(press, monkeypatch):
         press.refuses(code, TEXT, **args)
     for text in ("Two\nlines", " ", "a\u200bb", "x" * 2001, "a\u3164b", "tea\U000e0101", "\u2800", "tea\u00a0"):
         press.refuses("mission_text", text)
-    monkeypatch.setattr(team_mission, "RESTART_LIMIT", 2)
+    monkeypatch.setattr(team_projects, "RESTART_LIMIT", 2)
     press.refuses("too_many_bots", TEXT)
     kept = mission_texts._folder(press.installation) / "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.json"
     kept.parent.mkdir(mode=0o700, exist_ok=True)
@@ -161,7 +155,7 @@ def test_what_changed_while_the_card_was_open_changes_nothing(press, monkeypatch
 def test_a_change_that_could_not_start_is_told_with_its_words_and_the_next_one_may_follow(press):
     asked = press(TEXT)["request_id"]
     press.waits_in_vain("web-app/engineer")
-    assert press.told()["mission_change"] == {"request_id": asked, "target": "team", "text": TEXT, "state": "refused",
+    assert press.told()["projects_change"] is None and press.told()["mission_change"] == {"request_id": asked, "target": "team", "text": TEXT, "state": "refused",
                                               "busy": ["web-app/engineer"]}
     assert press.told()["mission"] == (press.fleet().get("mission") or "") != TEXT
     again = press(TEXT)["request_id"]
@@ -169,8 +163,9 @@ def test_a_change_that_could_not_start_is_told_with_its_words_and_the_next_one_m
     assert (press.told()["mission"], press.told()["mission_change"]["request_id"]) == (TEXT, again)
 
 
+@pytest.mark.parametrize("then", ["another mission", "a project"])
 @pytest.mark.parametrize("cut_off", ["before its closing", "in its closing"])
-def test_a_change_that_could_not_start_stands_in_nobodys_way_before_it_is_closed(press, monkeypatch, cut_off):
+def test_a_change_that_could_not_start_stands_in_nobodys_way_before_it_is_closed(press, monkeypatch, cut_off, then):
     asked, stage = press(TEXT)["request_id"], updater._application_stage
 
     def killed(store, name, *args, **how):
@@ -185,10 +180,13 @@ def test_a_change_that_could_not_start_stands_in_nobodys_way_before_it_is_closed
     assert (updater.closing_update(UpdateStore(press.installation), record) is None) is (cut_off == "before its closing")
     assert press.told()["mission_change"] == {"request_id": asked, "target": "team", "text": TEXT, "state": "refused",
                                               "busy": ["web-app/engineer"]}
-    team_projects._waiting(press.computer.access, press.installation)  # nor in a project change's
-    again = press(TEXT)["request_id"]
+    again = (_project(press.computer, "new_project", "notes") if then == "a project" else press(TEXT))["request_id"]
     assert again != asked and press.computer.case.run_job()["phase"] == "done"
-    assert (press.told()["mission"], press.told()["mission_change"]["state"]) == (TEXT, "done")
+    told = press.told()
+    if then == "a project":
+        assert (told["mission_change"], told["projects_change"]["state"]) == (None, "done") and told["mission"] != TEXT
+    else:
+        assert (told["mission"], told["mission_change"]["state"]) == (TEXT, "done")
 
 
 @pytest.mark.parametrize("why", ["a bot was stopped", "only this change can start a bot again"])
@@ -208,6 +206,37 @@ def test_a_change_whose_run_ended_and_that_stays_open_needs_somebody(press, why)
         team_projects._waiting(press.computer.access, press.installation)
 
 
+def _entered(press, **more):
+    """The record of a change whose job has begun, as this process or as one that is gone."""
+    with UpdateStore(press.installation) as store:
+        record = store.load()
+        store.save({**record, "phase": "quiesce", "job_dispatch": {**record["job_dispatch"], "state": "entered"}, **more})
+
+
+@pytest.mark.parametrize("runs,state", [(True, "changing"), (None, "changing"), (False, "failed")])
+def test_a_change_whose_run_was_cut_off_needs_somebody(press, monkeypatch, runs, state):
+    """``runs`` None: the computer can't list what runs, so nothing says that the run is gone."""
+    asked = press(TEXT)["request_id"]
+    monkeypatch.setattr(updater, "job_now", lambda installation, record: {
+        True: {"running": {"message": "at work", "can_end": True}}, None: {}, False: {"stopped": {}}}[runs])
+    _entered(press)
+    told = press.told()["mission_change"]
+    assert (told["request_id"], told["state"], told["busy"]) == (asked, state, [])
+    press.refuses("busy", "Something else")
+
+
+@pytest.mark.parametrize("looked,state", [(None, "failed"), ({"can_close": False}, "failed"), ({"can_close": True}, "refused")])
+def test_a_change_that_waited_while_a_bot_went_down_is_refused_only_once_the_bots_were_looked_at(press, looked, state):
+    press(TEXT)
+    with UpdateStore(press.installation) as store:
+        attempt = store.load()["job_dispatch"]["attempt"]
+    waited = {"busy": ["web-app/engineer"], "limit_s": 1800, "down": ["reviewer"], "can_close": False}
+    _entered(press, waited_out=waited, job_outcome={"attempt": attempt, "at": 1, "result": "unfinished"},
+             **({"looked": looked} if looked else {}))
+    told = press.told()["mission_change"]
+    assert (told["state"], told["busy"]) == (state, ["web-app/engineer"] if state == "refused" else [])
+
+
 def test_a_change_that_left_a_bot_unwell_needs_somebody(press):
     press(TEXT)
     assert press.computer.case.run_job()["phase"] == "done"
@@ -217,16 +246,28 @@ def test_a_change_that_left_a_bot_unwell_needs_somebody(press):
     press.refuses("busy", "Something else")
 
 
-def test_a_bot_the_card_did_not_name_never_restarts(press, monkeypatch):
-    before, bots, looks = read_update(press.installation), team_mission._bots, []
+def test_a_bot_that_runs_and_is_not_on_the_card_ends_the_change(press, monkeypatch):
+    before, bots, looks = read_update(press.installation), team_mission.restarting, []
 
     def one_starts(*args):
         looks.append(1)
         return [row for row in bots(*args) if len(looks) > 1 or row["bot"] != "reviewer"]
-    monkeypatch.setattr(team_mission, "_bots", one_starts)
+    monkeypatch.setattr(team_mission, "restarting", one_starts)
+    monkeypatch.setattr(team_projects, "restarting", one_starts)
     press.refuses("preview_lapsed", TEXT, cards=1)
     assert [row["bot"] for row in press.channel.scopes[0]["bots"]] == ["engineer", "lead"] and len(looks) == 2
     assert read_update(press.installation) == before
+
+
+def test_a_project_change_that_could_not_start_says_which_bots_were_at_work(press):
+    asked = _project(press.computer, "new_project", "notes")["request_id"]
+    press.waits_in_vain("web-app/engineer")
+    told = press.told()
+    assert told["mission_change"] is None and told["projects_change"] == {
+        "request_id": asked, "does": "add", "name": "notes", "state": "refused", "busy": ["web-app/engineer"]}
+    assert projects_read.change_record(press.installation, press.computer.root) == (
+        "web-app", "refused", asked, None, ["web-app/engineer"])
+    assert _project(press.computer, "new_project", "notes")["request_id"] != asked
 
 
 def test_a_mission_nobody_can_read_is_not_told_as_none(press, monkeypatch):
@@ -237,7 +278,7 @@ def test_a_mission_nobody_can_read_is_not_told_as_none(press, monkeypatch):
 
 
 def test_the_longest_card_fits_one_line():
-    bots = [{"bot": f"{n:02}" + "b" * 62, "fleet": "f" * 64, "step": "cant_tell"} for n in range(team_mission.RESTART_LIMIT)]
+    bots = [{"bot": f"{n:02}" + "b" * 62, "fleet": "f" * 64, "step": "cant_tell"} for n in range(team_projects.RESTART_LIMIT)]
     card = dict.fromkeys(team_mission.CARD_KEYS, "x" * 80) | {"old": "\U0001f375" * 2000, "new": "\U0001f375" * 2000,
                                                                 "bots": bots}
     line = wire({"type": "proposal", "action": team_mission.ACTION, "scope": card, "digest": "0" * 64})

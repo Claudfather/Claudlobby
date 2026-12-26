@@ -15,23 +15,13 @@ from contextlib import contextmanager
 
 from .mission_read import SHOWN
 from .owner_access import AccessDenied
-from .team_projects import RESTART_LIMIT, CardChange, _waiting
+from .team_projects import CardChange, _waiting, restarting
 
 #: The card's action, and its exact keys.
 ACTION = "change_mission"
 CARD_KEYS = ("bots", "expires_at", "fleet", "more", "new", "old", "request_id", "target")
 #: Who the history of a mission names for a change made here.
 BY = "workspace"
-
-
-def _bots(access, package, fleet):
-    """The bots that the change restarts, this team's first: those that nobody stopped, each with its step."""
-    from . import team_running
-    from .team_start import _committed
-    fleets = sorted(_committed(access.root, package.installation), key=lambda name: (name != fleet, name))
-    return [{"bot": bot.name, "fleet": name, "step": bot.step} for name in fleets
-            for bot in team_running._looked_at(access.root, name, team_running._bots(access.root, package, name))
-            if bot.state != "stopped"]
 
 
 def plan_mission(access, package, fleet, target, text):
@@ -52,10 +42,7 @@ def plan_mission(access, package, fleet, target, text):
         preview, review = mission_edit.preview_unlabelled(package, fleet, text, target=target)
     except mission_edit.MissionError as exc:
         raise AccessDenied(exc.code) from None
-    bots = _bots(access, package, fleet)
-    if len(bots) > RESTART_LIMIT:
-        raise AccessDenied("too_many_bots")
-    old = preview["old"]
+    bots, old = restarting(access, package, fleet), preview["old"]
     return MissionChange(access, package, owner, {
         "bots": bots, "expires_at": access._now() + PLAN_SECONDS, "fleet": fleet, "more": len(old) > SHOWN,
         "new": text, "old": old[:SHOWN], "request_id": preview["request_id"], "target": target}, review)
@@ -78,10 +65,7 @@ class MissionChange(CardChange):
         installation = self.package.installation
         if finish_waits(self.access, installation, team_state(self.access, installation)):
             raise AccessDenied("goal_unsent")
-        named, now = ({(bot["fleet"], bot["bot"]) for bot in bots}
-                      for bots in (self.card["bots"], _bots(self.access, self.package, self.fleet)))
-        if now - named:
-            raise AccessDenied("preview_lapsed")
+        self.names_all()
         yield
 
     def apply(self):

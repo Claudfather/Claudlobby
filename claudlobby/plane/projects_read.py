@@ -12,7 +12,7 @@ Reads only, for a connected session alone (like ``setup-requests``). The answer,
                               "why": null | "github_project" | "project_has_bar",
                               "copies": {bot: "made" | "waiting" | "missing" | "other" | "unknown"}}],
                 "change": {"state": "none" | "changing" | "done" | "failed" | "refused" | "unknown",
-                           "request_id": null | uuid, "line": null | str},
+                           "request_id": null | uuid, "line": null | str, "busy": ["team/bot"]},
                 "more": bool}],
      "local": [{"name": str, "path": str, "teams": [fleet]}],
      "more": bool,
@@ -34,7 +34,8 @@ Reads only, for a connected session alone (like ``setup-requests``). The answer,
 * ``change`` reads the update record's edit slot: only a record that is this team's projects edit
   counts, and one without a ``kind`` is a mission edit, so ``none``. A record that cannot be read is
   ``unknown`` for every team, since it may be any team's. ``failed`` carries core's own
-  unfinished-update line.
+  unfinished-update line. Of a ``refused`` one nothing was stopped or changed, and ``busy`` names the bots
+  that were at work for its whole wait.
 * ``local`` lists the bare repositories ``~/claudfather-projects/*.git`` that have a valid name, belong
   to this account, are not links and have ``main``: at most 50, and ``more`` is true past that or when
   the time budget ran out.
@@ -70,32 +71,25 @@ def _shown(path, home):
 
 
 def change_record(installation, root):
-    """The update record when it is a team projects edit, as ``(fleet, state, request_id, line)``, else None.
+    """The update record when it is a team projects edit, as ``(fleet, state, request_id, line, busy)``, else None.
 
-    ``changing``: not finished and no stage error. ``failed``: a stage error, or finished with health
-    errors. ``refused`` and ``done`` otherwise. No record, or one that is not a projects edit, is None;
-    one that cannot be read raises RecordUnread.
+    ``state`` and ``busy`` are ``mission_read.standing``'s, as for a mission. No record, or one that is not a
+    projects edit, is None; one that cannot be read raises RecordUnread.
     """
     from ..git_update import UpdateError, _unfinished_text, read_update
+    from .mission_read import standing
     try:
         record = read_update(installation)
+        edit = record.get("mission_edit") if isinstance(record, dict) else None
+        if not isinstance(edit, dict) or edit.get("kind") != "projects" or not isinstance(edit.get("fleet"), str):
+            return None
+        state, busy = standing(installation, record)
+        return (edit["fleet"], state, record["request_id"],
+                _unfinished_text(root, record, None) if state == "failed" else None, busy)
     except FileNotFoundError:
         return None
     except (UpdateError, OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         raise RecordUnread() from exc
-    edit = record.get("mission_edit") if isinstance(record, dict) else None
-    if not isinstance(edit, dict) or edit.get("kind") != "projects" or not isinstance(edit.get("fleet"), str):
-        return None
-    line = None
-    if record.get("mission_refused"):
-        state = "refused"
-    elif record.get("stage_error") or record.get("health_errors"):
-        state, line = "failed", _unfinished_text(root, record, None)
-    elif record.get("phase") == "done":
-        state = "done"
-    else:
-        state = "changing"
-    return edit["fleet"], state, record.get("request_id"), line
 
 
 def _editable(item):
@@ -142,9 +136,9 @@ def _team(root, package, fleet, item, change, unknown, deadline, home):
                   for bot_id in sorted(team.bots) if any(p.name == name for p in team.bots[bot_id].projects)}
         rows.append({"name": name, "origin": origin, "merge": project.merge, "tier": tier,
                      "removable": why is None, "why": why, "copies": copies})
-    shown = {"state": "unknown" if unknown else "none", "request_id": None, "line": None}
+    shown = {"state": "unknown" if unknown else "none", "request_id": None, "line": None, "busy": []}
     if change is not None and change[0] == fleet:
-        shown = {"state": change[1], "request_id": change[2], "line": change[3]}
+        shown = dict(zip(("state", "request_id", "line", "busy"), change[1:]))
     return {"fleet": fleet, "editable": _editable(item), "projects": rows, "change": shown,
             "more": len(kept) > TEAM_LIMIT}, kept
 
