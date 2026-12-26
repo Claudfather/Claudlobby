@@ -10,6 +10,7 @@ description: Decision tree for diagnosing fleet issues from logs, events, and CL
 | Question | Where to look | Command |
 |----------|---------------|---------|
 | Is the fleet healthy? | Fleet status dashboard | `claudlobby fleet status` |
+| Which bot of the team needs a person? | BOTS in the manager's full brief: the facts of `fleet status`, those that need a person first | `claudlobby brief --bot <manager>`. In `--json`, `bot` is the name of the bot the brief is for, and `bots` is the team's state |
 | What happened recently? | The plane (`state/plane/plane.db`) | `claudlobby event list --critical --limit 20` |
 | Is a specific bot stuck? | The pulse's verdict and the plane's heartbeat samples | `claudlobby fleet status` (names a turn that needs a look, and the newest heartbeat) / `claudlobby fleet uptime --bot <bot>` (the history) / `claudlobby event list --bot <bot> --source keepalive` (the transitions) |
 | Why did a bot restart? | Keepalive events + journal | `claudlobby event list --bot <bot> --type keepalive_restart` |

@@ -7,7 +7,9 @@ events. The fleet's manager gets the unacked reports' rows, the oldest
 ``REPORT_ROW_LIMIT`` of them; any other viewer gets their count and the command
 that lists them (#2159). Skills consume THIS, never the plane db by hand — that is the coupling
 the door exists to kill. Explicit ``--usage-since`` adds a bounded transcript
-count for the selected viewer; default and boot reads do not scan transcripts.
+count for the selected viewer; default and boot reads do not scan transcripts. A manager's
+full brief also has BOTS (``brief_bots``), how each bot stands: the facts of `fleet status`,
+with the end of each bot's newest transcript for the size of its context.
 
 Read-only by construction. Report acknowledgements use
 ``claudlobby fleet reports ack``; the pure ``ack_request`` encoder remains
