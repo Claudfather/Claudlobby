@@ -646,6 +646,9 @@ two bots may share one.
 the bot's alias is `bot:TEAM/BOT`. `bots` also counts bots that were removed and those known only by a message, so don't
 compare the two; an empty `crew` means that none is on record.
 
+`brief`, on each assignment in `tasks/ID`, is what its bot was given to do: the text of the message that brought it, to be shown
+as it was written. Null means that no such text is on record, or that it didn't fit; the task's `title` still says what it is.
+
 `made_from`, in `crew` and in `inventory`, is the offered bot that a person chose this one as: a mark to draw a face by, null
 without one. Read no rule, permission or job from it, and treat an unknown one like none.
 
