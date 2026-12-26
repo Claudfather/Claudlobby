@@ -348,10 +348,10 @@ today: the receipt's shape, the binding, the system Python and the installed
 source exactly at the requested revision. `setup`, `status` and `api` keep
 their request keys and their own admission; one more key refuses them.
 
-**Intent-first.** A team, answer, project or `run_team` run may be the first guide a page
+**Intent-first.** A team, answer, project, `run_team` or `mission` run may be the first guide a page
 sends to a started computer, with no status read and no plain computer run before it.
 Its admission line and `start` frame carry `binding_sha256: null` and
-`update_record: null`, together with `start_team`, `answer`, `project` or `run_team`; a null binding
+`update_record: null`, together with `start_team`, `answer`, `project`, `run_team` or `mission`; a null binding
 with the link intent, with no intent, with a named record or in any other mode
 is `invalid_request`. `expected_uid` and `source_revision` stay required: the
 page takes the account id from its read-only check and the revision from its
