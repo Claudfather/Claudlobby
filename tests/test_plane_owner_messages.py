@@ -396,6 +396,29 @@ def test_runtime_exclusion_blocks_authorized_message(gateway, monkeypatch):
     assert calls == []
 
 
+@pytest.mark.parametrize("given, look", [("gateway", False), ("native_owner_gateway", True)])
+def test_a_send_runs_while_the_runtime_is_held(request, monkeypatch, given, look):
+    """The send holds it by itself, and the service through the look as well."""
+    from claudlobby.plane import owner_messages
+    found = request.getfixturevalue(given)
+    adapter, reader, _, _, options = found if given == "gateway" else found[0]
+    native_receiver(monkeypatch)
+    seen = []
+    def held():
+        with (adapter.root / "state/runtime-use.lock").open("a") as marker:
+            try:
+                fcntl.flock(marker, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return True
+            return False
+    def noting(original):
+        return lambda *a, **k: (seen.append(held()), original(*a, **k))[1]
+    monkeypatch.setattr(owner_messages, "deliver_bound_message", noting(owner_messages.deliver_bound_message))
+    monkeypatch.setattr(OwnerMessages, "_inspect", noting(OwnerMessages._inspect))
+    adapter.send_and_inspect(reader, **options, text="Held while it is sent")
+    assert seen == [True, look] and not held()
+
+
 def test_unknown_request_is_not_permission_to_send(gateway, monkeypatch):
     adapter, reader, _, _, options = gateway
     calls = native_receiver(monkeypatch)
@@ -599,6 +622,96 @@ def test_native_owner_service_can_send_once_with_exact_grant(native_owner_gatewa
     assert len(calls) == 1
     assert all(stem in args[0] for name, args in host.calls
                if name in {'svc_inventory_properties', 'svc_bot_unit_owned_by'})
+
+
+def _proofs(host):
+    return [name for name, _ in host.calls].count('svc_activation_assert_external')
+
+
+def test_a_send_and_the_look_at_its_proof_share_one_process_proof_and_no_other_does(
+        native_owner_gateway, monkeypatch):
+    (adapter, reader, _, _, options), host, _ = native_owner_gateway
+    calls = native_receiver(monkeypatch)
+    observed = adapter.send_and_inspect(reader, text='one request', **options)
+    assert observed.receiver.integrity_verdict == 'delivered' and _proofs(host) == 1
+    # Nothing of it is left for whoever asks next, on the same object either.
+    with pytest.raises(AccessDenied, match='generated_context_refused'):
+        adapter._authorize(reader, options['fleet_uid'], options['expected_grant'])
+    adapter.inspect(reader, **options)
+    assert _proofs(host) == 2
+    adapter.send_and_inspect(reader, text='one request', **options)
+    assert _proofs(host) == 3 and len(calls) == 1
+    host.external_result = 0
+    for look in (lambda: adapter.inspect(reader, **options),
+                 lambda: adapter.send_and_inspect(reader, text='one request', **options)):
+        with pytest.raises(AccessDenied, match='generated_context_refused'):
+            look()
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize('selector', ['CLAUDLOBBY_ROOT', 'CLAUDLOBBY_CLI', 'BOT_ID'])
+def test_a_selector_that_changes_after_the_send_refuses_the_look_at_its_proof(
+        native_owner_gateway, monkeypatch, selector):
+    (adapter, reader, _, _, options), host, _ = native_owner_gateway
+    calls = native_receiver(monkeypatch)
+    look = OwnerMessages._inspect
+    def changed(self, *args, **kwargs):
+        monkeypatch.setenv(selector, 'wrong')
+        return look(self, *args, **kwargs)
+    monkeypatch.setattr(OwnerMessages, '_inspect', changed)
+    with pytest.raises(AccessDenied, match='generated_context_refused'):
+        adapter.send_and_inspect(reader, text='sent before the change', **options)
+    assert len(calls) == 1 and _proofs(host) == 1
+
+
+@pytest.mark.parametrize('failure', ['send', 'proof'])
+def test_the_look_after_a_failed_send_proves_the_process_itself(native_owner_gateway, monkeypatch, failure):
+    (adapter, reader, _, _, options), host, _ = native_owner_gateway
+    calls = native_receiver(monkeypatch, received=False)
+    monkeypatch.setattr(OwnerMessages, '_inspect', lambda *a, **k: pytest.fail('looked inside the failed send'))
+    if failure == 'proof':
+        host.external_result = 0
+    with pytest.raises(CommandFailure if failure == 'send' else AccessDenied):
+        adapter.send_and_inspect(reader, text='not confirmed', **options)
+    assert len(calls) == (1 if failure == 'send' else 0) and _proofs(host) == 1
+    host.external_result = 0
+    with pytest.raises(AccessDenied, match='generated_context_refused'):
+        adapter.inspect(reader, **options)
+    assert _proofs(host) == 2
+
+
+def test_two_requests_at_the_same_moment_never_share_a_process_proof(native_owner_gateway, monkeypatch):
+    """One waits between its send and its look; the other meets no proof but its own."""
+    from concurrent.futures import ThreadPoolExecutor
+    import threading
+    (adapter, reader, _, _, options), host, _ = native_owner_gateway
+    native_receiver(monkeypatch)
+    sent, go_on, look = threading.Event(), threading.Event(), OwnerMessages._inspect
+    first = threading.local()
+    def held(self, *args, **kwargs):
+        if getattr(first, 'is_it', False):
+            sent.set()
+            assert go_on.wait(20)
+        return look(self, *args, **kwargs)
+    monkeypatch.setattr(OwnerMessages, '_inspect', held)
+    def send():
+        first.is_it = True
+        return adapter.send_and_inspect(reader, text='the first one', **options)
+    with ThreadPoolExecutor(1) as pool:
+        waiting = pool.submit(send)
+        try:
+            assert sent.wait(20) and _proofs(host) == 1
+            with pytest.raises(AccessDenied, match='generated_context_refused'):
+                adapter._authorize(reader, options['fleet_uid'], options['expected_grant'])
+            assert adapter.inspect(reader, **options).receiver.integrity_verdict == 'delivered'
+            assert _proofs(host) == 2
+            host.external_result = 0
+            with pytest.raises(AccessDenied, match='generated_context_refused'):
+                adapter.inspect(reader, **options)
+        finally:
+            go_on.set()
+        assert waiting.result(20).receiver.integrity_verdict == 'delivered'
+    assert _proofs(host) == 3
 
 
 @pytest.fixture
