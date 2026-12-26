@@ -12,7 +12,7 @@ BOTS (4): 1 down, 1 waiting, 1 idle with open work, 1 working
 
 - **The order:** a bot that needs a person (down, signed out, at one of Claude's first-use screens, or with a turn or a stop that needs a look), then unknown, waiting, idle with open work, idle with nothing open, working, and at the end those that were stopped on purpose or restart for an update. The manager comes last in its group.
 - **The same facts as `fleet status`,** through the same function: for the same moment both say the same.
-- **A bot that is to stop** says so in its line, for example `stopping after this step`, and keeps its place. A stop that nothing on the computer is finishing, or a stop on record that can't be read, puts the bot among those that need a person: neither ends by itself.
+- **A bot that is to stop** says so in its line, for example `stopping after this step`, and keeps its place. A stop that nothing on the computer is finishing, or a stop on record that can't be read, puts the bot among those that need a person: neither can be counted on to end by itself.
 - **What could not be read** is `unknown` with the reason, never an empty place, and DEGRADED names the source. If the whole look fails, the section says so and the rest of the brief stands.
 - **Who gets it:** the manager of a team, in the full brief. A worker's brief and `brief --boot` stay as they are, and a manager without other bots gets no such section.
 - **What it costs:** the brief now takes the looks that `fleet status` takes, and they grow with the team: for each bot its session, its service, its heartbeats and the end of its newest transcript. The open tasks are read once for both.

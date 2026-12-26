@@ -30,7 +30,7 @@ _WINDOW_WAITS = {"HELD": "a text in its input box was never sent", "LIMIT": "its
 def _group(bs: BotStatus) -> str:
     if bs.turn or bs.state in {"down", "signed_out", "first_use"}:
         return "needs_a_person"
-    if bs.stopping == UNREADABLE or bs.stopping_nobody_looks:  # neither ends by itself; any other stop does
+    if bs.stopping == UNREADABLE or bs.stopping_nobody_looks:  # neither can be counted on to end by itself
         return "needs_a_person"
     if bs.state in {"stopped", "restarting"}:
         return "away"
