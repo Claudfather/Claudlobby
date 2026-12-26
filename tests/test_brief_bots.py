@@ -82,7 +82,9 @@ def test_the_section_reads_as_a_manager_needs_it():
         "bot": "engineer", "group": "idle_with_work", "state": "idle", "pane_state": None, "turn": None,
         "since": _z(NOW - 5 * HOUR - 2 * MIN), "seconds": 18120, "open": 1,
         "task": {"task_id": "wi_engineer0", "title": "Fix the export"}, "context_tokens": 310_000,
-        "unreadable": {}}
+        "stopping": None, "stopping_since": None, "stopping_by": None, "stopping_now": None,
+        "stopping_waits_for": None, "stopping_waits_on": None, "stopping_looked_at": None,
+        "stopping_nobody_looks": None, "unreadable": {}}
 
 
 #: What one bot is, the group it stands in and what its line says. In the order of the section.
@@ -327,8 +329,8 @@ def test_a_stop_that_nothing_is_finishing_needs_a_person(computer):
     row, first, line = _alice(computer)
     assert (row["group"], row["stopping"], row["stopping_nobody_looks"]) == ("needs_a_person", "waiting", True)
     assert first == "BOTS (2): 1 with a stop that nothing is finishing, 1 working"
-    assert line.startswith("  alice  idle 6m, nothing open; stopping after this step, but nothing on this computer "
-                           "is finishing this stop; context ")
+    assert line.startswith("  alice  idle 6m; stopping after this step, but nothing on this computer is finishing "
+                           "this stop; nothing open; context ")
 
 
 def test_a_stop_that_cannot_be_read_needs_a_person(computer):
@@ -337,8 +339,8 @@ def test_a_stop_that_cannot_be_read_needs_a_person(computer):
     row, first, line = _alice(computer)
     assert (row["group"], row["stopping"], row["stopping_nobody_looks"]) == ("needs_a_person", "unreadable", None)
     assert first == "BOTS (2): 1 with a stop that can't be read, 1 working"
-    assert line.startswith("  alice  idle 6m, nothing open; a stop is on record but can't be read, and new messages "
-                           "to it are refused; context ")
+    assert line.startswith("  alice  idle 6m; a stop is on record but can't be read, and new messages to it are "
+                           "refused; nothing open; context ")
     computer.up = {"bob"}
     row, first, line = _alice(computer)
     assert (row["group"], first) == ("needs_a_person", "BOTS (2): 1 down, 1 working")
