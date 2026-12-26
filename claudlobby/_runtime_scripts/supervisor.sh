@@ -212,6 +212,18 @@ svc_start_cause_note() {
     return 0
 }
 
+# svc_bot_start_loop <unit>: one word for this unit's start, for the Python readers (host doctor). It is
+# service_is_crash_looping's (lib-common.sh), and `overdue` where that says `starting` and
+# service_is_starting no longer does: a start past its time. The watchdogs ask both. Reads only.
+svc_bot_start_loop() (
+    . "$_SUPERVISOR_LIB_DIR/lib-common.sh" || return 3
+    service_is_crash_looping "$1" || true
+    if [ "$CRASH_LOOP_VERDICT" = starting ] && ! service_is_starting "$1"; then
+        CRASH_LOOP_VERDICT=overdue
+    fi
+    printf '%s\n' "$CRASH_LOOP_VERDICT"
+)
+
 # The note itself, in a subshell that loads lib-common.sh (a no-op where it is
 # already loaded). Every refusal is said here and returns 0, so a nonzero rc
 # means the load itself failed: lib-common.sh exits when it cannot start.

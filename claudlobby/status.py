@@ -214,8 +214,10 @@ def service_running(observed: tuple, live: bool) -> bool:
     return active or bool(enrolled and live and state == "inactive" and platform.system() == "Darwin")
 
 
-def _check_tmux_sessions(fleet, paths, bots=None) -> set[str]:
+def _check_tmux_sessions(fleet, paths, bots=None, unanswered: set[str] | None = None) -> set[str]:
     """Live bot session names across every per-bot tmux server.
+
+    A bot whose look got no answer is not among them either; ``unanswered`` takes its name.
 
     Each bot runs its own server (``tmux -L <socket>``, socket == BOT_SERVICE),
     so a single global ``tmux ls`` is blind to every other socket. Query each
@@ -224,6 +226,7 @@ def _check_tmux_sessions(fleet, paths, bots=None) -> set[str]:
     name resolves to the server start-bot.sh created it on.
     """
     alive: set[str] = set()
+    unanswered = set() if unanswered is None else unanswered
     for bot_id in (fleet.bots if bots is None else bots):
         environment = None
         try:
@@ -238,6 +241,7 @@ def _check_tmux_sessions(fleet, paths, bots=None) -> set[str]:
                 )
         except (ValueError, OSError, RuntimeError) as exc:
             if paths.package.installation is not None:
+                unanswered.add(bot_id)
                 continue  # A missing committed target is not a guessed socket.
             if not isinstance(exc, ValueError):
                 raise
@@ -254,7 +258,7 @@ def _check_tmux_sessions(fleet, paths, bots=None) -> set[str]:
             if out.returncode == 0:
                 alive.add(bot_id)
         except (FileNotFoundError, subprocess.TimeoutExpired):
-            continue
+            unanswered.add(bot_id)
     return alive
 
 

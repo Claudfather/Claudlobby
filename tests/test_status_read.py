@@ -260,10 +260,20 @@ def test_git_status_and_doctor_use_committed_fleet_not_authored_or_historical_se
     assert provenance["running_release"] == "unknown"
 
 
+def _doctor_stubs(root):
+    """An installed team of one bot, as far as the service check reads it."""
+    (root / "bot").mkdir()
+    (root / "bot" / "bot.conf").write_text("")
+    (root / "fleet.yaml").write_text("fleet:\n  name: example\n  manager: worker\n  service_prefix: com.test\n"
+                                     "  bots:\n    worker:\n      expertise: [eng]\n")
+    paths = SimpleNamespace(package=SimpleNamespace(installation=object()), root=root,
+                            bot_runtime=lambda bot: root / "bot", fleet_yaml=root / "fleet.yaml")
+    return paths, SimpleNamespace(name="example", service_prefix="com.test", bots={"worker": object()})
+
+
 def test_git_doctor_unknown_native_evidence_never_passes_services(tmp_path, monkeypatch):
     from claudlobby import doctor, status
-    paths = SimpleNamespace(package=SimpleNamespace(installation=object()))
-    fleet = SimpleNamespace(bots={"worker": object()})
+    paths, fleet = _doctor_stubs(tmp_path)
     monkeypatch.setattr(status, "_current_service_observations", lambda *args:
                         {"worker": (False, status._SVC_UNDETERMINED, None)})
     monkeypatch.setattr(status, "_check_tmux_sessions", lambda *args: {"worker"})
@@ -309,11 +319,11 @@ def test_git_status_stop_record_requires_observed_deenrollment_and_no_live_sessi
     ("Darwin", "inactive", True, False, False), ("Darwin", "inactive", False, True, False),
     ("Darwin", "activating", True, True, False), ("Darwin", "unloaded", True, True, False),
 ])
-def test_git_doctor_accepts_only_live_darwin_exited_launcher(monkeypatch, manager, state, enrolled, live, runs):
+def test_git_doctor_accepts_only_live_darwin_exited_launcher(tmp_path, monkeypatch, manager, state, enrolled,
+                                                             live, runs):
     import platform
     from claudlobby import doctor, status
-    paths = SimpleNamespace(package=SimpleNamespace(installation=object()))
-    fleet = SimpleNamespace(bots={"worker": object()})
+    paths, fleet = _doctor_stubs(tmp_path)
     monkeypatch.setattr(platform, "system", lambda: manager)
     observed = (state == "active", state, enrolled)
     monkeypatch.setattr(status, "_current_service_observations", lambda *args: {"worker": observed})
