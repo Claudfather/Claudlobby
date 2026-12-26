@@ -4,21 +4,24 @@
 files come first, then the bots, and the first difference ends the look.
 
 A bot reads its ``.env`` files, its keys and its settings only when it starts. One that started before such a file last
-changed still works with the old one. The times of the files tell that, so no key is read here. A file that was deleted
-leaves no time, so that alone is not seen.
+changed still works with the old one. The times of the files tell that, so no key is compared here. A file that was
+deleted leaves no time, so that alone is not seen.
 
-What cannot be seen counts as a difference: the update then goes on, as one with a commit always does.
+What cannot be seen or read counts as a difference, and so does a start later than now, after a clock ran backwards. The
+update then goes on, as one with a commit always does.
 """
 
 from __future__ import annotations
 
+import errno
 import os
+import stat
 import subprocess
 from functools import cache
 from pathlib import Path
-from time import monotonic
+from time import monotonic, time
 
-from . import env_tiers
+from . import dotenv, env_tiers
 from .config import telegram_handle
 from .config_install import change_effect
 from .connector_changes import _LOOK_S, _channel_file
@@ -26,8 +29,12 @@ from .directory import published_directory
 from .directory_observations import observe_sessions
 from .published_state import _ALWAYS_DIFFER, ChangesNotLive, require_live
 
-#: Seconds before a bot's start that count as after it. `start-bot.sh` writes the stamp just after the session began to
-#: read its files.
+#: What `start-bot.sh` writes into the bot's folder just before the session begins, which then reads its files anew.
+#: Only a start writes it, and only after the session before is gone. A stop removes it.
+_STAMP = ".tmux-env"
+
+#: Seconds before that stamp that still count as after it. The script itself read the `.env` files a moment earlier,
+#: and a line that was removed in between can live on in the session. Chosen, not measured.
 _START_S = 60
 
 
@@ -64,18 +71,22 @@ def _bots(directory) -> str | None:
     for context in directory.contexts:
         for name in sorted(context.fleet.bots):
             who, session = f"{context.fleet.name}/{name}", sessions[context.fleet.name, name][0]
+            unseen = f"{who} could not be looked at."
             if session == "absent":
                 continue
             folder = context.paths.bot_runtime(name)
-            stamp = folder / "data/.spawn"
-            began = stamp.stat().st_mtime if stamp.exists() else None
-            read = _read_at_start(directory, context, name)
-            if session != "ready" or began is None or None in read:
-                return f"{who} could not be looked at."
-            # An update writes its files before it starts a bot, so those need no seconds in between.
-            for path, seconds in [(path, _START_S) for path in read] + [
-                    (path, 0) for path in _written_for(directory.snapshot, folder)]:
-                changed = _last_change(path)
+            try:
+                written = (folder / _STAMP).stat()
+                began = min(written.st_mtime, written.st_ctime)
+                read = _read_at_start(directory, context, name)
+                # An update writes its files before it starts a bot, so those need no seconds in between.
+                changes = [(path, _last_change(path), _START_S) for path in read if path is not None] + [
+                    (path, _last_change(path), 0) for path in _written_for(directory.snapshot, folder)]
+            except (OSError, ValueError):
+                return unseen
+            if session != "ready" or began > time() or None in read:
+                return unseen
+            for path, changed, seconds in changes:
                 if changed is not None and changed >= began - seconds:
                     return f"{who} started before {path} last changed."
     return None
@@ -86,12 +97,15 @@ def _read_at_start(directory, context, name) -> list[Path | None]:
     when it is not found."""
     paths, bot = context.paths, context.fleet.bots[name]
     levels = env_tiers.read_tiers(paths, bot_name=name, fleet_name=context.fleet.name)
+    for level in levels:
+        if level.exists:
+            dotenv.read(level.path)  # `cascade` leaves out one that cannot be read
     given = env_tiers.with_fleet_yaml(env_tiers.cascade(levels), name, bot, paths)
 
     def value(variable):
         return given[variable].value if variable in given else ""
     settings = paths.bot_runtime(name) / ".mcp.json"
-    connectors = settings.read_text() if settings.exists() else ""
+    connectors = settings.read_text() if os.path.lexists(settings) else ""
     copies = directory.root / "state/mcp"
     return [
         *(level.path for level in levels if level.path is not None),
@@ -122,12 +136,24 @@ def _claude(root, installation, library, given) -> Path | None:
 
 
 def _last_change(path) -> float | None:
-    """When a file, or a link on the way to it, last changed, or None when there is none. That is the time the system
-    keeps of any change to it: a copy can bring an old time of its own along."""
-    times, path = [], Path(path)
-    while os.path.lexists(path):
-        times.append(os.lstat(path).st_ctime)
-        if not path.is_symlink() or len(times) > 40:
+    """When a file, or a link on the way to it, last changed, or None when there is none. The later of its two times
+    counts: a copy or a file moved here can keep an old one, but not the one that the system keeps of any change."""
+    times, links, here, rest = [], 0, Path("/"), list(Path(path).absolute().parts[1:])
+    while rest:
+        step = here / rest.pop(0)
+        try:
+            found = os.lstat(step)
+        except (FileNotFoundError, NotADirectoryError):
             break
-        path = path.parent / os.readlink(path)
+        link = stat.S_ISLNK(found.st_mode)
+        if link or not rest:
+            times += [found.st_ctime, found.st_mtime]
+        if link:
+            links += 1
+            if links > 40:
+                raise OSError(errno.ELOOP, os.strerror(errno.ELOOP), str(path))
+            rest = [*Path(here, os.readlink(step)).parts[1:], *rest]
+            here = Path("/")
+        else:
+            here = step
     return max(times, default=None)

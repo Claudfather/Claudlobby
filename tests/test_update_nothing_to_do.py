@@ -8,17 +8,19 @@ import json
 import os
 import subprocess
 from pathlib import Path
-from time import perf_counter
+from time import perf_counter, sleep, time
 
 import pytest
+import yaml
 
-from claudlobby import directory, git_update as updater, nothing_to_do, update_entry
+from claudlobby import directory, env_tiers, git_update as updater, nothing_to_do, update_entry
+from claudlobby.projects_edit import _render
 from claudlobby.git_update import read_update
 from tests.prepared_computer import saved_copies_unchanged  # noqa: F401
 from tests.test_add_team_or_bot import _config, _in_use, _second
 from tests.test_team_add import _package
 
-LOOK_S = 1_000  # how long before "now" the bots of these tests started
+_REAL_LEVELS, _RESERVE_S = env_tiers.read_tiers, nothing_to_do._START_S
 
 
 @pytest.fixture
@@ -29,6 +31,8 @@ def case(tmp_path, monkeypatch):
     resolve = directory.resolve_paths
     monkeypatch.setattr(directory, "resolve_paths", lambda **asked: resolve(**{**asked, "package": package}))
     monkeypatch.setattr(directory, "is_generated_caller", lambda: False)
+    monkeypatch.setattr(env_tiers, "read_tiers", _REAL_LEVELS)  # the prepared computer knows only two of the four
+    monkeypatch.setattr(nothing_to_do, "_START_S", 0)  # its files are only seconds old
     case.sessions = {}
     monkeypatch.setattr(nothing_to_do, "observe_sessions", lambda found, _deadline: {
         (context.fleet.name, bot): (case.sessions.get(bot, "ready"), lambda: None)
@@ -47,13 +51,13 @@ def case(tmp_path, monkeypatch):
     return case
 
 
-def _started(case, bot, ago=-LOOK_S):
-    """The bot's last start, by default after every file here was written."""
-    stamp = case.folder(bot) / "data/.spawn"
-    stamp.parent.mkdir(parents=True, exist_ok=True)
-    stamp.write_text("boot\n")
-    now = stamp.stat().st_mtime
-    os.utime(stamp, (now - ago, now - ago))
+def _started(case, bot, ago=0):
+    """The bot's last start: now, so after every change until here, or that many seconds ago."""
+    sleep(0.02)  # the times of a file move in small steps
+    stamp = case.folder(bot) / ".tmux-env"
+    stamp.write_text("made up\n")
+    if ago:
+        os.utime(stamp, (time() - ago,) * 2)
 
 
 def _look(case):
@@ -218,20 +222,31 @@ def _env_files(case, bot):
 
 
 def test_a_bot_that_started_before_an_env_file_changed_is_something_to_do(case):
-    """At each level. The file's time says so: no key is read for it, and none is shown."""
+    """At each level. The file's times say so: no key is compared for it, and none is shown."""
     bot = case.bots[0]
     for path in _env_files(case, bot).values():
         path.write_text("SOME_KEY=made-up-value\n")
-        os.utime(path, (1, 1))  # a copy can bring an old time of its own along, but the change is new
-        assert _bots(case) is None, "it started later"
-        for ago in (LOOK_S, -nothing_to_do._START_S / 2):  # the stamp is written a moment after the files were read
-            _started(case, bot, ago=ago)
-            assert _bots(case) == f"{case.team}/{bot} started before {path} last changed."
-        case.sessions[bot] = "absent"
+        os.utime(path, (1, 1))  # a copy, or a file moved here, can keep an old time of its own
+        assert _bots(case) == f"{case.team}/{bot} started before {path} last changed."
+        case.sessions = dict.fromkeys(case.bots, "absent")
         assert _bots(case) is None, "a bot that does not run has nothing old"
-        case.sessions.clear()
-        _started(case, bot)
-        path.unlink()
+        case.sessions = {}
+        for one in case.bots:
+            _started(case, one)
+        assert _bots(case) is None, "they started later"
+
+
+def test_a_file_that_changed_shortly_before_the_start_is_something_to_do(case, monkeypatch):
+    """A start reads the `.env` files twice, first before it writes its stamp. What an update writes is there before."""
+    path, bot = _env_files(case, case.bots[0])["home"], case.bots[0]
+    path.write_text("SOME_KEY=made-up-value\n")
+    for one in case.bots:
+        _started(case, one)
+    assert _bots(case) is None
+    monkeypatch.setattr(nothing_to_do, "_START_S", _RESERVE_S)
+    assert _bots(case) == f"{case.team}/{bot} started before {path} last changed."
+    monkeypatch.setattr(nothing_to_do, "_read_at_start", lambda *_: [])
+    assert _bots(case) is None
 
 
 def test_a_bot_that_cannot_be_seen_is_something_to_do(case, monkeypatch):
@@ -239,41 +254,91 @@ def test_a_bot_that_cannot_be_seen_is_something_to_do(case, monkeypatch):
     case.sessions[last] = "unknown"
     assert _bots(case) == f"{case.team}/{last} could not be looked at."
     case.sessions.clear()
-    (case.folder(last) / "data/.spawn").unlink()
-    assert _bots(case) == f"{case.team}/{last} could not be looked at."
+    (case.folder(last) / ".tmux-env").unlink()
+    assert _bots(case) == f"{case.team}/{last} could not be looked at.", "no start left its stamp"
     _started(case, last)
     assert _bots(case) is None
     monkeypatch.setattr(nothing_to_do, "_claude", lambda *_: None)
     assert _bots(case) == f"{case.team}/{first} could not be looked at.", "its Claude Code was not found"
 
 
+def test_a_clock_that_ran_backwards_is_something_to_do(case, monkeypatch):
+    """The bot then seems to start later than now, and no time here says what came first."""
+    last = case.bots[-1]
+    now = (case.folder(last) / ".tmux-env").stat().st_mtime
+    monkeypatch.setattr(nothing_to_do, "time", lambda: now + 0.01)
+    assert _bots(case) is None
+    monkeypatch.setattr(nothing_to_do, "time", lambda: now - 0.01)
+    assert _bots(case) == f"{case.team}/{last} could not be looked at."
+
+
+def test_an_env_file_that_cannot_be_read_is_something_to_do(case):
+    """It may name another file that the start reads."""
+    last = case.bots[-1]
+    level = _env_files(case, last)["bot"]
+    level.write_bytes(b"SOME_KEY=\xff\n")
+    _started(case, last)
+    assert _bots(case) == f"{case.team}/{last} could not be looked at."
+    level.write_text("SOME_KEY=made-up-value\n")
+    _started(case, last)
+    assert _bots(case) is None
+
+
 def test_a_bot_left_running_over_an_earlier_change_is_something_to_do(case, monkeypatch):
     """The file is as it was published, and the bot started before that."""
     bot = case.bots[0]
     monkeypatch.setattr(nothing_to_do, "_read_at_start", lambda *_: [])
-    path = case.folder(bot) / "CLAUDE.md"
-    os.utime(path)
-    _started(case, bot, ago=LOOK_S)
-    assert f"{case.team}/{bot} started before {case.folder(bot)}/" in _bots(case)
+    _started(case, bot, ago=1_000)
+    assert _bots(case).startswith(f"{case.team}/{bot} started before {case.folder(bot)}/")
 
 
 def test_a_newer_claude_code_is_something_to_do(case):
     """Every bot of this team has run since before it was installed."""
-    for bot in case.bots:
-        _started(case, bot, ago=LOOK_S)
+    case.claude.write_text("#!/bin/sh\n# newer\n")
     assert _bots(case) == f"{case.team}/{case.bots[0]} started before {case.link} last changed."
 
 
-def test_a_link_counts_as_changed_when_what_it_leads_to_did(tmp_path):
-    program, second, first = tmp_path / "program", tmp_path / "current", tmp_path / "link"
-    program.write_text("1")
-    second.symlink_to(program)
+def test_a_file_changed_when_it_or_a_link_on_the_way_to_it_did(tmp_path):
+    old, new = tmp_path / "1", tmp_path / "2"
+    for version in (old, new):
+        version.mkdir()
+        (version / "program").write_text("made up")
+    current, link = tmp_path / "current", tmp_path / "link"
+    current.symlink_to("1")
+    link.symlink_to(current / "program")
+    changed = nothing_to_do._last_change
+
+    def later(change):
+        before = changed(link)
+        sleep(0.02)
+        change()
+        return changed(link) > before
+    assert not later(lambda: None)
+    assert later(lambda: (old / "program").write_text("another"))
+    assert later(lambda: os.utime(old / "program", (1, 1))), "a copy that keeps its old time"
+
+    def switched():
+        current.unlink()
+        current.symlink_to("2")
+    assert later(switched), "a folder on the way leads elsewhere now"
+    assert changed(tmp_path / "none") is None and changed(old / "program/none") is None
+
+
+def test_the_later_of_a_files_two_times_counts(tmp_path):
+    """The one it carries, which any program can set, and the one that the system keeps."""
+    path, now = tmp_path / "file", time()
+    path.write_text("made up")
+    for carried in (now - 1_000, now + 1_000):
+        os.utime(path, (carried, carried))
+        assert nothing_to_do._last_change(path) == pytest.approx(max(carried, now), abs=60)
+
+
+def test_a_file_whose_times_cannot_be_read_is_no_missing_file(tmp_path):
+    first, second = tmp_path / "first", tmp_path / "second"
     first.symlink_to(second)
-    before = nothing_to_do._last_change(first)
-    while program.stat().st_ctime <= before:
-        program.write_text("2")
-    assert nothing_to_do._last_change(first) == program.stat().st_ctime > before
-    assert nothing_to_do._last_change(tmp_path / "none") is None
+    second.symlink_to(first)
+    with pytest.raises(OSError):
+        nothing_to_do._last_change(first)
 
 
 def test_the_files_that_only_a_start_reads_are_all_looked_at(case, tmp_path, monkeypatch):
@@ -300,24 +365,16 @@ def test_the_files_that_only_a_start_reads_are_all_looked_at(case, tmp_path, mon
 
 # What the comparison costs
 
-@pytest.mark.parametrize("bots", [2, 20])
-def test_how_long_the_files_take_to_compare(case, monkeypatch, record_property, bots):
+@pytest.mark.parametrize("bots", [3, 20])
+def test_how_long_the_files_take_to_compare(case, record_property, bots):
     """Every `apply` that finds no newer version pays this. The time goes into GitHub's report."""
-    import yaml
-    path = Path(_config(case)["fleets"][case.team]["manifest"])
-    body = yaml.safe_load(path.read_text())
-    one = body["fleet"]["bots"][-1] if isinstance(body["fleet"].get("bots"), list) else None
-    if one is None:
-        name, one = next(reversed(body["bots"].items()))
-        body["bots"].update({f"{name}{number}": one for number in range(bots - len(body["bots"]))})
-    else:
-        body["fleet"]["bots"] += [{**one, "name": f"{one['name']}{number}"}
-                                  for number in range(bots - len(body["fleet"]["bots"]))]
     snapshot = _config(case)
-    content = yaml.safe_dump(body, sort_keys=False).encode()
-    from claudlobby.projects_edit import _render
+    path = Path(snapshot["fleets"][case.team]["manifest"])
+    team = yaml.safe_load(path.read_text())
+    named = team["fleet"]["bots"]
+    one = named["engineer"]
+    named.update({f"engineer{number}": one for number in range(bots - len(named))})
     began = perf_counter()
-    built = _render(_package(case), snapshot, path, path.read_bytes(), content)
-    took = perf_counter() - began
-    record_property(f"comparing_the_files_of_{bots}_bots_s", round(took, 3))
+    built = _render(_package(case), snapshot, path, path.read_bytes(), yaml.safe_dump(team, sort_keys=False).encode())
+    record_property(f"comparing_the_files_of_{bots}_bots_s", round(perf_counter() - began, 3))
     assert len(built.effects["bot_paths"]) == bots

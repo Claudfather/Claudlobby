@@ -52,8 +52,8 @@ Nothing to do: every running bot already has this version and the newest setting
 It goes on with the update, and names the first reason it finds, when:
 
 - **a file is different:** a team's files changed, or a generated file is no longer what the update would write;
-- **a running bot started before something changed that it reads only when it starts:** a `.env` file at any level, a file named under `secret_files:`, the token file of its Telegram channel, the key file of a GitHub App, a connector's own copy under `state/mcp`, its generated files, or Claude Code. The times of these files tell that. No key is read or shown;
-- **anything can't be seen:** a bot's session, its last start, or the look itself, which may take up to five minutes.
+- **a running bot started before something changed that it reads only when it starts:** a `.env` file at any level, a file named under `secret_files:`, the token file of its Telegram channel, the key file of a GitHub App, a connector's own copy under `state/mcp`, its generated files, or Claude Code. The times of these files tell that, and a change in the minute before the start counts too. No key is compared or shown;
+- **anything can't be seen:** a bot's session, its last start, a file that can't be read, or the look itself, which may take up to five minutes. A start that seems later than now counts as well: the computer's clock was set back.
 
 It can't see a `.env` file that was deleted as a whole, a new sign-in of Claude or `gh`, a plugin, a program of the computer such as Node.js, or a change in your claude.ai account. A bot takes these up when it starts. To restart every bot for one of them, name the commit, as the sentence shows: with a commit, `apply` always runs. For one bot: `claudlobby --fleet TEAM bot restart BOT`.
 
