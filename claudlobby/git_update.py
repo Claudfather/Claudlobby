@@ -3308,8 +3308,9 @@ def close_refused_update(store, exc):
 
 
 def _admit_another(store, target, from_prepared_remote):
-    """Ask all that can refuse another update before the one on record is closed for it: a refusal here leaves that
-    one as it is. Returns the commit it goes to."""
+    """Ask the operator, the fetch and the order of versions before the update on record is closed for another one:
+    a refusal here leaves that one as it is. The other commit's own dependency lock is read only after the closing
+    (``prepare_target``). Returns the commit it goes to."""
     _authorize_operator(store)
     if from_prepared_remote:
         target = _fetch_prepared_target(store.installation, target)

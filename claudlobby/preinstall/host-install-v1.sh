@@ -20,7 +20,8 @@
 # with system_leaf_sha256 too, whether the root system card left its settled note
 # for that leaf (settled), for an earlier leaf this script's ledger lists as enough
 # for this revision (optional), or neither (unsettled). Asked with detail_version 1 it
-# also names what it otherwise answers as unavailable: see the owner SSH carrier document.
+# also names what it otherwise answers as unavailable, and any of the three asked with closed_version 1
+# names an update that closed itself: see the owner SSH carrier document.
 # start-again-status and start-again take the request line of prepare. start-again removes the
 # family folder's never-started files, with those of a start of its own that didn't finish well (on Linux
 # its services too, stopped first), refusing by default; start-again-status writes nothing and takes no
@@ -81,18 +82,20 @@ UPDATE_ACTIONS = {"update-status": "host-update-status-v1", "update": "host-upda
 # Required, then optional, request keys of each update action.
 UPDATE_KEYS = {"update-status": ({"schema_version", "expected_uid"},
                                  {"compare_revision", "ingress_node_key", "system_leaf_sha256",
-                                  "browser_status_version", "expected_update", "detail_version"}),
-               "update": ({"schema_version", "expected_uid", "expected_installed_revision", "target_revision"}, set()),
-               "update-continue": ({"schema_version", "expected_uid", "request_id"}, set())}
+                                  "browser_status_version", "expected_update", "detail_version", "closed_version"}),
+               "update": ({"schema_version", "expected_uid", "expected_installed_revision", "target_revision"},
+                          {"closed_version"}),
+               "update-continue": ({"schema_version", "expected_uid", "request_id"}, {"closed_version"})}
 # The updater's exit, before any dispatch, for an undispatched team preparation:
 # continue --expected-request, and apply for that team's own target.
 NOT_CONTINUABLE_EXIT = 7
 # Each update action's refusals; any other code is answered as unavailable (exit 6),
-# and a malformed request as invalid_request (exit 2).
+# and a malformed request as invalid_request (exit 2). closed: only for a client that asked with closed_version.
 UPDATE_REFUSALS = {"update-status": set(),
                    "update": {"not_prepared", "installed_changed", "already_current", "update_in_progress",
-                              "not_forward", "needs_reset"},
-                   "update-continue": {"not_prepared", "no_such_request", "nothing_to_continue", "not_continuable"}}
+                              "not_forward", "needs_reset", "closed"},
+                   "update-continue": {"not_prepared", "no_such_request", "nothing_to_continue", "not_continuable",
+                                       "closed"}}
 SHA = re.compile(r"[0-9a-f]{40}")
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 DIGEST = re.compile(r"[0-9a-f]{64}")
@@ -177,9 +180,9 @@ def update_binding(value):
 
 
 def browser_request(value):
-    if "detail_version" in value and (type(value["detail_version"]) is not int or value["detail_version"] != 1
-                                      or "browser_status_version" in value):
-        return False
+    for key in ("detail_version", "closed_version"):
+        if key in value and (type(value[key]) is not int or value[key] != 1 or "browser_status_version" in value):
+            return False
     if "browser_status_version" not in value:
         return "expected_update" not in value
     if type(value["browser_status_version"]) is not int or value["browser_status_version"] != 2:
@@ -1484,6 +1487,39 @@ def continue_refusal(update, request_id):
     return "not_continuable" if undispatched_team(update) else None
 
 
+def closed_notes(data):
+    # What the updater keeps of each update that was closed, by its request id. A note that is
+    # not whole, or not the updater's own, is left out: it never costs the answer.
+    notes = {}
+    try:
+        names = os.listdir(data / "state/closed-updates")
+    except OSError:
+        return notes
+    for name in names:
+        try:
+            note = json.loads(plain_file(data / "state/closed-updates" / name, 65536), object_pairs_hook=unique)
+        except (Refusal, OSError, ValueError, RecursionError):
+            continue
+        if update_binding(note) and name == note["request_id"] + ".json" and count(note.get("at")):
+            notes[note["request_id"]] = note
+    return notes
+
+
+def closed_since(notes, update):
+    # The updater's own rule: an update that closed itself after the one on record, which then
+    # reads as done. None again as soon as another update is asked for.
+    if unfinished(update):
+        return None
+    stands = None if update is None else update["request_id"]
+    last = max((note for note in notes.values() if note.get("stands", "") == stands),
+               key=lambda note: note["at"], default=None)
+    if last is None or last.get("by_itself") is not True:
+        return None
+    return {"request_id": last["request_id"], "target": last["target"], "at": last["at"],
+            "kind": "addition" if last.get("addition") is True else "update",
+            "why": "refused" if last.get("refused") is True else "timed_out"}
+
+
 def launch(runner, env, python, found, *arguments, timeout=15):
     # The stable launcher, as the guide script starts it; host update goes round maintenance.
     projected = arguments[:2] in (("status", "--browser-status"), ("status", "--browser-status-v2"))
@@ -2150,11 +2186,12 @@ def unrecorded(value, state, status_key="update", fault=None):
     return {"state": state, "recorded_revision": None, "installed_revision": None, "receipt_is_ancestor": None,
             "binding_sha256": None, "setup": None, "interpreter": None, status_key: None,
             **({"relation": None} if "compare_revision" in value else {}),
-            **({"fault": fault, "left_off": None} if "detail_version" in value else {})}
+            **({"fault": fault, "left_off": None} if "detail_version" in value else {}),
+            **({"closed": None} if "closed_version" in value else {})}
 
 
 def update_execute(action, value, deadline):
-    runner, detail = Runner(deadline), "detail_version" in value
+    runner, detail, closed = Runner(deadline), "detail_version" in value, "closed_version" in value
     try:
         try:
             home = account_profile(value["expected_uid"])
@@ -2179,7 +2216,7 @@ def update_execute(action, value, deadline):
                 # Last: everything above is read before this read's own time starts.
                 # At most 20 bytes more (,"ingress":"differs"): an answer already
                 # within 41 bytes of 8192 (with system) answers unavailable, as any longer one does.
-                # detail_version adds at most 80 more.
+                # detail_version adds at most 80 more, and closed_version at most 200.
                 way = []
                 answer["ingress"] = ingress(value["ingress_node_key"], home, value["expected_uid"], deadline,
                                             *([way] if detail else []))
@@ -2219,7 +2256,8 @@ def update_execute(action, value, deadline):
                       "receipt_is_ancestor": ancestor(runner, reads, source, found["receipt"]["ref"], head),
                       "binding_sha256": found["binding"], "setup": found["setup"],
                       "interpreter": found["interpreter"], status_key: status,
-                      **({"fault": None, "left_off": left} if detail else {})}
+                      **({"fault": None, "left_off": left} if detail else {}),
+                      **({"closed": closed_since(closed_notes(found["data"]), status)} if closed else {})}
             if "compare_revision" in value:
                 compare = value["compare_revision"]
                 answer["relation"] = ("same" if compare == head else "ahead"
@@ -2232,10 +2270,18 @@ def update_execute(action, value, deadline):
                                   found["setup"] == "started")
             if code:
                 raise Refusal(code)
+            before = closed_notes(found["data"]) if closed else {}
             result = launch(runner, env, python, found, "apply", target, timeout=BUDGETS[action])
             answer = dispatched(result, target=target)
             if answer is not None:
                 return answer
+            after = closed_notes(found["data"]) if closed else {}
+            if after.keys() - before.keys():
+                # Only what update-status then names too. It names none while an update is unfinished, such as
+                # one whose closing stopped part way, or a new one to this commit that an older one was closed for.
+                told = closed_since(after, read_record(runner, env, python, found))
+                if told and told["request_id"] not in before and told["target"] == target:
+                    raise Refusal("closed")
             if result.returncode == NOT_CONTINUABLE_EXIT:
                 # A team preparation for this target appeared after the read above.
                 raise Refusal("update_in_progress")
@@ -2245,9 +2291,13 @@ def update_execute(action, value, deadline):
                 raise Refusal("not_forward")
             raise Refusal("unavailable", "unavailable", "inspect", 6)
         request_id = value["request_id"]
+
+        def another():
+            # Another update is on record, or none: was this one closed?
+            return Refusal("closed" if closed and request_id in closed_notes(found["data"]) else "no_such_request")
         code = continue_refusal(update, request_id)
         if code:
-            raise Refusal(code)
+            raise another() if code == "no_such_request" else Refusal(code)
         result = launch(runner, env, python, found, "continue", "--expected-request", request_id, timeout=BUDGETS[action])
         answer = dispatched(result, request_id=request_id)
         if answer is not None:
@@ -2255,7 +2305,7 @@ def update_execute(action, value, deadline):
         if result.returncode == NOT_CONTINUABLE_EXIT:
             raise Refusal("not_continuable")
         if continue_refusal(read_record(runner, env, python, found), request_id) == "no_such_request":
-            raise Refusal("no_such_request")
+            raise another()
         raise Refusal("unavailable", "unavailable", "inspect", 6)
     except Refusal as error:
         if not detail:
