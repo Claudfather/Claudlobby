@@ -164,6 +164,7 @@ def test_a_bots_session_is_asked_for_its_process_and_a_claude_beside_it_is_not(t
             tmux("kill-server")
 
 
+@pytest.mark.skipif(shutil.which("tmux") is None, reason="needs tmux")
 @pytest.mark.parametrize("bots", [1, 20])
 def test_one_look_sees_every_running_bot(tmp_path, claude, monkeypatch, record_property, bots):
     """Each on a tmux server of its own, as bots are. The run's report keeps how long the look took, without the part
