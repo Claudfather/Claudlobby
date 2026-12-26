@@ -170,12 +170,13 @@ def _uptime(args, context, stamp) -> CommandOutput:
     moments = []  # of every sample, whichever bot it is of
 
     def entries_for(bot_dir):
-        entries = entries_from_plane(plane.pr, plane.conn, plane.fleet, bot_dir.name, since)
+        entries = entries_from_plane(plane.pr, plane.conn, plane.fleet, bot_dir.name, since, restarts)
         moments.extend(at for at, state in entries if state != "RESTART")
         return entries
 
     try:
         token, pauses = _uptime_pauses(context, stamp)
+        restarts = plane.pr.keepalive_restarts(plane.conn, plane.fleet, since)  # of every bot
         results = aggregate_fleet(
             bots_dir, windows=windows, bot_filter=args.bot, bot_dirs=bot_dirs,
             update_pauses=pauses,
