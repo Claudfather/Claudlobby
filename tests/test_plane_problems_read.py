@@ -171,6 +171,7 @@ def test_a_key_without_a_problem_is_listed_with_its_place_its_bots_and_what_repl
                         row(key="tool odd", service="odd", level=TOOL_FILE, result="unknown")), at())
     data = computer.read()
     assert [one["key"] for one in data["problems"]] == ["DEAD_KEY"] and data["unread"] == []
+    assert data["checks"][0]["unsure"] == 3  # OTHER, SLOW and the tool
     assert data["others"][0] == {
         "id": "LINEAR_API_KEY@fleet/crew", "service": "linear", "key": "LINEAR_API_KEY", "place": "team", "place_bot": None,
         "teams": [{"fleet": "crew", "bots": ["crew/worker", "crew/writer"]}],
@@ -205,11 +206,40 @@ def test_a_key_every_team_reads_is_one_row_with_the_answer_that_says_least_for_i
     assert others(computer.read("keys?fleet=shop")) == [("LINEAR_API_KEY@host", "works", at(hours=3).isoformat())]
 
 
-def test_a_key_that_fails_without_a_problem_on_record_does_not_read_as_well(computer, monkeypatch):
-    computer.crew(check(dead()), at())
+@pytest.fixture
+def no_problem_on_record(monkeypatch):
     monkeypatch.setattr(problems_read, "open_problems", like("claudlobby.key_problems.open_problems", lambda *_: []))
+
+
+def test_a_key_that_fails_without_a_problem_on_record_does_not_read_as_well(computer, no_problem_on_record):
+    computer.crew(check(dead()), at())
     data = computer.read()
     assert others(data) == [("LINEAR_API_KEY@fleet/crew", "fails", at().isoformat())] and data["checks"][0]["unsure"] == 1
+
+
+def test_a_failure_by_another_setting_names_that_one_and_has_its_own_time(computer, no_problem_on_record):
+    computer.crew(check(row(at_fault="LINEAR_TEAM"), row(bot="writer")), at())
+    computer.crew(check(row(bot="writer"), whole=False), at(hours=1))
+    one, = computer.read()["others"]
+    assert (one["key"], one["state"], one["checked_at"]) == ("LINEAR_API_KEY", "fails", at().isoformat())
+    assert one["help"] == {"code": "set_key", "command": "claudlobby --fleet crew connector keys set LINEAR_TEAM"}
+
+
+def test_of_two_teams_answers_a_failure_counts_first_and_no_test_last(computer, no_problem_on_record):
+    said = [("fails", {"result": "rejected"}), ("no_answer", {"result": "no_answer"}), ("works", {}),
+            ("not_tested", {"result": "unknown", "checked": False})]
+    pairs = [(first, last) for n, first in enumerate(said) for last in said[n + 1:]]
+    for hour, ((state, first), (_, last)) in enumerate(pairs):
+        for crew, shop in ((first, last), (last, first)):
+            computer.crew(check(row(level="host", **crew)), at(hours=hour))
+            computer.shop(check(row(level="host", **shop)), at(hours=hour))
+            assert others(computer.read()) == [("LINEAR_API_KEY@host", state, at(hours=hour).isoformat())]
+
+
+def test_a_part_of_another_key_has_no_row_of_its_own(computer):
+    computer.crew(check(row(key="GITHUB_APP_PRIVATE_KEY_PATH", service="github-app"),
+                        row(key="GITHUB_APP_ID", service="github-app", part_of="GITHUB_APP_PRIVATE_KEY_PATH")), at())
+    assert [one["key"] for one in computer.read()["others"]] == ["GITHUB_APP_PRIVATE_KEY_PATH"]
 
 
 @pytest.mark.parametrize("part", [{"key": "SOME KEY"}, {"service": "x\ny"}, {"level": "elsewhere"}, {"bot": "two words"}])

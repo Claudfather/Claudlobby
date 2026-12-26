@@ -68,9 +68,9 @@ def _last_answers(conn, fleet: str) -> tuple[str | None, list[tuple[Group, str]]
         raise ValueError("none of the newest key answers can be read")
     whole, times = rows[0][3] if rows else None, {}
     for at, answer in answers.values():
-        times.setdefault((answer.problem, answer.result), []).append(_parse(at))
+        times.setdefault((answer.problem, answer.result, answer.at_fault), []).append(_parse(at))
     return whole and _parse(whole).isoformat(), [
-        (group, max(times[group.problem, group.result]).isoformat())
+        (group, max(times[group.problem, group.result, group.at_fault]).isoformat())
         for group in group_results([answer for _at, answer in answers.values()])]
 
 
@@ -126,7 +126,7 @@ def _problem(fleet: str, data: dict) -> dict:
 def _other(fleet: str, group: Group, at: str) -> dict:
     """A key of a team without an open problem as a row. Raises as ``_row`` does."""
     return {**_row(fleet, {"problem": group.problem, "key": group.key, "level": group.level, "service": group.service,
-                           "bots": list(group.bots)}), "state": _SAYS[group.state], "checked_at": at}
+                           "at_fault": group.at_fault, "bots": list(group.bots)}), "state": _SAYS[group.state], "checked_at": at}
 
 
 def _now(data: dict, answers: list[tuple[Group, str]]) -> dict:
