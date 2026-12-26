@@ -3777,7 +3777,7 @@ def apply_or_continue(installation, *, target=None, initialization=None, prepare
                                   else "update lock is occupied; native attachment is not established") from None
         if other:
             raise UpdateError(f"{_run_name(latest)} is running, so no other update was started. To watch it: {_WATCH}. "
-                              "When it has ended, run this again.") from None
+                              "When it is done, run this again.") from None
         return {"update": latest, "job": {"request_id": record["request_id"], **observed, "dispatch": "attached"}}
 
 
@@ -5532,27 +5532,41 @@ def _run_name(record):
     return _other_run(record) or f"The update to {record['target']}"
 
 
+def _why_it_ended(installation, record):
+    """Why an update that no run is at work on is not done, and the command that goes on with it. Both are out of the
+    one view that `host update status` shows as `stopped`, so they agree."""
+    closing = closing_update(UpdateStore(installation), record)
+    return (_status_now(installation, record).get("stopped")
+            or (_closing_view(closing) if closing is not None else stopped_view(record))
+            or {"message": unhealthy_words(record)
+                or "The update's job has ended before the update was done, and left no reason.", "next": _CONTINUE})
+
+
 def _last_words(installation, frame, away):
     """How the update that a person waited for ended, with the command that goes on, and the exit status."""
     if frame["state"] == "request_changed":
         if frame["stopped"]:  # it closed itself, so no other one took its place
             return frame["stopped"], 6
         return "Another update has taken the place of this one. To see it: claudlobby host update status", 7
+    record = ended = None  # then the frame alone says how it ended
     try:
-        record = read_update(installation)
+        found = read_update(installation)
+        if found is not None and found["request_id"] == frame["request_id"]:
+            ended = _why_it_ended(installation, found) if frame["next"] in ("continue", "repair") else None
+            record = found
     except _READ_ERRORS:
-        record = None
-    if record is not None and record["request_id"] != frame["request_id"]:
-        record = None  # the frame alone says how it ended
+        pass
     if frame["state"] == "healthy":
         said = f"{_run_name(record) if record else 'The update'} is done, and all that it had to start is running."
         left = (_candidate_kept(record), _not_recorded(record)) if record else ()
         return " ".join(filter(None, (said, away, *left))), 0
-    if frame["next"] in ("continue", "repair"):
-        said = frame["stopped"] or "The update's job has ended before the update was done, and left no reason."
-        command = (record and stopped_view(record) or {}).get("next", _CONTINUE)
+    if ended is not None:
+        said, command = ended["message"], ended.get("next", _CONTINUE)
         # Some of these texts name the way on themselves, without the program's name.
         return said + ("" if command.removeprefix("claudlobby ") in said else f"\nTo go on: {command}"), 6
+    if frame["next"] in ("continue", "repair"):  # only the record tells which command goes on
+        said = frame["stopped"] or "The update's job has ended."
+        return f"{said}\nTo see how to go on: claudlobby host update status", 6
     return ("This terminal has lost sight of the update: how it stands could not be read. That alone does not stop it: "
             "an update that is at work goes on by itself. To look again: claudlobby host update status"), 6
 
@@ -5696,16 +5710,17 @@ def _stay(installation, args, result):
         print(result.get("message") or "No update is open, so there is nothing to go on with.")
         return 6 if result["dispatch"] == "closed" else 0
     name, applies = _run_name(record), args.action == "apply"
+    # Neither an update that runs already nor one that stopped before takes in a later edit.
+    files = (" It works with the files as they were when it was prepared: after a later edit, run this again when it "
+             "is done.") if applies else ""
     if job.get("dispatch") != "attached":
-        said = f"{name} has been started, as a job of its own."
+        said = (f"{name} goes on, as a job of its own.{files}" if record["job_dispatch"]["attempt"] > 1
+                else f"{name} has been started, as a job of its own.")
     elif applies and _other_run(record):
-        raise UpdateError(f"{name} is running, so no update was started. To watch it: {_WATCH}. When it has ended, run "
+        raise UpdateError(f"{name} is running, so no update was started. To watch it: {_WATCH}. When it is done, run "
                           "this again.")
     else:
-        said = f"{name} is running already."
-        if applies:
-            said += (" It works with the files as they were when it was prepared: after a later edit, run this again when "
-                     "it has ended.")
+        said = f"{name} is running already.{files}"
     print(f"{said} Closing this terminal or Ctrl-C only ends the watching.", flush=True)
     args.expected_request, args.watch = record["request_id"], True
     return _follow_progress(installation, args, stay=True)
@@ -6011,8 +6026,9 @@ def main(argv=None):
             raise UpdateError("apply accepts only an optional full Git commit")
         if args.action == "continue" and args.target is not None:
             raise UpdateError("continue uses the existing frozen target")
-        # Ask the output itself: the website's setup script reads the record from a pipe, and gives no --json.
-        stays = sys.stdout.isatty() and not args.json and not args.prepare_only
+        # Ask the output itself: the website's setup script reads the record from a pipe, and gives no --json. There is
+        # none when the command was started with its standard output closed.
+        stays = sys.stdout is not None and sys.stdout.isatty() and not args.json and not args.prepare_only
         held = {"plain": True} if stays else {}
         if args.expected_request is not None:
             # Before any dispatch; apply_or_continue holds the same id under its lock.
