@@ -1064,21 +1064,19 @@ def _add_permission_attention(conn, root, task, card):
     card["attention"] = card["attention"] or bool(pending) or incomplete
 
 
-def _add_briefs(conn, task_id, data):
+def _add_briefs(conn, data, told):
     """What each bot was given to do: the text of the message that brought it the assignment. The newest come first. One
     that would take the answer past its limit is left at None, like one whose text isn't on record."""
     task = data["task"]
     rows = [row for row in (task["current_assignment"], *reversed(task["assignments"])) if row]
-    ids = sorted({row["assignment_id"] for row in rows})
-    messages = dict(conn.execute(ASSIGNMENT_DELIVERY_MSG_SQL.format(ph=",".join("?" * len(ids))), ids).fetchall())
-    told = sorted(filter(None, messages.values()))
-    texts = dict(conn.execute(f"SELECT msg_id, body FROM communications WHERE msg_id IN ({','.join('?' * len(told))})"
-                              " AND work_item_id=?", (*told, task_id)).fetchall())
+    messages = sorted({one.message_id for one in told.values() if one.message_id})
+    texts = dict(conn.execute(f"SELECT msg_id, body FROM communications WHERE msg_id IN ({','.join('?' * len(messages))})"
+                              " AND fleet_uid=?", (*messages, task["fleet_uid"])).fetchall())
     for row in rows:
         row["brief"] = None
     room = _TASK_DETAIL_BYTES - len(json.dumps(data, ensure_ascii=False).encode("utf-8"))
     for row in rows:
-        text = body_words(texts.get(messages.get(row["assignment_id"])))
+        text = body_words(texts.get(told[row["assignment_id"]].message_id))
         size = len(json.dumps(text, ensure_ascii=False).encode("utf-8"))
         if size <= room:
             row["brief"], room = text, room - size
@@ -1146,11 +1144,12 @@ def _fetch_task_detail(conn, task_id, fleet, names=None, *, root):
     result.update(_detail_attention(conn, task, asked))
     _add_permission_attention(conn, root, task, result)
     result["delivery"] = None
+    told = read_instructions(conn, displayed_assignments)
     if task.current_assignment:
-        told = read_instructions(conn, [task.current_assignment])[task.current_assignment.assignment_id]
-        result["current_assignment"]["instructions_state"] = told.state
-        if told.message_id:
-            result["delivery"] = {"message_id": told.message_id, "integrity": told.integrity}
+        now = told[task.current_assignment.assignment_id]
+        result["current_assignment"]["instructions_state"] = now.state
+        if now.message_id:
+            result["delivery"] = {"message_id": now.message_id, "integrity": now.integrity}
     data = {"task": result, "payload_limit_bytes": _TASK_DETAIL_BYTES}
     if len(json.dumps(data, ensure_ascii=False).encode("utf-8")) > _TASK_DETAIL_BYTES:
         raise TaskDetailError("unavailable", "Task detail exceeds this view's size limit; use claudlobby task show for the canonical record.")
@@ -1178,7 +1177,7 @@ def _fetch_task_detail(conn, task_id, fleet, names=None, *, root):
         # Even the added envelope can exceed the remaining budget. Absence is
         # explicitly unavailable to clients, never an assertion of no reports.
         del result["report_threads"], result["reports_window"]
-    _add_briefs(conn, task_id, data)
+    _add_briefs(conn, data, told)
     return data
 
 

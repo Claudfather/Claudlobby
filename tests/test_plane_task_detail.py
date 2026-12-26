@@ -270,7 +270,7 @@ def test_detail_explicit_projections_and_consistent_actor_labels(tmp_path):
     assignment = task["assignments"][0]
     assert set(assignment) == {"assignment_id", "task_id", "assignee_uid", "assigned_by_uid", "expected_by",
         "dispatch_message_id", "occurred_at", "state", "assignee_alias", "assignee_short", "assigned_by_alias",
-        "assigned_by_short", "terminal_event", "history", "history_window"}
+        "assigned_by_short", "terminal_event", "history", "history_window", "brief"}
     assert assignment["assignee_short"] == "one" and assignment["assigned_by_short"] == "mgr"
     assert task["current_assignment"] is None
     for event in [*task["history"], task["terminal_event"], *assignment["history"], assignment["terminal_event"]]:
@@ -363,6 +363,8 @@ def test_detail_retains_canonical_reports_outside_recent_feed_with_lineage_admis
 
 def test_each_assignment_has_what_its_bot_was_given_to_do(tmp_path, monkeypatch):
     _seed(tmp_path)
+    with sqlite3.connect(db_file(tmp_path)) as conn:
+        conn.execute("UPDATE assignments SET dispatch_msg_id=NULL")  # as `assignment deliver` leaves it
     c = client(tmp_path)
     assert [a["brief"] for a in c.get(URL).json()["data"]["task"]["assignments"]] == [None], "nothing on record"
 

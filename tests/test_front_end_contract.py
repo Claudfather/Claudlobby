@@ -155,11 +155,14 @@ class Team:
         self.emit("declaration", event="scan_completed", subject_kind="host", subject="computer", scan_id=scan,
                   scope=FLEET, counts={}, complete=True)
 
-    def message(self, sender, recipient, body, *, arrives=..., task=None, reply_to=None, sent=True):
-        """One message and its delivery facts: ``arrives`` is what the bot got (``None``: nothing came back yet)."""
+    def message(self, sender, recipient, body, *, arrives=..., gives=None, reply_to=None, sent=True):
+        """One message and its delivery facts: ``arrives`` is what the bot got (``None``: nothing came back yet).
+        ``gives``: the assignment that it brings to its bot."""
         mid = mint_msg_id()
         self.emit("communication", msg_id=mid, sender=sender, recipient=recipient, body=body, privacy="full",
-                  message_class="task_request" if task else "chat", work_item_id=task, reply_to_msg_id=reply_to)
+                  message_class="task_request" if gives else "chat", reply_to_msg_id=reply_to,
+                  work_item_id=gives and gives.task_id, assignment_id=gives and gives.assignment_id,
+                  command_type="task" if gives else None)
         wire = {"msg_id": mid, "attempt_no": 1, "carrier": "tmux", "destination": recipient}
         if sent:
             self.emit("transmission", **wire, state="pane_submitted", wire_bytes=_nbytes(body), wire_sha256=_sha(body))
@@ -199,7 +202,7 @@ class Team:
         moment.ago(hours=30)
         goal = self.message(PERSON, "bot:web-app/lead", "Build a small website for the shop.")
         done = self.task("completed", "Write the welcome page", "engineer")
-        self.message("bot:web-app/lead", "bot:web-app/engineer", "Please write the welcome page.", task=done.task_id)
+        self.message("bot:web-app/lead", "bot:web-app/engineer", "Please write the welcome page.", gives=done)
         act(tasks.accept, "engineer", done.assignment_id)
         moment.ago(hours=27)
         act(tasks.complete, "engineer", done.assignment_id,
