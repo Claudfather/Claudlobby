@@ -890,6 +890,9 @@ def test_stage_renders_bots_timers_and_host_guards_without_live_writes(staging_c
     plan.check_fresh()
     changes = _changes(plan)
     assert plan.effects["restart_bots"] == ["primary/primary-manager", "primary/primary-worker"]
+    assert plan.effects["restart_reason"] == (
+        "an update that has something to apply stops every running bot and starts it again; "
+        "a stopped bot stays stopped")
     assert plan.effects["reload_supervision"] is True
     # The proposal's enrollment list covers both native representations, not
     # whichever files happen to remain installed on the development host.
