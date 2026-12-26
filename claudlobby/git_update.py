@@ -739,18 +739,115 @@ def _conversion_fence(store):
             os.close(fd)
 
 
+def _promotion_directory(installation):
+    """Operator-owned, outside the checkout and the fleet's authored inputs."""
+    path = installation.data_root / "state" / "canary-promotion"
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise UpdateError("cannot inspect canary approval directory") from exc
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
+        raise UpdateError("canary approval requires a private operator directory")
+    return path
+
+
+def _promotion_required(installation, record):
+    if (record is not None and "promotion" in record) or _promotion_directory(installation) is not None:
+        return True
+    try:
+        (installation.data_root / "state/canary-promotion-required").lstat()
+    except FileNotFoundError:
+        return False
+    except OSError as exc:
+        raise UpdateError("cannot inspect retained canary enrollment") from exc
+    return True
+
+
+def _matches_render(approval, record, fingerprint):
+    """The reviewer binds the portable evidence to one exact host-local render."""
+    return (isinstance(approval, dict)
+            and all(isinstance(approval.get(key), str) and _SHA.fullmatch(approval[key])
+                    for key in ("canary_inputs_sha256", "canary_evidence_sha256"))
+            and approval == {
+                "purpose": "approve-git-render-v1", "request_id": record["request_id"],
+                "before": record["before"], "target": record["target"],
+                "lock_sha256": record["dependencies"]["target"], "render": fingerprint,
+                "canary_inputs_sha256": approval["canary_inputs_sha256"],
+                "canary_evidence_sha256": approval["canary_evidence_sha256"],
+            })
+
+
+def _review_decision(installation):
+    directory = _promotion_directory(installation)
+    if directory is None:
+        raise UpdateError("the original canary approval directory is unavailable")
+    try:
+        fd = os.open(directory / "decision.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(fd)
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                    or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1 or info.st_size > 4096):
+                raise ValueError()
+            approval = json.loads(stream.read(4097), object_pairs_hook=_unique_update_fields)
+    except (OSError, ValueError, RecursionError) as exc:
+        raise UpdateError("private operator canary approval required before publication") from exc
+    return approval
+
+
+def _finish_refusal(store, record):
+    """Keep the original receipt without holding the update lane."""
+    record = _retire_candidate_render(store, record)
+    if record.get("mission_edit"):
+        record["mission_refused"] = True
+    if record.get("declined_render"):
+        record["stage_error"] = {"stage": "prepare", "detail": "operator declined the candidate render"}
+    record.update(phase="done", config_committed=False, health_errors={})
+    store.save(record)
+
+
+def _decline_if_requested(store, record):
+    """A decision can change while preflight runs. Only the exact held proposal may be declined."""
+    if not record.get("awaiting_review"):
+        return
+    try:
+        decision = _review_decision(store.installation)
+    except UpdateError:
+        return  # The mandatory check at consent will refuse a missing or invalid approval.
+    if decision == {"purpose": "decline-git-render-v1", "request_id": record["request_id"],
+                    "target": record["target"], "render": record["candidate_render"]}:
+        _decline_promotion(store, record)
+
+
+def _decline_promotion(store, record):
+    """End this unconsented operation. An interruption resumes the same refusal."""
+    if "declined_render" not in record:
+        record["declined_render"] = record.pop("awaiting_review")
+        store.save(record)
+    _finish_refusal(store, record)
+    cleanup_candidate(store)
+    raise UpdateError("operator declined the candidate render; no update dispatched")
+
+
 def _validate(installation, record):
     try:
         if type(record) is not dict:
             raise ValueError()
         refused = record.get("mission_refused", False)
+        declined = record.get("declined_render")
+        if declined is not None and ("promotion" not in record or not _SHA.fullmatch(declined)
+                or record.get("candidate_render") not in (None, declined)
+                or not unconsented_candidate({**record, "phase": "prepare"})
+                or record["phase"] not in {"prepare", "done"}):
+            raise ValueError()
         if (type(refused) is not bool or type(record["schema"]) is not int or record["schema"] != 1
                 or record["installation"] != str(installation.directory)
                 or record["data_root"] != str(installation.data_root)
                 or record["phase"] not in PHASES or type(record["maintenance"]) is not bool
                 or not all(_COMMIT.fullmatch(record[key]) for key in ("before", "target"))
                 or (record.get("finalized", True) and not _SHA.fullmatch(record["config_fingerprint"]))
-                or (not record.get("finalized", True) and ((record["phase"] != "prepare" and not refused)
+                or (not record.get("finalized", True) and ((record["phase"] != "prepare" and not refused and declined is None)
                     or record["config_fingerprint"] is not None or record["scope"] != {}))
                 or type(record["scope"]) is not dict or type(record["quiet"]) is not dict
                 or type(record["git_complete"]) is not bool):
@@ -761,6 +858,18 @@ def _validate(installation, record):
         if type(record.get("finalized", True)) is not bool:
             raise ValueError()
         uuid.UUID(record["request_id"])
+        if "awaiting_review" in record and ("promotion" not in record or not unconsented_candidate(record)
+                or not _SHA.fullmatch(record["awaiting_review"])
+                or record["awaiting_review"] != record.get("candidate_render")):
+            raise ValueError()
+        if "promotion" in record:
+            if record.get("finalized", True):
+                fingerprint = record["config_fingerprint"]
+                if (record.get("candidate_render") != fingerprint
+                        or not _matches_render(record["promotion"], record, fingerprint)):
+                    raise ValueError()
+            elif record["promotion"] is not None:
+                raise ValueError()
         mission = record.get("mission_edit")
         if mission is not None and (
                 not _valid_edit(mission)
@@ -769,7 +878,11 @@ def _validate(installation, record):
             raise ValueError()
         if "settled_before" in record and (type(record["settled_before"]) is not bool or mission is None):
             raise ValueError()
-        if refused and (mission is None or record["phase"] != "done" or record.get("config_committed")
+        if refused and mission is None:
+            raise ValueError()
+        ended_without_consent = refused or (declined is not None and record["phase"] == "done")
+        if ended_without_consent and (
+                record["phase"] != "done" or record.get("config_committed")
                 or any(record.get(key) is not None for key in ("candidate_render", "render_retirement", "publication"))
                 or not unconsented_candidate({**record, "phase": "prepare"})):
             raise ValueError()
@@ -995,6 +1108,11 @@ class UpdateStore:
         if current is not None and current["phase"] == "done" and record["phase"] == "prepare" and current.get("health_errors"):
             raise UpdateError("prior consumer health/unknown-effect evidence must be reconciled")
         if current is not None and not (current["phase"] == "done" and record["phase"] == "prepare"):
+            if ("promotion" in current and "promotion" not in record
+                    or current.get("finalized", True) and current.get("promotion") != record.get("promotion")):
+                raise UpdateError("frozen promotion policy or approval changed")
+            if current.get("declined_render") and current["declined_render"] != record.get("declined_render"):
+                raise UpdateError("frozen promotion refusal changed")
             if any(current.get(key) != record.get(key) for key in ("mission_edit", "settled_before")):
                 raise UpdateError("frozen mission edit changed")
             if (current.get("conversion_scope") != record.get("conversion_scope")
@@ -1085,6 +1203,10 @@ class UpdateStore:
                   "git_complete": False,
                   "dependencies": {"path": lock_path, "before": _digest(old_lock), "target": _digest(new_lock),
                                    "prepared": old_lock == new_lock, "receipt_sha256": None}}
+        if _promotion_required(self.installation, current):
+            if initialization_scope is not None:
+                raise UpdateError("finish initial installation before enrolling in canary approval")
+            record["promotion"] = None
         if mission_edit is not None:
             record["mission_edit"] = mission_edit
             # This record replaces ``current``: keep whether it was settled here (``settled_update``).
@@ -1103,7 +1225,7 @@ class UpdateStore:
         self.save(record)
         return record
 
-    def finalize_prepare(self, *, config_fingerprint, scope):
+    def finalize_prepare(self, *, config_fingerprint, scope, check_review_inputs=None):
         """Bind reviewed render/scope once; dependencies alone never authorize stop."""
         self._assert_locked()
         record = self.load()
@@ -1115,6 +1237,31 @@ class UpdateStore:
             return record
         if record["phase"] != "prepare" or not _SHA.fullmatch(config_fingerprint) or not isinstance(scope, dict):
             raise UpdateError("exact render/scope must finalize during preparation")
+        if _promotion_required(self.installation, record):
+            if record.get("initialization_scope") is not None:
+                raise UpdateError("finish initial installation before enrolling in canary approval")
+            record["promotion"] = None
+            if record.get("candidate_render") != config_fingerprint:
+                raise UpdateError("canary approval requires the exact retained render")
+            # Only a render that passed application preflight may wait for review.
+            # Bind the approval and the frozen consent in the same atomic write.
+            if record.get("awaiting_review") != config_fingerprint:
+                record["awaiting_review"] = config_fingerprint
+                self.save(record)
+                raise UpdateError("canary approval required for the retained render")
+            decision = _review_decision(self.installation)
+            if not _matches_render(decision, record, config_fingerprint):
+                raise UpdateError("canary approval differs from the pending request or render")
+            if check_review_inputs is None:
+                raise UpdateError("canary approval requires a fresh check of the held inputs")
+            # The hold may have outlived the prepared wheel cache. Leave a
+            # failed recheck unconsented so the operator can still decline.
+            self.verify_dependencies()
+            check_review_inputs(final=True)
+            if _review_decision(self.installation) != decision:
+                raise UpdateError("canary approval changed during preparation; review the held render again")
+            record["promotion"] = decision
+            del record["awaiting_review"]
         record.update(config_fingerprint=config_fingerprint, scope=deepcopy(scope), finalized=True)
         self.save(record)
         return record
@@ -1996,6 +2143,9 @@ def _application_stage(store, stage, *, source=None, python=None, runtime_fd=Non
             _keep_stage_error(store, record, stage, result.stderr[-2000:])
             if result.returncode == _MISSION_CONFLICT_EXIT and record.get("mission_edit") and stage in {"render", "prepare"}:
                 raise MissionConflict("The host configuration changed. Review the local edits before previewing again.")
+            if stage == "prepare" and record.get("awaiting_review"):
+                raise UpdateError(f"application stage prepare refused while render {record['awaiting_review']} "
+                                  "is held for canary review. Inspect host update status --full for the cause.")
             raise UpdateError(f"application stage {stage} refused; continue the retained operation") from (
                 subprocess.CalledProcessError(result.returncode, [str(python)], stderr=result.stderr[-2000:]))
         lines = result.stderr.strip().splitlines()
@@ -2029,6 +2179,12 @@ def _candidate_revision(store, source):
         raise UpdateError("candidate source is not the exact owned checkout")
 
 
+def _candidate_python(store, record):
+    if record["dependencies"]["before"] != record["dependencies"]["target"]:
+        return store.work / "dependency-check/bin/python"
+    return store.installation.environment / "bin/python"
+
+
 def prepare_candidate_render(store, *, interpreter):
     """Prepare a detached target and dependency environment before rendering."""
     store._assert_locked()
@@ -2054,9 +2210,7 @@ def prepare_candidate_render(store, *, interpreter):
         _git(store.installation, "worktree", "add", "--detach", str(source), record["target"])
         _fresh_index(store.installation, source)
     _candidate_revision(store, source)
-    python = store.installation.environment / "bin/python"
-    if record["dependencies"]["before"] != record["dependencies"]["target"]:
-        python = store.work / "dependency-check/bin/python"
+    python = _candidate_python(store, record)
     record = store.load()
     record["candidate_python"] = str(python)
     store.save(record)
@@ -2145,6 +2299,21 @@ def _switch_moved(store, before, *, source, python):
         _say(f"update: {line}: rendering again" if new else
              f"update: {line}, {left}, so the update goes on with it as it is")
     return moved if new else []
+
+
+def _held_switch_moved(store, record):
+    """A review hold can outlast an .env switch. Compare with the same checkout that rendered it."""
+    source = _plain(store.work / ("candidate-" + record["request_id"]))
+    if record.get("candidate_source") != str(source):
+        raise UpdateError("candidate source ownership changed")
+    _candidate_revision(store, source)
+    try:
+        return _changed_switches(store.installation, record["candidate_render"],
+                                 source=source, python=_candidate_python(store, record))
+    except _READ_ERRORS as exc:
+        if _unopened(exc):
+            return True  # The new render will name the unreadable file.
+        raise UpdateError("could not verify the held render's switches; continue to retry") from exc
 
 
 def _install_connectors(store, *, source, python):
@@ -3018,7 +3187,8 @@ def unconsented_candidate(record):
     frozen intent (request, before, target, dependencies and scopes) and no
     consumer, job, dispatch, maintenance or Git cutover. Such a candidate render
     is retired and made again from current inputs when the operation continues,
-    so a refusal whose cause was fixed (a host policy not selected, say) does not
+    except for a preflighted proposal held for canary review. A refusal whose
+    cause was fixed (a host policy not selected, say) therefore does not
     replay the same stale render for good. Once finalized, bound or dispatched,
     the render is the operation's consent and is always retained.
     """
@@ -3169,7 +3339,8 @@ def _keep_replaced(store, record, request_id):
     written = finished.stat()
     saved = written.st_atime_ns, written.st_mtime_ns
     try:
-        _application_stage(store, "retire-render")
+        if not record.get("declined_render"):
+            _application_stage(store, "retire-render")
     finally:
         os.utime(finished, ns=saved)
     _write(kept, finished.read_bytes())
@@ -3456,6 +3627,11 @@ def close_untouched_update(store):
         _note_closing(store, record, reason, file=file, by_itself=by_itself, down=down)
     _application_stage(store, "retire-render")  # the marks on the bots, then the render
     _discard_candidate_checkout(store, record)
+    if "promotion" in record:
+        # The refusal or restored record can lack enrollment. Keep it
+        # intact and retain the requirement independently of the decision.
+        with suppress(FileExistsError):
+            _write(store.state / "canary-promotion-required", b"required\n", replace=False)
     if record.get("mission_edit") is not None:
         return _stand_refused(store, record, closing_update(store, record)["reason"])
     kept = _clear_team_files(record)
@@ -3485,9 +3661,16 @@ def _why_refused(store, record, exc):
     return detail[:750] + "..." if len(detail) > 750 else detail.rstrip(".") + "."
 
 
-def _closes_unprepared(store, record):
-    """An ordinary update or a change that was not prepared to its end, and that can be closed (``can_end``)."""
-    return unfinalized_update(record) and can_end(store, record)
+def _closes_unprepared(store, record, *, replacing=False):
+    """A review hold or a decline in progress must keep the original request."""
+    if not unfinalized_update(record) or record.get("awaiting_review") or record.get("declined_render"):
+        return False
+    # An enrolled update can retry preparation or give way to an explicit repair before consent.
+    if "promotion" in record and record.get("mission_edit") is None:
+        if record.get("finalized", True):
+            return not replacing and can_end(store, record)  # A hard refusal before dispatch, never a cut.
+        return replacing and unconsented_candidate(record) and can_end(store, record)
+    return can_end(store, record)
 
 
 def close_refused_update(store, exc):
@@ -3650,7 +3833,7 @@ def _prepare_update_locked(store, *, target=None, initialization=None, prepare_o
             or record.get("job_dispatch") is not None))):
         raise UpdateError("prepare-only requires an undispatched first-install operation")
     if (pending and target not in (None, record["target"]) and expected_request_id is None
-            and _closes_unprepared(store, record)):
+            and _closes_unprepared(store, record, replacing=True)):
         target, from_prepared_remote = _admit_another(store, target, from_prepared_remote), False
         stopped = "change" if record.get("mission_edit") is not None else f"update to {record['target']}"
         record = _close_for_another(store, record)
@@ -3703,7 +3886,7 @@ def _prepare_update_locked(store, *, target=None, initialization=None, prepare_o
                 intent["settled_before"] = settled_update(record)  # as found, before its render is retired
                 if reserve_mission is None and initial_scope is None and not conversion:
                     _keep_replaced(store, record, request["request_id"])
-                elif record is not None:
+                elif record is not None and not record.get("declined_render"):
                     _application_stage(store, "retire-render")
                 store.prepare_target(target, **request, **intent)
         record = store.load()
@@ -3712,15 +3895,23 @@ def _prepare_update_locked(store, *, target=None, initialization=None, prepare_o
                 record["prepared_untold"] = True
                 store.save(record)
             if unconsented_candidate(record):
-                # Never replay a render nothing consented to: retire it, then render
-                # again from this computer's current inputs, same frozen target.
-                record = _retire_candidate_render(store, record)
+                # Retry the exact proposal through preflight while it awaits review.
+                # Changed authored inputs clear this hold in prepare_operation.
+                if record.get("declined_render"):
+                    _decline_promotion(store, record)
+                if record.get("awaiting_review") and record.get("render_retirement") is None:
+                    _decline_if_requested(store, record)
+                    if record.get("mission_edit") is None and _held_switch_moved(store, record):
+                        record = _retire_candidate_render(store, record)
+                else:
+                    record = _retire_candidate_render(store, record)
             try:
                 if not record.get("candidate_render"):
                     prepare_candidate_render(store, interpreter=Path(authorized["interpreter"]))
                 prepare_application_operation(store, install_directory=Path(authorized["directory"]),
                                               interpreter=Path(authorized["interpreter"]))
             except UpdateError as exc:
+                _decline_if_requested(store, store.load())
                 edits = record.get("mission_edit") is not None
                 if (closed := close_refused_update(store, exc)) is None or isinstance(exc, MissionConflict):
                     raise
@@ -3862,6 +4053,8 @@ def start_addition(installation, *, files, previous_config, settings, package=No
         record = clear_unfinalized_addition(store, admitted=True)
         if _pending(record):
             raise UpdateError("an addition requires no pending update operation; continue that one first")
+        if _promotion_required(installation, record):
+            raise UpdateError("first-team addition cannot retain a proposal for canary approval")
         current = read_current_config(store.root, installation=installation)
         if current["fingerprint"] != previous_config:
             # The committed configuration changes only under this lock: nothing is written.

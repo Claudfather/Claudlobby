@@ -263,12 +263,34 @@ def prepare_operation(store, rendered, adapter, install_directory, interpreter, 
     # Finalized before and stopped short of its next phase: what is asked of the `.env` levels was
     # asked then, and no later change of a switch refuses what was approved (#3401).
     approved = existing is not None and existing["phase"] == "prepare" and existing.get("finalized", True)
-    try:
-        rendered.check_inputs()
-    except ConfigInputChanged as exc:
-        if not existing or not existing.get("mission_edit") or not unconsented_candidate(existing):
-            raise
-        raise MissionConflict(str(exc)) from exc
+
+    def check_inputs(*, final=False):
+        try:
+            rendered.check_inputs()
+            if existing and existing.get("awaiting_review"):
+                from .config import host_override_path
+                from .git_update import _held_switch_moved
+                from .paths import unnamed_team_files
+
+                # The file walk excludes switches. The switch check only knows the held fleets.
+                if final and _held_switch_moved(store, existing):
+                    del existing["awaiting_review"]
+                    store.save(existing)
+                    if existing.get("mission_edit") is not None:
+                        raise MissionConflict("a switch changed during review; preview the change again")
+                    raise UpdateError("a switch changed during review; continue to render again")
+                if os.path.abspath(host_override_path()) != rendered.effects.get("host_policy_path"):
+                    raise UpdateError("select the original host policy in effects.host_policy_path or decline the render")
+                if unnamed_team_files(store.root, rendered.effects["fleet_manifests"].values()):
+                    raise ConfigInputChanged("fleet declarations changed during review")
+        except ConfigInputChanged as exc:
+            if existing and existing.pop("awaiting_review", None):
+                store.save(existing)
+            if not existing or not existing.get("mission_edit") or not unconsented_candidate(existing):
+                raise
+            raise MissionConflict(str(exc)) from exc
+
+    check_inputs()
     baseline = conversion_baseline(store, adapter.package) if existing is not None and existing.get('conversion_scope') else None
     if baseline is not None and initialize:
         raise UpdateError('sealed conversion cannot initialize existing storage')
@@ -348,8 +370,13 @@ def prepare_operation(store, rendered, adapter, install_directory, interpreter, 
             frozen_scope = existing["scope"]
         rows = bind_native_parking(rows, request_id, frozen_scope=frozen_scope)
         scope = consumer_scope(rows)
-        record = store.prepare(rendered.revision, config_fingerprint=rendered.fingerprint,
-                               scope=scope, request_id=request_id)
+        if existing and existing.get("awaiting_review"):
+            # The held request already owns its target. Check the inputs again after the inventory.
+            record = store.finalize_prepare(config_fingerprint=rendered.fingerprint, scope=scope,
+                                            check_review_inputs=check_inputs)
+        else:
+            record = store.prepare(rendered.revision, config_fingerprint=rendered.fingerprint,
+                                   scope=scope, request_id=request_id)
         record.update(candidate_config=candidate, previous_config=previous, initialize=initialize,
                       sql_schema=schema, consumers={row["target"]: {"intent": row} for row in rows})
         store.save(record)
@@ -370,6 +397,10 @@ def prepare_operation(store, rendered, adapter, install_directory, interpreter, 
     if stops:
         record["coverage"]["stops"] = stops
     record["phase"] = "quiesce"
+    # The parent can be interrupted just after this write. Once quiescence
+    # begins it will never enter prepare again to clear a prior refusal.
+    if (record.get("stage_error") or {}).get("stage") == "prepare":
+        del record["stage_error"]
     store.save(record)
     return record
 

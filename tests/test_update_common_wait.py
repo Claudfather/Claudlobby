@@ -715,6 +715,43 @@ def _goes_through(case):
     return case.wanted in case.team_file.read_text()
 
 
+@pytest.mark.parametrize("failure", ["timeout", "publication"])
+def test_a_refused_reviewed_change_keeps_enrollment(change, monkeypatch, failure):
+    from tests.test_update_operation import _reads_the_levels
+    from tests.test_update_promotion import _review
+
+    # The projects fixture publishes with only host and root levels. Keep the real
+    # comparison on those same inputs by dropping its unused sample switch.
+    if change.wanted == "second-project":
+        sample = change.team_file.with_name(".env")
+        assert sample.read_text() == "export PLANE_EMIT_DISABLED=1\n"
+        sample.unlink()
+    _reads_the_levels(monkeypatch)
+    directory = change.root / "state/canary-promotion"
+    directory.mkdir(mode=0o700)
+    with pytest.raises(UpdateError, match="canary approval"):
+        change.ask()
+    held = read_update(change.installation)
+    _review(directory, held)
+    if failure == "publication":
+        def full(*args, **kwargs):
+            raise UpdateError("the disk is full")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(operation, "prepare_publication", full)
+            with pytest.raises(UpdateError, match="disk is full"):
+                updater.apply_or_continue(change.installation, expected_request_id=held["request_id"])
+        assert held["request_id"] not in change.dispatches
+    else:
+        updater.apply_or_continue(change.installation, expected_request_id=held["request_id"])
+    directory.rename(directory.with_name("aside"))
+    if failure == "timeout":
+        _run(change)
+    assert _is_refused(change, held["request_id"])
+    with pytest.raises(UpdateError, match="canary approval"):
+        change.ask()
+
+
 def test_a_change_whose_wait_ran_out_is_refused_and_the_next_one_may_follow(change):
     case, states = change, dict(change.native.states)
     first = case.ask()["request_id"]

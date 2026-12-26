@@ -59,6 +59,8 @@ It can't see that one of these files was deleted, unless it is a generated one. 
 
 A script gets the same answer as JSON, with `"dispatch": "nothing_to_do"` and the sentence as `message`.
 
+An installation enrolled in [managed Git render review](git-render-review.md) holds a preflighted proposal for an explicit operator decision. Continuing rechecks that exact proposal. Changed inputs require a fresh render and approval.
+
 **Once, on a computer set up with a version from before #3699:** with the team running, run this right before the `host update apply` that brings #3699 in. INSTALLATION is `update.installation` in `host update status`.
 
 ```bash
