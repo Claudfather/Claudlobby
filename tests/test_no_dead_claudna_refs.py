@@ -65,7 +65,8 @@ def test_no_dead_claudna_skill_refs():
     for base, pattern in SCAN_GLOBS:
         for path in sorted((REPO_DIR / base).rglob(pattern)):
             rel = path.relative_to(REPO_DIR).as_posix()
-            if rel.startswith("documentation/plans/"):
+            # History: old plans, and the changelog entries moved to the archive.
+            if rel.startswith(("documentation/plans/", "documentation/archive/")):
                 continue
             for lineno, line in enumerate(path.read_text().splitlines(), 1):
                 match = DEAD_REF.search(line)
