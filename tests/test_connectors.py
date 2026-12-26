@@ -12,7 +12,8 @@ from pathlib import Path
 import pytest
 
 import claudlobby
-from claudlobby import connectors, doctor, mcp_direct, mcp_packages, validator
+from claudlobby import connectors, doctor, mcp_direct, mcp_packages, newbot, validator
+from claudlobby.commands import library
 from claudlobby.commands.core import connector_packages
 from claudlobby.composer import _resolve_integration_grants, claude_md_items, compose_mcp_json
 from claudlobby.config import BotConfig, FleetConfig, McpEntry
@@ -237,12 +238,12 @@ class TestOneParse:
             connectors.find_guide(paths, "acme"), connectors.guides(paths, ["acme"]), connectors.all_guides(paths)
         assert parsed == ["server", "guide"]
 
-        path = server(paths, "acme", {"acme": {"command": "new"}})
-        assert connectors.find_server(paths, "acme").wire == {"command": "new"}
-        # The same size, so only the time of change tells.
-        path.write_text(path.read_text().replace("new", "old"))
-        os.utime(path, ns=(1, 1))
-        assert connectors.find_server(paths, "acme").wire == {"command": "old"}
+        # The size tells of a change, and so does its time.
+        path = connectors.find_server(paths, "acme").path
+        for command, changed in (("new", path.stat().st_mtime_ns), ("old", 1)):
+            server(paths, "acme", {"acme": {"command": command}})
+            os.utime(path, ns=(changed, changed))
+            assert connectors.find_server(paths, "acme").wire == {"command": command}
         assert parsed == ["server", "guide", "server", "server"]
 
     def test_what_a_caller_changes_does_not_reach_the_next(self, paths):
@@ -324,6 +325,21 @@ def test_a_guide_that_two_entries_name_composes_once(paths):
     bot = BotConfig(bot_id="worker", name="worker", expertise=["eng"], integrations=["mail/b", "mail/"])
     items = claude_md_items(bot, paths, {}, protocol_names=[])["integrations"]
     assert [item.source_path.stem for item in items] == ["b", "a"]
+
+
+def test_the_lists_a_person_sees(paths, monkeypatch):
+    server(paths, "acme"), server(paths, "acme", own=True), server(paths, "mine", own=True)
+    guide(paths, "acme"), guide(paths, "care"), guide(paths, "acme", own=True), guide(paths, "mail/a", own=True)
+    rows = [tuple(row.values()) for row in library._list(paths).data["items"] if row["kind"] in ("integrations", "mcp")]
+    assert rows == [("integrations", "acme", "overlay"), ("integrations", "care", "base"),
+                    ("integrations", "mail/a", "overlay"), ("mcp", "acme", "base")]
+
+    offered = {}
+    monkeypatch.setattr(newbot, "_ask", lambda *a, default="bot", **kw: default)
+    monkeypatch.setattr(newbot, "_ask_yn", lambda *a, **kw: False)
+    monkeypatch.setattr(newbot, "_ask_pick", lambda title, options, **kw: offered.setdefault(title, options) and [])
+    newbot.interactive_collect(paths)
+    assert offered["MCP servers:"] == ["acme"]
 
 
 #: How code finds these files, or reads a part that only they have.
