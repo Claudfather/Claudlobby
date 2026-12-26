@@ -211,10 +211,13 @@ def send_when_free(route, *, body, request_id: str, minutes: int, kind: str = "c
             item = waiting_messages.read(path)
             try:
                 answer = _deliver(route, item)
-            except Exception:
+            except Exception as exc:
                 if _may_be_in(root, item):
                     path.unlink(missing_ok=True)
                     raise  # this answer tells the sender
+                known = exc.data if isinstance(exc, CommandFailure) else {}
+                why = known.get("transport_reason") or known.get("reason") or f"{type(exc).__name__}: {exc}"
+                _log(f"{item['message_id']}: the command's own try typed nothing: {why}")
             else:
                 path.unlink(missing_ok=True)
                 return answer

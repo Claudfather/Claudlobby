@@ -148,9 +148,11 @@ def deliver_bound_assignment(ctx, route, *, body, request_id, assignment_id, ret
     sent = _sent("assignment", withheld, result.reason)
     if result.delivery != "submitted" and not withheld:
         code = "delivery_failed" if result.delivery == "failed" else "delivery_unknown"
-        raise _effect_failure(code,
-                             "assignment intent recorded; native delivery was not confirmed; inspect request",
-                             data=data, request_id=request_id, release_id=release_id)
+        message = "assignment intent recorded; native delivery was not confirmed; inspect request"
+        if result.delivery == "failed" and result.replaces is not None:
+            message += (f". Neither these instructions nor the older ones that waited ({result.replaces}) go in, "
+                        "so deliver these again once the cause is gone")
+        raise _effect_failure(code, message, data=data, request_id=request_id, release_id=release_id)
     try:
         observed = receipt(ctx, result.message_id, destination=route.peer.alias,
                            wait=_RECEIPT_WAIT_S)

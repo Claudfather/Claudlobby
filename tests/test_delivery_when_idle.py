@@ -12,7 +12,7 @@ from claudlobby import (application_messages, application_waiting, assignment_de
                         operation_context, stop_record, task_operations as tasks, waiting_messages)
 from claudlobby.command_result import CommandFailure
 from claudlobby.message_payload import MessageBody
-from claudlobby.message_transport import NOT_IDLE, TransportOutcome
+from claudlobby.message_transport import NOT_IDLE, SESSION_ABSENT, TransportOutcome
 from claudlobby.plane import view
 from claudlobby.plane.db import db_file
 from claudlobby.report_payload import ReportPayload
@@ -196,6 +196,45 @@ def test_newer_instructions_take_the_place_of_those_that_wait(desk, waits):
     desk.minute()
     assert desk.typed == ["the second"] and desk.notices == [] == desk.files()
     assert "replaces" not in desk.hand_now("the third")
+
+
+def test_newer_instructions_that_do_not_go_in_end_the_waiting_ones_too_and_the_answer_says_so(desk):
+    """The older text is out of date as soon as newer instructions are on record. So the worker has neither."""
+    desk.turn(True)
+    first, first_request = desk.hand("the first"), desk.request_id
+    desk.time += 1
+    desk.answers = [TransportOutcome("failed", reason=SESSION_ABSENT)] * 2
+    with pytest.raises(CommandFailure) as refused:
+        desk.hand_now("the second")
+    assert refused.value.data["replaces"] == first["message_id"]
+    assert str(refused.value).endswith(f"Neither these instructions nor the older ones that waited ({first['message_id']}) go in, "
+                                       "so deliver these again once the cause is gone")
+    desk.turn(False)
+    assert desk.minute() == [f"{first['message_id']} to worker: ended"]
+    assert desk.attempts(first_request) == [("failed", assignment_delivery.REPLACED)]
+    assert desk.minute() == [] == desk.typed == desk.notices == desk.files()
+    with pytest.raises(CommandFailure) as alone:
+        desk.hand_now("the third")
+    assert "Neither" not in str(alone.value), "nothing waited"
+
+
+@pytest.mark.parametrize("cause", ["refused", "raises"])
+@pytest.mark.parametrize("what", ["send", "hand"])
+def test_the_cause_of_a_first_try_that_typed_nothing_is_logged(desk, monkeypatch, capsys, what, cause):
+    """For a message and for instructions. The answer says only that they wait."""
+    def texts_are_no_longer_kept():
+        for owner in (message_operations, assignment_delivery):
+            monkeypatch.setattr(owner, "_load_capture_config", lambda root: {"example": "metadata"})
+
+    if cause == "refused":
+        desk.answers = [TransportOutcome("failed", reason=NOT_IDLE["taken"])]
+    else:
+        desk.each_second = texts_are_no_longer_kept
+    answer = getattr(desk, what)()
+    assert answer["delivery"] == "held" and desk.typed == []
+    line, = capsys.readouterr().err.splitlines()
+    assert line.startswith(f"waiting-messages: {answer['message_id']}: the command's own try typed nothing: ")
+    assert (NOT_IDLE["taken"] if cause == "refused" else "capture policy") in line
 
 
 def test_a_copy_whose_command_has_not_recorded_it_yet_is_not_replaced(desk, monkeypatch):

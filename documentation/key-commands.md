@@ -275,8 +275,9 @@ nothing could deliver the message later: the bot is stopped, keepalive does not 
 line with the messages for that bot. They go in only while the assignment is still that bot's. So the wait also ends when the
 assignment ends or goes to another bot, and when its deadline passes; a deadline that is moved in time moves that end with it.
 Newer instructions for the same assignment, with the option or without it, take the place of those that wait, and the answer
-names them under `replaces`. While they wait, `instructions_state` reads `waits`. When the deadline has passed already, the
-option is refused.
+names them under `replaces`. This is also so when the newer ones then don't go in: the bot has neither, and the failed answer
+says that you deliver the newer ones again. While they wait, `instructions_state` reads `waits`. When the deadline has passed
+already, the option is refused.
 
 `connector keys test` is the same check as `host credentials check`, with the same record and messages. With a name it
 tests that key, and each key whose test uses that value. When a bot has neither the key nor the one that can take its
