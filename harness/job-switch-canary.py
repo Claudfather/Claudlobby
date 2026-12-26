@@ -437,9 +437,9 @@ def check_stop_meets_starts(computer):
 
     def states():
         return user("show", "--property=LoadState,ActiveState", "--value", *names).split()
-    began = time.monotonic()
     for unit in bots.values():
         computer.adapter.read("svc_bot_enroll_exact", *unit, "operator", "ask")
+    began = time.monotonic()
     waiting = states().count("activating")
     assert waiting >= 4, ("too few units still waited for their start, so this check shows nothing", states())
     ran, stops = set(), []

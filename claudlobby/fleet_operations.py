@@ -15,7 +15,8 @@ import time
 from .supervision_runtime import assert_private_endpoint_quiet, assert_quiescent
 from .activation_state import ActivationError
 from .bot_operations import (AskedStart, BotLifecycleError, BotLifecycleResult, _current_bot_binding, _is_stopping,
-                             _start_ahead_of_stop, _stop_recorded, set_bot_running, watch_start)
+                             _start_ahead_of_stop, _stop_recorded, set_bot_running, stops_on_record,
+                             watch_start)
 from .operation_context import resolve_operation_scope
 from .runtime_admission import GitCurrentRuntime, runtime_provenance
 from . import planned_restart
@@ -116,6 +117,17 @@ def scope_for_sweep(root: Path, fleet: str | None, *, workers_only: bool):
     return destination, by, selected, _targets(destination, workers_only=workers_only)
 
 
+def _watched(start: AskedStart, **how) -> BotLifecycleResult:
+    """Another command may hold the lock for a moment. The bot comes up all the same, so wait and look again."""
+    while True:
+        try:
+            return watch_start(asked=start, **how)
+        except BotLifecycleError as exc:
+            if not exc.busy or time.monotonic() >= start.until:
+                raise
+        time.sleep(1)
+
+
 def set_fleet_running(*, root: Path, fleet: str | None, action: str,
                       workers_only: bool = False) -> FleetLifecycleResult:
     """Start or restart every bot; a later refusal cannot erase earlier outcomes.
@@ -123,6 +135,7 @@ def set_fleet_running(*, root: Path, fleet: str | None, action: str,
     A restart takes one bot at a time and ends at the first that fails. So does a start on a Mac. On Linux a start
     asks for every bot's start first, the lead last, and only then waits for them one by one. The lock is free
     between two bots, so a stop pressed meanwhile gets in. A bot that fails holds none of the others up.
+    A stop that was carried out since the press stands, whichever way the bots are taken.
     """
     if action not in {"start", "restart"} or type(workers_only) is not bool:
         raise FleetLifecycleError("select start or restart and a boolean worker scope")
@@ -131,7 +144,9 @@ def set_fleet_running(*, root: Path, fleet: str | None, action: str,
     team = {"root": destination.paths.root, "fleet": destination.fleet.name, "_asked_ns": asked_ns,
             "_expected_provenance": (None, runtime_provenance(selected))}
     together = action == "start" and _TOGETHER
-    rows, asked, failed, taken = {}, {}, {}, set()
+    rows, asked, failed, taken, stops = {}, {}, {}, set(), {}
+    if action == "start":
+        stops = {bot: stops_on_record(destination.paths.root, destination.paths.bot_runtime(bot)) for bot in targets}
 
     def refused(reason, bot, exc, **known):
         gone = [name for name in sorted(taken)
@@ -183,13 +198,15 @@ def set_fleet_running(*, root: Path, fleet: str | None, action: str,
             if _start_ahead_of_stop(destination.paths.root, destination.fleet.name, bot, asked_ns):
                 taken.add(bot)
     for bot in targets:
-        turn(bot, partial(set_bot_running, bot=bot, running=True, restart=action == "restart", _ask=together))
+        turn(bot, partial(set_bot_running, bot=bot, running=True, restart=action == "restart", _ask=together,
+                          _stops_known=stops.get(bot)))
     for bot, start in asked.items():
-        turn(bot, partial(watch_start, asked=start))
+        turn(bot, partial(_watched, start))
     if failed:
         names = tuple(bot for bot in targets if bot in failed)
         refused(f"{', '.join(names)} did not come up", names[0], failed[names[0]], failed=names,
-                effect_attempted=any(getattr(exc, "effect_attempted", False) for exc in failed.values()),
+                effect_attempted=any(bot in asked or getattr(exc, "effect_attempted", False)
+                                     for bot, exc in failed.items()),
                 unavailable=getattr(failed[names[0]], "unavailable", True))
     return FleetLifecycleResult(destination.fleet.name, _release_id(selected), action, workers_only,
                                 tuple(rows[bot] for bot in targets), **runtime_provenance(selected))

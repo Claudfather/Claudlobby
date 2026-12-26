@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 import fcntl
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -1601,8 +1602,8 @@ def _begin_stop(root: Path, spec, adapter, request_id: str, *, look: bool):
 class AskedStart:
     """A bot whose start was asked for, and what ``watch_start`` has to know of it."""
     bot: str
-    #: How long it may take to be ready, from its turn to be watched: with all that its unit may still wait.
-    ceiling: int
+    #: By when it has to be ready, on ``time.monotonic()``: counted from the asking, with its unit's own wait.
+    until: float
     fence: str
     request_id: str
     stop_withdrawn: bool
@@ -1626,6 +1627,12 @@ def _ready(root, adapter, release, bot, spec, target, ceiling, fence):
     return readiness
 
 
+def stops_on_record(root: Path, bot_dir: Path) -> frozenset:
+    """The stops that a start pressed now undoes, by request id: the one that waits and the one carried out."""
+    return frozenset({(read_stop(bot_dir) or {}).get("request_id"),
+                      getattr(stop_request.on_record(root, bot_dir), "request_id", None)})
+
+
 def watch_start(*, root: Path, fleet: str | None, asked: AskedStart, _asked_ns: int,
                 _expected_provenance) -> BotLifecycleResult:
     """The second half of a start that was only asked for (Linux): wait until the bot is ready and prove it.
@@ -1645,13 +1652,17 @@ def watch_start(*, root: Path, fleet: str | None, asked: AskedStart, _asked_ns: 
         binding = _current_bot_binding(root, release, destination, bot, None)
         adapter, spec, target = binding.adapter, binding.spec, binding.entry["target"]
         installed = Path(binding.entry["installed"])
+        if planned_restart.active(spec.bot_dir, root):
+            raise BotLifecycleError(planned_restart.describe(bot))
         if not _observed(root, binding.declarations, adapter, target, installed).installed:
             if read_stop(spec.bot_dir) is not None:
                 raise BotLifecycleError(f"{bot} was stopped while its team was starting; it stays down",
                                         skip_reason="stopping")
             raise BotLifecycleError("the bot's unit is gone since its start was asked for", unavailable=True)
+        # Its team came up beside it, so one whose time is over gets only one more look.
+        ceiling = max(10, math.ceil(asked.until - time.monotonic()))
         try:
-            readiness = _ready(root, adapter, release, bot, spec, target, asked.ceiling, asked.fence)
+            readiness = _ready(root, adapter, release, bot, spec, target, ceiling, asked.fence)
             _confirm_running(adapter, installed, target, binding.manager, effect_attempted=True)
         except (TelegramTokenMissing, BotWaitsAtFirstUse):
             raise
@@ -1672,7 +1683,8 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
                     adapter: Adapter | None = None, _self_child: bool = False,
                     _on_lock=None, reason: str | None = None, _request_id: str | None = None,
                     _expected_provenance=None, fresh: bool = False,
-                    _asked_ns: int | None = None, _ask: bool = False) -> BotLifecycleResult | AskedStart:
+                    _asked_ns: int | None = None, _stops_known: frozenset | None = None,
+                    _ask: bool = False) -> BotLifecycleResult | AskedStart:
     """Start, stop or restart one exact selected bot; prove native effects.
 
     A start or restart continues the exact native session unless ``fresh`` asks
@@ -1683,7 +1695,8 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
     A stop here is at once. ``_request_id`` names the stop on record it carries out
     (bot_stop.py), which may let the bot's step finish first: then the state is
     ``stopping`` and nothing was stopped. ``_asked_ns`` is when a start that takes several
-    bots was asked for: a stop pressed since then wins.
+    bots was asked for: a stop pressed since then wins. ``_stops_known`` are the stops on record
+    at that moment (``stops_on_record``): one carried out since then stands too.
 
     With ``_ask`` (Linux, a plain start) the start is only asked for: every check comes first as ever, and
     the answer is what ``watch_start`` has to know. A bot that runs already is told as ever.
@@ -1739,6 +1752,11 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
                     # The update leaves it down, so clearing the stop would strand it.
                     raise BotLifecycleError(f"{bot} is being stopped while an update runs; "
                                             "start it when the update is done", busy=True)
+                carried_out = read_stop(bot_dir)
+                if (_stops_known is not None and carried_out is not None
+                        and carried_out.get("request_id") not in _stops_known):
+                    raise BotLifecycleError(f"{bot} was stopped after this start; it stays down",
+                                            skip_reason="stopping")
                 _refuse_past_team_stop(destination, bot, by=by)
                 kept_running |= _start_past_stop(root, label, bot, by=by, asked_ns=asked_ns)
             elif (_request_id is not None
@@ -2040,7 +2058,8 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
                         clear_same_stop(spec.bot_dir, stopped)
                     except OSError:
                         kept = True
-                    return AskedStart(bot, int(fence[0]) + enroll_budget - 30, fence[1], request_id,
+                    delay = enroll_budget - 30  # what unit_start_budget adds for the unit's own wait
+                    return AskedStart(bot, time.monotonic() + int(fence[0]) + delay, fence[1], request_id,
                                       kept_running, kept)
                 readiness = _ready(root, adapter, release, bot, spec, entry["target"], int(fence[0]), fence[1])
                 session_ready = False

@@ -23,7 +23,8 @@ def _scope(tmp_path, *, origin=None):
                                      bots={bot: object() for bot in ("manager", "worker-b", "worker-a")})
     package = SimpleNamespace(native=tmp_path / "native",installation=Installation(tmp_path.parent/"managed",tmp_path),source_revision="a"*40)
     destination = SimpleNamespace(fleet=selected_fleet,
-                                  paths=SimpleNamespace(root=tmp_path, package=package))
+                                  paths=SimpleNamespace(root=tmp_path, package=package,
+                                                        bot_runtime=lambda bot: tmp_path / "bots" / bot))
     return destination, origin, GitCurrentRuntime(package.installation,"a"*40,"b"*64,{})
 
 
@@ -102,6 +103,7 @@ def test_fleet_start_does_not_skip_de_enrolled_refusal(tmp_path, monkeypatch):
 
 
 def test_a_fleet_start_gives_way_to_a_stop_pressed_while_it_runs(tmp_path, monkeypatch):
+    monkeypatch.setattr(fleet, "_TOGETHER", False)
     destination, origin, selected = _scope(tmp_path)
     monkeypatch.setattr(fleet, "_scope", lambda *_a, **_k: (destination, origin, selected))
     asked = []
