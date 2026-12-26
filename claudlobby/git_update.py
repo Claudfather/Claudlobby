@@ -69,11 +69,14 @@ class MissionConflict(UpdateError):
 # The record's `mission_edit` slot holds a reviewed one-team declaration edit: a mission
 # (no `kind`, the original shape), a team's git projects (`kind: projects`), what a team or a
 # bot is called, its mission, voice and model (`kind: settings`, only the changed ones in `set`),
-# or one more bot (`kind: bot`: its `name`, its `entry` as YAML, and in `rights` the digest of what everybody may do).
+# or one more bot (`kind: bot`: its `name`, and in `shown` the one that people see; the team's whole `file` with it;
+# whether the team `grows` into one that shares the work, and the first `project` it gets with that, or none; and in
+# `rights` the digest of what everybody may do and is told).
 _MISSION_EDIT = {"fleet", "snapshot", "mission", "source", "proposed", "instructions", "authority", "review"}
 _PROJECTS_EDIT = {"kind", "fleet", "snapshot", "source", "proposed", "change", "authority", "review"}
 _SETTINGS_EDIT = {"kind", "target", "fleet", "snapshot", "source", "proposed", "set", "authority", "review"}
-_BOT_EDIT = {"kind", "fleet", "name", "entry", "rights", "snapshot", "source", "proposed", "authority", "review"}
+_BOT_EDIT = {"kind", "fleet", "name", "shown", "file", "grows", "project", "rights", "snapshot", "source", "proposed",
+             "authority", "review"}
 # config.PROJECT_NAME_RE and _PROJECT_PATH_RE, written out: a stage may run another version.
 _PROJECT_NAME = re.compile(r"[a-z][a-z0-9-]{0,39}")
 _PROJECT_PATH = re.compile(r"/[A-Za-z0-9._/@+-]+")
@@ -105,8 +108,9 @@ def _valid_edit(edit):
     if type(edit) is not dict:
         return False
     if edit.get("kind") == "bot":
-        shape, digests = set(edit) == _BOT_EDIT, ("source", "proposed", "rights", "snapshot", "review")
-        texts = ("fleet", "name", "entry", "authority")
+        shape = set(edit) == _BOT_EDIT and type(edit["grows"]) is bool and (
+            edit["project"] is None or isinstance(edit["project"], str) and _PROJECT_NAME.fullmatch(edit["project"]) is not None)
+        digests, texts = ("source", "proposed", "rights", "snapshot", "review"), ("fleet", "name", "shown", "file", "authority")
     elif edit.get("kind") in {"projects", "settings"}:
         shape = (set(edit) == _PROJECTS_EDIT and valid_projects_change(edit["change"]) if edit["kind"] == "projects"
                  else set(edit) == _SETTINGS_EDIT and _valid_settings(edit["target"], edit["set"]))

@@ -10,8 +10,9 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from copy import copy, deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
+import re
 
 import yaml
 
@@ -78,6 +79,26 @@ _GIVES = ("mcp", "integrations", "account_connectors", "git_credentials", "githu
           "external_paths", "tools", "hooks", "sandbox")
 
 
+#: How the first prompt of a bot alone began, whatever it and its team were called on the day it was made: with the names
+#: in it, and without.
+_BEGAN_ALONE = re.compile(
+    r'Your person calls you "[^\n]+"\. You work alone, as the team "[^\n]+"\. '
+    r"(?:Its mission is in your instructions\. Do not start on it by yourself\.|It has no mission yet\.)"
+    r"|If your person gave you and the team names, your instructions say them\. You work alone, as a team of one\. "
+    r"Its mission, if it has one, is there too\. Do not start on it by yourself\.")
+#: Where the prompt goes on in the same words for everybody.
+_GOES_ON = " Before you wait, once: "
+
+
+class Differs(ValueError):
+    """A place in a team's file that another bot would change holds something else than this version writes there: somebody
+    changed it by hand, or an earlier version wrote it. ``bot`` is None for a place of the whole team."""
+
+    def __init__(self, bot: str | None, place: str):
+        super().__init__(f"{bot or 'The team'}: {place} differs from what this version writes")
+        self.bot, self.place = bot, place
+
+
 @dataclass(frozen=True)
 class OneMore:
     """A bot that joins a team which runs already, as the person chose it."""
@@ -88,6 +109,27 @@ class OneMore:
     def entry(self, lead: str) -> dict:
         """Its block of the team file: the one that it has in a team with several jobs from the start."""
         return _member(self.shipped, self.bot, self.seat, lead)
+
+    def grown(self, content: bytes, name: str, project: str | None, package, projects_directory: Path) -> bytes:
+        """The file of a team that has to be told how to share the work before this bot, called ``name``, can join it: the
+        website team as it is shipped, or a bot by itself. ``project`` is the name of its first one, or None.
+
+        The team is made twice as its file declares it, without the bot and with it, and only what differs is carried
+        over. So names, voices, models and missions stay, and so does every other place. ``Differs`` for a place that
+        would change and holds something of its own."""
+        text = content.decode()
+        if _commented(text):  # writing the file anew would lose it
+            raise Differs(None, "comments")
+        document = yaml.safe_load(text)
+        choices, named = _as_declared(document["fleet"], self.shipped)
+        seats = _seats(self.shipped)
+        joined = replace(choices, bots=(*choices.bots, replace(self.bot, mark=name)))
+        both = Names(named.team, {**named.bots, name: name}, named.project or project)
+
+        def made(choices, named):
+            return _document(choices, named, seats, self.shipped, package, Path("/"), projects_directory)
+
+        return _dumped(_carried(document, made(choices, named), made(joined, both), ()))
 
     def gets_more(self, path: Path, content: bytes, name: str) -> bool:
         """Whether the team's file gives this bot, once it is there, a connection or a right that it would not have on a
@@ -234,8 +276,8 @@ def _alone(body: dict, choices: Choices, named: Names, seats: Mapping[str, Seat]
     return {named.bots[bot.mark]: _entry(shape, bot, expertise, _mission(bot, seat, False))}
 
 
-def _file(choices: Choices, named: Names, seats: Mapping[str, Seat], shipped: Mapping[str, dict], package,
-          account_directory: Path, projects_directory: Path) -> bytes:
+def _document(choices: Choices, named: Names, seats: Mapping[str, Seat], shipped: Mapping[str, dict], package,
+              account_directory: Path, projects_directory: Path) -> dict:
     alone, lead = len(choices.bots) == 1, named.bots[choices.lead]
     # The chief of staff's file takes no start without a goal: this one goes again below.
     template, goal, more = (CHIEF, "None.", {}) if alone else (WEBSITE, None, {"goal_optional": True, "project_new": named.project})
@@ -256,7 +298,56 @@ def _file(choices: Choices, named: Names, seats: Mapping[str, Seat], shipped: Ma
     leads["startup_prompt"] += " " + kickoff(choices.name, leads["display_name"], choices.mission, alone)
     allowed = leads["tool_permissions"]
     allowed["allow"] = [*allowed.get("allow", ()), OPENING_RULE]
+    return document
+
+
+def _dumped(document: dict) -> bytes:
     return yaml.safe_dump(document, sort_keys=False, allow_unicode=True).encode("utf-8")
+
+
+def _commented(text: str) -> bool:
+    """Whether a file holds a comment, which its parsed form doesn't tell."""
+    at = 0
+    for token in yaml.scan(text, Loader=yaml.SafeLoader):
+        if "#" in text[at:token.start_mark.index]:
+            return True
+        at = max(at, token.end_mark.index)
+    return "#" in text[at:]
+
+
+def _as_declared(body: Mapping, shipped: Mapping[str, dict]) -> tuple[Choices, Names]:
+    """The choices that a team's file stands for as it is now. None of the checks of a new team holds here."""
+    group, = body["teams"]
+    projects = body["defaults"].get("projects") or ()
+    bots = tuple(Bot(name, bot["made_from"], bot["display_name"], Path(bot["voice"]).stem if bot.get("voice") else None,
+                     bot["model"], bot["mission"]) for name, bot in body["bots"].items())
+    return (Choices(next((team for team, made in shipped.items() if group in made["teams"]), None), body["display_name"],
+                    body.get("mission", ""), body["manager"], bots, None, bool(projects)),
+            Names(body["name"], {name: name for name in body["bots"]}, projects[0]["name"] if projects else None))
+
+
+#: Nothing at this place.
+_NOTHING = object()
+
+
+def _carried(here, before, after, at: tuple[str, ...]):
+    """``here`` with what differs between ``before`` and ``after``, in the order of ``after``."""
+    if not all(type(value) is dict for value in (here, before, after)):
+        if before == after or at[:1] == ("fleet",) and at[1:2] == ("bots",) and at[3:] == ("mission",) and here != before:
+            return here  # a mission that the person gave stays
+        if at[3:] == ("startup_prompt",) and before is not _NOTHING:
+            first, _, rest = str(here).partition(_GOES_ON)
+            start, _, same = before.partition(_GOES_ON)
+            began = _BEGAN_ALONE.search(start)
+            if began and rest == same and first.startswith(start[:began.start()]) and _BEGAN_ALONE.fullmatch(
+                    first, began.start()):
+                return after
+        if here != before:
+            raise Differs(at[2] if at[1:2] == ("bots",) and len(at) > 2 else None, ".".join(at[3 if at[1:2] == ("bots",) else 1:]))
+        return after
+    values = {key: _carried(*(value.get(key, _NOTHING) for value in (here, before, after)), (*at, key))
+              for key in dict.fromkeys((*after, *here, *before))}
+    return {key: value for key, value in values.items() if value is not _NOTHING}
 
 
 #: What ``_does`` says of a bot that changes files.
@@ -342,26 +433,32 @@ def _card(choices: Choices, named: Names, content: bytes, package, shipped, seat
     changes = any(bot["does"] in _CHANGES for bot in bots)
     made = {bot["does"] for bot in (bots if alone else members)} & _CHANGES
     checked = any(bot["does"] == "checks" for bot in members)
-    allow, _ = rules[fleet.manager]
-    told = starter_team._told(lead, paths)
-    may = ["Takes your requests and does the work itself." if alone else "Hands out the work and talks to you."]
-    if changes and "Bash(claudlobby --json project merge *)" in allow:
-        may.append("Asks for your OK before a change goes into the project.")
-    if "you never edit or commit in the project yourself" in told:
-        may.append("Is told to change no files in the project.")
-    if yaml.safe_load(content)["fleet"]["defaults"]["jobs"]["manager-checkin"]["enroll"]:
-        may.append("Looks after open work from time to time, without being asked.")
-    if "nothing you have can send, book, pay, buy, cancel or delete for them." in told:
-        may.append("Is told to send, book, pay, buy and delete nothing itself.")
     can = [*_can(check, changes, alone, None if alone else "Write to each other and hand work on."),
            "Send you one first message, asking what to do first."]
     missing = ({"engineer"} if not made else set()) | ({"reviewer"} if not checked else set())
     return {"team": {"name": named.team, "shown": fleet.display_name}, "mission": fleet.mission or None,
-            "lead": {"name": fleet.manager, "may": may}, "bots": bots, "project": named.project, "can": can,
+            "lead": {"name": fleet.manager, "may": lead_does(fleet, paths, content)}, "bots": bots, "project": named.project, "can": can,
             "asks_first": _asks_first(check, changes),
             "connected": f"No inbox, calendar, shop or account is connected for {'it' if alone else 'them'}.",
             "nobody_checks": not checked, "nobody_changes": not made,
             "gaps": _gaps(choices, shipped, seats, missing, made == {"notes"})}
+
+
+def lead_does(fleet, paths, content: bytes) -> list[str]:
+    """What the card says of the bot that leads, or that is alone, by its finished rules and the file ``content``."""
+    lead, alone = fleet.bots[fleet.manager], len(fleet.bots) == 1
+    allow, told = starter_team._rules(lead, paths)[0], starter_team._told(lead, paths)
+    does = ["Takes your requests and does the work itself." if alone else "Hands out the work and talks to you."]
+    if "Bash(claudlobby --json project merge *)" in allow and any(
+            _does(bot, starter_team._rules(bot, paths)[0]) in _CHANGES for bot in fleet.bots.values()):
+        does.append("Asks for your OK before a change goes into the project.")
+    if "you never edit or commit in the project yourself" in told:
+        does.append("Is told to change no files in the project.")
+    if yaml.safe_load(content)["fleet"]["defaults"]["jobs"]["manager-checkin"]["enroll"]:
+        does.append("Looks after open work from time to time, without being asked.")
+    if "nothing you have can send, book, pay, buy, cancel or delete for them." in told:
+        does.append("Is told to send, book, pay, buy and delete nothing itself.")
+    return does
 
 
 def _holding(lines, check) -> list[str]:
@@ -386,5 +483,5 @@ def make(value, package, *, account_directory: Path, projects_directory: Path, t
     places = {mark: seat.place for mark, seat in seats.items()}
     choices = read(value, places)
     named = names(choices, places, TEAMS, taken_teams=taken_teams, taken_projects=taken_projects)
-    content = _file(choices, named, seats, shipped, package, Path(account_directory), Path(projects_directory))
+    content = _dumped(_document(choices, named, seats, shipped, package, Path(account_directory), Path(projects_directory)))
     return Made(choices, named, content, _card(choices, named, content, package, shipped, seats))

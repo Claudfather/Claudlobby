@@ -1,10 +1,12 @@
 """Add one more bot to a team that the workspace started, in one reviewed change.
 
 The person asks for a bot as on the screen for a new team: the one it is made from, its name, how it talks and thinks, and
-its job where it has none of its own. The team file gains exactly what ``bot add`` writes for that bot
-(``bot_add.splice_bot``): its block, and its name in its lead's list and in the group's. The change rides the mission
-edit's slot in the update record (``mission_edit`` with ``kind: bot``), so it has the same receipts, archive and refusal
-of a render nobody consented to.
+its job where it has none of its own. A team with several jobs gains exactly what ``bot add`` writes for that bot
+(``bot_add.splice_bot``): its block, and its name in its lead's list and in the group's. A website team or a chief of staff by
+itself also gets the rules for sharing the work, so its file comes out as if the bot had been there from the start
+(``OneMore.grown``); a chief of staff's team gets its first project with it. The change rides the mission edit's slot in
+the update record (``mission_edit`` with ``kind: bot``), so it has the same receipts, archive and refusal of a render nobody
+consented to.
 
 What the new bot may do without asking, and what anyone else on the team may do because of it, is read from the finished files:
 for the card, and again from the candidate before anything stops (``rights``). A gain that the card has no words for
@@ -12,7 +14,7 @@ refuses the change.
 
 A refusal is a ``MissionError`` whose ``code`` is one fixed word: those of a mission and of a bot's name
 (``settings_edit``), ``job_text``, ``team_choices.takes_bot``'s, and of ``bot add`` ``bot_waiting``, ``bot_signed_out``,
-``recording_off``, ``telegram`` and ``permissions``.
+``recording_off``, ``telegram`` and ``permissions``. ``team_file_differs`` (``TeamFileDiffers``) says where.
 """
 from __future__ import annotations
 
@@ -25,7 +27,8 @@ from uuid import uuid4
 
 import yaml
 
-from .bot_add import _permissions, _unused, _yaml, splice_bot
+from .bot_add import _permissions, _unused, splice_bot
+from .git_projects import PROJECTS_FOLDER
 from .git_update import MissionConflict, UpdateBusyError, UpdateError, _digest, public_mission_outcome
 from .mission_edit import (
     MissionError, MissionReceiptMissing, _apply_reviewed, _id, _load, _mission_refusal, _receipt, _review_inputs,
@@ -35,16 +38,42 @@ from .paths import Paths
 from .projects_edit import _as_published, _render, _team_files, prove_candidate
 from .settings_edit import bot_name
 from .team_add import TeamAddRefused, _recording_on, signed_out_bots, waiting_bots
-from .team_choices import MODELS, VOICES, ChoicesRefused, free_id, spoken, takes_bot
-from .team_from_choices import MARKS, OWN, OneMore, one_more
+from .team_choices import MODELS, SEVERAL_JOBS, VOICES, ChoicesRefused, free_id, spoken, takes_bot
+from .team_from_choices import MARKS, OWN, Differs, OneMore, lead_does, one_more
 
 #: What a person chooses of a bot, all of it.
 CHOSEN = frozenset(("from", "name", "voice", "model", "job"))
 SETTINGS = ".claude/settings.local.json"
 #: The files of the bots already there that one more bot may change, beside the teams' stamps: ``_gained`` says how.
 TEAM_FILES = ("bot.conf", "CLAUDE.md", SETTINGS)
+#: Those that it may change, or bring, where the team has to be told how to share the work.
+GROWN_FILES = (*TEAM_FILES, ".claude/skills", ".gitconfig")
+#: The timed jobs that begin there: the lead looks after open work.
+GROWN_JOBS = ("manager-checkin", "task-recheck")
 #: What the card says of a bot that may do more once the new one is there (``_looks_after``).
 LOOKS_AFTER = "Start, stop and look after the new bot."
+#: What it says of each other rule that lets a bot do more, in the card's order.
+_MORE = (
+    ("Give the others their work, and follow how it goes.", frozenset((
+        "Skill(dispatch)", "Skill(dispatch:*)", "Skill(fleet-status)", "Skill(fleet-status:*)", "Skill(fleet-pulse)",
+        "Skill(fleet-pulse:*)", "Skill(checkin)", "Skill(checkin:*)", "Bash(claudlobby --json --fleet * checkin list *)",
+        "Bash(claudlobby --json --fleet * checkin record *)", "Bash(claudlobby --json --fleet * checkin show *)",
+        "Bash(claudlobby --fleet * brief *)", "Bash(claudlobby --fleet * fleet status *)", "Bash(claudron lookup *)",
+        "Bash(python3 *issue-intake.py* list *)"))),
+    ("Put a change into the project, after your OK for each one.", frozenset((
+        "Bash(claudlobby --json project merge *)", "Bash(claudlobby task permission --help)"))),
+    ("Read the files in its own copy of the project.", frozenset(("Read(./projects/**)",))),
+    ("Write to you on Telegram, once you connect it.", frozenset(("Bash(*tg-post.sh*)",))),
+)
+#: The same for each rule that kept a bot from something and is gone.
+_FREED = (
+    ("Write to the other bots.", frozenset(("Bash(claudlobby message send *)", "Bash(claudlobby * message send *)"))),
+    ("Write files outside projects.", frozenset(("Edit", "Write", "NotebookEdit"))),
+    ("Plan when it wakes up.", frozenset(("CronCreate", "ScheduleWakeup"))),
+)
+#: The one thing that a bot may do no longer.
+_PROJECT_FILES = "Edit(./projects/**)"
+NO_LONGER = "Change files in the project."
 #: Why a team takes no bot from the workspace (``team_choices.takes_bot``).
 _TAKES_NONE = {"made_another_way": "This team was made another way. Add the bot with claudlobby bot add.",
                "works_alone": "This bot works alone. A team with a lead can take more bots.",
@@ -60,6 +89,16 @@ def valid(wanted):
             and wanted["model"] in MODELS and (wanted["from"] == OWN or wanted["job"] == ""))
 
 
+class TeamFileDiffers(MissionError):
+    """``team_file_differs``: a place in the team's file that has to change holds something of its own. ``bot`` is None for
+    a place of the whole team."""
+
+    def __init__(self, bot, place):
+        super().__init__(f"{bot or 'The team'}'s {place} differs from what this version writes. Change it in the team's file.",
+                         "team_file_differs")
+        self.bot, self.place = bot, place
+
+
 @dataclass(frozen=True)
 class _Joining:
     """The bot, and the team with it, worked out from what the computer has published."""
@@ -71,7 +110,9 @@ class _Joining:
     #: The team as ``updated`` declares it.
     team: object
     name: str
-    entry: dict
+    #: Whether the team has to be told how to share the work, and the name of the first project it gets with that, or None.
+    grows: bool
+    project: str | None
     chosen: OneMore
     paths: Paths
 
@@ -105,8 +146,9 @@ def _short_name(package, team, chosen, paths):
     return name
 
 
-def _joining(package, fleet, wanted):
-    """The change as it would be made now, or its refusal. Renders nothing."""
+def _joining(package, fleet, wanted, first_project):
+    """The change as it would be made now, or its refusal. Renders nothing. ``first_project(fleet)`` gives the name of a
+    team's first project, and is asked only for a team that has none and needs one."""
     if not valid(wanted):
         raise MissionError("Select one bot.")
     snapshot, path, content = _review_inputs(package, fleet)
@@ -114,7 +156,8 @@ def _joining(package, fleet, wanted):
     team = _load(path, content, item["projects"])
     if team.name != fleet:
         raise MissionError("The selected team declaration changed.")
-    takes = takes_bot(yaml.safe_load(content)["fleet"])
+    declared = yaml.safe_load(content)["fleet"]
+    takes = takes_bot(declared)
     if takes != "yes":
         raise MissionError(_TAKES_NONE[takes], takes)
     chosen = _chosen(package, wanted)
@@ -126,12 +169,20 @@ def _joining(package, fleet, wanted):
         raise MissionError("Signed out of Claude: " + ", ".join(refused), "bot_signed_out")
     _recording_on(paths, team, "bot")
     name = _short_name(package, team, chosen, paths)
-    entry = chosen.entry(team.manager)
-    updated = splice_bot(content, name, entry)
+    grows, project = SEVERAL_JOBS not in declared["bots"][team.manager]["expertise"], None
+    if grows:
+        if not declared["defaults"].get("projects"):
+            project = first_project(fleet)
+        try:
+            updated = chosen.grown(content, name, project, package, Path.home().resolve() / PROJECTS_FOLDER)
+        except Differs as exc:
+            raise TeamFileDiffers(exc.bot, exc.place) from exc
+    else:
+        updated = splice_bot(content, name, chosen.entry(team.manager))
     new = _load(path, updated, item["projects"])
     if (new.name, new.manager, set(new.bots)) != (fleet, team.manager, {*team.bots, name}):
         raise MissionError("The team file can't be read as this change needs it.", "team_file_edited")
-    return _Joining(snapshot, path, item["projects"], content, updated, new, name, entry, chosen, paths)
+    return _Joining(snapshot, path, item["projects"], content, updated, new, name, grows, project, chosen, paths)
 
 
 def _looks_after(rule, name):
@@ -144,39 +195,62 @@ def _reader(builder):
     return lambda file: builder.contents[builder.changes[str(file)].after["sha256"]]
 
 
-def _gained(before, after, home, name, folder, lead):
-    """What the bot in ``home`` may do more once ``name``, with its own ``folder``, is there: its new allow rules, from its
-    files as they are rendered ``before`` and ``after``. Raises for a change that nobody is told of."""
+def _said(rules, lines, name):
+    """The card's lines for these rules, each once. Raises for a rule that no line is about."""
+    if left := set(rules).difference(*(known for _, known in lines)):
+        raise TeamAddRefused("permissions", f"With {name}, another bot could do more in a way this can't say: {min(left)}", [name])
+    return [line for line, known in lines if known & set(rules)]
+
+
+#: Lines of ``bot.conf`` that say nothing of what a bot may do: its file's digest, and where a team is told how to share the
+#: work also its first words and its projects.
+_CONF = (b"export FLEET_MANIFEST_SHA256=",)
+_GROWN_CONF = (*_CONF, b"STARTUP_PROMPT=", b"export PROJECT_TIER_", b"export PROJECT_REPOS_", b"export GIT_CONFIG_GLOBAL=",
+               b"export CLAUDLOBBY_PROJECTS=", b"#")
+
+
+def _gained(before, after, home, name, folder, lead, grows):
+    """``(can, no_longer)``: what the bot in ``home`` may do more once ``name``, with its own ``folder``, is there, and what it
+    may do no longer, in the card's lines, from its files as they are rendered ``before`` and ``after``. Raises for a change
+    that nobody is told of."""
     def settings(read):
         value = json.loads(read(home / SETTINGS))
-        return value, *(value.get("permissions", {}).pop(key, []) for key in ("allow", "deny"))
+        return value, *(set(value.get("permissions", {}).pop(key, [])) for key in ("allow", "deny"))
 
     def conf(read):
-        return [line for line in read(home / "bot.conf").split(b"\n") if not line.startswith(b"export FLEET_MANIFEST_SHA256=")]
+        unsaid = _GROWN_CONF if grows else _CONF
+        return [line for line in read(home / "bot.conf").split(b"\n") if line and not line.startswith(unsaid)]
 
     (rest, allow, deny), (new_rest, new_allow, new_deny) = settings(before), settings(after)
-    more = [rule for rule in new_allow if rule not in allow]
+    more, less, freed, closed = new_allow - allow, allow - new_allow, deny - new_deny, new_deny - deny
     # The new bot's folder is closed to the others, as theirs are to it.
-    closed = [f"{tool}(/{folder}/**)" for tool in ("Read", "Edit")]
-    if (rest != new_rest or conf(before) != conf(after) or [rule for rule in new_allow if rule in allow] != allow
-            or [rule for rule in new_deny if rule not in closed] != deny or not set(closed) <= set(new_deny)
-            or not lead and (more or before(home / "CLAUDE.md") != after(home / "CLAUDE.md"))
-            or not all(_looks_after(rule, name) for rule in more)):
+    shut = {f"{tool}(/{folder}/**)" for tool in ("Read", "Edit")}
+    own = {rule for rule in more if _looks_after(rule, name)}
+    if (rest != new_rest or conf(before) != conf(after) or not shut <= new_deny
+            or not lead and (more or less or freed or closed != shut)
+            or not grows and (more != own or less or freed or closed != shut
+                              or not lead and before(home / "CLAUDE.md") != after(home / "CLAUDE.md"))
+            or less - {_PROJECT_FILES}):
         raise TeamAddRefused("permissions", f"With {name}, another bot's rules change in a way this can't say.", [name])
-    return more
+    return ([*_said(more - own, _MORE, name), *([LOOKS_AFTER] if own else ()), *_said(freed, _FREED, name)],
+            [NO_LONGER] if less else [])
 
 
-def _rights(prior, spliced, team, name, paths):
-    """``(digest, {bot: its new allow rules})``: what the new bot may do, and what each of the others gains, from the
-    team's files as they are rendered without the bot (``prior``) and with it. One render gives one digest. What the new
-    bot is told is in it too."""
+def _rights(prior, spliced, team, name, paths, grows):
+    """``(digest, others)``: what the new bot may do, and in ``others`` each other bot that may do more or less from then on,
+    as ``{"bot", "can", "no_longer"}``, from the team's files as they are rendered without the bot (``prior``) and with it.
+    One render gives one digest. What every bot is told is in it too."""
     before, after = _reader(prior), _reader(spliced)
     homes = {bot: Path(spliced.effects["bot_paths"][f"{team.name}/{bot}"][0]) for bot in team.bots}
+    told = {bot: {file: _digest(after(home / file)) for file in TEAM_FILES} for bot, home in homes.items()}
     folder = homes.pop(name)
     _permissions(folder, after, team.bots[name], paths)
-    gains = {bot: _gained(before, after, home, name, folder, bot == team.manager) for bot, home in homes.items()}
-    bound = [{file: _digest(after(folder / file)) for file in TEAM_FILES}, gains]
-    return _digest(json.dumps(bound, sort_keys=True).encode()), {bot: rules for bot, rules in gains.items() if rules}
+    others = []
+    for bot, home in sorted(homes.items()):
+        can, no_longer = _gained(before, after, home, name, folder, bot == team.manager, grows)
+        if can or no_longer:
+            others.append({"bot": bot, "can": can, "no_longer": no_longer})
+    return _digest(json.dumps([told, others], sort_keys=True).encode()), others
 
 
 def _checked_rights(package, joining):
@@ -191,16 +265,18 @@ def _checked_rights(package, joining):
                            "permissions")
     prior = _render(package, snapshot, joining.path, joining.content)
     published = {row["target"]: row["state"] for row in snapshot["owned_outputs"]}
-    if not _as_published(prior, published, _team_files(prior.effects, team.name, TEAM_FILES)):
+    if not _as_published(prior, published, _team_files(prior.effects, team.name,
+                                                       GROWN_FILES if joining.grows else TEAM_FILES)):
         raise MissionError("The team has unpublished changes. Review those before recomposing.", "team_file_edited")
     if validate(team, joining.paths, migration_reader=claudron_compat.vault_migration_reader()).has_errors:
         raise MissionError("The team file would not be valid with this bot.")
     return _rights(prior, _render(package, snapshot, joining.path, joining.content, joining.updated), team, joining.name,
-                   joining.paths)
+                   joining.paths, joining.grows)
 
 
 def _intent(joining, rights, authority):
-    return {"kind": "bot", "fleet": joining.team.name, "name": joining.name, "entry": _yaml(joining.entry), "rights": rights,
+    return {"kind": "bot", "fleet": joining.team.name, "name": joining.name, "shown": joining.chosen.bot.name,
+            "grows": joining.grows, "project": joining.project, "file": joining.updated.decode(), "rights": rights,
             "snapshot": joining.snapshot["fingerprint"], "source": _digest(joining.content),
             "proposed": _digest(joining.updated), "authority": authority}
 
@@ -217,19 +293,22 @@ def _refusing(work, *args):
         raise MissionError("The team file can't be read as this change needs it.") from exc
 
 
-def preview_unlabelled(package, fleet, wanted):
+def preview_unlabelled(package, fleet, wanted, first_project):
     """Review one new bot with reads only, for an approval whose label is known only once it is given.
 
-    Returns ``({fleet, request_id, lead, others, **OneMore.card}, rights, review)``. ``others`` has each bot that may do
-    more from then on, with what. ``rights`` is for ``apply_bot``; ``review(authority)`` is the review that this preview
-    has under that label: it binds the published configuration, the declaration before and after, the bot, what
-    everybody may do and the label."""
+    Returns ``({fleet, request_id, lead, leads, project, others, **OneMore.card}, rights, review)``. ``others`` has each
+    bot that may do more or less from then on, with what. ``leads`` says what the lead does from then on, and is empty where
+    that stays as it is. ``project`` is the name of the first project that the team gets with the bot, or None
+    (``first_project``: ``_joining``). ``rights`` is for ``apply_bot``; ``review(authority)`` is the review that this
+    preview has under that label: it binds the published configuration, the declaration before and after, the bot, what
+    everybody may do and is told, and the label."""
     request_id = str(uuid4())
-    joining = _refusing(_joining, package, fleet, wanted)
-    rights, gains = _refusing(_checked_rights, package, joining)
+    joining = _refusing(_joining, package, fleet, wanted, first_project)
+    rights, others = _refusing(_checked_rights, package, joining)
     card = _refusing(joining.chosen.card, joining.team, joining.name, joining.paths)
-    preview = {"fleet": fleet, "request_id": request_id, "lead": joining.team.manager, **card,
-               "others": [{"bot": bot, "can": [LOOKS_AFTER]} for bot in sorted(gains)]}
+    leads = _refusing(lead_does, joining.team, joining.paths, joining.updated) if joining.grows else []
+    preview = {"fleet": fleet, "request_id": request_id, "lead": joining.team.manager, "leads": leads,
+               "project": joining.project, **card, "others": others}
     return preview, rights, lambda authority: _review_of(request_id, _intent(joining, rights, authority))
 
 
@@ -240,15 +319,15 @@ def bot_status(package, fleet, request_id):
     return public_mission_outcome(kept)
 
 
-def apply_bot(package, fleet, wanted, request_id, rights, review, *, authorize, guard=nullcontext):
+def apply_bot(package, fleet, wanted, project, request_id, rights, review, *, authorize, guard=nullcontext):
     """Dispatch one reviewed new bot, and return its receipt.
 
     ``authorize()`` returns the approval's label, the same at both calls under the update lock, or raises; ``guard`` is
-    what else must hold there, just before the change is reserved. The bot is worked out anew from the computer as it is; ``rights``
-    is the preview's, which ``check_candidate`` works out anew from the candidate. A request id that already has a
-    receipt is refused, never replayed."""
+    what else must hold there, just before the change is reserved. The bot is worked out anew from the computer as it is;
+    ``project`` and ``rights`` are the preview's, and ``check_candidate`` works the rights out anew from the candidate. A
+    request id that already has a receipt is refused, never replayed."""
     def reviewed(authority):
-        intent = _intent(_refusing(_joining, package, fleet, wanted), rights, authority)
+        intent = _intent(_refusing(_joining, package, fleet, wanted, lambda _fleet: project), rights, authority)
         if _review_of(request_id, intent) != review:
             raise MissionError("The team or the approval changed. Look at it again.", "preview_lapsed")
         return {**intent, "review": review}
@@ -263,18 +342,11 @@ def apply_bot(package, fleet, wanted, request_id, rights, review, *, authorize, 
         raise MissionError("A host update is still pending.", "busy") from exc
 
 
-def _spliced(content, edit):
-    return splice_bot(content, edit["name"], yaml.safe_load(edit["entry"]))
-
-
 def reviewed_declaration(package, record):
     """The original and approved bytes, without writing the declaration."""
     edit = record["mission_edit"]
     path, content = reviewed_source(package, record)
-    try:
-        updated = _spliced(content, edit)
-    except TeamAddRefused as exc:
-        raise MissionConflict("the new bot no longer fits its team's declaration") from exc
+    updated = edit["file"].encode()
     if _digest(updated) != edit["proposed"]:
         raise MissionConflict("the team with the new bot differs from its approved declaration")
     return path, content, updated
@@ -286,10 +358,11 @@ def check_candidate(current, candidate, rendered, edit, *, package, candidate_so
     def approved(prior, spliced):
         item = current["fleets"][edit["fleet"]]
         path, root = Path(item["manifest"]), package.installation.data_root
-        team = _load(path, _spliced(item["fleet"].encode(), edit), item["projects"])
+        team = _load(path, edit["file"].encode(), item["projects"])
         paths = Paths(root, package=package, fleet_dir=None if path.parent == root else path.parent)
-        if _rights(prior, spliced, team, edit["name"], paths)[0] != edit["rights"]:
+        if _rights(prior, spliced, team, edit["name"], paths, edit["grows"])[0] != edit["rights"]:
             raise MissionConflict("what the bots may do differs from what was approved")
 
     prove_candidate(current, candidate, rendered, edit, package=package, candidate_source=candidate_source,
-                    splice=lambda content: _spliced(content, edit), names=TEAM_FILES, joins=edit["name"], proves=approved)
+                    splice=lambda _content: edit["file"].encode(), names=GROWN_FILES if edit["grows"] else TEAM_FILES,
+                    joins=edit["name"], begins=GROWN_JOBS if edit["grows"] else (), proves=approved)

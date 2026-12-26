@@ -18,7 +18,7 @@ from claudlobby.paths import Paths
 from claudlobby.plane import starter_team, team_words
 from claudlobby.plane.starter_team import effective_parts
 from claudlobby.team_choices import ChoicesRefused
-from claudlobby.team_from_choices import ALSO, MARKS, ROUTING, TEAMS, WITHOUT, _seats, _shipped, make, one_more
+from claudlobby.team_from_choices import ALSO, MARKS, ROUTING, TEAMS, WITHOUT, Differs, _seats, _shipped, make, one_more
 from claudlobby.validator import validate
 from tests.package_fixtures import git_package, source_package
 
@@ -220,6 +220,95 @@ def test_the_card_of_one_more_bot_says_what_nobody_does(made):
         _, team, paths = made(_choices(marks))
         card = one_more(more, made.package).card(team, "pat2", paths)
         assert (card["nobody_checks"], card["nobody_changes"]) == nobody, marks
+
+
+#: The teams that are told how to share the work when another bot joins, and the project that a team gets with it.
+GROW = {"chief": ((["cast.max"], {}), "tea-shop"), "site": ((_marks("project-team"), {"team": "project-team"}), None)}
+
+
+def _grown(made, which, change=lambda team: None, mark="cast.ivo", **more):
+    """``(before, after)``: the team's parsed file with what ``change`` did to it, and the file once the bot has joined."""
+    (marks, how), project = GROW[which]
+    whole = _choices([*marks, mark], **how)
+    bot = {key: value for key, value in whole["bots"][-1].items() if key != "id"}
+    before = yaml.safe_load(made(_choices(marks, **how, **more))[0].content)
+    change(before["fleet"])
+    after = one_more(bot, made.package).grown(yaml.safe_dump(before, sort_keys=False, allow_unicode=True).encode(), f"pat{len(marks)}",
+                                              project, made.package, Path.home().resolve() / "claudfather-projects")
+    return before["fleet"], after
+
+
+@pytest.mark.parametrize("which,mark", [(which, mark) for which in GROW for mark in sorted(MARKS)])
+def test_a_team_that_begins_to_share_is_the_one_it_would_have_been_from_the_start(made, which, mark):
+    (marks, how), _ = GROW[which]
+    assert _grown(made, which, mark=mark)[1] == made(_choices([*marks, mark], **how))[0].content
+
+
+#: What a chief of staff's first words were, by the version that made it: with the names of that day in them, or without.
+BEGAN = [f'Your person calls you "{lead}". You work alone, as the team "{team}". {mission}'
+         for lead, team in (("Max", "My day"), ("{{ '{' }}x}", 'a "b". c'))
+         for mission in ("Its mission is in your instructions. Do not start on it by yourself.", "It has no mission yet.")]
+BEGAN += ["If your person gave you and the team names, your instructions say them. You work alone, as a team of one. "
+          "Its mission, if it has one, is there too. Do not start on it by yourself."]
+WAITS = " Before you wait, once: "
+
+
+@pytest.mark.parametrize("words", BEGAN)
+def test_the_first_words_of_any_version_give_way_to_those_of_a_lead(made, words):
+    shipped = SHIPPED["chief-of-staff"]["bots"]["chief-of-staff"]["startup_prompt"]
+
+    def older(team):
+        first, _, rest = team["bots"]["pat0"]["startup_prompt"].partition(WAITS)
+        assert first.startswith(shipped)
+        team["bots"]["pat0"]["startup_prompt"] = f"{shipped} {words}{WAITS}{rest}"
+    assert _grown(made, "chief", older)[1] == made(_choices(["cast.max", "cast.ivo"]))[0].content
+
+
+@pytest.mark.parametrize("which", GROW)
+def test_what_a_person_chose_stays_when_the_team_begins_to_share(made, which):
+    mine = {"display_name": "Zoë", "voice": "voices/deadpan-wit.md", "model": "opus", "mission": "Only mornings. # really"}
+
+    def change(team):
+        team.update(display_name="Meine Läden", mission="Sell coffee: too.")
+        for bot in team["bots"].values():
+            bot.update(mine)
+        team["defaults"]["jobs"]["reload-fleet"] = {"enroll": True}
+    before, content = _grown(made, which, change)
+    after = yaml.safe_load(content)["fleet"]
+    assert (after["display_name"], after["mission"], after["defaults"]["jobs"]["reload-fleet"]) == (
+        "Meine Läden", "Sell coffee: too.", {"enroll": True})
+    assert all({key: after["bots"][name][key] for key in mine} == mine for name in before["bots"])
+
+
+@pytest.mark.parametrize("which,change,bot,place", [
+    ("chief", lambda team: team["bots"]["pat0"].update(startup_prompt="Say hello."), "pat0", "startup_prompt"),
+    ("chief", lambda team: team["bots"]["pat0"].update(startup_prompt=team["bots"]["pat0"]["startup_prompt"].replace(
+        "You work alone", "Ship it. You work alone")), "pat0", "startup_prompt"),
+    ("chief", lambda team: team["bots"]["pat0"].update(startup_prompt=team["bots"]["pat0"]["startup_prompt"] + " Hurry."),
+     "pat0", "startup_prompt"),
+    ("chief", lambda team: team["bots"]["pat0"]["tool_permissions"]["deny"].remove("Write"), "pat0", "tool_permissions.deny"),
+    ("chief", lambda team: team["defaults"]["jobs"]["manager-checkin"].update(enroll=True), None, "defaults.jobs.manager-checkin.enroll"),
+    ("chief", lambda team: team["defaults"]["protocols"].append("report-back"), None, "defaults.protocols"),
+    ("site", lambda team: team["bots"]["pat1"]["expertise"].append("mine"), "pat1", "expertise")])
+def test_a_place_that_has_to_change_and_was_changed_by_hand_is_named(made, which, change, bot, place):
+    with pytest.raises(Differs) as differs:
+        _grown(made, which, change)
+    assert (differs.value.bot, differs.value.place) == (bot, place)
+
+
+@pytest.mark.parametrize("line,kept", [("# by hand\n", False), ("  # by hand\n", False), ("", True)])
+def test_a_file_with_a_comment_is_never_written_anew(made, line, kept):
+    file = made(_choices(["cast.max"], mission="Tea # one, and 'more'."))[0].content
+    bot = {"from": "cast.ivo", "name": "Pat1", "voice": None, "model": "sonnet", "job": ""}
+
+    def grown():
+        return one_more(bot, made.package).grown(file + line.encode(), "pat1", "tea-shop", made.package, made.folder)
+    if kept:
+        assert grown()
+    else:
+        with pytest.raises(Differs) as differs:
+            grown()
+        assert (differs.value.bot, differs.value.place) == (None, "comments")
 
 
 def test_the_words_a_person_typed_grant_nothing_and_arrive_exactly(made):

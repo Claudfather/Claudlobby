@@ -7,7 +7,7 @@
   },
   "cases": {
     "said-no": {
-      "about": "The card: who the bot is, what it may do and asks first, what another bot may do because of it, and every bot that would restart. Nothing changed.",
+      "about": "The card: who the bot is, what it may do and asks first, what another bot may do because of it, and every bot that would restart. `leads` is empty and `project` null: the team shares its work already. Nothing changed.",
       "world": "more_bot",
       "request": {
         "add_bot": {
@@ -28,6 +28,8 @@
             "fleet": "online-store",
             "request_id": "00000000-0000-4000-8000-000000000001",
             "lead": "dee",
+            "leads": [],
+            "project": null,
             "bot": {
               "name": "sol",
               "shown": "Sol",
@@ -57,7 +59,8 @@
                 "bot": "dee",
                 "can": [
                   "Start, stop and look after the new bot."
-                ]
+                ],
+                "no_longer": []
               }
             ],
             "bots": [
@@ -118,6 +121,8 @@
             "fleet": "online-store",
             "request_id": "00000000-0000-4000-8000-000000000002",
             "lead": "dee",
+            "leads": [],
+            "project": null,
             "bot": {
               "name": "sol",
               "shown": "Sol",
@@ -147,7 +152,8 @@
                 "bot": "dee",
                 "can": [
                   "Start, stop and look after the new bot."
-                ]
+                ],
+                "no_longer": []
               }
             ],
             "bots": [
@@ -271,6 +277,8 @@
             "fleet": "online-store",
             "request_id": "00000000-0000-4000-8000-000000000003",
             "lead": "dee",
+            "leads": [],
+            "project": null,
             "bot": {
               "name": "pat",
               "shown": "Pat",
@@ -300,7 +308,8 @@
                 "bot": "dee",
                 "can": [
                   "Start, stop and look after the new bot."
-                ]
+                ],
+                "no_longer": []
               }
             ],
             "bots": [
@@ -358,6 +367,7 @@
           "request_id": "00000000-0000-4000-8000-000000000002",
           "bot": "sol",
           "name": "Sol",
+          "project": null,
           "state": "changing",
           "busy": []
         }
@@ -372,6 +382,7 @@
           "request_id": "00000000-0000-4000-8000-000000000002",
           "bot": "sol",
           "name": "Sol",
+          "project": null,
           "state": "done",
           "busy": []
         }
@@ -386,11 +397,380 @@
           "request_id": "00000000-0000-4000-8000-000000000003",
           "bot": "pat",
           "name": "Pat",
+          "project": null,
           "state": "refused",
           "busy": [
             "online-store/zoe"
           ]
         }
+      }
+    },
+    "a-first-other-bot": {
+      "about": "A chief of staff that works alone gets its first other bot, and with it a first project. `leads` is what it does from then on, `project` the one that would be started, and `others` what it may do more. Nothing changed.",
+      "world": "first_bot",
+      "request": {
+        "add_bot": {
+          "fleet": "my-day",
+          "bot": {
+            "from": "cast.ivo",
+            "name": "Ivo",
+            "voice": null,
+            "model": "sonnet",
+            "job": ""
+          }
+        }
+      },
+      "cards": [
+        {
+          "action": "add_bot",
+          "scope": {
+            "fleet": "my-day",
+            "request_id": "00000000-0000-4000-8000-000000000001",
+            "lead": "max",
+            "leads": [
+              "Hands out the work and talks to you.",
+              "Asks for your OK before a change goes into the project.",
+              "Is told to change no files in the project.",
+              "Looks after open work from time to time, without being asked."
+            ],
+            "project": {
+              "name": "my-day",
+              "origin": {
+                "local": "~/claudfather-projects/my-day.git"
+              }
+            },
+            "bot": {
+              "name": "ivo",
+              "shown": "Ivo",
+              "from": "cast.ivo",
+              "job": "Builds features, and finds the cause of a fault before fixing it.",
+              "own_job": false,
+              "model": "sonnet",
+              "voice": null,
+              "does": "changes"
+            },
+            "can": [
+              "Run commands on this computer under your account.",
+              "Look things up on the web.",
+              "Change files in its own copy of the project, on branches of its own.",
+              "Install what the project needs, and run its tests and build.",
+              "Write to the others and hand work on."
+            ],
+            "asks_first": [
+              "adding work to your project",
+              "deploying",
+              "spending money",
+              "deleting data",
+              "sending a message to anyone outside the team"
+            ],
+            "connected": "No inbox, calendar, shop or account is connected for it.",
+            "nobody_checks": true,
+            "nobody_changes": false,
+            "others": [
+              {
+                "bot": "max",
+                "can": [
+                  "Give the others their work, and follow how it goes.",
+                  "Put a change into the project, after your OK for each one.",
+                  "Read the files in its own copy of the project.",
+                  "Write to you on Telegram, once you connect it.",
+                  "Start, stop and look after the new bot.",
+                  "Write to the other bots.",
+                  "Write files outside projects.",
+                  "Plan when it wakes up."
+                ],
+                "no_longer": []
+              }
+            ],
+            "bots": [
+              {
+                "bot": "max",
+                "fleet": "my-day",
+                "step": "none"
+              }
+            ],
+            "expires_at": 1800000600.0,
+            "names": {
+              "teams": {
+                "my-day": "My day"
+              },
+              "bots": {
+                "my-day/max": "Max"
+              }
+            }
+          }
+        }
+      ],
+      "refused": {
+        "code": "declined",
+        "data": {}
+      }
+    },
+    "a-project-that-is-there": {
+      "about": "The person named the first project, and a repository of that name holds something already. Refused with no card and nothing written.",
+      "world": "first_bot",
+      "request": {
+        "add_bot": {
+          "fleet": "my-day",
+          "bot": {
+            "from": "cast.ivo",
+            "name": "Ivo",
+            "voice": null,
+            "model": "sonnet",
+            "job": ""
+          },
+          "project": "tea-shop"
+        }
+      },
+      "cards": [],
+      "refused": {
+        "code": "project_exists",
+        "data": {}
+      }
+    },
+    "a-file-that-differs": {
+      "about": "A place of the team's file that has to change holds something of its own. `bot` and `place` say where; `bot` is null for a place of the whole team. Nobody but somebody at the computer can settle it.",
+      "world": "first_bot",
+      "request": {
+        "add_bot": {
+          "fleet": "my-day",
+          "bot": {
+            "from": "cast.ivo",
+            "name": "Ivo",
+            "voice": null,
+            "model": "sonnet",
+            "job": ""
+          }
+        }
+      },
+      "cards": [],
+      "refused": {
+        "code": "team_file_differs",
+        "data": {
+          "bot": "max",
+          "place": "startup_prompt"
+        }
+      }
+    },
+    "a-first-project-with-a-name": {
+      "about": "Under way, with the first project called as the person asked. It is made before anything stops, so it is there even if the bot can't join.",
+      "world": "first_bot",
+      "request": {
+        "add_bot": {
+          "fleet": "my-day",
+          "bot": {
+            "from": "cast.ivo",
+            "name": "Ivo",
+            "voice": null,
+            "model": "sonnet",
+            "job": ""
+          },
+          "project": "errands"
+        }
+      },
+      "cards": [
+        {
+          "action": "add_bot",
+          "scope": {
+            "fleet": "my-day",
+            "request_id": "00000000-0000-4000-8000-000000000002",
+            "lead": "max",
+            "leads": [
+              "Hands out the work and talks to you.",
+              "Asks for your OK before a change goes into the project.",
+              "Is told to change no files in the project.",
+              "Looks after open work from time to time, without being asked."
+            ],
+            "project": {
+              "name": "errands",
+              "origin": {
+                "local": "~/claudfather-projects/errands.git"
+              }
+            },
+            "bot": {
+              "name": "ivo",
+              "shown": "Ivo",
+              "from": "cast.ivo",
+              "job": "Builds features, and finds the cause of a fault before fixing it.",
+              "own_job": false,
+              "model": "sonnet",
+              "voice": null,
+              "does": "changes"
+            },
+            "can": [
+              "Run commands on this computer under your account.",
+              "Look things up on the web.",
+              "Change files in its own copy of the project, on branches of its own.",
+              "Install what the project needs, and run its tests and build.",
+              "Write to the others and hand work on."
+            ],
+            "asks_first": [
+              "adding work to your project",
+              "deploying",
+              "spending money",
+              "deleting data",
+              "sending a message to anyone outside the team"
+            ],
+            "connected": "No inbox, calendar, shop or account is connected for it.",
+            "nobody_checks": true,
+            "nobody_changes": false,
+            "others": [
+              {
+                "bot": "max",
+                "can": [
+                  "Give the others their work, and follow how it goes.",
+                  "Put a change into the project, after your OK for each one.",
+                  "Read the files in its own copy of the project.",
+                  "Write to you on Telegram, once you connect it.",
+                  "Start, stop and look after the new bot.",
+                  "Write to the other bots.",
+                  "Write files outside projects.",
+                  "Plan when it wakes up."
+                ],
+                "no_longer": []
+              }
+            ],
+            "bots": [
+              {
+                "bot": "max",
+                "fleet": "my-day",
+                "step": "none"
+              }
+            ],
+            "expires_at": 1800000600.0,
+            "names": {
+              "teams": {
+                "my-day": "My day"
+              },
+              "bots": {
+                "my-day/max": "Max"
+              }
+            }
+          }
+        }
+      ],
+      "answer": {
+        "state": "bot_joining",
+        "request_id": "00000000-0000-4000-8000-000000000002"
+      }
+    },
+    "a-first-project-in-the-overview": {
+      "about": "The team's fields in reads/overview while the first other bot joins: `bot_change` has the project that comes with it.",
+      "world": "first_bot",
+      "changing": {
+        "mission": "Sell our tea.",
+        "mission_more": false,
+        "takes_bot": "yes",
+        "settings_change": null,
+        "projects_change": null,
+        "bot_change": {
+          "request_id": "00000000-0000-4000-8000-000000000002",
+          "bot": "ivo",
+          "name": "Ivo",
+          "project": "errands",
+          "state": "changing",
+          "busy": []
+        }
+      }
+    },
+    "the-website-team": {
+      "about": "The website team as it is shipped gets the rules for several jobs with a fourth bot. In `no_longer` is what its lead may do no longer. Nothing changed.",
+      "world": "website_bot",
+      "request": {
+        "add_bot": {
+          "fleet": "my-site",
+          "bot": {
+            "from": "cast.sol",
+            "name": "Sol",
+            "voice": null,
+            "model": "sonnet",
+            "job": ""
+          }
+        }
+      },
+      "cards": [
+        {
+          "action": "add_bot",
+          "scope": {
+            "fleet": "my-site",
+            "request_id": "00000000-0000-4000-8000-000000000001",
+            "lead": "lee",
+            "leads": [
+              "Hands out the work and talks to you.",
+              "Asks for your OK before a change goes into the project.",
+              "Is told to change no files in the project.",
+              "Looks after open work from time to time, without being asked."
+            ],
+            "project": null,
+            "bot": {
+              "name": "sol",
+              "shown": "Sol",
+              "from": "cast.sol",
+              "job": "Checks how pages look and read, and suggests changes.",
+              "own_job": false,
+              "model": "sonnet",
+              "voice": null,
+              "does": "looks"
+            },
+            "can": [
+              "Run commands on this computer under your account.",
+              "Look things up on the web.",
+              "Write to the others and hand work on."
+            ],
+            "asks_first": [
+              "deploying",
+              "spending money",
+              "deleting data",
+              "sending a message to anyone outside the team"
+            ],
+            "connected": "No inbox, calendar, shop or account is connected for it.",
+            "nobody_checks": false,
+            "nobody_changes": false,
+            "others": [
+              {
+                "bot": "lee",
+                "can": [
+                  "Start, stop and look after the new bot."
+                ],
+                "no_longer": [
+                  "Change files in the project."
+                ]
+              }
+            ],
+            "bots": [
+              {
+                "bot": "ed",
+                "fleet": "my-site",
+                "step": "none"
+              },
+              {
+                "bot": "rae",
+                "fleet": "my-site",
+                "step": "none"
+              },
+              {
+                "bot": "lee",
+                "fleet": "my-site",
+                "step": "none"
+              }
+            ],
+            "expires_at": 1800000600.0,
+            "names": {
+              "teams": {
+                "my-site": "My site"
+              },
+              "bots": {
+                "my-site/ed": "Ed",
+                "my-site/lee": "Lee",
+                "my-site/rae": "Rae"
+              }
+            }
+          }
+        }
+      ],
+      "refused": {
+        "code": "declined",
+        "data": {}
       }
     }
   }

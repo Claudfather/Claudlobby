@@ -42,6 +42,10 @@ _MEMBER = "member"
 TRIES = 20
 #: The rules that every bot of a team with several jobs has.
 SEVERAL_JOBS = "specialist-team"
+#: The job of the one bot that can work alone and take others: it becomes their lead.
+_CHIEF = ["chief-of-staff"]
+#: The website team as it is shipped, where all three bots work on one thing.
+_WEBSITE = ["project-team.engineer", "project-team.lead", "project-team.reviewer"]
 _MARK = re.compile(r"[a-z][a-z0-9.-]{0,39}")
 _BOT_MARK = re.compile(r"b[0-9]{1,4}")
 #: An ``@`` at the start of a word, which a name can't have.
@@ -237,15 +241,17 @@ def takes_bot(team: Mapping) -> str:
     """Whether one more bot can join this team, as its file declares it: ``yes``, or why not in one fixed word.
 
     ``made_another_way``: not every bot of it was chosen in the workspace, so its lead may have rules that a bot from
-    there doesn't fit. ``works_alone``: it has no lead. ``one_job``: its bots all work on one thing, and only a team with
-    several jobs is told how to share them. ``full``: it has ``BOTS_MAX`` bots."""
+    there doesn't fit. ``works_alone``: a bot by itself that would have to stop doing its work to lead another; a chief of
+    staff leads. ``one_job``: its bots all work on one thing, and it isn't the website team as it is shipped, which can be
+    told how to share several jobs. ``full``: it has ``BOTS_MAX`` bots."""
     bots = team["bots"]
     if not all((bot or {}).get("made_from") for bot in bots.values()):
         return "made_another_way"
     lead = bots[team["manager"]]
     if len(bots) == 1:
-        return "works_alone"
-    if SEVERAL_JOBS not in lead["expertise"] or not lead.get("manages"):
+        return "yes" if lead["expertise"] == _CHIEF else "works_alone"
+    if not lead.get("manages") or SEVERAL_JOBS not in lead["expertise"] and (
+            lead["made_from"] != _WEBSITE[1] or sorted(bot["made_from"] for bot in bots.values()) != _WEBSITE):
         return "one_job"
     return "full" if len(bots) >= BOTS_MAX else "yes"
 

@@ -54,6 +54,7 @@ from claudlobby.report_payload import ReportPayload
 from claudlobby.stdio_json import wire as frame_bytes
 from claudlobby.stop_record import write_stop
 from claudlobby.task_queries import list_task_escalations
+from claudlobby.team_from_choices import Differs, OneMore
 from claudlobby.update_job import update_job_label
 from claudlobby.update_services import WaitsAtFirstUse
 from tests import (test_host_install as host, test_host_start_again as again, test_linux_system_preinstall as root_steps, test_owner_computer_run as link_run,
@@ -82,6 +83,7 @@ from tests.test_replace_claude_signin import CODE, replacing  # noqa: F401
 from tests.test_setup_commands import team_setup  # noqa: F401
 from tests.test_task_operations import estate  # noqa: F401
 from tests.test_team_bot import TEAM as SHOP, join, wanted  # noqa: F401
+from tests.test_team_grows import chief, site  # noqa: F401
 from tests.test_team_projects import running  # noqa: F401
 from tests.test_team_run_choices import computer  # noqa: F401
 from tests.test_team_settings import press  # noqa: F401
@@ -1444,6 +1446,34 @@ def more_bot(owner_clock, join):  # noqa: F811
     return samples
 
 
+def _first_other(samples, join, case, name, mark, **how):
+    ran(samples, "add-bot", case, {"add_bot": {"fleet": join.team, "bot": wanted(name, mark), **(
+        {"project": how["project"]} if "project" in how else {})}}, lambda: join.channel, lambda: join(name, mark, **how))
+
+
+@pytest.fixture
+def first_bot(owner_clock, chief, monkeypatch):  # noqa: F811
+    samples = Samples()
+    team_projects.project_path("tea-shop").mkdir(parents=True)
+    _first_other(samples, chief, "a-first-other-bot", "Ivo", "cast.ivo", decline=True)
+    _first_other(samples, chief, "a-project-that-is-there", "Ivo", "cast.ivo", project="tea-shop")
+    with monkeypatch.context() as by_hand:
+        def differs(*_):
+            raise Differs("max", "startup_prompt")
+        by_hand.setattr(OneMore, "grown", differs)
+        _first_other(samples, chief, "a-file-that-differs", "Ivo", "cast.ivo")
+    _first_other(samples, chief, "a-first-project-with-a-name", "Ivo", "cast.ivo", project="errands")
+    samples.add("runs/add-bot", "a-first-project-in-the-overview", changing=chief.told())
+    return samples
+
+
+@pytest.fixture
+def website_bot(owner_clock, site):  # noqa: F811
+    samples = Samples()
+    _first_other(samples, site, "the-website-team", "Sol", "cast.sol", decline=True)
+    return samples
+
+
 @pytest.fixture
 def answers(moment, setup_authority, profile, estate, tmp_path, monkeypatch):  # noqa: F811
     samples = Samples()
@@ -1686,7 +1716,7 @@ def start_again(tmp_path, monkeypatch):  # noqa: F811
 
 
 WORLDS = ("reads", "actions", "setup", "projects", "signin", "replacement", "team", "choices", "link", "link_over_run", "first_setup", "root", "project",
-          "settings", "more_bot", "answers", "question_answers", "run_team", "updates", "start_again")
+          "settings", "more_bot", "first_bot", "website_bot", "answers", "question_answers", "run_team", "updates", "start_again")
 
 
 @pytest.mark.parametrize("world", WORLDS)

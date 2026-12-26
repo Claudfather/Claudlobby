@@ -59,7 +59,7 @@ class StdioRefused(Exception):
 
     ``data`` is the computer run's ``start_failed`` (core's line and the record's
     request id), its project run's ``project_in_use`` (the open work's task
-    title), a run's own Claude sign-in (whether a code was sent) and a refused team's
+    title), its new-bot run's ``team_file_differs`` (the bot and the place), a run's own Claude sign-in (whether a code was sent) and a refused team's
     (which field, which bot's mark, which team and where its start is) only, sent in the error frame beside the code."""
     def __init__(self, code="invalid_request", *, data=None):
         self.code = code
@@ -203,7 +203,7 @@ class OwnerStdio:
         project intent, ``project``: ``{"intent", "fleet", "name"}``, one change to one team's
         projects; or the running-team intent, ``run_team``: ``{"fleet", "do"}``, a team's stop or its taking back;
         or the settings intent, ``settings``: ``{"fleet", "target", "set"}``, a name, a mission, a voice or a model;
-        or the new-bot intent, ``add_bot``: ``{"fleet", "bot"}``, one more bot for a team.
+        or the new-bot intent, ``add_bot``: ``{"fleet", "bot"}``, one more bot for a team, and ``project`` for its first one.
         That start alone may be ``START_BYTES`` long, and ``CHOICES_BYTES`` with choices. With any intent but
         the link's and a null ``update_record`` its ``binding_sha256`` may be null: the intent-first
         run, which the computer admits by its own reads (``host_owner_setup._intent_first``)."""
@@ -447,10 +447,14 @@ def _sendable(text):
 
 
 def _bot_intent(value):
-    """The start's new-bot intent: exactly ``{"fleet", "bot"}``, a team's name and one bot as the screen for a new team
-    chooses it: ``{"from", "name", "voice", "model", "job"}`` (``bot_edit.valid``). One bot per run."""
+    """The start's new-bot intent: ``{"fleet", "bot"}``, a team's name and one bot as the screen for a new team
+    chooses it: ``{"from", "name", "voice", "model", "job"}`` (``bot_edit.valid``); and ``project``, the name of the team's
+    first one, where the person gave it. One bot per run."""
     from ..bot_edit import valid
-    return (type(value) is dict and set(value) == {"fleet", "bot"}
+    from ..config import PROJECT_NAME_RE
+    return (type(value) is dict and set(value) - {"project"} == {"fleet", "bot"}
+            and ("project" not in value
+                 or isinstance(value["project"], str) and PROJECT_NAME_RE.fullmatch(value["project"]) is not None)
             and isinstance(value["fleet"], str) and _FLEET.fullmatch(value["fleet"]) is not None
             and valid(value["bot"]) and value["bot"]["name"] != ""
             and _sendable(value["bot"]["name"]) and _sendable(value["bot"]["job"]))
