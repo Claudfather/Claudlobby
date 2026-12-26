@@ -59,7 +59,7 @@ from ..resources import PackageResources
 from ..task_state import TASK_EMITTER, TaskStateError, read_tasks
 from ..report_payload import decode_report_body
 from ..message_payload import MESSAGE_EMITTER
-from ..task_queries import TaskQueryError, task_board_candidates, task_board_candidate_pages
+from ..task_queries import TaskQueryError, read_instructions, task_board_candidates, task_board_candidate_pages
 from ..task_questions import waiting_questions
 from .question_reads import answered_by, room_answers, task_questions, waiting_answer_fields
 from ..task_permissions import (
@@ -101,7 +101,6 @@ from .presence import STALE_AFTER_S, _parse_iso, derive_presence, presence_count
 from .sampler import PaneSampler, discover_bot_dirs
 from .queries import (
     ACTIVATION_TX_EVENTS,
-    ASSIGNMENT_DELIVERY_MSG_SQL,
     DELIVERY_STATUS_SQL,
     ATTENTION_ARMS,
     ATTENTION_ARMS_SQL,
@@ -1126,13 +1125,12 @@ def _fetch_task_detail(conn, task_id, fleet, names=None, *, root):
     asked = [item for item in waiting_questions(conn, snapshot, root=root)[0] if item.task_id == task.task_id]
     result.update(_detail_attention(conn, task, asked))
     _add_permission_attention(conn, root, task, result)
-    message_id = None
+    result["delivery"] = None
     if task.current_assignment:
-        row = conn.execute(ASSIGNMENT_DELIVERY_MSG_SQL.format(ph="?"),
-                           (task.current_assignment.assignment_id,)).fetchone()
-        message_id = row[1] if row and row[1] else task.current_assignment.dispatch_message_id
-    proof = conn.execute(DELIVERY_STATUS_SQL.format(ph="?"), (message_id,)).fetchone() if message_id else None
-    result["delivery"] = {"message_id": message_id, "integrity": proof["delivery"] if proof else None} if message_id else None
+        told = read_instructions(conn, [task.current_assignment])[task.current_assignment.assignment_id]
+        result["current_assignment"]["instructions_state"] = told.state
+        if told.message_id:
+            result["delivery"] = {"message_id": told.message_id, "integrity": told.integrity}
     data = {"task": result, "payload_limit_bytes": _TASK_DETAIL_BYTES}
     if len(json.dumps(data, ensure_ascii=False).encode("utf-8")) > _TASK_DETAIL_BYTES:
         raise TaskDetailError("unavailable", "Task detail exceeds this view's size limit; use claudlobby task show for the canonical record.")
@@ -1287,17 +1285,11 @@ def _query_tasks(conn: sqlite3.Connection, fleet: str | None = None, *, root: Pa
             aliases.get(task.current_assignment.assignee_uid)
             for task in tasks if task.current_assignment))
         nudges = {}
-        delivery = {}
-        delivery_msg = {}
+        instructions = {}
         if ids:
             nudges = {row["assignment_id"]: row for row in conn.execute(
                 NUDGE_STATE_SQL + f" AND a.assignment_id IN ({ph})", ids)}
-            delivery_msg = {row[0]: row[1] for row in conn.execute(
-                ASSIGNMENT_DELIVERY_MSG_SQL.format(ph=ph), ids) if row[1]}
-            msg_ids = sorted(set(delivery_msg.values()))
-            if msg_ids:
-                delivery = {row["msg_id"]: row["delivery"] for row in conn.execute(
-                    DELIVERY_STATUS_SQL.format(ph=",".join("?" * len(msg_ids))), msg_ids)}
+            instructions = read_instructions(conn, [task.current_assignment for task in current.values()])
         cards = []
         for task_id, _uid in candidates:
             task = by_id.get(task_id)
@@ -1314,8 +1306,8 @@ def _query_tasks(conn: sqlite3.Connection, fleet: str | None = None, *, root: Pa
             reasons = _task_attention_reasons(arm, escalation)
             lead = reasons[0] if reasons and reasons[0] in HUMAN_ARMS else None
             nudge = nudges.get(aid)
-            message_id = delivery_msg.get(aid) or (assignment.dispatch_message_id
-                                                   if assignment else None)
+            told = instructions.get(aid)
+            message_id = told.message_id if told else assignment.dispatch_message_id if assignment else None
             card = {
                 "task_id": task.task_id, "fleet_uid": task.fleet_uid,
                 "fleet": fleet_names.get(task.fleet_uid), "title": body_words(task.title),
@@ -1325,7 +1317,8 @@ def _query_tasks(conn: sqlite3.Connection, fleet: str | None = None, *, root: Pa
                 "repo": task.repo, "project_key": task.project_key,
                 "workstream_id": task.workstream_id,
                 "current_assignment": ({**_task_assignment(assignment, aliases, labels),
-                                        "dispatch_message_id": message_id}
+                                        "dispatch_message_id": message_id,
+                                        "instructions_state": told.state if told else None}
                                        if assignment else None),
                 "assignment_count": len(task.assignments),
                 "assignment_history": [_task_assignment(a, aliases, labels)
@@ -1336,7 +1329,7 @@ def _query_tasks(conn: sqlite3.Connection, fleet: str | None = None, *, root: Pa
                 "issues": [_task_issue(issue) for issue in task.issues],
                 "resolved": not task.blockers,
                 "delivery": ({"message_id": message_id,
-                              "integrity": delivery.get(message_id)}
+                              "integrity": told.integrity if told else None}
                              if message_id else None),
                 "attention": bool(reasons) or bool(task.blockers),
                 "attention_reason": reasons,
