@@ -231,7 +231,9 @@ def linux(**answers):
     def run(argv):
         asked.append(argv)
         begun = any(part.startswith("MESSAGE_ID=") for part in argv)
-        return answers.get("list_boots" if "--list-boots" in argv else "begun" if begun else argv[0])
+        if begun:
+            return answers.get("begun", "")  # no such message prints nothing
+        return answers.get("list_boots" if "--list-boots" in argv else argv[0])
 
     probe = boot_record.LinuxBoot(run=run)
     probe.asked = asked
@@ -280,6 +282,11 @@ def test_a_shutdown_that_had_begun_is_clean_although_it_did_not_get_to_its_end()
     assert f"--boot={A.replace('-', '')}" in asked
     # asked for by its ID in the whole boot, and only of lines that root wrote
     assert "MESSAGE_ID=98268866d1d54a499c4e98921d93bc40" in asked and "_UID=0" in asked
+
+
+def test_a_question_that_could_not_be_asked_is_not_known_rather_than_not_clean():
+    probe = linux(journalctl=journal(_WORK), begun=None)
+    assert probe.ended(A) == ("not known", "2027-01-15T08:00:00Z")
 
 
 @pytest.mark.parametrize("answer", [None, "", "no journal files were found\n"])

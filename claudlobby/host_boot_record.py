@@ -256,11 +256,12 @@ class LinuxBoot:
             # A stop that hangs and is cut off has none of those signs, and a log on a file system of its own can
             # lose its last lines. That a shutdown has begun is said at once: asked for by that message's ID in the
             # whole boot, and only of lines that root wrote.
-            clean = _SHUTDOWN_BEGUN in (self.run(["journalctl", "--system", boot, f"MESSAGE_ID={_SHUTDOWN_BEGUN}",
-                                                  "_UID=0", "--lines=1", "--output=json", "--no-pager",
-                                                  "--quiet"]) or "")
+            said = self.run(["journalctl", "--system", boot, f"MESSAGE_ID={_SHUTDOWN_BEGUN}", "_UID=0",
+                             "--lines=1", "--output=json", "--no-pager", "--quiet"])
+            clean = None if said is None else _SHUTDOWN_BEGUN in said  # None: not asked, so not answered
         last = str(rows[-1].get("__REALTIME_TIMESTAMP") or "")
-        return "clean" if clean else "not clean", _iso(int(last) / 1e6) if last.isdigit() else None
+        how = "not known" if clean is None else "clean" if clean else "not clean"
+        return how, _iso(int(last) / 1e6) if last.isdigit() else None
 
     def between(self, before: str, current: str) -> int | None:
         """How many boots the journal holds between the two, or None when it does not hold both."""

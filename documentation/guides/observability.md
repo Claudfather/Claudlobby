@@ -63,7 +63,7 @@ While the clock has not been set from the network it waits, for at most an hour 
 records: it sends nothing and changes nothing on the computer. It is kept for good, one row for each start.
 
 - **`before it`** says how the start before this one ended: `clean` means only that an orderly shutdown had begun, `not
-  clean` that the journal of that start shows none, and `not known` that the log gave nothing. The first start on record
+  clean` that the journal of that start shows none, and `not known` that the log gave no answer. The first start on record
   reads `not known`. No cause is given.
 - **`last wrote`** is the time of the last line the system journal holds of that start (`journal`). Where the journal gives
   none it is the last pass of the health check (`health check`), so the computer ran at least until then. The time can come

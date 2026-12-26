@@ -47,7 +47,8 @@ chmod +x "$T/native/tg-post.sh"
 # the private native sibling is stubbed, env -i drops any real token, and
 # tmux is a no-op — so nothing escapes to the real fleet.
 run_check() {
-    env -i PLANE_EMIT_DISABLED=1 PATH="$T/bin:/usr/bin:/bin:/usr/sbin:/sbin" HOME="$T" \
+    mkdir -p "$T/scratch"
+    env -i TMPDIR="$T/scratch" PLANE_EMIT_DISABLED=1 PATH="$T/bin:/usr/bin:/bin:/usr/sbin:/sbin" HOME="$T" \
         CLAUDLOBBY_ROOT="$ROOT" TGPOST_RC="${TGPOST_RC:-0}" \
         CLAUDLOBBY_CLI="${CLI_STUB:-}" CLI_RC="${CLI_RC:-0}" \
         TELEGRAM_GROUP_CHAT_ID="-1001234567890" TELEGRAM_STATE_DIR="$T/sender" \
@@ -199,6 +200,12 @@ printf '#!/bin/bash\ngrep -c -E " (OK|ALERT|REPEAT) -- " "$CLAUDLOBBY_ROOT/state
 reset
 CLI_STUB="$T/bin/claudlobby" run_check "0x0" "" "bootA"
 assert_eq "the record is asked for behind the verdict" "1" "$(tail -n 1 "$T/verdicts-seen" 2>/dev/null)"
+# That trap stands in for the shared library's own, so it cleans up as that one does.
+rm -rf "$T/scratch"
+reset
+run_check "0x0" "" "bootA"
+run_check "0x50005" "" "bootA"
+assert_eq "no scratch folder is left after a pass" "" "$(ls -A "$T/scratch" 2>/dev/null)"
 
 echo "=== Results: $PASS/$TOTAL passed, $FAIL failed ==="
 [ "$FAIL" -eq 0 ] || exit 1
