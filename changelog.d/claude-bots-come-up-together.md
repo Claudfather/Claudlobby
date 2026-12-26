@@ -8,6 +8,6 @@ computer. The same holds for the first start of a team and for a team or bot tha
 
 A bot that doesn't come up holds up no other. An update that is cut off in between goes on with `claudlobby host update
 continue`, which watches the bots that were asked for, and asks for the rest and for one whose start was lost with the
-computer. A stop that somebody asks for once the bots were asked for is carried out when the update has ended. Until an
-unfinished update has looked at a bot that it asked for, the alert no longer calls that bot stopped. A Mac starts them
-one after the other as before.
+computer. A stop that somebody asks for once the bots were asked for is carried out when the update has ended. The alert
+and `host update status` say of how many bots nobody has looked yet whether they run, and don't call them stopped. A Mac
+starts them one after the other as before.

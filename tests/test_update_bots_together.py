@@ -130,9 +130,10 @@ def test_an_update_cut_off_among_them_asks_only_for_the_rest(computer, where):
     assert record["phase"] == "restore" and not record.get("health_errors")
     assert {bot for bot in computer.bots if record["consumers"][computer.unit(bot)].get("restore") == "pending"} == set(asked)
     assert (len(asked) == 2) == (where == "before the third was asked")
-    # Those that were asked for may be up by now, and nobody has looked.
-    left = len(computer.bots) - len(asked)
-    assert updater._bots_down(record) == (f"{left} of {len(computer.bots)} bots are stopped" if left else "")
+    # Those that were asked for may be up by now, and nobody has looked: neither stopped nor passed over.
+    bots, left = len(computer.bots), len(computer.bots) - len(asked)
+    assert updater._bots_down(record) == (f"{left} of {bots} bots are stopped" if left else "")
+    assert updater._bots_told_to_start(record).startswith(f"{len(asked)} of {bots} bots were told to start, and nobody")
 
     done = computer.go_on()
     assert done["phase"] == "done" and done["health_errors"] == {}

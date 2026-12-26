@@ -2471,11 +2471,11 @@ def _end_command(record):
 
 def _long_command_text(root, record, name, seconds, safe):
     """The notice for a command of the job that has run past `_RUNTIME_TELL` (#3529)."""
-    request, down = record["request_id"], _bots_down(record)
+    request, down, unseen = record["request_id"], _bots_down(record), _bots_told_to_start(record)
     pin = f" --expected-request {request}" if _canonical_request_id(request) else ""
     return (f"FLEET ALERT: host update {request} is waiting for {name}, running since {_utc(_epoch() - seconds)} "
             f"(root {root}, phase {record['phase']}). It goes on by itself when that ends. "
-            f"{down + ' until then. ' if down else ''}"
+            f"{down + ' until then. ' if down else ''}{unseen + '. ' if unseen else ''}"
             + (f"To end it instead, run {_end_command(record)}, then claudlobby host update continue{pin}, "
                f"from a shell outside any bot session. {_ENDS_LATE}" if safe else _LET_IT_END))
 
@@ -3941,21 +3941,34 @@ def _stage_reason(record, detail):
     return _redacted(_short_paths(record, " ".join(lines[-1].split())))[:_ERROR_LIMIT] if lines else ""
 
 
-def _bots_down(record):
-    """Which bots an unfinished update stopped and has not brought back, in words, or "" for none (#3529).
-
-    Only the bots that ran before it count: it leaves any other as it was. One whose start was asked for, and that nobody
-    has looked at since, may be up or on its way: it is not called stopped.
-    """
+def _own_bots(record):
+    """The bots that ran before this update. It leaves any other as it was."""
     rows = record.get("consumers")
-    bots = [row for row in (rows.values() if isinstance(rows, dict) else ())
+    return [row for row in (rows.values() if isinstance(rows, dict) else ())
             if isinstance(row.get("intent"), dict) and row["intent"].get("bot_binding")
             and row["intent"].get("disposition") == "running" and row["intent"].get("kind") != "added"]
-    down = sum(row.get("stop") == "done" and not _unit_done(row, "restore")
-               and (row.get("restore") != "pending" or "restore_error" in row) for row in bots)
+
+
+def _not_looked_at(row):
+    """Was this bot's start asked for, and has nobody looked at it since? It may be up, on its way or down."""
+    return row.get("restore") == "pending" and "restore_error" not in row
+
+
+def _bots_down(record):
+    """Which bots an unfinished update stopped and has not brought back, in words, or "" for none (#3529)."""
+    bots = _own_bots(record)
+    down = sum(row.get("stop") == "done" and not _unit_done(row, "restore") and not _not_looked_at(row) for row in bots)
     if not down:
         return ""
     return "The team is stopped" if down == len(bots) else f"{down} of {len(bots)} bots are stopped"
+
+
+def _bots_told_to_start(record):
+    """Of which bots nobody can say yet whether they run, in words, or "" for none."""
+    bots = _own_bots(record)
+    told = sum(map(_not_looked_at, bots))
+    return (f"{told} of {len(bots)} bots were told to start, and nobody has looked yet whether they run"
+            if told else "")
 
 
 _CONTINUE = "claudlobby host update continue"
@@ -4173,10 +4186,10 @@ def stopped_view(record):
 
 
 def _bring_back(record, reason=""):
-    """The end of a `stopped` message when bots are down: that they are, and what starts them again."""
-    down = _bots_down(record)
+    """The end of a `stopped` message when bots are down or may be: that they are, and what starts them again."""
+    bots = ". ".join(filter(None, (_bots_down(record), _bots_told_to_start(record))))
     return ((" " if not reason or reason.endswith(".") else ". ")
-            + f"{down}: claudlobby host update continue finishes the update and starts what it stopped.") if down else ""
+            + f"{bots}: claudlobby host update continue finishes the update and starts what it stopped.") if bots else ""
 
 
 def _unfinished_text(root, record, failure):
@@ -4210,9 +4223,9 @@ def _unfinished_text(root, record, failure):
         error = record.get("stage_error")
         cause = clip(_stage_reason(record, error.get("detail"))) if isinstance(error, dict) else ""
     cause = cause or "it stopped before it finished"
-    down = _bots_down(record)
+    bots = "".join(f"{words}. " for words in (_bots_down(record), _bots_told_to_start(record)) if words)
     return (f"FLEET ALERT: host update {request} did not finish "
-            f"(root {root}, phase {record['phase']}): {cause}. {down + '. ' if down else ''}Whatever it stopped and has not "
+            f"(root {root}, phase {record['phase']}): {cause}. {bots}Whatever it stopped and has not "
             "restored stays down: read claudlobby host update status, then run claudlobby host "
             f"update continue{pin} from a shell outside any bot session.")
 
