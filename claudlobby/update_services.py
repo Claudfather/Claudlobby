@@ -511,12 +511,12 @@ def _prepare_bot_readiness(store, record, progress, row, adapter, root):
         store.save(record)
 
 
-def _start_cause(row, starts):
+def _start_cause(row, starts, ask=False):
     """The bot directory and the start's cause, update, for a native verb whose
     call *starts* a bot's unit. The verb notes the cause for the unit's
     start-bot.sh just before that call and drops it if the call fails. Nothing
-    for a call that starts no bot."""
-    return (row["bot_binding"][0], "update") if row["bot_binding"] and starts else ()
+    for a call that starts no bot. With `ask`, the verb doesn't wait for the start."""
+    return (row["bot_binding"][0], "update", *(("ask",) if ask else ())) if row["bot_binding"] and starts else ()
 
 
 class NoTelegramToken(UpdateError):
@@ -575,15 +575,49 @@ def _start_past_first_use(store, record, progress, row, adapter, root, source, i
             raise WaitsAtFirstUse(seen, exc) from exc
 
 
+def boot_delay(unit, content):
+    """How many seconds this bot's unit waits before it starts, so that not all start at the same moment."""
+    return unit_start_budget(Path(unit), content) - 30
+
+
+def asks_first(progress):
+    """Is this a bot that the restore still has to start, on a computer where a start can be asked for without waiting?"""
+    row = progress["intent"]
+    return (row["manager"] == "Linux" and bool(row["bot_binding"]) and row["disposition"] == "running"
+            and not row.get("preserved_mask") and not progress.get("stop_asked")
+            and progress.get("restore") in (None, "files"))
+
+
+def ask_again(store, key, adapter):
+    """An earlier run asked for this bot's start and was cut off before it looked at it. When the bot neither runs nor
+    starts by now, that start is lost, as after a restart of the computer when nothing else starts its unit. The bot
+    then gets a start of its own again, with a fence from right before it."""
+    progress = store.load()["consumers"][key]
+    if (progress.get("restore") != "pending" or "restore_error" in progress
+            or not asks_first({**progress, "restore": "files"})):
+        return
+    try:
+        record, progress, row = _row(store, key)
+        observed = _native(adapter, row, "svc_inventory_state",
+                           row["destination"] if row.get("kind") == "added" else _file(row), row["target"])
+    except (OSError, ValueError, RuntimeError):
+        return  # its turn says what is wrong with it
+    if observed.split()[1:] == ["loaded", "inactive"]:
+        progress.update(restore="files", readiness=None)
+        store.save(record)
+
+
 def _wait_bot_readiness(progress, row, adapter, root, installed):
-    """Observe the original fenced start using the shared lifecycle's full budget."""
+    """Observe the original fenced start using the shared lifecycle's full budget. What the unit waits before its start
+    comes on top: a start that was only asked for may still have all of it ahead."""
     fence = progress.get("readiness")
     if (not isinstance(fence, dict) or set(fence) != {"ceiling", "token"}
             or type(fence["ceiling"]) is not int or fence["ceiling"] <= 0
             or not isinstance(fence["token"], str) or not fence["token"]):
         raise UpdateError("original bot readiness fence is unavailable; start remains pending")
+    limit = fence["ceiling"] + boot_delay(installed, Path(installed).read_bytes())
     readiness = _native(adapter, row, "svc_activation_bot_ready", root, row["bot_binding"][0],
-                        str(fence["ceiling"]), fence["token"], row["bot_binding"][2], timeout=fence["ceiling"] + 30)
+                        str(limit), fence["token"], row["bot_binding"][2], timeout=limit + 30)
     if readiness == "no-token":
         raise NoTelegramToken("bot has no Telegram bot token; its original start remains pending")
     if seen := first_use.answered(readiness):
@@ -1109,7 +1143,9 @@ def _turn_off(store, record, progress, row, adapter):
     return progress
 
 
-def restore_consumer(store, key, adapter, current_snapshot):
+def restore_consumer(store, key, adapter, current_snapshot, *, ask=False):
+    """Put one unit back as it was. With `ask`, a bot's start (`asks_first`) is only asked for, and it stays "pending":
+    the next call for it then watches that start, as it does for one that an earlier run was cut off at."""
     record, progress, row = _row(store, key)
     if row.get("switch") == "off":
         return progress if progress.get("restore") == "done" else _turn_off(store, record, progress, row, adapter)
@@ -1136,7 +1172,7 @@ def restore_consumer(store, key, adapter, current_snapshot):
     if asked:  # restored as a bot that was stopped before (update_operation.py)
         row = {**row, "disposition": "stopped"}
     if row.get("kind") == "added":
-        return _restore_added(store, record, progress, row, adapter, current_snapshot)
+        return _restore_added(store, record, progress, row, adapter, current_snapshot, ask)
     if row.get("preserved_mask"):
         if progress.get("restore") != "done":
             _preserved_mask_quiet(row, adapter)
@@ -1263,8 +1299,10 @@ def restore_consumer(store, key, adapter, current_snapshot):
         # on launchd when the definition launches at load.
         running = bool(row["bot_binding"]) and row["disposition"] == "running"
         _native(adapter, row, "svc_activation_resume", source, key, desired,
-                *_start_cause(row, running and (row["manager"] == "Linux" or launches_at_load)),
+                *_start_cause(row, running and (row["manager"] == "Linux" or launches_at_load), ask),
                 timeout=unit_start_budget(source, source.read_bytes()))
+        if ask:
+            return progress
         if held:
             _await_held_elapse(adapter, row, held)
         observed = _native(adapter, row, "svc_activation_snapshot", source, key)
@@ -1531,7 +1569,7 @@ def _forget_last_run(timer):
     (data / "systemd/timers" / f"stamp-{timer}").unlink(missing_ok=True)
 
 
-def _restore_added(store, record, progress, row, adapter, snapshot):
+def _restore_added(store, record, progress, row, adapter, snapshot, ask=False):
     source, installed = Path(row["declaration"]["source"]), Path(row["destination"])
     candidates = current_git_declarations(snapshot, row["manager"])
     declaration = next((item for item in candidates if item.source == source), None)
@@ -1608,8 +1646,10 @@ def _restore_added(store, record, progress, row, adapter, snapshot):
                     *_start_cause(row, should_start and row["run_at_load"]),
                     timeout=unit_start_budget(source, content))
         elif should_start:
-            _native(adapter, row, "svc_activation_start", installed, row["target"], *_start_cause(row, True),
+            _native(adapter, row, "svc_activation_start", installed, row["target"], *_start_cause(row, True, ask),
                     timeout=unit_start_budget(source, content))
+            if ask:
+                return progress
         observed = _native(adapter, row, "svc_inventory_state", installed, row["target"])
     if row["manager"] == "Darwin" and should_start and not row["scheduled"] and not row["run_at_load"] and observed == "unchanged loaded inactive":
         if progress.get("start") is None:

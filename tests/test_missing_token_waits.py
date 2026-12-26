@@ -300,5 +300,6 @@ def test_the_person_is_told_the_token_is_missing_and_what_to_do(cold, monkeypatc
 def test_a_host_update_does_not_take_a_missing_token_for_ready(tmp_path):
     row = {"target": "worker", "bot_binding": [str(tmp_path), "worker", str(tmp_path)]}
     native = SimpleNamespace(call=lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout="no-token", stderr=""))
+    (unit := tmp_path / "worker.service").write_text("[Service]\n")
     with pytest.raises(update_services.UpdateError, match="original start remains pending"):
-        update_services._wait_bot_readiness({"readiness": {"ceiling": 1, "token": FENCE}}, row, native, tmp_path, None)
+        update_services._wait_bot_readiness({"readiness": {"ceiling": 1, "token": FENCE}}, row, native, tmp_path, unit)

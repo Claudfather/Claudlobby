@@ -43,7 +43,7 @@ systemctl() {
         mask) if [ "$SHADOW" = 0 ]; then load=masked; enabled=masked-runtime; fi ;;
         stop) if [ "$STOP_SETTLE" -gt 0 ]; then active=deactivating; else active="${STOP_RESULT:-inactive}"; fi ;;
         unmask) load=loaded; enabled="$old_enabled"; rm -f "${XDG_RUNTIME_DIR:-$T/no-runtime}/systemd/user/$target" ;;
-        start) active=active ;;
+        start) active=active; [ "$2" != --no-block ] || active=activating ;;
         disable)  # what a stop can leave: a failed unit, processes, an unreadable state
             active="${STOP_RESULT:-inactive}"; group="${STOP_GROUP-$group}"
             main_pid="${STOP_MAIN_PID-${main_pid:-0}}"; control_pid="${STOP_CONTROL_PID-${control_pid:-0}}"
@@ -399,6 +399,14 @@ expect 3 svc_activation_start "$file" "$target" 2>/dev/null
 rm "$MASK_FRAGMENT"; : > "$TRACE"
 [ "$(svc_activation_start "$file" "$target")" = start-requested ]
 [ "$(cat "$TRACE")" = "$(printf 'daemon-reload\nstart worker.service')" ]
+# Only asked for: systemd is told not to wait, and a unit that is still on its way up is no fault.
+active=inactive; : > "$TRACE"
+[ "$(svc_activation_start "$file" "$target" "" "" ask)" = start-requested ]
+[ "$(cat "$TRACE")" = "$(printf 'daemon-reload\nstart --no-block worker.service')" ]
+load=masked; enabled=masked-runtime; active=inactive; ln -s /dev/null "$MASK_FRAGMENT"
+: > "$TRACE"; expect 0 svc_activation_resume "$file" "$target" 'enabled loaded active' "" "" ask
+[ "$(cat "$TRACE")" = "$(printf 'unmask --runtime worker.service\nstart --no-block worker.service')" ]
+[ "$active" = activating ]; active=active
 unset MASK_FRAGMENT XDG_RUNTIME_DIR
 # The abort reload helper only reloads the user manager; it is Linux-only.
 : > "$TRACE"; expect 0 svc_activation_reload; [ "$(cat "$TRACE")" = daemon-reload ]
