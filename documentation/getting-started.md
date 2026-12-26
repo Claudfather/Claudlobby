@@ -76,10 +76,10 @@ Alternatively, the [first-team template](first-team-setup.md) creates a lead, en
 
 ```bash
 "$CLI" --root "$DATA" host update status --json
-"$CLI" --root "$DATA" host update continue --json
+"$CLI" --root "$DATA" host update continue
 ```
 
-Continue uses the original request. It may enroll native services, initialize the fleet recorder, publish the committed configuration and start approved consumers. After a timeout or lost response, inspect status and continue that same operation; unknown effects are not permission to create another request or resend work.
+Continue uses the original request. At a terminal it stays until the end and says how it went; Ctrl-C ends only the watching. It may enroll native services, initialize the fleet recorder, publish the committed configuration and start approved consumers. After a timeout or lost response, inspect status and continue that same operation; unknown effects are not permission to create another request or resend work.
 
 Check `host doctor`, `fleet status`, and meaningful bot/provider behavior separately. A committed configuration or successful dispatch does not prove startup health. Later changes to your settings or to the version of Claudlobby use `host update apply`, with a full commit after it when you choose the version yourself; preserve pending operations before requesting another target. Existing-host migration and browser first-team cold-start acceptance remain separate work, not outcomes established by this walkthrough.
 

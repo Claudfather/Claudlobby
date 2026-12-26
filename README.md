@@ -93,7 +93,7 @@ Use the installation's stable CLI and the explicit data root. These examples use
 "$CLI" --root "$DATA" host update status --json
 ```
 
-For a later change to your settings or to the version of Claudlobby, `"$CLI" --root "$DATA" host update apply --json` prepares and dispatches the update. Add a full commit after `apply` to choose the version yourself. Review the inputs before running it. [Managed Git delivery](documentation/fleet-update-lifecycle.md#managed-git-delivery)
+For a later change to your settings or to the version of Claudlobby, `"$CLI" --root "$DATA" host update apply` prepares and starts the update, shows what it does and says how it ended. Add a full commit after `apply` to choose the version yourself. Review the inputs before running it. [Managed Git delivery](documentation/fleet-update-lifecycle.md#managed-git-delivery)
 
 ## What this repo gives you
 

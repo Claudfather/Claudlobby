@@ -3725,9 +3725,16 @@ def _run_dispatched(installation, dispatch, dispatched_request_id):
     return {"update": latest, "job": outcome}
 
 
+_WATCH = "claudlobby host update status --watch"
+#: Another command holds the update's lock, and no job is at work that this one could join.
+_BUSY_ELSEWHERE = ("Another terminal or program is at work on an update. Nothing was changed. Run this again in a few "
+                   "minutes.")
 
-def apply_or_continue(installation, *, target=None, initialization=None, prepare_only=False, expected_request_id=None, from_prepared_remote=False, convert_sealed=False):
-    """Prepare/dispatch once, or attach read-only to the active original job."""
+
+def apply_or_continue(installation, *, target=None, initialization=None, prepare_only=False, expected_request_id=None, from_prepared_remote=False, convert_sealed=False, plain=False):
+    """Prepare/dispatch once, or attach read-only to the active original job.
+
+    `plain`: a person waits at a terminal and reads why this command can't join. A script gets the older words."""
     if type(prepare_only) is not bool:
         raise UpdateError("prepare-only must be an explicit boolean")
     if type(from_prepared_remote) is not bool:
@@ -3750,10 +3757,12 @@ def apply_or_continue(installation, *, target=None, initialization=None, prepare
         record = store.load()
         _require_expected_request(record, expected_request_id)
         if record is None or record.get("updater_job") is None:
-            raise UpdateBusyError("another update is preparing; inspect its current operation") from None
+            raise UpdateBusyError(_BUSY_ELSEWHERE if plain
+                                  else "another update is preparing; inspect its current operation") from None
         if initialization is not None:
             _check_initialization_intent(record, _initialization_scope(initialization))
-        if target is not None and target != record["target"]:
+        other = target is not None and target != record["target"]
+        if other and not plain:
             raise UpdateError("another frozen target is running; continue its original operation") from None
         jobs, independent, adapter = _retained_job(store)
         _authorize_retained_operator(store, adapter)
@@ -3764,7 +3773,11 @@ def apply_or_continue(installation, *, target=None, initialization=None, prepare
         _require_expected_request(latest, record["request_id"])
         if (observed["state"] not in {"running", "starting"}
                 or latest["request_id"] != record["request_id"]):
-            raise UpdateBusyError("update lock is occupied; native attachment is not established") from None
+            raise UpdateBusyError(_BUSY_ELSEWHERE if plain
+                                  else "update lock is occupied; native attachment is not established") from None
+        if other:
+            raise UpdateError(f"{_run_name(latest)} is running, so no other update was started. To watch it: {_WATCH}. "
+                              "When it has ended, run this again.") from None
         return {"update": latest, "job": {"request_id": record["request_id"], **observed, "dispatch": "attached"}}
 
 
@@ -5480,6 +5493,70 @@ def _progress_text(frame, away=None):
     return "  ".join(parts)
 
 
+def _live_words(frame):
+    """What the update does now, in one line for a person who waits for its end. `_progress_text` has the numbers."""
+    wait, units = frame["wait"], frame["units"]
+    # A repair of a finished update starts the units that did not come up, and its phase stays "done".
+    doing = {"quiesce": "Stopping", "restore": "Starting", "done": "Starting"}.get(frame["phase"])
+    if frame["state"] == "unknown":
+        return "The update could not be looked at just now. Looking again."
+    if wait:
+        whom = (f"{wait['fleet']}/{wait['bot']} to finish its turn" if wait["reason"] == "native_idle"
+                else "running commands to end")
+        lasted = _minutes(wait["seconds"]) if wait["seconds"] >= 60 else "less than a minute"
+        said = f"Waiting for {whom}, {lasted} so far."
+    elif frame["state"] == "starting":
+        said = "The update's own job is starting."
+    elif frame["state"] == "resolving" or frame["phase"] == "done" and not (units and units["done"] < units["total"]):
+        said = "The update is ending."
+    elif doing and units and units["done"] is not None:
+        said = (f"{doing}: {units['bots_done']} of {units['bots_total']} bots, {units['other_done']} of "
+                f"{units['other_total']} jobs and services.")
+    else:
+        said = "Switching to the new files."
+    more = " This takes longer than usual: claudlobby host update status says more." if frame["sustained"] else ""
+    return said + more
+
+
+def _other_run(record):
+    """What this run is, as the beginning of a sentence; None for an ordinary update."""
+    if record.get("addition_scope") is not None:
+        return "The start of a new bot" if added_bot(record) else "The start of a new team"
+    return next((said for scope, said in (("mission_edit", "The change to a mission or project"),
+                                          ("initialization_scope", "The first setup of this computer"),
+                                          ("conversion_scope", "The conversion of this installation"))
+                 if record.get(scope) is not None), None)
+
+
+def _run_name(record):
+    return _other_run(record) or f"The update to {record['target']}"
+
+
+def _last_words(installation, frame, away):
+    """How the update that a person waited for ended, with the command that goes on, and the exit status."""
+    if frame["state"] == "request_changed":
+        if frame["stopped"]:  # it closed itself, so no other one took its place
+            return frame["stopped"], 6
+        return "Another update has taken the place of this one. To see it: claudlobby host update status", 7
+    try:
+        record = read_update(installation)
+    except _READ_ERRORS:
+        record = None
+    if record is not None and record["request_id"] != frame["request_id"]:
+        record = None  # the frame alone says how it ended
+    if frame["state"] == "healthy":
+        said = f"{_run_name(record) if record else 'The update'} is done, and all that it had to start is running."
+        left = (_candidate_kept(record), _not_recorded(record)) if record else ()
+        return " ".join(filter(None, (said, away, *left))), 0
+    if frame["next"] in ("continue", "repair"):
+        said = frame["stopped"] or "The update's job has ended before the update was done, and left no reason."
+        command = (record and stopped_view(record) or {}).get("next", _CONTINUE)
+        # Some of these texts name the way on themselves, without the program's name.
+        return said + ("" if command.removeprefix("claudlobby ") in said else f"\nTo go on: {command}"), 6
+    return ("This terminal has lost sight of the update: how it stands could not be read. That alone does not stop it: "
+            "an update that is at work goes on by itself. To look again: claudlobby host update status"), 6
+
+
 def _progress_change(frame):
     """Elapsed clocks are rendered on a heartbeat, never a reason to flood a pipe."""
     wait = frame["wait"]
@@ -5532,7 +5609,13 @@ def _add_now(installation, frame):
     return away_words(record)
 
 
-def _follow_progress(installation, args):
+#: How often a person's `apply` looks in a row without an answer before it gives up, about five minutes in all.
+_STAY_LOOKS = 20
+
+
+def _follow_progress(installation, args, *, stay=False):
+    """Print what the update does until it ends. `stay`: for a person whose `apply` or `continue` waits for its end, in
+    plain words, and with more patience when a busy computer does not answer."""
     expected = args.expected_request
     def bind(request_id):
         nonlocal expected
@@ -5558,20 +5641,26 @@ def _follow_progress(installation, args):
             failures = failures + 1 if state == "unknown" else 0
             active = state in ("starting", "waiting", "running", "resolving")
             away = _add_now(installation, frame)
-            again = args.watch and (active or 0 < failures < 3)
+            again = args.watch and (active or 0 < failures < (_STAY_LOOKS if stay else 3))
             change = _progress_change(frame)
             if args.json:
                 line = json.dumps(frame, separators=(",", ":"), allow_nan=False)
                 if len(line) + 1 > _PROGRESS_BYTES:
                     raise UpdateError("progress exceeds its output limit")
                 print(line, flush=True)
+            elif stay and not again:
+                said, code = _last_words(installation, frame, away)
+                # Not wrapped, so that a person can copy the command.
+                print((f"\033[{lines}A\r\033[J" if lines else "") + said, flush=True)
+                return code
             elif tty:
                 import shutil
                 import textwrap
                 # Refresh the entire wrapped frame, including when a wait
                 # disappears and the new observation occupies fewer lines.
                 width = max(1, shutil.get_terminal_size().columns - 1)
-                rows = textwrap.wrap(_progress_text(frame, away), width=width, break_on_hyphens=False)
+                rows = textwrap.wrap(_live_words(frame) if stay else _progress_text(frame, away), width=width,
+                                     break_on_hyphens=False)
                 clear = f"\033[{lines}A\r\033[J" if lines else ""
                 print(clear + "\n".join(rows), flush=True)
                 lines = len(rows)
@@ -5585,7 +5674,10 @@ def _follow_progress(installation, args):
             previous = change
             time.sleep(min(15, 2 * 2**failures))
     except KeyboardInterrupt:
-        if not args.json:
+        if stay:
+            print(f"\nOnly the watching has ended. The update goes on by itself. To watch it again: {_WATCH}",
+                  file=sys.stderr)
+        elif not args.json:
             print("\nObservation stopped. The updater runs independently.", file=sys.stderr)
         return 130
     except BrokenPipeError:
@@ -5594,6 +5686,29 @@ def _follow_progress(installation, args):
             with open(os.devnull, "w") as sink:
                 os.dup2(sink.fileno(), sys.stdout.fileno())
         return 6
+
+
+def _stay(installation, args, result):
+    """The rest of `apply` and `continue` for a person at a terminal: what became of the command, then the update until
+    it ends. Everybody else gets the record at once."""
+    record, job = result["update"], result.get("job")
+    if job is None:  # nothing was dispatched, and nothing runs
+        print(result.get("message") or "No update is open, so there is nothing to go on with.")
+        return 6 if result["dispatch"] == "closed" else 0
+    name, applies = _run_name(record), args.action == "apply"
+    if job.get("dispatch") != "attached":
+        said = f"{name} has been started, as a job of its own."
+    elif applies and _other_run(record):
+        raise UpdateError(f"{name} is running, so no update was started. To watch it: {_WATCH}. When it has ended, run "
+                          "this again.")
+    else:
+        said = f"{name} is running already."
+        if applies:
+            said += (" It works with the files as they were when it was prepared: after a later edit, run this again when "
+                     "it has ended.")
+    print(f"{said} Closing this terminal or Ctrl-C only ends the watching.", flush=True)
+    args.expected_request, args.watch = record["request_id"], True
+    return _follow_progress(installation, args, stay=True)
 
 
 def _status(installation, action):
@@ -5896,14 +6011,18 @@ def main(argv=None):
             raise UpdateError("apply accepts only an optional full Git commit")
         if args.action == "continue" and args.target is not None:
             raise UpdateError("continue uses the existing frozen target")
-        held = {}
+        # Ask the output itself: the website's setup script reads the record from a pipe, and gives no --json.
+        stays = sys.stdout.isatty() and not args.json and not args.prepare_only
+        held = {"plain": True} if stays else {}
         if args.expected_request is not None:
             # Before any dispatch; apply_or_continue holds the same id under its lock.
             _require_continuable(read_update(installation), args.expected_request, installation.data_root / "state")
-            held = {"expected_request_id": args.expected_request}
+            held["expected_request_id"] = args.expected_request
         result = apply_or_continue(installation, target=args.target,
                                    from_prepared_remote=args.action == "apply",
                                    convert_sealed=args.convert_sealed, prepare_only=args.prepare_only, **held)
+        if stays:
+            return _stay(installation, args, result)
         if "update" in result:
             result = {**result, "update": _legacy_record(result["update"])}
     print(json.dumps(result, sort_keys=True))
