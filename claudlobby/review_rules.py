@@ -536,7 +536,7 @@ def verdict_events(events: list[dict], observed_identity: dict | None = None,
         header_name = parse_header_identity(event["body"])
         observed = observed_identity.get(event["_event_id"])
         leaf = observed.rsplit("/", 1)[-1] if observed else None
-        if header_name and observed and header_name != leaf:
+        if header_name and observed and header_name != leaf.lower():
             who, identity_flag = DISAGREEMENT, f"header={header_name} observed={observed}"
         elif require_observed and not observed:
             # A header is self-reported and has no fleet axis. It cannot
@@ -826,8 +826,7 @@ def render(results: list[dict], canonical: bool) -> str:
         if canonical and OFF_STANDARD in r["flags"]:
             lines.append(
                 f"      {OFF_STANDARD}: verdict landed on .comments[]; "
-                "a COMMENT review posted through `gh api … /pulls/N/reviews` "
-                "(the same-identity-fallback protocol) writes .reviews[]"
+                "`claudlobby task review` posts it as a review, on .reviews[]"
             )
         if UNATTRIBUTED in r["flags"]:
             lines.append(

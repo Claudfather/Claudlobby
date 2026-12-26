@@ -18,11 +18,19 @@ _PROGRESS_HELP = ("Record that you are working on the assignment, with what is d
                   "after the move or the new deadline, whichever is later, it reads past_due with or without a "
                   "report. complete, fail and return end the assignment. block does not clear the watch.")
 
+_REVIEW_HELP = ("Posts your review as a signed comment on the pull request, files your reviewed report with its address, and "
+                "sets the commit status \"Team review\" from what claudlobby task reviews then resolves: failure while any "
+                "reviewer's newest verdict asks for changes, success for your approval, and pending when nothing here says "
+                "who opened the pull request. It never gives GitHub's own approval, and a bot can set this status itself, "
+                "the reviewed bot included: only a person's own approval on GitHub is independent. Run again, it finds what "
+                "is already done and does only the rest.")
+
 
 def _dispatch(args):
     module = (".task_permissions" if args.public_command.startswith("task.permission.") else
               ".task_questions" if args.public_command.startswith("task.question.") else
               ".assignment_delivery" if args.public_command == "assignment.deliver" else
+              ".task_reviews" if args.public_command == "task.review" else
               ".task_recheck" if args.public_command == "task.recheck" else ".task_write")
     return execute(args.public_command,
                    lambda: import_module(module, __package__).dispatch(args),
@@ -166,6 +174,21 @@ def register_task_write_subparsers(task_children, assignment_children):
     rechecking.add_argument("--repeat-h", type=float, default=DEFAULT_REPEAT_H)
     rechecking.add_argument("--dry-run", action="store_true")
     rechecking.add_argument("--by", metavar="ACTOR", help="Provenance, never caller authority")
+
+    reviewing = _route(task_children, "review", "task.review", "Deliver your verdict on a GitHub pull request, as a bot",
+                       description=_REVIEW_HELP)
+    reviewing.add_argument("repo", metavar="OWNER/REPO")
+    reviewing.add_argument("--pr", required=True, type=int, metavar="N")
+    reviewing.add_argument("--commit", required=True, metavar="FULL_SHA",
+                           help="The commit you reviewed. It must be the pull request's newest")
+    verdict = reviewing.add_mutually_exclusive_group(required=True)
+    verdict.add_argument("--approve", action="store_true")
+    verdict.add_argument("--request-changes", action="store_true")
+    reviewing.add_argument("--body-file", required=True, metavar="FILE",
+                           help="Your findings, as UTF-8 text without a verdict line: the command writes that line")
+    reviewing.add_argument("--assignment", metavar="ASG_ID",
+                           help="Your assignment, when this review ends its whole task, as assignment complete does. "
+                                "Without it the report goes to the fleet manager and ends no task")
 
     reassigning = _route(task_children, "reassign", "task.reassign",
                          "Close the current assignment and route its successor")
