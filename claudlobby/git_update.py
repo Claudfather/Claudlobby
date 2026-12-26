@@ -1414,7 +1414,7 @@ def _warnings(rows):
         return isinstance(said, str) and said != "" and said.isprintable()
     if isinstance(rows, list) and all(
             isinstance(row, dict) and all(text(row.get(name)) for name in ("category", "meaning", "team"))
-            and (row.get("key") is None or text(row["key"]))
+            and "key" in row and (row["key"] is None or text(row["key"]))
             and isinstance(row.get("bots"), list) and all(map(text, row["bots"])) for row in rows):
         return rows
 
