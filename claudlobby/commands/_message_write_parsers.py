@@ -8,6 +8,16 @@ _dispatch = lazy(".message_write", request_id=True)
 _ack_dispatch = lazy(".report_write", request_id=True)
 
 
+def _add_when_idle(parser):
+    from ..task_defaults import WHEN_IDLE_MINUTES, WHEN_IDLE_MOST_MINUTES
+    parser.add_argument(
+        "--when-idle", nargs="?", type=int, const=WHEN_IDLE_MINUTES, metavar="MINUTES",
+        help="Bots only. Let the message wait until the recipient is free and its input box is empty, at most this many "
+             f"minutes (without a number {WHEN_IDLE_MINUTES}, at most {WHEN_IDLE_MOST_MINUTES}). The command returns at once. "
+             "The message goes in once, behind older ones that wait for the same bot; a message without this option goes in "
+             "before it. If it does not go in, the framework tries for a day to give you a message that says why.")
+
+
 def register_message_write_subparsers(children):
     sending = children.add_parser(
         "send", help="Send one ordinary message to a declared bot",
@@ -27,6 +37,7 @@ def register_message_write_subparsers(children):
                          help="Stable request UUID. Required unless a direct operator confirms in a terminal.")
     sending.add_argument("--retry-uncertain", action="store_true",
                          help="Generated bots only. Operators inspect the original request instead.")
+    _add_when_idle(sending)
     sending.set_defaults(func=_dispatch, public_command="message.send")
 
     replying = children.add_parser("reply", help="Reply to a recorded message from a declared bot")
@@ -37,6 +48,7 @@ def register_message_write_subparsers(children):
     content.add_argument("--file", metavar="FILE")
     replying.add_argument("--request-id", required=True, metavar="UUID")
     replying.add_argument("--retry-uncertain", action="store_true")
+    _add_when_idle(replying)
     replying.set_defaults(func=_dispatch, public_command="message.reply")
 
     opening = children.add_parser(
