@@ -1,0 +1,324 @@
+"""`host update history` (#2811): which version was on this computer when. Every repository and record here is made up."""
+
+from datetime import datetime
+import json
+import os
+import subprocess
+from types import SimpleNamespace
+from uuid import uuid4
+
+import pytest
+
+from claudlobby import installation as installations, update_history
+from claudlobby.__main__ import main
+from claudlobby.task_queries import PastMomentError, past_moment
+
+A, B, C, D = ("a" * 40, "b" * 40, "c" * 40, "d" * 40)
+NONE = "0" * 40
+WHO = "Somebody Else <somebody@example.com>"
+
+
+def at(clock, day=1):
+    """Epoch seconds of a made-up day in May 2026."""
+    return int(datetime.fromisoformat(f"2026-05-{day:02}T{clock}+00:00").timestamp())
+
+
+def told(clock, day=1):
+    return f"2026-05-{day:02}T{clock}Z"
+
+
+class Computer:
+    def __init__(self, tmp_path, monkeypatch, capsys):
+        self.app, self.data, self.capsys, self.monkeypatch = tmp_path / "app", tmp_path / "data", capsys, monkeypatch
+        self.source, self.state = self.app / "src", self.data / "state"
+        (self.source / ".git/logs").mkdir(parents=True)
+        self.state.mkdir(parents=True)
+        (self.app / "installation.json").write_text(json.dumps({"schema": 1, "data_root": str(self.data)}))
+        monkeypatch.setenv("CLAUDLOBBY_INSTALLATION", str(self.app))
+        monkeypatch.delenv("CLAUDLOBBY_ROOT", raising=False)
+        self.now = None
+        monkeypatch.setattr(update_history, "checkout_revision", self.revision)
+
+    def revision(self, source):
+        assert source == self.source
+        if self.now is None:
+            raise installations.InstallationError("no Git here")
+        return self.now
+
+    def log(self, *lines, now=...):
+        """Each line: the version before, the version after, epoch seconds, Git's words."""
+        text = "".join(f"{old} {new} {WHO} {when} +0200\t{words}\n" for old, new, when, words in lines)
+        (self.source / ".git/logs/HEAD").write_text(text)
+        self.now = lines[-1][1] if now is ... else now
+
+    def record(self, before, target, *, started=None, ended=None, **fields):
+        request = str(uuid4())
+        (self.state / "update.json").write_text(json.dumps({
+            "schema": 1, "installation": str(self.app), "data_root": str(self.data), "request_id": request,
+            "phase": "done", "maintenance": False, "before": before, "target": target, "config_fingerprint": "f" * 64,
+            "scope": {}, "quiet": {}, "git_complete": True, "health_errors": {}, "config_committed": True, "stage_error": None,
+            "dependencies": {"path": "requirements-runtime.lock", "before": "1" * 64, "target": "1" * 64, "prepared": False},
+            "coverage": {"request_id": request, "fenced": {"at": started, "monotonic": 1.0}, "units": {}},
+            "job_dispatch": {"state": "finished", "attempt": 1},
+            "job_outcome": None if ended is None else {"attempt": 1, "at": ended, "result": "finished"}, **fields}))
+        return request
+
+    def close(self, target, when, reason):
+        request = str(uuid4())
+        (self.state / "closed-updates").mkdir(exist_ok=True)
+        (self.state / f"closed-updates/{request}.json").write_text(json.dumps(
+            {"request_id": request, "target": target, "at": when, "reason": reason}))
+        return request
+
+    def ask(self, *words, code=0):
+        self.capsys.readouterr()
+        assert main(["--root", str(self.data), "host", "update", "history", *words, "--json"]) == code
+        answer = json.loads(self.capsys.readouterr().out)
+        return answer["data"] if code == 0 else answer["error"]
+
+    def read(self, *words):
+        self.capsys.readouterr()
+        assert main(["--root", str(self.data), "host", "update", "history", *words]) == 0
+        return self.capsys.readouterr().out.splitlines()
+
+
+@pytest.fixture
+def computer(tmp_path, monkeypatch, capsys):
+    return Computer(tmp_path, monkeypatch, capsys)
+
+
+def usual(computer):
+    """Installed, two updates, and a change by hand between them."""
+    computer.log((NONE, A, at("10:00:19"), "checkout: moving from master to " + A),
+                 (A, B, at("07:44:02", 8), f"merge {B}: Fast-forward"), (B, C, at("18:05:11", 9), "commit: a secret plan"),
+                 (C, D, at("09:12:40", 14), f"merge {D}: Fast-forward"))
+
+
+def test_the_list_has_each_version_with_its_time_and_who_changed_it_the_newest_first(computer):
+    usual(computer)
+    request = computer.record(C, D, started=at("09:01:12", 14), ended=at("09:28:33", 14))
+    closed = computer.close(B, at("11:02:33", 12), "A file changed. No bot was stopped.")
+    data = computer.ask()
+    assert data["record_starts"] == "2026-05-01T10:00:19.000000Z" and data["version_now"] == D and data["older_version"] is None
+    assert [(one["version"], one["since"], one["until"], one["by"], one["action"]) for one in data["versions"]] == [
+        (D, told("09:12:40", 14), None, "update", None), (C, told("18:05:11", 9), told("09:12:40", 14), "hand", "commit"),
+        (B, told("07:44:02", 8), told("18:05:11", 9), "update", None), (A, told("10:00:19"), told("07:44:02", 8), "install", None)]
+    assert data["updates"] == [{"request_id": request, "from": C, "to": D, "started": told("09:01:12", 14),
+                                "ended": told("09:28:33", 14), "result": "finished"}]
+    assert data["closed"] == [{"request_id": closed, "version": B, "at": told("11:02:33", 12),
+                               "reason": "A file changed. No bot was stopped."}]
+    assert data["unread"] == []
+    assert computer.read() == [
+        "2026-05-14T09:12:40Z  ddddddddd  update  there now", "2026-05-09T18:05:11Z  ccccccccc  by hand (commit)",
+        "2026-05-08T07:44:02Z  bbbbbbbbb  update", "2026-05-01T10:00:19Z  aaaaaaaaa  installed",
+        "After a change by hand, bots that ran kept the version from before until they started again.",
+        "Newest update, ccccccccc to ddddddddd: 2026-05-14T09:01:12Z to 2026-05-14T09:28:33Z, finished.",
+        "Closed, nothing changed:", "2026-05-12T11:02:33Z  bbbbbbbbb  A file changed. No bot was stopped.",
+        "This computer's record starts at 2026-05-01T10:00:19.000000Z."]
+
+
+@pytest.mark.parametrize("words", [(), ("--as-of", told("20:00:00", 9))])
+def test_no_name_address_or_text_that_somebody_typed_is_in_an_answer(computer, words):
+    usual(computer)
+    said = json.dumps(computer.ask(*words)) + "\n".join(computer.read(*words))
+    for word in ("Somebody", "example.com", "secret plan", "moving from"):
+        assert word not in said
+
+
+@pytest.mark.parametrize("words, by, action", [
+    (f"merge {B}: Fast-forward", "update", None), ("merge a-branch: Fast-forward", "hand", "merge"),
+    (f"merge {C}: Fast-forward", "hand", "merge"), ("reset: moving to HEAD~1", "hand", "reset"),
+    ("commit (amend): words", "hand", "commit"), ("checkout: moving from main to other", "hand", "checkout"),
+    ("pull: Fast-forward", "hand", "other"), ("", "hand", "other"), ("Committed by a script", "hand", "other")])
+def test_only_the_updaters_own_merge_counts_as_an_update(computer, words, by, action):
+    computer.log((NONE, A, at("10:00:00"), "checkout"), (A, B, at("11:00:00"), words))
+    assert [(one["by"], one["action"]) for one in computer.ask()["versions"]] == [(by, action), ("install", None)]
+
+
+def test_a_time_gets_the_version_that_was_there_then_to_the_second(computer):
+    usual(computer)
+    for asked, version in ((told("10:00:19"), A), (told("07:44:01", 8), A), (told("07:44:02", 8), B),
+                           ("2026-05-08T09:44:02+02:00", B), ("2026-05-08T09:44:01.999999+02:00", A), (told("00:00:00", 20), D)):
+        assert computer.ask("--as-of", asked)["version"] == version, asked
+    data = computer.ask("--as-of", "2026-05-08T09:44:02+02:00")
+    assert data == {"as_of": "2026-05-08T07:44:02.000000Z", "record_starts": "2026-05-01T10:00:19.000000Z", "version": B,
+                    "since": told("07:44:02", 8), "until": told("18:05:11", 9), "by": "update", "action": None,
+                    "during_update": None, "unread": []}
+    assert computer.read("--as-of", told("00:00:00", 9)) == [
+        f"{B}  from 2026-05-08T07:44:02Z to 2026-05-09T18:05:11Z", "Whether an update was at work then is not on record."]
+    by_hand = computer.read("--as-of", told("20:00:00", 9))[1]
+    assert by_hand.startswith("It was changed by hand (commit). After a change by hand, bots that ran kept the version")
+
+
+def test_a_time_is_refused_in_the_words_of_the_task_list(computer):
+    """No zone, before the record, in the future: the same refusals as `task list --as-of`."""
+    usual(computer)
+    starts = "2026-05-01T10:00:19.000000Z"
+    ledger = SimpleNamespace(execute=lambda *_: SimpleNamespace(fetchone=lambda: (starts,)))
+    for asked in ("2026-05-02T00:00:00", "yesterday", told("10:00:18"), "2999-01-01T00:00:00Z"):
+        with pytest.raises(PastMomentError) as same:
+            past_moment(ledger, asked)
+        error = computer.ask("--as-of", asked, code=2)
+        assert (error["code"], error["message"]) == ("invalid_argument", str(same.value))
+
+
+@pytest.mark.parametrize("clock, version, during", [
+    ("08:59:59", A, None), ("09:01:12", A, True), ("09:12:39", A, True), ("09:12:40", B, True), ("09:28:33", B, True),
+    ("09:28:34", B, False)])
+def test_a_time_in_the_newest_update_says_so_and_an_older_one_says_that_it_is_not_on_record(computer, clock, version, during):
+    computer.log((NONE, A, at("10:00:00"), "checkout"), (A, B, at("09:12:40", 14), f"merge {B}: Fast-forward"))
+    request = computer.record(A, B, started=at("09:01:12", 14), ended=at("09:28:33", 14))
+    data = computer.ask("--as-of", told(clock, 14))
+    assert data["version"] == version
+    assert data["during_update"] == ({"request_id": request, "from": A, "to": B, "started": told("09:01:12", 14),
+                                      "ended": told("09:28:33", 14), "result": "finished"} if during else during)
+    last = computer.read("--as-of", told(clock, 14))[-1]
+    assert last == {None: "Whether an update was at work then is not on record.", False: f"{B}  from 2026-05-14T09:12:40Z",
+                    True: "An update was at work then, from 2026-05-14T09:01:12Z to 2026-05-14T09:28:33Z: "
+                          "bots that were not back yet ran nothing."}[during]
+
+
+def test_an_update_that_is_not_finished_and_one_that_changed_only_settings(computer):
+    computer.log((NONE, A, at("10:00:00"), "checkout"))
+    computer.record(A, B, started=at("09:00:00", 14), phase="quiesce")
+    assert computer.ask("--as-of", told("09:30:00", 14))["during_update"]["result"] == "unfinished"
+    assert computer.read("--as-of", told("09:30:00", 14)) == [
+        f"{A}  from 2026-05-01T10:00:00Z",
+        "An update has been at work since 2026-05-14T09:00:00Z and is not finished: bots that are not back yet run nothing."]
+    assert "Newest update, aaaaaaaaa to bbbbbbbbb: since 2026-05-14T09:00:00Z, unfinished." in computer.read()
+    computer.record(A, A, started=at("09:00:00", 14), ended=at("09:10:00", 14))
+    assert computer.ask("--as-of", told("09:05:00", 14))["during_update"]["result"] == "finished"
+    assert ("Newest update, aaaaaaaaa, no change of version: 2026-05-14T09:00:00Z to 2026-05-14T09:10:00Z, finished."
+            in computer.read())
+
+
+@pytest.mark.parametrize("record", ["not json", '{"schema": 1}', "[]", None])
+def test_a_record_of_the_updater_that_cannot_be_read_is_named_and_the_versions_are_still_there(computer, record):
+    """Neither does it need the Plane: there is none here, only a broken file in its place."""
+    usual(computer)
+    (computer.state / "plane").mkdir()
+    (computer.state / "plane/plane.db").write_text("no database")
+    if record is None:
+        (computer.state / "update.json").symlink_to(computer.state / "elsewhere")
+    else:
+        (computer.state / "update.json").write_text(record)
+    computer.close(B, "no time", "reason")
+    data = computer.ask()
+    assert len(data["versions"]) == 4 and data["updates"] == [] == data["closed"]
+    assert data["unread"] == ["the updater's record of its newest update", "1 of the updates that were closed"]
+    assert computer.read()[-1] == ("Could not be read: the updater's record of its newest update; "
+                                   "1 of the updates that were closed.")
+    assert computer.ask("--as-of", told("20:00:00", 9))["version"] == C
+
+
+def test_lines_that_git_has_dropped_are_named_and_the_record_starts_at_the_oldest_left(computer):
+    computer.log((A, B, at("07:44:02", 8), f"merge {B}: Fast-forward"), (B, C, at("09:00:00", 9), f"merge {C}: Fast-forward"))
+    assert computer.ask()["older_version"] == A
+    assert computer.read()[-1] == ("This computer's record starts at 2026-05-08T07:44:02.000000Z. "
+                                   "Older lines are gone; aaaaaaaaa was there before.")
+    assert "starts at 2026-05-08T07:44:02" in computer.ask("--as-of", told("07:44:01", 8), code=2)["message"]
+
+
+@pytest.mark.parametrize("hole", ["dropped", "broken", "newer"])
+def test_a_time_next_to_missing_lines_gets_no_version(computer, hole):
+    """A line taken out, a line that cannot be read, or a change after the last line that Git did not write down."""
+    computer.log((NONE, A, at("10:00:00"), "checkout"), (A, B, at("10:00:00", 5), f"merge {B}: Fast-forward"),
+                 *([] if hole == "newer" else [(C, D, at("10:00:00", 9), f"merge {D}: Fast-forward")]),
+                 now=D)
+    if hole == "broken":
+        log = computer.source / ".git/logs/HEAD"
+        lines = log.read_text().splitlines(True)
+        log.write_text("".join([*lines[:2], "half a li\n", *lines[2:]]))
+    assert computer.ask("--as-of", told("00:00:00", 3))["version"] == A
+    error = computer.ask("--as-of", told("00:00:00", 7), code=4)
+    assert error["code"] == "conflict" and "lines are missing in Git's log after 2026-05-05T10:00:00Z" in error["message"]
+    assert "  After 2026-05-05T10:00:00Z lines are missing in Git's log: what came between is not on record." in computer.read()
+    assert computer.ask()["unread"] == (["1 of the lines in Git's log of the installation"] if hole == "broken" else [])
+
+
+def test_a_clock_that_went_back_is_named_and_a_time_that_came_twice_gets_no_version(computer):
+    computer.log((NONE, A, at("10:00:00"), "checkout"), (A, B, at("12:00:00"), f"merge {B}: Fast-forward"),
+                 (B, C, at("11:00:00"), f"merge {C}: Fast-forward"))
+    assert [one["version"] for one in computer.ask()["versions"]] == [C, B, A], "the order of the lines counts"
+    assert ("  The clock of this computer went back here, from 2026-05-01T12:00:00Z to 2026-05-01T11:00:00Z or earlier."
+            in computer.read())
+    assert "clock of this computer went back" in computer.ask("--as-of", told("11:30:00"), code=4)["message"]
+    assert computer.ask("--as-of", told("10:30:00"))["version"] == A and computer.ask("--as-of", told("12:30:00"))["version"] == C
+
+
+def test_a_new_branch_at_the_same_version_is_no_change(computer):
+    computer.log((NONE, A, at("10:00:00"), "checkout"), (A, A, at("11:00:00"), "checkout: moving from main to other"))
+    assert [one["since"] for one in computer.ask()["versions"]] == [told("10:00:00")]
+
+
+def test_without_gits_log_there_is_no_answer_and_without_git_only_the_version_now_is_missing(computer):
+    assert computer.ask(code=6)["code"] == "unavailable"
+    (computer.source / ".git/logs/HEAD").write_text("nothing of use\n")
+    assert "has no line that can be read" in computer.ask(code=6)["message"]
+    usual(computer)
+    computer.now = None
+    data = computer.ask()
+    assert data["version_now"] is None and data["unread"] == ["the version that is there now"] and len(data["versions"]) == 4
+
+
+def test_it_belongs_to_an_installation_and_to_no_team(computer):
+    usual(computer)
+    computer.capsys.readouterr()
+    assert main(["--root", str(computer.data), "--fleet", "example", "host", "update", "history"]) == 2
+    computer.monkeypatch.delenv("CLAUDLOBBY_INSTALLATION")
+    assert "not from an installation" in computer.ask(code=4)["message"]
+
+
+@pytest.mark.parametrize("before", [(), ("--json",), ("--root", "/somewhere")])
+def test_the_launcher_runs_it_with_the_application_and_not_with_the_updater(before):
+    route = installations._update_route
+    assert route([*before, "host", "update", "history", "--as-of", told("10:00:00")]) is None
+    assert route([*before, "host", "update", "status"]) == "host"
+
+
+def test_it_reads_a_real_checkout_and_writes_nothing_into_the_installation(computer):
+    """Git's own lines, for the steps of the installer, the updater and somebody at the keyboard. The index is out of date,
+    so that a Git command that refreshes it would show, and a lock lies there that such a command would trip over."""
+    computer.monkeypatch.setattr(update_history, "checkout_revision", installations.checkout_revision)
+    source, clock = computer.source, iter(range(at("10:00:00"), at("23:00:00"), 3600))
+    env = {**{key: value for key, value in os.environ.items() if not key.startswith("GIT_")},
+           "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull, "HOME": str(computer.app)}
+    for party in ("AUTHOR", "COMMITTER"):
+        env |= {f"GIT_{party}_NAME": "Somebody Else", f"GIT_{party}_EMAIL": "somebody@example.com"}
+
+    def git(where, *words):
+        when = f"{next(clock)} +0000"
+        done = subprocess.run(["git", "-C", str(where), *words], env={**env, "GIT_COMMITTER_DATE": when, "GIT_AUTHOR_DATE": when},
+                              capture_output=True, text=True, check=True, timeout=60)
+        return done.stdout.strip()
+
+    origin = computer.app.parent / "origin"
+    origin.mkdir()
+    git(origin, "init", "-q", "-b", "main")
+    versions = []
+    for text in ("one", "two"):
+        (origin / "file").write_text(text)
+        git(origin, "add", "file")
+        git(origin, "commit", "-q", "-m", text)
+        versions.append(git(origin, "rev-parse", "HEAD"))
+    first, second = versions
+    (source / ".git/logs").rmdir()
+    git(source, "init", "-q")
+    git(source, "fetch", "-q", str(origin), "main")
+    git(source, "checkout", "-q", "--detach", first)
+    git(source, "merge", "-q", "--ff-only", "--no-edit", "--no-stat", second)
+    git(source, "reset", "-q", "--hard", first)
+    os.utime(source / "file", (1, 1))
+    (source / ".git/index.lock").touch()
+
+    def everything():
+        return {str(path): (path.lstat().st_mtime_ns, path.lstat().st_size, path.read_bytes() if path.is_file() else None)
+                for path in sorted(computer.app.rglob("*"))}
+
+    before = everything()
+    data = computer.ask()
+    computer.ask("--as-of", data["versions"][-1]["since"])
+    assert everything() == before
+    assert [(one["version"], one["by"], one["action"]) for one in data["versions"]] == [
+        (first, "hand", "reset"), (second, "update", None), (first, "install", None)]
+    assert data["version_now"] == first and data["unread"] == []
