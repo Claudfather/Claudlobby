@@ -31,8 +31,8 @@ from .config_install import prepare_publication, apply_publication, verify_autho
 from .config_plan import ConfigInputChanged, read_rendered
 from .config_units import UnitDriftError
 from .git_update import (MissionConflict, UpdateError, _epoch, _git, _head, _reason, _said, _say, _sync, added_bot,
-                         changed_words, failed_words, record_progress_wait, assert_conversion_retired, record_coverage,
-                         replaced_record, stops_begun, this_run, unconsented_candidate, undivided, untouched_update,
+                         can_end, changed_words, failed_words, record_progress_wait, assert_conversion_retired,
+                         record_coverage, stops_begun, this_run, unconsented_candidate, undivided, untouched_update,
                          waited_words)
 from .installation import install_launcher, install_updater
 from .plane.db import db_file, connect_ro
@@ -591,7 +591,7 @@ def note_changed_input(store, adapter):
         # A bot that went down meanwhile is started again only by this update: a new one would take it as stopped.
         down = bots_that_went_down(record, adapter)
         note = {"path": str(error.path), "down": down,
-                "can_close": not down and replaced_record(store, record["request_id"]).is_file()}
+                "can_close": not down and can_end(store, record)}
     if record.get("changed_input") != note:
         record["changed_input"] = note
         store.save(record)
@@ -636,8 +636,8 @@ def _wait_for_all(store, adapter):
 
     Nothing has been stopped by then, and no timer touched: a scheduled job turns away by itself while the update is at
     this phase. So a wait that runs out leaves nothing to put back, and neither does a bot that can't be looked at. The
-    record keeps who it was, and the job closes an ordinary update for it (``git_update.waited_words``). A bot that
-    takes up work between the last look and its own stop is waited for there (``_checkpoint``)."""
+    record keeps who it was, and the job closes the update for it, unless it adds something (``git_update.waited_words``).
+    A bot that takes up work between the last look and its own stop is waited for there (``_checkpoint``)."""
     from .bot_operations import _HANDOFF_CAPTURE_POLL_S
     record, limit = store.load(), _ALL_IDLE_WAIT_S
     everybody = _restarting_units(record)
@@ -686,15 +686,16 @@ def _give_up(store, adapter, **why):
 def _may_close(store, record, adapter):
     """Whether an update that gave up before its first stop may close itself, and the bots that went down since. While
     only their sessions are gone, this update can start them again, and a new one would take them as stopped, so it
-    stays. Once their units are down too, closing it lets them start without a person (``past_finishing``). A person
-    approved an addition and a projects change, so neither goes away by itself."""
+    stays. Once their units are down too, closing it lets them start without a person (``past_finishing``). An addition
+    never closes itself: its name and its files are reserved. A mission or project change does: the person who approved
+    it is told that nothing was changed, and open it would hold back every approval, stop and other change."""
     try:
         down = bots_that_went_down(record, adapter)
         stays = bool(down) and not past_finishing(record, adapter)
     except _UNREAD:
         down, stays = [], True
     return {"down": down, "can_close": (not stays and untouched_update(record) and record.get("addition_scope") is None
-                                        and replaced_record(store, record["request_id"]).is_file())}
+                                        and can_end(store, record))}
 
 
 def _name(row):

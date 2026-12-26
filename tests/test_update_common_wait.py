@@ -15,13 +15,16 @@ from unittest.mock import Mock
 
 import pytest
 
-from claudlobby import bot_operations, git_update as updater, update_operation as operation, update_services
+from claudlobby import (
+    bot_operations, git_update as updater, mission_edit, projects_edit, update_operation as operation, update_services,
+)
 from claudlobby.git_update import UpdateError, UpdateStore, read_update
 from claudlobby.installation import FencedError, _check_maintenance
 from claudlobby.planned_restart import marker_path
 from tests.prepared_computer import saved_copies_unchanged  # noqa: F401
 from tests.test_add_team_or_bot import BOTS, _add, _bots, _in_use
 from tests.test_git_update import _frame, _progress_record
+from tests.test_projects_edit import LABEL, _host as _project_team, _origin
 from tests.test_update_operation import Store, _two_bots
 
 NEAR = ("An update is about to restart your team. Finish the step you are in, commit, start nothing new, and tell your "
@@ -31,6 +34,7 @@ OFF = ("The update did not start, and nothing was restarted. Carry on with your 
 HELP = "Look at its pane, or stop it with claudlobby bot stop NAME."
 AGAIN = "Run claudlobby host update apply to start again."
 GO_ON = "Run claudlobby host update continue to go on with it."
+ASK_AGAIN = "Preview the change again to make it."
 DOWN = "does not come up, look at it first: the next update takes a bot that is down as stopped."
 
 
@@ -283,13 +287,17 @@ def test_everybody_at_work_at_the_end_is_named(scene):
         scene.quiesce()
 
 
-def test_a_projects_change_whose_wait_ran_out_stays_open_for_continue(scene):
-    """A person approved it, as they do an addition."""
-    scene.store.record["mission_edit"] = {"kind": "projects", "fleet": "example"}
+@pytest.mark.parametrize("scope", ["mission_edit", "addition_scope"])
+def test_a_change_whose_wait_ran_out_may_close_and_an_addition_may_not(scene, scope):
+    scene.store.record[scope] = {"kind": "projects", "fleet": "example"}
     scene.sessions.busy.add("worker")
-    with pytest.raises(UpdateError, match=f"Nothing was stopped. Look at its pane. {GO_ON}"):
+    way = (f"Nothing was stopped or changed. {HELP} {ASK_AGAIN}" if scope == "mission_edit"
+           else f"Nothing was stopped. Look at its pane. {GO_ON}")
+    with pytest.raises(UpdateError, match=way):
         scene.quiesce()
-    assert not updater._ran_out(scene.store.record) and scene.stops == []
+    assert not updater._ran_out(scene.store.record) and scene.stops == []  # its job has not ended yet
+    scene.store.record["job_outcome"] = {"result": "unfinished"}
+    assert updater._ran_out(scene.store.record) is (scope == "mission_edit")
 
 
 def test_a_wait_that_ran_out_stops_nobody_and_a_later_try_tells_the_leads_again(scene):
@@ -367,9 +375,13 @@ RAN_OUT = "web-app/engineer was still at work after 30 minutes. Nothing was stop
 
 @pytest.fixture
 def computer(tmp_path, monkeypatch, clock, leads):
-    """A computer whose first team runs, and whose sessions answer the look. It has no tmux, so after the look every
-    session reads as gone and no stop waits for a checkpoint; at the look a bot is up when its unit is."""
-    case = _in_use(tmp_path, monkeypatch)
+    """A computer whose first team runs, and whose sessions answer the look."""
+    return _answering(_in_use(tmp_path, monkeypatch), monkeypatch, clock, leads)
+
+
+def _answering(case, monkeypatch, clock, leads, fleet="web-app", lead="lead"):
+    """The sessions of this computer's team answer the look. It has no tmux, so after the look every session reads as
+    gone and no stop waits for a checkpoint; at the look a bot is up when its unit is."""
     case.busy, case.told, case.events, case.clock, case.leads = {ENGINEER}, [], [], clock, leads
     case.unreadable, case.gone = set(), set()
     answer, retained, went_down = case.native.call, updater._retained_job, operation.bots_that_went_down
@@ -401,7 +413,7 @@ def computer(tmp_path, monkeypatch, clock, leads):
     monkeypatch.setattr(operation, "session_gone", gone, raising=False)
     monkeypatch.setattr(operation, "bots_that_went_down", down)
     monkeypatch.setattr(operation, "_fleets", lambda *_args: {
-        "web-app": SimpleNamespace(fleet=SimpleNamespace(name="web-app", manager="lead"))})
+        fleet: SimpleNamespace(fleet=SimpleNamespace(name=fleet, manager=lead))})
     monkeypatch.setattr(updater, "_epoch", lambda: next(seconds))  # no two moments fall into the same second
     monkeypatch.setattr(updater, "_send_notice", lambda _store, _door, text:
                         case.told.append(text) or ("carrier_accepted", "1"))
@@ -633,3 +645,222 @@ def test_a_file_changed_during_the_wait_is_found_before_the_first_stop(computer)
     case.clock.then = {60: changed}
     assert "local/web-app/fleet.yaml changed after this update started. No bot was stopped." in (_run(case) or "")
     assert case.native.states == states and [words for _, _, words in case.leads] == [NEAR, OFF]
+
+
+# A mission or project change that stopped nobody.
+
+MISSION = "Keep the shop open."
+
+
+@pytest.fixture(params=["mission", "projects"])
+def change(request, tmp_path, monkeypatch, clock, leads, scratch_plane_env):
+    """A computer whose team runs, with one change to ask for: of its mission, or of its projects."""
+    if request.param == "mission":
+        case = _answering(_in_use(tmp_path, monkeypatch), monkeypatch, clock, leads)
+        package, fleet, who = case.package(updater._head(case.installation)), "web-app", "engineer"
+    else:
+        case, _, package = _project_team(tmp_path, monkeypatch, scratch_plane_env)
+        _answering(case, monkeypatch, clock, leads, "sample", "sample-manager")
+        fleet, who = "sample", "sample-worker"
+        case.busy = {unit.removesuffix(".service") for unit in case.native.states if unit.endswith(f"{who}.service")}
+    assert len(case.busy) == 1
+
+    def ask():
+        """Preview and approve it: what a person sees of it at once."""
+        if request.param == "mission":
+            shown = mission_edit.preview_mission(package, fleet, MISSION, target="team")
+            return mission_edit.recompose_mission(package, fleet, MISSION, shown["request_id"], shown["review"],
+                                                  target="team")
+        shown = projects_edit.preview_projects(package, fleet, "add", "second-project",
+                                               origin={"local": _origin("second-project")}, authority=LABEL)
+        return projects_edit.apply_projects(package, fleet, shown["change"], shown["request_id"], shown["review"],
+                                            authorize=lambda: LABEL)
+
+    def stands(request_id):
+        read = mission_edit.mission_status if request.param == "mission" else projects_edit.projects_status
+        return read(package, fleet, request_id)
+    case.ask, case.stands, case.who = ask, stands, f"{fleet}/{who}"
+    case.team_file = case.root / f"local/{fleet}/fleet.yaml"
+    case.wanted = MISSION if request.param == "mission" else "second-project"
+    return case
+
+
+def _is_refused(case, request_id):
+    """The change stands on record as refused, and holds nothing back."""
+    record = read_update(case.installation)
+    assert (record["request_id"], record["phase"], record["mission_refused"]) == (request_id, "done", True)
+    assert record["config_committed"] is False and record["stage_error"]["stage"] in ("quiesce", "prepare")
+    assert updater.settled_update(record) and case.wanted not in case.team_file.read_text()
+    assert _check_maintenance(case.installation, native=True)["phase"] == "done"
+    assert case.stands(request_id)["phase"] == "refused"
+    assert not (case.root / "state/update-work/render").exists()
+    return True
+
+
+def _goes_through(case):
+    """The same change again, with nobody at work."""
+    case.busy.clear()
+    asked = case.ask()["request_id"]
+    assert _run(case) is None
+    done = case.stands(asked)
+    assert (done["phase"], done["config_committed"], done["health_errors"]) == ("done", True, 0)
+    return case.wanted in case.team_file.read_text()
+
+
+def test_a_change_whose_wait_ran_out_is_refused_and_the_next_one_may_follow(change):
+    case, states = change, dict(change.native.states)
+    first = case.ask()["request_id"]
+    asked, files = len(_changes(case)), _files(case)
+    said = _run(case)
+    held = f"{case.who} was still at work after 30 minutes. Nothing was stopped or changed. {HELP}"
+    assert said == f"{held} {ASK_AGAIN}"
+    assert case.native.states == states and len(_changes(case)) == asked and _files(case) == files
+    assert _is_refused(case, first)
+    assert [event.split("_")[1] for _, event, _ in case.leads] == ["near", "off"]
+    assert case.leads[1][2].endswith(OFF.removeprefix("The update"))
+    # Once on the person's phone, and for whoever asks later.
+    assert len(case.told) == 1 and case.told[0].endswith(f"phase quiesce): {said}")
+    closed = updater._status(case.installation, "status")["closed"]["message"]
+    assert closed.startswith("The last change was refused at ") and closed.endswith(f": {said}")
+    answer = updater.apply_or_continue(case.installation)
+    assert (answer["dispatch"], answer["message"]) == ("nothing_pending", closed)
+    assert _goes_through(case)
+    assert case.stands(first)["phase"] == "refused"  # its receipt stays
+    assert "closed" not in updater._status(case.installation, "status")
+
+
+def test_a_watch_of_a_refused_change_says_why(change, capsys):
+    asked = change.ask()["request_id"]
+    _run(change)
+    capsys.readouterr()
+    code = updater._follow_progress(change.installation, SimpleNamespace(expected_request=asked, watch=True, json=False),
+                                    stay=True)
+    said = " ".join(capsys.readouterr().out.split())
+    assert code == 6 and "Nothing was stopped or changed." in said and said.endswith(ASK_AGAIN)
+
+
+def test_a_change_that_stopped_a_bot_stays_open_and_continue_goes_on_with_it(change, monkeypatch):
+    """Whatever is down comes back only with it."""
+    case, stop = change, operation._stop
+    case.busy.clear()
+    asked = case.ask()["request_id"]
+    stopped = []
+
+    def fails_at_the_second(store, key, adapter, **how):
+        if stopped:
+            raise UpdateError("the service manager did not answer")
+        stopped.append(key)
+        stop(store, key, adapter, **how)
+    with monkeypatch.context() as patch:
+        patch.setattr(operation, "_stop", fails_at_the_second)
+        assert "did not answer" in _run(case)
+    record = read_update(case.installation)
+    assert (record["request_id"], record["phase"], record.get("mission_refused")) == (asked, "quiesce", None)
+    assert updater.stops_begun(record) and "stays down" in case.told[0]
+    assert updater._status(case.installation, "status")["stopped"]["next"] == "claudlobby host update continue"
+    updater.apply_or_continue(case.installation)
+    assert _run(case) is None
+    assert case.stands(asked)["phase"] == "done" and case.wanted in case.team_file.read_text()
+
+
+def test_a_change_stays_open_for_a_bot_that_only_it_can_start_again(change):
+    case = change
+    unit = next(unit for unit in case.native.states if unit.endswith(("reviewer.service", "sample-manager.service")))
+    asked = case.ask()["request_id"]
+    case.clock.then = {60: lambda: case.gone.add(unit)}
+    assert _run(case).endswith(f"went down since, and only this update starts it again. {GO_ON}")
+    assert read_update(case.installation)["request_id"] == asked and case.stands(asked)["phase"] == "quiesce"
+    case.busy.clear()
+    updater.apply_or_continue(case.installation)
+    assert _run(case) is None and case.stands(asked)["phase"] == "done"
+
+
+@pytest.mark.parametrize("cut", ["before", "within"])
+@pytest.mark.parametrize("way", ["continue", "apply"])
+def test_a_change_whose_closing_was_cut_off_is_closed_by_the_next_command(change, monkeypatch, cut, way):
+    case, later = change, change.add_target()
+    asked = case.ask()["request_id"]
+
+    def dies(*_args):
+        raise OSError("cut")
+    with monkeypatch.context() as patch:
+        patch.setattr(updater, "_close_waited_out" if cut == "before" else "_stand_refused",
+                      (lambda _store: None) if cut == "before" else dies)
+        _run(case)
+    record = read_update(case.installation)
+    assert (record["request_id"], record["phase"]) == (asked, "quiesce")
+    stopped = updater._status(case.installation, "status")["stopped"]
+    assert "Nothing was stopped or changed." in stopped["message"]
+    assert stopped["next"] == "claudlobby host update continue"
+    if way == "continue":
+        answer = updater.apply_or_continue(case.installation)
+        assert answer["dispatch"] == "nothing_pending" and answer["message"].endswith(ASK_AGAIN)
+        assert _is_refused(case, asked) and _goes_through(case)
+    else:
+        case.busy.clear()
+        updater.apply_or_continue(case.installation, target=later)
+        assert _run(case) is None
+        done = read_update(case.installation)
+        assert (done["phase"], done["target"], done["health_errors"]) == ("done", later, {})
+        assert case.stands(asked)["phase"] == "refused"
+
+
+def test_an_ordinary_update_follows_a_refused_change(change):
+    case, later = change, change.add_target()
+    asked = case.ask()["request_id"]
+    _run(case)
+    assert _is_refused(case, asked)
+    case.busy.clear()
+    updater.apply_or_continue(case.installation, target=later)
+    assert _run(case) is None
+    done = read_update(case.installation)
+    assert (done["phase"], done["target"], done["health_errors"]) == ("done", later, {})
+    assert case.stands(asked)["phase"] == "refused" and case.wanted not in case.team_file.read_text()
+
+
+def test_a_change_whose_files_changed_while_it_waited_is_refused(change):
+    case = change
+    asked = case.ask()["request_id"]
+
+    def changed():
+        case.team_file.write_bytes(case.team_file.read_bytes() + b"# a note\n")
+        case.busy.clear()
+    case.clock.then = {60: changed}
+    said = _run(case)
+    assert "fleet.yaml changed after you started this. No bot was stopped. Nothing was changed." in said
+    assert said.endswith(ASK_AGAIN) and _is_refused(case, asked)
+
+
+def test_a_change_whose_job_failed_before_its_first_stop_is_refused(change, monkeypatch):
+    case = change
+    asked = case.ask()["request_id"]
+
+    def locked(_installation):
+        raise UpdateError("another Git command is at work in the installation")
+    with monkeypatch.context() as patch:
+        patch.setattr(updater, "_refuse_a_locked_index", locked)
+        _run(case)
+    why, way = "another Git command is at work in the installation", f". Nothing was stopped or changed. {ASK_AGAIN}"
+    assert case.told[0].endswith(why + way) and "stays down" not in case.told[0]
+    closed = updater._status(case.installation, "status")["closed"]["message"]
+    assert why in closed and closed.endswith(way)
+    assert _is_refused(case, asked) and _goes_through(case)
+
+
+def test_a_change_that_could_not_be_prepared_is_refused(change, monkeypatch):
+    """The person who asked hears why, and the computer is free for the next change."""
+    case, before = change, read_update(change.installation)["request_id"]
+
+    def full(*_args, **_kwargs):
+        raise UpdateError("the disk is full")
+    with monkeypatch.context() as patch:
+        patch.setattr(updater, "prepare_candidate_render", full)
+        with pytest.raises(mission_edit.MissionError) as caught:
+            case.ask()
+    record = read_update(case.installation)
+    assert record["request_id"] != before and _is_refused(case, record["request_id"])
+    if case.wanted == MISSION:
+        assert str(caught.value) == f"the disk is full. Nothing was stopped or changed. {ASK_AGAIN}"
+    else:
+        assert (caught.value.code, caught.value.cause) == ("preview_lapsed", "conflict")
+    assert _goes_through(case)
