@@ -40,7 +40,7 @@ server:
 
 **`keys`**: each `${NAME}` the service reads. Put a key that only the server needs under `server.keys`, so a bot with only the guide isn't asked for it.
 
-- `description`, on every key: what the value is, for the person who fills it in.
+- `description`: what the value is, for the person who fills it in. `tests/test_connectors.py` fails without one.
 - `secret`, required: can the service sign in without this value? No: `true`, a user name and a key file's path included. Yes: `false`, as for a host, a project or a shop.
 - `level`: `host`, `root`, `fleet` or `bot`, where the value conventionally belongs. A value at any level is found, and the most specific one wins. `root` is being wound down.
 - `source`: only where the install can supply the value itself (`known_values.KNOWN_CREDENTIAL_SOURCES`). Leave it out when a person supplies it.
