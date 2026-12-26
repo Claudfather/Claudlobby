@@ -85,6 +85,24 @@ def test_a_held_box_is_one_problem_whether_or_not_a_turn_was_running(paths):  # 
     assert text[1:] == ["  input_held            3 times, 09-02 11:35 to 11:45"]
 
 
+@pytest.mark.parametrize("event, same, name, values", [
+    ("crash_loop", {"unit": "alex.service"}, "state", ("activating/auto-restart", "active/running")),
+    ("usage_limit_held", {"limit": "weekly"}, "resume", ("armed", "tried")),
+    ("usage_limit_held", {"limit": "weekly"}, "screen", ("menu", "notice"))], ids=["state", "resume", "screen"])
+def test_how_a_problem_stands_just_now_does_not_make_it_two(paths, event, same, name, values):  # noqa: F811
+    _record(paths, *((event, 20 - 5 * at, same | {name: value}) for at, value in enumerate(values)))
+    [one] = _brief(paths)[0]["alerts"]["shown"]
+    assert (one["count"], one["about"], one["data"][name]) == (2, same, values[-1])  # the newest value
+
+
+def test_a_service_down_beside_its_session_and_without_it_are_two_problems(paths):  # noqa: F811
+    down = {"unit": "alex.service"}  # what to do differs, whatever the unit's state
+    _record(paths, ("service_down", 20, down | {"state": "failed", "session": "up"}),
+            ("service_down", 10, down | {"state": "inactive", "session": "missing"}))
+    assert [one["about"] for one in _brief(paths)[0]["alerts"]["shown"]] == [
+        down | {"session": "missing"}, down | {"session": "up"}]
+
+
 def test_events_whose_details_were_cut_are_never_put_together(paths):  # noqa: F811
     _record(paths, *(("script_error", ago, {"message": "x" * 20_000}) for ago in (20, 10)))
     brief, text = _brief(paths)
