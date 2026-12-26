@@ -367,6 +367,9 @@ class TestShippedLibraryContent:
             "hide_comment",
             "send_dm",
         ],
+        # sentry: the address asks for ``access=inspect``, so the server offers no
+        # tool that changes Sentry. These two send a report or a progress note.
+        "sentry": ["onboarding_status_update", "submit_feedback_to_sentry_team"],
     }
 
     # Verified read-only tools whose names don't match READ_NAME_RE's get_*/list_*
@@ -473,6 +476,35 @@ class TestShippedLibraryContent:
             "meta_ads_search_geo_locations",
             "meta_ads_estimate_audience_size",
         },
+        # sentry: each says readOnlyHint true in getsentry/toolkit at a7a55523.
+        "sentry": {
+            "find_alert_rules",
+            "find_dashboards",
+            "find_dropped_events",
+            "find_metric_monitors",
+            "find_monitors",
+            "find_project_members",
+            "find_projects",
+            "find_related_issues",
+            "find_releases",
+            "find_teams",
+            "find_uptime_monitors",
+            "render_issue_chart",
+            "render_sentry_chart",
+            "search_agent_conversations",
+            "search_agent_names",
+            "search_attributes",
+            "search_docs",
+            "search_errors",
+            "search_issue_events",
+            "search_issues",
+            "search_logs",
+            "search_metrics",
+            "search_profiles",
+            "search_replays",
+            "search_traces",
+            "whoami",
+        },
     }
 
     def _tool_grants(self, name: str) -> list[str]:
@@ -527,6 +559,36 @@ class TestShippedLibraryContent:
             )
             assert write not in SPLIT[name].read_only
             assert f"mcp__{name}__{write}" not in grants
+
+
+def test_sentrys_address_asks_for_reading_alone_and_for_one_organization():
+    """Without ``access`` the server offers a token everything it may do, and
+    without an organization every one its owner belongs to."""
+    wire = shipped_servers()["sentry"].entries["sentry"]
+    assert wire["url"] == "https://mcp.sentry.dev/mcp/${SENTRY_ORG}?access=inspect"
+    assert wire["headers"] == {"Authorization": "Sentry-Bearer ${SENTRY_ACCESS_TOKEN}"}
+
+
+def test_a_tool_sentrys_guide_sends_a_bot_to_runs_without_asking():
+    """The only others it names are the two it says to leave to a person."""
+    text = (REPO_DIR / "library/connectors/sentry/guide.md").read_text()
+    named = set(re.findall(r"`([a-z]+(?:_[a-z]+)+)`", text))
+    server = shipped_servers()["sentry"]
+    assert named - set(server.read_only) == set(server.tools) - set(server.read_only)
+
+
+def test_the_example_for_a_teams_own_sentry_can_be_used(tmp_path):
+    """Its token has a name of its own, or the hourly check would send it to sentry.io."""
+    page = (REPO_DIR / "documentation/integrations.md").read_text()
+    example = next(block for block in re.findall(r"```json\n(.*?)```", page, re.S) if "@sentry/mcp-server" in block)
+    own = tmp_path / "library/mcp/sentry.json"
+    own.parent.mkdir(parents=True)
+    own.write_text(example)
+    server = connectors.find_server(Paths(root=REPO_DIR, fleet_dir=tmp_path, package=source_package()), "sentry")
+    assert not server.shipped
+    asked = set(re.findall(r"\$\{(\w+)\}", json.dumps(server.wire)))
+    assert asked == set(server.keys) == {"SENTRY_AUTH_TOKEN", "SENTRY_HOST", "SENTRY_ORG"}
+    assert server.wire["args"][-3:] == ["${SENTRY_ORG}/", "--access", "inspect"]
 
 
 class TestShippedHomeAssistantGrant:
