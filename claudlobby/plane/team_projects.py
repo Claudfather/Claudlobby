@@ -429,8 +429,10 @@ class ProjectChange:
         except Exception:
             previous = None
         edit = (previous or {}).get("mission_edit") or {}
+        # A change that ended while it waited for a bot (stage quiesce) had passed that check.
         refused_before = bool(previous and previous.get("mission_refused") and edit.get("kind") == "projects"
-                              and edit.get("fleet") == self.fleet)
+                              and edit.get("fleet") == self.fleet
+                              and (previous.get("stage_error") or {}).get("stage") != "quiesce")
         if self.label is None:
             raise AccessDenied("invalid_request")
         try:

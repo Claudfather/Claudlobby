@@ -924,15 +924,13 @@ def bots_that_went_down(record, adapter):
 def past_finishing(record, adapter):
     """Whether this update no longer finishes by itself: the unit of a bot that it froze running, and that nobody
     stopped, is not as it was, as after a restart of the computer. A person could still end it with `continue`, but
-    until then no bot starts. Closed, it lets them start at once, and nobody has to be there."""
+    until then no bot starts. Closed, it lets them start at once, and nobody has to be there. Every such bot is asked
+    for, so that one that can't be read is never passed over."""
     from .stop_record import read_stop
-    for key, item in record["consumers"].items():
-        row = item["intent"]
-        if (row["bot_binding"] and row.get("kind") != "added" and row["disposition"] == "running"
-                and read_stop(Path(row["bot_binding"][0])) is None
-                and not native_state_matches(row, _native(adapter, row, "svc_activation_snapshot", _file(row), key))):
-            return True
-    return False
+    return not all([native_state_matches(row, _native(adapter, row, "svc_activation_snapshot", _file(row), key))
+                    for key, row in ((key, item["intent"]) for key, item in record["consumers"].items())
+                    if row["bot_binding"] and row.get("kind") != "added" and row["disposition"] == "running"
+                    and read_stop(Path(row["bot_binding"][0])) is None])
 
 
 def mark_session_gone(store, key, adapter):
