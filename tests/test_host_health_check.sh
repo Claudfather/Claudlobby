@@ -194,6 +194,11 @@ CLI_STUB="$T/bin/claudlobby" run_check "0x0" "" "bootA"
 assert_eq "a pass asks for the record of this start" "--root $ROOT _host-boot-tick" "$(cat "$T/cli-calls" 2>/dev/null)"
 CLI_STUB="$T/bin/claudlobby" CLI_RC=1 run_check "0x50005" "" "bootA"
 assert_eq "a record that fails leaves the check going" "ALERT" "$(last_verdict)"
+# Asked behind the verdict: the record's reads can take a while, and an alert does not wait for them.
+printf '#!/bin/bash\ngrep -c -E " (OK|ALERT|REPEAT) -- " "$CLAUDLOBBY_ROOT/state/logs/host-health-check.log" >> "$HOME/verdicts-seen"\n' > "$T/bin/claudlobby"
+reset
+CLI_STUB="$T/bin/claudlobby" run_check "0x0" "" "bootA"
+assert_eq "the record is asked for behind the verdict" "1" "$(tail -n 1 "$T/verdicts-seen" 2>/dev/null)"
 
 echo "=== Results: $PASS/$TOTAL passed, $FAIL failed ==="
 [ "$FAIL" -eq 0 ] || exit 1

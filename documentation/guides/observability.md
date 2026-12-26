@@ -59,13 +59,15 @@ same for a script.
 `claudlobby host boots` lists the starts of this computer that are on record, the newest first, and says since when that
 record goes. `--json` has the same for a script. The hourly host health check adds a start on its first pass after it.
 While the clock has not been set from the network it waits, for at most an hour after the start, and then records it with
-`clock not confirmed`. The record only records: it sends nothing and changes nothing on the computer. It is kept for good,
-one row for each start.
+`clock not confirmed`. A start that ends while it waits goes on record all the same, on a later pass. The record only
+records: it sends nothing and changes nothing on the computer. It is kept for good, one row for each start.
 
 - **`before it`** says how the start before this one ended: `clean` means only that an orderly shutdown had begun, `not
-  clean` that the last lines of that start hold no sign of one, and `not known` that the log gave nothing. No cause is given.
+  clean` that the journal of that start shows none, and `not known` that the log gave nothing. The first start on record
+  reads `not known`. No cause is given.
 - **`last wrote`** is the time of the last line the system journal holds of that start (`journal`). Where the journal gives
-  none it is the last pass of the health check (`health check`), so the computer ran at least until then.
+  none it is the last pass of the health check (`health check`), so the computer ran at least until then. The time can come
+  from a start whose clock was never confirmed, and is then only as good as that clock.
 - **Starts that are not on record** can lie between two rows, when the computer started and stopped again between two
   passes. The row says how many, when the journal still holds both.
 - **Reading the system journal** takes the right to do so. Without it the end of a start is `not known`.

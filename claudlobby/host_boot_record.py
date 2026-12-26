@@ -24,6 +24,7 @@ LOCK = Path("state") / "host-boot-record.lock"
 CLOCK_WAIT_SECS = 3600  # a computer that never gets a network time is recorded after an hour, and says so
 _TAIL_LINES = 200
 _SHUTDOWN_TARGETS = {f"{name}.target" for name in ("shutdown", "poweroff", "reboot", "halt", "kexec", "final")}
+_SHUTDOWN_BEGUN = "98268866d1d54a499c4e98921d93bc40"  # the journal's ID for "System shutdown initiated"
 _HOST = "_host"  # the plane files what is about the computer under this name
 # Newest first. Never pruned: one row a boot.
 _BOOTS_SQL = ("SELECT detail FROM events INDEXED BY idx_events_fleet_system"
@@ -56,25 +57,27 @@ def _pass(path: Path, probe, record, now: float) -> str:
     state = _read(path)
     before = state.get("boot_id")
     pending = [one for one in state.get("pending") or [] if isinstance(one, dict) and one.get("boot_id")]
+    waiting = state.get("waiting")
+    waiting = waiting if isinstance(waiting, dict) and waiting.get("boot_id") else None
+    if waiting and waiting["boot_id"] != boot:  # it ended before the clock was set: on record as it was read
+        pending.append(waiting)
+        before, waiting = waiting["boot_id"], None
     if before != boot:
         up = probe.uptime()
         if up is None:
             return "boot record: the time of this start cannot be read, nothing recorded"
         synced = probe.clock_synced()
+        entry = {**(waiting or _boot_before(probe, boot, before, state.get("last_pass"))), "boot_id": boot,
+                 "started_at": _iso(now - up), "clock": "confirmed" if synced else "not confirmed"}
         if synced is False and up < CLOCK_WAIT_SECS:
+            # Kept now: a computer that starts again before its clock is set would leave no trace of this start.
+            _save(path, {"boot_id": before, "last_pass": _iso(now), "pending": pending, "waiting": entry})
             return "boot record: waiting for the clock to be set"
-        ended, wrote = probe.ended(before) if before else ("not known", None)
-        by = "journal" if wrote else None
-        if not wrote and state.get("last_pass"):
-            wrote, by = state["last_pass"], "health check"
-        pending.append({"boot_id": boot, "started_at": _iso(now - up),
-                        "clock": "confirmed" if synced else "not confirmed", "before_boot_id": before,
-                        "ended": ended, "last_wrote": wrote, "last_wrote_by": by,
-                        "boots_between": probe.between(before, boot) if before else None})
+        pending.append(entry)
     state = {"boot_id": boot, "last_pass": _iso(now), "pending": pending}
     # Saved before it is recorded: what was read about the last boot is read once, and a boot the record did
-    # not take is still there after the next start. A state that cannot be saved costs only a repeat, which the
-    # record knows by its event id.
+    # not take is still there after the next start. A state that cannot be saved costs a repeat, which the record
+    # knows by its event id; one that cannot be saved across two starts gives the next row an older start's end.
     _save(path, state)
     if not pending:
         return "boot record: nothing new"
@@ -86,6 +89,16 @@ def _pass(path: Path, probe, record, now: float) -> str:
             return f"boot record: the record did not take it ({exc}), tried again on the next pass"
     _save(path, {**state, "pending": []})
     return f"boot record: recorded the start of {pending[-1]['started_at']}"
+
+
+def _boot_before(probe, boot: str, before: str | None, last_pass: str | None) -> dict:
+    """What is read once about the boot before this one."""
+    ended, wrote = probe.ended(before) if before else ("not known", None)
+    by = "journal" if wrote else None
+    if not wrote and last_pass:
+        wrote, by = last_pass, "health check"
+    return {"before_boot_id": before, "ended": ended, "last_wrote": wrote, "last_wrote_by": by,
+            "boots_between": probe.between(before, boot) if before else None}
 
 
 def _request(entry: dict) -> dict:
@@ -127,7 +140,7 @@ def read_boots(root: Path) -> list[dict]:
         for (detail,) in conn.execute(_BOOTS_SQL, (host,)).fetchall() if host else ():
             with suppress(ValueError, KeyError, TypeError):  # another writer's event can be anything
                 data = json.loads(detail)["data"]
-                if data["boot_id"] and data["started_at"]:
+                if data["boot_id"] and isinstance(data["started_at"], str) and data["started_at"]:
                     boots.append(data)
         return boots
     except (sqlite3.Error, RuntimeError) as exc:
@@ -218,8 +231,9 @@ class LinuxBoot:
         return {"yes": True, "no": False}.get((answer or "").strip())
 
     def ended(self, before: str) -> tuple[str, str | None]:
-        """("clean" | "not clean" | "not known", when that boot last wrote), from the last lines it wrote."""
-        printed = self.run(["journalctl", "--system", f"--boot={before.replace('-', '')}", f"--lines={_TAIL_LINES}",
+        """("clean" | "not clean" | "not known", when that boot last wrote), from what the journal has of it."""
+        boot = f"--boot={before.replace('-', '')}"
+        printed = self.run(["journalctl", "--system", boot, f"--lines={_TAIL_LINES}",
                             "--output=json", "--no-pager", "--quiet"])
         rows = []
         for line in (printed or "").splitlines():
@@ -238,6 +252,13 @@ class LinuxBoot:
                   or (row.get("_PID") == "1" and row.get("UNIT") in _SHUTDOWN_TARGETS
                       and str(said).startswith("Reached target"))):
                 clean = True
+        if not clean:
+            # A stop that hangs and is cut off has none of those signs, and a log on a file system of its own can
+            # lose its last lines. That a shutdown has begun is said at once: asked for by that message's ID in the
+            # whole boot, and only of lines that root wrote.
+            clean = _SHUTDOWN_BEGUN in (self.run(["journalctl", "--system", boot, f"MESSAGE_ID={_SHUTDOWN_BEGUN}",
+                                                  "_UID=0", "--lines=1", "--output=json", "--no-pager",
+                                                  "--quiet"]) or "")
         last = str(rows[-1].get("__REALTIME_TIMESTAMP") or "")
         return "clean" if clean else "not clean", _iso(int(last) / 1e6) if last.isdigit() else None
 

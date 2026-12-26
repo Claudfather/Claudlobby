@@ -147,6 +147,32 @@ def test_a_boot_that_could_not_be_recorded_is_still_recorded_after_the_next_star
     assert told(taken[2])["before_boot_id"] == B
 
 
+def test_a_start_that_ends_before_the_clock_is_set_is_still_recorded(tmp_path):
+    taken = []
+    tick(tmp_path, Computer(boot=A), taken)
+    second = Computer(boot=B, synced=False, up=600.0)
+    assert "clock" in tick(tmp_path, second, taken, now=NOW + 700)
+    third = Computer(boot=C, ended=("not clean", "2027-01-15T08:20:00Z"))
+    tick(tmp_path, third, taken, now=NOW + 2000)
+    assert [told(one)["boot_id"] for one in taken] == [A, B, C]
+    assert (told(taken[1])["clock"], told(taken[1])["before_boot_id"]) == ("not confirmed", A)
+    assert told(taken[1])["started_at"] == "2027-01-15T08:01:40Z"
+    assert told(taken[2])["before_boot_id"] == B
+    assert (second.journal_reads, third.journal_reads) == ([A], [B])
+
+
+def test_a_start_that_was_waited_for_is_read_about_once_and_gets_the_set_clock(tmp_path):
+    taken = []
+    tick(tmp_path, Computer(boot=A), taken)
+    waited = Computer(boot=B, synced=False, up=600.0)
+    tick(tmp_path, waited, taken, now=NOW + 700)
+    waited.synced, waited.up = True, 900.0
+    tick(tmp_path, waited, taken, now=NOW + 3000)
+    tick(tmp_path, waited, taken, now=NOW + 6600)
+    assert [told(one)["boot_id"] for one in taken] == [A, B] and waited.journal_reads == [A]
+    assert (told(taken[1])["clock"], told(taken[1])["started_at"]) == ("confirmed", "2027-01-15T08:35:00Z")
+
+
 def test_one_boot_has_one_event_id_whatever_is_read_about_it(tmp_path):
     first, second = [], []
     tick(tmp_path / "one", Computer(), first)
@@ -204,7 +230,8 @@ def linux(**answers):
 
     def run(argv):
         asked.append(argv)
-        return answers.get("list_boots" if "--list-boots" in argv else argv[0])
+        begun = any(part.startswith("MESSAGE_ID=") for part in argv)
+        return answers.get("list_boots" if "--list-boots" in argv else "begun" if begun else argv[0])
 
     probe = boot_record.LinuxBoot(run=run)
     probe.asked = asked
@@ -243,6 +270,18 @@ def test_a_tail_without_one_is_not_clean(rows):
     assert linux(journalctl=journal(*rows)).ended(A)[0] == "not clean"
 
 
+def test_a_shutdown_that_had_begun_is_clean_although_it_did_not_get_to_its_end():
+    stopping = {"_PID": "1", "SYSLOG_IDENTIFIER": "systemd", "MESSAGE": "Stopping cron.service..."}
+    begun = {"SYSLOG_IDENTIFIER": "systemd-logind", "MESSAGE": "System is powering down.",
+             "MESSAGE_ID": "98268866d1d54a499c4e98921d93bc40"}
+    probe = linux(journalctl=journal(_WORK, stopping), begun=journal(begun))
+    assert probe.ended(A) == ("clean", "2027-01-15T08:00:01Z")
+    asked = probe.asked[1]
+    assert f"--boot={A.replace('-', '')}" in asked
+    # asked for by its ID in the whole boot, and only of lines that root wrote
+    assert "MESSAGE_ID=98268866d1d54a499c4e98921d93bc40" in asked and "_UID=0" in asked
+
+
 @pytest.mark.parametrize("answer", [None, "", "no journal files were found\n"])
 def test_a_journal_that_cannot_be_read_is_not_known(answer):
     assert linux(journalctl=answer).ended(A) == ("not known", None)
@@ -251,7 +290,7 @@ def test_a_journal_that_cannot_be_read_is_not_known(answer):
 def test_the_journal_is_asked_for_the_boot_by_its_id_and_for_the_last_lines_only():
     probe = linux(journalctl=journal(_WORK))
     probe.ended(A)
-    (argv,) = probe.asked
+    argv = probe.asked[0]
     assert argv[0] == "journalctl" and f"--boot={A.replace('-', '')}" in argv and "--lines=200" in argv
 
 
@@ -330,6 +369,17 @@ def test_host_boots_lists_the_starts_newest_first_and_since_when(tmp_path, capsy
     assert printed[2] == "2027-01-15T07:58:20Z  before it: not known"
     data = json.loads(said(capsys, "--root", str(tmp_path), "host", "boots", "--json"))["data"]
     assert [boot["boot_id"] for boot in data["boots"]] == [B, A] and data["since"] == "2027-01-15T07:58:20Z"
+
+
+def test_a_row_whose_start_is_not_text_is_left_out_of_the_list(tmp_path, capsys):
+    initialize_plane(tmp_path)
+    recorded(tmp_path, Computer(boot=A), NOW)
+    odd = []
+    tick(tmp_path / "other", Computer(boot=B), odd)
+    odd[0]["payload"]["data"]["data"]["started_at"] = 5
+    emit_api.emit_batch(tmp_path, odd, require_commit=True)
+    printed = said(capsys, "--root", str(tmp_path), "host", "boots").splitlines()
+    assert len(printed) == 2 and printed[1].startswith("2027-01-15T07:58:20Z")
 
 
 def test_host_boots_says_when_nothing_is_on_record_yet(tmp_path, capsys):
