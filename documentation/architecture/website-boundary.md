@@ -94,9 +94,10 @@ asks again, with the names as they are then. A computer on an older version leav
 ### The computer run's link intent
 
 The computer run (`owner-guide-computer-v1`, prelude word `computer`) can be
-asked one of four things more on a started computer, one per run: a team start
-([below](#a-team-start)), an answer to a waiting permission request, a project
-change ([front-end contract](front-end-contract.md)), or a link approval for
+asked one of six things more on a started computer, one per run: a team start
+([below](#a-team-start)), an answer to a waiting permission request, a stop or a
+start of a team, a change of a team or a bot, a project change
+([front-end contract](front-end-contract.md)), or a link approval for
 Claude sign-ins
 ([owner-connected-read](owner-connected-read.md#a-link-approval-for-claude-sign-ins)).
 The client asks only by sending `link_claude: true`, on the prelude's first line
@@ -236,8 +237,8 @@ never sent it. Either may carry `"again": true`, which passes over a failed
 start that left only a changed team file (`kept_file` in `team.start`). It never
 comes with `link_claude`. The goal is 1 to 2000 code
 points, well formed and with no NUL, so this one start may be up to 32,768
-bytes, and the relay's input limit must admit it. So may a start with a
-mission's text, whose card may be up to 131,072 bytes; every other input frame stays
+bytes, and the relay's input limit must admit it. So may a start with `settings`,
+whose card may be up to 131,072 bytes; every other input frame stays
 at 16,384. A start with a person's own team (`choices` and `team_id`, and `again` as above), and the card
 that answers it, may each be up to 131,072 bytes. The prelude's `start_team: true` is advisory: core acts on the
 start's intent alone, so a rule that a connection may not start teams belongs to
@@ -321,15 +322,17 @@ stop of that team says on its card that the team is starting. Its yes writes the
 stop down, ends that process and then stops every bot. A bot stopped after a start's card
 was made lapses that card too.
 
-### A mission changed from the workspace
+### A team or a bot changed from the workspace
 
-The `mission` intent changes the words of one team or of one of its bots: the start carries
-`{"fleet", "target", "text"}`, `target` being `team` or `bot:NAME`. It is refused `not_here` or
-`not_started` as above, then by the computer's operator gate, then by `plan_mission` in
-`plane/team_mission.py`, which lists those refusals in order. Its one card, `change_mission`, shows the words
-before and after and every bot that restarts, with what it is at. On its yes the computer dispatches the
-reviewed update that `config mission recompose` makes and answers `mission_changing` with its request ID
-without waiting for the bots. The `overview` read tells each team's mission and where a change of it stands.
+The `settings` intent changes what one team or one of its bots is called, its mission, and a bot's voice and
+model: the start carries `{"fleet", "target", "set"}`, `target` being `team` or `bot:NAME` and `set` one or more of
+those four. It is refused `not_here` or `not_started` as above, then by the computer's operator gate, then by
+`plan_settings` in `plane/team_settings.py`, which lists those refusals in order. Its one card, `change_settings`,
+shows every field before and after and every bot that restarts, with what it is at. On its yes the computer dispatches
+one reviewed update for all of them (`settings_edit.py`) and answers `settings_changing` with its request ID
+without waiting for the bots. That update changes those lines of the team file and what follows from them in the
+bots' own instructions and starts; a difference in what a bot may do ends it. The `overview` read tells each team's
+mission and where a change stands.
 
 Each of these intents may be the first guide a page sends to a started computer
 ([intent-first](owner-ssh-carrier.md#the-computer-run)).

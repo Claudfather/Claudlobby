@@ -1979,18 +1979,19 @@ def _project_run(paths, store, package, state, project, *, consent, ssh):
         raise StdioRefused(_installed_ending(exc, prefix="ready_")) from None
 
 
-def _mission_run(paths, store, package, state, asked, *, consent, ssh):
-    """The computer run with the mission intent (``mission``: ``{"fleet", "target", "text"}``): the words of one team,
-    or of one of its bots, changed on one ``change_mission`` card, through ``plane/team_mission.py``.
+def _settings_run(paths, store, package, state, asked, *, consent, ssh):
+    """The computer run with the settings intent (``settings``: ``{"fleet", "target", "set"}``): the name or the mission
+    of one team, or of one of its bots, or that bot's voice or model, changed on one ``change_settings`` card, through
+    ``plane/team_settings.py``.
 
     Reached only after the run's own admission, as the answer intent is. Refused first ``not_here`` (not Linux, or
-    over SSH) and ``not_started``; then the started computer's operator gate; then ``plan_mission``'s refusals in its
-    order. The card shows the words before and after, and every bot that restarts with what it is at. The yes binds
+    over SSH) and ``not_started``; then the started computer's operator gate; then ``plan_settings``'s refusals in its
+    order. The card shows each changed field before and after, and every bot that restarts with what it is at. The yes binds
     the card itself. The owner and the workspace link must still be the card's (``preview_lapsed``); then the reviewed
-    updater dispatches the change and answers ``mission_changing`` with its request id, without waiting for the bots."""
+    updater dispatches the change and answers ``settings_changing`` with its request id, without waiting for the bots."""
     from .operator_context import require_operator_context
     from .owner_stdio import StdioRefused
-    from ..plane import team_mission
+    from ..plane import team_settings
     from ..plane.owner_setup import _linux
     from ..plane.owner_source import STARTED
     if ssh is not None or not _linux():
@@ -1999,7 +2000,7 @@ def _mission_run(paths, store, package, state, asked, *, consent, ssh):
         raise StdioRefused("not_started")
     require_operator_context(paths.root)
     try:
-        change = team_mission.plan_mission(store, package, asked["fleet"], asked["target"], asked["text"])
+        change = team_settings.plan_settings(store, package, asked["fleet"], asked["target"], asked["set"])
         consent.approve(change.action, change.card, expires_at=change.expires_at, long=True)
         approved = getattr(consent, "approved_proposal", None)
         change.approved(*(approved() if callable(approved) else (None, None)))
@@ -2087,8 +2088,8 @@ def run_computer(args, paths, store, *, consent, profile, ssh=None):
     intent (``args.start_team``, a dict), which goes to ``_team_run``, no answer card without the
     answer intent (``args.answer``, a dict), which goes to ``_answer_run``, and no project card
     without the project intent (``args.project``, a dict), which goes to ``_project_run``. The
-    running-team intent (``args.run_team``, a dict) goes to ``_team_running_run``, and the mission intent
-    (``args.mission``, a dict) to ``_mission_run``. A start
+    running-team intent (``args.run_team``, a dict) goes to ``_team_running_run``, and the settings intent
+    (``args.settings``, a dict) to ``_settings_run``. A start
     carries at most one. ``ssh`` is as for ``run``. ``args.intent_first`` (only ever ``True``) is a
     start with no binding: only with one of these intents but the link's, after ``_intent_first``'s
     checks.
@@ -2126,9 +2127,9 @@ def run_computer(args, paths, store, *, consent, profile, ssh=None):
     project = project if type(project) is dict else None
     running = getattr(args, "run_team", None)
     running = running if type(running) is dict else None
-    mission = getattr(args, "mission", None)
-    mission = mission if type(mission) is dict else None
-    intents = sum(intent is not None for intent in (team, answer, project, running, mission))
+    settings = getattr(args, "settings", None)
+    settings = settings if type(settings) is dict else None
+    intents = sum(intent is not None for intent in (team, answer, project, running, settings))
     if intents + (getattr(args, "link_claude", False) is True) > 1:
         raise StdioRefused("invalid_request")
     if first:
@@ -2147,8 +2148,8 @@ def run_computer(args, paths, store, *, consent, profile, ssh=None):
         return _project_run(paths, store, package, state, project, consent=consent, ssh=ssh)
     if running is not None:
         return _team_running_run(paths, store, package, state, running, consent=consent, ssh=ssh)
-    if mission is not None:
-        return _mission_run(paths, store, package, state, mission, consent=consent, ssh=ssh)
+    if settings is not None:
+        return _settings_run(paths, store, package, state, settings, consent=consent, ssh=ssh)
     carrier = {}
     if ssh is not None:
         from ..plane.owner_ssh import TRANSPORT
