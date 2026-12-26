@@ -1354,6 +1354,7 @@ def _routed(tmp_path, monkeypatch):
         seen.append((state, project, ssh))
         return CommandOutput({"state": "projects_changing", "request_id": "33333333-3333-4333-8333-333333333333"})
     monkeypatch.setattr(guide, "_project_run", project_run)
+    monkeypatch.setattr(guide, "_team_running_run", project_run)
     monkeypatch.setattr(guide, "_answer_run", lambda *a, **k: pytest.fail("routed to the answer run"))
     monkeypatch.setattr(guide, "_team_run", lambda *a, **k: pytest.fail("routed to the team run"))
 
@@ -1375,7 +1376,20 @@ def test_the_project_intent_goes_to_its_own_run(tmp_path, monkeypatch):
     assert len(seen) == 1
 
 
-@pytest.mark.parametrize("other", [{"link_claude": True}, {"start_team": {}},
+RUNNING = {"fleet": "web-app", "do": "stop"}
+
+
+def test_the_running_team_intent_goes_to_its_own_run_also_intent_first(tmp_path, monkeypatch):
+    computer, seen, run = _routed(tmp_path, monkeypatch)
+    monkeypatch.setattr(guide, "_project_run", lambda *a, **k: pytest.fail("routed to the project run"))
+    run(run_team=RUNNING)
+    with lasting_service(computer):
+        run(run_team=RUNNING, intent_first=True)
+        assert run(run_team=True).data["state"] == "computer_ready"  # no intent: the plain run
+    assert seen == [("started", RUNNING, None)] * 2 and computer.channel.cards == []
+
+
+@pytest.mark.parametrize("other", [{"link_claude": True}, {"start_team": {}}, {"run_team": RUNNING},
                                    {"answer": {"permission_id": "perm_" + "0" * 32, "decision": "approve"}}])
 def test_the_project_intent_never_goes_with_another(tmp_path, monkeypatch, other):
     computer, seen, run = _routed(tmp_path, monkeypatch)
