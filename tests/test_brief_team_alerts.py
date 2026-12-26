@@ -107,6 +107,26 @@ def test_an_alert_told_again_and_again_is_one_line(paths):  # noqa: F811
                         "  COMPUTER: none"]
 
 
+def test_what_a_repeat_says_of_time_and_number_makes_no_other_problem(paths):  # noqa: F811
+    again = "keepalive failed for alex. Still true after {} notice."
+    texts = ["keepalive failed for alex", *map(again.format, ("15 min, 2nd", "1 h 5 min, 3rd", "2 d, 11th"))]
+    _record(paths, *[("keepalive_failed", "fleet", 90 - 10 * at, {"reason": one}, "alert")
+                     for at, one in enumerate(texts)])
+    team = _brief(paths)[0]["alerts"]["team"]
+    assert (team["events"], team["problems"]) == (4, 1)
+    [one] = team["shown"]
+    assert one["count"] == 4 and one["about"] == one["data"] == {"reason": texts[-1]}
+
+
+@pytest.mark.parametrize("other", ["keepalive failed for ari. Still true after 15 min, 2nd notice.",
+                                   "keepalive failed for alex. Still true after 15 min, 2nd notice. Look at its timer.",
+                                   "keepalive failed for alex. Still true after a while, 2nd notice."])
+def test_only_that_form_at_the_end_is_left_out_of_the_comparison(paths, other):  # noqa: F811
+    _record(paths, *[("keepalive_failed", "fleet", ago, {"reason": one}, "alert")
+                     for ago, one in ((40, "keepalive failed for alex"), (30, other))])
+    assert _brief(paths)[0]["alerts"]["team"]["problems"] == 2
+
+
 def test_the_request_of_another_event_still_tells_two_problems_apart(paths):  # noqa: F811
     _record(paths, *[("compaction_not_proven", WORKER, 50 - n, {"request_id": f"request-{n}"}) for n in (1, 2)])
     assert _brief(paths, WORKER)[0]["alerts"]["problems"] == 2
