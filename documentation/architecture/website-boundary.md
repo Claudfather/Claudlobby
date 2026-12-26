@@ -302,18 +302,20 @@ reviewed update, answering `projects_changing` with its request ID without
 waiting for the restart. Once a repository was made or guarded, a later refusal
 is prefixed `ready_` (`change_unconfirmed` is not).
 
-### A team's stop
+### A team's stop and its start
 
-The `run_team` intent stops one whole team or takes its stop back: the start carries
-`{"fleet", "do"}`, `do` being `stop`, `stop_now` or `keep`. It is refused `not_here`
+The `run_team` intent stops one whole team, takes its stop back or starts it again: the start carries
+`{"fleet", "do"}`, `do` being `stop`, `stop_now`, `keep` or `start`. It is refused `not_here`
 or `not_started` as above, then by the computer's operator gate, then by
 `plan_running` in `plane/team_running.py`, which lists those refusals in order. A stop
 shows one `stop_team` card that names every bot. Its `decide` carries `now`, whether to
 cut the bots off, and the yes covers that team, once: if the owner, the workspace link
 or the computer's configuration changed meanwhile, it is `preview_lapsed` and nothing
-is stopped. The run then calls what `fleet stop` calls, so the stop is on record for
+is stopped or started. The run then calls what `fleet stop` calls, so the stop is on record for
 every bot before one is touched. A stop with nothing left to approve, and `keep`, show
-no card. The result names what became of each bot.
+no card. The result names what became of each bot. A start shows one `start_again` card
+and runs `fleet start` in a process of its own, which outlives the page's line; while it
+is under way another start shows no card and a stop is refused.
 
 Each of these intents may be the first guide a page sends to a started computer
 ([intent-first](owner-ssh-carrier.md#the-computer-run)).

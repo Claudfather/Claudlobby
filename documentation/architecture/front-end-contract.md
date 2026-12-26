@@ -413,7 +413,7 @@ connection. All but `run_team` are in the website's `lib/workspace-runs.ts`. It 
 | `check` | nothing | Reads how an update stands. Only the page starts it. | every 20 seconds, 10 in 10 minutes |
 | `answer` | `permission_id` (`perm_` and 32 hex digits), `decision` (`approve` or `decline`) | Records a yes or a "not yet" to one approval. | every 10 seconds, 10 in 10 minutes |
 | `project` | `intent` (`add_project`, `new_project` or `remove_project`), `fleet` (up to 64 letters, digits, `-` and `_`, a letter or digit first), `name` (up to 40: lower-case letters, digits and `-`, a letter first) | Adds a repository the computer already has, starts a new one under a free name, or takes a project off. Every bot on the computer restarts. | every 30 seconds, 5 in 10 minutes |
-| `run_team`, which no page sends yet | `fleet` (as for `project`), `do` (`stop`, `stop_now` or `keep`) | Stops one whole team, or takes its stop back. See [Stopping a team](#stopping-a-team). | |
+| `run_team`, which no page sends yet | `fleet` (as for `project`), `do` (`stop`, `stop_now`, `keep` or `start`) | Stops one whole team, takes its stop back, or starts it again. See [Stopping a team and starting it again](#stopping-a-team-and-starting-it-again). | |
 
 - **Asking and hearing back.** A run is asked for with the fields above and ends in one of the endings below. `what-the-page-is-asked-and-says`, in the file of each run a person can press, has them all with every reason, as the two messages the website's page trades today with the view inside it. `the-page-stops-the-run` in `runs/check` has what can stop a run before its question.
 - **Endings:** `approved`, `declined`, `timed_out`, `refused` (the only one with a `reason`) and `stopped`. `approved` means the person said yes and the computer took it, not that the work is done. For an `answer` it means the answer is recorded, and a "not yet" ends as `approved` too: keep the `decision` that was asked for. Asking for an `update` starts nothing: `stopped` means the page brought its own Update offer into view.
@@ -427,14 +427,15 @@ connection. All but `run_team` are in the website's `lib/workspace-runs.ts`. It 
 - **Before an update** the website looks first, and starts it only when nothing else has to come first: `an-update-can-start` and `setup-has-to-come-first` in `runs/check` show both, with every field it goes by. It follows an update that already runs only when that goes to its own version.
 - **An update can close itself:** it was refused while it was being prepared, or its wait for the bots ran out. Nothing was stopped, and the update before it is on record again. The page learns it by sending `closed_version`: `an-update-closed-itself` in `runs/check`, `refused-and-closed` and `that-one-was-closed` in `runs/update`. Every value: [Asking about an update that closed itself](owner-ssh-carrier.md#asking-about-an-update-that-closed-itself).
 - **An update or a check** has a screen of its own on the website's page. `what-the-page-shows` in `runs/update` lists its states. After an update starts, the page looks again after 2, 4, 8 and 16 seconds, then every 5, and stops looking by itself after 10 minutes.
-- **On the command line:** `host update status`, `host update apply` and `host update continue` match `check` and `update`, `fleet setup` starts a team, and `task permission approve` or `decline` answers an approval (`task permission show` gives what they need). `fleet stop`, with `--now` or `--cancel`, matches `run_team`. No command matches `link` or `project`.
+- **On the command line:** `host update status`, `host update apply` and `host update continue` match `check` and `update`, `fleet setup` starts a team, and `task permission approve` or `decline` answers an approval (`task permission show` gives what they need). `fleet stop`, with `--now` or `--cancel`, and `fleet start` match `run_team`. No command matches `link` or `project`.
 
-### Stopping a team
+### Stopping a team and starting it again
 
 `run_team` carries `{"fleet", "do"}`. `stop` lets every bot finish its step, the lead last; `stop_now` cuts them off;
-`keep` takes back every stop that still waits. `runs/run-team` has the card, the answers and one whole exchange.
+`keep` takes back every stop that still waits; `start` brings up every bot that is down, the lead last. `runs/run-team`
+has the cards, the answers and one whole exchange.
 
-- **The card is `stop_team`,** for `stop` and `stop_now`. It names every bot in the order they stop, with its `state`
+- **A stop's card is `stop_team`,** for `stop` and `stop_now`. It names every bot in the order they stop, with its `state`
   (`running`, `stopping` or `stopped`) and its `step`, `running`, `none` or `cant_tell` when the card was made. Count
   `cant_tell` as busy, and say that it couldn't be told.
 - **The `decide` says how.** It carries `now` beside the usual fields: `false` lets the bots finish their step, `true`
@@ -450,12 +451,19 @@ connection. All but `run_team` are in the website's `lib/workspace-runs.ts`. It 
   yes, only a result, `preview_lapsed` and `not_recorded` say what became of it. Any other ending, `cancelled` and a line
   that broke included, says nothing: send the same `do` again. That only reads and tries nothing itself, so go by
   `stopping_looked_at` in `presence` to see that the computer still looks after the stop.
+- **A start's card is `start_again`.** It names every bot with its `state`, which here can also be `down`: no session
+  answers, and nobody stopped it. Its `decide` carries no `now`. The answer is `team_starting` as soon as the computer has
+  handed the start to a process of its own, so it goes on without the page. `presence` shows each bot come up.
+- **A start under way** answers `team_starting` again with no card, and refuses a stop as `starting`. It ends when every
+  bot is up, or at the first one that doesn't come up. The next `start` then has a card again, which shows who is up and
+  who isn't, and starts the rest; or it answers `team_running` when all are up. A line that broke: send `start` again.
 - **Refused,** beside `not_here`, `not_started` and `setup_denied`: `no_team`; `busy` while an update hasn't ended;
-  `none_waiting` for a `keep` with nothing to take back; `preview_lapsed` when something changed before the yes, and
-  `not_recorded` when the stop couldn't be written down. Neither of the last two stopped anything; a stop that waited
-  before still waits. While an update hasn't ended, most starts are refused before that: `use_full_guide` for a start with
-  no binding, `installation_changed` once the update has moved the computer on. An update that stopped halfway is `busy`
-  until somebody finishes it; `fleet stop` in a terminal still works.
+  `starting` for a stop while a start is under way; `not_handed_over` when a start couldn't get its process, and then
+  nothing was started; `none_waiting` for a `keep` with nothing to take back; `preview_lapsed` when something changed
+  before the yes, and `not_recorded` when the stop couldn't be written down. Neither of the last two stopped anything; a
+  stop that waited before still waits. While an update hasn't ended, most starts are refused before that:
+  `use_full_guide` for a start with no binding, `installation_changed` once the update has moved the computer on. An
+  update that stopped halfway is `busy` until somebody finishes it; `fleet stop` in a terminal still works.
 - **An older version** doesn't know `run_team` and refuses the start as `invalid_request`.
 
 ### A team a person put together
