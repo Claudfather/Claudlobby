@@ -551,9 +551,9 @@ a change runs, after it, and after one that could not start.
 - **The card is named after the intent.** It has the project's `name` and `origin`, the team's `projects` after the change,
   and `bots`: those that restart, as on [a mission's card](#changing-a-mission). Check that `name` and `fleet` are what the
   person asked for.
-- **What can be added:** `setup/projects` lists the computer's own repositories in `local`; `add_project` takes one that is
-  kept in `~/claudfather-projects`, and `new_project` a name that is still free. A team keeps at least one project, and one
-  without any can't get its first here (`not_a_project_team`).
+- **What can be added:** `setup/projects` lists in `local` the repositories in `~/claudfather-projects` that a team can be
+  given, and `add_project` takes one of them; `new_project` takes a name that is still free. A team keeps at least one
+  project, and one without any can't get its first here (`not_a_project_team`).
 - **The answer is `projects_changing`** with a `request_id`, and the computer then does as after a new mission.
 - **Go by `overview`.** A team's `projects_change` is the last change of its projects, with its `request_id`, its `name`,
   `does` (`add`, also for a new one, or `remove`), and `state` and `busy` as in `mission_change`. In `setup/projects`,
@@ -776,7 +776,7 @@ too. `body_words`, `delivery_state` and every `line` are text to show, not value
 | a `mission_change`'s `state` | `changing`, `done`, `refused`, *`failed`* |
 | a project change's `state` | `none` (null in `setup/state` and `overview`), `changing`, `done`, *`failed`*, *`refused`*, *`unknown`* (it can't be read) |
 | a project's `copies` | `made`, `missing`, `other`, `waiting` (a change is still making it), *`unknown`* |
-| a team's `editable` | null, *`bot_projects`*, *`not_a_project_team`*, *`team_file_edited`*: why its projects can't be changed here |
+| a team's `editable` | null, *`bot_projects`*, *`not_a_project_team`*, *`team_file_edited`*, *`team_file_elsewhere`* (its file isn't in the folder that the workspace changes): why its projects can't be changed here |
 | a project's `why` | null, `github_project`, *`project_has_bar`*: why it can't be taken off here |
 | an answer card's `review.state`, `review.verdict` | `found`, *`none`*; `approve`, *`changes`*, *`unclear`*, *null* when there is none |
 | a request's `kind` | `merge`, `deploy`, `delete`, *`spend`* |

@@ -564,6 +564,18 @@ def test_a_failure_after_the_change_was_reserved_is_unconfirmed(tmp_path, monkey
         change.apply()
 
 
+def test_a_run_that_is_stopped_after_the_change_was_reserved_is_unconfirmed(tmp_path, monkeypatch, home):
+    plan = Plan(tmp_path, monkeypatch)
+    change, _ = _applied(monkeypatch, plan, "add_project", raises=KeyboardInterrupt(),
+                         reserved={"request_id": "11111111-1111-4111-8111-111111111111"})
+    with pytest.raises(AccessDenied, match="^change_unconfirmed$"):
+        change.apply()
+    # Before that nothing was taken on, and the run ends as any other that is stopped.
+    change, _ = _applied(monkeypatch, plan, "add_project", raises=KeyboardInterrupt(), reserved=None)
+    with pytest.raises(KeyboardInterrupt):
+        change.apply()
+
+
 @pytest.mark.parametrize("intent, refusal", [("remove_project", "project_in_use"), ("add_project", "copy_differs"),
                                              ("new_project", "copy_differs"), ("new_project", "goal_unsent"),
                                              ("remove_project", "unreadable"), ("new_project", "preview_lapsed"),

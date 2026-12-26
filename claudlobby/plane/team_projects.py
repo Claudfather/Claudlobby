@@ -490,7 +490,7 @@ class ProjectChange(CardChange):
             raise AccessDenied("preview_lapsed") from None
         except AccessDenied:
             raise
-        except Exception:
+        except BaseException:  # also a signal: the computer goes on with a change that it took on
             if self._reserved():
                 raise AccessDenied("change_unconfirmed") from None
             raise
