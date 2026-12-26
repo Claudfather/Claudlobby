@@ -3,8 +3,7 @@
 Wire config: `library/connectors/linear/connector.yaml` (uses `${LINEAR_API_KEY}`).
 
 Linear ships a **hosted** MCP server — there is nothing to install and no `npx`
-package. It is the only HTTP fragment in this library; every other
-server is stdio.
+package.
 
 | | |
 |---|---|

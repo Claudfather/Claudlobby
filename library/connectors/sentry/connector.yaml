@@ -1,0 +1,62 @@
+title: Sentry
+
+server:
+  type: http
+  # access=inspect leaves out what changes Sentry, and Seer, its AI debugger. The
+  # organization in the address limits every call of this connection to it.
+  url: https://mcp.sentry.dev/mcp/${SENTRY_ORG}?access=inspect
+  headers:
+    Authorization: Sentry-Bearer ${SENTRY_ACCESS_TOKEN}
+  keys:
+    SENTRY_ACCESS_TOKEN:
+      description: >-
+        Sentry personal token (Account Settings > Developer Settings > Personal Tokens) that may only read: Issue &
+        Event, Organization, Project and Team. An organization token can't read issues.
+      level: fleet
+      secret: true
+      docs:
+        - https://docs.sentry.io/api/events/list-an-organizations-issues/
+        - https://docs.sentry.io/api/auth/
+        - https://docs.sentry.io/api/permissions/
+        # The header, and the token a hosted connection takes.
+        - https://github.com/getsentry/toolkit/blob/main/README.md
+        # The errors that come with a code, and both answers for an unknown organization, from Sentry's own source.
+        - https://raw.githubusercontent.com/getsentry/sentry/master/src/sentry/api/exceptions.py
+        - https://raw.githubusercontent.com/getsentry/sentry/master/src/sentry/hybridcloud/apigateway/proxy.py
+        - https://raw.githubusercontent.com/getsentry/sentry/master/src/sentry/api/bases/organization.py
+      read: 2026-12-26
+      check:
+        kind: http
+        # sentry.io passes the request on to the region that holds the organization.
+        request: GET https://sentry.io/api/0/organizations/${SENTRY_ORG}/issues/?limit=1
+        shape: {SENTRY_ORG: "[a-z0-9][a-z0-9_-]*"}
+        send: {Authorization: "Bearer ${SENTRY_ACCESS_TOKEN}"}
+        # A refusal with a code is about the person behind the token, such as a
+        # single sign-on that ran out, and says nothing of the token.
+        error: detail.code
+        codes: {unknown: ["*"]}
+        # Only a 404 in JSON comes after the token was read. For a name no organization
+        # has, sentry.io answers an empty 404 before that, which says nothing of the token.
+        wrong_value: {404: SENTRY_ORG}
+        needs: read the issues of the organization in SENTRY_ORG
+    SENTRY_ORG:
+      description: >-
+        The organization's short name in Sentry's addresses: example-org in https://example-org.sentry.io.
+      level: fleet
+      secret: false
+  # Sentry's own list of 2026-12-26 for this address (packages/mcp-core/src/toolDefinitions.json at
+  # a7a5552367640d6c5e10a0fb61ab9b7b0e2b4e5a), by what each tool says of itself in readOnlyHint.
+  tools:
+    read_only:
+      [find_alert_rules, find_dashboards, find_dropped_events, find_metric_monitors, find_monitors,
+       find_project_members, find_projects, find_related_issues, find_releases, find_teams, find_uptime_monitors,
+       get_agent_conversation_details, get_alert_options, get_alert_rule, get_dashboard_details, get_doc,
+       get_event_attachment, get_event_stacktrace, get_explore_saved_query, get_issue_activity,
+       get_issue_breadcrumbs, get_issue_details, get_issue_tag_values, get_issue_user_reports,
+       get_latest_base_snapshot, get_metric_monitor_details, get_monitor_details, get_profile_details,
+       get_release_details, get_replay_details, get_sentry_mcp_info, get_sentry_resource, get_snapshot,
+       get_snapshot_image, get_span_details, get_trace_details, get_transaction_profile,
+       get_uptime_monitor_details, render_issue_chart, render_sentry_chart, search_agent_conversations,
+       search_agent_names, search_attributes, search_docs, search_errors, search_issue_events, search_issues,
+       search_logs, search_metrics, search_profiles, search_replays, search_traces, whoami]
+    ask: [onboarding_status_update, submit_feedback_to_sentry_team]
