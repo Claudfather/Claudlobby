@@ -27,7 +27,6 @@ from __future__ import annotations
 import json
 import os
 import platform
-import re
 import shutil
 import time
 
@@ -419,33 +418,6 @@ def test_two_causes_over_threshold_in_one_sweep_are_one_message(
         f"{ALERT} service_down on 2 bots (d1 d2); unit_missing on 2 bots (u1 u2). "
         "Check f fleet health immediately."
     ], f.pages()
-
-
-def test_a_fleet_alert_that_comes_again_says_how_often_and_how_long_for_each_cause(
-    tmp_path, *, scratch_plane_env
-):
-    """#1089. One cause has its record, the other's alert is from before there was one, so its words
-    stay as they were. A cause that is over takes its record along."""
-    f = Fleet(tmp_path)
-    for name, unit in (("d1", "failed"), ("d2", "failed"), ("u1", None), ("u2", None)):
-        f.bot(name, unit=unit)
-    f.sweep(scratch_plane_env)
-    down, missing = (f.root / f"state/pulse/f.escalation_{cause}" for cause in ("service_down", "unit_missing"))
-    record, old = (marker.with_name(f"{marker.name}.since") for marker in (down, missing))
-    assert record.read_text().endswith("|1\n")
-    then = time.time() - 20 * 60
-    for marker in (down, missing):
-        os.utime(marker, (then, then))
-    record.write_text(f"{int(then)}|1\n")
-    old.unlink()
-    f.sweep(scratch_plane_env)
-    _, again = f.pages()
-    assert re.fullmatch(
-        re.escape(f"{ALERT} service_down on 2 bots (d1 d2), still true after ") + r"2\d min, "
-        + re.escape("2nd notice; unit_missing on 2 bots (u1 u2). Check f fleet health immediately."), again
-    ), again
-    f.sweep(scratch_plane_env, FLEET_PULSE_ESCALATION_THRESHOLD="3")
-    assert not list(down.parent.glob("f.escalation_*")), sorted(os.listdir(down.parent))
 
 
 # --- a stop record left over from a stop that is over ---------------------------------------

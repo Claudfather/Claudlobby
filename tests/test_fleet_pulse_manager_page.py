@@ -403,3 +403,34 @@ def test_a_repeat_that_did_not_go_out_neither_counts_nor_buys_silence(fleet):
     fleet.sweep()
     _, again = about(fleet.posts(), "the overdue reader")
     assert re.fullmatch(re.escape(page) + r"\. Still true after 2\d min, 2nd notice\.", again), again
+
+
+def test_a_repeat_of_the_teams_alert_says_it_for_each_cause(fleet):
+    """#1089. The stand-in reader names two causes. One has its record, the other's alert is from before there
+    was one, so its words stay as they were. A cause that is over takes its record along, and only its own."""
+    def sweep(*causes):
+        rows = "".join(f"{bot} {cause} 2026-01-01T00:00:00Z\n" for cause in causes for bot in ("mgr", "w1"))
+        _write_exec(fleet.lib / "plane-lookup.py",
+                    f"import sys\nif '--escalation' in sys.argv:\n    sys.stdout.write({rows!r})\n")
+        fleet.sweep()
+
+    sweep("session_missing", "bridge_down")
+    page, = about(fleet.posts(), "on 2 bots")
+    assert page == ("FLEET ALERT: session_missing on 2 bots (mgr w1); bridge_down on 2 bots (mgr w1). "
+                    f"Check {F} fleet health immediately.")
+    session, bridge = (fleet.state / f"{F}.escalation_{cause}" for cause in ("session_missing", "bridge_down"))
+    record, old = (Path(f"{marker}.since") for marker in (session, bridge))
+    assert record.read_text().endswith("|1\n")
+    then = time.time() - 20 * 60
+    for marker in (session, bridge):
+        os.utime(marker, (then, then))
+    record.write_text(f"{int(then)}|1\n")
+    old.unlink()
+    sweep("session_missing", "bridge_down")
+    _, again = about(fleet.posts(), "on 2 bots")
+    assert re.fullmatch(
+        re.escape("FLEET ALERT: session_missing on 2 bots (mgr w1), still true after ") + r"2\d min, "
+        + re.escape(f"2nd notice; bridge_down on 2 bots (mgr w1). Check {F} fleet health immediately."), again
+    ), again
+    sweep("bridge_down")
+    assert [path.exists() for path in (session, record, bridge)] == [False, False, True]
