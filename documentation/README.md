@@ -18,6 +18,6 @@ Project documentation for claudlobby. Each subdirectory has a specific purpose:
 - `integrations/` — External service integration guides
 - `specs/` — Reserved for system specifications
 - `testing/` — Testing procedures and native evidence
-- `archive/` — Reserved for archived documentation; `plans/archive/` retains archived plans where present
+- `archive/` — Archived documentation, such as the older changelog entries; `plans/archive/` retains archived plans where present
 
 Top-level files are general guides. Categorized content goes in subdirectories.
