@@ -1242,6 +1242,13 @@ class UpdateStore:
             # The hold may have outlived the prepared wheel cache. Leave a
             # failed recheck unconsented so the operator can still decline.
             self.verify_dependencies()
+            # The native inventory and dependency check can outlast a switch setting.
+            if _held_switch_moved(self, record):
+                del record["awaiting_review"]
+                self.save(record)
+                if record.get("mission_edit") is not None:
+                    raise MissionConflict("a switch changed during review; preview the change again")
+                raise UpdateError("a switch changed during review; continue to render again")
             record["promotion"] = decision
             del record["awaiting_review"]
         record.update(config_fingerprint=config_fingerprint, scope=deepcopy(scope), finalized=True)
@@ -2285,13 +2292,17 @@ def _switch_moved(store, before, *, source, python):
 
 def _held_switch_moved(store, record):
     """A review hold can outlast an .env switch. Compare with the same checkout that rendered it."""
-    if record.get("mission_edit") is not None:
-        return False  # Reviewed edits check their own candidate and cannot be rendered again.
     source = _plain(store.work / ("candidate-" + record["request_id"]))
     if record.get("candidate_source") != str(source):
         raise UpdateError("candidate source ownership changed")
     _candidate_revision(store, source)
-    return _switch_moved(store, [], source=source, python=_candidate_python(store, record))
+    try:
+        return _changed_switches(store.installation, record["candidate_render"],
+                                 source=source, python=_candidate_python(store, record))
+    except _READ_ERRORS as exc:
+        if _unopened(exc):
+            return True  # The new render will name the unreadable file.
+        raise UpdateError("could not verify the held render's switches; continue to retry") from exc
 
 
 def _install_connectors(store, *, source, python):
@@ -3639,12 +3650,14 @@ def _why_refused(store, record, exc):
     return detail[:750] + "..." if len(detail) > 750 else detail.rstrip(".") + "."
 
 
-def _closes_unprepared(store, record):
+def _closes_unprepared(store, record, *, replacing=False):
     """A review hold or a decline in progress must keep the original request."""
     if not unfinalized_update(record) or record.get("awaiting_review") or record.get("declined_render"):
         return False
-    # Enrolled updates can retry preparation. Failed edits keep their own refusal receipt.
-    return can_end(store, record) and ("promotion" not in record or record.get("mission_edit") is not None)
+    # An enrolled update can retry preparation or give way to an explicit repair before consent.
+    if "promotion" in record and record.get("mission_edit") is None:
+        return replacing and unconsented_candidate(record) and can_end(store, record)
+    return can_end(store, record)
 
 
 def close_refused_update(store, exc):
@@ -3807,7 +3820,7 @@ def _prepare_update_locked(store, *, target=None, initialization=None, prepare_o
             or record.get("job_dispatch") is not None))):
         raise UpdateError("prepare-only requires an undispatched first-install operation")
     if (pending and target not in (None, record["target"]) and expected_request_id is None
-            and _closes_unprepared(store, record)):
+            and _closes_unprepared(store, record, replacing=True)):
         target, from_prepared_remote = _admit_another(store, target, from_prepared_remote), False
         stopped = "change" if record.get("mission_edit") is not None else f"update to {record['target']}"
         record = _close_for_another(store, record)
@@ -3883,7 +3896,7 @@ def _prepare_update_locked(store, *, target=None, initialization=None, prepare_o
                     if decision == {"purpose": "decline-git-render-v1", "request_id": record["request_id"],
                                     "target": record["target"], "render": record["candidate_render"]}:
                         _decline_promotion(store, record)
-                    if _held_switch_moved(store, record):
+                    if record.get("mission_edit") is None and _held_switch_moved(store, record):
                         record = _retire_candidate_render(store, record)
                 else:
                     record = _retire_candidate_render(store, record)

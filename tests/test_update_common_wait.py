@@ -715,9 +715,11 @@ def _goes_through(case):
     return case.wanted in case.team_file.read_text()
 
 
-def test_a_reviewed_change_that_times_out_keeps_enrollment(change):
+def test_a_reviewed_change_that_times_out_keeps_enrollment(change, monkeypatch):
+    from tests.test_update_operation import _reads_the_levels
     from tests.test_update_promotion import _review
 
+    _reads_the_levels(monkeypatch)
     directory = change.root / "state/canary-promotion"
     directory.mkdir(mode=0o700)
     with pytest.raises(UpdateError, match="canary approval"):

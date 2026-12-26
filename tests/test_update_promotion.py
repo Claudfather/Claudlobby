@@ -12,7 +12,7 @@ from claudlobby import git_update
 from claudlobby.git_update import UpdateError, UpdateStore, read_update, start_addition
 from tests.no_team_start import Case
 from tests.test_update_operation import (
-    SETTINGS, _as_the_script_runs, _fail_once, _recorded_source, _refused_without_settings,
+    SETTINGS, _as_the_script_runs, _fail_once, _reads_the_levels, _recorded_source, _refused_without_settings,
 )
 
 
@@ -46,6 +46,7 @@ def _decline(directory, record):
 def _start(tmp_path, monkeypatch):
     case = Case(tmp_path, monkeypatch, owner="on", home=tmp_path / "account")
     case.start()
+    _reads_the_levels(monkeypatch)
     target, _ = _recorded_source(case, tmp_path)
     directory = case.root / "state/canary-promotion"
     directory.mkdir(mode=0o700)
@@ -136,6 +137,7 @@ def test_review_survives_a_transient_preflight_error_but_never_changed_inputs(tm
     from claudlobby.config_plan import ConfigInputChanged
 
     case, _, original = _refused_without_settings(tmp_path, monkeypatch)
+    _reads_the_levels(monkeypatch)
     assert "promotion" not in original
     directory = case.root / "state/canary-promotion"
     directory.mkdir(mode=0o700)
@@ -285,6 +287,7 @@ def _enrolled_team(tmp_path, monkeypatch):
     from tests.test_update_addition import _boots_again, _computer
 
     case = _computer(tmp_path, monkeypatch, owner="on")
+    _reads_the_levels(monkeypatch)
     _boots_again(case)
     directory = case.root / "state/canary-promotion"
     directory.mkdir(mode=0o700)
@@ -331,8 +334,8 @@ def test_held_team_keeps_running_until_the_same_render_is_approved(tmp_path, mon
     assert bots <= done["consumers"].keys() and all(case.native.states[name].endswith(" active") for name in bots)
 
 
-@pytest.mark.parametrize("approve", [True, False])
-def test_mission_edit_waits_for_render_review(tmp_path, monkeypatch, approve):
+@pytest.mark.parametrize("decision", ["approve", "decline", "changed"])
+def test_mission_edit_waits_for_render_review(tmp_path, monkeypatch, decision):
     from claudlobby.mission_edit import mission_status, preview_mission, read_mission, recompose_mission
 
     case, directory = _enrolled_team(tmp_path, monkeypatch)
@@ -346,7 +349,14 @@ def test_mission_edit_waits_for_render_review(tmp_path, monkeypatch, approve):
     held = read_update(case.installation)
     assert held["request_id"] == request and held["awaiting_review"] == held["candidate_render"]
     assert read_mission(package, "web-app")["mission"] == original and request not in case.dispatches
-    if approve:
+    if decision == "changed":
+        from tests.test_config_staging import _env
+
+        _review(directory, held)
+        _env(case.root / "local/web-app/.env", "SESSION_EXPORT_ENABLED=1")
+        with pytest.raises(git_update.MissionConflict):
+            git_update.apply_or_continue(case.installation, expected_request_id=request)
+    elif decision == "approve":
         _review(directory, held)
         git_update.apply_or_continue(case.installation, expected_request_id=request)
         assert git_update.healthy_done(case.run_job())
@@ -354,6 +364,7 @@ def test_mission_edit_waits_for_render_review(tmp_path, monkeypatch, approve):
         _decline(directory, held)
         with pytest.raises(UpdateError, match="operator declined"):
             git_update.apply_or_continue(case.installation, expected_request_id=request)
+    approve = decision == "approve"
     receipt = mission_status(package, "web-app", request)
     assert receipt["phase"] == ("done" if approve else "refused")
     assert receipt["config_committed"] is approve
@@ -361,7 +372,8 @@ def test_mission_edit_waits_for_render_review(tmp_path, monkeypatch, approve):
     assert case.dispatches.count(request) == int(approve)
 
 
-def test_switch_withdrawn_during_review_needs_new_consent(tmp_path, monkeypatch):
+@pytest.mark.parametrize("when", ["before", "unavailable", "during"])
+def test_switch_withdrawn_during_review_needs_new_consent(tmp_path, monkeypatch, when):
     from tests.test_config_staging import _env
     from tests.test_update_operation import _recorded_switches, _switched_team
 
@@ -372,8 +384,33 @@ def test_switch_withdrawn_during_review_needs_new_consent(tmp_path, monkeypatch)
     with pytest.raises(UpdateError, match="canary approval"):
         git_update.apply_or_continue(case.installation, target=case.add_target())
     held = read_update(case.installation)
-    _env(level, "SESSION_EXPORT_ENABLED=0")
     _review(directory, held)
+    if when == "unavailable":
+        def unavailable(*args, **kwargs):
+            raise OSError("comparison unavailable")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(git_update, "_changed_switches", unavailable)
+            with pytest.raises(UpdateError, match="switch"):
+                git_update.apply_or_continue(case.installation)
+        assert read_update(case.installation)["awaiting_review"] == held["candidate_render"]
+    if when == "during":
+        from claudlobby import update_operation
+        freeze = update_operation.freeze_service_intent
+
+        def withdraw(*args, **kwargs):
+            rows = freeze(*args, **kwargs)
+            _env(level, "SESSION_EXPORT_ENABLED=0")
+            return rows
+
+        with monkeypatch.context() as patch:
+            patch.setattr(update_operation, "freeze_service_intent", withdraw)
+            with pytest.raises(UpdateError, match="switch"):
+                git_update.apply_or_continue(case.installation)
+        assert not read_update(case.installation)["finalized"]
+    else:
+        _env(level, "SESSION_EXPORT_ENABLED=0")
+    assert case.dispatches == runs
     with pytest.raises(UpdateError, match="canary approval"):
         git_update.apply_or_continue(case.installation)
     changed = read_update(case.installation)
