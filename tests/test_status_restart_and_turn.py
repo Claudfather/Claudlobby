@@ -10,6 +10,7 @@ by stand. The last test drives the REAL sweep, so the row and its reader can't d
 from __future__ import annotations
 
 import json
+import subprocess
 import time
 from unittest.mock import patch
 from uuid import uuid4
@@ -20,7 +21,8 @@ from claudlobby import planned_restart
 from claudlobby.brief import plane_session
 from claudlobby.plane.emit_api import emit_batch
 from claudlobby.plane.fleet_events import fleet_event_request
-from claudlobby.status import collect_fleet_status, format_bot_detail, format_json, format_table
+from claudlobby.status import (_check_tmux_sessions, collect_fleet_status, format_bot_detail, format_json,
+                               format_table)
 from tests.plane_fixtures import F
 from tests.test_activity_stuck_no_turn import _age
 from tests.test_fleet_pulse_events_plane import _await, needs_tmux
@@ -69,11 +71,16 @@ class Team:
         (self.paths.root / "state").mkdir(exist_ok=True)
         (self.paths.root / "state/update.json").write_text(json.dumps(record, separators=(",", ":")))
 
-    def alice(self, *, up=True, only=None, unit=True):
-        """alice's status, her row in --json, and the table of the team."""
+    def alice(self, *, up=True, only=None, unit=True, tmux=None):
+        """alice's status, her row in --json, and the table of the team. ``tmux`` answers the real look."""
+        real = subprocess.run
+        look = {"return_value": {"alice", "bob"} if up else {"bob"}} if tmux is None else {
+            "side_effect": _check_tmux_sessions}
         with (patch("claudlobby.status.platform.system", return_value="Linux"),
               patch("claudlobby.status.unit_installed", return_value=unit),
-              patch("claudlobby.status._check_tmux_sessions", return_value={"alice", "bob"} if up else {"bob"}),
+              patch("claudlobby.status._check_tmux_sessions", **look),
+              patch("claudlobby.status.subprocess.run", side_effect=lambda command, **kwargs: (
+                  tmux(command) if tmux and command[0] == "tmux" else real(command, **kwargs))),
               patch("claudlobby.status._check_systemd_service",
                     side_effect=lambda bot, label: (up or bot == "bob", "exited" if up else "dead"))):
             found = collect_fleet_status(self.fleet, self.paths, only=only)
@@ -182,6 +189,23 @@ def test_a_session_that_went_down_in_a_turn_says_so(team):
     assert (row["state"], row["turn"]) == ("down", {"state": "cut_off", "since": None, "error": None})
     said = "its session ended in the middle of a turn"
     assert f"alice: {said}" in table and said in format_bot_detail(bot)
+
+
+def test_a_look_that_got_no_answer_says_nothing_about_the_turn(team):
+    """On a slow computer tmux may not answer in time, and the session of a busy bot is still there."""
+    def slow(command):
+        raise subprocess.TimeoutExpired(command, 5)
+
+    def missing(command):
+        raise FileNotFoundError(command[0])
+
+    team.mark(".turn-open", HOUR)
+    for tmux in (slow, missing):
+        bot, row, table = team.alice(up=False, tmux=tmux)
+        assert row["turn"] is None, tmux.__name__
+        assert "middle of a turn" not in table + format_bot_detail(bot)
+    gone = team.alice(up=False, tmux=lambda command: subprocess.CompletedProcess(command, 1))
+    assert gone[1]["turn"]["state"] == "cut_off", "tmux answered: there is no such session"
 
 
 # --- the pulse's own row ---------------------------------------------------------------

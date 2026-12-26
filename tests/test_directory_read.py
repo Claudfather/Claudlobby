@@ -11,7 +11,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from claudlobby import directory_observations as directory, stop_record
+from claudlobby import directory_observations as directory, planned_restart, stop_record
 from claudlobby.__main__ import main as cli
 from claudlobby.active_config import load_active_context
 from claudlobby.config import BotConfig
@@ -90,6 +90,22 @@ def test_a_bot_stopped_on_purpose_reads_stopped_not_down(published, monkeypatch)
     stop_record.write_stop(bots["worker"], by="human:operator", reason=None, request_id="r1", now=1791578400)
     monkeypatch.setattr(stop_record, "unit_installed", lambda label: True)  # started since, and down
     assert activities() == ["unknown", "down"]
+
+
+def test_a_bot_an_update_took_down_reads_restarting_not_down(published, monkeypatch):
+    root, selected, _ = published
+    bots = {bot: selected.contexts[0].paths.bot_runtime(bot) for bot in ("manager", "worker")}
+    for bot_dir in bots.values():  # the manager's session is still up
+        planned_restart.write_marker(bot_dir, request_id="r1", reason="update")
+
+    def activities(phase):
+        (root / "state/update.json").write_text(json.dumps({"request_id": "r1", "phase": phase}))
+        return [row["activity"] for row in directory.observe_bots(selected)["items"]]
+    assert activities("quiesce") == ["unknown", "restarting"]
+    assert activities("done") == ["unknown", "down"], "the update is over and it is not back"
+    monkeypatch.setattr(stop_record, "unit_installed", lambda label: False)
+    stop_record.write_stop(bots["worker"], by="human:operator", reason=None, request_id="r2", now=1791578400)
+    assert activities("quiesce") == ["unknown", "stopped"], "and nobody brings it back"
     monkeypatch.setattr(stop_record, "unit_installed", Mock(side_effect=PermissionError))
     assert activities() == ["unknown", "unknown"]
 
