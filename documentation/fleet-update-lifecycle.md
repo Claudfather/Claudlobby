@@ -43,7 +43,7 @@ Use the stable installation CLI (`INSTALL/bin/claudlobby`) and the explicit, sep
 
 #### When there is nothing to do
 
-`host update apply` without a commit looks first, before it prepares anything. When it finds no newer version and nothing else to take in, it says so and stops no bot:
+`host update apply` without a commit looks first, before it prepares anything. When there is no newer version, it says that it checks whether there is anything to do, which can take a few minutes. When it finds nothing to take in, it says so and stops no bot:
 
 ```text
 Nothing to do: every running bot already has this version and the newest settings and keys, so none was stopped. To restart them all anyway, for example for a new sign-in or plugin: claudlobby host update apply FULL_COMMIT
@@ -52,10 +52,10 @@ Nothing to do: every running bot already has this version and the newest setting
 It goes on with the update, and names the first reason it finds, when:
 
 - **a file is different:** a team's files changed, or a generated file is no longer what the update would write;
-- **a running bot started before something changed that it reads only when it starts:** a `.env` file at any level, a file named under `secret_files:`, the token file of its Telegram channel, the key file of a GitHub App, a connector's own copy under `state/mcp`, its generated files, or Claude Code. The times of these files tell that, and a change in the minute before the start counts too. No key is compared or shown;
+- **a running bot started before something changed that it reads only when it starts:** a `.env` file at any level, a file named under `secret_files:`, the token file of its Telegram channel, the key file of a GitHub App, a connector's own copy under `state/mcp`, its generated files, Claude Code's settings (the `settings.json` and the `CLAUDE.md` of its Claude account, a `.claude/settings.json` in its folder, and what an administrator sets for the whole computer), or Claude Code itself. The times of these files tell that. A change in the minute before the start counts too, except in the settings and the generated files. No key is compared or shown;
 - **anything can't be seen:** a bot's session, its last start, a file that can't be read, or the look itself, which may take up to five minutes. A start that seems later than now counts as well: the computer's clock was set back.
 
-It can't see a `.env` file that was deleted as a whole, a new sign-in of Claude or `gh`, a plugin, a program of the computer such as Node.js, or a change in your claude.ai account. A bot takes these up when it starts. To restart every bot for one of them, name the commit, as the sentence shows: with a commit, `apply` always runs. For one bot: `claudlobby --fleet TEAM bot restart BOT`.
+It can't see that one of these files was deleted, unless it is a generated one. Nor does it see a new sign-in of Claude or `gh`, a plugin, a connector or a skill that somebody added to the Claude account itself, a program of the computer such as Node.js, a change in your claude.ai account, or a Telegram channel's token file that was copied there with an old time of its own (`cp -p`): the Telegram plugin sets that file's mode at every start, so only the time that the file carries can count. A bot takes all of these up when it starts. To restart every bot for one of them, name the commit, as the sentence shows: with a commit, `apply` always runs. For one bot: `claudlobby --fleet TEAM bot restart BOT`.
 
 A script gets the same answer as JSON, with `"dispatch": "nothing_to_do"` and the sentence as `message`.
 
