@@ -87,7 +87,7 @@ def _read(args) -> CommandOutput:
     from ..plane.migrations import DowngradeError
     from ..plane.schema_state import PendingMigrationError, require_current_schema
     from ..releases import ReleaseError
-    from ..task_queries import (TaskQueryError, assignment_delivery, list_tasks, read_instructions,
+    from ..task_queries import (TaskQueryError, assignment_delivery, list_tasks, past_moment, read_instructions,
                                 show_assignment, show_task)
     from ..task_state import TaskStateError
     from ..waiting_messages import standing
@@ -123,6 +123,8 @@ def _read(args) -> CommandOutput:
         with closing(connect_ro(db_file(destination.paths.root))) as conn:
             conn.execute("BEGIN")
             require_current_schema(conn)
+            if args.public_command == "task.list" and args.since is not None and args.as_of is not None:
+                raise CommandFailure("invalid_argument", "--as-of and --since can't be used together")
             if args.public_command == "task.list" and args.since is not None:
                 from ..finished_tasks import PAGE, list_finished
                 page = list_finished(conn, fleets={bindings["fleet_uid"]: destination.fleet.name}, since=args.since,
@@ -139,11 +141,16 @@ def _read(args) -> CommandOutput:
                 if page.next_cursor:
                     lines += (f"next_cursor: {page.next_cursor}",)
             elif args.public_command == "task.list":
+                moment = record_starts = None
+                if args.as_of is not None:
+                    moment, record_starts = past_moment(conn, args.as_of)
                 page = list_tasks(conn, fleet_uid=bindings["fleet_uid"], state=args.state, bot_uid=bot_uid,
-                                  limit=100 if args.limit is None else args.limit, cursor=args.cursor)
+                                  limit=100 if args.limit is None else args.limit, cursor=args.cursor, as_of=moment)
                 data = {"fleet": destination.fleet.name, "manager": bindings["manager"],
                         "bot": args.bot, **_task_page(page.items),
                         "next_cursor": page.next_cursor, "issues": [asdict(issue) for issue in page.issues]}
+                if moment is not None:
+                    data.update(as_of=moment, record_starts=record_starts)
                 lines = tuple(f"{item.task_id}\t{item.state or 'unresolved'}\t{visible(item.title)}"
                               for item in page.items)
                 if page.next_cursor:
