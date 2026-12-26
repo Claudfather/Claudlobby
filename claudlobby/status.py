@@ -547,7 +547,7 @@ def collect_fleet_status(
     """Collect status for all bots in the fleet, or for the declared bot
     ``only``: its native tmux/service probes and its heartbeat alone, while
     the Task snapshot stays fleet-wide so work facts read the same either way."""
-    from .utilization import compute_bot_utilization, fleet_heartbeat_series
+    from .utilization import compute_bot_utilization, present_state_series
     bots = list(fleet.bots) if only is None else [only]
     unanswered: set[str] = set()
     tmux_sessions = _check_tmux_sessions(fleet, paths, bots, unanswered)
@@ -575,7 +575,7 @@ def collect_fleet_status(
         try:
             newest = _newest_heartbeat_rows(plane.conn, plane.fleet, {b.lower() for b in bots})
             heartbeats = _latest_heartbeats(plane.conn, plane.fleet, newest)
-            series = fleet_heartbeat_series(plane.conn, plane.fleet, now, only)
+            series = present_state_series(plane.conn, plane.fleet, now, only)
             # #2206: the first call after each compaction, newest per bot, of the
             # last week: the context a compaction really left.
             first_calls = _newest_by_bot(plane.pr.fleet_events(

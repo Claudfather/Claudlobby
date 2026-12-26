@@ -36,19 +36,36 @@ class PlaneUnreachable(RuntimeError):
     empty (#1216)."""
 
 
-def fleet_heartbeat_series(conn, fleet: str, now: datetime,
-                           bot: str | None = None) -> dict[str, list[tuple[datetime, str]]]:
+def fleet_heartbeat_series(conn, fleet: str, now: datetime, bot: str | None = None,
+                           days: int = 7) -> dict[str, list[tuple[datetime, str]]]:
     """``{bot name (lower-cased): [(instant, state), ...]}`` for one fleet (or
     its one ``bot``) from the plane — the alias's tail is the bot's name,
     matched case-insensitively like every per-bot plane read (a case-variant
     alias mints a second identity; the series are merged in time order)."""
     from .plane.utilization import heartbeat_series      # lazy: that module imports the math from here
     out: dict[str, list[tuple[datetime, str]]] = {}
-    for alias, entries in heartbeat_series(conn, now=now, fleet=fleet, bot=bot).items():
+    for alias, entries in heartbeat_series(conn, now=now, fleet=fleet, days=days, bot=bot).items():
         out.setdefault(alias.rsplit("/", 1)[-1].lower(), []).extend(entries)
     for entries in out.values():
         entries.sort(key=lambda e: e[0])
     return out
+
+
+def present_state_series(conn, fleet: str, now: datetime,
+                         bot: str | None = None) -> dict[str, list[tuple[datetime, str]]]:
+    """``fleet_heartbeat_series`` for a read that shows the present: what each bot
+    does, since when, and its last 24 hours.
+
+    It reads one day, and the seven days only of a bot whose state is older than
+    that day. So of ``compute_bot_utilization``'s answer the ``_7d`` fields are
+    not to be used: for them, read ``fleet_heartbeat_series``.
+    """
+    series = fleet_heartbeat_series(conn, fleet, now, bot, days=1)
+    for name, entries in series.items():
+        state = entries[-1][1]
+        if state in ("BUSY", "IDLE") and _find_state_transition(entries, state) == entries[0][0]:
+            series[name] = fleet_heartbeat_series(conn, fleet, now, name)[name]
+    return series
 
 
 @dataclass
