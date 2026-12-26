@@ -976,7 +976,9 @@ def task_texts(conn: sqlite3.Connection, fleet: str, bot: str) -> dict[str, str]
 # name their index: the samples start at the bot, the restarts at the fleet's
 # events since the window's start. The IDs stand in a subquery and not in a join,
 # because before a join a newer SQLite can go through all samples to build a
-# filter. A tick lands a restart under the fleet that its subject names.
+# filter. A tick lands a restart under the fleet that its subject names. The
+# restarts are read for the whole fleet, so a reader of several bots reads them
+# once and hands them in for each bot.
 HEARTBEAT_ENTRIES_SQL = (
     "SELECT m.occurred_at, m.metric, m.value FROM metric_samples m INDEXED BY idx_samples_subject"
     " WHERE m.subject_uid IN (SELECT uid FROM identity_registry WHERE lower(alias) = lower(?))"
@@ -984,17 +986,26 @@ HEARTBEAT_ENTRIES_SQL = (
     " AND m.occurred_at >= ? ORDER BY m.occurred_at, m.ingest_seq"
 )
 RESTART_EVENTS_SQL = (
-    "SELECT e.occurred_at FROM events e INDEXED BY idx_events_fleet_system"
+    "SELECT lower(e.subject_alias), e.occurred_at FROM events e INDEXED BY idx_events_fleet_system"
     " WHERE e.kind = 'system' AND e.event = 'keepalive_restart'"
-    " AND e.source_ref LIKE 'fleet-events:%' AND lower(e.subject_alias) = lower(?) AND e.occurred_at >= ?"
+    " AND e.source_ref LIKE 'fleet-events:%' AND e.occurred_at >= ?"
     " AND e.fleet_uid IN (SELECT uid FROM identity_registry WHERE kind = 'fleet' AND lower(alias) = lower(?))"
 )
 
 
-def keepalive_entries(conn: sqlite3.Connection, fleet: str, bot: str,
-                      since: Optional[str]) -> list[tuple[str, str]]:
+def keepalive_restarts(conn: sqlite3.Connection, fleet: str, since: Optional[str]) -> dict[str, list[str]]:
+    """{a bot's alias in lower case: [occurred_at]} for every restart in *fleet* since *since*, in one read."""
+    out: dict[str, list[str]] = {}
+    for alias, at in conn.execute(RESTART_EVENTS_SQL, (since_form(since) or "", fleet)):
+        out.setdefault(alias, []).append(at)
+    return out
+
+
+def keepalive_entries(conn: sqlite3.Connection, fleet: str, bot: str, since: Optional[str],
+                      restarts: Optional[dict[str, list[str]]] = None) -> list[tuple[str, str]]:
     """[(occurred_at, state)] for one bot since *since*, oldest first — the
-    log's line pairs, from the plane."""
+    log's line pairs, from the plane. *restarts* is what `keepalive_restarts`
+    gave for the same fleet and *since*; left out, it is read here."""
     alias = f"bot:{fleet}/{bot}"
     since = since_form(since) or ""
     out: list[tuple[str, str]] = []
@@ -1008,8 +1019,9 @@ def keepalive_entries(conn: sqlite3.Connection, fleet: str, bot: str,
             except ValueError:
                 state = "UNKNOWN"
         out.append((at, state))
-    for (at,) in conn.execute(RESTART_EVENTS_SQL, (alias, since, fleet)):
-        out.append((at, "RESTART"))
+    if restarts is None:
+        restarts = keepalive_restarts(conn, fleet, since)
+    out.extend((at, "RESTART") for at in restarts.get(alias.lower(), ()))
     out.sort()
     return out
 
