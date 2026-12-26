@@ -168,6 +168,7 @@ def test_a_bot_whose_settings_file_is_gone_gets_the_update_that_writes_it(tmp_pa
     ("Linux", "failed", None, "failed to start"),
     ("Linux", "activating", "looping", "failing to start"),
     ("Darwin", "activating", None, "launchd waits to try again"),
+    ("Linux", "activating", "overdue", "longer than a start gets"),
 ])
 def test_a_bot_that_cannot_start_gets_its_startup_log_and_no_start(tmp_path, monkeypatch, system, state,
                                                                   verdict, words):
@@ -199,18 +200,38 @@ def test_a_start_nobody_can_judge_says_not_known(tmp_path, monkeypatch):
     assert commands(report) == ["claudlobby --fleet example bot logs worker"]
 
 
-def test_a_service_down_beside_an_open_session_is_looked_at(tmp_path, monkeypatch):
+@pytest.mark.parametrize("state, verb", [("inactive", "restart"), ("failed", "status")])
+def test_a_service_down_beside_an_open_session_gets_restart_where_restart_takes_it(tmp_path, monkeypatch,
+                                                                                    state, verb):
     estate = Estate(tmp_path, monkeypatch)
-    estate.state("worker", _ENDED, live=True)
+    estate.state("worker", (False, state, True), live=True)
     report = estate.report()
     assert report.has_failures and "enrolled but not running" in said(report)
-    assert commands(report) == ["claudlobby --fleet example bot status worker"]
+    assert commands(report) == [f"claudlobby --fleet example bot {verb} worker"]
 
 
-@pytest.mark.parametrize("observed", [_ENDED, _RUNNING])
-def test_an_enrolled_bot_with_no_session_gets_start(tmp_path, monkeypatch, observed):
+@pytest.mark.parametrize("live", [True, False])
+def test_a_bot_being_stopped_is_no_fault_and_gets_no_command(tmp_path, monkeypatch, live):
     estate = Estate(tmp_path, monkeypatch)
-    estate.verdict = "over"  # the unit settled after a start: whatever ran has ended
+    estate.state("worker", (False, "deactivating", True), live=live)
+    report = estate.report()
+    assert quiet(report) and commands(report) == []
+    assert "stopping now: worker" in said(report)
+    assert "0 bot(s) observed" in said(report)
+
+
+def test_on_a_mac_a_launcher_with_no_session_yet_is_not_judged(tmp_path, monkeypatch):
+    estate = Estate(tmp_path, monkeypatch, system="Darwin")
+    estate.state("worker", _RUNNING)
+    report = estate.report()
+    assert report.warnings and not report.failures and "not known" in said(report)
+    assert commands(report) == ["claudlobby --fleet example bot logs worker"]
+
+
+@pytest.mark.parametrize("observed, verdict", [(_ENDED, "over"), (_RUNNING, "over"), (_RUNNING, "overdue")])
+def test_an_enrolled_bot_with_no_session_gets_start(tmp_path, monkeypatch, observed, verdict):
+    estate = Estate(tmp_path, monkeypatch)
+    estate.verdict = verdict  # the start has settled, or run past its time: no session is coming
     estate.state("worker", observed)
     report = estate.report()
     assert report.has_failures and "enrolled but not running" in said(report)
@@ -223,7 +244,9 @@ def test_a_bot_written_in_by_hand_gets_the_door_that_adds_it(tmp_path, monkeypat
     report = estate.report()
     assert report.warnings and not report.failures
     assert "designer" in said(report) and "never added" in said(report) and "take it out" in said(report)
-    assert commands(report) == ["claudlobby --fleet example bot add --config FILE"]
+    assert "if anything else there changed" in said(report)
+    assert "where FILE holds the new bot's name and settings" in said(report)
+    assert commands(report) == [APPLY_SETTINGS, "claudlobby --fleet example bot add --config FILE"]
 
 
 def test_a_bot_an_update_is_adding_now_is_not_called_never_added(tmp_path, monkeypatch):
@@ -257,8 +280,9 @@ def test_the_changed_manifest_line_offers_no_update_that_would_refuse(tmp_path, 
     for command in printed:
         accepted(command)
     if added:
-        assert printed == ["claudlobby --fleet example bot add --config FILE"]
+        assert printed == [APPLY_SETTINGS, "claudlobby --fleet example bot add --config FILE"]
         assert "designer" in check.detail and "take it out" in check.detail
+        assert "if anything else there changed" in check.detail
     else:
         assert printed == ["claudlobby host update apply"]
         assert "apply it with `claudlobby host update apply`" in check.detail
@@ -280,12 +304,16 @@ def test_a_source_checkout_names_the_unenrolled_beside_the_down(tmp_path, monkey
 
 @pytest.mark.parametrize("state, restarts, word", [
     ("activating", 2, "looping"), ("activating", 0, "starting"), ("active", 0, "over"),
+    ("activating", 0, "overdue"),
 ])
 def test_the_start_verdict_is_the_one_the_watchdogs_use(tmp_path, monkeypatch, state, restarts, word):
     """`svc_bot_start_loop` answers with `service_is_crash_looping`'s word, from the same unit facts."""
     sub = {"activating": "auto-restart", "active": "exited"}[state]
-    for name, script in (("uname", "echo Linux"),
-                         ("systemctl", f"printf 'ActiveState={state}\\nSubState={sub}\\nNRestarts={restarts}\\n'")):
+    # A start long ago, by systemd's own stamp. With no stamp the rule trusts the state: "starting".
+    stamp = "InactiveExitTimestampMonotonic=1\\n" if word == "overdue" else ""
+    monkeypatch.setenv("KEEPALIVE_BOOT_GRACE_S", "0")
+    unit = f"printf 'ActiveState={state}\\nSubState={sub}\\nNRestarts={restarts}\\n{stamp}'"
+    for name, script in (("uname", "echo Linux"), ("systemctl", unit)):
         (tmp_path / name).write_text(f"#!/bin/sh\n{script}\n")
         (tmp_path / name).chmod(0o755)
     monkeypatch.setenv("PATH", f"{tmp_path}:/usr/bin:/bin")
