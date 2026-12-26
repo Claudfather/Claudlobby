@@ -1011,7 +1011,8 @@ def _detail_assignment(assignment, aliases):
         assigned_by_alias=assigner, assigned_by_short=_short(assigner) or assignment.assigned_by_uid,
         terminal_event=_detail_event(assignment.terminal_event, aliases),
         history=[_detail_event(e, aliases) for e in assignment.history[-_TASK_DETAIL_ASSIGNMENT_HISTORY:]],
-        history_window=_detail_window(assignment.history, _TASK_DETAIL_ASSIGNMENT_HISTORY))
+        history_window=_detail_window(assignment.history, _TASK_DETAIL_ASSIGNMENT_HISTORY),
+        brief=None)  # _add_briefs has the texts, once everything else has its room
     return result
 
 
@@ -1075,15 +1076,14 @@ def _add_permission_attention(conn, root, task, card):
 
 
 def _add_briefs(conn, data, told):
-    """What each bot was given to do: the text of the message that brought it the assignment. The newest come first. One
-    that would take the answer past its limit is left at None, like one whose text isn't on record."""
+    """What each bot is asked to do: the text of the message that brings it the assignment. The newest come first. One
+    that would take the answer past its limit is left at None, like one whose text isn't on record whole."""
     task = data["task"]
     rows = [row for row in (task["current_assignment"], *reversed(task["assignments"])) if row]
     messages = sorted({one.message_id for one in told.values() if one.message_id})
     texts = dict(conn.execute(f"SELECT msg_id, body FROM communications WHERE msg_id IN ({','.join('?' * len(messages))})"
-                              " AND fleet_uid=?", (*messages, task["fleet_uid"])).fetchall())
-    for row in rows:
-        row["brief"] = None
+                              " AND fleet_uid=? AND work_item_id=? AND truncated=0",
+                              (*messages, task["fleet_uid"], task["task_id"])).fetchall())
     room = _TASK_DETAIL_BYTES - len(json.dumps(data, ensure_ascii=False).encode("utf-8"))
     for row in rows:
         text = body_words(texts.get(told[row["assignment_id"]].message_id))

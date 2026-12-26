@@ -6,5 +6,5 @@ right. `jobs` lists the installation's own jobs, and its teams', whose last run 
 have names, kinds and times only, never a value or a line of a log, and both say when they can't tell. They change
 nothing and add no job. The [front-end contract](documentation/architecture/front-end-contract.md#reads) has their answers.
 
-One task's read now also has what each bot was given to do: every assignment has a `brief`, the text of the message that
-brought it, or null when there is none on record.
+One task's read now also has what each bot is asked to do: every assignment has a `brief`, the text of the message that
+brings it, or null when the whole text isn't on record or doesn't fit.

@@ -646,8 +646,9 @@ two bots may share one.
 the bot's alias is `bot:TEAM/BOT`. `bots` also counts bots that were removed and those known only by a message, so don't
 compare the two; an empty `crew` means that none is on record.
 
-`brief`, on each assignment in `tasks/ID`, is what its bot was given to do: the text of the message that brought it, to be shown
-as it was written. Null means that no such text is on record, or that it didn't fit; the task's `title` still says what it is.
+`brief`, on each assignment in `tasks/ID`, is what its bot is asked to do: the text of the message that brings it, to be shown
+as it was written. It doesn't say that the message arrived; `instructions_state` on the current assignment does. Null means that
+the whole text isn't on record, or that it didn't fit; the task's `title` still says what it is.
 
 `host.version` in `overview` is the commit of Claudlobby that this computer runs, 40 or 64 hexadecimal digits, for a page that
 offers an update. Null means that the computer doesn't know it, and one that was not updated leaves the field out: both are

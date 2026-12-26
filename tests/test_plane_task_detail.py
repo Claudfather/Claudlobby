@@ -382,10 +382,27 @@ def test_each_assignment_has_what_its_bot_was_given_to_do(tmp_path, monkeypatch)
     assert [a["brief"] for a in task["assignments"]] == ["Compare three shops.\nNote what each does well."]
     assert task["current_assignment"]["brief"] == task["assignments"][0]["brief"]
     # Past the limit the text goes, and the task stays.
-    monkeypatch.setattr(view, "_TASK_DETAIL_BYTES", len(json.dumps(data, ensure_ascii=False).encode()) - 90)
-    limited = c.get(URL).json()
+    budget = len(json.dumps(data, ensure_ascii=False).encode()) - 90
+    with monkeypatch.context() as small:
+        small.setattr(view, "_TASK_DETAIL_BYTES", budget)
+        limited = c.get(URL).json()
     assert limited["state"] == "ok" and limited["data"]["task"]["title"] == task["title"]
     assert limited["data"]["task"]["assignments"][0]["brief"] is None
+    assert len(json.dumps(limited["data"], ensure_ascii=False).encode()) <= budget
+
+    # An older assignment names its message itself. It is this task's, and whole, or there is no text.
+    def names(**change):
+        message = "msg_" + uuid4().hex
+        told("The named one", msg_id=message, assignment_id=None, **change)
+        with sqlite3.connect(db_file(tmp_path)) as conn:
+            conn.execute("UPDATE assignments SET dispatch_msg_id=?", (message,))
+        return message, c.get(URL).json()["data"]["task"]["assignments"][0]["brief"]
+    message, brief = names()
+    assert brief == "The named one"
+    with sqlite3.connect(db_file(tmp_path)) as conn:
+        conn.execute("UPDATE communications SET truncated=1 WHERE msg_id=?", (message,))
+    assert c.get(URL).json()["data"]["task"]["assignments"][0]["brief"] is None
+    assert names(work_item_id="wi_" + "f" * 32)[1] is None
 
 
 def test_report_count_and_byte_limits_preserve_task_detail(tmp_path, monkeypatch):
