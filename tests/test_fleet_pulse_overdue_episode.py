@@ -336,6 +336,9 @@ def test_worker_unassigned_after_a_terminal_report(fleet, scratch_plane_env, cas
     assert sorted(bot.split("/")[-1] for bot, _ in _events(fleet.root, "worker_unassigned")) == expected
     for bot in ("w1", "w2"):
         assert len(pages(log, bot, "worker_unassigned")) == expected.count(bot), log.read_text()
+    for bot, row in _events(fleet.root, "worker_unassigned"):  # it lasts since the report (#1089)
+        since = fleet.root / "state/pulse" / f"{F}.{bot.split('/')[-1]}.unassigned_alerted.since"
+        assert since.read_text() == f"{row['data']['reported_at']}|1\n"
 
 
 def test_a_manager_restart_does_not_page_the_assignment_again(fleet):

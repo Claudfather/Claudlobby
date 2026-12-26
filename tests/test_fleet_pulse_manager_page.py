@@ -23,6 +23,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -365,3 +366,40 @@ def test_a_push_the_managers_menu_refused_leaves_the_alert_open(fleet):
     fleet.sweep()
     assert marker.exists()
     assert "w1 activity_stuck" in log.read_text(), log.read_text()
+
+
+def test_a_repeat_in_the_managers_pane_says_how_often_and_how_long(fleet):
+    """#1089. The first sweep finds no manager to tell, so the line of the second is the first notice and
+    reads as it always did. The repeat counts from w1's last tool call, two hours ago."""
+    fleet.stall("w1")
+    fleet.sweep()
+    log = fleet.start_box()
+    fleet.sweep()
+    first, = about(log.read_text().splitlines(), "w1 activity_stuck")
+    assert first.endswith("(likely hung mid-task)"), first
+    marker = fleet.state / f"{F}.w1.activity_alerted"
+    os.utime(marker, (time.time() - 7 * HOUR, time.time() - 7 * HOUR))
+    fleet.sweep()
+    _, again = about(log.read_text().splitlines(), "w1 activity_stuck")
+    assert re.search(r"\(likely hung mid-task\)\. Still true after 2 h( \d+ min)?, 2nd notice\.$", again), again
+
+
+def test_a_repeat_that_did_not_go_out_neither_counts_nor_buys_silence(fleet):
+    """#1089, #900. The overdue reader refuses all along. The repeat of its page fails once, so the next
+    sweep sends it, as the second notice."""
+    _write_exec(fleet.lib / "dispatch-overdue.py",
+                "import sys\nprint('UNREACHABLE: made up', file=sys.stderr)\nsys.exit(3)\n")
+    fleet.sweep()
+    page, = about(fleet.posts(), "the overdue reader")
+    assert page.endswith("(UNREACHABLE: made up)"), page
+    marker, then = fleet.state / f"{F}.overdue_reader_unreachable", time.time() - 20 * 60
+    os.utime(marker, (then, then))
+    Path(f"{marker}.since").write_text(f"{int(then)}|1\n")
+    works = (fleet.lib / "tg-post.sh").read_text()
+    _write_exec(fleet.lib / "tg-post.sh", "#!/bin/bash\nexit 3\n")
+    fleet.sweep()
+    _write_exec(fleet.lib / "tg-post.sh", works)
+    assert about(fleet.posts(), "the overdue reader") == [page]
+    fleet.sweep()
+    _, again = about(fleet.posts(), "the overdue reader")
+    assert re.fullmatch(re.escape(page) + r"\. Still true after 2\d min, 2nd notice\.", again), again

@@ -29,6 +29,7 @@
 #   json_escape        — JSON-string escaping incl. control chars (#530)
 #   debounce_notify    — fire-once notification with file-based marker
 #   debounce_clear     — clear a debounce marker for re-firing
+#   episode_open       — since when a notice's problem lasts and how many went out
 #   resolve_bots_dir   — fleet-aware runtime/bots path resolution
 #   switch_is_on       — THE opt-out gate (polarity in one place; loud no-op)
 #
@@ -5104,10 +5105,85 @@ bot_is_usage_limited() {
     [ "$(date +%s)" -lt "$USAGE_LIMIT_UNTIL" ]
 }
 
+# --- How often a notice came, and since when ----------------------------------
+
+# A notice that comes again reads like the first one, so its reader cannot tell a
+# new problem from one that has lasted for hours (#1089). Beside an episode's
+# marker, <marker>.since keeps "<start>|<notices>": the epoch at which the problem
+# began or was first seen, and how many notices of it went out. From the second
+# notice on, the text says both.
+#
+# Only a text rests on it, never whether a notice goes out. What it does not know it
+# does not say: an episode that was open before there was such a file, a record
+# nobody can read and a start in the future leave the text as it is.
+_EPISODE_SINCE=""
+_EPISODE_COUNT=""
+# Set to 1 by a notify_fn that reports success although nobody got the notice (no
+# session to type into, no channel took it): that notice is marked, not counted.
+_NOTICE_LOST=0
+
+# episode_open <marker> [start]
+# Reads an episode's record into _EPISODE_SINCE and _EPISODE_COUNT, both empty when
+# it is not known, and writes one at the first sight of the problem. <start> is the
+# problem's own start, where the caller knows it.
+episode_open() {
+    local start="${2:-}" raw="" since="" count=0 shape='^[0-9]{1,10}[|][0-9]{1,9}$'
+    _EPISODE_SINCE="" _EPISODE_COUNT=""
+    case "$start" in *[!0-9]*|???????????*) start="" ;; esac
+    [ -z "$start" ] || start=$((10#$start))
+    if [ -e "$1.since" ]; then
+        { IFS= read -r raw < "$1.since"; } 2>/dev/null || true
+        [[ "$raw" =~ $shape ]] || return 0
+        since=$((10#${raw%%|*})) count=$((10#${raw#*|}))
+        if [ "${start:-0}" -gt "$since" ] || { [ "$count" -gt 0 ] && [ ! -e "$1" ]; }; then
+            # Another problem: the recorded one ended between two sweeps, or an
+            # older pulse ended it and left the record.
+            since="" count=0
+        fi
+    elif [ -e "$1" ]; then
+        return 0
+    fi
+    _EPISODE_SINCE="${start:-${since:-$(date +%s)}}"
+    _EPISODE_COUNT="$count"
+    [ "$_EPISODE_SINCE|$_EPISODE_COUNT" = "$raw" ] || _episode_write "$1"
+}
+
+# episode_words
+# "still true after 6 h 5 min, 2nd notice", for the notice about to go out. Nothing
+# for a first one, for an unknown record, and inside the first minute.
+episode_words() {
+    local n=$((${_EPISODE_COUNT:-0} + 1)) nth=th s long rest=0 unit=""
+    [ "$n" -gt 1 ] || return 0
+    s=$(( $(date +%s) - _EPISODE_SINCE ))
+    [ "$s" -ge 60 ] || return 0
+    case "$n" in *1[123]) ;; *1) nth=st ;; *2) nth=nd ;; *3) nth=rd ;; esac
+    if [ "$s" -ge 86400 ]; then
+        long="$((s / 86400)) d" rest=$((s % 86400 / 3600)) unit=h
+    elif [ "$s" -ge 3600 ]; then
+        long="$((s / 3600)) h" rest=$((s % 3600 / 60)) unit=min
+    else
+        long="$((s / 60)) min"
+    fi
+    [ "$rest" -eq 0 ] || long="$long $rest $unit"
+    printf 'still true after %s, %s%s notice\n' "$long" "$n" "$nth"
+}
+
+# episode_said <marker>
+# Counts the notice that just went out.
+episode_said() {
+    [ -n "$_EPISODE_SINCE" ] || return 0
+    _EPISODE_COUNT=$((_EPISODE_COUNT + 1))
+    _episode_write "$1"
+}
+
+_episode_write() {
+    { printf '%s|%s\n' "$_EPISODE_SINCE" "$_EPISODE_COUNT" > "$1.since"; } 2>/dev/null || true
+}
+
 # --- Debounced notification ---------------------------------------------------
 
 # debounce_notify <state_dir> <bot_id> <marker_suffix> <notify_fn> <message>
-#                 [recipient] [renotify_after_s]
+#                 [recipient] [renotify_after_s] [since]
 # Fires the notification on first occurrence, then debounces. Caller clears the
 # marker via debounce_clear when the condition resolves.
 #
@@ -5133,6 +5209,13 @@ bot_is_usage_limited() {
 # Both are optional. With neither, this is the original fire-once-per-episode
 # behavior, which is what an *action* debounce with no recipient wants
 # (reload-fleet.sh's npx warm attempt).
+#
+# <since>, given, asks for the words of episode_words at the end of a notice that
+# comes again: " Still true after 6 h 5 min, 2nd notice." (#1089). It is the start of
+# the problem, or "" where the caller does not know it: the time then runs from the
+# first call that saw the problem. A first notice, and a call without <since>, get
+# <message> as it is.
+#
 # Rate limit on RE-ARMING after a recipient change (#1088). Not a limit on
 # alerting: the first alert of an episode and the FIRST recipient change both
 # fire unconditionally. Only the second and later changes inside the window are
@@ -5180,7 +5263,7 @@ debounce_notify() {
     local recipient="${6:-}" renotify_after="${7:-0}"
     local marker="$state_dir/${bot_id}.${suffix}"
     local window="${FLEET_PULSE_REARM_WINDOW_S:-$_REARM_WINDOW_S_DEFAULT}"
-    local fire=0 seen="" raw="" last_rearm=0 new_rearm=0 now
+    local fire=0 seen="" raw="" last_rearm=0 new_rearm=0 now words=""
     # Out-variable for callers that must distinguish "suppressed by the
     # debounce" from "sent" — those are different facts and a caller that
     # cannot tell them apart reports notices that were never raised. Reset
@@ -5190,6 +5273,7 @@ debounce_notify() {
     # here run `set -euo pipefail` and call this unguarded, so a non-zero
     # would abort the watchdog that detected the condition.
     _DEBOUNCE_FIRED=0
+    [ "$#" -lt 8 ] || episode_open "$marker" "$8"
     if [ ! -f "$marker" ]; then
         # First sighting of the condition always fires, and records NO re-arm —
         # so the first recipient change afterwards is still free.
@@ -5221,6 +5305,12 @@ debounce_notify() {
     fi
     if [ "$fire" -eq 1 ]; then
         _DEBOUNCE_FIRED=1
+        [ "$#" -lt 8 ] || words=$(episode_words)
+        if [ -n "$words" ]; then
+            case "$message" in *.) ;; *) message="$message." ;; esac
+            message="$message Still ${words#still }."
+        fi
+        _NOTICE_LOST=0
         # Written only on fire, deliberately: the marker's MTIME is what
         # marker_age_within reads for the renotify window above, so touching it
         # on a suppressed tick would silently disable that second leg entirely.
@@ -5231,17 +5321,18 @@ debounce_notify() {
         # ERR trap.
         if "$notify_fn" "$message"; then
             printf '%s|%s' "$recipient" "$new_rearm" > "$marker"
+            [ "$#" -lt 8 ] || [ "$_NOTICE_LOST" = 1 ] || episode_said "$marker"
         fi
     fi
 }
 
 # debounce_clear <state_dir> <bot_id> <marker_suffix>
-# Remove the debounce marker so the next occurrence fires again. With no marker
-# it forks nothing: fleet-pulse clears every closed episode of every bot on
-# every sweep.
+# Remove the debounce marker, and the record beside it (episode_open), so the next
+# occurrence fires again as a first notice. With neither it forks nothing:
+# fleet-pulse clears every closed episode of every bot on every sweep.
 debounce_clear() {
-    [ -e "$1/${2}.${3}" ] || return 0
-    rm -f "$1/${2}.${3}"
+    [ -e "$1/${2}.${3}" ] || [ -e "$1/${2}.${3}.since" ] || return 0
+    rm -f "$1/${2}.${3}" "$1/${2}.${3}.since"
 }
 
 # --- Help display ------------------------------------------------------------
@@ -7475,6 +7566,7 @@ _emit_fleet_signal() {
     # condition -- on every fleet that has no token, which is most of them. That
     # trades a silent alert for a dead detector, which is worse. Callers that
     # need to branch read _ALERT_DELIVERED and _ALERT_TG_EXIT instead.
+    [ "$_ALERT_DELIVERED" -eq 1 ] || [ "$_ALERT_TMUX_REACHED" -eq 1 ] || _NOTICE_LOST=1
     return 0
 }
 
