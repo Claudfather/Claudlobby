@@ -1693,6 +1693,35 @@ def test_stopped_native_checkpoint_retains_prefix_and_exact_identity(cold, monke
         bot_operations.retire_planned_checkpoint(bot_dir, proof)
 
 
+@pytest.mark.parametrize("manager", ["Linux", "Darwin"])
+def test_a_bot_whose_session_is_unknown_is_stopped_and_then_started(cold, monkeypatch, capsys, manager):  # noqa: F811
+    """`bot start` refuses an enrolled bot whose session answers "unknown". Neither `bot stop --now` nor the
+    start after it asks for the session: the two commands `host doctor` names."""
+    worker = _worker_cli(cold, monkeypatch, capsys)
+    native = worker.native
+    if manager == "Darwin":  # an enrolled job whose launcher has ended
+        root, installation, _plan, host = cold
+        from claudlobby.operation_context import resolve_operation_scope
+        destination, _ = resolve_operation_scope(root=root, fleet="example")
+        current = bot_operations.GitCurrentRuntime(installation, host.snapshot["revision"],
+                                                   host.snapshot["fingerprint"], host.snapshot)
+        binding = bot_operations._current_bot_binding(root, current, destination, "worker", native)
+        native.manager, native.target = "Darwin", f"gui/{os.getuid()}/com.example.worker"
+        host.states[native.target] = "unchanged loaded inactive"
+        monkeypatch.setattr(bot_operations, "_current_bot_binding", lambda *_a, **_k: replace(
+            binding, manager="Darwin", entry={**binding.entry, "target": native.target}))
+    native.session = "unknown"
+    assert worker.call("bot", "start", "worker", expected=6)["error"]["code"] == "unavailable"
+    assert native.actions == []
+
+    native.calls.clear()
+    assert worker.call("bot", "stop", "worker", "--now")["data"]["state"] == "stopped"
+    started = worker.call("bot", "start", "worker")["data"]
+    assert started["changed"] is True and started["readiness"] == "bridge_ready"
+    assert "svc_bot_session_observe" not in native.calls
+    assert native.actions == ["stop", "start"]
+
+
 @pytest.mark.parametrize("session, expected", [("absent", 0), ("unknown", 6)])
 def test_restart_distinguishes_dead_session_recovery_from_unknown_live_state(
         cold, monkeypatch, capsys, session, expected):  # noqa: F811

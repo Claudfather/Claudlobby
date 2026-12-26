@@ -21,6 +21,9 @@ from claudlobby.supervision_inventory import Adapter
 _RUNNING = (True, "active", True)
 _ENDED = (False, "inactive", True)
 _UNENROLLED = (False, "inactive", False)
+_START = "claudlobby --fleet example bot start worker"
+# `bot start` refuses an enrolled bot whose session answers "unknown"; stopped first, it takes the bot.
+_STOP_THEN_START = ["claudlobby --fleet example bot stop worker --now", _START]
 
 
 class Estate:
@@ -228,14 +231,29 @@ def test_on_a_mac_a_launcher_with_no_session_yet_is_not_judged(tmp_path, monkeyp
     assert commands(report) == ["claudlobby --fleet example bot logs worker"]
 
 
-@pytest.mark.parametrize("observed, verdict", [(_ENDED, "over"), (_RUNNING, "over"), (_RUNNING, "overdue")])
-def test_an_enrolled_bot_with_no_session_gets_start(tmp_path, monkeypatch, observed, verdict):
-    estate = Estate(tmp_path, monkeypatch)
-    estate.verdict = verdict  # the start has settled, or run past its time: no session is coming
+@pytest.mark.parametrize("system, observed, verdict, expected", [
+    ("Linux", _ENDED, "over", [_START]),  # the unit is only stopped, and `bot start` takes it
+    ("Linux", _RUNNING, "over", _STOP_THEN_START),
+    ("Linux", _RUNNING, None, _STOP_THEN_START),  # nobody could ask the watchdogs
+    ("Darwin", _ENDED, None, _STOP_THEN_START),
+])
+def test_an_enrolled_bot_with_no_session_gets_commands_that_are_accepted(tmp_path, monkeypatch, system,
+                                                                         observed, verdict, expected):
+    estate = Estate(tmp_path, monkeypatch, system=system)
+    estate.verdict = verdict  # the start has settled: no session is coming
     estate.state("worker", observed)
     report = estate.report()
     assert report.has_failures and "enrolled but not running" in said(report)
-    assert commands(report) == ["claudlobby --fleet example bot start worker"]
+    assert commands(report) == expected
+
+
+def test_a_start_past_its_time_in_an_active_unit_gets_its_log_then_stop_and_start(tmp_path, monkeypatch):
+    estate = Estate(tmp_path, monkeypatch)
+    estate.verdict = "overdue"
+    estate.state("worker", _RUNNING)
+    report = estate.report()
+    assert report.has_failures and "longer than a start gets" in said(report)
+    assert commands(report) == ["claudlobby --fleet example bot logs worker", *_STOP_THEN_START]
 
 
 def test_a_bot_written_in_by_hand_gets_the_door_that_adds_it(tmp_path, monkeypatch):
