@@ -312,19 +312,25 @@ class ClaudeCode:
         ``(None, True)`` when nothing names one, ``(None, False)`` when only its
         shell can read the value.
 
-        A start reads the ``.env`` levels and then what fleet.yaml gives the bot
-        itself, so this does too.
+        A start loads bot.conf, with what fleet.yaml gives the bot, and the
+        ``.env`` levels after it, and only then settles its program. So a level
+        that sets this name decides, with an empty value too. (The session gets
+        the other order, but by then the program is chosen.)
         """
         from .env_tiers import IN_FLEET_YAML, with_fleet_yaml
         from .path_audit import _anchor_values, _resolve_anchor_tokens
 
-        found = with_fleet_yaml(paths.env_resolved(name), name, bot, paths).get("CLAUDE_BIN")
+        levels = paths.env_resolved(name)
+        found = levels.get("CLAUDE_BIN")
+        if found is None:
+            found = with_fleet_yaml(levels, name, bot, paths).get("CLAUDE_BIN")
         value = found.value if found else ""
         if "$" in value and found.tier not in IN_FLEET_YAML:  # fleet.yaml's are resolved already
             value = _resolve_anchor_tokens(value, _anchor_values(bot, paths))
         if "$" in value:
             return None, False
-        return value or None, True
+        # The start puts the text into a command that the session's shell runs, and that shell fills in a leading ~.
+        return os.path.expanduser(value) or None, True
 
     def _starts(self, program: str | None):
         """The report on what a bot starts, measured once per program: the one its

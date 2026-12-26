@@ -619,6 +619,41 @@ def test_claude_bin_under_a_folder_of_the_installation_is_read_as_a_start_reads_
     assert status == "pass" and asked == [program]
 
 
+@pytest.mark.parametrize("in_file, in_yaml", [("/opt/b/claude", "/opt/a/claude"), ("/opt/a/claude", "/opt/b/claude")])
+def test_a_program_named_in_an_env_file_beats_the_one_fleet_yaml_names(tmp_path, monkeypatch, in_file, in_yaml):
+    """A start loads bot.conf first and the .env levels after it."""
+    programs = [own("/opt/a/claude"), own("/opt/b/claude", None, state="failed", why="exit 1")]
+    claude, asked = computer(tmp_path, monkeypatch, programs=programs)
+    (paths(tmp_path).root / ".env").write_text(f"CLAUDE_BIN={in_file}\n")
+    status, _text = checked(claude, one={"CLAUDE_BIN": in_yaml})
+    assert asked == [in_file]
+    assert status == ("fail" if in_file == "/opt/b/claude" else "pass")
+
+
+def test_an_empty_value_in_an_env_file_unsets_what_fleet_yaml_names(tmp_path, monkeypatch):
+    claude, asked = computer(tmp_path, monkeypatch)
+    (paths(tmp_path).root / ".env").write_text("CLAUDE_BIN=\n")
+    status, _text = checked(claude, one={"CLAUDE_BIN": "/opt/a/claude"})
+    assert status == "pass" and asked == [None]
+
+
+def test_a_program_in_an_env_file_counts_where_fleet_yaml_names_an_empty_one(tmp_path, monkeypatch):
+    claude, asked = computer(tmp_path, monkeypatch, programs=[own("/opt/a/claude")])
+    (paths(tmp_path).root / ".env").write_text("CLAUDE_BIN=/opt/a/claude\n")
+    status, _text = checked(claude, one={"CLAUDE_BIN": ""})
+    assert status == "pass" and asked == ["/opt/a/claude"]
+
+
+@pytest.mark.parametrize("level", ["yaml", "env file"])
+def test_a_program_under_the_home_folder_is_read_as_the_sessions_shell_reads_it(tmp_path, monkeypatch, level):
+    program = str(tmp_path / "home" / "bin" / "claude")
+    claude, asked = computer(tmp_path, monkeypatch, programs=[own(program)])
+    if level == "env file":
+        (paths(tmp_path).root / ".env").write_text("CLAUDE_BIN=~/bin/claude\n")
+    status, _text = checked(claude, one={"CLAUDE_BIN": "~/bin/claude"} if level == "yaml" else {})
+    assert status == "pass" and asked == [program]
+
+
 def test_claude_bin_that_needs_a_shell_is_not_known_and_never_a_failure(tmp_path, monkeypatch):
     claude, asked = computer(tmp_path, monkeypatch)
     status, text = checked(claude, one={}, two={"CLAUDE_BIN": "$NOWHERE/claude"})
