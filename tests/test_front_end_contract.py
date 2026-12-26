@@ -59,6 +59,7 @@ from tests import (test_host_install as host, test_host_start_again as again, te
                    test_plane_owner_connected_http as reads_door, test_plane_owner_setup_http as setup_door,
                    test_projects_read as projects_read, test_team_answer as answer_run,
                    test_team_projects as project_run, test_team_run as team_run, test_team_run_choices as by_choice,
+                   test_fleet_stop as fleet_stop, test_team_running as running_team,
                    test_team_start as team_start)
 from tests.connected_session import approve_signin
 from tests.front_end_contract import (NOW, WRITE, Moment, Samples, difference, ids, load, numbered, paths, sample_files,
@@ -66,6 +67,7 @@ from tests.front_end_contract import (NOW, WRITE, Moment, Samples, difference, i
 from tests.package_fixtures import source_package
 from tests.plane_setup import initialize_plane
 from tests.test_plane_delivery import _nbytes, _sha
+from tests.test_bot_operations import _worker_cli
 from tests.test_host_install import local_install_source  # noqa: F401
 from tests.test_plane_owner_connected_actions_http import active, cold, connected_actions, gateway, tmp_path  # noqa: F401
 from tests.test_plane_owner_setup import _link_provider, _signin_ended, _signin_until, link_signin, setup_authority  # noqa: F401
@@ -966,7 +968,8 @@ class Guide(OwnerStdio):
                     "binding_sha256": None, "finish_setup": None, "update_record": None, **self._intent}
         elif kind == "proposal":
             says = {"type": "decide", "proposal_id": frame["proposal_id"], "digest": frame["digest"], "approve": True,
-                    **({"actor_alias": frame["proposal"]["scope"]["alias"]} if "alias" in frame["proposal"]["scope"] else {})}
+                    **({"actor_alias": frame["proposal"]["scope"]["alias"]} if "alias" in frame["proposal"]["scope"] else {}),
+                    **({"now": frame["proposal"]["scope"]["now"]} if frame["proposal"]["action"] == "stop_team" else {})}
         elif self.presses and frame.get("state") == self.presses[0][0]:
             says = dict(self.presses.pop(0)[1])
             if callable(says.get("type")):
@@ -1384,6 +1387,46 @@ def answers(moment, setup_authority, profile, estate, tmp_path, monkeypatch):  #
 
 
 @pytest.fixture
+def run_team(cold, monkeypatch, capsys):  # noqa: F811
+    """A lead and an engineer: real stops on record, and what each bot is doing as the case says."""
+    samples = Samples()
+    for real, shown in (("example", FLEET), ("manager", "lead"), ("worker", "engineer")):
+        samples.name(real, shown)
+    monkeypatch.setattr(fleet_stop, "BOTS", ("worker", "manager"))
+    team = fleet_stop.Team(_worker_cli(cold, monkeypatch, capsys))
+    monkeypatch.setattr("claudlobby.bot_operations.set_bot_running", team.stop)
+    press = running_team.Pressed(team, cold[3].package, monkeypatch)
+    press.access._now = lambda: float(NOW)
+
+    def run(case, do, **how):
+        ran(samples, "run-team", case, {"run_team": {"fleet": "example", "do": do}}, lambda: press.channel,
+            lambda: press.run(do, **how))
+
+    run("said-no", "stop", decline=True)
+    with monkeypatch.context() as updating:
+        updating.setattr("claudlobby.git_update.read_update", lambda installation: {"phase": "quiesce"})
+        run("an-update-runs", "stop")
+    team.looks["worker"], press.steps["worker"] = "step", "running"
+    channel = Guide(run_team={"fleet": "example", "do": "stop"})
+    with monkeypatch.context() as clock:
+        clock.setattr(owner_stdio, "time", SimpleNamespace(time=lambda: float(NOW), monotonic=time.monotonic))
+        channel.hello()
+        asked = channel.start(computer=True)["run_team"]
+        channel.emit("result", **press.over(asked, StdioGuideConsent(channel)))  # as owner_stdio.dispatch sends it
+    channel.close()
+    samples.add("runs/run-team", "every-frame-of-a-yes", request={"run_team": asked}, frames=channel.frames)
+    run("pressed-again-while-it-stops", "stop")
+    run("kept", "keep")
+    run("nothing-to-take-back", "keep")
+    press.steps["worker"] = "cant_tell"
+    run("a-bot-finishes-its-step", "stop")
+    press.steps["worker"] = "running"
+    run("stopped-now", "stop_now", now=True)
+    run("stopped-already", "stop")
+    return samples
+
+
+@pytest.fixture
 def updates(local_install_source, tmp_path):  # noqa: F811
     samples = Samples()
     _, _, revision = local_install_source
@@ -1494,7 +1537,7 @@ def start_again(tmp_path, monkeypatch):  # noqa: F811
 
 
 WORLDS = ("reads", "actions", "setup", "projects", "signin", "replacement", "team", "choices", "link", "link_over_run", "first_setup", "root", "project",
-          "answers", "question_answers", "updates", "start_again")
+          "answers", "question_answers", "run_team", "updates", "start_again")
 
 
 @pytest.mark.parametrize("world", WORLDS)

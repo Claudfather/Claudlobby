@@ -40,7 +40,9 @@ _ACTIONS = frozenset(("prepare_directories", "initialize_owner", "pair_owner",
     "initialize_workspace", "initialize_connected", "bind_workspace", "provider_signin",
     "allow_setup", "actor_alias", "register_actor", "allow_messages", "install_provider",
     "start_workspace", "initialize_link_storage", "link_provider", "start_team", "finish_team", "answer_request",
-    "add_project", "new_project", "remove_project"))
+    "add_project", "new_project", "remove_project", "stop_team"))
+#: What the computer run can be asked for beside its own steps, at most one per start.
+_INTENTS = {"link_claude", "start_team", "answer", "project", "run_team"}
 _BASE = {"version", "type", "seq", "session_id"}
 _FIELDS = {
     "start": {"profile", "expected_uid", "source_revision", "binding_sha256", "finish_setup"},
@@ -160,9 +162,11 @@ class OwnerStdio:
             fields = _BASE | _FIELDS.get(kind, set())
             if kind == "decide" and (self._pending == "actor_alias" or self._named):
                 fields |= {"actor_alias"}
+            if kind == "decide" and self._pending == "stop_team":
+                fields |= {"now"}
             if kind == "start" and self._computer:
-                # The computer run's intents, each sent only when asked: link, team, answer and project.
-                fields |= {"update_record"} | {"link_claude", "start_team", "answer", "project"} & value.keys()
+                # The computer run's intents, each sent only when asked.
+                fields |= {"update_record"} | _INTENTS & value.keys()
             if (kind not in _FIELDS or set(value) != fields or wire(value) != raw + b"\n"
                     or type(value["version"]) is not int or value["version"] != 1
                     or type(value["seq"]) is not int or value["seq"] != self._input_seq + 1
@@ -197,8 +201,9 @@ class OwnerStdio:
         or ``{}``, which starts a team with no goal or
         finishes a start that runs, as the computer's state decides; or the
         project intent, ``project``: ``{"intent", "fleet", "name"}``, one change to one team's
-        projects. That start alone may be ``START_BYTES`` long, and ``CHOICES_BYTES`` with choices. With the answer, team or project
-        intent and a null ``update_record`` its ``binding_sha256`` may be null: the intent-first
+        projects; or the running-team intent, ``run_team``: ``{"fleet", "do"}``, a team's stop or its taking back.
+        That start alone may be ``START_BYTES`` long, and ``CHOICES_BYTES`` with choices. With any intent but
+        the link's and a null ``update_record`` its ``binding_sha256`` may be null: the intent-first
         run, which the computer admits by its own reads (``host_owner_setup._intent_first``)."""
         self._computer = computer
         value = self._read({"start"}, limit=CHOICES_BYTES if computer else FRAME_BYTES)
@@ -221,7 +226,7 @@ class OwnerStdio:
                 raise StdioRefused() from None
         if computer:
             known = value["update_record"]
-            intents = {"link_claude", "start_team", "answer", "project"} & value.keys()
+            intents = _INTENTS & value.keys()
             word = value.get("link_claude", True)
             if (value["finish_setup"] is not None or not (word is True or isinstance(word, str) and word in _LINK_WORDS)
                     or len(intents) > 1
@@ -229,7 +234,8 @@ class OwnerStdio:
                     or self._line_bytes > START_BYTES and "choices" not in value.get("start_team", ())
                     or "answer" in value and not _answer_intent(value["answer"])
                     or "project" in value and not _project_intent(value["project"])
-                    # Intent-first carries the answer, team or project intent and names no record: the page read nothing.
+                    or "run_team" in value and not _running_intent(value["run_team"])
+                    # Intent-first carries an intent, never the link's, and names no record: the page read nothing.
                     or first and (known is not None or not intents - {"link_claude"})
                     or known is not None and (
                     type(known) is not list or len(known) != 2 or not all(isinstance(v, str) for v in known)
@@ -266,6 +272,9 @@ class OwnerStdio:
                 raise StdioRefused()
             if not value["approve"]:
                 raise StdioRefused("declined")
+            # A yes to a stop says whether to cut the bots off, and always yes where the card offers only that.
+            if action == "stop_team" and (type(value["now"]) is not bool or scope["now"] and not value["now"]):
+                raise StdioRefused()
             self.approved, self.approved_expires_at = digest, expiry
             if action in ("actor_alias", "finish_team", "answer_request"):  # these callers compare the start's name
                 from ..operation_context import _valid_human_alias
@@ -277,7 +286,7 @@ class OwnerStdio:
                 if sender_alias_refusal(value["actor_alias"]) is not None:
                     raise StdioRefused("sender_name_refused")
                 return value["actor_alias"]
-            return original
+            return value["now"] if action == "stop_team" else original
         finally:
             self._pending = None
             self._named = False
@@ -408,6 +417,14 @@ def _project_intent(value):
             and isinstance(value["name"], str) and PROJECT_NAME_RE.fullmatch(value["name"]) is not None)
 
 
+def _running_intent(value):
+    """The start's running-team intent: exactly ``{"fleet", "do"}``, a team's name and ``stop``, ``stop_now``
+    or ``keep`` (``plane/team_running.py``). One whole team per run."""
+    from ..plane.team_running import DO
+    return (type(value) is dict and set(value) == {"fleet", "do"} and value["do"] in DO
+            and isinstance(value["fleet"], str) and _FLEET.fullmatch(value["fleet"]) is not None)
+
+
 def _selectors(args):
     """Reject inherited selectors before input, environment scrubbing or reads."""
     from .host_owner import _GENERATED
@@ -527,6 +544,7 @@ def dispatch(args):
                 configured.start_team = request.get("start_team")
                 configured.answer = request.get("answer")
                 configured.project = request.get("project")
+                configured.run_team = request.get("run_team")
                 result = run_computer(configured, paths, store, consent=consent, profile=profile,
                                       **({"ssh": ssh} if ssh is not None else {}))
             else:

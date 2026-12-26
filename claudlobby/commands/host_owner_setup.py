@@ -1979,6 +1979,41 @@ def _project_run(paths, store, package, state, project, *, consent, ssh):
         raise StdioRefused(_installed_ending(exc, prefix="ready_")) from None
 
 
+def _team_running_run(paths, store, package, state, asked, *, consent, ssh):
+    """The computer run with the running-team intent (``run_team``: ``{"fleet", "do"}``): one whole team
+    stopped, or its stop taken back, through ``plane/team_running.py``.
+
+    Reached only after the run's own admission, as the answer intent is. Refused first ``not_here`` (not
+    Linux, or over SSH) and ``not_started``; then the started computer's operator gate; then
+    ``plan_running``'s refusals in its order. A stop shows one ``stop_team`` card; its yes says whether to
+    cut the bots off. The owner, the workspace link and the configuration must still be the card's
+    (``preview_lapsed``); then the stop is written down for every bot (``not_recorded``) and tried, and
+    the answer names what became of each. No card where nothing is left to approve, and none for taking
+    a stop back."""
+    from .operator_context import require_operator_context
+    from .owner_stdio import StdioRefused
+    from ..plane import team_running
+    from ..plane.owner_setup import _linux
+    from ..plane.owner_source import STARTED
+    if ssh is not None or not _linux():
+        raise StdioRefused("not_here")
+    if state not in STARTED:
+        raise StdioRefused("not_started")
+    require_operator_context(paths.root)
+    try:
+        plan = team_running.plan_running(store, package, asked["fleet"], asked["do"])
+        if plan.said is not None:
+            return CommandOutput(plan.said)
+        if plan.card is None:
+            return CommandOutput(plan.keep())
+        now = consent.approve("stop_team", plan.card, expires_at=plan.expires_at)
+        consent.check_cancel()
+        plan.stands()
+        return CommandOutput(plan.stop(now))
+    except AccessDenied as exc:
+        raise StdioRefused(exc.code) from None
+
+
 def _installed_ending(exc, prefix="installed_"):
     """A link run's ending after it installed Claude and wrote no approval: ``installed_`` and the word
     the run would have ended with otherwise (``owner_stdio.dispatch``'s mapping), within the client's
@@ -2018,9 +2053,10 @@ def run_computer(args, paths, store, *, consent, profile, ssh=None):
     which goes to ``_link_claude`` instead, and no team card without the team
     intent (``args.start_team``, a dict), which goes to ``_team_run``, no answer card without the
     answer intent (``args.answer``, a dict), which goes to ``_answer_run``, and no project card
-    without the project intent (``args.project``, a dict), which goes to ``_project_run``. A start
+    without the project intent (``args.project``, a dict), which goes to ``_project_run``. The
+    running-team intent (``args.run_team``, a dict) goes to ``_team_running_run``. A start
     carries at most one. ``ssh`` is as for ``run``. ``args.intent_first`` (only ever ``True``) is a
-    start with no binding: only with the team, answer or project intent, after ``_intent_first``'s
+    start with no binding: only with one of these intents but the link's, after ``_intent_first``'s
     checks.
     """
     from . import host_owner as console
@@ -2054,10 +2090,13 @@ def run_computer(args, paths, store, *, consent, profile, ssh=None):
     answer = answer if type(answer) is dict else None
     project = getattr(args, "project", None)
     project = project if type(project) is dict else None
-    if sum(intent is not None for intent in (team, answer, project)) + (getattr(args, "link_claude", False) is True) > 1:
+    running = getattr(args, "run_team", None)
+    running = running if type(running) is dict else None
+    intents = sum(intent is not None for intent in (team, answer, project, running))
+    if intents + (getattr(args, "link_claude", False) is True) > 1:
         raise StdioRefused("invalid_request")
     if first:
-        if team is None and answer is None and project is None:
+        if not intents:
             raise StdioRefused("invalid_request")
         _intent_first(paths, installation, profile, state, consent=consent, ssh=ssh)
     if getattr(args, "link_claude", False) is True:
@@ -2070,6 +2109,8 @@ def run_computer(args, paths, store, *, consent, profile, ssh=None):
         return _answer_run(paths, store, package, state, answer, consent=consent, ssh=ssh)
     if project is not None:
         return _project_run(paths, store, package, state, project, consent=consent, ssh=ssh)
+    if running is not None:
+        return _team_running_run(paths, store, package, state, running, consent=consent, ssh=ssh)
     carrier = {}
     if ssh is not None:
         from ..plane.owner_ssh import TRANSPORT
