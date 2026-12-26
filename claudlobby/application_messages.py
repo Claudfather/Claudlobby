@@ -86,11 +86,31 @@ def _alert_tiers(route):
     return {key: selected[key].value for key in _TIER_KEYS if key in selected}, True
 
 
+def waits_answer(route, data) -> ApplicationOutcome:
+    """What the sender of a message that waits until its recipient is free reads (#3578)."""
+    from .planned_restart import bot_of
+    from .waiting_messages import FOLDER, standing
+
+    data = {**data, "transport": "not_attempted", "delivery": "held", "held_for": "idle"}
+    team, bot = route.peer_context.fleet.name, bot_of(route.peer.alias)
+    waits = standing(route.selected.paths.root, data["message_id"])
+    if waits is None:  # the framework took it up just now
+        note = "the framework is delivering this message now; its receipt says whether it arrived"
+    else:
+        data.update(waits)
+        note = (f"this message waits until {bot} is free, at the latest until {waits['held_until']}, "
+                f"with {waits['waiting_before']} before it; if it does not go in, the framework tries for a day to tell you why")
+        if not route.caller.alias.startswith(f"bot:{team}/"):
+            data["held_in"] = f"{FOLDER}/{team}/{bot}"
+            note += f". Until then its text lies on this computer in {data['held_in']}, which only this user can read"
+    return ApplicationOutcome({**data, "delivery_note": note}, release_id=route.release_id)
+
+
 def deliver_bound_message(route, *, body=None, report=None, request_id,
                           kind="chat", parent_message_id=None,
                           retry_uncertain=False, caller_context=None,
                           require_durable_request=False, provenance=None, replay_only=False,
-                          emitter=None) -> ApplicationOutcome:
+                          emitter=None, keep=None, waiting=False, ended=None) -> ApplicationOutcome:
     """Send and observe an authorized, frozen route under the caller's runtime admission.
 
     The caller must already hold runtime mutation admission and authorize the
@@ -102,6 +122,8 @@ def deliver_bound_message(route, *, body=None, report=None, request_id,
     Generated callers retain the default best-effort recording behavior.
     ``provenance`` is the connected session's record for a new message receipt;
     a report never carries one.
+    ``keep``, ``waiting`` and ``ended`` are send_message's, for a message that waits until its
+    recipient is free (application_waiting).
     """
     from .message_operations import (read_recipient_box, repair_held_delivery,
                                       send_message, send_unlinked_report)
@@ -111,6 +133,7 @@ def deliver_bound_message(route, *, body=None, report=None, request_id,
     from .plane.migrations import DowngradeError
     from .plane.schema_state import PendingMigrationError
     from .planned_restart import HELD_CODE, bot_of, describe
+    from .waiting_messages import CODE as WAITS
 
     package = route.selected.paths.package
     release_id = route.release_id
@@ -125,7 +148,7 @@ def deliver_bound_message(route, *, body=None, report=None, request_id,
     trusted_tiers, tiers_available = _alert_tiers(route)
     # The box just before the send, for the chip repair (#2105).
     with phase("box read"):
-        box_before = read_recipient_box(route, package)
+        box_before = None if keep is not None or ended is not None else read_recipient_box(route, package)
     if report is not None:
         outcome = send_unlinked_report(route, package, report,
                                        request_id=request_id,
@@ -141,7 +164,7 @@ def deliver_bound_message(route, *, body=None, report=None, request_id,
                                    require_durable_request=require_durable_request, replay_only=replay_only,
                                    trusted_tiers=trusted_tiers, provenance=provenance,
                                    # A person's message has no retry (operator_messages), so it goes in.
-                                   repeatable=route.origin is not None,
+                                   repeatable=route.origin is not None, keep=keep, waiting=waiting, ended=ended,
                                    **({} if emitter is None else {"emitter": emitter}))
     data = _data(route, outcome, parent_message_id=parent_message_id)
     if report is not None:
@@ -166,6 +189,8 @@ def deliver_bound_message(route, *, body=None, report=None, request_id,
         # nothing to resend, and nothing for anyone to decide.
         data["delivery_note"] = describe(bot_of(route.peer.alias)) + "; this message reaches it then"
         return ApplicationOutcome(data, release_id=release_id)
+    if outcome.code == WAITS:
+        return waits_answer(route, data)
     # rc 3 (#1236): the box never showed the payload, so the transport
     # withheld its Enter. The text can still land; the receipt wait and
     # the held-box repair below decide (#2105).

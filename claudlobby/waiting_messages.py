@@ -1,0 +1,129 @@
+"""The copies of messages that wait until their recipient is free (#3578).
+
+One file per message, ``state/waiting-messages/<team>/<bot>/<time>-<request>-<sender>@<its team>-<message>.json``, in the
+folder of the bot it goes to and readable by this user only. The names alone say what waits, from whom, for whom and in which
+order, so a look costs a directory listing and opens nothing. A message waits as long as its copy is there: the copy goes when
+the message is in or has ended, and the text goes with it. A sender that is still to be told of an end has a ``.notice`` under
+the same name, which holds that notice and nothing of the message.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import time
+from typing import NamedTuple
+
+from .plane.ids import ID_PATTERNS
+from .stop_record import replace_json
+
+FOLDER = "state/waiting-messages"
+#: The answer of a send whose message waits.
+CODE = "held_until_idle"
+_NAME = re.compile(r"(\d{20})-([0-9a-f-]{36})-([^@]+)@(.+)-(msg_[0-9a-f]{32})")
+
+
+class Named(NamedTuple):
+    """What a copy's name says."""
+
+    at: float
+    sender_bot: str
+    sender_fleet: str
+    message_id: str
+
+
+def named(path: Path) -> Named | None:
+    """None for a file that ``keep`` did not name."""
+    found = _NAME.fullmatch(path.stem)
+    return found and Named(int(found[1]) / 10**9, found[3], found[4], found[5])
+
+
+def _private(path: Path, *, create: bool) -> Path:
+    if create:
+        path.mkdir(mode=0o700, exist_ok=True)
+    info = path.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) & 0o077:
+        raise OSError(f"{path} is not a private folder that this user owns")
+    return path
+
+
+def keep(root: Path, record: dict, *, team: str, bot: str, minutes: int, now: float | None = None) -> Path:
+    """Write one message's copy behind those that wait already. ``record`` is planned_restart.message_copy's.
+
+    It is written before the message is on record. So a copy of the same request that lies here is one of a command that
+    was killed in between: nothing was typed for it, and this one takes its place."""
+    now = time.time() if now is None else now
+    if not re.fullmatch(ID_PATTERNS["msg"], record["message_id"]):
+        raise ValueError("a waiting message needs its message ID")
+    folder = Path(root) / FOLDER
+    for step in (folder, folder / team, folder / team / bot):
+        _private(step, create=True)
+    for left in step.glob(f"*-{record['request_id']}-*.json"):
+        left.unlink(missing_ok=True)
+    name = (f"{int(now * 10**9):020d}-{record['request_id']}-{record['sender_bot']}@{record['sender_fleet']}"
+            f"-{record['message_id']}.json")
+    replace_json(step, name, {**record, "until": int(now) + minutes * 60})
+    return step / name
+
+
+def waiting(root: Path, team: str) -> dict[str, list[Path]]:
+    """The copies of the messages to this team's bots, by bot, the oldest first."""
+    found: dict[str, list[Path]] = {}
+    for path in sorted((Path(root) / FOLDER / team).glob("*/*.json")):
+        found.setdefault(path.parent.name, []).append(path)
+    return found
+
+
+def end(path: Path, notice: dict) -> None:
+    """This copy's message has ended: ``notice``, what its sender is still to be told, takes the place of its text."""
+    replace_json(path.parent, path.with_suffix(".notice").name, notice)
+    path.unlink(missing_ok=True)
+
+
+def notices(root: Path, team: str) -> list[Path]:
+    """What senders of ended messages to this team's bots are still to be told."""
+    return sorted((Path(root) / FOLDER / team).glob("*/*.notice"))
+
+
+def halves(root: Path, team: str) -> list[Path]:
+    """Files that a process is writing, or was writing when it was killed."""
+    return list((Path(root) / FOLDER / team).glob("*/.*.tmp"))
+
+
+def read(path: Path) -> dict | None:
+    """A copy or a notice, None when it is gone. Raises ``OSError`` or ``ValueError`` for one that cannot be read."""
+    try:
+        _private(path.parent, create=False)
+        item = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    if not isinstance(item, dict) or type(item.get("until")) is not int:
+        raise ValueError("a waiting message's copy is not whole")
+    return item
+
+
+def message_ids(root: Path) -> frozenset[str]:
+    """Every message on this computer that waits until its recipient is free."""
+    return frozenset(path.stem[-36:] for path in (Path(root) / FOLDER).glob("*/*/*.json"))
+
+
+def find(root: Path, message_id: str) -> Path | None:
+    return next((Path(root) / FOLDER).glob(f"*/*/*-{message_id}.json"), None)
+
+
+def standing(root: Path, message_id: str) -> dict | None:
+    """What a reader says of a message that waits: until when, and how many wait before it for the same bot."""
+    path = find(root, message_id)
+    try:
+        item = None if path is None else read(path)
+    except (OSError, ValueError):
+        return None
+    if item is None:
+        return None
+    before = sum(1 for other in path.parent.glob("*.json") if other.name < path.name)
+    until = datetime.fromtimestamp(item["until"], timezone.utc).isoformat(timespec="seconds")
+    return {"held_for": "idle", "held_until": until, "waiting_before": before}
